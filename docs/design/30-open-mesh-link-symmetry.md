@@ -1,7 +1,7 @@
 # 30: An open mesh only routes over links it has seen work both ways
 
-**Status:** Proposed. For #136. Builds on design 29 (#133, not yet merged) and
-cannot ship without it.
+**Status:** Proposed. For #136. Builds on design 29 (merged in #133, not yet
+implemented) and cannot ship without it.
 
 **Scope:** `libs/batman` (selection, relay rule, one new packet type),
 `libs/wayfinder` (interface bookkeeping, gates, egress choice, an accessor),
@@ -10,11 +10,21 @@ layout and the TQ formula do not change.
 
 ## 1. Motivation
 
-On an open mesh, a node that hears an originator but cannot be heard back
-selects that direct path and sends every frame into it. #136 measured delivery
-1.00 without the one-way link and 0.00 with it. TQ measures only the receive
-direction. An authenticated mesh is covered already, because the next-hop proof
-is a round trip.
+A link is **one-way** when frames cross it in one direction only: `field`
+receives what `hq` transmits, but `hq` receives nothing `field` transmits. `hq`
+having more transmit power than `field`, or noise at `hq`'s end only, could
+cause this (an inference: none has been measured on this project's radios).
+
+`field` cannot tell from its own OGM table. That table is built from what
+`field` receives, and `hq`'s OGMs arrive as they would on a two-way link.
+Nothing in it records whether `hq` received anything. TQ likewise measures only
+the receive direction. The one clue, that `hq` never re-floods an OGM it got
+straight from `field`, is in frames `field` discards today (§3.1).
+
+So on an open mesh `field` selects the direct path to `hq` and sends every frame
+into it. #136 measured delivery 1.00 without the one-way link and 0.00 with it.
+An authenticated mesh is covered already, because the next-hop proof is a round
+trip.
 
 ## 2. Goals and non-goals
 
