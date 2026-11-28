@@ -472,6 +472,33 @@ mod tests {
         );
     }
 
+    /// A re-anchored sequence starts from the proving frame: nothing at or below
+    /// that counter is admitted, so the replay window does not reopen counters
+    /// this node can no longer tell apart from the previous session's.
+    #[test]
+    fn nothing_below_a_re_anchored_counter_is_accepted() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+        let mut b = member(&authority, 3, mac(3), 1000);
+        admit_each_other(&mut a, mac(2), &mut b, mac(3));
+        run_up_counter(&mut a, mac(2), &mut b, mac(3));
+        run_up_counter(&mut a, mac(2), &mut b, mac(3));
+
+        let mut a = member(&authority, 2, mac(2), 1000);
+        admit_each_other(&mut a, mac(2), &mut b, mac(3));
+
+        let before = directed_trailer(&mut a, mac(3), b"before");
+        let nonce = b.issue_challenge(mac(2)).expect("live neighbour");
+        let response = a.answer_challenge(mac(3), &nonce).expect("live neighbour");
+        let frame = proof_response_frame(&response);
+        let trailer = directed_trailer(&mut a, mac(3), &frame);
+        assert!(b.verify_directed_nonce_fresh(mac(2), &frame, &trailer));
+        assert!(b.verify_challenge_response(mac(2), &response));
+
+        assert!(!b.verify_directed(mac(2), b"before", &before));
+        assert!(!b.verify_directed(mac(2), &frame, &trailer));
+    }
+
     /// A stale counter is only evidence of a restart while this node is
     /// actually mid-exchange with that peer. Outside one there is nothing the
     /// claim could ever be redeemed against, so recording it would just let any

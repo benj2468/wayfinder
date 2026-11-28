@@ -110,13 +110,13 @@ def test_holding_everything_keeps_the_order_so_nothing_is_lost():
     assert flow.delivery_ratio(ATTACK_AT_S, SETTLED_S) == 1.0
 
 
-def test_holding_data_alone_loses_what_newer_control_traffic_overtakes():
-    """The next hop refuses a directed frame whose replay counter is behind one
-    it has accepted, so data overtaken by the relay's own control traffic is
-    dropped on arrival: nothing the insider withheld. An open mesh has no replay
-    counter, and the same delay costs it nothing."""
+def test_holding_data_alone_loses_nothing_that_newer_control_traffic_overtakes():
+    """Data overtaken by the relay's own control traffic arrives behind a newer
+    replay counter. The next hop's replay window admits it, so the delay costs an
+    authenticated mesh no more than an open one (#127)."""
     sim, flow = chain(Insider.delaying(DELAY_MS))
-    assert 0.75 < flow.delivery_ratio(ATTACK_AT_S, SETTLED_S) < 0.95
+    assert flow.delivery_ratio(ATTACK_AT_S, SETTLED_S) == 1.0
+    assert sim.insider_delays("relay") > 0
     assert sim.insider_drops("relay") == 0
     open_sim, open_flow = chain(Insider.delaying(DELAY_MS), authenticated=False)
     assert open_sim.insider_delays("relay") > 0

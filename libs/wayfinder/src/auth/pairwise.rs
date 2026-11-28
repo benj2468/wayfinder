@@ -1055,25 +1055,105 @@ mod tests {
         );
     }
 
-    /// An out-of-order (stale-counter) directed frame is rejected once a newer
-    /// counter has been accepted.
+    /// The first counter accepted from a neighbor is the floor: this node has no
+    /// record of what came before it, so nothing older is admitted.
     #[test]
-    fn directed_stale_counter_rejected() {
+    fn a_counter_below_the_first_accepted_is_refused() {
+        let (mut a, mut b) = peered();
+
+        let t1 = tag(&mut a, b"payload"); // counter 1
+        let t2 = tag(&mut a, b"payload"); // counter 2
+        assert!(b.verify_directed(mac(2), b"payload", &t2));
+        assert!(!b.verify_directed(mac(2), b"payload", &t1));
+    }
+
+    /// A frame overtaken by a newer one from the same neighbor is still
+    /// accepted, once. A replay of anything already accepted is not.
+    #[test]
+    fn a_directed_frame_overtaken_by_a_newer_one_is_accepted_once() {
+        let (mut a, mut b) = peered();
+
+        let first = tag(&mut a, b"first");
+        let held = tag(&mut a, b"held");
+        let newer = tag(&mut a, b"newer");
+        assert!(b.verify_directed(mac(2), b"first", &first));
+        assert!(b.verify_directed(mac(2), b"newer", &newer));
+
+        assert!(
+            b.verify_directed(mac(2), b"held", &held),
+            "a late frame that was never accepted is not a replay"
+        );
+        assert!(!b.verify_directed(mac(2), b"held", &held));
+        assert!(!b.verify_directed(mac(2), b"first", &first));
+        assert!(!b.verify_directed(mac(2), b"newer", &newer));
+    }
+
+    /// The window is 64 counters, the newest included: a frame 63 behind is
+    /// accepted and one 64 behind is not.
+    #[test]
+    fn a_directed_frame_behind_the_replay_window_is_refused() {
+        let (mut a, mut b) = peered();
+
+        let first = tag(&mut a, b"payload"); // counter 1
+        assert!(b.verify_directed(mac(2), b"payload", &first));
+        let outside = tag(&mut a, b"payload"); // counter 2
+        let inside = tag(&mut a, b"payload"); // counter 3
+        for _ in 4..66 {
+            let _ = tag(&mut a, b"elsewhere");
+        }
+        let newest = tag(&mut a, b"payload"); // counter 66
+        assert!(b.verify_directed(mac(2), b"payload", &newest));
+
+        assert!(b.verify_directed(mac(2), b"payload", &inside)); // 63 behind
+        assert!(!b.verify_directed(mac(2), b"payload", &outside)); // 64 behind
+    }
+
+    /// A late frame must still carry a valid tag, and a forgery naming its
+    /// counter does not use that counter up.
+    #[test]
+    fn a_forged_late_frame_is_refused_and_does_not_spend_the_counter() {
+        let (mut a, mut b) = peered();
+
+        let first = tag(&mut a, b"first");
+        let held = tag(&mut a, b"held");
+        let newer = tag(&mut a, b"newer");
+        assert!(b.verify_directed(mac(2), b"first", &first));
+        assert!(b.verify_directed(mac(2), b"newer", &newer));
+
+        assert!(!b.verify_directed(mac(2), b"tampered", &held));
+        assert!(b.verify_directed(mac(2), b"held", &held));
+    }
+
+    /// Fan-out frames share the counter sequence, so they get the same window.
+    #[test]
+    fn a_fanout_frame_overtaken_by_a_unicast_is_accepted_once() {
+        let (mut a, mut b) = peered();
+
+        let first = tag(&mut a, b"first");
+        let mut fanout = [0u8; FANOUT_TRAILER_LEN];
+        a.sign_fanout(b"group", &mut fanout).unwrap();
+        let newer = tag(&mut a, b"newer");
+        assert!(b.verify_directed(mac(2), b"first", &first));
+        assert!(b.verify_directed(mac(2), b"newer", &newer));
+
+        assert!(b.verify_fanout(mac(2), b"group", &fanout));
+        assert!(!b.verify_fanout(mac(2), b"group", &fanout));
+    }
+
+    /// Two members that hold each other's keys: `mac(2)` and `mac(3)`.
+    fn peered() -> (OgmAuth, OgmAuth) {
         let authority = Authority::from_seed(&[1; 32], 0xABCD);
         let mut a = member(&authority, 2, mac(2), 1000);
         let mut b = member(&authority, 3, mac(3), 1000);
         mutual_verify(&mut a, mac(2), &mut b, mac(3));
+        (a, b)
+    }
 
-        let frame = b"payload";
-        let mut t1 = [0u8; DIRECTED_TRAILER_LEN];
-        let mut t2 = [0u8; DIRECTED_TRAILER_LEN];
-        a.tag_directed(mac(3), frame, &mut t1).unwrap(); // counter 1
-        a.tag_directed(mac(3), frame, &mut t2).unwrap(); // counter 2
-        assert!(b.verify_directed(mac(2), frame, &t2)); // accept the newer one
-        assert!(
-            !b.verify_directed(mac(2), frame, &t1),
-            "an older counter is stale once a newer one is accepted"
-        );
+    /// The trailer `a` tags `frame` to `mac(3)` with, spending one counter.
+    fn tag(a: &mut OgmAuth, frame: &[u8]) -> [u8; DIRECTED_TRAILER_LEN] {
+        let mut trailer = [0u8; DIRECTED_TRAILER_LEN];
+        a.tag_directed(mac(3), frame, &mut trailer).unwrap();
+        trailer
     }
 
     /// Tagging for or verifying from a node we have not verified an OGM from is
