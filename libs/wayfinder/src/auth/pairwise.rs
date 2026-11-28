@@ -259,7 +259,7 @@ impl<
     /// A captured *unicast* has no such binding, which is why
     /// `wayfinder_driver_core`'s `required_proof` keeps every other directed
     /// sub-type — the challenge included, since its nonce proves nothing to its
-    /// receiver — on the full guard.
+    /// receiver — behind the replay window.
     ///
     /// The window is passed over because a restarted peer's new counter can fall
     /// inside it, and admitting that as merely late would leave the high-water
@@ -1135,6 +1135,27 @@ mod tests {
 
         assert!(b.verify_directed(mac(2), b"payload", &inside)); // 63 behind
         assert!(!b.verify_directed(mac(2), b"payload", &outside)); // 64 behind
+    }
+
+    /// A frame exactly one window width ahead of the newest accepted leaves
+    /// nothing of the old bitmap in range: it is spent, the one 63 behind it is
+    /// not, and the previous newest has fallen out.
+    #[test]
+    fn a_jump_of_a_whole_window_forgets_the_old_bitmap() {
+        let (mut a, mut b) = peered();
+
+        let first = tag(&mut a, b"payload"); // counter 1
+        assert!(b.verify_directed(mac(2), b"payload", &first));
+        let inside = tag(&mut a, b"payload"); // counter 2
+        for _ in 3..65 {
+            let _ = tag(&mut a, b"elsewhere");
+        }
+        let jump = tag(&mut a, b"payload"); // counter 65
+        assert!(b.verify_directed(mac(2), b"payload", &jump));
+
+        assert!(!b.verify_directed(mac(2), b"payload", &jump));
+        assert!(b.verify_directed(mac(2), b"payload", &inside)); // 63 behind
+        assert!(!b.verify_directed(mac(2), b"payload", &first)); // 64 behind
     }
 
     /// A late frame must still carry a valid tag, and a forgery naming its
