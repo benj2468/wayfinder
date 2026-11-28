@@ -153,6 +153,23 @@ sim.run(until_s=60)
 print(len(tap), "heard,", tap.missed, "missed")
 ```
 
+The same adversary can **transmit** from where it stands: pass it to `inject`
+or `flood` in place of a node name, with the `link` to transmit into. It is no
+node and needs no place in the topology. Each member receives it, or does not,
+through the link's channel from the adversary's position, so an attack has a
+range, a terrain shadow and, on a `Medium` link, airtime and collisions. It
+sends its own frames back to back, ignores the duty cycle and cannot hear
+while sending. It has the members' radio: no extra power or antenna gain yet.
+
+```python
+sim.flood(eve, lambda: forge.garbage(rng), link="a-b", rate_hz=50,
+          start_s=10.0, duration_s=5.0)
+sim.adversary_stats(eve).tx_frames
+```
+
+Range is a probability, not a line: near the edge most frames are lost, so
+send enough of them before concluding a position cannot reach a node.
+
 ### Red-teaming an authenticated mesh
 
 `sim/scenarios/red_team.py` stands up a real authenticated mesh — a mesh

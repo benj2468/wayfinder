@@ -1,4 +1,5 @@
-"""Passive observation of a link — the listening half of a red-team scenario.
+"""The outside attacker: where it is (`Adversary`) and what it hears
+(`Wiretap`). It transmits through `Simulation.inject` and `flood`.
 
 `Simulation.wiretap` attaches a `Wiretap` to a link and every frame that
 crosses it is recorded, exactly as it appeared on the medium. There is no
@@ -34,10 +35,11 @@ class Adversary:
     """An attacker with a place in the world. `name` identifies it within one
     `Simulation` and seeds its own random stream; `mobility` is where it is.
 
-    Its receiver is the link's own channel model evaluated from the
-    transmitter to its position, so range, terrain and the horizon apply to it
-    as to a mesh member. That also gives it the members' antenna: a
-    high-gain receiver is not modelled.
+    Its radio is the link's own channel model evaluated between it and the
+    other end, so range, terrain and the horizon apply to it as to a mesh
+    member, whether it is listening (`Simulation.wiretap(at=...)`) or
+    transmitting (`inject`, `flood`). That also gives it the members' radio: a
+    high-gain antenna or a stronger transmitter is not modelled.
     """
 
     name: str
