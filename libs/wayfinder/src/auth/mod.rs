@@ -879,6 +879,7 @@ mod paths;
 mod proof;
 mod renewal;
 mod revocation;
+mod revocation_list;
 
 pub use paths::Paths;
 pub use renewal::RENEWAL_POLL_INTERVAL;
