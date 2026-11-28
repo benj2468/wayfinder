@@ -1647,12 +1647,12 @@ def attack_directed_unicast_replay() -> Finding:
     """Capture one genuine tagged unicast (alice -> bob) and replay the exact
     bytes at bob.
 
-    The directed trailer carries an 8-byte monotonic per-neighbor counter, and
-    `verify_directed` accepts a frame only if its counter is strictly newer than
-    the last from that source. bob has already accepted the original, so its
-    counter for alice has advanced past it: a byte-identical replay must be
-    refused as stale. If bob delivered the replay a second time, the counter is
-    not actually gating replays.
+    The directed trailer carries an 8-byte monotonic counter, and
+    `verify_directed` accepts each counter from a source at most once (a
+    64-counter replay window, older ones refused outright). bob has already
+    accepted the original, so a byte-identical replay must be refused. If bob
+    delivered the replay a second time, the counter is not actually gating
+    replays.
 
     Measured by draining bob's local queue after the genuine delivery, then
     replaying, then checking `poll_local(bob)` is empty.
@@ -1685,7 +1685,7 @@ def attack_directed_unicast_replay() -> Finding:
         verdict = HELD
         detail = (
             f"genuine frame delivered once ({genuine!r}); 30 byte-identical "
-            "replays all refused by the monotonic pairwise counter"
+            "replays all refused by the pairwise replay window"
         )
     return Finding("Directed unicast replay (stale counter)", verdict, detail)
 
@@ -2083,11 +2083,10 @@ def attack_captured_challenge_replayed() -> Finding:
     reflected response were the tag, Eve could capture one challenge and pump
     bob for responses forever.
 
-    It is not the only thing: that trailer also carries a strictly-monotonic
-    per-sender counter, and `verify_directed`'s `accept_recv_counter` refuses a
-    counter that is not newer than the last accepted. Bob has already accepted
-    the original challenge's counter, so every verbatim replay is a stale
-    counter. Eve captures one genuine victim->bob challenge off a shared
+    It is not the only thing: that trailer also carries a per-sender counter,
+    and `verify_directed`'s replay window refuses one already accepted. Bob has
+    accepted the original challenge's counter, so every verbatim replay is a
+    spent counter. Eve captures one genuine victim->bob challenge off a shared
     segment and floods it back at bob; bob must emit no fresh response for it.
     Measured by counting bob's responses during the replay burst against the
     handful its own renewal cadence would produce anyway.

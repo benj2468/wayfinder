@@ -527,8 +527,9 @@ mod tests {
     }
 
     /// The recovery is deliberately **asymmetric** and it is easy to "tidy" the
-    /// asymmetry away. `NextHopChallenge` keeps the full replay guard, so a
-    /// rebooted node cannot challenge its way back in — the peer that stayed up
+    /// asymmetry away. `NextHopChallenge` stays behind the replay window and
+    /// never re-anchors it, so a rebooted node reusing spent counters cannot
+    /// challenge its way back in — the peer that stayed up
     /// has to challenge *it* first. This pins that direction: symmetrising the
     /// two sub-types would restore the replay-a-captured-challenge primitive
     /// and every other test here would stay green.

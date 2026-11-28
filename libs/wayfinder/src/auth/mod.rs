@@ -417,16 +417,73 @@ enum Cached {
 #[must_use]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CounterVerdict {
-    /// Strictly newer than the last accepted from this source, and recorded.
+    /// Not seen before from this source, admitted by the check asked for, and
+    /// recorded.
     Accepted,
-    /// At or behind the high-water this node holds for the source: a replay,
-    /// or a peer whose counter restarted. Which of the two it is cannot be told
-    /// from the counter alone — that is what the next-hop proof nonce decides.
+    /// Refused against what this node holds for the source: a replay, a frame
+    /// too late to judge, or a peer whose counter restarted. A replay and a
+    /// restart cannot be told apart from the counter alone — that is what the
+    /// next-hop proof nonce decides.
     Stale,
     /// No high-water is held for this source and none could be recorded:
     /// `recv_counters` is full. Says nothing about the counter itself, so it is
     /// never evidence of a restart.
     NoSlot,
+}
+
+/// How many counters, the newest included, a [`ReplayWindow`] can still judge:
+/// the width of its bitmap. A directed or fan-out frame this far behind the
+/// newest accepted from its sender, or further, is refused.
+///
+/// The distance is in the *sender's* single sequence (see `send_counter`), so
+/// frames it sends to other neighbors use it up too. 64 is the default RFC 4303
+/// §3.4.3 recommends and the one design 27 takes.
+const REPLAY_WINDOW: u64 = u64::BITS as u64;
+
+/// Which counters from one neighbor have been accepted: the newest, and a
+/// bitmap of the [`REPLAY_WINDOW`] ending at it (the RFC 4303 §3.4.3 window).
+#[derive(Debug, Clone, Copy)]
+struct ReplayWindow {
+    /// The newest counter accepted.
+    high: u64,
+    /// Bit `n` set: counter `high - n` is spent.
+    seen: u64,
+}
+
+impl ReplayWindow {
+    /// A window starting at `counter`, with it and everything older spent.
+    ///
+    /// Used for a neighbor's first frame and after a proven restart. In both,
+    /// this node has no record of what was accepted below `counter`, so it
+    /// admits none of it.
+    fn starting_at(counter: u64) -> Self {
+        Self {
+            high: counter,
+            seen: u64::MAX,
+        }
+    }
+
+    /// Spend `counter` if it is unspent and inside the window, or newer.
+    /// Returns whether it did.
+    fn accept(&mut self, counter: u64) -> bool {
+        if counter > self.high {
+            let ahead = counter - self.high;
+            self.seen = if ahead < REPLAY_WINDOW {
+                self.seen << ahead
+            } else {
+                0
+            };
+            self.seen |= 1;
+            self.high = counter;
+            return true;
+        }
+        let behind = self.high - counter;
+        if behind >= REPLAY_WINDOW || self.seen & (1 << behind) != 0 {
+            return false;
+        }
+        self.seen |= 1 << behind;
+        true
+    }
 }
 
 /// One verified neighbor's keys, learned from its authenticated OGM cert.
@@ -618,16 +675,15 @@ pub struct OgmAuth<
     /// one destination. A fan-out frame has none, and drawing its counter from
     /// any one recipient's space would hand the others a value below their own
     /// high-water mark, dropping a legitimate frame as a replay. One sequence
-    /// avoids that with no receiver change at all: `accept_recv_counter` keys
-    /// on `src` alone, and any subsequence of a strictly increasing sequence is
-    /// strictly increasing.
+    /// avoids that: the receiver keys on `src` alone, and any subsequence of a
+    /// strictly increasing sequence is strictly increasing.
     ///
     /// What it gives up is that a neighbour can infer this node's total
     /// directed-frame volume rather than only its own share — already visible
     /// to anyone on the medium.
     send_counter: u64,
-    /// Per-neighbor highest accepted incoming counter (monotonic replay guard).
-    recv_counters: HVec<(Mac, u64), MAX_NEIGHBOR_KEYS>,
+    /// Per-neighbor record of accepted incoming counters (the replay guard).
+    recv_counters: HVec<(Mac, ReplayWindow), MAX_NEIGHBOR_KEYS>,
     /// A verified revocation naming **this** node, held until the router
     /// drains it.
     ///

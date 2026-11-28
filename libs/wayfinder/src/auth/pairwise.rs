@@ -184,10 +184,10 @@ impl<
             tracing::trace!("auth: dropping fan-out frame with an invalid signature");
             return false;
         }
-        // The same monotonic guard the pairwise form uses, against the same
-        // per-source high-water mark — which is exactly why the send counter
-        // is one sequence rather than one per destination.
-        if self.accept_recv_counter(src, counter) != CounterVerdict::Accepted {
+        // The same replay window the pairwise form uses, against the same
+        // per-source record — which is exactly why the send counter is one
+        // sequence rather than one per destination.
+        if self.accept_recv_counter_windowed(src, counter) != CounterVerdict::Accepted {
             tracing::trace!("auth: dropping fan-out frame with a replayed/stale counter");
             return false;
         }
@@ -215,15 +215,17 @@ impl<
     }
 
     /// Verify a directed frame's `trailer` from neighbor `src`: check the
-    /// pairwise tag over `frame` and that the counter is strictly newer than the
-    /// last accepted from `src` (replay defense), updating it on success.
+    /// pairwise tag over `frame` and that the counter has not been accepted from
+    /// `src` before (replay defense), recording it on success. A frame
+    /// overtaken by newer ones is still accepted, once, while it is within the
+    /// last 64 counters (`REPLAY_WINDOW`).
     /// Returns `false` (drop) if we have no key for `src`, the trailer is
-    /// malformed, the tag is invalid, or the counter is a replay.
+    /// malformed, the tag is invalid, or the counter is a replay or too old.
     pub fn verify_directed(&mut self, src: Mac, frame: &[u8], trailer: &[u8]) -> bool {
         let Some(counter) = self.verify_directed_tag(src, frame, trailer) else {
             return false;
         };
-        match self.accept_recv_counter(src, counter) {
+        match self.accept_recv_counter_windowed(src, counter) {
             CounterVerdict::Accepted => true,
             CounterVerdict::Stale => {
                 tracing::trace!("auth: dropping directed frame with a replayed/stale counter");
@@ -244,7 +246,8 @@ impl<
     /// The tag is checked exactly as it is for any other directed frame — this
     /// is not a weaker verifier, and an outsider still cannot produce one. What
     /// it does not do is *refuse* a counter that is behind this node's
-    /// high-water for `src`. It notes it instead, as a
+    /// high-water for `src`, or apply the replay window to it. Any counter not
+    /// strictly newer is noted instead, as a
     /// `restart_candidate`, and leaves the verdict to
     /// [`verify_challenge_response`](Self::verify_challenge_response), which
     /// re-anchors the sequence only if the nonce checks out.
@@ -257,6 +260,10 @@ impl<
     /// `wayfinder_driver_core`'s `required_proof` keeps every other directed
     /// sub-type — the challenge included, since its nonce proves nothing to its
     /// receiver — on the full guard.
+    ///
+    /// The window is passed over because a restarted peer's new counter can fall
+    /// inside it, and admitting that as merely late would leave the high-water
+    /// where the previous session put it.
     ///
     /// An **in-sequence** counter is still spent, exactly as
     /// [`verify_directed`](Self::verify_directed) would spend it. A settled
@@ -364,23 +371,43 @@ impl<
         Some(self.send_counter)
     }
 
-    /// Accept `counter` from `src` only if strictly newer than the last accepted
-    /// (monotonic replay guard), recording it on success.  The first frame from
-    /// a neighbor is accepted and recorded.
+    /// Accept `counter` from `src` only if strictly newer than every one
+    /// accepted before, recording it on success.  The first frame from a
+    /// neighbor is accepted and recorded.
+    ///
+    /// For the two frames that must not be taken late: a keep-alive, which only
+    /// says the sender was there *then*, and a next-hop proof response, where
+    /// "not newer" is how a restarted peer shows up.  Data frames take
+    /// [`accept_recv_counter_windowed`](Self::accept_recv_counter_windowed).
     ///
     /// Returns *which* of the two refusals applies, not just that one did — see
     /// [`CounterVerdict`]. Only [`Accepted`](CounterVerdict::Accepted) admits a
-    /// frame; a caller that treats the other two alike is free to, and
-    /// [`verify_directed`](Self::verify_directed) does.
+    /// frame.
     pub(super) fn accept_recv_counter(&mut self, src: Mac, counter: u64) -> CounterVerdict {
-        if let Some(e) = self.recv_counters.iter_mut().find(|(m, _)| *m == src) {
-            if counter <= e.1 {
-                return CounterVerdict::Stale;
-            }
-            e.1 = counter;
-            return CounterVerdict::Accepted;
+        if self
+            .recv_counters
+            .iter()
+            .any(|(m, w)| *m == src && counter <= w.high)
+        {
+            return CounterVerdict::Stale;
         }
-        if self.recv_counters.push((src, counter)).is_ok() {
+        self.accept_recv_counter_windowed(src, counter)
+    }
+
+    /// Accept `counter` from `src` if it has not been accepted before and is not
+    /// older than the replay window, recording it on success (see
+    /// [`ReplayWindow`]).  The first frame from a neighbor is accepted, and
+    /// nothing older than it is afterwards.
+    fn accept_recv_counter_windowed(&mut self, src: Mac, counter: u64) -> CounterVerdict {
+        if let Some((_, window)) = self.recv_counters.iter_mut().find(|(m, _)| *m == src) {
+            return if window.accept(counter) {
+                CounterVerdict::Accepted
+            } else {
+                CounterVerdict::Stale
+            };
+        }
+        let row = (src, ReplayWindow::starting_at(counter));
+        if self.recv_counters.push(row).is_ok() {
             CounterVerdict::Accepted
         } else {
             CounterVerdict::NoSlot
@@ -414,7 +441,8 @@ impl<
     /// forward or back.
     ///
     /// The deliberate opposite of [`accept_recv_counter`](Self::accept_recv_counter),
-    /// which only ever advances. Reachable from one place —
+    /// which never moves it back. The window restarts at `counter` with
+    /// everything at or below it spent ([`ReplayWindow::starting_at`]). Reachable from one place —
     /// [`verify_challenge_response`](Self::verify_challenge_response), after a
     /// peer has proved liveness against a fresh nonce — because moving a
     /// high-water backwards is exactly what an attacker replaying a captured
@@ -451,11 +479,12 @@ impl<
     /// why it is reported rather than handled.
     #[must_use]
     pub(super) fn anchor_recv_counter(&mut self, src: Mac, counter: u64) -> bool {
+        let window = ReplayWindow::starting_at(counter);
         if let Some(e) = self.recv_counters.iter_mut().find(|(m, _)| *m == src) {
-            e.1 = counter;
+            e.1 = window;
             return true;
         }
-        self.recv_counters.push((src, counter)).is_ok()
+        self.recv_counters.push((src, window)).is_ok()
     }
 
     /// Drop every cached neighbor whose certificate has expired.
