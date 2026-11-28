@@ -50,6 +50,13 @@ def _marker() -> bytes:
     return forge.link_frame(wf.PyMac.BROADCAST, _GHOST, b"marker" * 20)
 
 
+def _shout(sim: Simulation, source: Adversary, frame=_ghost_ogm) -> None:
+    """Send often enough that anyone who can hear at all does: delivery near
+    the edge of range is a low-odds draw."""
+    sim.flood(source, frame, link="a-b", rate_hz=100, start_s=1.0, duration_s=1.0)
+    sim.run(until_s=3.0)
+
+
 def _believers(sim: Simulation) -> list[str]:
     return [
         n
@@ -64,9 +71,7 @@ def _believers(sim: Simulation) -> list[str]:
 )
 def test_only_receivers_in_range_of_the_adversary_hear_it(x, heard_by):
     sim = _pair()
-    for seqno in range(1, 4):
-        sim.inject(_eve(x), _ghost_ogm(seqno), link="a-b", at_s=float(seqno))
-    sim.run(until_s=4.0)
+    _shout(sim, _eve(x))
 
     assert _believers(sim) == heard_by
 
@@ -84,8 +89,7 @@ def test_flood_accepts_an_adversary():
 def test_a_jammer_beside_a_receiver_blocks_the_adversary_there():
     sim = _pair()
     sim.add_jammer(Jammer("j", _at(101.0), power_dbm=20.0))
-    sim.inject(_eve(-10.0), _ghost_ogm(), link="a-b", at_s=1.0)
-    sim.run(until_s=2.0)
+    _shout(sim, _eve(-10.0))
 
     assert _believers(sim) == ["a"]
 
@@ -93,8 +97,7 @@ def test_a_jammer_beside_a_receiver_blocks_the_adversary_there():
 def test_a_cut_link_carries_nothing_from_the_adversary():
     sim = _pair()
     sim.fail_link("a-b", at_s=0.5)
-    sim.inject(_eve(50.0), _ghost_ogm(), link="a-b", at_s=1.0)
-    sim.run(until_s=2.0)
+    _shout(sim, _eve(50.0))
 
     assert _believers(sim) == []
 
@@ -103,8 +106,7 @@ def test_a_positioned_listener_hears_the_adversary_only_within_range():
     sim = _pair()
     near = sim.wiretap("a-b", at=_eve(0.0, 900.0, name="near"))
     far = sim.wiretap("a-b", at=_eve(0.0, -900.0, name="far"))
-    sim.inject(_eve(0.0, 1500.0), _marker(), link="a-b", at_s=1.0)
-    sim.run(until_s=2.0)
+    _shout(sim, _eve(0.0, 1500.0), _marker)
 
     assert near.containing(b"marker")
     assert not far.containing(b"marker")
@@ -242,3 +244,20 @@ def test_an_adversary_name_cannot_be_reused_for_another():
     sim.wiretap("a-b", at=_eve(0.0))
     with pytest.raises(ValueError, match="eve"):
         sim.inject(_eve(10.0), _marker(), link="a-b")
+
+
+def test_frames_still_queued_when_the_link_is_cut_are_lost():
+    sim = _pair(medium=Medium(FixedRate(bitrate_bps=10_000)), quiet=True)
+    eve = _eve(50.0)
+    for _ in range(3):
+        sim.inject(eve, _marker(), link="a-b", at_s=30.0)
+    sim.fail_link("a-b", at_s=30.01)
+    sim.run(until_s=31.0)
+
+    stats = sim.adversary_stats(eve)
+    assert (stats.tx_frames, stats.outage_losses) == (1, 2)
+
+
+def test_stats_are_only_for_an_adversary_the_simulation_knows():
+    with pytest.raises(KeyError):
+        _pair().adversary_stats(_eve(0.0))

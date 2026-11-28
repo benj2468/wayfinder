@@ -17,7 +17,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import math
-from collections import deque
+from collections import defaultdict, deque
 from collections.abc import Callable, Sequence
 from random import Random
 from typing import Any
@@ -63,10 +63,11 @@ grid — and with every node on the same grid, onto the same instants."""
 class _Reception:
     """One frame arriving at one receiver's radio over a contended medium."""
 
-    src: str
-    src_boot: int
-    """The transmitter's boot epoch when it keyed up: if it powers off before
-    the frame ends, the frame is cut off."""
+    cut_off: Callable[[], bool]
+    """Asked when the frame ends: whether the transmitter powered off during
+    it."""
+    rng: Random
+    """The stream the delivery draw comes from."""
     start_ms: float
     end_ms: float
     rssi_dbm: float
@@ -110,6 +111,10 @@ class _Radio:
     tx_intervals: list[tuple[float, float]] = dataclasses.field(default_factory=list)
     receptions: list[_Reception] = dataclasses.field(default_factory=list)
     rx_busy_until_ms: float = 0.0
+
+    def transmitted_during(self, start_ms: float, end_ms: float) -> bool:
+        """Whether it was transmitting at any point in the window."""
+        return any(s < end_ms and e > start_ms for s, e in self.tx_intervals)
 
 
 _HISTORY_MS = 60_000.0
@@ -189,6 +194,11 @@ class Simulation:
         self._taps: dict[str, list[Wiretap]] = {}
         self._listeners: dict[str, list[_Listener]] = {}
         self._adversaries: dict[str, Adversary] = {}
+        # A transmitting adversary's radio, stream and counters, the first two
+        # per `(adversary, link)` as a member's are.
+        self._adversary_radios: dict[tuple[str, str], _Radio] = {}
+        self._adversary_rngs: dict[tuple[str, str], Random] = {}
+        self._adversary_stats: defaultdict[str, RadioStats] = defaultdict(RadioStats)
         node_by_name = {n.name: n for n in node_list}
 
         # Assign each node's interface indices and per-interface trickle
@@ -557,9 +567,7 @@ class Simulation:
         model rather than broken it — authenticity and segregation are what
         the mesh provides, and confidentiality is left to the layer above.
         """
-        target = next((each for each in self._links if each.name == link), None)
-        if target is None:
-            raise KeyError(f"no link named {link!r}")
+        target = self._link_named(link)
         tap = Wiretap(link=link, at=at)
         if at is None:
             self._taps.setdefault(link, []).append(tap)
@@ -568,17 +576,44 @@ class Simulation:
         if wired:
             raise ValueError(f"link {link!r} is a wire: nothing to overhear")
         listeners = self._listeners.setdefault(link, [])
-        if self._adversaries.setdefault(at.name, at) != at or any(
-            each.tap.at == at for each in listeners
-        ):
-            raise ValueError(f"adversary {at.name!r} is already in use")
+        self._claim_adversary(at)
+        if any(each.tap.at == at for each in listeners):
+            raise ValueError(f"adversary {at.name!r} already taps {link!r}")
         rng = Random(f"{self._seed}:listener:{at.name}:{link}")
         listeners.append(_Listener(tap, at.mobility, rng))
         return tap
 
+    def _claim_adversary(self, adversary: Adversary) -> None:
+        """A name identifies one adversary: it seeds that one's streams."""
+        if self._adversaries.setdefault(adversary.name, adversary) != adversary:
+            raise ValueError(f"adversary name {adversary.name!r} is already in use")
+
+    def _check_source(self, src: str | Adversary, link: str | None) -> None:
+        """Refuse a source that cannot transmit on `link`."""
+        if isinstance(src, Adversary):
+            if link is None:
+                raise ValueError("an adversary must name the link it transmits on")
+            wired = isinstance(self._link_named(link).channel, PerfectWire)
+            if wired:
+                raise ValueError(f"link {link!r} is a wire: nothing to transmit into")
+            self._claim_adversary(src)
+            return
+        if src not in self._states:
+            raise KeyError(src)
+        if link is not None and not any(
+            existing.name == link for existing in self._states[src].interfaces.values()
+        ):
+            raise KeyError(f"node {src!r} has no link named {link!r}")
+
+    def _link_named(self, name: str) -> Link:
+        for link in self._links:
+            if link.name == name:
+                return link
+        raise KeyError(f"no link named {name!r}")
+
     def inject(
         self,
-        src: str,
+        src: str | Adversary,
         frame: bytes,
         *,
         at_s: float = 0.0,
@@ -596,18 +631,22 @@ class Simulation:
 
         `link` names which of `src`'s links to transmit on, defaulting to all
         of them — a node with several radios shouting on every one.
+
+        `src` may instead be an `Adversary`, which is no node and belongs to no
+        link: the frame leaves from its position into `link`, which it must
+        name, and every member is judged by the link's channel from there, with
+        its jammers. It transmits with the members' radio: no extra power or
+        antenna gain. On a `Medium` link the frame takes its airtime and
+        collides like any other; the adversary sends its own back to back,
+        ignores the duty cycle, and cannot listen meanwhile. Its draws are its
+        own. A wired link raises `ValueError`.
         """
-        if src not in self._states:
-            raise KeyError(src)
-        if link is not None and not any(
-            existing.name == link for existing in self._states[src].interfaces.values()
-        ):
-            raise KeyError(f"node {src!r} has no link named {link!r}")
+        self._check_source(src, link)
         self.env.process(self._inject_proc(src, frame, at_s, link))
 
     def flood(
         self,
-        src: str,
+        src: str | Adversary,
         frame: Callable[[], bytes],
         *,
         rate_hz: float,
@@ -617,6 +656,7 @@ class Simulation:
     ) -> None:
         """Blast `frame()` from `src` at `rate_hz` for `duration_s`, starting
         at `start_s` — a sustained storm rather than a single injected frame.
+        `src` and `link` are as for `inject`.
 
         `frame` is called per transmission rather than taken as fixed bytes,
         so a flood can vary its sequence numbers (or its claimed identity) the
@@ -630,6 +670,7 @@ class Simulation:
         """
         if rate_hz <= 0:
             raise ValueError("rate_hz must be positive")
+        self._check_source(src, link)
         self.env.process(
             self._flood_proc(src, frame, rate_hz, start_s, duration_s, link)
         )
@@ -764,6 +805,15 @@ class Simulation:
         airtime, frames, and every way a reception was lost (`jammed` counts
         on any link). A snapshot: subtract two for what happened between."""
         return dataclasses.replace(self._radio_stats[node])
+
+    def adversary_stats(self, adversary: Adversary) -> RadioStats:
+        """What `adversary` has transmitted, over every link: `tx_frames`, and
+        on contended links `tx_airtime_s`, `queue_drops` and `outage_losses`
+        (frames queued on a link that was then cut). The receive counters stay
+        zero; what it hears is in its `Wiretap`s. A snapshot."""
+        if self._adversaries.get(adversary.name) != adversary:
+            raise KeyError(f"unknown adversary {adversary.name!r}")
+        return dataclasses.replace(self._adversary_stats[adversary.name])
 
     def energy_mj(self, node: str, model: EnergyModel) -> float:
         """Energy `node`'s radios have used so far under `model`, from its
@@ -1101,6 +1151,21 @@ class Simulation:
         if link.medium is not None:
             self._enqueue(link, src_name, src_iface, frame)
             return
+        tx_pos = self._states[src_name].node.mobility.position(self.env.now / 1000.0)
+        receivers = self._receivers_for(link, src_name)
+        self._air(link, frame, tx_pos, receivers, self._delivery_rng)
+
+    def _air(
+        self,
+        link: Link,
+        frame: bytes,
+        tx_pos: Vec3,
+        receivers: Sequence[str],
+        rng: Random,
+        sender: Adversary | None = None,
+    ) -> None:
+        """Send `frame` from `tx_pos` over an uncontended `link`. `sender` is
+        set when an adversary transmits, so it does not overhear itself."""
         t_s = self.env.now / 1000.0
         # Tap on transmit, not on delivery: a listener hears what went out
         # over the medium, including the frames a lossy channel then drops
@@ -1109,15 +1174,15 @@ class Simulation:
         # keep the key a `str` for the type checker.
         for tap in self._taps.get(link.name or "", ()):
             tap.capture(t_s, frame)
-        tx_pos = self._states[src_name].node.mobility.position(t_s)
         for listener in self._listeners.get(link.name or "", ()):
-            self._overhear(listener, link, tx_pos, frame, t_s)
-        for dst_name in self._receivers_for(link, src_name):
+            if sender is None or listener.tap.at != sender:
+                self._overhear(listener, link, tx_pos, frame, t_s)
+        for dst_name in receivers:
             dst_state = self._states[dst_name]
             if not dst_state.up:
                 continue
             rx_pos = dst_state.node.mobility.position(t_s)
-            sample = link.channel.evaluate(tx_pos, rx_pos, t_s, self._delivery_rng)
+            sample = link.channel.evaluate(tx_pos, rx_pos, t_s, rng)
             rssi = sample.metrics.rssi_dbm
             if self._jammers and rssi is not None:
                 jam_mw = self._jamming_mw(link, rx_pos, t_s, t_s)
@@ -1127,7 +1192,7 @@ class Simulation:
                 ):
                     self._radio_stats[dst_name].jammed += 1
                     continue
-            if self._delivery_rng.random() < sample.delivery_probability:
+            if rng.random() < sample.delivery_probability:
                 dst_iface = self._link_iface[id(link)][dst_name]
                 self.env.process(
                     self._deliver(
@@ -1161,18 +1226,17 @@ class Simulation:
         self,
         listener: _Listener,
         link: Link,
-        src: str,
+        cut_off: Callable[[], bool],
         sample: ChannelSample,
         frame: bytes,
         airtime_ms: float,
     ):
         """The contended-link form of `_overhear`, judged when the frame ends:
-        everything overlapping it at the listener interferes. A listener never
-        transmits, so half-duplex does not apply."""
+        everything overlapping it at the listener interferes, and a listener
+        that transmitted on this link meanwhile heard nothing."""
         assert link.medium is not None
         start_ms = self.env.now
         end_ms = start_ms + airtime_ms
-        boot = self._states[src].boot
         rssi = sample.metrics.rssi_dbm
         heard_dbm = 0.0 if rssi is None else float(rssi)
         mine = (start_ms, end_ms, heard_dbm)
@@ -1182,8 +1246,13 @@ class Simulation:
             ]
             listener.on_air.append(mine)
         yield self.env.timeout(airtime_ms)
-        if self._states[src].boot != boot:
+        if cut_off():
             listener.tap.missed += 1  # the transmitter powered off mid-frame
+            return
+        assert listener.tap.at is not None
+        own = self._adversary_radios.get((listener.tap.at.name, link.name or ""))
+        if own is not None and own.transmitted_during(start_ms, end_ms):
+            listener.tap.missed += 1
             return
         interference_mw = sum(
             10.0 ** (other[2] / 10.0)
@@ -1367,25 +1436,52 @@ class Simulation:
         half-duplex), let wiretaps hear it, and open a reception at every
         receiver the signal reaches."""
         now = self.env.now
-        end = now + airtime_ms
         tx_radio = self._radio(src, link)
         _prune(tx_radio, now)
-        tx_radio.tx_intervals.append((now, end))
+        tx_radio.tx_intervals.append((now, now + airtime_ms))
+        state = self._states[src]
+        boot = state.boot
+        self._air_contended(
+            link,
+            frame,
+            state.node.mobility.position(now / 1000.0),
+            self._receivers_for(link, src),
+            self._delivery_rng,
+            airtime_ms,
+            lambda: state.boot != boot,
+        )
+
+    def _air_contended(
+        self,
+        link: Link,
+        frame: bytes,
+        tx_pos: Vec3,
+        receivers: Sequence[str],
+        rng: Random,
+        airtime_ms: float,
+        cut_off: Callable[[], bool],
+        sender: Adversary | None = None,
+    ) -> None:
+        """Put `frame` on the air of a contended `link` from `tx_pos`; the
+        arguments are as for `_air`."""
+        now = self.env.now
+        end = now + airtime_ms
         t_s = now / 1000.0
         for tap in self._taps.get(link.name or "", ()):
             tap.capture(t_s, frame)
-        tx_pos = self._states[src].node.mobility.position(t_s)
         for listener in self._listeners.get(link.name or "", ()):
+            if sender is not None and listener.tap.at == sender:
+                continue
             sample = listener.sample(link.channel, tx_pos, t_s)
             self.env.process(
-                self._overhear_proc(listener, link, src, sample, frame, airtime_ms)
+                self._overhear_proc(listener, link, cut_off, sample, frame, airtime_ms)
             )
-        for dst in self._receivers_for(link, src):
+        for dst in receivers:
             dst_state = self._states[dst]
             if not dst_state.up:
                 continue
             sample = link.channel.evaluate(
-                tx_pos, dst_state.node.mobility.position(t_s), t_s, self._delivery_rng
+                tx_pos, dst_state.node.mobility.position(t_s), t_s, rng
             )
             rssi = sample.metrics.rssi_dbm
             if sample.delivery_probability == 0.0 and rssi is None:
@@ -1393,8 +1489,8 @@ class Simulation:
             rx_radio = self._radio(dst, link)
             _prune(rx_radio, now)
             reception = _Reception(
-                src=src,
-                src_boot=self._states[src].boot,
+                cut_off=cut_off,
+                rng=rng,
                 start_ms=now,
                 end_ms=end,
                 rssi_dbm=0.0 if rssi is None else float(rssi),
@@ -1421,10 +1517,10 @@ class Simulation:
         if not dst_state.up or dst_state.boot != rec.boot:
             stats.outage_losses += 1  # the receiver powered off mid-frame
             return
-        if self._states[rec.src].boot != rec.src_boot:
+        if rec.cut_off():
             stats.outage_losses += 1  # the transmitter powered off mid-frame
             return
-        if any(s < rec.end_ms and e > rec.start_ms for s, e in radio.tx_intervals):
+        if radio.transmitted_during(rec.start_ms, rec.end_ms):
             stats.half_duplex_losses += 1
             return
         overlap_mw = sum(
@@ -1452,7 +1548,7 @@ class Simulation:
                 else:
                     stats.collisions += 1
                 return
-        if self._delivery_rng.random() >= rec.delivery_probability:
+        if rec.rng.random() >= rec.delivery_probability:
             stats.noise_losses += 1
             return
         if rec.latency_ms > 0:
@@ -1464,24 +1560,85 @@ class Simulation:
         stats.rx_frames += 1
         self._push_rx(dst_state, rec.iface, rec.frame, rec.metrics)
 
-    def _inject_proc(self, src: str, frame: bytes, at_s: float, link: str | None):
+    def _inject_proc(
+        self, src: str | Adversary, frame: bytes, at_s: float, link: str | None
+    ):
         target_ms = at_s * 1000
         if target_ms > self.env.now:
             yield self.env.timeout(target_ms - self.env.now)
         self._inject_now(src, frame, link)
 
-    def _inject_now(self, src: str, frame: bytes, link: str | None) -> None:
+    def _inject_now(self, src: str | Adversary, frame: bytes, link: str | None) -> None:
         """Transmit `frame` on each of `src`'s links (or just `link`) right
         now, through the ordinary delivery path — so injected traffic is
         subject to the same channel model, and visible to the same wiretaps,
         as anything a router emitted."""
+        if isinstance(src, Adversary):
+            assert link is not None
+            self._adversary_send(src, self._link_named(link), frame)
+            return
         for iface, candidate in self._states[src].interfaces.items():
             if link is None or candidate.name == link:
                 self._schedule_delivery(candidate, src, iface, frame)
 
+    def _adversary_send(self, adversary: Adversary, link: Link, frame: bytes) -> None:
+        """Transmit `frame` from `adversary`'s position into `link`, or queue
+        it behind the one that radio is already sending."""
+        if link.name in self._down_links:
+            return
+        key = (adversary.name, link.name or "")
+        rng = self._adversary_rngs.get(key)
+        if rng is None:
+            seed = f"{self._seed}:transmit:{adversary.name}:{link.name}"
+            rng = self._adversary_rngs[key] = Random(seed)
+        stats = self._adversary_stats[adversary.name]
+        if link.medium is None:
+            stats.tx_frames += 1
+            tx_pos = adversary.mobility.position(self.env.now / 1000.0)
+            self._air(link, frame, tx_pos, link.endpoints, rng, adversary)
+            return
+        radio = self._adversary_radios.setdefault(key, _Radio())
+        if radio.sending and len(radio.queue) >= link.medium.queue_limit:
+            stats.queue_drops += 1
+            return
+        radio.queue.append((0, 0, frame))  # no router: no boot or interface
+        if not radio.sending:
+            radio.sending = True
+            self.env.process(self._adversary_radio_proc(adversary, link, radio, rng))
+
+    def _adversary_radio_proc(
+        self, adversary: Adversary, link: Link, radio: _Radio, rng: Random
+    ):
+        assert link.medium is not None
+        stats = self._adversary_stats[adversary.name]
+        while radio.queue:
+            if link.name in self._down_links:
+                stats.outage_losses += len(radio.queue)
+                radio.queue.clear()
+                break
+            _, _, frame = radio.queue.popleft()
+            airtime_ms = link.medium.phy.airtime_s(len(frame)) * 1000.0
+            now = self.env.now
+            _prune(radio, now)
+            radio.tx_intervals.append((now, now + airtime_ms))
+            self._air_contended(
+                link,
+                frame,
+                adversary.mobility.position(now / 1000.0),
+                link.endpoints,
+                rng,
+                airtime_ms,
+                lambda: False,
+                adversary,
+            )
+            stats.tx_frames += 1
+            stats.tx_airtime_s += airtime_ms / 1000.0
+            yield self.env.timeout(airtime_ms)
+        radio.sending = False
+
     def _flood_proc(
         self,
-        src: str,
+        src: str | Adversary,
         frame: Callable[[], bytes],
         rate_hz: float,
         start_s: float,
