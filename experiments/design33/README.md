@@ -10,6 +10,6 @@ It links `std`, so it builds for the host only.
 
 - `measure.py air`: `Node.tx_frames` / `tx_bytes` deltas summed over all nodes,
   divided by (nodes x seconds), from 60 s to the end of the run.
-- `measure.py fail`: `sim/scenarios/failover.py's `run_failover`, `recovered_s`.
+- `measure.py fail`: `sim/scenarios/failover.py`, function `run_failover`, `recovered_s`.
   A seed that raises `RuntimeError` is left out of the figures.
 - `chain.py`: the design 29 section 6 redundant and chain meshes.
