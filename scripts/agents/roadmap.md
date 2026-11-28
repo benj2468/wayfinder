@@ -140,8 +140,31 @@ ml-engineer's sim scenarios.
   `CentralRouter`'s RAM and flash go per capacity profile, measured, and
   which levers are left. A design doc, not code.
 
-## Later roles (not yet running)
+## Firmware (lane: firmware-engineer)
 
-| Role | Lane | Notes |
-|---|---|---|
-| Firmware engineer | `bins/wayfinder-*`, radio drivers | Board portability (shared driver crates, a `just new-board` scaffold, bring-up doc), fitting small parts (design 28), per-board benches; radio-timing changes need Ben's HIL run |
+There is no hardware on the agents' box (`rules.md`), so every item here ships
+with board-free evidence (cross-compile, clippy, `stack-budget`, ELF numbers),
+and with the HIL steps Ben should run when the real proof is on a board. #106
+(the nRF HardFault on management attach) is a HIL run, so it is Ben's, not
+this lane's work.
+
+- [ ] **F.1 A flash-layout gate** (design 31 §7, useful before it ships). Read
+  each Cortex-M board's `memory.x`, its `DURABLE_STORE_BASE` and its part's
+  flash size, and fail if the image region and the durable store overlap or
+  run past the part. Like `stack-budget`: a property decidable from the
+  layout, checked rather than remembered. Its `justfile` recipe and CI line
+  wait for Ben.
+- [ ] **F.2 `libs/wayfinder-fwupdate`** (design 31 §3.4), only once Ben
+  accepts the design (#151). The manifest, the `FirmwareSlot` trait and the
+  `Updater` state machine, test-first against an in-memory slot. No board
+  wiring in the same PR.
+- [ ] **F.3 Board halves of design 31**, one board per PR, in the doc's order
+  (DK, ESP32, dongle), after F.2. Each needs Ben's HIL run before merge.
+- [ ] **F.4 The WL55 footprint** (#75, #74): the levers design 28 measured,
+  one per PR, each quoting flash and statics before and after.
+- [ ] **F.5 `stack-budget` for the ESP32**: the Xtensa half of
+  `scripts/stack-budget.py`'s frame parser (root `CLAUDE.md` says why it is
+  absent). Needs the esp toolchain on the box. If it is missing, write the
+  design and stop.
+- [ ] **F.6 ESP32 mesh medium** (#65, #69, #70): design doc first. The board
+  routes over nothing today.

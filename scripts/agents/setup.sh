@@ -9,6 +9,7 @@ label() { gh label create "$1" -R "$REPO" --color "$2" --description "$3" --forc
 label agent::ml 00A6A6 "PR authored by the ml-engineer agent"
 label agent::security 8E44AD "PR authored by the security-engineer agent"
 label agent::routing 1D76DB "PR authored by the routing-engineer agent"
+label agent::firmware E67E22 "PR authored by the firmware-engineer agent"
 label agent::needs-review FBCA04 "Agent loop: waiting for the principal-engineer agent"
 label agent::changes-requested D93F0B "Agent loop: waiting for the authoring agent"
 label agent::approved 0E8A16 "Agent loop: principal agent satisfied; waiting for Ben"
@@ -28,4 +29,5 @@ Each run appends one comment: **Done / Next / Blocked**. Every agent reads all l
 log_issue ml-engineer "lane: sim/, ml/, proposed design docs"
 log_issue security-engineer "lane: wayfinder-auth, wayfinder-linksec, the router's auth/, red_team.py"
 log_issue routing-engineer "lane: the routing core: batman, wayfinder (less auth/), interfaces, wayfinder-test"
+log_issue firmware-engineer "lane: the board binaries, wayfinder-nrf, the embedded driver, radio drivers, HIL"
 log_issue principal-engineer "reviews every agent PR; daily sweep"
