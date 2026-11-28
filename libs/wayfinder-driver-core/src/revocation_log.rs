@@ -1,5 +1,234 @@
 //! [`RevocationLog`]: the stored copy of the router's revocation list
 //! (design 03 §3.1.2 to §3.1.4).
+//!
+//! The router owns the list and does no I/O. A shell owns one of these and
+//! calls [`RevocationLog::sync`] from its loop, so every shell follows the same
+//! order: offer the stored records back first, save only afterwards, and never
+//! save while the router has no auth state (an unenrolled or inert node has an
+//! empty list that says nothing about what is stored).
+//!
+//! The store is not trusted: every record is re-verified against the trust
+//! anchor when it is offered. Editing the medium cannot forge a revocation,
+//! though it can remove one.
+
+use core::time::Duration;
+
+use tracing::debug;
+use wayfinder::router_ops::OgmAuthOps;
+use wayfinder::router_ops::RouterOps;
+use wayfinder_auth::AuthError;
+use wayfinder_auth::decode_revocation_log;
+use wayfinder_auth::encode_revocation_log;
+use wayfinder_storage::Codec;
+use wayfinder_storage::DurableStore;
+use wayfinder_storage::LoadError;
+use wayfinder_storage::PersistError;
+use wayfinder_storage::Persisted;
+
+/// Saves that can be made back to back before the budget paces them.
+pub const SAVE_BURST: u8 = 8;
+
+/// How long it takes the budget to earn one more save: design 22's clock
+/// checkpoint cadence.
+pub const SAVE_REFILL: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// What one [`RevocationLog::sync`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevocationSync {
+    /// The router has no auth state, so nothing was offered or saved.
+    NoAuth,
+    /// The stored list already matches the router's.
+    Unchanged,
+    /// The router's list was written to the store.
+    Saved,
+    /// The lists may differ, but the save budget is empty. A later call writes
+    /// whatever the list is by then.
+    Deferred,
+}
+
+/// Why the stored list could not be loaded or saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevocationLogError<E> {
+    /// The store failed to read or write.
+    Store(E),
+    /// The stored blob does not decode. It is never read as a shorter list.
+    Corrupt(AuthError),
+    /// The list does not fit the buffer given to [`RevocationLog::load`].
+    /// Nothing was written.
+    Capacity,
+}
+
+/// An encoded list in a caller-supplied buffer, so that this crate needs no
+/// allocator and each node sizes the buffer for its own capacity profile.
+#[derive(Clone)]
+struct Blob<B> {
+    buf: B,
+    len: usize,
+}
+
+impl<B: AsRef<[u8]>> AsRef<[u8]> for Blob<B> {
+    fn as_ref(&self) -> &[u8] {
+        self.buf.as_ref().get(..self.len).unwrap_or_default()
+    }
+}
+
+/// The identity codec, apart from refusing a blob that does not decode. Holds
+/// a spare buffer for [`Codec::decode`] to copy into.
+struct BlobCodec<B>(B);
+
+impl<B: AsRef<[u8]> + AsMut<[u8]> + Clone> Codec<Blob<B>> for BlobCodec<B> {
+    type Error = AuthError;
+    type Encoded = Blob<B>;
+
+    fn encode(&self, value: &Blob<B>) -> Result<Blob<B>, AuthError> {
+        Ok(value.clone())
+    }
+
+    fn decode(&self, bytes: &[u8]) -> Result<Blob<B>, AuthError> {
+        decode_revocation_log(bytes)?;
+        let mut buf = self.0.clone();
+        buf.as_mut()
+            .get_mut(..bytes.len())
+            .ok_or(AuthError::Malformed)?
+            .copy_from_slice(bytes);
+        Ok(Blob {
+            buf,
+            len: bytes.len(),
+        })
+    }
+}
+
+/// The flash-wear budget: [`SAVE_BURST`] saves, one more every
+/// [`SAVE_REFILL`]. Without it, replayed records can churn a full list at one
+/// erase per frame.
+struct SaveBudget {
+    tokens: u8,
+    refilled_at: Duration,
+}
+
+impl SaveBudget {
+    fn available(&mut self, now: Duration) -> bool {
+        while self.tokens < SAVE_BURST && now.saturating_sub(self.refilled_at) >= SAVE_REFILL {
+            self.tokens += 1;
+            self.refilled_at += SAVE_REFILL;
+        }
+        // A full budget banks no time towards the save after the next one.
+        if self.tokens == SAVE_BURST {
+            self.refilled_at = now;
+        }
+        self.tokens > 0
+    }
+
+    fn spend(&mut self) {
+        self.tokens = self.tokens.saturating_sub(1);
+    }
+}
+
+/// The router's revocation list as it is on the durable medium.
+///
+/// `S` is the store, `Option<_>` for a node that may have none. `B` is a buffer
+/// big enough for the node's whole list
+/// ([`revocation_log_len`](wayfinder_auth::revocation_log_len) of its
+/// capacity); a few copies of it are held, and one more made per save.
+pub struct RevocationLog<S, B> {
+    /// What is on the medium: a failed save rolls it back.
+    stored: Persisted<Blob<B>, S, BlobCodec<B>>,
+    /// The stored records have not been given to the router yet.
+    offer_due: bool,
+    /// The router's revocation generation that `stored` was last matched to.
+    saved_generation: Option<u32>,
+    budget: SaveBudget,
+}
+
+impl<S: DurableStore, B: AsRef<[u8]> + AsMut<[u8]> + Clone> RevocationLog<S, B> {
+    /// Read the stored list, before the first frame is handled. A store holding
+    /// nothing is an empty list.
+    ///
+    /// Fails with [`RevocationLogError::Store`] if the store cannot be read
+    /// (including a blob larger than `buf`), [`RevocationLogError::Corrupt`] if
+    /// the blob does not decode, and [`RevocationLogError::Capacity`] if `buf`
+    /// cannot hold even an empty list.
+    pub fn load(store: S, buf: B) -> Result<Self, RevocationLogError<S::Error>> {
+        let mut empty = Blob {
+            buf: buf.clone(),
+            len: 0,
+        };
+        empty.len =
+            encode_revocation_log([], empty.buf.as_mut()).ok_or(RevocationLogError::Capacity)?;
+        let mut read = buf.clone();
+        let stored =
+            Persisted::load(store, BlobCodec(buf), empty, read.as_mut()).map_err(|e| match e {
+                LoadError::Store(e) => RevocationLogError::Store(e),
+                LoadError::Decode(e) => RevocationLogError::Corrupt(e),
+            })?;
+        Ok(Self {
+            stored,
+            offer_due: true,
+            saved_generation: None,
+            budget: SaveBudget {
+                tokens: SAVE_BURST,
+                refilled_at: Duration::ZERO,
+            },
+        })
+    }
+
+    /// Bring the router and the medium into step. Call it before the first
+    /// frame, and again after anything that may have changed the list or
+    /// installed auth; it is cheap when nothing did.
+    ///
+    /// First it offers the stored records to the router, if the router has not
+    /// had them since it last gained auth state. Then it saves the router's list
+    /// if that has changed and the save budget allows. `now` is the shell's
+    /// monotonic clock.
+    ///
+    /// An error means the router's list is **not** durable. The router keeps
+    /// enforcing it, and a later call tries again within the budget. The caller
+    /// must surface the error to an operator.
+    pub fn sync<R: RouterOps>(
+        &mut self,
+        router: &mut R,
+        now: Duration,
+    ) -> Result<RevocationSync, RevocationLogError<S::Error>> {
+        self.offer_due |= router.take_revocation_restore_needed();
+        if self.offer_due && router.auth().is_some() {
+            // Validated by `load`, and only ever replaced by an encoding.
+            let records = decode_revocation_log(self.stored.get().as_ref()).unwrap_or_default();
+            let restored = router.restore_revocations(records, now);
+            debug!(restored, stored = records.len(), "restored revocations");
+            self.offer_due = false;
+        }
+        // Asked after the offer, which can leave the router without auth.
+        let Some(auth) = router.auth() else {
+            return Ok(RevocationSync::NoAuth);
+        };
+        let generation = auth.revocations_generation();
+        if self.saved_generation == Some(generation) {
+            return Ok(RevocationSync::Unchanged);
+        }
+        if !self.budget.available(now) {
+            return Ok(RevocationSync::Deferred);
+        }
+        let mut next = self.stored.get().clone();
+        let Some(len) = encode_revocation_log(auth.revocations(), next.buf.as_mut()) else {
+            // Spent so that the caller is not told on every call.
+            self.budget.spend();
+            return Err(RevocationLogError::Capacity);
+        };
+        next.len = len;
+        if next.as_ref() == self.stored.get().as_ref() {
+            self.saved_generation = Some(generation);
+            return Ok(RevocationSync::Unchanged);
+        }
+        self.budget.spend();
+        let ((), persisted) = self.stored.mutate(|stored| *stored = next);
+        persisted.map_err(|e| match e {
+            PersistError::Store(e) => RevocationLogError::Store(e),
+            PersistError::Encode(e) => RevocationLogError::Corrupt(e),
+        })?;
+        self.saved_generation = Some(generation);
+        Ok(RevocationSync::Saved)
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -66,6 +295,11 @@ mod tests {
             }
             medium.saves += 1;
             medium.blob = Some(data.to_vec());
+            Ok(())
+        }
+
+        fn erase(&mut self) -> Result<(), Self::Error> {
+            self.0.borrow_mut().blob = None;
             Ok(())
         }
     }

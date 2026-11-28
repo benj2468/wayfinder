@@ -37,6 +37,9 @@
 //! resolving egress, gating each link — is internal, deliberately: a shell that
 //! reached past these could apply half the policy.
 //!
+//! A shell that stores the revocation list also holds a [`RevocationLog`] and
+//! calls [`RevocationLog::sync`] from its loop.
+//!
 //! [`wayfinder-tick-driver`]: https://docs.rs/wayfinder-tick-driver
 //! [`wayfinder-driver`]: https://docs.rs/wayfinder-driver
 //! [`wayfinder-embedded-driver`]: https://docs.rs/wayfinder-embedded-driver
@@ -44,6 +47,12 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 mod revocation_log;
+
+pub use revocation_log::RevocationLog;
+pub use revocation_log::RevocationLogError;
+pub use revocation_log::RevocationSync;
+pub use revocation_log::SAVE_BURST;
+pub use revocation_log::SAVE_REFILL;
 
 use core::time::Duration;
 

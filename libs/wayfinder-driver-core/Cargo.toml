@@ -18,6 +18,10 @@ workspace = true
 wayfinder = { path = "../wayfinder", default-features = false }
 interfaces.workspace = true
 zerocopy.workspace = true
+# The stored revocation list (design 03 §3.1): its byte layout and the durable
+# store each shell writes it through. Both stay `no_std`.
+wayfinder-auth.workspace = true
+wayfinder-storage.workspace = true
 # Pinned directly (not workspace inheritance, which can't override
 # `default-features`) so tracing's `std` feature stays off for the `no_std`
 # build — the same reason `libs/wayfinder` pins it.

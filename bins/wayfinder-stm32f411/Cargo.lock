@@ -1383,6 +1383,8 @@ dependencies = [
  "tracing",
  "wayfinder",
  "wayfinder-alarm",
+ "wayfinder-auth",
+ "wayfinder-storage",
  "zerocopy",
 ]
 
