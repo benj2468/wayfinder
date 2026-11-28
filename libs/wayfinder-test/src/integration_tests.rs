@@ -703,8 +703,10 @@ fn test_revocation_floods_and_shuns_node() {
     enable_auth(harness.get_machine_mut("machine2"), &authority, 1);
     enable_auth(harness.get_machine_mut("machine3"), &authority, 2);
 
-    // Converge: every node learns the other two over signed OGMs.
+    // Converge: every node learns the other two over signed OGMs. Two rounds:
+    // a relay passes nothing on until it has proven a next hop (design 29).
     converge_at(&mut harness, Duration::from_secs(1));
+    converge_at(&mut harness, Duration::from_secs(2));
     for r in harness.machines.values() {
         assert_eq!(r.router().originator_count(), 2);
     }

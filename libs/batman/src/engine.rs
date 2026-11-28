@@ -1286,19 +1286,17 @@ impl<
             return RoutingAction::Consumed;
         };
 
-        // Rule 1b: drop an OGM this node forwarded, coming back.
+        // Rule 1b: drop an OGM from a neighbour whose route runs through us.
         //
-        // The sender stamped who *it* heard this copy from; naming us means it
-        // is repeating our own re-flood rather than offering a path. Learning
-        // from it would manufacture a path that does not exist — and selecting
-        // that path is a loop, since the sender forwards right back here.
+        // The sender stamped its own next hop toward `orig`; naming us means
+        // it is offering our path back to us. Learning from it would
+        // manufacture a path that does not exist — and selecting that path is a
+        // loop, since the sender forwards right back here.
         //
-        // It does not prove the sender's *route* to `orig` runs through us: a
-        // node re-floods only the first copy of each seqno it sees, so a
-        // neighbour that has a genuine independent path but happened to hear
-        // our copy first stamps us too, and is dropped with the phantoms. That
-        // is the accepted cost — it forgoes at most one seqno's worth of path
-        // evidence from that neighbour, and the next seqno re-tests it.
+        // A relay that has not upgraded stamps the neighbour it heard the copy
+        // from instead. That is not proof of its route, so a genuine
+        // independent path is sometimes dropped with the phantoms, until a
+        // later seqno re-tests it.
         //
         // Checked before the originator record is touched, so a laundered echo
         // cannot create a record, occupy one of the four `paths` slots, or
@@ -1595,17 +1593,37 @@ impl<
             // while TTL remains, so each (originator, seqno) is forwarded by this
             // node at most once.
             if is_new_seqno && ogm.ttl > 1 {
+                // The re-flood describes the path *this node* would forward
+                // on, which need not be the one this copy arrived on: its next
+                // hop to `orig`, by the same selection forwarding makes, and a
+                // TQ no better than that path ranks at. With no next hop there
+                // is no path to offer, and offering the copy's own let two
+                // nodes settle on each other (#120, design 29).
+                let Some((via, via_tq)) = self
+                    .originator_table
+                    .get(&orig_ident)
+                    .and_then(|record| self.select_path(now, record))
+                    .map(|p| (p.neighbor_ident, self.effective_tq(now, p)))
+                else {
+                    trace!(
+                        orig = ?orig_ident,
+                        relay = ?frame.src,
+                        "drop: no usable route to originator, OGM not re-flooded",
+                    );
+                    self.apply_topology_change(now);
+                    return RoutingAction::Consumed;
+                };
+
                 let mut outbound_ogm = ogm;
                 outbound_ogm.ttl -= 1;
-                outbound_ogm.tq = computed_tq;
+                outbound_ogm.tq = computed_tq.min(via_tq);
 
                 // Build the outgoing TVLV tail directly in the caller's
                 // scratchpad: every record the originator sent propagates
                 // unchanged, with only our `PrevSender` stamp rewritten onto
-                // it. Naming the neighbour we heard this from is what lets
-                // *that* neighbour recognise its own re-flood when we send it
-                // back (see Rule 1b) — the guard is useless unless every
-                // forwarder stamps.
+                // it. Naming our next hop is what lets *that* neighbour see
+                // our route runs through it and discard the copy (see Rule
+                // 1b) — the guard is useless unless every forwarder stamps.
                 //
                 // The tail is written before the header because the header
                 // carries its length, which is only known once the rewrite has
@@ -1641,7 +1659,7 @@ impl<
                     .payload
                     .get_mut(size..)
                     .filter(|out| out.len() >= out_tvlv_len)
-                    .and_then(|out| crate::wire::stamp_prev_sender(ogm_tail, out, frame.src))
+                    .and_then(|out| crate::wire::stamp_prev_sender(ogm_tail, out, via))
                     .and_then(|len| u16::try_from(len).ok());
 
                 if let Some(wire_len) = stamped {
@@ -4066,6 +4084,7 @@ mod tests {
     #[test]
     fn a_pinned_ogm_high_water_resynchronises_to_the_run_that_opened() {
         let mut engine = proving_engine();
+        engine.note_proven(core::time::Duration::ZERO, mac(3), 0);
 
         // Eve's captured OGM is the first sighting, so it seeds the high-water
         // — there is nothing yet to judge it against.
@@ -4086,6 +4105,7 @@ mod tests {
         // snaps back to the number the run opened at (1), and the frame that
         // tripped the deadline is then judged afresh against it.
         let deadline = 1 + crate::OGM_SEQNO_RESET_PROTECTION.as_secs();
+        engine.note_proven(core::time::Duration::from_secs(deadline), mac(2), 0);
         assert!(feed_reflooded(
             &mut engine,
             deadline,
@@ -4263,6 +4283,7 @@ mod tests {
     #[test]
     fn an_ogm_seqno_wrapping_past_u32_max_keeps_reflooding() {
         let mut engine = proving_engine();
+        engine.note_proven(core::time::Duration::ZERO, mac(2), 0);
         assert!(feed_reflooded(
             &mut engine,
             0,
@@ -4287,6 +4308,7 @@ mod tests {
     #[test]
     fn a_replayed_max_ogm_seqno_does_not_become_the_high_water() {
         let mut engine = proving_engine();
+        engine.note_proven(core::time::Duration::ZERO, mac(2), 0);
         feed(&mut engine, 0, &ogm_via(2, 2, 5, 255));
         feed(&mut engine, 1, &ogm_via(2, 3, u32::MAX, 255));
         assert_eq!(
@@ -4327,6 +4349,7 @@ mod tests {
 
         // The run opened on hq's first genuine OGM, at t=2.
         let deadline = 2 + crate::OGM_SEQNO_RESET_PROTECTION.as_secs();
+        engine.note_proven(core::time::Duration::from_secs(deadline), mac(2), 0);
         assert!(feed_reflooded(
             &mut engine,
             deadline,
@@ -4495,6 +4518,7 @@ mod tests {
     #[test]
     fn a_restarted_originator_is_reflooded_again_within_the_reset_protection() {
         let mut engine = proving_engine();
+        engine.note_proven(core::time::Duration::ZERO, mac(2), 0);
 
         // A long-lived originator, then a restart back to a low counter.
         assert!(feed_reflooded(&mut engine, 0, &ogm_via(2, 2, 9_000, 255)));
@@ -4509,6 +4533,7 @@ mod tests {
         );
 
         let deadline = 1 + crate::OGM_SEQNO_RESET_PROTECTION.as_secs();
+        engine.note_proven(core::time::Duration::from_secs(deadline), mac(2), 0);
         assert!(
             feed_reflooded(&mut engine, deadline, &ogm_via(2, 2, 2, 255)),
             "re-flooding must resume once the run has persisted"

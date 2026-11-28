@@ -86,8 +86,12 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    traffic does not take (#117).
 5. Folds the OGM's multicast TVLV into `mcast_members` (authoritative per
    originator, so dropped groups are pruned).
-6. Forwards the OGM with decremented TTL and updated prev_sender, preserving the
-   TVLV tail verbatim.
+6. Re-floods the first copy of each seqno with decremented TTL, preserving the
+   TVLV tail verbatim. The re-flood describes the path this node would forward
+   on, not the one the copy arrived on: `PrevSender` is `next_hop(orig)`, the TQ
+   is clamped to that path's, and with no next hop nothing is sent. Naming the
+   copy's sender looped two nodes across a one-way link (#120,
+   `docs/design/implemented/29-relay-advertises-its-own-path.md`).
 
 When authentication is enabled, the router's `OgmAuth::verify_ogm` runs *before*
 the engine sees an incoming OGM (rejecting unsigned/forged/foreign OGMs) and
