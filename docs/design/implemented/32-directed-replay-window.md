@@ -34,10 +34,12 @@ signature is checked first, so a forgery spends nothing.
 
 Before, a captured frame was dead once anything newer from its sender had been
 accepted. Now a frame that was **never delivered** (the attacker held it, or
-jammed the receiver and recorded it) can be delivered once, until 63 newer
-counters have passed it. A frame already accepted is still refused. Time is not
-bounded: on a quiet link 63 counters can take a long time, which was equally true
-of a held frame when nothing newer had been sent.
+jammed the receiver and recorded it) can be delivered once, until this node
+accepts a frame from that sender 64 or more counters newer. The distance is
+measured from the newest counter accepted *here*, not the newest the sender has
+issued. A frame already accepted is still refused. Time is not bounded: on a
+quiet link that can take a long time, which was equally true of a held frame
+when nothing newer had been accepted.
 
 ## Not covered
 
