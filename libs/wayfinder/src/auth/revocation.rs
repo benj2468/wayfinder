@@ -81,19 +81,14 @@ impl<
     /// value for two different lists across certificate installs, see
     /// [`CentralRouter::set_auth`](crate::CentralRouter::set_auth).
     pub fn revocations_generation(&self) -> u32 {
-        self.revocations_generation
-    }
-
-    /// Record that the enforcement set changed.
-    pub(super) fn note_revocations_changed(&mut self) {
-        self.revocations_generation = self.revocations_generation.wrapping_add(1);
+        self.revocations.generation()
     }
 
     /// Continue the count from `last`, the newest value any earlier state of
     /// this router held. Always a step past it, since the list this state
     /// holds need not be the one counted there.
     pub(crate) fn advance_revocations_generation_past(&mut self, last: u32) {
-        self.revocations_generation = last.wrapping_add(1);
+        self.revocations.advance_generation_past(last);
     }
 
     /// Take back a record this node stored before a restart. It is verified
@@ -203,60 +198,30 @@ impl<
         // The later instant wins because it cancels a superset: every
         // certificate the earlier record reached was issued no later than it,
         // and so was issued before this one too.
-        if let Some(slot) = self
-            .revocations
-            .iter_mut()
-            .find(|r| r.record.node_mac == mac.0)
-        {
-            if record.not_before.get() <= slot.record.not_before.get() {
-                // Genuinely redundant — the same record, or one already
-                // superseded.  Do not re-arm the flood budget, or two nodes
-                // could keep re-flooding each other's records forever.
-                tracing::trace!("auth: dropping a revocation that is already known");
-                return false;
-            }
-            // A strictly later instant supersedes the stored record in place,
-            // re-arming the flood budget so the mesh learns of it.  That cannot
-            // loop: `not_before` only ever increases here, so each re-flood is
-            // driven by a record no peer has seen.
-            if arrival {
+        let held = self.revocations.get(mac).map(|r| r.not_before.get());
+        if held.is_some_and(|held| record.not_before.get() <= held) {
+            // Genuinely redundant — the same record, or one already
+            // superseded.  Do not re-arm the flood budget, or two nodes
+            // could keep re-flooding each other's records forever.
+            tracing::trace!("auth: dropping a revocation that is already known");
+            return false;
+        }
+        // A strictly later instant supersedes the stored record in place,
+        // re-arming the flood budget so the mesh learns of it.  That cannot
+        // loop: `not_before` only ever increases here, so each re-flood is
+        // driven by a record no peer has seen.
+        if arrival {
+            if held.is_some() {
                 tracing::info!(
                     ?record,
                     "auth: superseding a revocation with a later instant"
                 );
-            }
-            slot.record = *record;
-            slot.floods_left = floods_left;
-            self.note_revocations_changed();
-            self.evict_neighbor(mac);
-            self.trickle_reset_hint = true;
-            return true;
-        }
-        let known = KnownRevocation {
-            record: *record,
-            floods_left,
-        };
-        if arrival {
-            tracing::info!(?record, "auth: ingested new revocation");
-        }
-        if self.revocations.push(known).is_err() {
-            // Set full.  Prefer evicting an already-expired entry (passive expiry
-            // covers it); otherwise overwrite the most-quiescent live entry
-            // (lowest remaining flood budget).  The `min_by_key` orders expired
-            // (`not_after <= now` → `false`) before live, then by budget.  With
-            // `MAX_REVOKED` *simultaneously live* revocations this still drops a
-            // live one — a hard bound worth surfacing rather than hiding.
-            let now = self.wall.unix_or_zero();
-            tracing::debug!("auth: revocation set full; evicting an entry to admit a new purge");
-            if let Some(slot) = self
-                .revocations
-                .iter_mut()
-                .min_by_key(|r| (r.record.not_after.get() > now, r.floods_left))
-            {
-                *slot = known;
+            } else {
+                tracing::info!(?record, "auth: ingested new revocation");
             }
         }
-        self.note_revocations_changed();
+        self.revocations
+            .upsert(*record, floods_left, self.wall.unix_or_zero());
         self.evict_neighbor(mac);
         // A new purge: ask the router to accelerate OGM emission so it floods
         // promptly (set last, so only a genuinely new record triggers it).
@@ -279,8 +244,8 @@ impl<
     pub(crate) fn adopt_revocations(&mut self, prev: &Self) {
         // A purge `prev` had not yet been drained of is still owed its reset.
         self.trickle_reset_hint |= prev.trickle_reset_hint;
-        for known in &prev.revocations {
-            self.ingest_quietly(&known.record, known.floods_left);
+        for (record, floods_left) in prev.revocations.entries() {
+            self.ingest_quietly(record, floods_left);
         }
         if let Some(record) = prev.self_revocation.as_ref() {
             // A self-revocation is never flooded, so it has no budget.
@@ -311,8 +276,8 @@ impl<
         // once on ingest, which looks like it worked, then re-admitted them on
         // their next OGM. Design 20 §5.1 promises the opposite.
         self.revocations
-            .iter()
-            .any(|r| r.record.cancels_under(cert, self.wall))
+            .records()
+            .any(|r| r.cancels_under(cert, self.wall))
     }
 
     /// The revocation records this node currently holds.
@@ -323,7 +288,7 @@ impl<
     /// named. A MAC alone can no longer answer that question, since a
     /// certificate issued after the revocation survives it.
     pub fn revocations(&self) -> impl Iterator<Item = &RevocationRecord> + '_ {
-        self.revocations.iter().map(|r| &r.record)
+        self.revocations.records()
     }
 
     /// The MACs this node currently holds revocations for (for the security
@@ -337,7 +302,7 @@ impl<
     /// with [`RevocationRecord::cancels`] to decide enforcement, or
     /// [`macs_to_purge`](Self::macs_to_purge) to decide teardown.
     pub fn revoked_macs(&self) -> impl Iterator<Item = Mac> + '_ {
-        self.revocations.iter().map(|r| Mac(r.record.node_mac))
+        self.revocations.records().map(|r| Mac(r.node_mac))
     }
 
     /// The MACs whose routing state a landing revocation should tear down.
@@ -356,8 +321,8 @@ impl<
     /// freshly-revoked case.
     pub fn macs_to_purge(&self) -> impl Iterator<Item = Mac> + '_ {
         self.revocations
-            .iter()
-            .map(|r| Mac(r.record.node_mac))
+            .records()
+            .map(|r| Mac(r.node_mac))
             .filter(|mac| self.is_shunned(*mac))
     }
 
@@ -372,13 +337,13 @@ impl<
     /// the record is still held and still listed, but it no longer bites.
     pub fn is_shunned(&self, mac: Mac) -> bool {
         self.revocations
-            .iter()
-            .filter(|r| r.record.node_mac == mac.0)
+            .records()
+            .filter(|r| r.node_mac == mac.0)
             .any(|r| {
                 self.neighbors
                     .iter()
                     .find(|n| n.cert.mac == mac)
-                    .is_none_or(|n| r.record.cancels_under(&n.cert, self.wall))
+                    .is_none_or(|n| r.cancels_under(&n.cert, self.wall))
             })
     }
 
@@ -392,10 +357,7 @@ impl<
     /// [`set_time`](Self::set_time) drops the record, and the node stops being
     /// reported as revoked at all.
     pub fn revocation_not_after(&self, mac: Mac) -> Option<u64> {
-        self.revocations
-            .iter()
-            .find(|r| r.record.node_mac == mac.0)
-            .map(|r| r.record.not_after.get())
+        self.revocations.get(mac).map(|r| r.not_after.get())
     }
 
     /// Parse and ingest every [`TvlvType::Revoke`] record in an OGM `tail`.

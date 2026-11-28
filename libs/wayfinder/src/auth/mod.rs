@@ -57,6 +57,7 @@
 //! the *inner* `dest`.  The rule is applied identically on ingress and egress
 //! so the two halves cannot drift apart.
 
+use self::revocation_list::RevocationList;
 use batman::wire::BatmanOgmPacket;
 use batman::wire::BatmanPacketType;
 use batman::wire::BatmanTvlvHdr;
@@ -531,18 +532,6 @@ pub enum OgmVerdict {
     },
 }
 
-/// One known revocation plus its remaining re-flood budget.  The signed record
-/// is retained so this node can both *enforce* the revocation (drop the named
-/// node's frames) and *re-advertise* it on its own OGMs until the budget is
-/// spent.
-#[derive(Debug, Clone, Copy)]
-struct KnownRevocation {
-    /// The mesh-root-signed record, verified before it was stored.
-    record: RevocationRecord,
-    /// Remaining OGM emissions that will carry this record; counts down to 0.
-    floods_left: u8,
-}
-
 /// Constructor for the default capacities.
 ///
 /// Kept in its own impl on the fully-defaulted type rather than on the generic
@@ -615,11 +604,7 @@ pub struct OgmAuth<
     /// flooded in an OGM tail.  Their originators' OGMs are dropped even while
     /// the cert has not yet expired, and each is re-advertised on this node's
     /// own OGMs while its flood budget lasts.
-    revocations: HVec<KnownRevocation, MAX_REVOKED>,
-    /// Bumped whenever the set of records in
-    /// [`revocations`](Self::revocations) changes. See
-    /// [`revocations_generation`](Self::revocations_generation).
-    revocations_generation: u32,
+    revocations: RevocationList<MAX_REVOKED>,
     /// Keys of neighbors whose OGMs have verified, for pairwise-key derivation
     /// and security observability.
     neighbors: HVec<NeighborKeys, MAX_NEIGHBOR_KEYS>,
@@ -903,8 +888,7 @@ impl<
             anchor,
             wall: Clocked::Unknown,
             now: Duration::ZERO,
-            revocations: HVec::new(),
-            revocations_generation: 0,
+            revocations: RevocationList::new(),
             neighbors: HVec::new(),
             sign_scratch: [0u8; SIGN_SCRATCH_LEN],
             send_counter: 0,
@@ -1011,16 +995,7 @@ impl<
         if !self.wall.judges_windows() {
             return;
         }
-        let now = self.wall.unix_or_zero();
-        let mut i = 0;
-        while i < self.revocations.len() {
-            if self.revocations[i].record.not_after.get() <= now {
-                self.revocations.swap_remove(i);
-                self.note_revocations_changed();
-            } else {
-                i += 1;
-            }
-        }
+        self.revocations.prune_expired(self.wall.unix_or_zero());
     }
 
     /// This node's own membership certificate.

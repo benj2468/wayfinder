@@ -1,4 +1,128 @@
 //! The revocation list and the count that says it changed.
+//!
+//! A shell saves the list when the count moves, so a change that left the count
+//! alone would be lost at the next restart. The storage is private to this
+//! module, and every operation that changes a record bumps the count itself.
+
+use heapless::Vec as HVec;
+use interfaces::frame::Mac;
+use wayfinder_auth::RevocationRecord;
+
+/// One known revocation plus its remaining re-flood budget.  The signed record
+/// is retained so this node can both *enforce* the revocation (drop the named
+/// node's frames) and *re-advertise* it on its own OGMs until the budget is
+/// spent.
+#[derive(Debug, Clone, Copy)]
+struct KnownRevocation {
+    /// The mesh-root-signed record, verified before it was stored.
+    record: RevocationRecord,
+    /// Remaining OGM emissions that will carry this record; counts down to 0.
+    floods_left: u8,
+}
+
+/// At most `N` verified revocations, one per MAC.
+///
+/// The records must be verified by the caller: this type stores what it is
+/// given.
+pub(super) struct RevocationList<const N: usize> {
+    /// The held records.
+    entries: HVec<KnownRevocation, N>,
+    /// Bumped whenever the set of records in `entries` changes.
+    generation: u32,
+}
+
+impl<const N: usize> RevocationList<N> {
+    /// An empty list.
+    pub(super) const fn new() -> Self {
+        Self {
+            entries: HVec::new(),
+            generation: 0,
+        }
+    }
+
+    /// The change count. Compare for equality only: it wraps.
+    pub(super) fn generation(&self) -> u32 {
+        self.generation
+    }
+
+    /// Continue the count from `last`, the newest value an earlier list handed
+    /// out, so no value is ever reused for a different list.
+    pub(super) fn advance_generation_past(&mut self, last: u32) {
+        self.generation = last.wrapping_add(1);
+    }
+
+    /// Every held record.
+    pub(super) fn records(&self) -> impl Iterator<Item = &RevocationRecord> + '_ {
+        self.entries.iter().map(|k| &k.record)
+    }
+
+    /// Every held record with its remaining flood budget.
+    pub(super) fn entries(&self) -> impl Iterator<Item = (&RevocationRecord, u8)> + '_ {
+        self.entries.iter().map(|k| (&k.record, k.floods_left))
+    }
+
+    /// The record held for `mac`.
+    pub(super) fn get(&self, mac: Mac) -> Option<&RevocationRecord> {
+        self.records().find(|r| r.node_mac == mac.0)
+    }
+
+    /// Every held record with its flood budget open to spending. The record
+    /// itself is shared, so this cannot change the set and leaves the count.
+    pub(super) fn flood_budgets(
+        &mut self,
+    ) -> impl Iterator<Item = (&RevocationRecord, &mut u8)> + '_ {
+        self.entries
+            .iter_mut()
+            .map(|k| (&k.record, &mut k.floods_left))
+    }
+
+    /// Store `record`, replacing the one held for the same MAC.
+    ///
+    /// A full list evicts an entry to make room: an expired one (`not_after`
+    /// at or before `now_unix`) if there is one, since passive expiry covers
+    /// it, and otherwise the live one with the least flood budget left. With
+    /// `N` *simultaneously live* revocations that drops a live one, a hard
+    /// bound worth surfacing rather than hiding.
+    pub(super) fn upsert(&mut self, record: RevocationRecord, floods_left: u8, now_unix: u64) {
+        let known = KnownRevocation {
+            record,
+            floods_left,
+        };
+        if let Some(slot) = self
+            .entries
+            .iter_mut()
+            .find(|k| k.record.node_mac == record.node_mac)
+        {
+            *slot = known;
+        } else if self.entries.push(known).is_err() {
+            tracing::debug!("auth: revocation set full; evicting an entry to admit a new purge");
+            // `min_by_key` orders expired (`false`) before live, then by budget.
+            let Some(slot) = self
+                .entries
+                .iter_mut()
+                .min_by_key(|k| (k.record.not_after.get() > now_unix, k.floods_left))
+            else {
+                return;
+            };
+            *slot = known;
+        }
+        self.note_changed();
+    }
+
+    /// Drop every record whose `not_after` is at or before `now_unix`.
+    pub(super) fn prune_expired(&mut self, now_unix: u64) {
+        let held = self.entries.len();
+        self.entries.retain(|k| k.record.not_after.get() > now_unix);
+        if self.entries.len() != held {
+            self.note_changed();
+        }
+    }
+
+    /// Record that the set of records changed.
+    fn note_changed(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+}
 
 #[cfg(test)]
 mod tests {
