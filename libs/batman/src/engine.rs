@@ -3815,6 +3815,77 @@ mod tests {
             .map(|r| r.last_seqno)
     }
 
+    /// What a re-flood claims about the path to its originator: the neighbour
+    /// it names in `PrevSender`, and its TQ. `None` if nothing was re-flooded.
+    fn reflood_claim(
+        engine: &mut BatmanEngine<4>,
+        now: u64,
+        frame: &[u8],
+    ) -> Option<(Option<Mac>, u8)> {
+        let mut tx = [0u8; 128];
+        let parsed = LinkFrame::ref_from_prefix(frame).unwrap().0;
+        let mut reply: LinkFrameDataMut<'_> = (&mut tx[..]).into();
+        engine.handle_rx(
+            core::time::Duration::from_secs(now),
+            parsed,
+            None,
+            &mut reply,
+            &mut (),
+        );
+        assert_originator_invariants(engine);
+        if reply.protocol == 0 {
+            return None;
+        }
+        let ogm = BatmanOgmPacket::ref_from_prefix(reply.payload).unwrap().0;
+        let size = core::mem::size_of::<BatmanOgmPacket>();
+        let tail = &reply.payload[size..size + u16::from_be(ogm.tvlv_len) as usize];
+        Some((crate::wire::prev_sender(tail), ogm.tq))
+    }
+
+    /// A re-flood describes the path this node would forward on, not the one
+    /// the copy arrived on (design 29, #120). Naming the unproven sender let
+    /// the proven next hop select this node back: a two-node loop.
+    #[test]
+    fn a_reflood_names_the_next_hop_rather_than_the_unproven_sender() {
+        let mut engine = proving_engine();
+        engine.note_proven(core::time::Duration::ZERO, mac(2), 0);
+        assert_eq!(
+            reflood_claim(&mut engine, 0, &ogm_via(3, 2, 1, 200)),
+            Some((Some(mac(2)), 190))
+        );
+
+        assert_eq!(
+            reflood_claim(&mut engine, 0, &ogm_via(3, 4, 2, 255)),
+            Some((Some(mac(2)), 190)),
+            "the better claim came from a neighbour this node will not use"
+        );
+    }
+
+    /// With no next hop to the originator there is no path to offer.
+    #[test]
+    fn an_originator_with_no_usable_next_hop_is_not_reflooded() {
+        let mut engine = proving_engine();
+        assert_eq!(reflood_claim(&mut engine, 0, &ogm_via(3, 2, 1, 255)), None);
+    }
+
+    /// A next hop past its keep-alive budget ranks at zero, and is advertised
+    /// as that rather than at the TQ it last reported.
+    #[test]
+    fn a_reflood_through_a_silent_next_hop_advertises_a_zero_tq() {
+        let secs = core::time::Duration::from_secs;
+        let mut engine = proving_engine();
+        feed(&mut engine, 0, &ogm_via(2, 2, 1, 255));
+        feed(&mut engine, 0, &keepalive_frame(2, 1));
+        feed(&mut engine, 1, &keepalive_frame(2, 1));
+        engine.note_proven(secs(10), mac(2), 0);
+        assert!(engine.keepalive_missed(secs(10), mac(2)));
+
+        assert_eq!(
+            reflood_claim(&mut engine, 10, &ogm_via(3, 2, 1, 255)),
+            Some((Some(mac(2)), 0))
+        );
+    }
+
     /// An engine on an authenticated mesh, where a next hop must prove itself.
     fn proving_engine() -> BatmanEngine<4> {
         let mut engine = BatmanEngine::<4>::new(mac(1));
