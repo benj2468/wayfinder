@@ -43,6 +43,8 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+mod revocation_log;
+
 use core::time::Duration;
 
 use heapless::Vec as HVec;
