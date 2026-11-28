@@ -134,11 +134,11 @@ impl<
         // keeps its budget for the next one.
         let revoke_record = TVLV_HDR + REVOKE_LEN;
         let mut attached = 0;
-        for kr in self.revocations.iter_mut() {
+        for (record, floods_left) in self.revocations.flood_budgets() {
             if attached >= MAX_REVOKE_PER_OGM {
                 break;
             }
-            if kr.floods_left == 0 {
+            if *floods_left == 0 {
                 continue;
             }
             if off + revoke_record > buf.len() {
@@ -150,9 +150,9 @@ impl<
             else {
                 break;
             };
-            off = Self::write_tvlv(buf, off, TvlvType::Revoke, kr.record.as_bytes());
+            off = Self::write_tvlv(buf, off, TvlvType::Revoke, record.as_bytes());
             tvlv_len = next_tvlv_len;
-            kr.floods_left -= 1;
+            *floods_left -= 1;
             attached += 1;
         }
 
