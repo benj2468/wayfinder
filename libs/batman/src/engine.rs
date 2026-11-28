@@ -626,13 +626,24 @@ impl<
         let seed_ms = self.seed_interval_ms();
         let before = self.originator_table.len();
 
+        // PROTOTYPE (not for commit).
+        extern crate std;
+        let rule = std::env::var("WF_PRUNE_RULE").unwrap_or_default();
+        let hops_before: std::vec::Vec<(Mac, Option<Mac>)> = self
+            .originator_table
+            .iter()
+            .map(|(m, r)| (*m, r.best_next_hop))
+            .collect();
         let mut pruned_path = false;
-        for record in self.originator_table.values_mut() {
+        let mut adj_lost = false;
+        for (orig, record) in self.originator_table.iter_mut() {
+            let direct_before = record.paths.iter().any(|p| p.neighbor_ident == *orig);
             let paths_before = record.paths.len();
             record
                 .paths
                 .retain(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms));
             pruned_path |= record.paths.len() != paths_before;
+            adj_lost |= direct_before && !record.paths.iter().any(|p| p.neighbor_ident == *orig);
         }
         self.recompute_all_best(now);
 
@@ -646,7 +657,32 @@ impl<
         let budget_ms = seed_ms.saturating_mul(crate::MAX_MISSED_OGMS);
         self.retain_evicted(|e| now_ms.elapsed_since(e.evicted_at) <= budget_ms);
 
-        if self.originator_table.len() != before || pruned_path {
+        let after = |m: &Mac| self.originator_table.get(m).and_then(|r| r.best_next_hop);
+        let route_lost = hops_before
+            .iter()
+            .any(|(m, h)| h.is_some() && after(m).is_none());
+        let hop_changed = hops_before
+            .iter()
+            .any(|(m, h)| h.is_some() && after(m) != *h);
+        let evicted = self.originator_table.len() != before;
+        let reset = match rule.as_str() {
+            "route" => evicted || route_lost,
+            "hop" => evicted || hop_changed,
+            "adj" => evicted || route_lost || adj_lost,
+            "never" => false,
+            _ => evicted || pruned_path,
+        };
+        if evicted || pruned_path {
+            std::eprintln!(
+                "WFPRUNE reset={} evicted={} lost={} adj={} hop={}",
+                reset as u8,
+                evicted as u8,
+                route_lost as u8,
+                adj_lost as u8,
+                hop_changed as u8
+            );
+        }
+        if reset {
             self.topology_changed = true;
         }
 
