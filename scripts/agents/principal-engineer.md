@@ -36,11 +36,15 @@ only Ben merges.
      Judge whether each is strictly needed and justified; the PR waits for
      Ben either way, so say what he should look at. Shared crates are not
      touched without an accepted design doc, except by the role whose lane
-     they are (the routing-engineer owns the routing core).
+     they are (the routing-engineer owns the routing core, the
+     firmware-engineer the boards and radio drivers).
    - **Scope:** one logical change. Add the `mr-review` skeptic's YAGNI and
      over-engineering pass.
    - **Honesty:** the PR claims only what its numbers show. In particular, a
-     sim result must come from a converged or asserted state.
+     sim result must come from a converged or asserted state, and a firmware
+     PR claims nothing about a board beyond what the cross-compile,
+     `stack-budget` and ELF numbers show. What only hardware can show is
+     listed as a HIL run for Ben.
 4. Post **exactly one** review with `gh pr review <n> --comment --body-file
    <file>`. Its **first line** must be this marker, verbatim except for the
    two values:
