@@ -1,7 +1,7 @@
 # Design: only a lost route resets Trickle on a purge
 
 **Status:** Proposed. Fixes #145. Not implemented; the measurements below come
-from a throwaway prototype that is not on any branch.
+from a prototype that is not for merge (§4, "Reproducing").
 
 **Scope:** when `BatmanEngine::purge_stale` (`libs/batman/src/engine.rs`)
 latches `topology_changed`, and the doc comments that describe it. No wire
@@ -39,13 +39,22 @@ These do **not** reset:
   and `libs/batman/CLAUDE.md` already says a changed next hop toward another
   originator is not an inconsistency.
 
-Implementation: before the `retain`, note which originators have a selected
-next hop; after `recompute_all_best` and the eviction, check whether any of
-them has none. It can be one `bool` per record computed in two passes, or a
-check inside `recompute_all_best` that reports a `Some` to `None` transition.
-Either way it adds no table, and no allocation. The doc comment on
-`purge_stale`, and the module doc of `trickle.rs` (which still lists "a changed
-next hop" as a reason to reset), are corrected in the same change.
+Implementation: `refresh_selection` reports whether it took `best_next_hop`
+from `Some` to `None`, `recompute_all_best` reports whether any record did, and
+`purge_stale` latches on that or on an eviction. Its other callers ignore the
+result.
+
+This is chosen over comparing a snapshot taken before the `retain` with the
+state after it. `refresh_selection` is the only writer of `best_next_hop`, so it
+sees the transition where it happens, with no second pass and no per-originator
+state to hold between two passes (a field in the record, or up to
+`MAX_ORIGINATORS` entries on the stack). The prototype of §4 compares snapshots;
+the two give the same reset decision, because a record that is evicted resets by
+case 1 anyway.
+
+The doc comment on `purge_stale`, and the module doc of `trickle.rs` (which
+still lists "a changed next hop" as a reason to reset), are corrected in the
+same change.
 
 ## 3. Goals and non-goals
 
@@ -53,7 +62,8 @@ next hop" as a reason to reset), are corrected in the same change.
   airtime design 29 added is recovered.
 - **Non-goal:** faster failover. §4 shows the extra resets shorten some
   outages. Keeping them for that would be an unstated, untuned beacon-rate
-  increase; an operator who wants faster ageing has `i_max` and keep-alives.
+  increase. The settings for faster ageing are `i_max` and keep-alives, though
+  keep-alives only help when sent much more often than by default (§4).
 - **Non-goal:** resets from other sources (`handle_ogm`, local group changes).
 
 ## 4. Measurements
@@ -62,6 +72,24 @@ The prototype is today's `purge_stale` with the reset condition selected by an
 environment variable. **any** is today's rule, **route** is §2, **never** (a
 control) never resets from a purge. Bases: `main` at `a63aa3ba`, and #154's
 head `1b5b5505` (design 29 implemented).
+
+### Reproducing
+
+The prototype and scripts are on two branches that are not for merge. Each is
+one of the bases above plus `experiments/design33/`:
+
+| base | branch | commit |
+|---|---|---|
+| `main` | `agent/routing/purge-reset-prototype` | `982dd059` |
+| #154 | `agent/routing/purge-reset-prototype-154` | `54c1cc3e` |
+
+Check one out and run `experiments/design33/run.sh 60` (`main`) or
+`experiments/design33/run.sh 30` (#154). The argument is the number of
+`failover.py` seeds. The script rebuilds the sim extension, then runs every
+rule: `measure.py air` (airtime), `chain.py` (the upstream-loss meshes) and
+`measure.py fail` (relay loss). Bytes/s is the change in `Node.tx_bytes` from
+60 s to the end of the run, summed over all nodes and divided by nodes times
+seconds; frames/s is the same over `Node.tx_frames`.
 
 ### Steady-state airtime
 
@@ -111,15 +139,27 @@ of those has no figure in some rows).
 | mesh | `main` any | `main` route | #154 any | #154 route |
 |---|---|---|---|---|
 | open | 5.50 / 7.70 / 9.40 | 6.18 / 8.30 / 8.50 | 5.33 / 6.25 / 9.20 | 6.69 / 8.30 / 8.50 |
+| open, `keepalive_ms=5000` | 5.55 / 7.60 / 8.70 | 5.46 / 6.70 / 8.40 | 5.00 / 5.70 / 8.90 | 5.06 / 5.70 / 8.40 |
 | open, `keepalive_ms=250` | 0.56 / 0.60 / 1.30 | 0.55 / 0.60 / 0.60 | 0.51 / 0.50 / 0.70 | 0.53 / 0.60 / 0.60 |
 | auth | 3.17 / 4.50 / 5.30 | 3.27 / 4.50 / 5.30 | 3.42 / 5.00 / 5.20 | 3.70 / 5.00 / 5.20 |
+| auth, `keepalive_ms=5000` | 3.69 / 5.00 / 5.40 | 3.46 / 5.00 / 5.40 | 3.76 / 5.00 / 5.30 | 3.55 / 4.85 / 7.00 |
 | auth, `keepalive_ms=250` | 0.56 / 0.55 / 0.80 | 0.57 / 0.60 / 0.90 | 0.51 / 0.50 / 0.70 | 0.51 / 0.50 / 0.60 |
 
-**Without keep-alives, open-mesh failover is slower on average:** by 0.7 s on
-`main` and 1.4 s on #154. More runs land in the slow (about 8 s) mode; the
-worst case is no higher. With keep-alives there is no clear difference, and
-authenticated meshes move by 0.3 s or less in the mean. Why the extra resets
-help has not been traced.
+Keep-alives are opt-in per link (`tx_keepalive`) and off by default. Their
+default cadence, once enabled, is 5 s (`DEFAULT_KEEPALIVE_INTERVAL`).
+
+- **Default configuration (no keep-alives): open-mesh failover is slower.** The
+  mean rises by 0.7 s on `main` and 1.4 s on #154, and the median by 0.6 s and
+  2.05 s. More runs land in the slow (about 8 s) mode; the worst case is no
+  higher. Authenticated meshes move by 0.3 s or less in the mean. Why the extra
+  resets help has not been traced.
+- **`keepalive_ms=5000` (the default cadence):** the two rules are within 0.25 s
+  of each other in the mean, in either direction. The worst case of one #154
+  authenticated run set is higher under **route** (7.0 s against 5.3 s).
+  Recovery still takes seconds: this cadence does not buy fast failover.
+- **`keepalive_ms=250`:** about 0.5 s under either rule. This is 20 times the
+  default cadence. Neither its airtime cost nor that of 5000 was measured here;
+  the airtime table above is without keep-alives.
 
 The cost here and the largest saving above are on different grids: this one is
 3x4, where the saving is about 2.5%. Failover was not measured on 7x7.
@@ -188,6 +228,10 @@ For the implementing PR:
 - The §4 redundant mesh and `failover.py` means within 10% of the **route**
   figures on the same seeds.
 
+Both are measured with the §4 harness: apply the implementation to the branch
+for its base, drop the prototype's `engine.rs` change, and run the scripts (they
+ignore `WF_PRUNE_RULE` then, so one rule's pass is enough).
+
 The change touches only `purge_stale`, so it does not need #154 merged first.
 If it lands before #154, #154 never pays the extra airtime.
 
@@ -196,15 +240,22 @@ If it lands before #154, #154 never pays the extra airtime.
 Which do you want?
 
 - **A. Accept §2 (recommended).** 12-13% fewer bytes on #154's 49-node grids
-  (2.5% on 12 nodes), at the cost of the slower failover in §4: up to 1.4 s in
-  the mean on an open 3x4 grid without keep-alives, and 0.9 s in the median on
-  the redundant mesh. The recommendation rests on airtime being paid by every
-  node all the time and growing with mesh size, while keep-alives already buy
-  fast failover (about 0.5 s) under either rule.
+  (2.5% on 12 nodes). On a default configuration, which sends no keep-alives,
+  the price is slower failover: on an open 3x4 grid up to 1.4 s in the mean and
+  2.05 s in the median (#154; 0.7 s and 0.6 s on `main`), at most 0.3 s in the
+  mean on an authenticated one, and 0.9 s in the median on the redundant mesh.
+  The recommendation rests on three things. The airtime is paid by every node
+  all the time and grows with mesh size, while the cost is paid only when a
+  relay is lost. The slow (about 8 s) outcome already happens under today's
+  rule: **route** makes it more frequent but does not raise the worst case in
+  any default-configuration row. And a reset triggered by an unrelated prune is
+  not something an operator can predict or tune. An operator who needs fast
+  failover needs keep-alives far faster than the 5 s default (250 ms gave about
+  0.5 s); enabling them at the default is not enough.
 - **B. Keep today's resets.** Close #145 and write into
   `libs/batman/CLAUDE.md` that any pruned path resets, as a deliberate beacon
-  cost. Reasonable if your meshes are small, run without keep-alives, and
-  outage length matters more than airtime.
+  cost. Reasonable if your meshes are small, are open, run without keep-alives,
+  and outage length matters more than airtime.
 
 ## 10. Key file map
 
