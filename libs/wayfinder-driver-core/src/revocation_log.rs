@@ -129,7 +129,13 @@ impl SaveBudget {
 /// `S` is the store, `Option<_>` for a node that may have none. `B` is a buffer
 /// big enough for the node's whole list
 /// ([`revocation_log_len`](wayfinder_auth::revocation_log_len) of its
-/// capacity); a few copies of it are held, and one more made per save.
+/// capacity), just under 3 KB for the default 32 records.
+///
+/// Budget memory for more than one `B`. Two `B`-sized copies are held for the
+/// life of the log, [`Self::load`] has four alive at once, and a save in
+/// [`Self::sync`] makes three more on top of the two held. With an array `B`
+/// these are in the log itself or on the stack, and a move may cost a further
+/// copy, so a board must measure its stack rather than only add these up.
 pub struct RevocationLog<S, B> {
     /// What is on the medium: a failed save rolls it back.
     stored: Persisted<Blob<B>, S, BlobCodec<B>>,
@@ -498,6 +504,32 @@ mod tests {
         assert_eq!(store.stored().len(), usize::from(SAVE_BURST) + 2);
         router.ingest_revocation(&revoke(102), due);
         assert_eq!(log.sync(&mut router, due), Ok(RevocationSync::Deferred));
+    }
+
+    /// Idle time earns one save per period, but a budget that is already full
+    /// banks nothing towards the save after the next one.
+    #[test]
+    fn the_budget_accrues_per_period_and_a_full_one_banks_no_time() {
+        let mut budget = SaveBudget {
+            tokens: 0,
+            refilled_at: Duration::ZERO,
+        };
+        let idle = SAVE_REFILL * 3;
+        for _ in 0..3 {
+            assert!(budget.available(idle));
+            budget.spend();
+        }
+        assert!(!budget.available(idle));
+
+        // Long enough to fill it, and many periods more.
+        let later = SAVE_REFILL * 100;
+        for _ in 0..SAVE_BURST {
+            assert!(budget.available(later));
+            budget.spend();
+        }
+        let early = later + SAVE_REFILL - Duration::from_secs(1);
+        assert!(!budget.available(early));
+        assert!(budget.available(later + SAVE_REFILL));
     }
 
     /// Hearing a held record again changes nothing and writes nothing.
