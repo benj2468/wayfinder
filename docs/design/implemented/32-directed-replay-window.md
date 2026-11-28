@@ -43,7 +43,8 @@ of a held frame when nothing newer had been sent.
 
 A proof response that is merely reordered, not from a restarted peer, still
 rewinds the high-water to its counter. This is unchanged from before, and is
-filed separately.
+filed as
+#155.
 
 ## Alternatives
 
