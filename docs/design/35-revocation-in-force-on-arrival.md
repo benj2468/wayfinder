@@ -1,14 +1,21 @@
 # 35. A revocation is in force from arrival, not from its `not_before`
 
 **Status:** Proposed. Answers #147. Waiting on Ben's choice in §6; once that
-is made, the change is one PR in `libs/wayfinder-auth`.
+is made, the change is one PR in `libs/wayfinder-auth`, with two small call-site
+edits in `libs/wayfinder` (§4.3).
 
 **Scope:** `libs/wayfinder-auth/src/revoke.rs` (`cancels`, `cancels_cert_for`,
 `cancels_under` and their doc comments). Through those functions the change
 reaches the router's enforcement set (`libs/wayfinder/src/auth/revocation.rs`),
 the management gate (`libs/wayfinder-server/src/transport.rs`, `authorize`) and
 `wayfinder-tap`'s boot check of a stored self-revocation, with no edit to any
-of them. **Not touched:** the wire format, `verify_revocation`, the issuance
+of them. Two more callers of `cancels_cert_for` ask only the issuance question,
+by passing `record.not_before` as `now`: the self-revocation filter at ingest
+(`libs/wayfinder/src/auth/revocation.rs`) and
+`CentralRouter::self_revocation_cancels` (`libs/wayfinder/src/lib.rs`, used by
+`SetAuth` in `wayfinder-server`'s `adapter.rs`). Their behaviour does not
+change; the implementing PR moves both to `names_cert` (§4.3). The doc comment
+on `take_self_revoked` changes (§4.2); its check does not. **Not touched:** the wire format, `verify_revocation`, the issuance
 cut-off (`names_cert`), the host driver's clock (`AuthClock`), and the pending
 self-revocation latch (`take_self_revoked`, design 16 §5.3).
 
@@ -116,12 +123,18 @@ What does not change:
   expired, as now. `verify_revocation` and `prune_expired` already work that
   way.
 - **The pending self-revocation.** `take_self_revoked` keeps its own
-  `not_before > now` check (design 16 §5.3). It exists so that a node does not
-  go inert while its peers still route through it. Under C its peers enforce
-  the record as soon as they hold it, so going inert early would no longer
-  make a black hole. But a node that stays up while its peers refuse it costs
-  nothing, so this doc leaves that latch alone. It may change in its own
-  slice.
+  `not_before > now` check (design 16 §5.3). **Decided here: the check
+  stays**, and no follow-up is filed. Its old rationale was that peers apply
+  the same instant, so a node going inert early would be a black hole. Under
+  C that is false: peers that hold the record refuse the node at once. The
+  check survives for a different reason. While it holds, the node is
+  only waiting to go inert, and its peers holding the record already refuse
+  its OGMs, directed frames and proofs, so the delay admits it to nothing.
+  Going inert is the drastic, one-way step (the router clears the node's
+  credential state), and C's whole change is on the refusing side, where
+  fail-closed is the safe direction. Changing when a node disables itself
+  buys no security and would be a second behaviour change in the same PR.
+  The comment must say this instead (§4.2).
 
 ### 4.1 What an attacker can and cannot do afterwards
 
@@ -142,6 +155,38 @@ What does not change:
 `not_before` doc. Each should say that `not_before` is the issuance cut-off
 and the instant the CA signed the record, and no longer the start of
 enforcement.
+
+One more comment, outside `wayfinder-auth`: `take_self_revoked`'s
+(`libs/wayfinder/src/auth/revocation.rs`, the bullet on a `not_before` that
+has not arrived). Its "peers apply the same instant … black hole" argument is
+false under C. Replace it with §4's reason: peers holding the record already
+refuse this node, so waiting costs nothing and admits nothing, and the node
+does not take the one-way step of going inert on a clock reading it cannot
+vouch for. Leaving the old text would leave a false rationale on the one
+check C deliberately keeps.
+
+### 4.3 Callers that ask only the issuance question
+
+Two callers of `cancels_cert_for` pass `record.not_before` as `now`. Doing so
+makes the window test pass trivially, which leaves only the issuance
+question:
+
+- the self-revocation filter at ingest, `libs/wayfinder/src/auth/revocation.rs`
+  (a record naming this MAC that cancels only a superseded certificate is
+  dropped);
+- `CentralRouter::self_revocation_cancels`, `libs/wayfinder/src/lib.rs`, which
+  `SetAuth` asks before installing a certificate
+  (`libs/wayfinder-server/src/adapter.rs`).
+
+Under C their result does not change, because `not_before < not_after` still
+holds for every verified record. **Decided: the implementing PR moves both to
+`names_cert(mac, cert_not_before)`**, which asks the issuance question
+directly. That removes the trick and the comment explaining it, both of which
+exist only to step around the lower bound C deletes. They are two one-line
+edits in `libs/wayfinder` (the routing-engineer's crate, though both sit in
+the credential plane), and the PR lists them as out-of-lane files. The
+tests named in §5 test 8 already pin their behaviour, so they are the
+evidence that the move is a no-op.
 
 ## 5. Tests (red first)
 
@@ -165,6 +210,12 @@ the window is caught:
    `not_before = 50`.
 7. Existing design 16 tests for the pending self-revocation keep passing
    unchanged. That is the evidence that the latch did not move.
+8. After the §4.3 move to `names_cert`, the existing tests that pin both
+   callers keep passing unchanged:
+   `a_revocation_of_a_superseded_certificate_does_not_latch`
+   (`auth/revocation.rs`, the ingest filter) and
+   `a_newer_certificate_unlocks_the_node` (`lib.rs`, `self_revocation_cancels`,
+   which `SetAuth` asks).
 
 The `wayfinder-tap` boot check needs no test of its own. It calls
 `cancels_cert_for`, which test 2 covers.
@@ -172,7 +223,8 @@ The `wayfinder-tap` boot check needs no test of its own. It calls
 ## 6. Decision for Ben
 
 Choose A, B or C. **Recommendation: C.** It closes all three doors in one
-place, in this lane, and needs no clock verdict that §3 shows is unreliable.
+function, in this lane (plus the two call-site tidies of §4.3 and one doc
+comment in `libs/wayfinder`, none of which changes behaviour), and needs no clock verdict that §3 shows is unreliable.
 The only thing it gives up is scheduling a revocation for later, which
 nothing in the repo can do. If that is wanted one day, a certificate with a
 shorter `not_after` does the same job without reopening this gap.
@@ -185,7 +237,11 @@ posture.
 
 - `libs/wayfinder-auth/src/revoke.rs`: `cancels`, `cancels_cert_for`,
   `cancels_under`, `verify_revocation`'s doc comment; tests 1–4.
-- `libs/wayfinder/src/auth/revocation.rs`: test 5 only (no code change).
+- `libs/wayfinder/src/auth/revocation.rs`: test 5; the ingest filter moves
+  to `names_cert` (§4.3); `take_self_revoked`'s doc comment (§4.2). Its
+  check is unchanged.
+- `libs/wayfinder/src/lib.rs`: `self_revocation_cancels` moves to
+  `names_cert` (§4.3).
 - `libs/wayfinder-server/src/transport.rs`: test 6 only (no code change).
 - `bins/wayfinder-tap/src/main.rs`: the stored self-revocation check. No
   change; it inherits the fix.
