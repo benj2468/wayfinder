@@ -3274,15 +3274,19 @@ impl<
     ///
     /// Resolution order:
     /// 1. `BROADCAST` always returns [`EgressInterface::All`].
-    /// 2. If `dest` is itself a proven one-hop neighbor, the interface it
-    ///    actually answered a challenge on wins over the link-quality table's
-    ///    opinion — that table is written on receipt, before any
-    ///    authentication verdict, so a spoofed source address can steer it,
-    ///    while an answered challenge cannot be faked by anyone without the
-    ///    pairwise key.
-    /// 3. Otherwise, the interface with the best EWMA link quality observed
-    ///    for `dest`.  This is what makes the choice metric-driven.
-    /// 4. If no quality data exists yet, fall back to the legacy last-seen
+    /// 2. If `dest` is a neighbor this node has a link to, an interface that
+    ///    link is on — never the interface of this node's *route* to `dest`
+    ///    as an originator, which may run through another neighbor on another
+    ///    medium (#190). Within that, the interface `dest` actually answered a
+    ///    challenge on wins over the link-quality table's opinion — that table
+    ///    is written on receipt, before any authentication verdict, so a
+    ///    spoofed source address can steer it, while an answered challenge
+    ///    cannot be faked by anyone without the pairwise key. Otherwise the
+    ///    interface with the best EWMA link quality observed for `dest`
+    ///    (preferring, on an open mesh, those it is verified on).
+    /// 3. A `dest` with no link of its own (a caller asking about a remote
+    ///    originator) is resolved through its next hop, by step 2.
+    /// 4. If no link evidence exists yet, fall back to the legacy last-seen
     ///    [`IdentTable`] entry.
     ///
     /// [`handle_local`]: CentralRouter::handle_local
@@ -3297,25 +3301,39 @@ impl<
             return Some(EgressInterface::All);
         }
 
-        let next_hop = self.batman.next_hop(now, dest).unwrap_or(dest);
-
-        // The interface the next hop actually answered a challenge on wins over
-        // the link-quality table's opinion. That table is written on receipt,
-        // before any authentication verdict, so a spoofed source address can
-        // steer it; an answered challenge cannot be faked by anyone without the
-        // pairwise key. Falls through when proof is not required (an
-        // unauthenticated mesh) or has lapsed.
-        if let Some(iface) = self.batman.proven_interface(now, next_hop) {
-            return Some(EgressInterface::Interface(iface));
-        }
-
-        if let Some(iface) = self.interface_toward(next_hop) {
+        // `dest` is the mac the frame is addressed to, so a link to it is the
+        // answer. Translating a neighbor through its own next hop picks the
+        // interface of the route *to* it, which can be another neighbor's on a
+        // medium `dest` does not hear: the frame then leaves addressed to
+        // `dest` where `dest` cannot receive it (#190).
+        let iface = self.interface_to_neighbor(now, dest).or_else(|| {
+            self.batman
+                .next_hop(now, dest)
+                .filter(|hop| *hop != dest)
+                .and_then(|hop| self.interface_to_neighbor(now, hop))
+        });
+        if let Some(iface) = iface {
             return Some(EgressInterface::Interface(iface));
         }
 
         self.ident_table
             .get_egress_interface(dest)
             .map(EgressInterface::Interface)
+    }
+
+    /// The interface a frame addressed to one-hop `neighbor` should leave on,
+    /// or `None` with no link evidence for it at all.
+    ///
+    /// The interface it actually answered a challenge on wins over the
+    /// link-quality table's opinion. That table is written on receipt, before
+    /// any authentication verdict, so a spoofed source address can steer it;
+    /// an answered challenge cannot be faked by anyone without the pairwise
+    /// key. Falls through when proof is not required (an unauthenticated mesh)
+    /// or has lapsed.
+    fn interface_to_neighbor(&self, now: core::time::Duration, neighbor: Mac) -> Option<usize> {
+        self.batman
+            .proven_interface(now, neighbor)
+            .or_else(|| self.interface_toward(neighbor))
     }
 
     /// The best measured interface toward `neighbor`, preferring, on an open
