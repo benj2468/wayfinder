@@ -45,7 +45,7 @@ roles:
     kind: author
     title: ml-engineer
     prompt: scripts/agents/ml-engineer.md
-    model: sonnet
+    model: opus
     budgetUsd: 15
     lane:
       include: ["sim/**", "ml/**", uv.lock, "docs/design/[0-9][0-9]-*.md"]
@@ -54,7 +54,7 @@ roles:
     kind: author
     title: security-engineer
     prompt: scripts/agents/security-engineer.md
-    model: sonnet
+    model: opus
     budgetUsd: 15
     lane:
       include:
@@ -69,7 +69,7 @@ roles:
     kind: author
     title: routing-engineer
     prompt: scripts/agents/routing-engineer.md
-    model: sonnet
+    model: opus
     budgetUsd: 15
     lane:
       include:
@@ -85,7 +85,7 @@ roles:
     kind: author
     title: firmware-engineer
     prompt: scripts/agents/firmware-engineer.md
-    model: sonnet
+    model: opus
     budgetUsd: 15
     lane:
       include:
