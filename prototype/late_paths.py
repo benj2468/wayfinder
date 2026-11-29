@@ -1,0 +1,105 @@
+# ruff: noqa
+# PROTOTYPE for design 34 (#166). Not for merge.
+# Build: uv sync --group sim --reinstall-package wayfinder-py
+# Run from the repo root: PROTO166=<mode> .venv/bin/python prototype/late_paths.py <seeds> <delivery_steepness> <i_min_ms> <i_max_ms> <procs>
+# Modes: 0 = main; 100+L seqno lag; 200+K silence behind the freshest path, K half-intervals;
+#        300+K own silence, K half-intervals; 400+Q own silence (Q quarter-intervals) and behind.
+import os
+import statistics
+import sys
+
+sys.path.insert(0, os.path.join(os.getcwd(), "sim/scenarios"))
+from multiprocessing import Pool
+
+import failover as f
+
+
+def one(args):
+    seed, steep, ivs = args
+    f.DELIVERY_STEEPNESS = steep
+    sim = f.build_simulation(seed, ivs)
+    flow = sim.stream(f.TEAM, f.HQ, rate_hz=10.0, start_s=20.0, duration_s=90.0)
+    names = [n for n in sim.node_names if n != f.HQ]
+
+    def hops(s):
+        out = {}
+        for n in names:
+            p = s.route_path(n, f.HQ)
+            out[n] = p[1] if p and len(p) > 1 else None
+        return out
+
+    sim.record("hops", hops)
+    rec0 = sim.run(until_s=60.0)
+    path = sim.route_path(f.TEAM, f.HQ)
+    if path is None or len(path) < 3:
+        return None
+    victim = path[1]
+    sim.fail_node(victim, at_s=60.0, recover_s=None)
+    rec = sim.run(until_s=90.0)
+    ts, col = (
+        list(rec0.times_s) + list(rec.times_s),
+        list(rec0.column("hops")) + list(rec.column("hops")),
+    )
+    churn = 0
+    prev = None
+    back = 0
+    left = set()
+    onv = set()
+    for t, h in zip(ts, col):
+        if h is None:
+            continue
+        if prev is not None and 30 <= t < 60:
+            churn += sum(1 for n in names if h[n] and prev[n] and h[n] != prev[n])
+        if t > 60:
+            for n in names:
+                if n == victim:
+                    continue
+                if h[n] == victim:
+                    if n in left:
+                        back += 1
+                        left.discard(n)
+                    onv.add(n)
+                elif n in onv and h[n] is not None:
+                    left.add(n)
+                    onv.discard(n)
+        prev = h
+    r = flow.restored_after(60.0)
+    after = (
+        flow.delivery_ratio(60 + r, 70 + r - 1e-9) if r is not None and r < 20 else None
+    )
+    return dict(
+        churn=churn,
+        before=flow.delivery_ratio(30, 60 - 1e-9),
+        first10=flow.delivery_ratio(60, 70 - 1e-9),
+        restored=r,
+        after=after,
+        post=flow.delivery_ratio(60, 90 - 1e-9),
+        back=back,
+    )
+
+
+if __name__ == "__main__":
+    n, steep = int(sys.argv[1]), float(sys.argv[2])
+    ivs = (int(sys.argv[3]), int(sys.argv[4]))
+    with Pool(int(sys.argv[5])) as p:
+        res = p.map(one, [(s, steep, ivs) for s in range(n)], chunksize=2)
+    ok = [r for r in res if r]
+    rs = sorted(r["restored"] if r["restored"] is not None else 1e9 for r in ok)
+    aft = [r["after"] for r in ok if r["after"] is not None]
+    print(
+        "n=%d before=%.4f churn=%.2f first10=%.4f restored_med=%.2f p90=%.2f never=%d seeds_flapback=%d flapbacks=%d after<0.9=%d/%d post30=%.4f"
+        % (
+            len(ok),
+            statistics.mean(r["before"] for r in ok),
+            statistics.mean(r["churn"] for r in ok),
+            statistics.mean(r["first10"] for r in ok),
+            rs[len(rs) // 2],
+            rs[len(rs) * 9 // 10],
+            sum(x >= 1e9 for x in rs),
+            sum(r["back"] > 0 for r in ok),
+            sum(r["back"] for r in ok),
+            sum(a < 0.9 for a in aft),
+            len(aft),
+            statistics.mean(r["post"] for r in ok),
+        )
+    )

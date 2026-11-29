@@ -156,12 +156,71 @@ impl<
         record: &'a OriginatorRecord,
     ) -> Option<&'a NeighborStats> {
         let seed_ms = self.seed_interval_ms();
-        record
-            .paths
-            .iter()
-            .filter(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms))
-            .filter(|p| self.proof_current(now, p.neighbor_ident))
-            .max_by_key(|p| self.effective_tq(now, p))
+        let now_ms = Millis::from_duration(now);
+        let live = || {
+            record
+                .paths
+                .iter()
+                .filter(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms))
+                .filter(|p| self.proof_current(now, p.neighbor_ident))
+        };
+        extern crate std;
+        use core::sync::atomic::AtomicU32;
+        use core::sync::atomic::Ordering;
+        static MODE: AtomicU32 = AtomicU32::new(u32::MAX);
+        let mut mode = MODE.load(Ordering::Relaxed);
+        if mode == u32::MAX {
+            mode = std::env::var("PROTO166")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            MODE.store(mode, Ordering::Relaxed);
+        }
+        // 0 = base; 100+L = seqno lag L; 200+K = time lag of K half-intervals
+        let newest = live().min_by_key(|p| now_ms.elapsed_since(p.last_heard));
+        live().max_by_key(|p| {
+            let fresh = match (mode, newest) {
+                (100..=199, Some(n)) => {
+                    n.last_seqno
+                        .wrapping_sub(p.last_seqno)
+                        .cast_signed()
+                        .unsigned_abs()
+                        <= mode - 100
+                }
+                (200..=299, Some(n)) => {
+                    let iv = if n.interval_estimate_ms == 0 {
+                        seed_ms
+                    } else {
+                        n.interval_estimate_ms
+                    };
+                    let lag = now_ms
+                        .elapsed_since(p.last_heard)
+                        .saturating_sub(now_ms.elapsed_since(n.last_heard));
+                    lag <= iv.saturating_mul(mode - 200) / 2
+                }
+                // 300+K = path-own cadence: late past K half-intervals of itself
+                (300..=399, _) => {
+                    let iv = if p.interval_estimate_ms == 0 {
+                        seed_ms
+                    } else {
+                        p.interval_estimate_ms
+                    };
+                    now_ms.elapsed_since(p.last_heard) <= iv.saturating_mul(mode - 300) / 2
+                }
+                // 400+Q = late past Q quarter-intervals of itself AND behind the freshest seqno
+                (400..=499, Some(n)) => {
+                    let iv = if p.interval_estimate_ms == 0 {
+                        seed_ms
+                    } else {
+                        p.interval_estimate_ms
+                    };
+                    now_ms.elapsed_since(p.last_heard) <= iv.saturating_mul(mode - 400) / 4
+                        || n.last_seqno.wrapping_sub(p.last_seqno).cast_signed() <= 0
+                }
+                _ => true,
+            };
+            (fresh, self.effective_tq(now, p))
+        })
     }
 
     /// Re-derive `orig`'s cached `best_next_hop`/`max_tq` from
