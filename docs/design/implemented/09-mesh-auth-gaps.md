@@ -21,12 +21,15 @@ each says which.
 > did not predict; the fourth is the proof-starvation scare, which was a
 > mismeasurement rather than a gap.
 
-**Where the red team stands.** It runs 46 attacks and reports **43 held, 3 by
-design, 0 gaps**. The three "by design" verdicts are not gaps in waiting: they
-are properties this mesh deliberately does not claim (no confidentiality, a
-revocation stamped in the same second as the certificate it cancels resolving
-toward revoked, and an unbounded certificate lifetime being accepted while
-active revocation remains the backstop). Each is argued where it is reported.
+**Where the red team stands.** It runs 49 attacks and reports **44 held, 4 by
+design, 1 gap**. The gap is the wormhole (#121, §4's "Residual: wormhole"):
+it is measured as a blackhole, and design 36 (#187, proposed) addresses it. The four "by
+design" verdicts are not gaps in waiting: they are properties this mesh
+deliberately does not claim (no confidentiality; a revocation stamped in the
+same second as the certificate it cancels resolving toward revoked; an
+unbounded certificate lifetime being accepted while active revocation remains
+the backstop; and no availability against a transmitter that spends the air,
+§8.13). Each is argued where it is reported.
 
 `sim/tests/test_red_team.py`'s `BASELINE` is the authority on that count. A
 regression flips a verdict in `red_team.py` and fails `BASELINE`; a new finding
@@ -1699,6 +1702,44 @@ reproducing this bug on every run while passing.
 lossless, unrevoked mesh must raise *nothing at all*. Reverting the gate turns
 it red with the reported symptom — `UnauthenticatedTraffic` against an honest
 neighbor, count climbing one per round.
+
+## 8.13 An outsider transmitting from range: forgery held, airtime by design
+
+Every other outsider in the battery is a node with a link, which is a
+generous stand-in for a radio: it reaches exactly its link's peers, with no
+range, no collisions and no airtime. `Simulation.flood` now takes an
+`Adversary` (a position and a radio, no node and no membership), so the
+battery has the attacker a real deployment has. Two cases share one sweep:
+two members 500 m apart on a contended LoRa link (SF7, 500 kHz, pure ALOHA,
+half duplex, a 60 s advert schedule), with an outsider at 250, 1500, 2500
+and 5000 m from `hq`. It floods random bytes and forged OGMs at 1, 5 and
+20 Hz for a minute while `field` streams data to `hq`.
+
+**Forgery: held.** No member learned the forged originator in any of the 12
+runs. An open mesh in the same places learns it at every in-range distance,
+which is the control: the frames reach the routers, and the signature check
+refuses them. Refusal is also free on the air. The members sent no more
+frames in the flooded minute than in a quiet one, so the outsider cannot buy
+the members' airtime with its own.
+
+**Airtime: by design.** Authentication cannot keep a frame off the air.
+Between the members at 20 Hz the outsider holds 66% of the air, and delivery
+falls to 0 (83% at 5 Hz). From 1500 m on, a member's own frame out-powers
+the junk by the capture margin, and delivery stays at 100% at every rate.
+After the flood stops, delivery is 100% everywhere, because nothing the
+outsider sent left state behind. That is the cost a jammer with the same
+duty would impose, which §4 already counts as the floor ("which jamming
+already achieves"). The verdict turns to `GAP` if delivery fails to recover,
+or if an outsider that capture or range should defeat still costs delivery.
+
+### Reproduced by
+
+`red_team.py::attack_outsider_from_range_forges_nothing` (`HELD`) and
+`attack_outsider_from_range_spends_airtime` (`BY_DESIGN`), with their
+`BASELINE` entries. `test_security.py::
+test_an_outsider_on_the_air_is_heard_and_only_an_open_mesh_believes_it` pins
+the forgery verdict's reason as a pair of runs that differ only in whether
+the mesh is authenticated.
 
 ---
 
