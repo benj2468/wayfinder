@@ -53,11 +53,50 @@ class Adversary:
     receives. The antenna is isotropic: jammers and other transmitters are
     amplified as much as the signal wanted, so gain extends how far it hears
     over noise but never improves signal against interference."""
+    duty_cycle: float = 1.0
+    """Share of time it lets itself transmit, as the same per-frame off-time a
+    `Medium` imposes on members. `1.0` sends back to back. It is the
+    attacker's own limit: the link's regulatory one never applies to it. Each
+    link it transmits into has its own radio and off-time."""
+    tx_mw: float | None = None
+    """Power it draws while transmitting, which prices `energy_budget_mj`. It
+    is not derived from `extra_tx_power_db`: state what the louder radio
+    draws."""
+    energy_budget_mj: float | None = None
+    """Energy it may spend transmitting, over all links and the whole run.
+    `None` is unlimited. A frame it cannot afford whole is not sent (and counts
+    in `budget_drops`). Listening and idling are not charged."""
 
     def __post_init__(self) -> None:
         for field in ("extra_tx_power_db", "antenna_gain_db"):
             if not math.isfinite(getattr(self, field)):
                 raise ValueError(f"adversary {self.name!r}: {field} must be finite")
+        if not 0.0 < self.duty_cycle <= 1.0:
+            raise ValueError(f"adversary {self.name!r}: duty_cycle outside (0, 1]")
+        if self.tx_mw is not None and not 0.0 < self.tx_mw < math.inf:
+            raise ValueError(f"adversary {self.name!r}: tx_mw must be positive")
+        if self.energy_budget_mj is not None:
+            if not 0.0 <= self.energy_budget_mj < math.inf:
+                raise ValueError(
+                    f"adversary {self.name!r}: energy_budget_mj must not be negative"
+                )
+            if self.tx_mw is None:
+                raise ValueError(f"adversary {self.name!r}: a budget needs tx_mw")
+
+    @property
+    def limited(self) -> bool:
+        """Whether its transmissions are bounded by airtime, which only a link
+        with a `Medium` can price."""
+        return self.duty_cycle < 1.0 or self.energy_budget_mj is not None
+
+    def can_afford(self, airtime_s: float) -> bool:
+        """Whether `airtime_s` of transmitting, in total, fits the budget."""
+        if self.energy_budget_mj is None:
+            return True
+        assert self.tx_mw is not None
+        cost_mj = airtime_s * self.tx_mw
+        # So that a budget of exactly n frames survives float summation.
+        return cost_mj <= self.energy_budget_mj * (1.0 + 1e-9)
 
     @property
     def tx_gain_db(self) -> float:
@@ -151,23 +190,26 @@ class Wiretap:
         a payload it sent was readable off the wire."""
         return [frame for frame in self.frames if needle in frame.raw]
 
-    def capture(self, t_s: float, raw: bytes, delivered: bool = True) -> None:
-        """Record one frame. Called by `Simulation`; a scenario reads, it
-        does not write."""
+    def capture(
+        self, t_s: float, raw: bytes, delivered: bool = True
+    ) -> CapturedFrame | None:
+        """Record one frame and return it, or `None` for one too short to
+        have a link header. Called by `Simulation`; a scenario reads, it does
+        not write."""
         if len(raw) < LINK_HEADER_LEN:
-            return
-        self.frames.append(
-            CapturedFrame(
-                t_s=t_s,
-                link=self.link,
-                src=wf.PyMac(raw[6:12]),
-                dst=wf.PyMac(raw[0:6]),
-                protocol=int.from_bytes(raw[12:14], "big"),
-                payload=raw[LINK_HEADER_LEN:],
-                raw=raw,
-                _delivered=delivered,
-            )
+            return None
+        frame = CapturedFrame(
+            t_s=t_s,
+            link=self.link,
+            src=wf.PyMac(raw[6:12]),
+            dst=wf.PyMac(raw[0:6]),
+            protocol=int.from_bytes(raw[12:14], "big"),
+            payload=raw[LINK_HEADER_LEN:],
+            raw=raw,
+            _delivered=delivered,
         )
+        self.frames.append(frame)
+        return frame
 
     def __len__(self) -> int:
         return len(self.frames)

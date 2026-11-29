@@ -140,9 +140,9 @@ class ChannelRun:
     def amplification(self) -> float:
         """Measured advert airtime over the quiet-channel steady state. Above
         one means contention is making the routers advertise faster: lost
-        adverts let a route expire, the purge resets that router's Trickle
-        timers to their fastest interval, and so does re-learning the
-        originator as new when its adverts get through again."""
+        adverts let a router's last path to an originator expire, and losing
+        that route resets its Trickle timers to their fastest interval. A
+        purge that leaves another path does not (design 33)."""
         steady = steady_routing_airtime_s(
             self.sensors + 1, self.i_max_s, self.measure_s
         )
@@ -376,8 +376,8 @@ def showcase(runs: Sequence[ChannelRun]) -> Showcase:
             ),
             Headline(
                 f"{_median_amp(runs):.1f}x",
-                "more adverts than a quiet channel would carry",
-                "lost adverts expire routes, and expiry resets the routers to their fastest rate",
+                "the advert airtime of a quiet channel",
+                "only a lost route resets a router to its fastest rate",
             ),
         ],
         summary=(
@@ -388,11 +388,11 @@ def showcase(runs: Sequence[ChannelRun]) -> Showcase:
             f"bite before EU rules' {DUTY_CYCLE:.0%} duty cycle does. With adverts every {fast:g} s the "
             f"channel delivers ≥{TARGET_DELIVERY:.0%} of readings for {cap_text(cap_fast)} sensors. Slowing "
             f"adverts to every {slow / 60:g} minutes lifts that to {cap_text(cap_slow)}, but only by about the "
-            f"square root of the slowdown, because the advert load grows with N². Contention also "
-            f"feeds on itself. Lost adverts let routes expire, and both the expiry and the re-learning "
-            f"that follows reset a router to its fastest advertising rate, so a busy channel carries about "
-            f"{_median_amp(runs):.1f}x the adverts a quiet one would. That is why the simulated "
-            f"capacity lands below the closed-form ceiling (the last chart). Use the arithmetic as an upper "
+            f"square root of the slowdown, because the advert load grows with N². Contention adds "
+            f"little to that load: a router returns to its fastest advertising rate only when it loses a "
+            f"route altogether, and a busy channel carries about {_median_amp(runs):.1f}x the advert "
+            f"airtime a quiet one would. Compare the simulated capacity with the closed-form ceiling "
+            f"(the last chart). Use the arithmetic as an upper "
             f"bound and the simulation for sizing. Slower adverts also mean slower failover, as the "
             f"relay scenario measures."
         ),
@@ -443,7 +443,7 @@ def showcase(runs: Sequence[ChannelRun]) -> Showcase:
                 x_label="sensors on the channel",
                 y_label="measured ÷ steady-state advert airtime",
                 series=per_schedule(lambda r: r.amplification),
-                caption="Above 1, contention is making the routers re-advertise faster than their schedule would on its own.",
+                caption="Above 1, contention is making the routers re-advertise faster than their schedule would on its own. Below 1, adverts are being lost or held back by the duty cycle.",
             ),
             Chart(
                 title="Measured capacity vs. the arithmetic",
@@ -468,8 +468,8 @@ def showcase(runs: Sequence[ChannelRun]) -> Showcase:
                 ],
                 x_log=True,
                 caption=(
-                    "The closed form assumes a quiet channel's advert rate; contention raises it, so the "
-                    "simulation lands below. The duty-cycle ceiling (0.01·0.75I/T) is higher — "
+                    "The closed form assumes a quiet channel's advert rate and counts only collisions "
+                    "with adverts. The duty-cycle ceiling (0.01·0.75I/T) is higher — "
                     f"{duty_limited_n(schedules[0]):.0f} to {duty_limited_n(schedules[-1]):.0f} sensors over "
                     "this range — so collisions bind long before it does."
                 ),

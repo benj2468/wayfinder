@@ -48,10 +48,12 @@ use lora_phy::mod_params::SpreadingFactor;
 use panic_halt as _;
 use tracing::error;
 use tracing::info;
+use wayfinder::interfaces::frame::Mac;
 use wayfinder_embedded_driver::Clock;
 use wayfinder_embedded_driver::Driver;
 use wayfinder_embedded_driver::Restored;
 use wayfinder_embedded_driver::TrickleParams;
+use wayfinder_embedded_driver::identity::NodeRecord;
 
 use crate::radio::LoraLink;
 use crate::radio::RadioConfig;
@@ -238,7 +240,11 @@ async fn main(spawner: Spawner) {
     };
     spawner.spawn(task);
 
-    let mut driver = build_node(p.FLASH, Rng::new(p.RNG, Irqs));
+    let identity::Identity { mac, record } = resolve_identity(p.FLASH, Rng::new(p.RNG, Irqs));
+    let mut driver = build_node(mac);
+    if let Some(record) = record {
+        restore_node(&mut driver, record);
+    }
     led.set_high();
 
     info!(lora = true, "wayfinder started");
@@ -248,48 +254,52 @@ async fn main(spawner: Spawner) {
 /// The driver this board runs, at its own capacity profile.
 type Node = wayfinder_embedded_driver::driver_for!(LoraLink, EmbassyClock, 1, crate::wl55jc);
 
-/// Resolve this node's identity, then build its driver and restore it from
-/// the durable record.
-///
-/// **Out of line on purpose.** Called from `main`'s task, whose poll frame is
-/// reserved for the life of the node: inlined there, the identity record and
-/// its read buffer (~1.5 KiB between them) stayed reserved under the run loop
-/// forever, and `just stack-budget-wl55jc` measured the poll at 4,252 bytes
-/// against 2,788. Here they are a transient frame, gone before `run` starts;
-/// the driver itself is returned straight into `main`'s future.
+// The three bring-up steps below are separate, out-of-line functions on
+// purpose, for two different stack costs `just stack-budget-wl55jc` gates:
+//
+// - none may inline into `main`, whose poll frame is reserved for the life of
+//   the node (the identity record and its read buffer are ~1.5 KiB);
+// - none may hold the driver as a local. It is ~15.8 KB here, and one function
+//   that built it, restored into it and returned it kept a second copy on the
+//   stack under certificate verification: 23 KB of a 36 KB region in one frame.
+
+/// Load or mint this node's identity.
 #[inline(never)]
-fn build_node(
+fn resolve_identity(
     flash: embassy_stm32::Peri<'static, embassy_stm32::peripherals::FLASH>,
     rng: Rng<'static, embassy_stm32::peripherals::RNG>,
-) -> Node {
-    // The mesh address the link and the router both key on comes out of this.
-    // Its low two bytes are the `src_id` every fragment carries, so it must
-    // differ between boards, which a seed per board (or, failing that, the
-    // factory id) guarantees and a shared constant did not.
-    let identity = identity::resolve(flash, rng);
-    let link = radio::lora_link(LORA_NET_ID, lora_link::short_address_of(identity.mac));
+) -> identity::Identity {
+    identity::resolve(flash, rng)
+}
 
+/// Build the driver for node `mac`. Returns it directly from the constructor,
+/// so it is written straight into the caller's storage.
+#[inline(never)]
+fn build_node(mac: Mac) -> Node {
+    // The mesh address the link and the router both key on. Its low two bytes
+    // are the `src_id` every fragment carries, so it must differ between
+    // boards, which a seed per board (or, failing that, the factory id)
+    // guarantees and a shared constant did not.
+    let link = radio::lora_link(LORA_NET_ID, lora_link::short_address_of(mac));
     let trickle = [TrickleParams {
         i_min: core::time::Duration::from_secs(5),
         i_max: core::time::Duration::from_secs(128),
     }];
-
     // Built at this board's capacities rather than the host defaults.
-    let mut driver: Node =
-        Driver::with_capacities(identity.mac, [link], EmbassyClock, &trickle, &[], &["lora"]);
+    Driver::with_capacities(mac, [link], EmbassyClock, &trickle, &[], &["lora"])
+}
 
-    // Before anything is emitted, so a stored credential signs this node's
-    // first OGM rather than its second. Only the outcome is logged: with no
-    // management port, nothing on this board can act on a refusal but an
-    // operator reading the log.
-    if let Some(record) = &identity.record {
-        match driver.restore(record) {
-            Restored::Authenticated => info!("restored membership credential from flash"),
-            Restored::Unauthenticated => {}
-            Restored::Refused(why) => {
-                error!(?why, "stored credential refused; routing unauthenticated")
-            }
+/// Restore the durable record into `driver`, in place. Runs before anything is
+/// emitted, so a stored credential signs this node's first OGM rather than its
+/// second. Only the outcome is logged: with no management port, nothing on this
+/// board can act on a refusal but an operator reading the log.
+#[inline(never)]
+fn restore_node(driver: &mut Node, record: NodeRecord) {
+    match driver.restore(&record) {
+        Restored::Authenticated => info!("restored membership credential from flash"),
+        Restored::Unauthenticated => {}
+        Restored::Refused(why) => {
+            error!(?why, "stored credential refused; routing unauthenticated")
         }
     }
-    driver
 }

@@ -1,7 +1,9 @@
 # Design: only a lost route resets Trickle on a purge
 
-**Status:** Proposed. Fixes #145. Not implemented; the measurements below come
-from a prototype that is not for merge (§4, "Reproducing").
+**Status:** Implemented. Fixes #145; Ben chose §9's A on #157. The
+measurements below come from a prototype that is not for merge (§4,
+"Reproducing"); the implementation reproduced the **route** figures on #154's
+base columns.
 
 **Scope:** when `BatmanEngine::purge_stale` (`libs/batman/src/engine.rs`)
 latches `topology_changed`, and the doc comments that describe it. No wire
@@ -108,6 +110,28 @@ purge resets per run, summed over the nodes.
 
 On #154 the 7x7 grids send 12-13% fewer bytes. With this rule, #154 sends no
 more than `main` does with it.
+
+### A contended LoRa channel (measured at implementation)
+
+Added after acceptance. `sim/scenarios/crowded_lora.py`, one run of
+`run_point` per seed, seeds 0-4, means; `main` at `1c8f1dd3` without and with
+§2. Amplification is advert airtime over the quiet-channel steady state.
+
+| adverts, sensors | delivery, any → route | amplification | queue drops |
+|---|---|---|---|
+| 60 s, 4 | 0.926 → 0.941 | 0.98 → 0.96 | 32 → 0 |
+| 60 s, 8 | 0.565 → 0.647 | 0.55 → 0.55 | 2315 → 1242 |
+| 60 s, 14 | 0.304 → 0.478 | 0.34 → 0.33 | 11099 → 5120 |
+| 60 s, 20 | 0.197 → 0.364 | 0.24 → 0.24 | 23128 → 10313 |
+| 300 s, 4 | 0.969 → 0.993 | 1.24 → 0.98 | 0 → 0 |
+| 300 s, 8 | 0.878 → 0.922 | 1.39 → 0.98 | 0 → 0 |
+| 300 s, 14 | 0.678 → 0.770 | 1.58 → 1.14 | 920 → 23 |
+| 300 s, 20 | 0.532 → 0.654 | 1.17 → 1.11 | 3524 → 629 |
+
+Delivery is higher at every point. The saving is much larger than on the
+meshes above, because lossy links prune paths all the time. At 60 s with 8 or
+more sensors the duty cycle caps the airtime under either rule; why the queue
+drops still halve has not been traced.
 
 ### Losing an upstream (the design 29 §6 meshes)
 

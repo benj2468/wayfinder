@@ -1010,6 +1010,30 @@ mod tests {
         assert!(b.verify_keepalive(mac(2), &fresh[..len]));
     }
 
+    /// A keep-alive is not taken late: one overtaken by a newer frame from its
+    /// sender is refused, although it was never accepted and its counter is
+    /// well inside the replay window data frames get (design 32).
+    #[test]
+    fn an_overtaken_keepalive_is_refused_although_never_accepted() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1_000_000);
+        let mut b = member(&authority, 3, mac(3), 1_000_000);
+        mutual_verify(&mut a, mac(2), &mut b, mac(3));
+
+        // `b` has seen an earlier counter, so the held one is above the floor.
+        let mut trailer = [0u8; DIRECTED_TRAILER_LEN];
+        let n = a.tag_directed(mac(3), b"older", &mut trailer).unwrap();
+        assert!(b.verify_directed(mac(2), b"older", &trailer[..n]));
+
+        let (mut held, len) = bare_keepalive();
+        let held_len = a.augment_keepalive(&mut held, len).unwrap();
+
+        let n = a.tag_directed(mac(3), b"newer", &mut trailer).unwrap();
+        assert!(b.verify_directed(mac(2), b"newer", &trailer[..n]));
+
+        assert!(!b.verify_keepalive(mac(2), &held[..held_len]));
+    }
+
     /// Keep-alives draw from the **same** outgoing counter as directed and
     /// fan-out frames, and mixing the three does not make any of them look
     /// stale.

@@ -476,6 +476,7 @@ fn alarm_kind_data(kind: wayfinder_alarm::AlarmKind) -> AlarmKindData {
             AlarmKindData::CertifiedAddressMismatch
         }
         wayfinder_alarm::AlarmKind::CertNotDurable => AlarmKindData::CertNotDurable,
+        wayfinder_alarm::AlarmKind::RevocationNotDurable => AlarmKindData::RevocationNotDurable,
     }
 }
 

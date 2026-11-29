@@ -351,6 +351,7 @@ pub fn alarm_title(kind: i32) -> &'static str {
         Ok(AlarmKind::SelfRevoked) => "This node has been revoked from the mesh",
         Ok(AlarmKind::IdentityConflict) => "Two keys are claiming one address",
         Ok(AlarmKind::CertExpiring) => "This node's certificate is expiring soon",
+        Ok(AlarmKind::RevocationNotDurable) => "Revocations are not being saved",
         // A node newer than this build, holding a condition it has no name for.
         // Named as unrecognised rather than hidden: a dashboard that silently
         // dropped the alarms it did not understand would report a node under
@@ -378,6 +379,7 @@ pub fn alarm_code(kind: i32) -> &'static str {
         Ok(AlarmKind::SelfRevoked) => "self_revoked",
         Ok(AlarmKind::IdentityConflict) => "identity_conflict",
         Ok(AlarmKind::CertExpiring) => "cert_expiring",
+        Ok(AlarmKind::RevocationNotDurable) => "revocation_not_durable",
         _ => "unknown",
     }
 }

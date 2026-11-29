@@ -77,6 +77,16 @@ that it once printed OK on the STM32F411 image while reporting a stack top of
 `0x20040000` — the nRF52840's map, 128 KiB past the end of the F411's RAM
 (design 25 §2.2).
 
+**The chain under each task poll is gated too** (`--chain-pct`, default 60%):
+the deepest path of direct calls from any `TaskStorage::poll`, adding every
+frame on it. A small poll frame says nothing about what the task calls, and the
+STM32WL55 relay passed the poll gate while its boot path used 31,500 bytes of a
+36,752-byte stack, most of it one function building the driver and then copying
+it out. The fixed image sits at 42%, the nRF images at 34% and the F411 at 19%,
+so 60% leaves room to grow and still fails the shape that was there. It is a
+lower bound (no calls through a register, no interrupt frames), which is why
+the budget is well short of 100%.
+
 What this does not replace: a worst-case call-graph sum (`cargo-call-stack`),
 which needs nightly and resolves the executor's indirect task dispatch badly,
 and the board's own `stack::report()` high-water, which is the ground truth but
@@ -273,8 +283,9 @@ def stack_region(nm, elf, memory_x):
     return top, top - addrs["__ebss"], "cortex-m-rt default"
 
 
-def frames(objdump, elf):
-    """Each function's stack reservations summed, largest first.
+def parse_frames(disassembly):
+    """Each function's stack reservations summed, largest first, from an
+    `objdump -d --no-show-raw-insn` listing.
 
     Not strictly the prologue: a prologue may split its reservation across two
     `sub sp` instructions (the STM32 image does — `#0x17a00` then `#0x1e4`), so
@@ -282,12 +293,6 @@ def frames(objdump, elf):
     is therefore counted too, which over-states rather than under-states — the
     safe direction for a gate.
     """
-    return parse_frames(run_tool(objdump, "-d", "--no-show-raw-insn", elf))
-
-
-def parse_frames(disassembly):
-    """`frames` on an `objdump -d --no-show-raw-insn` listing already in hand,
-    so the parser is testable without an ELF or a toolchain."""
     found, symbol = {}, "<unknown>"
     for line in disassembly.splitlines():
         sym = SYMBOL_RE.match(line)
@@ -301,6 +306,78 @@ def parse_frames(disassembly):
     return sorted(found.items(), key=lambda kv: -kv[1])
 
 
+# A register save: `push`/`push.w`/`stmdb sp!`, `vpush`, and the single-register
+# `str rN, [sp, #-4]!`. Counted for chains only: the poll gate's budgets were
+# derived from `sub sp` alone.
+PUSH_RE = re.compile(r"\t(?:push(?:\.w)?\s+|stmdb(?:\.w)?\s+sp!,\s*)\{([^}]*)\}")
+VPUSH_RE = re.compile(r"\tvpush\s+\{([^}]*)\}")
+STR_PUSH_RE = re.compile(r"\tstrd?(?:\.w)?\s.*\[sp, #-(0x[0-9a-f]+|\d+)\]!")
+
+# A branch naming a symbol: a call, a tail call, or (when the target carries a
+# `+0x..` offset) a jump within a function.
+BRANCH_RE = re.compile(r"\tb[a-z]{0,2}(?:\.[wn])?\s+0x[0-9a-f]+ <(.+)>(?:\s*@.*)?$")
+OFFSET_RE = re.compile(r"\+0x[0-9a-f]+$")
+
+
+def register_count(listing):
+    """How many registers `{r4, r5, lr}` or `{d8-d11}` names."""
+    count = 0
+    for item in listing.split(","):
+        low, _, high = item.strip().partition("-")
+        count += int(high[1:]) - int(low[1:]) + 1 if high else 1
+    return count
+
+
+def parse_calls(disassembly):
+    """Every function in a listing as `{symbol: (frame bytes, callees)}`."""
+    frames, callees, symbol = {}, {}, None
+    for line in disassembly.splitlines():
+        if sym := SYMBOL_RE.match(line):
+            symbol = sym.group(1)
+            frames[symbol], callees[symbol] = 0, set()
+        elif symbol is None:
+            continue
+        elif hit := FRAME_RE.search(line) or STR_PUSH_RE.search(line):
+            frames[symbol] += int(hit.group(1), 0)
+        elif hit := PUSH_RE.search(line):
+            frames[symbol] += 4 * register_count(hit.group(1))
+        elif hit := VPUSH_RE.search(line):
+            frames[symbol] += 8 * register_count(hit.group(1))
+        elif hit := BRANCH_RE.search(line):
+            target = hit.group(1)
+            if target != symbol and not OFFSET_RE.search(target):
+                callees[symbol].add(target)
+    return {name: (frames[name], callees[name]) for name in frames}
+
+
+def deepest_chain(functions, root):
+    """The deepest direct-call path from `root`, as `(bytes, [(symbol, frame)])`.
+
+    A lower bound on what that path needs, not a proof: calls through a
+    register (`dyn`, wakers, `core::fmt`) are not followed, recursion is counted
+    once round, and interrupt frames land on top of whatever this says.
+    """
+    memo, active = {}, set()
+
+    def walk(name):
+        if name in memo:
+            return memo[name]
+        if name in active or name not in functions:
+            return 0, []
+        active.add(name)
+        frame, callees = functions[name]
+        depth, path = max(
+            (walk(callee) for callee in sorted(callees)),
+            key=lambda found: found[0],
+            default=(0, []),
+        )
+        active.discard(name)
+        memo[name] = (frame + depth, [(name, frame), *path])
+        return memo[name]
+
+    return walk(root)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("elf")
@@ -312,6 +389,12 @@ def main():
         type=float,
         default=8.0,
         help="share of the stack one task's poll frame may reserve (percent)",
+    )
+    ap.add_argument(
+        "--chain-pct",
+        type=float,
+        default=60.0,
+        help="share of the stack the direct-call chain under a task poll may use (percent)",
     )
     ap.add_argument(
         "--chip",
@@ -349,7 +432,8 @@ def main():
         return 1
 
     budget = int(region * args.task_poll_pct / 100)
-    ranked = frames(objdump, args.elf)
+    listing = run_tool(objdump, "-d", "--no-show-raw-insn", args.elf)
+    ranked = parse_frames(listing)
     task_polls = [(sym, n) for sym, n in ranked if TASK_POLL_RE.search(sym)]
 
     print(f"{os.path.basename(args.elf)}")
@@ -380,6 +464,25 @@ def main():
         )
         return 1
     print(f"\nOK: largest task poll frame {task_polls[0][1]} bytes.")
+
+    functions = parse_calls(listing)
+    depth, path = max(
+        (deepest_chain(functions, symbol) for symbol, _ in task_polls),
+        key=lambda found: found[0],
+    )
+    print(
+        f"\n  deepest direct-call chain under a task poll: {depth} bytes "
+        f"({100 * depth / region:.0f}% of region)"
+    )
+    for symbol, size in path:
+        if size >= 256:
+            print(f"    {size:>7}  {symbol[:88]}")
+    if depth > region * args.chain_pct / 100:
+        print(
+            f"\nFAIL: that chain is over {args.chain_pct:g}% of the stack. It is a lower "
+            f"bound: calls through a register and interrupt frames come on top."
+        )
+        return 1
     return 0
 
 

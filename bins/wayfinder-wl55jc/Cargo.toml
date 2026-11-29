@@ -26,6 +26,12 @@ test = false
 doc = false
 bench = false
 
+# Names a function that puts something driver-sized on the stack, at lint
+# time. Off by default (a nursery lint); its threshold and limits are in
+# `clippy.toml`. CI's `-D warnings` makes it an error.
+[lints.clippy]
+large_stack_frames = "warn"
+
 # `opt-level = "z"` and fat LTO are **required on this part, not tuning**: at
 # default settings this image is ~333 KiB against 256 KiB of flash. See
 # `docs/design/25-stm32wl55-subghz-node.md` §4.1 for the measured table.

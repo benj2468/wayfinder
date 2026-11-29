@@ -38,7 +38,8 @@
 //! reached past these could apply half the policy.
 //!
 //! A shell that stores the revocation list also holds a [`RevocationLog`] and
-//! calls [`RevocationLog::sync`] from its loop.
+//! calls [`RevocationLog::sync`] from its loop, or splits that into
+//! [`RevocationLog::prepare`] and [`RevocationLog::complete`] to write off it.
 //!
 //! [`wayfinder-tick-driver`]: https://docs.rs/wayfinder-tick-driver
 //! [`wayfinder-driver`]: https://docs.rs/wayfinder-driver
@@ -50,7 +51,10 @@ mod revocation_log;
 
 pub use revocation_log::RevocationLog;
 pub use revocation_log::RevocationLogError;
+pub use revocation_log::RevocationStep;
 pub use revocation_log::RevocationSync;
+pub use revocation_log::RevocationWrite;
+pub use revocation_log::RevocationWritten;
 pub use revocation_log::SAVE_BURST;
 pub use revocation_log::SAVE_REFILL;
 
@@ -296,13 +300,13 @@ fn required_proof(payload: &[u8]) -> RequiredProof {
         ) => RequiredProof::Tag,
         // The one sub-type carrying its own freshness. A response answers a
         // nonce its receiver issued and consumes on use, so replaying one
-        // proves nothing; the *challenge* stays on the full guard above,
+        // proves nothing; the *challenge* stays behind the replay window,
         // because its nonce is checked by nobody and a replay of it would buy
         // an attacker a tag and a transmission from the victim.
         //
         // That asymmetry is load-bearing and easy to "tidy" away. It means a
-        // rebooted node's own challenges are still refused by the peer that
-        // stayed up, so recovery only ever starts from the peer that did *not*
+        // rebooted node's own challenges never re-anchor the peer that stayed
+        // up, so recovery only ever starts from the peer that did *not*
         // reboot: it challenges, the reborn node's response takes this path,
         // the high-water re-anchors, and only then can the reborn node's own
         // challenges get through. Symmetrising the two sub-types would restore

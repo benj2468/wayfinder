@@ -272,6 +272,13 @@ pub enum AlarmKind {
     /// somebody power-cycles it, and that is precisely the window in which an
     /// operator can still act.
     CertNotDurable,
+    /// This node's revocation list could not be written to durable storage.
+    ///
+    /// The router keeps enforcing every record it holds, so nothing is wrong
+    /// yet: a restart would forget the unsaved ones, and a revoked member would
+    /// be trusted again until the record is heard again (design 03 §3.1.3).
+    /// Cleared once the list is saved.
+    RevocationNotDurable,
 }
 
 impl AlarmKind {
@@ -293,6 +300,7 @@ impl AlarmKind {
             Self::CertExpiring => 11,
             Self::CertifiedAddressMismatch => 12,
             Self::CertNotDurable => 13,
+            Self::RevocationNotDurable => 14,
         }
     }
 
@@ -314,6 +322,7 @@ impl AlarmKind {
             Self::CertExpiring => "cert_expiring",
             Self::CertifiedAddressMismatch => "certified_address_mismatch",
             Self::CertNotDurable => "cert_not_durable",
+            Self::RevocationNotDurable => "revocation_not_durable",
         }
     }
 }
@@ -442,6 +451,8 @@ mod tests {
         AlarmKind::IdentityConflict,
         AlarmKind::CertExpiring,
         AlarmKind::CertifiedAddressMismatch,
+        AlarmKind::CertNotDurable,
+        AlarmKind::RevocationNotDurable,
     ];
 
     /// Codes and names are a wire contract: a client renders a row by them, so

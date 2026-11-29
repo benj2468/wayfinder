@@ -21,6 +21,7 @@ tokio = [
     "dep:embedded-io-adapters",
     "dep:embedded-io-async",
     "dep:wayfinder-client",
+    "dep:wayfinder-storage",
     "std",
 ]
 # `blue?/std` (not `blue/std`): enabling `std` alone must not drag in the BLE
@@ -63,6 +64,8 @@ blue = { workspace = true, optional = true }
 # an authority answers a CSR and cannot push.
 wayfinder-client = { workspace = true, optional = true }
 tokio-serial = { workspace = true, optional = true }
+# `tokio`-only: the file the loop keeps the revocation list in.
+wayfinder-storage = { workspace = true, features = ["std"], optional = true }
 embedded-io-adapters = { workspace = true, optional = true }
 embedded-io-async = { workspace = true, optional = true }
 

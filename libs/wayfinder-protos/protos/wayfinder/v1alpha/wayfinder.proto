@@ -585,6 +585,10 @@ enum AlarmKind {
   // successful renewal produces — so sharing a kind would have the renewal
   // delete the report that it was not made durable.
   ALARM_KIND_CERT_NOT_DURABLE = 13;
+  // The node's revocation list could not be written to durable storage. It
+  // still enforces every record it holds, but a restart would forget the
+  // unsaved ones. Cleared once the list is saved.
+  ALARM_KIND_REVOCATION_NOT_DURABLE = 14;
 }
 
 // One latched condition the node is holding.

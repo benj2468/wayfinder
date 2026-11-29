@@ -1279,6 +1279,16 @@ async fn main() -> anyhow::Result<()> {
     // settings above is done before anything can write to it.
     driver.set_settings_store(settings_store);
 
+    // The revocation list, in its own file beside the settings: it can outgrow
+    // the settings file's read bound. Fatal if unreadable, as the settings are.
+    match config.runtime_state_path.as_deref() {
+        Some(path) => driver.set_revocation_store(format!("{path}.revocations").into())?,
+        None => tracing::info!(
+            "no runtime_state_path configured; revocations this node hears will not \
+             survive a restart"
+        ),
+    }
+
     // Where this node renews the certificate it is holding, as the enrollment
     // that installed it recorded — never a value from this file. The two travel
     // together: a node moved to another authority is handed a new credential,
@@ -1364,6 +1374,8 @@ async fn main() -> anyhow::Result<()> {
     if let Err(err) = sd_notify::notify(&[sd_notify::NotifyState::Stopping]) {
         tracing::trace!("Failed to notify systemd: {}", err);
     }
+    // A revocation save may still be on its way to disk.
+    driver.flush_revocations().await;
     join_set.shutdown().await;
     outcome
 }

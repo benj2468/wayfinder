@@ -59,7 +59,8 @@ APP_AUTHOR="app/${APP_LOGIN%"[bot]"}"
 : "${WIP_LIMIT:=2}"                     # open PRs per authoring role before it stops starting work
 : "${PERMISSION_MODE:=auto}"
 : "${MEMORY_MAX:=4500M}"                # cgroup cap so cargo can't OOM the box
-: "${MIN_FREE_GB:=6}"
+: "${MIN_FREE_GB:=6}"                    # below this a run refuses to start
+: "${PRUNE_BELOW_GB:=15}"               # below this, clear the agents' incremental build caches first
 : "${LOCK_WAIT_S:=}"                    # default: work/review 0 (next hour retries), sweep 4 h
 : "${DRY_RUN:=0}"
 : "${POKE_UNIT_PREFIX:=wayfinder-agents-}" # poke starts <prefix><role>.service
@@ -209,9 +210,22 @@ preflight() {
   command -v claude >/dev/null || die "claude not on PATH"
   # Not `gh auth status`: an App installation token cannot read /user, so ask for what the loop needs.
   gh api "repos/$REPO" --silent 2>/dev/null || die "gh cannot read $REPO (not authenticated, or the App is not installed)"
-  local free_gb r name missing=()
+  local free_gb pruned r name missing=()
   free_gb=$(df -BG --output=avail "$(dirname "$WT_BASE")" | tail -1 | tr -dc 0-9)
-  ((free_gb >= MIN_FREE_GB)) || die "only ${free_gb}G free (< ${MIN_FREE_GB}G); run 'just clean' in a worktree"
+  # The agents' build caches are what fills the disk, so clear the part that
+  # costs least to rebuild before refusing to run. This holds the lock, so no
+  # session is building.
+  if ((free_gb < PRUNE_BELOW_GB)); then
+    if [[ $DRY_RUN == 1 ]]; then
+      log "dry-run: only ${free_gb}G free (< ${PRUNE_BELOW_GB}G); would clear the agents' incremental build caches"
+    else
+      pruned=$("$AGENTS/prune-caches.sh" "$WT_BASE" | grep -c . || true)
+      log "only ${free_gb}G free (< ${PRUNE_BELOW_GB}G): cleared $pruned incremental build cache(s)"
+      free_gb=$(df -BG --output=avail "$(dirname "$WT_BASE")" | tail -1 | tr -dc 0-9)
+    fi
+  fi
+  ((free_gb >= MIN_FREE_GB)) ||
+    die "only ${free_gb}G free (< ${MIN_FREE_GB}G) even after clearing incremental build caches; free space by hand"
   if systemd-run --user --scope --quiet true 2>/dev/null; then
     SCOPE=(systemd-run --user --scope --quiet -p "MemoryMax=$MEMORY_MAX" -p MemorySwapMax=0 nice -n 10)
   else

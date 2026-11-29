@@ -26,6 +26,7 @@ use futures::FutureExt;
 use futures::future::select_all;
 use tokio::sync::RwLock;
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
 use tokio::time::sleep;
 use tracing::error;
 use tracing::info;
@@ -44,6 +45,11 @@ use wayfinder::router_ops::RouterOps;
 use wayfinder::wayfinder_auth::Keypair;
 use wayfinder_driver_core::Egress;
 use wayfinder_driver_core::MeshSink;
+use wayfinder_driver_core::RevocationLog;
+use wayfinder_driver_core::RevocationLogError;
+use wayfinder_driver_core::RevocationStep;
+use wayfinder_driver_core::RevocationSync;
+use wayfinder_driver_core::RevocationWritten;
 use wayfinder_protos::service::RenewalProviderData;
 use wayfinder_protos::service::RouterWrites;
 use wayfinder_protos::service::handle_router;
@@ -56,6 +62,8 @@ use wayfinder_server::RouterAdapter;
 use wayfinder_server::SettingsFile;
 use wayfinder_server::SettingsStore;
 use wayfinder_server::SharedRouter;
+use wayfinder_storage::DurableStore;
+use wayfinder_storage::FileStore;
 
 use wayfinder::link::DynLinkT;
 use wayfinder::link::LinkT;
@@ -290,6 +298,127 @@ impl MeshSink for LoopOutput {
     }
 }
 
+/// The medium a host keeps its revocation list on: a file, behind a box so a
+/// test can stand a slow or failing one in its place.
+struct HostStore(Box<dyn DurableStore<Error = std::io::Error> + Send>);
+
+impl DurableStore for HostStore {
+    type Error = std::io::Error;
+
+    fn load(&mut self, out: &mut [u8]) -> std::io::Result<Option<usize>> {
+        self.0.load(out)
+    }
+
+    fn save(&mut self, data: &[u8]) -> std::io::Result<()> {
+        self.0.save(data)
+    }
+
+    fn erase(&mut self) -> std::io::Result<()> {
+        self.0.erase()
+    }
+}
+
+/// A host's stored revocation list, and the one write it may have outstanding
+/// (design 03 §3.1).
+///
+/// The write and its fsync run on tokio's blocking pool with no router lock
+/// held, so a slow disk stalls neither routing nor management reads. Everything
+/// else, including reporting how the write came out, stays on the loop task.
+struct HostRevocations {
+    log: RevocationLog<HostStore, Vec<u8>>,
+    writing: Option<JoinHandle<RevocationWritten<HostStore, Vec<u8>>>>,
+    /// The alarm is raised, and a later good save has to clear it.
+    failed: bool,
+    /// A save failed and the loop has not woken since. Retrying before it has
+    /// would let the failure's own completion spend the whole write budget.
+    held: bool,
+}
+
+impl HostRevocations {
+    /// Offer the stored records to the router, or start saving its list,
+    /// whichever is due. Never blocks.
+    fn sync<R: RouterOps>(&mut self, router: &mut R, now: Duration) {
+        if self.held {
+            return;
+        }
+        match self.log.prepare(router, now) {
+            Ok(RevocationStep::Write(write)) => {
+                self.writing = Some(tokio::task::spawn_blocking(move || write.write()));
+            }
+            Ok(RevocationStep::Idle(outcome)) => self.report(Ok(outcome)),
+            Err(e) => self.report(Err(e)),
+        }
+    }
+
+    /// The loop woke for something other than a write coming back.
+    fn release(&mut self) {
+        self.held = false;
+    }
+
+    /// Wait for the outstanding write and record its outcome. Pends for ever
+    /// when there is none. Cancel-safe: the handle is kept until it resolves.
+    async fn written(&mut self) {
+        let Some(handle) = self.writing.as_mut() else {
+            return std::future::pending().await;
+        };
+        let joined = handle.await;
+        self.writing = None;
+        match joined {
+            Ok(written) => {
+                let outcome = self.log.complete(written);
+                self.held = outcome.is_err();
+                self.report(outcome);
+            }
+            // The store went down with the task, so nothing more is saved.
+            Err(e) => {
+                error!(error = %e, "the revocation writer died; restart to save again");
+                self.alarm();
+            }
+        }
+    }
+
+    /// A failure is reported here, and the router goes on enforcing.
+    fn report(&mut self, outcome: Result<RevocationSync, RevocationLogError<std::io::Error>>) {
+        match outcome {
+            Ok(RevocationSync::Saved | RevocationSync::Unchanged) => {
+                if self.failed {
+                    self.failed = false;
+                    wayfinder_alarm::clear(
+                        wayfinder_alarm::AlarmKind::RevocationNotDurable,
+                        &wayfinder_alarm::Subject::None,
+                    );
+                }
+            }
+            // Neither says anything new about the medium.
+            Ok(RevocationSync::Deferred | RevocationSync::NoAuth) => {}
+            // Bounded by the write budget, which a failed save spends too.
+            Err(e) => {
+                warn!(error = ?e, "could not save the revocation list");
+                self.alarm();
+            }
+        }
+    }
+
+    fn alarm(&mut self) {
+        self.failed = true;
+        wayfinder_alarm::alarm!(
+            wayfinder_alarm::Severity::Warning,
+            wayfinder_alarm::AlarmKind::RevocationNotDurable,
+            wayfinder_alarm::Subject::None,
+            "revocations not saved; a restart would forget them"
+        );
+    }
+}
+
+/// Resolves when the outstanding revocation write comes back; never, if the
+/// node keeps no list or has no write out.
+async fn revocation_written(revocations: &mut Option<HostRevocations>) {
+    match revocations {
+        Some(revocations) => revocations.written().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// The router event loop and all the state it operates on.
 ///
 /// `Local` is the host-facing device (a TUN/TAP in production, an observable
@@ -402,6 +531,9 @@ pub struct Driver<Local: FrameIo, R: RouterOps = CentralRouter> {
     /// restart (set via [`set_settings_store`](Self::set_settings_store)).
     /// Absent ⇒ a runtime change applies in memory only.
     settings: Option<SettingsFile>,
+    /// The revocation list on disk, if this node keeps one (set via
+    /// [`set_revocation_store`](Self::set_revocation_store)).
+    revocations: Option<HostRevocations>,
     /// Paces the renewal check and holds the single in-flight slot.
     ///
     /// *Where* this node renews is not here: it is the provider its last
@@ -592,6 +724,7 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
             rx_buffer: [0u8; MAX_LINK_FRAME_LEN],
             tx_buffer: [0u8; MAX_LINK_FRAME_LEN],
             settings: None,
+            revocations: None,
             authority_tx: None,
             renewal_gate: RenewalGate::default(),
             renewal_tx,
@@ -796,6 +929,11 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
             // healthy while every frame over it is dropped for want of that
             // key (design 09 §8.10).
             guard.router.set_auth_time(now, self.clock.wall(now));
+            // After the clock, so a stored record is judged against it, and
+            // ahead of every frame this entry point goes on to handle.
+            if let Some(revocations) = self.revocations.as_mut() {
+                revocations.sync(&mut guard.router, now);
+            }
             guard.router.auth().is_some()
         };
         // Published to whatever holds the other half — an authority task that
@@ -906,6 +1044,65 @@ impl<
         ) -> T,
     ) -> T {
         f(&mut self.shared.write().await.router)
+    }
+
+    /// Keep the revocation list in the file at `path`, so that a record this
+    /// node has heard is still enforced after a restart (design 03 §3.1).
+    ///
+    /// Call it before the loop first runs. The stored records are offered to
+    /// the router, and verified against its trust anchor, ahead of the first
+    /// frame, or as soon as auth is installed on a node that has none yet.
+    /// Without it the list is held in memory only.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be read, is larger than this router's list can be, or
+    /// does not decode. A missing file is an empty list. A host should not
+    /// start on an error: it would run as though nothing had been revoked.
+    pub fn set_revocation_store(&mut self, path: std::path::PathBuf) -> anyhow::Result<()> {
+        self.set_revocation_backend(HostStore(Box::new(FileStore::new(&path))))
+            .map_err(|e| {
+                e.context(format!(
+                    "failed to load the revocation list from {}",
+                    path.display()
+                ))
+            })
+    }
+
+    /// [`set_revocation_store`](Self::set_revocation_store) over any medium.
+    fn set_revocation_backend(&mut self, store: HostStore) -> anyhow::Result<()> {
+        let len = wayfinder::wayfinder_auth::revocation_log_len(REVOKED)
+            .ok_or_else(|| anyhow::anyhow!("a list of {REVOKED} records has no stored form"))?;
+        let buf = vec![0; len];
+        let log = RevocationLog::load(store, buf).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        self.revocations = Some(HostRevocations {
+            log,
+            writing: None,
+            failed: false,
+            held: false,
+        });
+        Ok(())
+    }
+
+    /// Wait for any outstanding revocation write, then save whatever the list
+    /// has changed by since and wait for that too. For shutdown, and for a
+    /// caller stepping the loop; [`run`](Self::run) never waits on a write.
+    ///
+    /// A save that fails, or that the write budget defers, is not waited for
+    /// beyond that: it is reported by alarm like any other.
+    pub async fn flush_revocations(&mut self) {
+        let Some(revocations) = self.revocations.as_mut() else {
+            return;
+        };
+        if revocations.writing.is_some() {
+            revocations.written().await;
+        }
+        revocations.release();
+        let now = self.start.elapsed();
+        revocations.sync(&mut self.shared.write().await.router, now);
+        if revocations.writing.is_some() {
+            revocations.written().await;
+        }
     }
 
     /// A handle the management transport serves its *reads* through, so they
@@ -1098,6 +1295,7 @@ impl<
             // that holds the loop.
             mesh_renewal_tx: _,
             mesh_renewal_rx: _,
+            revocations,
         } = self;
         let mac = *mac;
         // Two disjoint borrows in one call: `select!` builds every branch's
@@ -1105,11 +1303,17 @@ impl<
         // policy read's `&` are live at the same moment.
         let (revocation_rx, enrollment_policy_rx) = authority.split();
 
+        // How long the `select!` below waits, added to `now` when a mesh frame
+        // wakes it. Measured, rather than re-read from `start`, so that a
+        // caller that controls `now` still does.
+        let waiting_since = tokio::time::Instant::now();
+
         // Each arm reports the clock it planned against alongside its output:
         // every arm but the periodic one plans at the `now` sampled above,
         // while that one re-reads the clock after its sleep.  Dispatch must
         // use the same instant the frames were planned at, or the transmit
         // gate and auth tagging would judge them against a different one.
+        let mut write_came_back = false;
         let (now, output): (Duration, LoopOutput) = {
             tokio::select! {
                 // `select_all` panics if constructed over an empty iterator, and
@@ -1131,8 +1335,14 @@ impl<
                     }
                 }, if check_mesh => {
                     let mut out = LoopOutput::none();
+                    let mut guard = shared.write().await;
+                    // The wait for this frame may have been long, and the
+                    // replay guard bounds how late a frame may be: verify it
+                    // against its arrival time, not the pre-sleep `now`.
+                    let arrived = now + waiting_since.elapsed();
+                    guard.router.set_auth_time(arrived, clock.wall(arrived));
                     wayfinder_driver_core::handle_link_result(
-                        now, &mut shared.write().await.router, idx, result, tx_buffer, fan_out, &mut out,
+                        now, &mut guard.router, idx, result, tx_buffer, fan_out, &mut out,
                     );
                     (now, out)
                 },
@@ -1212,6 +1422,10 @@ impl<
                     let _ = reply.send(build_auth_snapshot(&guard.router, guard.identity_seed));
                     (now, LoopOutput::none())
                 },
+                () = revocation_written(revocations) => {
+                    write_came_back = true;
+                    (now, LoopOutput::none())
+                },
                 _ = sleep(next_due), if check_periodic => {
                     // Re-read the clock: `now` was sampled before the `select!`
                     // and this arm has just slept `next_due` past it, so using
@@ -1240,6 +1454,16 @@ impl<
                 }
             }
         };
+
+        // Before dispatch: the save of whatever this iteration learned starts
+        // without waiting on a link send, or on the next wake, which on a quiet
+        // node is minutes away.
+        if let Some(revocations) = revocations.as_mut() {
+            if !write_came_back {
+                revocations.release();
+            }
+            revocations.sync(&mut shared.write().await.router, now);
+        }
 
         dispatch(local, interfaces, &shared, mac, now, output).await?;
         // The live loop's counterpart to `process_pending`'s call. Both drains
@@ -1977,6 +2201,13 @@ impl<
             }
         }
         self.record_self_revocation().await;
+        if let Some(revocations) = self.revocations.as_mut() {
+            // Collect a finished write without waiting for an unfinished one.
+            let _ = revocations.written().now_or_never();
+            revocations.release();
+            let now = self.start.elapsed();
+            revocations.sync(&mut self.shared.write().await.router, now);
+        }
         Ok(())
     }
 }
@@ -3794,6 +4025,89 @@ mod tests {
         }
     }
 
+    /// A mesh interface that stays quiet for `quiet`, then delivers `frame`.
+    struct LateLink {
+        quiet: Duration,
+        frame: Vec<u8>,
+    }
+
+    impl LinkT for LateLink {
+        async fn send(
+            &mut self,
+            _origin: Mac,
+            data: &LinkFrameData<'_>,
+        ) -> Result<usize, interfaces::link::LinkError> {
+            Ok(data.payload.len())
+        }
+
+        async fn recv<'a>(
+            &'a mut self,
+        ) -> Result<wayfinder::link::Received<'a>, interfaces::link::LinkError> {
+            tokio::time::sleep(self.quiet).await;
+            #[expect(clippy::unwrap_used, reason = "test harness: a valid staged frame")]
+            let frame =
+                <wayfinder::interfaces::frame::LinkFrame as zerocopy::FromBytes>::ref_from_bytes(
+                    &self.frame,
+                )
+                .unwrap();
+            Ok(wayfinder::link::Received {
+                frame,
+                metrics: Default::default(),
+            })
+        }
+    }
+
+    /// A received frame is verified against the time it woke the loop, not the
+    /// `now` the loop went to sleep with: the replay guard's bound on a late
+    /// frame is measured on this clock.
+    #[tokio::test]
+    async fn a_received_frame_is_verified_at_its_arrival_time() {
+        let quiet = Duration::from_millis(50);
+        // `[dst][src][protocol]`, on a protocol the router drops.
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&mac(1).0);
+        frame.extend_from_slice(&mac(2).0);
+        frame.extend_from_slice(&0x88B5u16.to_be_bytes());
+        let link: Box<DynLinkT<'static>> = DynLinkT::new_box(LateLink { quiet, frame });
+
+        let (_query_tx, query_rx) = tokio::sync::mpsc::channel(4);
+        let mut driver: Driver<NeverIo> = Driver::new(
+            mac(1),
+            NeverIo,
+            vec![link],
+            vec![TrickleConfig::default()],
+            Vec::new(),
+            Vec::new(),
+            query_rx,
+        );
+        let authority = wayfinder::wayfinder_auth::Authority::from_seed(&[0x5C; 32], 1);
+        let keypair = wayfinder::wayfinder_auth::Keypair::from_seed(&[1; 32]);
+        let cert =
+            authority.issue_cert(mac(1), keypair.ed_pubkey(), keypair.x_pubkey(), 0, u64::MAX);
+        let anchor = authority.trust_anchor();
+        driver
+            .with_router_mut(|r| {
+                r.set_auth(wayfinder::auth::OgmAuth::new(keypair, cert, anchor));
+            })
+            .await;
+
+        let now = Duration::from_secs(10);
+        #[expect(clippy::unwrap_used, reason = "test")]
+        driver
+            .run_once(now, false, true, false, false)
+            .await
+            .unwrap();
+
+        let seen = driver
+            .with_router(|r| r.auth().map(|auth| auth.monotonic_now()))
+            .await;
+        assert!(
+            seen >= Some(now + quiet),
+            "auth clock at {seen:?}, frame arrived at least {:?}",
+            now + quiet
+        );
+    }
+
     /// `Driver::new` must warn about a link count past the router's own
     /// capacity, not past the fixed crate constant `wayfinder::MAX_INTERFACES`.
     ///
@@ -4183,5 +4497,377 @@ mod tests {
             })
             .await;
         assert_eq!(held, vec![revoked.node_mac]);
+    }
+
+    /// A fresh path for one test revocation store, removed beforehand.
+    fn revocation_path(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "wayfinder-driver-revocations-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("state.json.revocations")
+    }
+
+    const REVOCATION_NOW: u64 = 1_700_000_000;
+
+    /// A record, signed by the mesh these tests enrol in, revoking `02:..:n`.
+    fn signed_revocation(n: u8) -> wayfinder::wayfinder_auth::RevocationRecord {
+        let mut ca = CertAuthority::new(&[9u8; 32], 0xABCD, 10_000, None, true);
+        ca.set_now_unix(REVOCATION_NOW);
+        ca.revoke(&[0x02, 0, 0, 0, 0, n]).unwrap()
+    }
+
+    /// A member of that mesh, as a restarted process would be before it has
+    /// handled any frame.
+    async fn revocation_member() -> Driver<NeverIo> {
+        revocation_member_with(NeverIo).await
+    }
+
+    async fn revocation_member_with<Local: FrameIo>(local: Local) -> Driver<Local> {
+        use wayfinder_server::MeshAuthority;
+
+        let seed = [3u8; 32];
+        let kp = Keypair::from_seed(&seed);
+        let mac_addr = kp.derived_mac();
+        let mut ca = CertAuthority::new(&[9u8; 32], 0xABCD, 10_000, None, true);
+        ca.set_now_unix(REVOCATION_NOW);
+        let cert = match ca
+            .submit_csr(
+                zerocopy::IntoBytes::as_bytes(&mac_addr),
+                &kp.ed_pubkey(),
+                &kp.x_pubkey(),
+                "",
+            )
+            .unwrap()
+        {
+            wayfinder_protos::service::CsrOutcome::Issued(issued) => issued.cert,
+            other => panic!("expected the CSR to be issued outright, got {other:?}"),
+        };
+        let anchor =
+            wayfinder::wayfinder_auth::TrustAnchor::from_bytes(&ca.trust_anchor_bytes()).unwrap();
+        let (_query_tx, query_rx) = tokio::sync::mpsc::channel(1);
+        let mut driver: Driver<Local> = Driver::new(
+            mac_addr,
+            local,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            query_rx,
+        );
+        driver.set_epoch_unix(Duration::from_secs(REVOCATION_NOW));
+        driver
+            .with_router_mut(|r| {
+                r.set_auth(wayfinder::auth::OgmAuth::new(
+                    kp,
+                    wayfinder::wayfinder_auth::MembershipCert::from_bytes(&cert).unwrap(),
+                    anchor,
+                ));
+                r.set_auth_time(
+                    Duration::ZERO,
+                    wayfinder::wayfinder_auth::Clocked::At(REVOCATION_NOW),
+                );
+            })
+            .await;
+        driver
+    }
+
+    async fn held_revocations<Local: FrameIo>(driver: &Driver<Local>) -> Vec<[u8; 6]> {
+        driver
+            .with_router(|r| {
+                r.auth()
+                    .map(|a| a.revocations().map(|r| r.node_mac).collect::<Vec<_>>())
+                    .unwrap_or_default()
+            })
+            .await
+    }
+
+    /// Design 03 §3.1: a revocation a host heard is enforced again after a
+    /// restart, with nobody re-flooding it.
+    #[tokio::test]
+    async fn a_revocation_survives_a_driver_restart() {
+        let path = revocation_path("restart");
+        let record = signed_revocation(7);
+
+        let mut driver = revocation_member().await;
+        driver.set_revocation_store(path.clone()).unwrap();
+        assert_eq!(driver.reflood_revocations(&[record]).await, 1);
+        driver.process_pending().await.unwrap();
+        driver.flush_revocations().await;
+        drop(driver);
+
+        let mut restarted = revocation_member().await;
+        restarted.set_revocation_store(path).unwrap();
+        assert!(held_revocations(&restarted).await.is_empty());
+        restarted.process_pending().await.unwrap();
+        assert_eq!(held_revocations(&restarted).await, vec![record.node_mac]);
+    }
+
+    /// A record flooded in by the authority is on its way to disk in the loop
+    /// iteration that ingested it, not at the next one: a quiet node may sleep
+    /// for minutes between them. So it lands with no further turn of the loop.
+    #[tokio::test]
+    async fn run_once_saves_the_revocation_it_ingested() {
+        let path = revocation_path("run-once");
+        let record = signed_revocation(7);
+
+        let mut driver = revocation_member().await;
+        driver.set_revocation_store(path.clone()).unwrap();
+        let (commands_tx, commands) = tokio::sync::mpsc::channel(1);
+        let ports = driver.attach_authority(commands_tx, commands);
+        let (ack, acked) = tokio::sync::oneshot::channel();
+        ports.revocations.send((record, ack)).await.unwrap();
+
+        driver
+            .run_once(driver.elapsed(), false, false, true, false)
+            .await
+            .unwrap();
+
+        assert_eq!(acked.await.unwrap(), Ok(()));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !path.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the list was written");
+        let stored = std::fs::read(&path).unwrap();
+        let records = wayfinder::wayfinder_auth::decode_revocation_log(&stored).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].node_mac, record.node_mac);
+    }
+
+    /// A save that fails is said out loud and retried, and the record stays
+    /// enforced meanwhile. The alarm goes once the list is on disk.
+    #[test]
+    fn a_failed_revocation_save_raises_an_alarm_until_one_succeeds() {
+        let path = revocation_path("save-failure");
+        let missing = path.parent().unwrap().join("missing");
+        let path = missing.join("state.json.revocations");
+        let record = signed_revocation(7);
+        let board = std::sync::Arc::new(wayfinder_alarm::SharedBoard::new());
+        let alarmed = || {
+            board
+                .snapshot()
+                .alarms
+                .iter()
+                .any(|a| a.kind == wayfinder_alarm::AlarmKind::RevocationNotDurable)
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        wayfinder_alarm::with_board(&board, || {
+            runtime.block_on(async {
+                let mut driver = revocation_member().await;
+                // The directory does not exist, so reading finds nothing and
+                // every write fails.
+                driver.set_revocation_store(path.clone()).unwrap();
+                driver.reflood_revocations(&[record]).await;
+                driver.process_pending().await.unwrap();
+                driver.flush_revocations().await;
+                assert!(alarmed(), "the failed save is reported");
+                assert_eq!(held_revocations(&driver).await, vec![record.node_mac]);
+
+                std::fs::create_dir_all(&missing).unwrap();
+                driver.process_pending().await.unwrap();
+                driver.flush_revocations().await;
+                assert!(path.exists(), "a later iteration retried");
+                assert!(!alarmed(), "the list is durable now");
+            });
+        });
+    }
+
+    /// A host device that yields one broadcast frame, then nothing.
+    #[derive(Clone, Default)]
+    struct OneFrameIo(Arc<std::sync::atomic::AtomicBool>);
+
+    #[async_trait::async_trait]
+    impl FrameIo for OneFrameIo {
+        async fn recv(&self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return std::future::pending().await;
+            }
+            let mut frame = [0u8; 60];
+            frame[..6].fill(0xff);
+            frame[6..12].copy_from_slice(&[2, 0, 0, 0, 0, 1]);
+            frame[12..14].copy_from_slice(&[0x08, 0x00]);
+            buf[..frame.len()].copy_from_slice(&frame);
+            Ok(frame.len())
+        }
+        async fn send(&self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+    }
+
+    /// A file whose every `save` waits to be released by the test, and fails if
+    /// told to or if the release never comes.
+    struct GatedStore {
+        file: FileStore,
+        started: Arc<std::sync::atomic::AtomicUsize>,
+        finished: Arc<std::sync::atomic::AtomicUsize>,
+        release: std::sync::mpsc::Receiver<bool>,
+    }
+
+    /// The test's end of a [`GatedStore`].
+    struct Gate {
+        started: Arc<std::sync::atomic::AtomicUsize>,
+        finished: Arc<std::sync::atomic::AtomicUsize>,
+        release: std::sync::mpsc::Sender<bool>,
+    }
+
+    impl Gate {
+        fn started(&self) -> usize {
+            self.started.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn finished(&self) -> usize {
+            self.finished.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        /// Wait for the `n`th save to have been entered.
+        async fn wait_started(&self, n: usize) {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while self.started() < n {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("a save was started");
+        }
+    }
+
+    fn gated_store(path: &std::path::Path) -> (HostStore, Gate) {
+        let (release_tx, release) = std::sync::mpsc::channel();
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let finished = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let store = GatedStore {
+            file: FileStore::new(path),
+            started: Arc::clone(&started),
+            finished: Arc::clone(&finished),
+            release,
+        };
+        let gate = Gate {
+            started,
+            finished,
+            release: release_tx,
+        };
+        (HostStore(Box::new(store)), gate)
+    }
+
+    impl DurableStore for GatedStore {
+        type Error = std::io::Error;
+
+        fn load(&mut self, out: &mut [u8]) -> std::io::Result<Option<usize>> {
+            self.file.load(out)
+        }
+
+        fn save(&mut self, data: &[u8]) -> std::io::Result<()> {
+            self.started
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let released = self.release.recv_timeout(Duration::from_secs(5));
+            let result = match released {
+                Ok(true) => self.file.save(data),
+                _ => Err(std::io::Error::other("write failed")),
+            };
+            self.finished
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            result
+        }
+
+        fn erase(&mut self) -> std::io::Result<()> {
+            self.file.erase()
+        }
+    }
+
+    /// A slow disk must not stall routing: while a save is outstanding the loop
+    /// still handles frames, a management read still answers, and no second
+    /// write is started for a newer list.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_outstanding_save_does_not_block_the_loop() {
+        let path = revocation_path("gated");
+        let (first, second) = (signed_revocation(7), signed_revocation(8));
+        let local = OneFrameIo::default();
+        let read_frame = Arc::clone(&local.0);
+
+        let mut driver = revocation_member_with(local).await;
+        let (store, gate) = gated_store(&path);
+        driver.set_revocation_backend(store).unwrap();
+        driver.reflood_revocations(&[first]).await;
+        driver.process_pending().await.unwrap();
+        gate.wait_started(1).await;
+        assert_eq!(gate.finished(), 0, "the save did not hold up the caller");
+
+        driver.reflood_revocations(&[second]).await;
+        read_frame.store(false, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            driver.run_once(driver.elapsed(), true, false, false, false),
+        )
+        .await
+        .expect("the loop handled a frame")
+        .unwrap();
+        assert!(read_frame.load(std::sync::atomic::Ordering::SeqCst));
+        let held = tokio::time::timeout(Duration::from_secs(1), held_revocations(&driver))
+            .await
+            .expect("a read answered");
+        assert_eq!(held.len(), 2);
+        assert_eq!(
+            (gate.started(), gate.finished()),
+            (1, 0),
+            "one write in flight"
+        );
+        assert!(!path.exists());
+
+        // The first write lands, then the newer list is written.
+        gate.release.send(true).unwrap();
+        gate.release.send(true).unwrap();
+        driver.flush_revocations().await;
+        assert_eq!((gate.started(), gate.finished()), (2, 2));
+        drop(driver);
+
+        let mut restarted = revocation_member().await;
+        restarted.set_revocation_store(path).unwrap();
+        restarted.process_pending().await.unwrap();
+        assert_eq!(held_revocations(&restarted).await.len(), 2);
+    }
+
+    /// A failed write is reported when it comes back, and is not retried until
+    /// the loop wakes for something else: its own completion would otherwise
+    /// spend the whole write budget on a medium that is briefly unwritable.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_save_is_not_retried_by_its_own_completion() {
+        let path = revocation_path("gated-failure");
+        let mut driver = revocation_member().await;
+        let (store, gate) = gated_store(&path);
+        driver.set_revocation_backend(store).unwrap();
+        driver.reflood_revocations(&[signed_revocation(7)]).await;
+        driver.process_pending().await.unwrap();
+        gate.wait_started(1).await;
+        gate.release.send(false).unwrap();
+
+        // The only thing that can wake this iteration is the write coming back.
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            driver.run_once(driver.elapsed(), false, false, false, false),
+        )
+        .await
+        .expect("the completion woke the loop")
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!((gate.started(), gate.finished()), (1, 1));
+    }
+
+    /// Fail closed: a host that cannot read its list does not run as though it
+    /// had none.
+    #[tokio::test]
+    async fn a_corrupt_revocation_store_is_refused() {
+        let path = revocation_path("corrupt");
+        std::fs::write(&path, [0xff, 0, 0]).unwrap();
+        let mut driver = revocation_member().await;
+        assert!(driver.set_revocation_store(path).is_err());
     }
 }
