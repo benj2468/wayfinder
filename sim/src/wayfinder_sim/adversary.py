@@ -151,23 +151,26 @@ class Wiretap:
         a payload it sent was readable off the wire."""
         return [frame for frame in self.frames if needle in frame.raw]
 
-    def capture(self, t_s: float, raw: bytes, delivered: bool = True) -> None:
-        """Record one frame. Called by `Simulation`; a scenario reads, it
-        does not write."""
+    def capture(
+        self, t_s: float, raw: bytes, delivered: bool = True
+    ) -> CapturedFrame | None:
+        """Record one frame and return it, or `None` for one too short to
+        have a link header. Called by `Simulation`; a scenario reads, it does
+        not write."""
         if len(raw) < LINK_HEADER_LEN:
-            return
-        self.frames.append(
-            CapturedFrame(
-                t_s=t_s,
-                link=self.link,
-                src=wf.PyMac(raw[6:12]),
-                dst=wf.PyMac(raw[0:6]),
-                protocol=int.from_bytes(raw[12:14], "big"),
-                payload=raw[LINK_HEADER_LEN:],
-                raw=raw,
-                _delivered=delivered,
-            )
+            return None
+        frame = CapturedFrame(
+            t_s=t_s,
+            link=self.link,
+            src=wf.PyMac(raw[6:12]),
+            dst=wf.PyMac(raw[0:6]),
+            protocol=int.from_bytes(raw[12:14], "big"),
+            payload=raw[LINK_HEADER_LEN:],
+            raw=raw,
+            _delivered=delivered,
         )
+        self.frames.append(frame)
+        return frame
 
     def __len__(self) -> int:
         return len(self.frames)

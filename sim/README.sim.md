@@ -152,6 +152,22 @@ sim.run(until_s=60)
 print(len(tap), "heard,", tap.missed, "missed")
 ```
 
+A listening adversary can also **act**. `wiretap(link, at=eve, on_hear=policy)`
+calls `policy(frame)` for each frame it receives, once it has the whole frame
+(after its airtime and the channel's latency), and `sim.every(period_s, action)`
+runs one on a timer. A policy transmits with `inject` or `flood`:
+
+```python
+def answer(frame: CapturedFrame) -> None:
+    if frame.packet_type == forge.PACKET_OGM:
+        sim.inject(eve, forged, link="a-b")
+
+sim.wiretap("a-b", at=eve, on_hear=answer)
+```
+
+It reacts to whole frames only: keying up on a preamble, while the frame is
+still on the air, is not modelled.
+
 The same adversary can **transmit** from where it stands: pass it to `inject`
 or `flood` in place of a node name, with the `link` to transmit into. It is no
 node and needs no place in the topology. Each member receives it, or does not,
