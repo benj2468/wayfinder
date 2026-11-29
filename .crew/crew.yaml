@@ -32,6 +32,11 @@ env:
   prune:
     belowGb: 15
     dirs: ["target/*/incremental", "bins/*/target/*/*/incremental"]
+  # One target/ for every role's worktree (a symlink to the state dir's
+  # shared/target): dependencies compile and sit on disk once, not once per
+  # role (~31 GB for five worktrees). Safe because runs hold one lock. Only the
+  # root workspace's: the boards keep bins/*/target, which stack-budget reads.
+  sharedDirs: [target]
 # Paths more than one lane names. Each lane still lists the ones it owns.
 shared:
   - "docs/design/[0-9][0-9]-*.md"
