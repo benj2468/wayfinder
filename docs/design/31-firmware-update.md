@@ -1,0 +1,540 @@
+# 31: Updating a board's firmware over the management API
+
+**Status:** Proposed. Not yet scheduled. Intended as the first backlog item for
+the firmware-engineer role once that role is running.
+
+**Scope:**
+
+- **New:** a `no_std` crate `libs/wayfinder-fwupdate`. It holds the
+  manifest format, the staging state machine and the signature check.
+- **Changed:**
+  - `libs/wayfinder-protos`: four request kinds and one table entry each.
+  - `libs/wayfinder-embedded-driver`: the management arm answers them.
+  - `libs/wayfinder-nrf`: the bootloader handshake, probation, and
+    fault-handler behaviour while on probation.
+  - `bins/wayfinder-nrf52840` and `bins/wayfinder-nrf52840-dongle`: a
+    bootloader binary and a new `memory.x` layout.
+  - `bins/wayfinder-esp32`: `partitions.csv` becomes an OTA layout.
+  - `bins/wayfinder-ctl`: `firmware sign|push|status`.
+  - `libs/wayfinder-hil`: a revert test.
+- **Not touched:**
+  - The routing core and the mesh wire format. Nothing a node sends to
+    another node changes.
+  - `wayfinder-tap` and every host deployment. A host updates through
+    Nix or the `.deb`, and answers the new requests with "unsupported".
+  - The STM32F411 and STM32WL55 boards (§3.6).
+
+## 1. Motivation
+
+Every board is reflashed today by a person standing next to it:
+
+- the DK and both STM32 boards through a debug probe;
+- the dongle through Nordic's USB DFU and `nrfutil`;
+- the ESP32 through `espflash` on its ROM serial bootloader.
+
+That works on a desk and stops working the moment a board is deployed: on a
+mast, in a box, or behind a host that only exposes its USB management port.
+
+Each of those is a full erase with no way back. A bad image is discovered
+after the old one is gone. On a board with no probe attached, a bad image that
+faults at boot is recovered only by getting hands on it again. On the dongle
+that also means pressing a recessed reset button.
+
+What we want is the standard dual-bank scheme:
+
+1. The running image receives the new one into a second region while it keeps
+   routing.
+2. It checks the new image is authentic and meant for this board.
+3. It reboots into the new image.
+4. The new image must prove itself healthy, or the board returns to the old
+   one on its own.
+
+## 2. Goals and non-goals
+
+**Goals:**
+
+- Stage, verify and activate a new image over the **existing management
+  API**, on any transport a board already serves it on (USB CDC-ACM on the
+  nRF boards, UART0 on the ESP32). This follows the root `CLAUDE.md` rule that
+  nodes are reached over RPC, never through their filesystem.
+- **Automatic rollback.** An image that hangs, faults or resets before
+  confirming itself is replaced by the previous image without operator action.
+- **Authenticity.** A node activates only an image signed by the firmware
+  signing key, built for its board, and not older than its anti-rollback
+  floor.
+- **Resumable transfer.** A dropped connection resumes from the last byte
+  staged, rather than restarting from zero.
+- **Identity survives.** The durable store (`NodeRecord`, design 22) is
+  outside both slots, so seed, certificate and trust anchor carry across an
+  update and across a rollback.
+- First boards: the **nRF52840 DK, the nRF52840 dongle and the ESP32**.
+
+**Non-goals:**
+
+- **Delivery across the mesh.** Today's management API is a point-to-point
+  connection to one node. A 340 KB image over LoRa's ~164-byte fragments under
+  a duty cycle is hours per node, and needs its own design: multicast
+  dissemination, rate control, per-node progress. The RPCs here are built so
+  that a later design can drive them remotely without changing them (§3.3).
+  They do not attempt it.
+- **Fleet rollout policy.** Canarying and staged percentages belong to the
+  operator's tooling, not the node.
+- **Updating the bootloader in the field.** The bootloader is the one thing
+  that cannot roll itself back, so it is written only by the existing physical
+  paths (probe, Nordic DFU, `espflash`).
+- **Host nodes.**
+- **Encrypting images.** As with the mesh (`wayfinder-auth`), the goal is
+  authenticity, not secrecy. The firmware is built from this public repo.
+
+## 3. Design
+
+### 3.1 The bootloaders: reuse, don't write
+
+- **nRF52840 (both boards): `embassy-boot-nrf`.** It owns three flash
+  regions:
+  - `ACTIVE`: the running image.
+  - `DFU`: the staging slot. It must be at least one erase page larger than
+    `ACTIVE`, the scratch space for a power-fail-safe swap.
+  - `STATE`: one page, holding the swap state machine.
+
+  The application side is `embassy_boot::FirmwareUpdater`:
+  - `write_firmware(offset, bytes)` stages bytes into `DFU`;
+  - `mark_updated()` arms a swap for the next reset;
+  - `mark_booted()` confirms the running image.
+
+  On reset after `mark_updated`, the bootloader swaps `ACTIVE` and `DFU` page
+  by page. If the next reset arrives before `mark_booted`, it swaps them back.
+  It is Rust and embassy-native, and fits the HAL already used here.
+- **ESP32: the ESP-IDF second-stage bootloader** already on the part. It
+  selects between `ota_0` and `ota_1` from the `otadata` partition. With app
+  rollback enabled, a newly selected image boots in a "pending verify"
+  state. If it resets without being marked valid, it is marked aborted and the
+  previous slot boots. The application side is `esp-bootloader-esp-idf`'s OTA
+  support (already a dependency at 0.5): read and write `otadata`, find the
+  next slot, set the image state.
+
+The two differ in mechanism (swap vs. select), not in the contract the rest of
+this design needs:
+
+> stage → arm → reset → run on probation → confirm, or revert on the next reset.
+
+`wayfinder-fwupdate` defines that contract as a trait (§3.4). Each board
+implements it over its own bootloader.
+
+### 3.2 The image and its manifest
+
+What is pushed is a raw application binary plus a detached **manifest**:
+
+```
+FirmwareManifest {
+  format: u8 = 1,
+  board: BoardId,             // closed enum: Nrf52840Dk, Nrf52840Dongle, Esp32, ...
+  image_len: u32,             // bytes of the binary that follows
+  image_sha512: [u8; 64],
+  build: BuildInfo,           // design 23's identity, for display and audit
+  security_version: u32,      // anti-rollback floor (§3.5); not the git sha
+  signature: [u8; 64],        // Ed25519 over every field above, in order
+}
+```
+
+- **The board is inside the signature.** Pushing the DK image to a dongle
+  would boot code linked for `0x0` on a part whose application lives at
+  `0x8000`, or worse. That is the most likely operator mistake, and it is
+  refused before a byte is staged.
+- **SHA-512, not SHA-256,** because `sha2`'s SHA-512 is already linked into
+  every board image as Ed25519's hash (the size-optimised one the board
+  `Cargo.toml`s pick). A second hash would be new flash for no reason.
+- **The signature covers the manifest, and the manifest covers the image by
+  digest.** The node can then check the signature *first*, at `Begin`, before
+  any flash is erased. The digest is checked at `Finish`. Embassy's own
+  `verify_and_mark_updated` signs the firmware digest alone. We do our own
+  check and then call `mark_updated`, so the nRF and ESP32 share one format.
+- Encoded as a protobuf message (`wayfinder.v1alpha.FirmwareManifest`), so the
+  CLI and the node share one codec. The signature is over a canonical byte
+  string built from the fields, not over the protobuf encoding, so it does not
+  depend on field order or prost's encoding choices.
+
+### 3.3 The RPCs
+
+Four request kinds, each one entry in `rpc_table!`:
+
+| kind | facet | audit | access | what it does |
+|---|---|---|---|---|
+| `BeginFirmwareUpdate{manifest}` | new `Device` | Mutation | Admin, SelfKey | Checks the signature, board and `security_version`. Records the manifest and resets the staged length to 0. Erases nothing yet. Idempotent for the same manifest: it returns the current staged length, which is the resume path. |
+| `WriteFirmwareChunk{offset, bytes}` | `Device` | **Query** (see below) | Admin, SelfKey | Requires `offset == staged_len`. A re-send of the last chunk (`offset + len == staged_len`, same bytes) is accepted as a no-op. Erases pages lazily as the write reaches them. Returns the new `staged_len`. |
+| `FinishFirmwareUpdate{}` | `Device` | Mutation | Admin, SelfKey | Requires `staged_len == image_len`. Reads `DFU` back and checks the SHA-512. On a match it arms the bootloader and replies **before** resetting (§3.7). |
+| `GetFirmwareStatus{}` | `Device` | Query | Admin, SelfKey, Viewer | Returns the running image's `BuildInfo` and confirm state (`Confirmed`/`Probation`), any staged manifest with its `staged_len`, and the outcome of the last attempt (`None`/`Activated`/`Reverted`/`Rejected{reason}`). |
+
+- **A new `RequestFacet::Device`**, rather than `RouterWrite`. The requests
+  touch neither router state nor the CA. On a host there is no answer, so the
+  host shell replies "unsupported". On a board, the management arm in
+  `wayfinder-embedded-driver` hands them to a board-supplied
+  `&mut dyn FirmwareSlot` (§3.4), the same way it already hands
+  `NodeRecord` writes to the board's store. This keeps the routing core free
+  of flash.
+- **Chunks are 2 KiB of payload.** `MAX_FRAME_LEN` is 4 KiB, which leaves room
+  for the envelope. That matches the batch budget the `GetLogs` OOM fix
+  settled on for the dongle's 32 KiB heap. A 340 KB image is about 170 round
+  trips: seconds over USB CDC, under a minute over a 115200-baud UART.
+- **`WriteFirmwareChunk` is audited as a Query** so that 170 log records per
+  update do not flood the ring. `Begin` and `Finish` carry the audit record.
+- **Strict in-order offsets, not a sparse bitmap.** The only transport is one
+  connection carrying one request at a time, so out-of-order arrival cannot
+  happen. Resume is just "ask `Begin` again, continue from `staged_len`".
+  A future mesh-delivery design that needs sparse writes can add a request
+  kind. It does not need these to change.
+- **Access is `Admin, SelfKey`**, the same as `SetAuth`. See §5 for why that
+  is not the real gate on a board.
+
+### 3.4 `libs/wayfinder-fwupdate`
+
+A `no_std`, allocation-free crate holding everything that is not a flash
+driver:
+
+```rust
+/// One board's staging slot and bootloader handshake.
+pub trait FirmwareSlot {
+    type Error;
+    /// Bytes the slot can hold; `image_len` above this is refused at `Begin`.
+    fn capacity(&self) -> u32;
+    fn erase_size(&self) -> u32;
+    fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error>;
+    fn read(&mut self, offset: u32, buf: &mut [u8]) -> Result<(), Self::Error>;
+    /// Arm the bootloader to try the staged image on the next reset.
+    fn arm(&mut self) -> Result<(), Self::Error>;
+    /// Confirm the running image, ending probation.
+    fn confirm(&mut self) -> Result<(), Self::Error>;
+    fn running_state(&mut self) -> Result<RunningState, Self::Error>;
+}
+
+pub struct Updater<S: FirmwareSlot> { /* manifest, staged_len, erased_up_to */ }
+```
+
+- `Updater` holds the state machine (`Idle → Staging{manifest, staged_len} →
+  Armed`) and all of the checks: signature, board, security version, capacity,
+  offset accounting, lazy erase, and the streamed digest at `Finish`.
+- It is host-testable against an in-memory `FirmwareSlot` with a
+  configurable erase size and injected write failures. This is where the
+  test-first work goes (§9).
+- The board implementations (`EmbassyBootSlot`, `EspOtaSlot`) stay thin and
+  live in their board-support crates. Their behaviour beyond the trait is
+  covered by HIL (§7).
+- The staged manifest is held in RAM only. A reset mid-transfer loses the
+  staging session, and the operator calls `Begin` again. The bytes already
+  in `DFU` are not trusted across a reset: `staged_len` restarts at 0. Trusting
+  them would mean persisting a high-water mark, and re-sending 340 KB over USB
+  costs seconds.
+
+### 3.5 Trust: a firmware signing key, not the mesh root
+
+- The verifying key is a **build-time constant** baked into the image, the
+  same way design 23 bakes `BuildInfo`. It is injected by the build
+  environment and has a dev-key default, so a local build can update a local
+  board.
+- **It is deliberately separate from the mesh trust anchor:**
+  - A mesh root is per deployment, and a board can be moved to another mesh
+    at runtime over `SetAuth`. A code-signing key tied to whichever mesh a
+    board happens to be in would make "who can run code on this board"
+    change with an RPC.
+  - The cloud CA (`nix/machines/wayfinder-ca`) holds its mesh root online.
+    Compromising it should not also hand out arbitrary code execution on
+    every board.
+- **Rotation rides an update.** Image *N* (signed by the old key) carries the
+  new key's public half. Image *N+1* is signed by the new key. Nothing else is
+  needed, because the key lives in the image, not in the store.
+- **`security_version`** is a monotonic counter bumped by hand when a release
+  fixes something a downgrade would reintroduce. It is not the git sha.
+  `Begin` refuses a manifest whose `security_version` is below the running
+  image's own constant. Equal is allowed, so an ordinary rollback between two
+  builds at the same level still works. This does not need a persistent
+  floor: the floor is whatever the running image was built with.
+
+### 3.6 Per-board layout
+
+Layout numbers below assume a 24 KiB bootloader. The implementer measures the
+real one and recomputes. The current images are about 340 KB on the nRF
+(`project_embedded_footprint` numbers, `--release`) and well under 1 MB on the
+ESP32.
+
+**nRF52840 DK** (1 MiB, 4 KiB pages):
+
+| region | range | size |
+|---|---|---|
+| bootloader | `0x00000..0x06000` | 24 KiB |
+| STATE | `0x06000..0x07000` | 4 KiB |
+| ACTIVE | `0x07000..0x82000` | 492 KiB |
+| DFU | `0x82000..0xFE000` | 496 KiB |
+| durable store (unchanged) | `0xFE000..0x100000` | 8 KiB |
+
+**nRF52840 dongle.** The Nordic MBR (`0x0..0x1000`) and Open Bootloader (top
+128 KiB) both stay; §8 explains why. The Open Bootloader jumps to `0x1000`,
+so that is where `embassy-boot` goes:
+
+| region | range | size |
+|---|---|---|
+| Nordic MBR (unchanged) | `0x00000..0x01000` | 4 KiB |
+| embassy-boot | `0x01000..0x07000` | 24 KiB |
+| STATE | `0x07000..0x08000` | 4 KiB |
+| ACTIVE | `0x08000..0x72000` | 424 KiB |
+| DFU | `0x72000..0xDE000` | 432 KiB |
+| durable store (unchanged) | `0xDE000..0xE0000` | 8 KiB |
+| Nordic bootloader (unchanged) | `0xE0000..0x100000` | 128 KiB |
+
+About 84 KiB of headroom over today's image. **The dongle's one sharp edge is
+interrupt forwarding.** Its `memory.x` explains that the MBR's vector table at
+`0` trampolines every IRQ to a forwarding address held in RAM[0..8], which the
+Open Bootloader points at `0x1000`. With `embassy-boot` at `0x1000` and the
+application at `0x8000`, that address must be moved to `0x8000` before the
+application enables an interrupt. Either the bootloader issues
+`SD_MBR_COMMAND_IRQ_FORWARD_ADDRESS_SET` before jumping, or the application
+does it first thing. Getting it wrong reproduces exactly the
+HardFault-on-first-interrupt that `memory.x` documents, so the dongle goes
+last of the three.
+
+The Nordic DFU path still writes at `0x1000`. It therefore becomes the way to
+write a merged bootloader+application image, which keeps it as the probe-free
+recovery path.
+
+**ESP32** (4 MiB). The `factory` partition becomes two OTA slots plus
+`otadata`. `nvs` shrinks to make room below `0x10000`. Nothing reads it: this
+firmware uses no ESP-IDF NVS.
+
+```
+nvs,       data, nvs,       0x9000,   0x4000,
+otadata,   data, ota,       0xd000,   0x2000,
+phy_init,  data, phy,       0xf000,   0x1000,
+ota_0,     app,  ota_0,     0x10000,  0x1F0000,
+ota_1,     app,  ota_1,     0x200000, 0x1F0000,
+wayfinder, data, undefined, 0x3F0000, 0x10000,
+```
+
+The `wayfinder` store keeps its offset, so `identity.rs` (which finds it by
+label) and the board's identity are unaffected. **Changing the partition table
+is itself a one-time `espflash` reflash.** No OTA can move the table it is
+staged by. Rollback also needs a second-stage bootloader built with app
+rollback enabled (§9).
+
+**Deferred boards:**
+
+- **STM32F411.** Sectors are 4×16 KiB, 1×64 KiB, 3×128 KiB, and
+  `embassy-boot` sizes its page as the largest erase unit in a partition. A
+  ~196 KB image needs a 256 KiB ACTIVE (two 128 KiB sectors). DFU must then be
+  384 KiB, which is 640 KiB against a 512 KiB part. It also has no management
+  port to deliver an image over. It needs either a different swap strategy or
+  an external SPI flash for DFU.
+- **STM32WL55.** Design 28 puts the relay image at 219 KB against 252 KiB of
+  application flash, so a second slot does not exist. External flash on a
+  carrier board would be the route, and it has no management port yet either.
+
+### 3.7 Activation, probation and confirmation
+
+1. **`Finish` replies, then resets.** It arms the slot, sends the success
+   response, then schedules `SCB::sys_reset()` (ESP32: `software_reset()`)
+   after a short delay, about 500 ms. That gives the reply time to drain out
+   of the USB/UART FIFO. The client otherwise sees a dropped connection
+   where it expected an answer.
+2. **The new image boots on probation.** `running_state()` reports
+   `Probation`.
+3. **It confirms itself when healthy**, defined as all of:
+   - the driver loop has run for `PROBATION_SECS` (default 60 s);
+   - the OGM timer has fired at least once on every configured interface;
+   - the durable store decoded (identity is the thing that must not
+     regress);
+   - no fault has been recorded this boot.
+
+   It does **not** require a management client to connect. An unattended node
+   may never see one, and making confirmation depend on it would revert every
+   update to a board nobody is watching. The check lives in the shared
+   bring-up (`wayfinder-nrf::node::run`, the ESP32's `main.rs`), next to the
+   existing `fault::mark_boot_healthy()`, which is the same kind of
+   "this boot made it" signal.
+4. **A hang must reset, or it is never reverted.**
+   - The hardware watchdog (nRF `WDT`, ESP32 RTC WDT) is started before
+     the application runs and fed from the driver loop.
+   - On the nRF the WDT cannot be stopped once started, so it stays on after
+     confirmation too. That is a permanent behaviour change for those boards,
+     and it is the right one: a hung relay should reboot whether or not it
+     was just updated.
+5. **The fault handler must reset, not halt, while on probation.**
+   `wayfinder-nrf::fault` halts after `MAX_CONSECUTIVE_FAULTS` (3), so a
+   deterministic boot fault cannot reboot-loop. During probation that halt
+   would strand the board on the bad image forever. A probation fault must
+   reset so the bootloader reverts it. The halt backstop still applies to a
+   confirmed image.
+6. **Detecting a revert.** After a revert the running image is the old one,
+   and it should say so. The state that `arm()` writes (embassy-boot's STATE
+   page; ESP32 `otadata`) is readable after a revert. `running_state()`
+   reports it as `Reverted{attempted: BuildInfo}`, and the node raises a
+   `FirmwareReverted` alarm (design 10) so `GetAlarms` shows it without
+   anyone calling `GetFirmwareStatus`.
+
+## 4. Correctness and edge cases
+
+- **Power loss mid-transfer.** Only `DFU` was being written, and `ACTIVE` is
+  untouched. The staging session is lost (RAM), and `Begin` starts over.
+- **Power loss mid-swap (nRF).** This is what embassy-boot's extra DFU page
+  and the STATE page exist for: the swap resumes on the next boot. Not our
+  logic to prove. HIL should still pull power during one swap (§7).
+- **Power loss between arm and reset.** The next boot, whenever it comes,
+  tries the new image. Same outcome as the planned reset.
+- **`Finish` reply lost.** The client reconnects and calls
+  `GetFirmwareStatus`. It then sees either the new `BuildInfo` on
+  probation or the old one with `Activated` pending. It never needs to guess.
+- **Concurrent sessions.** There is one management connection per board, so
+  this cannot happen today. `Updater` still refuses a `Begin` with a
+  *different* manifest while `Staging`, unless the previous one is
+  explicitly abandoned by a new `Begin` from the same connection. A later
+  multi-connection transport inherits that.
+- **Durable state across versions.** `NodeRecord` carries a version byte and
+  design 22 §6 already treats migration explicitly. The new rule is: **an
+  image on probation must not write a `NodeRecord` in a format its
+  predecessor cannot read.** Otherwise a revert boots the old image into a
+  store it calls corrupt and mints a fresh seed, changing the board's mesh
+  address. A new image either writes the old format until it confirms, or
+  the migration ships one release after a reader for it.
+- **Flash writes stall the loop.** An nRF page erase blocks for tens of
+  milliseconds. Erases happen lazily, one page per chunk that crosses into
+  it, so the stall is bounded per request. It is paid only while an operator
+  is pushing an image. That is acceptable for a management operation, and is
+  the same trade `FlashStore` already makes.
+
+## 5. Security
+
+- **The signature is the gate, not the access tier.** The boards' USB/UART
+  management port is unauthenticated by decision (design 21 §7.1), so on a
+  board anyone who can open the port can call `Begin`. Activating anything
+  still requires the firmware key's signature.
+- **Honest threat model:**
+  - This defends against a remote path (the future mesh delivery, or a
+    compromised host fronting a board's port) and against operator mistakes
+    (wrong board, stale build).
+  - It does **not** defend against someone holding the board. The dongle's
+    Nordic Open Bootloader accepts unsigned images over USB, and the DK and
+    STM32s take anything over SWD.
+  - Closing the physical path means APPROTECT and a signed Nordic bootloader,
+    which is a separate decision with recovery costs. Not proposed here.
+- **Signature before erase.** A forged or wrong-board manifest is refused
+  before any flash is touched, so junk `Begin`s cannot be used to wear the
+  `DFU` slot.
+- **The signing key never touches a node or the CA.** It is used by
+  `wayfinderctl firmware sign` on the operator's side, which is an
+  operator-side file and therefore fine under the RPC rule. In CI it lives
+  in the same secret store as the R2 cache credentials.
+- **Wire touch.** This adds protobuf messages, so per the agent-loop rules a
+  PR implementing it needs Ben's sign-off regardless of author.
+
+## 6. Observability
+
+- **`GetFirmwareStatus`**, viewer-readable: the running build, confirm state,
+  staging progress and last outcome. A dashboard can draw a progress bar from
+  `staged_len / image_len`.
+- **`FirmwareReverted` alarm**, raised once per revert, latched until the
+  next successful confirm.
+- **Logs:**
+  - `info!` at `Begin` (manifest build and board), `Finish` (arming), boot
+    on probation, and confirm or revert;
+  - `trace!` per chunk with `offset` and `len` only, never bytes;
+  - `warn!` when a manifest is rejected, with the reason.
+- **TUI and web:** a firmware line on the Overview tab beside `BuildInfo` is
+  enough for a first cut. Use the `add-metric` skill path.
+
+## 7. Testing
+
+- **`wayfinder-fwupdate` unit tests** (host, against an in-memory slot),
+  written first:
+  - rejects a bad signature, the wrong board, a lower `security_version`, and
+    an oversize image, each before any write;
+  - accepts an equal `security_version`;
+  - out-of-order offsets are refused, and a re-sent last chunk is a no-op;
+  - erases happen lazily and each page exactly once;
+  - a digest mismatch at `Finish` does not arm;
+  - a `Begin` with the same manifest resumes, and a different one while
+    staging is refused;
+  - an injected write error leaves the state recoverable;
+  - capacity edge cases: an image exactly at capacity, and one byte over.
+- **`wayfinder-server` / `wayfinder-protos`:** the new kinds appear in
+  `every_request_kind` and the authorization sweep, and the host answers
+  "unsupported".
+- **`wayfinder-ctl`:** `firmware sign` / `push` against a mock provider. This
+  includes resume after a dropped connection mid-push.
+- **HIL (`libs/wayfinder-hil`, `#[ignore]`d):**
+  - Push a good image, then assert the new `BuildInfo` reaches `Confirmed`.
+  - Push an image built with a `fw-test-never-confirm` feature, then assert
+    that after the next reset the old `BuildInfo` is back, `GetFirmwareStatus`
+    says `Reverted`, and `GetAlarms` carries `FirmwareReverted`.
+  - Push one built with `fw-test-fault-on-boot` to exercise probation-reset
+    rather than halt.
+  - The identity (`GetOwnCert`, MAC) is unchanged across all three.
+- **No board needed for layout bugs.** Following `just stack-budget`'s
+  example, a check that reads each board's `memory.x` and bootloader ELF and
+  fails if ACTIVE, DFU, STATE and the durable store overlap or violate
+  embassy-boot's "DFU ≥ ACTIVE + one page" rule. Every number in §3.6 is
+  then checked rather than remembered.
+
+## 8. Alternatives considered
+
+- **MCUboot.** Mature, and widely deployed on nRF. Rejected for now because
+  it is C, which means a C toolchain and `imgtool`'s own signing format in the
+  devShell, and gives a second image format beside the ESP32's. Worth
+  revisiting if embassy-boot's swap ever proves unreliable on HIL.
+- **Nordic's Secure DFU / nRF5 SDK bootloader.** Nordic-only, built around a
+  SoftDevice these boards no longer link, and does nothing for the ESP32.
+- **Dropping the dongle's Nordic bootloader and MBR.** This frees 132 KiB and
+  makes the layout match the DK. But it leaves SWD as the only recovery path
+  on a board chosen precisely for having no probe. Rejected while USB DFU is
+  the dongle's only way back.
+- **Single slot, staged through RAM.** The image (~340 KB) is larger than the
+  nRF's 256 KiB of RAM, and there is no way back if the write fails.
+- **Signing with the mesh root.** Rejected in §3.5.
+- **Persisting staging progress across resets.** It saves a re-send that costs
+  seconds, at the price of a durable high-water mark and a trust argument about
+  half-written `DFU` contents. Not worth it until mesh delivery makes a
+  re-send cost hours, and that design can add it.
+
+## 9. Open decisions for the implementing session
+
+- **embassy-boot version vs `embassy-nrf` 0.10.** Pick the embassy-boot
+  release that matches the nRF boards' embassy line. Measure its bootloader
+  size and recompute §3.6.
+- **The ESP32 rollback bootloader.** Rollback requires the second-stage
+  bootloader to be built with app rollback enabled. Check whether the
+  bootloader `espflash` bundles has it. If not, build and pin one, and pass it
+  with `espflash --bootloader`. Confirm `esp-bootloader-esp-idf` 0.5's OTA API
+  can set and read the pending-verify state; it may need a version bump.
+- **Who moves the dongle's IRQ forwarding address:** the bootloader before it
+  jumps, or the application first thing. The bootloader is cleaner (the app
+  stays layout-agnostic). The application is easier to iterate on, because
+  the bootloader is the piece not updatable in the field.
+- **`PROBATION_SECS`** and the exact health predicate. 60 s and §3.7's list
+  are a starting point.
+- **The watchdog timeout,** and where it is fed. It must exceed the longest
+  legitimate stall: a page erase plus the slowest loop iteration.
+- **Build and CI wiring:** a `just fw-image <board>` recipe (objcopy to `.bin`,
+  then `wayfinderctl firmware sign`), and where the CI signing key and the
+  dev key live.
+
+## 10. Key file map
+
+- `libs/wayfinder-protos/protos/wayfinder/v1alpha/wayfinder.proto`: `FirmwareManifest`, the
+  four request and response pairs, and `BoardId`.
+- `libs/wayfinder-protos/src/rpc.rs`: four `rpc_table!` entries, plus
+  `RequestFacet::Device` and its doc.
+- `libs/wayfinder-protos/src/service.rs`: route `Device`
+  to the board's slot; host answers unsupported.
+- `libs/wayfinder-fwupdate/` (new): `FirmwareSlot`, `Updater`, manifest
+  canonical bytes and verification, unit tests.
+- `libs/wayfinder-embedded-driver/src/lib.rs`: the mgmt arm takes a
+  `&mut dyn FirmwareSlot` beside the record store.
+- `libs/wayfinder-nrf/src/node.rs`: probation, confirm, and watchdog feed;
+  `fault.rs`: reset-not-halt on probation; new `fwslot.rs`:
+  `EmbassyBootSlot`.
+- `bins/wayfinder-nrf52840{,-dongle}/memory.x` and `main.rs`: the layouts in
+  §3.6; `DURABLE_STORE_BASE` is unchanged on both.
+- `bins/wayfinder-nrf52840{,-dongle}-boot/` (new, own `[workspace]`): the
+  embassy-boot bootloader binaries.
+- `bins/wayfinder-esp32/partitions.csv`, plus a new `src/fwslot.rs`
+  (`EspOtaSlot`) and `main.rs` (probation).
+- `bins/wayfinder-ctl/src/`: a `firmware` command group (`sign`, `push`,
+  `status`).
+- `libs/wayfinder-hil/tests/`: the three update scenarios in §7.
+- `justfile`: `fw-image`, and the layout check from §7.
