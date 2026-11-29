@@ -868,8 +868,12 @@ class Simulation:
         A jammer is on continuously, so an adversary with a `duty_cycle`
         below 1 raises `ValueError`: a pulsed jammer is not modelled. One
         adversary has one jamming radio, so overlapping windows raise
-        `ValueError`, and an unknown link raises `KeyError`.
+        `ValueError`, and an unknown link raises `KeyError`. A negative
+        `start_s` raises `ValueError`: the run starts at 0, and a window
+        opening before it would count jamming time that never happened.
         """
+        if start_s < 0.0:
+            raise ValueError("start_s must not be negative")
         if duration_s is not None and not 0.0 < duration_s:
             raise ValueError("duration_s must be positive")
         if adversary.duty_cycle < 1.0:
