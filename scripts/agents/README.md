@@ -112,12 +112,25 @@ the loop refuses them (no network needed).
 create` saved (`~/.config/crew/apps/crew-benj2468`) in the units' environment.
 Then `gh` on PATH is a wrapper that hands the real one a token from
 [`app-token.sh`](app-token.sh): scoped to this repository, cached in
-`$AGENT_HOME/app-token` (0600) and replaced 10 minutes before its hour is up.
-Agents' comments, PRs and pushes, and commits, are then the App's
+`$AGENT_HOME/app-token-<id>-<repo>` (0600) and replaced 10 minutes before its
+hour is up. Agents' comments, PRs and pushes, and commits, are then the App's
 (`crew-benj2468[bot]`), so Ben's approval of them is a real review. `gh` gets
-an empty config directory, so a failed token fails the call instead of
-falling back to Ben's login. The App has no `workflows` permission, so a push
-touching `.github/workflows/` is refused whatever an agent is talked into.
+an empty config directory, so if a token cannot be minted, `gh` errors instead
+of quietly using Ben's login. The App has no `workflows` permission, so a push
+touching `.github/workflows/` is refused.
+
+**What this does not do: isolate the agents.** They still run as Ben's Unix
+user, so an agent that sets out to (a prompt-injected one, say) can read Ben's
+stored `gh` token (`~/.config/gh/hosts.yml`), use his SSH key, or read the
+App's `key.pem`, and act with more than the App's rights. The wrapper makes
+the agents' ordinary `gh` and `git` calls use the App; it is not a boundary.
+Closing that needs the sessions to run as a user, or in a sandbox, that
+cannot see those files, with the token handed in from outside: a follow-up.
+Until then, the trust rules above (the orchestrator's, which an agent does not
+run) hold in both modes, and what agents themselves do rests on the prompts
+and `settings.json`. In Ben's-account mode a few rules are weaker still: an
+agent's unsigned comment, or its removing `needs-ben`, is indistinguishable
+from Ben's.
 
 ## Safety rails
 
