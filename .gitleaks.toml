@@ -16,3 +16,12 @@ published.
 """
 regexTarget = "match"
 regexes = ['''21eca19792e0c231a790d86b0353e7625560f9139d32fff062a091be5fa49707''']
+
+[[allowlists]]
+description = """
+The `keepalive_ms=<n>` link setting, quoted in design docs and benchmark
+tables. `generic-api-key` keys on the "key" inside "keepalive" and takes the
+integer for a credential.
+"""
+regexTarget = "secret"
+regexes = ['''^keepalive_ms=\d+$''']
