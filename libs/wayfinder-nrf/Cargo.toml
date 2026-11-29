@@ -3,6 +3,9 @@ name = "wayfinder-nrf"
 version = "0.1.0"
 edition = "2024"
 publish = false
+# A member of the DK firmware's workspace, which is what makes that board's
+# `cargo clippy` lint this crate — see the comment on its `[workspace]`.
+workspace = "../../bins/wayfinder-nrf52840"
 
 # Excluded from the root workspace (see its `exclude`) because `cortex-m-rt`'s
 # entry point and `critical-section-single-core` only make sense for a real

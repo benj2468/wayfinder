@@ -8,7 +8,16 @@ publish = false
 # (thumbv7em-none-eabihf, see .cargo/config.toml) with its own linker script and
 # panic handler, which must not leak into the main workspace's host builds.
 [workspace]
-members = ["."]
+# `libs/wayfinder-nrf` is a member here (it names this workspace back with
+# `package.workspace`) so that this board's plain `cargo clippy` lints it.
+# Clippy runs only on workspace members: as a mere path dependency the shared
+# nRF board support, most of the bring-up code, was built by plain `rustc`
+# and its `[lints.clippy]` table was never evaluated (#175). It sits in
+# `default-members` too, since a workspace with a root package otherwise acts
+# on that package alone. One workspace owns it; the dongle still consumes it by
+# path, and builds the same code for the same target.
+members = [".", "../../libs/wayfinder-nrf"]
+default-members = [".", "../../libs/wayfinder-nrf"]
 
 # Bare-metal `no_std` has no unwinder, so panic must abort or the compiler
 # rejects the landing pads it would emit at low opt-levels. `wayfinder-nrf`'s
