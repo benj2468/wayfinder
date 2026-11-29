@@ -440,32 +440,81 @@ enum CounterVerdict {
 /// §3.4.3 recommends and the one design 27 takes.
 const REPLAY_WINDOW: u64 = u64::BITS as u64;
 
+/// How long an overtaken frame is certainly still accepted, if it is also
+/// inside the [`REPLAY_WINDOW`]. It is certainly refused after twice this.
+/// Whole seconds: [`ReplayWindow::expire`] divides the monotonic clock into
+/// periods of this length.
+///
+/// Long enough for reordering on a link or a relay, short enough that a
+/// captured frame which was never delivered does not stay usable
+/// (design 32). A fixed choice; learning it per link is future work.
+const REORDER_TOLERANCE: Duration = Duration::from_secs(1);
+
 /// Which counters from one neighbor have been accepted: the newest, and a
-/// bitmap of the [`REPLAY_WINDOW`] ending at it (the RFC 4303 §3.4.3 window).
+/// bitmap of the [`REPLAY_WINDOW`] ending at it (the RFC 4303 §3.4.3 window),
+/// plus what is needed to expire an overtaken counter after
+/// [`REORDER_TOLERANCE`].
 #[derive(Debug, Clone, Copy)]
 struct ReplayWindow {
     /// The newest counter accepted.
     high: u64,
     /// Bit `n` set: counter `high - n` is spent.
     seen: u64,
+    /// The newest counter accepted before the current period began.
+    mark: u64,
+    /// The current period: monotonic time over [`REORDER_TOLERANCE`].
+    period: u64,
 }
 
 impl ReplayWindow {
-    /// A window starting at `counter`, with it and everything older spent.
+    /// A window starting at `counter` at monotonic time `now`, with it and
+    /// everything older spent.
     ///
     /// Used for a neighbor's first frame and after a proven restart. In both,
     /// this node has no record of what was accepted below `counter`, so it
     /// admits none of it.
-    fn starting_at(counter: u64) -> Self {
+    fn starting_at(counter: u64, now: Duration) -> Self {
         Self {
             high: counter,
             seen: u64::MAX,
+            mark: counter,
+            period: Self::period_of(now),
         }
     }
 
-    /// Spend `counter` if it is unspent and inside the window, or newer.
-    /// Returns whether it did.
-    fn accept(&mut self, counter: u64) -> bool {
+    /// The period `now` falls in.
+    fn period_of(now: Duration) -> u64 {
+        now.as_secs() / REORDER_TOLERANCE.as_secs()
+    }
+
+    /// Spend the counters overtaken too long ago to take at `now`.
+    ///
+    /// Entering a period, everything below the newest counter accepted before
+    /// the *previous* period is spent. A counter overtaken during one period is
+    /// therefore usable for the rest of it and all of the next, and never
+    /// after: at least [`REORDER_TOLERANCE`], at most twice that. Must run
+    /// before every change to `high`, so that on the first call of a period
+    /// `high` is still what it was when the last one ended.
+    fn expire(&mut self, now: Duration) {
+        let period = Self::period_of(now);
+        let floor = match period.saturating_sub(self.period) {
+            0 => return,
+            1 => self.mark,
+            _ => self.high,
+        };
+        // `floor` was itself accepted, so spending from its bit up is exact.
+        let behind = self.high - floor;
+        if behind < REPLAY_WINDOW {
+            self.seen |= u64::MAX << behind;
+        }
+        self.mark = self.high;
+        self.period = period;
+    }
+
+    /// Spend `counter` if it is newer, or is unspent, inside the window and
+    /// not overtaken too long before `now`. Returns whether it did.
+    fn accept(&mut self, counter: u64, now: Duration) -> bool {
+        self.expire(now);
         if counter > self.high {
             let ahead = counter - self.high;
             self.seen = if ahead < REPLAY_WINDOW {

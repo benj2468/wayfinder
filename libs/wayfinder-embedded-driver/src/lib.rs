@@ -618,6 +618,11 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
         let recv_futs = links.each_mut().map(|link| link.recv());
         match select(select_array(recv_futs), clock.sleep(due)).await {
             Either::First((result, idx)) => {
+                // The wait for this frame may have been long, and the replay
+                // guard bounds how late a frame may be: verify it against its
+                // arrival time, not the pre-sleep `now`.
+                let arrived = clock.now();
+                router.set_auth_time(arrived, wall.posture(arrived));
                 handle_link_result(now, router, idx, result, tx_buffer, fan_out, stage)
             }
             Either::Second(()) => poll_due_all(router, now, tx_buffer, stage),
@@ -975,6 +980,9 @@ impl<
         let recv_futs = links.each_mut().map(|link| link.recv());
         match select3(select_array(recv_futs), clock.sleep(due), mgmt.recv()).await {
             Either3::First((result, idx)) => {
+                // Same reason as `run_once`: verify at the arrival time.
+                let arrived = clock.now();
+                router.set_auth_time(arrived, wall.posture(arrived));
                 handle_link_result(now, router, idx, result, tx_buffer, fan_out, stage)
             }
             Either3::Second(()) => {

@@ -218,7 +218,9 @@ impl<
     /// pairwise tag over `frame` and that the counter has not been accepted from
     /// `src` before (replay defense), recording it on success. A frame
     /// overtaken by newer ones is still accepted, once, while it is within the
-    /// last 64 counters (`REPLAY_WINDOW`).
+    /// last 64 counters (`REPLAY_WINDOW`) and was overtaken recently: always
+    /// within one second (`REORDER_TOLERANCE`), never after two, measured on
+    /// [`monotonic_now`](Self::monotonic_now).
     /// Returns `false` (drop) if we have no key for `src`, the trailer is
     /// malformed, the tag is invalid, or the counter is a replay or too old.
     pub fn verify_directed(&mut self, src: Mac, frame: &[u8], trailer: &[u8]) -> bool {
@@ -394,19 +396,21 @@ impl<
         self.accept_recv_counter_windowed(src, counter)
     }
 
-    /// Accept `counter` from `src` if it has not been accepted before and is not
-    /// older than the replay window, recording it on success (see
+    /// Accept `counter` from `src` if it has not been accepted before and is
+    /// neither older than the replay window nor overtaken too long ago,
+    /// recording it on success (see
     /// [`ReplayWindow`]).  The first frame from a neighbor is accepted, and
     /// nothing older than it is afterwards.
     fn accept_recv_counter_windowed(&mut self, src: Mac, counter: u64) -> CounterVerdict {
+        let now = self.now;
         if let Some((_, window)) = self.recv_counters.iter_mut().find(|(m, _)| *m == src) {
-            return if window.accept(counter) {
+            return if window.accept(counter, now) {
                 CounterVerdict::Accepted
             } else {
                 CounterVerdict::Stale
             };
         }
-        let row = (src, ReplayWindow::starting_at(counter));
+        let row = (src, ReplayWindow::starting_at(counter, now));
         if self.recv_counters.push(row).is_ok() {
             CounterVerdict::Accepted
         } else {
@@ -479,7 +483,7 @@ impl<
     /// why it is reported rather than handled.
     #[must_use]
     pub(super) fn anchor_recv_counter(&mut self, src: Mac, counter: u64) -> bool {
-        let window = ReplayWindow::starting_at(counter);
+        let window = ReplayWindow::starting_at(counter, self.now);
         if let Some(e) = self.recv_counters.iter_mut().find(|(m, _)| *m == src) {
             e.1 = window;
             return true;

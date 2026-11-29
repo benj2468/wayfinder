@@ -1105,6 +1105,11 @@ impl<
         // policy read's `&` are live at the same moment.
         let (revocation_rx, enrollment_policy_rx) = authority.split();
 
+        // How long the `select!` below waits, added to `now` when a mesh frame
+        // wakes it. Measured, rather than re-read from `start`, so that a
+        // caller that controls `now` still does.
+        let waiting_since = tokio::time::Instant::now();
+
         // Each arm reports the clock it planned against alongside its output:
         // every arm but the periodic one plans at the `now` sampled above,
         // while that one re-reads the clock after its sleep.  Dispatch must
@@ -1131,8 +1136,14 @@ impl<
                     }
                 }, if check_mesh => {
                     let mut out = LoopOutput::none();
+                    let mut guard = shared.write().await;
+                    // The wait for this frame may have been long, and the
+                    // replay guard bounds how late a frame may be: verify it
+                    // against its arrival time, not the pre-sleep `now`.
+                    let arrived = now + waiting_since.elapsed();
+                    guard.router.set_auth_time(arrived, clock.wall(arrived));
                     wayfinder_driver_core::handle_link_result(
-                        now, &mut shared.write().await.router, idx, result, tx_buffer, fan_out, &mut out,
+                        now, &mut guard.router, idx, result, tx_buffer, fan_out, &mut out,
                     );
                     (now, out)
                 },
