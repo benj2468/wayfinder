@@ -140,7 +140,7 @@ from Ben's.
 | Merge, force-push, closing things | `settings.json` deny rules, plus `--permission-mode auto` for everything else |
 | Reach beyond the repo (Gmail, Drive, Calendar, browser) | Sessions load **no MCP servers**: `--strict-mcp-config` with an empty config, plus `ENABLE_CLAUDEAI_MCP_SERVERS=false`. Without them a headless session inherits Ben's claude.ai connectors and plugin MCP servers. `loop.log` warns if any server loads anyway. |
 | OOM on a 7.7 GB, no-swap box | Each `claude` runs in a `systemd-run --user --scope` capped at `MEMORY_MAX` (4.5 GB), at `nice 10` and `CARGO_BUILD_JOBS=2` |
-| Disk | Preflight refuses to start with less than `MIN_FREE_GB` (6 GB) free. Each agent reuses one persistent worktree (`~/sources/wt-agent-{ml,security,routing,firmware,principal}`), so `target/` and `.venv` are built once. |
+| Disk | Each agent reuses one persistent worktree (`~/sources/wt-agent-{ml,security,routing,firmware,principal}`), so `target/` and `.venv` are built once. Their incremental compilation caches are what grows (17 GB in two days once), so below `PRUNE_BELOW_GB` (15 GB) free, preflight clears them with [`prune-caches.sh`](prune-caches.sh): compiled dependencies stay, and each agent's next build is a little slower. Below `MIN_FREE_GB` (6 GB) even after that, the run refuses to start. |
 | A runaway session | `RUN_TIMEOUT` (90 min) and `--max-budget-usd` on each invocation |
 | Overlapping runs | `flock`. An hourly ML run that finds the lock taken just skips (the next hour retries), and a sweep waits up to 4 h. |
 | Hourly sessions with nothing to do | At the WIP limit, with no unanswered comment of Ben's, `ml` ends before starting a session. |
