@@ -289,6 +289,57 @@ fn line_of_three() -> TestHarness {
     config.validate().unwrap()
 }
 
+/// #136: on an open mesh, a link that carries frames one way only must not be
+/// routed over. `machine3` hears `machine1` directly on a third segment, but
+/// nothing `machine3` sends there arrives, so its traffic has to take the relay.
+#[test]
+fn a_one_way_link_is_not_routed_over_on_an_open_mesh() {
+    setup();
+    let mut config = TestConfig::default();
+    for sw in ["switch1", "switch2", "one_way"] {
+        config.switches.push(TestSwitchConfig::shared(sw));
+    }
+    for (name, links) in [
+        // The one-way segment is machine1's first interface, so its relayed
+        // sequence number is the newer one at machine3.
+        ("machine1", vec!["one_way", "switch1"]),
+        ("machine2", vec!["switch1", "switch2"]),
+        ("machine3", vec!["switch2", "one_way"]),
+    ] {
+        config.machines.push(TestMachineConfig {
+            name: name.into(),
+            wayfinder: Config {
+                links: links.into_iter().map(LinkConfig::test).collect(),
+                ..Default::default()
+            },
+        });
+    }
+    let mut harness = config.validate().unwrap();
+    // Nothing machine3 transmits on the third segment reaches it.
+    harness.set_link_loss("machine3", 1, 0.0, 1.0);
+    let m1 = harness.get_machine("machine1").ident;
+    let m2 = harness.get_machine("machine2").ident;
+    let m3 = harness.get_machine("machine3").ident;
+
+    for round in [1, 3, 8, 20] {
+        converge_at(&mut harness, Duration::from_secs(round));
+    }
+
+    let (next_hop, _) = harness
+        .get_machine("machine3")
+        .router()
+        .resolve_route(Duration::from_secs(20), m1);
+    assert_eq!(next_hop, m2, "the direct link only works toward machine3");
+    harness
+        .get_machine_mut("machine3")
+        .send_local(m1, b"uplink");
+    harness.settle();
+    assert_eq!(
+        harness.get_machine("machine1").local_deliveries(),
+        vec![host_frame(m1, m3, b"uplink")],
+    );
+}
+
 /// A `machine1 — machine2 — machine3` line (as [`line_of_three`]) but with
 /// `machine2`'s link toward `machine3` (its interface 1, on `switch2`) carrying
 /// the given participation `features` instead of full participation.  Lets a

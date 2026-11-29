@@ -20,6 +20,8 @@ pub mod wire;
 mod capacity_tests;
 #[cfg(test)]
 mod engine_tests;
+#[cfg(test)]
+mod symmetry_tests;
 
 use core::time::Duration;
 
