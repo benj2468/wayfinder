@@ -2574,6 +2574,20 @@ fn egress_to_a_neighbor_follows_its_own_link_not_its_originator_route() {
         Some(EgressInterface::Interface(0)),
         "d is reached through z, which is heard on interface 0"
     );
+    // The originator-level report (`ResolveRoute`, the sim's `route_via`) is a
+    // different question: traffic *for* z is addressed to y and leaves on y's
+    // interface, whatever z's own weak link says.
+    assert_eq!(
+        a.router().resolve_route(now, z),
+        (y, Some(EgressInterface::Interface(1))),
+        "z's traffic is addressed to y, on interface 1"
+    );
+    // And the report names the interface dispatch uses for that traffic.
+    assert_eq!(
+        a.router().resolve_route(now, d).1,
+        a.router_mut().get_egress_interface(now, z),
+        "d's route report must match where a frame addressed to z goes"
+    );
 }
 
 // ── metrics-driven relay selection (BATMAN engine level) ───────────────────

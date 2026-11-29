@@ -3674,6 +3674,80 @@ impl<
 }
 
 #[cfg(test)]
+mod route_report_matches_dispatch {
+    use super::*;
+    use batman::wire::BatmanOgmPacket;
+    use interfaces::frame::LinkFrame;
+    use interfaces::frame::Mac;
+    use zerocopy::FromBytes;
+    use zerocopy::IntoBytes;
+
+    fn mac(n: u8) -> Mac {
+        Mac([0, 0, 0, 0, 0, n])
+    }
+
+    /// Feed `router`, on `iface`, an OGM originated by `orig` and relayed by
+    /// `via`, so `via` becomes the next hop toward `orig`.
+    fn learn_route_via(router: &mut CentralRouter, iface: usize, orig: Mac, via: Mac) {
+        let ogm = BatmanOgmPacket {
+            packet_type: BatmanPacketType::Ogm.as_u8(),
+            version: BATMAN_VERSION,
+            ttl: 50,
+            flags: 0,
+            seqno: 1u32.to_be(),
+            orig,
+            reserved: 0,
+            tq: 255,
+            tvlv_len: 0,
+        };
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(Mac::BROADCAST.as_bytes());
+        bytes.extend_from_slice(via.as_bytes());
+        bytes.extend_from_slice(&ETH_P_BATMAN.to_be_bytes());
+        bytes.extend_from_slice(ogm.as_bytes());
+        let frame = LinkFrame::ref_from_bytes(&bytes).unwrap();
+        let mut tx = [0u8; 256];
+        router.batman.note_exempt(via, iface);
+        router.handle_frame(core::time::Duration::ZERO, iface, frame, &mut tx, &mut ());
+    }
+
+    /// `resolve_route` (the management API's `ResolveRoute`, and the sim's
+    /// `route_via`) must name the interface dispatch actually sends on. On an
+    /// authenticated mesh that is the interface the next hop *proved* itself
+    /// on, which wins over where its OGMs were heard; a route report that
+    /// reads only the link-quality table names a link the traffic does not
+    /// take (#190 review).
+    #[test]
+    fn route_report_names_the_interface_the_next_hop_proved_itself_on() {
+        let mut router: CentralRouter = CentralRouter::new(mac(1));
+        let (y, d) = (mac(10), mac(20));
+        let now = core::time::Duration::ZERO;
+        // y's OGMs, and d's relayed through y, are heard on interface 0...
+        learn_route_via(&mut router, 0, d, y);
+        // ...but y answered its challenge on interface 1.
+        router.batman.set_require_proof(true);
+        router.batman.note_proven(now, y, 1);
+
+        assert_eq!(
+            router.batman.next_hop(now, d),
+            Some(y),
+            "precondition: d is reached through y"
+        );
+        let dispatch = router.get_egress_interface(now, y);
+        assert_eq!(
+            dispatch,
+            Some(EgressInterface::Interface(1)),
+            "precondition: a frame addressed to y leaves where y proved itself"
+        );
+        assert_eq!(
+            router.resolve_route(now, d),
+            (y, dispatch),
+            "the route report must name the interface dispatch sends d's traffic on"
+        );
+    }
+}
+
+#[cfg(test)]
 mod cp2_local_delivery {
     use super::*;
     use batman::wire::BatmanBroadcastPacket;
