@@ -146,3 +146,80 @@ def test_stack_top_past_the_chip_is_refused():
     """The symptom the F411 image printed and the gate let through."""
     assert stack_budget.stack_top_errors(0x20040000, (0x20000000, 128 * 1024))
     assert stack_budget.stack_top_errors(0x20020000, (0x20000000, 128 * 1024)) == []
+
+
+# --- the call chain under a task poll --------------------------------------
+#
+# A small poll frame says nothing about what the task calls. The STM32WL55
+# relay passed every check above while its boot path used 31 KB of a 36 KB
+# stack: one ordinary function under `main`'s poll reserved 23,212 bytes, and
+# it called certificate verification from there.
+
+
+def calls(symbol, target):
+    """A branch to another function, as `llvm-objdump` prints one."""
+    return f"{symbol}\t0x8001000 <{target}> @ imm = #0x10"
+
+
+def chain_of(text, root="poll"):
+    return stack_budget.deepest_chain(stack_budget.parse_calls(text), root)
+
+
+def test_chain_sums_the_deepest_path():
+    text = "\n".join(
+        [
+            disasm("poll", "sub\tsp, #0x10", calls("bl", "shallow"), calls("bl", "a")),
+            disasm("shallow", "sub\tsp, #0x20"),
+            disasm("a", "sub.w\tsp, sp, #0x100", calls("bl", "b")),
+            disasm("b", "subw\tsp, sp, #0x800"),
+        ]
+    )
+    assert chain_of(text) == (
+        0x10 + 0x100 + 0x800,
+        [("poll", 0x10), ("a", 0x100), ("b", 0x800)],
+    )
+
+
+def test_chain_counts_pushed_registers():
+    """Four bytes a core register and eight a `d` register. The poll-frame gate
+    ignores these; over a deep chain they add up."""
+    text = disasm(
+        "poll",
+        "push\t{r4, r5, r6, r7, lr}",
+        "push.w\t{r8, r9, r10, r11}",
+        "str\tr8, [sp, #-4]!",
+        "vpush\t{d8, d9}",
+    )
+    assert chain_of(text)[0] == 5 * 4 + 4 * 4 + 4 + 2 * 8
+
+
+def test_chain_follows_a_tail_call():
+    text = "\n".join(
+        [
+            disasm("poll", calls("b.w", "tail")),
+            disasm("tail", "sub\tsp, #0x40"),
+        ]
+    )
+    assert chain_of(text)[0] == 0x40
+
+
+def test_chain_ignores_a_branch_inside_a_function():
+    text = "\n".join(
+        [
+            disasm("poll", calls("bne", "other+0x1c"), calls("b", "poll+0x4")),
+            disasm("other", "sub\tsp, #0x40"),
+        ]
+    )
+    assert chain_of(text)[0] == 0
+
+
+def test_chain_terminates_on_recursion():
+    """A cycle is counted once round: a static sum cannot know its depth."""
+    text = "\n".join(
+        [
+            disasm("poll", "sub\tsp, #0x10", calls("bl", "a")),
+            disasm("a", "sub\tsp, #0x20", calls("bl", "b")),
+            disasm("b", "sub\tsp, #0x40", calls("bl", "a")),
+        ]
+    )
+    assert chain_of(text)[0] == 0x70

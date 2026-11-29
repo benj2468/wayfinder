@@ -1,0 +1,12 @@
+# Threshold for `clippy::large_stack_frames`, enabled in `Cargo.toml`.
+#
+# A coarse tripwire, not a stack budget: `just stack-budget-wl55jc` is the
+# gate. The lint estimates from the types in one function before optimisation,
+# so its number is not that function's frame. Measured here, it said 23,953
+# bytes for a `build_node` whose real frame is under 3 KiB, and it never sums a
+# call chain.
+#
+# 32 KiB is silent today and fires on the shape that did happen: a `build_node`
+# that held the driver as a local scored 40,611. Do not lower it towards the
+# real stack size without checking what the estimate says first.
+stack-size-threshold = 32768
