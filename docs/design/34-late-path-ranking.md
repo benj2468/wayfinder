@@ -95,8 +95,8 @@ arithmetic, and the lag is 2. Both are crate constants, not configuration.
 ## 4. Measurements
 
 A prototype is on `agent/routing/frozen-tq-prototype` (not for merge, at
-`4b615fd2`), with the harness in `prototype/late_paths.py`, whose header says
-how to run it and `prototype/round3.txt` holding the raw rows below. The mode
+`855bfd9e`), with the harness in `prototype/late_paths.py`, whose header says
+how to run it, and `prototype/round3.txt` holds the raw rows below. The mode
 is `500 + Q` for one behind and `600 + Q` for two behind, overdue past `Q`
 quarter-intervals: mode 606 is the design, 506 is the one-behind rule.
 
