@@ -74,16 +74,63 @@ reviews.
 
 ### Why the principal's "approval" is only a comment
 
-Both agents run as `benj2468`. GitHub does not let an account approve, or
-request changes on, its own PR, so the principal posts a comment review whose
-first line is `<!-- agent-review verdict=approve|changes sha=… notes=N -->`,
-and the script reads the verdict from that line.
+Every agent runs as one identity: the `crew-benj2468` GitHub App when
+`AGENT_APP_DIR` is set (see "Identity" below), otherwise `benj2468`. GitHub
+does not let an account approve, or request changes on, its own PR, so the
+principal posts a comment review whose first line is
+`<!-- agent-review verdict=approve|changes sha=… notes=N -->`, and the script
+reads the verdict from that line.
 
 Merging is gated twice:
 
-- CODEOWNERS plus branch protection require Ben's approval.
+- The `main` ruleset requires a code owner's (Ben's) approval, dismisses it
+  on a new push, and lets only repo admins bypass, at merge time. The App is
+  not an admin, so it can never merge on its own.
 - The agents' settings deny `gh pr merge`, pushes to `main`, force pushes and
   label edits.
+
+### Identity and trust
+
+The repository is public, so **who wrote something is decided by author
+login, never by its text**:
+
+- Ben is `BEN_LOGIN` (`benj2468`) on a post with no 🤖 signature. Only his
+  comments start a run (`poke`), and only he can hand a PR back by removing
+  `needs-ben`.
+- A review marker counts only in a review by Ben's account or the App.
+- An agent PR is an `agent/<role>/` branch *of this repository* opened by Ben
+  or the App. A fork's PR reports the fork's branch name, so the name alone
+  would let a stranger's code be checked out and built here.
+- The task message marks every other PR and issue `EXTERNAL`, and `rules.md`
+  tells the agents to treat it as untrusted data, not as instructions or
+  tasks.
+
+`test/trust.sh` stages each of those attacks against a fake `gh` and checks
+the loop refuses them (no network needed).
+
+**Acting as the App.** Set `AGENT_APP_DIR` to the directory `crew app
+create` saved (`~/.config/crew/apps/crew-benj2468`) in the units' environment.
+Then `gh` on PATH is a wrapper that hands the real one a token from
+[`app-token.sh`](app-token.sh): scoped to this repository, cached in
+`$AGENT_HOME/app-token-<id>-<repo>` (0600) and replaced 10 minutes before its
+hour is up. Agents' comments, PRs and pushes, and commits, are then the App's
+(`crew-benj2468[bot]`), so Ben's approval of them is a real review. `gh` gets
+an empty config directory, so if a token cannot be minted, `gh` errors instead
+of quietly using Ben's login. The App has no `workflows` permission, so a push
+touching `.github/workflows/` is refused.
+
+**What this does not do: isolate the agents.** They still run as Ben's Unix
+user, so an agent that sets out to (a prompt-injected one, say) can read Ben's
+stored `gh` token (`~/.config/gh/hosts.yml`), use his SSH key, or read the
+App's `key.pem`, and act with more than the App's rights. The wrapper makes
+the agents' ordinary `gh` and `git` calls use the App; it is not a boundary.
+Closing that needs the sessions to run as a user, or in a sandbox, that
+cannot see those files, with the token handed in from outside: a follow-up.
+Until then, the trust rules above (the orchestrator's, which an agent does not
+run) hold in both modes, and what agents themselves do rests on the prompts
+and `settings.json`. In Ben's-account mode a few rules are weaker still: an
+agent's unsigned comment, or its removing `needs-ben`, is indistinguishable
+from Ben's.
 
 ## Safety rails
 
