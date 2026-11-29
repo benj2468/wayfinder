@@ -4019,6 +4019,71 @@ mod tests {
         engine
     }
 
+    // ── a copy behind the high-water that is news about its own path (#164) ──
+
+    /// The sequence number and TQ held for the path to `orig` through `via`.
+    fn path_via(engine: &BatmanEngine<4>, orig: u8, via: u8) -> Option<(u32, u8)> {
+        engine
+            .originator_table
+            .get(&mac(orig))?
+            .paths
+            .iter()
+            .find(|p| p.neighbor_ident == mac(via))
+            .map(|p| (p.last_seqno, p.last_tq))
+    }
+
+    /// An originator numbers each interface's OGM from one counter, so the
+    /// copy sent on its second interface can arrive directly before a relayed
+    /// copy of the first one does. The relayed path is real and must be
+    /// learned, or it is missed on every round.
+    #[test]
+    fn a_relayed_path_is_learned_from_a_copy_behind_the_high_water() {
+        let mut engine = BatmanEngine::<4>::new(mac(1));
+
+        for round in 0..3u32 {
+            let first = 10 + 2 * round;
+            let now = u64::from(round);
+            feed(&mut engine, now, &ogm_via(2, 2, first + 1, 255));
+            assert!(
+                !feed_reflooded(&mut engine, now, &ogm_via(2, 3, first, 200)),
+                "a number behind the high-water is still not re-flooded"
+            );
+            assert_eq!(
+                path_via(&engine, 2, 3).map(|p| p.0),
+                Some(first),
+                "round {round}: the path through the relay is learned and kept fresh"
+            );
+        }
+    }
+
+    /// Behind the high-water, only a number newer than the path's own says
+    /// anything about that path: an older or repeated one leaves it alone.
+    #[test]
+    fn a_copy_no_newer_than_its_path_leaves_the_path_alone() {
+        let mut engine = BatmanEngine::<4>::new(mac(1));
+
+        feed(&mut engine, 0, &ogm_via(2, 3, 12, 200));
+        feed(&mut engine, 0, &ogm_via(2, 2, 13, 255));
+        let learned = path_via(&engine, 2, 3);
+
+        for stale in [11, 12] {
+            feed(&mut engine, 1, &ogm_via(2, 3, stale, 90));
+            assert_eq!(path_via(&engine, 2, 3), learned, "seqno {stale}");
+        }
+    }
+
+    /// "Newer than the path" is judged in wrapping arithmetic.
+    #[test]
+    fn a_path_advances_across_the_seqno_wrap_while_behind_the_high_water() {
+        let mut engine = BatmanEngine::<4>::new(mac(1));
+
+        feed(&mut engine, 0, &ogm_via(2, 3, u32::MAX, 200));
+        feed(&mut engine, 0, &ogm_via(2, 2, 2, 255));
+        feed(&mut engine, 1, &ogm_via(2, 3, 1, 200));
+
+        assert_eq!(path_via(&engine, 2, 3).map(|p| p.0), Some(1));
+    }
+
     /// The gap-1/gap-2 fix, at its narrowest: a neighbor that has not answered
     /// a challenge is never forwarded to, however good its advertised metric.
     ///
