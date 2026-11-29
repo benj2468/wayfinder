@@ -252,7 +252,8 @@ impl<
     /// strictly newer is noted instead, as a
     /// `restart_candidate`, and leaves the verdict to
     /// [`verify_challenge_response`](Self::verify_challenge_response), which
-    /// re-anchors the sequence only if the nonce checks out.
+    /// re-anchors the sequence only if the nonce checks out and the counter is
+    /// no newer than the high-water was when the challenge was issued.
     ///
     /// Why the exemption is safe here and nowhere else: a captured response is
     /// worthless against the next challenge (the nonce is fresh and this node
@@ -396,6 +397,22 @@ impl<
         self.accept_recv_counter_windowed(src, counter)
     }
 
+    /// The newest counter accepted from `src`, 0 when none is held (a sender's
+    /// first counter is 1).
+    pub(super) fn recv_high_water(&self, src: Mac) -> u64 {
+        self.recv_counters
+            .iter()
+            .find(|(m, _)| *m == src)
+            .map_or(0, |(_, window)| window.high)
+    }
+
+    /// Spend the counter of a proof response that was merely overtaken, as any
+    /// other accepted frame's is spent. One the window already refuses needs
+    /// nothing, so the verdict is not consulted.
+    pub(super) fn spend_late_counter(&mut self, src: Mac, counter: u64) {
+        let _ = self.accept_recv_counter_windowed(src, counter);
+    }
+
     /// Accept `counter` from `src` if it has not been accepted before and is
     /// neither older than the replay window nor overtaken too long ago,
     /// recording it on success (see
@@ -448,7 +465,8 @@ impl<
     /// which never moves it back. The window restarts at `counter` with
     /// everything at or below it spent ([`ReplayWindow::starting_at`]). Reachable from one place —
     /// [`verify_challenge_response`](Self::verify_challenge_response), after a
-    /// peer has proved liveness against a fresh nonce — because moving a
+    /// peer has proved liveness against a fresh nonce with a counter no newer
+    /// than the high-water held when that nonce was issued — because moving a
     /// high-water backwards is exactly what an attacker replaying a captured
     /// frame would want, and a nonce it cannot predict is the only thing that
     /// distinguishes the two.

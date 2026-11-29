@@ -86,6 +86,7 @@ impl<
         // `live_neighbor` rule every other pairwise lookup goes through.
         self.live_neighbor(neighbor)?;
 
+        let high_at_issue = self.recv_high_water(neighbor);
         let seq = self.challenge_counter.checked_add(1)?;
         self.challenge_counter = seq;
         let nonce = frame_tag(&self.nonce_prf_key(), seq, NONCE_PRF_DOMAIN, &neighbor.0);
@@ -94,6 +95,7 @@ impl<
             neighbor,
             nonce,
             issued_seq: seq,
+            high_at_issue,
         };
         if let Some(existing) = self.in_progress.iter_mut().find(|c| c.neighbor == neighbor) {
             *existing = entry;
@@ -111,6 +113,7 @@ impl<
                 neighbor,
                 nonce,
                 issued_seq: seq,
+                high_at_issue,
             };
         }
         Some(nonce)
@@ -160,7 +163,11 @@ impl<
             tracing::trace!("auth: dropping challenge response with nothing outstanding");
             return false;
         };
-        let nonce = self.in_progress[idx].nonce;
+        let OutstandingChallenge {
+            nonce,
+            high_at_issue,
+            ..
+        } = self.in_progress[idx];
         let Some(key) = self.live_neighbor(neighbor).map(|n| n.pairwise_key) else {
             tracing::trace!("auth: dropping challenge response from an unverified neighbor");
             return false;
@@ -176,7 +183,7 @@ impl<
         // key, against a nonce nobody could have predicted. That is the only
         // evidence this node ever gets that a peer restarted rather than that
         // its frames are being replayed, so it is where a stale replay
-        // high-water is re-anchored — to the counter the proving frame actually
+        // high-water may be re-anchored — to the counter the proving frame actually
         // carried, so the sequence resumes at the peer's real position rather
         // than being opened from zero.
         //
@@ -185,16 +192,30 @@ impl<
         if let Some((mac, counter)) = claim
             && mac == neighbor
         {
-            // `warn!`, not `debug!`: rewinding a replay guard is a
-            // security-relevant weakening of this node's own defences (see
-            // `anchor_recv_counter`), and `debug!` is off in normal operation.
-            // It clears CLAUDE.md's bar for the level — an outsider cannot
-            // reach it (a valid pairwise tag *and* an unpredictable nonce are
-            // needed) and it is paced by this node's own challenge cadence, so
-            // it is neither remote-driven nor hot-path. A peer that produces
-            // one every round is not a reboot, and that is exactly what an
-            // operator should be able to see.
-            if self.anchor_recv_counter(neighbor, counter) {
+            // A stale counter alone does not mean a restart: the response may
+            // only have been overtaken. This session's response is tagged after
+            // every counter accepted before the challenge went out, so only one
+            // no newer than that mark can come from a counter that started
+            // over. A restarted peer whose counter lands above it is left for
+            // the next round, whose mark covers it (#155).
+            //
+            // The rewind and its failure are `warn!`, not `debug!`: rewinding a
+            // replay guard is a security-relevant weakening of this node's own
+            // defences (see `anchor_recv_counter`), and `debug!` is off in
+            // normal operation. It clears CLAUDE.md's bar for the level — an
+            // outsider cannot reach it (a valid pairwise tag *and* an
+            // unpredictable nonce are needed) and it is paced by this node's
+            // own challenge cadence, so it is neither remote-driven nor
+            // hot-path. A peer that produces one every round is not a reboot,
+            // and that is exactly what an operator should be able to see.
+            if counter > high_at_issue {
+                self.spend_late_counter(neighbor, counter);
+                tracing::trace!(
+                    ?neighbor,
+                    counter,
+                    "auth: proof response overtaken; replay high-water kept"
+                );
+            } else if self.anchor_recv_counter(neighbor, counter) {
                 tracing::warn!(
                     ?neighbor,
                     counter,
@@ -662,6 +683,111 @@ mod tests {
             "the guard anchored to the proving frame's own counter; had the \
              failed round's claim been redeemed instead it would sit lower and \
              admit this"
+        );
+    }
+
+    /// A response its own sender's later frames overtook is reordering, not a
+    /// restart (#155). It was tagged after the challenge was issued, so its
+    /// counter is above everything accepted before then; re-anchoring on it
+    /// would reopen every counter accepted since.
+    #[test]
+    fn an_overtaken_proof_response_does_not_rewind_the_replay_guard() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+        let mut b = member(&authority, 3, mac(3), 1000);
+        admit_each_other(&mut a, mac(2), &mut b, mac(3));
+        run_up_counter(&mut a, mac(2), &mut b, mac(3));
+
+        let nonce = b.issue_challenge(mac(2)).expect("live neighbour");
+        let response = a.answer_challenge(mac(3), &nonce).expect("live neighbour");
+        let frame = proof_response_frame(&response);
+        let rsp_trailer = directed_trailer(&mut a, mac(3), &frame);
+
+        // Tagged after the response, delivered before it.
+        let data = directed_trailer(&mut a, mac(3), b"data");
+        assert!(b.verify_directed(mac(2), b"data", &data));
+
+        assert!(b.verify_directed_nonce_fresh(mac(2), &frame, &rsp_trailer));
+        assert!(
+            b.verify_challenge_response(mac(2), &response),
+            "the late response still proves the neighbour"
+        );
+
+        assert!(
+            !b.verify_directed(mac(2), b"data", &data),
+            "a frame accepted once must stay refused"
+        );
+        assert!(
+            !b.verify_directed(mac(2), &frame, &rsp_trailer),
+            "the late response's own counter is spent too"
+        );
+    }
+
+    /// The same with no counter accepted from the neighbour when the challenge
+    /// went out: there is nothing a restarted peer could be behind yet.
+    #[test]
+    fn an_overtaken_first_proof_response_does_not_rewind_the_replay_guard() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+        let mut b = member(&authority, 3, mac(3), 1000);
+        admit_each_other(&mut a, mac(2), &mut b, mac(3));
+
+        let nonce = b.issue_challenge(mac(2)).expect("live neighbour");
+        let response = a.answer_challenge(mac(3), &nonce).expect("live neighbour");
+        let frame = proof_response_frame(&response);
+        let rsp_trailer = directed_trailer(&mut a, mac(3), &frame);
+        let data = directed_trailer(&mut a, mac(3), b"data");
+        assert!(b.verify_directed(mac(2), b"data", &data));
+
+        assert!(b.verify_directed_nonce_fresh(mac(2), &frame, &rsp_trailer));
+        assert!(b.verify_challenge_response(mac(2), &response));
+        assert!(!b.verify_directed(mac(2), b"data", &data));
+    }
+
+    /// The cost of that rule. A restarted peer's counter can land above the
+    /// mark taken at issue, if old-session frames still arrive while the
+    /// challenge is out. That round proves the peer but leaves the guard; the
+    /// next round's mark covers it and re-anchors.
+    #[test]
+    fn a_restart_landing_above_the_mark_is_re_anchored_on_the_next_round() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut old = member(&authority, 2, mac(2), 1000);
+        let mut b = member(&authority, 3, mac(3), 1000);
+        admit_each_other(&mut old, mac(2), &mut b, mac(3));
+        run_up_counter(&mut old, mac(2), &mut b, mac(3));
+
+        // The mark is 64. Old-session frames then take the high-water to 128.
+        let nonce = b.issue_challenge(mac(2)).expect("live neighbour");
+        run_up_counter(&mut old, mac(2), &mut b, mac(3));
+
+        // The reborn peer's counter is past the mark but behind the high-water.
+        let mut a = member(&authority, 2, mac(2), 1000);
+        admit_each_other(&mut a, mac(2), &mut b, mac(3));
+        for _ in 0..70 {
+            let _lost = directed_trailer(&mut a, mac(3), b"lost");
+        }
+
+        let response = a.answer_challenge(mac(3), &nonce).expect("live neighbour");
+        let frame = proof_response_frame(&response);
+        let trailer = directed_trailer(&mut a, mac(3), &frame);
+        assert!(b.verify_directed_nonce_fresh(mac(2), &frame, &trailer));
+        assert!(b.verify_challenge_response(mac(2), &response));
+        let early = directed_trailer(&mut a, mac(3), b"early");
+        assert!(
+            !b.verify_directed(mac(2), b"early", &early),
+            "indistinguishable from reordering, so the guard stays"
+        );
+
+        let nonce = b.issue_challenge(mac(2)).expect("live neighbour");
+        let response = a.answer_challenge(mac(3), &nonce).expect("live neighbour");
+        let frame = proof_response_frame(&response);
+        let trailer = directed_trailer(&mut a, mac(3), &frame);
+        assert!(b.verify_directed_nonce_fresh(mac(2), &frame, &trailer));
+        assert!(b.verify_challenge_response(mac(2), &response));
+        let late = directed_trailer(&mut a, mac(3), b"late");
+        assert!(
+            b.verify_directed(mac(2), b"late", &late),
+            "the next round's mark covers the reborn counter"
         );
     }
 
