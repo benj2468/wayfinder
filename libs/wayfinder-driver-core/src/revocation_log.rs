@@ -544,6 +544,77 @@ mod tests {
         assert_eq!(store.saves(), 1);
     }
 
+    fn prepared(
+        log: &mut RevocationLog<MemStore, std::vec::Vec<u8>>,
+        router: &mut CentralRouter,
+    ) -> RevocationWrite<MemStore, std::vec::Vec<u8>> {
+        match log.prepare(router, NOW) {
+            Ok(RevocationStep::Write(write)) => write,
+            _ => panic!("a save was due"),
+        }
+    }
+
+    /// A save split in two, for a shell that writes off its loop: nothing is
+    /// durable until it is completed, and only one is out at a time.
+    #[test]
+    fn a_prepared_save_is_durable_only_once_completed() {
+        let store = MemStore::default();
+        let (mut router, mut log) = (member(), log(&store));
+        router.ingest_revocation(&revoke(1), NOW);
+        let write = prepared(&mut log, &mut router);
+        assert_eq!(store.saves(), 0);
+
+        router.ingest_revocation(&revoke(2), NOW);
+        assert!(matches!(
+            log.prepare(&mut router, NOW),
+            Ok(RevocationStep::Idle(RevocationSync::Deferred))
+        ));
+
+        assert_eq!(log.complete(write.write()), Ok(RevocationSync::Saved));
+        assert_eq!(store.stored(), [peer(1)]);
+        // The record that arrived meanwhile is still owed.
+        assert_eq!(log.sync(&mut router, NOW), Ok(RevocationSync::Saved));
+        assert_eq!(store.stored().len(), 2);
+    }
+
+    #[test]
+    fn a_failed_prepared_save_is_still_owed() {
+        let store = MemStore::default();
+        let (mut router, mut log) = (member(), log(&store));
+        router.ingest_revocation(&revoke(1), NOW);
+        let write = prepared(&mut log, &mut router);
+        store.0.borrow_mut().failing = true;
+        assert_eq!(
+            log.complete(write.write()),
+            Err(RevocationLogError::Store("write failed"))
+        );
+
+        store.0.borrow_mut().failing = false;
+        assert_eq!(log.sync(&mut router, NOW), Ok(RevocationSync::Saved));
+        assert_eq!(store.stored(), [peer(1)]);
+    }
+
+    /// The stored records are with the writer while a save is out, so an offer
+    /// that falls due then is made once it is back.
+    #[test]
+    fn an_offer_due_during_a_save_is_made_after_it() {
+        let store = MemStore::default();
+        let (mut router, mut log) = (member(), log(&store));
+        router.ingest_revocation(&revoke(1), NOW);
+        let write = prepared(&mut log, &mut router);
+
+        router.ingest_revocation(&authority().revoke(me(), 50, 500), NOW);
+        log.prepare(&mut router, NOW).ok().unwrap();
+        router.set_auth(credential(60));
+        log.prepare(&mut router, NOW).ok().unwrap();
+        assert!(held(&router).is_empty());
+
+        log.complete(write.write()).unwrap();
+        log.sync(&mut router, NOW).unwrap();
+        assert_eq!(held(&router), [peer(1)]);
+        assert_eq!(store.stored(), [peer(1)]);
+    }
+
     /// A damaged blob is an error, never a shorter list.
     #[test]
     fn a_corrupt_blob_is_refused() {
