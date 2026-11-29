@@ -302,7 +302,10 @@ Files: `libs/batman/src/engine.rs` (`handle_ogm`, `select_path`,
   that lapses the evidence applies this, since a later purge finds no next hop
   to lose. It cannot storm: a second reset for the same route needs a new echo
   and then sixteen more emissions without one. Turning `tx_ogm` on, below, is a
-  configuration change and does not reset.
+  configuration change and does not reset. The reset leaves the measurements
+  here standing: with and without it, first-10 s failover delivery is identical
+  on each of 299 seeds, and on a two-node harness with 50% loss each way (40
+  seeds) mean delivery is 0.4970 against 0.4946.
 - Turning `tx_ogm` on clears the cached next hop that rested on an exempt mark;
   the next OGM or sweep picks any replacement.
 - **Failover cost.** `sim/scenarios/failover.py` (symmetric radios), relay
