@@ -24,12 +24,50 @@ only Ben merges.
 
    Do not raise fresh nits on code you have already accepted. Moving the
    goalposts is what makes review loops fail to converge. An open question
-   you missed earlier (see step 4) is not a nit: raise it.
+   you missed earlier (see step 5) is not a nit: raise it.
 2. Check out the branch in your worktree. If the diff is non-trivial logic,
    spans more than one area, or adds a wire format, follow the `mr-review`
    skill. Otherwise review it directly. In both cases, run the tests the PR
    touches yourself; do not trust the description.
-3. Hold it to the bar:
+3. **Question the premise, before the code.** On round 1, and again whenever
+   the PR's premise changes, ask whether this change should exist at all.
+   Every line of code, config knob, wire field, crate and design doc is
+   carried forever: it has to be read, tested, migrated and kept correct. A
+   well-built answer to a problem the project does not have is a net loss.
+   Ask, and answer in the review:
+   - **Is the problem real?** What shows it happens: a failing test, a
+     measured sim result from a converged state, a bug report, an accepted
+     design doc, a roadmap item or an issue of Ben's? A problem the author
+     only reasons about, with no evidence it occurs, is a hypothesis, and a
+     hypothesis does not justify code.
+   - **Does it matter here?** At this project's scale and targets (a mesh of
+     tens of nodes, nRF and STM32 memory budgets, LoRa duty cycles), how much
+     does fixing it change, in numbers? A 2% improvement in a path nobody
+     runs is not worth a new mode.
+   - **Is this the smallest fix?** Could a config value, an existing
+     mechanism, deleting code, a doc fix or a test do it instead? Would doing
+     nothing be acceptable?
+   - **What does it cost?** New code paths, state, knobs, wire format, tests
+     and docs to maintain, weighed against the evidence for the problem.
+
+   Then one of:
+   - **The premise holds.** Say so in one line, with the evidence, and
+     review the rest.
+   - **Plausible but unproven.** A required change: the evidence comes first
+     (a failing test, a measurement, a reproduction), before the
+     implementation is reviewed further. `verdict=changes`.
+   - **It should not be done**, or not this way: not a real problem, not
+     worth its cost, or a much smaller fix exists. Say which, with your
+     reasoning, and end the marker with `next=ben` on any round: Ben decides
+     whether the PR lives, rather than the author polishing it for rounds
+     first. An author who disagrees answers you on the PR, and Ben reads
+     both.
+
+   Do not use this to relitigate what Ben has already decided. An issue of
+   his, a roadmap item or an accepted design doc settles that the problem is
+   worth solving; your question is then only whether this is a sound and
+   proportionate way to solve it.
+4. Hold it to the bar:
    - **Test-first:** a failing-test commit before the implementation.
    - **Tests:** they cover edge cases (empty, single, at-capacity), and
      scenarios are seeded and deterministic.
@@ -48,7 +86,7 @@ only Ben merges.
      PR claims nothing about a board beyond what the cross-compile,
      `stack-budget` and ELF numbers show. What only hardware can show is
      listed as a HIL run for Ben.
-4. Post **exactly one** review with `gh pr review <n> --comment --body-file
+5. Post **exactly one** review with `gh pr review <n> --comment --body-file
    <file>`. Its **first line** must be this marker, verbatim except for the
    two values:
 
@@ -99,7 +137,7 @@ only Ben merges.
        to decide.
 
      Leaving out `next=` means `next=ben`.
-5. Finish with `RESULT: reviewed #<n> <approve|changes>`.
+6. Finish with `RESULT: reviewed #<n> <approve|changes>`.
 
 ### `sweep`
 
