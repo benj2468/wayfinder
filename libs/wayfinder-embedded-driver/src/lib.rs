@@ -431,19 +431,33 @@ pub struct Driver<
 ///
 /// Kept on the fully-defaulted type rather than the generic impl below: a
 /// struct's default const parameters do not drive inference in expression
-/// position, so a generic `Driver::new` would force every board to name all
+/// position, so a generic `Driver::init` would force every board to name all
 /// fourteen (`E0284`). A constrained board builds one with
-/// [`with_capacities`](Driver::with_capacities), usually via
+/// [`init_with_capacities`](Driver::init_with_capacities), usually via
 /// [`driver_for!`](crate::driver_for).
 impl<L: LinkT, C: Clock, const N: usize> Driver<L, C, N> {
     /// Build a driver for node `mac` over the given mesh `links` and `clock`,
-    /// at the default capacities. See
-    /// [`with_capacities`](Driver::with_capacities) for the arguments.
-    /// `#[inline(never)]` for the reason given on
-    /// [`with_capacities`](Driver::with_capacities): this returns the same
-    /// oversized value and must not be built in a caller's poll frame.
+    /// at the default capacities, into `slot`. See
+    /// [`init_with_capacities`](Driver::init_with_capacities) for the
+    /// arguments, and for why this writes into the caller's storage rather
+    /// than returning the driver.
     #[inline(never)]
-    pub fn new(
+    pub fn init<'s>(
+        slot: &'s mut Option<Self>,
+        mac: Mac,
+        links: [L; N],
+        clock: C,
+        trickle: &[TrickleParams],
+        features: &[LinkFeatures],
+        names: &[&str],
+    ) -> &'s mut Self {
+        Self::init_with_capacities(slot, mac, links, clock, trickle, features, names)
+    }
+
+    /// [`init`](Driver::init), returning the driver by value: the shape the
+    /// unit tests want, and exactly the one a board must not use.
+    #[cfg(test)]
+    pub(crate) fn new(
         mac: Mac,
         links: [L; N],
         clock: C,
@@ -451,7 +465,9 @@ impl<L: LinkT, C: Clock, const N: usize> Driver<L, C, N> {
         features: &[LinkFeatures],
         names: &[&str],
     ) -> Self {
-        Self::with_capacities(mac, links, clock, trickle, features, names)
+        let mut slot = None;
+        Self::init(&mut slot, mac, links, clock, trickle, features, names);
+        slot.expect("init fills the slot")
     }
 }
 
@@ -473,41 +489,86 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
         "more mesh links than the profile's `interfaces` capacity"
     );
 
-    /// Build a driver for node `mac` over the given mesh `links` and `clock`.
-    /// `trickle` supplies each interface's adaptive OGM bounds
-    /// ([`TrickleParams`]), `features` its per-link participation gates, and
-    /// `names` its human-readable label, all in interface order; interfaces
-    /// without an entry fall back to [`TrickleParams::default`] /
-    /// [`LinkFeatures::default`] (full participation) / unnamed.
+    /// Build a driver for node `mac` over the given mesh `links` and `clock`
+    /// into `slot`, and return it there. `trickle` supplies each interface's
+    /// adaptive OGM bounds ([`TrickleParams`]), `features` its per-link
+    /// participation gates, and `names` its human-readable label, all in
+    /// interface order; interfaces without an entry fall back to
+    /// [`TrickleParams::default`] / [`LinkFeatures::default`] (full
+    /// participation) / unnamed. A value already in `slot` is dropped.
     ///
     /// [`LinkFeatures::default`]: wayfinder::features::LinkFeatures
+    ///
+    /// # Why the caller's storage, not a return value
+    ///
+    /// A `Driver` is tens of kilobytes, most of it the router. Each interface
+    /// is configured by calling into the router, so a constructor that
+    /// returned `Self` had to build the router somewhere, configure it, and
+    /// then move it into the return slot. Whether that somewhere *was* the
+    /// return slot was LLVM's choice, not the language's. It usually was, and
+    /// a one-line change to `CentralRouter::set_link_features` (#165) was
+    /// enough for Rust 1.96 to stop: the router became a local of this
+    /// function, its frame went from 4,868 to 17,276 bytes, and the WL55's
+    /// deepest stack chain from 53% to 67% of the region (#178). Nightly kept
+    /// eliding the copy, so the devShell's gate passed while CI's failed.
+    ///
+    /// Here the driver is written into `slot` first and configured through
+    /// the reference [`Option::insert`] returns, so no step can need a second
+    /// copy of the router. Whatever a router method does, it does to the
+    /// driver where it will live.
+    ///
     /// `#[inline(never)]` is load-bearing on a board, not a codegen hint. A
-    /// `Driver` is tens of kilobytes (it owns the router and every link), and
-    /// a board builds one inside its `async` main. Inlined, the constructor's
-    /// result is materialised in a *stack temporary* that the enclosing
-    /// coroutine's poll prologue reserves — and an executor holds a task's
-    /// poll frame for the task's whole life, so that temporary becomes
-    /// permanently-reserved stack rather than transient. Out of line, the
-    /// caller passes the coroutine's own slot as the return pointer and no
-    /// temporary exists. Under LTO this was worth 13 KB of the STM32F411's
-    /// stack, enough to fail `scripts/stack-budget.py`.
+    /// board builds its driver inside its `async` main. Inlined, the value
+    /// being moved into `slot` is materialised in a stack temporary that the
+    /// enclosing coroutine's poll prologue reserves, and an executor holds a
+    /// task's poll frame for the task's whole life, so that temporary becomes
+    /// permanently reserved stack rather than transient. Under LTO this was
+    /// worth 13 KB of the STM32F411's stack, enough to fail
+    /// `scripts/stack-budget.py`.
     #[inline(never)]
-    pub fn with_capacities(
+    pub fn init_with_capacities<'s>(
+        slot: &'s mut Option<Self>,
         mac: Mac,
         links: [L; N],
         clock: C,
         trickle: &[TrickleParams],
         features: &[LinkFeatures],
         names: &[&str],
-    ) -> Self {
+    ) -> &'s mut Self {
         let () = Self::_LINKS_FIT_PROFILE;
-        let mut router = R::with_capacities(mac);
-        // Install each interface's adaptive OGM schedule and participation
-        // features up front so the periodic timer and egress gates have a
-        // per-interface entry from the start. The Trickle timer is armed on
-        // every interface regardless of `tx_ogm`; a `tx_ogm`-off link has its
-        // emission suppressed at poll time, keeping the features runtime-
-        // toggleable without arming/disarming timers.
+        let fan_out = core::array::from_fn(|i| links[i].fan_out());
+        let driver = slot.insert(Self {
+            router: R::with_capacities(mac),
+            links,
+            clock,
+            mac,
+            wall: WallClock::new(),
+            checkpoint_attempted: None,
+            identity_seed: None,
+            tx_buffer: [0u8; FRAME_LEN],
+            stage: StageSink::default(),
+            fan_out,
+        });
+        driver.configure_interfaces(trickle, features, names);
+        driver
+    }
+
+    /// Install each interface's adaptive OGM schedule and participation
+    /// features, so the periodic timer and the egress gates have a
+    /// per-interface entry from the start. The Trickle timer is armed on
+    /// every interface regardless of `tx_ogm`; a `tx_ogm`-off link has its
+    /// emission suppressed at poll time, keeping the features runtime-
+    /// toggleable without arming/disarming timers.
+    ///
+    /// On `&mut self`, not on a router local: see
+    /// [`init_with_capacities`](Driver::init_with_capacities).
+    fn configure_interfaces(
+        &mut self,
+        trickle: &[TrickleParams],
+        features: &[LinkFeatures],
+        names: &[&str],
+    ) {
+        let router = &mut self.router;
         for idx in 0..N {
             let cfg = trickle.get(idx).copied().unwrap_or_default();
             router.configure_interface_ogm(idx, cfg.i_min, cfg.i_max, Duration::ZERO);
@@ -524,19 +585,6 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
                 link_features.tx_keepalive.map(|c| c.interval()),
                 Duration::ZERO,
             );
-        }
-        let fan_out = core::array::from_fn(|i| links[i].fan_out());
-        Self {
-            router,
-            links,
-            clock,
-            mac,
-            wall: WallClock::new(),
-            checkpoint_attempted: None,
-            identity_seed: None,
-            tx_buffer: [0u8; FRAME_LEN],
-            stage: StageSink::default(),
-            fan_out,
         }
     }
 
@@ -1642,7 +1690,9 @@ mod capacity_tests {
         let clock = ImmediateClock {
             now: Duration::from_secs(30),
         };
-        let mut driver: TinyDriver = Driver::with_capacities(
+        let mut slot: Option<TinyDriver> = None;
+        let driver = Driver::init_with_capacities(
+            &mut slot,
             mac(1),
             [FakeLink::default(), FakeLink::default()],
             clock,

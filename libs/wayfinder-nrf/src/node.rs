@@ -210,21 +210,25 @@ pub async fn run(
     // The link array lives and dies inside this block, and that scope is
     // load-bearing rather than stylistic.
     //
-    // `links` is moved into `Driver::with_capacities`, so it is dead the
+    // `links` is moved into `Driver::init_with_capacities`, so it is dead the
     // instant the driver exists. But a coroutine reserves a slot for every
     // local whose *storage* is live at any suspend point, and storage lives
     // until the enclosing scope ends -- not until the last use. Declared at
     // function scope, `links` therefore kept a slot beside the driver that
     // already owns those same links, for as long as the node ran.
     //
-    // **The block must evaluate to the driver alone, not to a tuple.** A tuple
-    // is materialised in the enclosing coroutine's *poll* frame and then
-    // destructured, which puts a second copy of this ~27 KB value on the stack
-    // the executor reserves underneath the whole task body -- measured at ~27 KB
-    // in the `debug` image, before `just stack-budget` moved to reading the
-    // `--release` one that actually ships. That is why `usb_up` is sampled
-    // above rather than returned from here.
-    let mut driver: wayfinder_embedded_driver::driver_for!(_, _, 2, crate::nrf52840) = {
+    // The driver itself lives in `slot`, outside the block, and the block
+    // evaluates to a reference to it (see `Driver::init_with_capacities` for
+    // why it is built in the caller's storage). **Never let the block
+    // evaluate to the driver by value inside a tuple.** A tuple is
+    // materialised in the enclosing coroutine's *poll* frame and then
+    // destructured, which put a second copy of this ~27 KB value on the stack
+    // the executor reserves underneath the whole task body -- measured at
+    // ~27 KB in the `debug` image, before `just stack-budget` moved to reading
+    // the `--release` one that actually ships. That is why `usb_up` is
+    // sampled above rather than returned from here.
+    let mut slot: Option<wayfinder_embedded_driver::driver_for!(_, _, 2, crate::nrf52840)> = None;
+    let driver = {
         // Assigned by the same DOT15D4/USB indices TRICKLE and features() are
         // built from, rather than a positional literal, so the three can't
         // drift apart.
@@ -234,7 +238,15 @@ pub async fn run(
 
         // Built at this board's capacities rather than the host defaults; the
         // link and clock types are inferred, only the profile is pinned.
-        Driver::with_capacities(node_mac, links, EmbassyClock, &TRICKLE, &features(), &NAMES)
+        Driver::init_with_capacities(
+            &mut slot,
+            node_mac,
+            links,
+            EmbassyClock,
+            &TRICKLE,
+            &features(),
+            &NAMES,
+        )
     };
 
     // Come back from what the last run wrote down: the clock checkpoint, then

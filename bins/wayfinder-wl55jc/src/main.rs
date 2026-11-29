@@ -241,9 +241,10 @@ async fn main(spawner: Spawner) {
     spawner.spawn(task);
 
     let identity::Identity { mac, record } = resolve_identity(p.FLASH, Rng::new(p.RNG, Irqs));
-    let mut driver = build_node(mac);
+    let mut slot = None;
+    let driver = build_node(&mut slot, mac);
     if let Some(record) = record {
-        restore_node(&mut driver, record);
+        restore_node(driver, record);
     }
     led.set_high();
 
@@ -272,10 +273,11 @@ fn resolve_identity(
     identity::resolve(flash, rng)
 }
 
-/// Build the driver for node `mac`. Returns it directly from the constructor,
-/// so it is written straight into the caller's storage.
+/// Build the driver for node `mac` into `slot`, the caller's storage, and
+/// return it there (see `Driver::init_with_capacities` for why it is not
+/// returned by value).
 #[inline(never)]
-fn build_node(mac: Mac) -> Node {
+fn build_node(slot: &mut Option<Node>, mac: Mac) -> &mut Node {
     // The mesh address the link and the router both key on. Its low two bytes
     // are the `src_id` every fragment carries, so it must differ between
     // boards, which a seed per board (or, failing that, the factory id)
@@ -286,7 +288,7 @@ fn build_node(mac: Mac) -> Node {
         i_max: core::time::Duration::from_secs(128),
     }];
     // Built at this board's capacities rather than the host defaults.
-    Driver::with_capacities(mac, [link], EmbassyClock, &trickle, &[], &["lora"])
+    Driver::init_with_capacities(slot, mac, [link], EmbassyClock, &trickle, &[], &["lora"])
 }
 
 /// Restore the durable record into `driver`, in place. Runs before anything is
