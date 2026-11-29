@@ -1160,12 +1160,16 @@ impl<
 
     /// Record that interface `idx` just emitted an OGM at `now`, advancing that
     /// interface's Trickle schedule (and doubling its interval toward `i_max`).
+    /// On an open mesh the emission can also lapse a neighbor's link evidence;
+    /// if that leaves an originator with no route, every schedule resets.
     pub fn on_interface_emitted(&mut self, idx: usize, now: core::time::Duration) {
         if let Some(timer) = self.ogm_timers.get_mut(idx) {
             timer.on_emit(now);
         }
         // A number leaving the window can unverify a cached next hop. Only
-        // those records are re-selected: this runs on every emission.
+        // those records are re-selected: this runs on every emission. A route
+        // that leaves no verified survivor is lost, as one lost by
+        // `purge_stale` is, and only this call sees it go (design 30 §9).
         if self.symmetry.emitted(idx, self.sequence_number) && !self.require_proof {
             let lapsed: heapless::Vec<Mac, MAX_ORIGINATORS> = self
                 .originator_table
@@ -1174,8 +1178,9 @@ impl<
                 .map(|(orig, _)| *orig)
                 .collect();
             for orig in lapsed {
-                self.refresh_selection(now, orig);
+                self.topology_changed |= self.refresh_selection(now, orig);
             }
+            self.apply_topology_change(now);
         }
     }
 

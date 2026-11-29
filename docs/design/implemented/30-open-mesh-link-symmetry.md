@@ -295,6 +295,14 @@ Files: `libs/batman/src/engine.rs` (`handle_ogm`, `select_path`,
   75,848 to 82,712 B (+6,864), `host` 1,768,136 to 1,965,464 B (+197,328), the
   16-originator test profile +576 B. `just stack-budget-wl55jc` passes.
 - The masks of §4 are `u16`, so an engine has at most 16 interfaces.
+- **Lapsed evidence and Trickle** (with design 33). When a window moves past a
+  neighbour's last echo and an originator is left with no selectable path, that
+  is a lost route and resets Trickle, although the path is still held. With a
+  verified survivor only the next hop changes, and nothing resets. The emission
+  that lapses the evidence applies this, since a later purge finds no next hop
+  to lose. It cannot storm: a second reset for the same route needs a new echo
+  and then sixteen more emissions without one. Turning `tx_ogm` on, below, is a
+  configuration change and does not reset.
 - Turning `tx_ogm` on clears the cached next hop that rested on an exempt mark;
   the next OGM or sweep picks any replacement.
 - **Failover cost.** `sim/scenarios/failover.py` (symmetric radios), relay

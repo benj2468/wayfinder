@@ -49,7 +49,8 @@ BATMAN-adv routing protocol implementation. `no_std`, heapless. Implements
   fast reconvergence on change. "Inconsistency" is narrower than it looks, and
   the boundary is deliberate: an OGM advertises **only this node's own state**,
   so a reset is warranted exactly when *that* changed. A new originator (we are
-  likely newly reachable too), a route lost by `purge_stale`, and a change to
+  likely newly reachable too), a route lost by `purge_stale` or by lapsed link
+  evidence (`on_interface_emitted`, open mesh), and a change to
   our **own** multicast groups (`set_local_mcast_groups`) all reset it. A
   changed next hop toward some *other* originator does **not** — in a dense
   mesh, per-seqno TQ jitter would flip it every round and pin everyone at
