@@ -31,11 +31,23 @@ def test_the_mesh_routes_around_a_dead_relay_and_the_relay_rejoins():
     assert run.path_after is not None
     assert run.victim not in run.path_after
     assert run.rejoin_s is not None and run.rejoin_s < 10.0
-    # "Rerouted" means sustained delivery, so the stretch after it flows. Until
-    # the dead relay's path ages out (about 10 s) selection may go back to it,
-    # so the stretch measured starts no earlier than that.
+    # Until the dead relay's path ages out (about 10 s) selection may go back to
+    # it (see the dip test below), so the stretch measured starts after that.
     healed = FAIL_AT_S + max(run.recovered_s, 10.0)
     assert run.flow.delivery_ratio(healed, healed + 10.0) >= 0.9
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_the_flap_back_to_a_dead_relay_stays_small(seed):
+    # Known defect: the dead relay's TQ is frozen at its last value, so a live
+    # path whose TQ dips below it loses selection back until the dead one ages
+    # out. This pins the size of that dip over the 10 s from the reroute, so it
+    # cannot grow unnoticed (0.83 to 0.99 on these seeds, design 30 §9). A fix
+    # should raise the bound to 0.9.
+    run = run_failover(seed, recover_at_s=None, duration_s=FAIL_AT_S + 25)
+    assert run.recovered_s is not None
+    rerouted = FAIL_AT_S + run.recovered_s
+    assert run.flow.delivery_ratio(rerouted, rerouted + 10.0) >= 0.8
 
 
 def test_keepalives_shorten_the_worst_case():

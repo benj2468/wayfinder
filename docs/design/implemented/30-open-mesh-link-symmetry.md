@@ -297,3 +297,22 @@ Files: `libs/batman/src/engine.rs` (`handle_ogm`, `select_path`,
 - The masks of §4 are `u16`, so an engine has at most 16 interfaces.
 - Turning `tx_ogm` on clears the cached next hop that rested on an exempt mark;
   the next OGM or sweep picks any replacement.
+- **Failover cost.** `sim/scenarios/failover.py` (symmetric radios), relay
+  killed at 60 s, paired seeds against `main` at `30a6fd33`. Delivery in the
+  10 s after the kill: 0.384 against 0.414 over 1499 seeds (difference
+  −0.030 ± 0.009), 0.389 against 0.414 over eight kill times, 1598 runs. That
+  is about 0.35 s more spent on the dead relay. Delivery over the 10 s from the
+  first sustained recovery is not worse (0.935 against 0.927).
+- **Where it comes from.** Not from verification flapping. After the first 5 s
+  of cold start, the only paths the filter removed (8 seeds traced) were to the
+  dead relay. With the filter active only from t = 20 s, failover matches
+  `main` (+0.001 ± 0.0003); with it active only before t = 20 s, the whole cost
+  remains (−0.031 ± 0.009). The filter delays routes during cold start, and
+  what forms then is still in place at the kill: the dead path expires 0.28 s
+  later (8.84 s against 8.56 s) and leads the best live path by 4.1 TQ against
+  3.5, and the first relay is a different mix of the same three neighbors. Why
+  those outlast 55 s was not traced.
+- **The flap-back seen there is older than this design** (#166). A dead path
+  keeps its last TQ until it ages out, so a live path whose TQ dips below it
+  loses selection back. `main` does this on 698 of 1499 seeds.
+  `sim/tests/test_failover.py` pins its size on four seeds.
