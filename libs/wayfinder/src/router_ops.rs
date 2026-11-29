@@ -105,6 +105,9 @@ pub trait OgmAuthOps {
     /// The revocation records this node currently holds. See
     /// [`OgmAuth::revocations`].
     fn revocations(&self) -> impl Iterator<Item = &wayfinder_auth::RevocationRecord> + '_;
+    /// A count that moves whenever [`revocations`](Self::revocations) changes.
+    /// See [`OgmAuth::revocations_generation`].
+    fn revocations_generation(&self) -> u32;
 }
 
 impl<
@@ -140,6 +143,10 @@ impl<
 
     fn revocations(&self) -> impl Iterator<Item = &wayfinder_auth::RevocationRecord> + '_ {
         OgmAuth::revocations(self)
+    }
+
+    fn revocations_generation(&self) -> u32 {
+        OgmAuth::revocations_generation(self)
     }
 }
 
@@ -371,6 +378,18 @@ pub trait RouterOps {
         record: &wayfinder_auth::RevocationRecord,
         now: Duration,
     ) -> bool;
+
+    /// Give back stored revocation records, returning how many were taken.
+    /// See [`CentralRouter::restore_revocations`].
+    fn restore_revocations<'a>(
+        &mut self,
+        records: impl IntoIterator<Item = &'a wayfinder_auth::RevocationRecord>,
+        now: Duration,
+    ) -> usize;
+
+    /// Take and clear the flag saying auth was installed on a router that had
+    /// none. See [`CentralRouter::take_revocation_restore_needed`].
+    fn take_revocation_restore_needed(&mut self) -> bool;
 
     /// Whether this node has a self-revocation recorded that has not yet been
     /// taken for persistence. See [`CentralRouter::self_revocation_pending`].
@@ -690,6 +709,18 @@ impl<
         now: Duration,
     ) -> bool {
         Self::ingest_revocation(self, record, now)
+    }
+
+    fn restore_revocations<'a>(
+        &mut self,
+        records: impl IntoIterator<Item = &'a wayfinder_auth::RevocationRecord>,
+        now: Duration,
+    ) -> usize {
+        Self::restore_revocations(self, records, now)
+    }
+
+    fn take_revocation_restore_needed(&mut self) -> bool {
+        Self::take_revocation_restore_needed(self)
     }
 
     fn self_revocation_pending(&self) -> bool {

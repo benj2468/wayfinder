@@ -197,8 +197,10 @@ The router keeps owning the list and gains no I/O:
   needed" flag (like `trickle_reset_hint`), so a shell cannot miss such an
   install.
 
-One synchronous `RevocationLog<S>` in `wayfinder-driver-core` wraps a
-`Persisted` list, so every shell shares the rules. The `Persisted` value is what
+One synchronous `RevocationLog<S, B>` in `wayfinder-driver-core` wraps a
+`Persisted` list, so every shell shares the rules. `B` is a caller-supplied
+buffer holding the encoded blob, so the core needs no allocator and each node
+sizes it for its profile. The `Persisted` value is what
 is **on the medium**: a failed save rolls it back, and the difference from the
 router's list stays visible and is retried.
 
@@ -257,8 +259,9 @@ budget is empty loses the newest changes.
 1. Blob encode/decode and its fuzz target (`wayfinder-auth`).
 2. Router: change counter, restore and the "restore needed" flag. The
    carry-over in `set_auth` already shipped (#134).
-3. `RevocationLog` and the host driver.
-4. Boards.
+3. `RevocationLog` (with its save budget).
+4. The host driver and the `RevocationNotDurable` alarm.
+5. Boards.
 
 ### 3.2 Addressing the CA
 
