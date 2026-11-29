@@ -314,3 +314,50 @@ def test_an_honest_node_honours_its_own_revocation():
     assert sim.driver("rogue").auth_locked, (
         "it went inert on hearing its own revocation"
     )
+
+
+@pytest.mark.parametrize("authenticated", [False, True])
+def test_an_outsider_on_the_air_is_heard_and_only_an_open_mesh_believes_it(
+    authenticated,
+):
+    """An outsider with no node and no place on the link, transmitting forged
+    OGMs from beside two members on a contended LoRa link.
+
+    The open mesh is the control: it learns the forged originator, which
+    proves the frames reach the routers. The authenticated mesh hears the
+    same frames and learns nothing, because they carry no root-signed
+    certificate. The difference between the two runs is the signature check
+    and nothing else."""
+    import wayfinder_py as wf
+    from wayfinder_sim import forge
+    from wayfinder_sim.adversary import Adversary
+    from wayfinder_sim.channel import FreeSpacePathLoss
+    from wayfinder_sim.medium import LoRaPhy, Medium
+    from wayfinder_sim.mobility import Static, Vec3
+
+    ghost = wf.PyMac(b"\x02\x00\x00\x00\x00\xc9")
+    seqnos = iter(range(1, 10**6))
+    radio = FreeSpacePathLoss(freq_hz=868e6, noise_sigma_db=0.0, max_range_m=3000.0)
+    kw = {"credential": Credential()} if authenticated else {}
+    nodes = [
+        Node("a", mobility=Static(Vec3(0.0, 0.0, 2.0)), **kw),
+        Node("b", mobility=Static(Vec3(500.0, 0.0, 2.0)), **kw),
+    ]
+    link = pair("a", "b", radio, medium=Medium(LoRaPhy(bw_hz=500e3)))
+    sim = Simulation(nodes, [link], mesh=_mesh() if authenticated else None)
+    eve = Adversary("eve", Static(Vec3(250.0, 50.0, 2.0)))
+    sim.flood(
+        eve,
+        lambda: forge.link_frame(
+            wf.PyMac.BROADCAST, ghost, forge.ogm(orig=ghost, seqno=next(seqnos))
+        ),
+        link="a-b",
+        rate_hz=2.0,
+        start_s=20.0,
+        duration_s=10.0,
+    )
+    sim.run(until_s=35.0)
+
+    assert sim.adversary_stats(eve).tx_frames == 20
+    believers = [n for n in ("a", "b") if sim.has_route(n, ghost)]
+    assert believers == ([] if authenticated else ["a", "b"])
