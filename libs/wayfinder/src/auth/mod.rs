@@ -587,6 +587,11 @@ struct OutstandingChallenge {
     /// The issuing node's challenge counter at the time, used purely to pick
     /// the least-recently-issued entry to evict when the table is full.
     issued_seq: u64,
+    /// The neighbor's replay high-water when the nonce was issued, 0 when none
+    /// was held. Everything accepted by then was tagged before the response
+    /// could be, so a response counter above this mark is this session's
+    /// counter arriving late, not a restarted one (#155).
+    high_at_issue: u64,
 }
 
 /// What a verified `RenewReq` body proves, and nothing more.
@@ -905,7 +910,9 @@ pub struct OgmAuth<
     /// high-water for that sender — held between the tag check that tolerated
     /// it ([`verify_directed_nonce_fresh`](Self::verify_directed_nonce_fresh))
     /// and the nonce check that decides whether to believe it
-    /// ([`verify_challenge_response`](Self::verify_challenge_response)).
+    /// ([`verify_challenge_response`](Self::verify_challenge_response)), which
+    /// treats it as a restart only if it is no newer than the high-water noted
+    /// when the challenge was issued.
     ///
     /// A peer that reboots keeps its identity — the seed is persisted — but not
     /// its [`send_counter`](Self::send_counter), which is memory only and

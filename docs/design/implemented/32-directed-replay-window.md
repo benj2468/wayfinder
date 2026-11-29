@@ -55,12 +55,26 @@ jammed the receiver and recorded it) can be delivered once, if both hold:
 A frame already accepted is still refused. A held frame that nothing has
 overtaken is accepted however old it is, exactly as before.
 
-## Not covered
+## An overtaken proof response (#155)
 
-A proof response that is merely reordered, not from a restarted peer, still
-rewinds the high-water to its counter. This is unchanged from before, and is
-filed as
-#155.
+A response that is only reordered must not rewind the high-water: that would
+reopen every counter accepted since. Each outstanding challenge records the
+high-water at the moment it is issued. Within one boot session the response is
+tagged after anything accepted by then, so:
+
+- response counter **above** the mark: overtaken. The neighbor is proven, the
+  counter is spent, the high-water stays.
+- response counter **at or below** the mark: the counter started over. The
+  high-water is re-anchored, as before.
+
+A restarted peer's counter can land above the mark, if frames from its old
+session are still accepted while the challenge is out. That round proves it
+without re-anchoring, and its directed traffic stays refused until the next
+round, whose mark covers the new counter. An attacker holding undelivered
+old-session frames can repeat this, one newer frame per round. It could already
+deny a restarted peer by injecting them after the re-anchor.
+
+The mark costs 8 B per outstanding challenge.
 
 ## Alternatives
 

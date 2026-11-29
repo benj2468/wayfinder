@@ -86,6 +86,7 @@ impl<
         // `live_neighbor` rule every other pairwise lookup goes through.
         self.live_neighbor(neighbor)?;
 
+        let high_at_issue = self.recv_high_water(neighbor);
         let seq = self.challenge_counter.checked_add(1)?;
         self.challenge_counter = seq;
         let nonce = frame_tag(&self.nonce_prf_key(), seq, NONCE_PRF_DOMAIN, &neighbor.0);
@@ -94,6 +95,7 @@ impl<
             neighbor,
             nonce,
             issued_seq: seq,
+            high_at_issue,
         };
         if let Some(existing) = self.in_progress.iter_mut().find(|c| c.neighbor == neighbor) {
             *existing = entry;
@@ -111,6 +113,7 @@ impl<
                 neighbor,
                 nonce,
                 issued_seq: seq,
+                high_at_issue,
             };
         }
         Some(nonce)
@@ -160,7 +163,11 @@ impl<
             tracing::trace!("auth: dropping challenge response with nothing outstanding");
             return false;
         };
-        let nonce = self.in_progress[idx].nonce;
+        let OutstandingChallenge {
+            nonce,
+            high_at_issue,
+            ..
+        } = self.in_progress[idx];
         let Some(key) = self.live_neighbor(neighbor).map(|n| n.pairwise_key) else {
             tracing::trace!("auth: dropping challenge response from an unverified neighbor");
             return false;
@@ -176,7 +183,7 @@ impl<
         // key, against a nonce nobody could have predicted. That is the only
         // evidence this node ever gets that a peer restarted rather than that
         // its frames are being replayed, so it is where a stale replay
-        // high-water is re-anchored — to the counter the proving frame actually
+        // high-water may be re-anchored — to the counter the proving frame actually
         // carried, so the sequence resumes at the peer's real position rather
         // than being opened from zero.
         //
@@ -185,16 +192,30 @@ impl<
         if let Some((mac, counter)) = claim
             && mac == neighbor
         {
-            // `warn!`, not `debug!`: rewinding a replay guard is a
-            // security-relevant weakening of this node's own defences (see
-            // `anchor_recv_counter`), and `debug!` is off in normal operation.
-            // It clears CLAUDE.md's bar for the level — an outsider cannot
-            // reach it (a valid pairwise tag *and* an unpredictable nonce are
-            // needed) and it is paced by this node's own challenge cadence, so
-            // it is neither remote-driven nor hot-path. A peer that produces
-            // one every round is not a reboot, and that is exactly what an
-            // operator should be able to see.
-            if self.anchor_recv_counter(neighbor, counter) {
+            // A stale counter alone does not mean a restart: the response may
+            // only have been overtaken. This session's response is tagged after
+            // every counter accepted before the challenge went out, so only one
+            // no newer than that mark can come from a counter that started
+            // over. A restarted peer whose counter lands above it is left for
+            // the next round, whose mark covers it (#155).
+            //
+            // The rewind and its failure are `warn!`, not `debug!`: rewinding a
+            // replay guard is a security-relevant weakening of this node's own
+            // defences (see `anchor_recv_counter`), and `debug!` is off in
+            // normal operation. It clears CLAUDE.md's bar for the level — an
+            // outsider cannot reach it (a valid pairwise tag *and* an
+            // unpredictable nonce are needed) and it is paced by this node's
+            // own challenge cadence, so it is neither remote-driven nor
+            // hot-path. A peer that produces one every round is not a reboot,
+            // and that is exactly what an operator should be able to see.
+            if counter > high_at_issue {
+                self.spend_late_counter(neighbor, counter);
+                tracing::trace!(
+                    ?neighbor,
+                    counter,
+                    "auth: proof response overtaken; replay high-water kept"
+                );
+            } else if self.anchor_recv_counter(neighbor, counter) {
                 tracing::warn!(
                     ?neighbor,
                     counter,
