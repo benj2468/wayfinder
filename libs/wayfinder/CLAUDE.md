@@ -153,7 +153,10 @@ Central router orchestration. `no_std`; the `std` feature enables `DynLinkT`.
 ## Protocol multiplexing
 
 `CentralRouter` demuxes by protocol field (`handle_frame_with_metrics` in
-`src/lib.rs`):
+`src/lib.rs`). That function holds only what every protocol shares; the BATMAN
+family continues in `handle_batman_frame`, which runs the receive gates,
+`authenticate_inbound`, the engine, and then one method per thing the engine's
+verdict asks for:
 
 - `0x4305` (`DEFAULT_BATMAN_ETHER_TYPE`) — routes to the BATMAN engine.
 - `0x88B5` — reserved for experimental protocols.
