@@ -2467,6 +2467,15 @@ mod tests {
     #[test]
     fn node_metrics_fold_reports_tq_and_path_distribution() {
         let mut router = CentralRouter::new(mac(1));
+        // Not about link symmetry (design 30): with no OGMs sent here, there is
+        // nothing to wait to hear echoed.
+        router.set_link_features(
+            0,
+            wayfinder::features::LinkFeatures {
+                tx_ogm: false,
+                ..Default::default()
+            },
+        );
         feed_direct_ogm(&mut router, mac(2), 1, 255);
         feed_direct_ogm(&mut router, mac(3), 1, 205);
         feed_direct_ogm(&mut router, mac(4), 1, 155);

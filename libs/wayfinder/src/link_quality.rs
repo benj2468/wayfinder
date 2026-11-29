@@ -175,6 +175,20 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
             .map(|e| e.iface_idx)
     }
 
+    /// [`best_interface_for`](Self::best_interface_for) restricted to the
+    /// interfaces `admit` accepts.
+    pub fn best_interface_among(
+        &self,
+        neighbor: Ident,
+        admit: impl Fn(usize) -> bool,
+    ) -> Option<usize> {
+        self.entries
+            .iter()
+            .filter(|e| e.neighbor == neighbor && admit(e.iface_idx))
+            .max_by_key(|e| e.ewma_quality)
+            .map(|e| e.iface_idx)
+    }
+
     /// The current EWMA-smoothed quality (0..=255) for `(neighbor,
     /// iface_idx)`.  Used to clamp an OGM's advertised TQ by the link we
     /// actually measure to the relaying neighbor (the `local_quality` argument

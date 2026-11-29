@@ -84,6 +84,7 @@ local PKT_ORIGINATOR = 0x01
 local PKT_CERT_REQ = 0x05
 local PKT_ECHO_REQUEST = 0x0a
 local PKT_ECHO_REPLY = 0x0b
+local PKT_OGM_ECHO = 0x0e
 local PKT_CERT_REPLY = 0x06
 local PKT_MCAST = 0x04
 local PACKET_TYPES = {
@@ -98,6 +99,7 @@ local PACKET_TYPES = {
 	[0x09] = "Next-Hop Response",
 	[PKT_ECHO_REQUEST] = "Echo Request",
 	[PKT_ECHO_REPLY] = "Echo Reply",
+	[PKT_OGM_ECHO] = "Originator Echo",
 }
 
 -- TVLV record type bytes carried in an Originator packet's tail (libs/batman/src/wire.rs).
@@ -215,6 +217,9 @@ f.echo_seqno = ProtoField.uint16("wayfinder.echo.seqno", "Probe Sequence", base.
 f.echo_req_hops = ProtoField.uint8("wayfinder.echo.req_hops", "Request Hops", base.DEC)
 f.echo_hops = ProtoField.uint8("wayfinder.echo.hops", "Hops", base.DEC)
 f.echo_pad = ProtoField.bytes("wayfinder.echo.pad", "Probe Payload")
+f.ogm_echo_version = ProtoField.uint8("wayfinder.ogm_echo.version", "Version", base.DEC)
+f.ogm_echo_orig = ProtoField.ether("wayfinder.ogm_echo.orig", "Originator Address")
+f.ogm_echo_seqno = ProtoField.uint32("wayfinder.ogm_echo.seqno", "Sequence Number", base.DEC)
 
 -- The requester's self-authenticating Ed25519 signature following its cert in
 -- a BatmanPacketType::CertReq body (see OgmAuth::build_cert_request in
@@ -491,6 +496,14 @@ function wayfinder.dissector(tvb, pinfo, root)
 	-- counters are the interesting part of a capture — `req_hops` is the
 	-- forward path length frozen by the responder, `hops` the one this packet
 	-- has travelled, so a reply carries both legs of an asymmetric path.
+	-- A bare 12-byte header: version, originator, sequence number.
+	if ptype == PKT_OGM_ECHO and len >= 12 then
+		tree:add(f.ogm_echo_version, tvb(1, 1))
+		tree:add(f.ogm_echo_orig, tvb(2, 6))
+		tree:add(f.ogm_echo_seqno, tvb(8, 4))
+		return len
+	end
+
 	if ptype == PKT_ECHO_REQUEST or ptype == PKT_ECHO_REPLY then
 		if len < ECHO.HEADER_LEN then
 			return len

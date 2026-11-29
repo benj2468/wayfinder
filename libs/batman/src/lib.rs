@@ -11,6 +11,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 mod engine;
+mod symmetry;
 pub mod trickle;
 /// On-wire BATMAN packet formats (OGM, unicast, broadcast, multicast, TVLV) and
 /// their protocol constants, laid out to match batman-adv.
@@ -20,6 +21,18 @@ pub mod wire;
 mod capacity_tests;
 #[cfg(test)]
 mod engine_tests;
+#[cfg(test)]
+mod symmetry_tests;
+
+/// `engine`, with every link taken to be two-way (design 30), for tests about
+/// something else.
+#[cfg(test)]
+pub(crate) fn two_way<const A: usize, const B: usize, const C: usize, const D: usize>(
+    mut engine: BatmanEngine<A, B, C, D>,
+) -> BatmanEngine<A, B, C, D> {
+    engine.assume_two_way = true;
+    engine
+}
 
 use core::time::Duration;
 
@@ -91,6 +104,17 @@ pub const MAX_MISSED_KEEPALIVES: u32 = 3;
 /// next hop and the traffic aimed at it, so it should lapse well before the
 /// path it guards does. See `docs/design/implemented/09-mesh-auth-gaps.md` §4.
 pub const MAX_MISSED_PROOFS: u32 = 3;
+
+/// How many of its own emissions on an interface a node goes without an echo
+/// from a neighbour before it stops counting that neighbour as hearing it there
+/// (open meshes only, design 30). Wider than [`MAX_MISSED_OGMS`] because it
+/// needs a frame delivered each way: at 50% loss each way sixteen straight
+/// misses have probability 0.01, six have 0.18.
+pub const MAX_MISSED_ECHOES: usize = 16;
+
+/// The TTL a node's own OGM leaves with. A copy of it arriving at one less was
+/// re-flooded straight from us.
+pub const EMIT_TTL: u8 = 50;
 
 /// Fallback expected keep-alive interval used to seed a freshly-heard
 /// neighbor's miss budget before a second heartbeat provides a real gap to
@@ -683,7 +707,8 @@ pub struct OriginatorRecord {
     /// [`paths`](Self::paths) until its next hop answers a challenge. Modelled
     /// as an `Option` rather than defaulting to the first sender precisely so
     /// that state cannot be skipped: an attacker's spoofed OGM would otherwise
-    /// install itself here before any gate ran.
+    /// install itself here before any gate ran. An open mesh has the same
+    /// state until a path's neighbor shows it hears this node (design 30).
     pub best_next_hop: Option<Mac>,
     /// Transmission quality (0..=255) of the *currently selected* path — the
     /// highest among **selectable** paths, not among all known ones; the metric
@@ -714,6 +739,10 @@ pub struct OriginatorRecord {
     /// each with its own [`NeighborStats`]; the best-TQ entry backs the fields
     /// above.
     pub paths: HVec<NeighborStats, 4>,
+    /// The last sequence number answered with an `OgmEcho`, so one direct copy
+    /// is answered once. Zero before the first, which a counter that starts at
+    /// one reaches only by wrapping.
+    pub last_echoed: u32,
 }
 
 /// A snapshot of one interface's adaptive OGM emission schedule, as paced by
@@ -926,6 +955,12 @@ pub struct BatmanEngine<
     ///
     /// [`produce_periodic_broadcast`]: interfaces::engine::MeshRoutingEngine::produce_periodic_broadcast
     topology_changed: bool,
+    /// Which neighbors have shown they hear us; read on open meshes only.
+    pub(crate) symmetry: symmetry::LinkSymmetry<MAX_ORIGINATORS, MAX_INTERFACES>,
+    /// Treats every link as two-way, for the tests of everything else that
+    /// feed one engine OGMs and expect a route.
+    #[cfg(test)]
+    pub(crate) assume_two_way: bool,
     /// Count of relayed frames (OGM re-floods, broadcast re-floods, unicast/
     /// multicast relays) dropped because the caller's `reply` scratchpad was
     /// too small to hold the rebuilt packet — i.e. this frame arrived on a
@@ -994,6 +1029,9 @@ impl<
             require_proof: false,
             keepalive_timers: HVec::new(),
             topology_changed: false,
+            symmetry: symmetry::LinkSymmetry::new(),
+            #[cfg(test)]
+            assume_two_way: false,
             relay_oversize_drops: 0,
             mcast_oversize_lists: 0,
             mcast_unroutable_dests: 0,

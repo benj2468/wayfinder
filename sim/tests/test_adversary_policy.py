@@ -20,6 +20,7 @@ from wayfinder_sim.topology import pair
 # Noise-free with a hard cutoff, so "in range" is a fact rather than a draw.
 _RADIO = FreeSpacePathLoss(noise_sigma_db=0.0, max_range_m=1000.0)
 _GHOST = wf.PyMac(bytes((2, 0, 0, 0, 0, 0x66)))
+_A = wf.PyMac(bytes((2, 0, 0, 0, 0, 0x0A)))
 
 
 def _at(x: float, y: float = 0.0) -> Static:
@@ -33,7 +34,7 @@ def _eve(x: float = 50.0, y: float = 0.0, name: str = "eve") -> Adversary:
 def _pair(channel=_RADIO, medium: Medium | None = None) -> Simulation:
     """`a` at 0 m, `b` at 100 m, quiet around t=30 s."""
     nodes = [
-        Node("a", mobility=_at(0.0), trickle=(60_000, 60_000)),
+        Node("a", mac=_A, mobility=_at(0.0), trickle=(60_000, 60_000)),
         Node("b", mobility=_at(100.0), trickle=(60_000, 60_000)),
     ]
     return Simulation(nodes, [pair("a", "b", channel, medium=medium)], seed=1)
@@ -107,15 +108,19 @@ def test_a_policy_can_answer_what_it_hears(eve_y: float, believed: bool):
     sim = _pair()
     eve = _eve(50.0, eve_y)
     payload = forge.ogm(orig=_GHOST, seqno=1, ttl=1)
-    forged = forge.link_frame(wf.PyMac.BROADCAST, _GHOST, payload)
+    # Sent in `a`'s name: an open node routes only through a neighbour that has
+    # echoed its OGMs (design 30), which an invented sender never has.
+    forged = forge.link_frame(wf.PyMac.BROADCAST, _A, payload)
 
     def answer(frame: CapturedFrame) -> None:
         if frame.raw == _marker():
             sim.inject(eve, forged, link="a-b")
 
     sim.wiretap("a-b", at=eve, on_hear=answer)
-    sim.inject("a", _marker(), at_s=30.0)
-    sim.run(until_s=31.0)
+    # After the first OGM round (60 s), so `b` has heard `a` echo it.
+    sim.inject("a", _marker(), at_s=90.0)
+    sim.run(until_s=91.0)
+    assert sim.has_route("b", _A)
     assert sim.has_route("b", _GHOST) is believed
     assert sim.adversary_stats(eve).tx_frames == (1 if believed else 0)
 
