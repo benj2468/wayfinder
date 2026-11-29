@@ -1,0 +1,123 @@
+# wayfinder's agent team, run by crew (https://github.com/benj2468/crew).
+# crew reads this file, the prompts it names and settings.json at origin/main,
+# never from a working tree: an agent cannot change its own rules until Ben
+# merges the change. Validate a change with `crew check --root .`.
+#
+# The branch prefix, labels and marker tag keep the names run-loop.sh used,
+# so PRs already in flight carry over.
+project: wayfinder
+repos: [benj2468/wayfinder]
+humans: [benj2468]
+# Everything the loop and the agents do on GitHub is done as the App.
+github: {app: crew-benj2468}
+agentLogins: ["crew-benj2468[bot]"]
+branchPrefix: "agent/{role}/"
+labels:
+  needsReview: agent::needs-review
+  changes: agent::changes-requested
+  approved: agent::approved
+  needsHuman: needs-ben
+  log: agent-log
+  role: "agent::{role}"
+markerTags: [agent-review]
+env:
+  enter: "nix develop {worktree} --command"
+  memoryMax: 4500M
+  buildJobs: 2
+  minFreeGb: 6
+  # The agents' permission deny list, layered over .claude/settings.json.
+  settings: scripts/agents/settings.json
+  # Incremental caches only grow (17 GB in two days once); losing them costs
+  # one slower build. Board workspaces keep their own target/.
+  prune:
+    belowGb: 15
+    dirs: ["target/*/incremental", "bins/*/target/*/*/incremental"]
+# Paths more than one lane names. Each lane still lists the ones it owns.
+shared:
+  - "docs/design/[0-9][0-9]-*.md"
+  - Cargo.lock
+# Every session reads rules.md, authors then read author.md, then the role's file.
+prompts:
+  preamble: scripts/agents/rules.md
+  authorPreamble: scripts/agents/author.md
+roles:
+  ml:
+    kind: author
+    title: ml-engineer
+    prompt: scripts/agents/ml-engineer.md
+    model: sonnet
+    budgetUsd: 15
+    lane:
+      include: ["sim/**", "ml/**", uv.lock, "docs/design/[0-9][0-9]-*.md"]
+      exclude: [sim/scenarios/red_team.py]
+  security:
+    kind: author
+    title: security-engineer
+    prompt: scripts/agents/security-engineer.md
+    model: sonnet
+    budgetUsd: 15
+    lane:
+      include:
+        - "libs/wayfinder-auth/**"
+        - "libs/wayfinder-linksec/**"
+        - "libs/wayfinder/src/auth/**"
+        - libs/wayfinder/fuzz/fuzz_targets/verify_ogm.rs
+        - sim/scenarios/red_team.py
+        - "docs/design/[0-9][0-9]-*.md"
+        - Cargo.lock
+  routing:
+    kind: author
+    title: routing-engineer
+    prompt: scripts/agents/routing-engineer.md
+    model: sonnet
+    budgetUsd: 15
+    lane:
+      include:
+        - "libs/batman/**"
+        - "libs/wayfinder/**"
+        - "libs/interfaces/**"
+        - "libs/wayfinder-test/**"
+        - "docs/design/[0-9][0-9]-*.md"
+        - Cargo.lock
+      # The router's credential plane is the security engineer's.
+      exclude: ["libs/wayfinder/src/auth/**", libs/wayfinder/fuzz/fuzz_targets/verify_ogm.rs]
+  firmware:
+    kind: author
+    title: firmware-engineer
+    prompt: scripts/agents/firmware-engineer.md
+    model: sonnet
+    budgetUsd: 15
+    lane:
+      include:
+        - "bins/wayfinder-{nrf52840,stm32f411,wl55jc,esp32}*/**"
+        - "libs/wayfinder-nrf/**"
+        - "libs/wayfinder-embedded-driver/**"
+        - "libs/wayfinder-hil/**"
+        - "libs/wayfinder-fwupdate/**"
+        - "libs/{rylr998,rylr998-sim,ieee802154,at86rf233,nrf-ieee802154,blue,lora-link,wayfinder-link-utils}/**"
+        - "bins/rylr998-cli/**"
+        - scripts/stack-budget.py
+        - "docs/design/[0-9][0-9]-*.md"
+        - Cargo.lock
+  principal:
+    kind: reviewer
+    title: principal-engineer
+    prompt: scripts/agents/principal-engineer.md
+    model: opus
+    budgetUsd: 10
+gates:
+  - name: keys-credentials-wire
+    paths:
+      - "libs/wayfinder-auth/**"
+      - "libs/wayfinder-linksec/**"
+      - "libs/wayfinder-tls-mgmt/**"
+      - "libs/wayfinder-protos/**"
+      - "libs/wayfinder/src/auth/**"
+limits: {wipPerRole: 2, roundsPerCycle: 3, restartsPerCycle: 1, runTimeout: 90m}
+schedule:
+  ml: "0 * * * *"
+  security: "20 * * * *"
+  routing: "40 * * * *"
+  firmware: "50 * * * *"
+  poke: "*/3 * * * *"
+  sweep: "30 23 * * *"
