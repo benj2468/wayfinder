@@ -26,6 +26,7 @@ use futures::FutureExt;
 use futures::future::select_all;
 use tokio::sync::RwLock;
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
 use tokio::time::sleep;
 use tracing::error;
 use tracing::info;
@@ -45,7 +46,10 @@ use wayfinder::wayfinder_auth::Keypair;
 use wayfinder_driver_core::Egress;
 use wayfinder_driver_core::MeshSink;
 use wayfinder_driver_core::RevocationLog;
+use wayfinder_driver_core::RevocationLogError;
+use wayfinder_driver_core::RevocationStep;
 use wayfinder_driver_core::RevocationSync;
+use wayfinder_driver_core::RevocationWritten;
 use wayfinder_protos::service::RenewalProviderData;
 use wayfinder_protos::service::RouterWrites;
 use wayfinder_protos::service::handle_router;
@@ -314,22 +318,68 @@ impl DurableStore for HostStore {
     }
 }
 
-/// A host's stored revocation list, and whether its last write failed
+/// A host's stored revocation list, and the one write it may have outstanding
 /// (design 03 §3.1).
+///
+/// The write and its fsync run on tokio's blocking pool with no router lock
+/// held, so a slow disk stalls neither routing nor management reads. Everything
+/// else, including reporting how the write came out, stays on the loop task.
 struct HostRevocations {
     log: RevocationLog<HostStore, Vec<u8>>,
+    writing: Option<JoinHandle<RevocationWritten<HostStore, Vec<u8>>>>,
     /// The alarm is raised, and a later good save has to clear it.
     failed: bool,
+    /// A save failed and the loop has not woken since. Retrying before it has
+    /// would let the failure's own completion spend the whole write budget.
+    held: bool,
 }
 
 impl HostRevocations {
-    /// Offer the stored records to the router, or save its list, whichever is
-    /// due. A failure is reported here, and the router goes on enforcing.
-    ///
-    /// A save writes the file synchronously under the caller's router guard.
-    /// [`RevocationLog`]'s write budget bounds how often that happens.
+    /// Offer the stored records to the router, or start saving its list,
+    /// whichever is due. Never blocks.
     fn sync<R: RouterOps>(&mut self, router: &mut R, now: Duration) {
-        match self.log.sync(router, now) {
+        if self.held {
+            return;
+        }
+        match self.log.prepare(router, now) {
+            Ok(RevocationStep::Write(write)) => {
+                self.writing = Some(tokio::task::spawn_blocking(move || write.write()));
+            }
+            Ok(RevocationStep::Idle(outcome)) => self.report(Ok(outcome)),
+            Err(e) => self.report(Err(e)),
+        }
+    }
+
+    /// The loop woke for something other than a write coming back.
+    fn release(&mut self) {
+        self.held = false;
+    }
+
+    /// Wait for the outstanding write and record its outcome. Pends for ever
+    /// when there is none. Cancel-safe: the handle is kept until it resolves.
+    async fn written(&mut self) {
+        let Some(handle) = self.writing.as_mut() else {
+            return std::future::pending().await;
+        };
+        let joined = handle.await;
+        self.writing = None;
+        match joined {
+            Ok(written) => {
+                let outcome = self.log.complete(written);
+                self.held = outcome.is_err();
+                self.report(outcome);
+            }
+            // The store went down with the task, so nothing more is saved.
+            Err(e) => {
+                error!(error = %e, "the revocation writer died; restart to save again");
+                self.alarm();
+            }
+        }
+    }
+
+    /// A failure is reported here, and the router goes on enforcing.
+    fn report(&mut self, outcome: Result<RevocationSync, RevocationLogError<std::io::Error>>) {
+        match outcome {
             Ok(RevocationSync::Saved | RevocationSync::Unchanged) => {
                 if self.failed {
                     self.failed = false;
@@ -343,16 +393,29 @@ impl HostRevocations {
             Ok(RevocationSync::Deferred | RevocationSync::NoAuth) => {}
             // Bounded by the write budget, which a failed save spends too.
             Err(e) => {
-                self.failed = true;
                 warn!(error = ?e, "could not save the revocation list");
-                wayfinder_alarm::alarm!(
-                    wayfinder_alarm::Severity::Warning,
-                    wayfinder_alarm::AlarmKind::RevocationNotDurable,
-                    wayfinder_alarm::Subject::None,
-                    "revocations not saved; a restart would forget them"
-                );
+                self.alarm();
             }
         }
+    }
+
+    fn alarm(&mut self) {
+        self.failed = true;
+        wayfinder_alarm::alarm!(
+            wayfinder_alarm::Severity::Warning,
+            wayfinder_alarm::AlarmKind::RevocationNotDurable,
+            wayfinder_alarm::Subject::None,
+            "revocations not saved; a restart would forget them"
+        );
+    }
+}
+
+/// Resolves when the outstanding revocation write comes back; never, if the
+/// node keeps no list or has no write out.
+async fn revocation_written(revocations: &mut Option<HostRevocations>) {
+    match revocations {
+        Some(revocations) => revocations.written().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -1012,13 +1075,35 @@ impl<
             .ok_or_else(|| anyhow::anyhow!("a list of {REVOKED} records has no stored form"))?;
         let buf = vec![0; len];
         let log = RevocationLog::load(store, buf).map_err(|e| anyhow::anyhow!("{e:?}"))?;
-        self.revocations = Some(HostRevocations { log, failed: false });
+        self.revocations = Some(HostRevocations {
+            log,
+            writing: None,
+            failed: false,
+            held: false,
+        });
         Ok(())
     }
 
-    /// Wait until the revocation list this router holds has been written, or
-    /// has failed to be. For shutdown, and for a caller stepping the loop.
-    pub async fn flush_revocations(&mut self) {}
+    /// Wait for any outstanding revocation write, then save whatever the list
+    /// has changed by since and wait for that too. For shutdown, and for a
+    /// caller stepping the loop; [`run`](Self::run) never waits on a write.
+    ///
+    /// A save that fails, or that the write budget defers, is not waited for
+    /// beyond that: it is reported by alarm like any other.
+    pub async fn flush_revocations(&mut self) {
+        let Some(revocations) = self.revocations.as_mut() else {
+            return;
+        };
+        if revocations.writing.is_some() {
+            revocations.written().await;
+        }
+        revocations.release();
+        let now = self.start.elapsed();
+        revocations.sync(&mut self.shared.write().await.router, now);
+        if revocations.writing.is_some() {
+            revocations.written().await;
+        }
+    }
 
     /// A handle the management transport serves its *reads* through, so they
     /// run on the connection's own task rather than on this loop.
@@ -1223,6 +1308,7 @@ impl<
         // while that one re-reads the clock after its sleep.  Dispatch must
         // use the same instant the frames were planned at, or the transmit
         // gate and auth tagging would judge them against a different one.
+        let mut write_came_back = false;
         let (now, output): (Duration, LoopOutput) = {
             tokio::select! {
                 // `select_all` panics if constructed over an empty iterator, and
@@ -1325,6 +1411,10 @@ impl<
                     let _ = reply.send(build_auth_snapshot(&guard.router, guard.identity_seed));
                     (now, LoopOutput::none())
                 },
+                () = revocation_written(revocations) => {
+                    write_came_back = true;
+                    (now, LoopOutput::none())
+                },
                 _ = sleep(next_due), if check_periodic => {
                     // Re-read the clock: `now` was sampled before the `select!`
                     // and this arm has just slept `next_due` past it, so using
@@ -1354,10 +1444,13 @@ impl<
             }
         };
 
-        // Before dispatch: whatever this iteration learned is on disk without
-        // waiting on a link send, or on the next wake, which on a quiet node
-        // is minutes away.
+        // Before dispatch: the save of whatever this iteration learned starts
+        // without waiting on a link send, or on the next wake, which on a quiet
+        // node is minutes away.
         if let Some(revocations) = revocations.as_mut() {
+            if !write_came_back {
+                revocations.release();
+            }
             revocations.sync(&mut shared.write().await.router, now);
         }
 
@@ -2098,6 +2191,9 @@ impl<
         }
         self.record_self_revocation().await;
         if let Some(revocations) = self.revocations.as_mut() {
+            // Collect a finished write without waiting for an unfinished one.
+            let _ = revocations.written().now_or_never();
+            revocations.release();
             let now = self.start.elapsed();
             revocations.sync(&mut self.shared.write().await.router, now);
         }

@@ -38,7 +38,8 @@
 //! reached past these could apply half the policy.
 //!
 //! A shell that stores the revocation list also holds a [`RevocationLog`] and
-//! calls [`RevocationLog::sync`] from its loop.
+//! calls [`RevocationLog::sync`] from its loop, or splits that into
+//! [`RevocationLog::prepare`] and [`RevocationLog::complete`] to write off it.
 //!
 //! [`wayfinder-tick-driver`]: https://docs.rs/wayfinder-tick-driver
 //! [`wayfinder-driver`]: https://docs.rs/wayfinder-driver
@@ -50,7 +51,10 @@ mod revocation_log;
 
 pub use revocation_log::RevocationLog;
 pub use revocation_log::RevocationLogError;
+pub use revocation_log::RevocationStep;
 pub use revocation_log::RevocationSync;
+pub use revocation_log::RevocationWrite;
+pub use revocation_log::RevocationWritten;
 pub use revocation_log::SAVE_BURST;
 pub use revocation_log::SAVE_REFILL;
 

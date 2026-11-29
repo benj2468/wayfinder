@@ -1374,6 +1374,8 @@ async fn main() -> anyhow::Result<()> {
     if let Err(err) = sd_notify::notify(&[sd_notify::NotifyState::Stopping]) {
         tracing::trace!("Failed to notify systemd: {}", err);
     }
+    // A revocation save may still be on its way to disk.
+    driver.flush_revocations().await;
     join_set.shutdown().await;
     outcome
 }
