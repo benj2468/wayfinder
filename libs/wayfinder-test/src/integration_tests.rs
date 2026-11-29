@@ -2487,6 +2487,95 @@ fn egress_switches_interface_as_metrics_degrade() {
     }
 }
 
+/// A frame addressed to neighbour `z` must leave on an interface `z` is heard
+/// on, even when this node's best route *to `z` as an originator* runs through
+/// a different neighbour, `y`, on a different interface (#190).
+///
+/// `z` is heard directly on interface 0 only, and weakly, so `y`'s relayed copy
+/// of `z`'s OGM on interface 1 wins `z`'s originator record. `z` is still the
+/// only relay toward `d`, so a unicast for `d` is addressed to `z`, and the
+/// driver asks the router which interface reaches `z`. Translating `z` through
+/// its own next hop answers with `y`'s interface: the frame goes out on a
+/// medium `z` cannot hear, addressed to `z`, and is lost. On `failover.py`'s
+/// grid with a second, shorter channel that reaches only the orthogonal
+/// neighbours, this sent 183 of 367 short-channel unicasts in 30–60 s to a
+/// diagonal out of range, and the team→HQ stream delivered 0.39 (seed 1).
+#[test]
+fn egress_to_a_neighbor_follows_its_own_link_not_its_originator_route() {
+    let mut harness = single_machine_with_links(2);
+    // Hand-fed OGMs, nothing to echo them: not about link symmetry (design 30).
+    for iface in 0..2 {
+        harness.get_machine_mut("a").router_mut().set_link_features(
+            iface,
+            LinkFeatures {
+                tx_ogm: false,
+                ..Default::default()
+            },
+        );
+    }
+    let (y, z, d) = (mac(10), mac(11), mac(20));
+    let weak = LinkMetrics {
+        rssi_dbm: None,
+        snr_db: None,
+        quality: Some(50),
+    };
+    let strong = LinkMetrics {
+        rssi_dbm: None,
+        snr_db: None,
+        quality: Some(250),
+    };
+
+    let a = harness.get_machine_mut("a");
+    let now = Duration::from_secs(1);
+    // y is heard on interface 1 only, strongly.
+    a.receive_with_metrics(now, 1, &build_ogm_wire_frame(10, 255, 1), strong);
+    // z is heard on interface 0 only, weakly: its direct path clamps to 50.
+    a.receive_with_metrics(now, 0, &build_ogm_wire_frame(11, 255, 1), weak);
+    // y relays z's next OGM at 245 → 235 via y, which beats the direct path.
+    a.receive_with_metrics(
+        now,
+        1,
+        &build_relayed_ogm_wire_frame(10, 11, 245, 2),
+        strong,
+    );
+    // z is d's only relay.
+    a.receive_with_metrics(now, 0, &build_relayed_ogm_wire_frame(11, 20, 245, 1), weak);
+
+    let best = |a: &TestRouter, orig: Mac| {
+        a.router()
+            .originator_table()
+            .find(|r| r.neighbor_ident == orig)
+            .and_then(|r| r.best_next_hop)
+    };
+    assert_eq!(
+        best(a, z),
+        Some(y),
+        "precondition: z's route runs through y"
+    );
+    assert_eq!(
+        best(a, d),
+        Some(z),
+        "precondition: d's route runs through z"
+    );
+    assert_eq!(
+        a.router().resolve_route(now, d),
+        (z, Some(EgressInterface::Interface(0))),
+        "precondition: the route report sends d's traffic to z on interface 0"
+    );
+
+    assert_eq!(
+        a.router_mut().get_egress_interface(now, z),
+        Some(EgressInterface::Interface(0)),
+        "a frame addressed to z must leave where z is heard, not where y is"
+    );
+    // A destination with no link of its own still resolves through its next hop.
+    assert_eq!(
+        a.router_mut().get_egress_interface(now, d),
+        Some(EgressInterface::Interface(0)),
+        "d is reached through z, which is heard on interface 0"
+    );
+}
+
 // ── metrics-driven relay selection (BATMAN engine level) ───────────────────
 //
 // The egress tests above are about *interface* choice for a single direct
