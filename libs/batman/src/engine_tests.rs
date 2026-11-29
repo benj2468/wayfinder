@@ -92,7 +92,7 @@ mod ogm_generation {
     #[test]
     fn test_generate_initial_ogm() {
         let mut tx_buf = [0u8; 1024];
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         let ogm_bytes = engine
             .produce_periodic_broadcast(Duration::ZERO, &mut tx_buf)
@@ -111,7 +111,7 @@ mod ogm_generation {
     #[test]
     fn test_sequence_number_increments() {
         let mut tx_buf = [0u8; 1024];
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Generate multiple OGMs
         for i in 1..=5 {
@@ -127,7 +127,7 @@ mod ogm_generation {
     #[test]
     fn test_sequence_number_wraps() {
         let mut tx_buf = [0u8; 1024];
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         engine.sequence_number = u32::MAX - 1;
 
         engine
@@ -149,7 +149,7 @@ mod ogm_processing {
 
     #[test]
     fn test_self_ogm_loop_prevention() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Receive our own OGM
         let ogm_payload = make_ogm(1, 100, 255, 50);
@@ -175,7 +175,7 @@ mod ogm_processing {
     /// barrier to it going round again — there is no egress exclusion behind it.
     #[test]
     fn test_duplicate_ogm_seqno_not_reflooded() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         let payload = make_ogm(2, 100, 50, 255);
         let frame_bytes = make_link_frame(2, 0xff, ETH_P_BATMAN, payload);
@@ -208,8 +208,8 @@ mod ogm_processing {
             &mut (),
         );
         assert!(matches!(second, RoutingAction::Consumed));
-        assert_eq!(
-            reply2.protocol, 0,
+        assert!(
+            not_reflooded(&reply2),
             "a seqno already forwarded must not be re-flooded again"
         );
 
@@ -225,12 +225,15 @@ mod ogm_processing {
             &mut reply3,
             &mut (),
         );
-        assert_eq!(reply3.protocol, 0, "a stale seqno must not be re-flooded");
+        assert!(
+            not_reflooded(&reply3),
+            "a stale seqno must not be re-flooded"
+        );
     }
 
     #[test]
     fn test_new_originator_creation() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Receive OGM from node 2 via node 2 (direct neighbor)
         let ogm_payload = make_ogm(2, 1, 255, 50);
@@ -255,7 +258,7 @@ mod ogm_processing {
 
     #[test]
     fn test_tq_attenuation() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Receive OGM with TQ 255
         let ogm_payload = make_ogm(2, 1, 255, 50);
@@ -273,7 +276,7 @@ mod ogm_processing {
 
     #[test]
     fn test_tq_saturation_at_zero() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Receive OGM with very low TQ
         let ogm_payload = make_ogm(2, 1, 5, 50);
@@ -291,7 +294,7 @@ mod ogm_processing {
 
     #[test]
     fn test_ogm_forwarding() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Receive OGM from node 3 via node 2
         let ogm_payload = make_ogm(3, 1, 245, 50);
@@ -321,7 +324,7 @@ mod ogm_processing {
     /// broadcast/unicast/mcast relay paths.
     #[test]
     fn test_ogm_reflood_skipped_when_reply_buffer_too_small() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         let ogm_payload = make_ogm(3, 1, 245, 50);
         let frame_bytes = make_link_frame(2, 0xff, ETH_P_BATMAN, ogm_payload);
@@ -341,7 +344,7 @@ mod ogm_processing {
 
     #[test]
     fn test_ogm_ttl_expiration() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Receive OGM with TTL = 1
         let ogm_payload = make_ogm(2, 1, 255, 1);
@@ -356,12 +359,12 @@ mod ogm_processing {
         // Should learn the route but NOT forward
         assert_eq!(engine.originator_table.len(), 1);
         // Reply should not have been populated for broadcast
-        assert_eq!(reply.protocol, 0); // Default value, not set
+        assert!(not_reflooded(&reply));
     }
 
     #[test]
     fn test_multiple_paths_to_originator() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Receive OGM from node 5 via node 2 (first path)
         let ogm1 = make_ogm(5, 1, 240, 50);
@@ -400,7 +403,7 @@ mod ogm_processing {
 
     #[test]
     fn test_path_limit_per_originator() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Add 5 different paths (limit is 4)
         for neighbor in 2..=6 {
@@ -424,7 +427,7 @@ mod ogm_processing {
 
     #[test]
     fn test_sequence_number_update() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Receive initial OGM
         let ogm1 = make_ogm(2, 100, 255, 50);
@@ -457,7 +460,7 @@ mod ogm_processing {
 
     #[test]
     fn test_old_sequence_number_ignored() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Receive initial OGM with seqno 100
         let ogm1 = make_ogm(2, 100, 255, 50);
@@ -492,7 +495,7 @@ mod ogm_processing {
 
     #[test]
     fn test_full_table_evicts_least_recently_heard() {
-        let mut engine: BatmanEngine<4> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<4> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Fill the table to capacity (4 originators), each first heard at a
         // distinct, increasing time so they have a clear staleness order.
@@ -548,7 +551,7 @@ mod unicast_forwarding {
 
     #[test]
     fn test_unicast_local_delivery() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Receive unicast packet destined for us
         let unicast_payload = make_unicast(1, 10, b"Hello");
@@ -565,7 +568,7 @@ mod unicast_forwarding {
 
     #[test]
     fn test_unicast_ttl_expiration() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Add a route to node 5 via node 2
         let ogm = make_ogm(5, 1, 255, 50);
@@ -593,7 +596,7 @@ mod unicast_forwarding {
 
     #[test]
     fn test_unicast_forwarding_with_ttl_decrement() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Add a route to node 5 via node 2
         let ogm = make_ogm(5, 1, 255, 50);
@@ -632,7 +635,7 @@ mod unicast_forwarding {
     /// `copy_from_slice` length mismatch.
     #[test]
     fn test_unicast_relay_skipped_when_reply_buffer_too_small() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Add a route to node 5 via node 2.
         let ogm = make_ogm(5, 1, 255, 50);
@@ -666,7 +669,7 @@ mod unicast_forwarding {
 
     #[test]
     fn test_unicast_unknown_destination() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Receive unicast for unknown destination
         let unicast_payload = make_unicast(99, 10, b"data");
@@ -689,7 +692,7 @@ mod routing_lookup {
 
     #[test]
     fn test_lookup_route_exists() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Add a route to node 5 via node 2
         let ogm = make_ogm(5, 1, 255, 50);
@@ -710,7 +713,7 @@ mod routing_lookup {
 
     #[test]
     fn test_lookup_route_not_exists() {
-        let engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         let next_hop = engine.lookup_route(mac(99));
         assert_eq!(next_hop, None);
@@ -718,7 +721,7 @@ mod routing_lookup {
 
     #[test]
     fn test_lookup_route_updates_with_better_path() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Add route to node 5 via node 2 (TQ=200)
         let ogm1 = make_ogm(5, 1, 200, 50);
@@ -757,7 +760,7 @@ mod protocol_filtering {
 
     #[test]
     fn test_wrong_protocol_ignored() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Send packet with wrong protocol number
         let frame_bytes = make_link_frame(2, 1, 0x0800, vec![1, 2, 3, 4]);
@@ -774,7 +777,7 @@ mod protocol_filtering {
 
     #[test]
     fn test_empty_payload_ignored() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Send BATMAN packet with empty payload
         let frame_bytes = make_link_frame(2, 1, ETH_P_BATMAN, vec![]);
@@ -790,7 +793,7 @@ mod protocol_filtering {
 
     #[test]
     fn test_unknown_batman_packet_type() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Send packet with unknown BATMAN packet type destined for node 5 (not us)
         let frame_bytes = make_link_frame(2, 5, ETH_P_BATMAN, vec![0x99, 1, 2, 3]);
@@ -807,7 +810,7 @@ mod protocol_filtering {
 
     #[test]
     fn test_malformed_ogm_ignored() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Send truncated OGM packet
         let frame_bytes = make_link_frame(
@@ -834,7 +837,7 @@ mod edge_cases {
 
     #[test]
     fn test_rapid_sequence_number_changes() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Rapidly changing sequence numbers
         for seqno in [1, 100, 50, 200, 75, 300] {
@@ -857,7 +860,7 @@ mod edge_cases {
 
     #[test]
     fn test_same_originator_different_paths_simultaneous() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Receive OGMs from same originator via different neighbors in quick succession
         let neighbors = [2, 3, 4, 5];
@@ -887,7 +890,7 @@ mod edge_cases {
 
     #[test]
     fn test_zero_ttl_not_forwarded() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Receive OGM with TTL=0 (shouldn't happen in practice, but test boundary)
         let ogm = make_ogm(2, 1, 255, 0);
@@ -905,12 +908,12 @@ mod edge_cases {
 
         // Should learn but not forward
         assert_eq!(engine.originator_table.len(), 1);
-        assert_eq!(reply.protocol, 0); // Not populated for forwarding
+        assert!(not_reflooded(&reply));
     }
 
     #[test]
     fn test_path_metric_updates_on_same_neighbor() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // First OGM from originator 5 via neighbor 2
         let ogm1 = make_ogm(5, 1, 200, 50);
@@ -959,7 +962,7 @@ mod broadcast_processing {
     /// preserved verbatim so the next hop can deliver it too.
     #[test]
     fn test_broadcast_deliver_and_reflood() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Broadcast originated by node 2, relayed to us directly by node 2.
         let payload = make_broadcast(2, 100, 50, INNER);
@@ -999,7 +1002,7 @@ mod broadcast_processing {
     /// delivery is unaffected since it reads the original `frame`, not `reply`.
     #[test]
     fn test_broadcast_reflood_skipped_when_reply_buffer_too_small() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         let payload = make_broadcast(2, 100, 50, INNER);
         let frame_bytes = make_link_frame(2, 0xff, ETH_P_BATMAN, payload);
@@ -1024,7 +1027,7 @@ mod broadcast_processing {
     /// A node must never act on its own re-flooded broadcast looping back.
     #[test]
     fn test_own_broadcast_dropped() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         let payload = make_broadcast(1, 100, 50, INNER); // orig == self_ident
         let frame_bytes = make_link_frame(2, 0xff, ETH_P_BATMAN, payload);
@@ -1043,7 +1046,7 @@ mod broadcast_processing {
     /// circulate forever around a cyclic mesh.
     #[test]
     fn test_duplicate_broadcast_dropped() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         let payload = make_broadcast(2, 100, 50, INNER);
         let frame_bytes = make_link_frame(2, 0xff, ETH_P_BATMAN, payload);
@@ -1079,7 +1082,7 @@ mod broadcast_processing {
     /// but is NOT re-flooded — mirroring OGM TTL expiry.
     #[test]
     fn test_broadcast_ttl_expiry_delivers_without_reflood() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         let payload = make_broadcast(2, 100, 1, INNER); // ttl == 1, cannot forward
         let frame_bytes = make_link_frame(2, 0xff, ETH_P_BATMAN, payload);
@@ -1162,7 +1165,7 @@ mod ogm_tvlv {
     /// back rather than learning it as a path that does not exist.
     #[test]
     fn forwarded_ogm_preserves_tvlv_tail() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         let value = [0x11, 0x22];
         let tvlv = tvlv_record(0x05, &value);
@@ -1286,7 +1289,7 @@ mod mcast_membership {
     /// produces, as a multicast TVLV listing the group MACs.
     #[test]
     fn local_memberships_are_announced_in_ogm() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         engine.set_local_mcast_groups(core::time::Duration::ZERO, &[group(0x2a), group(0x2b)]);
 
         let mut tx = [0u8; 256];
@@ -1304,7 +1307,7 @@ mod mcast_membership {
     /// An OGM with no local memberships carries no multicast TVLV.
     #[test]
     fn no_memberships_means_no_mcast_tvlv() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         let mut tx = [0u8; 256];
         let bytes = engine
             .produce_periodic_broadcast(Duration::ZERO, &mut tx)
@@ -1319,7 +1322,7 @@ mod mcast_membership {
     /// prunes the memberships it dropped.
     #[test]
     fn received_memberships_are_tracked_and_pruned() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         let (g1, g2) = (group(1), group(2));
 
         // Node 5 announces interest in g1 and g2.
@@ -1454,7 +1457,7 @@ mod mcast_packet {
     /// shape was.
     #[test]
     fn mcast_naming_self_delivers_local() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         let (action, sink) = deliver(&mut engine, 2, make_mcast(&[mac(1)], 10, b"payload"));
 
         assert!(matches!(action, RoutingAction::DeliverLocal));
@@ -1468,7 +1471,7 @@ mod mcast_packet {
     /// carrying all three, not three frames carrying one each.
     #[test]
     fn destinations_sharing_a_next_hop_travel_in_one_frame() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         learn_route(&mut engine, 2, &[4, 5, 6]);
 
         let (action, sink) = deliver(
@@ -1488,7 +1491,7 @@ mod mcast_packet {
     /// full split, one frame each, and no merging.
     #[test]
     fn destinations_with_different_next_hops_split() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         learn_route(&mut engine, 2, &[4]);
         learn_route(&mut engine, 3, &[5]);
 
@@ -1505,7 +1508,7 @@ mod mcast_packet {
     /// having removed itself, so nothing is ever sent back at it.
     #[test]
     fn a_listening_hop_delivers_and_forwards_the_remainder() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         learn_route(&mut engine, 2, &[4, 5]);
 
         let (action, sink) = deliver(
@@ -1527,7 +1530,7 @@ mod mcast_packet {
     /// The TTL decrements per hop — a loop backstop, nothing more.
     #[test]
     fn forwarding_decrements_the_ttl() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         learn_route(&mut engine, 2, &[4]);
 
         let (_, sink) = deliver(&mut engine, 3, make_mcast(&[mac(4)], 10, b"d"));
@@ -1542,7 +1545,7 @@ mod mcast_packet {
     /// whole scheme, so it must be both survivable and visible.
     #[test]
     fn an_unroutable_destination_is_counted_and_the_rest_forwarded() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         learn_route(&mut engine, 2, &[4]);
 
         let (_, sink) = deliver(&mut engine, 3, make_mcast(&[mac(4), mac(9)], 10, b"d"));
@@ -1557,7 +1560,7 @@ mod mcast_packet {
     /// frame did reach a node it names.
     #[test]
     fn an_exhausted_ttl_still_delivers_but_does_not_forward() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         learn_route(&mut engine, 2, &[4]);
 
         let (action, sink) = deliver(&mut engine, 3, make_mcast(&[mac(1), mac(4)], 1, b"d"));
@@ -1572,7 +1575,7 @@ mod mcast_packet {
     /// forward, and no warning.
     #[test]
     fn a_frame_for_neither_us_nor_anyone_we_route_for_is_ignored() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         let (action, sink) = deliver(&mut engine, 2, make_mcast(&[mac(7), mac(8)], 10, b"d"));
 
@@ -1586,7 +1589,7 @@ mod mcast_packet {
     /// attacker-chosen prefix.
     #[test]
     fn an_oversize_destination_list_is_refused_whole() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         let dests: Vec<Mac> = (0..MAX_MCAST_DESTS as u8 + 1)
             .map(|n| mac(n + 20))
             .collect();
@@ -1604,7 +1607,7 @@ mod mcast_packet {
     fn a_destination_list_at_capacity_is_still_routed() {
         // Wide enough to hold a route to every destination: the point of the
         // test is the multicast bound, not the originator table's.
-        let mut engine: BatmanEngine<32> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<32> = crate::two_way(BatmanEngine::new(mac(1)));
         let ids: Vec<u8> = (0..MAX_MCAST_DESTS as u8).map(|n| n + 20).collect();
         learn_route(&mut engine, 2, &ids);
         let dests: Vec<Mac> = ids.iter().map(|n| mac(*n)).collect();
@@ -1622,7 +1625,7 @@ mod mcast_packet {
     /// this design exists to remove.
     #[test]
     fn a_group_the_sink_cannot_take_is_counted() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         learn_route(&mut engine, 2, &[4]);
         learn_route(&mut engine, 3, &[5]);
 
@@ -1654,7 +1657,7 @@ mod mcast_packet {
     /// wanted, before the rule existed.
     #[test]
     fn a_fanout_frame_is_delivered_but_never_forwarded() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         learn_route(&mut engine, 2, &[4, 5]);
 
         let mut buf = [0u8; 512];
@@ -1683,7 +1686,7 @@ mod mcast_packet {
     /// nor a forwarder, so it does nothing at all.
     #[test]
     fn a_fanout_frame_naming_someone_else_is_ignored() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         learn_route(&mut engine, 2, &[4, 5]);
 
         let mut buf = [0u8; 512];
@@ -1707,7 +1710,7 @@ mod mcast_packet {
     /// and the grouping it carries is unambiguous.
     #[test]
     fn the_tag_form_still_forwards() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         learn_route(&mut engine, 2, &[4]);
 
         let (_, sink) = deliver(&mut engine, 3, make_mcast(&[mac(4)], 10, b"d"));
@@ -1719,7 +1722,7 @@ mod mcast_packet {
     /// carries — is dropped without touching the sink.
     #[test]
     fn a_malformed_multicast_is_dropped() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         let mut payload = make_mcast(&[mac(4)], 10, b"d");
         payload[3] = 200; // claims 200 destinations
 
@@ -1770,7 +1773,7 @@ mod cert_forwarding {
     /// router's auth state), like a unicast-for-self.
     #[test]
     fn cert_req_for_self_delivers_local() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         let payload = make_cert_req(1, 10, b"requester cert + sig");
         let frame_bytes = make_link_frame(2, 1, ETH_P_BATMAN, payload);
@@ -1788,7 +1791,7 @@ mod cert_forwarding {
     /// requester's cert+signature body.
     #[test]
     fn cert_req_forwarded_to_next_hop() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Learn a route to node 5 via node 2.
         let ogm = make_ogm(5, 1, 255, 50);
@@ -1828,7 +1831,7 @@ mod cert_forwarding {
     /// header + body must drop the packet, not panic.
     #[test]
     fn cert_req_relay_skipped_when_reply_buffer_too_small() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         let ogm = make_ogm(5, 1, 255, 50);
         let frame_ogm = make_link_frame(2, 0xff, ETH_P_BATMAN, ogm);
@@ -1865,7 +1868,7 @@ mod cert_forwarding {
     /// A `BatmanPacketType::CertReply` addressed to us is delivered locally.
     #[test]
     fn cert_reply_for_self_delivers_local() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         let payload = make_cert_reply(1, 10, b"the requested cert");
         let frame_bytes = make_link_frame(2, 1, ETH_P_BATMAN, payload);
@@ -1883,7 +1886,7 @@ mod cert_forwarding {
     /// body.
     #[test]
     fn cert_reply_forwarded_to_next_hop() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Learn a route to node 5 via node 2.
         let ogm = make_ogm(5, 1, 255, 50);
@@ -1923,7 +1926,7 @@ mod cert_forwarding {
     /// header + body must drop the packet, not panic.
     #[test]
     fn cert_reply_relay_skipped_when_reply_buffer_too_small() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         let ogm = make_ogm(5, 1, 255, 50);
         let frame_ogm = make_link_frame(2, 0xff, ETH_P_BATMAN, ogm);
@@ -1961,7 +1964,7 @@ mod cert_forwarding {
     /// relayed, mirroring `unicast_forwarding::test_unicast_ttl_expiration`.
     #[test]
     fn cert_req_ttl_expiration() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         let ogm = make_ogm(5, 1, 255, 50);
         let frame_ogm = make_link_frame(2, 0xff, ETH_P_BATMAN, ogm);
@@ -1998,7 +2001,7 @@ mod cert_forwarding {
     /// `unicast_forwarding::test_unicast_unknown_destination`.
     #[test]
     fn cert_req_unknown_destination() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         let payload = make_cert_req(99, 10, b"cert body");
         let frame_bytes = make_link_frame(2, 1, ETH_P_BATMAN, payload);
@@ -2020,7 +2023,7 @@ mod cert_forwarding {
     /// relayed.
     #[test]
     fn cert_reply_ttl_expiration() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         let ogm = make_ogm(5, 1, 255, 50);
         let frame_ogm = make_link_frame(2, 0xff, ETH_P_BATMAN, ogm);
@@ -2056,7 +2059,7 @@ mod cert_forwarding {
     /// A `BatmanPacketType::CertReply` for an unknown destination is dropped.
     #[test]
     fn cert_reply_unknown_destination() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         let payload = make_cert_reply(99, 10, b"cert body");
         let frame_bytes = make_link_frame(2, 1, ETH_P_BATMAN, payload);
@@ -2116,7 +2119,7 @@ mod route_expiry {
     /// surviving lower-TQ path rather than returning the silent neighbor.
     #[test]
     fn next_hop_skips_stale_path_for_fresher_alternate() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Originator 9 is reachable via neighbor 2 (high TQ) and neighbor 3
         // (low TQ), both heard at t=0.
@@ -2136,7 +2139,7 @@ mod route_expiry {
     /// A destination all of whose paths have aged out has no next hop.
     #[test]
     fn next_hop_is_none_when_all_paths_stale() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         feed_ogm(&mut engine, 9, 2, 1, 255, Duration::ZERO);
 
         assert_eq!(engine.next_hop(aged_out_at(), mac(9)), None);
@@ -2146,7 +2149,7 @@ mod route_expiry {
     /// must reset on each refresh, not accumulate.
     #[test]
     fn next_hop_stays_live_while_refreshed_each_round() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         for round in 0..(MAX_MISSED_OGMS + 5) {
             let now = Duration::from_secs(round as u64);
             feed_ogm(&mut engine, 9, 2, round + 1, 255, now);
@@ -2159,7 +2162,7 @@ mod route_expiry {
     /// left with no live path.
     #[test]
     fn purge_stale_evicts_dead_originator_and_recomputes_best() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Originator 9 via neighbor 2 (high TQ) and neighbor 3 (low TQ) at t=0;
         // originator 8 via neighbor 4 at t=0 only.
@@ -2229,7 +2232,7 @@ mod keepalive_deprioritization {
     /// the next sweep, and again as soon as the keep-alive resumes (#117).
     #[test]
     fn next_hop_prefers_live_alternate_over_higher_tq_missed_keepalive_path() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         // Originator 9 reachable via neighbor 2 (TQ 255) and neighbor 3 (TQ 100).
         feed_ogm(&mut engine, 9, 2, 1, 255, Duration::ZERO);
@@ -2277,7 +2280,7 @@ mod keepalive_deprioritization {
     /// Eviction remains `path_stale`/`purge_stale`'s job alone.
     #[test]
     fn next_hop_returns_missed_path_when_it_is_the_only_one() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         feed_ogm(&mut engine, 9, 2, 1, 255, Duration::ZERO);
         feed_keepalive(&mut engine, 2, Duration::ZERO);
         feed_keepalive(&mut engine, 2, Duration::from_secs(1));
@@ -2300,7 +2303,7 @@ mod keepalive_timers {
     /// OGM Trickle timer.
     #[test]
     fn unconfigured_interface_never_due() {
-        let engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         assert_eq!(engine.due_keepalive_interface(Duration::ZERO), None);
         assert_eq!(
             engine.due_keepalive_interface(Duration::from_secs(1_000_000)),
@@ -2313,7 +2316,7 @@ mod keepalive_timers {
     /// timer's doubling backoff, a keep-alive fires at a fixed cadence.
     #[test]
     fn fixed_cadence_never_backs_off() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         let interval = Duration::from_secs(5);
         engine.configure_interface_keepalive(0, Some(interval), Duration::ZERO);
 
@@ -2332,7 +2335,7 @@ mod keepalive_timers {
     /// banks are deliberately separate.
     #[test]
     fn reset_ogm_timers_does_not_touch_keepalive_timers() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         engine.configure_interface_ogm(
             0,
             Duration::from_secs(1),
@@ -2385,7 +2388,7 @@ mod adaptive_backoff {
     /// the faster link is due first and is the one `due_interface` selects.
     #[test]
     fn interfaces_with_distinct_bounds_schedule_independently() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         // Interface 0 is a fast link (sub-second floor); interface 1 is slow.
         engine.configure_interface_ogm(0, I_MIN, Duration::from_secs(4), Duration::ZERO);
         engine.configure_interface_ogm(1, Duration::from_secs(5), I_MAX, Duration::ZERO);
@@ -2408,7 +2411,7 @@ mod adaptive_backoff {
     /// a consistent re-heard OGM leaves the grown interval untouched.
     #[test]
     fn inconsistency_resets_backoff_consistency_does_not() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         engine.configure_interface_ogm(0, I_MIN, I_MAX, Duration::ZERO);
 
         // Back the interface off several rounds so its next fire is well beyond
@@ -2451,7 +2454,7 @@ mod adaptive_backoff {
     /// the grown backoff untouched.
     #[test]
     fn equal_quality_alternate_path_does_not_reset_backoff() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         engine.configure_interface_ogm(0, I_MIN, I_MAX, Duration::ZERO);
 
         // Converge on a route to originator 9 via neighbor 2, then clear the
@@ -2483,7 +2486,7 @@ mod adaptive_backoff {
     /// sweep instead).
     #[test]
     fn better_next_hop_switches_route_without_resetting_backoff() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         engine.configure_interface_ogm(0, I_MIN, I_MAX, Duration::ZERO);
 
         // Converge on originator 9 via neighbor 2 at full quality, then let the
@@ -2547,7 +2550,7 @@ mod adaptive_backoff {
     /// steadily-emitting neighbour is never lost.
     #[test]
     fn live_neighbor_emitting_steadily_is_not_purged_by_faster_local_rounds() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         // A well-connected node: three interfaces, so it emits three OGMs (and
         // bumps its round counter three times) per Trickle tick.
         for idx in 0..3 {
@@ -2600,7 +2603,7 @@ mod adaptive_backoff {
     /// exactly one (absent → present, at discovery).
     #[test]
     fn route_to_stable_neighbor_does_not_flap() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         for idx in 0..3 {
             engine.configure_interface_ogm(idx, I_MIN, I_MAX, Duration::ZERO);
         }
@@ -2654,7 +2657,7 @@ mod tq_clamp {
     /// the relaying neighbor — the inflated-TQ blackhole defense.
     #[test]
     fn clamp_caps_tq_at_local_link_quality() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         let ogm = make_ogm(2, 1, 255, 50);
         let frame_bytes = make_link_frame(2, 0xff, ETH_P_BATMAN, ogm);
         let frame = parse_link_frame(&frame_bytes);
@@ -2675,7 +2678,7 @@ mod tq_clamp {
     /// one-hop attenuation (255 - 10 = 245) remains.
     #[test]
     fn no_clamp_when_local_link_is_strong() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         let ogm = make_ogm(2, 1, 255, 50);
         let frame_bytes = make_link_frame(2, 0xff, ETH_P_BATMAN, ogm);
         let frame = parse_link_frame(&frame_bytes);
@@ -2697,7 +2700,7 @@ mod tq_clamp {
     /// (100 - 10 = 90), not raised toward the link quality.
     #[test]
     fn clamp_never_raises_tq() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         let ogm = make_ogm(2, 1, 100, 50);
         let frame_bytes = make_link_frame(2, 0xff, ETH_P_BATMAN, ogm);
         let frame = parse_link_frame(&frame_bytes);
@@ -2718,7 +2721,7 @@ mod tq_clamp {
     /// pre-existing behavior for callers that do not measure link quality.
     #[test]
     fn unmetered_handle_rx_applies_no_clamp() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         let ogm = make_ogm(2, 1, 255, 50);
         let frame_bytes = make_link_frame(2, 0xff, ETH_P_BATMAN, ogm);
         let frame = parse_link_frame(&frame_bytes);
@@ -2786,7 +2789,7 @@ mod echo_forwarding {
     /// answer it. Delivery, not consumption: answering is the whole point.
     #[test]
     fn echo_request_for_self_delivers_local() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         let payload = make_echo(BatmanPacketType::EchoRequest, 1, 9, 50, 0, b"pad");
         let frame_bytes = make_link_frame(2, 1, ETH_P_BATMAN, payload);
@@ -2808,7 +2811,7 @@ mod echo_forwarding {
     /// can credit it against the probe it answers.
     #[test]
     fn echo_reply_for_self_delivers_local() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         let payload = make_echo(BatmanPacketType::EchoReply, 1, 9, 50, 0, b"pad");
         let frame_bytes = make_link_frame(2, 1, ETH_P_BATMAN, payload);
@@ -2833,7 +2836,7 @@ mod echo_forwarding {
     /// it is what the responder echoes back.
     #[test]
     fn echo_request_relay_decrements_ttl_and_counts_the_hop() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         learn_route_to_5(&mut engine);
 
         let payload = make_echo(BatmanPacketType::EchoRequest, 5, 9, 10, 3, b"pad bytes");
@@ -2864,7 +2867,7 @@ mod echo_forwarding {
     /// A reply relays by the same rules, counting its own return path.
     #[test]
     fn echo_reply_relay_counts_the_hop() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         learn_route_to_5(&mut engine);
 
         let payload = make_echo(BatmanPacketType::EchoReply, 5, 9, 10, 0, b"pad");
@@ -2890,7 +2893,7 @@ mod echo_forwarding {
     /// relay, and it has already expired long before this matters.
     #[test]
     fn echo_hop_count_saturates() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         learn_route_to_5(&mut engine);
 
         let payload = make_echo(BatmanPacketType::EchoRequest, 5, 9, 10, u8::MAX, b"");
@@ -2913,7 +2916,7 @@ mod echo_forwarding {
     /// unicast — loop protection does not get an exemption for diagnostics.
     #[test]
     fn echo_request_ttl_expiration() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         learn_route_to_5(&mut engine);
 
         let mut buf = [0u8; 256];
@@ -2937,7 +2940,7 @@ mod echo_forwarding {
     /// this node cannot reach the target either.
     #[test]
     fn echo_request_unknown_destination() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         let payload = make_echo(BatmanPacketType::EchoRequest, 99, 9, 50, 0, b"pad");
         let frame_bytes = make_link_frame(2, 1, ETH_P_BATMAN, payload);
@@ -2960,7 +2963,7 @@ mod echo_forwarding {
     /// into a lie.
     #[test]
     fn echo_relay_skipped_when_reply_buffer_too_small() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         learn_route_to_5(&mut engine);
 
         let payload = make_echo(BatmanPacketType::EchoRequest, 5, 9, 10, 0, b"pad bytes");
@@ -2986,7 +2989,7 @@ mod echo_forwarding {
     /// this is remotely-supplied input on a hot path.
     #[test]
     fn malformed_echo_is_dropped() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         let payload = vec![BatmanPacketType::EchoRequest.as_u8(), 5, 50];
         let frame_bytes = make_link_frame(2, 1, ETH_P_BATMAN, payload);
@@ -3024,7 +3027,7 @@ mod protocol_version {
     #[test]
     fn handle_rx_drops_a_frame_whose_protocol_version_we_do_not_speak() {
         for version in [0u8, 1, BATMAN_VERSION - 1, BATMAN_VERSION + 1, 255] {
-            let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+            let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
             let mut payload = make_ogm(2, 100, 255, 50);
             payload[1] = version;
@@ -3060,7 +3063,7 @@ mod protocol_version {
     /// version we *do* speak is still processed normally.
     #[test]
     fn handle_rx_still_accepts_the_current_protocol_version() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         let mut payload = make_ogm(2, 100, 255, 50);
         payload[1] = BATMAN_VERSION;
@@ -3088,7 +3091,7 @@ mod protocol_version {
     /// whether it panics on remotely-supplied input.
     #[test]
     fn handle_rx_drops_a_payload_too_short_to_hold_a_version() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
 
         let frame_bytes = make_link_frame(2, 1, ETH_P_BATMAN, vec![BatmanPacketType::Ogm.as_u8()]);
         let mut buf = [0u8; 256];
@@ -3142,7 +3145,7 @@ mod reported_next_hop {
     /// forwarding took the other.
     #[test]
     fn equal_paths_report_the_one_forwarded_on() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         feed_ogm(&mut engine, 9, 2, 1, 255, Duration::ZERO);
         feed_ogm(&mut engine, 9, 3, 1, 255, Duration::ZERO);
 
@@ -3153,11 +3156,17 @@ mod reported_next_hop {
     /// forwarding rather than wait for the alternate to be heard again.
     #[test]
     fn a_degraded_hop_is_replaced_in_the_report_at_once() {
-        let mut engine: BatmanEngine<8> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         feed_ogm(&mut engine, 9, 2, 1, 255, Duration::ZERO);
         feed_ogm(&mut engine, 9, 3, 1, 200, Duration::ZERO);
         feed_ogm(&mut engine, 9, 2, 2, 100, Duration::ZERO);
 
         assert_reports(&engine, Duration::ZERO, 9, 3, 190);
     }
+}
+
+/// Whether `reply` carries nothing but, at most, the `OgmEcho` a direct OGM is
+/// answered with in place of a re-flood.
+fn not_reflooded(reply: &LinkFrameDataMut<'_>) -> bool {
+    reply.protocol == 0 || reply.payload[0] == BatmanPacketType::OgmEcho.as_u8()
 }

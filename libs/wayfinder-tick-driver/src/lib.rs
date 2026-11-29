@@ -723,6 +723,15 @@ mod tests {
     fn queue_local_send_stages_a_unicast_on_its_resolved_egress_interface() {
         let trickle = [TrickleConfig::default()];
         let mut driver = Driver::new(mac(1), &trickle, &[], &[]);
+        // Not about link symmetry (design 30): with no OGMs sent here, there is
+        // nothing to wait to hear echoed.
+        driver.router_mut().set_link_features(
+            0,
+            wayfinder::features::LinkFeatures {
+                tx_ogm: false,
+                ..Default::default()
+            },
+        );
 
         // Teach the router about a neighbor on interface 0 by feeding it a
         // real OGM, so `get_egress_interface` has a route to resolve.

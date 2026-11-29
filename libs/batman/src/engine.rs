@@ -61,6 +61,7 @@ fn as_millis_u32(d: core::time::Duration) -> u32 {
 
 use crate::BatmanEngine;
 use crate::BroadcastSeqnoEntry;
+use crate::EMIT_TTL;
 use crate::EvictedSeqno;
 use crate::KeepAliveStats;
 use crate::MAX_MCAST_DESTS;
@@ -72,6 +73,7 @@ use crate::wire::BatmanBroadcastPacket;
 use crate::wire::BatmanCertReplyPacket;
 use crate::wire::BatmanCertReqPacket;
 use crate::wire::BatmanEchoPacket;
+use crate::wire::BatmanOgmEchoPacket;
 use crate::wire::BatmanOgmPacket;
 use crate::wire::BatmanPacketType;
 use crate::wire::BatmanRenewReplyPacket;
@@ -85,6 +87,14 @@ use crate::wire::McastPacketView;
 use crate::wire::TvlvType;
 use crate::wire::find_tvlv;
 use crate::wire::write_mcast;
+
+/// Whether any record holds a path through `neighbor`.
+fn has_path_through<'a>(
+    mut records: impl Iterator<Item = &'a OriginatorRecord>,
+    neighbor: Mac,
+) -> bool {
+    records.any(|r| r.paths.iter().any(|p| p.neighbor_ident == neighbor))
+}
 
 impl<
     const MAX_ORIGINATORS: usize,
@@ -147,7 +157,8 @@ impl<
     /// reporting. Two rules here would let a node report a route its traffic
     /// does not take (#117).
     ///
-    /// Drops paths that are stale or whose neighbor holds no current proof,
+    /// Drops paths that are stale, whose neighbor holds no current proof, or
+    /// (open mesh) whose neighbor has not shown it hears us,
     /// then takes the highest [`effective_tq`](Self::effective_tq), a tie going
     /// to the later path.
     fn select_path<'a>(
@@ -161,7 +172,153 @@ impl<
             .iter()
             .filter(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms))
             .filter(|p| self.proof_current(now, p.neighbor_ident))
+            .filter(|p| self.hears_us(p.neighbor_ident))
             .max_by_key(|p| self.effective_tq(now, p))
+    }
+
+    /// Whether the link-symmetry check admits `neighbor`: it has shown it
+    /// hears us on some interface, or the check is off because next-hop proof
+    /// is required and already covers it.
+    fn hears_us(&self, neighbor: Mac) -> bool {
+        #[cfg(test)]
+        if self.assume_two_way {
+            return true;
+        }
+        self.require_proof || self.symmetry.verified_mask(neighbor) != 0
+    }
+
+    /// The interfaces `neighbor` has shown it receives our transmissions on,
+    /// one bit each. Zero on an authenticated mesh, where proof decides.
+    pub fn verified_interfaces(&self, neighbor: Mac) -> u16 {
+        if self.require_proof {
+            0
+        } else {
+            self.symmetry.verified_mask(neighbor)
+        }
+    }
+
+    /// Whether `neighbor` has shown it receives what we send on `iface`.
+    pub fn verified_on(&self, neighbor: Mac, iface: usize) -> bool {
+        iface < MAX_INTERFACES && self.verified_interfaces(neighbor) & (1 << iface) != 0
+    }
+
+    /// How many neighbours are heard but verified on no interface: a one-way
+    /// link, seen from the receiving end. Read from the paths and the evidence
+    /// selection itself reads. Zero on an authenticated mesh.
+    pub fn unverified_neighbors(&self) -> usize {
+        let mut seen: heapless::Vec<Mac, MAX_ORIGINATORS> = heapless::Vec::new();
+        let mut count = 0;
+        for record in self.originator_table.values() {
+            for path in &record.paths {
+                let neighbor = path.neighbor_ident;
+                if !self.hears_us(neighbor) && !seen.contains(&neighbor) {
+                    count += 1;
+                    // Past capacity a neighbor may be counted twice rather
+                    // than not at all.
+                    let _ = seen.push(neighbor);
+                }
+            }
+        }
+        count
+    }
+
+    /// `neighbor` showed it heard our OGM `seqno`. A verification that makes
+    /// a neighbor usable re-runs selection. It does not reset Trickle: what we
+    /// advertise has not changed.
+    pub(crate) fn note_echo(&mut self, now: core::time::Duration, neighbor: Mac, seqno: u32) {
+        if self.require_proof {
+            return;
+        }
+        let was = self.hears_us(neighbor);
+        let table = &self.originator_table;
+        self.symmetry
+            .echo(neighbor, seqno, |m| has_path_through(table.values(), m));
+        if !was && self.hears_us(neighbor) {
+            self.recompute_all_best(now);
+        }
+    }
+
+    /// Count `neighbor` as verified on `iface`, where this node sends no OGMs
+    /// and so can receive no echo. Call before handing over the OGM it sent.
+    pub fn note_exempt(&mut self, neighbor: Mac, iface: usize) {
+        if !self.require_proof {
+            let table = &self.originator_table;
+            self.symmetry
+                .exempt(neighbor, iface, |m| has_path_through(table.values(), m));
+        }
+    }
+
+    /// Drop the exempt marks on `iface`, because this node now sends OGMs there
+    /// and can ask for an echo. A cached next hop that rested on one is cleared
+    /// at once; the next OGM or sweep picks any replacement.
+    pub fn clear_exempt(&mut self, iface: usize) {
+        self.symmetry.clear_exempt(iface);
+        if self.require_proof {
+            return;
+        }
+        for record in self.originator_table.values_mut() {
+            if record
+                .best_next_hop
+                .is_some_and(|hop| self.symmetry.verified_mask(hop) == 0)
+            {
+                record.best_next_hop = None;
+                record.max_tq = 0;
+            }
+        }
+    }
+
+    /// Write an `OgmEcho` into `reply` if `frame` is an OGM heard straight from
+    /// its originator that has not been answered yet. For the caller to use
+    /// when that OGM will not be re-flooded. Returns whether one was written.
+    ///
+    /// Without a record for the originator (an interface that discards its
+    /// OGMs) every direct copy is answered: one frame out per frame in.
+    pub fn echo_direct_ogm(&mut self, frame: &LinkFrame, reply: &mut LinkFrameDataMut<'_>) -> bool {
+        let Ok((ogm, _)) = BatmanOgmPacket::read_from_prefix(&frame.payload) else {
+            return false;
+        };
+        let orig = ogm.orig;
+        if self.require_proof
+            || ogm.version != BATMAN_VERSION
+            || orig != frame.src
+            || orig == self.self_ident
+        {
+            return false;
+        }
+        let echo = BatmanOgmEchoPacket {
+            packet_type: BatmanPacketType::OgmEcho.as_u8(),
+            version: BATMAN_VERSION,
+            orig,
+            seqno: ogm.seqno,
+        };
+        let Some(out) = reply.payload.get_mut(..core::mem::size_of_val(&echo)) else {
+            return false;
+        };
+        if let Some(record) = self.originator_table.get_mut(&orig) {
+            let seqno = u32::from_be(ogm.seqno);
+            if record.last_echoed == seqno {
+                return false;
+            }
+            record.last_echoed = seqno;
+        }
+        out.copy_from_slice(echo.as_bytes());
+        reply.dst = Mac::BROADCAST;
+        reply.protocol = ETH_P_BATMAN;
+        true
+    }
+
+    /// Take the evidence from an `OgmEcho` answering one of our own OGMs.
+    fn handle_ogm_echo(&mut self, now: core::time::Duration, frame: &LinkFrame) -> RoutingAction {
+        if let Ok((echo, _)) = BatmanOgmEchoPacket::read_from_prefix(&frame.payload) {
+            let (orig, seqno) = (echo.orig, u32::from_be(echo.seqno));
+            if orig == self.self_ident {
+                trace!(neighbor = ?frame.src, seqno, "rx OGM echo");
+                self.note_echo(now, frame.src, seqno);
+            }
+        } else {
+            trace!("drop: malformed OGM echo");
+        }
+        RoutingAction::Consumed
     }
 
     /// Re-derive `orig`'s cached `best_next_hop`/`max_tq` from
@@ -638,6 +795,9 @@ impl<
 
         // An originator reachable on no live path is gone; drop the record.
         self.originator_table.retain(|_, r| !r.paths.is_empty());
+        let table = &self.originator_table;
+        self.symmetry
+            .retain_exempt(|m| has_path_through(table.values(), m));
 
         // And forget an evicted originator once it has been gone as long as a
         // record whose interval was never learned would survive (#104). Not a
@@ -992,6 +1152,9 @@ impl<
         if let Some(timer) = self.ogm_timers.get_mut(idx) {
             timer.on_emit(now);
         }
+        if self.symmetry.emitted(idx, self.sequence_number) && !self.require_proof {
+            self.recompute_all_best(now);
+        }
     }
 
     /// Reset every interface's Trickle schedule to its `i_min`, used after an
@@ -1092,6 +1255,7 @@ impl<
         // cycles after re-anchoring.
         self.proven.clear();
         self.challenged.clear();
+        self.symmetry.clear();
     }
 
     /// Drop every next-hop proof whose neighbor `usable` no longer admits, and
@@ -1165,6 +1329,7 @@ impl<
             // on that strength for up to `MAX_MISSED_PROOFS` more cycles.
             self.proven.remove(&revoked_mac);
             self.challenged.remove(&revoked_mac);
+            self.symmetry.forget(revoked_mac);
         }
     }
 
@@ -1253,6 +1418,11 @@ impl<
 
         // Rule 1: Drop our own looped back OGMs
         if orig_ident == self.self_ident {
+            // Dropped, but first noted: a neighbour re-flooding our own OGM
+            // straight from us has shown it hears us.
+            if ogm.ttl == EMIT_TTL - 1 {
+                self.note_echo(now, frame.src, u32::from_be(ogm.seqno));
+            }
             return RoutingAction::Consumed;
         }
 
@@ -1359,6 +1529,7 @@ impl<
                 last_seqno: restored.map_or(0, |r| r.last_seqno),
                 resync_watch: restored.and_then(|r| r.resync_watch),
                 paths: heapless::Vec::new(),
+                last_echoed: 0,
             };
             // Past capacity the same originators are evicted and re-learned
             // every round, which must not be an `info!` line per OGM.
@@ -2309,7 +2480,17 @@ impl<
         // know (`None`) is not an error — a newer peer may speak a type we don't,
         // so it falls back to plain destination-based routing.
         match BatmanPacketType::from_u8(frame.payload[0]) {
-            Some(BatmanPacketType::Ogm) => self.handle_ogm(now, frame, local_quality, reply),
+            Some(BatmanPacketType::Ogm) => {
+                let action = self.handle_ogm(now, frame, local_quality, reply);
+                // Nothing to re-flood, for whatever reason: the originator
+                // still has to learn we heard it, or two new neighbors each
+                // wait for the other and no route ever forms.
+                if reply.protocol == 0 {
+                    self.echo_direct_ogm(frame, reply);
+                }
+                action
+            }
+            Some(BatmanPacketType::OgmEcho) => self.handle_ogm_echo(now, frame),
             Some(BatmanPacketType::Bcast) => self.handle_broadcast(now, frame, reply),
             Some(BatmanPacketType::Unicast) => self.handle_unicast(now, frame, reply),
             Some(BatmanPacketType::Mcast) => {
@@ -2396,7 +2577,7 @@ impl<
         let ogm = BatmanOgmPacket {
             packet_type: BatmanPacketType::Ogm.as_u8(),
             version: BATMAN_VERSION,
-            ttl: 50,
+            ttl: EMIT_TTL,
             flags: 0,
             seqno: self.sequence_number.to_be(),
             orig: self.self_ident,
@@ -2511,7 +2692,7 @@ mod tests {
     /// is no entry to age out.
     #[test]
     fn keepalive_missed_is_false_when_never_heard() {
-        let engine = BatmanEngine::<4>::new(mac(1));
+        let engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         assert!(!engine.keepalive_missed(core::time::Duration::ZERO, mac(2)));
         assert!(!engine.keepalive_missed(core::time::Duration::from_secs(1_000_000), mac(2)));
     }
@@ -2591,7 +2772,7 @@ mod tests {
             &mut (),
         );
         assert_originator_invariants(engine);
-        reply.protocol != 0
+        reply.protocol != 0 && reply.payload[0] != BatmanPacketType::OgmEcho.as_u8()
     }
 
     /// Back interface 0's Trickle timer off past `I_MIN` and return the
@@ -2632,7 +2813,7 @@ mod tests {
     /// us, so it must not reset the backoff.
     #[test]
     fn relearning_an_originator_evicted_for_room_does_not_reset_trickle() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let t = full_table(&mut engine);
         let backed_off = back_off(&mut engine, t);
 
@@ -2665,7 +2846,7 @@ mod tests {
     /// evicted record's high-water instead.
     #[test]
     fn a_seqno_already_flooded_is_not_reflooded_after_its_originator_was_evicted() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let t = full_table(&mut engine);
 
         // Evict 10 (the oldest) by admitting a fourth relayed originator.
@@ -2684,7 +2865,7 @@ mod tests {
     /// originator is a first sighting again, exactly as before #104.
     #[test]
     fn the_eviction_memory_keeps_only_the_most_recent_evictions() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let mut t = full_table(&mut engine);
         let evictions = crate::EVICTED_SEQNO_MEMORY + 8;
         for orig in 0..evictions {
@@ -2727,7 +2908,7 @@ mod tests {
     /// first sighting, not held to a high-water it left behind (#104 review).
     #[test]
     fn an_eviction_memory_entry_expires_when_its_record_would_have() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let t = full_table(&mut engine);
         rx_at(&mut engine, t + 10, &relayed_ogm_frame(13, 2, 1, 1));
         assert!(engine.evicted_seqnos.iter().any(|e| e.orig == mac(10)));
@@ -2745,7 +2926,7 @@ mod tests {
     /// `reset` drops all learned routing state, the eviction memory with it.
     #[test]
     fn reset_clears_the_eviction_memory() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let t = full_table(&mut engine);
         rx_at(&mut engine, t + 10, &relayed_ogm_frame(13, 2, 1, 1));
         assert!(!engine.evicted_seqnos.is_empty());
@@ -2759,7 +2940,7 @@ mod tests {
     /// from the table, so nothing it left behind outlives the revocation.
     #[test]
     fn revoking_an_originator_forgets_its_eviction_memory() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let t = full_table(&mut engine);
         rx_at(&mut engine, t + 10, &relayed_ogm_frame(13, 2, 1, 1));
         assert!(engine.evicted_seqnos.iter().any(|e| e.orig == mac(10)));
@@ -2775,7 +2956,7 @@ mod tests {
     /// resynchronise, and this node would stop forwarding it for good.
     #[test]
     fn a_restored_resync_watch_completes_on_its_original_deadline() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let t = full_table(&mut engine);
         // 10's counter jumps far out of band (a restart, seen from the other
         // side): not flooded, but a watch opens on the new run.
@@ -2815,7 +2996,7 @@ mod tests {
     /// OGM is still flooded, so continuing the high-water costs no reach.
     #[test]
     fn a_newer_seqno_is_still_flooded_after_its_originator_was_evicted() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let t = full_table(&mut engine);
         rx_at(&mut engine, t + 10, &relayed_ogm_frame(13, 2, 1, 1));
 
@@ -2827,7 +3008,7 @@ mod tests {
     /// converge quickly.
     #[test]
     fn a_new_originator_with_room_in_the_table_still_resets_trickle() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         engine.configure_interface_ogm(0, I_MIN, I_MAX, core::time::Duration::ZERO);
         rx_at(&mut engine, 0, &ogm_frame(2, 1, 1));
         let _ = back_off(&mut engine, 0);
@@ -2844,7 +3025,7 @@ mod tests {
     /// in the sim, which kept the storm going after the first half of #104.
     #[test]
     fn a_neighbor_relearned_after_eviction_does_not_reset_trickle() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let mut t = full_table(&mut engine);
         // Neighbor 3 joins (evicting 10), then is itself evicted by relays
         // heard after it.
@@ -2879,7 +3060,7 @@ mod tests {
     /// it meant evicting someone.
     #[test]
     fn a_new_neighbor_resets_trickle_even_when_the_table_is_full() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let t = full_table(&mut engine);
         let _ = back_off(&mut engine, t);
 
@@ -2945,7 +3126,7 @@ mod tests {
     /// An engine with interface 0 on a Trickle schedule already backed off
     /// well past `i_min`, so a reset is visible as the interval snapping back.
     fn engine_with_backed_off_timer() -> BatmanEngine<4> {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         engine.configure_interface_ogm(0, I_MIN, I_MAX, core::time::Duration::ZERO);
         for _ in 0..4 {
             engine.ogm_timers[0].on_emit(core::time::Duration::ZERO);
@@ -3031,7 +3212,7 @@ mod tests {
     /// precisely the pinning the Trickle backoff exists to avoid.
     #[test]
     fn a_remote_membership_change_does_not_reset_our_trickle_backoff() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         engine.configure_interface_ogm(0, I_MIN, I_MAX, core::time::Duration::ZERO);
         let mut tx = [0u8; 256];
 
@@ -3085,7 +3266,7 @@ mod tests {
     /// as OGM paths.
     #[test]
     fn handle_rx_keepalive_arms_and_learns_gap() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let mut tx = [0u8; 64];
 
         // A keep-alive is only accepted for a neighbor already known via a
@@ -3157,7 +3338,7 @@ mod tests {
     #[test]
     fn a_day_old_proof_is_dropped_before_its_stamp_can_wrap() {
         let secs = core::time::Duration::from_secs;
-        let mut engine: BatmanEngine<16> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<16> = crate::two_way(BatmanEngine::new(mac(1)));
         engine.set_require_proof(true);
         engine.note_proven(secs(0), mac(2), 0);
         assert!(
@@ -3185,7 +3366,7 @@ mod tests {
     #[test]
     fn the_ceiling_needs_purge_to_run_before_the_half_range() {
         let secs = core::time::Duration::from_secs;
-        let mut engine: BatmanEngine<16> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<16> = crate::two_way(BatmanEngine::new(mac(1)));
         engine.note_proven(secs(0), mac(2), 0);
 
         engine.purge_stale(secs(30 * 24 * 3600));
@@ -3203,7 +3384,7 @@ mod tests {
     #[test]
     fn a_day_old_keepalive_record_is_dropped_before_its_stamp_can_wrap() {
         let secs = core::time::Duration::from_secs;
-        let mut engine: BatmanEngine<16> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<16> = crate::two_way(BatmanEngine::new(mac(1)));
         engine.note_keepalive(secs(0), mac(2));
         engine.note_keepalive(secs(5), mac(2));
 
@@ -3231,7 +3412,7 @@ mod tests {
     /// report a neighbor the routing table has never known.
     #[test]
     fn handle_rx_keepalive_dropped_for_unknown_originator() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let mut tx = [0u8; 64];
 
         let frame = keepalive_frame(2, 1);
@@ -3257,7 +3438,7 @@ mod tests {
     /// `handle_credential_control`).
     #[test]
     fn handle_rx_keepalive_drops_truncated_frame() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let mut tx = [0u8; 64];
 
         // A 1-byte payload: just the type tag, no version byte.
@@ -3283,7 +3464,7 @@ mod tests {
     /// heartbeat arrives — no ratchet, purely self-healing.
     #[test]
     fn keepalive_missed_flips_past_budget_and_self_heals() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let mut tx = [0u8; 64];
 
         // A keep-alive is only accepted for a neighbor already known via a
@@ -3366,7 +3547,7 @@ mod tests {
     /// certificate and signature rather than just the stamp.
     #[test]
     fn a_relayed_ogm_replaces_the_previous_hops_stamp_and_restates_its_length() {
-        let mut engine: BatmanEngine<4> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<4> = crate::two_way(BatmanEngine::new(mac(1)));
         let mut tx = [0u8; 256];
         let mut reply: LinkFrameDataMut<'_> = (&mut tx[..]).into();
 
@@ -3421,7 +3602,7 @@ mod tests {
     /// wire cost actually bears on.
     #[test]
     fn a_reflood_that_does_not_fit_once_stamped_is_an_oversize_drop() {
-        let mut engine: BatmanEngine<4> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<4> = crate::two_way(BatmanEngine::new(mac(1)));
 
         let value = [7u8; 8];
         let hdr = crate::wire::BatmanTvlvHdr {
@@ -3496,7 +3677,7 @@ mod tests {
     /// It also disables Rule 1b, since the guard reads the same empty tail.
     #[test]
     fn an_ogm_whose_tvlv_len_exceeds_its_frame_is_dropped() {
-        let mut engine: BatmanEngine<4> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<4> = crate::two_way(BatmanEngine::new(mac(1)));
         let mut tx = [0u8; 512];
         let mut reply: LinkFrameDataMut<'_> = (&mut tx[..]).into();
 
@@ -3540,7 +3721,7 @@ mod tests {
     /// line claiming 16 bytes did not fit a 512-byte buffer.
     #[test]
     fn a_malformed_tail_is_not_counted_as_an_oversize_drop() {
-        let mut engine: BatmanEngine<4> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<4> = crate::two_way(BatmanEngine::new(mac(1)));
         let mut tx = [0u8; 512];
         let mut reply: LinkFrameDataMut<'_> = (&mut tx[..]).into();
 
@@ -3628,7 +3809,7 @@ mod tests {
     /// than on itself.
     #[test]
     fn a_forwarded_ogm_names_the_neighbour_it_was_heard_from() {
-        let mut engine: BatmanEngine<4> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<4> = crate::two_way(BatmanEngine::new(mac(1)));
         let mut tx = [0u8; 256];
         let mut reply: LinkFrameDataMut<'_> = (&mut tx[..]).into();
 
@@ -3656,7 +3837,7 @@ mod tests {
     /// loop.
     #[test]
     fn an_ogm_we_forwarded_is_dropped_when_a_neighbour_echoes_it_back() {
-        let mut engine: BatmanEngine<4> = BatmanEngine::new(mac(1));
+        let mut engine: BatmanEngine<4> = crate::two_way(BatmanEngine::new(mac(1)));
         let mut tx = [0u8; 256];
 
         // mac(2) relays mac(3)'s OGM, stamped as having been heard from *us*.
@@ -3822,7 +4003,7 @@ mod tests {
             &mut (),
         );
         assert_originator_invariants(engine);
-        reply.protocol != 0
+        reply.protocol != 0 && reply.payload[0] != BatmanPacketType::OgmEcho.as_u8()
     }
 
     /// The high-water an originator's OGMs are judged against.
@@ -3906,7 +4087,7 @@ mod tests {
 
     /// An engine on an authenticated mesh, where a next hop must prove itself.
     fn proving_engine() -> BatmanEngine<4> {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         engine.set_require_proof(true);
         engine
     }
@@ -4186,7 +4367,7 @@ mod tests {
     #[test]
     fn a_broadcast_resync_counts_on_the_same_tally_as_an_ogm_one() {
         let secs = core::time::Duration::from_secs;
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         // Seed a high-water, then open a run far below it.
         assert!(flooded(rx_bcast(&mut engine, secs(0), 2, 2, 5_000)));
         assert!(!flooded(rx_bcast(&mut engine, secs(1), 2, 2, 1)));
@@ -4794,7 +4975,7 @@ mod tests {
     /// unless the router turns it on.
     #[test]
     fn proof_is_not_required_when_the_mesh_is_unauthenticated() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         feed(&mut engine, 0, &ogm_via(2, 2, 1, 255));
 
         assert_eq!(
@@ -4811,7 +4992,7 @@ mod tests {
     /// a proof that the mesh could relay for an attacker would defeat itself.
     #[test]
     fn next_hop_proof_frames_are_consumed_never_routed() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let mut tx = [0u8; 64];
 
         for packet_type in [
@@ -4866,7 +5047,7 @@ mod tests {
     /// `Consumed`, with an untouched reply buffer.
     #[test]
     fn handle_rx_keepalive_is_consumed_never_forwarded() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let mut tx = [0u8; 64];
         let frame = keepalive_frame(2, 1);
         let parsed = LinkFrame::ref_from_prefix(&frame).unwrap().0;
@@ -4888,7 +5069,7 @@ mod tests {
     /// coverage of the (separate) originator table's own eviction.
     #[test]
     fn keepalive_table_evicts_least_recently_heard_when_full() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let mut tx = [0u8; 64];
 
         // Fill the keep-alive table to capacity (4 neighbors), each first
@@ -4937,7 +5118,7 @@ mod tests {
     /// type tag and version.
     #[test]
     fn produce_keepalive_writes_minimal_packet() {
-        let engine = BatmanEngine::<4>::new(mac(1));
+        let engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let mut buf = [0xffu8; 64];
         let produced = engine
             .produce_keepalive(&mut buf)
@@ -4954,7 +5135,7 @@ mod tests {
     /// panicking or writing a truncated packet.
     #[test]
     fn produce_keepalive_none_when_buffer_too_small() {
-        let engine = BatmanEngine::<4>::new(mac(1));
+        let engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let mut buf = [0u8; 1];
         assert_eq!(engine.produce_keepalive(&mut buf), None);
     }
@@ -5049,7 +5230,7 @@ mod tests {
     /// the same flood arriving by a second path — is consumed.
     #[test]
     fn broadcast_dedup_consumes_repeat_and_older_seqnos() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let t = core::time::Duration::ZERO;
 
         assert!(flooded(rx_bcast(&mut engine, t, 2, 3, 5)));
@@ -5100,7 +5281,7 @@ mod tests {
     /// instead, the way the originator and keep-alive tables already do.
     #[test]
     fn broadcast_dedup_table_evicts_least_recently_updated_when_full() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
 
         // Saturate the table (capacity 4) with ghost origs, each updated at a
         // distinct, increasing time.
@@ -5138,7 +5319,7 @@ mod tests {
     /// originator admitted into a full table counts exactly once.
     #[test]
     fn broadcast_dedup_evictions_counts_each_full_table_eviction() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         assert_eq!(engine.broadcast_dedup_evictions(), 0);
 
         for (i, orig) in (10..14).enumerate() {
@@ -5176,7 +5357,7 @@ mod tests {
     /// the signal under every healthy node's second-path arrivals.
     #[test]
     fn broadcast_seqno_refusals_count_only_out_of_band_frames() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let secs = core::time::Duration::from_secs;
         assert_eq!(engine.broadcast_seqno_refusals(), 0);
 
@@ -5229,7 +5410,7 @@ mod tests {
     /// keep-alive tables, where every frame heard refreshes the key.
     #[test]
     fn broadcast_dedup_eviction_key_tracks_advances_not_arrivals() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let secs = core::time::Duration::from_secs;
 
         rx_bcast(&mut engine, secs(0), 2, 2, 5);
@@ -5252,7 +5433,7 @@ mod tests {
     /// discarded as a stale duplicate and the victim is untouched.
     #[test]
     fn broadcast_dedup_treats_a_forged_max_seqno_as_stale() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let secs = core::time::Duration::from_secs;
 
         rx_bcast(&mut engine, secs(0), 2, 2, 5);
@@ -5274,7 +5455,7 @@ mod tests {
     /// admitted — the wrap the old strict `<=` comparison could not see.
     #[test]
     fn broadcast_dedup_survives_a_forged_max_seqno_seeding_the_entry() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let secs = core::time::Duration::from_secs;
 
         rx_bcast(&mut engine, secs(0), 2, 9, u32::MAX);
@@ -5295,7 +5476,7 @@ mod tests {
     /// It must instead be read as evidence the high-water is wrong, and heal.
     #[test]
     fn broadcast_dedup_heals_a_forged_in_window_jump() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let secs = core::time::Duration::from_secs;
 
         rx_bcast(&mut engine, secs(0), 2, 2, 5);
@@ -5325,7 +5506,7 @@ mod tests {
     /// frames correct it.
     #[test]
     fn broadcast_dedup_heals_after_eviction_reseeds_a_victim() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let secs = core::time::Duration::from_secs;
 
         rx_bcast(&mut engine, secs(0), 2, 2, 5);
@@ -5352,7 +5533,7 @@ mod tests {
     /// high-water its neighbours hold.
     #[test]
     fn broadcast_dedup_resyncs_a_rebooted_originator() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let secs = core::time::Duration::from_secs;
 
         rx_bcast(&mut engine, secs(0), 2, 2, 5_000);
@@ -5391,7 +5572,7 @@ mod tests {
     /// reconstructing failure mode B from two frames thirty seconds apart.
     #[test]
     fn broadcast_dedup_resync_does_not_admit_a_third_party_seqno() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let secs = core::time::Duration::from_secs;
 
         rx_bcast(&mut engine, secs(0), 2, 2, 5_000);
@@ -5417,7 +5598,7 @@ mod tests {
     /// simply by continuing to send.
     #[test]
     fn broadcast_dedup_watch_is_not_refreshed_by_a_continuing_run() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let secs = core::time::Duration::from_secs;
 
         rx_bcast(&mut engine, secs(0), 2, 2, 5_000);
@@ -5437,7 +5618,7 @@ mod tests {
     /// advancing originator to collect it.
     #[test]
     fn broadcast_dedup_an_advance_clears_the_watch() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let secs = core::time::Duration::from_secs;
 
         rx_bcast(&mut engine, secs(0), 2, 2, 5);
@@ -5463,7 +5644,7 @@ mod tests {
     /// A clock that goes backwards must never complete a run early.
     #[test]
     fn broadcast_dedup_a_backwards_clock_never_resyncs_early() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let secs = core::time::Duration::from_secs;
 
         rx_bcast(&mut engine, secs(100), 2, 2, 5_000);
@@ -5477,7 +5658,7 @@ mod tests {
     /// second copy of it must not be delivered twice.
     #[test]
     fn broadcast_ttl_exhausted_delivers_locally_and_still_dedups() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let t = core::time::Duration::ZERO;
 
         assert!(matches!(
@@ -5495,7 +5676,7 @@ mod tests {
     /// table is touched, so an echo cannot occupy a slot in it.
     #[test]
     fn broadcast_from_self_is_dropped_without_a_dedup_entry() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let t = core::time::Duration::ZERO;
 
         assert!(matches!(
@@ -5510,7 +5691,7 @@ mod tests {
     /// next rather than judged against a high-water from the old regime.
     #[test]
     fn reset_clears_the_broadcast_dedup_table() {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let t = core::time::Duration::ZERO;
 
         rx_bcast(&mut engine, t, 2, 2, 5_000);
@@ -5564,7 +5745,7 @@ mod tests {
     /// node's own one-hop OGM — the setup every relay assertion below needs,
     /// since a packet with no next hop is dropped before the TTL is touched.
     fn engine_with_route_to_two() -> BatmanEngine<4> {
-        let mut engine = BatmanEngine::<4>::new(mac(1));
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let frame = ogm_frame(2, 1, 1);
         let parsed = LinkFrame::ref_from_prefix(&frame).unwrap().0;
         let mut tx = [0u8; 256];

@@ -408,8 +408,11 @@ fn link_frame_wire_len(payload_len: usize) -> usize {
     2 * core::mem::size_of::<Mac>() + core::mem::size_of::<u16>() + payload_len
 }
 
-/// The exact wire length of an OGM staged in `reply`, or `None` when the reply
-/// is not an OGM (or states a length its buffer cannot hold).
+/// An `OgmEcho` is a bare header.
+const OGM_ECHO_LEN: usize = core::mem::size_of::<batman::wire::BatmanOgmEchoPacket>();
+
+/// The exact wire length of an OGM (or the echo standing in for its re-flood)
+/// staged in `reply`, or `None` when the reply is neither (or states a length its buffer cannot hold).
 ///
 /// The engine writes a re-flood into a scratchpad far larger than the frame,
 /// so something has to say where the frame ends. For most forwards the
@@ -420,6 +423,9 @@ fn link_frame_wire_len(payload_len: usize) -> usize {
 /// direction. Its header already carries the answer, so take it from there
 /// rather than inferring it.
 fn reply_ogm_wire_len(reply: &LinkFrameDataMut<'_>) -> Option<usize> {
+    if reply.payload.first() == Some(&BatmanPacketType::OgmEcho.as_u8()) {
+        return (OGM_ECHO_LEN <= reply.payload.len()).then_some(OGM_ECHO_LEN);
+    }
     let (ogm, _) = batman::wire::BatmanOgmPacket::ref_from_prefix(reply.payload).ok()?;
     if ogm.packet_type != BatmanPacketType::Ogm.as_u8() {
         return None;
@@ -822,6 +828,9 @@ impl<
     /// participation, so a link that never calls this behaves exactly as before.
     pub fn set_link_features(&mut self, idx: usize, features: crate::features::LinkFeatures) {
         if idx < INTERFACES {
+            if features.tx_ogm && !self.link_features[idx].tx_ogm {
+                self.batman.clear_exempt(idx);
+            }
             self.link_features[idx] = features;
             self.touch_iface(idx);
         }
@@ -849,7 +858,8 @@ impl<
     pub fn link_may_tx(&self, idx: usize, packet_type: Option<BatmanPacketType>) -> bool {
         let f = self.link_features(idx);
         match packet_type {
-            Some(BatmanPacketType::Ogm) => f.tx_ogm,
+            // The echo is the answer an OGM re-flood would otherwise give.
+            Some(BatmanPacketType::Ogm) | Some(BatmanPacketType::OgmEcho) => f.tx_ogm,
             Some(BatmanPacketType::Bcast)
             | Some(BatmanPacketType::Unicast)
             | Some(BatmanPacketType::Mcast) => f.tx_data,
@@ -1651,7 +1661,21 @@ impl<
                 match packet_type {
                     Some(BatmanPacketType::Ogm) if !features.rx_ogm => {
                         trace!("drop: rx_ogm disabled on this link");
-                        return RxOutcome::empty();
+                        // Nothing is learned, but the sender may still need to
+                        // hear that it reaches us (design 30 §3.3).
+                        let mut reply: LinkFrameDataMut<'_> = tx_buf.into();
+                        if !self.batman.echo_direct_ogm(frame, &mut reply) {
+                            return RxOutcome::empty();
+                        }
+                        return RxOutcome {
+                            forward: Some(LinkFrameData {
+                                dst: reply.dst,
+                                protocol: reply.protocol,
+                                payload: &reply.payload[..OGM_ECHO_LEN],
+                            }),
+                            deliver_local: None,
+                            pin_egress_iface: None,
+                        };
                     }
                     Some(BatmanPacketType::Bcast)
                     | Some(BatmanPacketType::Unicast)
@@ -1851,6 +1875,11 @@ impl<
                     self.batman.purge_stale(now);
                 }
 
+                // A link we send no OGMs on can never bring an echo back.
+                if packet_type == Some(BatmanPacketType::Ogm) && !features.tx_ogm {
+                    self.batman.note_exempt(frame.src, iface_idx);
+                }
+
                 let mut reply: LinkFrameDataMut<'_> = tx_buf.into();
 
                 // BATMAN-adv Protocol ID
@@ -1883,11 +1912,19 @@ impl<
                             // [`LinkFeatures::tx_data`](crate::features::LinkFeatures::tx_data).
                             if packet_type == Some(BatmanPacketType::Ogm)
                                 && !self.link_features(iface_idx).tx_data
+                                && reply.payload.first() == Some(&BatmanPacketType::Ogm.as_u8())
                             {
                                 trace!(
                                     "drop: not re-advertising an OGM learned on a tx_data-off link"
                                 );
-                                None
+                                // No re-flood, so the originator gets an echo.
+                                self.batman.echo_direct_ogm(frame, &mut reply).then(|| {
+                                    LinkFrameData {
+                                        dst: reply.dst,
+                                        protocol: reply.protocol,
+                                        payload: &reply.payload[..OGM_ECHO_LEN],
+                                    }
+                                })
                             } else {
                                 // An OGM states its own length exactly (fixed
                                 // header + `tvlv_len`), and a forwarded one is
@@ -3173,13 +3210,35 @@ impl<
             return Some(EgressInterface::Interface(iface));
         }
 
-        if let Some(iface) = self.link_quality.best_interface_for(next_hop) {
+        if let Some(iface) = self.interface_toward(next_hop) {
             return Some(EgressInterface::Interface(iface));
         }
 
         self.ident_table
             .get_egress_interface(dest)
             .map(EgressInterface::Interface)
+    }
+
+    /// The best measured interface toward `neighbor`, preferring, on an open
+    /// mesh, those it has shown it hears us on: a stronger signal *from* it on
+    /// another interface says nothing about whether our frames arrive there.
+    fn interface_toward(&self, neighbor: Mac) -> Option<usize> {
+        let verified = self.batman.verified_interfaces(neighbor);
+        if verified == 0 {
+            return self.link_quality.best_interface_for(neighbor);
+        }
+        let admit = |i: usize| i < u16::BITS as usize && verified & (1 << i) != 0;
+        self.link_quality
+            .best_interface_among(neighbor, admit)
+            // Verified where nothing was measured: it hears us on one
+            // interface and we hear it on another.
+            .or(Some(verified.trailing_zeros() as usize))
+    }
+
+    /// How many neighbours this node hears but has no evidence hear it: the
+    /// receiving end of a one-way link. Zero on an authenticated mesh.
+    pub fn unverified_neighbor_count(&self) -> usize {
+        self.batman.unverified_neighbors()
     }
 
     /// This node's own mesh address.
@@ -3488,8 +3547,7 @@ impl<
 
         let next_hop = self.resolve_next_hop(now, dest);
         let egress = next_hop.and_then(|hop| {
-            self.link_quality
-                .best_interface_for(hop)
+            self.interface_toward(hop)
                 .or_else(|| self.ident_table.peek_egress_interface(dest))
                 .map(EgressInterface::Interface)
         });
@@ -3734,6 +3792,8 @@ mod cert_control_delivery {
     #[test]
     fn cert_req_for_other_node_is_still_forwarded() {
         let mut router: CentralRouter = CentralRouter::new(mac(1));
+        // Not about link symmetry (design 30).
+        router.batman.note_exempt(Mac([0, 0, 0, 0, 0, 2]), 0);
 
         // Learn a route to node 5 via node 2 (a bare OGM is enough with auth
         // disabled).
@@ -3813,6 +3873,9 @@ mod overheard_frames {
     /// Router `mac(1)` with a route to `mac(5)` through `mac(2)`.
     fn router_with_route_to_5() -> CentralRouter {
         let mut router: CentralRouter = CentralRouter::new(mac(1));
+        for n in [mac(2), mac(3), mac(5)] {
+            router.batman.note_exempt(n, 0);
+        }
         let ogm = BatmanOgmPacket {
             packet_type: BatmanPacketType::Ogm.as_u8(),
             version: BATMAN_VERSION,
@@ -4462,6 +4525,7 @@ mod mcast_forwarding {
         let bytes = link_frame_bytes(via, Mac::BROADCAST, ogm.as_bytes());
         let frame = LinkFrame::ref_from_bytes(&bytes).unwrap();
         let mut tx = [0u8; 256];
+        router.batman.note_exempt(via, 0);
         router.handle_frame(core::time::Duration::ZERO, 0, frame, &mut tx, &mut ());
     }
 
@@ -4940,6 +5004,7 @@ mod node_metrics {
         let bytes = link_frame_bytes(orig, Mac::BROADCAST, ogm.as_bytes());
         let frame = LinkFrame::ref_from_bytes(&bytes).unwrap();
         let mut tx = [0u8; 256];
+        router.batman.note_exempt(orig, 0);
         router.handle_frame(Duration::ZERO, 0, frame, &mut tx, &mut ());
     }
 
@@ -5025,6 +5090,7 @@ mod keepalive_route_selection {
         let bytes = link_frame_bytes(via, Mac::BROADCAST, ogm.as_bytes());
         let frame = LinkFrame::ref_from_bytes(&bytes).unwrap();
         let mut tx = [0u8; 256];
+        router.batman.note_exempt(via, iface_idx);
         router.handle_frame(now, iface_idx, frame, &mut tx, &mut ());
     }
 
@@ -5210,6 +5276,7 @@ mod tq_clamp_integration {
         let bytes = ogm_frame_bytes(mac(2), 255);
         let frame = LinkFrame::ref_from_bytes(&bytes).unwrap();
         let mut tx = [0u8; 256];
+        router.batman.note_exempt(mac(2), 0);
         router.handle_frame(Duration::ZERO, 0, frame, &mut tx, &mut ());
         assert_eq!(router.batman.originator_table[&mac(2)].max_tq, 245);
     }
@@ -5226,6 +5293,7 @@ mod tq_clamp_integration {
             snr_db: None,
             quality: Some(40),
         };
+        router.batman.note_exempt(mac(2), 0);
         router.handle_frame_with_metrics(Duration::ZERO, 0, frame, metrics, &mut tx, &mut ());
         assert_eq!(router.batman.originator_table[&mac(2)].max_tq, 40);
     }
@@ -6743,6 +6811,58 @@ mod link_features_tests {
         assert!(!r.apply_runtime_link_features(9, LinkFeatures::default(), Duration::ZERO));
     }
 
+    /// An `OgmEcho` is this node's answer to an OGM, so `tx_ogm` gates it.
+    #[test]
+    fn tx_ogm_gates_the_ogm_echo() {
+        let mut r = CentralRouter::new(mac(1));
+        r.set_link_features(
+            0,
+            LinkFeatures {
+                tx_ogm: false,
+                ..Default::default()
+            },
+        );
+        assert!(!r.link_may_tx(0, Some(BatmanPacketType::OgmEcho)));
+        assert!(r.link_may_tx(1, Some(BatmanPacketType::OgmEcho)));
+    }
+
+    /// Egress goes to an interface the neighbor has shown it hears, however
+    /// much louder it is heard on another.
+    #[test]
+    fn egress_prefers_a_verified_interface_over_a_stronger_one() {
+        let mut r = CentralRouter::new(mac(1));
+        r.batman.note_exempt(mac(2), 0);
+        let raw = link_frame(Mac::BROADCAST, mac(2), &ogm_payload(mac(2)));
+        let frame = LinkFrame::ref_from_bytes(&raw).unwrap();
+        let mut tx = [0u8; 1500];
+        for (iface, quality) in [(0, 40), (1, 250)] {
+            let metrics = interfaces::link::LinkMetrics {
+                quality: Some(quality),
+                ..Default::default()
+            };
+            r.handle_frame_with_metrics(Duration::ZERO, iface, frame, metrics, &mut tx, &mut ());
+        }
+        assert_eq!(
+            r.get_egress_interface(Duration::ZERO, mac(2)),
+            Some(EgressInterface::Interface(0))
+        );
+        assert_eq!(
+            r.resolve_route(Duration::ZERO, mac(2)).1,
+            Some(EgressInterface::Interface(0))
+        );
+        assert_eq!(r.unverified_neighbor_count(), 0);
+        // Sending OGMs there again means evidence is wanted again.
+        r.set_link_features(
+            0,
+            LinkFeatures {
+                tx_ogm: false,
+                ..Default::default()
+            },
+        );
+        r.set_link_features(0, LinkFeatures::default());
+        assert_eq!(r.unverified_neighbor_count(), 1);
+    }
+
     /// An OGM arriving on a link with `rx_ogm` disabled is dropped before the
     /// engine sees it — no originator is learned, so the link can never become a
     /// transit next hop. With `rx_ogm` on (the default), the same OGM is learned.
@@ -6767,7 +6887,12 @@ mod link_features_tests {
         let mut tx = [0u8; 1500];
         let out = feed(&mut off, 0, &raw, &mut tx);
         assert_eq!(off.originator_count(), 0, "rx_ogm off: OGM dropped");
-        assert!(out.forward.is_none() && out.deliver_local.is_none());
+        // Nothing is learned or re-flooded, but a direct OGM is still answered,
+        // so a sender on an open mesh learns it is heard (design 30 §3.3).
+        let echo = out.forward.expect("a direct OGM is echoed");
+        assert_eq!(echo.payload[0], BatmanPacketType::OgmEcho.as_u8());
+        assert_eq!(echo.payload.len(), 12);
+        assert!(out.deliver_local.is_none());
     }
 
     /// Data-plane frames (broadcast and directed unicast) arriving on a link
@@ -6825,12 +6950,13 @@ mod link_features_tests {
 
         // tx_data on (default): the OGM is learned and re-flooded (advertised).
         let mut advertises = CentralRouter::new(mac(1));
+        advertises.batman.note_exempt(mac(2), 0);
         let mut tx = [0u8; 1500];
         let out = feed(&mut advertises, 0, &raw, &mut tx);
         assert_eq!(advertises.originator_count(), 1, "originator learned");
-        assert!(
-            out.forward.is_some(),
-            "tx_data on: OGM re-flooded (advertised)"
+        assert_eq!(
+            out.forward.expect("tx_data on: OGM re-flooded").payload[0],
+            BatmanPacketType::Ogm.as_u8()
         );
 
         // tx_data off: still learned (local visibility), but not re-flooded.
@@ -6842,6 +6968,7 @@ mod link_features_tests {
                 ..Default::default()
             },
         );
+        readonly.batman.note_exempt(mac(2), 0);
         let mut tx = [0u8; 1500];
         let out = feed(&mut readonly, 0, &raw, &mut tx);
         assert_eq!(
@@ -6849,8 +6976,10 @@ mod link_features_tests {
             1,
             "tx_data off: originator still learned for local visibility"
         );
-        assert!(
-            out.forward.is_none(),
+        // No re-flood; the echo answers in its place and advertises nothing.
+        assert_eq!(
+            out.forward.expect("tx_data off: echoed").payload[0],
+            BatmanPacketType::OgmEcho.as_u8(),
             "tx_data off: OGM not re-advertised, so no peer black-holes"
         );
     }
@@ -7159,6 +7288,7 @@ mod ping_router {
         let bytes = link_frame_bytes(via, 0xff, &ogm(orig, 1, 50, 255));
         let frame = LinkFrame::ref_from_bytes(&bytes).unwrap();
         let mut tx = [0u8; 512];
+        router.batman.note_exempt(mac(via), 0);
         router.handle_frame(core::time::Duration::ZERO, 0, frame, &mut tx, &mut ());
     }
 

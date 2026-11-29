@@ -261,6 +261,16 @@ fn simple_pair() -> TestHarness {
     config.validate().unwrap()
 }
 
+/// The first OGM round of a cold open mesh, which only shows each node that it
+/// is heard (design 30). Routes through a relay form on the next emission, so
+/// a test follows this with a `poll_due` at three seconds or later.
+fn verify_neighbors(harness: &mut TestHarness) {
+    harness.poll_due(Duration::from_secs(1));
+    for _ in 0..5 {
+        harness.tick();
+    }
+}
+
 fn line_of_three() -> TestHarness {
     let mut config = TestConfig::default();
     config.switches.push(TestSwitchConfig::shared("switch1"));
@@ -828,7 +838,8 @@ fn test_line_of_three_send_data() {
     setup();
     let mut harness = line_of_three();
 
-    harness.poll_due(Duration::from_secs(1));
+    verify_neighbors(&mut harness);
+    harness.poll_due(Duration::from_secs(3));
     harness.tick();
     harness.tick();
     harness.tick();
@@ -870,7 +881,8 @@ fn cert_req_relays_across_the_mesh_and_does_not_reach_the_host() {
     let mut harness = line_of_three();
 
     // Bootstrap routing so machine2 has a live route to machine3.
-    harness.poll_due(Duration::from_secs(1));
+    verify_neighbors(&mut harness);
+    harness.poll_due(Duration::from_secs(3));
     for _ in 0..5 {
         harness.tick();
     }
@@ -1384,7 +1396,8 @@ fn ogms_stop_after_convergence() {
 
     // Converge, then drain every in-flight OGM from the initial poll so the
     // fabric is quiet before we begin measuring.
-    harness.poll_due(Duration::from_secs(1));
+    verify_neighbors(&mut harness);
+    harness.poll_due(Duration::from_secs(3));
     for _ in 0..80 {
         harness.tick();
     }
@@ -1397,7 +1410,7 @@ fn ogms_stop_after_convergence() {
 
     // Emit one fresh OGM from every node.  In a loop-free mesh this single
     // round reaches every node and then dies within the network diameter.
-    harness.poll_due(Duration::from_secs(2));
+    harness.poll_due(Duration::from_secs(4));
 
     // 4 ticks are the required number for the network to settle here
     const SETTLE_TICKS: usize = 4;
@@ -1859,6 +1872,8 @@ fn sole_relay_disconnect_blackholes_then_recovers() {
     // The relay returns; after re-convergence the path heals end-to-end.
     harness.reconnect_machine("machine2");
     converge_at(&mut harness, Duration::from_secs(160));
+    // The returned relay has to be heard back before it re-floods (design 30).
+    converge_at(&mut harness, Duration::from_secs(200));
     for name in ["machine1", "machine2", "machine3"] {
         assert_eq!(
             harness.get_machine(name).router().originator_count(),
@@ -2231,6 +2246,8 @@ fn brief_link_blip_preserves_routes() {
     let m3 = harness.get_machine("machine3").ident;
 
     converge_at(&mut harness, Duration::from_secs(1));
+    // A second round: the first only shows each node it is heard (design 30).
+    converge_at(&mut harness, Duration::from_secs(3));
     // converge_at(&mut harness, Duration::from_secs(2));
     assert_eq!(
         harness.get_machine("machine1").router().originator_count(),
@@ -2240,14 +2257,14 @@ fn brief_link_blip_preserves_routes() {
     // machine1's only link (interface 0) drops, then returns within a single
     // OGM round — far inside the MAX_MISSED_OGMS gap budget — so nothing ages out.
     harness.fail_link("machine1", 0);
-    converge_at(&mut harness, Duration::from_secs(30));
+    converge_at(&mut harness, Duration::from_secs(8));
     assert_eq!(
         harness.get_machine("machine1").router().originator_count(),
         2,
         "a sub-timeout blip must not age out machine1's routes — state survives, unlike a reboot"
     );
     harness.restore_link("machine1", 0);
-    converge_at(&mut harness, Duration::from_secs(35));
+    converge_at(&mut harness, Duration::from_secs(10));
 
     // Traffic resumes immediately over the still-known route.
     harness
@@ -2494,6 +2511,16 @@ fn egress_switches_interface_as_metrics_degrade() {
 #[test]
 fn relay_choice_follows_measured_link_quality_on_tied_hop_count() {
     let mut harness = single_machine_with_links(2);
+    // Hand-fed OGMs, nothing to echo them: not about link symmetry (design 30).
+    for iface in 0..2 {
+        harness.get_machine_mut("a").router_mut().set_link_features(
+            iface,
+            LinkFeatures {
+                tx_ogm: false,
+                ..Default::default()
+            },
+        );
+    }
     let b = mac(10);
     let d = mac(20);
 
@@ -2543,6 +2570,16 @@ fn relay_choice_follows_measured_link_quality_on_tied_hop_count() {
 #[test]
 fn resolve_route_returns_neighbor_and_observed_interface() {
     let mut harness = single_machine_with_links(2);
+    // Hand-fed OGMs, nothing to echo them: not about link symmetry (design 30).
+    for iface in 0..2 {
+        harness.get_machine_mut("a").router_mut().set_link_features(
+            iface,
+            LinkFeatures {
+                tx_ogm: false,
+                ..Default::default()
+            },
+        );
+    }
     let ogm_from_b = build_ogm_wire_frame(100, 255, 1);
     let strong = LinkMetrics {
         rssi_dbm: Some(-50),
@@ -2628,6 +2665,16 @@ fn resolve_route_is_read_only() {
 #[test]
 fn keepalive_miss_switches_route_before_ogm_staleness_would() {
     let mut harness = single_machine_with_links(2);
+    // Hand-fed OGMs, nothing to echo them: not about link symmetry (design 30).
+    for iface in 0..2 {
+        harness.get_machine_mut("a").router_mut().set_link_features(
+            iface,
+            LinkFeatures {
+                tx_ogm: false,
+                ..Default::default()
+            },
+        );
+    }
     let ogm_via_2 = build_relayed_ogm_wire_frame(2, 100, 255, 1);
     let ogm_via_3 = build_relayed_ogm_wire_frame(3, 100, 100, 1);
     // Neighbor 2's own OGM, so it's a known originator in its own right — a
@@ -3021,7 +3068,8 @@ fn cert_fetch_round_trip_resolves_via_seeded_first_hop() {
     // routes to both machine1 and machine3 before any auth state exists —
     // otherwise the CertReq/CertReply relay below would have nothing to
     // route on.
-    harness.poll_due(Duration::from_secs(1));
+    verify_neighbors(&mut harness);
+    harness.poll_due(Duration::from_secs(3));
     for _ in 0..5 {
         harness.tick();
     }
@@ -3200,7 +3248,8 @@ fn cert_fetch_round_trip_with_real_responder() {
     setup();
     let mut harness = line_of_three();
 
-    harness.poll_due(Duration::from_secs(1));
+    verify_neighbors(&mut harness);
+    harness.poll_due(Duration::from_secs(3));
     for _ in 0..5 {
         harness.tick();
     }

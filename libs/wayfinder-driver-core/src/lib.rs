@@ -289,7 +289,10 @@ fn required_proof(payload: &[u8]) -> RequiredProof {
             | BatmanPacketType::EchoReply
             | BatmanPacketType::NextHopChallenge
             | BatmanPacketType::RenewReq
-            | BatmanPacketType::RenewReply,
+            | BatmanPacketType::RenewReply
+            // Only open meshes send one, and with auth off nothing is checked.
+            // An authenticated node has no use for it, so it fails closed.
+            | BatmanPacketType::OgmEcho,
         ) => RequiredProof::Tag,
         // The one sub-type carrying its own freshness. A response answers a
         // nonce its receiver issued and consumes on use, so replaying one

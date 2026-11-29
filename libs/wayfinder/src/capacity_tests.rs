@@ -313,13 +313,16 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// (`batman::EVICTED_SEQNO_MEMORY`, #104) — 16 entries, sized to what a
 /// board's 16-slot table needs rather than the default profile's. Plus 8 of
 /// padding for holding the revocation list and its change count in one type,
-/// so no mutation can skip the count.
+/// so no mutation can skip the count. Plus 576 for the open-mesh
+/// link-symmetry check (design 30): one evidence entry per originator slot, a
+/// window of sixteen sequence numbers per interface, and each record's last
+/// echoed number.
 #[test]
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();
     assert!(
-        size <= 12_728,
-        "a board-sized router is {size} B, up from 12,728 B; if that growth is \
+        size <= 13_304,
+        "a board-sized router is {size} B, up from 13,304 B; if that growth is \
          intended, raise this bound and say why in the commit"
     );
 }
