@@ -287,3 +287,71 @@ fn a_direct_ogm_whose_reflood_does_not_fit_is_echoed_instead() {
     assert_eq!(reply.dst, Mac::BROADCAST);
     assert_eq!(reply.payload[..12], echo_of(mac(2), 2));
 }
+
+/// `a` on a 1 s to 16 s OGM schedule, its interval wound out to 16 s, still
+/// routing to `b` (MAC 2) on `b`'s echo of `a`'s first OGM. One more emission
+/// pushes that number out of the window.
+///
+/// `relay` is a second neighbour holding a path to `b`, and the number of
+/// `a`'s OGM it echoes.
+fn about_to_lapse(relay: Option<(Mac, u32)>) -> Engine {
+    let mut a = Engine::new(mac(1));
+    a.configure_interface_ogm(
+        0,
+        Duration::from_secs(1),
+        Duration::from_secs(16),
+        Duration::ZERO,
+    );
+    let mut b = Engine::new(mac(2));
+    let ogm = emit(&mut b, 0, 0);
+    if let Some((via, _)) = relay {
+        rx(&mut a, 5, via, &ogm);
+    }
+    rx(&mut a, 10, mac(2), &ogm);
+    for seqno in 1..=MAX_MISSED_ECHOES as u32 {
+        let at = 100 + u64::from(seqno);
+        emit(&mut a, at, 0);
+        if seqno == 1 {
+            rx(&mut a, at, mac(2), &echo_of(mac(1), seqno));
+        }
+        if let Some((via, echoed)) = relay
+            && echoed == seqno
+        {
+            rx(&mut a, at, via, &echo_of(mac(1), seqno));
+        }
+    }
+    assert_eq!(selected(&a), Some(mac(2)));
+    assert_eq!(interval(&a), Duration::from_secs(16));
+    a
+}
+
+/// The next hop `a` forwards to `b` on.
+fn selected(a: &Engine) -> Option<Mac> {
+    a.next_hop(Duration::from_millis(200), mac(2))
+}
+
+fn interval(a: &Engine) -> Duration {
+    a.ogm_schedule().next().unwrap().current_interval
+}
+
+/// The rule: a route taken away because its evidence lapsed is a lost route,
+/// as design 33 counts one, so it resets Trickle although the path is still
+/// held. The emission that lapses it is the only place to see this, since a
+/// later purge finds no next hop to lose.
+#[test]
+fn a_route_lost_to_lapsed_evidence_resets_trickle() {
+    let mut a = about_to_lapse(None);
+    emit(&mut a, 200, 0);
+    assert_eq!(selected(&a), None);
+    assert_eq!(interval(&a), Duration::from_secs(1));
+}
+
+/// With a verified survivor the route is kept, only its next hop changes, and
+/// that is not a reason to reset (design 33).
+#[test]
+fn lapsed_evidence_with_a_verified_survivor_does_not_reset_trickle() {
+    let mut a = about_to_lapse(Some((mac(3), 8)));
+    emit(&mut a, 200, 0);
+    assert_eq!(selected(&a), Some(mac(3)));
+    assert_eq!(interval(&a), Duration::from_secs(16));
+}
