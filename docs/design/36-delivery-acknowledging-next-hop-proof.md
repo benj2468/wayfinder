@@ -74,7 +74,7 @@ After this change she has three choices, each bounded in §4.5. She can carry
 at least `DELIVERY_FLOOR` of the directed frames, which makes her a lossy
 working route. She can blackhole, and lose the route after one window (§5.3)
 followed by a quarantine that doubles each time she tries again. Or she can
-alternate, which holds her to about one blackholed window in every six,
+alternate, which holds her to blackholing about 15% of the time,
 paid for with eight judged windows carried at the floor. In every case the
 alarm in §6 is raised, so silence is no longer one of her options. A tunnel
 that is the only path anywhere is alarmed but not refused (§4.6), because
