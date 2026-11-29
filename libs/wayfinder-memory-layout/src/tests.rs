@@ -290,7 +290,7 @@ fn rejects_a_missing_or_unexpected_store() {
         Err(LayoutError::Missing(DURABLE_STORE))
     );
 
-    let f411_with_store = format!("{F411_MEMORY_X}").replace(
+    let f411_with_store = F411_MEMORY_X.replace(
         "RAM : ORIGIN",
         "DURABLE_STORE : ORIGIN = 0x08070000, LENGTH = 32K\n  RAM : ORIGIN",
     );

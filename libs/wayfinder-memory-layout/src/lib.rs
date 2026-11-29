@@ -19,6 +19,8 @@
 //! and rejects everything else: a gate that guessed at an expression would pass
 //! a layout it had not read.
 
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
 use std::fmt;
 
 /// The `MEMORY` region the linker places the image in.
@@ -561,10 +563,15 @@ pub fn check(map: &MemoryMap, part: &Part) -> Result<Option<u32>, LayoutError> {
     if image.overlaps(&store) {
         return Err(LayoutError::Overlap { image, store });
     }
-    // In range: the store is inside a part whose flash is far below 4 GiB.
-    Ok(Some(
-        u32::try_from(offset).expect("a flash offset fits in u32"),
-    ))
+    // `FlashStore` takes a `u32`; only a part with over 4 GiB of flash could
+    // put a store beyond it.
+    u32::try_from(offset)
+        .map(Some)
+        .map_err(|_| LayoutError::OutsidePart {
+            name: DURABLE_STORE.into(),
+            region: store,
+            part: part.flash,
+        })
 }
 
 /// The Rust source `build_script` writes for a store at `offset`.
@@ -587,10 +594,21 @@ pub fn store_source(offset: u32) -> String {
 pub fn build_script(part: &Part) {
     use std::path::PathBuf;
 
-    let manifest = PathBuf::from(
-        std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo always sets CARGO_MANIFEST_DIR"),
-    );
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo always sets OUT_DIR"));
+    // A build script is where a panic is the error report: cargo prints it and
+    // fails the build, which is the point.
+    let var = |name: &str| {
+        PathBuf::from(
+            std::env::var_os(name)
+                .unwrap_or_else(|| panic!("{name} is unset; call this from a build.rs")),
+        )
+    };
+    let manifest = var("CARGO_MANIFEST_DIR");
+    let out = var("OUT_DIR");
+    let write = |name: &str, contents: &str| {
+        let path = out.join(name);
+        std::fs::write(&path, contents)
+            .unwrap_or_else(|e| panic!("writing {}: {e}", path.display()));
+    };
     let path = manifest.join("memory.x");
     println!("cargo:rerun-if-changed={}", path.display());
     println!("cargo:rerun-if-changed=build.rs");
@@ -602,10 +620,9 @@ pub fn build_script(part: &Part) {
     let store = check(&map, part)
         .unwrap_or_else(|e| panic!("{}: unsafe flash layout: {e}", path.display()));
 
-    std::fs::write(out.join("memory.x"), &src).expect("OUT_DIR is writable");
+    write("memory.x", &src);
     if let Some(offset) = store {
-        std::fs::write(out.join("durable_store.rs"), store_source(offset))
-            .expect("OUT_DIR is writable");
+        write("durable_store.rs", &store_source(offset));
     }
     println!("cargo:rustc-link-search={}", out.display());
 }
