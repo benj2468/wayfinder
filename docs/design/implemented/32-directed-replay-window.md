@@ -1,7 +1,8 @@
 # Design 32: a replay window for directed frames
 
 **Status:** Implemented — the pairwise replay guard in
-`libs/wayfinder/src/auth/` accepts a late frame once. No wire change.
+`libs/wayfinder/src/auth/` accepts a late frame once, for one to two seconds
+after it was overtaken. No wire change.
 
 ## Problem
 
@@ -15,8 +16,19 @@ mesh none (#126).
 
 An RFC 4303 §3.4.3 sliding window, per neighbor: the newest counter accepted and
 a 64-bit map of the counters ending there. A directed or fan-out frame is
-accepted if its counter is newer, or is inside the window and unspent. The tag or
-signature is checked first, so a forgery spends nothing.
+accepted if its counter is newer, or is inside the window, unspent and overtaken
+recently. The tag or signature is checked first, so a forgery spends nothing.
+
+- **A time bound, T = 1 s** (Ben's choice on #156). An overtaken frame is always
+  accepted within T of being overtaken and never after 2T. The window alone
+  bounds a held frame only by how much its sender transmits, which on a quiet
+  link can be minutes. Per neighbor, the receiver notes the newest counter at
+  the start of each T-long period of its monotonic clock, and on entering a
+  period spends everything below the one noted a period earlier.
+- **The clock must be current when a frame is verified.** The async drivers set
+  it before sleeping, so they set it again when a frame wakes them. The tick
+  driver already passes the current time.
+- **T is fixed.** Learning it per link from traffic is possible future work.
 
 - **Width 64**, the RFC's recommended default and design 27's. The counter is one
   sequence for everything a node sends (design 17 §4.4), so frames to other
@@ -34,12 +46,14 @@ signature is checked first, so a forgery spends nothing.
 
 Before, a captured frame was dead once anything newer from its sender had been
 accepted. Now a frame that was **never delivered** (the attacker held it, or
-jammed the receiver and recorded it) can be delivered once, until this node
-accepts a frame from that sender 64 or more counters newer. The distance is
-measured from the newest counter accepted *here*, not the newest the sender has
-issued. A frame already accepted is still refused. Time is not bounded: on a
-quiet link that can take a long time, which was equally true of a held frame
-when nothing newer had been accepted.
+jammed the receiver and recorded it) can be delivered once, if both hold:
+
+- under 2 s have passed since this node first accepted something newer from that
+  sender, and
+- this node has accepted nothing from that sender 64 or more counters newer.
+
+A frame already accepted is still refused. A held frame that nothing has
+overtaken is accepted however old it is, exactly as before.
 
 ## Not covered
 
@@ -53,7 +67,15 @@ filed as
 - **Require in-order delivery from `LinkT`.** UDP and the VPN carrier cannot
   promise it.
 - **A 128-bit window.** Twice the state for a delay nobody has measured.
+- **The window with no time bound.** Reordering needs tolerance for about a
+  second, and the window alone also grants it for minutes.
+- **A timestamp per counter.** Exact, but 64 times the time state.
 
 ## Cost
 
-8 B per neighbor slot: 64 B at 8 slots (WL55, F411), 512 B at the default 64.
+24 B per neighbor slot, 8 for the bitmap and 16 for the time bound: 192 B at 8
+slots (WL55, F411), 1.5 KiB at the default 64, 24 KiB on the host profile. The
+async drivers also set the auth clock once more for each received frame.
+
+In the sim, a relay holding data while control traffic passed costs an
+authenticated chain nothing at 300 ms or 1 s, and all of the held data at 5 s.
