@@ -157,8 +157,8 @@ or `flood` in place of a node name, with the `link` to transmit into. It is no
 node and needs no place in the topology. Each member receives it, or does not,
 through the link's channel from the adversary's position, so an attack has a
 range, a terrain shadow and, on a `Medium` link, airtime and collisions. It
-sends its own frames back to back, ignores the duty cycle and cannot hear
-while sending.
+sends its own frames one at a time, ignores the link's duty cycle and cannot
+hear while sending.
 
 ```python
 sim.flood(eve, lambda: forge.garbage(rng), link="a-b", rate_hz=50,
@@ -181,6 +181,23 @@ it amplifies jammers and other transmitters too: it helps against noise, not
 against interference. A directional antenna is not modelled. Only
 `FreeSpacePathLoss`, alone or wrapped in `TerrainMasked` or `EarthOccluded`,
 can take a gain.
+
+Its air is unlimited unless you say otherwise. `duty_cycle` makes it leave
+the same off-time after each frame that a `Medium` imposes on members.
+`energy_budget_mj` is what it may spend transmitting, priced at `tx_mw`:
+
+```python
+small = Adversary("small", eve.mobility, duty_cycle=0.1,
+                  tx_mw=150.0, energy_budget_mj=500.0)
+...
+sim.adversary_stats(small).budget_drops   # frames it could not afford
+```
+
+Both need a `Medium` link, which is what gives a frame an airtime. The budget
+covers every link and the whole run; each link has its own radio, so its own
+off-time. `tx_mw` has no default and is not derived from `extra_tx_power_db`:
+a louder radio draws more, by an amount that depends on its amplifier, so
+state it. Receiving and idling are not charged.
 
 Range is a probability, not a line: near the edge most frames are lost, so
 send enough of them before concluding a position cannot reach a node.

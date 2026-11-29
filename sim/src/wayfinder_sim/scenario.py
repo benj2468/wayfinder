@@ -31,7 +31,7 @@ from .channel import Channel, ChannelSample, PerfectWire, with_gain
 from .insider import Insider
 from .interference import DEFAULT_CAPTURE_DB, Jammer, sum_dbm
 from .link import Link
-from .medium import EnergyModel, RadioStats
+from .medium import EnergyModel, RadioStats, off_time_s
 from .mobility import Mobility, Static, Vec3
 from .node import Node
 from .recorder import Recorder
@@ -605,6 +605,10 @@ class Simulation:
             wired = isinstance(self._link_named(link).channel, PerfectWire)
             if wired:
                 raise ValueError(f"link {link!r} is a wire: nothing to transmit into")
+            if src.limited and self._link_named(link).medium is None:
+                raise ValueError(
+                    f"link {link!r} has no medium: no airtime to bound {src.name!r} by"
+                )
             self._gained(self._link_named(link), src.tx_gain_db)
             self._claim_adversary(src)
             return
@@ -659,7 +663,9 @@ class Simulation:
         its jammers. It transmits with the members' radio plus its own
         `extra_tx_power_db` and `antenna_gain_db`. On a `Medium` link the frame
         takes its airtime and collides like any other; the adversary sends its
-        own back to back, ignores the duty cycle, and cannot listen meanwhile.
+        own one at a time, ignores the link's duty cycle, and cannot listen
+        while sending. Its own `duty_cycle` and `energy_budget_mj` bound it,
+        and need a `Medium` link (`ValueError` otherwise).
         Its draws are its own. A wired link raises `ValueError`.
         """
         self._check_source(src, link)
@@ -829,8 +835,9 @@ class Simulation:
 
     def adversary_stats(self, adversary: Adversary) -> RadioStats:
         """What `adversary` has transmitted, over every link: `tx_frames`, and
-        on contended links `tx_airtime_s`, `queue_drops` and `outage_losses`
-        (frames queued on a link that was then cut). The receive counters stay
+        on contended links `tx_airtime_s`, `duty_wait_s`, `queue_drops`,
+        `budget_drops` and `outage_losses` (frames queued on a link that was
+        then cut). The receive counters stay
         zero; what it hears is in its `Wiretap`s. A snapshot."""
         if self._adversaries.get(adversary.name) != adversary:
             raise KeyError(f"unknown adversary {adversary.name!r}")
@@ -1649,12 +1656,20 @@ class Simulation:
         assert link.medium is not None
         stats = self._adversary_stats[adversary.name]
         while radio.queue:
+            # The frame stays queued while the off-time is waited out.
+            wait_ms = radio.off_until_ms - self.env.now
+            if wait_ms > 0:
+                stats.duty_wait_s += wait_ms / 1000.0
+                yield self.env.timeout(wait_ms)
             if link.name in self._down_links:
                 stats.outage_losses += len(radio.queue)
                 radio.queue.clear()
                 break
             _, _, frame = radio.queue.popleft()
             airtime_ms = link.medium.phy.airtime_s(len(frame)) * 1000.0
+            if not adversary.can_afford(stats.tx_airtime_s + airtime_ms / 1000.0):
+                stats.budget_drops += 1
+                continue
             now = self.env.now
             _prune(radio, now)
             radio.tx_intervals.append((now, now + airtime_ms))
@@ -1671,6 +1686,8 @@ class Simulation:
             stats.tx_frames += 1
             stats.tx_airtime_s += airtime_ms / 1000.0
             yield self.env.timeout(airtime_ms)
+            off_s = off_time_s(adversary.duty_cycle, airtime_ms / 1000.0)
+            radio.off_until_ms = self.env.now + off_s * 1000.0
         radio.sending = False
 
     def _flood_proc(

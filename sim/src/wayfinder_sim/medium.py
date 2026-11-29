@@ -50,6 +50,7 @@ __all__ = [
     "Medium",
     "Phy",
     "RadioStats",
+    "off_time_s",
 ]
 
 
@@ -161,7 +162,12 @@ class Medium:
 
     def off_time_s(self, airtime_s: float) -> float:
         """Silence owed after a transmission of `airtime_s`."""
-        return airtime_s * (1.0 / self.duty_cycle - 1.0)
+        return off_time_s(self.duty_cycle, airtime_s)
+
+
+def off_time_s(duty_cycle: float, airtime_s: float) -> float:
+    """Silence a radio keeping to `duty_cycle` owes after `airtime_s` on air."""
+    return airtime_s * (1.0 / duty_cycle - 1.0)
 
 
 @dataclasses.dataclass
@@ -198,6 +204,9 @@ class RadioStats:
     """Frames discarded because the transmit queue was full."""
     duty_wait_s: float = 0.0
     """Total time frames spent waiting out duty-cycle off-time."""
+    budget_drops: int = 0
+    """Frames an adversary could not afford to send (`energy_budget_mj`).
+    Always zero for a member."""
 
     def __sub__(self, earlier: RadioStats) -> RadioStats:
         """What happened between `earlier` and this snapshot."""
