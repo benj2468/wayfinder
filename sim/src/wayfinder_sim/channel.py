@@ -15,7 +15,7 @@ from __future__ import annotations
 import dataclasses
 import math
 from random import Random
-from typing import Protocol, runtime_checkable
+from typing import Protocol, cast, runtime_checkable
 
 import wayfinder_py as wf
 
@@ -37,6 +37,7 @@ __all__ = [
     "RadioModel",
     "TerrainMasked",
     "knife_edge_loss_db",
+    "with_gain",
 ]
 
 
@@ -415,3 +416,34 @@ class EarthOccluded:
                 latency_ms=0.0,
             )
         return self.base.evaluate(tx, rx, t_s, rng)
+
+
+def with_gain(channel: Channel, gain_db: float) -> Channel:
+    """`channel` with `gain_db` more signal at the receiver, as a stronger
+    transmitter or a higher-gain antenna at either end would give it.
+
+    The gain goes in ahead of everything the model derives from RSSI, and a
+    `max_range_m` cutoff, being a link-budget limit, stretches by the
+    free-space factor `10 ** (gain_db / 20)`. Geometric limits do not move:
+    a terrain shadow still costs its loss and the horizon still blocks.
+
+    Zero returns `channel` itself. Otherwise only `FreeSpacePathLoss`, alone or
+    inside `TerrainMasked` and `EarthOccluded`, can take a gain; any other
+    channel raises `ValueError` rather than ignore it.
+    """
+    if gain_db == 0.0:
+        return channel
+    if isinstance(channel, FreeSpacePathLoss):
+        max_range_m = channel.max_range_m
+        if max_range_m is not None:
+            max_range_m *= 10.0 ** (gain_db / 20.0)
+        return dataclasses.replace(
+            channel,
+            rx_gain_dbi=channel.rx_gain_dbi + gain_db,
+            max_range_m=max_range_m,
+        )
+    if isinstance(channel, (TerrainMasked, EarthOccluded)):
+        # `with_gain` keeps a radio model a radio model.
+        base = cast(RadioModel, with_gain(channel.base, gain_db))
+        return dataclasses.replace(channel, base=base)
+    raise ValueError(f"cannot apply a gain to {type(channel).__name__}")

@@ -143,8 +143,7 @@ a flat plate. Read heights off the axis, not off the picture.
 `adversary.Adversary` (a name and a `Mobility`) and it hears only what reaches
 that position: the link's own channel from the transmitter to the listener, so
 range, terrain and the horizon apply, then jammers and (on a `Medium` link)
-collisions there. `Wiretap.missed` counts the rest. The listener has the same
-antenna as a mesh member, so a high-gain eavesdropper is not modelled yet.
+collisions there. `Wiretap.missed` counts the rest.
 
 ```python
 eve = Adversary("eve", Static(Vec3(0.0, 600.0, 2.0)))
@@ -159,13 +158,29 @@ node and needs no place in the topology. Each member receives it, or does not,
 through the link's channel from the adversary's position, so an attack has a
 range, a terrain shadow and, on a `Medium` link, airtime and collisions. It
 sends its own frames back to back, ignores the duty cycle and cannot hear
-while sending. It has the members' radio: no extra power or antenna gain yet.
+while sending.
 
 ```python
 sim.flood(eve, lambda: forge.garbage(rng), link="a-b", rate_hz=50,
           start_s=10.0, duration_s=5.0)
 sim.adversary_stats(eve).tx_frames
 ```
+
+By default an adversary has a member's radio. `extra_tx_power_db` makes it
+transmit louder and `antenna_gain_db` gives it a better antenna, which counts
+both ways:
+
+```python
+big = Adversary("big", eve.mobility, extra_tx_power_db=10.0, antenna_gain_db=12.0)
+```
+
+The gain is added to the link's channel (`channel.with_gain`). 20 dB is ten
+times the free-space range, including a `max_range_m` cutoff; a terrain shadow
+still costs its loss and the horizon still blocks. The antenna is isotropic, so
+it amplifies jammers and other transmitters too: it helps against noise, not
+against interference. A directional antenna is not modelled. Only
+`FreeSpacePathLoss`, alone or wrapped in `TerrainMasked` or `EarthOccluded`,
+can take a gain.
 
 Range is a probability, not a line: near the edge most frames are lost, so
 send enough of them before concluding a position cannot reach a node.
