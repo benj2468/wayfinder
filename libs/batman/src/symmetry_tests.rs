@@ -38,13 +38,7 @@ fn rx(engine: &mut Engine, at_ms: u64, src: Mac, payload: &[u8]) -> Vec<u8> {
     let parsed = LinkFrame::ref_from_prefix(&data).unwrap().0;
     let mut tx = [0u8; 256];
     let mut reply: LinkFrameDataMut<'_> = (&mut tx[..]).into();
-    engine.handle_rx(
-        Duration::from_millis(at_ms),
-        parsed,
-        None,
-        &mut reply,
-        &mut (),
-    );
+    engine_rx(engine, at_ms, parsed, &mut reply);
     if reply.protocol == 0 {
         Vec::new()
     } else if reply.payload[0] == ECHO {
@@ -54,6 +48,16 @@ fn rx(engine: &mut Engine, at_ms: u64, src: Mac, payload: &[u8]) -> Vec<u8> {
         let tail = u16::from_be_bytes([reply.payload[16], reply.payload[17]]) as usize;
         reply.payload[..18 + tail].to_vec()
     }
+}
+
+fn engine_rx(
+    engine: &mut Engine,
+    at_ms: u64,
+    parsed: &LinkFrame,
+    reply: &mut LinkFrameDataMut<'_>,
+) {
+    let at = Duration::from_millis(at_ms);
+    engine.handle_rx(at, parsed, None, reply, &mut ());
 }
 
 /// Emit `engine`'s own OGM on interface `iface`.
@@ -264,4 +268,22 @@ fn a_neighbour_reflooding_our_ogm_is_verified_by_it() {
     rx(&mut a, 120, mac(2), &relayed(&ogm));
     assert!(a.verified_on(mac(2), 0));
     assert_eq!(a.unverified_neighbors(), 0);
+}
+
+#[test]
+fn a_direct_ogm_whose_reflood_does_not_fit_is_echoed_instead() {
+    let (mut a, mut b) = heard_once();
+    emit(&mut a, 100, 0);
+    rx(&mut a, 110, mac(2), &echo_of(mac(1), 1));
+    let ogm = emit(&mut b, 200, 0);
+    let data = frame(mac(2), &ogm);
+    let parsed = LinkFrame::ref_from_prefix(&data).unwrap().0;
+    // Exactly the OGM as received, so the stamp a re-flood adds does not fit.
+    let mut tx = vec![0u8; ogm.len()];
+    let mut reply: LinkFrameDataMut<'_> = (&mut tx[..]).into();
+    engine_rx(&mut a, 210, parsed, &mut reply);
+    assert_eq!(a.relay_oversize_drops(), 1);
+    assert_eq!(reply.protocol, ETH_P_BATMAN);
+    assert_eq!(reply.dst, Mac::BROADCAST);
+    assert_eq!(reply.payload[..12], echo_of(mac(2), 2));
 }
