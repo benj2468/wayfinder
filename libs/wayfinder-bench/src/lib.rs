@@ -29,6 +29,7 @@ use core::time::Duration;
 use wayfinder::link::FanOut;
 
 use batman::wire::BATMAN_VERSION;
+use batman::wire::BatmanOgmEchoPacket;
 use batman::wire::BatmanOgmPacket;
 use batman::wire::BatmanPacketType;
 use batman::wire::BatmanUnicastPacket;
@@ -47,6 +48,7 @@ use wayfinder_test::driver::TestHarness;
 use wayfinder_test::driver::TestMachineConfig;
 use wayfinder_test::driver::TestSwitchConfig;
 use wayfinder_test::driver::mac;
+use zerocopy::FromBytes;
 use zerocopy::IntoBytes;
 
 /// The per-interface multicast fan-out declarations handed to every benchmarked
@@ -333,6 +335,12 @@ pub fn warm_router(num_interfaces: usize, n_originators: usize) -> WarmRouter {
     // The neighbour's own OGMs first: direct one-hop announcements, which give
     // interface 0 a link-quality sample and make PEER a usable next hop for
     // everything that follows.
+    be_heard_by(
+        &mut router,
+        core::iter::once(mac(PEER_MAC)),
+        &mut tx,
+        &mut sink,
+    );
     for seqno in 1..=3u32 {
         now += ROUND;
         let raw = ogm_frame(mac(PEER_MAC), mac(PEER_MAC), seqno, 50, 255);
@@ -361,6 +369,40 @@ pub fn warm_router(num_interfaces: usize, n_originators: usize) -> WarmRouter {
     }
 }
 
+/// Have each of `neighbors` show it hears `router`, by echoing one OGM emitted
+/// on interface 0. Without it an open mesh routes through none of them (design
+/// 30), and the fixture would measure the drop path.
+fn be_heard_by<R: RouterOps>(
+    router: &mut R,
+    neighbors: impl Iterator<Item = Mac>,
+    tx: &mut [u8],
+    sink: &mut CountingSink,
+) {
+    let now = Duration::ZERO;
+    let Some(ogm) = router.poll(now, tx) else {
+        panic!("bench fixture: the router emitted no OGM")
+    };
+    let Ok((ogm, _)) = BatmanOgmPacket::read_from_prefix(ogm.payload) else {
+        panic!("bench fixture: the router emitted a malformed OGM")
+    };
+    router.on_interface_emitted(0, now);
+    let echo = BatmanOgmEchoPacket {
+        packet_type: BatmanPacketType::OgmEcho.as_u8(),
+        version: BATMAN_VERSION,
+        orig: ogm.orig,
+        seqno: ogm.seqno,
+    };
+    for neighbor in neighbors {
+        let raw = link_frame(
+            Mac::BROADCAST,
+            neighbor,
+            DEFAULT_BATMAN_ETHER_TYPE,
+            echo.as_bytes(),
+        );
+        feed(router, &raw, now, tx, sink);
+    }
+}
+
 /// Push one raw frame through the real receive path, on interface 0.
 fn feed<R: RouterOps>(
     router: &mut R,
@@ -381,7 +423,6 @@ fn feed_at<R: RouterOps>(
     tx: &mut [u8],
     sink: &mut CountingSink,
 ) {
-    use zerocopy::FromBytes;
     let Ok(frame) = wayfinder::interfaces::frame::LinkFrame::ref_from_bytes(raw) else {
         panic!("bench fixture built a malformed link frame");
     };
@@ -480,6 +521,12 @@ pub fn warm_host_router(n_originators: usize) -> WarmHostRouter {
     let mut sink = CountingSink::default();
     let mut now = Duration::ZERO;
 
+    be_heard_by(
+        &mut *router,
+        core::iter::once(mac(PEER_MAC)),
+        &mut tx,
+        &mut sink,
+    );
     for seqno in 1..=3u32 {
         now += ROUND;
         let raw = ogm_frame(mac(PEER_MAC), mac(PEER_MAC), seqno, 50, 255);
@@ -524,6 +571,12 @@ pub fn warm_host_hub(n_neighbours: usize) -> WarmHostRouter {
     let mut sink = CountingSink::default();
     let mut now = Duration::ZERO;
 
+    be_heard_by(
+        &mut *router,
+        (0..n_neighbours).map(wide_mac),
+        &mut tx,
+        &mut sink,
+    );
     for seqno in 1..=3u32 {
         now += ROUND;
         for i in 0..n_neighbours {
@@ -779,6 +832,13 @@ pub fn warm_tick_driver(batch_size: usize, payload_len: usize) -> WarmTickDriver
         while driver.poll_local().is_some() {}
     };
 
+    let mut tx = vec![0u8; wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN];
+    be_heard_by(
+        driver.router_mut(),
+        core::iter::once(mac(PEER_MAC)),
+        &mut tx,
+        &mut CountingSink::default(),
+    );
     for seqno in 1..=3u32 {
         push(
             &mut driver,

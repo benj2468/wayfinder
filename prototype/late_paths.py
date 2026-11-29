@@ -3,7 +3,8 @@
 # Build: uv sync --group sim --reinstall-package wayfinder-py
 # Run from the repo root: PROTO166=<mode> .venv/bin/python prototype/late_paths.py <seeds> <delivery_steepness> <i_min_ms> <i_max_ms> <procs>
 # Modes: 0 = main; 100+L seqno lag; 200+K silence behind the freshest path, K half-intervals;
-#        300+K own silence, K half-intervals; 400+Q own silence (Q quarter-intervals) and behind.
+#        300+K own silence, K half-intervals; 400+Q own silence (Q quarter-intervals) and behind the last-heard path;
+#        500+Q own silence (Q quarter-intervals) and behind any eligible path.
 import os
 import statistics
 import sys

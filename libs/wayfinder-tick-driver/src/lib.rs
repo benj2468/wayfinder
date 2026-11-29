@@ -717,12 +717,44 @@ mod tests {
         assert_eq!(parsed.src, mac(1));
     }
 
+    /// The interface an OGM arrived on need not be one that reaches its
+    /// originator, so the `OgmEcho` answering it leaves on all of them
+    /// (design 30 §3.3).
+    #[test]
+    fn an_ogm_echo_goes_out_every_interface() {
+        let trickle = [TrickleConfig::default(), TrickleConfig::default()];
+        let mut driver = Driver::new(mac(1), &trickle, &[], &[]);
+
+        let ogm = bare_ogm_bytes(mac(2), 1, 50);
+        let wire = frame_bytes(Mac::BROADCAST, mac(2), DEFAULT_BATMAN_ETHER_TYPE, &ogm);
+        driver
+            .push_rx(0, LinkMetrics::default(), &wire)
+            .expect("well-formed frame");
+        driver.tick(Duration::ZERO);
+
+        for iface in 0..2 {
+            let sent = driver.poll_egress(iface).expect("an echo on each");
+            let parsed = LinkFrame::ref_from_bytes(&sent).unwrap();
+            // `OgmEcho`: a 12-byte header, tag 0x0e.
+            assert_eq!((parsed.payload.len(), parsed.payload[0]), (12, 0x0e));
+        }
+    }
+
     /// A locally-queued unicast send resolves through `get_egress_interface`
     /// and lands in the egress queue that resolution names.
     #[test]
     fn queue_local_send_stages_a_unicast_on_its_resolved_egress_interface() {
         let trickle = [TrickleConfig::default()];
         let mut driver = Driver::new(mac(1), &trickle, &[], &[]);
+        // Not about link symmetry (design 30): with no OGMs sent here, there is
+        // nothing to wait to hear echoed.
+        driver.router_mut().set_link_features(
+            0,
+            wayfinder::features::LinkFeatures {
+                tx_ogm: false,
+                ..Default::default()
+            },
+        );
 
         // Teach the router about a neighbor on interface 0 by feeding it a
         // real OGM, so `get_egress_interface` has a route to resolve.

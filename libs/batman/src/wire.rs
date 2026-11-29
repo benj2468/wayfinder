@@ -110,6 +110,9 @@ pub enum BatmanPacketType {
     /// Wayfinder-specific, no batman-adv counterpart.  Header:
     /// [`BatmanRenewReplyPacket`], the re-issued certificate as body.
     RenewReply = 0x0d,
+    /// [`BatmanOgmEchoPacket`]: "I heard your OGM", sent where no re-flood
+    /// will say so.
+    OgmEcho = 0x0e,
 }
 
 impl BatmanPacketType {
@@ -138,6 +141,7 @@ impl BatmanPacketType {
             0x0b => Some(Self::EchoReply),
             0x0c => Some(Self::RenewReq),
             0x0d => Some(Self::RenewReply),
+            0x0e => Some(Self::OgmEcho),
             _ => None,
         }
     }
@@ -868,6 +872,23 @@ pub struct BatmanKeepAlivePacket {
     pub version: u8,
 }
 
+/// A node's answer to an OGM it heard directly and is not going to re-flood,
+/// so the originator learns it is heard (design 30). Broadcast, never relayed,
+/// and ignored by every node but `orig`. It teaches no path, sequence number or
+/// membership.
+#[derive(Debug, Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout, PartialEq, Eq)]
+#[repr(C, packed)]
+pub struct BatmanOgmEchoPacket {
+    /// Always [`BatmanPacketType::OgmEcho`].
+    pub packet_type: u8,
+    /// Protocol version; see [`BATMAN_VERSION`].
+    pub version: u8,
+    /// The originator of the OGM being answered.
+    pub orig: Mac,
+    /// That OGM's sequence number, big-endian as it arrived.
+    pub seqno: u32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1080,12 +1101,13 @@ mod tests {
             BatmanPacketType::EchoReply,
             BatmanPacketType::RenewReq,
             BatmanPacketType::RenewReply,
+            BatmanPacketType::OgmEcho,
         ];
         for ty in all {
             assert_eq!(BatmanPacketType::from_u8(ty.as_u8()), Some(ty));
         }
         assert_eq!(BatmanPacketType::from_u8(0x00), None);
-        assert_eq!(BatmanPacketType::from_u8(0x0e), None);
+        assert_eq!(BatmanPacketType::from_u8(0x0f), None);
         assert_eq!(BatmanPacketType::from_u8(0xff), None);
     }
 

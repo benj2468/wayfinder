@@ -1,7 +1,8 @@
 # 30: An open mesh only routes over links it has seen work both ways
 
-**Status:** Proposed. For #136. Builds on design 29
-(`implemented/29-relay-advertises-its-own-path.md`) and cannot ship without it.
+**Status:** Implemented, fixes #136. Builds on design 29
+(`29-relay-advertises-its-own-path.md`). §9 holds what the implementation
+measured.
 
 **Scope:** `libs/batman` (selection, relay rule, one new packet type),
 `libs/wayfinder` (interface bookkeeping, gates, egress choice, an accessor),
@@ -282,3 +283,47 @@ implementation PR.
 Files: `libs/batman/src/engine.rs` (`handle_ogm`, `select_path`,
 `on_interface_emitted`), `libs/batman/src/wire.rs`, `libs/wayfinder/src/lib.rs`
 (ingress gates, `link_may_tx`, egress choice), `libs/wayfinder-shark`.
+
+## 9. As built
+
+- **§4 acceptance bar.** Two open-mesh `wayfinder-tick-driver` nodes, each
+  direction losing 50% independently, 10 ms steps, one unicast a second from
+  120 s to 1120 s, 40 seeds, instant delivery. Mean delivery 0.4822 against
+  `main`'s 0.4987 at `3ff3a473`: a ratio of 0.967, above the 0.95 bar. The
+  worst seed fell from 0.464 to 0.341.
+- **Footprint.** `size_of::<CentralRouter>` on the host target: `default`
+  75,848 to 82,712 B (+6,864), `host` 1,768,136 to 1,965,464 B (+197,328), the
+  16-originator test profile +576 B. `just stack-budget-wl55jc` passes.
+- The masks of §4 are `u16`, so an engine has at most 16 interfaces.
+- **Lapsed evidence and Trickle** (with design 33). When a window moves past a
+  neighbour's last echo and an originator is left with no selectable path, that
+  is a lost route and resets Trickle, although the path is still held. With a
+  verified survivor only the next hop changes, and nothing resets. The emission
+  that lapses the evidence applies this, since a later purge finds no next hop
+  to lose. It cannot storm: a second reset for the same route needs a new echo
+  and then sixteen more emissions without one. Turning `tx_ogm` on, below, is a
+  configuration change and does not reset. The reset leaves the measurements
+  here standing: with and without it, first-10 s failover delivery is identical
+  on each of 299 seeds, and on a two-node harness with 50% loss each way (40
+  seeds) mean delivery is 0.4970 against 0.4946.
+- Turning `tx_ogm` on clears the cached next hop that rested on an exempt mark;
+  the next OGM or sweep picks any replacement.
+- **Failover cost.** `sim/scenarios/failover.py` (symmetric radios), relay
+  killed at 60 s, paired seeds against `main` at `30a6fd33`. Delivery in the
+  10 s after the kill: 0.384 against 0.414 over 1499 seeds (difference
+  −0.030 ± 0.009), 0.389 against 0.414 over eight kill times, 1598 runs. That
+  is about 0.35 s more spent on the dead relay. Delivery over the 10 s from the
+  first sustained recovery is not worse (0.935 against 0.927).
+- **Where it comes from.** Not from verification flapping. After the first 5 s
+  of cold start, the only paths the filter removed (8 seeds traced) were to the
+  dead relay. With the filter active only from t = 20 s, failover matches
+  `main` (+0.001 ± 0.0003); with it active only before t = 20 s, the whole cost
+  remains (−0.031 ± 0.009). The filter delays routes during cold start, and
+  what forms then is still in place at the kill: the dead path expires 0.28 s
+  later (8.84 s against 8.56 s) and leads the best live path by 4.1 TQ against
+  3.5, and the first relay is a different mix of the same three neighbors. Why
+  those outlast 55 s was not traced.
+- **The flap-back seen there is older than this design** (#166). A dead path
+  keeps its last TQ until it ages out, so a live path whose TQ dips below it
+  loses selection back. `main` does this on 698 of 1499 seeds.
+  `sim/tests/test_failover.py` pins its size on four seeds.

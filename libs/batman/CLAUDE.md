@@ -49,7 +49,8 @@ BATMAN-adv routing protocol implementation. `no_std`, heapless. Implements
   fast reconvergence on change. "Inconsistency" is narrower than it looks, and
   the boundary is deliberate: an OGM advertises **only this node's own state**,
   so a reset is warranted exactly when *that* changed. A new originator (we are
-  likely newly reachable too), a route lost by `purge_stale`, and a change to
+  likely newly reachable too), a route lost by `purge_stale` or by lapsed link
+  evidence (`on_interface_emitted`, open mesh), and a change to
   our **own** multicast groups (`set_local_mcast_groups`) all reset it. A
   changed next hop toward some *other* originator does **not** — in a dense
   mesh, per-seqno TQ jitter would flip it every round and pin everyone at
@@ -62,7 +63,8 @@ Protocol constants: `ETH_P_BATMAN` (0x4305) and the `BatmanPacketType`
 `#[repr(u8)]` enum — `Ogm` (0x01), `Bcast` (0x02), `Unicast` (0x03), `Mcast`
 (0x04), `CertReq` (0x05), `CertReply` (0x06), `Keepalive` (0x07),
 `NextHopChallenge` (0x08), `NextHopResponse` (0x09), `EchoRequest` (0x0a),
-`EchoReply` (0x0b), `RenewReq` (0x0c), `RenewReply` (0x0d). Modelled as an
+`EchoReply` (0x0b), `RenewReq` (0x0c), `RenewReply` (0x0d), `OgmEcho` (0x0e).
+Modelled as an
 enum (not free consts) so the compiler guarantees the type bytes are unique;
 `as_u8()` is the wire byte, `from_u8()` decodes a received one (`None` = a type
 this build doesn't know, routed by destination). Header structs keep
@@ -97,6 +99,15 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    is clamped to that path's, and with no next hop nothing is sent. Naming the
    copy's sender looped two nodes across a one-way link (#120,
    `docs/design/implemented/29-relay-advertises-its-own-path.md`).
+
+**Link symmetry** (`symmetry.rs`, open meshes only, i.e. while proof is not
+required): a path is selectable only through a neighbor that has shown it hears
+this node, by re-flooding one of our OGMs straight from us or by answering one
+with an `OgmEcho`, within the last `MAX_MISSED_ECHOES` emissions on an
+interface. A direct OGM that is not re-flooded is echoed, or two new neighbors
+would each wait for the other. A cold link therefore carries a relayed route
+from the second OGM round. Egress prefers the verified interfaces. See
+`docs/design/implemented/30-open-mesh-link-symmetry.md`.
 
 When authentication is enabled, the router's `OgmAuth::verify_ogm` runs *before*
 the engine sees an incoming OGM (rejecting unsigned/forged/foreign OGMs) and
