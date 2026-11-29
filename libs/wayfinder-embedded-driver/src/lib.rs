@@ -1298,6 +1298,96 @@ mod tests {
         }
     }
 
+    /// A clock reading a time its link can move, which never finishes a sleep:
+    /// time passes only while the loop waits for the frame.
+    struct SharedClock(std::sync::Arc<std::sync::Mutex<Duration>>);
+
+    impl Clock for SharedClock {
+        fn now(&self) -> Duration {
+            *self.0.lock().expect("uncontended")
+        }
+        async fn sleep(&self, _duration: Duration) {
+            core::future::pending().await
+        }
+    }
+
+    /// A link whose frame arrives at `arrives`: receiving it moves the shared
+    /// clock there.
+    struct WakingLink {
+        time: std::sync::Arc<std::sync::Mutex<Duration>>,
+        arrives: Duration,
+        frame: Vec<u8>,
+    }
+
+    impl LinkT for WakingLink {
+        async fn send(
+            &mut self,
+            _origin: Mac,
+            data: &LinkFrameData<'_>,
+        ) -> Result<usize, LinkError> {
+            Ok(data.payload.len())
+        }
+
+        async fn recv(&mut self) -> Result<Received<'_>, LinkError> {
+            *self.time.lock().expect("uncontended") = self.arrives;
+            Ok(Received {
+                frame: LinkFrame::ref_from_bytes(&self.frame).expect("valid staged frame"),
+                metrics: LinkMetrics::default(),
+            })
+        }
+    }
+
+    /// A driver with auth installed, whose one frame (on a protocol the router
+    /// drops) arrives at `arrives`, after the loop planned at 30 s.
+    fn waking_driver(arrives: Duration) -> Driver<WakingLink, SharedClock, 1> {
+        let time = std::sync::Arc::new(std::sync::Mutex::new(Duration::from_secs(30)));
+        let link = WakingLink {
+            time: time.clone(),
+            arrives,
+            frame: link_frame_bytes(mac(1), mac(2), 0x88B5, b"x"),
+        };
+        let trickle = [TrickleParams::default()];
+        let mut driver = Driver::new(mac(1), [link], SharedClock(time), &trickle, &[], &[]);
+        driver.router.set_auth(auth_state());
+        driver
+    }
+
+    /// Auth state for `mac(1)`, so a driver under test has an auth clock.
+    fn auth_state() -> wayfinder::auth::OgmAuth {
+        let authority = wayfinder_auth::Authority::from_seed(&[0x5C; 32], 1);
+        let keypair = wayfinder_auth::Keypair::from_seed(&[1; 32]);
+        let cert = authority.issue_cert(mac(1), keypair.ed_pubkey(), keypair.x_pubkey(), 0, 1_000);
+        wayfinder::auth::OgmAuth::new(keypair, cert, authority.trust_anchor())
+    }
+
+    /// A received frame is verified against the time it woke the loop, not the
+    /// time the loop went to sleep: the replay guard's bound on a late frame
+    /// is measured on this clock.
+    #[test]
+    fn a_received_frame_is_verified_at_its_arrival_time() {
+        let arrives = Duration::from_secs(45);
+        let mut driver = waking_driver(arrives);
+
+        futures::executor::block_on(driver.run_once());
+
+        let auth = driver.router.auth().expect("auth installed");
+        assert_eq!(auth.monotonic_now(), arrives);
+    }
+
+    /// The same for the loop that also serves the management API.
+    #[test]
+    fn a_received_frame_is_verified_at_its_arrival_time_with_mgmt() {
+        let arrives = Duration::from_secs(45);
+        let mut driver = waking_driver(arrives);
+        let channel = wayfinder_server::EmbeddedQueryChannel::new();
+        let (_tx, rx) = channel.split();
+
+        futures::executor::block_on(driver.run_once_with_mgmt(&rx, &mut NullStore::default()));
+
+        let auth = driver.router.auth().expect("auth installed");
+        assert_eq!(auth.monotonic_now(), arrives);
+    }
+
     /// One `run_once` at an instant where the single interface is due emits an
     /// OGM broadcast out that interface — the full embedded path: clock →
     /// `poll_due_ogms` → stage → dispatch → `LinkT::send`.

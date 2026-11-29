@@ -1011,6 +1011,16 @@ impl<
         self.evict_expired_neighbors();
     }
 
+    /// The monotonic instant last given to [`set_time`](Self::set_time).
+    ///
+    /// The replay guard bounds how late an overtaken frame may be on this
+    /// clock, so a driver must have it current when a received frame is
+    /// verified, not merely as it was before the driver went to sleep. Exposed
+    /// so each driver's tests can check that.
+    pub fn monotonic_now(&self) -> Duration {
+        self.now
+    }
+
     /// Reclaim the bounded tables whose entries age out on **elapsed** time:
     /// parked pending replies past their TTL, and in-flight cert requests
     /// whose retry budget is exhausted.

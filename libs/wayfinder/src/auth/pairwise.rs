@@ -1158,6 +1158,96 @@ mod tests {
         assert!(!b.verify_directed(mac(2), b"payload", &first)); // 64 behind
     }
 
+    /// Set `b`'s monotonic clock to `ms` milliseconds, leaving its wall clock
+    /// where [`member`] put it.
+    fn at_ms(b: &mut OgmAuth, ms: u64) {
+        b.set_time(Duration::from_millis(ms), Clocked::At(100));
+    }
+
+    /// A frame overtaken less than a second ago is always still accepted,
+    /// wherever in a second the overtaking happened.
+    #[test]
+    fn a_frame_overtaken_under_a_second_ago_is_accepted() {
+        for overtaken_ms in [100_000, 100_500, 100_999] {
+            let (mut a, mut b) = peered();
+            at_ms(&mut b, 99_000);
+            assert!(b.verify_directed(mac(2), b"p", &tag(&mut a, b"p")));
+            let held = tag(&mut a, b"p");
+            let newer = tag(&mut a, b"p");
+
+            at_ms(&mut b, overtaken_ms);
+            assert!(b.verify_directed(mac(2), b"p", &newer));
+
+            at_ms(&mut b, overtaken_ms + 999);
+            assert!(
+                b.verify_directed(mac(2), b"p", &held),
+                "overtaken at {overtaken_ms} ms"
+            );
+        }
+    }
+
+    /// A frame overtaken two seconds ago is never accepted, even on a link that
+    /// has been silent since.
+    #[test]
+    fn a_frame_overtaken_two_seconds_ago_is_refused() {
+        for overtaken_ms in [100_000, 100_500, 100_999] {
+            let (mut a, mut b) = peered();
+            at_ms(&mut b, 99_000);
+            assert!(b.verify_directed(mac(2), b"p", &tag(&mut a, b"p")));
+            let held = tag(&mut a, b"p");
+            let newer = tag(&mut a, b"p");
+
+            at_ms(&mut b, overtaken_ms);
+            assert!(b.verify_directed(mac(2), b"p", &newer));
+
+            at_ms(&mut b, overtaken_ms + 2_000);
+            assert!(
+                !b.verify_directed(mac(2), b"p", &held),
+                "overtaken at {overtaken_ms} ms"
+            );
+        }
+    }
+
+    /// Traffic that keeps arriving does not extend a held frame's life, however
+    /// its arrivals fall across the seconds.
+    #[test]
+    fn later_traffic_does_not_keep_a_held_frame_alive() {
+        for gap_ms in [100, 400, 890, 999, 1_000, 1_100, 1_900] {
+            let (mut a, mut b) = peered();
+            at_ms(&mut b, 100_000);
+            assert!(b.verify_directed(mac(2), b"p", &tag(&mut a, b"p")));
+            let held = tag(&mut a, b"p");
+            at_ms(&mut b, 100_100);
+            assert!(b.verify_directed(mac(2), b"p", &tag(&mut a, b"p")));
+
+            let mut now = 100_100;
+            while now + gap_ms < 102_100 {
+                now += gap_ms;
+                at_ms(&mut b, now);
+                assert!(b.verify_directed(mac(2), b"p", &tag(&mut a, b"p")));
+            }
+
+            at_ms(&mut b, 102_100);
+            assert!(
+                !b.verify_directed(mac(2), b"p", &held),
+                "newer frames every {gap_ms} ms"
+            );
+        }
+    }
+
+    /// The bound is on being *overtaken*: a frame nothing newer has passed is
+    /// accepted however late it arrives, as with a strictly increasing guard.
+    #[test]
+    fn a_frame_nothing_overtook_is_accepted_however_late() {
+        let (mut a, mut b) = peered();
+        at_ms(&mut b, 100_000);
+        assert!(b.verify_directed(mac(2), b"p", &tag(&mut a, b"p")));
+        let held = tag(&mut a, b"p");
+
+        at_ms(&mut b, 3_700_000);
+        assert!(b.verify_directed(mac(2), b"p", &held));
+    }
+
     /// A late frame must still carry a valid tag, and a forgery naming its
     /// counter does not use that counter up.
     #[test]

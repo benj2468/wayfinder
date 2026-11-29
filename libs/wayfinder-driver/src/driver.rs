@@ -3794,6 +3794,89 @@ mod tests {
         }
     }
 
+    /// A mesh interface that stays quiet for `quiet`, then delivers `frame`.
+    struct LateLink {
+        quiet: Duration,
+        frame: Vec<u8>,
+    }
+
+    impl LinkT for LateLink {
+        async fn send(
+            &mut self,
+            _origin: Mac,
+            data: &LinkFrameData<'_>,
+        ) -> Result<usize, interfaces::link::LinkError> {
+            Ok(data.payload.len())
+        }
+
+        async fn recv<'a>(
+            &'a mut self,
+        ) -> Result<wayfinder::link::Received<'a>, interfaces::link::LinkError> {
+            tokio::time::sleep(self.quiet).await;
+            #[expect(clippy::unwrap_used, reason = "test harness: a valid staged frame")]
+            let frame =
+                <wayfinder::interfaces::frame::LinkFrame as zerocopy::FromBytes>::ref_from_bytes(
+                    &self.frame,
+                )
+                .unwrap();
+            Ok(wayfinder::link::Received {
+                frame,
+                metrics: Default::default(),
+            })
+        }
+    }
+
+    /// A received frame is verified against the time it woke the loop, not the
+    /// `now` the loop went to sleep with: the replay guard's bound on a late
+    /// frame is measured on this clock.
+    #[tokio::test]
+    async fn a_received_frame_is_verified_at_its_arrival_time() {
+        let quiet = Duration::from_millis(50);
+        // `[dst][src][protocol]`, on a protocol the router drops.
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&mac(1).0);
+        frame.extend_from_slice(&mac(2).0);
+        frame.extend_from_slice(&0x88B5u16.to_be_bytes());
+        let link: Box<DynLinkT<'static>> = DynLinkT::new_box(LateLink { quiet, frame });
+
+        let (_query_tx, query_rx) = tokio::sync::mpsc::channel(4);
+        let mut driver: Driver<NeverIo> = Driver::new(
+            mac(1),
+            NeverIo,
+            vec![link],
+            vec![TrickleConfig::default()],
+            Vec::new(),
+            Vec::new(),
+            query_rx,
+        );
+        let authority = wayfinder::wayfinder_auth::Authority::from_seed(&[0x5C; 32], 1);
+        let keypair = wayfinder::wayfinder_auth::Keypair::from_seed(&[1; 32]);
+        let cert =
+            authority.issue_cert(mac(1), keypair.ed_pubkey(), keypair.x_pubkey(), 0, u64::MAX);
+        let anchor = authority.trust_anchor();
+        driver
+            .with_router_mut(|r| {
+                r.set_auth(wayfinder::auth::OgmAuth::new(keypair, cert, anchor));
+            })
+            .await;
+
+        let now = Duration::from_secs(10);
+        #[expect(clippy::unwrap_used, reason = "test")]
+        driver
+            .run_once(now, false, true, false, false)
+            .await
+            .unwrap();
+
+        let seen = driver
+            .with_router(|r| r.auth().map(|auth| auth.monotonic_now()))
+            .await;
+        assert!(
+            seen >= Some(now + quiet),
+            "auth clock at {seen:?}, frame arrived at least {:?}",
+            now + quiet
+        );
+    }
+
     /// `Driver::new` must warn about a link count past the router's own
     /// capacity, not past the fixed crate constant `wayfinder::MAX_INTERFACES`.
     ///
