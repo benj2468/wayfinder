@@ -107,8 +107,13 @@ def test_injected_frames_reach_the_other_end_of_a_link():
     the first injected OGM and *lapses* once the attacker goes quiet, because
     nothing refreshes it. A route hijack has to be maintained, which is what
     makes it audible — an attacker holding one is transmitting continuously.
+
+    The frames claim the attacker's own address as their sender: an open victim
+    routes only through a neighbour that has echoed its OGMs (design 30), which
+    the attacker's real router does and an invented one never has.
     """
-    nodes = [Node("victim"), Node("attacker")]
+    attacker = _mac(2)
+    nodes = [Node("victim"), Node("attacker", mac=attacker)]
     sim = Simulation(nodes, [pair("victim", "attacker", PerfectWire())])
 
     ghost = _mac(200)
@@ -116,9 +121,9 @@ def test_injected_frames_reach_the_other_end_of_a_link():
         sim.inject(
             "attacker",
             forge.link_frame(
-                wf.PyMac.BROADCAST, ghost, forge.ogm(orig=ghost, seqno=seqno)
+                wf.PyMac.BROADCAST, attacker, forge.ogm(orig=ghost, seqno=seqno)
             ),
-            at_s=seqno * 0.5,
+            at_s=2.0 + seqno * 0.5,
         )
     sim.record("hijacked", lambda s: s.has_route("victim", ghost))
     rec = sim.run(until_s=10.0)
