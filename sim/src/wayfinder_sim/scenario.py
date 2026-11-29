@@ -26,7 +26,7 @@ import simpy
 import wayfinder_py as wf
 
 from . import NoLinkError
-from .adversary import Adversary, Wiretap
+from .adversary import Adversary, CapturedFrame, Wiretap
 from .channel import Channel, ChannelSample, PerfectWire, with_gain
 from .insider import Insider
 from .interference import DEFAULT_CAPTURE_DB, Jammer, sum_dbm
@@ -94,6 +94,8 @@ class _Listener:
     on_air: list[tuple[float, float, float]] = dataclasses.field(default_factory=list)
     """`(start_ms, end_ms, rssi_dbm)` of every signal reaching it on a
     contended link, for judging collisions."""
+    on_hear: Callable[[CapturedFrame], None] | None = None
+    """The adversary's policy for what it receives."""
 
     def sample(self, channel: Channel, tx_pos: Vec3, t_s: float) -> ChannelSample:
         """`channel` must already carry both ends' gains."""
@@ -557,7 +559,13 @@ class Simulation:
 
     # --- red team ---------------------------------------------------------
 
-    def wiretap(self, link: str, *, at: Adversary | None = None) -> Wiretap:
+    def wiretap(
+        self,
+        link: str,
+        *,
+        at: Adversary | None = None,
+        on_hear: Callable[[CapturedFrame], None] | None = None,
+    ) -> Wiretap:
         """Attach a passive listener to `link` and return it. Every frame
         transmitted on that link from now on is recorded verbatim.
 
@@ -569,6 +577,16 @@ class Simulation:
         and raises `ValueError`, as does reusing an adversary's name for a
         different one or tapping one link twice with it.
 
+        `on_hear` is the adversary's policy: it is called with each frame the
+        adversary receives, at the moment it has it, which is after the
+        frame's airtime on a contended link and after the channel's latency.
+        (`Wiretap.frames` may list it earlier.) It may act through the
+        simulation, e.g. `inject` an answer, and sees the time as
+        `sim.env.now`. It needs `at` (`ValueError`): a tap with no position
+        would give a policy knowledge no radio has. On a link with neither a
+        `Medium` nor latency an answer arrives in the same instant, so two
+        policies that answer each other's frames never let time advance.
+
         There is no node behind this and nothing for a router to reject: a
         shared medium is audible to anyone in range. A wiretap that reads
         application payloads has therefore *confirmed* wayfinder's threat
@@ -576,6 +594,8 @@ class Simulation:
         the mesh provides, and confidentiality is left to the layer above.
         """
         target = self._link_named(link)
+        if on_hear is not None and at is None:
+            raise ValueError("on_hear needs a listener with a position: pass at=")
         tap = Wiretap(link=link, at=at)
         if at is None:
             self._taps.setdefault(link, []).append(tap)
@@ -589,8 +609,19 @@ class Simulation:
         if any(each.tap.at == at for each in listeners):
             raise ValueError(f"adversary {at.name!r} already taps {link!r}")
         rng = Random(f"{self._seed}:listener:{at.name}:{link}")
-        listeners.append(_Listener(tap, at.mobility, rng))
+        listeners.append(_Listener(tap, at.mobility, rng, on_hear=on_hear))
         return tap
+
+    def every(
+        self, period_s: float, action: Callable[[], None], *, start_s: float = 0.0
+    ) -> None:
+        """Call `action` at `start_s` (or now, if that has passed) and every
+        `period_s` after, for as long as the simulation runs: the timer half
+        of an adversary's policy, for what it does without being prompted by
+        a frame (see `wiretap`'s `on_hear` for the other half)."""
+        if not 0.0 < period_s < math.inf:
+            raise ValueError("period_s must be positive and finite")
+        self.env.process(self._every_proc(period_s, action, start_s))
 
     def _claim_adversary(self, adversary: Adversary) -> None:
         """A name identifies one adversary: it seeds that one's streams."""
@@ -1256,9 +1287,39 @@ class Simulation:
                 listener.tap.missed += 1
                 return
         if listener.rng.random() < sample.delivery_probability:
-            listener.tap.capture(t_s, frame)
+            self._heard(listener, t_s, frame, sample.latency_ms)
         else:
             listener.tap.missed += 1
+
+    def _heard(
+        self,
+        listener: _Listener,
+        t_s: float,
+        frame: bytes,
+        latency_ms: float,
+    ) -> None:
+        """Record a frame a positioned listener received, and hand it to its
+        policy once `latency_ms` has passed."""
+        captured = listener.tap.capture(t_s, frame)
+        if captured is not None and listener.on_hear is not None:
+            # A process even with no latency, so the policy never runs in the
+            # middle of the transmission it is reacting to.
+            self.env.process(self._on_hear_proc(listener.on_hear, captured, latency_ms))
+
+    def _on_hear_proc(
+        self,
+        on_hear: Callable[[CapturedFrame], None],
+        frame: CapturedFrame,
+        latency_ms: float,
+    ):
+        yield self.env.timeout(latency_ms)
+        on_hear(frame)
+
+    def _every_proc(self, period_s: float, action: Callable[[], None], start_s: float):
+        yield from self._wait_until(start_s)
+        while True:
+            action()
+            yield self.env.timeout(period_s * 1000.0)
 
     def _overhear_proc(
         self,
@@ -1311,7 +1372,7 @@ class Simulation:
             and heard_dbm - 10.0 * math.log10(interference_mw) < link.medium.capture_db
         )
         if not drowned and listener.rng.random() < sample.delivery_probability:
-            listener.tap.capture(start_ms / 1000.0, frame)
+            self._heard(listener, start_ms / 1000.0, frame, sample.latency_ms)
         else:
             listener.tap.missed += 1
 
