@@ -240,6 +240,18 @@ impl<
                         || !live()
                             .any(|q| q.last_seqno.wrapping_sub(p.last_seqno).cast_signed() > 0)
                 }
+                // 600+Q = late past Q quarter-intervals of itself AND some eligible path
+                // is at least two numbers ahead (a single missed OGM does not demote)
+                (600..=699, _) => {
+                    let iv = if p.interval_estimate_ms == 0 {
+                        seed_ms
+                    } else {
+                        p.interval_estimate_ms
+                    };
+                    now_ms.elapsed_since(p.last_heard) <= iv.saturating_mul(mode - 600) / 4
+                        || !live()
+                            .any(|q| q.last_seqno.wrapping_sub(p.last_seqno).cast_signed() > 1)
+                }
                 _ => true,
             };
             (fresh, self.effective_tq(now, p))

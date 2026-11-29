@@ -4,7 +4,9 @@
 # Run from the repo root: PROTO166=<mode> .venv/bin/python prototype/late_paths.py <seeds> <delivery_steepness> <i_min_ms> <i_max_ms> <procs>
 # Modes: 0 = main; 100+L seqno lag; 200+K silence behind the freshest path, K half-intervals;
 #        300+K own silence, K half-intervals; 400+Q own silence (Q quarter-intervals) and behind the last-heard path;
-#        500+Q own silence (Q quarter-intervals) and behind any eligible path.
+#        500+Q own silence (Q quarter-intervals) and behind any eligible path;
+#        600+Q own silence (Q quarter-intervals) and two or more behind some eligible path.
+# trips = next-hop changes in 30-60 s that return to the hop just left within ROUND_TRIP_S (counted once per pair).
 import os
 import statistics
 import sys
@@ -13,6 +15,8 @@ sys.path.insert(0, os.path.join(os.getcwd(), "sim/scenarios"))
 from multiprocessing import Pool
 
 import failover as f
+
+ROUND_TRIP_S = 4.0  # two steady-state intervals at i_max 2 s
 
 
 def one(args):
@@ -42,6 +46,8 @@ def one(args):
         list(rec0.column("hops")) + list(rec.column("hops")),
     )
     churn = 0
+    trips = 0
+    last_change = {}
     prev = None
     back = 0
     left = set()
@@ -50,7 +56,16 @@ def one(args):
         if h is None:
             continue
         if prev is not None and 30 <= t < 60:
-            churn += sum(1 for n in names if h[n] and prev[n] and h[n] != prev[n])
+            for n in names:
+                if h[n] and prev[n] and h[n] != prev[n]:
+                    churn += 1
+                    lc = last_change.get(n)
+                    # a round trip: back to the hop it left, within ROUND_TRIP_S
+                    if lc and lc[1] == h[n] and t - lc[0] <= ROUND_TRIP_S:
+                        trips += 1
+                        last_change.pop(n)
+                    else:
+                        last_change[n] = (t, prev[n])
         if t > 60:
             for n in names:
                 if n == victim:
@@ -64,12 +79,27 @@ def one(args):
                     left.add(n)
                     onv.discard(n)
         prev = h
+    # cost to the flow before the failure: packets overtaken by a later one,
+    # and latency, over packets sent in 30-60 s
+    win = [(q, t) for q, t in flow.sent if 30 <= t < 60 and q in flow.received]
+    reord = 0
+    hi = -1.0
+    for q, _ in win:
+        a = flow.received[q]
+        if a < hi:
+            reord += 1
+        hi = max(hi, a)
+    lat = sorted(flow.received[q] - t for q, t in win)
     r = flow.restored_after(60.0)
     after = (
         flow.delivery_ratio(60 + r, 70 + r - 1e-9) if r is not None and r < 20 else None
     )
     return dict(
         churn=churn,
+        trips=trips,
+        reord=reord,
+        lat_mean=statistics.mean(lat) if lat else 0.0,
+        lat_p99=lat[len(lat) * 99 // 100] if lat else 0.0,
         before=flow.delivery_ratio(30, 60 - 1e-9),
         first10=flow.delivery_ratio(60, 70 - 1e-9),
         restored=r,
@@ -88,11 +118,15 @@ if __name__ == "__main__":
     rs = sorted(r["restored"] if r["restored"] is not None else 1e9 for r in ok)
     aft = [r["after"] for r in ok if r["after"] is not None]
     print(
-        "n=%d before=%.4f churn=%.2f first10=%.4f restored_med=%.2f p90=%.2f never=%d seeds_flapback=%d flapbacks=%d after<0.9=%d/%d post30=%.4f"
+        "n=%d before=%.4f churn=%.2f trips=%.2f reord=%.2f lat=%.1fms p99=%.1fms first10=%.4f restored_med=%.2f p90=%.2f never=%d seeds_flapback=%d flapbacks=%d after<0.9=%d/%d post30=%.4f"
         % (
             len(ok),
             statistics.mean(r["before"] for r in ok),
             statistics.mean(r["churn"] for r in ok),
+            statistics.mean(r["trips"] for r in ok),
+            statistics.mean(r["reord"] for r in ok),
+            1e3 * statistics.mean(r["lat_mean"] for r in ok),
+            1e3 * statistics.mean(r["lat_p99"] for r in ok),
             statistics.mean(r["first10"] for r in ok),
             rs[len(rs) // 2],
             rs[len(rs) * 9 // 10],
