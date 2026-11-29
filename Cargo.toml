@@ -29,6 +29,7 @@ members = [
     "libs/wayfinder-bench",
     "libs/wayfinder-client",
     "libs/wayfinder-hil",
+    "libs/wayfinder-memory-layout",
     "bins/wayfinder-tap",
     "bins/wayfinder-tui",
     "bins/wayfinder-ctl",

@@ -124,3 +124,7 @@ panic-halt = "0.2"
 # `tracing-core` does an unconditional `extern crate alloc;`, so any binary
 # linking this dependency graph needs a real allocator.
 embedded-alloc = "0.6"
+
+# Reads and checks `memory.x` in `build.rs`; host code, never in the image.
+[build-dependencies]
+wayfinder-memory-layout = { path = "../../libs/wayfinder-memory-layout" }

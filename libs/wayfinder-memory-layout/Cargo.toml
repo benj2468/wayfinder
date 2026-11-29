@@ -1,0 +1,13 @@
+[package]
+name = "wayfinder-memory-layout"
+version = "0.1.0"
+edition = "2024"
+description = "Reads a Cortex-M board's memory.x and checks its flash layout, from the board's build.rs"
+
+[lints]
+workspace = true
+
+# No dependencies on purpose: every Cortex-M board's `build.rs` links this as a
+# build-dependency, and each board is its own `[workspace]` with its own
+# lockfile. A dependency here would be one more entry to keep locked in each.
+[dependencies]

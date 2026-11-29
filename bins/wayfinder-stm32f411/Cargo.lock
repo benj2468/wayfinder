@@ -1429,6 +1429,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "wayfinder-memory-layout"
+version = "0.1.0"
+
+[[package]]
 name = "wayfinder-protos"
 version = "0.1.0"
 dependencies = [
@@ -1471,6 +1475,7 @@ dependencies = [
  "wayfinder-auth",
  "wayfinder-embedded-driver",
  "wayfinder-log",
+ "wayfinder-memory-layout",
  "wayfinder-version",
 ]
 

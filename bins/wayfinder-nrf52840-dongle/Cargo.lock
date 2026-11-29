@@ -1524,6 +1524,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "wayfinder-memory-layout"
+version = "0.1.0"
+
+[[package]]
 name = "wayfinder-nrf"
 version = "0.1.0"
 dependencies = [
@@ -1563,6 +1567,7 @@ dependencies = [
  "tracing",
  "wayfinder",
  "wayfinder-auth",
+ "wayfinder-memory-layout",
  "wayfinder-nrf",
 ]
 

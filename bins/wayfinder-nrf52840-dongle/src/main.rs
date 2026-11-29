@@ -14,7 +14,6 @@ use embassy_nrf::bind_interrupts;
 use embassy_nrf::gpio::Level;
 use embassy_nrf::gpio::Output;
 use embassy_nrf::gpio::OutputDrive;
-use embassy_nrf::nvmc;
 use embassy_nrf::peripherals;
 use embassy_nrf::radio;
 use embassy_nrf::radio::ieee802154::Radio;
@@ -23,12 +22,11 @@ use embassy_nrf::usb::vbus_detect::HardwareVbusDetect;
 use tracing::error;
 use tracing::info;
 
-/// Base flash offset of the durable identity store: the two 4 KiB pages
-/// `memory.x` carves out just below the region reserved for the Open
-/// Bootloader. Unlike the DK's, this cannot sit at the very top of flash — the
-/// bootloader's own settings pages live there. **Must stay consistent with
-/// `memory.x`** — see the note there.
-const DURABLE_STORE_BASE: u32 = 0xE_0000 - 2 * nvmc::PAGE_SIZE as u32;
+// `DURABLE_STORE_BASE`: the two 4 KiB pages just below the region reserved for
+// the Open Bootloader, which `build.rs` reads from `memory.x`'s
+// `DURABLE_STORE` region. Unlike the DK's, this cannot sit at the very top of
+// flash — the bootloader's own settings pages live there.
+include!(concat!(env!("OUT_DIR"), "/durable_store.rs"));
 
 /// `ORIGIN(RAM)` from `memory.x`, and so the address the stack bottoms out at
 /// under `flip-link`. **Must stay consistent with `memory.x`** — it cannot be

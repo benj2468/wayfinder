@@ -1,0 +1,631 @@
+//! A Cortex-M board's flash layout, read from its `memory.x` and checked when
+//! the board is built.
+//!
+//! A board keeps two things in flash: its image, in `memory.x`'s `FLASH`
+//! region, and the durable identity store, two erase pages `FlashStore`
+//! ping-pongs between. Both used to be written down twice — `memory.x` for the
+//! linker, and a hand-computed `DURABLE_STORE_BASE` in the board's Rust — and
+//! nothing compared them. An overlap still built, linked and booted; the
+//! damage came later, when a store write erased code or a reflash wrote over
+//! the node's identity seed.
+//!
+//! Now `memory.x` is the only statement. It names the store as a
+//! `DURABLE_STORE` region, and the board's `build.rs` calls [`build_script`],
+//! which parses the file, checks it against the [`Part`] it describes, and
+//! writes the store's offset into `OUT_DIR` for the firmware to `include!`.
+//! The two cannot drift apart, and a bad layout fails the build.
+//!
+//! The parser reads only the forms the boards use (see [`MemoryMap::parse`])
+//! and rejects everything else: a gate that guessed at an expression would pass
+//! a layout it had not read.
+
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
+use std::fmt;
+
+/// The `MEMORY` region the linker places the image in.
+pub const FLASH: &str = "FLASH";
+/// The `MEMORY` region the linker places RAM sections in.
+pub const RAM: &str = "RAM";
+/// The `MEMORY` region the durable identity store occupies. The linker never
+/// places anything in it; it exists so `memory.x` states the store.
+pub const DURABLE_STORE: &str = "DURABLE_STORE";
+
+/// How many erase pages `FlashStore` ping-pongs between.
+pub const STORE_PAGES: u64 = 2;
+
+/// A span of the address space: `origin..origin + length`.
+///
+/// `u64`, not `u32`, so that `end` of a region reaching the top of a 32-bit
+/// address space cannot overflow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Region {
+    /// First address in the region.
+    pub origin: u64,
+    /// Size in bytes.
+    pub length: u64,
+}
+
+impl Region {
+    /// One past the last address in the region.
+    pub const fn end(&self) -> u64 {
+        self.origin + self.length
+    }
+
+    /// Whether `self` and `other` share at least one address.
+    pub const fn overlaps(&self, other: &Region) -> bool {
+        self.origin < other.end() && other.origin < self.end()
+    }
+
+    /// Whether every address of `other` is in `self`.
+    pub const fn contains(&self, other: &Region) -> bool {
+        self.origin <= other.origin && other.end() <= self.end()
+    }
+}
+
+impl fmt::Display for Region {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:#010x}..{:#010x}", self.origin, self.end())
+    }
+}
+
+/// The regions of a `memory.x`'s `MEMORY` block, in file order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryMap {
+    regions: Vec<(String, Region)>,
+}
+
+/// Why a `memory.x` could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParseError {
+    /// A `/*` with no closing `*/`.
+    UnterminatedComment,
+    /// No `MEMORY { … }` block.
+    NoMemoryBlock,
+    /// Something other than whitespace or a comment outside the block.
+    OutsideBlock(String),
+    /// A token or form the parser does not accept, with what it expected.
+    Unexpected {
+        /// What was found (empty at end of input).
+        found: String,
+        /// What would have been accepted there.
+        expected: &'static str,
+    },
+    /// A number or sum that does not fit in 64 bits, or goes below zero.
+    Overflow(String),
+    /// The same region named twice.
+    Duplicate(String),
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnterminatedComment => write!(f, "unterminated /* comment"),
+            Self::NoMemoryBlock => write!(f, "no MEMORY {{ … }} block"),
+            Self::OutsideBlock(s) => write!(f, "unsupported text outside MEMORY: {s:?}"),
+            Self::Unexpected { found, expected } => {
+                write!(f, "expected {expected}, found {found:?}")
+            }
+            Self::Overflow(s) => write!(f, "value out of range: {s}"),
+            Self::Duplicate(name) => write!(f, "region {name} is declared twice"),
+        }
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+impl MemoryMap {
+    /// Parse a `memory.x`.
+    ///
+    /// Accepts `/* … */` comments and exactly one `MEMORY { … }` block whose
+    /// entries are `NAME : ORIGIN = <expr>, LENGTH = <expr>`, where `<expr>`
+    /// is a sum or difference of integer literals — decimal or `0x` hex, with
+    /// an optional `K` or `M` suffix. Anything else is an error, including
+    /// region attributes (`FLASH (rx)`), the `org`/`len` abbreviations and
+    /// any other linker-script command.
+    pub fn parse(src: &str) -> Result<Self, ParseError> {
+        let src = strip_comments(src)?;
+        let start = src.find("MEMORY").ok_or(ParseError::NoMemoryBlock)?;
+        let before = src[..start].trim();
+        if !before.is_empty() {
+            return Err(ParseError::OutsideBlock(before.into()));
+        }
+        let mut tokens = Tokens::new(&src[start + "MEMORY".len()..]);
+        tokens.expect_punct('{')?;
+        let mut regions: Vec<(String, Region)> = Vec::new();
+        loop {
+            match tokens.next() {
+                Some(Token::Punct('}')) => break,
+                Some(Token::Ident(name)) => {
+                    tokens.expect_punct(':')?;
+                    tokens.expect_keyword("ORIGIN")?;
+                    tokens.expect_punct('=')?;
+                    let origin = tokens.expr()?;
+                    tokens.expect_punct(',')?;
+                    tokens.expect_keyword("LENGTH")?;
+                    tokens.expect_punct('=')?;
+                    let length = tokens.expr()?;
+                    if regions.iter().any(|(n, _)| *n == name) {
+                        return Err(ParseError::Duplicate(name.into()));
+                    }
+                    regions.push((name.into(), Region { origin, length }));
+                }
+                other => return Err(unexpected(other, "a region name or `}`")),
+            }
+        }
+        let after = tokens.rest().trim();
+        if !after.is_empty() {
+            return Err(ParseError::OutsideBlock(after.into()));
+        }
+        Ok(Self { regions })
+    }
+
+    /// The region called `name`, if the file declares one.
+    pub fn get(&self, name: &str) -> Option<Region> {
+        self.regions
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, r)| *r)
+    }
+
+    /// Every region, in file order.
+    pub fn regions(&self) -> impl Iterator<Item = (&str, Region)> {
+        self.regions.iter().map(|(n, r)| (n.as_str(), *r))
+    }
+}
+
+/// `src` with every `/* … */` replaced by a space, so a comment still
+/// separates the tokens either side of it.
+fn strip_comments(src: &str) -> Result<String, ParseError> {
+    let mut out = String::with_capacity(src.len());
+    let mut rest = src;
+    while let Some(open) = rest.find("/*") {
+        out.push_str(&rest[..open]);
+        out.push(' ');
+        let close = rest[open + 2..]
+            .find("*/")
+            .ok_or(ParseError::UnterminatedComment)?;
+        rest = &rest[open + 2 + close + 2..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Token<'a> {
+    /// A name: starts with a letter or `_`.
+    Ident(&'a str),
+    /// A literal, suffix included: starts with a digit.
+    Number(&'a str),
+    /// Any other single character.
+    Punct(char),
+}
+
+fn unexpected(found: Option<Token<'_>>, expected: &'static str) -> ParseError {
+    let found = match found {
+        None => String::new(),
+        Some(Token::Ident(s) | Token::Number(s)) => s.into(),
+        Some(Token::Punct(c)) => c.into(),
+    };
+    ParseError::Unexpected { found, expected }
+}
+
+struct Tokens<'a> {
+    rest: &'a str,
+}
+
+impl<'a> Tokens<'a> {
+    fn new(src: &'a str) -> Self {
+        Self { rest: src }
+    }
+
+    fn rest(&self) -> &'a str {
+        self.rest
+    }
+
+    fn peek(&self) -> Option<Token<'a>> {
+        self.scan().map(|(t, _)| t)
+    }
+
+    fn next(&mut self) -> Option<Token<'a>> {
+        let (token, rest) = self.scan()?;
+        self.rest = rest;
+        Some(token)
+    }
+
+    fn scan(&self) -> Option<(Token<'a>, &'a str)> {
+        let s = self.rest.trim_start();
+        let first = s.chars().next()?;
+        if first.is_ascii_alphanumeric() || first == '_' {
+            let len = s
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(s.len());
+            let word = &s[..len];
+            let token = if first.is_ascii_digit() {
+                Token::Number(word)
+            } else {
+                Token::Ident(word)
+            };
+            Some((token, &s[len..]))
+        } else {
+            Some((Token::Punct(first), &s[first.len_utf8()..]))
+        }
+    }
+
+    fn expect_punct(&mut self, c: char) -> Result<(), ParseError> {
+        match self.next() {
+            Some(Token::Punct(p)) if p == c => Ok(()),
+            other => Err(unexpected(
+                other,
+                match c {
+                    '{' => "`{`",
+                    ':' => "`:`",
+                    '=' => "`=`",
+                    ',' => "`,`",
+                    _ => "punctuation",
+                },
+            )),
+        }
+    }
+
+    fn expect_keyword(&mut self, keyword: &'static str) -> Result<(), ParseError> {
+        match self.next() {
+            Some(Token::Ident(word)) if word == keyword => Ok(()),
+            other => Err(unexpected(
+                other,
+                if keyword == "ORIGIN" {
+                    "`ORIGIN`"
+                } else {
+                    "`LENGTH`"
+                },
+            )),
+        }
+    }
+
+    /// `literal (('+' | '-') literal)*`.
+    fn expr(&mut self) -> Result<u64, ParseError> {
+        let mut value = self.literal()?;
+        loop {
+            let op = match self.peek() {
+                Some(Token::Punct(op @ ('+' | '-'))) => op,
+                _ => return Ok(value),
+            };
+            self.next();
+            let rhs = self.literal()?;
+            value = if op == '+' {
+                value.checked_add(rhs)
+            } else {
+                value.checked_sub(rhs)
+            }
+            .ok_or_else(|| ParseError::Overflow(format!("{value} {op} {rhs}")))?;
+        }
+    }
+
+    /// Decimal or `0x` hex, with an optional `K` or `M` suffix.
+    fn literal(&mut self) -> Result<u64, ParseError> {
+        let word = match self.next() {
+            Some(Token::Number(word)) => word,
+            other => return Err(unexpected(other, "an integer literal")),
+        };
+        let bad = || ParseError::Unexpected {
+            found: word.into(),
+            expected: "decimal or 0x hex, optionally suffixed K or M",
+        };
+        let (digits, scale) = if let Some(d) = word.strip_suffix('K') {
+            (d, 1024)
+        } else if let Some(d) = word.strip_suffix('M') {
+            (d, 1024 * 1024)
+        } else {
+            (word, 1)
+        };
+        let (digits, radix) = match digits.strip_prefix("0x") {
+            Some(hex) => (hex, 16),
+            None => (digits, 10),
+        };
+        if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+            return Err(bad());
+        }
+        u64::from_str_radix(digits, radix)
+            .ok()
+            .and_then(|v| v.checked_mul(scale))
+            .ok_or_else(|| ParseError::Overflow(word.into()))
+    }
+}
+
+/// The silicon a board's layout is checked against: facts from the part's
+/// reference manual and the board's factory contents, never from `memory.x`.
+#[derive(Debug, Clone, Copy)]
+pub struct Part {
+    /// The part's programmable flash.
+    pub flash: Region,
+    /// Its flash erase-page size.
+    pub page_size: u64,
+    /// Whether the board keeps a durable store (and so must declare
+    /// [`DURABLE_STORE`]) or must not declare one.
+    pub has_store: bool,
+    /// Flash that something other than this image owns, by name — the nRF
+    /// dongle's MBR and Open Bootloader. Neither image nor store may touch it.
+    pub reserved: &'static [(&'static str, Region)],
+}
+
+const K: u64 = 1024;
+
+/// The nRF52840-DK (PCA10056): 1 MiB of flash at 0 in 4 KiB pages, nothing
+/// reserved now that no SoftDevice is linked.
+pub const NRF52840_DK: Part = Part {
+    flash: Region {
+        origin: 0,
+        length: 1024 * K,
+    },
+    page_size: 4 * K,
+    has_store: true,
+    reserved: &[],
+};
+
+/// The nRF52840 dongle (PCA10059): the DK's silicon, but shipped with Nordic's
+/// MBR in the bottom 4 KiB and its Open Bootloader, with the MBR parameter and
+/// settings pages, in the top 128 KiB. DFU, the only way to reflash it without
+/// a probe, depends on both. The board's `memory.x` says why the top
+/// reservation is deliberately a whole 128 KiB.
+pub const NRF52840_DONGLE: Part = Part {
+    reserved: &[
+        (
+            "Nordic MBR",
+            Region {
+                origin: 0,
+                length: 4 * K,
+            },
+        ),
+        (
+            "Nordic Open Bootloader",
+            Region {
+                origin: 0xE_0000,
+                length: 128 * K,
+            },
+        ),
+    ],
+    ..NRF52840_DK
+};
+
+/// The NUCLEO-F411RE: 512 KiB of flash at `0x0800_0000`. A LoRa relay with no
+/// identity to keep, so no store. Its sectors are 16–128 KiB, not uniform
+/// pages; `page_size` is the smallest, and unused while it has no store.
+pub const STM32F411RE: Part = Part {
+    flash: Region {
+        origin: 0x0800_0000,
+        length: 512 * K,
+    },
+    page_size: 16 * K,
+    has_store: false,
+    reserved: &[],
+};
+
+/// The NUCLEO-WL55JC1: 256 KiB of flash at `0x0800_0000` in 2 KiB pages.
+pub const STM32WL55JC: Part = Part {
+    flash: Region {
+        origin: 0x0800_0000,
+        length: 256 * K,
+    },
+    page_size: 2 * K,
+    has_store: true,
+    reserved: &[],
+};
+
+/// Why a layout is unsafe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LayoutError {
+    /// A region this board needs is not declared.
+    Missing(&'static str),
+    /// A region the checker does not know, or a store on a board with none.
+    Unexpected(String),
+    /// A region is empty.
+    Empty(String),
+    /// A region reaches outside the part's flash.
+    OutsidePart {
+        /// The region's name.
+        name: String,
+        /// Where it is.
+        region: Region,
+        /// The part's flash.
+        part: Region,
+    },
+    /// The image region and the store share flash.
+    Overlap {
+        /// The image region.
+        image: Region,
+        /// The store.
+        store: Region,
+    },
+    /// The store does not start on an erase-page boundary.
+    Misaligned {
+        /// The store.
+        store: Region,
+        /// The part's erase-page size.
+        page_size: u64,
+    },
+    /// The store is not exactly [`STORE_PAGES`] erase pages.
+    StoreSize {
+        /// The store.
+        store: Region,
+        /// The size `FlashStore` uses.
+        expected: u64,
+    },
+    /// A region reaches into flash something else owns.
+    Reserved {
+        /// The region's name.
+        name: String,
+        /// Where it is.
+        region: Region,
+        /// What owns the flash it touches.
+        owner: &'static str,
+        /// Where that is.
+        reserved: Region,
+    },
+}
+
+impl fmt::Display for LayoutError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing(name) => write!(f, "memory.x declares no {name} region"),
+            Self::Unexpected(name) => write!(
+                f,
+                "memory.x declares {name}, which this board must not have"
+            ),
+            Self::Empty(name) => write!(f, "{name} is empty"),
+            Self::OutsidePart { name, region, part } => {
+                write!(
+                    f,
+                    "{name} ({region}) reaches outside the part's flash ({part})"
+                )
+            }
+            Self::Overlap { image, store } => {
+                write!(f, "FLASH ({image}) overlaps DURABLE_STORE ({store})")
+            }
+            Self::Misaligned { store, page_size } => write!(
+                f,
+                "DURABLE_STORE ({store}) does not start on a {page_size:#x}-byte erase page"
+            ),
+            Self::StoreSize { store, expected } => write!(
+                f,
+                "DURABLE_STORE ({store}) must be exactly {expected:#x} bytes ({STORE_PAGES} erase pages)"
+            ),
+            Self::Reserved {
+                name,
+                region,
+                owner,
+                reserved,
+            } => write!(f, "{name} ({region}) reaches into the {owner} ({reserved})"),
+        }
+    }
+}
+
+impl std::error::Error for LayoutError {}
+
+/// Check `map` against `part`, returning the store's offset from the start of
+/// the part's flash — the `base_offset` `FlashStore::new` takes on both HALs
+/// — or `None` on a board with no store.
+pub fn check(map: &MemoryMap, part: &Part) -> Result<Option<u32>, LayoutError> {
+    for (name, _) in map.regions() {
+        let known = name == FLASH || name == RAM || (name == DURABLE_STORE && part.has_store);
+        if !known {
+            return Err(LayoutError::Unexpected(name.into()));
+        }
+    }
+    let image = map.get(FLASH).ok_or(LayoutError::Missing(FLASH))?;
+    map.get(RAM).ok_or(LayoutError::Missing(RAM))?;
+    let store = if part.has_store {
+        Some(
+            map.get(DURABLE_STORE)
+                .ok_or(LayoutError::Missing(DURABLE_STORE))?,
+        )
+    } else {
+        None
+    };
+
+    let in_flash = [(FLASH, image)]
+        .into_iter()
+        .chain(store.map(|s| (DURABLE_STORE, s)));
+    for (name, region) in in_flash {
+        if region.length == 0 {
+            return Err(LayoutError::Empty(name.into()));
+        }
+        if !part.flash.contains(&region) {
+            return Err(LayoutError::OutsidePart {
+                name: name.into(),
+                region,
+                part: part.flash,
+            });
+        }
+        if let Some((owner, reserved)) = part.reserved.iter().find(|(_, r)| r.overlaps(&region)) {
+            return Err(LayoutError::Reserved {
+                name: name.into(),
+                region,
+                owner,
+                reserved: *reserved,
+            });
+        }
+    }
+
+    let Some(store) = store else {
+        return Ok(None);
+    };
+    let offset = store.origin - part.flash.origin;
+    if !offset.is_multiple_of(part.page_size) {
+        return Err(LayoutError::Misaligned {
+            store,
+            page_size: part.page_size,
+        });
+    }
+    let expected = STORE_PAGES * part.page_size;
+    if store.length != expected {
+        return Err(LayoutError::StoreSize { store, expected });
+    }
+    if image.overlaps(&store) {
+        return Err(LayoutError::Overlap { image, store });
+    }
+    // `FlashStore` takes a `u32`; only a part with over 4 GiB of flash could
+    // put a store beyond it.
+    u32::try_from(offset)
+        .map(Some)
+        .map_err(|_| LayoutError::OutsidePart {
+            name: DURABLE_STORE.into(),
+            region: store,
+            part: part.flash,
+        })
+}
+
+/// The Rust source `build_script` writes for a store at `offset`.
+pub fn store_source(offset: u32) -> String {
+    format!(
+        "/// Flash offset of the durable store's A/B page pair, from the start of the\n\
+         /// part's flash. Derived by `build.rs` from `memory.x`'s `DURABLE_STORE`\n\
+         /// region, which is the only statement of where the store lives.\n\
+         pub const DURABLE_STORE_BASE: u32 = {offset:#010x};\n"
+    )
+}
+
+/// The whole of a Cortex-M board's `build.rs`.
+///
+/// Reads `memory.x` from the crate root, [`check`]s it against `part` and
+/// panics — failing the build — on a layout it cannot read or that is unsafe.
+/// Otherwise copies it into `OUT_DIR` for `cortex-m-rt`'s `link.x` and, on a
+/// board with a store, writes `OUT_DIR/durable_store.rs` defining
+/// `DURABLE_STORE_BASE` for the firmware to `include!`.
+pub fn build_script(part: &Part) {
+    use std::path::PathBuf;
+
+    // A build script is where a panic is the error report: cargo prints it and
+    // fails the build, which is the point.
+    let var = |name: &str| {
+        PathBuf::from(
+            std::env::var_os(name)
+                .unwrap_or_else(|| panic!("{name} is unset; call this from a build.rs")),
+        )
+    };
+    let manifest = var("CARGO_MANIFEST_DIR");
+    let out = var("OUT_DIR");
+    let write = |name: &str, contents: &str| {
+        let path = out.join(name);
+        std::fs::write(&path, contents)
+            .unwrap_or_else(|e| panic!("writing {}: {e}", path.display()));
+    };
+    let path = manifest.join("memory.x");
+    println!("cargo:rerun-if-changed={}", path.display());
+    println!("cargo:rerun-if-changed=build.rs");
+
+    let src = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
+    let map = MemoryMap::parse(&src)
+        .unwrap_or_else(|e| panic!("{}: cannot read the flash layout: {e}", path.display()));
+    let store = check(&map, part)
+        .unwrap_or_else(|e| panic!("{}: unsafe flash layout: {e}", path.display()));
+
+    write("memory.x", &src);
+    if let Some(offset) = store {
+        write("durable_store.rs", &store_source(offset));
+    }
+    println!("cargo:rustc-link-search={}", out.display());
+}
+
+#[cfg(test)]
+mod tests;

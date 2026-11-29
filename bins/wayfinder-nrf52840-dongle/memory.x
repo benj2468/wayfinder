@@ -24,9 +24,11 @@ MEMORY
    * corrupts the DFU path that is the only way to reflash without a probe.
    *
    * The two 4 KiB pages below that (0xDE000..0xE0000) are the durable identity
-   * store, recomputed in `main.rs` as DURABLE_STORE_BASE. The app gets what is
-   * left: 0xDE000 - 0x1000 = 884K. Keep ORIGIN, LENGTH and that constant in
-   * sync.
+   * store, DURABLE_STORE below. The app gets what is left: 0xDE000 - 0x1000 =
+   * 884K. `build.rs` derives the firmware's DURABLE_STORE_BASE from that
+   * region, and fails the build if FLASH or the store overlap each other,
+   * leave the part, or reach into the MBR or the bootloader's 128K
+   * (`libs/wayfinder-memory-layout`).
    *
    * Flashing over SWD and dropping the bootloader entirely frees the top 128K
    * and the MBR both, in which case this can match the DK's layout — see
@@ -49,5 +51,6 @@ MEMORY
    *
    * Keep this in sync with RAM_ORIGIN in `main.rs`. */
   FLASH : ORIGIN = 0x00001000, LENGTH = 884K
+  DURABLE_STORE : ORIGIN = 0x000DE000, LENGTH = 8K
   RAM : ORIGIN = 0x20000008, LENGTH = 256K - 8
 }

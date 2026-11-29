@@ -36,11 +36,9 @@ use wayfinder_embedded_driver::identity::RECORD_READ_BUF_LEN;
 use wayfinder_embedded_driver::identity::load_or_init_record;
 use wayfinder_storage::FlashStore;
 
-/// Flash offset of the durable store's A/B page pair: the two 2 KiB pages at
-/// the very top of the part's 256 KiB. **Must stay consistent with
-/// `memory.x`**, whose `FLASH` `LENGTH` stops short of them so the linker
-/// leaves them free.
-pub const DURABLE_STORE_BASE: u32 = 256 * 1024 - 2 * 2048;
+// `DURABLE_STORE_BASE`: the two 2 KiB pages at the very top of the part's
+// 256 KiB, which `build.rs` reads from `memory.x`'s `DURABLE_STORE` region.
+include!(concat!(env!("OUT_DIR"), "/durable_store.rs"));
 
 /// What this board came up as.
 pub struct Identity {
