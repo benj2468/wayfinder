@@ -22,8 +22,9 @@
 #                              (round cap, out of lane, keys/wire, failure).
 #                              Remove it to hand the PR back to the loop.
 # A review round is one principal review carrying an `<!-- agent-review … -->`
-# marker. GitHub cannot record a real verdict, because every agent runs as
-# Ben's account, so the marker carries it.
+# marker. GitHub cannot record a real verdict, because every agent runs as one
+# identity (the App with AGENT_APP_DIR set, else Ben's account) and no account
+# can approve its own PR, so the marker carries it.
 #
 # The prompts and this script are run from AGENT_REF (default origin/main),
 # never from a working tree: an agent cannot change its own rules until Ben
@@ -42,6 +43,10 @@ set -euo pipefail
 : "${APP_LOGIN:=crew-benj2468[bot]}"     # the GitHub App the agents may post as (see AGENT_APP_DIR)
 # The REST API names a bot `<slug>[bot]`; `gh pr/issue list` (GraphQL) names it `app/<slug>`.
 APP_AUTHOR="app/${APP_LOGIN%"[bot]"}"
+# Where the App's credentials are (app.json + key.pem, as `crew app create`
+# saves them). Set, and every gh and git call the loop and its agents make acts
+# as the App; empty, and they act as Ben's own gh login, as before.
+: "${AGENT_APP_DIR:=}"
 : "${AGENT_REF:=origin/main}"           # where prompts + this script come from
 : "${AGENT_BASE:=origin/main}"          # what agent worktrees start from
 : "${AGENT_HOME:=$HOME/.local/state/wayfinder-agents}"
@@ -142,7 +147,7 @@ if [[ -z ${AGENT_STAGED:-} ]]; then
     { echo "scripts/agents is not on $AGENT_REF yet; try AGENT_REF=HEAD" >&2; exit 1; }
   git -C "$REPO_ROOT" archive "$rev" scripts/agents | tar -x -C "$stage"
   exec env AGENT_STAGED="$stage/scripts/agents" REPO_ROOT="$REPO_ROOT" AGENT_REV="$rev" \
-    nix shell nixpkgs#gh nixpkgs#jq --command \
+    nix shell nixpkgs#gh nixpkgs#jq nixpkgs#openssl nixpkgs#curl --command \
     bash "$stage/scripts/agents/run-loop.sh" "$@"
 fi
 AGENTS=$AGENT_STAGED
@@ -152,6 +157,33 @@ AGENTS=$AGENT_STAGED
 export GIT_CONFIG_COUNT=2
 export GIT_CONFIG_KEY_0=url.https://github.com/.insteadOf GIT_CONFIG_VALUE_0=git@github.com:
 export GIT_CONFIG_KEY_1=credential.https://github.com.helper GIT_CONFIG_VALUE_1='!gh auth git-credential'
+
+# ---------------------------------------------------------------- identity
+# With AGENT_APP_DIR set, gh is replaced on PATH by a wrapper that hands the
+# real gh a short-lived App token (app-token.sh), so the orchestrator, the
+# agents' gh calls and their git pushes (which go through gh above) all act
+# as the App. gh also gets an empty config directory: if no token can be
+# minted, gh fails rather than falling back to Ben's stored login. The wrapper
+# sits in this command's own staging dir, beside the app-token.sh it calls,
+# so a different command re-staging cannot pull it out from under a session.
+AGENT_BIN=
+if [[ -n $AGENT_APP_DIR ]]; then
+  [[ -r $AGENT_APP_DIR/key.pem && -r $AGENT_APP_DIR/app.json ]] ||
+    { echo "AGENT_APP_DIR=$AGENT_APP_DIR has no readable key.pem and app.json" >&2; exit 1; }
+  AGENT_BIN=${AGENTS%/scripts/agents}/bin
+  mkdir -p "$AGENT_BIN" "$AGENT_HOME/gh-config"
+  # shellcheck disable=SC2016 # $(…) and "$@" belong to the wrapper, not to this shell
+  printf '#!/usr/bin/env bash\nGH_TOKEN=$(PATH=%q AGENT_APP_DIR=%q AGENT_HOME=%q REPO=%q %q) || exit 1\nexport GH_TOKEN GH_CONFIG_DIR=%q\nexec %q "$@"\n' \
+    "$PATH" "$AGENT_APP_DIR" "$AGENT_HOME" "$REPO" "$AGENTS/app-token.sh" "$AGENT_HOME/gh-config" "$(command -v gh)" >"$AGENT_BIN/gh"
+  chmod 755 "$AGENT_BIN/gh"
+  unset GH_TOKEN GITHUB_TOKEN
+  export GH_CONFIG_DIR=$AGENT_HOME/gh-config PATH=$AGENT_BIN:$PATH
+  # Commits are the App's too. A bot's noreply address is <user id>+<login>.
+  bot_id=$(gh api "users/${APP_LOGIN/\[bot\]/%5Bbot%5D}" --jq .id) ||
+    { echo "cannot act as $APP_LOGIN (is the App installed on $REPO?)" >&2; exit 1; }
+  export GIT_AUTHOR_NAME=$APP_LOGIN GIT_COMMITTER_NAME=$APP_LOGIN
+  export GIT_AUTHOR_EMAIL=$bot_id+$APP_LOGIN@users.noreply.github.com GIT_COMMITTER_EMAIL=$bot_id+$APP_LOGIN@users.noreply.github.com
+fi
 
 # A poke runs every few minutes and usually does nothing, so it appends to one
 # log instead of leaving a run directory behind each time.
@@ -173,7 +205,8 @@ ghw() {
 declare -A LOGS=()
 preflight() {
   command -v claude >/dev/null || die "claude not on PATH"
-  gh auth status >/dev/null 2>&1 || die "gh is not authenticated"
+  # Not `gh auth status`: an App installation token cannot read /user, so ask for what the loop needs.
+  gh api "repos/$REPO" --silent 2>/dev/null || die "gh cannot read $REPO (not authenticated, or the App is not installed)"
   local free_gb r name missing=()
   free_gb=$(df -BG --output=avail "$(dirname "$WT_BASE")" | tail -1 | tr -dc 0-9)
   ((free_gb >= MIN_FREE_GB)) || die "only ${free_gb}G free (< ${MIN_FREE_GB}G); run 'just clean' in a worktree"
@@ -426,7 +459,12 @@ run_agent() { # <role name> <worktree> <model> <budget> <task> [extra prompt fil
   # `--strict-mcp-config` with an empty config drops every server, connectors
   # included. The env var drops the connectors on its own as well, in case a
   # future CLI changes what "strict" covers.
+  #
+  # The devShell puts its own gh first on PATH, so the App's gh wrapper (if
+  # any) is put back in front inside it.
+  # shellcheck disable=SC2016 # $1 and "$@" belong to the inner bash
   (cd "$wt" && "${SCOPE[@]}" nix develop "$wt" --command \
+    bash -c 'if [[ -n $1 ]]; then PATH=$1:$PATH; fi; shift; exec "$@"' _ "$AGENT_BIN" \
     env ENABLE_CLAUDEAI_MCP_SERVERS=false \
     timeout --kill-after=60 "$RUN_TIMEOUT" \
     claude -p "$task" \
@@ -669,7 +707,8 @@ cmd_poke() {
 # hourly slot, so wait instead: the debounce is untouched and the next tick
 # tries again.
 if [[ $cmd == poke ]]; then
-  gh auth status >/dev/null 2>&1 || die "gh is not authenticated"
+  # Not `gh auth status`: an App installation token cannot read /user, so ask for what the loop needs.
+  gh api "repos/$REPO" --silent 2>/dev/null || die "gh cannot read $REPO (not authenticated, or the App is not installed)"
   flock -n "$AGENT_HOME/lock" true || exit 0
   cmd_poke
   exit 0
