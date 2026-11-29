@@ -11,6 +11,7 @@ import wayfinder_py as wf
 from wayfinder_sim import forge
 from wayfinder_sim.adversary import Adversary
 from wayfinder_sim.channel import (
+    Channel,
     EarthOccluded,
     FreeSpacePathLoss,
     PerfectWire,
@@ -39,7 +40,7 @@ def _eve(x: float, name: str = "eve", **radio: float) -> Adversary:
     return Adversary(name, _at(x), **radio)
 
 
-def _pair(channel=_RADIO, medium: Medium | None = None) -> Simulation:
+def _pair(channel: Channel = _RADIO, medium: Medium | None = None) -> Simulation:
     """`a` at 0 m, `b` at 100 m, with the air empty around the test."""
     nodes = [
         Node("a", mobility=_at(0.0), trickle=(60_000, 60_000)),
@@ -175,7 +176,7 @@ def test_gain_adds_to_the_signal_and_stretches_the_range_cutoff(channel):
     rssi = _sample(channel, 200.0).metrics.rssi_dbm
     assert _sample(boosted, 200.0).metrics.rssi_dbm == rssi + 20
     # 20 dB is ten times the free-space range, and no more.
-    limit = _RADIO.max_range_m * 10 ** (20.0 / 20.0)
+    limit = 10_000.0  # ten times `_RADIO.max_range_m`
     assert _sample(boosted, limit - 1.0).delivery_probability > 0.0
     assert _sample(boosted, limit + 1.0).delivery_probability == 0.0
 
