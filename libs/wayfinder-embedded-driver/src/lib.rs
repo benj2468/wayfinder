@@ -1657,6 +1657,43 @@ mod capacity_tests {
         assert!(sent > 0, "a due interface must emit an OGM");
     }
 
+    /// A board builds its driver into storage it already owns, and the
+    /// per-link configuration lands on the driver *in that storage*: the
+    /// router is configured through the returned reference, never as a local
+    /// of the constructor (#178). The reference must be the slot's own value,
+    /// and every argument must have taken effect on it.
+    #[test]
+    fn init_configures_the_driver_in_the_callers_slot() {
+        let trickle = [TrickleParams::default(), TrickleParams::default()];
+        let quiet = LinkFeatures {
+            tx_ogm: false,
+            ..LinkFeatures::default()
+        };
+        let clock = ImmediateClock {
+            now: Duration::ZERO,
+        };
+        let mut slot: Option<TinyDriver> = None;
+        let driver = Driver::init_with_capacities(
+            &mut slot,
+            mac(1),
+            [FakeLink::default(), FakeLink::default()],
+            clock,
+            &trickle,
+            &[LinkFeatures::default(), quiet],
+            &["radio", "wire"],
+        );
+        assert!(driver.router.link_features(0).tx_ogm);
+        assert!(!driver.router.link_features(1).tx_ogm);
+        let placed: *const TinyDriver = driver;
+
+        let held = slot.as_ref().expect("init fills the slot");
+        assert!(
+            core::ptr::eq(held, placed),
+            "init returned a copy, not the slot"
+        );
+        assert!(!held.router.link_features(1).tx_ogm);
+    }
+
     // Map a compact `u8` test identifier to a full MAC.
     fn mac(n: u8) -> Mac {
         Mac([0, 0, 0, 0, 0, n])
