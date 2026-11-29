@@ -1,7 +1,9 @@
 # Design: only a lost route resets Trickle on a purge
 
-**Status:** Proposed. Fixes #145. Not implemented; the measurements below come
-from a prototype that is not for merge (§4, "Reproducing").
+**Status:** Implemented. Fixes #145; Ben chose §9's A on #157. The
+measurements below come from a prototype that is not for merge (§4,
+"Reproducing"); the implementation reproduced the **route** figures on #154's
+base columns.
 
 **Scope:** when `BatmanEngine::purge_stale` (`libs/batman/src/engine.rs`)
 latches `topology_changed`, and the doc comments that describe it. No wire
