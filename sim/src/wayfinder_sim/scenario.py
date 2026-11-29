@@ -27,7 +27,7 @@ import wayfinder_py as wf
 
 from . import NoLinkError
 from .adversary import Adversary, Wiretap
-from .channel import Channel, ChannelSample, PerfectWire
+from .channel import Channel, ChannelSample, PerfectWire, with_gain
 from .insider import Insider
 from .interference import DEFAULT_CAPTURE_DB, Jammer, sum_dbm
 from .link import Link
@@ -96,7 +96,13 @@ class _Listener:
     contended link, for judging collisions."""
 
     def sample(self, channel: Channel, tx_pos: Vec3, t_s: float) -> ChannelSample:
+        """`channel` must already carry both ends' gains."""
         return channel.evaluate(tx_pos, self.mobility.position(t_s), t_s, self.rng)
+
+    @property
+    def antenna_gain_db(self) -> float:
+        assert self.tap.at is not None
+        return self.tap.at.antenna_gain_db
 
 
 @dataclasses.dataclass
@@ -194,6 +200,8 @@ class Simulation:
         self._taps: dict[str, list[Wiretap]] = {}
         self._listeners: dict[str, list[_Listener]] = {}
         self._adversaries: dict[str, Adversary] = {}
+        # Link channels with an adversary's gain, per `(link, gain)`.
+        self._gained_channels: dict[tuple[int, float], Channel] = {}
         # A transmitting adversary's radio, stream and counters, the first two
         # per `(adversary, link)` as a member's are.
         self._adversary_radios: dict[tuple[str, str], _Radio] = {}
@@ -576,6 +584,7 @@ class Simulation:
         if wired:
             raise ValueError(f"link {link!r} is a wire: nothing to overhear")
         listeners = self._listeners.setdefault(link, [])
+        self._gained(self._link_named(link), at.antenna_gain_db)
         self._claim_adversary(at)
         if any(each.tap.at == at for each in listeners):
             raise ValueError(f"adversary {at.name!r} already taps {link!r}")
@@ -596,6 +605,7 @@ class Simulation:
             wired = isinstance(self._link_named(link).channel, PerfectWire)
             if wired:
                 raise ValueError(f"link {link!r} is a wire: nothing to transmit into")
+            self._gained(self._link_named(link), src.tx_gain_db)
             self._claim_adversary(src)
             return
         if src not in self._states:
@@ -604,6 +614,17 @@ class Simulation:
             existing.name == link for existing in self._states[src].interfaces.values()
         ):
             raise KeyError(f"node {src!r} has no link named {link!r}")
+
+    def _gained(self, link: Link, gain_db: float) -> Channel:
+        """`link`'s channel with an adversary's gain on it (`with_gain`)."""
+        if gain_db == 0.0:
+            return link.channel
+        # Cached: a `TerrainMasked` memoizes its geometry per instance.
+        key = (id(link), gain_db)
+        channel = self._gained_channels.get(key)
+        if channel is None:
+            channel = self._gained_channels[key] = with_gain(link.channel, gain_db)
+        return channel
 
     def _link_named(self, name: str) -> Link:
         for link in self._links:
@@ -635,11 +656,11 @@ class Simulation:
         `src` may instead be an `Adversary`, which is no node and belongs to no
         link: the frame leaves from its position into `link`, which it must
         name, and every member is judged by the link's channel from there, with
-        its jammers. It transmits with the members' radio: no extra power or
-        antenna gain. On a `Medium` link the frame takes its airtime and
-        collides like any other; the adversary sends its own back to back,
-        ignores the duty cycle, and cannot listen meanwhile. Its draws are its
-        own. A wired link raises `ValueError`.
+        its jammers. It transmits with the members' radio plus its own
+        `extra_tx_power_db` and `antenna_gain_db`. On a `Medium` link the frame
+        takes its airtime and collides like any other; the adversary sends its
+        own back to back, ignores the duty cycle, and cannot listen meanwhile.
+        Its draws are its own. A wired link raises `ValueError`.
         """
         self._check_source(src, link)
         self.env.process(self._inject_proc(src, frame, at_s, link))
@@ -1176,13 +1197,14 @@ class Simulation:
             tap.capture(t_s, frame)
         for listener in self._listeners.get(link.name or "", ()):
             if sender is None or listener.tap.at != sender:
-                self._overhear(listener, link, tx_pos, frame, t_s)
+                self._overhear(listener, link, tx_pos, frame, t_s, sender)
+        channel = self._gained(link, sender.tx_gain_db if sender else 0.0)
         for dst_name in receivers:
             dst_state = self._states[dst_name]
             if not dst_state.up:
                 continue
             rx_pos = dst_state.node.mobility.position(t_s)
-            sample = link.channel.evaluate(tx_pos, rx_pos, t_s, rng)
+            sample = channel.evaluate(tx_pos, rx_pos, t_s, rng)
             rssi = sample.metrics.rssi_dbm
             if self._jammers and rssi is not None:
                 jam_mw = self._jamming_mw(link, rx_pos, t_s, t_s)
@@ -1206,14 +1228,23 @@ class Simulation:
                 )
 
     def _overhear(
-        self, listener: _Listener, link: Link, tx_pos: Vec3, frame: bytes, t_s: float
+        self,
+        listener: _Listener,
+        link: Link,
+        tx_pos: Vec3,
+        frame: bytes,
+        t_s: float,
+        sender: Adversary | None,
     ) -> None:
         """Whether a positioned wiretap receives this frame on an uncontended
         link: the same jamming test and delivery draw a member gets."""
-        sample = listener.sample(link.channel, tx_pos, t_s)
+        gain_db = listener.antenna_gain_db
+        channel = self._gained(link, gain_db + (sender.tx_gain_db if sender else 0.0))
+        sample = listener.sample(channel, tx_pos, t_s)
         rssi = sample.metrics.rssi_dbm
         if self._jammers and rssi is not None:
             jam_mw = self._jamming_mw(link, listener.mobility.position(t_s), t_s, t_s)
+            jam_mw *= 10.0 ** (gain_db / 10.0)  # through the same antenna
             if jam_mw > 0.0 and rssi - 10.0 * math.log10(jam_mw) < DEFAULT_CAPTURE_DB:
                 listener.tap.missed += 1
                 return
@@ -1260,12 +1291,14 @@ class Simulation:
             if other is not mine and other[0] < end_ms and other[1] > start_ms
         )
         if self._jammers and rssi is not None:
-            interference_mw += self._jamming_mw(
+            jam_mw = self._jamming_mw(
                 link,
                 listener.mobility.position(start_ms / 1000.0),
                 start_ms / 1000.0,
                 end_ms / 1000.0,
             )
+            # The same antenna; `on_air` levels already carry its gain.
+            interference_mw += jam_mw * 10.0 ** (listener.antenna_gain_db / 10.0)
         drowned = (
             interference_mw > 0.0
             and heard_dbm - 10.0 * math.log10(interference_mw) < link.medium.capture_db
@@ -1472,15 +1505,19 @@ class Simulation:
         for listener in self._listeners.get(link.name or "", ()):
             if sender is not None and listener.tap.at == sender:
                 continue
-            sample = listener.sample(link.channel, tx_pos, t_s)
+            gain_db = listener.antenna_gain_db
+            if sender is not None:
+                gain_db += sender.tx_gain_db
+            sample = listener.sample(self._gained(link, gain_db), tx_pos, t_s)
             self.env.process(
                 self._overhear_proc(listener, link, cut_off, sample, frame, airtime_ms)
             )
+        channel = self._gained(link, sender.tx_gain_db if sender else 0.0)
         for dst in receivers:
             dst_state = self._states[dst]
             if not dst_state.up:
                 continue
-            sample = link.channel.evaluate(
+            sample = channel.evaluate(
                 tx_pos, dst_state.node.mobility.position(t_s), t_s, rng
             )
             rssi = sample.metrics.rssi_dbm

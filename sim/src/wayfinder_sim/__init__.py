@@ -42,6 +42,7 @@ if TYPE_CHECKING:
         RadioModel,
         TerrainMasked,
         knife_edge_loss_db,
+        with_gain,
     )
     from .connectivity import (
         ConnectivityStats,
@@ -155,6 +156,7 @@ __all__ = [
     "terrain_scene",
     "track_scene",
     "valley_sites",
+    "with_gain",
     "write_html",
     "write_red_team_report",
     "write_sweep_report",
@@ -173,6 +175,7 @@ _EXPORTS = {
     "RadioModel": "channel",
     "TerrainMasked": "channel",
     "knife_edge_loss_db": "channel",
+    "with_gain": "channel",
     "ConnectivityStats": "connectivity",
     "Outage": "connectivity",
     "connectivity_stats": "connectivity",

@@ -146,6 +146,18 @@ def test_extra_power_gets_through_a_jammer(medium):
     assert heard == {0.0: False, 40.0: True}
 
 
+@pytest.mark.parametrize("medium", _CONTENDED)
+def test_a_senders_power_gets_through_to_a_jammed_tap(medium):
+    sim = _pair(medium=medium)
+    # At the tap the jammer is 10 dB over an unboosted sender 500 m away.
+    sim.add_jammer(Jammer("j", _at(500.0), power_dbm=-30.0))
+    tap = sim.wiretap("a-b", at=_eve(500.0, "ear"))
+    _flood(sim, _eve(1000.0, "mal", extra_tx_power_db=40.0), _marker)
+    sim.run(until_s=3.0)
+
+    assert tap.containing(b"marker")
+
+
 def _sample(channel, distance_m: float):
     return channel.evaluate(
         Vec3(0.0, 0.0, 50.0), Vec3(distance_m, 0.0, 50.0), 0.0, Random(0)
@@ -179,11 +191,25 @@ def test_gain_on_a_channel_without_a_signal_level_is_refused():
         with_gain(PerfectWire(), 3.0)
 
 
-def test_a_gainy_tap_on_a_wire_is_refused():
-    sim = _pair(channel=PerfectWire())
+class _Opaque:
+    """A radio model `with_gain` knows nothing about."""
 
-    with pytest.raises(ValueError, match="PerfectWire"):
-        sim.wiretap("a-b", at=_eve(0.0, antenna_gain_db=3.0))
+    def evaluate(self, tx, rx, t_s, rng):
+        return _RADIO.evaluate(tx, rx, t_s, rng)
+
+
+@pytest.mark.parametrize("use", ["tap", "inject"])
+def test_a_gain_the_link_cannot_take_is_refused_up_front(use):
+    sim = _pair(channel=_Opaque())
+    eve = _eve(0.0, antenna_gain_db=3.0)
+
+    with pytest.raises(ValueError, match="_Opaque"):
+        if use == "tap":
+            sim.wiretap("a-b", at=eve)
+        else:
+            sim.inject(eve, _marker(), link="a-b")
+    # Refused before it took the name.
+    sim.wiretap("a-b", at=_eve(0.0))
 
 
 @pytest.mark.parametrize("field", ["extra_tx_power_db", "antenna_gain_db"])

@@ -23,6 +23,7 @@ a finding is a forged frame the mesh accepts, which is `forge` plus
 from __future__ import annotations
 
 import dataclasses
+import math
 
 import wayfinder_py as wf
 
@@ -38,12 +39,30 @@ class Adversary:
     Its radio is the link's own channel model evaluated between it and the
     other end, so range, terrain and the horizon apply to it as to a mesh
     member, whether it is listening (`Simulation.wiretap(at=...)`) or
-    transmitting (`inject`, `flood`). That also gives it the members' radio: a
-    high-gain antenna or a stronger transmitter is not modelled.
+    transmitting (`inject`, `flood`). By default that is the members' radio;
+    `extra_tx_power_db` and `antenna_gain_db` improve (or, negative, weaken)
+    it, through `channel.with_gain`, which says which channels can take one.
     """
 
     name: str
     mobility: Mobility
+    extra_tx_power_db: float = 0.0
+    """Transmit power above a member's. Does nothing for listening."""
+    antenna_gain_db: float = 0.0
+    """Antenna gain above a member's, applied to what it sends and to all it
+    receives. The antenna is isotropic: jammers and other transmitters are
+    amplified as much as the signal wanted, so gain extends how far it hears
+    over noise but never improves signal against interference."""
+
+    def __post_init__(self) -> None:
+        for field in ("extra_tx_power_db", "antenna_gain_db"):
+            if not math.isfinite(getattr(self, field)):
+                raise ValueError(f"adversary {self.name!r}: {field} must be finite")
+
+    @property
+    def tx_gain_db(self) -> float:
+        """What its transmissions arrive with beyond a member's."""
+        return self.extra_tx_power_db + self.antenna_gain_db
 
 
 @dataclasses.dataclass(frozen=True)
