@@ -513,9 +513,19 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
     /// eliding the copy, so the devShell's gate passed while CI's failed.
     ///
     /// Here the driver is written into `slot` first and configured through
-    /// the reference [`Option::insert`] returns, so no step can need a second
-    /// copy of the router. Whatever a router method does, it does to the
-    /// driver where it will live.
+    /// the reference [`Option::insert`] returns, so configuration happens in
+    /// place: no router method runs between building the router and moving
+    /// it, and so none can force a copy. Whatever a router method does, it
+    /// does to the driver where it will live.
+    ///
+    /// What is *not* guaranteed is the move itself. `slot.insert(Self { .. })`
+    /// still builds a by-value `Self` and moves it into the `Option`, and
+    /// whether that temporary is the slot remains LLVM's choice, just as it
+    /// was above. With nothing left between construction and the move it is
+    /// elided on stable 1.96.1 and on nightly, but that is a measurement, not
+    /// a property of the types. `just stack-budget` is what guards it: a frame
+    /// regression in this function is that move un-elided, and the gate is
+    /// the thing that will say so.
     ///
     /// `#[inline(never)]` is load-bearing on a board, not a codegen hint. A
     /// board builds its driver inside its `async` main. Inlined, the value
