@@ -5,8 +5,8 @@
 //! yet still reacts no faster than one interval when it changes.  A Trickle
 //! timer instead **doubles** its interval from `i_min` toward `i_max` for as
 //! long as nothing changes, and is **reset to `i_min`** the instant the engine
-//! detects an inconsistency (a new originator, a changed next hop, a lost
-//! route, a membership change).  The result is near-silence in steady state and
+//! detects an inconsistency: a new originator, a lost route, or a change to
+//! this node's own multicast groups.  The result is near-silence in steady state and
 //! fast reconvergence on change.
 //!
 //! Unlike the redundancy-suppression half of RFC 6206 (the `k`/consistency

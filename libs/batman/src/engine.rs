@@ -169,16 +169,22 @@ impl<
     ///
     /// **Clears** both when no path is selectable, so a cached next hop never
     /// outlives the path or proof behind it.
-    fn refresh_selection(&mut self, now: core::time::Duration, orig: Mac) {
+    ///
+    /// Returns whether that clearing took a route away: there was a next hop,
+    /// and now there is none.
+    fn refresh_selection(&mut self, now: core::time::Duration, orig: Mac) -> bool {
         let selected = self
             .originator_table
             .get(&orig)
             .and_then(|record| self.select_path(now, record))
             .map(|p| (p.neighbor_ident, p.last_tq));
-        if let Some(record) = self.originator_table.get_mut(&orig) {
-            record.best_next_hop = selected.map(|(hop, _)| hop);
-            record.max_tq = selected.map_or(0, |(_, tq)| tq);
-        }
+        let Some(record) = self.originator_table.get_mut(&orig) else {
+            return false;
+        };
+        let lost = record.best_next_hop.is_some() && selected.is_none();
+        record.best_next_hop = selected.map(|(hop, _)| hop);
+        record.max_tq = selected.map_or(0, |(_, tq)| tq);
+        lost
     }
 
     /// The best next hop toward `destination` as of `now`, **ignoring the proof
@@ -253,12 +259,17 @@ impl<
     /// its proof, and when a missed keep-alive resumes: waiting for the next
     /// OGM would leave the management API reporting a route that forwarding
     /// has already left.
-    fn recompute_all_best(&mut self, now: core::time::Duration) {
+    ///
+    /// Returns whether any record lost its route; only
+    /// [`purge_stale`](Self::purge_stale) acts on that.
+    fn recompute_all_best(&mut self, now: core::time::Duration) -> bool {
         let originators: heapless::Vec<Mac, MAX_ORIGINATORS> =
             self.originator_table.keys().copied().collect();
+        let mut lost = false;
         for orig in originators {
-            self.refresh_selection(now, orig);
+            lost |= self.refresh_selection(now, orig);
         }
+        lost
     }
 
     /// Whether `neighbor`'s proof is current as of `now`.
@@ -617,24 +628,25 @@ impl<
     /// `best_next_hop` / `max_tq` recomputed from what remains, and any
     /// originator left with no live path is evicted entirely.  Runs off the hot
     /// path, on the periodic-broadcast tick, to reclaim table slots and keep the
-    /// cached best hop honest after a neighbor disappears.  Latches
-    /// [`topology_changed`](BatmanEngine::topology_changed) if it dropped
-    /// anything, so the Trickle timers reset and the node re-announces promptly.
+    /// cached best hop honest after a neighbor disappears.
+    ///
+    /// Latches [`topology_changed`](BatmanEngine::topology_changed), so the
+    /// Trickle timers reset and the node re-announces promptly, only when a
+    /// route was lost: an originator record was evicted, or one that had a next
+    /// hop has none left. Pruning an alternate, or the selected path when
+    /// another takes over, changes nothing this node advertises (design 33).
     ///
     /// [`MAX_MISSED_OGMS`]: crate::MAX_MISSED_OGMS
     pub fn purge_stale(&mut self, now: core::time::Duration) {
         let seed_ms = self.seed_interval_ms();
         let before = self.originator_table.len();
 
-        let mut pruned_path = false;
         for record in self.originator_table.values_mut() {
-            let paths_before = record.paths.len();
             record
                 .paths
                 .retain(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms));
-            pruned_path |= record.paths.len() != paths_before;
         }
-        self.recompute_all_best(now);
+        let lost_next_hop = self.recompute_all_best(now);
 
         // An originator reachable on no live path is gone; drop the record.
         self.originator_table.retain(|_, r| !r.paths.is_empty());
@@ -646,7 +658,7 @@ impl<
         let budget_ms = seed_ms.saturating_mul(crate::MAX_MISSED_OGMS);
         self.retain_evicted(|e| now_ms.elapsed_since(e.evicted_at) <= budget_ms);
 
-        if self.originator_table.len() != before || pruned_path {
+        if self.originator_table.len() != before || lost_next_hop {
             self.topology_changed = true;
         }
 
