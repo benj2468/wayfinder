@@ -164,3 +164,17 @@ def test_jam_is_validated():
     sim.jam(eve, power_dbm=10.0, start_s=10.0, duration_s=1.0)  # back to back
     with pytest.raises(ValueError, match="already in use"):
         sim.jam(Adversary("eve", _at(0.0)), power_dbm=10.0, start_s=20.0)
+
+
+def test_a_frame_sent_while_jamming_brings_the_jammer_off_sooner():
+    sim = _quiet_pair()
+    tx_mw = 200.0
+    frame_mj = _AIRTIME_S * tx_mw
+    eve = Adversary("eve", _at(50.0), tx_mw=tx_mw, energy_budget_mj=frame_mj + 100.0)
+    sim.jam(eve, power_dbm=0.0, start_s=30.0)
+    sim.inject(eve, _FRAME, link="a-b", at_s=30.2)
+    sim.run(until_s=35.0)
+
+    stats = sim.adversary_stats(eve)
+    assert stats.tx_frames == 1
+    assert stats.jam_s == pytest.approx(100.0 / tx_mw)
