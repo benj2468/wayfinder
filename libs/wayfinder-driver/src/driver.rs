@@ -908,6 +908,12 @@ impl<
         f(&mut self.shared.write().await.router)
     }
 
+    /// Keep the revocation list in the file at `path`.
+    pub fn set_revocation_store(&mut self, path: std::path::PathBuf) -> anyhow::Result<()> {
+        let _ = path;
+        Ok(())
+    }
+
     /// A handle the management transport serves its *reads* through, so they
     /// run on the connection's own task rather than on this loop.
     ///
@@ -4183,5 +4189,183 @@ mod tests {
             })
             .await;
         assert_eq!(held, vec![revoked.node_mac]);
+    }
+
+    /// A fresh path for one test revocation store, removed beforehand.
+    fn revocation_path(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "wayfinder-driver-revocations-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("state.json.revocations")
+    }
+
+    const REVOCATION_NOW: u64 = 1_700_000_000;
+
+    /// A record, signed by the mesh these tests enrol in, revoking `02:..:n`.
+    fn signed_revocation(n: u8) -> wayfinder::wayfinder_auth::RevocationRecord {
+        let mut ca = CertAuthority::new(&[9u8; 32], 0xABCD, 10_000, None, true);
+        ca.set_now_unix(REVOCATION_NOW);
+        ca.revoke(&[0x02, 0, 0, 0, 0, n]).unwrap()
+    }
+
+    /// A member of that mesh, as a restarted process would be before it has
+    /// handled any frame.
+    async fn revocation_member() -> Driver<NeverIo> {
+        use wayfinder_server::MeshAuthority;
+
+        let seed = [3u8; 32];
+        let kp = Keypair::from_seed(&seed);
+        let mac_addr = kp.derived_mac();
+        let mut ca = CertAuthority::new(&[9u8; 32], 0xABCD, 10_000, None, true);
+        ca.set_now_unix(REVOCATION_NOW);
+        let cert = match ca
+            .submit_csr(
+                zerocopy::IntoBytes::as_bytes(&mac_addr),
+                &kp.ed_pubkey(),
+                &kp.x_pubkey(),
+                "",
+            )
+            .unwrap()
+        {
+            wayfinder_protos::service::CsrOutcome::Issued(issued) => issued.cert,
+            other => panic!("expected the CSR to be issued outright, got {other:?}"),
+        };
+        let anchor =
+            wayfinder::wayfinder_auth::TrustAnchor::from_bytes(&ca.trust_anchor_bytes()).unwrap();
+        let (_query_tx, query_rx) = tokio::sync::mpsc::channel(1);
+        let mut driver: Driver<NeverIo> = Driver::new(
+            mac_addr,
+            NeverIo,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            query_rx,
+        );
+        driver.set_epoch_unix(Duration::from_secs(REVOCATION_NOW));
+        driver
+            .with_router_mut(|r| {
+                r.set_auth(wayfinder::auth::OgmAuth::new(
+                    kp,
+                    wayfinder::wayfinder_auth::MembershipCert::from_bytes(&cert).unwrap(),
+                    anchor,
+                ));
+                r.set_auth_time(
+                    Duration::ZERO,
+                    wayfinder::wayfinder_auth::Clocked::At(REVOCATION_NOW),
+                );
+            })
+            .await;
+        driver
+    }
+
+    async fn held_revocations(driver: &Driver<NeverIo>) -> Vec<[u8; 6]> {
+        driver
+            .with_router(|r| {
+                r.auth()
+                    .map(|a| a.revocations().map(|r| r.node_mac).collect::<Vec<_>>())
+                    .unwrap_or_default()
+            })
+            .await
+    }
+
+    /// Design 03 §3.1: a revocation a host heard is enforced again after a
+    /// restart, with nobody re-flooding it.
+    #[tokio::test]
+    async fn a_revocation_survives_a_driver_restart() {
+        let path = revocation_path("restart");
+        let record = signed_revocation(7);
+
+        let mut driver = revocation_member().await;
+        driver.set_revocation_store(path.clone()).unwrap();
+        assert_eq!(driver.reflood_revocations(&[record]).await, 1);
+        driver.process_pending().await.unwrap();
+        drop(driver);
+
+        let mut restarted = revocation_member().await;
+        restarted.set_revocation_store(path).unwrap();
+        assert!(held_revocations(&restarted).await.is_empty());
+        restarted.process_pending().await.unwrap();
+        assert_eq!(held_revocations(&restarted).await, vec![record.node_mac]);
+    }
+
+    /// A record flooded in by the authority is on disk by the end of the loop
+    /// iteration that ingested it, not at the next one: a quiet node may sleep
+    /// for minutes between them.
+    #[tokio::test]
+    async fn run_once_saves_the_revocation_it_ingested() {
+        let path = revocation_path("run-once");
+        let record = signed_revocation(7);
+
+        let mut driver = revocation_member().await;
+        driver.set_revocation_store(path.clone()).unwrap();
+        let (commands_tx, commands) = tokio::sync::mpsc::channel(1);
+        let ports = driver.attach_authority(commands_tx, commands);
+        let (ack, acked) = tokio::sync::oneshot::channel();
+        ports.revocations.send((record, ack)).await.unwrap();
+
+        driver
+            .run_once(driver.elapsed(), false, false, true, false)
+            .await
+            .unwrap();
+
+        assert_eq!(acked.await.unwrap(), Ok(()));
+        let stored = std::fs::read(&path).expect("the list was written");
+        let records = wayfinder::wayfinder_auth::decode_revocation_log(&stored).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].node_mac, record.node_mac);
+    }
+
+    /// A save that fails is said out loud and retried, and the record stays
+    /// enforced meanwhile. The alarm goes once the list is on disk.
+    #[test]
+    fn a_failed_revocation_save_raises_an_alarm_until_one_succeeds() {
+        let path = revocation_path("save-failure");
+        let missing = path.parent().unwrap().join("missing");
+        let path = missing.join("state.json.revocations");
+        let record = signed_revocation(7);
+        let board = std::sync::Arc::new(wayfinder_alarm::SharedBoard::new());
+        let alarmed = || {
+            board
+                .snapshot()
+                .alarms
+                .iter()
+                .any(|a| a.kind == wayfinder_alarm::AlarmKind::RevocationNotDurable)
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        wayfinder_alarm::with_board(&board, || {
+            runtime.block_on(async {
+                let mut driver = revocation_member().await;
+                // The directory does not exist, so reading finds nothing and
+                // every write fails.
+                driver.set_revocation_store(path.clone()).unwrap();
+                driver.reflood_revocations(&[record]).await;
+                driver.process_pending().await.unwrap();
+                assert!(alarmed(), "the failed save is reported");
+                assert_eq!(held_revocations(&driver).await, vec![record.node_mac]);
+
+                std::fs::create_dir_all(&missing).unwrap();
+                driver.process_pending().await.unwrap();
+                assert!(path.exists(), "a later iteration retried");
+                assert!(!alarmed(), "the list is durable now");
+            });
+        });
+    }
+
+    /// Fail closed: a host that cannot read its list does not run as though it
+    /// had none.
+    #[tokio::test]
+    async fn a_corrupt_revocation_store_is_refused() {
+        let path = revocation_path("corrupt");
+        std::fs::write(&path, [0xff, 0, 0]).unwrap();
+        let mut driver = revocation_member().await;
+        assert!(driver.set_revocation_store(path).is_err());
     }
 }
