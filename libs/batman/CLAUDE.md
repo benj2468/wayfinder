@@ -78,7 +78,12 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
 **OGM processing** (`handle_rx`, `BatmanPacketType::Ogm` arm in `src/engine.rs`):
 
 1. Drops own OGMs (loop prevention).
-2. Creates or updates the originator record.
+2. Creates or updates the originator record. The path the copy arrived on is
+   learned even when its seqno is behind the originator's high-water, as long
+   as it is newer than what that neighbor's own path holds (#164): an
+   originator's interfaces share one counter, so a later number heard directly
+   can overtake a relayed earlier one every round. Re-flooding and membership
+   freshness still follow the high-water.
 3. Computes path quality (TQ −= 10 per hop).
 4. Selects the best path (highest TQ). One selection, with no hysteresis,
    serves both forwarding (`next_hop`) and the reported `best_next_hop`/
