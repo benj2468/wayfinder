@@ -707,7 +707,8 @@ pub struct OriginatorRecord {
     /// [`paths`](Self::paths) until its next hop answers a challenge. Modelled
     /// as an `Option` rather than defaulting to the first sender precisely so
     /// that state cannot be skipped: an attacker's spoofed OGM would otherwise
-    /// install itself here before any gate ran.
+    /// install itself here before any gate ran. An open mesh has the same
+    /// state until a path's neighbor shows it hears this node (design 30).
     pub best_next_hop: Option<Mac>,
     /// Transmission quality (0..=255) of the *currently selected* path — the
     /// highest among **selectable** paths, not among all known ones; the metric

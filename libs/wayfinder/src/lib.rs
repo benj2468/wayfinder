@@ -3071,6 +3071,9 @@ impl<
     /// whatever egress the (attacker-poisonable) link-quality table picks —
     /// exactly the interception the next-hop proof gate exists to close. See
     /// `docs/design/implemented/09-mesh-auth-gaps.md` §4.
+    ///
+    /// An open mesh has the second state too, while no path's neighbor has
+    /// shown it hears this node (design 30).
     fn resolve_next_hop(&self, now: core::time::Duration, dest: Mac) -> Option<Mac> {
         if let Some(hop) = self.batman.next_hop(now, dest) {
             return Some(hop);

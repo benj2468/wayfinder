@@ -1,7 +1,8 @@
 # 30: An open mesh only routes over links it has seen work both ways
 
-**Status:** Proposed. For #136. Builds on design 29
-(`implemented/29-relay-advertises-its-own-path.md`) and cannot ship without it.
+**Status:** Implemented, fixes #136. Builds on design 29
+(`29-relay-advertises-its-own-path.md`). §9 holds what the implementation
+measured.
 
 **Scope:** `libs/batman` (selection, relay rule, one new packet type),
 `libs/wayfinder` (interface bookkeeping, gates, egress choice, an accessor),
@@ -282,3 +283,17 @@ implementation PR.
 Files: `libs/batman/src/engine.rs` (`handle_ogm`, `select_path`,
 `on_interface_emitted`), `libs/batman/src/wire.rs`, `libs/wayfinder/src/lib.rs`
 (ingress gates, `link_may_tx`, egress choice), `libs/wayfinder-shark`.
+
+## 9. As built
+
+- **§4 acceptance bar.** Two open-mesh `wayfinder-tick-driver` nodes, each
+  direction losing 50% independently, 10 ms steps, one unicast a second from
+  120 s to 1120 s, 40 seeds, instant delivery. Mean delivery 0.4822 against
+  `main`'s 0.4987 at `3ff3a473`: a ratio of 0.967, above the 0.95 bar. The
+  worst seed fell from 0.464 to 0.341.
+- **Footprint.** `size_of::<CentralRouter>` on the host target: `default`
+  75,848 to 82,712 B (+6,864), `host` 1,768,136 to 1,965,464 B (+197,328), the
+  16-originator test profile +576 B. `just stack-budget-wl55jc` passes.
+- The masks of §4 are `u16`, so an engine has at most 16 interfaces.
+- Turning `tx_ogm` on clears the cached next hop that rested on an exempt mark;
+  the next OGM or sweep picks any replacement.

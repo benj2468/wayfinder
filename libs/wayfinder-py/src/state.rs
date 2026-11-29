@@ -140,6 +140,8 @@ impl PyOriginatorRecord {
             // Re-flood dedup bookkeeping, not routing state a sim inspects.
             resync_watch: _,
             paths,
+            // Echo dedup bookkeeping (design 30), the same.
+            last_echoed: _,
         } = record;
         Self {
             originator: PyMac(*neighbor_ident),

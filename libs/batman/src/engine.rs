@@ -1152,8 +1152,18 @@ impl<
         if let Some(timer) = self.ogm_timers.get_mut(idx) {
             timer.on_emit(now);
         }
+        // A number leaving the window can unverify a cached next hop. Only
+        // those records are re-selected: this runs on every emission.
         if self.symmetry.emitted(idx, self.sequence_number) && !self.require_proof {
-            self.recompute_all_best(now);
+            let lapsed: heapless::Vec<Mac, MAX_ORIGINATORS> = self
+                .originator_table
+                .iter()
+                .filter(|(_, r)| r.best_next_hop.is_some_and(|hop| !self.hears_us(hop)))
+                .map(|(orig, _)| *orig)
+                .collect();
+            for orig in lapsed {
+                self.refresh_selection(now, orig);
+            }
         }
     }
 
