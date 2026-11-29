@@ -1,9 +1,10 @@
 # Design: Revocation durability — local persistence + peer catch-up + CA-pull reconciliation
 
-**Status:** Proposed. Grew out of issue #5's still-open "revocation
-re-propagation" question, generalized beyond CA restart to any node restart.
-§3.1 (local persistence, issue #105) was rewritten against the shipped code and
-can be accepted and built on its own; §3.2–§3.7 are unchanged.
+**Status:** §3.1 Accepted (Ben, 2026-11-29); §3.2–§3.7 Proposed.
+
+Grew out of issue #5's still-open "revocation re-propagation" question,
+generalized beyond CA restart to any node restart. §3.1 (local persistence,
+issue #105) was rewritten against the shipped code and is built on its own.
 
 **Scope:** `libs/wayfinder-auth` (`RevocationRecord`, the revocation log's byte
 layout), `libs/wayfinder-driver-core`, the drivers and the boards (§3.1),
@@ -197,8 +198,14 @@ The router keeps owning the list and gains no I/O:
   needed" flag (like `trickle_reset_hint`), so a shell cannot miss such an
   install.
 
-One synchronous `RevocationLog<S, B>` in `wayfinder-driver-core` wraps a
-`Persisted` list, so every shell shares the rules. `B` is a caller-supplied
+One `RevocationLog<S, B>` in `wayfinder-driver-core` wraps a `Persisted` list,
+so every shell shares the rules. It does no scheduling of its own: `prepare`
+does everything that needs the router and encodes the list, the returned write
+makes the one blocking store call wherever the shell can afford to block, and
+`complete` records how it came out. `sync` is the three in a row, for a shell
+that writes on its loop. The store travels with the write, so at most one is
+ever outstanding, and a list counts as saved only on completion. `B` is a
+caller-supplied
 buffer holding the encoded blob, so the core needs no allocator and each node
 sizes it for its profile. The `Persisted` value is what
 is **on the medium**: a failed save rolls it back, and the difference from the
@@ -260,7 +267,20 @@ budget is empty loses the newest changes.
 2. Router: change counter, restore and the "restore needed" flag. The
    carry-over in `set_auth` already shipped (#134).
 3. `RevocationLog` (with its save budget).
-4. The host driver and the `RevocationNotDurable` alarm.
+4. The host driver and the `RevocationNotDurable` alarm. Shipped:
+   `wayfinder-tap` keeps the list beside `runtime_state_path`, and the driver
+   syncs it ahead of each frame and again after each loop iteration. The write
+   and its fsync run on tokio's blocking pool with the router lock released,
+   so a slow disk stalls neither routing nor management reads (Ben,
+   2026-11-29). What that costs:
+   - A record is enforced before it is durable. A power cut in that window
+     loses it.
+   - A newer list waits for the outstanding write, and so does an offer that
+     falls due during it (a re-admission right after a self-revocation).
+   - After a failed write the driver waits for the loop's next wake before
+     retrying, so the failure's own completion does not spend the budget.
+   - `wayfinder-tap` waits for the outstanding write, and saves what is still
+     owed if the budget allows, before it exits.
 5. Boards.
 
 ### 3.2 Addressing the CA

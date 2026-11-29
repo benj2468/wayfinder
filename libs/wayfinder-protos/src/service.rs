@@ -876,6 +876,9 @@ pub enum AlarmKindData {
     /// A renewed membership certificate could not be made durable, so this node
     /// will come back to the previous one after a reset.
     CertNotDurable,
+    /// The revocation list could not be made durable, so a restart would
+    /// forget the unsaved records.
+    RevocationNotDurable,
 }
 
 /// Who or what an alarm is about.
@@ -1787,6 +1790,7 @@ fn proto_alarm_kind(kind: AlarmKindData) -> AlarmKind {
         AlarmKindData::CertExpiring => AlarmKind::CertExpiring,
         AlarmKindData::CertifiedAddressMismatch => AlarmKind::CertifiedAddressMismatch,
         AlarmKindData::CertNotDurable => AlarmKind::CertNotDurable,
+        AlarmKindData::RevocationNotDurable => AlarmKind::RevocationNotDurable,
     }
 }
 
