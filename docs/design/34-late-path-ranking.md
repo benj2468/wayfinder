@@ -23,7 +23,7 @@ TQ with each OGM. Two things follow:
 
 On the field grid of `failover.py` only 0.39 of the packets sent in the 10 s
 after the relay dies arrive, and 198 of 299 seeds show a node going back to
-the dead relay (§4).
+the dead relay (§4's *today* row on the clean radio).
 
 `sim/tests/test_failover.py::test_the_flap_back_to_a_dead_relay_stays_small`
 pins this as a known defect.
@@ -52,8 +52,14 @@ is **late** when both hold:
 1. **It is overdue on its own schedule.** `now - p.last_heard` is more than
    one and a half times `p.interval_estimate_ms`, or one and a half times the
    seed interval while the estimate is still zero.
-2. **It is behind.** Let `r` be the eligible path heard most recently.
-   `r.last_seqno.wrapping_sub(p.last_seqno) as i32 > 0`.
+2. **It is behind.** Some other eligible path `q` holds a newer number:
+   `q.last_seqno.wrapping_sub(p.last_seqno) as i32 > 0`.
+
+"Behind" asks for any newer number, not for the number of the path heard most
+recently, because arrival order and seqno order can disagree. A slow path that
+lags by more than an interval (§5), or a copy learned from behind the
+high-water (#176), can be heard last while carrying `N`, after a faster path
+has delivered `N+1`. A dead path frozen at `N` must still count as behind then.
 
 Selection then takes the maximum of this key over the eligible paths, a tie
 still going to the later path:
@@ -81,7 +87,8 @@ It is a crate constant, not configuration.
 ## 4. Measurements
 
 A prototype is on `agent/routing/frozen-tq-prototype` (not for merge), with the
-harness in `prototype/late_paths.py`, whose header says how to run it.
+harness in `prototype/late_paths.py`, whose header says how to run it. Mode
+506 is the design; 505 and 508 are it at 1.25× and 2×.
 
 The scenario is `failover.py`'s 3x4 grid with a 10 Hz team→HQ stream. The
 relay carrying it is killed at 60 s and never recovers. About 300 seeds per
@@ -106,11 +113,22 @@ channel model's default, with loss on every diagonal hop.
 | radio | rule | before | steady churn | first 10 s | 30 s | reroute | went back |
 |---|---|---|---|---|---|---|---|
 | clean | today | 0.998 | 42.6 | 0.390 | 0.791 | 7.6 s | 373 |
-| clean | design | 0.998 | 43.8 | 0.838 | 0.943 | 1.6 s | 0 |
+| clean | **design** (1.5×) | 0.998 | 43.8 | 0.838 | 0.943 | 1.6 s | 0 |
+| clean | design at 1.25× | 0.998 | 48.4 | 0.859 | 0.950 | 1.2 s | 0 |
+| clean | design at 2× | 0.998 | 42.5 | 0.788 | 0.925 | 2.3 s | 82 |
 | lossy | today | 0.791 | 55.3 | 0.278 | 0.590 | 15.6 s | 510 |
-| lossy | design | 0.795 | 64.3 | 0.630 | 0.738 | 7.6 s | 20 |
+| lossy | **design** (1.5×) | 0.795 | 64.3 | 0.630 | 0.738 | 7.6 s | 20 |
+| lossy | design at 1.25× | 0.797 | 69.2 | 0.659 | 0.747 | 8.1 s | 15 |
+| lossy | design at 2× | 0.795 | 58.1 | 0.578 | 0.722 | 9.9 s | 84 |
+
+Reading "behind" against the most recently heard path instead (mode 406) gives
+the same figures as the design in both 1.5× rows. The grid does not produce the
+out-of-order case, so §10's test 8 is what separates the two.
 
 ### Against the alternatives, on `20b28b01` (before #165)
+
+Here the design's "behind" is read against the most recently heard path (mode
+406).
 
 | radio | rule | steady churn | first 10 s | 30 s | reroute | went back |
 |---|---|---|---|---|---|---|
@@ -120,17 +138,14 @@ channel model's default, with loss on every diagonal hop.
 | clean | overdue 2.5×, alone | 44.5 | 0.743 | 0.910 | 3.1 s | 78 |
 | clean | overdue 1.5×, alone | 44.8 | 0.844 | 0.944 | 1.6 s | 0 |
 | clean | **design** (1.5×) | 44.8 | 0.844 | 0.944 | 1.6 s | 0 |
-| clean | design at 1.25× | 50.5 | 0.866 | 0.952 | 1.2 s | 0 |
-| clean | design at 2× | 44.6 | 0.794 | 0.928 | 2.3 s | 76 |
 | lossy | today | 57.2 | 0.285 | 0.591 | 16.0 s | 487 |
 | lossy | seqno lag > 1 | 61.3 | 0.648 | 0.745 | 7.6 s | 0 |
 | lossy | overdue 1.5×, alone | 65.8 | 0.648 | 0.744 | 7.9 s | 15 |
 | lossy | **design** (1.5×) | 65.6 | 0.650 | 0.745 | 8.2 s | 14 |
-| lossy | design at 1.25× | 70.7 | 0.675 | 0.755 | 6.8 s | 7 |
-| lossy | design at 2× | 60.7 | 0.596 | 0.728 | 9.3 s | 85 |
 
-With a slower OGM schedule (400 ms to 4 s, clean radio) the design takes the
-first 10 s from 0.312 to 0.866, and reroute from 7.8 s to 1.7 s.
+With a slower OGM schedule (400 ms to 4 s, clean radio, current `main`) the
+design takes the first 10 s from 0.302 to 0.858, and reroute from 7.8 s to
+1.7 s.
 
 Delivery before the failure does not drop in any row. The price is more
 next-hop changes on a lossy mesh (+16% on current `main`): a path that has
@@ -139,8 +154,8 @@ cost airtime.
 
 ## 5. Correctness and edge cases
 
-- **One path.** Nothing is more recent than it, so it is never behind, and a
-  ranking of one picks it anyway.
+- **One path.** Nothing is newer than it, so it is never behind, and a ranking
+  of one picks it anyway.
 - **Everything quiet** (a Trickle interval doubling, an originator gone).
   Paths that all received the last round hold the same number, so none is
   behind, however long the silence. A path that missed that round is behind,
@@ -154,11 +169,18 @@ cost airtime.
 - **Paths with different cadences** (a LoRa path beside a Wi-Fi one). Each is
   judged by its own interval. A dead slow path is found late later than a
   dead fast one, in proportion.
-- **A restarted originator** counts from a low number. A path still holding
-  the old, higher number does not compare as behind, so it ranks by TQ as it
-  does today. No worse than today, and it ages out as today.
+- **A restarted originator** counts from a low number. A path whose neighbor
+  has delivered nothing since still holds the old, higher number. It does not
+  compare as behind, so it ranks by TQ as it does today, and it ages out as
+  today. A path delivering the new numbers is not late while on schedule. Once
+  it passes 1.5× it looks behind the old one and yields to it, even with the
+  higher TQ, which today it would not. That lasts at most until its next OGM or
+  the old path's age-out. It needs a restart, a path that has stopped, and a
+  missed OGM at once, so it is accepted: ruling it out would need the engine to
+  remember which paths predate the restart.
 - **Wrap.** The comparison is wrapping and signed, as the engine's other
-  per-path comparison is.
+  per-path comparison is. Numbers more than half the space apart have no
+  consistent order, but only an overdue path is ever affected.
 - **A new path** with no interval estimate uses the seed interval, so it is
   not late early.
 - **The cached report.** Lateness depends on time, so `best_next_hop` can lag
@@ -191,8 +213,8 @@ behind. That is again within what forging TQ already achieves.
   paths.
 - No new state: `last_heard`, `last_seqno` and `interval_estimate_ms` are
   already in `NeighborStats`. `CentralRouter`'s size is unchanged.
-- `select_path` gains one pass over at most four paths, to find `r`. The
-  implementation runs `just bench-alloc` and quotes
+- `select_path` compares each overdue path with at most three others (paths are
+  capped at four). The implementation runs `just bench-alloc` and quotes
   `just bench-against main` for the receive and forward benches.
 - No new metric. What an operator needs is the next hop in use, which the
   routing table already reports from this same selection.
@@ -205,8 +227,11 @@ behind. That is again within what forging TQ already achieves.
   At lag 2 or more it gives up much of the gain.
 - **Overdue alone, at 1.5×.** Measures the same. It would demote a path during
   a quiet spell when no other path has anything newer, in favour of one that
-  merely has a longer interval. The second condition costs one comparison and
-  rules that out.
+  merely has a longer interval. The second condition costs a few comparisons
+  and rules that out.
+- **Behind the most recently heard path.** One comparison per path, and it
+  measures the same, but it misses a dead path whenever the last copy to arrive
+  is an old one (§3).
 - **Overdue at 2.5×.** Safe through a doubling by itself, but 78 returns to
   the dead relay remain.
 - **Remove the path sooner** (a smaller `MAX_MISSED_OGMS`). Removal is not
@@ -222,12 +247,13 @@ behind. That is again within what forging TQ already achieves.
 
 ## 9. Decision for Ben
 
-The multiple of the path's interval. **Recommended: 1.5×.**
+The multiple of the path's interval. **Recommended: 1.5×.** Figures are §4's
+first table.
 
 - 1.25× reroutes 0.4 s sooner on the clean radio, and raises steady churn
-  there by 14% over today (24% lossy, against 15% for 1.5×, both before #165).
-- 2× changes steady churn least (+6% lossy), but leaves returns to the dead
-  relay.
+  there by 14% over today (25% lossy, against 3% and 16% for 1.5×).
+- 2× changes steady churn least (none clean, +5% lossy), but leaves returns to
+  the dead relay.
 
 Nothing else is left open.
 
@@ -242,6 +268,11 @@ Tests first, in `libs/batman`'s `engine_tests.rs`:
 5. A keep-alive-missed path ranks below a late one.
 6. It wins selection back when its next OGM arrives.
 7. The cached `best_next_hop` matches `next_hop` after `purge_stale`.
+8. The most recently heard path carries an older number than another eligible
+   path: an overdue path holding that same older number is still late.
+9. Wrap: a path at `u32::MAX` is behind one at `1`, and not the reverse.
+10. A restarted originator: a path holding the old, higher number does not make
+    an on-schedule path late, and is not behind it, so TQ decides.
 
 Then in `sim/tests/test_failover.py` (outside the routing lane, so the PR waits
 for Ben): raise the flap-back bound from 0.8 to 0.9, as its comment asks, and
