@@ -1787,6 +1787,11 @@ impl<
     /// The verdict borrows nothing on purpose. Building the `CertReq` here
     /// would tie `tx_buf` to it, and the accept path needs that buffer for the
     /// engine's reply.
+    ///
+    /// Inlined for the stack, not for speed. Certificate verification runs under
+    /// this call on the deepest part of the receive path, and a frame of its own
+    /// cost the WL55 760 bytes there. Re-measure before removing this.
+    #[inline(always)]
     fn authenticate_inbound(
         &mut self,
         frame: &LinkFrame,
