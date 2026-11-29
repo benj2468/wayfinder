@@ -156,6 +156,8 @@ def test_jam_is_validated():
         sim.jam(eve, power_dbm=10.0, links=("nope",))
     with pytest.raises(ValueError):
         sim.jam(eve, power_dbm=10.0, duration_s=0.0)
+    with pytest.raises(ValueError, match="start_s"):
+        sim.jam(eve, power_dbm=10.0, start_s=-5.0)
     with pytest.raises(ValueError):
         sim.jam(Adversary("pulsed", _at(0.0), duty_cycle=0.5), power_dbm=10.0)
     sim.jam(eve, power_dbm=10.0, start_s=5.0, duration_s=5.0)
