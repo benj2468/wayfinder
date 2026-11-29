@@ -3,11 +3,14 @@
 **Status:** Proposed. For #121. Awaiting Ben's decision on §9 before any code.
 
 **Scope:** `libs/wayfinder/src/auth/` (`proof.rs`, `pairwise.rs`, `mod.rs`): the
-next-hop proof response and per-neighbour delivery counts. Also
+next-hop proof response and a per-neighbour delivery ledger. Also
 `libs/wayfinder-alarm` (one new `AlarmKind`) and `sim/scenarios/red_team.py`.
-The `NextHopResponse` body grows by 4 bytes; its header and every other frame
-are unchanged. **Not touched:** `libs/batman`'s selection, scheduling and
-backoff, the OGM, the directed trailer, and the `LinkT`/`FrameIo` surface.
+Two small out-of-lane edits, each named where it is needed: about ten lines in
+`libs/wayfinder-driver-core`'s `plan_dispatch` (§4.2), and one read-only query
+in `libs/batman` (§4.6). The `NextHopResponse` body grows by 8 bytes; its
+header and every other frame are unchanged. **Not touched:** `libs/batman`'s
+selection, scheduling and backoff, the OGM, the directed trailer, and the
+`LinkT`/`FrameIo` surface.
 
 The number is 36, not 35, so it is not confused with the design 35 of #184,
 which Ben declined.
@@ -67,142 +70,285 @@ out-of-band channel between them. She can hear, drop, delay and re-emit any
 frame verbatim, and classify it by its clear header, its length and its timing.
 She cannot forge or alter a pairwise tag or a signature.
 
-After this change she has two choices. She can carry at least
-`DELIVERY_FLOOR` of the directed frames, which makes her a lossy working
-route. Or she can lose the route, after one blackholed window (§5.3) followed
-by a quarantine that doubles each time she tries again (§4.4). In both cases
-the alarm in §6 is raised, so silence is no longer one of her options.
+After this change she has three choices, each bounded in §4.5. She can carry
+at least `DELIVERY_FLOOR` of the directed frames, which makes her a lossy
+working route. She can blackhole, and lose the route after one window (§5.3)
+followed by a quarantine that doubles each time she tries again. Or she can
+alternate, which holds her to about one blackholed window in every six,
+paid for with eight judged windows carried at the floor. In every case the
+alarm in §6 is raised, so silence is no longer one of her options. A tunnel
+that is the only path anywhere is alarmed but not refused (§4.6), because
+refusing it would deliver nothing either way.
 
 ## 4. Design
 
-### 4.1 Two counts per neighbour
+### 4.1 A delivery ledger, separate from the key cache
 
-These are added to `NeighborKeys` (`auth/mod.rs:546`), so they live and die with
-the cached key:
+The counts live in a table of their own, `OgmAuth::delivery`, and **not** in
+`NeighborKeys`. `verify_ogm` re-caches a neighbour on every verified OGM
+(`auth/ogm.rs:388`), and `cache_neighbor` overwrites a matching entry whole
+(`*slot = keys`, `auth/pairwise.rs:654`) or, with the table full, slot 0
+(`:655-667`). Counts kept in that entry would be reset several times per proof
+window, and a tunnel relaying `hq`'s OGMs would keep the resets going for free.
 
-- `sent: u32`, a wrapping count of directed frames this node tagged for that
-  neighbour. It is bumped in `tag_directed` (`auth/pairwise.rs:116`), which
-  already receives `dst`.
-- `accepted: u32`, a wrapping count of directed frames from that neighbour
-  whose tag verified and whose counter the replay window accepted. It is bumped
-  where `accept_recv_counter_windowed` returns `Accepted`.
+```
+struct DeliveryRow {
+    mac: Mac,
+    ed_pubkey: [u8; 32],   // the identity the counts belong to
+    epoch: u32,            // random, drawn when this row is created
+    sent: u32,             // directed frames committed to this neighbour
+    accepted: u32,         // directed frames from this neighbour we accepted
+    baseline: Option<Baseline>,  // (sent, peer_epoch, peer_accepted) at last judged-or-anchored proof
+    strikes: u8,
+    clean_rounds: u8,      // consecutive judged passes since the last strike change
+    quarantine_until: Option<Millis>,
+    last_used: Millis,     // for eviction
+}
+delivery: HVec<DeliveryRow, MAX_NEIGHBOR_KEYS>
+```
 
-Both count **every** directed sub-type, not only `Unicast`, so the two sides
-agree without classifying anything. The control frames a tunnel would pass
-(one challenge per round, and occasional renewals) are a handful per window.
-Data, when there is any, outnumbers them by orders of magnitude, and with no
-data the sample rule in §4.3 applies.
+One row holds both directions for one peer: what this node sends it (used when
+this node challenges) and what this node accepts from it (reported when this
+node answers). A row is created on first need: a challenge issued, a directed
+frame committed, or a directed frame accepted.
 
-The proof baseline is added beside the counts:
-`baseline: Option<(sent, peer_accepted)>`, the pair recorded at the last proof
-that passed the check. It is `None` until the first proof.
+**When a row resets, and when it does not.**
 
-### 4.2 Wire: the response carries the responder's count
+- **A re-cache of the same identity never touches the row.** The row is keyed
+  on `mac` and checked against `ed_pubkey`. A renewal, a re-flooded OGM, or a
+  `cache_neighbor` slot-0 overwrite and later re-admission leaves the counts,
+  the baseline and the strikes as they were. This includes an
+  agreement-key-only rotation: the pairwise key changes, but the identity is
+  the same, and so are the counts.
+- **A different identity at the same MAC replaces the row.** That is a new
+  peer as far as the counts go, and it can happen only at the release points
+  `cache_neighbor` already documents (expiry, revocation, reboot).
+- **Ledger eviction.** With the ledger full, a new row takes the slot with the
+  oldest `last_used` among rows that have no strikes and no quarantine. Rows
+  with either are never evicted, so a quarantine cannot be shed by churning the
+  table. `last_used` moves on every challenge issued, response answered and
+  frame counted. If every row is protected, no row is created, the proof is
+  refused, and `delivery_ledger_full` is counted. Filling the ledger with
+  protected rows takes `MAX_NEIGHBOR_KEYS` peers that each failed a judged
+  check, and each of those raises an alarm.
+
+The cost is 80 bytes a row: 5 KiB on the host profile (64 rows), 640 B on the
+tiny one (8).
+
+**What a forced reset is worth.** Nothing, by construction. A proof that
+cannot be judged, because the challenger has no baseline or because the
+responder's epoch changed, **earns no credit** (§4.4, step 2). It anchors a new
+baseline and returns `false`. One refused round does not lapse an existing
+proof: that takes `MAX_MISSED_PROOFS` (`libs/batman/src/lib.rs:106`). So an
+attacker who forces a reset every round only makes her own proof lapse, and one
+who forces it now and then still meets a judged window after each reset.
+
+The price for honest nodes is one extra proof round when a neighbour is first
+proven, or after a reset. An unproven neighbour is retried at the backoff floor
+(`challenge_backoff_ms`, `i_min << 0`, `libs/batman/src/engine.rs:575`), so cold
+start is about one `i_min` slower. Test 16 measures it.
+
+### 4.2 What is counted, and where
+
+Only frames under `RequiredProof::Tag` are counted: the pairwise-tagged,
+replay-windowed sub-types (`Unicast`, `Mcast`, `NextHopChallenge`, `CertReq`
+and the rest that `required_proof` maps to `Tag`). Two forms are left out on
+both sides, so the two ends agree:
+
+- `NonceTag` (the proof response itself). On the receiving side it goes through
+  `accept_recv_counter` and `spend_late_counter`, not through `verify_directed`,
+  so a late response is never counted as delivered data.
+- `Fanout` (signed multicast to several next hops). One transmission has
+  several audiences, so there is no single `sent` to bump.
+
+**`accepted`** is bumped in `verify_directed` (`auth/pairwise.rs:226`), on the
+`Accepted` arm only. That function owns `recv_counters`, and the bump goes into
+the `delivery` row, not into `recv_counters`.
+
+**`sent`** is bumped only once a frame is committed to at least one interface.
+`plan_dispatch` tags the frame (`libs/wayfinder-driver-core/src/lib.rs:1453`)
+before it applies the transmit gate and the no-route check (`:1483`, `:1494`,
+`:1509`), so counting in `tag_directed` would count a frame dropped locally,
+for example one routed out a `tx_data`-off link, as sent and lost. The change:
+
+- `tag_directed_into` returns the `RequiredProof` form it applied, next to the
+  length.
+- At the end of `plan_dispatch`, if `targets` is non-empty and the form was
+  `Tag`, it calls `OgmAuth::note_directed_sent(dst)` once.
+
+That is about ten lines in `wayfinder-driver-core`, which is out of lane, and
+the PR lists it. All three shells dispatch through `plan_dispatch`, so they all
+get it. A frame the link itself then drops (a full radio queue, a send error)
+still counts as sent. That loss is real loss toward the neighbour, and the
+floor and test 14 have to absorb it.
+
+### 4.3 Wire: the response carries the responder's epoch and count
 
 `NextHopResponse` (`libs/batman/src/wire.rs:855`) keeps its 2-byte header.
 Today its body is the 16-byte tag. It becomes:
 
 ```
-[ accepted_from_challenger: u32 LE ][ tag: 16 ]
+[ epoch: u32 LE ][ accepted_from_challenger: u32 LE ][ tag: 16 ]
 ```
 
 with
 
 ```
-tag = frame_tag(pairwise_key, 0, resp_context(responder_mac), nonce || accepted_le)
+tag = frame_tag(pairwise_key, 0, resp_context(responder_mac), nonce || epoch_le || accepted_le)
 ```
 
-The count is covered by the same tag as the nonce, so a keyless relay cannot
-raise it. The response grows from 18 to 22 bytes, plus the directed trailer.
-`answer_challenge` reads `accepted` from the challenger's `NeighborKeys` entry,
-which it already looks up through `live_neighbor`.
+Both fields are covered by the same tag as the nonce, so a keyless relay cannot
+alter either. The response grows from 18 to 26 bytes, plus the directed
+trailer. `answer_challenge` reads both from the responder's `delivery` row for
+the challenger, creating it if needed.
 
-`OutstandingChallenge` (`auth/mod.rs:582`) gains `sent_at_issue: u32`: the
+The epoch replaces the earlier wrap heuristic for spotting a responder whose
+count began again. A responder that restarts, or evicts the challenger's row,
+starts a new row with a fresh random epoch. Without it, a restarted count that
+had already climbed past the old baseline would read as a small honest `da` and
+fail a working link.
+
+`OutstandingChallenge` (`auth/mod.rs:582`) gains `sent_at_issue: u32`, the
 challenger's `sent` for that neighbour when the nonce went out.
 
-### 4.3 The check, in `verify_challenge_response`
+### 4.4 The check, in `verify_challenge_response`
 
-It runs after the tag verifies, with `(s0, a0) = baseline` and `a1` the
-reported count:
+It runs after the tag verifies. `(s0, e0, a0) = baseline`, and `(e1, a1)` is
+what the response reports:
 
-1. **No baseline** (first proof of this neighbour, or its key was re-cached):
-   pass, and set `baseline = (sent_at_issue, a1)`.
-2. `ds = sent_at_issue - s0` and `da = a1 - a0`, both wrapping.
-3. **`da > ds + SLACK`**: the peer acknowledges more than was sent, which a
-   restarted responder whose count began again from 0 produces. Pass and
-   re-baseline. An attacker cannot reach this branch, because the count is
-   under the tag. (`SLACK = 8` covers frames tagged before an earlier issue
-   that arrived after that round's answer.)
-4. **`ds < MIN_SAMPLE`** (16): too little was sent to judge. Pass and
-   **keep** the baseline, so that sends accumulate across rounds.
-5. **`da * DELIVERY_DEN >= ds * DELIVERY_NUM`**: pass and re-baseline.
-6. Otherwise **fail**. Return `false`, keep the baseline, raise the alarm, and
-   start the quarantine (§4.4).
+1. **Quarantined:** if `now < quarantine_until`, return `false` and touch
+   nothing else, so nothing below can shorten a quarantine.
+2. **Unjudgeable: no baseline, or `e1 != e0`.** Set
+   `baseline = (sent_at_issue, e1, a1)` and return `false`. No credit, and
+   strikes are not touched. See §4.1 for why this is not a pass.
+3. `ds = sent_at_issue - s0` and `da = a1 - a0`, both wrapping.
+4. **`ds < MIN_SAMPLE`** (16): too little was sent to judge. Pass and **keep**
+   the baseline, so sends accumulate across rounds. Strikes untouched.
+5. **`da * DELIVERY_DEN >= ds * DELIVERY_NUM`**: a judged pass. Re-baseline,
+   clear the alarm, and count it toward forgiveness (§4.5). Frames tagged
+   before one issue can land after that round's answer, so `da` can exceed `ds`
+   by a few. This branch takes that as a pass.
+6. Otherwise, a **judged failure**. Re-baseline at this response, so the failed
+   window is charged once and judging starts afresh. Raise the alarm, add a
+   strike, and start the quarantine (§4.5). Return `false`, unless the
+   neighbour is a sole path (§4.6).
 
 `DELIVERY_FLOOR = DELIVERY_NUM / DELIVERY_DEN = 1/4`. The floor is chosen to
-catch a blackhole, not to grade a link. An honest link that loses three
-quarters of its unicast is not one BATMAN would pick over a neighbour with
-another path. Where that link is the *only* path, the quarantine does cost
-something, and §5.4 measures how much before the floor is fixed.
+catch a blackhole, not to grade a link. Test 14 can lower it, but not raise it.
 
 A failed check does not clear the existing proof. It refuses to renew it, so
-the proof lapses after `MAX_MISSED_PROOFS` intervals
-(`libs/batman/src/lib.rs:106`) as any unanswered proof does. That keeps the
-whole change inside `auth/`. §9.2 offers the faster alternative, which needs
-`libs/batman`.
+the proof lapses after `MAX_MISSED_PROOFS` intervals as any unanswered proof
+does. That keeps the routing engine's behaviour unchanged. §9.2 offers the
+faster alternative.
 
-### 4.4 Quarantine
+### 4.5 Quarantine and forgiveness
 
-After step 6 fails, nothing more is sent to the neighbour, so `ds` stays below
-`MIN_SAMPLE`, step 4 passes, and the wormhole wins the route back. Left alone,
-that loop would blackhole about three intervals in every few.
+After a failure (step 6), nothing more is sent to the neighbour, so a check
+without a quarantine would soon read `ds < MIN_SAMPLE`, pass under step 4, and
+hand the wormhole the route back.
 
-So a failure sets `quarantine_until = now + QUARANTINE_BASE << strikes`, where
-`strikes` counts failures and is capped at `QUARANTINE_MAX_SHIFT`.
-`QUARANTINE_BASE` is 10 seed intervals and the cap is 2^5. Until then,
-`verify_challenge_response` returns `false` for that neighbour before looking at
-the tag. Once the quarantine ends, the baseline resets to `None`. A passing
-check under step 5 clears `strikes`. The challenge backoff in `libs/batman`
-already stops a refused neighbour from being challenged at full rate.
+A failure sets `strikes = min(strikes + 1, 6)` and
+`quarantine_until = now + QUARANTINE_BASE << (strikes - 1)`. `QUARANTINE_BASE`
+is 10 seed intervals, so the quarantine runs 10, 20, 40, … up to 320.
 
-Under a persistent wormhole, the blackholed fraction falls with each strike:
-about 3 intervals out of 13, then 3 of 23, and so on down to 3 of 323. An
-honest neighbour that went through one bad burst loses its proof once, for 10
-intervals. The route uses the honest alternative meanwhile, and the alarm says
-why.
+**Strikes are forgiven slowly, not cleared by one pass.** A clean
+re-proof after one failure is just what an alternating attacker would show, so
+clearing strikes on it would let her serve the shortest quarantine forever.
+Instead, `strikes` drops by one after `FORGIVE_AFTER = 8` consecutive judged
+passes (step 5; steps 2 and 4 do not count), or after
+`QUARANTINE_BASE << 5` (320 seed intervals) with no failure. A failure resets
+`clean_rounds`.
+
+**The bound, stated against the attacker's best strategy.** Let `W` be the
+blackholed stretch of one attempt: the route comes back, one round goes by
+under step 2 or 4, the next round is judged and fails, and the proof lapses
+`MAX_MISSED_PROOFS` intervals after its last renewal. `W` is about 3 to 4 seed
+intervals, and test 12 measures it.
+
+- **Constant blackhole:** strikes climb to the cap. In steady state she gets
+  `W` out of every `W + 320` intervals, about 1%.
+- **Alternating:** to keep the quarantine short she has to carry at least the
+  floor through 8 judged windows for each strike she wants forgiven. Her best
+  cycle is strikes 1 → 0 → 1: 8 judged windows carried at ≥ 1/4, then `W`
+  blackholed, then a 10-interval quarantine. That is about `W` blackholed out
+  of every `18 + W` intervals, about 15%, and in the other 8 she is a working
+  (if poor) route. Letting strikes climb instead only lengthens the
+  quarantine, so this is the worst case.
+- **Grey hole:** carry exactly the floor for ever. She keeps the route at 25%
+  delivery. That is the floor's stated bound, and test 13 records it.
+
+An honest neighbour that went through one bad burst loses its proof once, for
+10 intervals. The route uses the alternative meanwhile, and the alarm says why.
+It is back to zero strikes after 8 judged clean rounds.
+
+### 4.6 A sole path is alarmed, not quarantined
+
+With proof required, an unproven path is not selectable
+(`libs/batman/src/lib.rs:705`). Quarantining a lossy neighbour that is the
+*only* next hop toward some originator therefore cuts off everything behind it
+for 10 to 320 intervals. That is a large cost for an honest bridge, and against
+an attacker it buys nothing: when her tunnel is the only path, refusing it
+moves delivery from about 0 to exactly 0.
+
+**Policy:** if `neighbor` is the only non-stale path, proven or not, toward any
+originator, a judged failure raises the alarm and counts the strike, but still
+returns `true` and sets no quarantine. As soon as an alternative path is heard,
+the next failure is enforced as usual. Counting alternatives whatever their
+proof state keeps the wormhole case enforced: `field` hears `hq` through `r3`
+as well as through the tunnel.
+
+This needs a read the auth module cannot make for itself. It takes a new
+read-only `BatmanEngine::is_sole_path(now, neighbor) -> bool`, about 15 lines
+in `libs/batman` (out of lane, listed in the PR). `CentralRouter` passes the
+answer into `verify_challenge_response` at its one call site
+(`libs/wayfinder/src/lib.rs:1918`). The engine's selection, scheduling and
+backoff stay as they are.
+
+The residual: an attacker who can stop the honest path being *heard* at all
+(by jamming it, say) makes her tunnel the sole path and keeps it. She was
+already denying service by then, and the alarm stays raised.
 
 ## 5. Correctness and edge cases
 
 ### 5.1 What the counts can and cannot be made to say
 
-- `accepted` counts only tag-verified, replay-accepted frames. A replayed or
-  forged data frame does not move it.
-- The reported count is under the response tag, and the response is bound to a
-  fresh nonce. An old response replayed fails the nonce check, as today.
-- `sent` is local, and the attacker cannot move it except by making this node
-  send *more*, which only raises the bar.
+- `accepted` counts only tag-verified, replay-accepted `Tag` frames. A replayed
+  or forged data frame does not move it, and neither does a late proof
+  response.
+- The reported epoch and count are under the response tag, and the response is
+  bound to a fresh nonce. An old response replayed fails the nonce check, as
+  today.
+- `sent` is local and counts only committed frames. The attacker cannot move
+  it except by making this node send *more*, which only raises the bar.
 - Wrapping `u32` arithmetic stays correct as long as fewer than 2^31 frames go
   out between two proofs.
 
-### 5.2 Restarts and re-keying
+### 5.2 Restarts, re-caching and eviction
 
-- **The responder restarts:** its `accepted` starts again from 0, so `da` wraps
-  to a huge value and step 3 re-baselines. The replay re-anchor in #155's path
-  is unaffected, since it runs on the counter and not on these counts.
-- **The challenger restarts:** its table is empty, so the first proof under
-  step 1 judges nothing.
-- **Re-cached key** (renewal, eviction): the counts and baseline go with the
-  entry, so step 1 applies again. An attacker cannot force re-caching, so it is
-  not a way to reset the check.
+- **The responder restarts**, or evicts the challenger's row: it reports a new
+  epoch, and step 2 anchors without credit. The existing proof survives that
+  one round. #155's replay re-anchor is unaffected, since it runs on the
+  counter and not on these counts.
+- **The challenger restarts:** its ledger is empty, and step 2 anchors. One
+  extra round, as on any cold start.
+- **The same identity is re-cached** (renewal, re-flooded OGM, a
+  `cache_neighbor` slot-0 overwrite): nothing happens to the row. Re-caching is
+  no longer a way to reset the check, and test 8 pins that.
+- **Ledger churn**, honest or forced by tunnelling genuine far-away OGMs: it can
+  evict only rows without strikes or quarantine. The evicted peer's next proof
+  anchors without credit, so churn costs honest peers an occasional refused
+  round, which `MAX_MISSED_PROOFS` absorbs, and gains the attacker nothing
+  (§4.1).
 
 ### 5.3 Detection time
 
-When the wormhole opens, `field` has never proven `hq`, so the first proof
-passes under step 1 and the route moves. The refresh one interval later is
-judged, and it fails. The proof then lapses `MAX_MISSED_PROOFS` intervals after
-the last pass. So the first window is blackholed for about three seed
-intervals, and later windows by §4.4. Today the blackhole lasts as long as the
-attacker wants.
+When the wormhole opens, `field` has never proven `hq`. The first response
+anchors without credit (step 2), and `field` retries at `i_min`. The second has
+`ds = 0` and passes under step 4, so the route moves. The next round with
+`ds >= MIN_SAMPLE` is judged and fails. The proof then lapses
+`MAX_MISSED_PROOFS` intervals after its last renewal. So the first attempt is
+blackholed for about `W` intervals, and later ones are bounded by §4.5. Today
+the blackhole lasts as long as the attacker wants.
 
 ### 5.4 Tests (red first)
 
@@ -211,43 +357,70 @@ Unit tests in `auth/proof.rs`:
 1. A response whose count shows `>= 1/4` of the frames sent since the baseline
    passes and re-baselines.
 2. A count below the floor fails, raises `NextHopNotDelivering`, and refuses
-   that neighbour until `quarantine_until`.
+   that neighbour until `quarantine_until`, including through a step-2 anchor.
 3. With fewer than `MIN_SAMPLE` sent, the response passes and the baseline is
    kept, and sends accumulate into the next round.
-4. A count tampered with on the wire fails the tag.
-5. A responder that restarted (count below the baseline) passes and
-   re-baselines.
-6. The quarantine doubles per strike, stops at the cap, and a passing check
-   resets it.
-7. A first proof is never judged.
+4. A count or epoch tampered with on the wire fails the tag.
+5. A responder that restarted (new epoch, count above the old baseline) anchors
+   without credit, and the next round is judged against the new anchor.
+6. Quarantine doubles per strike and stops at the cap. One judged pass does
+   **not** clear strikes. Eight do, one strike at a time. Step-4 passes do not
+   count toward that.
+7. A first proof earns no credit, and the second is not judged unless
+   `MIN_SAMPLE` was sent.
+8. **Re-cache between two proofs:** proof, `MIN_SAMPLE` frames sent and none
+    accepted, a verified OGM from the same identity re-caching the neighbour
+    (and, separately, a slot-0 overwrite and re-admission), then a proof. The
+    second proof is judged and fails.
+9. A ledger full of struck rows refuses a new row and counts
+    `delivery_ledger_full`. A full ledger with a clean row evicts the
+    least-recently-used clean row.
+10. `sent` is not bumped for a directed frame `plan_dispatch` drops on the
+    transmit gate or for no route (a driver-core test).
+11. A sole-path neighbour failing the check raises the alarm, counts a strike,
+    and is still credited. Once an alternative path exists, the next failure is
+    enforced.
 
 Sim tests:
 
-8. `attack_wormhole_blackhole` flips to `HELD`. The finding must show the
-   check as the cause: the route leaves `hq`, and the alarm names `hq`.
-   Delivery across the after-window is reported. Once 9-11 are recorded, the
-   baseline in `test_red_team.py` and design 09's residual paragraph change in
-   the same PR.
-9. A new case, `attack_wormhole_greyhole`, carries a fraction `f` of the data
-   (0.1 and 0.3). It records the delivery the attacker can hold the route
-   with, and that becomes the stated bound.
-10. **False positives:** an honest chain with a lossy direct link (loss 0, 30,
-    50 and 70%, seeds 0-9), run under main and under the change. It counts the
-    next-hop changes and the delivery. The floor stays at 1/4 only if there is
-    no extra churn at 50% loss or below. Otherwise the PR lowers the floor to
-    the largest value that meets that.
-11. `test_wormhole.py`, and the honest wormhole that carries everything, are
+12. `attack_wormhole_blackhole` flips to `HELD`. The finding must show the
+   check as the cause: the route leaves `hq`, and the alarm names `hq`. It
+   reports `W` and the delivery across the after-window. Once 13-16 are
+   recorded, the baseline in `test_red_team.py` and design 09's residual
+   paragraph change in the same PR.
+13. A new case, `attack_wormhole_greyhole`, with three attackers: one carrying a
+   constant fraction `f` of the data (0.1 and 0.3), and one **alternating**
+   (carry every frame for 8 judged windows, then blackhole, repeated). It
+   records the delivery each holds the route at. The constant and alternating
+   bounds of §4.5 are checked against it, and the measured numbers replace
+   them in the doc if they differ.
+14. **False positives with an alternative:** an honest chain with a lossy
+    direct link (loss 0, 30, 50 and 70%, seeds 0-9), run under main and under
+    the change. It counts next-hop changes and delivery. The floor stays at 1/4
+    only if there is no extra churn at 50% loss or below. Otherwise the PR
+    lowers the floor to the largest value that meets that.
+15. **False positives on a sole path:** a lossy bridge with no alternative
+    (same loss levels and seeds). Reachability of the far side must match main
+    exactly, which is §4.6's claim. The alarm is expected above the floor's
+    loss and is recorded, not failed on.
+16. **Cold-start cost:** time to first selectable route on a fresh mesh, under
+    main and under the change. The expected extra cost is about one `i_min`
+    per hop, and the PR records the measured number.
+17. `test_wormhole.py`, and the honest wormhole that carries everything, are
     unchanged. A tunnel that carries data is still a working route.
 
 ## 6. Observability
 
 - **`AlarmKind::NextHopNotDelivering`**, with `Subject::Node` (the neighbour). It is
-  raised on a failed check and cleared on the next one that passes. #160
+  raised on a judged failure and cleared on the next judged pass. #160
   covers the dashboards' naming.
+- **`delivery_ledger_full`**, a saturating counter of rows refused because every
+  ledger row was protected (§4.1), with the ledger's occupancy as a
+  `TableOccupancy` gauge.
 - Each failure gets one `debug!` (it is paced by our own challenge cadence and
   cannot be reached by an outsider). It names the neighbour, `ds` and `da`, and
   nothing else.
-- Per-neighbour `sent`/`accepted` and the last judged ratio are exposed in the
+- Per-neighbour `sent`/`accepted`, strikes and the last judged ratio are exposed in the
   security view (`add-metric`), because an app wants to know which neighbour is
   dropping its traffic. That signal is also the per-hop half of roadmap 2.1.
 
@@ -255,7 +428,7 @@ Sim tests:
 
 - **2.1** (ml lane) is an end-to-end delivery signal. It needs acknowledgements
   from the destination and it catches an insider grey hole. This design is a
-  per-hop count authenticated by the pairwise key, and it costs 4 bytes once
+  per-hop count authenticated by the pairwise key, and it costs 8 bytes once
   per proof round. This design closes the outsider case now, and 2.1 can use
   its counts as a feature. The two do not compete.
 - **Design 27** encrypts the header, so a tunnel can no longer classify frames
@@ -277,7 +450,7 @@ Sim tests:
   of hundreds of ms. Rejected: too fragile to set, and easy to evade.
 - **C. Prove each data frame**, for example with per-frame acks from the next
   hop. That is airtime per frame on a duty-cycled medium. Rejected: the
-  per-round count is enough to bound the attacker, at 4 bytes per round.
+  per-round count is enough to bound the attacker, at 8 bytes per round.
 - **D. A deliberately lossy probe**, with test data sent through the candidate
   next hop. It is classifiable unless it looks exactly like real data, and if it
   does, it is real data. Subsumed by counting the real data.
@@ -298,28 +471,37 @@ Sim tests:
    `BatmanEngine::note_disproven`, a few lines in the routing lane), instead of
    letting it lapse after `MAX_MISSED_PROOFS` intervals? That would cut the
    first blackholed window from about 3 intervals to about 1.
-   **Recommendation:** not in the first PR. Keep it all in `auth/`, measure the
-   window in test 8, and file the routing half only if 3 intervals proves too
-   long.
+   **Recommendation:** not in the first PR. Keep the routing engine's
+   behaviour as it is, measure `W` in test 12, and file the routing half only
+   if it proves too long.
 
 ## 10. Key file map
 
-- `libs/wayfinder/src/auth/mod.rs:546`: `NeighborKeys` gains `sent`,
-  `accepted`, `baseline`, `strikes` and `quarantine_until`.
+- `libs/wayfinder/src/auth/mod.rs`: `DeliveryRow` and the `delivery` ledger on
+  `OgmAuth`, next to `recv_counters`. `NeighborKeys` (`:546`) is **not**
+  changed.
 - `libs/wayfinder/src/auth/mod.rs:582`: `OutstandingChallenge` gains
   `sent_at_issue`.
-- `libs/wayfinder/src/auth/pairwise.rs:116`: `tag_directed` bumps `sent`.
-- `libs/wayfinder/src/auth/pairwise.rs:421`: `accept_recv_counter_windowed`
-  bumps `accepted`, but only on `Accepted`.
+- `libs/wayfinder/src/auth/pairwise.rs:226`: `verify_directed` bumps
+  `accepted` on its `Accepted` arm only. `accept_recv_counter_windowed` and
+  `spend_late_counter` are unchanged.
+- `libs/wayfinder/src/auth/pairwise.rs`: a new `note_directed_sent(dst)`, which
+  bumps `sent`. `tag_directed` does not.
+- `libs/wayfinder-driver-core/src/lib.rs:517`, `:1453`: `tag_directed_into`
+  returns the form it applied, and `plan_dispatch` calls `note_directed_sent`
+  once the targets are non-empty (out of lane).
 - `libs/wayfinder/src/auth/proof.rs:132`, `:151` and `:278`:
   `answer_challenge`, `verify_challenge_response` and the frame builder. These
-  hold the body layout, the tag over `nonce || count`, and the check.
+  hold the body layout, the tag over `nonce || epoch || count`, and the check.
+- `libs/batman/src/engine.rs`: `is_sole_path(now, neighbor)`, read-only (out of
+  lane). `libs/wayfinder/src/lib.rs:1918` passes it into
+  `verify_challenge_response`.
 - `libs/batman/src/wire.rs:850`: the doc comment of
   `BatmanNextHopResponsePacket` (the body layout). It is out of lane and only a
   comment.
 - `libs/wayfinder-alarm/src/lib.rs`: `AlarmKind::NextHopNotDelivering`.
 - `libs/wayfinder/fuzz/fuzz_targets`: a sibling of `verify_ogm` for the response
   body, a new parser of remote input.
-- `sim/scenarios/red_team.py` and `sim/tests/test_red_team.py`: tests 8-10.
+- `sim/scenarios/red_team.py` and `sim/tests/test_red_team.py`: tests 12-17.
 - `docs/design/implemented/09-mesh-auth-gaps.md:447`: a note pointing here
   (not a rewrite).
