@@ -703,8 +703,10 @@ fn test_revocation_floods_and_shuns_node() {
     enable_auth(harness.get_machine_mut("machine2"), &authority, 1);
     enable_auth(harness.get_machine_mut("machine3"), &authority, 2);
 
-    // Converge: every node learns the other two over signed OGMs.
+    // Converge: every node learns the other two over signed OGMs. Two rounds:
+    // a relay passes nothing on until it has proven a next hop (design 29).
     converge_at(&mut harness, Duration::from_secs(1));
+    converge_at(&mut harness, Duration::from_secs(2));
     for r in harness.machines.values() {
         assert_eq!(r.router().originator_count(), 2);
     }
@@ -4244,4 +4246,121 @@ fn a_lapsed_board_is_not_rescued_by_renewing_over_the_mesh() {
             .any(|a| a.kind == wayfinder_alarm::AlarmKind::CertExpiring),
         "and the operator is told, which is the whole point of the alarm"
     );
+}
+
+/// An authenticated mesh from a list of machines and point-to-point cables.
+///
+/// Each cable is its own switch, and a machine's interfaces are its cables in
+/// list order.
+fn authenticated_cables(names: &[&str], cables: &[(&str, &str)]) -> TestHarness {
+    let mut config = TestConfig::default();
+    for (a, b) in cables {
+        config
+            .switches
+            .push(TestSwitchConfig::shared(format!("{a}-{b}")));
+    }
+    for &name in names {
+        let links = cables
+            .iter()
+            .filter(|(a, b)| *a == name || *b == name)
+            .map(|(a, b)| LinkConfig::test(format!("{a}-{b}")))
+            .collect();
+        config.machines.push(TestMachineConfig {
+            name: name.into(),
+            wayfinder: Config {
+                links,
+                ..Default::default()
+            },
+        });
+    }
+    let mut harness = config.validate().unwrap();
+    let authority = wayfinder_auth::Authority::from_seed(&[1; 32], 0xABCD);
+    for (i, &name) in names.iter().enumerate() {
+        enable_auth(harness.get_machine_mut(name), &authority, i);
+    }
+    harness
+}
+
+/// The hop machine `at` would forward a frame for machine `dest` to.
+fn best_hop(h: &TestHarness, at: &str, dest: &str) -> Option<Mac> {
+    let dest = h.get_machine(dest).ident;
+    h.get_machine(at)
+        .router()
+        .originator_table()
+        .find(|r| r.neighbor_ident == dest)
+        .and_then(|r| r.best_next_hop)
+}
+
+/// #120: `field` hears `hq` directly but `hq` cannot hear `field`. `field`
+/// forwards through `r3`, so it must not offer `r3` the direct path, or the two
+/// name each other and every frame for `hq` bounces until its TTL drains.
+#[test]
+fn a_one_way_link_does_not_loop_an_authenticated_chain() {
+    setup();
+    let mut harness = authenticated_cables(
+        &["hq", "r1", "r2", "r3", "field"],
+        &[
+            ("hq", "r1"),
+            ("r1", "r2"),
+            ("r2", "r3"),
+            ("r3", "field"),
+            ("hq", "field"),
+        ],
+    );
+    // `field`'s second interface is the direct cable: it hears, and what it
+    // sends never reaches the switch.
+    harness.set_link_loss("field", 1, 0.0, 1.0);
+    harness.advance_trickle(Duration::from_secs(60));
+
+    let r2 = harness.get_machine("r2").ident;
+    let r3 = harness.get_machine("r3").ident;
+    assert_eq!(best_hop(&harness, "field", "hq"), Some(r3));
+    assert_eq!(best_hop(&harness, "r3", "hq"), Some(r2));
+
+    let hq = harness.get_machine("hq").ident;
+    let field = harness.get_machine("field").ident;
+    harness.get_machine_mut("field").send_local(hq, b"report");
+    harness.settle();
+    assert_eq!(
+        harness.get_machine("hq").local_deliveries(),
+        vec![host_frame(hq, field, b"report")]
+    );
+}
+
+/// Design 29 §6: when `y` loses its upstream it must not fall back to `r`,
+/// which still forwards through `y`.
+#[test]
+fn a_relay_that_loses_its_upstream_does_not_fall_back_to_its_downstream() {
+    setup();
+    let mut harness = authenticated_cables(
+        &["hq", "a", "y", "r", "field", "b1", "b2", "x"],
+        &[
+            ("hq", "a"),
+            ("a", "y"),
+            ("y", "r"),
+            ("r", "field"),
+            ("hq", "b1"),
+            ("b1", "b2"),
+            ("b2", "x"),
+            ("x", "r"),
+        ],
+    );
+    harness.advance_trickle(Duration::from_secs(60));
+
+    let r = harness.get_machine("r").ident;
+    let y = harness.get_machine("y").ident;
+    assert_eq!(best_hop(&harness, "r", "hq"), Some(y));
+
+    // `y`'s first interface is the cable to `a`.
+    harness.fail_link("y", 0);
+    // A path ages out after six of its OGM intervals, up to 32 s each.
+    for t in 61..460 {
+        harness.advance_trickle(Duration::from_secs(t));
+        assert!(
+            !(best_hop(&harness, "r", "hq") == Some(y) && best_hop(&harness, "y", "hq") == Some(r)),
+            "r and y name each other at {t} s"
+        );
+    }
+    let x = harness.get_machine("x").ident;
+    assert_eq!(best_hop(&harness, "r", "hq"), Some(x));
 }

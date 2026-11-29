@@ -1,7 +1,7 @@
 # Design: a relay advertises the path it would use
 
-**Status:** Proposed. Fixes #120. Not implemented; the measurements below come
-from throwaway prototypes that are not on any branch.
+**Status:** Implemented (option B), fixes #120. §12 holds the §9 bar as measured
+on the implementation, including the traced cause of the 800 ms loss.
 
 **Scope:** the OGM re-flood in `libs/batman` (`BatmanEngine::handle_ogm`), plus
 the documentation of TVLV `PrevSender` (0x84) in `libs/batman/src/wire.rs`. No
@@ -449,3 +449,45 @@ The redundant mesh of §6 now does.
   `TestSwitchConfig` has no one-way fabric yet.
 - And one for the lost upstream of §6: after `y` loses `a`, `y` never names `r`
   while `r` names `y`.
+
+## 12. Acceptance bar as measured
+
+`main` is `7caa46bc`. Items 1, 5, 6 and 7 pass. Item 2 passes: the whole sim
+suite passes unchanged, red team included. Items 3 and 4 need Ben.
+
+| §9 item | `main` | implementation |
+|---|---|---|
+| 1: authenticated one-way link, seeds 0-39 | 0.00 | 1.00 (all seeds) |
+| 1: wormhole 1000-1500 ms, seeds 0-4 | 0.00 | 1.00 |
+| 5: failover, no keep-alives, mean / max (s) | 2.85 / 5.3 | 3.54 / 5.2 |
+| 5: failover, `keepalive_ms=250`, mean / max (s) | 0.54 / 0.8 | 0.51 / 0.7 |
+| 5: cold start, chain of 5 / chain of 9 / 3x4 grid, median (s) | 0.35 / 0.45 / 0.35 | 0.68 / 0.85 / 0.50 |
+| 6: airtime 3x4 open / authenticated (frames / bytes) | 7.90 / 325, 12.54 / 2394 | 8.05 / 331, 12.71 / 2440 |
+| 6: airtime 7x7 open / authenticated | 6.60 / 276, 7.95 / 1884 | 7.29 / 305, 8.69 / 2083 |
+| 7: lost upstream, bounced frames, seeds 0-9 | 780-1536 | 0 |
+
+**Item 3, the cause of the 800 ms loss** (seed 0, stream 120-180 s). The proof
+of the tunnelled neighbour sits at the edge of succeeding, and lapses for about
+0.6 s every 6.7 s. During a lapse `field` has no proven next hop but `r3`:
+
+- Here, `r3` itself forwards to `hq` through `field`, because the tunnel is the
+  better path `field` really has. All 68 of `r3`'s re-floods of `hq`'s OGMs
+  name `field`, so `field` holds no path through `r3` and drops the 63 packets
+  sent during lapses (delivery 0.895).
+- On `main`, `r3` also forwards through `field`, but 45 of its 69 re-floods
+  name `r2`, so `field` keeps a path through `r3`. During a lapse each of the 63
+  packets bounces `field -> r3 -> field` seven times (441 unicasts each way)
+  until the proof returns, and arrives up to 0.65 s late.
+
+So `main`'s 1.00 at 800 ms is delivery out of a two-node loop that happens to
+end before the TTL does. It cannot be kept without keeping the loop.
+
+**Item 4.** `converged_s` (2.0 s on both) and `recovered_s` are no higher than
+`main`'s. `rejoin_s` with `keepalive_ms=250` misses: median over seeds 0-4 is
+0.35 s against 0.30 s, one 50 ms sample. Over seeds 0-39 both medians are
+0.300 s and the mean is lower with the change (0.296 against 0.311 s).
+
+**Decision for Ben.** Merge with the 800 ms loss and the item 4 miss?
+Recommended: yes. The first exists only under an active wormhole and replaces a
+transient loop, and the second is at the sample resolution. The alternative is
+to hold the fix, which leaves #120's permanent loop in place.

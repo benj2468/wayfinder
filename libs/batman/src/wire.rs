@@ -228,9 +228,9 @@ pub enum TvlvType {
     /// (unknown originator, or a changed fingerprint = rotation) triggers an
     /// on-demand `CertReq`/`CertReply` fetch rather than re-verifying inline.
     CertFp = 0x83,
-    /// The neighbour a *forwarder* heard this OGM from — six `Mac` bytes.
-    /// Wayfinder-specific, and the one TVLV a relay writes about itself rather
-    /// than carrying on the originator's behalf.
+    /// The neighbour a *forwarder's* path to the originator runs through —
+    /// six `Mac` bytes. Wayfinder-specific, and the one TVLV a relay writes
+    /// about itself rather than carrying on the originator's behalf.
     ///
     /// Present only on **forwarded** OGMs. A node's own emission has no
     /// previous sender, so an originated OGM carries no such record and costs
@@ -247,27 +247,26 @@ pub enum TvlvType {
     /// that echo is learned as a path to the originator — a path that does not
     /// exist, and whose selection is a routing loop.
     ///
-    /// Naming who the forwarder heard it from is exactly enough to tell the
-    /// two apart, and nothing else on the wire can: `orig` names the
-    /// originator and the link header names the immediate sender, both of
-    /// which look identical in the genuine and the laundered case.
+    /// Naming the forwarder's next hop is exactly enough to tell the two
+    /// apart, and nothing else on the wire can: `orig` names the originator
+    /// and the link header names the immediate sender, both of which look
+    /// identical in the genuine and the laundered case.
     ///
     /// # Semantics, which are easy to get backwards
     ///
-    /// A forwarder stamps **the address it received the OGM from**, not its
-    /// own. A receiver drops an OGM whose record names *itself*: the sender
-    /// heard this copy from us, so it is repeating our own re-flood.
+    /// A forwarder stamps **its own next hop toward `orig`**, not its own
+    /// address, and re-floods nothing if it has none (design 29). A receiver
+    /// drops an OGM whose record names *itself*: the sender's route runs back
+    /// through us. The next hop is usually the neighbour the copy came from,
+    /// but need not be.
     ///
-    /// It does not prove the sender's *route* to the originator runs back
-    /// through us. A node re-floods only the first copy of each seqno it sees,
-    /// so a neighbour with a genuine independent path that happened to hear
-    /// our copy first stamps us too, and is dropped alongside the phantoms.
-    /// That is the accepted cost: it forgoes at most one seqno's worth of path
-    /// evidence from that neighbour, and the next seqno re-tests it.
+    /// An older relay stamps the neighbour it received the copy from. The
+    /// bytes are the same and a receiver treats both alike; that relay keeps
+    /// the two-node loop design 29 describes until it is upgraded.
     ///
-    /// Stamping one's own address instead would never match anything — B would
-    /// write `B`, and A would compare it against `A` — and the guard would
-    /// silently do nothing.
+    /// Stamping one's own address would never match anything — B would write
+    /// `B`, and A would compare it against `A` — and the guard would silently
+    /// do nothing.
     ///
     /// # What it does not catch
     ///

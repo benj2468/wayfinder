@@ -1,7 +1,7 @@
 # 30: An open mesh only routes over links it has seen work both ways
 
-**Status:** Proposed. For #136. Builds on design 29 (merged in #133, not yet
-implemented) and cannot ship without it.
+**Status:** Proposed. For #136. Builds on design 29
+(`implemented/29-relay-advertises-its-own-path.md`) and cannot ship without it.
 
 **Scope:** `libs/batman` (selection, relay rule, one new packet type),
 `libs/wayfinder` (interface bookkeeping, gates, egress choice, an accessor),
