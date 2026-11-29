@@ -260,7 +260,9 @@ budget is empty loses the newest changes.
 2. Router: change counter, restore and the "restore needed" flag. The
    carry-over in `set_auth` already shipped (#134).
 3. `RevocationLog` (with its save budget).
-4. The host driver and the `RevocationNotDurable` alarm.
+4. The host driver and the `RevocationNotDurable` alarm. Shipped:
+   `wayfinder-tap` keeps the list beside `runtime_state_path`, and the driver
+   syncs it ahead of each frame and again after each loop iteration.
 5. Boards.
 
 ### 3.2 Addressing the CA

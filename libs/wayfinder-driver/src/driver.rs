@@ -44,6 +44,8 @@ use wayfinder::router_ops::RouterOps;
 use wayfinder::wayfinder_auth::Keypair;
 use wayfinder_driver_core::Egress;
 use wayfinder_driver_core::MeshSink;
+use wayfinder_driver_core::RevocationLog;
+use wayfinder_driver_core::RevocationSync;
 use wayfinder_protos::service::RenewalProviderData;
 use wayfinder_protos::service::RouterWrites;
 use wayfinder_protos::service::handle_router;
@@ -56,6 +58,7 @@ use wayfinder_server::RouterAdapter;
 use wayfinder_server::SettingsFile;
 use wayfinder_server::SettingsStore;
 use wayfinder_server::SharedRouter;
+use wayfinder_storage::FileStore;
 
 use wayfinder::link::DynLinkT;
 use wayfinder::link::LinkT;
@@ -290,6 +293,48 @@ impl MeshSink for LoopOutput {
     }
 }
 
+/// A host's stored revocation list, and whether its last write failed
+/// (design 03 §3.1).
+struct HostRevocations {
+    log: RevocationLog<FileStore, Vec<u8>>,
+    /// The alarm is raised, and a later good save has to clear it.
+    failed: bool,
+}
+
+impl HostRevocations {
+    /// Offer the stored records to the router, or save its list, whichever is
+    /// due. A failure is reported here, and the router goes on enforcing.
+    ///
+    /// A save writes the file synchronously under the caller's router guard.
+    /// [`RevocationLog`]'s write budget bounds how often that happens.
+    fn sync<R: RouterOps>(&mut self, router: &mut R, now: Duration) {
+        match self.log.sync(router, now) {
+            Ok(RevocationSync::Saved | RevocationSync::Unchanged) => {
+                if self.failed {
+                    self.failed = false;
+                    wayfinder_alarm::clear(
+                        wayfinder_alarm::AlarmKind::RevocationNotDurable,
+                        &wayfinder_alarm::Subject::None,
+                    );
+                }
+            }
+            // Neither says anything new about the medium.
+            Ok(RevocationSync::Deferred | RevocationSync::NoAuth) => {}
+            // Bounded by the write budget, which a failed save spends too.
+            Err(e) => {
+                self.failed = true;
+                warn!(error = ?e, "could not save the revocation list");
+                wayfinder_alarm::alarm!(
+                    wayfinder_alarm::Severity::Warning,
+                    wayfinder_alarm::AlarmKind::RevocationNotDurable,
+                    wayfinder_alarm::Subject::None,
+                    "revocations not saved; a restart would forget them"
+                );
+            }
+        }
+    }
+}
+
 /// The router event loop and all the state it operates on.
 ///
 /// `Local` is the host-facing device (a TUN/TAP in production, an observable
@@ -402,6 +447,9 @@ pub struct Driver<Local: FrameIo, R: RouterOps = CentralRouter> {
     /// restart (set via [`set_settings_store`](Self::set_settings_store)).
     /// Absent ⇒ a runtime change applies in memory only.
     settings: Option<SettingsFile>,
+    /// The revocation list on disk, if this node keeps one (set via
+    /// [`set_revocation_store`](Self::set_revocation_store)).
+    revocations: Option<HostRevocations>,
     /// Paces the renewal check and holds the single in-flight slot.
     ///
     /// *Where* this node renews is not here: it is the provider its last
@@ -592,6 +640,7 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
             rx_buffer: [0u8; MAX_LINK_FRAME_LEN],
             tx_buffer: [0u8; MAX_LINK_FRAME_LEN],
             settings: None,
+            revocations: None,
             authority_tx: None,
             renewal_gate: RenewalGate::default(),
             renewal_tx,
@@ -796,6 +845,11 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
             // healthy while every frame over it is dropped for want of that
             // key (design 09 §8.10).
             guard.router.set_auth_time(now, self.clock.wall(now));
+            // After the clock, so a stored record is judged against it, and
+            // ahead of every frame this entry point goes on to handle.
+            if let Some(revocations) = self.revocations.as_mut() {
+                revocations.sync(&mut guard.router, now);
+            }
             guard.router.auth().is_some()
         };
         // Published to whatever holds the other half — an authority task that
@@ -908,9 +962,30 @@ impl<
         f(&mut self.shared.write().await.router)
     }
 
-    /// Keep the revocation list in the file at `path`.
+    /// Keep the revocation list in the file at `path`, so that a record this
+    /// node has heard is still enforced after a restart (design 03 §3.1).
+    ///
+    /// Call it before the loop first runs. The stored records are offered to
+    /// the router, and verified against its trust anchor, ahead of the first
+    /// frame, or as soon as auth is installed on a node that has none yet.
+    /// Without it the list is held in memory only.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be read, is larger than this router's list can be, or
+    /// does not decode. A missing file is an empty list. A host should not
+    /// start on an error: it would run as though nothing had been revoked.
     pub fn set_revocation_store(&mut self, path: std::path::PathBuf) -> anyhow::Result<()> {
-        let _ = path;
+        let len = wayfinder::wayfinder_auth::revocation_log_len(REVOKED)
+            .ok_or_else(|| anyhow::anyhow!("a list of {REVOKED} records has no stored form"))?;
+        let buf = vec![0; len];
+        let log = RevocationLog::load(FileStore::new(&path), buf).map_err(|e| {
+            anyhow::anyhow!(
+                "failed to load the revocation list from {}: {e:?}",
+                path.display()
+            )
+        })?;
+        self.revocations = Some(HostRevocations { log, failed: false });
         Ok(())
     }
 
@@ -1104,6 +1179,7 @@ impl<
             // that holds the loop.
             mesh_renewal_tx: _,
             mesh_renewal_rx: _,
+            revocations,
         } = self;
         let mac = *mac;
         // Two disjoint borrows in one call: `select!` builds every branch's
@@ -1246,6 +1322,13 @@ impl<
                 }
             }
         };
+
+        // Before dispatch: whatever this iteration learned is on disk without
+        // waiting on a link send, or on the next wake, which on a quiet node
+        // is minutes away.
+        if let Some(revocations) = revocations.as_mut() {
+            revocations.sync(&mut shared.write().await.router, now);
+        }
 
         dispatch(local, interfaces, &shared, mac, now, output).await?;
         // The live loop's counterpart to `process_pending`'s call. Both drains
@@ -1983,6 +2066,10 @@ impl<
             }
         }
         self.record_self_revocation().await;
+        if let Some(revocations) = self.revocations.as_mut() {
+            let now = self.start.elapsed();
+            revocations.sync(&mut self.shared.write().await.router, now);
+        }
         Ok(())
     }
 }
