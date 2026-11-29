@@ -3284,8 +3284,12 @@ impl<
     ///    cannot be faked by anyone without the pairwise key. Otherwise the
     ///    interface with the best EWMA link quality observed for `dest`
     ///    (preferring, on an open mesh, those it is verified on).
-    /// 3. A `dest` with no link of its own (a caller asking about a remote
-    ///    originator) is resolved through its next hop, by step 2.
+    /// 3. A `dest` with no link of its own is resolved through its next hop,
+    ///    by step 2. This is a convenience for callers (the benches) that hold
+    ///    only a remote originator's mac; it is *not* the originator-level
+    ///    answer once `dest` is also a direct neighbour, because step 2 then
+    ///    answers about `dest`'s own link. To ask where traffic *for* an
+    ///    originator goes, use [`resolve_route`](Self::resolve_route).
     /// 4. If no link evidence exists yet, fall back to the legacy last-seen
     ///    [`IdentTable`] entry.
     ///
@@ -3663,8 +3667,10 @@ impl<
         }
 
         let next_hop = self.resolve_next_hop(now, dest);
+        // The same per-neighbour resolution dispatch uses for a frame addressed
+        // to `hop`, so the report cannot name a link the traffic does not take.
         let egress = next_hop.and_then(|hop| {
-            self.interface_toward(hop)
+            self.interface_to_neighbor(now, hop)
                 .or_else(|| self.ident_table.peek_egress_interface(dest))
                 .map(EgressInterface::Interface)
         });
