@@ -1580,14 +1580,6 @@ impl<
         //     interface's real load. Excluding it would make the one metric
         //     that could explain a saturated link read zero.
         self.record_rx(iface_idx, link_frame_wire_len(frame.payload.len()), now);
-        // The smoothed link quality to this neighbor, used to clamp any OGM's
-        // advertised TQ so a node can't claim a path better than the link we
-        // measure to it.  `quality_for` yields `None` for a link that has never
-        // carried a measurement — metric-less transports (UDP/Unix/raw L2)
-        // never do — and `None` means *no clamp*, since clamping by a link we
-        // cannot measure would wrongly zero every TQ through it.
-        let local_quality = self.link_quality.quality_for(frame.src, iface_idx);
-
         // A shunned sender is silenced for everything but the auth control
         // plane, which is deliberately still admitted.  A node the authority
         // re-admitted carries its new certificate only inside an OGM (resolved,
@@ -1613,562 +1605,9 @@ impl<
         // 1. Add a record to the identifier table
         self.ident_table.add_record(iface_idx, frame.dst);
         // 2. Demux by Protocol ID
-        match frame.protocol.get() {
+        match protocol {
             DEFAULT_BATMAN_ETHER_TYPE => {
-                // An overheard frame, not a received one. A shared medium (a
-                // LoRa module at its broadcast address, BLE advertising) hands
-                // up every frame in range whatever its link `dst`, so a unicast
-                // naming another hop reaches this node too. Acting on it is a
-                // storm, not redundancy: relaying re-transmits on the same
-                // segment, every other member overhears that copy as well, and
-                // the frame multiplies until its TTL runs out. The link-quality
-                // and rx accounting above has already taken what an overheard
-                // frame is good for.
-                //
-                // An authenticated mesh drops these a layer up
-                // (`strip_directed`, "directed frame addressed to another
-                // hop"); this is the same rule for an open one.
-                //
-                // Exempt: the sub-types meant for every node that hears them —
-                // OGMs and broadcasts (which re-flood under the engine's seqno
-                // high-water mark) and keep-alives (single-hop) — whose link
-                // `dst` carries no meaning to honour; and an unrecognised
-                // sub-type, which `route_by_dest` deliberately routes by its
-                // link `dst` as the end-to-end address, so a relay is *meant*
-                // to act on one not addressed to it. That is the
-                // forward-compatibility path for a newer peer's packet types.
-                let exempt = matches!(
-                    packet_type,
-                    None | Some(BatmanPacketType::Ogm)
-                        | Some(BatmanPacketType::Keepalive)
-                        | Some(BatmanPacketType::Bcast)
-                );
-                if !exempt && !dst.is_multicast() && dst != self.batman.self_ident {
-                    trace!("drop: unicast addressed to another hop");
-                    return RxOutcome::empty();
-                }
-
-                // Per-link receive gating: drop a traffic class this link is
-                // configured not to accept before it can touch the routing
-                // tables, be delivered, or generate a re-flood.  The rx-rate
-                // and link-quality above already counted the frame as observed
-                // on the wire, matching how other upper-layer drops behave.
-                // Cert-control packets (CertReq/CertReply) fall through the
-                // arms below and are never gated here — the auth control plane
-                // must keep flowing regardless of data/routing gates.
-                let features = self.link_features(iface_idx);
-                match packet_type {
-                    Some(BatmanPacketType::Ogm) if !features.rx_ogm => {
-                        trace!("drop: rx_ogm disabled on this link");
-                        // Nothing is learned, but the sender may still need to
-                        // hear that it reaches us (design 30 §3.3).
-                        let mut reply: LinkFrameDataMut<'_> = tx_buf.into();
-                        if !self.batman.echo_direct_ogm(frame, &mut reply) {
-                            return RxOutcome::empty();
-                        }
-                        return RxOutcome {
-                            forward: Some(LinkFrameData {
-                                dst: reply.dst,
-                                protocol: reply.protocol,
-                                payload: &reply.payload[..OGM_ECHO_LEN],
-                            }),
-                            deliver_local: None,
-                            pin_egress_iface: None,
-                        };
-                    }
-                    Some(BatmanPacketType::Bcast)
-                    | Some(BatmanPacketType::Unicast)
-                    | Some(BatmanPacketType::Mcast)
-                    // A reachability probe is gated here for the same reason
-                    // `link_may_tx` gates it on the way out: it exists to prove
-                    // the data path, so on a link that carries no data it
-                    // proves nothing. Gating only one direction would be worse
-                    // than gating neither — a node would answer probes on a
-                    // link it will not carry data over, reporting a path that
-                    // does not exist.
-                    | Some(BatmanPacketType::EchoRequest)
-                    | Some(BatmanPacketType::EchoReply)
-                        if !features.rx_data =>
-                    {
-                        trace!("drop: rx_data disabled on this link");
-                        return RxOutcome::empty();
-                    }
-                    _ => {}
-                }
-
-                // Opt-in control-plane segregation: when auth is enabled, an OGM
-                // that does not verify against our trust anchor is dropped before
-                // it can touch the routing table.  Only OGMs are gated *here*,
-                // and only because this is the layer that can gate them.
-                //
-                // The data plane is gated a layer up rather than not at all:
-                // `strip_directed` (`wayfinder-driver-core`) verifies a pairwise
-                // tag on every *directed* frame — unicast and mcast — before
-                // this function is reached, on every driver shell, and drops
-                // one that fails.
-                // `docs/design/implemented/09-mesh-auth-gaps.md` §4 has the
-                // detail; it is a receiver-bound authenticator with a monotonic
-                // per-neighbour counter, so an outsider holding no pairwise key
-                // cannot produce or replay one.
-                //
-                // What genuinely has no authenticator is **broadcast**, which
-                // `strip_directed` exempts by construction: a pairwise tag is
-                // by definition not one-to-many, exactly as an OGM's signature
-                // is. Say "broadcast", then, and not "the data plane" — this
-                // comment used to claim BCAST/UNICAST/MCAST alike were
-                // unauthenticated, which was true when written and has since
-                // been copied into two tickets and a merge request as though
-                // it still were.
-                if packet_type == Some(BatmanPacketType::Ogm)
-                    && let Some(auth) = self.auth.as_mut()
-                {
-                    match auth.verify_ogm(&frame.payload) {
-                        auth::OgmVerdict::Verified => {}
-                        auth::OgmVerdict::Rejected => {
-                            return RxOutcome {
-                                forward: None,
-                                deliver_local: None,
-                                pin_egress_iface: None,
-                            };
-                        }
-                        auth::OgmVerdict::NeedCert { orig, fp } => {
-                            // We have no route to `orig` yet — `verify_ogm`
-                            // gates before the engine sees this OGM, so
-                            // nothing installed one. Seed the first hop with
-                            // the OGM's actual link source (`frame.src`),
-                            // which by construction has a route to `orig`
-                            // (it just relayed/originated this OGM). This
-                            // copy is dropped either way; the next emission
-                            // after the fetch resolves verifies normally.
-                            return RxOutcome {
-                                forward: auth
-                                    .build_cert_req_frame(now, orig, fp, frame.src, tx_buf),
-                                deliver_local: None,
-                                pin_egress_iface: None,
-                            };
-                        }
-                    }
-                }
-
-                // Opt-in control-plane segregation for keep-alives too: when
-                // auth is enabled, a keep-alive whose signature does not
-                // verify against the sender's cached cert (from a previously
-                // verified OGM) is dropped before it can touch the engine's
-                // liveness table. Without this, an unauthenticated keep-alive
-                // let any on-link party bias route selection away from a
-                // spoofed victim neighbor without holding a membership cert —
-                // the same segregation guarantee OGMs already get.
-                if packet_type == Some(BatmanPacketType::Keepalive)
-                    && let Some(auth) = self.auth.as_mut()
-                    && !auth.verify_keepalive(frame.src, &frame.payload)
-                {
-                    return RxOutcome {
-                        forward: None,
-                        deliver_local: None,
-                        pin_egress_iface: None,
-                    };
-                }
-
-                // Next-hop proof. Both arms are terminal: a challenge is
-                // answered right here, a response is consumed here, and neither
-                // ever reaches the engine or the wider mesh — they are
-                // link-local by construction.
-                //
-                // Both are also point-to-point: a challenger unicasts to the
-                // candidate and the candidate unicasts the answer back, so a
-                // destination that is not this node is malformed by
-                // construction. Checking it is defense in depth, not tidiness.
-                // The primary check is now
-                // `wayfinder_driver_core::required_proof`: a proof
-                // sub-type is directed, so an outsider's forgery needs a valid
-                // pairwise trailer whatever link dst it wears, and is dropped
-                // before it ever reaches here. This guard is an independent
-                // second check on the same property, keyed on a *different*
-                // field, so a regression in that sub-type table cannot silently
-                // reopen the reflection primitive on its own.
-                //
-                // Since design 09 §8.12 the layer above checks the address as
-                // well — `strip_directed` drops any directed frame whose link
-                // `dst` names a third party — so this guard is now the *third*
-                // gate rather than the second. It stays for the same reason it
-                // arrived: it is keyed on `self_ident` where the other two are
-                // keyed on a sub-type table and on "is this address mine or a
-                // group", and a proof frame under a *group* dst still reaches
-                // here for it to refuse.
-                //
-                // It is also the cheap early-out. Note it is not what protects
-                // an auth-*off* mesh: with no `auth`, both arms below are
-                // already inert — `answer_challenge` is never reached through
-                // `Option::and_then`, and `verify_challenge_response` through
-                // `is_some_and` credits nothing — so there is no reflection
-                // primitive to stop there in the first place.
-                if matches!(
-                    packet_type,
-                    Some(BatmanPacketType::NextHopChallenge)
-                        | Some(BatmanPacketType::NextHopResponse)
-                ) && frame.dst != self.batman.self_ident
-                {
-                    trace!(
-                        src = ?frame.src,
-                        dst = ?frame.dst,
-                        "drop: next-hop proof frame not addressed to this node"
-                    );
-                    return RxOutcome::empty();
-                }
-                if packet_type == Some(BatmanPacketType::NextHopChallenge) {
-                    let body = Self::inner_body(&frame.payload);
-                    return RxOutcome {
-                        forward: self
-                            .auth
-                            .as_ref()
-                            .and_then(|auth| auth.answer_challenge_frame(frame.src, body, tx_buf)),
-                        deliver_local: None,
-                        // Link-local by construction: the answer must go
-                        // straight back out the interface this challenge
-                        // arrived on, never resolved through routing state.
-                        pin_egress_iface: Some(iface_idx),
-                    };
-                }
-                if packet_type == Some(BatmanPacketType::NextHopResponse) {
-                    let tag = Self::inner_body(&frame.payload);
-                    // Verifying is the auth module's; *crediting* the proof is
-                    // the engine's, and this is the seam between them. The
-                    // module never touches the proof table, so it can never
-                    // install a route on its own.
-                    let proven = self
-                        .auth
-                        .as_mut()
-                        .is_some_and(|auth| auth.verify_challenge_response(frame.src, tag));
-                    if proven {
-                        debug!(neighbor = ?frame.src, "auth: next hop proved itself");
-                        self.batman.note_proven(now, frame.src, iface_idx);
-                    }
-                    return RxOutcome {
-                        forward: None,
-                        deliver_local: None,
-                        pin_egress_iface: None,
-                    };
-                }
-
-                // If verifying that OGM folded in a revocation of *this* node,
-                // act on it and stop: the auth state it was verified against
-                // is gone, and letting the frame reach `batman.handle_rx`
-                // below would install a route from — and possibly re-flood —
-                // one more OGM after this node is supposed to be inert.
-                if self.apply_self_revocation() {
-                    return RxOutcome {
-                        forward: None,
-                        deliver_local: None,
-                        pin_egress_iface: None,
-                    };
-                }
-
-                // If verifying that OGM folded in a *new* revocation, snap the
-                // Trickle timers to i_min so this node re-floods the purge
-                // promptly rather than at its backed-off emission interval.
-                if let Some(auth) = self.auth.as_mut()
-                    && auth.take_trickle_reset_hint()
-                {
-                    self.batman.reset_ogm_timers(now);
-                    self.batman.revoke_originators(auth.macs_to_purge());
-                    self.batman.purge_stale(now);
-                }
-
-                // A link we send no OGMs on can never bring an echo back.
-                if packet_type == Some(BatmanPacketType::Ogm) && !features.tx_ogm {
-                    self.batman.note_exempt(frame.src, iface_idx);
-                }
-
-                let mut reply: LinkFrameDataMut<'_> = tx_buf.into();
-
-                // BATMAN-adv Protocol ID
-                let action = self
-                    .batman
-                    .handle_rx(now, frame, local_quality, &mut reply, out);
-                trace!(
-                    reply_dst = ?reply.dst,
-                    reply_protocol = %format_args!("0x{:04x}", reply.protocol),
-                    "post-action reply"
-                );
-                match action {
-                    RoutingAction::Consumed => {
-                        // Trim the payload so trailing zeros from the
-                        // scratchpad buffer are not forwarded on the wire. An
-                        // OGM states its own length and is trimmed to that;
-                        // every other reply is the incoming packet with a
-                        // decremented TTL, so the incoming size is the right
-                        // bound for those.
-                        let forward = if reply.protocol != 0 {
-                            // A re-flood of an OGM *is* advertising its originator
-                            // as reachable through us. Suppress it when the OGM
-                            // arrived on a link we can't send data onto
-                            // (`tx_data` off): we could never deliver to that
-                            // originator, so advertising a route to it would
-                            // black-hole any peer that then routed through us.
-                            // The engine has already learned it into our local
-                            // table (surfaced via the management API); we simply
-                            // don't propagate it. See
-                            // [`LinkFeatures::tx_data`](crate::features::LinkFeatures::tx_data).
-                            if packet_type == Some(BatmanPacketType::Ogm)
-                                && !self.link_features(iface_idx).tx_data
-                                && reply.payload.first() == Some(&BatmanPacketType::Ogm.as_u8())
-                            {
-                                trace!(
-                                    "drop: not re-advertising an OGM learned on a tx_data-off link"
-                                );
-                                // No re-flood, so the originator gets an echo.
-                                self.batman.echo_direct_ogm(frame, &mut reply).then(|| {
-                                    LinkFrameData {
-                                        dst: reply.dst,
-                                        protocol: reply.protocol,
-                                        payload: &reply.payload[..OGM_ECHO_LEN],
-                                    }
-                                })
-                            } else {
-                                // An OGM states its own length exactly (fixed
-                                // header + `tvlv_len`), and a forwarded one is
-                                // deliberately *not* the size of the frame that
-                                // prompted it: the relay rewrites the TVLV
-                                // region, adding its own `PrevSender` stamp and
-                                // dropping the previous hop's. Sizing it from
-                                // the incoming frame — correct for every other
-                                // forward, where the reply is the same packet
-                                // with a decremented TTL — would silently
-                                // truncate exactly those trailing bytes, and
-                                // the loop guard that stamp exists for would
-                                // then never fire.
-                                let len = reply_ogm_wire_len(&reply).unwrap_or_else(|| {
-                                    frame.payload.len().min(reply.payload.len())
-                                });
-                                Some(LinkFrameData {
-                                    dst: reply.dst,
-                                    protocol: reply.protocol,
-                                    payload: &reply.payload[..len],
-                                })
-                            }
-                        } else if packet_type == Some(BatmanPacketType::Ogm)
-                            && let Ok((ogm, _)) =
-                                batman::wire::BatmanOgmPacket::ref_from_prefix(&frame.payload)
-                            && let Some(auth) = self.auth.as_mut()
-                        {
-                            // This OGM itself needed no re-flood (the common
-                            // case), leaving the forward slot free.
-                            // Opportunistically flush a pending `CertReply`
-                            // for its originator, now that verifying it
-                            // (re)confirms a route back to them (design doc
-                            // §3.3/§5.4). A genuine re-flood always wins the
-                            // slot; a skipped flush here is not a
-                            // correctness issue — the requester's own retry
-                            // (`OgmAuth::build_cert_request`) is the
-                            // backstop.
-                            auth.flush_pending_cert_reply(now, &self.batman, ogm.orig, &mut reply)
-                                .map(|(next, total)| LinkFrameData {
-                                    dst: next,
-                                    protocol: ETH_P_BATMAN,
-                                    payload: &reply.payload[..total],
-                                })
-                        } else {
-                            None
-                        };
-                        RxOutcome {
-                            forward,
-                            deliver_local: None,
-                            pin_egress_iface: None,
-                        }
-                    }
-                    RoutingAction::ForwardTo(next_hop) => {
-                        // BATMAN told us this packet needs to keep moving.
-                        // Re-transmit it out to the designated next-hop neighbor.
-                        let len = frame.payload.len().min(reply.payload.len());
-                        reply.payload[..len].copy_from_slice(&frame.payload[..len]);
-                        RxOutcome {
-                            forward: Some(LinkFrameData {
-                                dst: next_hop,
-                                protocol: DEFAULT_BATMAN_ETHER_TYPE,
-                                payload: &reply.payload[..len],
-                            }),
-                            deliver_local: None,
-                            pin_egress_iface: None,
-                        }
-                    }
-                    RoutingAction::DeliverLocal => match packet_type {
-                        // The credential-control sub-types terminate in this
-                        // node's own auth state, never on the host device, so
-                        // each is one call into the module that owns that
-                        // state. What a delivered `RenewReply` (or `RenewReq`,
-                        // or `CertReply`) *means* is decided there — see
-                        // `auth/renewal.rs` and `auth/distribution.rs`.
-                        Some(BatmanPacketType::RenewReply) => {
-                            if let Some(auth) = self.auth.as_mut() {
-                                auth.ingest_renew_reply(Self::inner_body(&frame.payload));
-                            }
-                            RxOutcome::empty()
-                        }
-                        Some(BatmanPacketType::RenewReq) => {
-                            if let Some(auth) = self.auth.as_mut() {
-                                auth.handle_renew_req(Self::inner_body(&frame.payload));
-                            }
-                            RxOutcome::empty()
-                        }
-                        Some(BatmanPacketType::CertReply) => {
-                            if let Some(auth) = self.auth.as_mut() {
-                                auth.ingest_cert_reply(Self::inner_body(&frame.payload));
-                            }
-                            RxOutcome::empty()
-                        }
-                        // The one credential-control sub-type whose answer is
-                        // built on the spot rather than on a later poll: the
-                        // reply is this node's own certificate, so nothing has
-                        // to be asked of anybody. Compare `RenewReq` above,
-                        // whose answer only the certificate authority can give.
-                        Some(BatmanPacketType::CertReq) => {
-                            let Some(auth) = self.auth.as_mut() else {
-                                return RxOutcome::empty();
-                            };
-                            match auth.answer_cert_request(
-                                now,
-                                &self.batman,
-                                Self::inner_body(&frame.payload),
-                                &mut reply,
-                            ) {
-                                Some((next, total)) => RxOutcome {
-                                    forward: Some(LinkFrameData {
-                                        dst: next,
-                                        protocol: ETH_P_BATMAN,
-                                        payload: &reply.payload[..total],
-                                    }),
-                                    deliver_local: None,
-                                    pin_egress_iface: None,
-                                },
-                                None => RxOutcome::empty(),
-                            }
-                        }
-                        Some(BatmanPacketType::EchoRequest) => {
-                            // A peer is asking whether it can reach us.
-                            // Terminates here — never the host TAP: the answer
-                            // is a frame, not data for an application.
-                            //
-                            // Answering keeps no state at all, which is what
-                            // makes every node pingable rather than only the
-                            // ones running a session of their own. The reply
-                            // carries the request's own numbers back: `seqno`
-                            // so the pinger can match it, and the request's
-                            // `hops` frozen into `req_hops` so the pinger
-                            // learns the *forward* path length even though the
-                            // reply finds its own way home — which on an
-                            // asymmetric mesh is a different length.
-                            let Ok((req, pad)) = BatmanEchoPacket::read_from_prefix(&frame.payload)
-                            else {
-                                trace!("drop: malformed echo request");
-                                return RxOutcome::empty();
-                            };
-
-                            let hdr_len = core::mem::size_of::<BatmanEchoPacket>();
-                            // Echo at most what a conforming probe may carry.
-                            // `MAX_PING_PAYLOAD` bounds what *this* node emits;
-                            // without the same bound here a stranger's request
-                            // sets the size of a frame we put on the air, and
-                            // `orig` — which decides who receives it — is
-                            // theirs to choose too.
-                            let pad = &pad[..pad.len().min(crate::ping::MAX_PING_PAYLOAD as usize)];
-                            let total = hdr_len + pad.len();
-                            let Some(next) = self.resolve_next_hop(now, req.orig) else {
-                                trace!(pinger = ?req.orig, "drop: no route back to the pinger");
-                                return RxOutcome::empty();
-                            };
-                            if total > reply.payload.len() {
-                                trace!(total, "drop: echo reply does not fit the transmit buffer");
-                                return RxOutcome::empty();
-                            }
-
-                            let rsp = BatmanEchoPacket {
-                                packet_type: BatmanPacketType::EchoReply.as_u8(),
-                                version: BATMAN_VERSION,
-                                ttl: 50,
-                                dest: req.orig,
-                                orig: self.batman.self_ident,
-                                seqno: req.seqno,
-                                req_hops: req.hops,
-                                hops: 0,
-                            };
-                            reply.payload[..hdr_len].copy_from_slice(rsp.as_bytes());
-                            reply.payload[hdr_len..total].copy_from_slice(pad);
-                            trace!(pinger = ?req.orig, ?next, "ping: answering probe");
-                            RxOutcome {
-                                forward: Some(LinkFrameData {
-                                    dst: next,
-                                    protocol: ETH_P_BATMAN,
-                                    payload: &reply.payload[..total],
-                                }),
-                                deliver_local: None,
-                                pin_egress_iface: None,
-                            }
-                        }
-                        Some(BatmanPacketType::EchoReply) => {
-                            // The round trip closing on one of our own probes.
-                            // Terminates in the session, never the host TAP.
-                            // `record_reply` judges whether it answers anything
-                            // we actually asked — wrong peer, unknown sequence
-                            // number, or one already resolved are all dropped
-                            // there rather than being allowed to move a
-                            // measurement.
-                            if let Ok((rsp, _)) = BatmanEchoPacket::read_from_prefix(&frame.payload)
-                            {
-                                let seqno = u16::from_be(rsp.seqno);
-                                // `credited` is false for a duplicate, a
-                                // straggler past its timeout, a reply from a
-                                // node we are not pinging — and for one
-                                // arriving at a node running no session at all,
-                                // which is why this sits outside the
-                                // `Some(session)` test rather than inside it. A
-                                // node receiving unsolicited echo replies has
-                                // nothing else that would tell it so.
-                                let credited = self.ping.as_mut().is_some_and(|session| {
-                                    session.record_reply(
-                                        now,
-                                        rsp.orig,
-                                        seqno,
-                                        rsp.req_hops,
-                                        rsp.hops,
-                                    )
-                                });
-                                trace!(peer = ?rsp.orig, seqno, credited, "ping: reply received");
-                            }
-                            RxOutcome::empty()
-                        }
-                        _ => {
-                            // Hand the inner frame up to the local host, stripping
-                            // the BATMAN header that carried it here.
-                            RxOutcome {
-                                forward: None,
-                                deliver_local: frame
-                                    .payload
-                                    .get(Self::inner_offset(&frame.payload)..),
-                                pin_egress_iface: None,
-                            }
-                        }
-                    },
-                    RoutingAction::DeliverLocalAndForward(_next) => {
-                        // A fresh broadcast: deliver the inner frame locally
-                        // *and* propagate the re-flood the engine wrote into
-                        // `reply` (TTL decremented, addressed to BROADCAST).
-                        let forward = if reply.protocol != 0 {
-                            let len = frame.payload.len().min(reply.payload.len());
-                            Some(LinkFrameData {
-                                dst: reply.dst,
-                                protocol: reply.protocol,
-                                payload: &reply.payload[..len],
-                            })
-                        } else {
-                            None
-                        };
-                        RxOutcome {
-                            forward,
-                            deliver_local: frame.payload.get(Self::inner_offset(&frame.payload)..),
-                            pin_egress_iface: None,
-                        }
-                    }
-                }
+                self.handle_batman_frame(now, iface_idx, frame, packet_type, tx_buf, out)
             }
             0x88B5 => {
                 trace!("rx experimental protocol frame");
@@ -2180,6 +1619,652 @@ impl<
                 RxOutcome::empty()
             }
         }
+    }
+
+    /// The BATMAN half of [`handle_frame_with_metrics`], after the gates and
+    /// accounting every protocol shares. In order: the receive gates
+    /// (overheard, per-link), authentication, the engine, and what its verdict
+    /// asks for. `packet_type` is the sub-type the caller already decoded.
+    ///
+    /// [`handle_frame_with_metrics`]: CentralRouter::handle_frame_with_metrics
+    fn handle_batman_frame<'rx, 'tx>(
+        &mut self,
+        now: Duration,
+        iface_idx: usize,
+        frame: &'rx LinkFrame,
+        packet_type: Option<BatmanPacketType>,
+        tx_buf: &'tx mut [u8],
+        out: &mut dyn FrameSink,
+    ) -> RxOutcome<'rx, 'tx> {
+        let dst = frame.dst;
+        // The smoothed link quality to this neighbor, used to clamp any OGM's
+        // advertised TQ so a node can't claim a path better than the link we
+        // measure to it.  `quality_for` yields `None` for a link that has never
+        // carried a measurement — metric-less transports (UDP/Unix/raw L2)
+        // never do — and `None` means *no clamp*, since clamping by a link we
+        // cannot measure would wrongly zero every TQ through it.
+        let local_quality = self.link_quality.quality_for(frame.src, iface_idx);
+
+        // An overheard frame, not a received one. A shared medium (a
+        // LoRa module at its broadcast address, BLE advertising) hands
+        // up every frame in range whatever its link `dst`, so a unicast
+        // naming another hop reaches this node too. Acting on it is a
+        // storm, not redundancy: relaying re-transmits on the same
+        // segment, every other member overhears that copy as well, and
+        // the frame multiplies until its TTL runs out. The link-quality
+        // and rx accounting above has already taken what an overheard
+        // frame is good for.
+        //
+        // An authenticated mesh drops these a layer up
+        // (`strip_directed`, "directed frame addressed to another
+        // hop"); this is the same rule for an open one.
+        //
+        // Exempt: the sub-types meant for every node that hears them —
+        // OGMs and broadcasts (which re-flood under the engine's seqno
+        // high-water mark) and keep-alives (single-hop) — whose link
+        // `dst` carries no meaning to honour; and an unrecognised
+        // sub-type, which `route_by_dest` deliberately routes by its
+        // link `dst` as the end-to-end address, so a relay is *meant*
+        // to act on one not addressed to it. That is the
+        // forward-compatibility path for a newer peer's packet types.
+        let exempt = matches!(
+            packet_type,
+            None | Some(BatmanPacketType::Ogm)
+                | Some(BatmanPacketType::Keepalive)
+                | Some(BatmanPacketType::Bcast)
+        );
+        if !exempt && !dst.is_multicast() && dst != self.batman.self_ident {
+            trace!("drop: unicast addressed to another hop");
+            return RxOutcome::empty();
+        }
+
+        // Per-link receive gating: drop a traffic class this link is
+        // configured not to accept before it can touch the routing
+        // tables, be delivered, or generate a re-flood.  The rx-rate
+        // and link-quality above already counted the frame as observed
+        // on the wire, matching how other upper-layer drops behave.
+        // Cert-control packets (CertReq/CertReply) fall through the
+        // arms below and are never gated here — the auth control plane
+        // must keep flowing regardless of data/routing gates.
+        let features = self.link_features(iface_idx);
+        match packet_type {
+            Some(BatmanPacketType::Ogm) if !features.rx_ogm => {
+                trace!("drop: rx_ogm disabled on this link");
+                // Nothing is learned, but the sender may still need to
+                // hear that it reaches us (design 30 §3.3).
+                return RxOutcome {
+                    forward: self.ogm_echo(frame, tx_buf.into()),
+                    deliver_local: None,
+                    pin_egress_iface: None,
+                };
+            }
+            Some(BatmanPacketType::Bcast)
+            | Some(BatmanPacketType::Unicast)
+            | Some(BatmanPacketType::Mcast)
+            // A reachability probe is gated here for the same reason
+            // `link_may_tx` gates it on the way out: it exists to prove
+            // the data path, so on a link that carries no data it
+            // proves nothing. Gating only one direction would be worse
+            // than gating neither — a node would answer probes on a
+            // link it will not carry data over, reporting a path that
+            // does not exist.
+            | Some(BatmanPacketType::EchoRequest)
+            | Some(BatmanPacketType::EchoReply)
+                if !features.rx_data =>
+            {
+                trace!("drop: rx_data disabled on this link");
+                return RxOutcome::empty();
+            }
+            _ => {}
+        }
+
+        match self.authenticate_inbound(frame, packet_type) {
+            auth::OgmVerdict::Verified => {}
+            auth::OgmVerdict::Rejected => return RxOutcome::empty(),
+            auth::OgmVerdict::NeedCert { orig, fp } => {
+                // We have no route to `orig` yet — `verify_ogm` gates before
+                // the engine sees this OGM, so nothing installed one. Seed
+                // the first hop with the OGM's actual link source
+                // (`frame.src`), which by construction has a route to `orig`
+                // (it just relayed/originated this OGM). This copy is dropped
+                // either way; the next emission after the fetch resolves
+                // verifies normally.
+                return RxOutcome {
+                    forward: self.auth.as_mut().and_then(|auth| {
+                        auth.build_cert_req_frame(now, orig, fp, frame.src, tx_buf)
+                    }),
+                    deliver_local: None,
+                    pin_egress_iface: None,
+                };
+            }
+        }
+
+        // Next-hop proof is terminal: neither sub-type reaches the engine.
+        if let Some(
+            proof @ (BatmanPacketType::NextHopChallenge | BatmanPacketType::NextHopResponse),
+        ) = packet_type
+        {
+            return self.handle_next_hop_proof(now, iface_idx, frame, proof, tx_buf);
+        }
+
+        if self.settle_auth_changes(now) {
+            return RxOutcome::empty();
+        }
+
+        // A link we send no OGMs on can never bring an echo back.
+        if packet_type == Some(BatmanPacketType::Ogm) && !features.tx_ogm {
+            self.batman.note_exempt(frame.src, iface_idx);
+        }
+
+        let mut reply: LinkFrameDataMut<'_> = tx_buf.into();
+
+        // BATMAN-adv Protocol ID
+        let action = self
+            .batman
+            .handle_rx(now, frame, local_quality, &mut reply, out);
+        trace!(
+            reply_dst = ?reply.dst,
+            reply_protocol = %format_args!("0x{:04x}", reply.protocol),
+            "post-action reply"
+        );
+        match action {
+            RoutingAction::Consumed => {
+                self.finish_consumed(now, iface_idx, frame, packet_type, reply)
+            }
+            RoutingAction::ForwardTo(next_hop) => Self::forward_to(next_hop, frame, reply),
+            RoutingAction::DeliverLocal => {
+                self.finish_local_delivery(now, frame, packet_type, reply)
+            }
+            RoutingAction::DeliverLocalAndForward(_next) => Self::deliver_and_reflood(frame, reply),
+        }
+    }
+
+    /// Control-plane authentication of a received BATMAN frame, ahead of the
+    /// engine: an OGM or keep-alive that does not verify is `Rejected`, and an
+    /// OGM naming a certificate this node does not hold is `NeedCert`. Every
+    /// other sub-type, and every frame with auth off, is `Verified`.
+    ///
+    /// The verdict borrows nothing on purpose. Building the `CertReq` here
+    /// would tie `tx_buf` to it, and the accept path needs that buffer for the
+    /// engine's reply.
+    fn authenticate_inbound(
+        &mut self,
+        frame: &LinkFrame,
+        packet_type: Option<BatmanPacketType>,
+    ) -> auth::OgmVerdict {
+        let Some(auth) = self.auth.as_mut() else {
+            return auth::OgmVerdict::Verified;
+        };
+        // Opt-in control-plane segregation: when auth is enabled, an OGM
+        // that does not verify against our trust anchor is dropped before
+        // it can touch the routing table.  Only OGMs are gated *here*,
+        // and only because this is the layer that can gate them.
+        //
+        // The data plane is gated a layer up rather than not at all:
+        // `strip_directed` (`wayfinder-driver-core`) verifies a pairwise
+        // tag on every *directed* frame — unicast and mcast — before
+        // this function is reached, on every driver shell, and drops
+        // one that fails.
+        // `docs/design/implemented/09-mesh-auth-gaps.md` §4 has the
+        // detail; it is a receiver-bound authenticator with a monotonic
+        // per-neighbour counter, so an outsider holding no pairwise key
+        // cannot produce or replay one.
+        //
+        // What genuinely has no authenticator is **broadcast**, which
+        // `strip_directed` exempts by construction: a pairwise tag is
+        // by definition not one-to-many, exactly as an OGM's signature
+        // is. Say "broadcast", then, and not "the data plane" — this
+        // comment used to claim BCAST/UNICAST/MCAST alike were
+        // unauthenticated, which was true when written and has since
+        // been copied into two tickets and a merge request as though
+        // it still were.
+        if packet_type == Some(BatmanPacketType::Ogm) {
+            return auth.verify_ogm(&frame.payload);
+        }
+        // Opt-in control-plane segregation for keep-alives too: when
+        // auth is enabled, a keep-alive whose signature does not
+        // verify against the sender's cached cert (from a previously
+        // verified OGM) is dropped before it can touch the engine's
+        // liveness table. Without this, an unauthenticated keep-alive
+        // let any on-link party bias route selection away from a
+        // spoofed victim neighbor without holding a membership cert —
+        // the same segregation guarantee OGMs already get.
+        if packet_type == Some(BatmanPacketType::Keepalive)
+            && !auth.verify_keepalive(frame.src, &frame.payload)
+        {
+            return auth::OgmVerdict::Rejected;
+        }
+        auth::OgmVerdict::Verified
+    }
+
+    /// A `NextHopChallenge` or `NextHopResponse` (`packet_type` says which):
+    /// answered or credited here, never routed or re-flooded.
+    fn handle_next_hop_proof<'rx, 'tx>(
+        &mut self,
+        now: Duration,
+        iface_idx: usize,
+        frame: &'rx LinkFrame,
+        packet_type: BatmanPacketType,
+        tx_buf: &'tx mut [u8],
+    ) -> RxOutcome<'rx, 'tx> {
+        // Next-hop proof. Both sub-types are terminal: a challenge is
+        // answered right here, a response is consumed here, and neither
+        // ever reaches the engine or the wider mesh — they are
+        // link-local by construction.
+        //
+        // Both are also point-to-point: a challenger unicasts to the
+        // candidate and the candidate unicasts the answer back, so a
+        // destination that is not this node is malformed by
+        // construction. Checking it is defense in depth, not tidiness.
+        // The primary check is now
+        // `wayfinder_driver_core::required_proof`: a proof
+        // sub-type is directed, so an outsider's forgery needs a valid
+        // pairwise trailer whatever link dst it wears, and is dropped
+        // before it ever reaches here. This guard is an independent
+        // second check on the same property, keyed on a *different*
+        // field, so a regression in that sub-type table cannot silently
+        // reopen the reflection primitive on its own.
+        //
+        // Since design 09 §8.12 the layer above checks the address as
+        // well — `strip_directed` drops any directed frame whose link
+        // `dst` names a third party — so this guard is now the *third*
+        // gate rather than the second. It stays for the same reason it
+        // arrived: it is keyed on `self_ident` where the other two are
+        // keyed on a sub-type table and on "is this address mine or a
+        // group", and a proof frame under a *group* dst still reaches
+        // here for it to refuse.
+        //
+        // It is also the cheap early-out. Note it is not what protects
+        // an auth-*off* mesh: with no `auth`, both paths below are
+        // already inert — `answer_challenge` is never reached through
+        // `Option::and_then`, and `verify_challenge_response` through
+        // `is_some_and` credits nothing — so there is no reflection
+        // primitive to stop there in the first place.
+        if frame.dst != self.batman.self_ident {
+            trace!(
+                src = ?frame.src,
+                dst = ?frame.dst,
+                "drop: next-hop proof frame not addressed to this node"
+            );
+            return RxOutcome::empty();
+        }
+        if packet_type == BatmanPacketType::NextHopChallenge {
+            let body = Self::inner_body(&frame.payload);
+            return RxOutcome {
+                forward: self
+                    .auth
+                    .as_ref()
+                    .and_then(|auth| auth.answer_challenge_frame(frame.src, body, tx_buf)),
+                deliver_local: None,
+                // Link-local by construction: the answer must go
+                // straight back out the interface this challenge
+                // arrived on, never resolved through routing state.
+                pin_egress_iface: Some(iface_idx),
+            };
+        }
+        let tag = Self::inner_body(&frame.payload);
+        // Verifying is the auth module's; *crediting* the proof is
+        // the engine's, and this is the seam between them. The
+        // module never touches the proof table, so it can never
+        // install a route on its own.
+        let proven = self
+            .auth
+            .as_mut()
+            .is_some_and(|auth| auth.verify_challenge_response(frame.src, tag));
+        if proven {
+            debug!(neighbor = ?frame.src, "auth: next hop proved itself");
+            self.batman.note_proven(now, frame.src, iface_idx);
+        }
+        RxOutcome::empty()
+    }
+
+    /// Acts on whatever verifying the frame in hand folded into the auth
+    /// state, before the engine sees that frame. Returns `true` when this node
+    /// has just been revoked and the frame must go no further.
+    fn settle_auth_changes(&mut self, now: Duration) -> bool {
+        // If verifying that OGM folded in a revocation of *this* node,
+        // act on it and stop: the auth state it was verified against
+        // is gone, and letting the frame reach `batman.handle_rx`
+        // would install a route from — and possibly re-flood —
+        // one more OGM after this node is supposed to be inert.
+        if self.apply_self_revocation() {
+            return true;
+        }
+
+        // If verifying that OGM folded in a *new* revocation, snap the
+        // Trickle timers to i_min so this node re-floods the purge
+        // promptly rather than at its backed-off emission interval.
+        if let Some(auth) = self.auth.as_mut()
+            && auth.take_trickle_reset_hint()
+        {
+            self.batman.reset_ogm_timers(now);
+            self.batman.revoke_originators(auth.macs_to_purge());
+            self.batman.purge_stale(now);
+        }
+        false
+    }
+
+    /// The outcome of a frame the engine consumed: the OGM re-flood or other
+    /// reply it wrote into `reply`, or failing that a pending `CertReply` this
+    /// OGM's arrival can carry.
+    fn finish_consumed<'rx, 'tx>(
+        &mut self,
+        now: Duration,
+        iface_idx: usize,
+        frame: &'rx LinkFrame,
+        packet_type: Option<BatmanPacketType>,
+        mut reply: LinkFrameDataMut<'tx>,
+    ) -> RxOutcome<'rx, 'tx> {
+        // Trim the payload so trailing zeros from the
+        // scratchpad buffer are not forwarded on the wire. An
+        // OGM states its own length and is trimmed to that;
+        // every other reply is the incoming packet with a
+        // decremented TTL, so the incoming size is the right
+        // bound for those.
+        let forward = if reply.protocol != 0 {
+            // A re-flood of an OGM *is* advertising its originator
+            // as reachable through us. Suppress it when the OGM
+            // arrived on a link we can't send data onto
+            // (`tx_data` off): we could never deliver to that
+            // originator, so advertising a route to it would
+            // black-hole any peer that then routed through us.
+            // The engine has already learned it into our local
+            // table (surfaced via the management API); we simply
+            // don't propagate it. See
+            // [`LinkFeatures::tx_data`](crate::features::LinkFeatures::tx_data).
+            if packet_type == Some(BatmanPacketType::Ogm)
+                && !self.link_features(iface_idx).tx_data
+                && reply.payload.first() == Some(&BatmanPacketType::Ogm.as_u8())
+            {
+                trace!("drop: not re-advertising an OGM learned on a tx_data-off link");
+                // No re-flood, so the originator gets an echo.
+                self.ogm_echo(frame, reply)
+            } else {
+                // An OGM states its own length exactly (fixed
+                // header + `tvlv_len`), and a forwarded one is
+                // deliberately *not* the size of the frame that
+                // prompted it: the relay rewrites the TVLV
+                // region, adding its own `PrevSender` stamp and
+                // dropping the previous hop's. Sizing it from
+                // the incoming frame — correct for every other
+                // forward, where the reply is the same packet
+                // with a decremented TTL — would silently
+                // truncate exactly those trailing bytes, and
+                // the loop guard that stamp exists for would
+                // then never fire.
+                let len = reply_ogm_wire_len(&reply)
+                    .unwrap_or_else(|| frame.payload.len().min(reply.payload.len()));
+                Some(LinkFrameData {
+                    dst: reply.dst,
+                    protocol: reply.protocol,
+                    payload: &reply.payload[..len],
+                })
+            }
+        } else if packet_type == Some(BatmanPacketType::Ogm)
+            && let Ok((ogm, _)) = batman::wire::BatmanOgmPacket::ref_from_prefix(&frame.payload)
+            && let Some(auth) = self.auth.as_mut()
+        {
+            // This OGM itself needed no re-flood (the common
+            // case), leaving the forward slot free.
+            // Opportunistically flush a pending `CertReply`
+            // for its originator, now that verifying it
+            // (re)confirms a route back to them (design doc
+            // §3.3/§5.4). A genuine re-flood always wins the
+            // slot; a skipped flush here is not a
+            // correctness issue — the requester's own retry
+            // (`OgmAuth::build_cert_request`) is the
+            // backstop.
+            auth.flush_pending_cert_reply(now, &self.batman, ogm.orig, &mut reply)
+                .map(|(next, total)| LinkFrameData {
+                    dst: next,
+                    protocol: ETH_P_BATMAN,
+                    payload: &reply.payload[..total],
+                })
+        } else {
+            None
+        };
+        RxOutcome {
+            forward,
+            deliver_local: None,
+            pin_egress_iface: None,
+        }
+    }
+
+    /// Re-transmit `frame` to `next_hop`, copying it into `reply`'s buffer.
+    fn forward_to<'rx, 'tx>(
+        next_hop: Mac,
+        frame: &'rx LinkFrame,
+        reply: LinkFrameDataMut<'tx>,
+    ) -> RxOutcome<'rx, 'tx> {
+        // BATMAN told us this packet needs to keep moving.
+        // Re-transmit it out to the designated next-hop neighbor.
+        let len = frame.payload.len().min(reply.payload.len());
+        reply.payload[..len].copy_from_slice(&frame.payload[..len]);
+        RxOutcome {
+            forward: Some(LinkFrameData {
+                dst: next_hop,
+                protocol: DEFAULT_BATMAN_ETHER_TYPE,
+                payload: &reply.payload[..len],
+            }),
+            deliver_local: None,
+            pin_egress_iface: None,
+        }
+    }
+
+    /// A frame that terminates at this node: credential control goes to the
+    /// auth state, reachability probes to the ping machinery, and anything
+    /// else is handed up to the local host.
+    fn finish_local_delivery<'rx, 'tx>(
+        &mut self,
+        now: Duration,
+        frame: &'rx LinkFrame,
+        packet_type: Option<BatmanPacketType>,
+        mut reply: LinkFrameDataMut<'tx>,
+    ) -> RxOutcome<'rx, 'tx> {
+        match packet_type {
+            // The credential-control sub-types terminate in this
+            // node's own auth state, never on the host device, so
+            // each is one call into the module that owns that
+            // state. What a delivered `RenewReply` (or `RenewReq`,
+            // or `CertReply`) *means* is decided there — see
+            // `auth/renewal.rs` and `auth/distribution.rs`.
+            Some(BatmanPacketType::RenewReply) => {
+                if let Some(auth) = self.auth.as_mut() {
+                    auth.ingest_renew_reply(Self::inner_body(&frame.payload));
+                }
+                RxOutcome::empty()
+            }
+            Some(BatmanPacketType::RenewReq) => {
+                if let Some(auth) = self.auth.as_mut() {
+                    auth.handle_renew_req(Self::inner_body(&frame.payload));
+                }
+                RxOutcome::empty()
+            }
+            Some(BatmanPacketType::CertReply) => {
+                if let Some(auth) = self.auth.as_mut() {
+                    auth.ingest_cert_reply(Self::inner_body(&frame.payload));
+                }
+                RxOutcome::empty()
+            }
+            // The one credential-control sub-type whose answer is
+            // built on the spot rather than on a later poll: the
+            // reply is this node's own certificate, so nothing has
+            // to be asked of anybody. Compare `RenewReq` above,
+            // whose answer only the certificate authority can give.
+            Some(BatmanPacketType::CertReq) => {
+                let Some(auth) = self.auth.as_mut() else {
+                    return RxOutcome::empty();
+                };
+                match auth.answer_cert_request(
+                    now,
+                    &self.batman,
+                    Self::inner_body(&frame.payload),
+                    &mut reply,
+                ) {
+                    Some((next, total)) => RxOutcome {
+                        forward: Some(LinkFrameData {
+                            dst: next,
+                            protocol: ETH_P_BATMAN,
+                            payload: &reply.payload[..total],
+                        }),
+                        deliver_local: None,
+                        pin_egress_iface: None,
+                    },
+                    None => RxOutcome::empty(),
+                }
+            }
+            Some(BatmanPacketType::EchoRequest) => self.answer_echo_request(now, frame, reply),
+            Some(BatmanPacketType::EchoReply) => {
+                self.record_echo_reply(now, frame);
+                RxOutcome::empty()
+            }
+            _ => {
+                // Hand the inner frame up to the local host, stripping
+                // the BATMAN header that carried it here.
+                RxOutcome {
+                    forward: None,
+                    deliver_local: frame.payload.get(Self::inner_offset(&frame.payload)..),
+                    pin_egress_iface: None,
+                }
+            }
+        }
+    }
+
+    /// Build the `EchoReply` answering a peer's reachability probe.
+    fn answer_echo_request<'rx, 'tx>(
+        &mut self,
+        now: Duration,
+        frame: &'rx LinkFrame,
+        reply: LinkFrameDataMut<'tx>,
+    ) -> RxOutcome<'rx, 'tx> {
+        // A peer is asking whether it can reach us.
+        // Terminates here — never the host TAP: the answer
+        // is a frame, not data for an application.
+        //
+        // Answering keeps no state at all, which is what
+        // makes every node pingable rather than only the
+        // ones running a session of their own. The reply
+        // carries the request's own numbers back: `seqno`
+        // so the pinger can match it, and the request's
+        // `hops` frozen into `req_hops` so the pinger
+        // learns the *forward* path length even though the
+        // reply finds its own way home — which on an
+        // asymmetric mesh is a different length.
+        let Ok((req, pad)) = BatmanEchoPacket::read_from_prefix(&frame.payload) else {
+            trace!("drop: malformed echo request");
+            return RxOutcome::empty();
+        };
+
+        let hdr_len = core::mem::size_of::<BatmanEchoPacket>();
+        // Echo at most what a conforming probe may carry.
+        // `MAX_PING_PAYLOAD` bounds what *this* node emits;
+        // without the same bound here a stranger's request
+        // sets the size of a frame we put on the air, and
+        // `orig` — which decides who receives it — is
+        // theirs to choose too.
+        let pad = &pad[..pad.len().min(crate::ping::MAX_PING_PAYLOAD as usize)];
+        let total = hdr_len + pad.len();
+        let Some(next) = self.resolve_next_hop(now, req.orig) else {
+            trace!(pinger = ?req.orig, "drop: no route back to the pinger");
+            return RxOutcome::empty();
+        };
+        if total > reply.payload.len() {
+            trace!(total, "drop: echo reply does not fit the transmit buffer");
+            return RxOutcome::empty();
+        }
+
+        let rsp = BatmanEchoPacket {
+            packet_type: BatmanPacketType::EchoReply.as_u8(),
+            version: BATMAN_VERSION,
+            ttl: 50,
+            dest: req.orig,
+            orig: self.batman.self_ident,
+            seqno: req.seqno,
+            req_hops: req.hops,
+            hops: 0,
+        };
+        reply.payload[..hdr_len].copy_from_slice(rsp.as_bytes());
+        reply.payload[hdr_len..total].copy_from_slice(pad);
+        trace!(pinger = ?req.orig, ?next, "ping: answering probe");
+        RxOutcome {
+            forward: Some(LinkFrameData {
+                dst: next,
+                protocol: ETH_P_BATMAN,
+                payload: &reply.payload[..total],
+            }),
+            deliver_local: None,
+            pin_egress_iface: None,
+        }
+    }
+
+    /// Credit an `EchoReply` to the running ping session, if it answers one of
+    /// that session's probes.
+    fn record_echo_reply(&mut self, now: Duration, frame: &LinkFrame) {
+        // The round trip closing on one of our own probes.
+        // Terminates in the session, never the host TAP.
+        // `record_reply` judges whether it answers anything
+        // we actually asked — wrong peer, unknown sequence
+        // number, or one already resolved are all dropped
+        // there rather than being allowed to move a
+        // measurement.
+        if let Ok((rsp, _)) = BatmanEchoPacket::read_from_prefix(&frame.payload) {
+            let seqno = u16::from_be(rsp.seqno);
+            // `credited` is false for a duplicate, a
+            // straggler past its timeout, a reply from a
+            // node we are not pinging — and for one
+            // arriving at a node running no session at all,
+            // which is why this sits outside the
+            // `Some(session)` test rather than inside it. A
+            // node receiving unsolicited echo replies has
+            // nothing else that would tell it so.
+            let credited = self.ping.as_mut().is_some_and(|session| {
+                session.record_reply(now, rsp.orig, seqno, rsp.req_hops, rsp.hops)
+            });
+            trace!(peer = ?rsp.orig, seqno, credited, "ping: reply received");
+        }
+    }
+
+    /// A fresh broadcast: the inner frame goes to the host, and the re-flood
+    /// the engine wrote into `reply` goes back out.
+    fn deliver_and_reflood<'rx, 'tx>(
+        frame: &'rx LinkFrame,
+        reply: LinkFrameDataMut<'tx>,
+    ) -> RxOutcome<'rx, 'tx> {
+        // A fresh broadcast: deliver the inner frame locally
+        // *and* propagate the re-flood the engine wrote into
+        // `reply` (TTL decremented, addressed to BROADCAST).
+        let forward = if reply.protocol != 0 {
+            let len = frame.payload.len().min(reply.payload.len());
+            Some(LinkFrameData {
+                dst: reply.dst,
+                protocol: reply.protocol,
+                payload: &reply.payload[..len],
+            })
+        } else {
+            None
+        };
+        RxOutcome {
+            forward,
+            deliver_local: frame.payload.get(Self::inner_offset(&frame.payload)..),
+            pin_egress_iface: None,
+        }
+    }
+
+    /// The `OgmEcho` telling a direct neighbour its OGM arrived, for an OGM
+    /// this node will not re-flood. `None` when the engine owes none.
+    fn ogm_echo<'tx>(
+        &mut self,
+        frame: &LinkFrame,
+        mut reply: LinkFrameDataMut<'tx>,
+    ) -> Option<LinkFrameData<'tx>> {
+        if !self.batman.echo_direct_ogm(frame, &mut reply) {
+            return None;
+        }
+        Some(LinkFrameData {
+            dst: reply.dst,
+            protocol: reply.protocol,
+            payload: &reply.payload[..OGM_ECHO_LEN],
+        })
     }
 
     /// Byte offset of the inner (host) payload within a BATMAN packet payload,
