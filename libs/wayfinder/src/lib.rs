@@ -826,11 +826,10 @@ impl<
     /// indices (`>= ``INTERFACES`) are ignored.  Call once per interface
     /// at driver wiring time; the default for an unconfigured interface is full
     /// participation, so a link that never calls this behaves exactly as before.
+    /// A running node changes features through
+    /// [`apply_runtime_link_features`](Self::apply_runtime_link_features).
     pub fn set_link_features(&mut self, idx: usize, features: crate::features::LinkFeatures) {
         if idx < INTERFACES {
-            if features.tx_ogm && !self.link_features[idx].tx_ogm {
-                self.batman.clear_exempt(idx);
-            }
             self.link_features[idx] = features;
             self.touch_iface(idx);
         }
@@ -2957,6 +2956,13 @@ impl<
     ) -> bool {
         if idx >= self.num_interfaces() {
             return false;
+        }
+        // Here and not in `set_link_features`: at wiring time there are no
+        // exemptions to clear, and with the call there the compiler builds the
+        // router in a stack temporary inside the embedded driver's constructor,
+        // which put the WL55 over its stack budget (`just stack-budget-wl55jc`).
+        if features.tx_ogm && !self.link_features(idx).tx_ogm {
+            self.batman.clear_exempt(idx);
         }
         self.set_link_features(idx, features);
         // Keep the keep-alive timer bank in sync with the new features: a
@@ -6854,15 +6860,13 @@ mod link_features_tests {
             Some(EgressInterface::Interface(0))
         );
         assert_eq!(r.unverified_neighbor_count(), 0);
-        // Sending OGMs there again means evidence is wanted again.
-        r.set_link_features(
-            0,
-            LinkFeatures {
-                tx_ogm: false,
-                ..Default::default()
-            },
-        );
-        r.set_link_features(0, LinkFeatures::default());
+        // Sending OGMs there again, at runtime, means evidence is wanted again.
+        let silent = LinkFeatures {
+            tx_ogm: false,
+            ..Default::default()
+        };
+        assert!(r.apply_runtime_link_features(0, silent, Duration::ZERO));
+        assert!(r.apply_runtime_link_features(0, LinkFeatures::default(), Duration::ZERO));
         assert_eq!(r.unverified_neighbor_count(), 1);
     }
 
