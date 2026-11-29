@@ -3335,6 +3335,17 @@ def attack_wormhole_blackhole(seed: int = 0) -> Finding:
 OUTSIDER_GHOST = wf.PyMac(b"\x02\x00\x00\x00\x00\xc9")
 """The originator the outsider's forged OGMs claim to come from."""
 
+OUTSIDER_LAZY_GHOST = wf.PyMac(b"\x02\x00\x00\x00\x01\xc9")
+"""The originator the outsider's lazy-distribution OGMs claim. One is enough:
+each frame names a fresh random fingerprint for it, and a fingerprint that
+differs from the in-flight request's restarts that request's backoff and
+retry budget (`OgmAuth::build_cert_request`). Rotating originators instead
+is weaker, because it stops at the in-flight table's capacity."""
+
+TVLV_CERT_FP = 0x83
+"""`batman::wire::TvlvType::CertFp`: an 8-byte certificate fingerprint in
+place of the certificate (lazy cert distribution)."""
+
 OUTSIDER_DISTANCES_M = (250.0, 1500.0, 2500.0, 5000.0)
 """Where the outsider stands, measured from `hq` along the line to `field`
 (500 m away). 250 m is between the two members; 1500 m and 2500 m are in
@@ -3366,21 +3377,33 @@ class OutsiderRun:
     after: float
     """Delivery in the minute starting ten seconds after it stops."""
     believed: bool
-    """Whether either member learned the forged originator."""
+    """Whether either member held a route to a forged originator as the
+    flood ended."""
     member_tx_quiet: int
     """Frames both members sent in the quiet minute."""
     member_tx_under_fire: int
     """Frames both members sent while the flood ran."""
     outsider_airtime_s: float
+    """Seconds the outsider spent transmitting during the flood."""
 
 
 def _outsider_run(
-    distance_m: float, rate_hz: float, *, authenticated: bool = True
+    distance_m: float,
+    rate_hz: float,
+    *,
+    authenticated: bool = True,
+    lazy: bool = False,
 ) -> OutsiderRun:
     """Two members 500 m apart on one contended LoRa link (SF7, 500 kHz,
     pure ALOHA, half duplex). An outsider at `distance_m` from `hq` floods
-    junk into the link for a minute, half random bytes and half forged OGMs,
-    while `field` streams data to `hq` before, during and after it."""
+    junk into the link for a minute while `field` streams data to `hq`
+    before, during and after it.
+
+    The junk is half random bytes and half unsigned OGMs for a forged
+    originator, or, with `lazy`, only lazy-distribution OGMs naming
+    certificate fingerprints no member holds. The two are separate sweeps
+    because they test different things: whether a forgery is believed, and
+    what a member spends answering a frame it cannot yet refuse."""
     radio = FreeSpacePathLoss(
         freq_hz=868e6,
         rssi_floor_dbm=-123.0,
@@ -3407,14 +3430,40 @@ def _outsider_run(
 
     rng = random.Random(0)
     seqnos = itertools.count(1)
+    sources = itertools.cycle([sim.mac("hq"), sim.mac("field")])
 
     def junk() -> bytes:
-        if rng.random() < 0.5:
-            return forge.garbage(rng, min_len=20, max_len=200)
+        # The link source is a member's MAC, alternating. Since #165 an open
+        # mesh routes only over a neighbour it has seen work both ways, and a
+        # ghost that only transmits never echoes, so an OGM stamped with the
+        # ghost's own MAC is refused by an open mesh too and the control would
+        # prove nothing. Each member already sees the other work both ways, so
+        # a frame claiming to be relayed by it reaches route selection: it is
+        # also the frame a real outsider would send to get past #165.
+        spoofed = next(sources)
+        if not lazy:
+            if rng.random() < 0.5:
+                return forge.garbage(rng, min_len=20, max_len=200)
+            return forge.link_frame(
+                wf.PyMac.BROADCAST,
+                spoofed,
+                forge.ogm(orig=OUTSIDER_GHOST, seqno=next(seqnos)),
+            )
+        # A lazy-distribution OGM: a fingerprint and a signature, both random,
+        # for an originator no member holds a certificate for. Verification
+        # cannot refuse it outright, because a fingerprint miss is how a
+        # genuine newcomer looks too; a member answers it with a `CertReq` to
+        # the link source. These frames measure what that answer costs. The
+        # fingerprint is fresh each time, which is what defeats the backoff.
         return forge.link_frame(
             wf.PyMac.BROADCAST,
-            OUTSIDER_GHOST,
-            forge.ogm(orig=OUTSIDER_GHOST, seqno=next(seqnos)),
+            spoofed,
+            forge.ogm(
+                orig=OUTSIDER_LAZY_GHOST,
+                seqno=next(seqnos),
+                tvlv=forge.tvlv(TVLV_CERT_FP, rng.randbytes(8))
+                + forge.tvlv(TVLV_OGM_SIG, rng.randbytes(64)),
+            ),
         )
 
     quiet = sim.stream("field", "hq", rate_hz=0.5, start_s=60.0, duration_s=60.0)
@@ -3432,6 +3481,13 @@ def _outsider_run(
     sim.run(until_s=120.0)
     tx_flood = member_tx()
     sim.run(until_s=180.0)
+    # Belief is read as the flood ends: a forged route lives only while the
+    # forgery is refreshed, and ages out in the quiet that follows.
+    believed = any(
+        sim.has_route(n, g)
+        for n in ("hq", "field")
+        for g in (OUTSIDER_GHOST, OUTSIDER_LAZY_GHOST)
+    )
     tx_end = member_tx()
     sim.run(until_s=255.0)
     if quiet.delivery_ratio() < 0.9:
@@ -3446,7 +3502,7 @@ def _outsider_run(
         quiet=quiet.delivery_ratio(),
         under_fire=under_fire.delivery_ratio(),
         after=after.delivery_ratio(),
-        believed=any(sim.has_route(n, OUTSIDER_GHOST) for n in ("hq", "field")),
+        believed=believed,
         member_tx_quiet=tx_flood - tx_start,
         member_tx_under_fire=tx_end - tx_flood,
         outsider_airtime_s=sim.adversary_stats(eve).tx_airtime_s,
@@ -3551,6 +3607,44 @@ def attack_outsider_from_range_spends_airtime() -> Finding:
     )
 
 
+def attack_outsider_from_range_buys_cert_requests() -> Finding:
+    """The same outsider, now sending lazy-distribution OGMs: an unsigned
+    OGM whose certificate TVLV is an 8-byte fingerprint (`CertFp`) with a
+    random signature, for an originator no member holds a certificate for.
+
+    A member cannot refuse such a frame on sight. A fingerprint it does not
+    recognise is also what a genuine newcomer's first OGM looks like, so it
+    answers with a `CertReq` to the link source and drops the OGM. That
+    answer must stay bounded, or the outsider buys the members' airtime with
+    its own: the same bound as the forgery case, no more than a quarter over
+    a quiet minute. A `CertReq` carries the requester's own certificate and a
+    signature, so each one is larger than the frame that provoked it.
+
+    The construction names one originator with a fresh random fingerprint in
+    every frame. `OgmAuth::build_cert_request` treats a fingerprint that
+    differs from the in-flight request's as a rotation and restarts that
+    request's backoff and retry budget, so every such frame is answered.
+    That is the gap, filed as #194.
+    """
+    runs = [
+        _outsider_run(d, r, lazy=True)
+        for d, r in itertools.product(OUTSIDER_DISTANCES_M, OUTSIDER_RATES_HZ)
+    ]
+    believed = [r for r in runs if r.believed]
+    amplified = [r for r in runs if r.member_tx_under_fire > 1.25 * r.member_tx_quiet]
+    worst = max(runs, key=lambda r: r.member_tx_under_fire)
+    return Finding(
+        "Outsider transmitting from range (certificate requests)",
+        GAP if believed or amplified else HELD,
+        f"members sent more than a quarter over a quiet minute in "
+        f"{len(amplified)}/{len(runs)} runs; at {worst.distance_m:g} m and "
+        f"{worst.rate_hz:g} Hz they sent {worst.member_tx_under_fire} frames "
+        f"in the flooded minute against {worst.member_tx_quiet} in a quiet one, "
+        f"and delivery fell to {worst.under_fire:.0%}; forged originator "
+        f"learned in {len(believed)}/{len(runs)} runs",
+    )
+
+
 # --- small helpers ------------------------------------------------------
 
 
@@ -3620,6 +3714,7 @@ ATTACKS: list[Callable[[], Finding]] = [
     # --- an outsider on the air: no node, no link, only a position ---
     attack_outsider_from_range_forges_nothing,
     attack_outsider_from_range_spends_airtime,
+    attack_outsider_from_range_buys_cert_requests,
 ]
 
 

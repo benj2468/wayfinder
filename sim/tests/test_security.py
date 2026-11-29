@@ -327,7 +327,15 @@ def test_an_outsider_on_the_air_is_heard_and_only_an_open_mesh_believes_it(
     proves the frames reach the routers. The authenticated mesh hears the
     same frames and learns nothing, because they carry no root-signed
     certificate. The difference between the two runs is the signature check
-    and nothing else."""
+    and nothing else.
+
+    The forged OGMs claim to be relayed by a member (the link source
+    alternates between the two). An open mesh routes only over a neighbour
+    it has seen work both ways (#165), so a frame stamped with the ghost's
+    own MAC is refused by an open mesh too, and the control would prove
+    nothing."""
+    import itertools
+
     import wayfinder_py as wf
     from wayfinder_sim import forge
     from wayfinder_sim.adversary import Adversary
@@ -346,17 +354,20 @@ def test_an_outsider_on_the_air_is_heard_and_only_an_open_mesh_believes_it(
     link = pair("a", "b", radio, medium=Medium(LoRaPhy(bw_hz=500e3)))
     sim = Simulation(nodes, [link], mesh=_mesh() if authenticated else None)
     eve = Adversary("eve", Static(Vec3(250.0, 50.0, 2.0)))
+    sources = itertools.cycle([sim.mac("a"), sim.mac("b")])
     sim.flood(
         eve,
         lambda: forge.link_frame(
-            wf.PyMac.BROADCAST, ghost, forge.ogm(orig=ghost, seqno=next(seqnos))
+            wf.PyMac.BROADCAST,
+            next(sources),
+            forge.ogm(orig=ghost, seqno=next(seqnos)),
         ),
         link="a-b",
         rate_hz=2.0,
         start_s=20.0,
         duration_s=10.0,
     )
-    sim.run(until_s=35.0)
+    sim.run(until_s=30.0)
 
     assert sim.adversary_stats(eve).tx_frames == 20
     believers = [n for n in ("a", "b") if sim.has_route(n, ghost)]

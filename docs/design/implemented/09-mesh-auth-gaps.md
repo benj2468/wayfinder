@@ -21,9 +21,11 @@ each says which.
 > did not predict; the fourth is the proof-starvation scare, which was a
 > mismeasurement rather than a gap.
 
-**Where the red team stands.** It runs 49 attacks and reports **44 held, 4 by
-design, 1 gap**. The gap is the wormhole (#121, §4's "Residual: wormhole"):
-it is measured as a blackhole, and design 36 (#187, proposed) addresses it. The four "by
+**Where the red team stands.** It runs 50 attacks and reports **44 held, 4 by
+design, 2 gaps**. One gap is the wormhole (#121, §4's "Residual: wormhole"):
+it is measured as a blackhole, and design 36 (#187, proposed) addresses it.
+The other is an outsider buying the members' airtime with lazy-distribution
+OGMs whose fingerprint changes every frame (#194, §8.13). The four "by
 design" verdicts are not gaps in waiting: they are properties this mesh
 deliberately does not claim (no confidentiality; a revocation stamped in the
 same second as the certificate it cancels resolving toward revoked; an
@@ -1703,24 +1705,33 @@ lossless, unrevoked mesh must raise *nothing at all*. Reverting the gate turns
 it red with the reported symptom — `UnauthenticatedTraffic` against an honest
 neighbor, count climbing one per round.
 
-## 8.13 An outsider transmitting from range: forgery held, airtime by design
+## 8.13 An outsider transmitting from range: forgery held, airtime by design, certificate requests a gap
 
 Every other outsider in the battery is a node with a link, which is a
 generous stand-in for a radio: it reaches exactly its link's peers, with no
 range, no collisions and no airtime. `Simulation.flood` now takes an
 `Adversary` (a position and a radio, no node and no membership), so the
-battery has the attacker a real deployment has. Two cases share one sweep:
-two members 500 m apart on a contended LoRa link (SF7, 500 kHz, pure ALOHA,
-half duplex, a 60 s advert schedule), with an outsider at 250, 1500, 2500
-and 5000 m from `hq`. It floods random bytes and forged OGMs at 1, 5 and
-20 Hz for a minute while `field` streams data to `hq`.
+battery has the attacker a real deployment has. Two members sit 500 m apart
+on a contended LoRa link (SF7, 500 kHz, pure ALOHA, half duplex, a 60 s
+advert schedule), with an outsider at 250, 1500, 2500 and 5000 m from `hq`.
+It floods junk at 1, 5 and 20 Hz for a minute while `field` streams data to
+`hq`. Two sweeps, because they test different things: one sends random bytes
+and unsigned forged OGMs, the other only lazy-distribution OGMs.
 
-**Forgery: held.** No member learned the forged originator in any of the 12
-runs. An open mesh in the same places learns it at every in-range distance,
-which is the control: the frames reach the routers, and the signature check
-refuses them. Refusal is also free on the air. The members sent no more
-frames in the flooded minute than in a quiet one, so the outsider cannot buy
-the members' airtime with its own.
+Every forged OGM claims to be relayed by a member: its link source alternates
+between `hq` and `field`. Since #165 an open mesh routes only over a neighbour
+it has seen work both ways, and an outsider that only transmits never echoes,
+so an OGM stamped with its own MAC is refused by an open mesh as well, and
+proves nothing about the signature check. Each member already sees the other
+work both ways, so the spoofed frame reaches route selection. It is also the
+frame a real outsider would send to get past #165.
+
+**Forgery: held.** No member held a route to the forged originator at the end
+of the flood in any of the 12 runs. An open mesh in the same places does, at
+every in-range distance, which is the control: the frames reach the routers,
+and the signature check refuses them. Refusing them is also free on the air.
+The members sent at most 43 frames in the flooded minute against 45 in a
+quiet one, so unsigned OGMs and garbage do not buy the members' airtime.
 
 **Airtime: by design.** Authentication cannot keep a frame off the air.
 Between the members at 20 Hz the outsider holds 66% of the air, and delivery
@@ -1732,10 +1743,28 @@ duty would impose, which §4 already counts as the floor ("which jamming
 already achieves"). The verdict turns to `GAP` if delivery fails to recover,
 or if an outsider that capture or range should defeat still costs delivery.
 
+**Certificate requests: a gap (#194).** A lazy-distribution OGM carries an
+8-byte fingerprint in place of the certificate. A member cannot refuse one it
+does not recognise on sight, because that is also what a genuine newcomer's
+first OGM looks like, so it answers with a `CertReq` to the link source. The
+outsider sends unsigned OGMs for one made-up originator, each with a fresh
+random fingerprint and a random signature. `OgmAuth::build_cert_request`
+treats a fingerprint that differs from the in-flight request's as a rotation
+and restarts that request's backoff and retry budget, so every frame is
+answered, and a `CertReq` (the requester's certificate and a signature) is
+larger than the frame that provoked it. In 9 of 12 runs the members sent more
+than a quarter over a quiet minute: up to 826 frames against 45, at 1500 m
+and 20 Hz. Their own requests then collide with their data, and delivery
+there fell to 7%, where the same outsider sending plain forgeries cost
+nothing. With a fixed fingerprint the cost stays bounded (68 frames against
+45, one originator at 5 Hz), because the retry budget runs out. No forged
+originator was learned. The fix bounds what a fingerprint change can restart.
+
 ### Reproduced by
 
-`red_team.py::attack_outsider_from_range_forges_nothing` (`HELD`) and
-`attack_outsider_from_range_spends_airtime` (`BY_DESIGN`), with their
+`red_team.py::attack_outsider_from_range_forges_nothing` (`HELD`),
+`attack_outsider_from_range_spends_airtime` (`BY_DESIGN`) and
+`attack_outsider_from_range_buys_cert_requests` (`GAP`, #194), with their
 `BASELINE` entries. `test_security.py::
 test_an_outsider_on_the_air_is_heard_and_only_an_open_mesh_believes_it` pins
 the forgery verdict's reason as a pair of runs that differ only in whether
