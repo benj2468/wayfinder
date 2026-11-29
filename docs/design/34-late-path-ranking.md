@@ -37,7 +37,10 @@ Goals:
 - A path heard within one and a half of its own learned intervals is never
   demoted, whatever other paths or frames say.
 - A live path that misses one OGM is not demoted for it. On a lossy link that
-  is the common case, and demoting for it is steady churn (§4).
+  is the common case, and demoting for it is steady churn (§4). This must hold
+  however many interfaces the originator has. A receiver does not know that
+  number, so the rule cannot count missed OGMs in sequence numbers alone (§5
+  says how close the design comes).
 - A node with one path behaves as it does today.
 
 Non-goals:
@@ -54,14 +57,45 @@ is **late** when both hold:
 1. **It is overdue on its own schedule.** `now - p.last_heard` is more than
    one and a half times `p.interval_estimate_ms`, or one and a half times the
    seed interval while the estimate is still zero.
-2. **It is two behind.** Some other eligible path `q` holds a number at least
-   two newer: `q.last_seqno.wrapping_sub(p.last_seqno) as i32 >= 2`.
+2. **It has been passed.** Some other eligible path `q` holds a number at
+   least two newer, and heard it more than one and a half of `p`'s intervals
+   after `p` was last heard:
+   `q.last_seqno.wrapping_sub(p.last_seqno) as i32 >= 2` and
+   `q.last_heard - p.last_heard > p.interval_estimate_ms * 3 / 2` (again with
+   the seed interval while the estimate is zero).
 
-Two, not one, because a live path on a lossy link misses single OGMs all the
-time. At one behind, such a path passes 1.5× after one miss, is demoted, and
-is promoted again when its next copy arrives. That round trip is most of the
-extra churn the one-behind rule cost (§4). A dead path falls two behind one OGM
-later than it falls one behind, so detection is slower by about one interval.
+The second condition needs to show that `p` missed **two** of its rounds while
+another path was delivering, not one. A live path on a lossy link misses single
+OGMs all the time. A rule that demotes it for one miss demotes it when it
+passes 1.5×, then promotes it again when its next copy arrives. That round trip
+was most of the extra churn in the earlier one-behind draft (§4). A dead path
+is caught one OGM later than with a one-miss rule, so detection is slower by
+about one interval.
+
+Each half of the second condition guards against a different way of
+miscounting rounds:
+
+- **The seqno half alone counts numbers, not rounds.** One counter numbers
+  every interface's OGM, so a k-interface originator advances it k times a
+  round (`libs/batman/src/engine.rs`, the doc comment on
+  `blend_interval_ms`). Each interface's Trickle timer runs at its own phase
+  (`jitter_seed`). Suppose a path hears only one of two interfaces, so it sees
+  `N, N+2, N+4…`. If it misses `N+2`, a path via the other interface holds
+  `N+3` by the time it is overdue, three ahead. The seqno test alone would
+  then demote it for one miss, on every multi-homed originator. That was the
+  previous draft's flaw.
+- **The time half alone is fooled by jitter.** Trickle's gaps vary between
+  half and one and a half intervals, and the peak-held estimate decays by 7/8
+  a sample. So one missed round sometimes puts another path's next copy just
+  past 1.5× of the estimate. On the single-interface grid the time test alone
+  costs 1.8 extra lossy changes per run over the seqno test, two thirds of
+  them round trips (§4). The seqno half removes them: with one interface, one
+  miss is one number.
+- **The time half is what makes it hold across interfaces.** A path that
+  hears one interface is passed only by a copy that arrived more than 1.5 of
+  its own intervals after it was last heard. Its own next copy is due within
+  about two intervals, so after one miss the window for that is about half an
+  interval wide, not the whole gap (§5).
 
 "Behind" is read against any eligible path, not against the path heard most
 recently, because arrival order and seqno order can disagree. A slow path that
@@ -89,16 +123,24 @@ the certificate-control plane cannot disagree about it. The re-flood still
 clamps its advertised TQ to `effective_tq` of the chosen path; lateness changes
 which path is chosen, never a TQ.
 
-The overdue threshold is `interval + interval / 2`, in saturating integer
-arithmetic, and the lag is 2. Both are crate constants, not configuration.
+Both thresholds are `interval + interval / 2`, in saturating integer
+arithmetic, and the lag is 2. All are crate constants, not configuration.
+Condition 2 implies condition 1 whenever `q` was heard by now, which it always
+was. Condition 1 stays in the rule because it is the guard §6 rests on, and
+because it is the cheap test that skips the comparison for nearly every
+path.
 
 ## 4. Measurements
 
 A prototype is on `agent/routing/frozen-tq-prototype` (not for merge, at
-`855bfd9e`), with the harness in `prototype/late_paths.py`, whose header says
-how to run it, and `prototype/round3.txt` holds the raw rows below. The mode
-is `500 + Q` for one behind and `600 + Q` for two behind, overdue past `Q`
-quarter-intervals: mode 606 is the design, 506 is the one-behind rule.
+`bb2f8ee3`), with the harness in `prototype/late_paths.py`, whose header says
+how to run it and lists every mode. `prototype/round3.txt` and
+`prototype/round4.txt` hold the raw rows below. Overdue is past `Q`
+quarter-intervals. Mode `500 + Q` is one behind, and `600 + Q` is two behind
+counted in numbers only (the previous draft). Mode `1000 + Q` is the design:
+two behind, heard more than 1.5 intervals later. Mode 1006 is the design, 606
+the previous draft, 506 the one-behind rule. Modes 0 and 606 were re-run for
+round 4 and reproduced round 3's rows exactly.
 
 The scenario is `failover.py`'s 3x4 grid with a 10 Hz team→HQ stream and
 Trickle at 200 ms to 2 s. The relay carrying it is killed at 60 s and never
@@ -130,16 +172,18 @@ channel model's default, with loss on every diagonal hop.
 | clean | 1.25×, one behind | 0.998 | 48.8 | 20.6 | 0.860 | 0.950 | 1.2 s | 0 |
 | clean | 1.5×, one behind (earlier draft) | 0.998 | 43.9 | 18.7 | 0.839 | 0.943 | 1.6 s | 0 |
 | clean | 2×, one behind | 0.998 | 42.7 | 18.2 | 0.788 | 0.926 | 2.3 s | 87 |
-| clean | 1×, two behind | 0.998 | 42.8 | 18.2 | 0.804 | 0.931 | 2.2 s | 0 |
-| clean | **design**: 1.5×, two behind | 0.998 | 42.8 | 18.3 | 0.804 | 0.931 | 2.2 s | 0 |
-| clean | 2×, two behind | 0.998 | 42.8 | 18.2 | 0.788 | 0.926 | 2.3 s | 84 |
+| clean | 1×, two behind in numbers | 0.998 | 42.8 | 18.2 | 0.804 | 0.931 | 2.2 s | 0 |
+| clean | 1.5×, two behind in numbers (previous draft) | 0.998 | 42.8 | 18.3 | 0.804 | 0.931 | 2.2 s | 0 |
+| clean | **design**: 1.5×, two behind, heard 1.5 intervals later | 0.998 | 42.8 | 18.2 | 0.804 | 0.931 | 2.2 s | 0 |
+| clean | 2×, two behind in numbers | 0.998 | 42.8 | 18.2 | 0.788 | 0.926 | 2.3 s | 84 |
 | lossy | today | 0.791 | 55.4 | 22.0 | 0.274 | 0.588 | 16.1 s | 566 |
 | lossy | 1.25×, one behind | 0.797 | 69.3 | 27.8 | 0.661 | 0.749 | 8.0 s | 16 |
 | lossy | 1.5×, one behind (earlier draft) | 0.795 | 64.0 | 25.5 | 0.630 | 0.738 | 7.7 s | 21 |
 | lossy | 2×, one behind | 0.795 | 58.0 | 23.2 | 0.581 | 0.723 | 9.8 s | 93 |
-| lossy | 1×, two behind | 0.793 | 58.8 | 23.6 | 0.630 | 0.738 | 8.8 s | 7 |
-| lossy | **design**: 1.5×, two behind | 0.793 | 58.0 | 23.3 | 0.617 | 0.732 | 9.1 s | 8 |
-| lossy | 2×, two behind | 0.793 | 56.7 | 22.7 | 0.587 | 0.724 | 9.3 s | 89 |
+| lossy | 1×, two behind in numbers | 0.793 | 58.8 | 23.6 | 0.630 | 0.738 | 8.8 s | 7 |
+| lossy | 1.5×, two behind in numbers (previous draft) | 0.793 | 58.0 | 23.3 | 0.617 | 0.732 | 9.1 s | 8 |
+| lossy | **design**: 1.5×, two behind, heard 1.5 intervals later | 0.793 | 57.9 | 23.3 | 0.605 | 0.728 | 9.1 s | 9 |
+| lossy | 2×, two behind in numbers | 0.793 | 56.7 | 22.7 | 0.587 | 0.724 | 9.3 s | 89 |
 
 This run has more seeds than the earlier draft's and a different seed set, so
 *today*'s went-back count (405 and 566) is higher than the 373 and 510 quoted
@@ -181,12 +225,14 @@ undercounts.
 | clean | **design** | 0.997 | 22.1 | 8.1 | 0.689 | 0.889 | 4.1 s | 0 |
 | lossy | today | 0.794 | 26.8 | 9.1 | 0.235 | 0.455 | 19.6 s | 449 |
 | lossy | 1.5×, one behind | 0.796 | 32.4 | 11.0 | 0.619 | 0.732 | 8.5 s | 10 |
-| lossy | **design** | 0.796 | 28.4 | 9.7 | 0.529 | 0.700 | 9.7 s | 13 |
+| lossy | previous draft | 0.796 | 28.4 | 9.7 | 0.529 | 0.700 | 9.7 s | 13 |
+| lossy | **design** | 0.796 | 28.3 | 9.7 | 0.517 | 0.694 | 9.9 s | 10 |
 
-Here waiting for a second missed OGM costs a full 4 s interval on the clean
-radio: reroute is 4.1 s against 1.7 s. On the lossy radio it is 1.2 s, and the
-design still removes 71% of the earlier draft's extra churn (+1.6 changes
-against +5.5).
+On the clean radio the design and the previous draft give the same row here.
+Waiting for a second missed OGM costs 2.4 s on the clean radio (reroute 4.1 s
+against 1.7 s) and 1.4 s on the lossy one (9.9 s against 8.5 s). The design
+still removes 73% of the one-behind rule's extra churn (+1.5 changes against
++5.6).
 
 ### What the steady churn is
 
@@ -202,10 +248,51 @@ path that got that OGM, is demoted, and is promoted again when its next copy
 arrives. So 81% of the extra churn was a flip and a flip back within about one
 interval. The rest is noise-level lasting moves.
 
-Requiring two behind removes it. The design adds 2.6 changes per run on the
-lossy radio, all of them round trips (1.3), and none on the clean one. A path
-that misses two OGMs in a row, while another path gets both, is either dead or
-much worse than that path. Moving off it then is the point of the design.
+Requiring two missed rounds removes it. The design adds 2.5 changes per run
+on the lossy radio, essentially all of them round trips (1.3 pairs), and none
+on the clean one. A path that misses two OGMs in a row while another path gets
+both is either dead or much worse than that path, and moving off it then is
+the point of the design.
+
+### Counting the two rounds
+
+These rows compare ways of counting the second missed round. All are overdue
+at 1.5×, on the grid and schedule of the first table. "Heard k later" means
+the newer number was heard more than k of the path's own intervals after the
+path was last heard.
+
+| radio | second condition | mode | steady churn | round trips | first 10 s | reroute | went back |
+|---|---|---|---|---|---|---|---|
+| clean | two behind in numbers (previous draft) | 606 | 42.8 | 18.3 | 0.804 | 2.2 s | 0 |
+| clean | newer, heard 1 later | 706 | 43.8 | 18.6 | 0.838 | 1.6 s | 0 |
+| clean | newer, heard 1.5 later | 806 | 43.8 | 18.6 | 0.806 | 2.2 s | 0 |
+| clean | newer, heard 2 later | 906 | 42.7 | 18.2 | 0.672 | 4.1 s | 87 |
+| clean | **design**: two behind, heard 1.5 later | 1006 | 42.8 | 18.2 | 0.804 | 2.2 s | 0 |
+| lossy | two behind in numbers (previous draft) | 606 | 58.0 | 23.3 | 0.617 | 9.1 s | 8 |
+| lossy | newer, heard 1 later | 706 | 62.2 | 25.0 | 0.630 | 8.4 s | 22 |
+| lossy | newer, heard 1.5 later | 806 | 59.8 | 24.0 | 0.603 | 8.4 s | 19 |
+| lossy | newer, heard 2 later | 906 | 56.6 | 22.4 | 0.525 | 9.8 s | 83 |
+| lossy | **design**: two behind, heard 1.5 later | 1006 | 57.9 | 23.3 | 0.605 | 9.1 s | 9 |
+
+Every node in this grid has one interface, so the design and the previous
+draft cannot differ here except through jitter. Within noise, they do not. The
+time tests alone show what the seqno half is for:
+
+- At 1 interval, a single miss is often enough: it reroutes like the one-behind
+  rule and churns like it.
+- At 1.5 intervals, 1.9 changes per run remain over the design on the lossy
+  radio.
+- At 2 intervals, the churn is gone, but so is half the clean-radio gain:
+  reroute takes 4.1 s and 87 returns to the dead relay come back.
+
+**The two-interface case is not measured.** The harness has a two-interface
+grid (`TWO_IF=1`): a second channel of 500 m that reaches each node's
+orthogonal neighbours but not its 636 m diagonals. On main, that grid delivers
+0.39 in 30–60 s before anything fails, against 0.999 when the second channel
+reaches everybody or nobody. That is a routing bug of its own, filed as #190.
+Until it is fixed, a late-path rule measured on that grid would be measuring
+#190. §5 gives the argument for the multi-homed case instead, and §10's test
+11 pins it.
 
 ### What a next-hop change costs
 
@@ -233,7 +320,7 @@ What a flow sees, in 30–60 s on the lossy radio:
 |---|---|---|---|---|
 | today | 0.791 | 0.00 | 120.1 ms | 159.1 ms |
 | 1.5×, one behind (earlier draft) | 0.795 | 0.03 | 120.7 ms | 154.5 ms |
-| **design** | 0.793 | 0.01 | 120.5 ms | 162.9 ms |
+| **design** | 0.793 | 0.00 | 120.6 ms | 162.1 ms |
 
 "Reordered" counts packets that arrived after a later-numbered one, out of
 about 300 sent. No row differs measurably. The sim delivers almost nothing out
@@ -247,30 +334,56 @@ to that exposure. The one-behind rule added 16%.
 
 - **One path.** Nothing is newer than it, so it is never behind, and a ranking
   of one picks it anyway.
-- **Everything quiet** (a Trickle interval doubling, an originator gone).
-  Paths that all received the last round hold the same number, so none is
-  behind, however long the silence. A path that missed that one round is one
-  behind, which is not enough. A path that missed two rounds others received
-  ranks below them.
-- **Trickle backoff.** The next gap is twice the last, so a path can pass 1.5×
-  while on schedule. It is demoted only if another path has already delivered
-  two newer numbers, and recovers when its own copy arrives.
-- **A multi-homed originator.** One counter numbers every interface's OGM, so
-  a path can be behind for ever, by up to one less than the interface count
-  (#164's shape). With three or more interfaces that reaches two. It is not
-  overdue while it keeps its own cadence, so it is not demoted.
+- **Everything quiet** (an originator gone). Paths that all received the
+  last round hold the same number, so none is behind, however long the
+  silence. A path that missed only that round was passed by a copy heard about
+  one interval after its own last one, not 1.5, and on one interface it is one
+  number behind, not two. A path that missed two rounds others received ranks
+  below them.
+- **Trickle backoff.** The next gap is twice the last, so a path passes 1.5×
+  while on schedule. With one interface, the copies other paths hear in that
+  gap are one number ahead at most, so nothing is passed. With several, see
+  the next item.
+- **A multi-homed originator.** One counter numbers every interface's OGM, and
+  each interface runs its own Trickle phase. A relayed path sees every number,
+  since a relay re-floods each new high-water number on all its interfaces. The
+  path that sees only some of the numbers is a direct one to a neighbour that
+  reaches us on only some of its media. Take such a path `p` that hears only
+  interface A, heard last at `t`, with interval `I`:
+  - *On schedule,* it is one or more numbers behind for ever (#164's shape),
+    but every copy that passes it was heard within one round of `t`. It is
+    never late.
+  - *One missed OGM.* Its next copy is due at about `t + 2I`. By `t + 1.5I` the
+    seqno half already holds: two interfaces make it three behind. So `p` is
+    demoted only if some other path hears a newer copy, from another
+    interface, between `t + 1.5I` and `p`'s next copy, which is a window of
+    about half a round. It is promoted again when that copy arrives, half a
+    round later at most. The previous draft demoted `p` on every miss. The
+    design demotes it on the misses where another interface's phase falls in
+    that window, which is roughly half of them or fewer, and for a shorter
+    time.
+  - *A Trickle doubling* is the same window, at the same odds, once per
+    doubling. Once the interval reaches `i_max`, doublings stop.
+  - *Two missed OGMs,* while another interface delivers, make `p` late, as they
+    should.
+
+  Ruling out the residual needs either the originator's interface count, which
+  a receiver does not have, or a later time bound. "Heard 2 later" (mode 906)
+  is that bound. On every originator, single- or multi-homed, it gives up half
+  the clean-radio gain and brings back 87 returns to the dead relay (§4). So
+  the residual is accepted. It is not measured, because the two-interface grid
+  is broken on main (#190).
 - **Paths with different cadences** (a LoRa path beside a Wi-Fi one). Each is
   judged by its own interval. A dead slow path is found late later than a
   dead fast one, in proportion.
-- **A restarted originator** counts from a low number. A path whose neighbor
-  has delivered nothing since still holds the old, higher number. It does not
-  compare as behind, so it ranks by TQ as it does today, and it ages out as
-  today. A path delivering the new numbers is not late while on schedule. Once
-  it passes 1.5× it looks behind the old one and yields to it, even with the
-  higher TQ, which today it would not. That lasts at most until its next OGM or
-  the old path's age-out. It needs a restart, a path that has stopped, and a
-  missed OGM at once, so it is accepted: ruling it out would need the engine to
-  remember which paths predate the restart.
+- **A restarted originator** counts from a low number. A path whose
+  neighbour has delivered nothing since still holds the old, higher number.
+  Nothing compares as newer than it, so it ranks by TQ as it does today, and it
+  ages out as today. A path delivering the new numbers can look behind that
+  old one, but the old one was heard before the restart, so never more than
+  1.5 intervals *after* the live path. The live path is therefore never late
+  against it. The previous draft let a live path that missed an OGM yield to
+  the pre-restart path. The time half removes that case.
 - **Wrap.** The comparison is wrapping and signed, as the engine's other
   per-path comparison is, so `1` is two ahead of `u32::MAX`. Numbers more
   than half the space apart have no consistent order, but only an overdue
@@ -290,9 +403,12 @@ to that exposure. The one-behind rule added 16%.
 ## 6. Security
 
 A late verdict needs the victim path to be overdue by the node's own clock, so
-**no frame can demote a path heard within 1.5 of its intervals**. This is why
-the second condition alone (a seqno lag) is rejected: with it, one injected or
-replayed copy with a newer number could demote every honest path at once.
+**no frame can demote a path heard within 1.5 of its intervals**. The time
+half of condition 2 cannot be bought with a frame either. An injected copy is
+heard when it arrives, so it is more than 1.5 intervals after the victim's last
+copy only if the victim is already overdue. This is why a seqno lag alone is
+rejected: with it, one injected or replayed copy with a newer number could
+demote every honest path at once.
 
 What an attacker can still do is keep its own path from being late by
 continuing to send on it, which it can already do to keep that path alive. On
@@ -308,8 +424,9 @@ behind. That is again within what forging TQ already achieves.
 - No new state: `last_heard`, `last_seqno` and `interval_estimate_ms` are
   already in `NeighborStats`. `CentralRouter`'s size is unchanged.
 - `select_path` compares each overdue path with at most three others (paths are
-  capped at four). The implementation runs `just bench-alloc` and quotes
-  `just bench-against main` for the receive and forward benches.
+  capped at four), two integer comparisons each. The implementation runs
+  `just bench-alloc` and quotes `just bench-against main` for the receive and
+  forward benches.
 - No new metric. What an operator needs is the next hop in use, which the
   routing table already reports from this same selection.
 
@@ -319,16 +436,25 @@ behind. That is again within what forging TQ already achieves.
   wrong off it: a multi-homed originator makes live paths lag by up to one less
   than its interface count, which a receiver does not know, and §6's injection
   problem. At lag 3 it gives up much of the gain. The design is this test at
-  lag 2 with the overdue condition as the guard.
+  lag 2, with a time bound as the guard and as the round counter.
 - **One behind** (this design's earlier draft, at 1.5×). Reroutes 0.6 s sooner
   on the clean radio (1.6 s against 2.2 s) and delivers 0.839 against 0.804
   in the first 10 s. On the slower schedule the gap is 1.7 s against 4.1 s. It
   costs 8.6 extra next-hop changes per run on the lossy radio, 81% of them
-  round trips (§4), against 2.6 for the design. It also leaves more returns to
-  the dead relay on the lossy radio (21 against 8).
-- **Overdue at 1× and two behind.** Measures as the design, within noise. It
-  would let a frame demote a path heard within 1.5 of its intervals, which §2
-  rules out, for no measured gain.
+  round trips (§4), against 2.5 for the design. It also leaves more returns to
+  the dead relay on the lossy radio (21 against 9).
+- **Two behind in numbers only, overdue at 1.5×** (the previous draft).
+  Measures as the design on the single-interface grid. But it demotes a path
+  that hears only one of a multi-homed originator's interfaces on every missed
+  OGM, and lets a live path yield to a pre-restart one (§5).
+- **A newer number heard later, without the seqno half** (modes 706 to 906).
+  At 1 or 1.5 intervals, a single miss under Trickle jitter is often enough,
+  and on the lossy radio it costs 4.3 or 1.9 changes per run over the design.
+  At 2 intervals, the clean-radio reroute goes from 2.2 s to 4.1 s and 87
+  returns to the dead relay come back (§4).
+- **Overdue at 1× and two behind in numbers.** Measures as the previous draft,
+  within noise. It would let a frame demote a path heard within 1.5 of its
+  intervals, which §2 rules out, for no measured gain.
 - **Overdue 1.5× and at least one seed interval.** The seed interval is the
   largest `i_max`, which is the steady-state interval, so this is at least 2×
   in steady state and longer just after a Trickle reset, when the learned
@@ -356,51 +482,77 @@ behind. That is again within what forging TQ already achieves.
 
 ## 9. Decision for Ben
 
-Two things: the rule's two numbers, and whether the steady churn that remains
-is acceptable. **Recommended: overdue at 1.5× and two behind.** Figures are
-§4's first table. Churn is the extra next-hop changes per run over today, with
-the share of them that are round trips.
+Two things: the rule, and whether the steady churn that remains is acceptable.
+**Recommended: overdue at 1.5×, and passed by a path two numbers ahead that
+was heard more than 1.5 intervals later.** Figures are from §4's first two
+tables, on the single-interface grid. Churn is the extra next-hop changes per
+run over today, with the share of them that are round trips. The last column
+says what happens on one missed OGM to a path that hears only one of a
+multi-homed originator's interfaces (§5). It comes from the argument there,
+not from a measurement (#190).
 
-| rule | reroute clean / lossy | first 10 s clean / lossy | went back clean / lossy | extra churn clean | extra churn lossy |
-|---|---|---|---|---|---|
-| today | 7.7 s / 16.1 s | 0.389 / 0.274 | 405 / 566 | — | — |
-| 1.25×, one behind | 1.2 s / 8.0 s | 0.860 / 0.661 | 0 / 16 | +6.0 (+14%) | +13.9 (+25%) |
-| 1.5×, one behind | 1.6 s / 7.7 s | 0.839 / 0.630 | 0 / 21 | +1.1 (+3%) | +8.6 (+16%), 81% round trips |
-| 2×, one behind | 2.3 s / 9.8 s | 0.788 / 0.581 | 87 / 93 | 0 | +2.6 (+5%) |
-| **1.5×, two behind** | 2.2 s / 9.1 s | 0.804 / 0.617 | 0 / 8 | 0 | +2.6 (+5%), all round trips |
-| 2×, two behind | 2.3 s / 9.3 s | 0.788 / 0.587 | 84 / 89 | 0 | +1.3 (+2%) |
+| rule | reroute clean / lossy | first 10 s clean / lossy | went back clean / lossy | extra churn clean | extra churn lossy | multi-homed path, one miss |
+|---|---|---|---|---|---|---|
+| today | 7.7 s / 16.1 s | 0.389 / 0.274 | 405 / 566 | — | — | kept |
+| 1.25×, one behind | 1.2 s / 8.0 s | 0.860 / 0.661 | 0 / 16 | +6.0 (+14%) | +13.9 (+25%) | demoted every time |
+| 1.5×, one behind | 1.6 s / 7.7 s | 0.839 / 0.630 | 0 / 21 | +1.1 (+3%) | +8.6 (+16%), 81% round trips | demoted every time |
+| 2×, one behind | 2.3 s / 9.8 s | 0.788 / 0.581 | 87 / 93 | 0 | +2.6 (+5%) | demoted when jitter pushes its next copy past 2× |
+| 1.5×, two behind in numbers (previous draft) | 2.2 s / 9.1 s | 0.804 / 0.617 | 0 / 8 | 0 | +2.6 (+5%) | demoted every time |
+| 2×, two behind in numbers | 2.3 s / 9.3 s | 0.788 / 0.587 | 84 / 89 | 0 | +1.3 (+2%) | demoted when jitter pushes its next copy past 2× |
+| newer, heard 1.5 later | 2.2 s / 8.4 s | 0.806 / 0.603 | 0 / 19 | +1.0 (+2%) | +4.4 (+8%) | demoted for at most half a round, on about half the misses or fewer |
+| newer, heard 2 later | 4.1 s / 9.8 s | 0.672 / 0.525 | 87 / 83 | 0 | +1.2 (+2%) | kept |
+| **design**: two ahead, heard 1.5 later | 2.2 s / 9.1 s | 0.804 / 0.605 | 0 / 9 | 0 | +2.5 (+5%), all round trips | demoted for at most half a round, on about half the misses or fewer |
 
-The recommended rule keeps nearly all of the reroute gain: 7.7 s to 2.2 s clean,
-16.1 s to 9.1 s lossy. It gives up 0.6 s clean against the one-behind rule,
-which is one more missed OGM before moving. In exchange it removes 70% of the
-extra steady churn on the lossy radio and has the fewest returns to the dead
-relay there. What is left is +5%: 2.6 changes per run, or about one flip and
-flip back per node every four minutes. §4 shows a change costs no Trickle reset,
-no airtime, no auth state and no measurable delivery, reordering or latency in
-the sim. On hardware the exposure is reordering across paths of different
-length, about 5% more often than today.
+The recommended rule keeps nearly all of the reroute gain: 7.7 s to 2.2 s
+clean, and 16.1 s to 9.1 s lossy. It gives up 0.6 s clean against the
+one-behind rule, which is one more missed OGM before moving. In exchange it
+removes 71% of the extra steady churn on the lossy radio. Its returns to the
+dead relay there are 9, against 8 for the previous draft, which has the fewest
+in the table. What is left is +5%: 2.5 changes per run, about one flip and
+flip back per node every four minutes. §4 shows
+that a change costs no Trickle reset, no airtime and no auth state. In the sim
+it costs no measurable delivery, reordering or latency either. On hardware,
+the exposure is reordering across paths of different length, about 5% more
+often than today.
 
-The cost of two behind is one more interval before a dead path is demoted,
-and it grows with the interval. On §4's slower schedule (400 ms to 4 s) it is
-4.1 s against 1.7 s on the clean radio and 9.7 s against 8.5 s on the lossy
-one, still well ahead of today's 7.9 s and 19.6 s. That schedule shows the same
-churn trade: +6% for the design and +21% for one behind on the lossy radio.
+On the single-interface grid it measures the same as the previous draft. It
+differs off that grid:
+
+- A multi-homed originator's one-interface paths are no longer demoted on
+  every missed OGM. A residual remains: §5's half-round window. Removing that
+  means "heard 2 later", which costs every originator 1.9 s of clean reroute
+  and 87 returns to the dead relay. The residual is the better trade.
+- A live path no longer yields to a pre-restart one.
+
+The cost of waiting for a second missed round is one more interval before a
+dead path is demoted, and it grows with the interval. On §4's slower schedule
+(400 ms to 4 s) it is 4.1 s against 1.7 s on the clean radio, and 9.9 s
+against 8.5 s on the lossy one. Both are still well ahead of today's 7.9 s and
+19.6 s. That schedule shows the same churn trade: +6% for the design and +21%
+for one behind on the lossy radio.
 
 The one-behind rules buy 0.4 to 0.6 s on the clean radio at the default
 schedule, and up to 2.4 s on the slower one, for three to five times the
-churn. The two-behind rule at 2× gives up returns to the dead relay to save 1.3
-changes. Neither is worth it.
+churn. The 2× rules give up returns to the dead relay to save about one
+change per run. Neither is worth it.
+
+Ben to confirm: the rule (recommended above), and that +5% steady churn on
+the lossy radio, plus the unmeasured multi-homed residual, is acceptable.
 
 ## 10. Implementation
 
 Tests first, in `libs/batman`'s `engine_tests.rs`:
 
-1. A path overdue and two behind loses to a live path with a lower TQ.
+1. A path that has missed two rounds, while a live path delivered both,
+   loses to that live path even when the live path has a lower TQ.
 2. It is still selected when it is the only path.
 3. An overdue path that is not behind keeps selection (everything quiet).
-   An overdue path one behind keeps selection too (a single missed OGM).
-4. A path two behind that is not overdue keeps selection (the multi-homed
-   case).
+   A path that missed a single OGM on one interface keeps selection: the
+   passing copy was heard within 1.5 of its intervals, and it is one number
+   behind.
+4. A path two behind that is not overdue keeps selection. A path two behind
+   whose passing copy was heard within 1.5 of its intervals after it keeps
+   selection too, even once it is overdue.
 5. A keep-alive-missed path ranks below a late one.
 6. It wins selection back when its next OGM arrives.
 7. The cached `best_next_hop` matches `next_hop` after `purge_stale`.
@@ -409,8 +561,16 @@ Tests first, in `libs/batman`'s `engine_tests.rs`:
    still late.
 9. Wrap: a path at `u32::MAX` is two behind one at `1`, and not the reverse.
    A path at `u32::MAX` is only one behind one at `0`, so keeps selection.
-10. A restarted originator: a path holding the old, higher number does not make
-    an on-schedule path late, and is not behind it, so TQ decides.
+10. A restarted originator: a path holding the old, higher number, heard
+    before the restart, never makes a live path late, even one that has missed
+    an OGM. Nothing is newer than the old path, so TQ decides between them.
+11. A two-interface originator, `A` and `B`, each with its own Trickle phase.
+    Path `p` hears only `A`, and path `q` hears both. `p` misses one `A` OGM.
+    While every `B` copy `q` hears is within 1.5 of `p`'s intervals after
+    `p.last_heard`, `p` keeps selection, although it is three numbers behind.
+    A `B` copy heard later than that demotes `p`, and `p`'s next `A` copy
+    promotes it again. If `p` misses a second `A` OGM, it is late. The test
+    pins §5's residual window, rather than claiming there is none.
 
 Then in `sim/tests/test_failover.py` (outside the routing lane, so the PR waits
 for Ben): raise the flap-back bound from 0.8 to 0.9, as its comment asks, and
@@ -420,6 +580,6 @@ update `failover.py`'s prose where it says only age-out detects a dead relay.
 Files:
 
 - `libs/batman/src/engine.rs`: `select_path`, `next_hop_unproven_ok`, a shared
-  key function, the two constants.
+  key function, the constants.
 - `libs/batman/CLAUDE.md`: step 4 of OGM processing.
 - This doc: move to `implemented/`.
