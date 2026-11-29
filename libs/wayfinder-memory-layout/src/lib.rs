@@ -122,19 +122,211 @@ impl MemoryMap {
     /// region attributes (`FLASH (rx)`), the `org`/`len` abbreviations and
     /// any other linker-script command.
     pub fn parse(src: &str) -> Result<Self, ParseError> {
-        let _ = src;
-        todo!()
+        let src = strip_comments(src)?;
+        let start = src.find("MEMORY").ok_or(ParseError::NoMemoryBlock)?;
+        let before = src[..start].trim();
+        if !before.is_empty() {
+            return Err(ParseError::OutsideBlock(before.into()));
+        }
+        let mut tokens = Tokens::new(&src[start + "MEMORY".len()..]);
+        tokens.expect_punct('{')?;
+        let mut regions: Vec<(String, Region)> = Vec::new();
+        loop {
+            match tokens.next() {
+                Some(Token::Punct('}')) => break,
+                Some(Token::Ident(name)) => {
+                    tokens.expect_punct(':')?;
+                    tokens.expect_keyword("ORIGIN")?;
+                    tokens.expect_punct('=')?;
+                    let origin = tokens.expr()?;
+                    tokens.expect_punct(',')?;
+                    tokens.expect_keyword("LENGTH")?;
+                    tokens.expect_punct('=')?;
+                    let length = tokens.expr()?;
+                    if regions.iter().any(|(n, _)| *n == name) {
+                        return Err(ParseError::Duplicate(name.into()));
+                    }
+                    regions.push((name.into(), Region { origin, length }));
+                }
+                other => return Err(unexpected(other, "a region name or `}`")),
+            }
+        }
+        let after = tokens.rest().trim();
+        if !after.is_empty() {
+            return Err(ParseError::OutsideBlock(after.into()));
+        }
+        Ok(Self { regions })
     }
 
     /// The region called `name`, if the file declares one.
     pub fn get(&self, name: &str) -> Option<Region> {
-        let _ = name;
-        todo!()
+        self.regions
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, r)| *r)
     }
 
     /// Every region, in file order.
     pub fn regions(&self) -> impl Iterator<Item = (&str, Region)> {
         self.regions.iter().map(|(n, r)| (n.as_str(), *r))
+    }
+}
+
+/// `src` with every `/* … */` replaced by a space, so a comment still
+/// separates the tokens either side of it.
+fn strip_comments(src: &str) -> Result<String, ParseError> {
+    let mut out = String::with_capacity(src.len());
+    let mut rest = src;
+    while let Some(open) = rest.find("/*") {
+        out.push_str(&rest[..open]);
+        out.push(' ');
+        let close = rest[open + 2..]
+            .find("*/")
+            .ok_or(ParseError::UnterminatedComment)?;
+        rest = &rest[open + 2 + close + 2..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Token<'a> {
+    /// A name: starts with a letter or `_`.
+    Ident(&'a str),
+    /// A literal, suffix included: starts with a digit.
+    Number(&'a str),
+    /// Any other single character.
+    Punct(char),
+}
+
+fn unexpected(found: Option<Token<'_>>, expected: &'static str) -> ParseError {
+    let found = match found {
+        None => String::new(),
+        Some(Token::Ident(s) | Token::Number(s)) => s.into(),
+        Some(Token::Punct(c)) => c.into(),
+    };
+    ParseError::Unexpected { found, expected }
+}
+
+struct Tokens<'a> {
+    rest: &'a str,
+}
+
+impl<'a> Tokens<'a> {
+    fn new(src: &'a str) -> Self {
+        Self { rest: src }
+    }
+
+    fn rest(&self) -> &'a str {
+        self.rest
+    }
+
+    fn peek(&self) -> Option<Token<'a>> {
+        self.scan().map(|(t, _)| t)
+    }
+
+    fn next(&mut self) -> Option<Token<'a>> {
+        let (token, rest) = self.scan()?;
+        self.rest = rest;
+        Some(token)
+    }
+
+    fn scan(&self) -> Option<(Token<'a>, &'a str)> {
+        let s = self.rest.trim_start();
+        let first = s.chars().next()?;
+        if first.is_ascii_alphanumeric() || first == '_' {
+            let len = s
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(s.len());
+            let word = &s[..len];
+            let token = if first.is_ascii_digit() {
+                Token::Number(word)
+            } else {
+                Token::Ident(word)
+            };
+            Some((token, &s[len..]))
+        } else {
+            Some((Token::Punct(first), &s[first.len_utf8()..]))
+        }
+    }
+
+    fn expect_punct(&mut self, c: char) -> Result<(), ParseError> {
+        match self.next() {
+            Some(Token::Punct(p)) if p == c => Ok(()),
+            other => Err(unexpected(
+                other,
+                match c {
+                    '{' => "`{`",
+                    ':' => "`:`",
+                    '=' => "`=`",
+                    ',' => "`,`",
+                    _ => "punctuation",
+                },
+            )),
+        }
+    }
+
+    fn expect_keyword(&mut self, keyword: &'static str) -> Result<(), ParseError> {
+        match self.next() {
+            Some(Token::Ident(word)) if word == keyword => Ok(()),
+            other => Err(unexpected(
+                other,
+                if keyword == "ORIGIN" {
+                    "`ORIGIN`"
+                } else {
+                    "`LENGTH`"
+                },
+            )),
+        }
+    }
+
+    /// `literal (('+' | '-') literal)*`.
+    fn expr(&mut self) -> Result<u64, ParseError> {
+        let mut value = self.literal()?;
+        loop {
+            let op = match self.peek() {
+                Some(Token::Punct(op @ ('+' | '-'))) => op,
+                _ => return Ok(value),
+            };
+            self.next();
+            let rhs = self.literal()?;
+            value = if op == '+' {
+                value.checked_add(rhs)
+            } else {
+                value.checked_sub(rhs)
+            }
+            .ok_or_else(|| ParseError::Overflow(format!("{value} {op} {rhs}")))?;
+        }
+    }
+
+    /// Decimal or `0x` hex, with an optional `K` or `M` suffix.
+    fn literal(&mut self) -> Result<u64, ParseError> {
+        let word = match self.next() {
+            Some(Token::Number(word)) => word,
+            other => return Err(unexpected(other, "an integer literal")),
+        };
+        let bad = || ParseError::Unexpected {
+            found: word.into(),
+            expected: "decimal or 0x hex, optionally suffixed K or M",
+        };
+        let (digits, scale) = if let Some(d) = word.strip_suffix('K') {
+            (d, 1024)
+        } else if let Some(d) = word.strip_suffix('M') {
+            (d, 1024 * 1024)
+        } else {
+            (word, 1)
+        };
+        let (digits, radix) = match digits.strip_prefix("0x") {
+            Some(hex) => (hex, 16),
+            None => (digits, 10),
+        };
+        if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+            return Err(bad());
+        }
+        u64::from_str_radix(digits, radix)
+            .ok()
+            .and_then(|v| v.checked_mul(scale))
+            .ok_or_else(|| ParseError::Overflow(word.into()))
     }
 }
 
@@ -311,14 +503,78 @@ impl std::error::Error for LayoutError {}
 /// the part's flash — the `base_offset` `FlashStore::new` takes on both HALs
 /// — or `None` on a board with no store.
 pub fn check(map: &MemoryMap, part: &Part) -> Result<Option<u32>, LayoutError> {
-    let _ = (map, part);
-    todo!()
+    for (name, _) in map.regions() {
+        let known = name == FLASH || name == RAM || (name == DURABLE_STORE && part.has_store);
+        if !known {
+            return Err(LayoutError::Unexpected(name.into()));
+        }
+    }
+    let image = map.get(FLASH).ok_or(LayoutError::Missing(FLASH))?;
+    map.get(RAM).ok_or(LayoutError::Missing(RAM))?;
+    let store = if part.has_store {
+        Some(
+            map.get(DURABLE_STORE)
+                .ok_or(LayoutError::Missing(DURABLE_STORE))?,
+        )
+    } else {
+        None
+    };
+
+    let in_flash = [(FLASH, image)]
+        .into_iter()
+        .chain(store.map(|s| (DURABLE_STORE, s)));
+    for (name, region) in in_flash {
+        if region.length == 0 {
+            return Err(LayoutError::Empty(name.into()));
+        }
+        if !part.flash.contains(&region) {
+            return Err(LayoutError::OutsidePart {
+                name: name.into(),
+                region,
+                part: part.flash,
+            });
+        }
+        if let Some((owner, reserved)) = part.reserved.iter().find(|(_, r)| r.overlaps(&region)) {
+            return Err(LayoutError::Reserved {
+                name: name.into(),
+                region,
+                owner,
+                reserved: *reserved,
+            });
+        }
+    }
+
+    let Some(store) = store else {
+        return Ok(None);
+    };
+    let offset = store.origin - part.flash.origin;
+    if !offset.is_multiple_of(part.page_size) {
+        return Err(LayoutError::Misaligned {
+            store,
+            page_size: part.page_size,
+        });
+    }
+    let expected = STORE_PAGES * part.page_size;
+    if store.length != expected {
+        return Err(LayoutError::StoreSize { store, expected });
+    }
+    if image.overlaps(&store) {
+        return Err(LayoutError::Overlap { image, store });
+    }
+    // In range: the store is inside a part whose flash is far below 4 GiB.
+    Ok(Some(
+        u32::try_from(offset).expect("a flash offset fits in u32"),
+    ))
 }
 
 /// The Rust source `build_script` writes for a store at `offset`.
 pub fn store_source(offset: u32) -> String {
-    let _ = offset;
-    todo!()
+    format!(
+        "/// Flash offset of the durable store's A/B page pair, from the start of the\n\
+         /// part's flash. Derived by `build.rs` from `memory.x`'s `DURABLE_STORE`\n\
+         /// region, which is the only statement of where the store lives.\n\
+         pub const DURABLE_STORE_BASE: u32 = {offset:#010x};\n"
+    )
 }
 
 /// The whole of a Cortex-M board's `build.rs`.
@@ -329,8 +585,29 @@ pub fn store_source(offset: u32) -> String {
 /// board with a store, writes `OUT_DIR/durable_store.rs` defining
 /// `DURABLE_STORE_BASE` for the firmware to `include!`.
 pub fn build_script(part: &Part) {
-    let _ = part;
-    todo!()
+    use std::path::PathBuf;
+
+    let manifest = PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo always sets CARGO_MANIFEST_DIR"),
+    );
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo always sets OUT_DIR"));
+    let path = manifest.join("memory.x");
+    println!("cargo:rerun-if-changed={}", path.display());
+    println!("cargo:rerun-if-changed=build.rs");
+
+    let src = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
+    let map = MemoryMap::parse(&src)
+        .unwrap_or_else(|e| panic!("{}: cannot read the flash layout: {e}", path.display()));
+    let store = check(&map, part)
+        .unwrap_or_else(|e| panic!("{}: unsafe flash layout: {e}", path.display()));
+
+    std::fs::write(out.join("memory.x"), &src).expect("OUT_DIR is writable");
+    if let Some(offset) = store {
+        std::fs::write(out.join("durable_store.rs"), store_source(offset))
+            .expect("OUT_DIR is writable");
+    }
+    println!("cargo:rustc-link-search={}", out.display());
 }
 
 #[cfg(test)]

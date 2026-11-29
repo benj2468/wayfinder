@@ -66,3 +66,7 @@ embassy-nrf = { version = "0.10.0", features = [
 cortex-m = "0.7"
 # Embassy's executor requires this to be a direct dependency.
 cortex-m-rt = "0.7"
+
+# Reads and checks `memory.x` in `build.rs`; host code, never in the image.
+[build-dependencies]
+wayfinder-memory-layout = { path = "../../libs/wayfinder-memory-layout" }

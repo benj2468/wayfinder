@@ -8,6 +8,10 @@ MEMORY
    * NVM region in the target description covers it. Confirmed against that
    * description: `probe-rs chip info STM32F411RE` reports
    * NVM 0x08000000..0x08080000 and RAM 0x20000000..0x20020000.
+   *
+   * `build.rs` fails the build if FLASH leaves that range, or if a
+   * DURABLE_STORE appears here: this relay keeps no identity
+   * (`libs/wayfinder-memory-layout`).
    */
   FLASH : ORIGIN = 0x08000000, LENGTH = 512K
   RAM : ORIGIN = 0x20000000, LENGTH = 128K

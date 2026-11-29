@@ -18,9 +18,9 @@
 //! # Three things this board does differently
 //!
 //! **The store's address comes from the partition table, not from a constant.**
-//! The nRF reserves its two pages in `memory.x` and repeats the offset as
-//! `DURABLE_STORE_BASE`, with a comment asking the next person to keep them in
-//! step. There is no linker script to carve from here, so the offset is read
+//! The Cortex-M boards reserve their two pages as a `DURABLE_STORE` region in
+//! `memory.x`, from which `build.rs` derives `DURABLE_STORE_BASE`. There is no
+//! linker script to carve from here, so the offset is read
 //! back at runtime from the table the bootloader already used —
 //! `partitions.csv` is the single source of truth and nothing restates it. A
 //! table without the partition is a clear startup error rather than a write

@@ -433,12 +433,6 @@ build-embedded: build-nrf52840 build-nrf52840-dongle build-stm32f411 build-wl55j
 [doc("Lint every board, plus the drivers no board links.")]
 clippy-embedded: clippy-nrf52840 clippy-nrf52840-dongle clippy-stm32f411 clippy-wl55jc clippy-loose-drivers
 
-# Reads each board's `memory.x` and `DURABLE_STORE_BASE` from source, so it
-# needs no build. `scripts/tests/test_flash_layout.py` runs it in pytest too.
-[doc("Check no board's image region and durable store can overlap.")]
-flash-layout:
-    python3 scripts/flash-layout.py
-
 # Reads the linked ELF, so it depends on the build rather than on clippy (which
 # never links). Mirrors CI's `build-stack-budget`; see `scripts/stack-budget.py`
 # for what it gates and why it gates task polls rather than frame size at large.

@@ -13,7 +13,6 @@ use embassy_nrf::bind_interrupts;
 use embassy_nrf::gpio::Level;
 use embassy_nrf::gpio::Output;
 use embassy_nrf::gpio::OutputDrive;
-use embassy_nrf::nvmc;
 use embassy_nrf::peripherals;
 use embassy_nrf::radio;
 use embassy_nrf::radio::ieee802154::Radio;
@@ -22,10 +21,9 @@ use embassy_nrf::usb::vbus_detect::HardwareVbusDetect;
 use tracing::error;
 use tracing::info;
 
-/// Base flash offset of the durable identity store: the two 4 KiB pages at the
-/// very top of flash that `memory.x` carves out of `FLASH` so the linker leaves
-/// them free. **Must stay consistent with `memory.x`** — see the note there.
-const DURABLE_STORE_BASE: u32 = (1024 * 1024) - 2 * nvmc::PAGE_SIZE as u32;
+// `DURABLE_STORE_BASE`: the two 4 KiB pages at the very top of flash, which
+// `build.rs` reads from `memory.x`'s `DURABLE_STORE` region.
+include!(concat!(env!("OUT_DIR"), "/durable_store.rs"));
 
 /// `ORIGIN(RAM)` from `memory.x`, and so the address the stack bottoms out at
 /// under `flip-link`. **Must stay consistent with `memory.x`** — it cannot be
