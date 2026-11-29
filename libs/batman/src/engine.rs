@@ -252,6 +252,69 @@ impl<
                         || !live()
                             .any(|q| q.last_seqno.wrapping_sub(p.last_seqno).cast_signed() > 1)
                 }
+                // 700+Q = late past Q quarter-intervals of itself AND some eligible
+                // path holds a newer number that it heard more than one of p's own
+                // intervals after p was last heard (counts rounds, not seqnos)
+                (700..=799, _) => {
+                    let iv = if p.interval_estimate_ms == 0 {
+                        seed_ms
+                    } else {
+                        p.interval_estimate_ms
+                    };
+                    let p_age = now_ms.elapsed_since(p.last_heard);
+                    p_age <= iv.saturating_mul(mode - 700) / 4
+                        || !live().any(|q| {
+                            q.last_seqno.wrapping_sub(p.last_seqno).cast_signed() > 0
+                                && p_age.saturating_sub(now_ms.elapsed_since(q.last_heard)) > iv
+                        })
+                }
+                // 800+Q = as 700+Q, with the newer copy heard more than one and a
+                // half of p's intervals after p
+                (800..=899, _) => {
+                    let iv = if p.interval_estimate_ms == 0 {
+                        seed_ms
+                    } else {
+                        p.interval_estimate_ms
+                    };
+                    let p_age = now_ms.elapsed_since(p.last_heard);
+                    p_age <= iv.saturating_mul(mode - 800) / 4
+                        || !live().any(|q| {
+                            q.last_seqno.wrapping_sub(p.last_seqno).cast_signed() > 0
+                                && p_age.saturating_sub(now_ms.elapsed_since(q.last_heard))
+                                    > iv.saturating_add(iv / 2)
+                        })
+                }
+                // 900+Q = as 700+Q, with the newer copy heard more than two of
+                // p's intervals after p
+                (900..=999, _) => {
+                    let iv = if p.interval_estimate_ms == 0 {
+                        seed_ms
+                    } else {
+                        p.interval_estimate_ms
+                    };
+                    let p_age = now_ms.elapsed_since(p.last_heard);
+                    p_age <= iv.saturating_mul(mode - 900) / 4
+                        || !live().any(|q| {
+                            q.last_seqno.wrapping_sub(p.last_seqno).cast_signed() > 0
+                                && p_age.saturating_sub(now_ms.elapsed_since(q.last_heard))
+                                    > iv.saturating_mul(2)
+                        })
+                }
+                // 1000+Q = as 800+Q, and the newer number is also at least two ahead
+                (1000..=1099, _) => {
+                    let iv = if p.interval_estimate_ms == 0 {
+                        seed_ms
+                    } else {
+                        p.interval_estimate_ms
+                    };
+                    let p_age = now_ms.elapsed_since(p.last_heard);
+                    p_age <= iv.saturating_mul(mode - 1000) / 4
+                        || !live().any(|q| {
+                            q.last_seqno.wrapping_sub(p.last_seqno).cast_signed() > 1
+                                && p_age.saturating_sub(now_ms.elapsed_since(q.last_heard))
+                                    > iv.saturating_add(iv / 2)
+                        })
+                }
                 _ => true,
             };
             (fresh, self.effective_tq(now, p))

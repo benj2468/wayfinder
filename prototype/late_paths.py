@@ -6,6 +6,10 @@
 #        300+K own silence, K half-intervals; 400+Q own silence (Q quarter-intervals) and behind the last-heard path;
 #        500+Q own silence (Q quarter-intervals) and behind any eligible path;
 #        600+Q own silence (Q quarter-intervals) and two or more behind some eligible path.
+#        700+Q own silence (Q quarter-intervals) and a newer number heard more than one own interval after;
+#        800+Q the same at more than 1.5 own intervals; 900+Q at more than 2;
+#        1000+Q the 800+Q test and the newer number at least two ahead.
+# TWO_IF=1 runs a two-interface variant of the grid (see build_two_if).
 # trips = next-hop changes in 30-60 s that return to the hop just left within ROUND_TRIP_S (counted once per pair).
 import os
 import statistics
@@ -15,14 +19,50 @@ sys.path.insert(0, os.path.join(os.getcwd(), "sim/scenarios"))
 from multiprocessing import Pool
 
 import failover as f
+from wayfinder_sim.link import Link
+
+f.Link = Link
 
 ROUND_TRIP_S = 4.0  # two steady-state intervals at i_max 2 s
+
+# TWO_IF=1: every node gets a second interface on a second, shorter-range
+# channel (500 m: the grid's orthogonal neighbours, not its 636 m diagonals),
+# so a diagonal neighbour is heard on one of its two interfaces only and its
+# direct path sees every other number. Each interface runs its own Trickle phase.
+TWO_IF = os.environ.get("TWO_IF") == "1"
+SECOND_RANGE_M = 500.0
+
+
+def build_two_if(seed, trickle):
+    nodes = [
+        f.Node(
+            f.node_name(r, c),
+            mobility=f.Static(f.Vec3(c * f.SPACING_M, r * f.SPACING_M, 2.0)),
+            trickle=trickle,
+        )
+        for r in range(f.ROWS)
+        for c in range(f.COLS)
+    ]
+    names = [n.name for n in nodes]
+
+    def radio(max_range_m):
+        return f.FreeSpacePathLoss(
+            tx_power_dbm=f.TX_POWER_DBM,
+            max_range_m=max_range_m,
+            delivery_steepness=f.DELIVERY_STEEPNESS,
+        )
+
+    links = [
+        f.Link(tuple(names), radio(f.MAX_RANGE_M), name="long"),
+        f.Link(tuple(names), radio(SECOND_RANGE_M), name="short"),
+    ]
+    return f.Simulation(nodes, links, seed=seed)
 
 
 def one(args):
     seed, steep, ivs = args
     f.DELIVERY_STEEPNESS = steep
-    sim = f.build_simulation(seed, ivs)
+    sim = build_two_if(seed, ivs) if TWO_IF else f.build_simulation(seed, ivs)
     flow = sim.stream(f.TEAM, f.HQ, rate_hz=10.0, start_s=20.0, duration_s=90.0)
     names = [n for n in sim.node_names if n != f.HQ]
 
