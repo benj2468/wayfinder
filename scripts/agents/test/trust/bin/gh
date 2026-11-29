@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# A fake gh serving fixtures from $FX, for exercising run-loop.sh's trust logic.
+# Supports the calls status and poke make; applies --jq like gh does.
+set -euo pipefail
+jqexpr=
+args=()
+while (($#)); do
+  case $1 in
+  --jq) jqexpr=$2; shift 2 ;;
+  -R | --state | --limit | --json) shift 2 ;;
+  --paginate) shift ;;
+  *) args+=("$1"); shift ;;
+  esac
+done
+out() { if [[ -n $jqexpr ]]; then jq -r "$jqexpr"; else cat; fi; }
+case "${args[0]} ${args[1]:-}" in
+"auth status") exit 0 ;;
+"pr list") out <"$FX/prs.json" ;;
+"pr view") jq ".[] | select(.number == ${args[2]})" "$FX/prs.json" | out ;;
+"issue list") echo '[]' | out ;;
+"api "*)
+  path=${args[1]}
+  n=$(sed -nE 's#.*/(pulls|issues)/([0-9]+)/.*#\2#p' <<<"$path")
+  kind=$(sed -nE 's#.*/(pulls|issues)/[0-9]+/(.*)#\1-\2#p' <<<"$path")
+  f="$FX/$kind-$n.json"
+  if [[ -f $f ]]; then out <"$f"; else echo '[]' | out; fi
+  ;;
+*) echo "fake gh: unhandled: ${args[*]}" >&2; exit 1 ;;
+esac
