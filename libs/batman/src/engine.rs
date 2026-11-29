@@ -1413,10 +1413,13 @@ impl<
         // letting it decide path learning is what turned one replayed frame into
         // a targeted route denial
         // (`docs/design/implemented/09-mesh-auth-gaps.md` §8.11). The one
-        // exception is a number strictly behind the high-water but inside the
-        // reorder tolerance: that band is where a stale copy of something
-        // already seen is the likelier explanation, so the *frame* is what is
-        // disbelieved. Outside it — a leap too far forward, or far enough
+        // exception is a number strictly behind the high-water, inside the
+        // reorder tolerance, that is also no newer than what this neighbor's
+        // own path already holds: a stale copy of something already seen, so
+        // the *frame* is what is disbelieved. Behind the high-water alone is
+        // not enough. An originator numbers each interface's OGM from one
+        // counter, so the copy off its second interface can arrive directly
+        // before a relayed copy of the first, every round (#164). Outside it — a leap too far forward, or far enough
         // behind — the frame is admitted for topology purposes and
         // `admit_seqno` opens a run against the high-water; the run, not this
         // frame, is what eventually decides which of the two was wrong.
@@ -1459,7 +1462,16 @@ impl<
             self.ogm_refloods_suppressed = self.ogm_refloods_suppressed.saturating_add(1);
         }
 
-        if admission.is_stale_copy() {
+        // Judged per path, in wrapping arithmetic: a neighbor with no path
+        // yet, or a number newer than the last one it brought, is news about
+        // that path even when another path has already delivered a later one.
+        let is_stale_for_path = admission.is_stale_copy()
+            && record.paths.iter().any(|p| {
+                p.neighbor_ident == frame.src
+                    && incoming_seqno.wrapping_sub(p.last_seqno).cast_signed() <= 0
+            });
+
+        if is_stale_for_path {
             trace!(
                 orig = ?orig_ident,
                 incoming_seqno,
@@ -1468,7 +1480,7 @@ impl<
             );
         }
 
-        if !admission.is_stale_copy() {
+        if !is_stale_for_path {
             // Hearing this originator keeps the whole record alive — but only
             // on a *current* OGM. This field is purely the eviction key
             // (`min_by_key` when a new originator needs a slot), and the rule
