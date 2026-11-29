@@ -23,6 +23,13 @@ A board binary owns only what is genuinely board-specific:
 two boards existing is the forcing function: a behaviour that lives in one
 binary is a behaviour the other silently lacks.
 
+**This crate belongs to the DK's workspace** (`package.workspace` in its
+`Cargo.toml`, and `members`/`default-members` in the DK's), so it is
+`just clippy-nrf52840` that lints it. Clippy runs only on workspace members; as
+a plain path dependency the crate was built by bare `rustc` and its
+`[lints.clippy]` never ran (#175). A crate has one workspace, so a new board
+consumes it by path like the dongle does and does not list it as a member.
+
 ## Adding a board
 
 1. Copy `bins/wayfinder-nrf52840-dongle` — it is the smaller of the two.

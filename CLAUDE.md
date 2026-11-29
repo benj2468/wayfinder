@@ -126,10 +126,13 @@ invocation from its own directory:
   them. Reach for the same trick before concluding a firmware property needs
   hardware.
 - `libs/wayfinder-nrf` — the nRF board-support crate the two nRF firmwares
-  share. Not a workspace member (it depends on `nrf-softdevice`, which only
-  links for a real embedded target) and not its own `[workspace]` either — a
-  root-level `exclude`, pulled in by path from each board. Covered by the same
-  `build-embedded` job, through the boards that consume it.
+  share. Not a root-workspace member (it depends on `nrf-softdevice`, which
+  only links for a real embedded target) — a root-level `exclude`, pulled in by
+  path from each board. It *is* a member of `bins/wayfinder-nrf52840`'s
+  workspace (`package.workspace` names it), because clippy lints only workspace
+  members: as a bare path dependency its `[lints.clippy]` was never evaluated.
+  So `just clippy-nrf52840` lints it, and `build-embedded` covers it through
+  both boards that consume it.
 - `libs/*/fuzz` (`wayfinder`, `batman`, `wayfinder-auth`, `ieee802154`) —
   `cargo-fuzz` targets, not unit tests; run explicitly with `cargo fuzz run`,
   not part of any `nextest` invocation.

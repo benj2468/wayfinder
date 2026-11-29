@@ -14,6 +14,16 @@ pub use crate::usb_link::UsbNcmLink;
 /// `wayfinder_embedded_driver::Driver` takes a fixed `[L; N]` of one concrete
 /// link type; this is the "board-defined `enum` dispatching across mixed media"
 /// its docs anticipate.
+///
+/// The radio arm is about three times the USB one, so the USB slot of the
+/// board's `[MeshLink; 2]` carries ~2 KiB it never uses. Boxing the radio would
+/// move that state onto the heap the management API's framing buffers share,
+/// for a saving this part's 256 KiB of RAM does not need; the links are built
+/// once at bring-up and never moved on the packet path.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "built once, never moved; boxing would spend the shared heap"
+)]
 pub enum MeshLink {
     /// IEEE 802.15.4 over the chip's built-in radio.
     Dot15d4(Ieee802154Link),

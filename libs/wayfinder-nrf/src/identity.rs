@@ -75,6 +75,15 @@ pub fn from_ficr() -> Mac {
 /// forgetting that: a board with no durable store has no seed, so it cannot
 /// hold a credential and every management write against it is refused with a
 /// reason (see [`NullStore`]).
+///
+/// The two arms differ in size by the `NodeRecord` and the store, and boxing to
+/// even them out would put a node's credential behind a pointer on a heap the
+/// management API's framing buffers share. Exactly one of these exists, for
+/// the life of the node — the same call `bins/wayfinder-esp32` makes.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "typed instead of boxed; one exists"
+)]
 pub enum Identity {
     /// The board loaded — or, on a fresh device, minted — a durable record.
     Durable {
