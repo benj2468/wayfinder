@@ -472,6 +472,76 @@ mod tests {
         );
     }
 
+    /// A re-anchored sequence starts from the proving frame: nothing at or below
+    /// that counter is admitted, so the replay window does not reopen counters
+    /// this node can no longer tell apart from the previous session's.
+    #[test]
+    fn nothing_below_a_re_anchored_counter_is_accepted() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+        let mut b = member(&authority, 3, mac(3), 1000);
+        admit_each_other(&mut a, mac(2), &mut b, mac(3));
+        run_up_counter(&mut a, mac(2), &mut b, mac(3));
+        run_up_counter(&mut a, mac(2), &mut b, mac(3));
+
+        let mut a = member(&authority, 2, mac(2), 1000);
+        admit_each_other(&mut a, mac(2), &mut b, mac(3));
+
+        let before = directed_trailer(&mut a, mac(3), b"before");
+        let nonce = b.issue_challenge(mac(2)).expect("live neighbour");
+        let response = a.answer_challenge(mac(3), &nonce).expect("live neighbour");
+        let frame = proof_response_frame(&response);
+        let trailer = directed_trailer(&mut a, mac(3), &frame);
+        assert!(b.verify_directed_nonce_fresh(mac(2), &frame, &trailer));
+        assert!(b.verify_challenge_response(mac(2), &response));
+
+        assert!(!b.verify_directed(mac(2), b"before", &before));
+        assert!(!b.verify_directed(mac(2), &frame, &trailer));
+    }
+
+    /// A restarted peer's response counter can land on a counter the previous
+    /// session never delivered here, which the replay window would take as
+    /// merely late. It must re-anchor all the same, or the high-water stays at
+    /// the old session's value and refuses the new session's frames there.
+    #[test]
+    fn a_response_in_an_unspent_window_slot_still_re_anchors() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+        let mut b = member(&authority, 3, mac(3), 1000);
+        admit_each_other(&mut a, mac(2), &mut b, mac(3));
+
+        // Old session: `b` sees the first counter and the tenth. The ones
+        // between went elsewhere, leaving them unspent in its window.
+        let trailer = directed_trailer(&mut a, mac(3), b"first");
+        assert!(b.verify_directed(mac(2), b"first", &trailer));
+        for _ in 0..8 {
+            a.next_send_counter().expect("counter");
+        }
+        let trailer = directed_trailer(&mut a, mac(3), b"tenth");
+        assert!(b.verify_directed(mac(2), b"tenth", &trailer));
+
+        // `a` reboots, and its response takes the third counter.
+        let mut a = member(&authority, 2, mac(2), 1000);
+        admit_each_other(&mut a, mac(2), &mut b, mac(3));
+        for _ in 0..2 {
+            a.next_send_counter().expect("counter");
+        }
+        let nonce = b.issue_challenge(mac(2)).expect("live neighbour");
+        let response = a.answer_challenge(mac(3), &nonce).expect("live neighbour");
+        let frame = proof_response_frame(&response);
+        let trailer = directed_trailer(&mut a, mac(3), &frame);
+        assert!(b.verify_directed_nonce_fresh(mac(2), &frame, &trailer));
+        assert!(b.verify_challenge_response(mac(2), &response));
+
+        // The new session reaches the old high-water's counter.
+        for _ in 0..6 {
+            a.next_send_counter().expect("counter");
+        }
+        let trailer = directed_trailer(&mut a, mac(3), b"reborn");
+        assert_eq!(trailer[..8], 10u64.to_be_bytes());
+        assert!(b.verify_directed(mac(2), b"reborn", &trailer));
+    }
+
     /// A stale counter is only evidence of a restart while this node is
     /// actually mid-exchange with that peer. Outside one there is nothing the
     /// claim could ever be redeemed against, so recording it would just let any
@@ -500,8 +570,9 @@ mod tests {
     }
 
     /// The recovery is deliberately **asymmetric** and it is easy to "tidy" the
-    /// asymmetry away. `NextHopChallenge` keeps the full replay guard, so a
-    /// rebooted node cannot challenge its way back in — the peer that stayed up
+    /// asymmetry away. `NextHopChallenge` stays behind the replay window and
+    /// never re-anchors it, so a rebooted node reusing spent counters cannot
+    /// challenge its way back in — the peer that stayed up
     /// has to challenge *it* first. This pins that direction: symmetrising the
     /// two sub-types would restore the replay-a-captured-challenge primitive
     /// and every other test here would stay green.

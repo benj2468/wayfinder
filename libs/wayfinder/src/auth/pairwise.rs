@@ -184,10 +184,10 @@ impl<
             tracing::trace!("auth: dropping fan-out frame with an invalid signature");
             return false;
         }
-        // The same monotonic guard the pairwise form uses, against the same
-        // per-source high-water mark — which is exactly why the send counter
-        // is one sequence rather than one per destination.
-        if self.accept_recv_counter(src, counter) != CounterVerdict::Accepted {
+        // The same replay window the pairwise form uses, against the same
+        // per-source record — which is exactly why the send counter is one
+        // sequence rather than one per destination.
+        if self.accept_recv_counter_windowed(src, counter) != CounterVerdict::Accepted {
             tracing::trace!("auth: dropping fan-out frame with a replayed/stale counter");
             return false;
         }
@@ -215,15 +215,19 @@ impl<
     }
 
     /// Verify a directed frame's `trailer` from neighbor `src`: check the
-    /// pairwise tag over `frame` and that the counter is strictly newer than the
-    /// last accepted from `src` (replay defense), updating it on success.
+    /// pairwise tag over `frame` and that the counter has not been accepted from
+    /// `src` before (replay defense), recording it on success. A frame
+    /// overtaken by newer ones is still accepted, once, while it is within the
+    /// last 64 counters (`REPLAY_WINDOW`) and was overtaken recently: always
+    /// within one second (`REORDER_TOLERANCE`), never after two, measured on
+    /// [`monotonic_now`](Self::monotonic_now).
     /// Returns `false` (drop) if we have no key for `src`, the trailer is
-    /// malformed, the tag is invalid, or the counter is a replay.
+    /// malformed, the tag is invalid, or the counter is a replay or too old.
     pub fn verify_directed(&mut self, src: Mac, frame: &[u8], trailer: &[u8]) -> bool {
         let Some(counter) = self.verify_directed_tag(src, frame, trailer) else {
             return false;
         };
-        match self.accept_recv_counter(src, counter) {
+        match self.accept_recv_counter_windowed(src, counter) {
             CounterVerdict::Accepted => true,
             CounterVerdict::Stale => {
                 tracing::trace!("auth: dropping directed frame with a replayed/stale counter");
@@ -244,7 +248,8 @@ impl<
     /// The tag is checked exactly as it is for any other directed frame — this
     /// is not a weaker verifier, and an outsider still cannot produce one. What
     /// it does not do is *refuse* a counter that is behind this node's
-    /// high-water for `src`. It notes it instead, as a
+    /// high-water for `src`, or apply the replay window to it. Any counter not
+    /// strictly newer is noted instead, as a
     /// `restart_candidate`, and leaves the verdict to
     /// [`verify_challenge_response`](Self::verify_challenge_response), which
     /// re-anchors the sequence only if the nonce checks out.
@@ -256,7 +261,11 @@ impl<
     /// A captured *unicast* has no such binding, which is why
     /// `wayfinder_driver_core`'s `required_proof` keeps every other directed
     /// sub-type — the challenge included, since its nonce proves nothing to its
-    /// receiver — on the full guard.
+    /// receiver — behind the replay window.
+    ///
+    /// The window is passed over because a restarted peer's new counter can fall
+    /// inside it, and admitting that as merely late would leave the high-water
+    /// where the previous session put it.
     ///
     /// An **in-sequence** counter is still spent, exactly as
     /// [`verify_directed`](Self::verify_directed) would spend it. A settled
@@ -364,23 +373,45 @@ impl<
         Some(self.send_counter)
     }
 
-    /// Accept `counter` from `src` only if strictly newer than the last accepted
-    /// (monotonic replay guard), recording it on success.  The first frame from
-    /// a neighbor is accepted and recorded.
+    /// Accept `counter` from `src` only if strictly newer than every one
+    /// accepted before, recording it on success.  The first frame from a
+    /// neighbor is accepted and recorded.
+    ///
+    /// For the two frames that must not be taken late: a keep-alive, which only
+    /// says the sender was there *then*, and a next-hop proof response, where
+    /// "not newer" is how a restarted peer shows up.  Data frames take
+    /// [`accept_recv_counter_windowed`](Self::accept_recv_counter_windowed).
     ///
     /// Returns *which* of the two refusals applies, not just that one did — see
     /// [`CounterVerdict`]. Only [`Accepted`](CounterVerdict::Accepted) admits a
-    /// frame; a caller that treats the other two alike is free to, and
-    /// [`verify_directed`](Self::verify_directed) does.
+    /// frame.
     pub(super) fn accept_recv_counter(&mut self, src: Mac, counter: u64) -> CounterVerdict {
-        if let Some(e) = self.recv_counters.iter_mut().find(|(m, _)| *m == src) {
-            if counter <= e.1 {
-                return CounterVerdict::Stale;
-            }
-            e.1 = counter;
-            return CounterVerdict::Accepted;
+        if self
+            .recv_counters
+            .iter()
+            .any(|(m, w)| *m == src && counter <= w.high)
+        {
+            return CounterVerdict::Stale;
         }
-        if self.recv_counters.push((src, counter)).is_ok() {
+        self.accept_recv_counter_windowed(src, counter)
+    }
+
+    /// Accept `counter` from `src` if it has not been accepted before and is
+    /// neither older than the replay window nor overtaken too long ago,
+    /// recording it on success (see
+    /// [`ReplayWindow`]).  The first frame from a neighbor is accepted, and
+    /// nothing older than it is afterwards.
+    fn accept_recv_counter_windowed(&mut self, src: Mac, counter: u64) -> CounterVerdict {
+        let now = self.now;
+        if let Some((_, window)) = self.recv_counters.iter_mut().find(|(m, _)| *m == src) {
+            return if window.accept(counter, now) {
+                CounterVerdict::Accepted
+            } else {
+                CounterVerdict::Stale
+            };
+        }
+        let row = (src, ReplayWindow::starting_at(counter, now));
+        if self.recv_counters.push(row).is_ok() {
             CounterVerdict::Accepted
         } else {
             CounterVerdict::NoSlot
@@ -414,7 +445,8 @@ impl<
     /// forward or back.
     ///
     /// The deliberate opposite of [`accept_recv_counter`](Self::accept_recv_counter),
-    /// which only ever advances. Reachable from one place —
+    /// which never moves it back. The window restarts at `counter` with
+    /// everything at or below it spent ([`ReplayWindow::starting_at`]). Reachable from one place —
     /// [`verify_challenge_response`](Self::verify_challenge_response), after a
     /// peer has proved liveness against a fresh nonce — because moving a
     /// high-water backwards is exactly what an attacker replaying a captured
@@ -451,11 +483,12 @@ impl<
     /// why it is reported rather than handled.
     #[must_use]
     pub(super) fn anchor_recv_counter(&mut self, src: Mac, counter: u64) -> bool {
+        let window = ReplayWindow::starting_at(counter, self.now);
         if let Some(e) = self.recv_counters.iter_mut().find(|(m, _)| *m == src) {
-            e.1 = counter;
+            e.1 = window;
             return true;
         }
-        self.recv_counters.push((src, counter)).is_ok()
+        self.recv_counters.push((src, window)).is_ok()
     }
 
     /// Drop every cached neighbor whose certificate has expired.
@@ -1055,25 +1088,216 @@ mod tests {
         );
     }
 
-    /// An out-of-order (stale-counter) directed frame is rejected once a newer
-    /// counter has been accepted.
+    /// The first counter accepted from a neighbor is the floor: this node has no
+    /// record of what came before it, so nothing older is admitted.
     #[test]
-    fn directed_stale_counter_rejected() {
+    fn a_counter_below_the_first_accepted_is_refused() {
+        let (mut a, mut b) = peered();
+
+        let t1 = tag(&mut a, b"payload"); // counter 1
+        let t2 = tag(&mut a, b"payload"); // counter 2
+        assert!(b.verify_directed(mac(2), b"payload", &t2));
+        assert!(!b.verify_directed(mac(2), b"payload", &t1));
+    }
+
+    /// A frame overtaken by a newer one from the same neighbor is still
+    /// accepted, once. A replay of anything already accepted is not.
+    #[test]
+    fn a_directed_frame_overtaken_by_a_newer_one_is_accepted_once() {
+        let (mut a, mut b) = peered();
+
+        let first = tag(&mut a, b"first");
+        let held = tag(&mut a, b"held");
+        let newer = tag(&mut a, b"newer");
+        assert!(b.verify_directed(mac(2), b"first", &first));
+        assert!(b.verify_directed(mac(2), b"newer", &newer));
+
+        assert!(
+            b.verify_directed(mac(2), b"held", &held),
+            "a late frame that was never accepted is not a replay"
+        );
+        assert!(!b.verify_directed(mac(2), b"held", &held));
+        assert!(!b.verify_directed(mac(2), b"first", &first));
+        assert!(!b.verify_directed(mac(2), b"newer", &newer));
+    }
+
+    /// The window is 64 counters, the newest included: a frame 63 behind is
+    /// accepted and one 64 behind is not.
+    #[test]
+    fn a_directed_frame_behind_the_replay_window_is_refused() {
+        let (mut a, mut b) = peered();
+
+        let first = tag(&mut a, b"payload"); // counter 1
+        assert!(b.verify_directed(mac(2), b"payload", &first));
+        let outside = tag(&mut a, b"payload"); // counter 2
+        let inside = tag(&mut a, b"payload"); // counter 3
+        for _ in 4..66 {
+            let _ = tag(&mut a, b"elsewhere");
+        }
+        let newest = tag(&mut a, b"payload"); // counter 66
+        assert!(b.verify_directed(mac(2), b"payload", &newest));
+
+        assert!(b.verify_directed(mac(2), b"payload", &inside)); // 63 behind
+        assert!(!b.verify_directed(mac(2), b"payload", &outside)); // 64 behind
+    }
+
+    /// A frame exactly one window width ahead of the newest accepted leaves
+    /// nothing of the old bitmap in range: it is spent, the one 63 behind it is
+    /// not, and the previous newest has fallen out.
+    #[test]
+    fn a_jump_of_a_whole_window_forgets_the_old_bitmap() {
+        let (mut a, mut b) = peered();
+
+        let first = tag(&mut a, b"payload"); // counter 1
+        assert!(b.verify_directed(mac(2), b"payload", &first));
+        let inside = tag(&mut a, b"payload"); // counter 2
+        for _ in 3..65 {
+            let _ = tag(&mut a, b"elsewhere");
+        }
+        let jump = tag(&mut a, b"payload"); // counter 65
+        assert!(b.verify_directed(mac(2), b"payload", &jump));
+
+        assert!(!b.verify_directed(mac(2), b"payload", &jump));
+        assert!(b.verify_directed(mac(2), b"payload", &inside)); // 63 behind
+        assert!(!b.verify_directed(mac(2), b"payload", &first)); // 64 behind
+    }
+
+    /// Set `b`'s monotonic clock to `ms` milliseconds, leaving its wall clock
+    /// where [`member`] put it.
+    fn at_ms(b: &mut OgmAuth, ms: u64) {
+        b.set_time(Duration::from_millis(ms), Clocked::At(100));
+    }
+
+    /// A frame overtaken less than a second ago is always still accepted,
+    /// wherever in a second the overtaking happened.
+    #[test]
+    fn a_frame_overtaken_under_a_second_ago_is_accepted() {
+        for overtaken_ms in [100_000, 100_500, 100_999] {
+            let (mut a, mut b) = peered();
+            at_ms(&mut b, 99_000);
+            assert!(b.verify_directed(mac(2), b"p", &tag(&mut a, b"p")));
+            let held = tag(&mut a, b"p");
+            let newer = tag(&mut a, b"p");
+
+            at_ms(&mut b, overtaken_ms);
+            assert!(b.verify_directed(mac(2), b"p", &newer));
+
+            at_ms(&mut b, overtaken_ms + 999);
+            assert!(
+                b.verify_directed(mac(2), b"p", &held),
+                "overtaken at {overtaken_ms} ms"
+            );
+        }
+    }
+
+    /// A frame overtaken two seconds ago is never accepted, even on a link that
+    /// has been silent since.
+    #[test]
+    fn a_frame_overtaken_two_seconds_ago_is_refused() {
+        for overtaken_ms in [100_000, 100_500, 100_999] {
+            let (mut a, mut b) = peered();
+            at_ms(&mut b, 99_000);
+            assert!(b.verify_directed(mac(2), b"p", &tag(&mut a, b"p")));
+            let held = tag(&mut a, b"p");
+            let newer = tag(&mut a, b"p");
+
+            at_ms(&mut b, overtaken_ms);
+            assert!(b.verify_directed(mac(2), b"p", &newer));
+
+            at_ms(&mut b, overtaken_ms + 2_000);
+            assert!(
+                !b.verify_directed(mac(2), b"p", &held),
+                "overtaken at {overtaken_ms} ms"
+            );
+        }
+    }
+
+    /// Traffic that keeps arriving does not extend a held frame's life, however
+    /// its arrivals fall across the seconds.
+    #[test]
+    fn later_traffic_does_not_keep_a_held_frame_alive() {
+        for gap_ms in [100, 400, 890, 999, 1_000, 1_100, 1_900] {
+            let (mut a, mut b) = peered();
+            at_ms(&mut b, 100_000);
+            assert!(b.verify_directed(mac(2), b"p", &tag(&mut a, b"p")));
+            let held = tag(&mut a, b"p");
+            at_ms(&mut b, 100_100);
+            assert!(b.verify_directed(mac(2), b"p", &tag(&mut a, b"p")));
+
+            let mut now = 100_100;
+            while now + gap_ms < 102_100 {
+                now += gap_ms;
+                at_ms(&mut b, now);
+                assert!(b.verify_directed(mac(2), b"p", &tag(&mut a, b"p")));
+            }
+
+            at_ms(&mut b, 102_100);
+            assert!(
+                !b.verify_directed(mac(2), b"p", &held),
+                "newer frames every {gap_ms} ms"
+            );
+        }
+    }
+
+    /// The bound is on being *overtaken*: a frame nothing newer has passed is
+    /// accepted however late it arrives, as with a strictly increasing guard.
+    #[test]
+    fn a_frame_nothing_overtook_is_accepted_however_late() {
+        let (mut a, mut b) = peered();
+        at_ms(&mut b, 100_000);
+        assert!(b.verify_directed(mac(2), b"p", &tag(&mut a, b"p")));
+        let held = tag(&mut a, b"p");
+
+        at_ms(&mut b, 3_700_000);
+        assert!(b.verify_directed(mac(2), b"p", &held));
+    }
+
+    /// A late frame must still carry a valid tag, and a forgery naming its
+    /// counter does not use that counter up.
+    #[test]
+    fn a_forged_late_frame_is_refused_and_does_not_spend_the_counter() {
+        let (mut a, mut b) = peered();
+
+        let first = tag(&mut a, b"first");
+        let held = tag(&mut a, b"held");
+        let newer = tag(&mut a, b"newer");
+        assert!(b.verify_directed(mac(2), b"first", &first));
+        assert!(b.verify_directed(mac(2), b"newer", &newer));
+
+        assert!(!b.verify_directed(mac(2), b"tampered", &held));
+        assert!(b.verify_directed(mac(2), b"held", &held));
+    }
+
+    /// Fan-out frames share the counter sequence, so they get the same window.
+    #[test]
+    fn a_fanout_frame_overtaken_by_a_unicast_is_accepted_once() {
+        let (mut a, mut b) = peered();
+
+        let first = tag(&mut a, b"first");
+        let mut fanout = [0u8; FANOUT_TRAILER_LEN];
+        a.sign_fanout(b"group", &mut fanout).unwrap();
+        let newer = tag(&mut a, b"newer");
+        assert!(b.verify_directed(mac(2), b"first", &first));
+        assert!(b.verify_directed(mac(2), b"newer", &newer));
+
+        assert!(b.verify_fanout(mac(2), b"group", &fanout));
+        assert!(!b.verify_fanout(mac(2), b"group", &fanout));
+    }
+
+    /// Two members that hold each other's keys: `mac(2)` and `mac(3)`.
+    fn peered() -> (OgmAuth, OgmAuth) {
         let authority = Authority::from_seed(&[1; 32], 0xABCD);
         let mut a = member(&authority, 2, mac(2), 1000);
         let mut b = member(&authority, 3, mac(3), 1000);
         mutual_verify(&mut a, mac(2), &mut b, mac(3));
+        (a, b)
+    }
 
-        let frame = b"payload";
-        let mut t1 = [0u8; DIRECTED_TRAILER_LEN];
-        let mut t2 = [0u8; DIRECTED_TRAILER_LEN];
-        a.tag_directed(mac(3), frame, &mut t1).unwrap(); // counter 1
-        a.tag_directed(mac(3), frame, &mut t2).unwrap(); // counter 2
-        assert!(b.verify_directed(mac(2), frame, &t2)); // accept the newer one
-        assert!(
-            !b.verify_directed(mac(2), frame, &t1),
-            "an older counter is stale once a newer one is accepted"
-        );
+    /// The trailer `a` tags `frame` to `mac(3)` with, spending one counter.
+    fn tag(a: &mut OgmAuth, frame: &[u8]) -> [u8; DIRECTED_TRAILER_LEN] {
+        let mut trailer = [0u8; DIRECTED_TRAILER_LEN];
+        a.tag_directed(mac(3), frame, &mut trailer).unwrap();
+        trailer
     }
 
     /// Tagging for or verifying from a node we have not verified an OGM from is

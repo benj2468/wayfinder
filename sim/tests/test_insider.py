@@ -110,17 +110,34 @@ def test_holding_everything_keeps_the_order_so_nothing_is_lost():
     assert flow.delivery_ratio(ATTACK_AT_S, SETTLED_S) == 1.0
 
 
-def test_holding_data_alone_loses_what_newer_control_traffic_overtakes():
-    """The next hop refuses a directed frame whose replay counter is behind one
-    it has accepted, so data overtaken by the relay's own control traffic is
-    dropped on arrival: nothing the insider withheld. An open mesh has no replay
-    counter, and the same delay costs it nothing."""
-    sim, flow = chain(Insider.delaying(DELAY_MS))
-    assert 0.75 < flow.delivery_ratio(ATTACK_AT_S, SETTLED_S) < 0.95
+@pytest.mark.parametrize("delay_ms", [DELAY_MS, 1000.0])
+def test_holding_data_alone_loses_nothing_that_newer_control_traffic_overtakes(
+    delay_ms,
+):
+    """Data overtaken by the relay's own control traffic arrives behind a newer
+    replay counter. The next hop's replay window admits it for at least a second,
+    so a delay up to that costs an authenticated mesh no more than an open one
+    (#127)."""
+    settled_s = END_S - delay_ms / 1000.0 - 1.2
+    sim, flow = chain(Insider.delaying(delay_ms))
+    assert flow.delivery_ratio(ATTACK_AT_S, settled_s) == 1.0
+    assert sim.insider_delays("relay") > 0
     assert sim.insider_drops("relay") == 0
-    open_sim, open_flow = chain(Insider.delaying(DELAY_MS), authenticated=False)
+    open_sim, open_flow = chain(Insider.delaying(delay_ms), authenticated=False)
     assert open_sim.insider_delays("relay") > 0
-    assert open_flow.delivery_ratio(ATTACK_AT_S, SETTLED_S) == 1.0
+    assert open_flow.delivery_ratio(ATTACK_AT_S, settled_s) == 1.0
+
+
+def test_data_held_long_after_being_overtaken_is_refused():
+    """The window's time bound: data held for five seconds while the relay's
+    control traffic passed it is too old to accept. The open mesh, with no
+    replay guard, takes all of it (design 32)."""
+    delay_ms = 5000.0
+    settled_s = END_S - delay_ms / 1000.0 - 1.2
+    _, flow = chain(Insider.delaying(delay_ms))
+    assert flow.delivery_ratio(ATTACK_AT_S, settled_s) == 0.0
+    _, open_flow = chain(Insider.delaying(delay_ms), authenticated=False)
+    assert open_flow.delivery_ratio(ATTACK_AT_S, settled_s) == 1.0
 
 
 def test_a_frame_held_across_a_reboot_is_lost():
