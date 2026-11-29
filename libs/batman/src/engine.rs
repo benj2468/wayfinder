@@ -169,16 +169,22 @@ impl<
     ///
     /// **Clears** both when no path is selectable, so a cached next hop never
     /// outlives the path or proof behind it.
-    fn refresh_selection(&mut self, now: core::time::Duration, orig: Mac) {
+    ///
+    /// Returns whether that clearing took a route away: there was a next hop,
+    /// and now there is none.
+    fn refresh_selection(&mut self, now: core::time::Duration, orig: Mac) -> bool {
         let selected = self
             .originator_table
             .get(&orig)
             .and_then(|record| self.select_path(now, record))
             .map(|p| (p.neighbor_ident, p.last_tq));
-        if let Some(record) = self.originator_table.get_mut(&orig) {
-            record.best_next_hop = selected.map(|(hop, _)| hop);
-            record.max_tq = selected.map_or(0, |(_, tq)| tq);
-        }
+        let Some(record) = self.originator_table.get_mut(&orig) else {
+            return false;
+        };
+        let lost = record.best_next_hop.is_some() && selected.is_none();
+        record.best_next_hop = selected.map(|(hop, _)| hop);
+        record.max_tq = selected.map_or(0, |(_, tq)| tq);
+        lost
     }
 
     /// The best next hop toward `destination` as of `now`, **ignoring the proof
@@ -253,12 +259,17 @@ impl<
     /// its proof, and when a missed keep-alive resumes: waiting for the next
     /// OGM would leave the management API reporting a route that forwarding
     /// has already left.
-    fn recompute_all_best(&mut self, now: core::time::Duration) {
+    ///
+    /// Returns whether any record lost its route; only
+    /// [`purge_stale`](Self::purge_stale) acts on that.
+    fn recompute_all_best(&mut self, now: core::time::Duration) -> bool {
         let originators: heapless::Vec<Mac, MAX_ORIGINATORS> =
             self.originator_table.keys().copied().collect();
+        let mut lost = false;
         for orig in originators {
-            self.refresh_selection(now, orig);
+            lost |= self.refresh_selection(now, orig);
         }
+        lost
     }
 
     /// Whether `neighbor`'s proof is current as of `now`.
@@ -617,24 +628,25 @@ impl<
     /// `best_next_hop` / `max_tq` recomputed from what remains, and any
     /// originator left with no live path is evicted entirely.  Runs off the hot
     /// path, on the periodic-broadcast tick, to reclaim table slots and keep the
-    /// cached best hop honest after a neighbor disappears.  Latches
-    /// [`topology_changed`](BatmanEngine::topology_changed) if it dropped
-    /// anything, so the Trickle timers reset and the node re-announces promptly.
+    /// cached best hop honest after a neighbor disappears.
+    ///
+    /// Latches [`topology_changed`](BatmanEngine::topology_changed), so the
+    /// Trickle timers reset and the node re-announces promptly, only when a
+    /// route was lost: an originator record was evicted, or one that had a next
+    /// hop has none left. Pruning an alternate, or the selected path when
+    /// another takes over, changes nothing this node advertises (design 33).
     ///
     /// [`MAX_MISSED_OGMS`]: crate::MAX_MISSED_OGMS
     pub fn purge_stale(&mut self, now: core::time::Duration) {
         let seed_ms = self.seed_interval_ms();
         let before = self.originator_table.len();
 
-        let mut pruned_path = false;
         for record in self.originator_table.values_mut() {
-            let paths_before = record.paths.len();
             record
                 .paths
                 .retain(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms));
-            pruned_path |= record.paths.len() != paths_before;
         }
-        self.recompute_all_best(now);
+        let lost_next_hop = self.recompute_all_best(now);
 
         // An originator reachable on no live path is gone; drop the record.
         self.originator_table.retain(|_, r| !r.paths.is_empty());
@@ -646,7 +658,7 @@ impl<
         let budget_ms = seed_ms.saturating_mul(crate::MAX_MISSED_OGMS);
         self.retain_evicted(|e| now_ms.elapsed_since(e.evicted_at) <= budget_ms);
 
-        if self.originator_table.len() != before || pruned_path {
+        if self.originator_table.len() != before || lost_next_hop {
             self.topology_changed = true;
         }
 
@@ -2887,6 +2899,102 @@ mod tests {
 
         assert!(engine.originator_table.contains_key(&mac(7)));
         assert_eq!(engine.ogm_timers[0].interval(), I_MIN);
+    }
+
+    // ── purge_stale and the Trickle backoff (#145, design 33) ─────────────────
+
+    /// An engine on a 10s `i_max`, so a path heard once ages out after 60s and
+    /// a proof lapses after 30s.
+    fn purge_engine() -> BatmanEngine<4> {
+        let mut engine = BatmanEngine::<4>::new(mac(1));
+        engine.configure_interface_ogm(0, I_MIN, I_MAX, core::time::Duration::ZERO);
+        engine
+    }
+
+    /// Purge at `at_s` with the backoff wound out and nothing latched,
+    /// reporting whether the purge asked for a Trickle reset.
+    fn purge_resets(engine: &mut BatmanEngine<4>, at_s: u64) -> bool {
+        engine.topology_changed = false;
+        engine.purge_stale(core::time::Duration::from_secs(at_s));
+        assert_originator_invariants(engine);
+        engine.topology_changed
+    }
+
+    /// The selected next hop and number of paths held for originator 10.
+    fn route_to_10(engine: &BatmanEngine<4>) -> (Option<Mac>, usize) {
+        let record = &engine.originator_table[&mac(10)];
+        (record.best_next_hop, record.paths.len())
+    }
+
+    /// Pruning a path that was not selected changes nothing we advertise.
+    #[test]
+    fn pruning_an_alternate_path_does_not_reset_trickle() {
+        let mut engine = purge_engine();
+        rx_at(&mut engine, 0, &ogm_via(10, 2, 1, 100));
+        rx_at(&mut engine, 30_000, &ogm_via(10, 3, 2, 200));
+        assert_eq!(route_to_10(&engine), (Some(mac(3)), 2));
+
+        assert!(!purge_resets(&mut engine, 65));
+
+        assert_eq!(route_to_10(&engine), (Some(mac(3)), 1), "2 was pruned");
+    }
+
+    /// Losing the selected path while another takes over keeps the route, and a
+    /// changed next hop toward another originator is not an inconsistency.
+    #[test]
+    fn pruning_the_selected_path_with_a_survivor_does_not_reset_trickle() {
+        let mut engine = purge_engine();
+        rx_at(&mut engine, 0, &ogm_via(10, 2, 1, 200));
+        rx_at(&mut engine, 30_000, &ogm_via(10, 3, 2, 100));
+        // The peak-hold selection still names 2: it has not aged out yet.
+        assert_eq!(route_to_10(&engine), (Some(mac(2)), 2));
+
+        assert!(!purge_resets(&mut engine, 65));
+
+        assert_eq!(route_to_10(&engine), (Some(mac(3)), 1));
+    }
+
+    /// Pruning the last path loses the route.
+    #[test]
+    fn pruning_the_last_path_resets_trickle() {
+        let mut engine = purge_engine();
+        rx_at(&mut engine, 0, &ogm_via(10, 2, 1, 200));
+
+        assert!(purge_resets(&mut engine, 65));
+
+        assert!(!engine.originator_table.contains_key(&mac(10)));
+    }
+
+    /// A record that keeps a path which cannot be selected has lost its route
+    /// too, even when the purge pruned nothing.
+    #[test]
+    fn a_route_lost_to_a_lapsed_proof_resets_trickle_with_nothing_pruned() {
+        let mut engine = purge_engine();
+        engine.set_require_proof(true);
+        engine.note_proven(core::time::Duration::ZERO, mac(2), 0);
+        rx_at(&mut engine, 1_000, &ogm_via(10, 2, 1, 200));
+        assert_eq!(route_to_10(&engine), (Some(mac(2)), 1));
+
+        assert!(purge_resets(&mut engine, 35));
+
+        assert_eq!(route_to_10(&engine), (None, 1));
+        // The route is already gone: purging again is not a second loss.
+        assert!(!purge_resets(&mut engine, 36));
+    }
+
+    /// The same loss in a purge that also prunes a path.
+    #[test]
+    fn a_route_lost_to_a_lapsed_proof_resets_trickle_alongside_a_prune() {
+        let mut engine = purge_engine();
+        engine.set_require_proof(true);
+        engine.note_proven(core::time::Duration::from_secs(5), mac(2), 0);
+        rx_at(&mut engine, 5_000, &ogm_via(10, 3, 1, 100));
+        rx_at(&mut engine, 30_000, &ogm_via(10, 2, 2, 200));
+        assert_eq!(route_to_10(&engine), (Some(mac(2)), 2));
+
+        assert!(purge_resets(&mut engine, 66));
+
+        assert_eq!(route_to_10(&engine), (None, 1), "3 was pruned");
     }
 
     // ── multicast membership and the Trickle backoff ──────────────────────────
