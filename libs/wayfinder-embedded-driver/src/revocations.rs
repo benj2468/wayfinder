@@ -15,8 +15,17 @@
 
 use core::time::Duration;
 
+use tracing::warn;
 use wayfinder::router_ops::RouterOps;
+use wayfinder::wayfinder_auth::decode_revocation_log;
+use wayfinder_alarm::AlarmKind;
+use wayfinder_alarm::Severity;
+use wayfinder_alarm::Subject;
+use wayfinder_alarm::alarm;
+use wayfinder_alarm::clear;
 use wayfinder_driver_core::RevocationLog;
+use wayfinder_driver_core::RevocationLogError;
+use wayfinder_driver_core::RevocationSync;
 use wayfinder_storage::DurableStore;
 
 /// Where a board keeps its revocation list, as [`Driver`](crate::Driver) sees
@@ -56,12 +65,68 @@ pub struct BoardRevocations<S, B> {
     /// `None` when the store cannot be used: the list is then held only by the
     /// router.
     log: Option<RevocationLog<S, B>>,
+    /// The last save failed. A sync that finds the list durable clears it.
+    failed: bool,
+    /// This boot started without the stored list (it did not decode), so
+    /// records may be missing until they are heard again. Only a save clears
+    /// it: an empty list that matches an emptied store says nothing about what
+    /// was lost.
+    lost: bool,
 }
 
 impl<S: DurableStore, B: AsRef<[u8]> + AsMut<[u8]> + Clone> BoardRevocations<S, B> {
-    /// Read the stored list at bring-up, before the first frame.
-    pub fn load(_store: S, _buf: B) -> Self {
-        Self { log: None }
+    /// Read the stored list at bring-up, before the first frame. Never fails:
+    ///
+    /// - A store that cannot be read, or erased, leaves the list in memory for
+    ///   this boot, with the alarm raised for as long as it runs.
+    /// - A blob that does not decode is erased, and the board starts with an
+    ///   empty list and the alarm raised (design 03 §3.1.3 and open decision
+    ///   8: one bad page must not take a remote relay off the mesh, which is
+    ///   what staying inert until re-enrolled would do). The alarm clears at
+    ///   the first save.
+    ///
+    /// A host refuses to start in both cases instead; a board has nobody to
+    /// read that refusal.
+    pub fn load(mut store: S, mut buf: B) -> Self {
+        let mut lost = false;
+        let intact = match store.load(buf.as_mut()) {
+            Ok(Some(len)) => buf
+                .as_ref()
+                .get(..len)
+                .is_some_and(|blob| decode_revocation_log(blob).is_ok()),
+            Ok(None) => true,
+            Err(_) => return Self::in_memory("could not read the stored revocation list"),
+        };
+        if !intact {
+            warn!("the stored revocation list does not decode; erasing it");
+            if store.erase().is_err() {
+                return Self::in_memory("could not erase an undecodable revocation list");
+            }
+            lost = true;
+        }
+        let Ok(log) = RevocationLog::load(store, buf) else {
+            return Self::in_memory("could not load the stored revocation list");
+        };
+        let this = Self {
+            log: Some(log),
+            failed: false,
+            lost,
+        };
+        if lost {
+            raise();
+        }
+        this
+    }
+
+    /// A board whose store is unusable: the router's list is all there is.
+    fn in_memory(why: &'static str) -> Self {
+        warn!(why, "revocations will not survive a reset");
+        raise();
+        Self {
+            log: None,
+            failed: false,
+            lost: true,
+        }
     }
 
     /// Whether the list reaches the medium at all. `false` once the store has
@@ -70,12 +135,61 @@ impl<S: DurableStore, B: AsRef<[u8]> + AsMut<[u8]> + Clone> BoardRevocations<S, 
     pub fn is_durable(&self) -> bool {
         self.log.is_some()
     }
+
+    /// Raise or clear the alarm on what a sync found. Mirrors the host
+    /// driver's `HostRevocations::report`.
+    fn report<E>(&mut self, outcome: Result<RevocationSync, RevocationLogError<E>>) {
+        match outcome {
+            Ok(RevocationSync::Saved) => {
+                let standing = self.failed || self.lost;
+                self.failed = false;
+                self.lost = false;
+                if standing {
+                    clear(AlarmKind::RevocationNotDurable, &Subject::None);
+                }
+            }
+            Ok(RevocationSync::Unchanged) => {
+                if self.failed {
+                    self.failed = false;
+                    if !self.lost {
+                        clear(AlarmKind::RevocationNotDurable, &Subject::None);
+                    }
+                }
+            }
+            // Neither says anything new about the medium.
+            Ok(RevocationSync::Deferred | RevocationSync::NoAuth) => {}
+            // Bounded by the write budget, which a failed save spends too. No
+            // error detail: a store error may carry the bytes it was given.
+            Err(_) => {
+                warn!("could not save the revocation list");
+                self.failed = true;
+                raise();
+            }
+        }
+    }
+}
+
+/// Raise `RevocationNotDurable`. Coalesced by the alarm board, so raising it
+/// again on each failure adds no row.
+fn raise() {
+    alarm!(
+        Severity::Warning,
+        AlarmKind::RevocationNotDurable,
+        Subject::None,
+        "revocations not saved; a reset would forget them"
+    );
 }
 
 impl<R: RouterOps, S: DurableStore, B: AsRef<[u8]> + AsMut<[u8]> + Clone> RevocationStore<R>
     for BoardRevocations<S, B>
 {
-    fn sync(&mut self, _router: &mut R, _now: Duration) {}
+    fn sync(&mut self, router: &mut R, now: Duration) {
+        let Some(log) = self.log.as_mut() else {
+            return;
+        };
+        let outcome = log.sync(router, now);
+        self.report(outcome);
+    }
 }
 
 #[cfg(test)]

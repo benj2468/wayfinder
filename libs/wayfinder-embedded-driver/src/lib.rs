@@ -622,6 +622,7 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
             wall,
             tx_buffer,
             stage,
+            revocations,
             ..
         } = self;
         // Advanced before anything reads it, and through the router rather than
@@ -632,6 +633,13 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
         // signature is still checked, no validity window is judged, and the
         // node routes (design 20 §4.2).
         router.set_auth_time(now, wall.posture(now));
+        // After the clock, so a restored record is judged on the same clock as
+        // the frames that follow it; before the wait, so the first pass offers
+        // the stored list ahead of the first frame, and the pass after a
+        // `SetAuth` offers it to the new auth state (design 03 §3.1.2).
+        if let Some(store) = revocations {
+            store.sync(router, now);
+        }
         stage.frames.clear();
 
         // Build one `recv` future per link and race them against the OGM timer.
@@ -991,12 +999,20 @@ impl<
             tx_buffer,
             stage,
             identity_seed,
+            revocations,
             ..
         } = self;
         // Same reason as `run_once`: advanced before anything reads it, and
         // through the router so an eviction and the proofs behind it move
         // together.
         router.set_auth_time(now, wall.posture(now));
+        // After the clock, so a restored record is judged on the same clock as
+        // the frames that follow it; before the wait, so the first pass offers
+        // the stored list ahead of the first frame, and the pass after a
+        // `SetAuth` offers it to the new auth state (design 03 §3.1.2).
+        if let Some(store) = revocations {
+            store.sync(router, now);
+        }
         stage.frames.clear();
 
         let recv_futs = links.each_mut().map(|link| link.recv());
@@ -1420,10 +1436,13 @@ mod tests {
         assert_eq!(auth.monotonic_now(), arrives);
     }
 
-    /// A [`RevocationStore`] that records, for each sync, the instant it was
-    /// given and the router's auth clock at that moment.
+    /// One sync as the spy saw it: the instant it was given, and the router's
+    /// auth clock at that moment.
+    type SeenSync = (Duration, Option<Duration>);
+
+    /// A [`RevocationStore`] that records every sync it is given.
     #[derive(Clone, Default)]
-    struct SpyRevocations(Rc<RefCell<Vec<(Duration, Option<Duration>)>>>);
+    struct SpyRevocations(Rc<RefCell<Vec<SeenSync>>>);
 
     impl RevocationStore<CentralRouter> for SpyRevocations {
         fn sync(&mut self, router: &mut CentralRouter, now: Duration) {
