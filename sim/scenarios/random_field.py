@@ -1,0 +1,63 @@
+"""Random field: a different topology on every seed, for dataset generation.
+
+Every other scenario here fixes its geometry, so its seed varies only the
+channel's per-frame draws. This one draws the whole field from the seed
+(`wayfinder_sim.randomise`): 6 to 24 radios over a 0.4 to 1.5 km square, up to
+half of them moving at 1 to 15 m/s, on a 14 to 24 dBm 2.4 GHz radio whose
+noise and waterfall width are drawn too. The start is always connected.
+
+It is what `wayfinder-ml generate` should sweep when a dataset is meant to
+generalise beyond one topology::
+
+    uv run wayfinder-ml generate sim/scenarios/random_field.py --episodes 50
+
+Run on its own, it prints what a few seeds draw and how far each converges:
+`uv run --group sim python sim/scenarios/random_field.py [--seeds N]`
+"""
+
+from __future__ import annotations
+
+import argparse
+
+from wayfinder_sim.randomise import draw_field
+from wayfinder_sim.scenario import Simulation
+
+DURATION_S = 120.0
+"""One episode: long enough for a mobile radio at the slowest drawn speed to
+cover a good part of its route, and for the mesh to converge well before it
+ends."""
+
+CONVERGE_S = 30.0
+
+
+def build_simulation(seed: int = 0) -> Simulation:
+    """The field `seed` draws, as a fresh `Simulation` seeded the same."""
+    return draw_field(seed).build_simulation()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Print what a few seeds draw and how far each converges."
+    )
+    parser.add_argument("--seeds", type=int, default=5)
+    args = parser.parse_args()
+
+    print(
+        f"seed  radios  moving  side    tx      noise   steep   routes at {CONVERGE_S:.0f} s"
+    )
+    for seed in range(args.seeds):
+        field = draw_field(seed)
+        sim = field.build_simulation()
+        sim.run(until_s=CONVERGE_S, sample_interval_ms=1000)
+        pairs = [(a, b) for a in field.names for b in field.names if a != b]
+        routed = sum(sim.has_route(a, b) for a, b in pairs) / len(pairs)
+        r = field.radio
+        print(
+            f"{seed:>4}  {field.node_count:>6}  {field.mobile_count:>6}  "
+            f"{field.side_m:>4.0f} m  {r.tx_power_dbm:>4.1f} dBm  "
+            f"{r.noise_sigma_db:>3.1f} dB  {r.delivery_steepness:>5.2f}  {routed:>6.0%}"
+        )
+
+
+if __name__ == "__main__":
+    main()

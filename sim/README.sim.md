@@ -55,6 +55,22 @@ channels, a switch summary, and a chart via `wayfinder_sim.plotting`), and
 `sim/tests/` for the engine's own pure-logic + integration tests
 (`uv run pytest sim/tests/`).
 
+### A field drawn from a seed
+
+Every showcase scenario fixes its geometry, so its seed varies only the
+channel's per-frame draws. `wayfinder_sim.randomise.draw_field(seed, ranges)`
+draws the geometry too: node count, placement over a square field, which
+radios move and how fast, and the radio's power, noise and waterfall width,
+each uniformly from a `FieldRanges` interval (pin one by giving equal bounds).
+It returns a `FieldDraw` of the values drawn, and `build_simulation()` turns
+that into a `Simulation` seeded the same, so an episode is reproducible from
+its seed alone. Placement is redrawn until every radio reaches every other at
+t = 0 over links with a noiseless delivery probability of at least one half;
+a range that cannot connect raises `ValueError` rather than looping.
+`sim/scenarios/random_field.py` wraps the defaults for `wayfinder-ml
+generate`, so `--episodes 50` sweeps fifty fields rather than fifty runs of
+one. Terrain, a contended medium and attacker placement are not drawn yet.
+
 ### Terrain
 
 `wayfinder_sim.terrain` makes the ground a first-class part of the model, so

@@ -64,10 +64,11 @@ class OriginatorObservation:
     """Freshest sequence number heard via *any* path; per-path lag is measured
     against it."""
     max_tq: int
-    best_next_hop: str
+    best_next_hop: str | None
     """The neighbor classical BATMAN currently selects — the baseline the model
     is measured against, recorded so evaluation can compare without re-running
-    the router."""
+    the router. `None` when the router knows paths but none is selectable yet
+    (a relay heard only one way, or one not yet proven)."""
     paths: tuple[PathObservation, ...]
 
 
