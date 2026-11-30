@@ -605,8 +605,8 @@ mod tests {
             // `in_flight_table_reclaims_exhausted_entries` for that case).
             if round + 1 < MAX_CERT_REQUEST_ATTEMPTS {
                 b.set_time(
-                    b.now + CERT_REQUEST_RETRY,
-                    Clocked::At(b.now_unix() + CERT_REQUEST_RETRY.as_secs()),
+                    b.now + LONGEST_BACKOFF,
+                    Clocked::At(b.now_unix() + LONGEST_BACKOFF.as_secs()),
                 );
             }
         }
@@ -633,6 +633,105 @@ mod tests {
                 .is_some(),
             "a different originator must not be suppressed by the first's backoff"
         );
+    }
+
+    /// The longest wait between two attempts at one fetch: the gap before
+    /// the last attempt, once the backoff has doubled after every earlier one.
+    /// A test that advances by this between rounds is due a retry whatever
+    /// the schedule in between.
+    const LONGEST_BACKOFF: Duration =
+        Duration::from_secs(CERT_REQUEST_RETRY.as_secs() << (MAX_CERT_REQUEST_ATTEMPTS - 2));
+
+    /// Drive `b` one second at a time from its current clock for `secs`
+    /// seconds, offering a `NeedCert` for `orig` every second with the
+    /// fingerprint `fp(second)` names, and return the seconds (relative to
+    /// the start) at which a `CertReq` was written. One `NeedCert` a second is
+    /// faster than any OGM stream, so the schedule this returns is the
+    /// requester's own and not its input's.
+    fn cert_requests_sent(
+        b: &mut OgmAuth,
+        orig: Mac,
+        secs: u64,
+        fp: impl Fn(u64) -> [u8; 8],
+    ) -> Vec<u64> {
+        let start = b.now;
+        let start_unix = b.now_unix();
+        let mut buf = [0u8; 512];
+        let mut sent = Vec::new();
+        for t in 0..secs {
+            b.set_time(start + Duration::from_secs(t), Clocked::At(start_unix + t));
+            if b.build_cert_request(orig, fp(t), mac(9), &mut buf)
+                .is_some()
+            {
+                sent.push(t);
+            }
+        }
+        sent
+    }
+
+    /// Issue #194: a fingerprint is not a reason to ask again. A `CertReq`
+    /// names only the originator, and the reply carries whatever certificate
+    /// it holds now, so a fetch already in flight answers a rotation too. A
+    /// `NeedCert` with a different fingerprint, inside the backoff, must not
+    /// buy a second request.
+    #[test]
+    fn a_changed_fingerprint_does_not_restart_the_backoff() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut b = member(&authority, 3, mac(3), 1000);
+        let mut buf = [0u8; 512];
+
+        assert!(
+            b.build_cert_request(mac(2), [0xAA; 8], mac(9), &mut buf)
+                .is_some()
+        );
+        assert!(
+            b.build_cert_request(mac(2), [0xBB; 8], mac(9), &mut buf)
+                .is_none(),
+            "a new fingerprint inside the backoff must not send another request"
+        );
+    }
+
+    /// Issue #194, the attack itself: an outsider holding no key names one
+    /// originator in a stream of unsigned OGMs, each with a fresh fingerprint.
+    /// What that costs the member must be exactly what the same stream with
+    /// one fixed fingerprint costs, so varying it buys nothing.
+    #[test]
+    fn a_fresh_fingerprint_per_ogm_costs_what_a_fixed_one_does() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut fixed = member(&authority, 3, mac(3), 1_000_000);
+        let mut fresh = member(&authority, 3, mac(3), 1_000_000);
+
+        let ten_minutes = 600;
+        let baseline = cert_requests_sent(&mut fixed, mac(2), ten_minutes, |_| [0xAA; 8]);
+        let attacked = cert_requests_sent(&mut fresh, mac(2), ten_minutes, |t| {
+            let mut fp = [0u8; 8];
+            fp[..8].copy_from_slice(&t.to_le_bytes());
+            fp
+        });
+        assert_eq!(
+            attacked.len(),
+            baseline.len(),
+            "requests sent in ten minutes: fresh fingerprints vs one fixed one"
+        );
+        assert_eq!(attacked, baseline);
+    }
+
+    /// Retries of one fetch back off exponentially, so a fetch that is never
+    /// answered (an originator that does not exist, named by an outsider)
+    /// costs a bounded *rate* of requests however fast its `NeedCert`s come.
+    ///
+    /// The first retry is as prompt as it ever was, which is what recovers a
+    /// single lost request or reply. The doubling only stretches a fetch that
+    /// keeps failing: the whole budget spans 155 s, not 25 s, so one never-
+    /// answered originator costs six requests per ~2.6 minutes instead of six
+    /// every ~25 s.
+    #[test]
+    fn retries_of_one_fetch_back_off_exponentially() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut b = member(&authority, 3, mac(3), 1_000_000);
+
+        let sent = cert_requests_sent(&mut b, mac(2), 156, |_| [0xAA; 8]);
+        assert_eq!(sent, [0, 5, 15, 35, 75, 155]);
     }
 
     /// A valid `CertReply` answering an outstanding request is cached and
@@ -893,8 +992,8 @@ mod tests {
             }
             if round + 1 < MAX_CERT_REQUEST_ATTEMPTS {
                 b.set_time(
-                    b.now + CERT_REQUEST_RETRY,
-                    Clocked::At(b.now_unix() + CERT_REQUEST_RETRY.as_secs()),
+                    b.now + LONGEST_BACKOFF,
+                    Clocked::At(b.now_unix() + LONGEST_BACKOFF.as_secs()),
                 );
             }
         }
@@ -951,7 +1050,7 @@ mod tests {
                 );
             }
             if round + 1 < MAX_CERT_REQUEST_ATTEMPTS {
-                mono += CERT_REQUEST_RETRY;
+                mono += LONGEST_BACKOFF;
                 b.set_time(mono, Clocked::Unknown);
             }
         }
