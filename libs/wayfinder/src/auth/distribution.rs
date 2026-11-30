@@ -60,13 +60,15 @@ impl<
         buf: &mut [u8],
     ) -> Option<usize> {
         if let Some(existing) = self.in_flight.iter_mut().find(|r| r.orig == orig) {
-            if existing.fp != fp {
-                // A further rotation arrived before the previous fetch
-                // resolved: restart tracking for the new target.
-                existing.fp = fp;
-                existing.attempts = 0;
-                existing.next_attempt = Duration::ZERO;
-            }
+            // A different fingerprint does not restart the fetch (#194). A
+            // `CertReq` names only the originator and its reply carries
+            // whatever certificate that originator holds now, so the fetch
+            // already in flight answers a rotation as well. Restarting would
+            // hand anyone who can send an unsigned OGM (the fingerprint is
+            // checked before any signature can be, since the certificate is
+            // what is missing) a fresh request per frame for the price of a
+            // random fingerprint.
+            existing.fp = fp;
             if self.now < existing.next_attempt {
                 return None; // still within backoff
             }
@@ -75,7 +77,9 @@ impl<
                 return None;
             }
             existing.attempts += 1;
-            existing.next_attempt = self.now.saturating_add(CERT_REQUEST_RETRY);
+            existing.next_attempt = self
+                .now
+                .saturating_add(cert_request_backoff(existing.attempts));
             existing.first_hop = first_hop;
         } else {
             let entry = InFlightCertRequest {
@@ -83,7 +87,7 @@ impl<
                 fp,
                 first_hop,
                 attempts: 1,
-                next_attempt: self.now.saturating_add(CERT_REQUEST_RETRY),
+                next_attempt: self.now.saturating_add(cert_request_backoff(1)),
             };
             if self.in_flight.push(entry).is_err() {
                 tracing::debug!(?orig, "auth: in-flight cert-request table full");
