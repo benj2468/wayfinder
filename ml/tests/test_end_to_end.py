@@ -127,3 +127,20 @@ def test_repo_scenarios_load_without_a_plotting_stack() -> None:
         assert scenario.build(0).node_names, "the factory builds a real Simulation"
 
     assert "matplotlib" not in sys.modules
+
+
+def test_random_field_episodes_are_different_topologies() -> None:
+    """`random_field.py` exists so that `--episodes N` sweeps N topologies,
+    not N runs of one: its seed draws the node count and placement, and every
+    episode still yields valid rows."""
+    scenario = scenarios.load(str(SCENARIO_DIR / "random_field.py"))
+    assert scenario.duration_s and scenario.duration_s > 0
+
+    sizes = {len(scenario.build(seed).node_names) for seed in range(6)}
+    assert len(sizes) > 1
+
+    (episode,) = generate.episodes(
+        scenario.build, count=1, seed=0, duration_s=20.0, interval_s=5.0
+    )
+    episode.batch.validate()
+    assert episode.batch.rows > 0
