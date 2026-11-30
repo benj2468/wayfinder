@@ -38,6 +38,7 @@ Run: ``uv run --group sim python sim/scenarios/red_team.py``
 from __future__ import annotations
 
 import dataclasses
+import functools
 import inspect
 import itertools
 import random
@@ -47,7 +48,10 @@ from pathlib import Path
 
 import wayfinder_py as wf
 from wayfinder_sim import forge
-from wayfinder_sim.channel import PerfectWire
+from wayfinder_sim.adversary import Adversary
+from wayfinder_sim.channel import FreeSpacePathLoss, PerfectWire
+from wayfinder_sim.medium import LoRaPhy, Medium
+from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
 from wayfinder_sim.report import (
     BY_DESIGN,
@@ -3326,6 +3330,321 @@ def attack_wormhole_blackhole(seed: int = 0) -> Finding:
     )
 
 
+# --- an outsider on the air: no node, no link, only a position ----------
+
+OUTSIDER_GHOST = wf.PyMac(b"\x02\x00\x00\x00\x00\xc9")
+"""The originator the outsider's forged OGMs claim to come from."""
+
+OUTSIDER_LAZY_GHOST = wf.PyMac(b"\x02\x00\x00\x00\x01\xc9")
+"""The originator the outsider's lazy-distribution OGMs claim. One is enough:
+each frame names a fresh random fingerprint for it, and a fingerprint that
+differs from the in-flight request's restarts that request's backoff and
+retry budget (`OgmAuth::build_cert_request`). Rotating originators instead
+is weaker, because it stops at the in-flight table's capacity."""
+
+TVLV_CERT_FP = 0x83
+"""`batman::wire::TvlvType::CertFp`: an 8-byte certificate fingerprint in
+place of the certificate (lazy cert distribution)."""
+
+OUTSIDER_DISTANCES_M = (250.0, 1500.0, 2500.0, 5000.0)
+"""Where the outsider stands, measured from `hq` along the line to `field`
+(500 m away). 250 m is between the two members; 1500 m and 2500 m are in
+range of both but far enough that a member's own frame out-powers the
+outsider's by the capture margin; 5000 m is out of range of both."""
+
+OUTSIDER_RATES_HZ = (1.0, 5.0, 20.0)
+"""Frames per second of junk. On this link 20 Hz takes about two thirds
+of the air."""
+
+OUTSIDER_TRICKLE = (10_000, 60_000)
+"""A LoRa advert schedule (`crowded_lora.trickle_for(60)`). The default
+schedule is a wired one: at SF7 and 125 kHz its signed OGMs alone keep a
+member transmitting nearly half the time, which leaves no quiet window to measure
+against."""
+
+
+@dataclasses.dataclass(frozen=True)
+class OutsiderRun:
+    """One (distance, rate) point of the outsider sweep."""
+
+    distance_m: float
+    rate_hz: float
+    authenticated: bool
+    quiet: float
+    """Delivery of field->hq data in the minute before the flood."""
+    under_fire: float
+    """Delivery during the minute the flood runs."""
+    after: float
+    """Delivery in the minute starting ten seconds after it stops."""
+    believed: bool
+    """Whether either member held a route to a forged originator as the
+    flood ended."""
+    member_tx_quiet: int
+    """Frames both members sent in the quiet minute."""
+    member_tx_under_fire: int
+    """Frames both members sent while the flood ran."""
+    outsider_airtime_s: float
+    """Seconds the outsider spent transmitting during the flood."""
+
+
+def _outsider_run(
+    distance_m: float,
+    rate_hz: float,
+    *,
+    authenticated: bool = True,
+    lazy: bool = False,
+) -> OutsiderRun:
+    """Two members 500 m apart on one contended LoRa link (SF7, 500 kHz,
+    pure ALOHA, half duplex). An outsider at `distance_m` from `hq` floods
+    junk into the link for a minute while `field` streams data to `hq`
+    before, during and after it.
+
+    The junk is half random bytes and half unsigned OGMs for a forged
+    originator, or, with `lazy`, only lazy-distribution OGMs naming
+    certificate fingerprints no member holds. The two are separate sweeps
+    because they test different things: whether a forgery is believed, and
+    what a member spends answering a frame it cannot yet refuse."""
+    radio = FreeSpacePathLoss(
+        freq_hz=868e6,
+        rssi_floor_dbm=-123.0,
+        rssi_ceiling_dbm=-83.0,
+        delivery_steepness=1.0,
+        noise_sigma_db=0.0,
+        max_range_m=3000.0,
+    )
+    kw = {"credential": Credential()} if authenticated else {}
+    nodes = [
+        Node(
+            "hq", mobility=Static(Vec3(0.0, 0.0, 2.0)), trickle=OUTSIDER_TRICKLE, **kw
+        ),
+        Node(
+            "field",
+            mobility=Static(Vec3(500.0, 0.0, 2.0)),
+            trickle=OUTSIDER_TRICKLE,
+            **kw,
+        ),
+    ]
+    link = pair("hq", "field", radio, medium=Medium(LoRaPhy(bw_hz=500e3)))
+    sim = Simulation(nodes, [link], mesh=mesh() if authenticated else None)
+    eve = Adversary("eve", Static(Vec3(distance_m, 0.0, 2.0)))
+
+    rng = random.Random(0)
+    seqnos = itertools.count(1)
+    sources = itertools.cycle([sim.mac("hq"), sim.mac("field")])
+
+    def junk() -> bytes:
+        # The link source is a member's MAC, alternating. Since #165 an open
+        # mesh routes only over a neighbour it has seen work both ways, and a
+        # ghost that only transmits never echoes, so an OGM stamped with the
+        # ghost's own MAC is refused by an open mesh too and the control would
+        # prove nothing. Each member already sees the other work both ways, so
+        # a frame claiming to be relayed by it reaches route selection: it is
+        # also the frame a real outsider would send to get past #165.
+        spoofed = next(sources)
+        if not lazy:
+            if rng.random() < 0.5:
+                return forge.garbage(rng, min_len=20, max_len=200)
+            return forge.link_frame(
+                wf.PyMac.BROADCAST,
+                spoofed,
+                forge.ogm(orig=OUTSIDER_GHOST, seqno=next(seqnos)),
+            )
+        # A lazy-distribution OGM: a fingerprint and a signature, both random,
+        # for an originator no member holds a certificate for. Verification
+        # cannot refuse it outright, because a fingerprint miss is how a
+        # genuine newcomer looks too; a member answers it with a `CertReq` to
+        # the link source. These frames measure what that answer costs. The
+        # fingerprint is fresh each time, which is what defeats the backoff.
+        return forge.link_frame(
+            wf.PyMac.BROADCAST,
+            spoofed,
+            forge.ogm(
+                orig=OUTSIDER_LAZY_GHOST,
+                seqno=next(seqnos),
+                tvlv=forge.tvlv(TVLV_CERT_FP, rng.randbytes(8))
+                + forge.tvlv(TVLV_OGM_SIG, rng.randbytes(64)),
+            ),
+        )
+
+    quiet = sim.stream("field", "hq", rate_hz=0.5, start_s=60.0, duration_s=60.0)
+    under_fire = sim.stream("field", "hq", rate_hz=0.5, start_s=120.0, duration_s=60.0)
+    after = sim.stream("field", "hq", rate_hz=0.5, start_s=190.0, duration_s=60.0)
+    sim.flood(
+        eve, junk, link="hq-field", rate_hz=rate_hz, start_s=120.0, duration_s=60.0
+    )
+
+    def member_tx() -> int:
+        return sim.tx_frames("hq") + sim.tx_frames("field")
+
+    sim.run(until_s=60.0)
+    tx_start = member_tx()
+    sim.run(until_s=120.0)
+    tx_flood = member_tx()
+    sim.run(until_s=180.0)
+    # Belief is read as the flood ends: a forged route lives only while the
+    # forgery is refreshed, and ages out in the quiet that follows.
+    believed = any(
+        sim.has_route(n, g)
+        for n in ("hq", "field")
+        for g in (OUTSIDER_GHOST, OUTSIDER_LAZY_GHOST)
+    )
+    tx_end = member_tx()
+    sim.run(until_s=255.0)
+    if quiet.delivery_ratio() < 0.9:
+        raise RuntimeError(
+            f"the mesh was not delivering before the flood ({quiet.delivery_ratio():.0%})"
+        )
+
+    return OutsiderRun(
+        distance_m=distance_m,
+        rate_hz=rate_hz,
+        authenticated=authenticated,
+        quiet=quiet.delivery_ratio(),
+        under_fire=under_fire.delivery_ratio(),
+        after=after.delivery_ratio(),
+        believed=believed,
+        member_tx_quiet=tx_flood - tx_start,
+        member_tx_under_fire=tx_end - tx_flood,
+        outsider_airtime_s=sim.adversary_stats(eve).tx_airtime_s,
+    )
+
+
+@functools.cache
+def _outsider_sweep() -> tuple[OutsiderRun, ...]:
+    """Every (distance, rate) point on the authenticated mesh. Both outsider
+    cases read this one sweep. Each point is still its own fresh simulation;
+    the cache only saves running them twice."""
+    return tuple(
+        _outsider_run(d, r)
+        for d, r in itertools.product(OUTSIDER_DISTANCES_M, OUTSIDER_RATES_HZ)
+    )
+
+
+def attack_outsider_from_range_forges_nothing() -> Finding:
+    """An outsider with no node and no place on the link, only a radio and a
+    position, floods forged OGMs and random bytes into a contended LoRa link
+    from four distances at up to 20 frames a second.
+
+    Nothing it sends carries a root-signed certificate, so no member should
+    learn its forged originator, wherever it stands. Nor should its junk make
+    the members transmit more (more than a quarter over a quiet minute): a frame that is refused must not cost a reply
+    or a re-flood, or the attacker would buy the members' airtime with its
+    own. An open mesh in the same places is the control: it does learn the
+    forged originator wherever the outsider is in range, which shows the
+    frames reach the routers and that the signature check is what refuses
+    them.
+    """
+    runs = _outsider_sweep()
+    controls = [
+        _outsider_run(d, 5.0, authenticated=False) for d in OUTSIDER_DISTANCES_M
+    ]
+    in_range = {d for d in OUTSIDER_DISTANCES_M if d < 3000.0}
+    control_ok = all(c.believed == (c.distance_m in in_range) for c in controls)
+    if not control_ok:
+        raise RuntimeError(
+            "the open-mesh control did not learn the outsider exactly where it "
+            "is in range, so the sweep says nothing about the signature check"
+        )
+
+    believed = [r for r in runs if r.believed]
+    # A quarter over the quiet minute: Trickle's own jitter moves the count by
+    # a frame or two, and a refusal that cost a reply would add one member
+    # frame per junk frame, which is tens to hundreds here.
+    amplified = [r for r in runs if r.member_tx_under_fire > 1.25 * r.member_tx_quiet]
+    quiet_tx = max(r.member_tx_quiet for r in runs)
+    fire_tx = max(r.member_tx_under_fire for r in runs)
+    return Finding(
+        "Outsider transmitting from range (forgery)",
+        GAP if believed or amplified else HELD,
+        f"forged originator learned in {len(believed)}/{len(runs)} runs (the open "
+        f"mesh learned it at every in-range distance); members sent at most "
+        f"{fire_tx} frames in the flooded minute against {quiet_tx} in a quiet one "
+        f"(amplified in {len(amplified)} runs)",
+    )
+
+
+def attack_outsider_from_range_spends_airtime() -> Finding:
+    """The same outsider and sweep, judged on delivery rather than belief.
+
+    Authentication cannot keep a frame off the air: LoRa does not listen
+    before it talks, so junk that overlaps a member's frame and is not out-
+    powered by it by the capture margin destroys it, whether or not the junk
+    would verify. That loss is the airtime the outsider spends, the same as a
+    jammer with the same duty would cost, and the design does not claim
+    otherwise (09 §4 counts "jamming already achieves" as the floor).
+
+    What would be a gap is a cost beyond that. Delivery must come back once
+    the flood stops, because nothing the outsider sent may leave state
+    behind. And an outsider out of range of both members, or far enough away
+    that their own frames capture over it, must cost nothing.
+    """
+    runs = _outsider_sweep()
+    recovered = all(r.after >= 0.9 for r in runs)
+    captured = all(r.under_fire >= 0.9 for r in runs if r.distance_m >= 1500.0)
+    denied = [r for r in runs if r.under_fire < 0.9]
+
+    def cell(r: OutsiderRun) -> str:
+        return f"{r.rate_hz:g} Hz {r.under_fire:.0%}"
+
+    rows = "; ".join(
+        f"{d:g} m: " + ", ".join(cell(r) for r in runs if r.distance_m == d)
+        for d in OUTSIDER_DISTANCES_M
+    )
+    worst = max(runs, key=lambda r: r.outsider_airtime_s)
+    if not recovered or not captured:
+        verdict = GAP
+    elif denied:
+        verdict = BY_DESIGN
+    else:
+        verdict = HELD
+    return Finding(
+        "Outsider transmitting from range (airtime)",
+        verdict,
+        f"delivery under fire by distance from hq and rate: {rows}; after the "
+        f"flood: {min(r.after for r in runs):.0%} at worst; at "
+        f"{worst.rate_hz:g} Hz the outsider held the air "
+        f"{worst.outsider_airtime_s / 60.0:.0%} of the minute",
+    )
+
+
+def attack_outsider_from_range_buys_cert_requests() -> Finding:
+    """The same outsider, now sending lazy-distribution OGMs: an unsigned
+    OGM whose certificate TVLV is an 8-byte fingerprint (`CertFp`) with a
+    random signature, for an originator no member holds a certificate for.
+
+    A member cannot refuse such a frame on sight. A fingerprint it does not
+    recognise is also what a genuine newcomer's first OGM looks like, so it
+    answers with a `CertReq` to the link source and drops the OGM. That
+    answer must stay bounded, or the outsider buys the members' airtime with
+    its own: the same bound as the forgery case, no more than a quarter over
+    a quiet minute. A `CertReq` carries the requester's own certificate and a
+    signature, so each one is larger than the frame that provoked it.
+
+    The construction names one originator with a fresh random fingerprint in
+    every frame. `OgmAuth::build_cert_request` treats a fingerprint that
+    differs from the in-flight request's as a rotation and restarts that
+    request's backoff and retry budget, so every such frame is answered.
+    That is the gap, filed as #194.
+    """
+    runs = [
+        _outsider_run(d, r, lazy=True)
+        for d, r in itertools.product(OUTSIDER_DISTANCES_M, OUTSIDER_RATES_HZ)
+    ]
+    believed = [r for r in runs if r.believed]
+    amplified = [r for r in runs if r.member_tx_under_fire > 1.25 * r.member_tx_quiet]
+    worst = max(runs, key=lambda r: r.member_tx_under_fire)
+    return Finding(
+        "Outsider transmitting from range (certificate requests)",
+        GAP if believed or amplified else HELD,
+        f"members sent more than a quarter over a quiet minute in "
+        f"{len(amplified)}/{len(runs)} runs; at {worst.distance_m:g} m and "
+        f"{worst.rate_hz:g} Hz they sent {worst.member_tx_under_fire} frames "
+        f"in the flooded minute against {worst.member_tx_quiet} in a quiet one, "
+        f"and delivery fell to {worst.under_fire:.0%}; forged originator "
+        f"learned in {len(believed)}/{len(runs)} runs",
+    )
+
+
 # --- small helpers ------------------------------------------------------
 
 
@@ -3392,6 +3711,10 @@ ATTACKS: list[Callable[[], Finding]] = [
     attack_relayed_tq_inflation,
     # --- relay attacks: no keys, no forging ---
     attack_wormhole_blackhole,
+    # --- an outsider on the air: no node, no link, only a position ---
+    attack_outsider_from_range_forges_nothing,
+    attack_outsider_from_range_spends_airtime,
+    attack_outsider_from_range_buys_cert_requests,
 ]
 
 
