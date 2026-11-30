@@ -207,6 +207,9 @@ class RadioStats:
     budget_drops: int = 0
     """Frames an adversary could not afford to send (`energy_budget_mj`).
     Always zero for a member."""
+    jam_s: float = 0.0
+    """Time an adversary spent jamming (`Simulation.jam`), on any link.
+    Always zero for a member."""
 
     def __sub__(self, earlier: RadioStats) -> RadioStats:
         """What happened between `earlier` and this snapshot."""
