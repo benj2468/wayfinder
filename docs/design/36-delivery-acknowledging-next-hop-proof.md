@@ -308,6 +308,43 @@ The residual: an attacker who can stop the honest path being *heard* at all
 (by jamming it, say) makes her tunnel the sole path and keeps it. She was
 already denying service by then, and the alarm stays raised.
 
+### 4.7 What it costs in latency
+
+There are three places latency could grow. This is the cost in each one.
+
+- **Data frames: no added wait, airtime or bytes.** No data frame is held,
+  acknowledged, retried or enlarged. The check works only on the counts the
+  next proof response carries. Each directed frame adds one table update: a
+  lookup in the ledger (at most `MAX_NEIGHBOR_KEYS` rows, matched on `Mac`) and
+  a `u32` increment. `sent` is updated in `plan_dispatch` after the targets are
+  known, and `accepted` in `verify_directed` next to the `recv_counters` lookup
+  that function already makes. Neither path allocates. The implementation PR
+  records `just bench-against main` for the full `push_rx`/`tick`/`poll_egress`
+  cycle and keeps `just bench-alloc` green. If the dispatch cycle slows by more
+  than the bench's noise, the PR caches the row index in the route entry
+  instead of scanning.
+- **Proof rounds: 8 more bytes in one frame per neighbour per proof interval.**
+  The response goes from 42 to 50 bytes with its trailer. That still fits in
+  one `rylr998` fragment (164 bytes). On a raw LoRa PHY at 125 kHz, the 8 bytes
+  add about 12 ms of airtime at SF7 and about 0.3 s at SF12. The PR records the
+  fragment count on each medium next to today's (design 27's
+  fragment-count tests). Only proof traffic pays this, and only once per
+  neighbour per proof interval. Data traffic does not pay it.
+- **Cold start: one extra proof round per node, not per hop.** The first
+  response from a neighbour anchors the baseline and earns no credit (§4.4,
+  step 2). The neighbour is retried at the backoff floor, which is the smallest
+  `i_min` (1 s by default, `TrickleConfig::default_i_min_ms`), and the second
+  response passes under step 4. Every node proves its own neighbours at the
+  same time as all the others. So a route across `k` hops becomes selectable
+  about one `i_min` later than it does today, not `k` of them. The same applies
+  after a responder restarts. Test 16 measures it, and §9.3 offers a way to
+  remove it.
+
+What does get longer on purpose is the time a struck neighbour stays
+unselectable (§4.5). That time is spent on the alternative path, so traffic
+still flows through it. On a sole path, §4.6 drops the quarantine for exactly
+this reason.
+
 ## 5. Correctness and edge cases
 
 ### 5.1 What the counts can and cannot be made to say
@@ -403,9 +440,13 @@ Sim tests:
     (same loss levels and seeds). Reachability of the far side must match main
     exactly, which is §4.6's claim. The alarm is expected above the floor's
     loss and is recorded, not failed on.
-16. **Cold-start cost:** time to first selectable route on a fresh mesh, under
-    main and under the change. The expected extra cost is about one `i_min`
-    per hop, and the PR records the measured number.
+16. **Cold-start cost:** time to first selectable route on a fresh mesh (a
+    1-hop and a 4-hop chain, seeds 0-9), under main and under the change. The
+    expected extra cost is about one `i_min` *whatever the hop count* (§4.7).
+    The test fails if the 4-hop extra cost exceeds twice the 1-hop one, and the
+    PR records both numbers. The same test runs a steady flow and records
+    end-to-end packet latency under main and under the change. That latency
+    must not change beyond seed noise.
 17. `test_wormhole.py`, and the honest wormhole that carries everything, are
     unchanged. A tunnel that carries data is still a working route.
 
@@ -474,6 +515,23 @@ Sim tests:
    **Recommendation:** not in the first PR. Keep the routing engine's
    behaviour as it is, measure `W` in test 12, and file the routing half only
    if it proves too long.
+
+3. **Cold-start credit.** Should a neighbour's *first* proof (no ledger row
+   at the challenger yet) earn credit as it does today, instead of only
+   anchoring? That would remove §4.7's one-`i_min` cold-start cost. Step 2
+   would then deny credit only when a row already exists and the responder's
+   epoch changed. The cost is that an attacker who can evict the challenger's
+   clean row for her neighbour before every judged round gets a fresh
+   first-contact pass each time. That means touching `MAX_NEIGHBOR_KEYS` other
+   neighbour rows within one proof interval (64 on the host profile, 8 on the
+   tiny one), by tunnelling that many distinct genuine originators' OGMs into
+   range. Struck and quarantined rows are never evicted, so this does not
+   shorten a quarantine. It only delays the first judged failure.
+   **Recommendation:** keep the anchor without credit, as written. The cost
+   is one `i_min` once per neighbour, and test 16 bounds it. Switch to
+   first-contact credit if test 16 shows a larger cost than §4.7 predicts, or
+   if you judge one second at cold start worth more than the tiny profile's
+   8-row eviction margin.
 
 ## 10. Key file map
 
