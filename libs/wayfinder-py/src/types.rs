@@ -165,7 +165,7 @@ impl From<PyLinkMetrics> for LinkMetrics {
 }
 
 /// Which interface(s) a planned frame should egress on, as resolved by
-/// `CentralRouter::get_egress_interface`. Read-only introspection: the send
+/// `CentralRouter::resolve_route` for `PyDriver::get_egress_interface`. Read-only introspection: the send
 /// path itself never needs a caller to resolve this, `PyDriver::tick`
 /// already does it internally.
 #[pyclass(module = "wayfinder_py", get_all, from_py_object)]

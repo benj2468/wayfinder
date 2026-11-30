@@ -102,6 +102,10 @@ BASELINE = {
     "attack_relayed_tq_inflation": red_team.HELD,
     # --- relay attacks: no keys, no forging --- (#121, not yet in the design doc)
     "attack_wormhole_blackhole": red_team.GAP,
+    # --- an outsider on the air: no node, no link, only a position (#148) ---
+    "attack_outsider_from_range_forges_nothing": red_team.HELD,
+    "attack_outsider_from_range_spends_airtime": red_team.BY_DESIGN,
+    "attack_outsider_from_range_buys_cert_requests": red_team.GAP,  # #194
 }
 """Expected verdict per attack — the baseline the ``09-mesh-auth-gaps.md`` design
 doc records. A newly-succeeding attack (or a fix that closes a gap) must flip the

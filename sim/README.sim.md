@@ -218,6 +218,16 @@ state it. Receiving and idling are not charged.
 Range is a probability, not a line: near the edge most frames are lost, so
 send enough of them before concluding a position cannot reach a node.
 
+An adversary can also **jam**. `sim.jam(eve, power_dbm=20.0, start_s=10.0,
+duration_s=5.0)` is `add_jammer` with an owner: wideband noise from the
+adversary's position (plus its `antenna_gain_db`), on every link or the
+`links` named. Time spent jamming is priced at `tx_mw` from the same
+`energy_budget_mj` as its frames, and the jammer switches off when the budget
+runs out. `adversary_stats(eve).jam_s` counts that time. The adversary cannot
+hear through its own noise. A jammer is on continuously, so an adversary with
+a `duty_cycle` below 1 cannot jam. Pulsed and reactive jamming are not
+modelled yet (roadmap 1.3).
+
 ### Red-teaming an authenticated mesh
 
 `sim/scenarios/red_team.py` stands up a real authenticated mesh — a mesh
@@ -508,6 +518,8 @@ Four primitives for the resilience and capacity scenarios:
   loss; `energy_mj`/`average_power_mw` price it with an `EnergyModel`.
 * **Interference.** `add_jammer(interference.Jammer(...))` adds a noise source
   every reception on its links must out-power by the capture margin.
+  `jam(adversary, ...)` adds the same noise source with an adversary's
+  position and energy budget behind it.
 
 Static nodes behind a channel with a hard `max_range_m` are pruned from each
 other's receiver sets once, which is what makes 150-node grids tractable.
