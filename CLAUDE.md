@@ -625,11 +625,14 @@ the root workspace" above)
   108,440 for stack — 32 KiB of those statics is the heap the management API's
   framing buffers need.
 
-  Note there is **no `just stack-budget` for this board**: that gate reads a
-  `memory.x`, and `esp-hal` generates `linkall.x` instead. The `.stack` section
-  size is right there in the ELF, but `scripts/stack-budget.py`'s frame parser
-  matches ARM prologues and embassy's `TaskStorage::poll` mangling, so an
-  Xtensa backend is the larger half of the job.
+  Its stack gate is **`just stack-budget-esp32`**, separate from `just
+  stack-budget` for the same toolchain reason. It has no `memory.x` to read:
+  the stack is cpu0's `_stack_end_cpu0.._stack_start_cpu0` from `linkall.x`,
+  which `esp-rtos` hands its main task. `scripts/stack-budget.py` reads the
+  Xtensa image with Espressif's GNU objdump: a frame is `entry a1, N` (plus a
+  `movsp` past 32,760 bytes), and a call is almost always `callx8` through a
+  register loaded by `l32r`, so the chain follows the literal. The deepest
+  chain sits at 55% of a 60% limit, the tightest of any board.
 - **bins/wayfinder-wl55jc** — NUCLEO-WL55JC1 (STM32WL55JC), a LoRa relay on
   the **on-die sub-GHz radio**: `lora-phy` over the `SUBGHZSPI` peripheral,
   with `libs/lora-link`'s wire format and no external module. Two things about

@@ -670,6 +670,34 @@ build-esp32:
 clippy-esp32:
     cd bins/wayfinder-esp32 && esp-cargo clippy --locked --all-targets -- -D warnings
 
+# The same gate as `stack-budget` above, for the Xtensa image, and outside that
+# aggregate for the reason this section is: CI and `just ci` have no esp
+# toolchain. `--release`, the profile `flash-esp32` flashes. There is no
+# `memory.x`; the stack is cpu0's, from `linkall.x`'s symbols, which is where
+# `esp-rtos` runs its main task and so every embassy task poll.
+#
+# 24% rather than the 8% default, for the nRF boards' reason: `main`'s body
+# inlines into its `TaskStorage::poll`, so the poll frame is bring-up locals
+# held for the node's life rather than overhead on a trampoline. Measured off
+# the release image at the commit that added this recipe:
+#
+#     main task poll frame             22,480   21% of a 106,104-byte region
+#     deepest chain under it           57,872   55% (default --chain-pct 60)
+#       poll                           22,480
+#       run_once_with_mgmt closure      4,576
+#       handle_router                  22,240
+#       verify_signature                5,376
+#     Driver::with_capacities          30,784   bring-up only, copied out (#189)
+#
+# The chain is the number to watch: 5 points under its limit. Do not raise
+# either percentage to turn this green without re-deriving that table.
+[doc("Check the ESP32 image's stack budget (needs just esp-toolchain).")]
+stack-budget-esp32:
+    cd bins/wayfinder-esp32 && esp-cargo build --locked --release
+    cd bins/wayfinder-esp32 && esp-env python3 ../../scripts/stack-budget.py \
+        target/xtensa-esp32-none-elf/release/wayfinder-esp32 --chip esp32 \
+        --task-poll-pct 24
+
 # `espflash` over the USB-serial bridge, then stays attached to the same UART the
 # firmware prints on — the ESP32 equivalent of `probe-rs run` on the Cortex-M
 # boards, and the only way to observe this image. Needs the board plugged in.
