@@ -12,8 +12,12 @@ strong neighbour, barely notices.
 This models a noise jammer, on whenever its `active` window says so, either
 continuously or in pulses (`pulse=(period_s, on_s)`). A pulsed jammer is the
 cheap attack on long frames: a reception is lost if *any* part of it meets
-interference, so pulses spaced closer than a frame's airtime deny every frame
-a continuous jammer would, for `on_s / period_s` of the energy. `energy_j`
+interference, so on a contended `Medium` link pulses spaced closer than a
+frame's airtime deny every frame a continuous jammer would, for
+`on_s / period_s` of the energy. An uncontended link gives a frame no airtime
+(the jammer is queried at the arrival instant), so there a pulsed jammer
+denies only the frames that arrive inside a pulse, about `on_s / period_s` of
+them. `energy_j`
 prices either, so scenarios can report attacker energy per denied packet.
 
 It does not model a reactive jammer (one that keys up only on hearing a
