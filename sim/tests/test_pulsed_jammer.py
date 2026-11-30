@@ -20,7 +20,8 @@ from wayfinder_sim.node import Node
 from wayfinder_sim.scenario import Simulation
 from wayfinder_sim.topology import shared_lan
 
-FAST = (50, 500)
+# Slow enough that OGMs leave a 10 kbit/s link clean before the jammer.
+TRICKLE = (200, 2000)
 RADIO = FreeSpacePathLoss(tx_power_dbm=14.0, noise_sigma_db=0.0, delivery_steepness=5.0)
 HERE = Static(Vec3())
 
@@ -113,24 +114,28 @@ def test_on_time_of_an_empty_or_reversed_interval_is_refused():
 # --- against a mesh ---------------------------------------------------------
 
 
-def _jammed_pair(jammer: Jammer) -> tuple[Simulation, int]:
+def _run_pair(jammer: Jammer):
     """A two-node contended link at 10 kbit/s, so every frame is tens of
-    milliseconds long, jammed from beside `b` for 4 s; returns the run and
-    how many receptions the jammer denied."""
+    milliseconds long, jammed from beside `b`; returns the stream's `Flow`
+    and how many receptions the jammer denied."""
     nodes = [
-        Node("a", mobility=Static(Vec3(0.0, 0.0, 0.0)), trickle=FAST),
-        Node("b", mobility=Static(Vec3(200.0, 0.0, 0.0)), trickle=FAST),
+        Node("a", mobility=Static(Vec3(0.0, 0.0, 0.0)), trickle=TRICKLE),
+        Node("b", mobility=Static(Vec3(200.0, 0.0, 0.0)), trickle=TRICKLE),
     ]
     links = shared_lan(["a", "b"], RADIO, medium=Medium(phy=FixedRate(10_000)))
     sim = Simulation(nodes, links, seed=0)
-    flow = sim.stream("a", "b", rate_hz=5, start_s=3.0, duration_s=10.0)
+    flow = sim.stream("a", "b", rate_hz=2, start_s=3.0, duration_s=10.0)
     sim.add_jammer(jammer)
     sim.run(until_s=14.0)
     assert flow.delivery_ratio(3.0, 5.9) == 1.0
+    return flow, sim.radio_stats("a").jammed + sim.radio_stats("b").jammed
+
+
+def _jammed_pair(jammer: Jammer) -> tuple[object, int]:
+    flow, denied = _run_pair(jammer)
     assert flow.delivery_ratio(6.5, 9.9) == 0.0
-    denied = sim.radio_stats("a").jammed + sim.radio_stats("b").jammed
     assert denied > 0
-    return sim, denied
+    return flow, denied
 
 
 def test_pulses_shorter_than_a_frame_deny_as_much_for_a_tenth_of_the_energy():
@@ -148,3 +153,16 @@ def test_pulses_shorter_than_a_frame_deny_as_much_for_a_tenth_of_the_energy():
     per_denial_c = continuous.energy_j(0.0, 14.0) / denied_c
     per_denial_p = pulsed.energy_j(0.0, 14.0) / denied_p
     assert per_denial_p == pytest.approx(per_denial_c / 10.0)
+
+
+def test_pulses_spaced_wider_than_a_frame_let_frames_through_the_gaps():
+    # 10 ms on in every second: most frames fall between pulses.
+    sparse = Jammer(
+        "s",
+        mobility=Static(Vec3(210.0, 0.0, 0.0)),
+        power_dbm=20.0,
+        active=(6.0, 10.0),
+        pulse=(1.0, 0.01),
+    )
+    flow, _ = _run_pair(sparse)
+    assert flow.delivery_ratio(6.5, 9.9) > 0.5
