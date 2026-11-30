@@ -3274,15 +3274,23 @@ impl<
     ///
     /// Resolution order:
     /// 1. `BROADCAST` always returns [`EgressInterface::All`].
-    /// 2. If `dest` is itself a proven one-hop neighbor, the interface it
-    ///    actually answered a challenge on wins over the link-quality table's
-    ///    opinion — that table is written on receipt, before any
-    ///    authentication verdict, so a spoofed source address can steer it,
-    ///    while an answered challenge cannot be faked by anyone without the
-    ///    pairwise key.
-    /// 3. Otherwise, the interface with the best EWMA link quality observed
-    ///    for `dest`.  This is what makes the choice metric-driven.
-    /// 4. If no quality data exists yet, fall back to the legacy last-seen
+    /// 2. If `dest` is a neighbor this node has a link to, an interface that
+    ///    link is on — never the interface of this node's *route* to `dest`
+    ///    as an originator, which may run through another neighbor on another
+    ///    medium (#190). Within that, the interface `dest` actually answered a
+    ///    challenge on wins over the link-quality table's opinion — that table
+    ///    is written on receipt, before any authentication verdict, so a
+    ///    spoofed source address can steer it, while an answered challenge
+    ///    cannot be faked by anyone without the pairwise key. Otherwise the
+    ///    interface with the best EWMA link quality observed for `dest`
+    ///    (preferring, on an open mesh, those it is verified on).
+    /// 3. A `dest` with no link of its own is resolved through its next hop,
+    ///    by step 2. This is a convenience for callers (the benches) that hold
+    ///    only a remote originator's mac; it is *not* the originator-level
+    ///    answer once `dest` is also a direct neighbour, because step 2 then
+    ///    answers about `dest`'s own link. To ask where traffic *for* an
+    ///    originator goes, use [`resolve_route`](Self::resolve_route).
+    /// 4. If no link evidence exists yet, fall back to the legacy last-seen
     ///    [`IdentTable`] entry.
     ///
     /// [`handle_local`]: CentralRouter::handle_local
@@ -3297,25 +3305,39 @@ impl<
             return Some(EgressInterface::All);
         }
 
-        let next_hop = self.batman.next_hop(now, dest).unwrap_or(dest);
-
-        // The interface the next hop actually answered a challenge on wins over
-        // the link-quality table's opinion. That table is written on receipt,
-        // before any authentication verdict, so a spoofed source address can
-        // steer it; an answered challenge cannot be faked by anyone without the
-        // pairwise key. Falls through when proof is not required (an
-        // unauthenticated mesh) or has lapsed.
-        if let Some(iface) = self.batman.proven_interface(now, next_hop) {
-            return Some(EgressInterface::Interface(iface));
-        }
-
-        if let Some(iface) = self.interface_toward(next_hop) {
+        // `dest` is the mac the frame is addressed to, so a link to it is the
+        // answer. Translating a neighbor through its own next hop picks the
+        // interface of the route *to* it, which can be another neighbor's on a
+        // medium `dest` does not hear: the frame then leaves addressed to
+        // `dest` where `dest` cannot receive it (#190).
+        let iface = self.interface_to_neighbor(now, dest).or_else(|| {
+            self.batman
+                .next_hop(now, dest)
+                .filter(|hop| *hop != dest)
+                .and_then(|hop| self.interface_to_neighbor(now, hop))
+        });
+        if let Some(iface) = iface {
             return Some(EgressInterface::Interface(iface));
         }
 
         self.ident_table
             .get_egress_interface(dest)
             .map(EgressInterface::Interface)
+    }
+
+    /// The interface a frame addressed to one-hop `neighbor` should leave on,
+    /// or `None` with no link evidence for it at all.
+    ///
+    /// The interface it actually answered a challenge on wins over the
+    /// link-quality table's opinion. That table is written on receipt, before
+    /// any authentication verdict, so a spoofed source address can steer it;
+    /// an answered challenge cannot be faked by anyone without the pairwise
+    /// key. Falls through when proof is not required (an unauthenticated mesh)
+    /// or has lapsed.
+    fn interface_to_neighbor(&self, now: core::time::Duration, neighbor: Mac) -> Option<usize> {
+        self.batman
+            .proven_interface(now, neighbor)
+            .or_else(|| self.interface_toward(neighbor))
     }
 
     /// The best measured interface toward `neighbor`, preferring, on an open
@@ -3645,13 +3667,89 @@ impl<
         }
 
         let next_hop = self.resolve_next_hop(now, dest);
+        // The same per-neighbour resolution dispatch uses for a frame addressed
+        // to `hop`, so the report cannot name a link the traffic does not take.
         let egress = next_hop.and_then(|hop| {
-            self.interface_toward(hop)
+            self.interface_to_neighbor(now, hop)
                 .or_else(|| self.ident_table.peek_egress_interface(dest))
                 .map(EgressInterface::Interface)
         });
 
         (next_hop.unwrap_or(dest), egress)
+    }
+}
+
+#[cfg(test)]
+mod route_report_matches_dispatch {
+    use super::*;
+    use batman::wire::BatmanOgmPacket;
+    use interfaces::frame::LinkFrame;
+    use interfaces::frame::Mac;
+    use zerocopy::FromBytes;
+    use zerocopy::IntoBytes;
+
+    fn mac(n: u8) -> Mac {
+        Mac([0, 0, 0, 0, 0, n])
+    }
+
+    /// Feed `router`, on `iface`, an OGM originated by `orig` and relayed by
+    /// `via`, so `via` becomes the next hop toward `orig`.
+    fn learn_route_via(router: &mut CentralRouter, iface: usize, orig: Mac, via: Mac) {
+        let ogm = BatmanOgmPacket {
+            packet_type: BatmanPacketType::Ogm.as_u8(),
+            version: BATMAN_VERSION,
+            ttl: 50,
+            flags: 0,
+            seqno: 1u32.to_be(),
+            orig,
+            reserved: 0,
+            tq: 255,
+            tvlv_len: 0,
+        };
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(Mac::BROADCAST.as_bytes());
+        bytes.extend_from_slice(via.as_bytes());
+        bytes.extend_from_slice(&ETH_P_BATMAN.to_be_bytes());
+        bytes.extend_from_slice(ogm.as_bytes());
+        let frame = LinkFrame::ref_from_bytes(&bytes).unwrap();
+        let mut tx = [0u8; 256];
+        router.batman.note_exempt(via, iface);
+        router.handle_frame(core::time::Duration::ZERO, iface, frame, &mut tx, &mut ());
+    }
+
+    /// `resolve_route` (the management API's `ResolveRoute`, and the sim's
+    /// `route_via`) must name the interface dispatch actually sends on. On an
+    /// authenticated mesh that is the interface the next hop *proved* itself
+    /// on, which wins over where its OGMs were heard; a route report that
+    /// reads only the link-quality table names a link the traffic does not
+    /// take (#190 review).
+    #[test]
+    fn route_report_names_the_interface_the_next_hop_proved_itself_on() {
+        let mut router: CentralRouter = CentralRouter::new(mac(1));
+        let (y, d) = (mac(10), mac(20));
+        let now = core::time::Duration::ZERO;
+        // y's OGMs, and d's relayed through y, are heard on interface 0...
+        learn_route_via(&mut router, 0, d, y);
+        // ...but y answered its challenge on interface 1.
+        router.batman.set_require_proof(true);
+        router.batman.note_proven(now, y, 1);
+
+        assert_eq!(
+            router.batman.next_hop(now, d),
+            Some(y),
+            "precondition: d is reached through y"
+        );
+        let dispatch = router.get_egress_interface(now, y);
+        assert_eq!(
+            dispatch,
+            Some(EgressInterface::Interface(1)),
+            "precondition: a frame addressed to y leaves where y proved itself"
+        );
+        assert_eq!(
+            router.resolve_route(now, d),
+            (y, dispatch),
+            "the route report must name the interface dispatch sends d's traffic on"
+        );
     }
 }
 

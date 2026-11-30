@@ -1,5 +1,6 @@
 """The outside attacker: where it is (`Adversary`) and what it hears
-(`Wiretap`). It transmits through `Simulation.inject` and `flood`.
+(`Wiretap`). It transmits through `Simulation.inject` and `flood`, and jams
+through `Simulation.jam`.
 
 `Simulation.wiretap` attaches a `Wiretap` to a link and every frame that
 crosses it is recorded, exactly as it appeared on the medium. There is no

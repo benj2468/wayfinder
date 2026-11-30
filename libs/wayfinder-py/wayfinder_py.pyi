@@ -277,7 +277,9 @@ class PyDriver:
     def neighbor_count(self) -> int: ...
     def originator_occupancy(self) -> tuple[int, int]: ...
     def get_egress_interface(self, dest: PyMac) -> PyEgressInterface | None:
-        """Resolve the current egress interface(s) toward `dest`.
+        """The interface(s) this node's traffic for originator `dest` leaves
+        on right now: the interface of its route's next hop, which is not
+        `dest`'s own link when the route runs through another neighbour.
 
         Note this falls back to the link-quality table, which is populated
         when a frame is *received* — before its signature is judged. On an

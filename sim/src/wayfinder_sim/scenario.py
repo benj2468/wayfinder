@@ -309,6 +309,12 @@ class Simulation:
         self._failure_windows: dict[tuple[str, str], list[tuple[float, float]]] = {}
         self._radios: dict[tuple[str, str], _Radio] = {}
         self._jammers: list[Jammer] = []
+        # Each adversary's jamming windows, `[start_s, end_s, jammer]`, the end
+        # cut short when its budget runs out.
+        self._jams: dict[str, list[list]] = {}
+        # Fired when an adversary's frame spends from its budget, so a jammer
+        # watching that budget re-reads its deadline.
+        self._spent_events: dict[str, simpy.Event] = {}
         self._receivers: dict[tuple[int, str], tuple[str, ...]] = {}
         self._radio_stats: dict[str, RadioStats] = {
             name: RadioStats() for name in names
@@ -837,6 +843,112 @@ class Simulation:
                     raise KeyError(f"no link named {name!r}")
         self._jammers.append(jammer)
 
+    def jam(
+        self,
+        adversary: Adversary,
+        *,
+        power_dbm: float,
+        start_s: float = 0.0,
+        duration_s: float | None = None,
+        links: Sequence[str] | None = None,
+        freq_hz: float = 2.4e9,
+    ) -> None:
+        """Have `adversary` radiate noise at `power_dbm` (plus its
+        `antenna_gain_db`) from `start_s` for `duration_s` (`None`: for the
+        rest of the run), on `links` (`None`: all of them).
+
+        This is `add_jammer` with an owner. The noise leaves from the
+        adversary's position and spreads as a `Jammer`'s does, by free-space
+        loss at `freq_hz`. Its time on is priced at `tx_mw` against the same
+        `energy_budget_mj` its frames spend, and the jammer goes off the
+        moment that runs out. `adversary_stats(...).jam_s` is the time it has
+        spent jamming. It cannot hear through its own noise, so its wiretaps
+        on those links miss what overlaps it.
+
+        A jammer is on continuously, so an adversary with a `duty_cycle`
+        below 1 raises `ValueError`: a pulsed jammer is not modelled. One
+        adversary has one jamming radio, so overlapping windows raise
+        `ValueError`, and an unknown link raises `KeyError`. A negative
+        `start_s` raises `ValueError`: the run starts at 0, and a window
+        opening before it would count jamming time that never happened.
+        """
+        if start_s < 0.0:
+            raise ValueError("start_s must not be negative")
+        if duration_s is not None and not 0.0 < duration_s:
+            raise ValueError("duration_s must be positive")
+        if adversary.duty_cycle < 1.0:
+            raise ValueError(
+                f"adversary {adversary.name!r}: a duty-cycled jammer is not modelled"
+            )
+        end_s = math.inf if duration_s is None else start_s + duration_s
+        windows = self._jams.get(adversary.name, [])
+        for other_start, other_end, _ in windows:
+            if start_s < other_end and other_start < end_s:
+                raise ValueError(f"adversary {adversary.name!r} already jams then")
+        jammer = Jammer(
+            adversary.name,
+            adversary.mobility,
+            power_dbm + adversary.antenna_gain_db,
+            freq_hz=freq_hz,
+            links=None if links is None else tuple(links),
+            active=None if start_s <= 0.0 and duration_s is None else (start_s, end_s),
+        )
+        for name in jammer.links or ():
+            self._link_named(name)
+        self._claim_adversary(adversary)
+        self.add_jammer(jammer)
+        window = [start_s, end_s, jammer]
+        self._jams.setdefault(adversary.name, []).append(window)
+        if adversary.energy_budget_mj is not None:
+            self.env.process(self._jam_budget_proc(adversary, window))
+
+    def _jam_s(self, adversary: Adversary) -> float:
+        """Time `adversary` has spent jamming so far."""
+        now_s = self.env.now / 1000.0
+        return sum(
+            max(0.0, min(now_s, end_s) - start_s)
+            for start_s, end_s, _ in self._jams.get(adversary.name, [])
+        )
+
+    def _adversary_spent_s(self, adversary: Adversary) -> float:
+        """Time `adversary` has spent transmitting, frames and noise alike,
+        which is what its energy budget is spent on."""
+        return self._adversary_stats[adversary.name].tx_airtime_s + self._jam_s(
+            adversary
+        )
+
+    def _jam_budget_proc(self, adversary: Adversary, window: list):
+        """Switch `window`'s jammer off when `adversary`'s budget runs out.
+        Frames sent meanwhile spend it too, and wake it to re-read the
+        deadline."""
+        assert adversary.energy_budget_mj is not None and adversary.tx_mw is not None
+        yield from self._wait_until(window[0])
+        while True:
+            now_s = self.env.now / 1000.0
+            if now_s >= window[1]:
+                return
+            spent_mj = self._adversary_spent_s(adversary) * adversary.tx_mw
+            left_s = (adversary.energy_budget_mj - spent_mj) / adversary.tx_mw
+            if left_s <= 1e-9 * max(1.0, now_s):
+                self._cut_jam(window, now_s)
+                return
+            spent = self._spent_events.get(adversary.name)
+            if spent is None:
+                spent = self._spent_events[adversary.name] = self.env.event()
+            yield self.env.timeout(min(left_s, window[1] - now_s) * 1000.0) | spent
+
+    def _cut_jam(self, window: list, end_s: float) -> None:
+        """End `window` at `end_s`, switching its jammer off from then."""
+        old = window[2]
+        index = next(i for i, j in enumerate(self._jammers) if j is old)
+        window[1] = end_s
+        if end_s <= window[0]:
+            del self._jammers[index]
+            return
+        window[2] = self._jammers[index] = dataclasses.replace(
+            old, active=(window[0], end_s)
+        )
+
     def interference_dbm(self, node: str) -> float | None:
         """Total power of the jammers active right now at `node`'s position,
         on any of its links, or `None` when none is."""
@@ -868,11 +980,13 @@ class Simulation:
         """What `adversary` has transmitted, over every link: `tx_frames`, and
         on contended links `tx_airtime_s`, `duty_wait_s`, `queue_drops`,
         `budget_drops` and `outage_losses` (frames queued on a link that was
-        then cut). The receive counters stay
+        then cut), and `jam_s` on any link. The receive counters stay
         zero; what it hears is in its `Wiretap`s. A snapshot."""
         if self._adversaries.get(adversary.name) != adversary:
             raise KeyError(f"unknown adversary {adversary.name!r}")
-        return dataclasses.replace(self._adversary_stats[adversary.name])
+        return dataclasses.replace(
+            self._adversary_stats[adversary.name], jam_s=self._jam_s(adversary)
+        )
 
     def energy_mj(self, node: str, model: EnergyModel) -> float:
         """Energy `node`'s radios have used so far under `model`, from its
@@ -1728,7 +1842,8 @@ class Simulation:
                 break
             _, _, frame = radio.queue.popleft()
             airtime_ms = link.medium.phy.airtime_s(len(frame)) * 1000.0
-            if not adversary.can_afford(stats.tx_airtime_s + airtime_ms / 1000.0):
+            spent_s = self._adversary_spent_s(adversary)
+            if not adversary.can_afford(spent_s + airtime_ms / 1000.0):
                 stats.budget_drops += 1
                 continue
             now = self.env.now
@@ -1746,6 +1861,9 @@ class Simulation:
             )
             stats.tx_frames += 1
             stats.tx_airtime_s += airtime_ms / 1000.0
+            spent = self._spent_events.pop(adversary.name, None)
+            if spent is not None:
+                spent.succeed()
             yield self.env.timeout(airtime_ms)
             off_s = off_time_s(adversary.duty_cycle, airtime_ms / 1000.0)
             radio.off_until_ms = self.env.now + off_s * 1000.0
