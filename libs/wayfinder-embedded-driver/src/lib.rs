@@ -77,6 +77,10 @@ extern crate alloc;
 
 pub mod settings;
 
+pub mod revocations;
+pub use revocations::BoardRevocations;
+pub use revocations::RevocationStore;
+
 /// How much wall-clock time a board lets accumulate before rewriting its
 /// durable clock checkpoint.
 ///
@@ -378,7 +382,7 @@ pub struct Driver<
     C,
     const N: usize,
     const FRAME_LEN: usize = { wayfinder::default::MAX_FRAME_LEN },
-    R = CentralRouter,
+    R: 'static = CentralRouter,
 > {
     router: R,
     links: [L; N],
@@ -425,6 +429,14 @@ pub struct Driver<
     /// while one of its frames is in hand. It is a property of the medium and
     /// does not change once the link is built, so one read is enough.
     fan_out: [Option<FanOut>; N],
+    /// Where the router's revocation list is kept across a reset, or `None`
+    /// on a board that keeps it in memory only (design 03 §3.1). Set once at
+    /// bring-up by [`set_revocation_store`](Driver::set_revocation_store).
+    ///
+    /// A `'static` borrow of a `dyn`, so neither the store's type nor its
+    /// buffer become parameters of `Driver`, and the store's buffers live in
+    /// the board's `static` rather than in this already-large value.
+    revocations: Option<&'static mut dyn RevocationStore<R>>,
 }
 
 /// Constructor at the default capacities.
@@ -455,7 +467,7 @@ impl<L: LinkT, C: Clock, const N: usize> Driver<L, C, N> {
     }
 }
 
-impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOps>
+impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOps + 'static>
     Driver<L, C, N, FRAME_LEN, R>
 {
     /// A board must not hand the driver more mesh links than its profile's
@@ -537,7 +549,17 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
             tx_buffer: [0u8; FRAME_LEN],
             stage: StageSink::default(),
             fan_out,
+            revocations: None,
         }
+    }
+
+    /// Keep the router's revocation list in `store` across a reset (design 03
+    /// §3.1). Call once at bring-up, before [`run`](Self::run) or
+    /// [`run_with_mgmt`](Self::run_with_mgmt): both loops then sync it on
+    /// every pass, the first of them before any frame is handled. Without it
+    /// a board forgets every revocation it held when it resets.
+    pub fn set_revocation_store(&mut self, store: &'static mut dyn RevocationStore<R>) {
+        self.revocations = Some(store);
     }
 
     /// Run the event loop forever.  Never returns; the board spawns this on its
@@ -1159,6 +1181,8 @@ mod tests {
     use super::*;
     use interfaces::link::LinkError;
     use interfaces::link::LinkMetrics;
+    use std::cell::RefCell;
+    use std::rc::Rc;
     use wayfinder::batman::wire::BATMAN_VERSION;
     use wayfinder::batman::wire::BatmanOgmPacket;
     use wayfinder::batman::wire::BatmanPacketType;
@@ -1394,6 +1418,54 @@ mod tests {
 
         let auth = driver.router.auth().expect("auth installed");
         assert_eq!(auth.monotonic_now(), arrives);
+    }
+
+    /// A [`RevocationStore`] that records, for each sync, the instant it was
+    /// given and the router's auth clock at that moment.
+    #[derive(Clone, Default)]
+    struct SpyRevocations(Rc<RefCell<Vec<(Duration, Option<Duration>)>>>);
+
+    impl RevocationStore<CentralRouter> for SpyRevocations {
+        fn sync(&mut self, router: &mut CentralRouter, now: Duration) {
+            let auth_now = router.auth().map(|a| a.monotonic_now());
+            self.0.borrow_mut().push((now, auth_now));
+        }
+    }
+
+    fn spied(driver: &mut Driver<WakingLink, SharedClock, 1>) -> SpyRevocations {
+        let spy = SpyRevocations::default();
+        driver.set_revocation_store(Box::leak(Box::new(spy.clone())));
+        spy
+    }
+
+    /// The mesh-only loop syncs the revocation list once per pass, before it
+    /// waits, and after the auth clock has moved to the pass's `now`: a record
+    /// restored from the store is then judged on the same clock as the frames
+    /// that follow it.
+    #[test]
+    fn the_mesh_loop_syncs_revocations_before_it_waits() {
+        let mut driver = waking_driver(Duration::from_secs(45));
+        let spy = spied(&mut driver);
+
+        futures::executor::block_on(driver.run_once());
+
+        let start = Duration::from_secs(30);
+        assert_eq!(*spy.0.borrow(), [(start, Some(start))]);
+    }
+
+    /// The loop that serves the management API syncs too, since that is the
+    /// one a `SetAuth` arrives through.
+    #[test]
+    fn the_mgmt_loop_syncs_revocations_before_it_waits() {
+        let mut driver = waking_driver(Duration::from_secs(45));
+        let spy = spied(&mut driver);
+        let channel = wayfinder_server::EmbeddedQueryChannel::new();
+        let (_tx, rx) = channel.split();
+
+        futures::executor::block_on(driver.run_once_with_mgmt(&rx, &mut NullStore::default()));
+
+        let start = Duration::from_secs(30);
+        assert_eq!(*spy.0.borrow(), [(start, Some(start))]);
     }
 
     /// One `run_once` at an instant where the single interface is due emits an
