@@ -9,10 +9,16 @@ receivers apply, and it is what makes jamming a function of geometry: a
 jammer beside one node silences it while a node across the valley, hearing a
 strong neighbour, barely notices.
 
-This models a wideband noise jammer, on whenever its `active` window says so.
+This models a noise jammer, on whenever its `active` window says so, either
+continuously or in pulses (`pulse=(period_s, on_s)`). A pulsed jammer is the
+cheap attack on long frames: a reception is lost if *any* part of it meets
+interference, so pulses spaced closer than a frame's airtime deny every frame
+a continuous jammer would, for `on_s / period_s` of the energy. `energy_j`
+prices either, so scenarios can report attacker energy per denied packet.
+
 It does not model a reactive jammer (one that keys up only on hearing a
-preamble) or a protocol-aware one; both are cheaper for the attacker and
-harsher for the mesh, and both would sit behind the same `received_dbm`.
+preamble) or a protocol-aware one; both would sit behind the same
+`received_dbm` and `overlaps`.
 """
 
 from __future__ import annotations
@@ -34,7 +40,9 @@ DEFAULT_CAPTURE_DB = 6.0
 class Jammer:
     """A noise source. `links` names the links it reaches (`None`: all of
     them — a wideband jammer); `active` is the `(start_s, end_s)` window it
-    transmits in (`None`: always)."""
+    transmits in (`None`: always). `pulse`, when set, is `(period_s, on_s)`:
+    inside the window it transmits for the first `on_s` of every `period_s`,
+    with periods counted from the window's start (from 0 with no window)."""
 
     name: str
     mobility: Mobility
@@ -42,8 +50,16 @@ class Jammer:
     freq_hz: float = 2.4e9
     links: tuple[str, ...] | None = None
     active: tuple[float, float] | None = None
+    pulse: tuple[float, float] | None = None
 
     def __post_init__(self) -> None:
+        if self.pulse is not None:
+            period_s, on_s = self.pulse
+            if not 0.0 < on_s < period_s:
+                raise ValueError(
+                    f"jammer {self.name!r}: pulse {self.pulse} needs "
+                    "0 < on_s < period_s (on_s == period_s is continuous)"
+                )
         if self.active is not None and not self.active[0] < self.active[1]:
             raise ValueError(
                 f"jammer {self.name!r}: active window {self.active} is empty"
@@ -56,17 +72,68 @@ class Jammer:
         if self.links is not None:
             object.__setattr__(self, "links", tuple(self.links))
 
+    @property
+    def _phase_s(self) -> float:
+        """Where its pulse periods are counted from."""
+        return self.active[0] if self.active is not None else 0.0
+
+    def _in_window(self, t_s: float) -> bool:
+        return self.active is None or self.active[0] <= t_s < self.active[1]
+
     def is_active(self, t_s: float) -> bool:
         """Whether it is transmitting at `t_s`."""
-        return self.active is None or self.active[0] <= t_s < self.active[1]
+        if not self._in_window(t_s):
+            return False
+        if self.pulse is None:
+            return True
+        period_s, on_s = self.pulse
+        return (t_s - self._phase_s) % period_s < on_s
 
     def overlaps(self, start_s: float, end_s: float) -> bool:
         """Whether it transmits at any point in `[start_s, end_s]` — the same
         half-open `[start, end)` window `is_active` uses, so an instant query
         (`start_s == end_s`) agrees with it."""
-        return self.active is None or (
+        if self.active is not None and not (
             self.active[0] <= end_s and self.active[1] > start_s
-        )
+        ):
+            return False
+        if self.pulse is None:
+            return True
+        period_s, on_s = self.pulse
+        first_s = start_s if self.active is None else max(start_s, self.active[0])
+        k = math.floor((first_s - self._phase_s) / period_s)
+        pulse_start_s = self._phase_s + k * period_s
+        if first_s < pulse_start_s + on_s:
+            return True  # `first_s` falls inside pulse `k`
+        # Otherwise the interval has to reach the next pulse, inside the window.
+        next_s = pulse_start_s + period_s
+        return next_s <= end_s and self._in_window(next_s)
+
+    def on_time_s(self, start_s: float, end_s: float) -> float:
+        """How long, in seconds, it transmits within `[start_s, end_s)`."""
+        if end_s < start_s:
+            raise ValueError(f"interval [{start_s}, {end_s}) is reversed")
+        if self.active is not None:
+            start_s = max(start_s, self.active[0])
+            end_s = min(end_s, self.active[1])
+        if end_s <= start_s:
+            return 0.0
+        if self.pulse is None:
+            return end_s - start_s
+        period_s, on_s = self.pulse
+
+        def on_since_phase(t_s: float) -> float:
+            # Time on in [phase, t_s): whole periods, plus the current one's head.
+            periods, into_s = divmod(t_s - self._phase_s, period_s)
+            return periods * on_s + min(on_s, into_s)
+
+        return on_since_phase(end_s) - on_since_phase(start_s)
+
+    def energy_j(self, start_s: float, end_s: float) -> float:
+        """Energy it radiates within `[start_s, end_s)`, in joules: its
+        `power_dbm` times `on_time_s`. Radiated, not drawn from a supply —
+        a real transmitter's efficiency would scale every jammer alike."""
+        return 10.0 ** (self.power_dbm / 10.0) / 1000.0 * self.on_time_s(start_s, end_s)
 
     def reaches(self, link: str) -> bool:
         """Whether it targets `link`."""
