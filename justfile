@@ -448,8 +448,47 @@ clippy-embedded: clippy-nrf52840 clippy-nrf52840-dongle clippy-stm32f411 clippy-
 # while the one that ships sat 5x over budget. Checking `debug` also measures the wrong inlining
 # decisions generally; `opt-level` is what moves a frame between a transient
 # call and a permanent reservation.
+#
+# **Every board is checked on CI's compiler, not the devShell's** (#178). What
+# the gate measures is which copies the compiler chose to elide, and that is a
+# property of the compiler: on one tree the devShell's nightly put the WL55's
+# deepest chain at 49% of its stack and CI's 1.96 put it at 67%, so a local
+# pass meant nothing. `_ci-rust` runs each recipe below on the toolchain CI's
+# image carries -- kept in step with `FROM rust:1.96-slim` and its `rustup`
+# lines in `containers/testenv.Dockerfile` -- and the recipes repeat CI's
+# `build-stack-budget` commands rather than depending on the devShell's
+# `build-*` ones.
 [doc("Check every board image fits the stack the linker left it.")]
 stack-budget: stack-budget-nrf52840 stack-budget-nrf52840-dongle stack-budget-stm32f411 stack-budget-wl55jc
+
+# Runs `cmd` in `dir` with CI's stable Rust first on `PATH`: the same channel as
+# `containers/testenv.Dockerfile`'s `FROM rust:1.96-slim`, with the two
+# Cortex-M targets and `llvm-tools-preview` it adds (`scripts/stack-budget.py`
+# finds `llvm-objdump` through `rustc --print sysroot`). Built from the flake's
+# locked `fenix` input on first use and cached in the store after, rather than
+# put in the devShell, so a shell does not download a second toolchain it may
+# never use. Bump `channel` and `sha256` together when the image moves
+# (`nix-prefetch-url https://static.rust-lang.org/dist/channel-rust-<v>.toml`).
+[private]
+[positional-arguments]
+_ci-rust dir cmd:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    toolchain="$(nix build --impure --no-link --print-out-paths --expr '
+      let
+        fenix = (builtins.getFlake "{{justfile_directory()}}").inputs.fenix.packages.${builtins.currentSystem};
+        channel = {
+          channel = "1.96.1";
+          sha256 = "sha256-h+t2xTBz5yt2YIO+1VMIIGlCU7gyp2LYOFvaV1nwOXU=";
+        };
+      in
+      fenix.combine [
+        ((fenix.toolchainOf channel).withComponents [ "cargo" "rustc" "llvm-tools-preview" ])
+        (fenix.targets.thumbv7em-none-eabihf.toolchainOf channel).rust-std
+        (fenix.targets.thumbv7em-none-eabi.toolchainOf channel).rust-std
+      ]')"
+    cd "$1"
+    PATH="$toolchain/bin:$PATH" sh -c "$2"
 
 # 18% rather than the default 8%, and the reason is structural rather than a
 # concession. The 8% share models a task poll frame as *overhead* sitting on
@@ -480,21 +519,13 @@ stack-budget: stack-budget-nrf52840 stack-budget-nrf52840-dongle stack-budget-st
 # the run loop is the fix; raising this percentage is not, and a third increase
 # should be spent on that instead.
 [doc("Check the nRF52840-DK image's stack budget.")]
-stack-budget-nrf52840: build-nrf52840-release
-    cd bins/wayfinder-nrf52840 && python3 ../../scripts/stack-budget.py \
-        target/thumbv7em-none-eabihf/release/wayfinder-nrf52840 --memory-x memory.x --chip nrf52840 \
-        --task-poll-pct 18
+stack-budget-nrf52840: (_ci-rust "bins/wayfinder-nrf52840" "cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-nrf52840 --memory-x memory.x --chip nrf52840 --task-poll-pct 18")
 
 [doc("Check the nRF52840 dongle image's stack budget.")]
-stack-budget-nrf52840-dongle: build-nrf52840-dongle-release
-    cd bins/wayfinder-nrf52840-dongle && python3 ../../scripts/stack-budget.py \
-        target/thumbv7em-none-eabihf/release/wayfinder-nrf52840-dongle --memory-x memory.x --chip nrf52840 \
-        --task-poll-pct 18
+stack-budget-nrf52840-dongle: (_ci-rust "bins/wayfinder-nrf52840-dongle" "cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-nrf52840-dongle --memory-x memory.x --chip nrf52840 --task-poll-pct 18")
 
 [doc("Check the NUCLEO-F411RE image's stack budget.")]
-stack-budget-stm32f411: build-stm32f411
-    cd bins/wayfinder-stm32f411 && python3 ../../scripts/stack-budget.py \
-        target/thumbv7em-none-eabihf/release/wayfinder-stm32f411 --memory-x memory.x --chip stm32f411re
+stack-budget-stm32f411: (_ci-rust "bins/wayfinder-stm32f411" "cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-stm32f411 --memory-x memory.x --chip stm32f411re")
 
 # `--task-poll-pct 12` rather than the 8% default, from measurements: this
 # board's stack region (37,968 bytes) is under a quarter of the nRF52840's, so
@@ -503,10 +534,7 @@ stack-budget-stm32f411: build-stm32f411
 # 6,820-byte poll this board once had. The node-lifetime polls plus the deepest
 # transient chain peak near 17.5 KB, ~54% margin. Keep CI's step in step.
 [doc("Static stack-budget check for the NUCLEO-WL55JC firmware.")]
-stack-budget-wl55jc: build-wl55jc
-    cd bins/wayfinder-wl55jc && python3 ../../scripts/stack-budget.py \
-        target/thumbv7em-none-eabi/release/wayfinder-wl55jc --memory-x memory.x --chip stm32wl55jc \
-        --task-poll-pct 12
+stack-budget-wl55jc: (_ci-rust "bins/wayfinder-wl55jc" "cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabi/release/wayfinder-wl55jc --memory-x memory.x --chip stm32wl55jc --task-poll-pct 12")
 
 # The loose drivers build into the root target directory, so `clean-workspace`
 # already covers them.
