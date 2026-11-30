@@ -67,6 +67,9 @@ that into a `Simulation` seeded the same, so an episode is reproducible from
 its seed alone. Placement is redrawn until every radio reaches every other at
 t = 0 over links with a noiseless delivery probability of at least one half;
 a range that cannot connect raises `ValueError` rather than looping.
+The defaults lean shallow: over seeds 0-199, 92 fields have a start-time hop
+diameter of 1, 73 of 2 and 35 of 3 to 5, and 86% of radio pairs are direct
+links. Lower `tx_power_dbm` or raise `side_m` for a deeper mix.
 `sim/scenarios/random_field.py` wraps the defaults for `wayfinder-ml
 generate`, so `--episodes 50` sweeps fifty fields rather than fifty runs of
 one. Terrain, a contended medium and attacker placement are not drawn yet.

@@ -28,6 +28,7 @@ cover a good part of its route, and for the mesh to converge well before it
 ends."""
 
 CONVERGE_S = 30.0
+"""Seconds each field runs before its route coverage is reported."""
 
 
 def build_simulation(seed: int = 0) -> Simulation:

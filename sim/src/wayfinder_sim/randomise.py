@@ -67,6 +67,13 @@ class FieldRanges:
     the waterfall's midpoint is then about 0.5 to 1.6 km) across a square of
     0.4 to 1.5 km. They are chosen so that most draws connect within a few
     placements, not to match a particular deployment.
+
+    Most default fields are shallow. Over seeds 0-199 the start-time hop
+    diameter (over `CONNECTED_DELIVERY` links) is 1 in 92 fields, 2 in 73,
+    3 in 21, 4 in 13 and 5 in 1, and 86% of radio pairs are direct links.
+    A single-hop field still offers routing choices, since a relay can beat a
+    marginal direct link, but for deeper fields lower `tx_power_dbm` or raise
+    `side_m`.
     """
 
     nodes: tuple[int, int] = (6, 24)
@@ -115,10 +122,12 @@ class FieldDraw:
 
     @property
     def node_count(self) -> int:
+        """How many radios the field has."""
         return len(self.names)
 
     @property
     def mobile_count(self) -> int:
+        """How many of the radios move (any mobility other than `Static`)."""
         return sum(not isinstance(m, Static) for m in self.mobilities)
 
     def connected_at(self, t_s: float) -> bool:
