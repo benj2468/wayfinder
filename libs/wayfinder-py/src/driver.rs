@@ -280,15 +280,17 @@ impl PyDriver {
             .map(|(cert, _fp)| PyMembershipCert(cert))
     }
 
-    /// Resolve the current egress interface(s) for `dest`, if routable —
-    /// read-only introspection; `tick` already resolves this internally on
-    /// the send path.
-    fn get_egress_interface(&mut self, dest: PyMac) -> Option<PyEgressInterface> {
-        match self
-            .inner
-            .router_mut()
-            .get_egress_interface(self.last_now, dest.0)
-        {
+    /// The interface(s) this node's traffic *for* originator `dest` leaves
+    /// on, if routable — read-only introspection; `tick` already resolves
+    /// this internally on the send path.
+    ///
+    /// Answered by `CentralRouter::resolve_route`, not by
+    /// `CentralRouter::get_egress_interface`: the latter takes the mac a frame
+    /// is *addressed* to, so for a `dest` that is also a direct neighbour it
+    /// names `dest`'s own link even while the route runs through another
+    /// neighbour on another interface (#190).
+    fn get_egress_interface(&self, dest: PyMac) -> Option<PyEgressInterface> {
+        match self.inner.router().resolve_route(self.last_now, dest.0).1 {
             Some(EgressInterface::All) => Some(PyEgressInterface {
                 all: true,
                 interface: None,
