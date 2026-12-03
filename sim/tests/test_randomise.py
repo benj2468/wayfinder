@@ -10,8 +10,9 @@ import pytest
 
 pytest.importorskip("simpy")
 
+from wayfinder_sim.insider import Insider
 from wayfinder_sim.mobility import Static, Waypoints
-from wayfinder_sim.randomise import FieldRanges, draw_field
+from wayfinder_sim.randomise import AttackRanges, FieldRanges, draw_field
 
 SEEDS = range(20)
 
@@ -106,3 +107,102 @@ def test_a_drawn_field_builds_a_simulation_that_routes():
     assert all(sim.has_route(a, b) for b in d.names[1:]), (
         "a connected static start converges"
     )
+
+
+# Attacker placement (roadmap 1.4's last parameter family): which radios are
+# captured, how each misbehaves, and from when.
+
+
+def test_no_attack_ranges_draw_no_insiders():
+    assert draw_field(4).insiders == ()
+
+
+def test_one_seed_draws_one_attack():
+    assert draw_field(7, attack=AttackRanges()) == draw_field(7, attack=AttackRanges())
+
+
+def test_an_attack_leaves_the_field_it_lands_on_unchanged():
+    """Paired comparison: the attacked episode and the clean one share every
+    radio, route and channel draw, so a difference between them is the
+    attack's and not the geometry's."""
+    for seed in SEEDS:
+        attacked = draw_field(seed, attack=AttackRanges(insiders=(1, 3)))
+        assert dataclasses.replace(attacked, insiders=()) == draw_field(seed)
+
+
+def test_drawn_insiders_lie_in_their_ranges_and_on_distinct_radios():
+    attack = AttackRanges(insiders=(1, 3), onset_s=(5.0, 20.0))
+    kinds = set()
+    for seed in SEEDS:
+        d = draw_field(seed, attack=attack)
+        names = [i.node for i in d.insiders]
+        assert 1 <= len(names) <= 3
+        assert len(set(names)) == len(names)
+        assert set(names) <= set(d.names)
+        assert d.node_count - len(names) >= 2, "two honest radios remain"
+        for i in d.insiders:
+            kinds.add(i.behaviour)
+            assert i.behaviour in attack.behaviours
+            assert 5.0 <= i.at_s <= 20.0
+            if i.behaviour == "grayhole":
+                lo, hi = attack.drop_fraction
+                assert lo <= i.insider.drop_fraction <= hi
+            if i.behaviour == "delaying":
+                lo, hi = attack.delay_ms
+                assert lo <= i.insider.delay_ms <= hi
+    assert kinds == set(attack.behaviours), "every behaviour turns up over 20 seeds"
+
+
+def test_the_seed_varies_where_the_attacker_sits():
+    placed = {draw_field(s, attack=AttackRanges()).insiders[0].node for s in SEEDS}
+    assert len(placed) > 3
+
+
+@pytest.mark.parametrize(
+    "behaviour, expected",
+    [
+        ("selective_forwarding", Insider.selective_forwarding()),
+        ("blackhole", Insider.blackhole()),
+    ],
+)
+def test_a_pinned_behaviour_draws_that_insider(behaviour, expected):
+    d = draw_field(2, attack=AttackRanges(behaviours=(behaviour,)))
+    assert [i.insider for i in d.insiders] == [expected]
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("insiders", (-1, 2)),
+        ("insiders", (3, 1)),
+        ("behaviours", ()),
+        ("behaviours", ("wormhole",)),
+        ("drop_fraction", (0.0, 0.5)),
+        ("drop_fraction", (0.5, 1.5)),
+        ("delay_ms", (0.0, 100.0)),
+        ("onset_s", (-1.0, 0.0)),
+    ],
+)
+def test_an_impossible_attack_range_is_refused(field, value):
+    with pytest.raises(ValueError, match=field):
+        dataclasses.replace(AttackRanges(), **{field: value})
+
+
+def test_more_insiders_than_the_field_can_hold_is_refused():
+    """An episode needs two honest radios to carry traffic between."""
+    ranges = dataclasses.replace(FieldRanges(), nodes=(4, 4))
+    with pytest.raises(ValueError, match="insiders"):
+        draw_field(0, ranges, attack=AttackRanges(insiders=(3, 3)))
+
+
+def test_a_drawn_attack_is_applied_to_the_simulation():
+    """A blackhole sends nothing, so once it is on its drop counter moves and
+    a clean radio's does not."""
+    ranges = dataclasses.replace(FieldRanges(), mobile_fraction=(0.0, 0.0))
+    d = draw_field(3, ranges, attack=AttackRanges(behaviours=("blackhole",)))
+    (bad,) = d.insiders
+    sim = d.build_simulation()
+    sim.run(until_s=10.0, sample_interval_ms=1000)
+    assert sim.insider_drops(bad.node) > 0
+    honest = next(n for n in d.names if n != bad.node)
+    assert sim.insider_drops(honest) == 0
