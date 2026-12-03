@@ -706,12 +706,23 @@ clippy-esp32:
 #
 # The 8% default. This was 24% while `main`'s body, inlined into its
 # `TaskStorage::poll`, carried `Driver::restore`'s ~16 KB `OgmAuth` temporary
-# for the node's life. With `restore` kept out of line the poll frame is
-# overhead again, which is what the default share models. Measured off the
-# release image:
+# and `identity::resolve`'s buffers for the node's life. With both kept out
+# of line the poll frame is overhead again, which is what the default share
+# models. Measured off the release image:
 #
-#     main task poll frame              (filled in by the fix)
-#     deepest chain under it            (filled in by the fix)
+#     main task poll frame                896    1% of a 106,104-byte region
+#     deepest chain under it             36,288   34% (default --chain-pct 60)
+#       poll                                896
+#       run_once_with_mgmt closure        4,576
+#       handle_router                    22,240
+#       verify_signature                  5,376
+#     Driver::restore                    20,384   bring-up only, not on the chain
+#     Driver::init_with_capacities        9,696   bring-up only
+#     identity::resolve                   9,216   bring-up only
+#
+# It was 22,480 and 57,872 (55%) while `restore` and `resolve` inlined into the
+# poll. A poll frame back over 8% most likely means a bring-up call inlined
+# again: find it with `--top` and keep it out of line.
 #
 # The chain is the number to watch. Do not raise either percentage to turn
 # this green without re-deriving that table.
