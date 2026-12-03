@@ -1,7 +1,8 @@
 # 38: An ESP-NOW mesh link for the ESP32
 
-**Status:** Proposed. Waiting for Ben to accept it. Once accepted, it is the
-firmware-engineer's roadmap item F.6 (#65), built as the two PRs in §10.
+**Status:** Proposed (revision 2). Waiting for Ben to accept it, and to settle
+the four decisions in §12. Once accepted, it is the firmware-engineer's
+roadmap item F.6 (#65), built as the two PRs in §11.
 
 **Scope:**
 
@@ -10,12 +11,14 @@ firmware-engineer's roadmap item F.6 (#65), built as the two PRs in §10.
   `EspNowRadio` trait. It does not depend on `esp-radio`, so all of its logic
   runs under host tests.
 - **Changed:** `bins/wayfinder-esp32`. It gets the `esp-radio` dependency,
-  the Wi-Fi heap, the station-MAC override, an `EspNowRadio` impl over
-  `esp_radio::esp_now`, and a `MeshLink::EspNow` variant. The interface stops
-  being named `espnow(absent)`.
+  one heap moved into reclaimed DRAM (§4.5), the station-MAC override, an
+  `EspNowRadio` impl over `esp_radio::esp_now`, and a `MeshLink::EspNow`
+  variant. The interface stops being named `espnow(absent)`.
+- **One test added, no behaviour changed:** `libs/wayfinder-embedded-driver`
+  gets a test that pins `send` running to completion (§5).
 - **Not touched:** the `LinkT` trait, `wayfinder-link-utils`, the routing core,
-  `wayfinder-embedded-driver`, the management API, `partitions.csv`, and
-  every other board. ESP-NOW encryption stays off.
+  the management API, `partitions.csv`, and every other board. ESP-NOW
+  encryption stays off.
 
 ## 1. Motivation
 
@@ -33,7 +36,10 @@ It has a native broadcast address, so one OGM flood is one send.
 The numbers below come from a spike on `main` at `f96e3b07`, built with
 `esp-cargo build --release`. The spike added `esp-radio` 1.0.0-beta.1
 (`esp-now` feature), brought up a `WifiController`, took `esp_now()`, and ran
-a receive-then-broadcast loop beside the driver. The spike was not committed.
+a receive-then-broadcast loop beside the driver. The spike was not committed,
+and **it never ran on a board**: every number here is read from the linked
+ELF, and every statement about runtime behaviour below is read from
+`esp-radio`'s source and constants, not observed.
 `esp-radio` 1.0.0-beta.1 matches what the board already pins: `esp-hal ~1.2`,
 `esp-alloc 0.11`, `esp-rtos 0.4`, and the fork's rustc 1.97 meets its MSRV of
 1.95.
@@ -56,10 +62,12 @@ What this shows:
   (3.9 MB), and the image stays under 0.9 MB.
 - **IRAM fits.** The Wi-Fi blobs put 51 KB of code in IRAM, about 61 KB in
   total, out of the 128 KB the part has.
-- **Static RAM is the real cost**, and the stack pays it: 22.8 KB of new
-  statics leave 83 KB of stack. `just stack-budget-esp32` checks percentages
-  of that smaller stack, so it has to be run again on the real implementation
-  (§8).
+- **Static RAM is the real cost**, and the stack pays it. **As the spike
+  stands, `just stack-budget-esp32` fails.** The justfile records the main
+  task's poll frame at 22,480 B and the deepest chain at 57,872 B. Against
+  the spike's 83,296 B stack those are 27% (limit 24%) and 69% (limit 60%).
+  §4.5 is how the design gets the stack back, and the gate passes on its
+  numbers without moving either limit.
 - **The Wi-Fi heap does not have to come out of the 192 KB.** esp-hal's
   `ld/esp32/memory.x` declares a `dram2_seg` of **98,768 bytes** at
   `0x3ffe7e30`. It is DRAM past the ROM's data and stacks, which the
@@ -77,7 +85,7 @@ What this shows:
   that never panics and never allocates.
 - Unicast uses ESP-NOW's MAC-layer acknowledgement and retries. That is
   something the medium does inside its own driver, so it does not touch the
-  fire-and-forget `LinkT`.
+  fire-and-forget `LinkT`. Whether to take unicast at all is §12 decision 1.
 
 **Non-goals**
 
@@ -89,6 +97,7 @@ What this shows:
 - **ESP-NOW encryption (PMK/LMK).** Wayfinder offers authenticity and
   segregation, not confidentiality (root `CLAUDE.md`). Broadcast frames cannot
   be encrypted at all. Per-peer encryption would also cap the peer table at 6.
+  Link-layer protection is design 27's job (§7).
 - **Runtime channel or rate configuration.** That is #14. The channel is a
   board constant (§4.6).
 - **Raising the ESP32's `max_frame_len` above 512.** A single ESP-NOW v2 frame
@@ -106,16 +115,20 @@ board holds the glue to the chip.
 // libs/espnow-link
 pub trait EspNowRadio {
     /// Transmit `bytes` to `dst` (a peer already registered, or BROADCAST).
-    /// Resolves when the radio's send callback fires.
+    /// Resolves when the radio's send callback fires, or with `Wedged` once
+    /// the board's timeout (§4.4) has expired first.
     async fn send(&mut self, dst: [u8; 6], bytes: &[u8]) -> Result<(), RadioTxError>;
     /// The next received frame, copied into `buf`.
     async fn recv(&mut self, buf: &mut [u8; MAX_ESPNOW_LEN]) -> RadioRx;
     fn add_peer(&mut self, mac: [u8; 6]) -> Result<(), PeerError>;
     fn remove_peer(&mut self, mac: [u8; 6]);
+    /// Free and peak-used heap bytes, for the counter line in §8.
+    /// `None` where the radio has no heap to report (the host fake).
+    fn heap(&self) -> Option<HeapUse> { None }
 }
 
 pub struct RadioRx { pub src: [u8; 6], pub len: usize, pub rssi_dbm: i32 }
-pub enum RadioTxError { NoAck, Other }
+pub enum RadioTxError { NoAck, Wedged, Other }
 
 pub struct EspNowLink<R: EspNowRadio> { /* radio, peer table, rx buffer, counters */ }
 impl<R: EspNowRadio> LinkT for EspNowLink<R> { … }
@@ -130,7 +143,7 @@ Each half has its own reason:
 - **All of the parsing, peer and metric logic is host-testable** against a
   fake radio. Without this split, none of it would run anywhere but a board.
 
-The board's `impl EspNowRadio` is roughly 60 lines over `EspNowSender`,
+The board's `impl EspNowRadio` is roughly 80 lines over `EspNowSender`,
 `EspNowReceiver` and `EspNowManager`. It copies each received
 `ReceivedData` into the link's buffer and drops the `Box` straight away.
 
@@ -153,15 +166,25 @@ byte 16..   payload
   whose frame would exceed `MAX_ESPNOW_LEN − 2` returns
   `LinkError::BufferFull`. The router never produces one at this profile, and
   the link must never truncate.
+
+  **This rests on an unobserved premise:** that the blob `esp-radio` links
+  sends and receives v2 frames over 250 bytes. That is read from the
+  constants and from `esp_now_get_version`'s binding, not seen on air. HIL
+  step 3 (§10) passes a maximum-size frame both ways. If it fails, §9.2
+  becomes the design: PR 1's format gains `wayfinder-link-utils`
+  fragmentation at 250 bytes, and since nothing has shipped, the version
+  byte stays `0x01`.
 - **The magic and version bytes** exist because ESP-NOW is a popular hobby
   protocol: other devices on the same channel broadcast their own payloads,
   and without the tag those payloads would be parsed as mesh frames. They also
   set the migration rule for a format change (§6). A frame whose tag does not
-  match is dropped with `trace!("drop: not a wayfinder frame")`.
+  match is dropped with `trace!("drop: not a wayfinder frame")`. A frame with
+  the right magic and an unknown version is dropped with
+  `trace!(?src, len, version, "drop: unknown version")`.
 - **The inner `src` must equal the ESP-NOW source address**, or the frame is
-  dropped (`"drop: src mismatch"`). This is not a security boundary, since
-  anyone can forge both. It catches a sender whose station MAC is not its mesh
-  `Mac` (§4.3), which would otherwise make unicast replies silently fail.
+  dropped (`"drop: src mismatch"`). This is not a security boundary (§7). It
+  catches a sender whose station MAC is not its mesh `Mac` (§4.3), which
+  would otherwise make unicast replies silently fail.
 - The inner header is reused (`wayfinder_link_utils::Framing::assemble_frame`
   and `decode_frame`) rather than derived from the ESP-NOW header. That costs
   12 bytes per frame (under 1% of the MTU), shares the encoder the other media
@@ -171,6 +194,8 @@ byte 16..   payload
   `dst != self_ident` check).
 
 ### 4.3 Station MAC = mesh `Mac`
+
+This section exists only because of unicast (§12 decision 1).
 
 ESP-NOW addresses a unicast by the receiver's **radio** MAC, and the router
 names next hops by **mesh** `Mac`. The board makes the two the same: before
@@ -188,7 +213,7 @@ override returns `Err`, the board brings the slot up as `MeshLink::Absent`
 with an `error!`. It must not fall back to the factory MAC, because unicast
 would then silently fail on every neighbour.
 
-### 4.4 Peers and unicast
+### 4.4 Peers, unicast, and how long a send can take
 
 ESP-NOW sends a unicast only to a registered peer, holds at most 20 peers
 (`ESP_NOW_MAX_TOTAL_PEER_NUM`), and pre-registers broadcast.
@@ -201,7 +226,7 @@ ESP-NOW sends a unicast only to a registered peer, holds at most 20 peers
   table is full, the least recently sent-to peer is removed. A
   `PeerError` from `add_peer` falls back to sending that frame as a broadcast,
   which receivers still accept, because the router filters on the inner `dst`.
-  The fallback is counted (§7).
+  The fallback is counted (§8).
 - **A unicast that gets no MAC ACK** (`RadioTxError::NoAck`, after the Wi-Fi
   MAC's own retries) is reported as `Ok(len)`, with
   `trace!(?dst, "tx: unicast unacknowledged")` and a counter. The frame was
@@ -213,34 +238,120 @@ ESP-NOW sends a unicast only to a registered peer, holds at most 20 peers
 - **`fan_out`** returns `FanOut::broadcast(MAX_FRAME_LEN)`, the declaration
   every broadcast medium here makes, with threshold 2.
 
-Broadcast-only was considered and rejected (§8.1).
+**How long one unicast to a dead next hop takes.** `esp-radio`'s
+`SendFuture` has no timeout: it resolves when the blob's send callback fires,
+and the driver awaits it with neither `recv` nor the management arm polled.
+Espressif does not document ESP-NOW's retry limit, so this assumes 802.11's
+default of 7 attempts, at the 1 Mbps rate of §4.6:
 
-### 4.5 RAM: the Wi-Fi heap in `dram2`
+| per attempt | µs |
+|---|---:|
+| long preamble + PLCP header | 192 |
+| 573 B on air (530 B payload + ~43 B action-frame, vendor IE and FCS) at 1 Mbps | 4,584 |
+| DIFS + ACK timeout | ~360 |
+| **one attempt** | **~5,140** |
 
-The Wi-Fi blobs allocate from the global `esp-alloc` heap. `esp-radio`'s own
-quick start sizes that heap at 64 KiB in reclaimed RAM plus 36 KiB.
+Seven attempts are ~36 ms. Their random backoffs, at the worst draw of each
+doubling contention window (31, 63, … 1023, 1023 slots of 20 µs), add
+~61 ms. **One dead-next-hop unicast holds the loop for up to ~100 ms**; a
+live one takes ~5 ms. HIL step 5 measures the real figure.
 
-- **Bump `esp-bootloader-esp-idf` from 0.5.0 to 0.6.0**, then add
-  `esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 96 * 1024)`
-  next to today's 32 KiB region. Version 0.5.0 enables
-  `__esp_idf_bootloader` on `esp-hal-procmacros` 0.22, but `esp-hal` 1.2.1
-  uses 0.23, so `ram(reclaimed)` fails to compile today ("requires the esp-idf
-  bootloader"). Version 0.6.0 depends on 0.23. If the bump does not resolve,
-  `#[unsafe(link_section = ".dram2_uninit")]` on the macro is equivalent; the
-  spike used it.
-- 96 KiB is `dram2_seg` (98,768 B) minus 2 KiB of slack. Statics and the
-  stack keep the 192 KB they have today, less the 22.8 KB in §2.
-- **Bound what the air can make the heap hold.** `esp-radio` boxes every
-  received ESP-NOW payload in its callback, into a queue of 10 that drops the
-  oldest. That is at most 10 × 1470 = 14.7 KB of heap, whatever a neighbour
-  sends. The Wi-Fi driver's own receive buffers are set by `ControllerConfig`.
-  The default (`dynamic_rx_buf_num: 32`, about 1.6 KB each) could pin 51 KB
-  under a flood. The board sets `static_rx_buf_num: 6` and
-  `dynamic_rx_buf_num: 12`, and transmit at `dynamic_tx_buf_num: 8`, since
-  this link has one send in flight at a time. **An allocation failure here is
-  `handle_alloc_error`, which resets the board, and a remote sender can reach
-  it.** That is why these bounds are part of the design and not tuning. The
-  HIL run in §9 measures the real peak.
+What that costs:
+
+- **The receive queue.** `esp-radio` keeps receiving into its 10-deep queue
+  while the loop is held, and drops the oldest when it is full. A saturated
+  channel delivers at most ~20 maximum-size frames in 100 ms, so a stall can
+  lose up to ~10 received frames. Small frames (OGMs) arrive faster and lose
+  more. These are ordinary radio losses that BATMAN measures through TQ.
+- **A burst toward the dead hop.** Each staged frame to it costs another
+  ~100 ms. To bound that, **the link stops waiting on a peer that does not
+  answer**: after 3 consecutive `NoAck`s to one peer, it sends to that peer
+  as an ESP-NOW broadcast (one transmission, ~5 ms, no retries), and goes
+  back to unicast the first time it receives a frame from that peer. The
+  router keeps choosing the hop until its TQ decays, but the loop pays
+  ~300 ms once per dead neighbour, not ~100 ms per frame. This is policy
+  inside the medium's own driver, as the `LinkT` rules require, and it is
+  host-tested against the fake radio.
+- **The management arm** waits at most the same ~100 ms per frame. A
+  `wayfinderctl --serial` request at 115200 baud already takes longer than
+  that to arrive.
+
+**If the callback never fires.** That would be a blob bug, since every
+accepted `esp_now_send` is reported once, success or failure. But the loop
+would hang with no way to ask why. Dropping a pending `SendFuture` is unsafe
+only because **the next send** would read the late callback's status
+(`ESP_NOW_SEND_CB_INVOKED` is one global flag that each send clears). So the
+design is:
+
+- The board's `send` races the `SendFuture` against a **1 s** timer, ten
+  times the worst case above. On timeout it drops the future and returns
+  `RadioTxError::Wedged`.
+- The link latches `Wedged`. From then on **it never calls `radio.send`
+  again**: `send` returns `LinkError::NotPresent` and `recv` stays pending,
+  exactly like `MeshLink::Absent`. It logs one
+  `error!("espnow: send callback never fired, link retired")`.
+- The node keeps routing its tables and serving the management API, so the
+  `error!` is readable over `GetLogs`. Recovery is a reset.
+
+A late callback after retirement is harmless, because no send will read it.
+
+### 4.5 RAM: one heap, in `dram2`
+
+The Wi-Fi blobs allocate from the global `esp-alloc` heap, the same one the
+management API's framing buffers use. Today that heap is 32 KiB in `.bss`,
+inside the 192 KB. **The design moves it to `dram2` and grows it, so one
+reclaimed 96 KiB heap serves both**:
+
+```rust
+esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 96 * 1024);
+```
+
+replacing today's `heap_allocator!(size: HEAP_SIZE_BYTES)`.
+
+- **The stack gets 32 KiB back.** Statics become 113,308 − 32,768 =
+  **80,540 B**, and the stack 83,296 + 32,768 = **116,064 B**. Against that,
+  today's poll frame is 19.4% (limit 24%, i.e. 27,855 B) and the deepest
+  chain 49.9% (limit 60%, i.e. 69,638 B). That is ~5 KB of room for the link
+  future in the poll frame and ~11.7 KB on the chain. PR 2 runs the gate on
+  the real image and quotes the new table. The table lives in the justfile's
+  comment above `stack-budget-esp32`, so updating it is an out-of-lane edit
+  listed in that PR. Neither percentage moves.
+- **The arithmetic.** 96 KiB is 98,304 B, which leaves **464 B** of
+  `dram2_seg` (98,768 B). The spike placed 64 KiB there; **96 KiB is
+  untested**, as is the 32 KiB that moves. PR 2's build shows whether the
+  linker accepts it. HIL step 1 shows whether the bootloader leaves it alone.
+- **Bump `esp-bootloader-esp-idf` from 0.5.0 to 0.6.0.** Version 0.5.0
+  enables `__esp_idf_bootloader` on `esp-hal-procmacros` 0.22, but `esp-hal`
+  1.2.1 uses 0.23, so `ram(reclaimed)` fails to compile today ("requires the
+  esp-idf bootloader"). Version 0.6.0 depends on 0.23. If the bump does not
+  resolve, `#[unsafe(link_section = ".dram2_uninit")]` on the macro is
+  equivalent; the spike used it.
+
+**Is 96 KiB enough?** `esp-radio`'s quick start sizes its heap at 100 KiB
+(64 reclaimed plus 36), for a general Wi-Fi station. This design needs less,
+because it bounds every Wi-Fi buffer pool and runs no IP stack:
+
+| heap user | worst case |
+|---|---:|
+| management API (today's whole heap) | 32,768 |
+| static RX buffers, `static_rx_buf_num: 6` × ~1.6 KB | 9,600 |
+| dynamic RX buffers, `dynamic_rx_buf_num: 8` × ~1.6 KB | 12,800 |
+| dynamic TX buffers, `dynamic_tx_buf_num: 4` × ~1.6 KB | 6,400 |
+| `esp-radio`'s ESP-NOW receive queue, 10 × 1470 | 14,700 |
+| **subtotal** | **76,268** |
+| blob internal state | the remaining ~22 KB |
+
+The default `dynamic_rx_buf_num: 32` alone could pin 51 KB under a flood,
+which is why these are bounds and not tuning. Four TX buffers are enough
+because the link has one send in flight at a time. With `rx_ba_win` at its
+default of 6, both of `ControllerConfig::validate`'s checks pass (6 < 8 and
+6 < 2 × 6). **An allocation failure is `handle_alloc_error`, which resets the
+board, and a remote sender can push towards it** (§7). The table's last row
+is the one nobody has measured, so HIL step 1 sets the pass mark: the free
+heap after Wi-Fi init must be at least **69 KiB**: everything in the table
+that is allocated after init (dynamic RX, dynamic TX, the receive queue and
+the management API, 66,668 B), plus 4 KiB of margin. The static RX buffers
+are allocated during init, so they are already out of that number. Below that, Ben's choice is §12 decision 2's fallback.
 
 ### 4.6 Channel and rate
 
@@ -259,7 +370,8 @@ quick start sizes that heap at 64 KiB in reclaimed RAM plus 36 KiB.
 In `main`, after `identity::resolve` and before `Driver::init_with_capacities`:
 
 1. Call `override_mac_address(node_mac)` (§4.3).
-2. Call `WifiController::new(WIFI, ControllerConfig { … §4.5 })`, then
+2. Call `WifiController::new` with the §4.5 buffer counts. (`ControllerConfig`'s
+   fields are private; they are set through its builder-style setters.) Then
    `esp_now()`, then `set_channel`, then check that `version()` is 2.
 3. On any failure, the slot is `MeshLink::Absent`, with one `error!` naming
    the step. The board keeps serving the management API, so the failure can
@@ -267,9 +379,15 @@ In `main`, after `identity::resolve` and before `Driver::init_with_capacities`:
    One exception: `esp_now()` itself `expect`s on `esp_now_init`, so a
    failure there is a panic, which `esp-backtrace` reports. That is
    acceptable at bring-up.
-4. The `wayfinder started` line reports `espnow = true` and the ESP-NOW
-   version. `NAMES` becomes `["espnow"]`, removing the `(absent)` suffix in
-   the same change, as `main.rs` asks.
+4. Send one **probe frame**: a maximum-length broadcast (2 + 512 bytes) with
+   the wayfinder magic and version `0xFF`. Every receiver drops it as an
+   unknown version, and its `trace!` line records the length that arrived.
+   It costs one frame per boot, and it is how HIL step 3 sees a v2 broadcast
+   over 250 bytes.
+5. The `wayfinder started` line reports `espnow = true`, the ESP-NOW
+   version, and the free heap after Wi-Fi init (`esp_alloc::HEAP.free()`).
+   `NAMES` becomes `["espnow"]`, removing the `(absent)` suffix in the same
+   change, as `main.rs` asks.
 
 The link's `recv` and `send` run inside the driver's existing `select`, so no
 new task is added. Only one ESP-NOW receive future may exist at a time
@@ -288,13 +406,21 @@ link.
 - **Cancel-safety.** The driver drops `recv` when the OGM timer wins the
   `select`. The board's `recv` awaits `receive_async()`, which pops only when
   it resolves, so a dropped future loses nothing. The `send` side is not
-  cancel-safe: `esp-radio`'s `SendFuture` must not be dropped before it
-  completes, or the next send's status is read from the wrong callback. The
-  driver awaits `send` to completion and never races it: `dispatch` runs only
-  after the `select`'s futures are dropped
+  cancel-safe (§4.4): a dropped `SendFuture` corrupts the next send's status.
+  The driver awaits `send` to completion and never races it: `dispatch` runs
+  only after the `select`'s futures are dropped
   (`libs/wayfinder-embedded-driver/src/lib.rs`, the comment above
-  `dispatch(...)` in `run`). The board impl documents that it depends on
-  this, and PR 2 adds a test in the driver that pins it, if none exists.
+  `dispatch(...)` in `run`), and `send_on` awaits `link.send` directly. The
+  one drop this design does make, on the 1 s timeout, retires the link so no
+  later send exists (§4.4).
+- **No driver test pins that today.** The driver's tests use links whose
+  `send` is ready on first poll, so a change that raced `send` against the
+  timer or the management arm would still pass them. PR 1 adds one:
+  a fake `LinkT` whose `send` returns `Pending` on its first poll and records
+  whether it was dropped before completing, driven through
+  `run_once_with_mgmt` with the timer and a management query both ready. It
+  asserts the send completed and was never dropped. `libs/wayfinder-embedded-driver`
+  is in the firmware lane, so this is not an out-of-lane edit.
 - **The 20-peer cap** cannot be hit, because the LRU in §4.4 removes a peer
   before it adds one.
 - **A neighbour seen only by broadcast** never takes a peer slot. Slots go
@@ -308,62 +434,138 @@ This is a new medium, so no older format exists. The version byte sets the
 rule for later: a receiver drops any version it does not know, rather than
 guessing. A future change ships to every board first as "accept v1 and v2,
 send v1", and only then switches to sending v2. Boards are reflashed by hand,
-so mixed versions will share a channel for a long time.
+so mixed versions will share a channel for a long time. Version `0xFF` is
+reserved for the bring-up probe (§4.7) and is never a format.
 
 The ESP-NOW protocol version is a separate matter. A v1 receiver drops
-payloads over 250 bytes. Every board runs the same `esp-radio` blob, which
-reports v2, and bring-up refuses to start the link on any other version
-(§4.7). A mixed v1/v2 segment therefore never forms silently.
+payloads over 250 bytes. Every board links the same `esp-radio` blob, whose
+headers say it implements v2, and bring-up refuses to start the link on any
+version but 2 (§4.7). A mixed v1/v2 segment therefore never forms silently.
+That the blob really carries over 250 bytes is HIL step 3's job to show
+(§4.2).
 
-## 7. Observability
+## 7. Security considerations
+
+The link adds a wire format that any radio on the channel can write to. It
+adds no authenticity of its own. Authenticity stays where it is today, above
+the link: OGM auth and pairwise tags (designs 03 and 24) when the mesh has a
+trust anchor, and nothing when it does not. The specific exposures:
+
+- **Every foreign ESP-NOW frame costs a heap allocation and a copy before our
+  tag check.** `esp-radio` boxes each received payload in its callback, and
+  our code sees it only after the board copies it out. The cost is bounded:
+  the receive queue holds 10 and drops the oldest (14.7 KB at most), and the
+  Wi-Fi RX pools are capped (§4.5). A flood can still evict our own frames
+  from that queue. That is a jam, which any transmitter on the channel can
+  already cause. It is not a new capability. A flood that pushes the heap
+  past its budget resets the board (`handle_alloc_error`). The §4.5 bounds
+  exist to prevent that, and HIL step 4 tests it.
+- **A forged `src` passes the mismatch check.** An attacker sets the ESP-NOW
+  source and the inner `src` to the same victim MAC. The check (§4.2) exists
+  only to catch a misconfigured honest sender. Impersonation is what OGM and
+  frame authentication answer. Without a trust anchor, an ESP-NOW segment is
+  as open as every other unauthenticated medium here.
+- **An ACK is never evidence of delivery.** A station that clones a
+  neighbour's MAC acknowledges unicasts meant for it and can then discard
+  them. The design uses the ACK for exactly two things: the
+  `unicast_unacked` counter and the switch to broadcast after 3 `NoAck`s
+  (§4.4). Neither feeds TQ or route selection. An attacker that forges ACKs
+  keeps the link on unicast, which is what an honest peer gets. An attacker
+  that suppresses them pushes it to broadcast, which receivers still accept.
+- **Peer-table churn.** Peers are added only when the router sends a unicast
+  to a next hop, so a remote party cannot add one directly. With no trust
+  anchor, a party that advertises many originators can make the router pick
+  many next hops. That costs LRU evictions (`add_peer`/`remove_peer` calls),
+  never more than 16 slots.
+- **Retiring the link (§4.4) is not reachable from the air.** It needs the
+  blob to accept a send and never report it, which no received frame causes.
+- **Design 27 (link-layer encryption).** `EspNowLink` is a plain `LinkT`, so
+  design 27's decorator wraps it unchanged. Its 27 B of overhead plus the 2 B
+  tag and 14 B header on a 512 B frame is 555 B, well inside one 1470 B v2
+  frame, so the decorator causes no fragmentation here. ESP-NOW's own PMK/LMK
+  stays off (§3): it cannot cover broadcast, which is most of this link's
+  traffic.
+
+## 8. Observability
 
 - `LinkMetrics.rssi_dbm` comes from `RxControlInfo.rssi`, clamped into `i16`.
   `quality` stays `None`, so the engine derives it from RSSI the way it does
   for other media that report only RSSI. No LQI mapping is invented.
-- The link keeps four counters on its own struct: `unicast_unacked`,
-  `peer_fallback_broadcast`, `rx_foreign` (wrong tag) and `rx_malformed`.
-  Each also has a `trace!`. Surfacing them through the management API is an
-  `add-metric` change to the routing core, which is out of this lane. So
-  this design puts them where a later metric can read them and stops there.
-  A follow-up issue is filed with the implementing PR.
-- At bring-up, `info!` reports the heap's free bytes after the Wi-Fi init
-  (`esp_alloc::HEAP.free()`). That is the number §9 asks Ben to read.
+- The link keeps five counters on its own struct: `unicast_unacked`,
+  `peer_fallback_broadcast`, `peer_demoted` (the 3-`NoAck` switch in §4.4),
+  `rx_foreign` (wrong tag) and `rx_malformed`. Each event also has a
+  `trace!`.
+- **How Ben reads them on a board.** On each broadcast send, which is at the
+  OGM cadence (1 s to 20 s), the link emits one line if any counter has
+  changed since the last one:
+  `debug!(unicast_unacked, peer_fallback_broadcast, peer_demoted, rx_foreign,
+  rx_malformed, heap_free, heap_max_used, "espnow counters")`. The heap
+  fields come from `EspNowRadio::heap`, which the board answers from
+  `esp_alloc::HEAP.stats()` with `esp-alloc`'s `internal-heap-stats` feature
+  on (that feature is what records `max_usage`). The line is bounded by the
+  OGM timer, not by received traffic, so a flood cannot multiply it. Ben
+  raises the filter to `espnow_link=debug` from `wayfinder-tui --serial`'s
+  log-level control (`SetLogLevel`; `wayfinderctl` has no such subcommand),
+  then reads the lines with `wayfinderctl --serial … logs`.
+- Surfacing the counters through the management API is an `add-metric`
+  change through the routing core, which is out of this lane. That is
+  filed as #213.
 
-## 8. Alternatives considered
+## 9. Alternatives considered
 
-### 8.1 Broadcast-only
+### 9.1 Broadcast-only
 
-No peer table, and every frame goes to `ff:ff:ff:ff:ff:ff`. It is simpler,
-and #65 suggests it as a first step. It is rejected because ESP-NOW unicast
-is what gives MAC-layer ACK and retries, and that is the main reliability
-advantage this medium has over the LoRa links. Broadcast-only would discard
-it for about 60 lines of LRU code that is easy to test on the host.
+No peer table, and every frame goes to `ff:ff:ff:ff:ff:ff`. #65 suggests it
+as a first step. This design takes unicast because ESP-NOW's MAC-layer ACK
+and retries are the main reliability advantage this medium has over the LoRa
+links. That reasoning is not backed by a measurement, and unicast costs more
+than the peer table. Everything below exists only because of unicast:
 
-### 8.2 Fragmenting at the v1 MTU (250 bytes) with `wayfinder-link-utils`
+- the station-MAC override and its `Absent` failure mode (§4.3);
+- the LRU peer table and its fallback (§4.4);
+- a send that can hold the loop for ~100 ms, the 3-`NoAck` demotion that
+  bounds it, and the 1 s timeout that retires the link (§4.4);
+- the MAC-clone and ACK-forgery considerations (§7).
+
+Broadcast-only has none of that: every send is one transmission of ~5 ms
+with no retries, and the callback-never-fires case is the only part of §4.4
+it keeps. It loses per-hop retransmission, so a unicast crosses each hop
+once, like LoRa. This is §12 decision 1.
+
+### 9.2 Fragmenting at the v1 MTU (250 bytes) with `wayfinder-link-utils`
 
 This would interoperate with v1 devices, but no v1 device runs wayfinder.
 A 512-byte frame would become 3 transmissions with no per-fragment ACK on
 broadcast, so losing any one loses the frame. The `Reassembler` (4 × 512 B)
 and its malformed-fragment surface would also come back. v2 makes this
-unnecessary.
+unnecessary, if HIL step 3 confirms v2 (§4.2). If it does not, this becomes
+the design.
 
-### 8.3 Deriving `dst`/`src` from the ESP-NOW header
+### 9.3 Deriving `dst`/`src` from the ESP-NOW header
 
 This would save 12 bytes per frame (under 1%). It would also need a second
 frame encoder beside `Framing`, and it would make a station-MAC mismatch
 undetectable instead of a counted drop.
 
-### 8.4 An `esp-radio` dependency inside `libs/espnow-link`
+### 9.4 An `esp-radio` dependency inside `libs/espnow-link`
 
 Rejected in §4.1: it forces chip-feature forwarding through a library, and
 the logic could then no longer be tested on the host.
 
-### 8.5 Spending the 192 KB on the Wi-Fi heap
+### 9.5 Keeping the 32 KiB heap in the 192 KB
 
-Rejected because `dram2` is free and holds 96 KB (§4.5). Spending the 192 KB
-would take that heap out of the stack the gate measures.
+Then only the 64 KiB Wi-Fi heap goes to `dram2`, which the spike tested. It
+leaves the stack at 83,296 B, and the gate fails at both limits (§2). Making
+it pass would mean raising the percentages, which the justfile forbids
+without re-deriving its table, or shrinking the `esp32` capacity profile by
+~10 KB of statics. Rejected because `dram2` has room for both heaps.
 
-## 9. Evidence plan
+### 9.6 Spending the 192 KB on the Wi-Fi heap
+
+Rejected for the same reason, and by more: 64 KiB taken from the stack would
+leave ~19 KB, below the poll frame alone.
+
+## 10. Evidence plan
 
 **Off the board** (the implementing PRs):
 
@@ -371,56 +573,103 @@ would take that heap out of the stack the gate measures.
   wrong tag, a runt, an unknown version, and `src` ≠ ESP-NOW source; refuse
   an oversized send with `BufferFull`; the LRU adds a peer on the first
   unicast and evicts the least recently used one at capacity; fall back to
-  broadcast on a `PeerError`; report `NoAck` as `Ok` and count it; take RSSI
-  into `LinkMetrics`; send broadcast without registering a peer.
+  broadcast on a `PeerError`; report `NoAck` as `Ok` and count it; demote a
+  peer to broadcast after 3 consecutive `NoAck`s and restore it on a frame
+  received from it; after `Wedged`, never call `radio.send` again and
+  return `NotPresent`; emit the counter line only on a broadcast send after
+  a change; take RSSI into `LinkMetrics`; send broadcast without registering
+  a peer.
+- The driver test in §5.
 - Fuzz the receive path.
 - `just build-esp32`, `just clippy-esp32` and `just stack-budget-esp32`, with
-  flash and statics quoted before and after against §2.
+  flash, statics and the stack-gate table quoted before and after against §2
+  and §4.5.
 
-**On a board** (Ben, two ESP32 dev boards, one channel):
+**On a board** (Ben, two ESP32 dev boards on one channel, a third for step 4).
+Raise the filter as in §8 first.
 
-1. Flash both. Check that each `wayfinder started` line has `espnow = true`
-   and version 2, and that the free heap after Wi-Fi init is at least 16 KiB.
+1. Flash both. Each `wayfinder started` line has `espnow = true`, version 2,
+   and a free heap after Wi-Fi init of **at least 69 KiB** (§4.5).
 2. Over `wayfinderctl --serial`, each node's link-quality table shows the
    other within three Trickle intervals, with an RSSI.
-3. `wayfinderctl --serial … ping <other node's mac>` gets replies, which
-   proves a unicast in each direction. `unicast_unacked` stays near 0 at a
-   metre apart.
-4. Flood test: a third ESP32 broadcasts junk ESP-NOW frames at full rate for
-   a minute. Neither node resets, `rx_foreign` rises, and the free heap stays
-   above zero.
+3. **Frames over 250 bytes, both ways.**
+   - Unicast: `wayfinderctl --serial … ping <other node's mac> --size N`,
+     with `N` raised until the node refuses it, so the probe fills
+     `max_frame_len`. It gets replies in each direction.
+   - Broadcast: reset one board. The other logs
+     `drop: unknown version` with `len = 514` for the bring-up probe (§4.7),
+     at `espnow_link=trace`.
+   - If either fails, v2 is not what the blob does: §9.2 becomes the design
+     and PR 1's format changes (§4.2).
+   - In the counter line, `unicast_unacked` stays near 0 at a metre apart.
+4. **Flood.** A third ESP32 broadcasts junk ESP-NOW frames at full rate for
+   a minute. Neither node resets, `rx_foreign` rises in the counter line, and
+   `heap_max_used` stays below 96 KiB.
+5. **A dead next hop.** With a ping running from A to B, power B off.
+   `peer_demoted` reaches 1 on A, A stays reachable over `--serial` with no
+   visible stall, and no `link retired` line appears. Timestamps of A's
+   `tx: unicast unacknowledged` traces give the per-send duration that §4.4
+   estimates at ~100 ms.
 
-## 10. Implementation order
+## 11. Implementation order
 
 1. **`feat(espnow-link): an esp-now link core, host-tested`**: the crate,
-   tests, a fuzz target, and a root workspace member line. No board changes.
-2. **`feat(esp32): route over esp-now`**: the board half (§4.3–§4.7). This
-   one needs a HIL run.
+   tests, a fuzz target, a root workspace member line, and the driver test
+   in §5. No board changes.
+2. **`feat(esp32): route over esp-now`**: the board half (§4.3–§4.7), with
+   the justfile's stack table updated (out of lane, listed). This one needs
+   a HIL run.
 
-## 11. Open decisions for Ben
+## 12. Open decisions for Ben
 
-1. **Accept ESP-NOW v2 as required** (§4.2, §6). Recommended: yes. The
-   alternative is §8.2.
-2. **The channel constant** (§4.6): channel 1, or another one the lab's
+1. **Unicast, or broadcast-only** (§9.1), the question #65 calls the design
+   question. Unicast buys per-hop ACK and retries. It costs the station-MAC
+   override (§4.3), the peer table, a send that can hold the loop for
+   ~100 ms with the demotion and timeout that bound it (§4.4), and two of
+   §7's considerations. **Recommended: unicast**, because the retries are
+   the one property that makes this medium better than LoRa for a multi-hop
+   unicast. The reasoning is unmeasured, though. If Ben prefers to measure
+   first, broadcast-only is a strict subset: PR 1 ships without §4.3/§4.4's
+   unicast half, and unicast becomes a later PR.
+2. **The RAM layout** (§4.5): move the existing 32 KiB heap into `dram2` as
+   one 96 KiB heap shared with Wi-Fi. **Recommended: yes.** It is the only
+   option that passes the stack gate without moving its limits or shrinking
+   the profile. If HIL step 1 shows less than 69 KiB free, the fallback is a
+   second heap region in the 192 KB for the shortfall (`esp-alloc` takes
+   several), paid for by trimming the `esp32` profile's statics (§9.5) so
+   the stack gate still passes. Lowering the Wi-Fi bounds further is not
+   recommended: they already sit near the minimum `validate` accepts.
+3. **Accept ESP-NOW v2 as required** (§4.2, §6). Recommended: yes, subject to
+   HIL step 3. The alternative is §9.2.
+4. **The channel constant** (§4.6): channel 1, or another one the lab's
    Wi-Fi does not use. Recommended: 1, changed later through #14.
-3. **The crate name `espnow-link`**, alongside `lora-link`. Recommended as
-   written.
 
-## 12. Key file map
+The crate name `espnow-link`, alongside `lora-link`, is taken as written.
+
+## 13. Key file map
 
 - `bins/wayfinder-esp32/src/link.rs`: the `MeshLink::EspNow` variant and the
-  `EspNowRadio` impl over `esp_radio::esp_now`.
-- `bins/wayfinder-esp32/src/main.rs`: the heap (line 162), the MAC override
-  and Wi-Fi bring-up before `Driver::init_with_capacities` (line 245),
-  `NAMES` (line 133), and the `wayfinder started` fields (line 279).
+  `EspNowRadio` impl over `esp_radio::esp_now`, including the 1 s send
+  timeout.
+- `bins/wayfinder-esp32/src/main.rs`: the heap (line 162, moved to `dram2`),
+  the MAC override and Wi-Fi bring-up before `Driver::init_with_capacities`
+  (line 245), `NAMES` (line 133), the `wayfinder started` fields (line 279),
+  and the `esp32` profile's doc comment (lines 82-85), which says frames
+  "arrive fragmented and are reassembled … by `wayfinder-link-utils`". This
+  design makes that false, so PR 2 rewrites it.
 - `bins/wayfinder-esp32/Cargo.toml`: `esp-radio` (`esp32`, `esp-now`,
-  `unstable`), `esp-rtos`'s `esp-radio` feature, and
-  `esp-bootloader-esp-idf` 0.6.
+  `unstable`), `esp-rtos`'s `esp-radio` feature, `esp-alloc`'s
+  `internal-heap-stats`, and `esp-bootloader-esp-idf` 0.6.
 - `libs/espnow-link/src/lib.rs`: new (§4.1, §4.2, §4.4).
+- `libs/wayfinder-embedded-driver/src/lib.rs`: the §5 test only.
 - `libs/wayfinder-link-utils/src/framing.rs`: `Framing::assemble_frame` and
   `decode_frame`, reused and unchanged.
 - `libs/lora-link/src/link.rs`: the shape to copy for a chip-free `LinkT`.
-- Root `CLAUDE.md`: the ESP32 paragraph ("has no mesh medium yet") and the
-  radio-drivers map get updated in PR 2.
+- `justfile`, the comment above `stack-budget-esp32`: its table, re-derived
+  in PR 2 (out of lane).
+- Root `CLAUDE.md`: the ESP32 paragraph ("has no mesh medium yet", and the
+  32 KiB heap counted in its statics) and the radio-drivers map get updated
+  in PR 2.
 - `esp-radio` 1.0.0-beta.1 `src/esp_now/mod.rs`: `RECEIVE_QUEUE_SIZE` (10),
-  `SendFuture`'s drop rule, and `ReceivedData`'s `Box`.
+  `SendFuture`'s drop rule and its global `ESP_NOW_SEND_CB_INVOKED`, and
+  `ReceivedData`'s `Box`.
