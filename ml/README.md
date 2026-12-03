@@ -40,6 +40,14 @@ privileged expert — no reward shaping, no environment interaction loop, no RL
 machinery. That is a deliberately boring choice for v1, and it is what makes
 the first result cheap to get and easy to trust.
 
+On an attacked field the channel is not the whole truth: a captured relay
+(`Simulation.misbehave`) keeps a perfect channel and drops the data it is
+handed. From that insider's onset the oracle scales its outgoing links by the
+share of directed data it forwards (`oracle.withhold`), so the label never
+routes through a blackhole or selective forwarder. A *delaying* insider is
+priced as honest: it withholds nothing outright, and what an authenticated
+next hop later refuses as late depends on the traffic around it.
+
 The case that motivates the whole project is one line in `test_oracle.py`: a
 direct link delivering 20% of frames (ETX 5) is *worse* than two perfect hops
 (ETX 2), but a hop-count-flavoured metric prefers it.
