@@ -704,27 +704,22 @@ clippy-esp32:
 # `memory.x`; the stack is cpu0's, from `linkall.x`'s symbols, which is where
 # `esp-rtos` runs its main task and so every embassy task poll.
 #
-# 24% rather than the 8% default, for the nRF boards' reason: `main`'s body
-# inlines into its `TaskStorage::poll`, so the poll frame is bring-up locals
-# held for the node's life rather than overhead on a trampoline. Measured off
-# the release image with #189 (in-place driver construction) on the branch:
+# The 8% default. This was 24% while `main`'s body, inlined into its
+# `TaskStorage::poll`, carried `Driver::restore`'s ~16 KB `OgmAuth` temporary
+# for the node's life. With `restore` kept out of line the poll frame is
+# overhead again, which is what the default share models. Measured off the
+# release image:
 #
-#     main task poll frame             22,480   21% of a 106,104-byte region
-#     deepest chain under it           57,872   55% (default --chain-pct 60)
-#       poll                           22,480
-#       run_once_with_mgmt closure      4,576
-#       handle_router                  22,240
-#       verify_signature                5,376
-#     Driver::init_with_capacities      9,696   bring-up only, not on the chain
+#     main task poll frame              (filled in by the fix)
+#     deepest chain under it            (filled in by the fix)
 #
-# The chain is the number to watch: 5 points under its limit. Do not raise
-# either percentage to turn this green without re-deriving that table.
+# The chain is the number to watch. Do not raise either percentage to turn
+# this green without re-deriving that table.
 [doc("Check the ESP32 image's stack budget (needs just esp-toolchain).")]
 stack-budget-esp32:
     cd bins/wayfinder-esp32 && esp-cargo build --locked --release
     cd bins/wayfinder-esp32 && esp-env python3 ../../scripts/stack-budget.py \
-        target/xtensa-esp32-none-elf/release/wayfinder-esp32 --chip esp32 \
-        --task-poll-pct 24
+        target/xtensa-esp32-none-elf/release/wayfinder-esp32 --chip esp32
 
 # `espflash` over the USB-serial bridge, then stays attached to the same UART the
 # firmware prints on — the ESP32 equivalent of `probe-rs run` on the Cortex-M
