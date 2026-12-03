@@ -1439,7 +1439,14 @@ impl<
             trace!("drop: malformed OGM");
             return RoutingAction::Consumed;
         };
-        trace!(?ogm, "rx OGM");
+        trace!(
+            orig = ?ogm.orig,
+            seqno = u32::from_be(ogm.seqno),
+            ttl = ogm.ttl,
+            tq = ogm.tq,
+            tvlv_len = u16::from_be(ogm.tvlv_len),
+            "rx OGM"
+        );
 
         let orig_ident = ogm.orig;
 
@@ -1980,7 +1987,12 @@ impl<
             trace!("drop: malformed broadcast");
             return RoutingAction::Consumed;
         };
-        trace!(?bcast, "rx broadcast");
+        trace!(
+            orig = ?bcast.orig,
+            seqno = u32::from_be(bcast.seqno),
+            ttl = bcast.ttl,
+            "rx broadcast"
+        );
 
         let orig_ident = bcast.orig;
 
@@ -2101,7 +2113,7 @@ impl<
             trace!("drop: malformed unicast");
             return RoutingAction::Consumed;
         };
-        trace!(unicast = ?unicast_hdr, "rx unicast");
+        trace!(dest = ?unicast_hdr.dest, ttl = unicast_hdr.ttl, "rx unicast");
         let dst = unicast_hdr.dest;
 
         // Rule 1: Is this packet meant for US?
@@ -2408,7 +2420,15 @@ impl<
             trace!("drop: malformed echo packet");
             return RoutingAction::Consumed;
         };
-        trace!(echo = ?hdr, "rx echo packet");
+        trace!(
+            packet_type = hdr.packet_type,
+            dest = ?hdr.dest,
+            orig = ?hdr.orig,
+            seqno = u16::from_be(hdr.seqno),
+            ttl = hdr.ttl,
+            hops = hdr.hops,
+            "rx echo packet"
+        );
         let dst = hdr.dest;
 
         if dst == self.self_ident {
