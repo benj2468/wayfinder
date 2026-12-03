@@ -108,7 +108,7 @@ roles:
     kind: reviewer
     title: principal-engineer
     prompt: scripts/agents/principal-engineer.md
-    model: opus
+    model: fable
     budgetUsd: 10
 gates:
   - name: keys-credentials-wire
