@@ -7,7 +7,8 @@ features are a real router's real state, not a reimplementation of BATMAN in
 Python that would drift from the shipped engine.
 
 The labels come from `oracle`, using ground truth the same simulation holds:
-true positions and true per-pair delivery probability. Training therefore
+true positions, true per-pair delivery probability, and which nodes are
+captured insiders dropping data (`labelling_graph`). Training therefore
 teaches the router's noisy, delayed view to predict what a perfectly-informed
 router would have done — supervised imitation of a privileged expert, which
 needs no reward shaping and no environment interaction loop.
@@ -34,7 +35,7 @@ from .features import (
     RouterSnapshot,
     build_batch,
 )
-from .oracle import Edge, best_next_hops, costs_to, etx
+from .oracle import Edge, best_next_hops, costs_to, etx, withhold
 from .schema import FeatureBatch, concat, empty
 
 
@@ -62,6 +63,23 @@ def channel_graph(sim: Any, nodes: Sequence[str]) -> dict[Edge, float]:
         graph[(a, b)] = sample.delivery_probability
         graph[(b, a)] = sample.delivery_probability
     return graph
+
+
+def labelling_graph(sim: Any, nodes: Sequence[str]) -> dict[Edge, float]:
+    """The graph the oracle labels against: `channel_graph`, with each edge
+    out of a node that is misbehaving right now (`Simulation.insider`)
+    discounted by the share of directed data it withholds.
+
+    Read at the sampled instant, so a relay captured mid-episode loses the
+    label from its onset and not before. A delaying insider is priced as
+    honest: `Insider.unicast_loss` counts only frames withheld outright.
+    """
+    loss = {}
+    for node in nodes:
+        insider = sim.insider(node)
+        if insider is not None:
+            loss[node] = insider.unicast_loss()
+    return withhold(channel_graph(sim, nodes), loss)
 
 
 def router_snapshot(sim: Any, node: str) -> RouterSnapshot:
@@ -136,7 +154,7 @@ def sample_instant(sim: Any, nodes: Sequence[str] | None = None) -> FeatureBatch
     instant is the same for everyone looking at it.
     """
     names = list(nodes) if nodes is not None else list(sim.node_names)
-    graph = channel_graph(sim, names)
+    graph = labelling_graph(sim, names)
 
     # One Dijkstra per destination, reused by every node that routes to it.
     hops_to: dict[str, dict[str, str | None]] = {}
