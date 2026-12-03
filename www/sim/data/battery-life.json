@@ -7,10 +7,10 @@
   {
    "value": "21 days",
    "label": "for a typical sensor on 2x AA lithium",
-   "detail": "17.6 mW average, routing for its neighbours"
+   "detail": "17.4 mW average, routing for its neighbours"
   },
   {
-   "value": "94%",
+   "value": "95%",
    "label": "of the energy is spent listening",
    "detail": "the receiver stays open to hear every routing advert"
   },
@@ -20,7 +20,7 @@
    "detail": "same readings, no mesh duties; radio only, before battery self-discharge"
   }
  ],
- "summary": "Every node in a wayfinder mesh is a router, so its receiver never sleeps: it has to hear its neighbours' routing adverts to keep its routes. An open LoRa receiver draws about 17 mW whether or not anything arrives, and that dominates everything else. A typical sensor here spends 94% of its energy listening and lasts 21 days on 2x AA lithium. Its transmissions (its readings, plus relayed adverts) barely register, which is why slowing the advert schedule hardly changes battery life (chart 2). The lever that matters is a receiver that can sleep between frames. Chart 4 prices the same measured traffic at lower listening power to show what that would be worth. A sensor that didn't route at all would last 10 years, which is the cost of being part of a mesh.",
+ "summary": "Every node in a wayfinder mesh is a router, so its receiver never sleeps: it has to hear its neighbours' routing adverts to keep its routes. An open LoRa receiver draws about 17 mW whether or not anything arrives, and that dominates everything else. A typical sensor here spends 95% of its energy listening and lasts 21 days on 2x AA lithium. Its transmissions (its readings, plus relayed adverts) barely register, which is why slowing the advert schedule hardly changes battery life (chart 2). The lever that matters is a receiver that can sleep between frames. Chart 4 prices the same measured traffic at lower listening power to show what that would be worth. A sensor that didn't route at all would last 10 years, which is the cost of being part of a mesh.",
  "charts": [
   {
    "title": "Where the energy goes (per hour)",
@@ -35,9 +35,9 @@
       "busiest sensor"
      ],
      "y": [
-      59559.5272,
-      59554.3777,
-      59572.5706
+      59883.2585,
+      59831.572,
+      59831.3199
      ],
      "kind": "bar"
     },
@@ -49,9 +49,9 @@
       "busiest sensor"
      ],
      "y": [
-      1459.2294,
-      1380.1981,
-      1327.7681
+      1150.5169,
+      1162.6437,
+      1162.6346
      ],
      "kind": "bar"
     },
@@ -63,9 +63,9 @@
       "busiest sensor"
      ],
      "y": [
-      1599.2064,
-      2341.9776,
-      2644.0704
+      1466.688,
+      1815.744,
+      1818.048
      ],
      "kind": "bar"
     }
@@ -90,10 +90,10 @@
       1800
      ],
      "y": [
-      20.4572,
-      21.3349,
-      21.768,
-      21.8476
+      20.4576,
+      21.4934,
+      21.7918,
+      21.8682
      ],
      "kind": "line"
     },
@@ -106,10 +106,10 @@
       1800
      ],
      "y": [
-      20.4582,
-      21.5593,
-      21.8772,
-      21.9569
+      20.458,
+      21.5998,
+      21.9012,
+      21.9776
      ],
      "kind": "line"
     }
@@ -136,10 +136,10 @@
      ],
      "y": [
       21.75,
-      21.5793,
-      21.3349,
-      21.1367,
-      21.0628
+      21.6246,
+      21.4934,
+      21.3781,
+      21.2341
      ],
      "kind": "line"
     },
@@ -154,10 +154,10 @@
      ],
      "y": [
       21.8605,
-      21.6844,
-      21.5593,
-      21.2451,
-      21.2707
+      21.7331,
+      21.5998,
+      21.4848,
+      21.3461
      ],
      "kind": "line"
     }
@@ -183,11 +183,11 @@
       0.1
      ],
      "y": [
-      21.3349,
-      63.5648,
-      186.8415,
-      282.833,
-      331.4921
+      21.4934,
+      65.6107,
+      207.7597,
+      334.6356,
+      405.3642
      ],
      "kind": "line"
     }
@@ -221,24 +221,24 @@
   ],
   [
    "gateway",
-   17.39,
+   17.36,
    21.6,
-   29.3,
-   0.951
+   29.4,
+   0.958
   ],
   [
    "typical sensor",
-   17.58,
-   21.3,
-   29.0,
-   0.941
+   17.45,
+   21.5,
+   29.2,
+   0.953
   ],
   [
    "busiest sensor",
-   17.65,
-   21.2,
-   28.9,
-   0.937
+   17.45,
+   21.5,
+   29.2,
+   0.953
   ]
  ],
  "category": "planning",

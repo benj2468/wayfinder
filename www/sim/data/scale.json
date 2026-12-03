@@ -7,20 +7,20 @@
   {
    "value": "128",
    "label": "nodes on the default router profile, at full delivery",
-   "detail": "100% to HQ, 100% back; ready 2 s after power-on"
+   "detail": "99% to HQ, 99% back; ready 2 s after power-on"
   },
   {
-   "value": "36%",
-   "label": "delivered past the edge (144 nodes)",
-   "detail": "a full routing table triggers an advert storm"
+   "value": "86%",
+   "label": "delivered to HQ past the edge (144 nodes)",
+   "detail": "each router can route to at most 128 others"
   },
   {
-   "value": "6x",
-   "label": "jump in control traffic one step past the edge",
-   "detail": "27 \u2192 163 frames/s per node"
+   "value": "1.02x",
+   "label": "control traffic one step past the edge, relative to the edge",
+   "detail": "25 \u2192 26 frames/s per node"
   }
  ],
- "summary": "Square grids from 25 to 144 radios, every node streaming to HQ and HQ streaming back. Up to 128 nodes the mesh scales as it should: delivery stays at 99% or better both ways, every node has a route to HQ within 2 s of power-on, and each node's control traffic grows in step with the mesh. The default router profile remembers 128 other nodes, and past that the mesh doesn't degrade gracefully. Routers start evicting nodes and hearing them again a moment later. Each re-learned node counts as new and resets that router to its fastest advertising rate; with every router churning, all of them are pinned there, so control traffic jumps 6x and delivery falls to 36%. The default profile is therefore a hard ceiling. A larger mesh needs the host profile (4,096 nodes) on every router, and the storm itself is worth fixing in the router.",
+ "summary": "Square grids from 25 to 144 radios, every node streaming to HQ and HQ streaming back. Up to 128 nodes the mesh scales as it should: delivery stays at 99% or better both ways, every node has a route to HQ within 3 s of power-on, and each node's control traffic grows in step with the mesh. The default router profile remembers 128 other nodes. Past that, routers evict nodes to make room and hear them again a moment later. The router treats a node it evicted for room as one it already knew, so the re-learning does not reset its advertising rate, and control traffic stays at 25\u201327 frames/s per node across the edge. Delivery instead degrades with how much the tables cannot hold: at 144 nodes 86% reaches HQ and 80% comes back. So the default profile caps how many nodes each router can reach. A larger mesh needs the host profile (4,096 nodes) on every router.",
  "charts": [
   {
    "title": "Traffic delivered, both directions",
@@ -41,13 +41,13 @@
      ],
      "y": [
       1.0,
-      0.9979,
-      0.9958,
-      0.9946,
-      0.9978,
-      0.9969,
-      0.7952,
-      0.359
+      0.9965,
+      0.9971,
+      0.9963,
+      0.995,
+      0.9948,
+      0.9954,
+      0.8578
      ],
      "kind": "line"
     },
@@ -64,14 +64,14 @@
       144
      ],
      "y": [
-      0.9986,
-      0.9979,
-      0.9971,
-      0.9973,
-      0.9933,
-      0.9955,
-      0.828,
-      0.4291
+      0.9972,
+      0.9958,
+      0.9938,
+      0.9919,
+      0.9956,
+      0.9895,
+      0.9232,
+      0.797
      ],
      "kind": "line"
     }
@@ -81,7 +81,7 @@
     0.0,
     1.0
    ],
-   "caption": "Both directions collapse once the mesh outgrows the default router's 128-entry table.",
+   "caption": "Both directions degrade once the mesh outgrows the default router's 128-entry table.",
    "x_log": false,
    "heatmap": null
   },
@@ -163,21 +163,21 @@
       144
      ],
      "y": [
-      6.8207,
-      11.6017,
-      18.2144,
-      22.3913,
-      25.4106,
-      26.7923,
-      163.0746,
-      175.0659
+      6.6613,
+      11.0952,
+      17.3584,
+      20.428,
+      23.5718,
+      25.4299,
+      25.8924,
+      26.9005
      ],
      "kind": "line"
     }
    ],
    "markers": [],
    "y_range": null,
-   "caption": "Linear per node below the edge; past it, eviction churn pins every router at its fastest advert rate.",
+   "caption": "Linear per node, and still linear past the edge: an evicted node's return does not reset the advert rate.",
    "x_log": false,
    "heatmap": null
   },
@@ -199,13 +199,13 @@
       144
      ],
      "y": [
-      1.5,
-      2.0,
-      2.0,
-      2.0,
-      2.0,
-      2.0,
+      2.5,
       3.0,
+      3.0,
+      2.0,
+      2.0,
+      2.0,
+      2.0,
       3.5
      ],
      "kind": "line"
@@ -250,75 +250,75 @@
   ],
   [
    25,
-   1.5,
+   2.5,
    1.0,
-   0.999,
+   0.997,
    24,
-   6.8,
+   6.7,
    5
   ],
   [
    49,
-   2.0,
-   0.998,
-   0.998,
+   3.0,
+   0.997,
+   0.996,
    48,
-   11.6,
+   11.1,
    7
   ],
   [
    81,
-   2.0,
-   0.996,
+   3.0,
    0.997,
+   0.994,
    80,
-   18.2,
+   17.4,
    12
   ],
   [
    100,
    2.0,
-   0.995,
-   0.997,
+   0.996,
+   0.992,
    99,
-   22.4,
+   20.4,
    12
   ],
   [
    121,
    2.0,
-   0.998,
-   0.993,
+   0.995,
+   0.996,
    120,
-   25.4,
-   12
+   23.6,
+   13
   ],
   [
    128,
    2.0,
-   0.997,
-   0.996,
+   0.995,
+   0.99,
    127,
-   26.8,
-   14
+   25.4,
+   13
   ],
   [
    132,
-   3.0,
-   0.795,
-   0.828,
+   2.0,
+   0.995,
+   0.923,
    128,
-   163.1,
+   25.9,
    15
   ],
   [
    144,
    3.5,
-   0.359,
-   0.429,
+   0.858,
+   0.797,
    128,
-   175.1,
-   14
+   26.9,
+   16
   ]
  ],
  "category": "capacity",
