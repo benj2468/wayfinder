@@ -327,13 +327,16 @@ carries the requester's certificate), which this bucket stretches to about
 
 In `auth/distribution.rs`'s test module, on a virtual clock:
 
-1. **Fresh names are bounded (host profile, 16 slots):** 1000
+1. **Fresh names are bounded (host profile, 16 slots):** 1200
    `build_cert_request` calls with distinct originators at 20 Hz for 60 s
    produce at most 4 frames, and the in-flight table holds at most 4 entries.
-1b. **Fresh names on the small profile (2 slots):** the same calls produce
-   exactly 2 frames, the table is full after them, and a further 155 s of
-   calls produce no more frames (step 2 refuses each without spending a
-   token).
+1b. **Fresh names on the small profile (2 slots):** the same calls, kept
+   up for 400 s, produce exactly 2 frames at t = 0 and the table is full
+   after them. No further frame goes out before t = 155 s (step 2 refuses
+   each call without spending a token). From then on #215 frees the two
+   entries, the bucket is full, and the attacker takes both slots again:
+   at most 2 frames in any 155 s window, which is §4.1's "the attacker's
+   next frame takes the slot again".
 2. **A denied retry is not spent:** with the bucket empty, a due retry returns
    `None` and its `attempts` is unchanged. After one `CERT_REQ_REFILL` it
    sends, with `attempts + 1`.
