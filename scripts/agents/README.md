@@ -9,7 +9,7 @@ using `claude -p`, scheduled by systemd user timers. Five roles are live:
 | Security engineer | [`security-engineer.md`](security-engineer.md) | `libs/wayfinder-auth`, `libs/wayfinder-linksec`, the router's `libs/wayfinder/src/auth/`, `sim/scenarios/red_team.py` | Sonnet |
 | Routing engineer (the routing core only) | [`routing-engineer.md`](routing-engineer.md) | `libs/batman`, `libs/wayfinder` (except `src/auth/`), `libs/interfaces`, `libs/wayfinder-test` | Sonnet |
 | Firmware engineer (what runs on the boards; no hardware access) | [`firmware-engineer.md`](firmware-engineer.md) | the board binaries, `libs/wayfinder-nrf`, `libs/wayfinder-embedded-driver`, `libs/wayfinder-hil`, the radio drivers | Sonnet |
-| Principal engineer | [`principal-engineer.md`](principal-engineer.md) | reviews everything; writes no code | Opus |
+| Principal engineer | [`principal-engineer.md`](principal-engineer.md) | reviews everything; writes no code | Fable |
 
 - Every prompt is [`rules.md`](rules.md), then (for authors)
   [`author.md`](author.md), the run modes they share, then the role file.

@@ -128,6 +128,24 @@ def test_router_snapshot_rejects_an_unresolvable_mac() -> None:
         generate.router_snapshot(sim, "a")
 
 
+def test_router_snapshot_keeps_an_originator_with_no_usable_path() -> None:
+    """`best_next_hop` is `None` when the router knows paths to an originator
+    but none is selectable yet: on an open mesh, a relay heard only one way
+    (#165), and on an authenticated one, a relay still unproven. That is a
+    real router state, met on most random fields, so the snapshot keeps it
+    as `None` rather than refusing the whole instant."""
+    b = FakeMac("b")
+    driver = FakeDriver(
+        records=[FakeRecord(b, None, [FakePath(b)])], links=[FakeLink(b)]
+    )
+    sim = _SimWithRouter(driver, {b: "b"})
+
+    snapshot = generate.router_snapshot(sim, "a")
+
+    assert snapshot.originators[0].best_next_hop is None
+    assert [p.neighbor for p in snapshot.originators[0].paths] == ["b"]
+
+
 # --- episode sweep -------------------------------------------------------
 
 
