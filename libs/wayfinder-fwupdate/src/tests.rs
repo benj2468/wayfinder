@@ -80,7 +80,7 @@ impl FirmwareSlot for MemSlot {
             return Err(SlotError::OutOfRange);
         }
         assert!(
-            len % self.erase_size == 0 || end == self.capacity(),
+            len.is_multiple_of(self.erase_size) || end == self.capacity(),
             "erase must end on a page or at capacity"
         );
         self.data[offset as usize..end as usize].fill(ERASED);

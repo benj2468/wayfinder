@@ -14,9 +14,10 @@ pub enum RunningState {
 ///
 /// Offsets are relative to the start of the staging slot, not absolute flash
 /// addresses. The [`Updater`](crate::Updater) never writes to a range it has
-/// not erased first, never erases a range twice in one staging session, and
-/// never reaches past [`capacity`](Self::capacity), so an implementation may
-/// treat any of those as a caller bug.
+/// not erased first and never reaches past [`capacity`](Self::capacity), so
+/// an implementation may treat either as a caller bug. It erases each page
+/// once per staging session, except that a page a failed write touched is
+/// erased again when the transfer resumes.
 ///
 /// Design 31 §3.4's sketch had no `erase`. It is here because the same
 /// section gives the `Updater` the lazy erase and its high-water mark, and

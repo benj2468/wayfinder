@@ -7,6 +7,7 @@
 
 use heapless::String;
 use wayfinder_auth::Keypair;
+use wayfinder_auth::verify_signature;
 
 /// The manifest format this build reads. A manifest naming another is refused.
 pub const MANIFEST_FORMAT: u8 = 1;
@@ -105,19 +106,55 @@ impl FirmwareManifest {
     /// order: integers little-endian, the two strings each prefixed by a
     /// one-byte length so no two field values can encode the same bytes.
     pub fn signed_bytes(&self, out: &mut [u8; SIGNED_BYTES_MAX]) -> usize {
-        let _ = out;
-        todo!()
+        let mut w = Writer { out, at: 0 };
+        w.put(SIGNING_DOMAIN);
+        w.put(&[self.format, self.board as u8]);
+        w.put(&self.image_len.to_le_bytes());
+        w.put(&self.image_sha512);
+        w.put_str(self.build.version.as_bytes());
+        w.put_str(self.build.commit.as_bytes());
+        w.put(&[u8::from(self.build.dirty)]);
+        w.put(&self.security_version.to_le_bytes());
+        w.at
     }
 
     /// Sign the manifest with `keypair`, replacing its signature.
     pub fn sign(&mut self, keypair: &Keypair) {
-        let _ = keypair;
-        todo!()
+        let mut buf = [0u8; SIGNED_BYTES_MAX];
+        let n = self.signed_bytes(&mut buf);
+        self.signature = keypair.sign(&buf[..n]);
     }
 
     /// Whether the signature verifies under `signing_key`.
     pub fn verify(&self, signing_key: &[u8; 32]) -> bool {
-        let _ = signing_key;
-        todo!()
+        let mut buf = [0u8; SIGNED_BYTES_MAX];
+        let n = self.signed_bytes(&mut buf);
+        verify_signature(signing_key, &buf[..n], &self.signature)
+    }
+}
+
+/// Appends into the fixed signed-bytes buffer.
+///
+/// Cannot overflow: [`SIGNED_BYTES_MAX`] is the sum of every field at its
+/// bound, and the two strings are bounded by their `heapless` capacities,
+/// which are below 256 so their lengths fit the one-byte prefix.
+struct Writer<'a> {
+    out: &'a mut [u8; SIGNED_BYTES_MAX],
+    at: usize,
+}
+
+impl Writer<'_> {
+    fn put(&mut self, bytes: &[u8]) {
+        let end = self.at + bytes.len();
+        self.out[self.at..end].copy_from_slice(bytes);
+        self.at = end;
+    }
+
+    fn put_str(&mut self, bytes: &[u8]) {
+        const _: () = assert!(MAX_VERSION_LEN <= u8::MAX as usize);
+        const _: () = assert!(MAX_COMMIT_LEN <= u8::MAX as usize);
+        #[allow(clippy::cast_possible_truncation)]
+        self.put(&[bytes.len() as u8]);
+        self.put(bytes);
     }
 }
