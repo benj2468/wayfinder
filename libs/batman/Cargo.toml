@@ -17,3 +17,8 @@ heapless.workspace = true
 
 tracing = { version = "0.1.44", default-features = false, features = ["attributes"] }
 interfaces.workspace = true
+
+[dev-dependencies]
+# Captures the engine's records so a test can pin what a per-frame `trace!`
+# carries (header fields, never a whole-struct `Debug`; design 37 §5.1).
+tracing-test = "0.2.6"
