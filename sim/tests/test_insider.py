@@ -202,3 +202,34 @@ def test_delaying_holds_data_only_unless_told_otherwise():
     everything = Insider.delaying(DELAY_MS, packet_types=None)
     assert everything.holds_ms(control) == DELAY_MS
     assert Insider.selective_forwarding().holds_ms(data) == 0.0
+
+
+@pytest.mark.parametrize(
+    ("insider", "loss"),
+    [
+        (Insider.selective_forwarding(), 1.0),
+        (Insider.blackhole(), 1.0),
+        (Insider.grayhole(0.3), 0.3),
+        (Insider(frozenset({forge.PACKET_OGM})), 0.0),
+        (Insider.delaying(DELAY_MS), 0.0),
+    ],
+    ids=["selective", "blackhole", "grayhole", "control-only", "delaying"],
+)
+def test_unicast_loss_is_the_share_of_directed_data_withheld(insider, loss):
+    assert insider.unicast_loss() == pytest.approx(loss)
+
+
+def test_the_insider_in_force_follows_its_onset():
+    sim = Simulation([Node(n) for n in ("a", "b")], [])
+    grayhole = Insider.grayhole(0.5)
+    sim.misbehave("b", grayhole, at_s=2.0)
+    sim.misbehave("b", Insider.blackhole(), at_s=4.0)
+    sim.run(until_s=1.0)
+    assert sim.insider("b") is None
+    sim.run(until_s=3.0)
+    assert sim.insider("b") == grayhole
+    sim.run(until_s=5.0)
+    assert sim.insider("b") == Insider.blackhole()
+    assert sim.insider("a") is None
+    with pytest.raises(KeyError):
+        sim.insider("nobody")

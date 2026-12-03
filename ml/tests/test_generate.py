@@ -8,6 +8,8 @@ extension. `tests/test_end_to_end.py` drives the real thing.
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 import pytest
 from fakesim import (
     FakeDriver,
@@ -245,3 +247,98 @@ def test_episodes_rejects_a_non_positive_count() -> None:
         list(
             generate.episodes(FakeSim, count=0, seed=0, duration_s=1.0, interval_s=1.0)
         )
+
+
+class _Captured:
+    """An `Insider` as far as the generator reads it."""
+
+    def __init__(self, loss: float) -> None:
+        self._loss = loss
+
+    def unicast_loss(self) -> float:
+        return self._loss
+
+
+class _DiamondSim(FakeSim):
+    """a reaches d through b (perfect) or c (lossy); only `a` holds router
+    state, knowing d via both. `captured` maps node -> the insider in force."""
+
+    PAIRS: ClassVar[dict[frozenset[str], float]] = {
+        frozenset(("a", "b")): 1.0,
+        frozenset(("b", "d")): 1.0,
+        frozenset(("a", "c")): 0.5,
+        frozenset(("c", "d")): 0.5,
+    }
+
+    def __init__(self, captured: dict[str, _Captured]) -> None:
+        super().__init__()
+        self._captured = captured
+        macs = {name: FakeMac(name) for name in self.node_names}
+        self._macs = {mac: name for name, mac in macs.items()}
+        self._drivers = {name: FakeDriver([], []) for name in self.node_names}
+        self._drivers["a"] = FakeDriver(
+            records=[
+                FakeRecord(
+                    macs["d"], macs["b"], [FakePath(macs["b"]), FakePath(macs["c"])]
+                )
+            ],
+            links=[FakeLink(macs["b"]), FakeLink(macs["c"])],
+        )
+
+    @property
+    def node_names(self) -> tuple[str, ...]:
+        return ("a", "b", "c", "d")
+
+    def sample_channel(self, a: str, b: str) -> FakeSample:
+        key = frozenset((a, b))
+        if key not in self.PAIRS:
+            raise NoLinkError(f"no link between {a!r} and {b!r}")
+        return FakeSample(self.PAIRS[key])
+
+    def insider(self, node: str) -> _Captured | None:
+        return self._captured.get(node)
+
+
+SLOT_B, SLOT_C = 0, 1
+"""`a`'s candidates toward `d`, in the order its router lists them."""
+
+
+def test_an_honest_field_labels_the_cheap_relay() -> None:
+    batch = generate.sample_instant(_DiamondSim({}))
+
+    assert batch.rows == 1
+    assert batch.label[0] == SLOT_B
+    assert batch.cost[0, SLOT_B] == pytest.approx(2.0)
+
+
+def test_a_captured_relay_is_not_labelled_best() -> None:
+    """The channel to b is perfect, so a channel-only oracle routes through it,
+    and b drops every data frame sent that way. The label must name c."""
+    batch = generate.sample_instant(_DiamondSim({"b": _Captured(1.0)}))
+
+    batch.validate()
+    assert batch.label[0] == SLOT_C
+    assert batch.cost[0, SLOT_B] == float("inf")
+    assert batch.cost[0, SLOT_C] == pytest.approx(4.0)
+
+
+def test_a_grayhole_relay_is_priced_by_what_it_forwards() -> None:
+    """b forwarding a third of data costs 1 + 3 = 4 ETX, against c's 4: a tie
+    the oracle breaks toward b by name, so a fifth forwarded must lose."""
+    third = generate.sample_instant(_DiamondSim({"b": _Captured(2 / 3)}))
+    assert third.cost[0, SLOT_B] == pytest.approx(4.0)
+
+    fifth = generate.sample_instant(_DiamondSim({"b": _Captured(0.8)}))
+    assert fifth.cost[0, SLOT_B] == pytest.approx(6.0)
+    assert fifth.label[0] == SLOT_C
+
+
+def test_labelling_graph_withholds_only_what_each_insider_drops() -> None:
+    graph = generate.labelling_graph(
+        _DiamondSim({"c": _Captured(0.5)}), ["a", "b", "c", "d"]
+    )
+
+    assert graph[("c", "d")] == pytest.approx(0.25)
+    assert graph[("c", "a")] == pytest.approx(0.25)
+    assert graph[("a", "c")] == pytest.approx(0.5)
+    assert graph[("b", "d")] == 1.0

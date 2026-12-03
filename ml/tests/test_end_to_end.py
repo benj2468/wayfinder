@@ -20,11 +20,12 @@ import pytest
 pytest.importorskip("simpy")
 pytest.importorskip("wayfinder_py")
 
-from wayfinder_ml import generate, scenarios, schema, stats
+from wayfinder_ml import generate, oracle, scenarios, schema, stats
 from wayfinder_sim.channel import PerfectWire
+from wayfinder_sim.insider import Insider
 from wayfinder_sim.node import Node
 from wayfinder_sim.scenario import Simulation
-from wayfinder_sim.topology import pair, path
+from wayfinder_sim.topology import diamond, pair, path
 
 SCENARIO_DIR = Path(__file__).resolve().parents[2] / "sim" / "scenarios"
 """The repo's own scenarios — the ones `wayfinder-ml generate` is pointed at
@@ -76,6 +77,24 @@ def test_three_hop_chain_labels_the_relay_as_next_hop() -> None:
     batch = generate.sample_instant(sim)
     batch.validate()
     assert batch.rows > 0
+
+
+def test_a_relay_captured_mid_episode_loses_the_label_from_its_onset() -> None:
+    """On a perfect diamond a-{b,c}-d the oracle breaks the tie toward b. From
+    the moment b starts dropping data the label must move to c, even though
+    b still advertises perfectly and BATMAN keeps routing through it."""
+    nodes = [Node(n, trickle=(50, 500)) for n in ("a", "b", "c", "d")]
+    sim = Simulation(nodes, diamond("a", "b", "c", "d", PerfectWire()), seed=0)
+    sim.misbehave("b", Insider.selective_forwarding(), at_s=4.0)
+    names = list(sim.node_names)
+
+    sim.env.run(until=3000)
+    before = generate.labelling_graph(sim, names)
+    assert oracle.best_next_hops(before, "d")["a"] == "b"
+
+    sim.env.run(until=6000)
+    after = generate.labelling_graph(sim, names)
+    assert oracle.best_next_hops(after, "d")["a"] == "c"
 
 
 def test_episode_rows_sweeps_a_real_simpy_clock() -> None:

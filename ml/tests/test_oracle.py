@@ -91,3 +91,49 @@ def test_path_costs_are_reported() -> None:
     assert costs["c"] == pytest.approx(0.0)
     assert costs["b"] == pytest.approx(2.0)
     assert costs["a"] == pytest.approx(4.0)
+
+
+def test_a_relay_that_withholds_data_is_priced_by_what_it_forwards() -> None:
+    """A captured relay keeps its channel: only what leaves it is lost. Its
+    outgoing edges carry its loss, its incoming edges and everyone else's are
+    untouched."""
+    graph = {("a", "b"): 1.0, ("b", "a"): 1.0, ("b", "d"): 0.8, ("c", "d"): 0.5}
+
+    discounted = oracle.withhold(graph, {"b": 0.5})
+
+    assert discounted == {
+        ("a", "b"): 1.0,
+        ("b", "a"): pytest.approx(0.5),
+        ("b", "d"): pytest.approx(0.4),
+        ("c", "d"): 0.5,
+    }
+    assert graph[("b", "d")] == 0.8, "the input graph is not modified"
+
+
+def test_the_only_cheap_relay_captured_moves_the_label_to_the_honest_one() -> None:
+    """a reaches d through b (perfect) or c (lossy). On the channel alone b
+    wins; once b drops every data frame, c is the only route that delivers."""
+    graph = {
+        ("a", "b"): 1.0,
+        ("b", "d"): 1.0,
+        ("a", "c"): 0.5,
+        ("c", "d"): 0.5,
+    }
+    assert oracle.best_next_hops(graph, dest="d")["a"] == "b"
+
+    captured = oracle.withhold(graph, {"b": 1.0})
+
+    assert oracle.best_next_hops(captured, dest="d")["a"] == "c"
+    assert oracle.costs_to(captured, dest="d")["a"] == pytest.approx(4.0)
+
+
+def test_withholding_nothing_leaves_the_graph_as_it_was() -> None:
+    graph = {("a", "b"): 0.7, ("b", "a"): 0.7}
+    assert oracle.withhold(graph, {}) == graph
+    assert oracle.withhold(graph, {"a": 0.0}) == graph
+
+
+@pytest.mark.parametrize("loss", [-0.1, 1.1, math.nan])
+def test_a_loss_outside_zero_to_one_is_refused(loss: float) -> None:
+    with pytest.raises(ValueError):
+        oracle.withhold({("a", "b"): 1.0}, {"a": loss})
