@@ -181,3 +181,21 @@ def test_random_field_has_an_attacked_twin_of_each_episode() -> None:
     )
     episode.batch.validate()
     assert episode.batch.rows > 0
+
+
+def test_random_field_has_a_central_attack_twin_of_each_episode() -> None:
+    """`random_field.py:build_central_attack_simulation` is the same field with
+    the busiest relay captured, so it pairs with the clean and uniformly
+    attacked datasets episode for episode."""
+    clean = scenarios.load(str(SCENARIO_DIR / "random_field.py"))
+    central = scenarios.load(
+        str(SCENARIO_DIR / "random_field.py") + ":build_central_attack_simulation"
+    )
+    for seed in range(3):
+        assert central.build(seed).node_names == clean.build(seed).node_names
+
+    (episode,) = generate.episodes(
+        central.build, count=1, seed=0, duration_s=30.0, interval_s=5.0
+    )
+    episode.batch.validate()
+    assert episode.batch.rows > 0

@@ -10,9 +10,16 @@ import pytest
 
 pytest.importorskip("simpy")
 
+from wayfinder_sim.channel import FreeSpacePathLoss
 from wayfinder_sim.insider import Insider
-from wayfinder_sim.mobility import Static, Waypoints
-from wayfinder_sim.randomise import AttackRanges, FieldRanges, draw_field
+from wayfinder_sim.mobility import Static, Vec3, Waypoints
+from wayfinder_sim.randomise import (
+    CONNECTED_DELIVERY,
+    AttackRanges,
+    FieldRanges,
+    draw_field,
+    relay_load,
+)
 
 SEEDS = range(20)
 
@@ -206,3 +213,90 @@ def test_a_drawn_attack_is_applied_to_the_simulation():
     assert sim.insider_drops(bad.node) > 0
     honest = next(n for n in d.names if n != bad.node)
     assert sim.insider_drops(honest) == 0
+
+
+# --- Where the attacker sits: uniform capture vs the busiest relay ----------
+
+
+def _delivery(a: Vec3, b: Vec3, radio: FreeSpacePathLoss) -> float:
+    rssi = radio.tx_power_dbm + radio.rx_gain_dbi - radio.path_loss_db(a.distance_to(b))
+    return radio.delivery_probability(rssi)
+
+
+def _edge_of_range(radio: FreeSpacePathLoss) -> float:
+    """The longest whole-metre distance a link still counts as connected."""
+    d = 1.0
+    while _delivery(Vec3(0, 0, 2), Vec3(d + 1.0, 0, 2), radio) >= CONNECTED_DELIVERY:
+        d += 1.0
+    return d
+
+
+def test_relay_load_puts_a_chain_on_its_middle_radio():
+    radio = FreeSpacePathLoss(tx_power_dbm=0.0)
+    step = _edge_of_range(radio) * 0.9
+    points = [Vec3(0, 0, 2), Vec3(step, 0, 2), Vec3(2 * step, 0, 2)]
+    assert _delivery(points[0], points[2], radio) < CONNECTED_DELIVERY
+    # The ends cannot hear each other, so every path between them crosses n1.
+    load = relay_load(points, radio)
+    assert load[1] > 0.0
+    assert load[0] == load[2] == 0.0
+
+
+def test_relay_load_prefers_two_strong_hops_over_one_marginal_link():
+    """BATMAN multiplies link qualities and docks a little per hop, so two
+    near-perfect hops beat one link at the waterfall's midpoint, and the
+    radio between them carries that traffic."""
+    radio = FreeSpacePathLoss(tx_power_dbm=10.0)
+    far = _edge_of_range(radio)
+    points = [Vec3(0, 0, 2), Vec3(far / 2, 0, 2), Vec3(far, 0, 2)]
+    assert _delivery(points[0], points[2], radio) >= CONNECTED_DELIVERY
+    assert relay_load(points, radio)[1] > 0.0
+
+
+def test_uniform_is_the_default_placement():
+    assert AttackRanges().placement == "uniform"
+
+
+def test_an_unknown_placement_is_refused():
+    with pytest.raises(ValueError, match="placement"):
+        AttackRanges(placement="edge")
+
+
+def test_central_placement_captures_the_busiest_relays():
+    for seed in SEEDS:
+        d = draw_field(seed, attack=AttackRanges(insiders=(1, 2), placement="central"))
+        load = relay_load([m.position(0.0) for m in d.mobilities], d.radio)
+        captured = {d.names.index(i.node) for i in d.insiders}
+        spared = set(range(d.node_count)) - captured
+        assert min(load[i] for i in captured) >= max(load[i] for i in spared)
+
+
+def test_central_placement_moves_the_insiders_and_nothing_else():
+    """Paired comparison: for one seed, a central attack draws the same
+    count, behaviours and parameters as the uniform one, on other radios."""
+    for seed in SEEDS:
+        uniform = draw_field(seed, attack=AttackRanges(insiders=(1, 3)))
+        central = draw_field(
+            seed, attack=AttackRanges(insiders=(1, 3), placement="central")
+        )
+        assert dataclasses.replace(central, insiders=()) == draw_field(seed)
+
+        def strip(d):
+            return [(i.behaviour, i.insider, i.at_s) for i in d.insiders]
+
+        assert strip(central) == strip(uniform)
+
+
+def test_central_insiders_carry_more_relay_load_than_uniform_ones():
+    """The point of the option: a captured radio drawn uniformly is often a
+    leaf that carries nothing; a central one is not."""
+
+    def mean_load(placement):
+        total = 0.0
+        for seed in SEEDS:
+            d = draw_field(seed, attack=AttackRanges(placement=placement))
+            load = relay_load([m.position(0.0) for m in d.mobilities], d.radio)
+            total += load[d.names.index(d.insiders[0].node)]
+        return total / len(SEEDS)
+
+    assert mean_load("central") > mean_load("uniform")
