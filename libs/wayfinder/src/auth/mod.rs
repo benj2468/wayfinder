@@ -288,6 +288,25 @@ fn cert_request_backoff(attempts: u8) -> Duration {
     CERT_REQUEST_RETRY.saturating_mul(1u32.checked_shl(doublings).unwrap_or(u32::MAX))
 }
 
+/// When an in-flight fetch is abandoned if nothing prompts it again: the
+/// instant its last allowed retry would have fallen due, had every remaining
+/// one been taken the moment it was allowed.
+///
+/// A retry is only ever prompted by another `NeedCert` for the same
+/// originator. An originator named once and never again (an outsider holding
+/// no key can name a fresh one in every unsigned OGM, #197) therefore never
+/// spends its budget, and before this deadline its entry pinned a slot until
+/// the node restarted. One named once is abandoned 155 s after its request:
+/// as long as a fetch prompted on every frame keeps its slot, so naming an
+/// originator once never buys more requests than naming it repeatedly.
+///
+/// Derived from `next_attempt` rather than stored, so the table does not grow.
+fn cert_fetch_abandon_at(attempts: u8, next_attempt: Duration) -> Duration {
+    ((attempts + 1)..MAX_CERT_REQUEST_ATTEMPTS)
+        .map(cert_request_backoff)
+        .fold(next_attempt, Duration::saturating_add)
+}
+
 /// Domain-separation prefix for a `CertReq`'s self-authenticating signature,
 /// over `orig ‖ requester_mac` — distinct from [`SIG_DOMAIN`] (the OGM
 /// signature) so the two can never be confused with one another.
@@ -1094,7 +1113,8 @@ impl<
 
     /// Reclaim the bounded tables whose entries age out on **elapsed** time:
     /// parked pending replies past their TTL, and in-flight cert requests
-    /// whose retry budget is exhausted.
+    /// whose retry budget is exhausted or that nothing prompted again by
+    /// [`cert_fetch_abandon_at`] (#197).
     ///
     /// Runs unconditionally, with no reference to the wall clock. That is the
     /// whole point (design 20 §2.2, Bug B): while this sat behind
@@ -1111,8 +1131,10 @@ impl<
         let now = self.now;
         self.pending_replies
             .retain(|p| now.saturating_sub(p.parked) < PENDING_REPLY_TTL);
-        self.in_flight
-            .retain(|r| r.attempts < MAX_CERT_REQUEST_ATTEMPTS);
+        self.in_flight.retain(|r| {
+            r.attempts < MAX_CERT_REQUEST_ATTEMPTS
+                && now <= cert_fetch_abandon_at(r.attempts, r.next_attempt)
+        });
         // And the outstanding renewal slot, on the same terms: it ages on
         // elapsed time and nothing else, so a board with no wall clock reclaims
         // it exactly as a host does.

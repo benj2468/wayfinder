@@ -607,11 +607,11 @@ mod tests {
             // in the *same* window the budget ran out, before any clock
             // advance has had a chance to reclaim the slot (see
             // `in_flight_table_reclaims_exhausted_entries` for that case).
+            // Each retry is taken exactly when it falls due, so the last one
+            // lands inside the fetch's lifetime.
             if round + 1 < MAX_CERT_REQUEST_ATTEMPTS {
-                b.set_time(
-                    b.now + LONGEST_BACKOFF,
-                    Clocked::At(b.now_unix() + LONGEST_BACKOFF.as_secs()),
-                );
+                let due = cert_request_backoff(round + 1);
+                b.set_time(b.now + due, Clocked::At(b.now_unix() + due.as_secs()));
             }
         }
         assert!(
@@ -638,13 +638,6 @@ mod tests {
             "a different originator must not be suppressed by the first's backoff"
         );
     }
-
-    /// The longest wait between two attempts at one fetch: the gap before
-    /// the last attempt, once the backoff has doubled after every earlier one.
-    /// A test that advances by this between rounds is due a retry whatever
-    /// the schedule in between.
-    const LONGEST_BACKOFF: Duration =
-        Duration::from_secs(CERT_REQUEST_RETRY.as_secs() << (MAX_CERT_REQUEST_ATTEMPTS - 2));
 
     /// Drive `b` one second at a time from its current clock for `secs`
     /// seconds, offering a `NeedCert` for `orig` every second with the
@@ -756,6 +749,22 @@ mod tests {
     /// It gives it back after the time a whole fetch would have taken, and not
     /// sooner, so naming an originator once never buys more than naming it on
     /// every frame does.
+    /// The deadline for a fetch named once is one whole fetch after its
+    /// request, and does not move as retries are taken on time.
+    #[test]
+    fn a_fetch_is_abandoned_one_whole_fetch_after_it_starts() {
+        let start = Duration::from_secs(1000);
+        let mut next = start;
+        for attempts in 1..MAX_CERT_REQUEST_ATTEMPTS {
+            next += cert_request_backoff(attempts);
+            assert_eq!(
+                cert_fetch_abandon_at(attempts, next),
+                start + whole_fetch(),
+                "after attempt {attempts}"
+            );
+        }
+    }
+
     #[test]
     fn a_fetch_never_prompted_again_frees_its_slot() {
         let authority = Authority::from_seed(&[1; 32], 0xABCD);
@@ -1053,11 +1062,12 @@ mod tests {
                         .is_some()
                 );
             }
+            // Each retry exactly when it falls due, so the last attempt lands
+            // inside the fetch's lifetime and the entries reach exhaustion
+            // rather than ageing out first.
             if round + 1 < MAX_CERT_REQUEST_ATTEMPTS {
-                b.set_time(
-                    b.now + LONGEST_BACKOFF,
-                    Clocked::At(b.now_unix() + LONGEST_BACKOFF.as_secs()),
-                );
+                let due = cert_request_backoff(round + 1);
+                b.set_time(b.now + due, Clocked::At(b.now_unix() + due.as_secs()));
             }
         }
         // The table is now full of exhausted entries: a new originator is
@@ -1113,7 +1123,7 @@ mod tests {
                 );
             }
             if round + 1 < MAX_CERT_REQUEST_ATTEMPTS {
-                mono += LONGEST_BACKOFF;
+                mono += cert_request_backoff(round + 1);
                 b.set_time(mono, Clocked::Unknown);
             }
         }
