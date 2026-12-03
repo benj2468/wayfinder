@@ -39,19 +39,30 @@ struct MemSlot {
     /// Fail the next write after writing this many of its bytes.
     fail_next_write_after: Option<usize>,
     fail_next_read: bool,
+    /// Fail the next erase without erasing anything.
+    fail_next_erase: bool,
+    /// Fail the next arm without arming.
+    fail_next_arm: bool,
     armed: bool,
     state: RunningState,
 }
 
 impl MemSlot {
     fn new() -> Self {
+        Self::with_capacity(CAPACITY)
+    }
+
+    /// A slot of `capacity` bytes, which need not be a whole number of pages.
+    fn with_capacity(capacity: u32) -> Self {
         Self {
             // Not erased: whatever an earlier image left behind.
-            data: vec![0x5A; CAPACITY as usize],
+            data: vec![0x5A; capacity as usize],
             erase_size: PAGE,
-            erases: vec![0; (CAPACITY / PAGE) as usize],
+            erases: vec![0; capacity.div_ceil(PAGE) as usize],
             fail_next_write_after: None,
             fail_next_read: false,
+            fail_next_erase: false,
+            fail_next_arm: false,
             armed: false,
             state: RunningState::Probation,
         }
@@ -75,6 +86,9 @@ impl FirmwareSlot for MemSlot {
 
     fn erase(&mut self, offset: u32, len: u32) -> Result<(), SlotError> {
         assert_eq!(offset % self.erase_size, 0, "erase must start on a page");
+        if std::mem::take(&mut self.fail_next_erase) {
+            return Err(SlotError::Injected);
+        }
         let end = offset.checked_add(len).ok_or(SlotError::OutOfRange)?;
         if end > self.capacity() {
             return Err(SlotError::OutOfRange);
@@ -123,6 +137,9 @@ impl FirmwareSlot for MemSlot {
     }
 
     fn arm(&mut self) -> Result<(), SlotError> {
+        if std::mem::take(&mut self.fail_next_arm) {
+            return Err(SlotError::Injected);
+        }
         self.armed = true;
         Ok(())
     }
@@ -556,6 +573,58 @@ fn a_failed_write_resumes_from_the_start_of_its_page() {
     assert!(u.is_armed());
 }
 
+/// An erase that fails leaves the staged bytes as they were: the session
+/// survives, nothing already staged is lost or erased again, and the transfer
+/// resumes to a matching digest.
+#[test]
+fn a_failed_erase_keeps_the_session_and_resumes() {
+    let img = image(4 * PAGE as usize);
+    let m = manifest_for(&img);
+    let mut u = updater();
+    u.begin(&m).unwrap();
+    u.write_chunk(0, &img[..PAGE as usize]).unwrap();
+
+    u.slot_mut().fail_next_erase = true;
+    let next = PAGE as usize..PAGE as usize + 10;
+    assert_eq!(
+        u.write_chunk(PAGE, &img[next.clone()]),
+        Err(UpdateError::Slot(SlotError::Injected))
+    );
+    assert_eq!(u.staged().unwrap().1, PAGE, "staged length unchanged");
+    assert_eq!(&u.slot().data[..PAGE as usize], &img[..PAGE as usize]);
+    assert_eq!(u.begin(&m).unwrap(), PAGE);
+
+    stage(&mut u, &img, 50);
+    assert!(
+        u.slot().erases.iter().all(|&n| n <= 1),
+        "{:?}",
+        u.slot().erases
+    );
+    u.finish().unwrap();
+    assert!(u.is_armed());
+}
+
+/// A slot whose capacity is not a whole number of pages ends in a short page.
+/// An image reaching into it gets that short erase, and nothing past the
+/// slot.
+#[test]
+fn an_image_reaching_a_short_last_page_stages_and_arms() {
+    let capacity = 4 * PAGE + PAGE / 2;
+    let img = image(capacity as usize - 5);
+    let mut u = Updater::new(
+        MemSlot::with_capacity(capacity),
+        signer().ed_pubkey(),
+        RUNNING,
+    );
+    u.begin(&manifest_for(&img)).unwrap();
+    stage(&mut u, &img, 45);
+    assert_eq!(u.slot().erases, vec![1; 5]);
+
+    u.finish().unwrap();
+    assert!(u.is_armed());
+    assert_eq!(&u.slot().data[..img.len()], &img[..]);
+}
+
 // --- FinishFirmwareUpdate -------------------------------------------------
 
 #[test]
@@ -621,6 +690,26 @@ fn a_read_failure_at_finish_keeps_the_session() {
     assert_eq!(u.staged().unwrap().1, 300);
     u.finish().unwrap();
     assert!(u.is_armed());
+}
+
+/// A bootloader that fails to arm is the slot's fault: the session stays
+/// open, nothing is reported armed, and `Finish` again arms.
+#[test]
+fn a_failed_arm_keeps_the_session() {
+    let img = image(300);
+    let mut u = updater();
+    u.begin(&manifest_for(&img)).unwrap();
+    stage(&mut u, &img, 64);
+
+    u.slot_mut().fail_next_arm = true;
+    assert_eq!(u.finish(), Err(UpdateError::Slot(SlotError::Injected)));
+    assert!(!u.is_armed());
+    assert!(!u.slot().armed);
+    assert_eq!(u.staged().unwrap().1, 300);
+
+    u.finish().unwrap();
+    assert!(u.is_armed());
+    assert!(u.slot().armed);
 }
 
 /// Once armed, the node is about to reset into the staged image. Writing over
