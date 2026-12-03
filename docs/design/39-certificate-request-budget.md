@@ -2,11 +2,15 @@
 
 **Status:** Proposed. Closes the `GAP` in design 09 §8.13 ("Residual: fresh
 originators", #197). It can be built from this doc once Ben settles §9.
+**Depends on #215** (abandon a fetch nothing prompts again): without it, an
+in-flight entry an attacker opens is never reclaimed, and §5.2, §5.3 and the
+board case in §4.1 do not hold. The implementation PR is cut from a `main`
+that has #215.
 
 **Scope:** `libs/wayfinder/src/auth/` only (`OgmAuth`): a token bucket in
 front of `build_cert_request` (`distribution.rs`), a full-certificate
 announcement schedule in `augment_ogm_lazy` (`ogm.rs`), and one rate metric.
-`sim/scenarios/red_team.py`'s verdict and `BASELINE` flip with it. **Not
+`sim/scenarios/red_team.py`'s verdict and `BASELINE` flip with it. It grows the board router by about 56 B (§4.1, "State"). **Not
 touched:** any wire format (both TVLV records already exist and every receiver
 accepts either), the BATMAN engine, `CentralRouter`'s capacity profiles (no new
 const generic), the `CertReq`/`CertReply` responder side, and design 27.
@@ -33,8 +37,9 @@ because the table size sets it, not the frame rate. Delivery falls to 73% at
 1500 m, where capture alone keeps it at 97%: the members' own requests collide
 with their data. A full table also refuses a genuine newcomer's fetch.
 
-#215 (open) stops an abandoned slot from pinning the table forever. It does
-not change the cost above.
+#215 (open, a prerequisite of this design) stops an abandoned slot from
+pinning the table forever: an entry nothing prompts again is freed 155 s after
+its request. It does not change the cost above.
 
 ## 2. Threat model
 
@@ -46,7 +51,7 @@ not change the cost above.
   beyond what the single-originator case (#194, `HELD`) already allows; or a
   lasting denial of certificate learning once it stops.
 - **What it keeps, and design 09 §8.13 already counts:** airtime it spends
-  itself (jamming), and a *delay* to fetches while it transmits (§5.3).
+  itself (jamming), and a *delay* to fetches while it transmits (§5.4).
 
 ## 3. Goals and non-goals
 
@@ -58,8 +63,8 @@ not change the cost above.
 2. A joining node, and a node that renews its certificate, is learned by its
    neighbours without a fetch in the common case, so a tight budget costs
    honest nodes little.
-3. Neither change grows `CentralRouter` on the board profile beyond a few
-   bytes, and neither adds a const generic.
+3. Neither change adds a const generic, and together they grow `CentralRouter`
+   on the board profile by about 56 B (§4.1), recorded in the size pin.
 
 **Non-goals.**
 
@@ -87,8 +92,8 @@ const CERT_REQ_BURST: u8 = 2;
 const CERT_REQ_REFILL: Duration = Duration::from_secs(30);
 
 struct CertReqBudget {
-    tokens: u8,          // 0..=CERT_REQ_BURST, starts full
-    last_refill: Duration, // on OgmAuth::now (monotonic)
+    tokens: u8,       // 0..=CERT_REQ_BURST, starts full
+    last_refill: u32, // whole seconds of OgmAuth::now (monotonic)
 }
 ```
 
@@ -105,7 +110,8 @@ The order of checks, top to bottom, is:
 4. **No token:** return `None` and count a denial (§7). **Change nothing
    else.** An existing fetch keeps its `attempts` and `next_attempt`, so a
    denied retry is not a spent retry. A new `orig` gets **no** in-flight
-   entry, so the attacker's names do not fill the table either.
+   entry, so a *denied* name takes no slot. An *admitted* one does, and what
+   that costs depends on the table's size (see "The table" below).
 5. Take the token, then do what the function does today: push the new entry,
    or bump `attempts`/`next_attempt`, and write the body.
 
@@ -121,11 +127,39 @@ So an attacker naming fresh originators now buys **no more** than one naming a
 single originator, and that case is `HELD` (51 member frames against 45 at
 worst). That is Goal 1.
 
-The constants are the same on both profiles. They are rates, not table sizes,
-so they cost the board nothing extra (the struct is 1 + 16 bytes, or 1 + 4 if
-`last_refill` is stored as seconds; the implementer picks, see §10). The one
-`build_cert_request` call in `renewal.rs`'s tests sends a single request,
-which is inside the burst.
+The constants are the same on both profiles. They are rates, not table sizes
+(§8.3). The one `build_cert_request` call in `renewal.rs`'s tests sends a
+single request, which is inside the burst.
+
+**The table.** Each admitted name holds an in-flight slot until #215 frees it,
+155 s after its request, and a 20 Hz attacker wins every token as it returns.
+How many slots that holds at once decides who the table serves:
+
+| Profile | `in_flight_cert_requests` | Attacker's entries at once | Honest fetches during the attack |
+|---|---|---|---|
+| Host | 16 | ≤ 2 + 2/min × 155 s ≈ 7 | Admitted when they win a token; the table has room |
+| nRF52840, ESP32 | 4 | 4 within the first minute (burst 2, then 2 a minute) | None: the table stays full |
+| STM32F411, WL55 | 2 | 2, at once (the burst) | None: the table stays full |
+
+So on a board the bucket is not what limits the attacker: the table is, and
+step 2 refuses every honest fetch for as long as the attack lasts. When a slot
+frees, step 2 has refused every call meanwhile without spending a token, so the
+bucket is full and the attacker's next frame takes the slot again. **On a board
+under this attack, the fetch path is closed and Part B is the only way a
+certificate is learned.** That is no worse than `main` with #215, where the
+table is also full for the whole attack; what changes is that the member's
+airtime is bounded. Once the attack stops, every attacker entry is freed within
+155 s and the fetch path reopens (test 4b).
+
+**State and size.** The bucket is stored as `tokens: u8` and `last_refill:
+u32` whole seconds of the monotonic clock: a 30 s refill needs no finer
+resolution, and a `u32` of seconds lasts 136 years of uptime. Part B's two
+`u8` counters (§4.2) sit beside `tokens`, so the bucket and counters together
+take 8 B. The denial metric (§7) is a `RateEstimator`, 48 B on the host. The
+board router grows by about 56 B, so `embedded_router_size_is_pinned`
+(`capacity_tests.rs`) moves: the implementation PR raises its bound by the
+measured growth and adds the line to the pin's comment, as every earlier
+growth did. A `Duration` for `last_refill` would cost 8 B more for nothing.
 
 **Clock.** The bucket runs on `OgmAuth::now`, the monotonic clock, like the
 backoff. A node with no wall clock refills exactly as a host does (design 20
@@ -139,7 +173,7 @@ full 156-byte certificate) instead of `TvlvType::CertFp` on:
 - **the first `CERT_ANNOUNCE_COUNT` = 3 OGMs after the certificate in force
   changes:** when `OgmAuth` is built (boot, or a `SetAuth`), and when a renewal
   installs a new certificate (`renewal.rs`, where `self.cert = installed`);
-- **every `CERT_BEACON_EVERY` = 16th OGM after that.**
+- **every `CERT_BEACON_EVERY` = 8th OGM after that** (§9, decision 3).
 
 The signed message is unchanged: it always covers the full certificate bytes,
 whichever record carries it (`augment_ogm_with_cert_record`). The receiver
@@ -149,24 +183,47 @@ and a verified full-certificate OGM is cached through `cache_neighbor` like a
 running this talks to one that does not.
 
 State: two `u8` counters on `OgmAuth` (`announce_remaining`,
-`ogms_since_beacon`). Three is a count of Trickle emissions, so a lost OGM on
-LoRa does not lose the announcement. The full-certificate OGM is the shape a
+`ogms_since_beacon`). Both count emissions that actually went out (§10).
+
+The three announcements are not independent tries. A node boots or renews at
+`i_min`, 1 s by default, so its first three OGMs fall within about 7 s
+(Trickle intervals of 1, 2 and 4 s). A burst of loss or an attacker holding
+the air in that window takes all three. A neighbour that misses them falls
+back to the beacon, one beacon period per attempt (§5.3), or to a fetch inside
+the budget. The full-certificate OGM is the shape a
 non-lazy mesh sends on every emission today, so it already fits every link's
 MTU and the board's `tx_buf`. The tests in §6 pin that.
 
-**Why this makes Part A cheap.** A newcomer's first three OGMs carry its
-certificate, so its neighbours learn it without asking. The newcomer, which
-holds nobody's certificate, also learns theirs from *their* next beacon, or by
-fetching. Every `CertReq` it sends also hands its own certificate to the
-member it asks, since `verify_cert_request` caches the requester. A renewed
-node is learned from its announcement in the same way. The fetch is then
-needed only by a node that missed all three announcements, for example one
-that moved into range later. The beacon bounds even that case to 16 OGM
-intervals while an attacker holds the bucket empty.
+**What this buys, and what it does not.** A newcomer's or a renewed node's
+first three OGMs carry its certificate, so its neighbours learn it without
+asking. Every `CertReq` a node sends also hands its own certificate to the
+member it asks, since `verify_cert_request` caches the requester. The other
+direction is slower: a node that holds nobody's certificate (a newcomer, or
+the far more common case, a node that **rebooted** into a running mesh) learns
+the mesh's certificates from their beacons or by fetching within the budget.
+§5.3 gives that cost in seconds, with and without an attacker. It is the
+price this design charges honest nodes, and §9's decisions 2 and 3 are the
+choice of how much.
 
-**Cost.** On LoRa the beacon adds 148 bytes to one OGM in 16, about 9 bytes
+**Cost.** On LoRa the beacon adds 148 bytes to one OGM in 8, about 18.5 bytes
 per OGM on average, against the 148 bytes per OGM that lazy distribution
-saves. The three-OGM announcement is a one-off per boot or renewal.
+saves (it keeps 87% of the saving). The three-OGM announcement is a one-off
+per boot or renewal.
+
+**Rejected: re-arm a member's announcement when it first caches a certificate
+it did not hold.** The trigger needs a verified certificate, so an outsider
+cannot pull it, and for a *new* node it would cut the time to learn the mesh
+to a few OGMs. It does not fire for the common case, a reboot: the rebooted
+node keeps its certificate, and its neighbours still hold it in their
+neighbour cache (`cache_neighbor` in `pairwise.rs` keeps an entry until it
+expires or is evicted), so nobody caches anything new except the rebooted
+node, and its re-arming its own announcement teaches it nothing. Where the
+trigger does fire, it also fires on cache churn: a board whose neighbour cache
+is smaller than the mesh re-learns an evicted member on every one of its
+beacons, and each re-learn would re-arm an announcement. Bounding that needs a
+per-period limit, at which point it is an early beacon at most once per
+period. A shorter beacon period buys the same for the reboot case too, with no
+new trigger, so decision 3 is where this cost is set.
 
 ## 5. Correctness and edge cases
 
@@ -182,31 +239,68 @@ fingerprint goes through the same bucket, so it gains nothing.
 
 A denied retry keeps its place (step 4). Its originator's next `NeedCert`,
 which a live OGM stream raises every emission, tries again once a token
-returns. A denied new originator simply has no entry yet. #215 (open) abandons
-an entry at `next_attempt` plus the backoffs it has left, and a denied retry
-does not move `next_attempt`, so a fetch starved long enough is abandoned on
+returns. A denied new originator simply has no entry yet. #215 abandons an
+entry at `next_attempt` plus the backoffs it has left, and a denied retry does
+not move `next_attempt`, so a fetch starved long enough is abandoned on
 schedule. That is safe: its originator's next `NeedCert` opens a fresh fetch,
 which needs a token like any other. A starved fetch therefore loses its place,
-but not its originator. Test 2 pins the "not spent" half on its own, and if
-#215 lands first, one more test pins the re-admission.
+but not its originator. Test 2 pins the "not spent" half and test 2b the
+re-admission.
 
-### 5.3 What the attacker still gets
+### 5.3 What honest nodes pay: a node rejoining a mesh of 30
+
+The common case is one node rebooting into a running mesh of N = 30. Its
+neighbours still hold its certificate, so the mesh learns it at once. It must
+learn 29 certificates, all arriving as fingerprints, and until it holds an
+originator's certificate it cannot verify that originator's OGMs, so it has
+**no route to it**. Today it fetches all 29 at once, limited only by the
+in-flight table (seconds). Under this design:
+
+- **By fetch alone,** the budget gives `2 + t / 30 s` certificates by time
+  `t`: about 14 minutes for 29.
+- **By beacon alone,** each member's beacon reaches it once per beacon period
+  `P = CERT_BEACON_EVERY × i_max` (assuming the mesh stays at `i_max`; a
+  Trickle reset only shortens it). The last of 29 arrives after about one
+  period. Beacons are flooded, so this covers members beyond one hop.
+- **Both together,** with no attacker: the time `t` at which the beacons not
+  yet heard, `29 (1 − t/P)`, equal the fetches the budget has paid for,
+  `2 + t/30`.
+
+| Rejoin, N = 30 | Beacon every 8th (recommended) | Every 16th | No beacon |
+|---|---|---|---|
+| Default Trickle (`i_max` 32 s), no attacker | P = 4.3 min; all learned ≈ 3 min | P = 8.5 min; ≈ 5 min | ≈ 14 min (fetch only) |
+| LoRa schedule (`i_max` 60 s), no attacker | P = 8 min; ≈ 5 min | P = 16 min; ≈ 7 min | ≈ 14 min |
+| Default Trickle, attacker holding the budget | ≈ 0.9 P = 3.7 min per originator; ≈ 5 P = 21 min for all 29 | ≈ 7.5 min; ≈ 43 min | Never, until the attack ends |
+| LoRa schedule, attacker holding the budget | ≈ 7 min per originator; ≈ 40 min for all 29 | ≈ 14 min; ≈ 80 min | Never, until the attack ends |
+
+The attacker rows assume the fetch path is closed (it is on a board, §4.1,
+and nearly so on a host) and the 27% loss the red team measured at 1500 m
+(design 09 §8.13: delivery 73%), independent per beacon. A beacon is then
+heard with probability 0.73, so one originator takes on average `P/2 +
+P × 0.27/0.73 ≈ 0.87 P`, and all 29 are heard with 95% confidence after `k`
+periods where `29 × 0.27^k ≤ 0.05`, so `k ≈ 5`. **"One beacon period" is the
+wait per attempt, not a bound**: under loss it is a geometric number of them.
+
+For comparison, the same rejoin under attack on `main` (with #215): a board's
+table is full for the attack, so it learns nothing either; a host fetches
+through its 16 slots as they free, at the cost the red team measured.
+
+### 5.4 Other honest cases under attack
 
 While it transmits faster than one fresh name per `CERT_REQ_REFILL`, an
-attacker takes almost every token, so a member's fetches for honest nodes
-are delayed. Part B is what limits the damage:
+attacker takes almost every token (and on a board, every slot):
 
 | Honest case | Learned how, under attack |
 |---|---|
-| Newcomer, in range at boot | Its 3-OGM announcement. No fetch. |
-| Newcomer learning the mesh | Members' beacons (≤ 16 OGM intervals), or a fetch that wins a token; the members learn the newcomer from its own `CertReq`s in any case. |
-| Renewed member | Its 3-OGM announcement. No fetch. |
-| Node that moves into range later | Beacon, ≤ 16 OGM intervals. |
+| Newcomer or renewed member, by its neighbours | Its 3-OGM announcement, if one of the three is heard (they fall within about 7 s, §4.2). Otherwise as the next row. |
+| A neighbour that missed all three announcements, or a node that moves into range later | The beacon: one period per attempt, ≈ 0.87 P on average at 27% loss (§5.3). |
+| Newcomer or rebooted node learning the mesh | §5.3. The members learn *it* from its announcement or from any `CertReq` it gets out. |
 
-Nothing persists past the attack: the bucket is full again within
-`CERT_REQ_BURST × CERT_REQ_REFILL` = 60 s of quiet.
+Nothing persists past the attack: with #215 every attacker entry is freed
+within 155 s, and the bucket is full again within `CERT_REQ_BURST ×
+CERT_REQ_REFILL` = 60 s of quiet.
 
-### 5.4 Cold start
+### 5.5 Cold start
 
 In a mesh that boots all at once, every node needs every other node's
 certificate. With Part B each node announces itself, so no fetches are needed
@@ -215,7 +309,7 @@ cold mesh needs about 15 fetches per node (one per pair, since a `CertReq`
 carries the requester's certificate), which this bucket stretches to about
 6.5 minutes. That is why Part A should not ship without Part B (§9, decision 1).
 
-### 5.5 Edges
+### 5.6 Edges
 
 - **`lazy_cert_distribution` off:** every OGM already carries the full
   certificate. Part B does nothing, and Part A never fires, because there is no
@@ -224,7 +318,7 @@ carries the requester's certificate), which this bucket stretches to about
   counters were last reset at the last certificate change, so the first lazy
   OGMs may be fingerprints. That is harmless, because the mesh heard the full
   certificate on every OGM until now. No reset is needed.
-- **Counter overflow:** `ogms_since_beacon` wraps modulo 16 and
+- **Counter overflow:** `ogms_since_beacon` wraps modulo 8 and
   `announce_remaining` saturates at 0. Both are `u8`.
 - **Bucket on a clock that jumps:** `now` is monotonic, so it never goes
   backwards. A large forward jump refills to the burst cap, never above it.
@@ -233,17 +327,28 @@ carries the requester's certificate), which this bucket stretches to about
 
 In `auth/distribution.rs`'s test module, on a virtual clock:
 
-1. **Fresh names are bounded:** 1000 `build_cert_request` calls with distinct
-   originators at 20 Hz for 60 s produce at most 4 frames, and the in-flight
-   table holds at most 4 entries.
+1. **Fresh names are bounded (host profile, 16 slots):** 1000
+   `build_cert_request` calls with distinct originators at 20 Hz for 60 s
+   produce at most 4 frames, and the in-flight table holds at most 4 entries.
+1b. **Fresh names on the small profile (2 slots):** the same calls produce
+   exactly 2 frames, the table is full after them, and a further 155 s of
+   calls produce no more frames (step 2 refuses each without spending a
+   token).
 2. **A denied retry is not spent:** with the bucket empty, a due retry returns
    `None` and its `attempts` is unchanged. After one `CERT_REQ_REFILL` it
    sends, with `attempts + 1`.
+2b. **A starved fetch is abandoned and re-admitted (#215):** a fetch whose
+   retries are denied past its abandonment instant is gone from
+   `in_flight_cert_requests_occupancy`, and its originator's next `NeedCert`
+   with a token in the bucket opens a fresh entry at `attempts = 1`.
 3. **A denial leaves no entry:** with the bucket empty, a new originator does
    not appear in `in_flight_cert_requests_occupancy`.
 4. **A full table spends no token:** with the table full and the bucket full,
    a new originator returns `None` and the next allowed request still finds the
    bucket full.
+4b. **The fetch path reopens after the attack (small profile, no wall
+   clock):** after test 1b's flood stops, a genuine newcomer's `NeedCert`
+   within 155 s + one refill produces a `CertReq`.
 5. **Refill is exact and capped:** after `3 × CERT_REQ_REFILL` of silence there
    are 2 tokens, not 3. After `1.5 × CERT_REQ_REFILL` from empty there is 1
    token, and the half period carries over to the next.
@@ -251,7 +356,9 @@ In `auth/distribution.rs`'s test module, on a virtual clock:
 In `auth/ogm.rs`:
 
 6. **Announce, then beacon:** a fresh `OgmAuth` with lazy on emits `Cert` on
-   OGMs 1–3, `CertFp` on 4–18 and `Cert` on 19, then every 16th.
+   OGMs 1–3, `CertFp` on 4–10 and `Cert` on 11, then every 8th.
+6b. **A suppressed emission is not counted:** an augmentation that returns
+   `None` leaves `announce_remaining` and `ogms_since_beacon` unchanged.
 7. **Renewal re-arms the announcement:** after a renewal installs, the next 3
    OGMs carry the *new* certificate in full.
 8. **The announcement verifies and caches without a fetch:** a peer receiving
@@ -314,26 +421,41 @@ the verdict stays `GAP` and the PR says by how much.
 ## 9. Decisions for Ben
 
 1. **Ship A and B together (recommended), or A alone.** A alone closes the
-   gap, but stretches a cold start (§5.4) and starves renewals during an
-   attack (§5.3). B alone does not bound anything. Recommendation: one PR with
+   gap, but stretches a cold start (§5.5) and starves renewals during an
+   attack (§5.4). B alone does not bound anything. Recommendation: one PR with
    both, since B is about 30 lines and A's tests are meaningless without it.
 2. **Bucket constants.** The recommendation is a burst of 2 with a refill of
-   30 s, chosen to match #194's held single-originator cost (§4.1). A burst of
-   4 with a 15 s refill halves the fallback-fetch latency and roughly doubles
-   the attacker's first-minute take, which likely fails the red team's
-   quarter-over bound.
-3. **Beacon period.** The recommendation is every 16th OGM (about 9 bytes per
-   OGM on LoRa). The alternative is no beacon at all: the fallback is then only
-   the fetch, and under attack a late-arriving node waits for the attack to end.
+   30 s, chosen to match #194's held single-originator cost (§4.1). With the
+   recommended beacon, a node rebooting into a 30-node mesh with no attacker
+   then learns every certificate in about 3 minutes on the default Trickle
+   and 5 on the LoRa schedule (§5.3), against seconds today. A burst of 4
+   with a 15 s refill cuts that to about 2.3 and 3.3 minutes, but doubles the
+   attacker's first-minute take (8 requests against #194's 4), which fails
+   the red team's quarter-over bound. Under attack the bucket hardly matters:
+   the attacker holds it empty either way.
+3. **Beacon period.** The recommendation is every **8th** OGM: about 18.5
+   bytes per OGM on LoRa, keeping 87% of lazy distribution's saving. The
+   rejoin above takes about 3 min (default) / 5 min (LoRa) with no attacker
+   and about 21 / 40 minutes for all 29 certificates under the measured
+   attack. Every 16th halves the overhead (9 bytes per OGM) and takes about
+   5 / 7 minutes, and 43 / 80 under attack. No beacon takes about 14 minutes
+   with no attacker, and under attack a rebooted node never learns the mesh
+   until the attack ends (on a board, where the table is full, that is
+   literal). Any period is a straight trade of LoRa bytes for rejoin time;
+   every 4th (37 bytes per OGM, 75% of the saving kept) roughly halves the 8th's
+   times again.
 
 ## 10. Implementation notes
 
-- `last_refill` can be a `Duration` (16 bytes) or whole seconds in a `u32`.
-  Use whichever keeps `capacity_tests.rs`'s pinned router size unchanged, or
-  update the pin in the same PR and say so.
-- If #215 is merged first, rebase onto it. The two touch the same function
-  (`build_cert_request`) and `reclaim_bookkeeping`, but not the same branch of
-  either. §5.2 covers how they interact.
+- **Branch from a `main` that has #215.** The two touch the same function
+  (`build_cert_request`) and `reclaim_bookkeeping`; §4.1 ("The table") and
+  §5.2 rely on #215's abandonment.
+- `announce_remaining` and `ogms_since_beacon` advance only for an emission
+  whose augmentation succeeded. The `None` path in `CentralRouter::poll`
+  suppresses the OGM, and counting it would spend an announcement that never
+  went out (test 6b).
+- Raise `embedded_router_size_is_pinned`'s bound by the measured growth (about
+  56 B, §4.1) and add the line to its comment.
 
 ## 11. Key file map
 
@@ -344,6 +466,6 @@ the verdict stays `GAP` and the PR says by how much.
 | `libs/wayfinder/src/auth/ogm.rs` | `augment_ogm_lazy` picks the record per §4.2. Tests 6–8. |
 | `libs/wayfinder/src/auth/renewal.rs` | Re-arm `announce_remaining` where a renewal installs (`self.cert = installed`). |
 | `libs/wayfinder-test/src/integration_tests.rs` | Tests 9–10 (out of lane: needs Ben's sign-off on the file). |
-| `libs/wayfinder/src/capacity_tests.rs` | The board profile's pinned size, if it moves. |
+| `libs/wayfinder/src/capacity_tests.rs` | The board profile's pinned size, raised by about 56 B (§4.1). |
 | `sim/scenarios/red_team.py`, `sim/tests/test_red_team.py`, `docs/design/implemented/09-mesh-auth-gaps.md` §8.13 | Verdict, `BASELINE` and write-up, per §6. |
 | the metric path (`add-metric`) | `cert_req_budget_denied_rate`, alongside `cert_req_tx_rate`. |
