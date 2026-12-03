@@ -258,9 +258,14 @@ impl<
     }
 
     /// Whether `cert` is currently cancelled by a known revocation: a record
-    /// naming the same MAC, whose enforcement window (`not_before ..
-    /// not_after`, half-open) contains this node's clock, **and** which was issued at or
-    /// after the certificate was.
+    /// naming the same MAC, which this node's clock does not prove has
+    /// expired (`not_after`), **and** which was issued at or after the
+    /// certificate was.
+    ///
+    /// `not_before` is not a lower bound on enforcement: a held record is in
+    /// force from receipt under every clock posture, because no issuer dates
+    /// one ahead, so a reader whose clock reads earlier than it is a reader
+    /// whose clock is behind (#147, design 16 §13).
     ///
     /// The last clause is why this takes the certificate rather than a MAC. A
     /// revocation cancels the credentials that existed when the authority
@@ -270,8 +275,8 @@ impl<
     /// waiting out `not_after`. The tie resolves toward revoked — see
     /// [`RevocationRecord::not_before`].
     ///
-    /// Outside the enforcement window — not yet effective, or expired (where
-    /// the cancelled cert has also expired) — nothing is dropped on this basis.
+    /// Once the clock proves the record expired (by which time the cancelled
+    /// cert has expired too), nothing is dropped on this basis.
     pub(super) fn is_revoked(&self, cert: &VerifiedCert) -> bool {
         // Through the posture, not a bare reading. A node with no clock has
         // `unix_or_zero() == 0`, and no valid record has `not_before <= 0`

@@ -193,6 +193,10 @@ fn is_revoked(&self, cert: &MembershipCert) -> bool {
 }
 ```
 
+> **Amended 2026-12-03 (§13):** the `r.record.not_before.get() <= now` clause
+> is gone. A held record is enforced until `not_after` under every clock
+> posture; `not_before` keeps only its issuance cut-off job.
+
 Note `not_before` now appears twice with two different jobs — as the
 enforcement-window start and as the issuance cut-off. That is the collapse
 working as intended, and the comparison is safe because both instants are
@@ -487,6 +491,10 @@ on a `require_auth: false` node.
 
 ### 5.3 A future-dated `not_before` must not be acted on early
 
+> **Amended 2026-12-03 (§13):** peers now enforce a held record from receipt,
+> so the "statement about the future" reading below no longer holds for peers.
+> Gate 3 stays, for the reason §13 gives.
+
 `verify_revocation` deliberately returns `Ok` for a not-yet-effective record
 (`revoke.rs:70-79`) — it is a valid statement about the future, and
 `is_revoked` applies the window. If the node went inert immediately while peers
@@ -764,3 +772,65 @@ thing about it that matters.
 Part A — its pytest suite does not run in this environment (44 failures and 13
 collection errors on a clean tree, unrelated to this work).  CI's
 `test-python` job covers it.
+
+---
+
+## 13. Amendment (2026-12-03): a held revocation is in force until it expires
+
+**The rule now.** A held `RevocationRecord` cancels the certificates it names
+(those with `cert.not_before <= record.not_before`) from the moment it is held
+until the reader's clock proves `not_after` reached, under every `Clocked`
+posture: `At`, `AtLeast` and `Unknown`. `not_before` is only the issuance
+cut-off. It is no longer the start of an enforcement window.
+`RevocationRecord::cancels_under` is `names_cert && !now.proves_reached(not_after)`.
+This reverses §3.2's `not_before <= now` clause and §5.3's "a valid statement
+about the future" for peers. Design 20 §5.1's argument for `At` assumed the old
+lower bound. It still holds, more strongly: no posture now delays enforcement.
+
+**Why (#147).** The host driver reports `Clocked::At` for any plausible
+reading and does not gate it on NTP. A host that booted with a stale clock
+therefore admitted a revoked member until its clock caught up to the record's
+instant, both for a record heard live and for one restored from disk. No
+issuer dates a record ahead. `Authority::revoke`'s production callers pass the
+authority's own current time, and the "scheduling a future revocation"
+constructor §3.1 imagined was never built. So a record whose `not_before` is
+ahead of a reader's clock means the reader's clock is behind, and honouring the
+lower bound errs toward admitting the revoked member. #147 recommended gating
+on NTP trust instead (its option B). That was rejected because it leaves the
+gap open on a host that trusts a wrong clock, and because it needs driver
+plumbing that this rule does not. Option C was chosen on PR #207, where Ben
+confirms it over B before merge.
+
+**`take_self_revoked` keeps its `not_before` gate.** It decides when a node
+receiving a record about *itself* goes inert, and §5.3's black-hole argument
+still applies to it. A peer on an older build applies the instant as a lower
+bound, so a node that went inert early would drop traffic that peer still
+routes through it. Keeping the gate costs no security, because enforcement
+rests on the peers refusing the revoked node, not on its own cooperation.
+
+**The tap restore path does not go through that gate.** `wayfinder-tap`
+judges a stored self-revocation at boot (`judge_stored_self_revocation`) and
+latches the result with `note_self_revoked`, which takes the node inert at once.
+That judgement now follows the new rule. **Behaviour change:** before, a node
+restarting with a clock behind its stored record's instant logged "no longer
+cancels this node's certificate", installed auth and rejoined, which was a
+second instance of #147. Now it stays inert. The record was stored only after
+the node had already gone inert under it, so this creates no new black hole.
+The test `a_stored_self_revocation_holds_on_a_clock_behind_its_instant` covers it.
+
+**A scheduled revocation is no longer expressible.** If one is ever wanted, it
+needs its own constructor or record flag, and each reader would have to opt in
+to honouring a future instant, and only under a clock it trusts. The default
+record must keep the rule above.
+
+**A new failure mode: an authority whose clock runs fast.** Suppose the
+authority's clock is ahead when it revokes. The record's instant is then in
+every reader's future. Before this amendment readers ignored it until their
+clocks reached it. Now they enforce it at once. Worse, because the issuance
+cut-off is `cert.not_before <= record.not_before`, the record also cancels any
+certificate the authority issues for that MAC after its clock is corrected,
+until the record's `not_after`. Re-admission under the same MAC is blocked for
+that window. The remedy is to re-key the node, since a new identity key derives
+a new MAC that the record does not name, or to wait out `not_after`. This is
+still the safer direction: a CA clock fault now locks a member out rather than
+letting a revoked one in.
