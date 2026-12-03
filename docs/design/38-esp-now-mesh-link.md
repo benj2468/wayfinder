@@ -269,7 +269,11 @@ What that costs:
   as an ESP-NOW broadcast (one transmission, ~5 ms, no retries), and goes
   back to unicast the first time it receives a frame from that peer. The
   router keeps choosing the hop until its TQ decays, but the loop pays
-  ~300 ms once per dead neighbour, not ~100 ms per frame. This is policy
+  ~300 ms once per dead neighbour, not ~100 ms per frame. An asymmetric
+  neighbour (heard, but never acknowledging) re-promotes on every frame it
+  sends and so costs ~300 ms per re-promotion; BATMAN's bidirectional TQ
+  keeps such a hop from being chosen, which bounds it, and PR 1's demotion
+  test covers the re-promote-then-demote cycle. This is policy
   inside the medium's own driver, as the `LinkT` rules require, and it is
   host-tested against the fake radio.
 - **The management arm** waits at most the same ~100 ms per frame. A
@@ -575,7 +579,8 @@ leave ~19 KB, below the poll frame alone.
   unicast and evicts the least recently used one at capacity; fall back to
   broadcast on a `PeerError`; report `NoAck` as `Ok` and count it; demote a
   peer to broadcast after 3 consecutive `NoAck`s and restore it on a frame
-  received from it; after `Wedged`, never call `radio.send` again and
+  received from it, then demote it again after 3 more (the asymmetric
+  neighbour of §4.4); after `Wedged`, never call `radio.send` again and
   return `NotPresent`; emit the counter line only on a broadcast send after
   a change; take RSSI into `LinkMetrics`; send broadcast without registering
   a peer.
@@ -603,8 +608,10 @@ Raise the filter as in §8 first.
      and PR 1's format changes (§4.2).
    - In the counter line, `unicast_unacked` stays near 0 at a metre apart.
 4. **Flood.** A third ESP32 broadcasts junk ESP-NOW frames at full rate for
-   a minute. Neither node resets, `rx_foreign` rises in the counter line, and
-   `heap_max_used` stays below 96 KiB.
+   a minute. **The pass mark is that neither node resets**, and `rx_foreign`
+   rises in the counter line. `heap_max_used` is recorded, not judged: on a
+   96 KiB heap it cannot exceed 96 KiB, and an exhausted heap shows up as a
+   reset.
 5. **A dead next hop.** With a ping running from A to B, power B off.
    `peer_demoted` reaches 1 on A, A stays reachable over `--serial` with no
    visible stall, and no `link retired` line appears. Timestamps of A's
