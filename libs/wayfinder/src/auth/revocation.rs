@@ -556,22 +556,21 @@ mod tests {
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Rejected);
     }
 
-    /// A revocation whose effective instant (`not_before`) is still in the
-    /// future does not yet drop the node — passive timing is honoured.
+    /// Issue #147: a revocation whose instant (`not_before`) is ahead of this
+    /// node's clock is enforced as soon as it is held.
+    ///
+    /// The authority stamps `not_before` from its own clock, so the instant is
+    /// in the future here only because this clock is behind — a host that
+    /// booted before NTP reached it. Waiting for the clock to catch up admitted
+    /// the revoked member for exactly that long.
     #[test]
-    fn future_revocation_not_yet_effective() {
+    fn a_revocation_ahead_of_this_clock_is_enforced_at_once() {
         let authority = Authority::from_seed(&[1; 32], 0xABCD);
         let mut a = member(&authority, 2, mac(2), 1000);
         let mut b = member(&authority, 3, mac(3), 1000); // now_unix = 100
-        let record = authority.revoke(mac(2), 500, 1000); // effective at 500 > 100
+        let record = authority.revoke(mac(2), 500, 1000); // instant 500 > 100
         assert!(b.ingest_revocation(&record));
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).unwrap();
-        // Not yet effective, so the OGM is still accepted.
-        assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
-        // Once the clock reaches the effective instant, the node is dropped.
-        b.set_time(Duration::from_secs(500), Clocked::At(500));
-        let (mut buf, len) = bare_ogm(mac(2), 8);
         let len = a.augment_ogm(&mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Rejected);
     }
@@ -1495,6 +1494,26 @@ mod durability {
 
         assert!(refuses(&mut router, &authority, 3));
         assert_ne!(generation(&router), before);
+    }
+
+    /// Issue #147, as measured on the restore path: a router whose clock
+    /// reads 40 restores a record stamped 50 and refuses the revoked node.
+    #[test]
+    fn a_restored_record_ahead_of_this_clock_is_enforced() {
+        let authority = authority();
+        let mut router = CentralRouter::new(mac(2));
+        router.set_auth(member_issued_at(
+            &authority,
+            2,
+            mac(2),
+            0,
+            100_000,
+            Clocked::At(40),
+        ));
+
+        router.restore_revocations(&[authority.revoke(mac(3), 50, 1000)], NOW);
+
+        assert!(refuses(&mut router, &authority, 3));
     }
 
     /// A route learned between the install and the restore goes with it.

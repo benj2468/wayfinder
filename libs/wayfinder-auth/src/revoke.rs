@@ -300,6 +300,73 @@ mod tests {
         );
     }
 
+    /// The member whose certificates these tests revoke. Its MAC derives from
+    /// its key, as every verified certificate's must.
+    fn member() -> crate::key::Keypair {
+        crate::key::Keypair::from_seed(&[9u8; 32])
+    }
+
+    /// `member()`'s certificate issued at `issued_at`, verified as a reader
+    /// would hold it.
+    fn verified(authority: &Authority, issued_at: u64) -> crate::cert::VerifiedCert {
+        let kp = member();
+        let cert = authority.issue_cert(
+            kp.derived_mac(),
+            kp.ed_pubkey(),
+            kp.x_pubkey(),
+            issued_at,
+            100_000,
+        );
+        authority
+            .trust_anchor()
+            .verify_cert(&cert, Clocked::At(issued_at))
+            .expect("a freshly issued cert verifies at its own issuance instant")
+    }
+
+    /// Issue #147: a reader whose clock is behind a record's `not_before`
+    /// still enforces it, under every posture.
+    ///
+    /// The authority stamps `not_before` from its own clock at the moment it
+    /// revokes, so a record's instant is in a reader's future only when that
+    /// reader's clock is behind the authority's. Honouring the lower bound
+    /// there turned an ordinary stale boot clock into a window in which the
+    /// revoked member is admitted.
+    #[test]
+    fn a_clock_behind_the_revocation_instant_still_enforces_it() {
+        let authority = Authority::from_seed(&[1u8; 32], 0xABCD);
+        let m = member().derived_mac();
+        let cert = verified(&authority, 10);
+        let record = authority.revoke(m, 50, 1000);
+
+        for now in [Clocked::At(40), Clocked::AtLeast(40), Clocked::Unknown] {
+            assert!(
+                record.cancels_under(&cert, now),
+                "a held record is in force under {now:?}"
+            );
+        }
+        assert!(record.cancels(&cert, 40));
+        assert!(record.cancels_cert_for(&m.0, 10, 40));
+    }
+
+    /// The window's upper end and the issuance cut-off are unchanged: a spent
+    /// record cancels nothing, and nor does any record cancel a certificate
+    /// issued after its instant.
+    #[test]
+    fn a_held_record_still_ends_and_still_spares_a_re_admission() {
+        let authority = Authority::from_seed(&[1u8; 32], 0xABCD);
+        let record = authority.revoke(member().derived_mac(), 50, 1000);
+
+        let old = verified(&authority, 10);
+        assert!(!record.cancels_under(&old, Clocked::At(1000)));
+        assert!(!record.cancels_under(&old, Clocked::AtLeast(1000)));
+        assert!(!record.cancels(&old, 1000));
+
+        let readmitted = verified(&authority, 60);
+        assert!(!record.cancels_under(&readmitted, Clocked::At(40)));
+        assert!(!record.cancels_under(&readmitted, Clocked::At(70)));
+        assert!(!record.cancels(&readmitted, 40));
+    }
+
     /// A revocation that has already expired is refused by the anchor itself,
     /// rather than by whatever the caller remembers to check afterwards.
     ///
