@@ -31,11 +31,15 @@ impl<
     ///   brick to the moment NTP lands, which is the long-dead-record case
     ///   verbatim. An expired record is dropped rather than held: no peer
     ///   enforces it any more, so it can never become live again;
-    /// * the record's `not_before` has not arrived. Going inert early makes
-    ///   this node a **black hole**: peers apply the same instant, so they
-    ///   keep advertising and using routes through a node that has stopped
-    ///   forwarding, with no route withdrawal to correct them. Worse than the
-    ///   purge it is trying to perform.
+    /// * the record's `not_before` has not arrived. Going inert early can
+    ///   make this node a **black hole**: a peer still applying the instant
+    ///   as a lower bound keeps advertising and using routes through a node
+    ///   that has stopped forwarding, with no route withdrawal to correct it.
+    ///   Peers on this code no longer do (issue #147: they enforce a held
+    ///   record at once), but a peer on an older build does, so this gate
+    ///   stays. Keeping it costs nothing in security: the peers that refuse
+    ///   this node are what the revocation rests on, not this node's
+    ///   cooperation.
     ///
     /// Drains on success, so the router acts exactly once.
     pub fn take_self_revoked(&mut self) -> Option<RevocationRecord> {
@@ -254,9 +258,14 @@ impl<
     }
 
     /// Whether `cert` is currently cancelled by a known revocation: a record
-    /// naming the same MAC, whose enforcement window (`not_before ..
-    /// not_after`, half-open) contains this node's clock, **and** which was issued at or
-    /// after the certificate was.
+    /// naming the same MAC, which this node's clock does not prove has
+    /// expired (`not_after`), **and** which was issued at or after the
+    /// certificate was.
+    ///
+    /// `not_before` is not a lower bound on enforcement: a held record is in
+    /// force from receipt under every clock posture, because no issuer dates
+    /// one ahead, so a reader whose clock reads earlier than it is a reader
+    /// whose clock is behind (#147, design 16 §13).
     ///
     /// The last clause is why this takes the certificate rather than a MAC. A
     /// revocation cancels the credentials that existed when the authority
@@ -266,8 +275,8 @@ impl<
     /// waiting out `not_after`. The tie resolves toward revoked — see
     /// [`RevocationRecord::not_before`].
     ///
-    /// Outside the enforcement window — not yet effective, or expired (where
-    /// the cancelled cert has also expired) — nothing is dropped on this basis.
+    /// Once the clock proves the record expired (by which time the cancelled
+    /// cert has expired too), nothing is dropped on this basis.
     pub(super) fn is_revoked(&self, cert: &VerifiedCert) -> bool {
         // Through the posture, not a bare reading. A node with no clock has
         // `unix_or_zero() == 0`, and no valid record has `not_before <= 0`
@@ -556,22 +565,21 @@ mod tests {
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Rejected);
     }
 
-    /// A revocation whose effective instant (`not_before`) is still in the
-    /// future does not yet drop the node — passive timing is honoured.
+    /// Issue #147: a revocation whose instant (`not_before`) is ahead of this
+    /// node's clock is enforced as soon as it is held.
+    ///
+    /// The authority stamps `not_before` from its own clock, so the instant is
+    /// in the future here only because this clock is behind — a host that
+    /// booted before NTP reached it. Waiting for the clock to catch up admitted
+    /// the revoked member for exactly that long.
     #[test]
-    fn future_revocation_not_yet_effective() {
+    fn a_revocation_ahead_of_this_clock_is_enforced_at_once() {
         let authority = Authority::from_seed(&[1; 32], 0xABCD);
         let mut a = member(&authority, 2, mac(2), 1000);
         let mut b = member(&authority, 3, mac(3), 1000); // now_unix = 100
-        let record = authority.revoke(mac(2), 500, 1000); // effective at 500 > 100
+        let record = authority.revoke(mac(2), 500, 1000); // instant 500 > 100
         assert!(b.ingest_revocation(&record));
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).unwrap();
-        // Not yet effective, so the OGM is still accepted.
-        assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
-        // Once the clock reaches the effective instant, the node is dropped.
-        b.set_time(Duration::from_secs(500), Clocked::At(500));
-        let (mut buf, len) = bare_ogm(mac(2), 8);
         let len = a.augment_ogm(&mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Rejected);
     }
@@ -1030,16 +1038,19 @@ mod tests {
             "a node that cannot place the window must enforce, not ignore"
         );
 
-        // The control: a node that *can* place it honours the window exactly as
-        // before — `At` is untouched by this rule.
+        // The control: a node that *can* place the window still lets the
+        // record end at `not_after`. (Its start is not a bound under any
+        // posture since #147 — see `RevocationRecord::cancels_under`.)
         let kp = Keypair::from_seed(&[4; 32]);
         let cert = authority.issue_cert(mac(4), kp.ed_pubkey(), kp.x_pubkey(), 0, 1_000_000);
         let mut clocked = OgmAuth::new(kp, cert, authority.trust_anchor());
         clocked.set_time(Duration::from_secs(100), Clocked::At(100));
         assert!(clocked.ingest_revocation(&record));
+        assert!(clocked.is_revoked(&verified_cert(&authority, 2, mac(2), 0)));
+        clocked.set_time(Duration::from_secs(1000), Clocked::At(1000));
         assert!(
             !clocked.is_revoked(&verified_cert(&authority, 2, mac(2), 0)),
-            "at 100, the record's 500 has not arrived and a clocked node knows it"
+            "at 1000 the record is spent and a clocked node knows it"
         );
     }
 
@@ -1495,6 +1506,26 @@ mod durability {
 
         assert!(refuses(&mut router, &authority, 3));
         assert_ne!(generation(&router), before);
+    }
+
+    /// Issue #147, as measured on the restore path: a router whose clock
+    /// reads 40 restores a record stamped 50 and refuses the revoked node.
+    #[test]
+    fn a_restored_record_ahead_of_this_clock_is_enforced() {
+        let authority = authority();
+        let mut router = CentralRouter::new(mac(2));
+        router.set_auth(member_issued_at(
+            &authority,
+            2,
+            mac(2),
+            0,
+            100_000,
+            Clocked::At(40),
+        ));
+
+        router.restore_revocations(&[authority.revoke(mac(3), 50, 1000)], NOW);
+
+        assert!(refuses(&mut router, &authority, 3));
     }
 
     /// A route learned between the install and the restore goes with it.

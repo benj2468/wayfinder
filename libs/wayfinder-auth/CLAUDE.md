@@ -113,8 +113,12 @@ was never *set*; a clock that is plausible and wrong is `wayfinder-clock-trust`'
 question, not this crate's.
 
 Revocation is the one dated path that does **not** go through the posture's
-predicates: see `RevocationRecord::cancels_under`, which enforces a held record
-whenever the window cannot be judged rather than silently enforcing nothing.
+predicates: see `RevocationRecord::cancels_under`. A held record is in force
+until its `not_after` under *every* posture — `not_before` is only the issuance
+cut-off (which certificates it cancels), never the start of enforcement, since a
+reader whose clock reads earlier than it is a reader whose clock is behind
+(#147). `OgmAuth::take_self_revoked` alone still waits for `not_before`, and only
+for when a node takes *itself* inert. See design 16 §13.
 
 Full reasoning: `docs/design/implemented/20-embedded-clock-independence.md`.
 

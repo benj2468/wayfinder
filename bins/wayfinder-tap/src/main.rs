@@ -195,6 +195,53 @@ fn derive_own_membership(
     Ok((cert, authority.trust_anchor()))
 }
 
+/// Decide, at boot, whether a self-revocation stored before a restart still
+/// keeps this node inert under the certificate it is about to install.
+/// `Some(record)` means stay inert; `None` means install auth and rejoin.
+///
+/// The record is held from the moment it is read, whatever `now_unix` says
+/// about its `not_before` (design 16 §13, #147). It was stored only after this
+/// node had already gone inert under it, so a clock reading earlier than its
+/// instant is a clock that has gone backwards, not a revocation that has not
+/// begun: re-admitting on that reading would undo the revocation on every
+/// stale-clock boot. It stops holding only when it expires (the anchor then
+/// refuses it) or when `cert` was issued after its instant (a re-admission).
+///
+/// This deliberately does not go through `OgmAuth::take_self_revoked`, whose
+/// `not_before` gate is about when a *live* record is first acted on; the
+/// caller latches the result with `note_self_revoked`, which is immediate.
+fn judge_stored_self_revocation(
+    anchor: &wayfinder::wayfinder_auth::TrustAnchor,
+    cert: &MembershipCert,
+    record: wayfinder::wayfinder_auth::RevocationRecord,
+    now_unix: u64,
+) -> Option<wayfinder::wayfinder_auth::RevocationRecord> {
+    match anchor.verify_revocation(&record, now_unix) {
+        Ok(_) if record.cancels_cert_for(&cert.node_mac, cert.not_before.get(), now_unix) => {
+            Some(record)
+        }
+        // The certificate about to be installed was issued after the
+        // record's instant: the authority re-admitted this node, which is the
+        // recovery path working. The only way into this arm since #147.
+        Ok(_) => {
+            tracing::info!(
+                "the stored self-revocation predates this node's certificate; re-admitting"
+            );
+            None
+        }
+        // Expired is the documented self-heal. Anything else means the
+        // stored record and this anchor do not belong together — say which,
+        // rather than silently arming.
+        Err(e) => {
+            tracing::warn!(
+                error = ?e,
+                "the stored self-revocation does not verify against this node's anchor; ignoring it"
+            );
+            None
+        }
+    }
+}
+
 /// Narrow raw seed bytes to the fixed-size seed, for a seed that came from
 /// somewhere other than a file — the runtime settings store, which holds the
 /// identity a `SetAuth` installed.
@@ -1105,34 +1152,7 @@ async fn main() -> anyhow::Result<()> {
                 );
                 Some(record)
             }
-            (Some(record), now) => {
-                match anchor.verify_revocation(&record, now) {
-                    Ok(_)
-                        if record.cancels_cert_for(&cert.node_mac, cert.not_before.get(), now) =>
-                    {
-                        Some(record)
-                    }
-                    // Superseded by the certificate about to be installed: the
-                    // authority re-admitted this node, which is the recovery
-                    // path working.
-                    Ok(_) => {
-                        tracing::info!(
-                            "the stored self-revocation no longer cancels this node's certificate; re-admitting"
-                        );
-                        None
-                    }
-                    // Expired is the documented self-heal. Anything else means
-                    // the stored record and this anchor do not belong together
-                    // — say which, rather than silently arming.
-                    Err(e) => {
-                        tracing::warn!(
-                            error = ?e,
-                            "the stored self-revocation does not verify against this node's anchor; ignoring it"
-                        );
-                        None
-                    }
-                }
-            }
+            (Some(record), now) => judge_stored_self_revocation(&anchor, &cert, record, now),
             (None, _) => None,
         };
 
@@ -1522,5 +1542,38 @@ mod tests {
             TrustAnchor::from_bytes(&anchor.to_bytes()).expect("a derived anchor is well-formed");
         assert_eq!(reparsed.mesh_id, MESH);
         assert_eq!(reparsed.root_pubkey, anchor.root_pubkey);
+    }
+
+    /// A node that restarts holding a revocation of itself stays inert even
+    /// when its clock now reads earlier than the record's instant (#147):
+    /// before the fix this re-admitted it. The re-admission and expiry exits
+    /// still work.
+    #[test]
+    fn a_stored_self_revocation_holds_on_a_clock_behind_its_instant() {
+        let authority = Authority::from_seed(&ROOT_SEED, MESH);
+        let anchor = authority.trust_anchor();
+        let node = Keypair::from_seed(&NODE_SEED);
+        let mac = node.derived_mac();
+        let old_cert = authority.issue_cert(mac, node.ed_pubkey(), node.x_pubkey(), 10, 10_000);
+        let record = authority.revoke(mac, 50, 5_000);
+
+        assert!(
+            judge_stored_self_revocation(&anchor, &old_cert, record, 40).is_some(),
+            "a clock behind the revocation's instant must not re-admit the node"
+        );
+        assert!(
+            judge_stored_self_revocation(&anchor, &old_cert, record, 60).is_some(),
+            "a clock past the instant holds it, as before"
+        );
+
+        let new_cert = authority.issue_cert(mac, node.ed_pubkey(), node.x_pubkey(), 51, 10_000);
+        assert!(
+            judge_stored_self_revocation(&anchor, &new_cert, record, 40).is_none(),
+            "a certificate issued after the instant is a re-admission"
+        );
+        assert!(
+            judge_stored_self_revocation(&anchor, &old_cert, record, 5_000).is_none(),
+            "an expired record no longer holds"
+        );
     }
 }
