@@ -45,10 +45,17 @@ pub struct RevocationRecord {
     pub mesh_id: U32,
     /// The node MAC being revoked.
     pub node_mac: [u8; 6],
-    /// Unix-seconds instant the revocation takes effect, **and** the line
+    /// Unix-seconds instant the authority revoked at, which is the line
     /// dividing cancelled certificates from surviving ones: a certificate for
     /// [`node_mac`](Self::node_mac) is cancelled by this record only if its
     /// own `not_before` is at or before this instant.
+    ///
+    /// It is **not** a lower bound on when a reader enforces the record. A
+    /// held record is in force until [`not_after`](Self::not_after), whatever
+    /// the reader's clock says about this instant (issue #147): the authority
+    /// stamps it from its own clock as it revokes, so the instant is in a
+    /// reader's future only when that reader's clock is behind, and waiting
+    /// for it admitted the revoked member for as long as the lag lasted.
     ///
     /// So a certificate issued *after* the revocation — a re-admission, which
     /// by definition the authority signed knowing it had revoked — is
@@ -121,9 +128,13 @@ impl RevocationRecord {
     ///
     /// Three questions at once, which is the point of having one function
     /// rather than the condition spelled out at each call site: the record
-    /// must name the certificate's MAC, its enforcement window
-    /// (`not_before .. not_after`, half-open) must contain `now_unix`, and the
-    /// certificate must have been issued at or before the revocation instant.
+    /// must name the certificate's MAC, it must not have expired
+    /// (`now_unix < not_after`), and the certificate must have been issued at
+    /// or before the revocation instant.
+    ///
+    /// There is no lower bound on `now_unix`: a held record is in force from
+    /// the moment it is held, so a reader whose clock lags the authority's
+    /// still enforces it — see [`not_before`](Self::not_before).
     ///
     /// That last clause is what makes a revocation cancel *credentials* rather
     /// than a MAC forever — see [`not_before`](Self::not_before) for why, and
@@ -151,9 +162,7 @@ impl RevocationRecord {
         cert_not_before: u64,
         now_unix: u64,
     ) -> bool {
-        self.names_cert(node_mac, cert_not_before)
-            && self.not_before.get() <= now_unix
-            && now_unix < self.not_after.get()
+        self.names_cert(node_mac, cert_not_before) && now_unix < self.not_after.get()
     }
 
     /// The **clock-free** half of [`cancels`](Self::cancels): does this record
@@ -177,14 +186,22 @@ impl RevocationRecord {
 
     /// Whether this record cancels `cert` under the reader's clock posture.
     ///
-    /// [`cancels`](Self::cancels) asks the same question of a node that knows
-    /// the time. This one is what a node that does not must ask, and the
-    /// difference is confined to the enforcement window:
+    /// [`cancels`](Self::cancels) asks the same question of a bare reading.
+    /// Under every posture the answer is the same rule: **a held record is in
+    /// force unless the posture proves it expired.**
     ///
-    /// | posture | enforcement window |
+    /// | posture | in force while |
     /// |---|---|
-    /// | [`Clocked::At`] | `not_before <= now < not_after`, as before |
-    /// | [`Clocked::AtLeast`] / [`Clocked::Unknown`] | in force unless *provably* expired |
+    /// | [`Clocked::At`] | `now < not_after` |
+    /// | [`Clocked::AtLeast`] | the floor has not reached `not_after` |
+    /// | [`Clocked::Unknown`] | always |
+    ///
+    /// `not_before` is not a lower bound under any posture (issue #147). Under
+    /// `At` it once was, and that let a plausible but lagging host clock — a
+    /// host that booted before NTP reached it — admit the revoked member until
+    /// the clock caught up. The authority stamps the instant from its own
+    /// clock as it revokes and has no way to date one ahead, so the bound only
+    /// ever bit on clock skew, in the wrong direction.
     ///
     /// **A held record is treated as in force when the window cannot be
     /// judged**, and that direction is deliberate. The alternative is what the
@@ -206,13 +223,9 @@ impl RevocationRecord {
         if !self.names_cert(&cert.mac.0, cert.not_before) {
             return false;
         }
-        match now {
-            Clocked::At(t) => self.not_before.get() <= t && t < self.not_after.get(),
-            // Cannot place the window. Enforce unless the posture can *prove*
-            // the record is spent — which a floor can, whenever it has already
-            // reached `not_after`.
-            Clocked::AtLeast(_) | Clocked::Unknown => !now.proves_reached(self.not_after.get()),
-        }
+        // Enforce unless the posture can *prove* the record is spent: `At` and
+        // a floor can, once they have reached `not_after`; `Unknown` never can.
+        !now.proves_reached(self.not_after.get())
     }
 }
 

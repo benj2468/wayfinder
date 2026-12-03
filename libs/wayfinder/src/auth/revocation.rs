@@ -31,11 +31,15 @@ impl<
     ///   brick to the moment NTP lands, which is the long-dead-record case
     ///   verbatim. An expired record is dropped rather than held: no peer
     ///   enforces it any more, so it can never become live again;
-    /// * the record's `not_before` has not arrived. Going inert early makes
-    ///   this node a **black hole**: peers apply the same instant, so they
-    ///   keep advertising and using routes through a node that has stopped
-    ///   forwarding, with no route withdrawal to correct them. Worse than the
-    ///   purge it is trying to perform.
+    /// * the record's `not_before` has not arrived. Going inert early can
+    ///   make this node a **black hole**: a peer still applying the instant
+    ///   as a lower bound keeps advertising and using routes through a node
+    ///   that has stopped forwarding, with no route withdrawal to correct it.
+    ///   Peers on this code no longer do (issue #147: they enforce a held
+    ///   record at once), but a peer on an older build does, so this gate
+    ///   stays. Keeping it costs nothing in security: the peers that refuse
+    ///   this node are what the revocation rests on, not this node's
+    ///   cooperation.
     ///
     /// Drains on success, so the router acts exactly once.
     pub fn take_self_revoked(&mut self) -> Option<RevocationRecord> {
@@ -1029,16 +1033,19 @@ mod tests {
             "a node that cannot place the window must enforce, not ignore"
         );
 
-        // The control: a node that *can* place it honours the window exactly as
-        // before — `At` is untouched by this rule.
+        // The control: a node that *can* place the window still lets the
+        // record end at `not_after`. (Its start is not a bound under any
+        // posture since #147 — see `RevocationRecord::cancels_under`.)
         let kp = Keypair::from_seed(&[4; 32]);
         let cert = authority.issue_cert(mac(4), kp.ed_pubkey(), kp.x_pubkey(), 0, 1_000_000);
         let mut clocked = OgmAuth::new(kp, cert, authority.trust_anchor());
         clocked.set_time(Duration::from_secs(100), Clocked::At(100));
         assert!(clocked.ingest_revocation(&record));
+        assert!(clocked.is_revoked(&verified_cert(&authority, 2, mac(2), 0)));
+        clocked.set_time(Duration::from_secs(1000), Clocked::At(1000));
         assert!(
             !clocked.is_revoked(&verified_cert(&authority, 2, mac(2), 0)),
-            "at 100, the record's 500 has not arrived and a clocked node knows it"
+            "at 1000 the record is spent and a clocked node knows it"
         );
     }
 
