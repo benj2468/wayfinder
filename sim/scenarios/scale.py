@@ -64,6 +64,10 @@ STREAM_HZ = 0.5
 TABLE_CAPACITY = 128
 HOST_TABLE_CAPACITY = 4096
 SEED = 0
+FLAT_TRAFFIC_LIMIT = 1.5
+"""Most per-node control traffic past the table edge, as a multiple of the
+edge's own, that the page may still call flat. Before #104 the eviction storm
+measured about 6x; since, about 1.05x (seed 0)."""
 
 
 def build_simulation(n: int, seed: int = SEED) -> tuple[Simulation, list[str]]:
@@ -171,6 +175,16 @@ def showcase(runs: Sequence[ScaleRun]) -> Showcase:
             )
     past = min(over, key=lambda r: r.nodes) if over else None
     worst = min(over, key=lambda r: r.to_hq) if over else None
+    # The page says control traffic stays flat past the edge (#104). That is a
+    # claim about this run, so a run where it does not hold is not published
+    # under it.
+    growth = (
+        max(r.frames_per_node_s for r in over) / edge.frames_per_node_s if over else 1.0
+    )
+    if growth > FLAT_TRAFFIC_LIMIT:
+        raise RuntimeError(
+            f"control traffic grew {growth:.1f}x past the table edge; the page calls it flat"
+        )
     return Showcase(
         slug="scale",
         title="Growing the mesh",
@@ -185,16 +199,16 @@ def showcase(runs: Sequence[ScaleRun]) -> Showcase:
             ),
             Headline(
                 f"{worst.to_hq:.0%}" if worst else "–",
-                f"delivered past the edge ({worst.nodes} nodes)"
+                f"delivered to HQ past the edge ({worst.nodes} nodes)"
                 if worst
                 else "past the edge",
-                "a full routing table triggers an advert storm",
+                f"each router can route to at most {TABLE_CAPACITY} others",
             ),
             Headline(
-                f"{past.frames_per_node_s / edge.frames_per_node_s:.0f}x"
+                f"{past.frames_per_node_s / edge.frames_per_node_s:.2g}x"
                 if past
                 else "–",
-                "jump in control traffic one step past the edge",
+                "control traffic one step past the edge, relative to the edge",
                 f"{edge.frames_per_node_s:.0f} → {past.frames_per_node_s:.0f} frames/s per node"
                 if past
                 else "",
@@ -206,19 +220,19 @@ def showcase(runs: Sequence[ScaleRun]) -> Showcase:
             f"{min(min(r.to_hq, r.from_hq) for r in fits):.0%} or better both ways, every node has a route "
             f"to HQ within {max(r.converged_s or 0 for r in fits):.0f} s of power-on, and each node's control traffic "
             f"grows in step with the mesh. The default router profile remembers {TABLE_CAPACITY} other "
-            f"nodes, and past that the mesh doesn't degrade gracefully. Routers start evicting nodes and "
-            f"hearing them again a moment later. Each re-learned node counts as new and resets that "
-            f"router to its fastest advertising rate; with every router churning, all of them are pinned "
-            f"there, so control traffic "
+            f"nodes. Past that, routers evict nodes to make room and hear them again a moment later. "
+            f"The router treats a node it evicted for room as one it already knew, so the re-learning "
+            f"does not reset its advertising rate, and control traffic stays at "
+            f"{edge.frames_per_node_s:.0f}–{max(r.frames_per_node_s for r in over or [edge]):.0f} "
+            f"frames/s per node across the edge. "
             + (
-                f"jumps {past.frames_per_node_s / edge.frames_per_node_s:.0f}x and delivery falls to "
-                f"{worst.to_hq:.0%}. "
-                if past and worst
-                else ". "
+                f"Delivery instead degrades with how much the tables cannot hold: at {worst.nodes} nodes "
+                f"{worst.to_hq:.0%} reaches HQ and {worst.from_hq:.0%} comes back. "
+                if worst
+                else ""
             )
-            + f"The default profile is therefore a hard ceiling. A larger mesh needs the host profile "
-            f"({HOST_TABLE_CAPACITY:,} nodes) on every router, and the storm itself is worth fixing in the "
-            f"router."
+            + f"So the default profile caps how many nodes each router can reach. A larger mesh needs "
+            f"the host profile ({HOST_TABLE_CAPACITY:,} nodes) on every router."
         ),
         method=(
             f"The real wayfinder router (default capacity profile) on square grids, {SPACING_M:.0f} m apart, "
@@ -238,7 +252,7 @@ def showcase(runs: Sequence[ScaleRun]) -> Showcase:
                     Series("HQ → node", ns, [r.from_hq for r in runs]),
                 ],
                 y_range=(0.0, 1.0),
-                caption=f"Both directions collapse once the mesh outgrows the default router's {TABLE_CAPACITY}-entry table.",
+                caption=f"Both directions degrade once the mesh outgrows the default router's {TABLE_CAPACITY}-entry table.",
             ),
             Chart(
                 title="Who the gateway remembers",
@@ -260,7 +274,7 @@ def showcase(runs: Sequence[ScaleRun]) -> Showcase:
                         [r.frames_per_node_s for r in runs],
                     )
                 ],
-                caption="Linear per node below the edge; past it, eviction churn pins every router at its fastest advert rate.",
+                caption="Linear per node, and still linear past the edge: an evicted node's return does not reset the advert rate.",
             ),
             Chart(
                 title="Time to a usable mesh",
