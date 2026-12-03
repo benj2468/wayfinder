@@ -224,11 +224,11 @@ the command is wired end to end.
 
 Still to do before this is a pipeline rather than a skeleton:
 
-- **Scenario randomization.** A dataset from one topology teaches one
-  topology, and the seed only varies channel draws — not the topology itself.
-  `--episodes 50` over `drone_relay` is fifty samples of one flight. Needs
-  scenarios that randomize node counts, mobility, and channel parameters from
-  their seed.
+- **Scenario randomization**, partly done. `sim/scenarios/random_field.py`
+  draws node count, placement, mobility and channel parameters from its seed
+  (`wayfinder_sim.randomise`), so `--episodes 50` over it is fifty topologies.
+  Still fixed: terrain, a contended medium, and attacker placement, which is
+  where classical TQ is most likely to be wrong.
 - **Rust inference.** No `ort` integration yet — nothing consumes the exported
   ONNX on a node. The `argmax`-replacement seam in the router is untouched.
 - **The honest baseline question.** On easy topologies BATMAN already agrees

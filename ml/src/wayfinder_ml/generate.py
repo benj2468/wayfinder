@@ -90,7 +90,9 @@ def router_snapshot(sim: Any, node: str) -> RouterSnapshot:
             last_heard_ms=record.last_heard_ms,
             last_seqno=record.last_seqno,
             max_tq=record.max_tq,
-            best_next_hop=name_of(record.best_next_hop),
+            best_next_hop=None
+            if record.best_next_hop is None
+            else name_of(record.best_next_hop),
             paths=tuple(
                 PathObservation(
                     neighbor=name_of(path.neighbor),
