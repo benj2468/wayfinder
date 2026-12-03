@@ -275,6 +275,19 @@ const CERT_REQUEST_RETRY: Duration = Duration::from_secs(5);
 /// Trickle emission if the need persists, so abandoning is not permanent.
 const MAX_CERT_REQUEST_ATTEMPTS: u8 = 6;
 
+/// How long to wait after the `attempts`-th `CertReq` of one fetch before the
+/// next: [`CERT_REQUEST_RETRY`], doubled after every attempt but the first.
+///
+/// The first retry stays prompt, since one lost request or reply is the common
+/// failure. The doubling bounds what a fetch that is never answered costs: an
+/// originator that does not exist, named by an outsider who holds no key, is
+/// asked for six times over 155 s rather than 25 s, and that rate does not
+/// depend on how fast its `NeedCert`s arrive (#194).
+fn cert_request_backoff(attempts: u8) -> Duration {
+    let doublings = u32::from(attempts.saturating_sub(1));
+    CERT_REQUEST_RETRY.saturating_mul(1u32.checked_shl(doublings).unwrap_or(u32::MAX))
+}
+
 /// Domain-separation prefix for a `CertReq`'s self-authenticating signature,
 /// over `orig ‖ requester_mac` — distinct from [`SIG_DOMAIN`] (the OGM
 /// signature) so the two can never be confused with one another.
@@ -366,15 +379,17 @@ struct PendingReply {
 struct InFlightCertRequest {
     /// The originator whose cert is being fetched.
     orig: Mac,
-    /// The fingerprint that triggered this fetch (the OGM's advertised
-    /// value, not yet resolvable against the cache).
+    /// The fingerprint most recently advertised for `orig` (the OGM's value,
+    /// not yet resolvable against the cache). Bookkeeping only: the request
+    /// does not carry it, and a change does not restart the fetch.
     fp: [u8; 8],
     /// The neighbor to (re)address the request to — the OGM's link source,
     /// which by construction has a route to `orig` (see design doc §3.2).
     first_hop: Mac,
     /// Retransmissions sent so far, bounded by [`MAX_CERT_REQUEST_ATTEMPTS`].
     attempts: u8,
-    /// Earliest monotonic instant at which another retransmission is allowed.
+    /// Earliest monotonic instant at which another retransmission is allowed,
+    /// [`cert_request_backoff`] after the last one.
     next_attempt: Duration,
 }
 

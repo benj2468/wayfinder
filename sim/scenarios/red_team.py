@@ -3621,10 +3621,13 @@ def attack_outsider_from_range_buys_cert_requests() -> Finding:
     signature, so each one is larger than the frame that provoked it.
 
     The construction names one originator with a fresh random fingerprint in
-    every frame. `OgmAuth::build_cert_request` treats a fingerprint that
-    differs from the in-flight request's as a rotation and restarts that
-    request's backoff and retry budget, so every such frame is answered.
-    That is the gap, filed as #194.
+    every frame. `OgmAuth::build_cert_request` used to treat a fingerprint
+    that differed from the in-flight request's as a rotation and restart that
+    request's backoff and retry budget, so every such frame was answered
+    (#194). It now keeps the fetch running across a fingerprint change and
+    backs its retries off exponentially, so one made-up originator costs a
+    rate that does not depend on the outsider's. Naming a fresh originator
+    per frame multiplies that by the in-flight table, which is #197.
     """
     runs = [
         _outsider_run(d, r, lazy=True)
