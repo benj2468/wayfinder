@@ -92,9 +92,15 @@ def test_memory_regions_reads_origin_and_length_expressions():
     }
 
 
-def test_every_chip_in_the_table_has_flash_and_ram():
+def test_every_memory_x_chip_in_the_table_has_flash_and_ram():
+    """A Cortex-M part is checked against its `memory.x`, which declares both.
+    The ESP32 has no `memory.x` (`esp-hal` generates `linkall.x`) and its flash
+    is an external SPI part, so only its RAM is a fact to check against."""
     for name, chip in stack_budget.CHIPS.items():
-        assert set(chip) == {"FLASH", "RAM"}, name
+        if stack_budget.arch_of(name) == "arm":
+            assert set(chip) == {"FLASH", "RAM"}, name
+        else:
+            assert set(chip) == {"RAM"}, name
 
 
 def test_every_board_memory_x_fits_its_chip():
@@ -223,3 +229,190 @@ def test_chain_terminates_on_recursion():
         ]
     )
     assert chain_of(text)[0] == 0x70
+
+
+# --- Xtensa (the ESP32) ------------------------------------------------------
+#
+# The ESP32 is a windowed-ABI Xtensa LX6, and nothing above recognises it: its
+# frame is the immediate of an `entry` instruction, not a `sub sp`, and nearly
+# every call is a `callx8` through a register loaded from a literal pool, not a
+# `bl <symbol>`. Run unchanged, the ARM parser reads every frame in the image
+# as zero and every chain as one function deep, and passes. The listing is GNU
+# `xtensa-esp32-elf-objdump -d --no-show-raw-insn`, since the Espressif
+# toolchain ships no `llvm-objdump`; every form below is copied from the
+# `--release` image of `bins/wayfinder-esp32` or from a probe built with the
+# same toolchain.
+
+
+def xtensa(symbol, *instructions):
+    """A GNU `objdump -d --no-show-raw-insn` listing of one Xtensa function."""
+    lines = [f"400f3f6c <{symbol}>:"]
+    lines += [f"400f3f6c:\t{insn}" for insn in instructions]
+    return "\n".join(lines)
+
+
+def test_xtensa_entry_is_a_frame():
+    """The board's main task poll: `entry a1, 0x57d0`, 22,480 bytes."""
+    text = xtensa("poll", "entry\ta1, 0x57d0", "s32i\ta8, a1, 0x120")
+    assert stack_budget.parse_frames(text, "xtensa") == [("poll", 0x57D0)]
+
+
+def test_xtensa_decimal_entry_is_a_frame():
+    text = xtensa("leaf", "entry\ta1, 32")
+    assert stack_budget.parse_frames(text, "xtensa") == [("leaf", 32)]
+
+
+def test_xtensa_frame_past_the_entry_immediate_is_counted():
+    """`entry`'s immediate tops out at 32,760 bytes. Past that LLVM enters with
+    a minimal frame and moves `sp` itself, by an amount from the literal pool.
+    Read as the `entry` alone, a 40 KB frame would be 32 bytes. The form is the
+    probe's, linked so objdump shows the literal's value (0x9c40 = 40,000)."""
+    text = xtensa(
+        "big",
+        "entry\ta1, 32",
+        "l32r\ta8, 400d1740 <idle_hook_fn+0x16ec> (9c40 <XT_STK_FRMSZ+0x9b40>)",
+        "sub\ta8, a1, a8",
+        "movsp\ta1, a8",
+    )
+    assert stack_budget.parse_frames(text, "xtensa") == [("big", 32 + 40000)]
+
+
+def test_xtensa_sp_relative_address_is_not_a_frame():
+    """`sub aN, a1, aM` without the `movsp a1` computes an address below `sp`;
+    it reserves nothing. Nor does a `movsp` whose amount is not known, which
+    the image has where a literal pool is decoded as code."""
+    text = xtensa(
+        "g",
+        "entry\ta1, 16",
+        "movi\ta8, 64",
+        "sub\ta9, a1, a8",
+        "movsp\ta7, a15",
+        "movsp\ta1, a7",
+    )
+    assert stack_budget.parse_frames(text, "xtensa") == [("g", 16)]
+
+
+def test_arm_parser_does_not_read_xtensa_frames():
+    """Guards the default: the ARM forms never match an Xtensa listing, which
+    is why the ESP32 needs its own parser rather than a wider regex."""
+    assert stack_budget.parse_frames(xtensa("poll", "entry\ta1, 0x57d0")) == []
+
+
+def xchain_of(text, root="poll"):
+    return stack_budget.deepest_chain(stack_budget.parse_calls(text, "xtensa"), root)
+
+
+def test_xtensa_chain_follows_a_direct_call():
+    text = "\n".join(
+        [
+            xtensa("poll", "entry\ta1, 32", "call8\t400d5a24 <callee>"),
+            xtensa("callee", "entry\ta1, 0x100"),
+        ]
+    )
+    assert xchain_of(text) == (32 + 0x100, [("poll", 32), ("callee", 0x100)])
+
+
+def test_xtensa_chain_follows_a_call_through_a_literal():
+    """How almost every call in the image is made: the target's address is
+    loaded from the literal pool, then `callx8` jumps through the register.
+    objdump annotates the loaded value with its symbol."""
+    text = "\n".join(
+        [
+            xtensa(
+                "poll",
+                "entry\ta1, 32",
+                "l32r\ta8, 40080458 <sym_sidata+0x2c> (40080c60 <handler>)",
+                "mov.n\ta10, a3",
+                "callx8\ta8",
+            ),
+            xtensa("handler", "entry\ta1, 0x200"),
+        ]
+    )
+    assert xchain_of(text)[0] == 32 + 0x200
+
+
+def test_xtensa_chain_drops_a_register_overwritten_before_the_call():
+    """A register reloaded between the `l32r` and the `callx8` (a vtable load,
+    here) no longer holds the literal: following it would invent an edge."""
+    text = "\n".join(
+        [
+            xtensa(
+                "poll",
+                "entry\ta1, 32",
+                "l32r\ta8, 40080458 <sym_sidata+0x2c> (40080c60 <handler>)",
+                "l32i.n\ta8, a8, 12",
+                "callx8\ta8",
+            ),
+            xtensa("handler", "entry\ta1, 0x200"),
+        ]
+    )
+    assert xchain_of(text)[0] == 32
+
+
+def test_xtensa_store_does_not_overwrite_its_source_register():
+    """`s32i a8, a1, 0x120` reads a8; its first operand is not a destination."""
+    text = "\n".join(
+        [
+            xtensa(
+                "poll",
+                "entry\ta1, 32",
+                "l32r\ta8, 40080458 <sym_sidata+0x2c> (40080c60 <handler>)",
+                "s32i\ta8, a1, 0x120",
+                "callx8\ta8",
+            ),
+            xtensa("handler", "entry\ta1, 0x200"),
+        ]
+    )
+    assert xchain_of(text)[0] == 32 + 0x200
+
+
+def test_xtensa_chain_ignores_a_target_inside_a_function():
+    text = "\n".join(
+        [
+            xtensa(
+                "poll",
+                "entry\ta1, 32",
+                "call4\t400d5a24 <other+0xc>",
+                "j\t400f3f80 <poll+0x14>",
+            ),
+            xtensa("other", "entry\ta1, 0x40"),
+        ]
+    )
+    assert xchain_of(text)[0] == 32
+
+
+def test_xtensa_chain_follows_a_tail_jump():
+    text = "\n".join(
+        [
+            xtensa("poll", "entry\ta1, 32", "j\t400d5a24 <tail>"),
+            xtensa("tail", "entry\ta1, 0x40"),
+        ]
+    )
+    assert xchain_of(text)[0] == 32 + 0x40
+
+
+# The stack the ESP32's main task runs on. `esp-rtos` hands cpu0's stack,
+# `_stack_end_cpu0.._stack_start_cpu0` as `esp-hal`'s `linkall.x` lays it out,
+# to the main task (`esp_rtos::start`), which is where `#[esp_rtos::main]`'s
+# executor and so every embassy task poll runs. Values from the release image.
+
+
+def test_esp32_stack_region_is_cpu0s_stack():
+    addrs = {"_stack_start_cpu0": 0x3FFE0000, "_stack_end_cpu0": 0x3FFC6188}
+    assert stack_budget.esp32_stack_region(addrs) == (
+        0x3FFE0000,
+        0x3FFE0000 - 0x3FFC6188,
+        "esp-hal linkall.x",
+    )
+
+
+def test_esp32_stack_top_is_checked_against_its_dram():
+    ram = stack_budget.CHIPS["esp32"]["RAM"]
+    assert stack_budget.stack_top_errors(0x3FFE0000, ram) == []
+    # The nRF52840's stack top, which is what a copied table entry would pass.
+    assert stack_budget.stack_top_errors(0x20040000, ram)
+
+
+def test_esp32_is_xtensa_and_the_cortex_m_parts_are_arm():
+    assert stack_budget.arch_of("esp32") == "xtensa"
+    assert stack_budget.arch_of("nrf52840") == "arm"

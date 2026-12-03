@@ -87,6 +87,16 @@ so 60% leaves room to grow and still fails the shape that was there. It is a
 lower bound (no calls through a register, no interrupt frames), which is why
 the budget is well short of 100%.
 
+**The ESP32 (`--chip esp32`) is read differently, and the difference is not
+cosmetic.** It is a windowed-ABI Xtensa: a frame is `entry a1, N` rather than
+`sub sp`, and nearly every call is `callx8` through a register an `l32r` loaded
+from the literal pool rather than a `bl <symbol>`. The ARM parser run on that
+listing finds no frames and no calls, so it passes any image. `parse_xtensa`
+reads both forms, from Espressif's GNU objdump (the esp toolchain has no
+`llvm-objdump`). There is no `memory.x` either: the stack is cpu0's, bounded by
+`linkall.x`'s `_stack_end_cpu0`/`_stack_start_cpu0`, which `esp-rtos` gives its
+main task, and the top is checked against the die's DRAM.
+
 What this does not replace: a worst-case call-graph sum (`cargo-call-stack`),
 which needs nightly and resolves the executor's indirect task dispatch badly,
 and the board's own `stack::report()` high-water, which is the ground truth but
@@ -134,7 +144,24 @@ CHIPS = {
         "FLASH": (0x0800_0000, 256 * 1024),
         "RAM": (0x2000_0000, 64 * 1024),
     },
+    # ESP32 (the original, Xtensa LX6): internal SRAM1 + SRAM2 as the data bus
+    # sees them, 0x3ffae000..0x40000000, 328 KiB (ESP32 TRM, "Embedded Memory").
+    # `esp-hal` gives the application 0x3ffb0000..0x3ffe0000 of it; the rest is
+    # ROM and Bluetooth reservations. RAM only: there is no `memory.x` to check
+    # (`esp-hal` generates `linkall.x`), and flash is an external SPI part
+    # behind the MMU, not a range on the die.
+    "esp32": {"RAM": (0x3FFA_E000, 328 * 1024)},
 }
+
+# The instruction set each part's image is disassembled as. Everything not
+# named here is a Cortex-M (Thumb-2) part.
+ARCHES = {"esp32": "xtensa"}
+
+
+def arch_of(chip):
+    """`"xtensa"` or `"arm"`: which frame and call parser reads `chip`'s image."""
+    return ARCHES.get(chip, "arm")
+
 
 # One `NAME : ORIGIN = <expr>, LENGTH = <expr>` line of a `MEMORY` block.
 REGION_RE = re.compile(
@@ -220,13 +247,22 @@ def ram_origin(memory_x):
     return regions["RAM"][0]
 
 
-def find_tool(name):
+def find_tool(name, arch="arm"):
     """Locate `llvm-<name>`, preferring the one shipped with this toolchain.
 
     `llvm-tools-preview` puts them under the rustc sysroot, which is what the
     CI image installs; `cargo-binutils`' `rust-<name>` shims are not there and
     are only a fallback for a dev box that has them on `PATH`.
+
+    An Xtensa image is read with Espressif's GNU binutils instead: the esp
+    toolchain ships no `llvm-objdump`, and the stock one has no Xtensa backend.
+    `esp-env` (the `justfile`'s wrapper) puts them on `PATH`.
     """
+    if arch == "xtensa":
+        tool = f"xtensa-esp32-elf-{name}"
+        if shutil.which(tool):
+            return tool
+        sys.exit(f"no {tool} on PATH: run this under `esp-env` (just esp-toolchain)")
     try:
         sysroot = subprocess.run(
             ["rustc", "--print", "sysroot"], capture_output=True, text=True, check=True
@@ -257,7 +293,7 @@ def symbols(nm, elf, wanted):
     missing = wanted - found.keys()
     if missing:
         sys.exit(
-            f"{elf}: missing {', '.join(sorted(missing))}; is this a cortex-m-rt image?"
+            f"{elf}: missing {', '.join(sorted(missing))}; is this the right --chip?"
         )
     return found
 
@@ -283,7 +319,20 @@ def stack_region(nm, elf, memory_x):
     return top, top - addrs["__ebss"], "cortex-m-rt default"
 
 
-def parse_frames(disassembly):
+def esp32_stack_region(addrs):
+    """The ESP32 main task's stack, from `esp-hal`'s `linkall.x` symbols.
+
+    `esp_rtos::start` hands cpu0's stack, `_stack_end_cpu0` up to
+    `_stack_start_cpu0`, to its main task, and that is where
+    `#[esp_rtos::main]`'s embassy executor, and so every task poll, runs. The
+    linker gives the stack whatever DRAM the statics leave, so this moves with
+    every static added.
+    """
+    top = addrs["_stack_start_cpu0"]
+    return top, top - addrs["_stack_end_cpu0"], "esp-hal linkall.x"
+
+
+def parse_frames(disassembly, arch="arm"):
     """Each function's stack reservations summed, largest first, from an
     `objdump -d --no-show-raw-insn` listing.
 
@@ -293,6 +342,13 @@ def parse_frames(disassembly):
     is therefore counted too, which over-states rather than under-states — the
     safe direction for a gate.
     """
+    if arch == "xtensa":
+        found = {
+            name: frame
+            for name, (frame, _) in parse_xtensa(disassembly).items()
+            if frame
+        }
+        return sorted(found.items(), key=lambda kv: -kv[1])
     found, symbol = {}, "<unknown>"
     for line in disassembly.splitlines():
         sym = SYMBOL_RE.match(line)
@@ -328,8 +384,10 @@ def register_count(listing):
     return count
 
 
-def parse_calls(disassembly):
+def parse_calls(disassembly, arch="arm"):
     """Every function in a listing as `{symbol: (frame bytes, callees)}`."""
+    if arch == "xtensa":
+        return parse_xtensa(disassembly)
     frames, callees, symbol = {}, {}, None
     for line in disassembly.splitlines():
         if sym := SYMBOL_RE.match(line):
@@ -348,6 +406,86 @@ def parse_calls(disassembly):
             if target != symbol and not OFFSET_RE.search(target):
                 callees[symbol].add(target)
     return {name: (frames[name], callees[name]) for name in frames}
+
+
+# Xtensa, windowed ABI, as GNU `objdump -d --no-show-raw-insn` prints it:
+# `400f3f6c:\tentry\ta1, 0x57d0`.
+XT_INSN_RE = re.compile(r"^\s*[0-9a-f]+:\s+([a-z][\w.]*)\s*(.*)$")
+# `l32r a8, <literal address> [<sym>] (<value> [<sym>])`: the value loaded, and
+# the symbol objdump names it by when it is an address.
+XT_L32R_RE = re.compile(r"\((?P<value>[0-9a-f]+)(?: <(?P<sym>[^>]+)>)?\)\s*$")
+XT_TARGET_RE = re.compile(r"<([^>]+)>\s*$")
+# Instructions whose first operand is read, not written: stores, branches,
+# calls, and the few special-register and barrier forms. Anything else that
+# names a register first is taken to overwrite it.
+XT_NO_DEST_RE = re.compile(
+    r"^(?:s8i|s16i|s32i|s32e|s32ri|ssi|ssx|ssip|ssxp|b|j|call|ret|entry|wsr|wur|"
+    r"wer|wfr|isync|dsync|esync|rsync|memw|extw|nop)"
+)
+
+
+def parse_xtensa(disassembly):
+    """Every function in an Xtensa listing as `{symbol: (frame bytes, callees)}`.
+
+    **The frame** is `entry a1, N`'s immediate, which on the windowed ABI is
+    the whole reservation, register save area included. That immediate tops
+    out at 32,760, so a larger frame enters with 32 and then moves `sp` itself:
+    `l32r aT, <N>; sub aT, a1, aT; movsp a1, aT`. Both are added, which
+    over-states by the 32: the safe direction. A `movsp a1` whose amount was
+    not loaded in that shape is not counted; the image has those only where a
+    literal pool is decoded as code.
+
+    **The callees** are `callN <sym>` and `j <sym>` targets, and `callxN aR`
+    where `aR` was last written by an `l32r` of a symbol's address: almost
+    every call in the image is made that way, since a `callN` reaches only
+    +/-512 KiB. Every other write to `aR` (a vtable load, a `mov`) forgets it,
+    so a call through a function pointer is not followed, as on ARM.
+    """
+    functions, symbol, regs, subs = {}, None, {}, {}
+    for line in disassembly.splitlines():
+        if sym := SYMBOL_RE.match(line):
+            symbol = sym.group(1)
+            functions[symbol] = [0, set()]
+            regs, subs = {}, {}
+            continue
+        if symbol is None or not (insn := XT_INSN_RE.match(line)):
+            continue
+        mnemonic, operands = insn.group(1), insn.group(2).strip()
+        ops = [op.strip() for op in operands.split(",")]
+        entry = functions[symbol]
+
+        target = None
+        if mnemonic == "entry" and ops[0] == "a1":
+            entry[0] += int(ops[1], 0)
+        elif mnemonic == "movsp" and ops[0] == "a1" and ops[1] in subs:
+            entry[0] += subs.pop(ops[1])
+        elif mnemonic.startswith("callx"):
+            target = regs.get(ops[0], (None, None))[1]
+        elif (mnemonic.startswith("call") or mnemonic == "j") and (
+            hit := XT_TARGET_RE.search(operands)
+        ):
+            target = hit.group(1)
+        if target and target != symbol and not OFFSET_RE.search(target):
+            entry[1].add(target)
+
+        if XT_NO_DEST_RE.match(mnemonic) or not ops[0].startswith("a"):
+            continue
+        # Read the sources before the destination is forgotten: the large-frame
+        # form is `sub a8, a1, a8`.
+        dest, loaded, moved = ops[0], None, None
+        if mnemonic == "l32r" and (hit := XT_L32R_RE.search(operands)):
+            loaded = (int(hit.group("value"), 16), hit.group("sym"))
+        elif mnemonic in ("movi", "movi.n"):
+            loaded = (int(ops[1], 0), None)
+        elif mnemonic == "sub" and ops[1] == "a1" and ops[2] in regs:
+            moved = regs[ops[2]][0]
+        regs.pop(dest, None)
+        subs.pop(dest, None)
+        if loaded is not None:
+            regs[dest] = loaded
+        if moved is not None:
+            subs[dest] = moved
+    return {name: (frame, callees) for name, (frame, callees) in functions.items()}
 
 
 def deepest_chain(functions, root):
@@ -381,7 +519,10 @@ def deepest_chain(functions, root):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("elf")
-    ap.add_argument("--memory-x", required=True)
+    ap.add_argument(
+        "--memory-x",
+        help="the board's linker memory map; required for every part but the ESP32",
+    )
     ap.add_argument("--objdump", help="defaults to the toolchain's llvm-objdump")
     ap.add_argument("--nm", help="defaults to the toolchain's llvm-nm")
     ap.add_argument(
@@ -407,23 +548,31 @@ def main():
     # cargo-binutils shims resolve a relative path against the workspace root,
     # not the caller's cwd.
     args.elf = os.path.abspath(args.elf)
-    objdump = args.objdump or find_tool("objdump")
-    nm = args.nm or find_tool("nm")
+    arch = arch_of(args.chip)
+    objdump = args.objdump or find_tool("objdump", arch)
+    nm = args.nm or find_tool("nm", arch)
 
     # Before anything is measured: every number below is a share of the region
     # memory.x declares, so a memory.x that does not describe this part makes
     # them all wrong while still printing OK.
     chip = CHIPS[args.chip]
-    with open(args.memory_x) as f:
-        regions = memory_regions(f.read())
     errors = []
-    for name, chip_region in chip.items():
-        if name not in regions:
-            errors.append(f"{args.memory_x}: no {name} region")
-        else:
-            errors += region_errors(name, regions[name], chip_region)
-
-    top, region, layout = stack_region(nm, args.elf, args.memory_x)
+    if arch == "xtensa":
+        # No memory.x: the linked image's own stack bounds, checked against
+        # the die below like any other stack top.
+        wanted = {"_stack_start_cpu0", "_stack_end_cpu0"}
+        top, region, layout = esp32_stack_region(symbols(nm, args.elf, wanted))
+    else:
+        if not args.memory_x:
+            ap.error(f"--memory-x is required for --chip {args.chip}")
+        with open(args.memory_x) as f:
+            regions = memory_regions(f.read())
+        for name, chip_region in chip.items():
+            if name not in regions:
+                errors.append(f"{args.memory_x}: no {name} region")
+            else:
+                errors += region_errors(name, regions[name], chip_region)
+        top, region, layout = stack_region(nm, args.elf, args.memory_x)
     errors += stack_top_errors(top, chip["RAM"])
     if errors:
         print("FAIL: memory.x does not describe this chip:")
@@ -433,7 +582,7 @@ def main():
 
     budget = int(region * args.task_poll_pct / 100)
     listing = run_tool(objdump, "-d", "--no-show-raw-insn", args.elf)
-    ranked = parse_frames(listing)
+    ranked = parse_frames(listing, arch)
     task_polls = [(sym, n) for sym, n in ranked if TASK_POLL_RE.search(sym)]
 
     print(f"{os.path.basename(args.elf)}")
@@ -465,7 +614,7 @@ def main():
         return 1
     print(f"\nOK: largest task poll frame {task_polls[0][1]} bytes.")
 
-    functions = parse_calls(listing)
+    functions = parse_calls(listing, arch)
     depth, path = max(
         (deepest_chain(functions, symbol) for symbol, _ in task_polls),
         key=lambda found: found[0],
