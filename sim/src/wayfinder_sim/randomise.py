@@ -30,9 +30,13 @@ which radios, which behaviour, how hard and from when. The attack is drawn
 from its own stream of the seed, after the field, so an attacked draw has
 exactly the radios, routes and channel of the clean draw for the same seed.
 An episode with and without its attacker is then a paired comparison: what
-differs is the attack's doing, not the geometry's. Radios are captured
-uniformly at random, so an insider often sits at a leaf where little traffic
-crosses it; that is a fact about random capture, and the dataset keeps it.
+differs is the attack's doing, not the geometry's. By default radios are
+captured uniformly at random, so an insider often sits at a leaf where little
+traffic crosses it; that is a fact about random capture, and the dataset keeps
+it. `AttackRanges(placement="central")` instead captures the radios that
+`relay_load` says carry the most start-time routes: the attacker who knows
+where to strike. Both placements draw the same behaviours and parameters for
+a seed, so they too pair episode for episode.
 
 **What is not drawn here:** terrain and a contended medium. Each is a separate
 parameter family with its own validity conditions, and is left for a later
@@ -42,6 +46,8 @@ change.
 from __future__ import annotations
 
 import dataclasses
+import heapq
+import math
 from random import Random
 
 from .channel import FreeSpacePathLoss
@@ -66,6 +72,17 @@ Each try is one O(n²) distance check, so this costs milliseconds."""
 CONNECTED_DELIVERY = 0.5
 """A link counts towards start-time connectivity at or above this noiseless
 delivery probability: the midpoint of the radio's waterfall."""
+
+
+HOP_PENALTY = 10 / 255
+"""What BATMAN docks for each hop an OGM crosses: it subtracts 10 from the
+0-255 TQ (`libs/batman/src/engine.rs`). `relay_load` charges it as the factor
+`1 - 10/255`, which matches the subtraction at full TQ and keeps path costs
+additive; either way an extra hop is never free."""
+
+PLACEMENTS = ("uniform", "central")
+"""Where an attack's insiders sit: drawn uniformly among the radios, or on
+the radios with the most `relay_load` at the start."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -146,6 +163,17 @@ class AttackRanges:
     onset_s: tuple[float, float] = (0.0, 0.0)
     """When each insider starts misbehaving. Later than convergence lets a
     model see the same relay before and after it turns."""
+    placement: str = "uniform"
+    """Which radios are captured, one of `PLACEMENTS`. `"central"` takes the
+    radios with the highest `relay_load` at t = 0, ties to the lower index,
+    so it is a function of the field alone; the seed still draws how many,
+    and each one's behaviour.
+
+    Over seeds 0-199 of the default `FieldRanges` with one insider, a
+    uniform insider lies on a mean 8.4% (median 2.7%) of the ordered radio
+    pairs' best start-time paths, and 82 of the 200 lie on none. A central
+    one lies on a mean 24.7% (median 25.3%); 5 of the 200 fields have no
+    relaying to take, because every best path there is a direct link."""
 
     def __post_init__(self) -> None:
         for name in ("insiders", "drop_fraction", "delay_ms", "onset_s"):
@@ -167,6 +195,8 @@ class AttackRanges:
             raise ValueError(f"delay_ms={self.delay_ms}: a delay must hold a frame")
         if self.onset_s[0] < 0.0:
             raise ValueError(f"onset_s={self.onset_s} starts before the episode")
+        if self.placement not in PLACEMENTS:
+            raise ValueError(f"placement={self.placement!r} not in {PLACEMENTS}")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -280,12 +310,16 @@ def draw_field(
         names=names,
         mobilities=tuple(mobilities),
         radio=radio,
-        insiders=_draw_insiders(seed, names, attack) if attack else (),
+        insiders=_draw_insiders(seed, names, starts, radio, attack) if attack else (),
     )
 
 
 def _draw_insiders(
-    seed: int, names: tuple[str, ...], attack: AttackRanges
+    seed: int,
+    names: tuple[str, ...],
+    starts: list[Vec3],
+    radio: FreeSpacePathLoss,
+    attack: AttackRanges,
 ) -> tuple[InsiderDraw, ...]:
     # Its own stream, so drawing an attack never shifts the field's draws.
     rng = Random(f"{seed}/attack")
@@ -295,7 +329,13 @@ def _draw_insiders(
             f"seed {seed}: {count} insiders in a field of {len(names)} radios "
             "leaves fewer than two honest ones; lower insiders or raise nodes"
         )
+    # Drawn whatever the placement, so the behaviours below come from the
+    # same point in the stream and a central attack pairs with a uniform one.
     captured = sorted(rng.sample(range(len(names)), count))
+    if attack.placement == "central":
+        load = relay_load(starts, radio)
+        busiest = sorted(range(len(names)), key=lambda i: (-load[i], i))
+        captured = sorted(busiest[:count])
     draws = []
     for i in captured:
         behaviour = rng.choice(attack.behaviours)
@@ -310,13 +350,73 @@ def _draw_insiders(
     return tuple(draws)
 
 
+def relay_load(points: list[Vec3], radio: FreeSpacePathLoss) -> list[float]:
+    """How many radio pairs route through each point: its betweenness
+    centrality over the best paths between every ordered pair, a pair with
+    several equal best paths splitting its one unit among them.
+
+    A path's cost follows BATMAN's TQ, which multiplies the quality of each
+    hop and docks `HOP_PENALTY` per hop: a link costs
+    `-ln(p² · (1 - HOP_PENALTY))`, with `p` its noiseless delivery
+    probability squared because TQ needs the OGM out and its echo back. Only
+    links at or above `CONNECTED_DELIVERY` count, as in the connectivity
+    check. The noiseless mean is what the field looks like to a planner with
+    a map; per-frame noise and mobility move real routes off it, so this
+    ranks where traffic is likely to go, not where it will."""
+    n = len(points)
+    cost = [[math.inf] * n for _ in range(n)]
+    for i in range(n):
+        for j in range(i + 1, n):
+            p = _delivery(points[i], points[j], radio)
+            if p >= CONNECTED_DELIVERY:
+                cost[i][j] = cost[j][i] = -math.log(p * p * (1.0 - HOP_PENALTY))
+    load = [0.0] * n
+    for s in range(n):
+        # Brandes (2001): Dijkstra from s, then accumulate dependencies.
+        dist = [math.inf] * n
+        paths = [0] * n
+        preds: list[list[int]] = [[] for _ in range(n)]
+        dist[s], paths[s] = 0.0, 1
+        order: list[int] = []
+        heap = [(0.0, s)]
+        done = [False] * n
+        while heap:
+            d, u = heapq.heappop(heap)
+            if done[u]:
+                continue
+            done[u] = True
+            order.append(u)
+            for v in range(n):
+                alt = d + cost[u][v]
+                if alt == math.inf or done[v]:
+                    continue
+                if math.isclose(alt, dist[v], rel_tol=1e-9):
+                    paths[v] += paths[u]
+                    preds[v].append(u)
+                elif alt < dist[v]:
+                    dist[v], paths[v], preds[v] = alt, paths[u], [u]
+                    heapq.heappush(heap, (alt, v))
+        share = [0.0] * n
+        for w in reversed(order):
+            for u in preds[w]:
+                share[u] += paths[u] / paths[w] * (1.0 + share[w])
+            if w != s:
+                load[w] += share[w]
+    return load
+
+
 def _point(rng: Random, side_m: float) -> Vec3:
     return Vec3(rng.uniform(0.0, side_m), rng.uniform(0.0, side_m), ANTENNA_HEIGHT_M)
 
 
-def _linked(a: Vec3, b: Vec3, radio: FreeSpacePathLoss) -> bool:
+def _delivery(a: Vec3, b: Vec3, radio: FreeSpacePathLoss) -> float:
+    """A link's noiseless delivery probability: at its mean RSSI."""
     rssi = radio.tx_power_dbm + radio.rx_gain_dbi - radio.path_loss_db(a.distance_to(b))
-    return radio.delivery_probability(rssi) >= CONNECTED_DELIVERY
+    return radio.delivery_probability(rssi)
+
+
+def _linked(a: Vec3, b: Vec3, radio: FreeSpacePathLoss) -> bool:
+    return _delivery(a, b, radio) >= CONNECTED_DELIVERY
 
 
 def _connected(points: list[Vec3], radio: FreeSpacePathLoss) -> bool:

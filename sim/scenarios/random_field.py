@@ -19,6 +19,10 @@ episode::
     uv run wayfinder-ml generate \
         sim/scenarios/random_field.py:build_attacked_simulation --episodes 50
 
+`build_central_attack_simulation` captures the radio that carries the most
+start-time routes instead of a uniformly drawn one, with the same behaviour
+and onset, so it pairs with both of the above.
+
 Run on its own, it prints what a few seeds draw and how far each converges:
 `uv run --group sim python sim/scenarios/random_field.py [--seeds N]`
 """
@@ -26,6 +30,7 @@ Run on its own, it prints what a few seeds draw and how far each converges:
 from __future__ import annotations
 
 import argparse
+import dataclasses
 
 from wayfinder_sim.randomise import AttackRanges, draw_field
 from wayfinder_sim.scenario import Simulation
@@ -52,6 +57,15 @@ def build_simulation(seed: int = 0) -> Simulation:
 def build_attacked_simulation(seed: int = 0) -> Simulation:
     """`build_simulation(seed)`'s field with `ATTACK` drawn onto it."""
     return draw_field(seed, attack=ATTACK).build_simulation()
+
+
+CENTRAL_ATTACK = dataclasses.replace(ATTACK, placement="central")
+"""`ATTACK`, on the busiest relay (`randomise.relay_load`)."""
+
+
+def build_central_attack_simulation(seed: int = 0) -> Simulation:
+    """`build_simulation(seed)`'s field with `CENTRAL_ATTACK` drawn onto it."""
+    return draw_field(seed, attack=CENTRAL_ATTACK).build_simulation()
 
 
 def main() -> None:
