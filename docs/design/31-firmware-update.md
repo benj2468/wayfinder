@@ -131,12 +131,24 @@ FirmwareManifest {
   board: BoardId,             // closed enum: Nrf52840Dk, Nrf52840Dongle, Esp32, ...
   image_len: u32,             // bytes of the binary that follows
   image_sha512: [u8; 64],
-  build: BuildInfo,           // design 23's identity, for display and audit
+  build: BuildId,             // design 23's identity, for display and audit (below)
   security_version: u32,      // anti-rollback floor (§3.5); not the git sha
   signature: [u8; 64],        // Ed25519 over every field above, in order
 }
 ```
 
+- **`build` is a `BuildId`, not design 23's `BuildInfo`.** The only
+  `BuildInfo` is the prost message, which allocates, so the crate carries a
+  `heapless` twin: `version` (at most 64 bytes), `commit` (at most 40, a full
+  hex SHA-1) and `dirty`. Design 23's `source` is left out on purpose: it
+  says how far to trust a *self-reported* identity, and a signed one needs no
+  such hedge. Both bounds and the field set are inside the signature, so
+  changing any of them is a `format` bump.
+- **The signed bytes, `format = 1`:** the ASCII domain tag
+  `wayfinder firmware manifest`, then every field but the signature in the
+  order above. Integers are little-endian, `board` is one byte, `dirty` is one
+  byte (0 or 1), and the two strings are each prefixed by a one-byte length,
+  so no two manifests encode to the same bytes. At most 208 bytes.
 - **The board is inside the signature.** Pushing the DK image to a dongle
   would boot code linked for `0x0` on a part whose application lives at
   `0x8000`, or worse. That is the most likely operator mistake, and it is
@@ -198,6 +210,9 @@ pub trait FirmwareSlot {
     /// Bytes the slot can hold; `image_len` above this is refused at `Begin`.
     fn capacity(&self) -> u32;
     fn erase_size(&self) -> u32;
+    /// Erase `len` bytes from `offset`, both multiples of `erase_size`, except
+    /// that the last erase may end at `capacity` instead.
+    fn erase(&mut self, offset: u32, len: u32) -> Result<(), Self::Error>;
     fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error>;
     fn read(&mut self, offset: u32, buf: &mut [u8]) -> Result<(), Self::Error>;
     /// Arm the bootloader to try the staged image on the next reset.
@@ -210,6 +225,10 @@ pub trait FirmwareSlot {
 pub struct Updater<S: FirmwareSlot> { /* manifest, staged_len, erased_up_to */ }
 ```
 
+- `erase` is on the trait because the lazy erase and its high-water mark
+  belong to the `Updater`, and it cannot erase through a trait with no verb
+  for it. The `Updater` erases each page once per session, except a page a
+  failed write touched, which is erased again when the transfer resumes.
 - `Updater` holds the state machine (`Idle → Staging{manifest, staged_len} →
   Armed`) and all of the checks: signature, board, security version, capacity,
   offset accounting, lazy erase, and the streamed digest at `Finish`.
@@ -380,11 +399,33 @@ rollback enabled (§9).
 - **`Finish` reply lost.** The client reconnects and calls
   `GetFirmwareStatus`. It then sees either the new `BuildInfo` on
   probation or the old one with `Activated` pending. It never needs to guess.
-- **Concurrent sessions.** There is one management connection per board, so
-  this cannot happen today. `Updater` still refuses a `Begin` with a
-  *different* manifest while `Staging`, unless the previous one is
-  explicitly abandoned by a new `Begin` from the same connection. A later
-  multi-connection transport inherits that.
+- **Concurrent sessions, and a different manifest mid-transfer.** There is
+  one management connection per board, so two sessions cannot interleave
+  today, and the `Updater` has no notion of a connection to tell two apart.
+  The rule is: **a `Begin` with the same manifest resumes; a `Begin` with a
+  different manifest that passes every check replaces the session and
+  restarts from 0; a refused `Begin` leaves the open session alone.**
+  - *Cost.* Manifests are not secret, and a board's port is unauthenticated
+    (§5). Anyone who can reach it can replay an older, validly signed
+    manifest for the same board at the running `security_version`, and reset
+    an operator's transfer to 0. That is a nuisance, not an escalation: what
+    they can stage is still only a signed image for this board at or above
+    its floor, and it arms only if the bytes match the signed digest.
+  - *Why it is accepted.* The signature is the gate on what can be staged,
+    and a replay costs the operator a re-send: seconds over USB, under a
+    minute over a UART. The alternative, refusing a different manifest while
+    `Staging`, would wedge a board until reset after an operator starts the
+    wrong build, since nothing else ends a session.
+  - *Options for Ben* (implemented: A).
+    **A.** Replace on any accepted different manifest (above). *Recommended.*
+    **B.** Refuse a different manifest while `Staging` and add an
+    `AbandonFirmwareUpdate` request kind. Closes the replay reset, at a fifth
+    RPC and an operator step after every mistaken `Begin`; on an
+    unauthenticated port an attacker can send `Abandon` too, so it buys
+    nothing against the attacker in §5.
+    **C.** Refuse while `Staging` until the session has seen no chunk for a
+    timeout. Needs a clock in the `Updater`; same replay cost after the
+    timeout.
 - **Durable state across versions.** `NodeRecord` carries a version byte and
   design 22 §6 already treats migration explicitly. The new rule is: **an
   image on probation must not write a `NodeRecord` in a format its
