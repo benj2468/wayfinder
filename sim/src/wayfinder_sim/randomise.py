@@ -24,9 +24,19 @@ delivery probability is at least one half. It gives up with `ValueError` after
 loudly rather than spin. Mobile radios may still drive out of reach later;
 that is mobility, and it is kept.
 
-**What is not drawn here:** terrain, a contended medium, and attacker
-placement. Each is a separate parameter family with its own validity
-conditions, and is left for a later change.
+**Attackers, when asked for.** `draw_field(seed, attack=AttackRanges())` also
+captures some radios and makes each misbehave at forwarding (`insider.py`):
+which radios, which behaviour, how hard and from when. The attack is drawn
+from its own stream of the seed, after the field, so an attacked draw has
+exactly the radios, routes and channel of the clean draw for the same seed.
+An episode with and without its attacker is then a paired comparison: what
+differs is the attack's doing, not the geometry's. Radios are captured
+uniformly at random, so an insider often sits at a leaf where little traffic
+crosses it; that is a fact about random capture, and the dataset keeps it.
+
+**What is not drawn here:** terrain and a contended medium. Each is a separate
+parameter family with its own validity conditions, and is left for a later
+change.
 """
 
 from __future__ import annotations
@@ -35,6 +45,7 @@ import dataclasses
 from random import Random
 
 from .channel import FreeSpacePathLoss
+from .insider import Insider
 from .mobility import Mobility, Static, Vec3, Waypoints
 from .node import Node
 from .scenario import Simulation
@@ -107,6 +118,70 @@ class FieldRanges:
             raise ValueError(f"speed_m_s={self.speed_m_s}: a mobile radio must move")
 
 
+BEHAVIOURS = ("selective_forwarding", "grayhole", "blackhole", "delaying")
+"""The insider behaviours an attack draws from, named after the `Insider`
+constructors that build them. A wormhole needs two colluding radios and a
+tunnel (`wormhole.py`), not a forwarding filter, so it is not one of them."""
+
+
+@dataclasses.dataclass(frozen=True)
+class AttackRanges:
+    """What an attack on a drawn field is drawn from, uniformly. Pin a
+    parameter by giving it an equal low and high, or a single behaviour.
+
+    The defaults capture one radio, from the start, with any behaviour: the
+    smallest attack, so a dataset of them asks whether one bad relay is
+    visible at all before asking about collusion."""
+
+    insiders: tuple[int, int] = (1, 1)
+    """How many radios are captured. The draw refuses a field that would be
+    left with fewer than two honest radios to carry traffic between."""
+    behaviours: tuple[str, ...] = BEHAVIOURS
+    """Each insider's behaviour is one of these, chosen independently."""
+    drop_fraction: tuple[float, float] = (0.2, 0.8)
+    """A grayhole's share of data frames dropped. Above 0.8 it is all but a
+    selective forwarder; below 0.2 it is hard to tell from a poor link."""
+    delay_ms: tuple[float, float] = (50.0, 2000.0)
+    """How long a delaying insider holds each data frame."""
+    onset_s: tuple[float, float] = (0.0, 0.0)
+    """When each insider starts misbehaving. Later than convergence lets a
+    model see the same relay before and after it turns."""
+
+    def __post_init__(self) -> None:
+        for name in ("insiders", "drop_fraction", "delay_ms", "onset_s"):
+            lo, hi = getattr(self, name)
+            if lo > hi:
+                raise ValueError(f"{name}={lo, hi}: low is above high")
+        if self.insiders[0] < 0:
+            raise ValueError(f"insiders={self.insiders} is negative")
+        if not self.behaviours:
+            raise ValueError("behaviours=(): an attack needs a behaviour to draw")
+        unknown = set(self.behaviours) - set(BEHAVIOURS)
+        if unknown:
+            raise ValueError(
+                f"behaviours={self.behaviours}: {sorted(unknown)} not in {BEHAVIOURS}"
+            )
+        if not (0.0 < self.drop_fraction[0] and self.drop_fraction[1] <= 1.0):
+            raise ValueError(f"drop_fraction={self.drop_fraction} is not in (0, 1]")
+        if self.delay_ms[0] <= 0.0:
+            raise ValueError(f"delay_ms={self.delay_ms}: a delay must hold a frame")
+        if self.onset_s[0] < 0.0:
+            raise ValueError(f"onset_s={self.onset_s} starts before the episode")
+
+
+@dataclasses.dataclass(frozen=True)
+class InsiderDraw:
+    """One captured radio and what it does."""
+
+    node: str
+    behaviour: str
+    """Which of `BEHAVIOURS` `insider` was built as: the label a detector is
+    trained against."""
+    insider: Insider
+    at_s: float
+    """When it starts misbehaving (`Simulation.misbehave`'s `at_s`)."""
+
+
 @dataclasses.dataclass(frozen=True)
 class FieldDraw:
     """One field: every value `draw_field` drew for one seed."""
@@ -119,6 +194,9 @@ class FieldDraw:
     placed position, so the start-time connectivity check covers it too."""
     radio: FreeSpacePathLoss
     """The one channel model every pair of radios shares."""
+    insiders: tuple[InsiderDraw, ...] = ()
+    """The captured radios, in `names` order; empty unless an attack was
+    drawn."""
 
     @property
     def node_count(self) -> int:
@@ -136,20 +214,31 @@ class FieldDraw:
         return _connected([m.position(t_s) for m in self.mobilities], self.radio)
 
     def build_simulation(self) -> Simulation:
-        """A fresh `Simulation` of this field, seeded with the draw's seed.
-        Every radio sits on one uncontended shared segment."""
+        """A fresh `Simulation` of this field, seeded with the draw's seed,
+        with each insider's misbehaviour already scheduled. Every radio sits
+        on one uncontended shared segment."""
         nodes = [Node(n, mobility=m) for n, m in zip(self.names, self.mobilities)]
-        return Simulation(
+        sim = Simulation(
             nodes, shared_lan(list(self.names), self.radio), seed=self.seed
         )
+        for i in self.insiders:
+            sim.misbehave(i.node, i.insider, at_s=i.at_s)
+        return sim
 
 
-def draw_field(seed: int, ranges: FieldRanges | None = None) -> FieldDraw:
-    """Draw one field from `seed`. Deterministic: the same seed and ranges
-    always give an equal `FieldDraw`.
+def draw_field(
+    seed: int,
+    ranges: FieldRanges | None = None,
+    *,
+    attack: AttackRanges | None = None,
+) -> FieldDraw:
+    """Draw one field from `seed`, and an attack on it if `attack` is given.
+    Deterministic: the same seed and ranges always give an equal `FieldDraw`,
+    and the field part does not depend on `attack`.
 
     Raises `ValueError` if no placement in `MAX_PLACEMENTS` tries connects,
-    which means the ranges allow fields too sparse for their radio.
+    which means the ranges allow fields too sparse for their radio, or if the
+    attack would leave fewer than two honest radios.
     """
     ranges = ranges or FieldRanges()
     rng = Random(seed)
@@ -191,7 +280,34 @@ def draw_field(seed: int, ranges: FieldRanges | None = None) -> FieldDraw:
         names=names,
         mobilities=tuple(mobilities),
         radio=radio,
+        insiders=_draw_insiders(seed, names, attack) if attack else (),
     )
+
+
+def _draw_insiders(
+    seed: int, names: tuple[str, ...], attack: AttackRanges
+) -> tuple[InsiderDraw, ...]:
+    # Its own stream, so drawing an attack never shifts the field's draws.
+    rng = Random(f"{seed}/attack")
+    count = rng.randint(*attack.insiders)
+    if len(names) - count < 2:
+        raise ValueError(
+            f"seed {seed}: {count} insiders in a field of {len(names)} radios "
+            "leaves fewer than two honest ones; lower insiders or raise nodes"
+        )
+    captured = sorted(rng.sample(range(len(names)), count))
+    draws = []
+    for i in captured:
+        behaviour = rng.choice(attack.behaviours)
+        if behaviour == "grayhole":
+            insider = Insider.grayhole(rng.uniform(*attack.drop_fraction))
+        elif behaviour == "delaying":
+            insider = Insider.delaying(rng.uniform(*attack.delay_ms))
+        else:
+            insider = getattr(Insider, behaviour)()
+        at_s = rng.uniform(*attack.onset_s)
+        draws.append(InsiderDraw(names[i], behaviour, insider, at_s))
+    return tuple(draws)
 
 
 def _point(rng: Random, side_m: float) -> Vec3:

@@ -11,6 +11,14 @@ generalise beyond one topology::
 
     uv run wayfinder-ml generate sim/scenarios/random_field.py --episodes 50
 
+`build_attacked_simulation` is the same field with one radio captured from
+t = 20 s, after convergence (`randomise.AttackRanges`). The seed draws the
+same geometry for both builders, so the two datasets pair episode for
+episode::
+
+    uv run wayfinder-ml generate \
+        sim/scenarios/random_field.py:build_attacked_simulation --episodes 50
+
 Run on its own, it prints what a few seeds draw and how far each converges:
 `uv run --group sim python sim/scenarios/random_field.py [--seeds N]`
 """
@@ -19,7 +27,7 @@ from __future__ import annotations
 
 import argparse
 
-from wayfinder_sim.randomise import draw_field
+from wayfinder_sim.randomise import AttackRanges, draw_field
 from wayfinder_sim.scenario import Simulation
 
 DURATION_S = 120.0
@@ -31,9 +39,19 @@ CONVERGE_S = 30.0
 """Seconds each field runs before its route coverage is reported."""
 
 
+ATTACK = AttackRanges(onset_s=(20.0, 20.0))
+"""One insider of any behaviour, turning at 20 s: after a typical field has
+converged, so an episode shows the same relay honest and then not."""
+
+
 def build_simulation(seed: int = 0) -> Simulation:
     """The field `seed` draws, as a fresh `Simulation` seeded the same."""
     return draw_field(seed).build_simulation()
+
+
+def build_attacked_simulation(seed: int = 0) -> Simulation:
+    """`build_simulation(seed)`'s field with `ATTACK` drawn onto it."""
+    return draw_field(seed, attack=ATTACK).build_simulation()
 
 
 def main() -> None:
@@ -41,13 +59,16 @@ def main() -> None:
         description="Print what a few seeds draw and how far each converges."
     )
     parser.add_argument("--seeds", type=int, default=5)
+    parser.add_argument(
+        "--attack", action="store_true", help="draw ATTACK onto each field too"
+    )
     args = parser.parse_args()
 
     print(
         f"seed  radios  moving  side    tx      noise   steep   routes at {CONVERGE_S:.0f} s"
     )
     for seed in range(args.seeds):
-        field = draw_field(seed)
+        field = draw_field(seed, attack=ATTACK if args.attack else None)
         sim = field.build_simulation()
         sim.run(until_s=CONVERGE_S, sample_interval_ms=1000)
         pairs = [(a, b) for a in field.names for b in field.names if a != b]
@@ -58,6 +79,8 @@ def main() -> None:
             f"{field.side_m:>4.0f} m  {r.tx_power_dbm:>4.1f} dBm  "
             f"{r.noise_sigma_db:>3.1f} dB  {r.delivery_steepness:>5.2f}  {routed:>6.0%}"
         )
+        for i in field.insiders:
+            print(f"      insider {i.node}: {i.behaviour} from {i.at_s:.0f} s")
 
 
 if __name__ == "__main__":

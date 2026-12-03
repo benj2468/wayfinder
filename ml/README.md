@@ -227,8 +227,11 @@ Still to do before this is a pipeline rather than a skeleton:
 - **Scenario randomization**, partly done. `sim/scenarios/random_field.py`
   draws node count, placement, mobility and channel parameters from its seed
   (`wayfinder_sim.randomise`), so `--episodes 50` over it is fifty topologies.
-  Still fixed: terrain, a contended medium, and attacker placement, which is
-  where classical TQ is most likely to be wrong.
+  Attacker placement is drawn too: `random_field.py:build_attacked_simulation`
+  captures one radio per episode, on the same field the clean builder draws
+  for that seed. Its labels are not yet attack-aware, though: the oracle
+  prices links from the channel alone, so it still routes through an insider
+  that drops everything. Still fixed: terrain and a contended medium.
 - **Rust inference.** No `ort` integration yet — nothing consumes the exported
   ONNX on a node. The `argmax`-replacement seam in the router is untouched.
 - **The honest baseline question.** On easy topologies BATMAN already agrees
