@@ -239,7 +239,11 @@ async fn main(_spawner: Spawner) {
     let mut identity: Identity =
         identity::resolve(peripherals.FLASH, peripherals.RNG, peripherals.ADC1);
     let node_mac = identity.mac();
-    let mut driver: BoardDriver = Driver::with_capacities(
+    // Built into `slot`, which this task's coroutine owns, rather than
+    // returned by value: see `Driver::init_with_capacities`.
+    let mut slot: Option<BoardDriver> = None;
+    let driver = Driver::init_with_capacities(
+        &mut slot,
         node_mac,
         [MeshLink::Absent],
         EspClock,
