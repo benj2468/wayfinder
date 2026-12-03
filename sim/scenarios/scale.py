@@ -205,7 +205,7 @@ def showcase(runs: Sequence[ScaleRun]) -> Showcase:
                 f"each router can route to at most {TABLE_CAPACITY} others",
             ),
             Headline(
-                f"{past.frames_per_node_s / edge.frames_per_node_s:.2g}x"
+                f"{past.frames_per_node_s / edge.frames_per_node_s:.2f}x"
                 if past
                 else "–",
                 "control traffic one step past the edge, relative to the edge",
