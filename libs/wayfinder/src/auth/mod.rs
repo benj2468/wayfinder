@@ -1248,6 +1248,40 @@ mod tests {
         assert_eq!(b.pending_cert_replies_occupancy(), (0, 2));
     }
 
+    /// #197 on the tiny profile: two unsigned OGMs, each naming an originator
+    /// that does not exist, fill both in-flight slots. On a node with no wall
+    /// clock (every board), the slots must still come back once the fetches
+    /// they hold would have finished, so a genuine newcomer is fetched after
+    /// the outsider goes quiet rather than never.
+    #[test]
+    fn tiny_profile_recovers_its_in_flight_slots_from_one_off_originators() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut b = tiny_member(&authority, 3, mac(3), 1_000_000);
+        let mut mono = Duration::from_secs(100);
+        b.set_time(mono, Clocked::Unknown);
+        let mut buf = [0u8; 512];
+
+        for fake in [mac(50), mac(51)] {
+            assert!(
+                b.build_cert_request(fake, [0xEE; 8], mac(9), &mut buf)
+                    .is_some()
+            );
+        }
+        assert!(
+            b.build_cert_request(mac(7), [0; 8], mac(9), &mut buf)
+                .is_none()
+        );
+
+        // Ten minutes outlasts any fetch, answered or not.
+        mono += Duration::from_secs(600);
+        b.set_time(mono, Clocked::Unknown);
+        assert!(
+            b.build_cert_request(mac(7), [0; 8], mac(9), &mut buf)
+                .is_some(),
+            "the newcomer must be fetched once the outsider's fetches lapse"
+        );
+    }
+
     /// The neighbour cache evicts at the profile's bound, not the crate
     /// default of 64 — otherwise a tiny profile would overflow its own table.
     #[test]

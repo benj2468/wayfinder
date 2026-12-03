@@ -738,6 +738,65 @@ mod tests {
         assert_eq!(sent, [0, 5, 15, 35, 75, 155]);
     }
 
+    /// How long one fetch that is never answered keeps asking: from its first
+    /// request to its last, with every retry taken as soon as it falls due.
+    fn whole_fetch() -> Duration {
+        (1..MAX_CERT_REQUEST_ATTEMPTS)
+            .map(cert_request_backoff)
+            .fold(Duration::ZERO, |acc, d| acc + d)
+    }
+
+    /// An outsider holding no key names a fresh originator in each unsigned
+    /// OGM (#197). Each costs one `CertReq` and takes an in-flight slot, and a
+    /// retry is only ever prompted by another `NeedCert` for the same
+    /// originator, which never comes. Such an entry must still give its slot
+    /// back, or `MAX_IN_FLIGHT_CERT_REQUESTS` frames would stop this node
+    /// fetching any genuine newcomer's certificate until it restarts.
+    ///
+    /// It gives it back after the time a whole fetch would have taken, and not
+    /// sooner, so naming an originator once never buys more than naming it on
+    /// every frame does.
+    #[test]
+    fn a_fetch_never_prompted_again_frees_its_slot() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut b = member(&authority, 3, mac(3), 1_000_000);
+        let mut buf = [0u8; 512];
+        let start = b.now;
+        let start_unix = b.now_unix();
+
+        for n in 1..=MAX_IN_FLIGHT_CERT_REQUESTS as u8 {
+            assert!(
+                b.build_cert_request(mac(n), [n; 8], mac(9), &mut buf)
+                    .is_some()
+            );
+        }
+        let newcomer = mac(200);
+        assert!(
+            b.build_cert_request(newcomer, [0; 8], mac(9), &mut buf)
+                .is_none(),
+            "a full table refuses a new originator"
+        );
+
+        let lifetime = whole_fetch();
+        b.set_time(
+            start + lifetime,
+            Clocked::At(start_unix + lifetime.as_secs()),
+        );
+        assert!(
+            b.build_cert_request(newcomer, [0; 8], mac(9), &mut buf)
+                .is_none(),
+            "a slot is held for as long as a whole fetch, not less"
+        );
+
+        let after = lifetime + Duration::from_secs(1);
+        b.set_time(start + after, Clocked::At(start_unix + after.as_secs()));
+        assert!(
+            b.build_cert_request(newcomer, [0; 8], mac(9), &mut buf)
+                .is_some(),
+            "a fetch nothing prompted again must give its slot back"
+        );
+    }
+
     /// A valid `CertReply` answering an outstanding request is cached and
     /// clears the in-flight entry.
     #[test]
