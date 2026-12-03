@@ -865,8 +865,9 @@ class Simulation:
         spent jamming. It cannot hear through its own noise, so its wiretaps
         on those links miss what overlaps it.
 
-        A jammer is on continuously, so an adversary with a `duty_cycle`
-        below 1 raises `ValueError`: a pulsed jammer is not modelled. One
+        `jam()` keeps its jammer on continuously (an adversary's pulsed
+        jamming is not modelled, though a bare `Jammer` can pulse), so an
+        adversary with a `duty_cycle` below 1 raises `ValueError`. One
         adversary has one jamming radio, so overlapping windows raise
         `ValueError`, and an unknown link raises `KeyError`. A negative
         `start_s` raises `ValueError`: the run starts at 0, and a window

@@ -538,7 +538,12 @@ Four primitives for the resilience and capacity scenarios:
 * **Interference.** `add_jammer(interference.Jammer(...))` adds a noise source
   every reception on its links must out-power by the capture margin.
   `jam(adversary, ...)` adds the same noise source with an adversary's
-  position and energy budget behind it.
+  position and energy budget behind it. A bare `Jammer` is on continuously or
+  in pulses (`pulse=(period_s, on_s)`). On a contended `Medium` link, pulses
+  closer than a frame's airtime deny every frame for `on_s / period_s` of the
+  energy; an uncontended link has no airtime, so there it denies only the
+  frames arriving inside a pulse (about `on_s / period_s` of them).
+  `Jammer.energy_j` prices either for an energy-per-denied-packet comparison.
 
 Static nodes behind a channel with a hard `max_range_m` are pruned from each
 other's receiver sets once, which is what makes 150-node grids tractable.
