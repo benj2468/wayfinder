@@ -823,6 +823,20 @@ impl<
     /// from the seed the certificate names — but a record from a build
     /// predating that rule could hold one, and arming from it would have the
     /// board sign OGMs no peer attributes to it (#60).
+    ///
+    /// # Out of line, for the board's stack
+    ///
+    /// `#[inline(never)]` is load-bearing on a board, for the reason
+    /// [`init_with_capacities`](Self::init_with_capacities) gives. The
+    /// `OgmAuth` built here is ~16 KB at a board's capacities, and it is
+    /// materialised in a stack temporary before `set_auth` moves it into the
+    /// router. A board calls this from its `main` task, whose body inlines
+    /// into the task's poll, so inlined that temporary is reserved in the
+    /// poll frame for the node's whole life. Out of line it is a bring-up
+    /// frame that returns before the run loop starts. On the ESP32 it was
+    /// 16 KB of a 22 KB main poll frame. `just stack-budget-esp32` holds that
+    /// poll to the 8% default.
+    #[inline(never)]
     pub fn restore(&mut self, record: &crate::identity::NodeRecord) -> Restored {
         use wayfinder::auth::OgmAuth;
         use wayfinder::wayfinder_auth::MembershipCert;

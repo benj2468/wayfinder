@@ -209,6 +209,16 @@ fn store_partition(flash: &mut FlashStorage<'static>) -> Option<(u32, u32)> {
 /// record is reported as an error even though this boot recovers from it,
 /// because it means the node came up under a different mesh address than it had
 /// before and an operator should see that rather than infer it.
+///
+/// # Out of line, for the main task's stack
+///
+/// `#[inline(never)]` keeps this function's 9 KB frame (the partition-table
+/// buffer, the record read buffer, the `FlashStore` and the `Identity` it
+/// builds) a bring-up frame that returns before the run loop starts. Inlined
+/// into `main`, whose body is the main task's poll, it sat in the poll frame
+/// for the node's life. With `Driver::restore` also out of line, the poll
+/// frame went from 22,480 bytes to 896 (`just stack-budget-esp32`).
+#[inline(never)]
 pub fn resolve(flash: FLASH<'static>, rng: RNG<'static>, adc1: ADC1<'static>) -> Identity {
     let mut flash = FlashStorage::new(flash);
     let Some((offset, len)) = store_partition(&mut flash) else {
