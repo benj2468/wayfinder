@@ -72,7 +72,13 @@ diameter of 1, 73 of 2 and 35 of 3 to 5, and 86% of radio pairs are direct
 links. Lower `tx_power_dbm` or raise `side_m` for a deeper mix.
 `sim/scenarios/random_field.py` wraps the defaults for `wayfinder-ml
 generate`, so `--episodes 50` sweeps fifty fields rather than fifty runs of
-one. Terrain, a contended medium and attacker placement are not drawn yet.
+one. `draw_field(seed, attack=AttackRanges())` also captures radios
+(uniformly, at least two left honest) and gives each an `Insider` behaviour,
+strength and onset, listed in `FieldDraw.insiders` and applied by
+`build_simulation()`. The attack comes from its own stream of the seed, so the
+attacked draw has exactly the clean draw's field, and the two episodes are a
+paired comparison; `random_field.py:build_attacked_simulation` is that twin.
+Terrain and a contended medium are not drawn yet.
 
 ### Terrain
 
