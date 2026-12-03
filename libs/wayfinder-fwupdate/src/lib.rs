@@ -1,0 +1,40 @@
+//! Firmware-update staging for a board, independent of its flash and its
+//! bootloader (`docs/design/31-firmware-update.md` §3.4).
+//!
+//! An update is pushed over the management API as a detached, signed
+//! [`FirmwareManifest`] and then the raw image in chunks. Everything about
+//! that exchange that is not a flash driver lives here:
+//!
+//! - the manifest and the canonical bytes its signature covers
+//!   ([`manifest`]);
+//! - [`FirmwareSlot`], the contract a board implements over its own
+//!   bootloader (`embassy-boot` on the nRF52840, ESP-IDF's OTA slots on the
+//!   ESP32): stage, arm, confirm;
+//! - [`Updater`], the state machine that owns every check: the signature, the
+//!   board, the anti-rollback floor, the slot's capacity, the strict in-order
+//!   offsets, the lazy erase and the digest at the end.
+//!
+//! The crate is `no_std` and allocation-free, and host-tested against an
+//! in-memory slot. A board's slot stays thin; its behaviour past the trait is
+//! covered by the hardware-in-the-loop tests (design 31 §7).
+
+#![cfg_attr(not(test), no_std)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
+pub mod manifest;
+pub mod slot;
+pub mod updater;
+
+pub use manifest::BoardId;
+pub use manifest::BuildId;
+pub use manifest::FirmwareManifest;
+pub use manifest::MANIFEST_FORMAT;
+pub use slot::FirmwareSlot;
+pub use slot::RunningState;
+pub use updater::Rejection;
+pub use updater::RunningImage;
+pub use updater::UpdateError;
+pub use updater::Updater;
+
+#[cfg(test)]
+mod tests;
