@@ -21,12 +21,14 @@ each says which.
 > did not predict; the fourth is the proof-starvation scare, which was a
 > mismeasurement rather than a gap.
 
-**Where the red team stands.** It runs 50 attacks and reports **45 held, 4 by
-design, 1 gap**. The gap is the wormhole (#121, §4's "Residual: wormhole"):
-it is measured as a blackhole, and design 36 (#187, proposed) addresses it.
-An outsider buying the members' airtime with lazy-distribution OGMs whose
-fingerprint changes every frame (#194, §8.13) is held since the fetch stopped
-restarting on a fingerprint change. The four "by
+**Where the red team stands.** It runs 51 attacks and reports **45 held, 4 by
+design, 2 gaps**. The first gap is the wormhole (#121, §4's "Residual:
+wormhole"): it is measured as a blackhole, and design 36 (#187, proposed)
+addresses it. The second is an outsider naming a fresh originator in every
+lazy-distribution OGM, which buys each member one certificate fetch per
+in-flight slot (#197, §8.13's "Residual"); its fix needs a decision. The same
+outsider naming one originator whose fingerprint changes every frame (#194) is
+held since the fetch stopped restarting on a fingerprint change. The four "by
 design" verdicts are not gaps in waiting: they are properties this mesh
 deliberately does not claim (no confidentiality; a revocation stamped in the
 same second as the certificate it cancels resolving toward revoked; an
@@ -1767,17 +1769,27 @@ which is what recovers one lost request or reply. Measured since: at most 51
 member frames in the flooded minute against 45 (250 m, 1 Hz), under the
 quarter-over bound in all 12 runs, and no forged originator learned.
 
-**Residual (#197).** The bound is per originator. An outsider naming a fresh
-originator MAC per frame takes one in-flight slot for each, up to
-`MAX_IN_FLIGHT_CERT_REQUESTS` (16 on a host), which multiplies the cost by up
-to 16 and refuses a genuine newcomer's fetch while the table is full. A global
-bound trades against join latency and is a decision of its own.
+**Residual: fresh originators, a gap (#197).** The bound is per originator.
+An outsider naming a fresh originator MAC per frame takes one in-flight slot
+for each, up to `MAX_IN_FLIGHT_CERT_REQUESTS` (16 on a host), and a full table
+refuses a genuine newcomer's fetch until a slot is reclaimed. Measured with
+the same sweep, each frame now naming a new random originator: the members
+sent 71 to 76 frames in the flooded minute against 45 in a quiet one, over the
+quarter-over bound in all 9 runs in range (none at 5000 m). The excess hardly
+moves with the outsider's rate (75 at 1 Hz, 76 at 20 Hz, 1500 m), because the
+table, not the frame rate, sets it. It costs delivery where the junk alone
+does not: from 1500 m on, capture keeps the outsider's frames from costing any
+delivery in the single-originator case (97%), and here delivery falls to 73%
+at 1 Hz and 90 to 93% at 5 and 20 Hz. That loss is the members' own requests
+colliding with their data. No forged originator was learned. A global bound
+trades against join latency and is a decision of its own.
 
 ### Reproduced by
 
 `red_team.py::attack_outsider_from_range_forges_nothing` (`HELD`),
 `attack_outsider_from_range_spends_airtime` (`BY_DESIGN`) and
-`attack_outsider_from_range_buys_cert_requests` (`HELD`, #194), with their
+`attack_outsider_from_range_buys_cert_requests` (`HELD`, #194) and
+`attack_outsider_from_range_names_fresh_originators` (`GAP`, #197), with their
 `BASELINE` entries. `test_security.py::
 test_an_outsider_on_the_air_is_heard_and_only_an_open_mesh_believes_it` pins
 the forgery verdict's reason as a pair of runs that differ only in whether

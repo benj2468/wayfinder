@@ -3336,11 +3336,12 @@ OUTSIDER_GHOST = wf.PyMac(b"\x02\x00\x00\x00\x00\xc9")
 """The originator the outsider's forged OGMs claim to come from."""
 
 OUTSIDER_LAZY_GHOST = wf.PyMac(b"\x02\x00\x00\x00\x01\xc9")
-"""The originator the outsider's lazy-distribution OGMs claim. One is enough:
-each frame names a fresh random fingerprint for it, and a fingerprint that
-differs from the in-flight request's restarts that request's backoff and
-retry budget (`OgmAuth::build_cert_request`). Rotating originators instead
-is weaker, because it stops at the in-flight table's capacity."""
+"""The originator the outsider's lazy-distribution OGMs claim, with a fresh
+random fingerprint in each frame. Before #194 a fingerprint that differed from
+the in-flight request's restarted that request's backoff and retry budget
+(`OgmAuth::build_cert_request`); it no longer does. Naming a fresh originator
+per frame instead is `attack_outsider_from_range_names_fresh_originators`
+(#197)."""
 
 TVLV_CERT_FP = 0x83
 """`batman::wire::TvlvType::CertFp`: an 8-byte certificate fingerprint in
@@ -3393,6 +3394,7 @@ def _outsider_run(
     *,
     authenticated: bool = True,
     lazy: bool = False,
+    fresh_originators: bool = False,
 ) -> OutsiderRun:
     """Two members 500 m apart on one contended LoRa link (SF7, 500 kHz,
     pure ALOHA, half duplex). An outsider at `distance_m` from `hq` floods
@@ -3403,7 +3405,13 @@ def _outsider_run(
     originator, or, with `lazy`, only lazy-distribution OGMs naming
     certificate fingerprints no member holds. The two are separate sweeps
     because they test different things: whether a forgery is believed, and
-    what a member spends answering a frame it cannot yet refuse."""
+    what a member spends answering a frame it cannot yet refuse.
+
+    With `fresh_originators` (implies `lazy`), each lazy-distribution OGM
+    names a new random originator instead of `OUTSIDER_LAZY_GHOST`, so every
+    frame can take its own certificate-fetch slot (#197)."""
+    lazy = lazy or fresh_originators
+    named: list[wf.PyMac] = [OUTSIDER_LAZY_GHOST]
     radio = FreeSpacePathLoss(
         freq_hz=868e6,
         rssi_floor_dbm=-123.0,
@@ -3455,11 +3463,16 @@ def _outsider_run(
         # genuine newcomer looks too; a member answers it with a `CertReq` to
         # the link source. These frames measure what that answer costs. The
         # fingerprint is fresh each time, which is what defeats the backoff.
+        orig = OUTSIDER_LAZY_GHOST
+        if fresh_originators:
+            # A locally administered unicast MAC, new every frame (#197).
+            orig = wf.PyMac(bytes([0x02]) + rng.randbytes(5))
+            named.append(orig)
         return forge.link_frame(
             wf.PyMac.BROADCAST,
             spoofed,
             forge.ogm(
-                orig=OUTSIDER_LAZY_GHOST,
+                orig=orig,
                 seqno=next(seqnos),
                 tvlv=forge.tvlv(TVLV_CERT_FP, rng.randbytes(8))
                 + forge.tvlv(TVLV_OGM_SIG, rng.randbytes(64)),
@@ -3484,9 +3497,7 @@ def _outsider_run(
     # Belief is read as the flood ends: a forged route lives only while the
     # forgery is refreshed, and ages out in the quiet that follows.
     believed = any(
-        sim.has_route(n, g)
-        for n in ("hq", "field")
-        for g in (OUTSIDER_GHOST, OUTSIDER_LAZY_GHOST)
+        sim.has_route(n, g) for n in ("hq", "field") for g in (OUTSIDER_GHOST, *named)
     )
     tx_end = member_tx()
     sim.run(until_s=255.0)
@@ -3648,6 +3659,47 @@ def attack_outsider_from_range_buys_cert_requests() -> Finding:
     )
 
 
+def attack_outsider_from_range_names_fresh_originators() -> Finding:
+    """The certificate-request outsider again, but every lazy-distribution
+    OGM names a new random originator MAC instead of one made-up node.
+
+    #194 bounded what one never-answered originator costs a member: its
+    fetch keeps running across a fingerprint change and its retries back off
+    exponentially. That bound is per originator. Each fresh originator takes
+    its own in-flight fetch slot (`MAX_IN_FLIGHT_CERT_REQUESTS`), and each
+    slot spends its own `CertReq`s, so the members' cost is the per-originator
+    bound times the table rather than one bound (#197). The same quarter-over
+    bound applies as for one originator: a frame a member cannot refuse on
+    sight must not buy noticeably more of its airtime than a quiet minute.
+
+    The members' extra requests also share the air with their data. From
+    1500 m on, capture keeps the outsider's own frames from costing delivery,
+    so any delivery lost there was lost to the members' answers.
+    """
+    runs = [
+        _outsider_run(d, r, fresh_originators=True)
+        for d, r in itertools.product(OUTSIDER_DISTANCES_M, OUTSIDER_RATES_HZ)
+    ]
+    believed = [r for r in runs if r.believed]
+    amplified = [r for r in runs if r.member_tx_under_fire > 1.25 * r.member_tx_quiet]
+    worst = max(runs, key=lambda r: r.member_tx_under_fire)
+    # Where capture protects data from the junk itself: in range of both
+    # members, but far enough to be out-powered (see OUTSIDER_DISTANCES_M).
+    captured = [r for r in runs if 1500.0 <= r.distance_m < 3000.0]
+    lowest = min(captured, key=lambda r: r.under_fire)
+    return Finding(
+        "Outsider transmitting from range (fresh originator per frame)",
+        GAP if believed or amplified else HELD,
+        f"members sent more than a quarter over a quiet minute in "
+        f"{len(amplified)}/{len(runs)} runs; at {worst.distance_m:g} m and "
+        f"{worst.rate_hz:g} Hz they sent {worst.member_tx_under_fire} frames "
+        f"in the flooded minute against {worst.member_tx_quiet} in a quiet one; "
+        f"where capture holds, delivery fell to {lowest.under_fire:.0%} at "
+        f"{lowest.distance_m:g} m and {lowest.rate_hz:g} Hz; forged originator learned in "
+        f"{len(believed)}/{len(runs)} runs",
+    )
+
+
 # --- small helpers ------------------------------------------------------
 
 
@@ -3718,6 +3770,7 @@ ATTACKS: list[Callable[[], Finding]] = [
     attack_outsider_from_range_forges_nothing,
     attack_outsider_from_range_spends_airtime,
     attack_outsider_from_range_buys_cert_requests,
+    attack_outsider_from_range_names_fresh_originators,
 ]
 
 
