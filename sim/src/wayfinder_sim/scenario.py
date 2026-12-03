@@ -477,6 +477,16 @@ class Simulation:
             raise KeyError(node)
         self.env.process(self._misbehave_proc(node, insider, at_s))
 
+    def insider(self, node: str) -> Insider | None:
+        """The misbehaviour `node`'s firmware applies right now, or `None`
+        before its onset and for an honest node. An answer key built from the
+        channel alone has to discount what this withholds (`ml/`'s oracle does).
+        Raises `KeyError` for a node that is not in the simulation."""
+        if node not in self._states:
+            raise KeyError(node)
+        entry = self._insiders.get(node)
+        return None if entry is None else entry[0]
+
     def insider_drops(self, node: str) -> int:
         """How many frames `node`'s misbehaviour has withheld. A scenario
         blaming an outage on it should check this is non-zero."""

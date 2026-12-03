@@ -12,6 +12,11 @@ which is what makes "best route" a shortest-path problem, and it captures the
 case that motivates the whole project — that one reliable extra hop beats a
 marginal direct link, a trade a hop-count-flavoured metric gets wrong.
 
+On an attacked field the channel is not the whole truth: a captured relay
+drops data the channel would have delivered. `withhold` folds that into the
+graph before the search, so the label never routes through a node that drops
+what it is handed (see `generate.labelling_graph`).
+
 Nothing here imports the simulator: the input is a plain edge -> probability
 mapping, so the oracle is testable on hand-written graphs and reusable for any
 future scenario source.
@@ -39,6 +44,30 @@ def etx(delivery_probability: float) -> float:
     if delivery_probability <= 0.0:
         return math.inf
     return 1.0 / delivery_probability
+
+
+def withhold(
+    graph: Mapping[Edge, float], loss: Mapping[str, float]
+) -> dict[Edge, float]:
+    """`graph` with every edge out of a node in `loss` scaled by the share of
+    data that node forwards, `1 - loss[node]`.
+
+    The channel tells only half the story on an attacked field: a captured
+    relay (`wayfinder_sim.insider`) hears and is heard perfectly, and still
+    drops data it is handed. What it loses happens as it transmits, so it
+    prices its outgoing edges and nothing else. Its own originated data pays
+    too, since the firmware cannot tell a relayed frame from its own.
+
+    Returns a new mapping; `graph` is not modified. Raises `ValueError` for a
+    loss outside `[0, 1]`.
+    """
+    for node, share in loss.items():
+        if not 0.0 <= share <= 1.0:
+            raise ValueError(f"loss[{node!r}]={share} is not in [0, 1]")
+    return {
+        (src, dst): probability * (1.0 - loss.get(src, 0.0))
+        for (src, dst), probability in graph.items()
+    }
 
 
 def costs_to(graph: Mapping[Edge, float], dest: str) -> dict[str, float]:

@@ -83,6 +83,17 @@ class Insider:
             raise ValueError(f"delay_ms={delay_ms} delays nothing")
         return cls(frozenset(), delay_ms=delay_ms, delay_types=packet_types)
 
+    def unicast_loss(self) -> float:
+        """The share of directed data frames (`PACKET_UNICAST`) this firmware
+        withholds: what a route through it loses beyond its channel.
+
+        Delay is not counted. A held frame still goes on the air, and the share
+        an authenticated next hop then refuses for being behind its replay
+        counter depends on the traffic around it, not on the insider alone."""
+        if self.drop_types is not None and forge.PACKET_UNICAST not in self.drop_types:
+            return 0.0
+        return self.drop_fraction
+
     def drops(self, frame: bytes, rng: Random) -> bool:
         """Whether this firmware withholds `frame`, a complete link frame.
         Draws from `rng` only for a frame it might drop."""

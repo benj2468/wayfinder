@@ -143,6 +143,10 @@ class FakeSim:
         self.sampled_at.append(self.env.now)
         return FakeSample(1.0)
 
+    def insider(self, node: str) -> None:
+        """No node is captured: `Simulation.insider` for an honest field."""
+        return
+
 
 class SilentSim(FakeSim):
     """A simulation whose routers have heard nothing — no originators, so no
