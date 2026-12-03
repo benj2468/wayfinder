@@ -2746,7 +2746,7 @@ mod echo_forwarding {
     use super::*;
     use crate::wire::BatmanEchoPacket;
 
-    fn make_echo(
+    pub(super) fn make_echo(
         ty: BatmanPacketType,
         dest: u8,
         orig: u8,
@@ -3169,4 +3169,79 @@ mod reported_next_hop {
 /// answered with in place of a re-flood.
 fn not_reflooded(reply: &LinkFrameDataMut<'_>) -> bool {
     reply.protocol == 0 || reply.payload[0] == BatmanPacketType::OgmEcho.as_u8()
+}
+
+/// A per-frame receive record carries the header's fields, never a whole-struct
+/// `Debug` of the packet. The struct dump pulled every wire type's `Debug` impl
+/// into each board image, about 1 KB of flash per callsite (design 37 §5.1),
+/// and the logging rule asks for metadata as fields anyway.
+mod rx_trace_fields {
+    use core::time::Duration;
+
+    use tracing_test::traced_test;
+
+    use super::*;
+
+    fn rx(engine: &mut BatmanEngine<8>, src: u8, dst: u8, payload: Vec<u8>) {
+        let frame = make_link_frame(src, dst, ETH_P_BATMAN, payload);
+        let mut buf = [0u8; 256];
+        let mut reply = LinkFrameDataMut::from(&mut buf[..]);
+        engine.handle_rx(
+            Duration::ZERO,
+            parse_link_frame(&frame),
+            None,
+            &mut reply,
+            &mut (),
+        );
+    }
+
+    #[test]
+    #[traced_test]
+    fn an_ogm_is_logged_by_its_fields() {
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
+        rx(&mut engine, 2, 0xff, make_ogm(9, 4242, 200, 33));
+
+        assert!(logs_contain("rx OGM"));
+        assert!(logs_contain("seqno=4242"));
+        assert!(logs_contain("tq=200"));
+        assert!(logs_contain("ttl=33"));
+        assert!(!logs_contain("BatmanOgmPacket"));
+    }
+
+    #[test]
+    #[traced_test]
+    fn a_broadcast_is_logged_by_its_fields() {
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
+        rx(&mut engine, 2, 0xff, make_broadcast(9, 4242, 33, b"inner"));
+
+        assert!(logs_contain("rx broadcast"));
+        assert!(logs_contain("seqno=4242"));
+        assert!(logs_contain("ttl=33"));
+        assert!(!logs_contain("BatmanBroadcastPacket"));
+    }
+
+    #[test]
+    #[traced_test]
+    fn a_unicast_is_logged_by_its_fields() {
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
+        rx(&mut engine, 2, 1, make_unicast(1, 33, b"data"));
+
+        assert!(logs_contain("rx unicast"));
+        assert!(logs_contain("ttl=33"));
+        assert!(!logs_contain("BatmanUnicastPacket"));
+    }
+
+    #[test]
+    #[traced_test]
+    fn an_echo_is_logged_by_its_fields() {
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
+        let echo =
+            super::echo_forwarding::make_echo(BatmanPacketType::EchoRequest, 1, 9, 33, 0, b"pad");
+        rx(&mut engine, 2, 1, echo);
+
+        assert!(logs_contain("rx echo packet"));
+        assert!(logs_contain("seqno=7"));
+        assert!(logs_contain("ttl=33"));
+        assert!(!logs_contain("BatmanEchoPacket"));
+    }
 }
