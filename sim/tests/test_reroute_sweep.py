@@ -25,11 +25,13 @@ from reroute_sweep import (
     HEADLINE_KEEPALIVE_MS,
     HEALTHY_DELIVERY,
     KEEPALIVE_MS,
+    LOSS_CAUSES,
     MEASURED,
     OUTCOMES,
     RANGES,
     Failure,
     classify,
+    loss_causes,
     pair,
     pick_flow,
     print_summary,
@@ -39,6 +41,7 @@ from reroute_sweep import (
 )
 from wayfinder_sim.randomise import CONNECTED_DELIVERY, draw_field
 from wayfinder_sim.showcase import showcase_dict
+from wayfinder_sim.traffic import Flow, Hop
 
 PICK_SEEDS = range(6)
 
@@ -100,6 +103,7 @@ def _synthetic(
     outcome: str,
     restored: float | None,
     held: float | None = None,
+    lost: dict[str, int] | None = None,
 ):
     if held is None and outcome == "rerouted":
         held = 1.0
@@ -116,6 +120,7 @@ def _synthetic(
         delivered_after=0.9,
         held_after=held,
         overhead_fps=2.0 if ka is None else 6.0,
+        lost_before=lost or dict.fromkeys(LOSS_CAUSES, 0),
     )
 
 
@@ -257,3 +262,79 @@ def test_the_summary_survives_every_seed_being_skipped(capsys):
     assert pair([]) == []
     print_summary([], [0, 1, 2])
     assert "no field" in capsys.readouterr().out
+
+
+# --- why flows lose packets before anything fails (#223) --------------------
+
+
+class _Map:
+    """A field's noiseless link map, as `loss_causes` reads it."""
+
+    def __init__(self, links: dict[tuple[str, str], float]):
+        self.links = links
+
+    def delivery_at(self, a: str, b: str, t_s: float) -> float:
+        return self.links.get((a, b), 0.0)
+
+
+def test_each_lost_packet_is_charged_to_one_cause():
+    flow = Flow(src="a", dest="c", flow_id=0)
+    for seq in range(6):
+        flow.record_sent(seq, float(seq))
+    # 0: delivered over the strong path.
+    flow.record_hop(0, Hop(0.0, "a", "b"))
+    flow.record_heard(0, "b")
+    flow.record_hop(0, Hop(0.0, "b", "c"))
+    flow.record_received(0, 0.1)
+    # 1: lost on the strong path's last hop: fading.
+    flow.record_hop(1, Hop(1.0, "a", "b"))
+    flow.record_heard(1, "b")
+    flow.record_hop(1, Hop(1.0, "b", "c"))
+    # 2: lost on a marginal shortcut the route switched to.
+    flow.record_hop(2, Hop(2.0, "a", "c"))
+    # 3: a loop between a and b.
+    for snd, to in [("a", "b"), ("b", "a"), ("a", "b")]:
+        flow.record_hop(3, Hop(3.0, snd, to))
+    # 4: b heard it and had nowhere to send it.
+    flow.record_hop(4, Hop(4.0, "a", "b"))
+    flow.record_heard(4, "b")
+    # 5: never left a.
+    field = _Map({("a", "b"): 1.0, ("b", "c"): 0.98, ("a", "c"): 0.3})
+    assert loss_causes(flow, field, 0.0, 5.0) == {
+        "looped": 1,
+        "marginal_link": 1,
+        "faded_link": 1,
+        "dropped_at_relay": 1,
+        "not_sent": 1,
+    }
+    assert tuple(loss_causes(flow, field, 0.0, 0.5)) == LOSS_CAUSES
+    assert sum(loss_causes(flow, field, 0.0, 0.5).values()) == 0
+
+
+def test_a_failure_records_why_its_flow_lost_packets_before_the_failure():
+    # Seed 1's flow spends most of the ten seconds before the failure in a
+    # two-radio routing loop (#223).
+    d = draw_field(1, RANGES)
+    f = run_failure(d, pick_flow(d), keepalive_ms=None)
+    assert set(f.lost_before) == set(LOSS_CAUSES)
+    assert f.lost_before["looped"] > sum(f.lost_before.values()) / 2
+    assert f.delivered_before < 0.1
+    assert sum(f.lost_before.values()) >= 40  # of the ~50 sent in those 10 s
+
+
+def test_the_summary_and_showcase_name_the_causes_of_pre_failure_loss(capsys):
+    lost = {**dict.fromkeys(LOSS_CAUSES, 0), "marginal_link": 6, "looped": 2}
+    failures = [
+        _synthetic(0, None, "rerouted", 4.0),
+        _synthetic(1, None, "unhealthy", None, lost=lost),
+        _synthetic(0, 250, "rerouted", 1.0),
+        _synthetic(1, 250, "unhealthy", None, lost=lost),
+    ]
+    (plain, _) = summarise(failures)
+    assert plain.lost_before["marginal_link"] == 6
+    print_summary(failures, [])
+    assert "marginal_link" in capsys.readouterr().out
+    data = showcase_dict(showcase(failures, seeds=2))
+    assert "not yet known" not in data["summary"]
+    assert "not yet known" not in data["headlines"][2]["detail"]
+    assert "75%" in data["headlines"][2]["detail"]
