@@ -111,8 +111,15 @@ pub fn seal_in_place(
     buf: &mut [u8],
     icv: &mut [u8],
 ) -> Result<(), AeadError> {
-    let _ = (key, nonce, aad, buf, icv);
-    todo!()
+    let len = IcvLen::from_bytes(icv.len()).ok_or(AeadError::IcvLength)?;
+    if !fits_keystream(buf.len()) {
+        return Err(AeadError::TooLong);
+    }
+    let (mut cipher, mac) = start(key, nonce);
+    cipher.apply_keystream(buf);
+    let tag = finish(mac, aad, buf);
+    icv.copy_from_slice(&tag[..len.bytes()]);
+    Ok(())
 }
 
 /// Verify `icv` over `aad` and the ciphertext in `buf`, then decrypt `buf` in
@@ -133,16 +140,50 @@ pub fn open_in_place(
     buf: &mut [u8],
     icv: &[u8],
 ) -> Result<(), AeadError> {
-    let _ = (key, nonce, aad, buf, icv);
-    todo!()
+    let len = IcvLen::from_bytes(icv.len()).ok_or(AeadError::IcvLength)?;
+    if !fits_keystream(buf.len()) {
+        return Err(AeadError::TooLong);
+    }
+    let (mut cipher, mac) = start(key, nonce);
+    let tag = finish(mac, aad, buf);
+    if !bool::from(tag[..len.bytes()].ct_eq(icv)) {
+        return Err(AeadError::NotValid);
+    }
+    cipher.apply_keystream(buf);
+    Ok(())
+}
+
+/// RFC 8439 §2.6 and §2.8's setup: the Poly1305 one-time key is the first 32
+/// bytes of keystream block 0, and the message is enciphered from block 1.
+/// Returns the cipher positioned at block 1 and the keyed MAC.
+fn start(key: &[u8; AEAD_KEY_LEN], nonce: &[u8; AEAD_NONCE_LEN]) -> (ChaCha20, Poly1305) {
+    let mut cipher = ChaCha20::new(key.into(), nonce.into());
+    let mut otk = [0u8; 32];
+    cipher.apply_keystream(&mut otk);
+    let mac = Poly1305::new(&otk.into());
+    cipher.seek(64u64);
+    (cipher, mac)
+}
+
+/// RFC 8439 §2.8's MAC input: `aad ‖ pad16 ‖ ciphertext ‖ pad16 ‖
+/// le64(aad len) ‖ le64(ciphertext len)`, returning the full 16-byte tag.
+fn finish(mut mac: Poly1305, aad: &[u8], ciphertext: &[u8]) -> [u8; MAX_ICV_LEN] {
+    mac.update_padded(aad);
+    mac.update_padded(ciphertext);
+    let mut lens = [0u8; 16];
+    lens[..8].copy_from_slice(&(aad.len() as u64).to_le_bytes());
+    lens[8..].copy_from_slice(&(ciphertext.len() as u64).to_le_bytes());
+    mac.update_padded(&lens);
+    mac.finalize().into()
 }
 
 /// Whether a `len`-byte message fits one nonce's keystream: ChaCha20's 32-bit
 /// block counter starts at 1 for the message (block 0 is the Poly1305 key), so
 /// at most `(2^32 − 1) × 64` bytes.
 fn fits_keystream(len: usize) -> bool {
-    let _ = len;
-    todo!()
+    // `u64` so the bound is exact on a 32-bit target, where it can never be
+    // exceeded, and on a 64-bit one, where it can.
+    (len as u64) <= u64::from(u32::MAX) * 64
 }
 
 #[cfg(test)]
