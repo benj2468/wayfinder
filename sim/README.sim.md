@@ -369,8 +369,9 @@ only data leaves every advert-derived metric unchanged, so the mesh keeps
 routing into the radio; going wholly silent gets it routed around.
 `sim/scenarios/compromised_sweep.py` sweeps it across random fields: delivery
 between honest radios against how many are captured (0 to 4), placed at
-random or on the busiest relays (`AttackRanges.placement`), each seed's loss
-paired against the same field with nobody captured.
+random or on the busiest relays (`AttackRanges.placement`), each episode's
+loss paired against the same field streaming the same pairs with nobody
+captured, from an onset where every flow is checked to have a route.
 
 #### Asking the right question about membership
 
