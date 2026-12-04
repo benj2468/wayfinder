@@ -1034,13 +1034,31 @@ def showcase(results: Sequence[SweepResult[str]], terrain: Terrain) -> Any:
                 Series("line of sight", dist, los),
                 Series("first Fresnel zone, lower edge", dist, fresnel),
             ],
-            caption=(
-                f"{worst.param} placement, longest outage: {why}. At 900 MHz anything inside "
-                "the first Fresnel zone costs diffraction loss."
-            ),
+            caption=(f"The longest outage ({worst.param} placement): {why_short}."),
         )
 
     charts = [
+        Chart(
+            title=f"Plan view: terrain, flight track and {PLACEMENT_PROSE.get(best.param, best.param)}",
+            x_label="east (m)",
+            y_label="north (m)",
+            series=[
+                Series(
+                    "flight track",
+                    [p.x for p in track[::10]],
+                    [p.y for p in track[::10]],
+                    kind="line",
+                ),
+                Series(
+                    "relay sites",
+                    [p.x for p in best_sites.values()],
+                    [p.y for p in best_sites.values()],
+                    kind="scatter",
+                ),
+            ],
+            heatmap=Heatmap(xs=xs, ys=ys, values=ground, label="ground elevation (m)"),
+            caption="Darker is higher. The drone flies the valley at a fixed height above the ground.",
+        ),
         Chart(
             title="Share of the transit with a route to the ground",
             x_label="relay placement",
@@ -1067,27 +1085,6 @@ def showcase(results: Sequence[SweepResult[str]], terrain: Terrain) -> Any:
                     kind="bar",
                 )
             ],
-        ),
-        Chart(
-            title=f"Plan view: terrain, flight track and {PLACEMENT_PROSE.get(best.param, best.param)}",
-            x_label="east (m)",
-            y_label="north (m)",
-            series=[
-                Series(
-                    "flight track",
-                    [p.x for p in track[::10]],
-                    [p.y for p in track[::10]],
-                    kind="line",
-                ),
-                Series(
-                    "relay sites",
-                    [p.x for p in best_sites.values()],
-                    [p.y for p in best_sites.values()],
-                    kind="scatter",
-                ),
-            ],
-            heatmap=Heatmap(xs=xs, ys=ys, values=ground, label="ground elevation (m)"),
-            caption="Darker is higher. The drone flies the valley at a fixed height above the ground.",
         ),
         Chart(
             title="Relays in reach over the flight",
@@ -1127,17 +1124,15 @@ def showcase(results: Sequence[SweepResult[str]], terrain: Terrain) -> Any:
             ),
         ],
         summary=(
-            f"A drone crosses a mountain range at {AGL_M:.0f} m above the ground, and every relay has "
-            f"its own satellite backhaul, so the drone is in touch whenever it can reach any relay, "
-            f"directly or through another. Radio links are charged knife-edge diffraction loss for the "
-            f"worst ridge between the two ends, so line of sight decides coverage, not distance. With "
+            f"Line of sight, not distance, decides coverage. With "
             f"{PLACEMENT_PROSE.get(best.param, best.param)} the drone stays in touch "
-            f"{best_stats.connected_fraction:.0%} of the way; the same flight with "
-            f"{PLACEMENT_PROSE.get(worst.param, worst.param)} manages "
-            f"{worst_stats.connected_fraction:.0%}. The last chart shows why: at the worst moment "
-            f"{why}."
+            f"{best_stats.connected_fraction:.0%} of the way; with "
+            f"{PLACEMENT_PROSE.get(worst.param, worst.param)}, "
+            f"{worst_stats.connected_fraction:.0%}."
         ),
         method=(
+            f"Every relay has its own satellite backhaul, so the drone is in touch whenever it reaches "
+            f"any relay, directly or through another. At the worst moment {why}. "
             "Terrain is a sum of Gaussian peaks over 8 × 6 km. Links are 900 MHz free-space loss at "
             f"{TX_POWER_DBM:.0f} dBm with a {MAX_RANGE_M / 1000:.0f} km hard range, minus single knife-edge "
             "diffraction (ITU-R P.526) over the worst obstruction on each path. The drone follows the "

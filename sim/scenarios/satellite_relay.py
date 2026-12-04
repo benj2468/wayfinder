@@ -975,25 +975,20 @@ def showcase(results: Sequence[SweepResult[tuple[int, int]]]) -> Any:
             ),
         ],
         summary=(
-            f"An aircraft flies out along a great circle, {farthest_km:,.0f} km from its gateway by the end "
-            f"of the run, while the gateway tries "
-            f"to keep a route to it through a ring of satellites at {ALTITUDE_M / 1000:,.0f} km, "
-            f"on real Keplerian orbits ({ORBIT_PERIOD_S / 60:.0f}-minute period). Users can work a "
-            f"satellite only above {MIN_ELEVATION_DEG:.0f}° elevation, and the planet blocks any path "
-            f"that dips below its surface. The gateway has a workable satellite {d_visible:.0%} of the "
-            f"time, but the aircraft is often under a different one thousands of kilometres away, so "
-            f"the traffic has to cross the ring between satellites. With six satellites in one plane the "
-            f"mesh keeps a route {d_stats.connected_fraction:.0%} of the time, as deep as "
-            f"{max_path_hops(default)} hops."
+            f"Six satellites in one plane keep a route to the aircraft "
+            f"{d_stats.connected_fraction:.0%} of the time, up to {max_path_hops(default)} hops deep."
             + (
-                f" Split the same six across planes and that falls to {split_best:.0%}: the links "
-                f"between neighbouring satellites only close inside a plane, so splitting them breaks "
-                f"exactly the hops the long route depends on."
+                f" Split across planes, that falls to {split_best:.0%}: the links between "
+                f"satellites only close inside a plane."
                 if split_best is not None
                 else ""
             )
         ),
         method=(
+            f"The aircraft ends {farthest_km:,.0f} km from its gateway; the satellites orbit at "
+            f"{ALTITUDE_M / 1000:,.0f} km ({ORBIT_PERIOD_S / 60:.0f}-minute period), usable above "
+            f"{MIN_ELEVATION_DEG:.0f}° elevation. The gateway sees a satellite {d_visible:.0%} of the "
+            f"time, but the aircraft is usually under another, so traffic must cross the ring. "
             "Satellites follow circular Earth orbits rendered into a local east-north-up frame; the "
             "aircraft flies a great circle at 10 km and 250 m/s. User links are Ku-band (12 GHz) "
             f"free-space loss at {UT_EIRP_DBM:g} dBm EIRP into a {SAT_RX_GAIN_DBI:g} dBi array, masked "
@@ -1050,8 +1045,8 @@ def showcase(results: Sequence[SweepResult[tuple[int, int]]]) -> Any:
                     )
                 ],
                 caption=(
-                    "Two hops is one satellite both ends can see. Three or more and the route is crossing "
-                    "the ring between satellites, which is what the far end of the flight depends on."
+                    "Two hops is one satellite both ends see; three or more crosses the ring, "
+                    "which the far end of the flight depends on."
                 ),
             ),
             Chart(

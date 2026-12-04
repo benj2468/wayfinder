@@ -790,6 +790,143 @@
 
   /* ------------------------------------------------------------ scenario */
 
+  /* ----------------------------------------------------------- setup map */
+
+  // The experiment as a picture: radios at their real positions, the links
+  // they hear well, and the route that matters before and after the event.
+  // A diagram rather than a chart, so it scales with a viewBox — there is no
+  // axis text to keep legible, only short labels sized for the smallest box.
+  const ROUTE_CLASS = {
+    before: "lab-route--before",
+    after: "lab-route--after",
+  };
+
+  function setupFigure(setup) {
+    const pos = new Map(setup.nodes.map((n) => [n.name, n]));
+    const xs = setup.nodes.map((n) => n.x);
+    const ys = setup.nodes.map((n) => n.y);
+    const [x0, x1, y0, y1] = [
+      Math.min(...xs),
+      Math.max(...xs),
+      Math.min(...ys),
+      Math.max(...ys),
+    ];
+    const W = 480;
+    const pad = 44;
+    const span = Math.max(x1 - x0, y1 - y0, 1);
+    const k = (W - 2 * pad) / span;
+    const H = Math.round((y1 - y0) * k + 2 * pad);
+    const px = (n) => pad + (n.x - x0) * k;
+    // North is up: larger y draws higher.
+    const py = (n) => pad + (y1 - n.y) * k;
+
+    const g = svg("svg", {
+      viewBox: `0 0 ${W} ${H}`,
+      class: "lab-svg lab-setup",
+      role: "img",
+      "aria-label": setup.caption,
+    });
+    for (const [a, b] of setup.links) {
+      const [p, q] = [pos.get(a), pos.get(b)];
+      g.append(
+        svg("line", {
+          class: "lab-link",
+          x1: px(p),
+          y1: py(p),
+          x2: px(q),
+          y2: py(q),
+        }),
+      );
+    }
+    for (const route of setup.routes) {
+      const pts = route.nodes.map((n) => `${px(pos.get(n))},${py(pos.get(n))}`);
+      g.append(
+        svg("polyline", {
+          class: `lab-route ${ROUTE_CLASS[route.style] || ""}`,
+          points: pts.join(" "),
+        }),
+      );
+    }
+    for (const n of setup.nodes) {
+      const [cx, cy] = [px(n), py(n)];
+      const role = n.role || "node";
+      if (role === "hq") {
+        g.append(
+          svg("rect", {
+            class: "lab-node lab-node--hq",
+            x: cx - 9,
+            y: cy - 9,
+            width: 18,
+            height: 18,
+            rx: 3,
+          }),
+        );
+      } else {
+        g.append(
+          svg("circle", {
+            class: `lab-node lab-node--${role}`,
+            cx,
+            cy,
+            r: role === "node" ? 6 : 8,
+          }),
+        );
+      }
+      if (role === "target") {
+        g.append(
+          svg("path", {
+            class: "lab-node__x",
+            d: `M${cx - 4} ${cy - 4}l8 8M${cx + 4} ${cy - 4}l-8 8`,
+          }),
+        );
+      }
+      if (n.label) {
+        g.append(
+          svg("text", {
+            class: `lab-node__label${role === "target" ? " lab-node__label--target" : ""}`,
+            x: cx,
+            y: cy + 22,
+            "text-anchor": "middle",
+            text: n.label,
+          }),
+        );
+      }
+    }
+
+    const legend = setup.routes.length
+      ? el(
+          "ul",
+          { class: "lab-legend" },
+          setup.routes.map((r) =>
+            el("li", {}, [
+              el("span", {
+                class: `lab-key lab-key--route ${ROUTE_CLASS[r.style] || ""}`,
+              }),
+              document.createTextNode(`route ${r.label}`),
+            ]),
+          ),
+        )
+      : null;
+    return el("figure", { class: "lab-chart lab-chart--setup" }, [
+      el("h3", { class: "lab-chart__title", text: "The setup" }),
+      legend,
+      g,
+      el("p", { class: "lab-chart__cap", text: setup.caption }),
+    ]);
+  }
+
+  /* ------------------------------------------------------------ scenario */
+
+  // How many figures a scenario shows before folding the rest away. The page
+  // used to lay out every chart a scenario exported — forty across the lab —
+  // and a reader scrolling past them could not tell which one carried the
+  // answer. Scenarios order their charts lead-first, so the first is it.
+  function leadFigures(s) {
+    const [first, ...rest] = s.charts;
+    if (s.setup) return [[setupFigure(s.setup), figure(first, false)], rest];
+    if (first.heatmap) return [[figure(first, true)], rest];
+    return [s.charts.slice(0, 2).map((c) => figure(c, false)), rest.slice(1)];
+  }
+
   function scenario(s, anchorCategory) {
     const stats = el(
       "div",
@@ -798,21 +935,41 @@
         el("div", { class: "lab-stat" }, [
           el("span", { class: "lab-stat__v", text: h.value }),
           el("span", { class: "lab-stat__l", text: h.label }),
-          h.detail
-            ? el("span", { class: "lab-stat__d", text: h.detail })
-            : null,
         ]),
       ),
     );
-    const charts = el(
-      "div",
-      { class: "lab-charts" },
-      s.charts.map((c) => figure(c, !!c.heatmap)),
-    );
+    const [lead, folded] = leadFigures(s);
+    // The qualifiers a careful reader needs ("median of 10 runs") stay on the
+    // page, but with the method rather than under every big number.
+    const qualifiers = s.headlines.filter((h) => h.detail);
     const more = el("div", { class: "lab-more" }, [
+      folded.length
+        ? el("details", { class: "lab-details" }, [
+            el("summary", {
+              text: `${folded.length} more chart${folded.length === 1 ? "" : "s"}`,
+            }),
+            el(
+              "div",
+              { class: "lab-details__body lab-charts" },
+              folded.map((c) => figure(c, !!c.heatmap)),
+            ),
+          ])
+        : null,
       el("details", { class: "lab-details" }, [
         el("summary", { text: "How this was measured" }),
         el("div", { class: "lab-details__body" }, [
+          qualifiers.length
+            ? el(
+                "ul",
+                { class: "lab-quals" },
+                qualifiers.map((h) =>
+                  el("li", {}, [
+                    el("b", { text: `${h.value} ${h.label}` }),
+                    document.createTextNode(`: ${h.detail}`),
+                  ]),
+                ),
+              )
+            : null,
           el("p", { text: s.method || "" }),
           el("pre", {
             class: "lab-params",
@@ -864,7 +1021,7 @@
         el("p", { class: "lab-scn__q", text: s.question }),
         stats,
         el("p", { class: "lab-scn__summary", text: s.summary }),
-        charts,
+        el("div", { class: "lab-charts" }, lead),
         more,
       ]),
     ]);

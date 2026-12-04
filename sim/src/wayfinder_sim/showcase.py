@@ -32,7 +32,10 @@ __all__ = [
     "Headline",
     "Heatmap",
     "Marker",
+    "Route",
     "Series",
+    "Setup",
+    "SetupNode",
     "Showcase",
     "write_showcase",
 ]
@@ -44,7 +47,18 @@ _DECIMALS = 4
 few hundred pixels wide, and full float precision would multiply the size of
 every data file for digits no one can see."""
 
+MAX_SUMMARY_WORDS = 40
+"""The page leads with charts and the setup diagram; the prose under the
+headline numbers is a takeaway, one or two sentences. How the number was
+produced belongs in `method`, which the page folds away."""
+
+MAX_CAPTION_WORDS = 25
+"""A caption is the one line a reader needs to read the chart right, not a
+second summary."""
+
 SeriesKind = Literal["line", "step", "bar", "scatter"]
+NodeRole = Literal["node", "hq", "team", "target", "outsider", "joiner"]
+RouteStyle = Literal["before", "after"]
 
 CATEGORIES = ("resilience", "security", "range", "planning", "capacity")
 """The page's sections, in the order `lab.js` names them (its `CATEGORY`)."""
@@ -137,6 +151,10 @@ class Chart:
             isinstance(x, (int, float)) and x <= 0 for s in self.series for x in s.x
         ):
             raise ValueError(f"chart {self.title!r}: a log x axis needs positive x")
+        if _words(self.caption) > MAX_CAPTION_WORDS:
+            raise ValueError(
+                f"chart {self.title!r}: caption is over {MAX_CAPTION_WORDS} words"
+            )
 
 
 @dataclasses.dataclass
@@ -155,7 +173,8 @@ class Showcase:
 
     `slug` names the data file (`<slug>.json`) and the page anchor. `question`
     is the one-sentence question the scenario answers, in a customer's words;
-    `summary` is the paragraph answering it. `method` says how the number was
+    `summary` is the takeaway answering it, at most `MAX_SUMMARY_WORDS`.
+    `setup`, when given, draws the experiment. `method` says how the number was
     produced, so a reader can judge it; `params` are the knobs it was produced
     with. `table` is an optional grid (first row the header).
     """
@@ -172,8 +191,14 @@ class Showcase:
     category: str = "resilience"
     scenario: str | None = None
     """Path of the script that produced this, relative to the repo root."""
+    setup: Setup | None = None
 
     def __post_init__(self) -> None:
+        if _words(self.summary) > MAX_SUMMARY_WORDS:
+            raise ValueError(
+                f"{self.slug}: summary is over {MAX_SUMMARY_WORDS} words — "
+                "it is a takeaway; detail belongs in `method`"
+            )
         if not _SLUG.fullmatch(self.slug):
             raise ValueError(f"slug {self.slug!r}: lowercase words joined by hyphens")
         if self.category not in CATEGORIES:
@@ -182,6 +207,65 @@ class Showcase:
             raise ValueError(
                 f"{self.slug}: table rows differ in length from the header"
             )
+
+
+def _words(text: str | None) -> int:
+    return len(text.split()) if text else 0
+
+
+@dataclasses.dataclass
+class SetupNode:
+    """One radio in a setup diagram, at `(x, y)` in the scenario's own units
+    (the page scales them to fit). `role` picks the mark: `hq` and `team` are
+    the traffic's ends, `target` the node the scenario does something to
+    (kills, captures), `outsider` a radio that should be kept out, `joiner` a
+    legitimate newcomer. `label` is drawn beside it; plain nodes go unlabelled."""
+
+    name: str
+    x: float
+    y: float
+    role: NodeRole = "node"
+    label: str | None = None
+
+
+@dataclasses.dataclass
+class Route:
+    """A multi-hop path drawn over the diagram: `before` the event, or the one
+    the mesh found `after` it."""
+
+    label: str
+    nodes: list[str]
+    style: RouteStyle = "before"
+
+
+@dataclasses.dataclass
+class Setup:
+    """The scenario's setup as a picture: who is where, who hears whom, and
+    the route that matters. It sits beside the first chart so a reader sees
+    the experiment instead of reconstructing it from prose. Positions come
+    from the scenario's own topology, never drawn by hand."""
+
+    caption: str
+    nodes: list[SetupNode]
+    links: list[tuple[str, str]] = dataclasses.field(default_factory=list)
+    routes: list[Route] = dataclasses.field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        names = [n.name for n in self.nodes]
+        if len(set(names)) != len(names):
+            raise ValueError("setup: a node is named twice")
+        known = set(names)
+        for a, b in self.links:
+            if a not in known or b not in known:
+                raise ValueError(f"setup: link {a}–{b} names an unknown node")
+        for route in self.routes:
+            missing = [n for n in route.nodes if n not in known]
+            if missing:
+                raise ValueError(
+                    f"setup: route {route.label!r} names unknown {missing}"
+                )
+        if _words(self.caption) > MAX_CAPTION_WORDS:
+            raise ValueError(f"setup caption is over {MAX_CAPTION_WORDS} words")
 
 
 def _rounded(value: Any) -> Any:
