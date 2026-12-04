@@ -10,17 +10,17 @@
    "detail": "most that still deliver \u226595% of readings"
   },
   {
-   "value": "10",
+   "value": "14",
    "label": "sensors at adverts every 30 min",
    "detail": "capacity grows only with the square root of the advert interval"
   },
   {
-   "value": "1.3x",
-   "label": "more adverts than a quiet channel would carry",
-   "detail": "lost adverts expire routes, and expiry resets the routers to their fastest rate"
+   "value": "1.0x",
+   "label": "the advert airtime of a quiet channel",
+   "detail": "only a lost route resets a router to its fastest rate"
   }
  ],
- "summary": "Each sensor sends one short reading every 2 minutes, which by itself is a trivial load. The limit comes from the mesh itself. Every routing advert is re-broadcast by every node on the channel, so N sensors cost N\u00b2 adverts per round. LoRa radios don't listen before they talk, so readings collide with that advert traffic, and the collisions bite before EU rules' 1% duty cycle does. With adverts every 60 s the channel delivers \u226595% of readings for 2 sensors. Slowing adverts to every 30 minutes lifts that to 10, but only by about the square root of the slowdown, because the advert load grows with N\u00b2. Contention also feeds on itself. Lost adverts let routes expire, and both the expiry and the re-learning that follows reset a router to its fastest advertising rate, so a busy channel carries about 1.3x the adverts a quiet one would. That is why the simulated capacity lands below the closed-form ceiling (the last chart). Use the arithmetic as an upper bound and the simulation for sizing. Slower adverts also mean slower failover, as the relay scenario measures.",
+ "summary": "Each sensor sends one short reading every 2 minutes, which by itself is a trivial load. The limit comes from the mesh itself. Every routing advert is re-broadcast by every node on the channel, so N sensors cost N\u00b2 adverts per round. LoRa radios don't listen before they talk, so readings collide with that advert traffic, and the collisions bite before EU rules' 1% duty cycle does. With adverts every 60 s the channel delivers \u226595% of readings for 2 sensors. Slowing adverts to every 30 minutes lifts that to 14, but only by about the square root of the slowdown, because the advert load grows with N\u00b2. Contention adds little to that load: a router returns to its fastest advertising rate only when it loses a route altogether, and a busy channel carries about 1.0x the advert airtime a quiet one would. Compare the simulated capacity with the closed-form ceiling (the last chart). Use the arithmetic as an upper bound and the simulation for sizing. Slower adverts also mean slower failover, as the relay scenario measures.",
  "charts": [
   {
    "title": "Readings delivered",
@@ -41,13 +41,13 @@
      ],
      "y": [
       1.0,
-      0.9052,
-      0.6897,
-      0.6207,
-      0.4172,
-      0.3054,
-      0.1931,
-      0.1057
+      0.9483,
+      0.7184,
+      0.4224,
+      0.1793,
+      0.1034,
+      0.0621,
+      0.0161
      ],
      "kind": "line"
     },
@@ -66,12 +66,12 @@
      "y": [
       1.0,
       0.9914,
-      0.9425,
-      0.8534,
-      0.8345,
-      0.7931,
-      0.5414,
-      0.3057
+      0.9483,
+      0.9267,
+      0.9034,
+      0.798,
+      0.6948,
+      0.554
      ],
      "kind": "line"
     },
@@ -90,12 +90,12 @@
      "y": [
       1.0,
       1.0,
-      0.9885,
-      0.944,
-      0.9517,
-      0.8128,
-      0.2379,
-      0.5724
+      0.9943,
+      0.9784,
+      0.9862,
+      0.9458,
+      0.9241,
+      0.7172
      ],
      "kind": "line"
     },
@@ -115,11 +115,11 @@
       1.0,
       1.0,
       1.0,
-      0.9914,
-      0.9793,
-      0.9261,
-      0.7672,
-      0.354
+      1.0,
+      1.0,
+      0.9778,
+      0.8828,
+      0.7299
      ],
      "kind": "line"
     }
@@ -151,7 +151,7 @@
       30
      ],
      "y": [
-      0.0062,
+      0.0061,
       0.01,
       0.01,
       0.01,
@@ -176,12 +176,12 @@
      ],
      "y": [
       0.0018,
-      0.003,
-      0.0039,
-      0.0057,
-      0.0078,
-      0.009,
-      0.01,
+      0.0026,
+      0.0033,
+      0.0041,
+      0.005,
+      0.0067,
+      0.0098,
       0.01
      ],
      "kind": "line"
@@ -201,12 +201,12 @@
      "y": [
       0.001,
       0.0013,
-      0.0019,
-      0.0029,
-      0.0036,
-      0.0051,
-      0.01,
-      0.0091
+      0.0038,
+      0.0021,
+      0.0021,
+      0.003,
+      0.0044,
+      0.0099
      ],
      "kind": "line"
     },
@@ -225,12 +225,12 @@
      "y": [
       0.0008,
       0.001,
-      0.0012,
-      0.0014,
-      0.0016,
-      0.0041,
-      0.0085,
-      0.01
+      0.0017,
+      0.0021,
+      0.002,
+      0.0022,
+      0.005,
+      0.0049
      ],
      "kind": "line"
     }
@@ -259,14 +259,14 @@
       30
      ],
      "y": [
-      59.9936,
-      171.8751,
-      240.7974,
-      311.2773,
-      384.5396,
-      527.9603,
-      741.5473,
-      1104.3
+      58.7456,
+      165.6294,
+      236.5281,
+      266.0047,
+      224.3753,
+      269.5416,
+      264.961,
+      304.3599
      ],
      "kind": "bar"
     },
@@ -284,13 +284,13 @@
      ],
      "y": [
       4.4692,
-      8.1679,
-      11.019,
-      12.7142,
-      11.5584,
-      11.9437,
-      14.0242,
-      11.3272
+      8.9385,
+      10.8649,
+      9.5549,
+      5.7792,
+      5.7021,
+      5.3939,
+      2.8511
      ],
      "kind": "bar"
     }
@@ -319,14 +319,14 @@
       30
      ],
      "y": [
-      0.9545,
-      0.9844,
-      0.7037,
-      0.5503,
-      0.4551,
-      0.336,
-      0.2408,
-      0.1645
+      0.9346,
+      0.9487,
+      0.6912,
+      0.4702,
+      0.2655,
+      0.1715,
+      0.086,
+      0.0454
      ],
      "kind": "line"
     },
@@ -344,13 +344,13 @@
      ],
      "y": [
       1.0002,
-      1.2322,
-      1.1935,
-      1.42,
-      1.6782,
-      1.4426,
-      1.1722,
-      0.8045
+      0.991,
+      1.001,
+      0.9825,
+      1.0107,
+      1.0081,
+      1.1096,
+      0.7768
      ],
      "kind": "line"
     },
@@ -368,13 +368,13 @@
      ],
      "y": [
       1.0002,
-      1.0492,
-      1.3578,
-      1.922,
-      1.7495,
-      2.1204,
-      2.5845,
-      2.0964
+      1.013,
+      1.0215,
+      0.9824,
+      0.9909,
+      1.0335,
+      1.0261,
+      1.0228
      ],
      "kind": "line"
     },
@@ -393,19 +393,19 @@
      "y": [
       1.059,
       1.013,
-      1.3056,
-      1.3481,
-      1.3444,
-      2.2927,
-      2.8386,
-      3.7215
+      1.0445,
+      0.9804,
+      1.0064,
+      0.9602,
+      1.0943,
+      1.9223
      ],
      "kind": "line"
     }
    ],
    "markers": [],
    "y_range": null,
-   "caption": "Above 1, contention is making the routers re-advertise faster than their schedule would on its own.",
+   "caption": "Above 1, contention is making the routers re-advertise faster than their schedule would on its own. Below 1, adverts are being lost or held back by the duty cycle.",
    "x_log": false,
    "heatmap": null
   },
@@ -425,8 +425,8 @@
      "y": [
       2.0,
       4.0,
-      6.0,
-      10.0
+      10.0,
+      14.0
      ],
      "kind": "line"
     },
@@ -449,7 +449,7 @@
    ],
    "markers": [],
    "y_range": null,
-   "caption": "The closed form assumes a quiet channel's advert rate; contention raises it, so the simulation lands below. The duty-cycle ceiling (0.01\u00b70.75I/T) is higher \u2014 5 to 155 sensors over this range \u2014 so collisions bind long before it does.",
+   "caption": "The closed form assumes a quiet channel's advert rate and counts only collisions with adverts. The duty-cycle ceiling (0.01\u00b70.75I/T) is higher \u2014 5 to 155 sensors over this range \u2014 so collisions bind long before it does.",
    "x_log": true,
    "heatmap": null
   }
@@ -491,73 +491,73 @@
    60,
    2,
    1.0,
-   0.0062,
-   60.0,
+   0.0061,
+   58.7,
    4.5,
    0
   ],
   [
    60,
    4,
-   0.905,
+   0.948,
    0.01,
-   171.9,
-   8.2,
-   65
+   165.6,
+   8.9,
+   0
   ],
   [
    60,
    6,
-   0.69,
+   0.718,
    0.01,
-   240.8,
-   11.0,
-   642
+   236.5,
+   10.9,
+   420
   ],
   [
    60,
    8,
-   0.621,
+   0.422,
    0.01,
-   311.3,
-   12.7,
-   1987
+   266.0,
+   9.6,
+   1513
   ],
   [
    60,
    10,
-   0.417,
+   0.179,
    0.01,
-   384.5,
-   11.6,
-   6443
+   224.4,
+   5.8,
+   3590
   ],
   [
    60,
    14,
-   0.305,
+   0.103,
    0.01,
-   528.0,
-   11.9,
-   10854
+   269.5,
+   5.7,
+   6128
   ],
   [
    60,
    20,
-   0.193,
+   0.062,
    0.01,
-   741.5,
-   14.0,
-   22613
+   265.0,
+   5.4,
+   17078
   ],
   [
    60,
    30,
-   0.106,
+   0.016,
    0.01,
-   1104.3,
-   11.3,
-   49339
+   304.4,
+   2.9,
+   29139
   ],
   [
    300,
@@ -572,64 +572,64 @@
    300,
    4,
    0.991,
-   0.003,
-   43.0,
+   0.0026,
+   34.6,
    8.9,
    0
   ],
   [
    300,
    6,
-   0.943,
-   0.0039,
-   81.7,
+   0.948,
+   0.0033,
+   68.5,
    13.4,
    0
   ],
   [
    300,
    8,
-   0.853,
-   0.0057,
-   160.6,
-   17.9,
+   0.927,
+   0.0041,
+   111.2,
+   18.0,
    0
   ],
   [
    300,
    10,
-   0.834,
-   0.0078,
-   283.6,
-   21.4,
-   281
+   0.903,
+   0.005,
+   170.8,
+   22.7,
+   0
   ],
   [
    300,
    14,
-   0.793,
-   0.009,
-   453.4,
-   30.2,
-   525
+   0.798,
+   0.0067,
+   316.8,
+   31.7,
+   0
   ],
   [
    300,
    20,
-   0.541,
-   0.01,
-   722.1,
-   34.2,
-   3679
+   0.695,
+   0.0098,
+   683.5,
+   44.3,
+   303
   ],
   [
    300,
    30,
-   0.306,
+   0.554,
    0.01,
-   1079.9,
-   35.8,
-   14843
+   1042.7,
+   63.6,
+   1632
   ],
   [
    900,
@@ -645,63 +645,63 @@
    4,
    1.0,
    0.0013,
-   12.2,
+   11.8,
    8.9,
    0
   ],
   [
    900,
    6,
-   0.989,
-   0.0019,
-   31.0,
-   13.4,
+   0.994,
+   0.0038,
+   23.3,
+   22.3,
    0
   ],
   [
    900,
    8,
-   0.944,
-   0.0029,
-   72.5,
-   17.9,
+   0.978,
+   0.0021,
+   37.0,
+   19.1,
    0
   ],
   [
    900,
    10,
-   0.952,
-   0.0036,
-   98.6,
-   24.6,
+   0.986,
+   0.0021,
+   55.8,
+   22.5,
    0
   ],
   [
    900,
    14,
-   0.813,
-   0.0051,
-   222.1,
-   33.6,
+   0.946,
+   0.003,
+   108.3,
+   33.0,
    0
   ],
   [
    900,
    20,
-   0.238,
-   0.01,
-   530.7,
-   88.4,
-   411
+   0.924,
+   0.0044,
+   210.7,
+   53.3,
+   0
   ],
   [
    900,
    30,
-   0.572,
-   0.0091,
-   938.0,
-   62.9,
-   829
+   0.717,
+   0.0099,
+   457.6,
+   87.2,
+   1
   ],
   [
    1800,
@@ -725,55 +725,55 @@
    1800,
    6,
    1.0,
-   0.0012,
-   14.9,
-   13.4,
+   0.0017,
+   11.9,
+   15.6,
    0
   ],
   [
    1800,
    8,
-   0.991,
-   0.0014,
-   25.4,
-   17.9,
+   1.0,
+   0.0021,
+   18.5,
+   23.7,
    0
   ],
   [
    1800,
    10,
-   0.979,
-   0.0016,
-   37.9,
-   22.3,
+   1.0,
+   0.002,
+   28.3,
+   25.0,
    0
   ],
   [
    1800,
    14,
-   0.926,
-   0.0041,
-   120.1,
-   35.7,
+   0.978,
+   0.0022,
+   50.3,
+   33.5,
    0
   ],
   [
    1800,
    20,
-   0.767,
-   0.0085,
-   291.4,
-   87.9,
+   0.883,
+   0.005,
+   112.3,
+   61.8,
    0
   ],
   [
    1800,
    30,
-   0.354,
-   0.01,
-   832.5,
-   105.3,
-   262
+   0.73,
+   0.0049,
+   430.0,
+   71.9,
+   0
   ]
  ],
  "category": "capacity",
