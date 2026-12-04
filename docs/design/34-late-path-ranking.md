@@ -397,8 +397,34 @@ to that exposure. The one-behind rule added 16%.
 - **Loops.** Selection can move to an alternate earlier than today. Design
   29's guards apply unchanged: a re-flood describes the path the node forwards
   on, and `PrevSender` drops a copy that routes back through the receiver, so
-  such a path stops being refreshed and becomes late. The measurements above
-  do not count loops directly.
+  such a path stops being refreshed. It becomes late only if another path
+  is still delivering: lateness is a ranking, so a frozen loop path that is
+  the best one left keeps selection until it ages out, as today. The reroute
+  sweep's seed 1 (#166, from the ml-engineer) shows such a loop:
+  `next_hop(n8, n9) = n7` and `next_hop(n7, n9) = n8` for 13 s, both at a flat
+  TQ of 94, which is about the age-out of a path heard every 2 s. Whether
+  either node still had a delivering path via n0 then was not recorded. If it
+  had, this design breaks the loop after two missed rounds. If not, nothing
+  here does. The implementing PR reruns that seed to say which. The
+  measurements above do not count loops directly.
+- **A live path that is heard rarely** (out of scope, filed as #227; see §9).
+  Each path learns its interval from the gaps between
+  the OGMs it *hears* (`blend_interval_ms`, peak-held). A link that delivers
+  one OGM in three therefore learns three times the originator's interval, and
+  is never overdue on it. Its TQ is `min(ogm.tq - 10, local quality)`, and
+  local quality is the signal strength of the frames that got through
+  (`normalize_quality`). Nothing in it counts the frames that did not. So a
+  20 % link keeps a TQ like a clean one's, and wins whenever the clean path's
+  TQ dips below it. The reroute sweep's seed 0 (#166) is this case. n4's direct
+  path to n11 has noiseless delivery 0.16–0.22. It holds seqno 24 at TQ 137
+  with a 5,950 ms interval from 29 s to 33 s, while the three-hop path via n10
+  moves from 24 to 27 at TQ 117 to 135. The direct path was heard at most a
+  few seconds before 29 s, so it is never more than 1.5 × 5,950 ms overdue,
+  and this design never calls it late. Delivery on that flow over 30–40 s is
+  0.62, all of the loss on the direct hop. The fix is a reception-ratio term
+  in the path's rank, which §8 sets aside as BATMAN-IV's receive window. It is
+  a new metric term with its own trade-offs, so it is a separate design, not a
+  widening of this one.
 
 ## 6. Security
 
@@ -536,6 +562,15 @@ schedule, and up to 2.4 s on the slower one, for three to five times the
 churn. The 2× rules give up returns to the dead relay to save about one
 change per run. Neither is worth it.
 
+What this design does not fix: a path that is alive but heard rarely keeps a
+TQ like a clean path's and an interval that makes it never late (§5). The
+reroute sweep shows that this, not a dead relay, causes most loss on drawn
+fields before anything fails. Widening this rule to catch it would mean
+judging a path by another path's interval, which breaks §5's
+different-cadence case. Recommended: ship this design for dead and frozen
+paths, and treat the rarely-heard path as its own bug, fixed by a
+reception-ratio design (#227).
+
 Ben to confirm: the rule (recommended above), and that +5% steady churn on
 the lossy radio, plus the unmeasured multi-homed residual, is acceptable.
 
@@ -576,6 +611,11 @@ Then in `sim/tests/test_failover.py` (outside the routing lane, so the PR waits
 for Ben): raise the flap-back bound from 0.8 to 0.9, as its comment asks, and
 update `failover.py`'s prose where it says only age-out detects a dead relay.
 `www/sim/data` needs regenerating (#171 already covers that).
+
+The PR also reruns `sim/scenarios/reroute_sweep.py` on seeds 0 and 1 (§5) and
+quotes the 30–40 s delivery for both flows: seed 0 should not move (it is the
+rarely-heard path this design leaves alone), and seed 1 says whether the
+n8 ↔ n7 loop is broken.
 
 Files:
 
