@@ -26,7 +26,7 @@ pub const SIGNING_DOMAIN: &[u8] = b"wayfinder firmware manifest";
 /// Upper bound on [`FirmwareManifest::signed_bytes`]'s output.
 pub const SIGNED_BYTES_MAX: usize = SIGNING_DOMAIN.len()
     + 1 // format
-    + 1 // board
+    + 4 // board
     + 4 // image_len
     + 64 // image_sha512
     + 1 + MAX_VERSION_LEN
@@ -34,32 +34,29 @@ pub const SIGNED_BYTES_MAX: usize = SIGNING_DOMAIN.len()
     + 1 // dirty
     + 4; // security_version
 
-/// The board an image is linked for. Closed: an image for a board this build
-/// does not know cannot be for this board.
+/// The board an image is linked for: an opaque number the integrating
+/// firmware chooses, not a list this crate keeps.
+///
+/// Which boards exist is the integrator's business. Each board binary names
+/// its own constant and hands it to [`RunningImage`](crate::RunningImage);
+/// the signing tool stamps the same number into the manifest. This crate only
+/// compares the two. Ids need to be distinct only among the boards that trust
+/// one firmware signing key.
 ///
 /// Inside the signature, because pushing the DK's image to a dongle would boot
 /// code linked for `0x0` on a part whose application starts at `0x8000`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum BoardId {
-    /// The nRF52840 DK (PCA10056), `bins/wayfinder-nrf52840`.
-    Nrf52840Dk = 1,
-    /// The nRF52840 dongle (PCA10059), `bins/wayfinder-nrf52840-dongle`.
-    Nrf52840Dongle = 2,
-    /// The original ESP32, `bins/wayfinder-esp32`.
-    Esp32 = 3,
-}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BoardId(u32);
 
 impl BoardId {
-    /// The board a wire value names, or `None` for one this build does not
-    /// know.
-    pub const fn from_u8(value: u8) -> Option<Self> {
-        match value {
-            1 => Some(Self::Nrf52840Dk),
-            2 => Some(Self::Nrf52840Dongle),
-            3 => Some(Self::Esp32),
-            _ => None,
-        }
+    /// The board an integrator numbers `id`.
+    pub const fn new(id: u32) -> Self {
+        Self(id)
+    }
+
+    /// The number, as signed and as carried on the wire.
+    pub const fn get(self) -> u32 {
+        self.0
     }
 }
 
@@ -108,7 +105,8 @@ impl FirmwareManifest {
     pub fn signed_bytes(&self, out: &mut [u8; SIGNED_BYTES_MAX]) -> usize {
         let mut w = Writer { out, at: 0 };
         w.put(SIGNING_DOMAIN);
-        w.put(&[self.format, self.board as u8]);
+        w.put(&[self.format]);
+        w.put(&self.board.get().to_le_bytes());
         w.put(&self.image_len.to_le_bytes());
         w.put(&self.image_sha512);
         w.put_str(self.build.version.as_bytes());

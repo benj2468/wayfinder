@@ -128,7 +128,7 @@ What is pushed is a raw application binary plus a detached **manifest**:
 ```
 FirmwareManifest {
   format: u8 = 1,
-  board: BoardId,             // closed enum: Nrf52840Dk, Nrf52840Dongle, Esp32, ...
+  board: BoardId,             // u32 the integrating firmware chooses per board
   image_len: u32,             // bytes of the binary that follows
   image_sha512: [u8; 64],
   build: BuildId,             // design 23's identity, for display and audit (below)
@@ -146,13 +146,20 @@ FirmwareManifest {
   changing any of them is a `format` bump.
 - **The signed bytes, `format = 1`:** the ASCII domain tag
   `wayfinder firmware manifest`, then every field but the signature in the
-  order above. Integers are little-endian, `board` is one byte, `dirty` is one
+  order above. Integers are little-endian (`board` included), `dirty` is one
   byte (0 or 1), and the two strings are each prefixed by a one-byte length,
-  so no two manifests encode to the same bytes. At most 208 bytes.
+  so no two manifests encode to the same bytes. At most 211 bytes.
 - **The board is inside the signature.** Pushing the DK image to a dongle
   would boot code linked for `0x0` on a part whose application lives at
   `0x8000`, or worse. That is the most likely operator mistake, and it is
   refused before a byte is staged.
+- **The integrating firmware owns the board ids, not `wayfinder-fwupdate`.**
+  `BoardId` is an opaque `u32`. Each board binary declares its own constant,
+  and the signing tool stamps the same number into the manifest. The crate
+  only compares the two. A closed enum in the library would make every new
+  board, including one in someone else's firmware, an edit to a shared
+  crate. Ids have to be distinct only among the boards that trust one
+  firmware signing key.
 - **SHA-512, not SHA-256,** because `sha2`'s SHA-512 is already linked into
   every board image as Ed25519's hash (the size-optimised one the board
   `Cargo.toml`s pick). A second hash would be new flash for no reason.
