@@ -22,6 +22,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scenarios"))
 
 from reroute_sweep import (
     FAIL_AT_S,
+    HEADLINE_KEEPALIVE_MS,
+    HEALTHY_DELIVERY,
+    KEEPALIVE_MS,
     MEASURED,
     OUTCOMES,
     RANGES,
@@ -29,6 +32,7 @@ from reroute_sweep import (
     classify,
     pair,
     pick_flow,
+    print_summary,
     run_failure,
     showcase,
     summarise,
@@ -90,7 +94,15 @@ def test_a_failure_is_deterministic_for_its_seed():
     assert run_failure(d, p, keepalive_ms=None) == run_failure(d, p, keepalive_ms=None)
 
 
-def _synthetic(seed: int, ka: int | None, outcome: str, restored: float | None):
+def _synthetic(
+    seed: int,
+    ka: int | None,
+    outcome: str,
+    restored: float | None,
+    held: float | None = None,
+):
+    if held is None and outcome == "rerouted":
+        held = 1.0
     return Failure(
         seed=seed,
         keepalive_ms=ka,
@@ -102,6 +114,7 @@ def _synthetic(seed: int, ka: int | None, outcome: str, restored: float | None):
         delivered_before=1.0,
         restored_s=restored,
         delivered_after=0.9,
+        held_after=held,
         overhead_fps=2.0 if ka is None else 6.0,
     )
 
@@ -180,3 +193,67 @@ def test_keepalives_heal_faster_on_the_same_fields():
     paired = {s.keepalive_ms: s for s in pair(summarise(failures))}
     assert len(paired[None].failures) >= 3
     assert paired[250].median_s < paired[None].median_s
+
+
+def test_a_reroute_reports_how_well_delivery_held_afterwards():
+    d = draw_field(3, RANGES)
+    f = run_failure(d, pick_flow(d), keepalive_ms=None)
+    assert f.outcome == "rerouted"
+    assert f.held_after is not None and 0.0 <= f.held_after <= 1.0
+
+
+@pytest.mark.parametrize("outcome", ["not_restored", "unhealthy", "direct"])
+def test_only_a_reroute_has_an_after_window(outcome):
+    assert _synthetic(0, None, outcome, None).held_after is None
+
+
+def test_the_summary_counts_reroutes_that_held_apart_from_those_that_went_lossy():
+    failures = [
+        _synthetic(0, None, "rerouted", 3.0, held=0.99),
+        _synthetic(1, None, "rerouted", 3.6, held=0.68),
+        _synthetic(2, None, "rerouted", 5.0, held=HEALTHY_DELIVERY),
+        _synthetic(3, None, "not_restored", None),
+    ]
+    (plain,) = summarise(failures)
+    assert plain.held == 2
+    assert plain.counts["rerouted"] == 3
+
+
+def test_the_keepalive_headline_is_named_in_advance_not_the_winner():
+    assert HEADLINE_KEEPALIVE_MS in KEEPALIVE_MS
+    # 250 ms wins here; the headline must still report the named setting.
+    failures = []
+    for seed in range(2):
+        failures += [
+            _synthetic(seed, None, "rerouted", 10.0),
+            _synthetic(seed, 1000, "rerouted", 6.0),
+            _synthetic(seed, 500, "rerouted", 5.0),
+            _synthetic(seed, 250, "rerouted", 1.0),
+        ]
+    data = showcase_dict(showcase(failures, seeds=2))
+    ka = data["headlines"][1]
+    assert ka["value"] == "6.0 s"
+    assert f"{HEADLINE_KEEPALIVE_MS} ms" in ka["detail"]
+    assert "unresolved" in data["summary"]
+    assert "not capped" in data["summary"]
+
+
+def test_the_showcase_and_summary_survive_no_field_measured_under_every_setting(
+    capsys,
+):
+    failures = [
+        _synthetic(0, None, "rerouted", 4.0),
+        _synthetic(0, 1000, "unhealthy", None),
+        _synthetic(1, None, "no_route", None),
+        _synthetic(1, 1000, "rerouted", 2.0),
+    ]
+    print_summary(failures, [])
+    data = showcase_dict(showcase(failures, seeds=2))
+    json.dumps(data, allow_nan=False)
+    assert data["params"]["paired_fields"] == 0
+
+
+def test_the_summary_survives_every_seed_being_skipped(capsys):
+    assert pair([]) == []
+    print_summary([], [0, 1, 2])
+    assert "no field" in capsys.readouterr().out
