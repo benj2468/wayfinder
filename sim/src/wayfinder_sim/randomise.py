@@ -48,6 +48,7 @@ from __future__ import annotations
 import dataclasses
 import heapq
 import math
+from collections.abc import Collection
 from random import Random
 
 from .channel import FreeSpacePathLoss
@@ -243,11 +244,50 @@ class FieldDraw:
         noiseless delivery probability is at least `CONNECTED_DELIVERY`."""
         return _connected([m.position(t_s) for m in self.mobilities], self.radio)
 
-    def build_simulation(self) -> Simulation:
+    def delivery_at(self, a: str, b: str, t_s: float) -> float:
+        """The noiseless delivery probability of the link between radios `a`
+        and `b` at `t_s`: what a planner with a map would expect of it, with
+        the per-frame fading left out."""
+        pos = self._positions(t_s)
+        return _delivery(pos[a], pos[b], self.radio)
+
+    def reaches(
+        self,
+        src: str,
+        dst: str,
+        t_s: float,
+        *,
+        without: Collection[str] = (),
+    ) -> bool:
+        """Whether `src` reaches `dst` at `t_s` over links of at least
+        `CONNECTED_DELIVERY` noiseless delivery, through any radios but those
+        in `without`. The question a failure study asks before it kills a
+        relay: is there any way around it?"""
+        pos = self._positions(t_s)
+        names = [n for n in self.names if n not in without]
+        reached = {src}
+        frontier = [src]
+        while frontier:
+            u = frontier.pop()
+            for v in names:
+                if v not in reached and _linked(pos[u], pos[v], self.radio):
+                    reached.add(v)
+                    frontier.append(v)
+        return dst in reached
+
+    def _positions(self, t_s: float) -> dict[str, Vec3]:
+        return {n: m.position(t_s) for n, m in zip(self.names, self.mobilities)}
+
+    def build_simulation(self, *, keepalive_ms: int | None = None) -> Simulation:
         """A fresh `Simulation` of this field, seeded with the draw's seed,
         with each insider's misbehaviour already scheduled. Every radio sits
-        on one uncontended shared segment."""
-        nodes = [Node(n, mobility=m) for n, m in zip(self.names, self.mobilities)]
+        on one uncontended shared segment. `keepalive_ms` gives every radio
+        that keep-alive heartbeat (`Node.tx_keepalive_interval_ms`); the
+        default sends none."""
+        nodes = [
+            Node(n, mobility=m, tx_keepalive_interval_ms=keepalive_ms)
+            for n, m in zip(self.names, self.mobilities)
+        ]
         sim = Simulation(
             nodes, shared_lan(list(self.names), self.radio), seed=self.seed
         )

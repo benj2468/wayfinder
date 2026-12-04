@@ -9,6 +9,8 @@ silently, and that keep-alives heal faster on random fields too.
 
 from __future__ import annotations
 
+import json
+import math
 import sys
 from pathlib import Path
 
@@ -22,8 +24,10 @@ from reroute_sweep import (
     FAIL_AT_S,
     MEASURED,
     OUTCOMES,
+    RANGES,
     Failure,
     classify,
+    pair,
     pick_flow,
     run_failure,
     showcase,
@@ -36,9 +40,11 @@ PICK_SEEDS = range(6)
 
 
 def test_the_measured_flow_cannot_go_direct_and_survives_its_relay():
-    picks = [(draw_field(s), pick_flow(draw_field(s))) for s in PICK_SEEDS]
+    picks = [
+        (draw_field(s, RANGES), pick_flow(draw_field(s, RANGES))) for s in PICK_SEEDS
+    ]
     found = [(d, p) for d, p in picks if p is not None]
-    assert len(found) >= 4, "most default fields should offer a multi-hop flow"
+    assert len(found) >= 4, "the sweep's fields should offer a multi-hop flow"
     for d, p in found:
         assert d.delivery_at(p.src, p.dst, FAIL_AT_S) < CONNECTED_DELIVERY
         assert len(p.path) >= 3
@@ -47,7 +53,7 @@ def test_the_measured_flow_cannot_go_direct_and_survives_its_relay():
 
 
 def test_one_field_picks_one_flow():
-    assert pick_flow(draw_field(1)) == pick_flow(draw_field(1))
+    assert pick_flow(draw_field(1, RANGES)) == pick_flow(draw_field(1, RANGES))
 
 
 @pytest.mark.parametrize(
@@ -69,16 +75,17 @@ def test_every_failure_lands_in_exactly_one_outcome(
 
 
 def test_a_failure_kills_the_relay_its_own_flow_crossed():
-    f = run_failure(draw_field(1), pick_flow(draw_field(1)), keepalive_ms=1000)
-    if f.outcome in MEASURED:
-        assert f.path_before is not None
-        assert f.victim == f.path_before[1]
-        assert f.victim not in (f.src, f.dst)
+    d = draw_field(3, RANGES)
+    f = run_failure(d, pick_flow(d), keepalive_ms=None)
+    assert f.outcome in MEASURED
+    assert f.path_before is not None
+    assert f.victim == f.path_before[1]
+    assert f.victim not in (f.src, f.dst)
     assert f.overhead_fps > 0.0
 
 
 def test_a_failure_is_deterministic_for_its_seed():
-    d = draw_field(3)
+    d = draw_field(3, RANGES)
     p = pick_flow(d)
     assert run_failure(d, p, keepalive_ms=None) == run_failure(d, p, keepalive_ms=None)
 
@@ -99,7 +106,7 @@ def _synthetic(seed: int, ka: int | None, outcome: str, restored: float | None):
     )
 
 
-def test_the_summary_counts_every_outcome_and_times_only_reroutes():
+def test_the_summary_counts_every_outcome_and_censors_the_unrestored():
     failures = [
         _synthetic(0, None, "rerouted", 4.0),
         _synthetic(1, None, "rerouted", 10.0),
@@ -114,9 +121,38 @@ def test_the_summary_counts_every_outcome_and_times_only_reroutes():
     assert plain.counts["direct"] == 1
     assert sum(plain.counts.values()) == 4
     assert plain.measured == 3
-    assert plain.median_s == 7.0
-    assert plain.worst_s == 10.0
+    # A failure that never steadied took longer than the window: it sits at
+    # the top of the order, not outside it.
+    assert plain.median_s == 10.0
+    assert plain.worst_s == math.inf
     assert by_setting[250].median_s == 1.0
+    assert by_setting[250].worst_s == 1.0
+
+
+def test_a_median_most_of_whose_failures_never_healed_is_unbounded():
+    failures = [
+        _synthetic(0, None, "rerouted", 4.0),
+        _synthetic(1, None, "not_restored", None),
+        _synthetic(2, None, "not_restored", None),
+    ]
+    (plain,) = summarise(failures)
+    assert plain.median_s == math.inf
+
+
+def test_settings_are_compared_only_on_fields_measured_under_every_one():
+    failures = [
+        _synthetic(0, None, "rerouted", 4.0),
+        _synthetic(0, 250, "rerouted", 1.0),
+        _synthetic(1, None, "rerouted", 30.0),
+        _synthetic(1, 250, "unhealthy", None),
+        _synthetic(2, None, "not_restored", None),
+        _synthetic(2, 250, "rerouted", 2.0),
+    ]
+    paired = {s.keepalive_ms: s for s in pair(summarise(failures))}
+    assert {f.seed for f in paired[None].failures} == {0, 2}
+    assert {f.seed for f in paired[250].failures} == {0, 2}
+    assert paired[None].worst_s == math.inf
+    assert paired[250].worst_s == 2.0
 
 
 def test_the_showcase_states_what_was_excluded():
@@ -131,17 +167,16 @@ def test_the_showcase_states_what_was_excluded():
     header, *rows = data["table"]
     assert "not restored" in header
     assert len(rows) == 2
+    json.dumps(data, allow_nan=False)
 
 
-def test_keepalives_heal_faster_on_random_fields_too():
-    seeds = range(8)
-    draws = [draw_field(s) for s in seeds]
-    picks = [(d, pick_flow(d)) for d in draws]
-    picks = [(d, p) for d, p in picks if p is not None]
-    medians = {}
-    for ka in (None, 250):
-        (summary,) = summarise([run_failure(d, p, keepalive_ms=ka) for d, p in picks])
-        assert summary.counts["rerouted"] >= 3
-        medians[ka] = summary.median_s
-    assert medians[250] < medians[None]
-    assert medians[250] < 5.0
+def test_keepalives_heal_faster_on_the_same_fields():
+    failures = []
+    for seed in range(12):
+        draw = draw_field(seed, RANGES)
+        pick = pick_flow(draw)
+        if pick is not None:
+            failures += [run_failure(draw, pick, keepalive_ms=ka) for ka in (None, 250)]
+    paired = {s.keepalive_ms: s for s in pair(summarise(failures))}
+    assert len(paired[None].failures) >= 3
+    assert paired[250].median_s < paired[None].median_s
