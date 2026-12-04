@@ -14,11 +14,25 @@
 //!   tests: to the RFC's own vectors, and to `chacha20poly1305`'s full tag on
 //!   random inputs.
 //!
-//! An 8-byte ICV gives a forger a 2^-64 chance per attempt, rather than
-//! 2^-128. On a radio that moves a few frames a second that is not a
-//! reachable number of attempts; it is offered only on links configured for it
-//! (design 27 §4.6), because the 8 bytes it saves are what decide some
-//! carriers' fragment counts (§4.2's table).
+//! **What an 8-byte ICV costs a forger.** Two figures, and only the second is
+//! proven:
+//!
+//! - **2^-64 per attempt** is the blind-guess floor: no attempt does better
+//!   than guessing 64 bits.
+//! - **`⌈L/16⌉ × 2^-39` per attempt** is the ceiling Poly1305's own proof
+//!   gives, where `L` is the MAC input in bytes (AAD and ciphertext, each
+//!   padded to 16, plus the 16-byte length block). Bernstein bounds the chance
+//!   that two distinct messages' tags differ by any one chosen 128-bit value at
+//!   `8⌈L/16⌉ / 2^106`. An 8-byte ICV is the tag's low 64 bits, so a forgery
+//!   lands if the difference is any of 2^64 values, and the union bound
+//!   multiplies by 2^64. For a 270 B frame (BLE's cap, 18 blocks) that is about
+//!   2^-34.8; for a 512 B frame (34 blocks), about 2^-33.9.
+//!
+//! No known attack reaches the ceiling, so the true figure may be near the
+//! floor, but the ceiling is the number to design to. It is why version 1 is
+//! offered only on links configured for it (design 27 §4.6), and why §4.2
+//! limits it to carriers whose airtime bounds the attempt rate. The 8 bytes it
+//! saves decide BLE's fit (§4.2's table).
 //!
 //! **Fail closed, and nothing in the clear on failure.** [`open_in_place`]
 //! checks the ICV first, compares it in constant time, and decrypts only if
