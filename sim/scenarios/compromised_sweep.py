@@ -15,13 +15,21 @@ two ways (`AttackRanges.placement`):
 
 **What is measured.** `FLOWS` streams between honest radios, at `RATE_HZ`
 each, from `STREAM_START_S`. The pairs come from one seed-fixed shuffle of
-every ordered pair, skipping any with a captured end, so runs of one seed
-share most of their flows. An episode's delivery is the mean, over its flows,
+every ordered pair, skipping any with a captured end, so the more radios are
+captured the fewer pairs an episode shares with the seed's honest run (about
+half at three or four). An episode's delivery is the mean, over its flows,
 of the share of packets sent in `[MEASURE_FROM_S, MEASURE_TO_S]` that
-arrived. The loss a capture causes is taken **per seed**, against the same
-field with nobody captured, because a field's honest delivery varies far
-more between seeds than the attack does (wandering radios drive out of
-range; a link in the grey zone loses frames whoever relays them).
+arrived. The loss a capture causes is taken **per episode**, against the same
+field streaming *the same pairs* with nobody captured (a second, honest run
+of those flows), because a field's honest delivery varies far more between
+seeds and pairs than the attack does (wandering radios drive out of range; a
+link in the grey zone loses frames whoever relays them).
+
+**Converged state.** Every episode runs to `ONSET_S` first and checks that
+each chosen flow's source has a route to its destination (`has_route`), and
+only then runs on to `END_S`. A flow unrouted at the onset raises
+`RuntimeError`, as a stream that sent nothing does: either would make
+non-convergence read as loss, so the sweep refuses to report it.
 
 **Conditions.** The default `FieldRanges`: 6 to 24 radios over a 0.4 to
 1.5 km square, up to half of them moving, on one uncontended 2.4 GHz segment.
@@ -37,7 +45,7 @@ from __future__ import annotations
 
 import argparse
 import statistics
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from random import Random
@@ -56,7 +64,8 @@ blackhole is routed around (`selective_forwarding.py`), so sweeping it would
 measure reroute time rather than capture."""
 
 ONSET_S = 20.0
-"""When the insiders turn: after a default field has converged."""
+"""When the insiders turn. Each episode checks every chosen flow has a route
+here (`require_routes`) before running on."""
 
 STREAM_START_S = 10.0
 END_S = 90.0
@@ -87,14 +96,46 @@ class Episode:
     """The (source, destination) pairs streamed between, all honest."""
     delivery: float
     """Mean over `flows` of the share delivered in the measured window."""
+    honest_delivery: float
+    """`delivery` for the same field and `flows` with nobody captured: the
+    baseline this episode's loss is taken against. Equal to `delivery` when
+    `insiders` is zero."""
     drops: int
     """Frames the insiders withheld, summed: zero would mean the attack never
     touched the traffic."""
 
+    @property
+    def loss(self) -> float:
+        """Share of delivery the capture cost these flows."""
+        return self.honest_delivery - self.delivery
 
-def run_episode(seed: int, insiders: int, placement: str) -> Episode:
+
+def require_routes(
+    has_route: Callable[[str, str], bool],
+    flows: Sequence[tuple[str, str]],
+    seed: int,
+) -> None:
+    """Raise `RuntimeError` naming every flow whose source has no route to its
+    destination: an unconverged flow's silence must not be reported as loss."""
+    unrouted = [f for f in flows if not has_route(*f)]
+    if unrouted:
+        raise RuntimeError(
+            f"seed {seed}: no route at onset ({ONSET_S} s) for {unrouted}"
+        )
+
+
+def run_episode(
+    seed: int,
+    insiders: int,
+    placement: str,
+    flows: Sequence[tuple[str, str]] | None = None,
+) -> Episode:
     """Draw `seed`'s field, capture `insiders` radios by `placement`, stream
-    between honest radios and measure what arrives."""
+    between honest radios and measure what arrives.
+
+    `flows` overrides the seed's shuffled pairs and must avoid every captured
+    radio (`ValueError` otherwise). With insiders, the same flows are also run
+    on the honest field to give the episode its `honest_delivery`."""
     attack = AttackRanges(
         insiders=(insiders, insiders),
         behaviours=(BEHAVIOUR,),
@@ -105,9 +146,15 @@ def run_episode(seed: int, insiders: int, placement: str) -> Episode:
     sim = field.build_simulation()
     captured = tuple(i.node for i in field.insiders)
 
-    pairs = [(a, b) for a in field.names for b in field.names if a != b]
-    Random(f"{seed}/flows").shuffle(pairs)
-    chosen = [p for p in pairs if not set(p) & set(captured)][:FLOWS]
+    if flows is None:
+        pairs = [(a, b) for a in field.names for b in field.names if a != b]
+        Random(f"{seed}/flows").shuffle(pairs)
+        chosen = [p for p in pairs if not set(p) & set(captured)][:FLOWS]
+    else:
+        chosen = list(flows)
+        bad = [p for p in chosen if set(p) & set(captured)]
+        if bad:
+            raise ValueError(f"seed {seed}: flows {bad} have a captured end")
     streams = [
         sim.stream(
             a,
@@ -118,11 +165,19 @@ def run_episode(seed: int, insiders: int, placement: str) -> Episode:
         )
         for a, b in chosen
     ]
+    sim.run(until_s=ONSET_S, sample_interval_ms=1000)
+    require_routes(sim.has_route, chosen, seed)
     sim.run(until_s=END_S, sample_interval_ms=1000)
 
     ratios = [s.delivery_ratio(MEASURE_FROM_S, MEASURE_TO_S) for s in streams]
     if None in ratios:
         raise RuntimeError(f"seed {seed}: a stream sent nothing in the window")
+    delivery = statistics.fmean(r for r in ratios if r is not None)
+    honest_delivery = (
+        delivery
+        if insiders == 0
+        else run_episode(seed, 0, placement, flows=chosen).delivery
+    )
     return Episode(
         seed=seed,
         insiders=insiders,
@@ -130,14 +185,16 @@ def run_episode(seed: int, insiders: int, placement: str) -> Episode:
         node_count=field.node_count,
         captured=captured,
         flows=tuple(chosen),
-        delivery=statistics.fmean(r for r in ratios if r is not None),
+        delivery=delivery,
+        honest_delivery=honest_delivery,
         drops=sum(sim.insider_drops(n) for n in captured),
     )
 
 
 Sweep = Mapping[tuple[str, int], Sequence[Episode]]
 """Episodes keyed by (placement, insider count), each in seed order. Both
-placements' count-0 entries are the same honest runs."""
+placements' count-0 entries are the same honest runs; each attacked episode
+carries its own same-flows honest baseline."""
 
 
 def run_sweep(seeds: Sequence[int] = SEEDS, counts: Sequence[int] = COUNTS) -> Sweep:
@@ -162,28 +219,20 @@ class Row:
     mean_delivery: float
     median_delivery: float
     mean_loss: float
-    """Mean over seeds of the honest run's delivery minus this one's."""
+    """Mean over seeds of each episode's `loss`: its own flows' honest
+    delivery minus its delivery."""
     worst_loss: float
     """The largest such loss on any one seed."""
 
 
 def summarise(sweep: Sweep) -> list[Row]:
-    """One `Row` per sweep entry, in placement then count order, each seed's
-    loss taken against its own honest run. Raises `ValueError` if an entry
-    does not cover exactly the honest runs' seeds, since an unpaired seed
-    would compare two different fields."""
-    honest = {e.seed: e.delivery for e in sweep[PLACEMENTS[0], 0]}
+    """One `Row` per sweep entry, in placement then count order, each
+    episode's loss taken against the honest run of its own flows."""
     rows = []
     for (placement, k), episodes in sorted(
         sweep.items(), key=lambda kv: (PLACEMENTS.index(kv[0][0]), kv[0][1])
     ):
-        seeds = [e.seed for e in episodes]
-        if sorted(seeds) != sorted(honest):
-            raise ValueError(
-                f"{placement} x{k}: seeds {seeds} do not pair with the honest "
-                f"runs' {sorted(honest)}"
-            )
-        losses = [honest[e.seed] - e.delivery for e in episodes]
+        losses = [e.loss for e in episodes]
         deliveries = [e.delivery for e in episodes]
         rows.append(
             Row(
@@ -277,7 +326,8 @@ def showcase(sweep: Sweep) -> Showcase:
             "start-time best paths; 'uniform' draws them at random. Delivery is "
             f"the mean over {FLOWS} streams between honest radios at "
             f"{RATE_HZ:.0f} packets/s, measured from {MEASURE_FROM_S:.0f} s; "
-            "loss is against the same field with nobody captured."
+            "loss is against the same field, streaming the same pairs, with "
+            "nobody captured."
         ),
         charts=[
             Chart(
