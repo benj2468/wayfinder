@@ -167,13 +167,158 @@ impl<
         record: &'a OriginatorRecord,
     ) -> Option<&'a NeighborStats> {
         let seed_ms = self.seed_interval_ms();
-        record
-            .paths
-            .iter()
-            .filter(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms))
-            .filter(|p| self.proof_current(now, p.neighbor_ident))
-            .filter(|p| self.hears_us(p.neighbor_ident))
-            .max_by_key(|p| self.effective_tq(now, p))
+        let now_ms = Millis::from_duration(now);
+        let live = || {
+            record
+                .paths
+                .iter()
+                .filter(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms))
+                .filter(|p| self.proof_current(now, p.neighbor_ident))
+                .filter(|p| self.hears_us(p.neighbor_ident))
+        };
+        extern crate std;
+        use core::sync::atomic::AtomicU32;
+        use core::sync::atomic::Ordering;
+        static MODE: AtomicU32 = AtomicU32::new(u32::MAX);
+        let mut mode = MODE.load(Ordering::Relaxed);
+        if mode == u32::MAX {
+            mode = std::env::var("PROTO166")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            MODE.store(mode, Ordering::Relaxed);
+        }
+        // 0 = base; 100+L = seqno lag L; 200+K = time lag of K half-intervals
+        let newest = live().min_by_key(|p| now_ms.elapsed_since(p.last_heard));
+        live().max_by_key(|p| {
+            let fresh = match (mode, newest) {
+                (100..=199, Some(n)) => {
+                    n.last_seqno
+                        .wrapping_sub(p.last_seqno)
+                        .cast_signed()
+                        .unsigned_abs()
+                        <= mode - 100
+                }
+                (200..=299, Some(n)) => {
+                    let iv = if n.interval_estimate_ms == 0 {
+                        seed_ms
+                    } else {
+                        n.interval_estimate_ms
+                    };
+                    let lag = now_ms
+                        .elapsed_since(p.last_heard)
+                        .saturating_sub(now_ms.elapsed_since(n.last_heard));
+                    lag <= iv.saturating_mul(mode - 200) / 2
+                }
+                // 300+K = path-own cadence: late past K half-intervals of itself
+                (300..=399, _) => {
+                    let iv = if p.interval_estimate_ms == 0 {
+                        seed_ms
+                    } else {
+                        p.interval_estimate_ms
+                    };
+                    now_ms.elapsed_since(p.last_heard) <= iv.saturating_mul(mode - 300) / 2
+                }
+                // 400+Q = late past Q quarter-intervals of itself AND behind the freshest seqno
+                (400..=499, Some(n)) => {
+                    let iv = if p.interval_estimate_ms == 0 {
+                        seed_ms
+                    } else {
+                        p.interval_estimate_ms
+                    };
+                    now_ms.elapsed_since(p.last_heard) <= iv.saturating_mul(mode - 400) / 4
+                        || n.last_seqno.wrapping_sub(p.last_seqno).cast_signed() <= 0
+                }
+                // 500+Q = late past Q quarter-intervals of itself AND behind any eligible path's seqno
+                (500..=599, _) => {
+                    let iv = if p.interval_estimate_ms == 0 {
+                        seed_ms
+                    } else {
+                        p.interval_estimate_ms
+                    };
+                    now_ms.elapsed_since(p.last_heard) <= iv.saturating_mul(mode - 500) / 4
+                        || !live()
+                            .any(|q| q.last_seqno.wrapping_sub(p.last_seqno).cast_signed() > 0)
+                }
+                // 600+Q = late past Q quarter-intervals of itself AND some eligible path
+                // is at least two numbers ahead (a single missed OGM does not demote)
+                (600..=699, _) => {
+                    let iv = if p.interval_estimate_ms == 0 {
+                        seed_ms
+                    } else {
+                        p.interval_estimate_ms
+                    };
+                    now_ms.elapsed_since(p.last_heard) <= iv.saturating_mul(mode - 600) / 4
+                        || !live()
+                            .any(|q| q.last_seqno.wrapping_sub(p.last_seqno).cast_signed() > 1)
+                }
+                // 700+Q = late past Q quarter-intervals of itself AND some eligible
+                // path holds a newer number that it heard more than one of p's own
+                // intervals after p was last heard (counts rounds, not seqnos)
+                (700..=799, _) => {
+                    let iv = if p.interval_estimate_ms == 0 {
+                        seed_ms
+                    } else {
+                        p.interval_estimate_ms
+                    };
+                    let p_age = now_ms.elapsed_since(p.last_heard);
+                    p_age <= iv.saturating_mul(mode - 700) / 4
+                        || !live().any(|q| {
+                            q.last_seqno.wrapping_sub(p.last_seqno).cast_signed() > 0
+                                && p_age.saturating_sub(now_ms.elapsed_since(q.last_heard)) > iv
+                        })
+                }
+                // 800+Q = as 700+Q, with the newer copy heard more than one and a
+                // half of p's intervals after p
+                (800..=899, _) => {
+                    let iv = if p.interval_estimate_ms == 0 {
+                        seed_ms
+                    } else {
+                        p.interval_estimate_ms
+                    };
+                    let p_age = now_ms.elapsed_since(p.last_heard);
+                    p_age <= iv.saturating_mul(mode - 800) / 4
+                        || !live().any(|q| {
+                            q.last_seqno.wrapping_sub(p.last_seqno).cast_signed() > 0
+                                && p_age.saturating_sub(now_ms.elapsed_since(q.last_heard))
+                                    > iv.saturating_add(iv / 2)
+                        })
+                }
+                // 900+Q = as 700+Q, with the newer copy heard more than two of
+                // p's intervals after p
+                (900..=999, _) => {
+                    let iv = if p.interval_estimate_ms == 0 {
+                        seed_ms
+                    } else {
+                        p.interval_estimate_ms
+                    };
+                    let p_age = now_ms.elapsed_since(p.last_heard);
+                    p_age <= iv.saturating_mul(mode - 900) / 4
+                        || !live().any(|q| {
+                            q.last_seqno.wrapping_sub(p.last_seqno).cast_signed() > 0
+                                && p_age.saturating_sub(now_ms.elapsed_since(q.last_heard))
+                                    > iv.saturating_mul(2)
+                        })
+                }
+                // 1000+Q = as 800+Q, and the newer number is also at least two ahead
+                (1000..=1099, _) => {
+                    let iv = if p.interval_estimate_ms == 0 {
+                        seed_ms
+                    } else {
+                        p.interval_estimate_ms
+                    };
+                    let p_age = now_ms.elapsed_since(p.last_heard);
+                    p_age <= iv.saturating_mul(mode - 1000) / 4
+                        || !live().any(|q| {
+                            q.last_seqno.wrapping_sub(p.last_seqno).cast_signed() > 1
+                                && p_age.saturating_sub(now_ms.elapsed_since(q.last_heard))
+                                    > iv.saturating_add(iv / 2)
+                        })
+                }
+                _ => true,
+            };
+            (fresh, self.effective_tq(now, p))
+        })
     }
 
     /// Whether the link-symmetry check admits `neighbor`: it has shown it
