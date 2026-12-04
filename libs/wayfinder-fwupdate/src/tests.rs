@@ -162,15 +162,20 @@ fn image(len: usize) -> Vec<u8> {
     (0..len).map(|i| (i * 7 + 3) as u8).collect()
 }
 
+/// Board ids belong to the integrator's firmware, not to this crate: the
+/// tests pick their own, the way a board binary would.
+const THIS_BOARD: BoardId = BoardId::new(0x5744_0001);
+const OTHER_BOARD: BoardId = BoardId::new(0x5744_0002);
+
 const RUNNING: RunningImage = RunningImage {
-    board: BoardId::Nrf52840Dk,
+    board: THIS_BOARD,
     security_version: 3,
 };
 
 fn manifest_for(img: &[u8]) -> FirmwareManifest {
     let mut m = FirmwareManifest {
         format: MANIFEST_FORMAT,
-        board: BoardId::Nrf52840Dk,
+        board: THIS_BOARD,
         image_len: img.len() as u32,
         image_sha512: Sha512::digest(img).into(),
         build: BuildId {
@@ -222,7 +227,7 @@ fn every_field_is_inside_the_signature() {
     let base = manifest_for(&image(100));
     let tampers: [fn(&mut FirmwareManifest); 8] = [
         |m| m.format = 2,
-        |m| m.board = BoardId::Nrf52840Dongle,
+        |m| m.board = OTHER_BOARD,
         |m| m.image_len += 1,
         |m| m.image_sha512[63] ^= 1,
         |m| m.build.version.push('x').unwrap(),
@@ -271,13 +276,17 @@ fn the_longest_manifest_fits_its_buffer() {
     assert_eq!(m.signed_bytes(&mut out), SIGNED_BYTES_MAX);
 }
 
+/// The whole id is signed, not only its low byte: an integrator may number
+/// its boards however it likes.
 #[test]
-fn board_ids_round_trip_and_unknown_values_are_none() {
-    for b in [BoardId::Nrf52840Dk, BoardId::Nrf52840Dongle, BoardId::Esp32] {
-        assert_eq!(BoardId::from_u8(b as u8), Some(b));
+fn every_byte_of_the_board_id_is_inside_the_signature() {
+    let key = signer().ed_pubkey();
+    let base = manifest_for(&image(100));
+    for shift in [0, 8, 16, 24] {
+        let mut m = base.clone();
+        m.board = BoardId::new(m.board.get() ^ (1 << shift));
+        assert!(!m.verify(&key), "bit {shift} of the board id is unsigned");
     }
-    assert_eq!(BoardId::from_u8(0), None);
-    assert_eq!(BoardId::from_u8(4), None);
 }
 
 // --- Begin ----------------------------------------------------------------
@@ -326,12 +335,12 @@ fn begin_refuses_an_unknown_format_even_when_signed() {
 fn begin_refuses_another_boards_image() {
     let mut u = updater();
     let mut m = manifest_for(&image(300));
-    m.board = BoardId::Nrf52840Dongle;
+    m.board = OTHER_BOARD;
     m.sign(&signer());
     assert_eq!(
         rejected(u.begin(&m)),
         Rejection::WrongBoard {
-            manifest: BoardId::Nrf52840Dongle
+            manifest: OTHER_BOARD
         }
     );
 }
