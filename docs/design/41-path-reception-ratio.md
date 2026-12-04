@@ -206,8 +206,25 @@ demotes exactly those paths. So this design is implemented **after** design
 A prototype is on `agent/routing/reception-ratio-prototype` (not for merge,
 at `b5bae156`). It is §3 except for cold start: it fills all 16 bits when a
 neighbour's entry is created, rather than the bits older than the first echo
-per interface, and it keeps the old `seqno` beside the bitmap. The harnesses
-are in `prototype/` there.
+per interface, and it keeps the old `seqno` beside the bitmap. The lossy-grid
+harness (`prototype/late_paths.py`) is there.
+
+The reroute sweep's four builds are commits, each checkable out (not for
+merge). All carry #226's sim changes, and
+`libs/wayfinder-test/prototype/measure41/` holds the harness (`ab.py`), the
+paired bootstrap (`paired.py`), the seed tracer (`trace_seed.py`) and a
+README with the exact commands:
+
+| column | branch | commit |
+|---|---|---|
+| main | `agent/routing/design41-measure` | `a3c73db1` (`main` + #226's sim + harness) |
+| 41 | `agent/routing/design41-measure` | `7f3c7cbb` (the above + `b5bae156`'s engine change) |
+| 34 | `agent/routing/design41-measure-34` | `6f671716` (`a3c73db1` + design 34's selection) |
+| 34+41 | `agent/routing/design41-measure` | `26036c68` (`7f3c7cbb` + design 34's selection) |
+
+`paired.py` over the four builds' outputs reproduces every figure below, and
+the 34+41 build, rebuilt from `26036c68`, gives identical rows for seeds 0
+and 1.
 
 **Every figure here is from an open mesh.** The prototype applies the term
 only while proof is not required, and `note_echo` ignores echoes on an
@@ -215,15 +232,15 @@ authenticated mesh (`engine.rs`, `note_echo`). Nothing of §9.2's option A has
 been measured, which is one reason it is not recommended for the first PR.
 
 Design 34's prototype is `agent/routing/frozen-tq-prototype` at `bb2f8ee3`,
-run in mode 1006, which is design 34's rule. Its selection change applies
-cleanly on top of this prototype, and the **34** and **34+41** columns are
-that build: design 34 alone, and both.
+run in mode 1006 (`PROTO166=1006`), which is design 34's rule. Its selection
+change applies cleanly on top of this prototype; the **34** and **34+41**
+columns are design 34 alone, and both.
 
 ### The reroute sweep
 
 `reroute_sweep.run_failure` with adverts only (no keep-alive), at `RANGES`,
 seeds 0–199, of which 197 have a flow. `main` (`4d2cc2f`) picks each seed's
-flow, and the other builds stream the same pair (`prototype/ab.py --picks`),
+flow, and the other builds stream the same pair (`ab.py --picks`),
 so every comparison is paired by seed. The loss causes are #226's per-packet
 trace (`Failure.lost_before`, `agent/ml/trace-flow-loss` at `c8c9df97`, sim
 code only), so "marginal link" is the measure #227 is defined by.
@@ -247,7 +264,7 @@ interval is a 95% paired bootstrap over them (10,000 resamples).
 | … on a marginal link | 1,023 | 560 | 1,013 | 607 |
 | … to fading on a strong link | 498 | 522 | 509 | 540 |
 | … in a loop (seeds) | 89 (5) | 162 (9) | 6 (2) | 50 (6) |
-| … dropped at a relay | 0 | 2 | 0 | 0 |
+| … dropped at a relay | 0 | 2 | 0 | 1 |
 
 On seeds 0–39 (39 flows), the population #166's trace used:
 
@@ -637,7 +654,7 @@ In `libs/batman/src/engine_tests.rs`:
 In `libs/wayfinder-test`: a three-node `TestRouter` scenario, A–B lossy direct
 and A–C–B clean, where A forwards to B via C once the window has filled.
 
-Then rerun `prototype/ab.py` with #226's `lost_before` on seeds 0–199 against
+Then rerun `measure41/ab.py` with #226's `lost_before` on seeds 0–199 against
 the `main` that has design 34, and quote the figures beside §4's 34+41 column;
 run `sim/scenarios/crowded_lora.py` with the term on and off (§5,
 contention).
@@ -647,7 +664,8 @@ Files:
 - `libs/batman/src/symmetry.rs`: `Evidence`, `count`, `echo`, `echo_ratio`,
   `echoed_mask` from the bitmap.
 - `libs/batman/src/engine.rs`: `effective_tq`, `refresh_selection`'s
-  `max_tq`, `note_echo` and `echo_direct_ogm` for §9.2.
+  `max_tq`. Under §9.2's option B, `note_echo` and `echo_direct_ogm` do not
+  change.
 - `libs/batman/src/capacity_tests.rs`: the size ceiling.
 - `libs/wayfinder/src/lib.rs`: the `echo_ratio` accessor.
 - `libs/batman/CLAUDE.md`: step 3 of OGM processing, and the link-symmetry
