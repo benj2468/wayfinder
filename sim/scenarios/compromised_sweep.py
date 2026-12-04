@@ -1,0 +1,325 @@
+"""Compromised-count sweep: how much traffic between honest radios is lost as
+more of a field's radios are captured, and how much it matters where they are.
+
+Roadmap 1.5's first sweep. Each seed draws a whole field (`random_field.py`,
+`randomise.draw_field`), and the same field is attacked with 0 to 4 captured
+radios, each a **selective forwarder** from `ONSET_S`: it keeps relaying the
+routing adverts and drops every data frame, so its TQ stays good and BATMAN
+goes on routing into it (`selective_forwarding.py`). The insiders are placed
+two ways (`AttackRanges.placement`):
+
+- `uniform`: drawn at random, as a careless or lucky capture would be. Often
+  a leaf that carries nobody's traffic.
+- `central`: the radios with the highest start-time `relay_load`, as an
+  attacker with a map would choose.
+
+**What is measured.** `FLOWS` streams between honest radios, at `RATE_HZ`
+each, from `STREAM_START_S`. The pairs come from one seed-fixed shuffle of
+every ordered pair, skipping any with a captured end, so runs of one seed
+share most of their flows. An episode's delivery is the mean, over its flows,
+of the share of packets sent in `[MEASURE_FROM_S, MEASURE_TO_S]` that
+arrived. The loss a capture causes is taken **per seed**, against the same
+field with nobody captured, because a field's honest delivery varies far
+more between seeds than the attack does (wandering radios drive out of
+range; a link in the grey zone loses frames whoever relays them).
+
+**Conditions.** The default `FieldRanges`: 6 to 24 radios over a 0.4 to
+1.5 km square, up to half of them moving, on one uncontended 2.4 GHz segment.
+Those fields are shallow (most radio pairs are direct links), which bounds
+how much any relay can matter; the result is a statement about such fields.
+Seeds `SEEDS` unless narrowed.
+
+Run: `uv run --group sim python sim/scenarios/compromised_sweep.py
+[--seeds N] [--quick] [--export DIR]`
+"""
+
+from __future__ import annotations
+
+import argparse
+import statistics
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from random import Random
+
+import wayfinder_py as wf
+from wayfinder_sim.randomise import PLACEMENTS, AttackRanges, draw_field
+from wayfinder_sim.showcase import Chart, Headline, Series, Showcase, write_showcase
+
+COUNTS = (0, 1, 2, 3, 4)
+"""How many radios are captured. Four leaves the smallest default field (six
+radios) two honest ones to stream between."""
+
+BEHAVIOUR = "selective_forwarding"
+"""Every insider's behaviour: the one the routing metric cannot see. A
+blackhole is routed around (`selective_forwarding.py`), so sweeping it would
+measure reroute time rather than capture."""
+
+ONSET_S = 20.0
+"""When the insiders turn: after a default field has converged."""
+
+STREAM_START_S = 10.0
+END_S = 90.0
+MEASURE_FROM_S = ONSET_S + 5.0
+"""A few seconds after the onset, so packets already past the insider when it
+turned are not counted either way."""
+MEASURE_TO_S = END_S - 1.0
+"""A second short of the end: the last packets are still in flight."""
+
+FLOWS = 8
+"""Streams per episode. Eight of a field's ordered pairs keeps a 24-radio
+episode to a few seconds while sampling past any one pair's geometry."""
+
+RATE_HZ = 2.0
+SEEDS = tuple(range(20))
+
+
+@dataclass(frozen=True)
+class Episode:
+    """One field, attacked with `insiders` radios placed by `placement`."""
+
+    seed: int
+    insiders: int
+    placement: str
+    node_count: int
+    captured: tuple[str, ...]
+    flows: tuple[tuple[str, str], ...]
+    """The (source, destination) pairs streamed between, all honest."""
+    delivery: float
+    """Mean over `flows` of the share delivered in the measured window."""
+    drops: int
+    """Frames the insiders withheld, summed: zero would mean the attack never
+    touched the traffic."""
+
+
+def run_episode(seed: int, insiders: int, placement: str) -> Episode:
+    """Draw `seed`'s field, capture `insiders` radios by `placement`, stream
+    between honest radios and measure what arrives."""
+    attack = AttackRanges(
+        insiders=(insiders, insiders),
+        behaviours=(BEHAVIOUR,),
+        onset_s=(ONSET_S, ONSET_S),
+        placement=placement,
+    )
+    field = draw_field(seed, attack=attack)
+    sim = field.build_simulation()
+    captured = tuple(i.node for i in field.insiders)
+
+    pairs = [(a, b) for a in field.names for b in field.names if a != b]
+    Random(f"{seed}/flows").shuffle(pairs)
+    chosen = [p for p in pairs if not set(p) & set(captured)][:FLOWS]
+    streams = [
+        sim.stream(
+            a,
+            b,
+            rate_hz=RATE_HZ,
+            start_s=STREAM_START_S,
+            duration_s=END_S - STREAM_START_S,
+        )
+        for a, b in chosen
+    ]
+    sim.run(until_s=END_S, sample_interval_ms=1000)
+
+    ratios = [s.delivery_ratio(MEASURE_FROM_S, MEASURE_TO_S) for s in streams]
+    if None in ratios:
+        raise RuntimeError(f"seed {seed}: a stream sent nothing in the window")
+    return Episode(
+        seed=seed,
+        insiders=insiders,
+        placement=placement,
+        node_count=field.node_count,
+        captured=captured,
+        flows=tuple(chosen),
+        delivery=statistics.fmean(r for r in ratios if r is not None),
+        drops=sum(sim.insider_drops(n) for n in captured),
+    )
+
+
+Sweep = Mapping[tuple[str, int], Sequence[Episode]]
+"""Episodes keyed by (placement, insider count), each in seed order. Both
+placements' count-0 entries are the same honest runs."""
+
+
+def run_sweep(seeds: Sequence[int] = SEEDS, counts: Sequence[int] = COUNTS) -> Sweep:
+    """Every count and placement over every seed. The honest field is run
+    once per seed and shared by both placements."""
+    sweep: dict[tuple[str, int], list[Episode]] = {}
+    honest = [run_episode(s, 0, PLACEMENTS[0]) for s in seeds] if 0 in counts else []
+    for placement in PLACEMENTS:
+        for k in counts:
+            sweep[placement, k] = (
+                honest if k == 0 else [run_episode(s, k, placement) for s in seeds]
+            )
+    return sweep
+
+
+@dataclass(frozen=True)
+class Row:
+    """One (placement, count) cell of the sweep, over its seeds."""
+
+    placement: str
+    insiders: int
+    mean_delivery: float
+    median_delivery: float
+    mean_loss: float
+    """Mean over seeds of the honest run's delivery minus this one's."""
+    worst_loss: float
+    """The largest such loss on any one seed."""
+
+
+def summarise(sweep: Sweep) -> list[Row]:
+    """One `Row` per sweep entry, in placement then count order, each seed's
+    loss taken against its own honest run. Raises `ValueError` if an entry
+    does not cover exactly the honest runs' seeds, since an unpaired seed
+    would compare two different fields."""
+    honest = {e.seed: e.delivery for e in sweep[PLACEMENTS[0], 0]}
+    rows = []
+    for (placement, k), episodes in sorted(
+        sweep.items(), key=lambda kv: (PLACEMENTS.index(kv[0][0]), kv[0][1])
+    ):
+        seeds = [e.seed for e in episodes]
+        if sorted(seeds) != sorted(honest):
+            raise ValueError(
+                f"{placement} x{k}: seeds {seeds} do not pair with the honest "
+                f"runs' {sorted(honest)}"
+            )
+        losses = [honest[e.seed] - e.delivery for e in episodes]
+        deliveries = [e.delivery for e in episodes]
+        rows.append(
+            Row(
+                placement=placement,
+                insiders=k,
+                mean_delivery=statistics.fmean(deliveries),
+                median_delivery=statistics.median(deliveries),
+                mean_loss=statistics.fmean(losses),
+                worst_loss=max(losses),
+            )
+        )
+    return rows
+
+
+TABLE_HEADER = [
+    "placement",
+    "captured",
+    "delivered (mean)",
+    "delivered (median)",
+    "lost vs honest (mean)",
+    "lost vs honest (worst seed)",
+]
+
+
+def table(rows: Sequence[Row]) -> list[list[object]]:
+    """The printed and exported table, one line per `Row`."""
+    return [
+        [
+            r.placement,
+            r.insiders,
+            round(r.mean_delivery, 3),
+            round(r.median_delivery, 3),
+            round(r.mean_loss, 3),
+            round(r.worst_loss, 3),
+        ]
+        for r in rows
+    ]
+
+
+def showcase(sweep: Sweep) -> Showcase:
+    """The results-page entry: mean delivery against the number captured,
+    one line per placement."""
+    rows = summarise(sweep)
+    by = {(r.placement, r.insiders): r for r in rows}
+    counts = sorted({r.insiders for r in rows})
+    seeds = len(sweep[PLACEMENTS[0], counts[0]])
+    one = counts[1] if len(counts) > 1 else counts[0]
+    top = counts[-1]
+    return Showcase(
+        slug="compromised-sweep",
+        title="Delivery as more radios are captured",
+        category="security",
+        scenario="sim/scenarios/compromised_sweep.py",
+        question=(
+            "How much traffic does the mesh lose as more of its radios are "
+            "captured, and does it matter which ones?"
+        ),
+        headlines=[
+            Headline(
+                f"{by['central', one].mean_loss:.0%}",
+                f"of delivery lost to {one} captured busiest relay"
+                + ("s" if one != 1 else ""),
+                f"against {by['uniform', one].mean_loss:.0%} when captured at "
+                f"random; mean over {seeds} fields",
+            ),
+            Headline(
+                f"{by['central', top].mean_delivery:.0%}",
+                f"delivered with the {top} busiest relays captured",
+                f"{by['uniform', top].mean_delivery:.0%} with {top} random ones; "
+                f"{by['central', counts[0]].mean_delivery:.0%} with none",
+            ),
+            Headline(
+                f"{max(by['central', k].worst_loss for k in counts):.0%}",
+                "the most delivery one field lost",
+                "a field whose traffic funnels through a few relays",
+            ),
+        ],
+        summary=(
+            "A captured radio that keeps advertising routes and drops the data it "
+            "relays is never routed around. How much it costs depends on where it "
+            "sits: a randomly captured radio is often a leaf that carries little, "
+            "while one chosen for its position carries a large share of the "
+            "field's traffic."
+        ),
+        method=(
+            "Every node runs the real wayfinder router. Each seed draws a whole "
+            "field: 6 to 24 radios over a 0.4 to 1.5 km square, up to half of "
+            "them moving, on one shared 2.4 GHz channel without airtime or "
+            f"collisions. From {ONSET_S:.0f} s the captured radios relay routing "
+            "adverts and drop all data. 'Central' captures the radios on the most "
+            "start-time best paths; 'uniform' draws them at random. Delivery is "
+            f"the mean over {FLOWS} streams between honest radios at "
+            f"{RATE_HZ:.0f} packets/s, measured from {MEASURE_FROM_S:.0f} s; "
+            "loss is against the same field with nobody captured."
+        ),
+        charts=[
+            Chart(
+                title="Delivery between honest radios",
+                x_label="radios captured",
+                y_label="delivery ratio (mean over fields)",
+                series=[
+                    Series(p, list(counts), [by[p, k].mean_delivery for k in counts])
+                    for p in PLACEMENTS
+                ],
+                y_range=(0.0, 1.0),
+            ),
+        ],
+        table=[list(TABLE_HEADER), *table(rows)],
+        params={
+            "seeds": seeds,
+            "behaviour": BEHAVIOUR,
+            "onset_s": ONSET_S,
+            "flows": FLOWS,
+            "stream_rate_hz": RATE_HZ,
+        },
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
+    parser.add_argument("--seeds", type=int, default=len(SEEDS))
+    parser.add_argument("--quick", action="store_true", help="three seeds")
+    parser.add_argument(
+        "--export", type=Path, help="write showcase JSON into this directory"
+    )
+    args = parser.parse_args(argv)
+    wf.init_tracing()
+
+    sweep = run_sweep(range(3 if args.quick else args.seeds))
+    print("Compromised-count sweep — selective forwarders, uniform vs central")
+    print("  " + " | ".join(TABLE_HEADER))
+    for row in table(summarise(sweep)):
+        print("  " + " | ".join(str(cell) for cell in row))
+    if args.export:
+        print(f"wrote {write_showcase(showcase(sweep), args.export)}")
+
+
+if __name__ == "__main__":
+    main()
