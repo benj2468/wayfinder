@@ -25,8 +25,13 @@ population of topologies rather than one.
    on the channel's random stream, so routes can settle differently. What is
    paired across settings is the field and the flow, not the victim.
 3. *Measure.* Time to reroute is `Flow.restored_after`: from the power-off
-   until 95% of packets arrive over a 2 s window, the same measure as
-   `failover.py`.
+   to the start of the first clean 2 s (`RESTORE_WINDOW_S` with 95% of
+   packets arriving), the same measure as `failover.py`. That says when
+   delivery first came back, not that it stayed: on a grid it stays, on a
+   drawn field about half the flows go lossy again. So each reroute also
+   records its delivery from the end of that window to `END_S`
+   (`Failure.held_after`), and every summary counts the reroutes that held
+   `HEALTHY_DELIVERY` afterwards (`Setting.held`) beside the time.
 
 **Every failure lands in exactly one outcome** (`classify`), and the summary
 counts each, so a failure the time cannot be measured on is reported, not
@@ -59,9 +64,15 @@ under another), so each setting's own measured set is a different sample of
 fields. The headline numbers use only the fields measured under every
 setting; the per-setting counts of every outcome are reported beside them.
 
-Many flows are `unhealthy`: even a static field with a sharp waterfall often
-delivers only 70-90% across three or four hops before anything fails. That
-share is itself reported, as a result, not hidden as an exclusion.
+Many flows are `unhealthy`: 16-23 of 39 deliver under 90% before anything
+fails, although the picked route's weakest noiseless link is 0.96 or better
+on 37 of them. That loss is not explained yet, nor why many reroutes do not
+hold (#223), so the share is reported as a measurement, not presented as a
+property of the mesh.
+
+The keep-alive headline is `HEADLINE_KEEPALIVE_MS`, named before the sweep
+ran, never the setting that happened to win: on a dozen paired fields the
+ranking between the three keep-alive settings is not resolved.
 
 Overhead is every frame sent per radio per second before the stream starts,
 as in `failover.py`.
@@ -113,12 +124,17 @@ END_S = 100.0
 """A minute after the failure, as in `failover.py`: past the six-OGM
 age-out at the default Trickle `i_max` of 2 s with room to steady."""
 RATE_HZ = 5.0
+RESTORE_WINDOW_S = 2.0
+"""The window `Flow.restored_after` must see 95% delivered over."""
 HEALTHY_DELIVERY = 0.9
 HEALTH_WINDOW_S = 10.0
 
 KEEPALIVE_MS: tuple[int | None, ...] = (None, 1000, 500, 250)
 """The detection settings swept: routing adverts alone, then adverts plus a
 keep-alive heartbeat every so many milliseconds on every radio."""
+HEADLINE_KEEPALIVE_MS = 1000
+"""The keep-alive setting the showcase headlines, fixed in advance: the
+cheapest of `KEEPALIVE_MS`. The table shows every setting."""
 SEEDS = tuple(range(40))
 
 OUTCOMES = (
@@ -166,6 +182,9 @@ class Failure:
     """Seconds from the failure to sustained delivery, if it came back."""
     delivered_after: float
     """Delivery from the failure to the end of the run."""
+    held_after: float | None
+    """Delivery from the end of the restoration window to `END_S`: whether
+    the reroute stayed. `None` unless the outcome is `rerouted`."""
     overhead_fps: float
     """Frames per second per radio before the stream starts."""
 
@@ -240,7 +259,17 @@ def run_failure(
         alternative = draw.reaches(pick.src, pick.dst, FAIL_AT_S, without={victim})
         sim.fail_node(victim, at_s=FAIL_AT_S)
     sim.run(until_s=END_S)
-    restored_s = flow.restored_after(FAIL_AT_S) if victim is not None else None
+    restored_s = (
+        flow.restored_after(FAIL_AT_S, window_s=RESTORE_WINDOW_S)
+        if victim is not None
+        else None
+    )
+    outcome = classify(path, alternative, delivered_before or 0.0, restored_s)
+    held_after = None
+    if outcome == "rerouted" and restored_s is not None:
+        held_after = (
+            flow.delivery_ratio(FAIL_AT_S + restored_s + RESTORE_WINDOW_S, END_S) or 0.0
+        )
     return Failure(
         seed=draw.seed,
         keepalive_ms=keepalive_ms,
@@ -248,10 +277,11 @@ def run_failure(
         dst=pick.dst,
         path_before=path,
         victim=victim,
-        outcome=classify(path, alternative, delivered_before or 0.0, restored_s),
+        outcome=outcome,
         delivered_before=delivered_before or 0.0,
         restored_s=restored_s,
         delivered_after=flow.delivery_ratio(FAIL_AT_S, END_S) or 0.0,
+        held_after=held_after,
         overhead_fps=overhead_fps,
     )
 
@@ -272,6 +302,17 @@ class Setting:
     def measured(self) -> int:
         """Failures a reroute time was looked for on (`MEASURED`)."""
         return sum(f.outcome in MEASURED for f in self.failures)
+
+    @property
+    def held(self) -> int:
+        """Reroutes whose delivery afterwards stayed at `HEALTHY_DELIVERY`
+        or better (`Failure.held_after`)."""
+        return sum(
+            f.outcome == "rerouted"
+            and f.held_after is not None
+            and f.held_after >= HEALTHY_DELIVERY
+            for f in self.failures
+        )
 
     @property
     def restored_s(self) -> list[float]:
@@ -305,8 +346,11 @@ class Setting:
         return max(times) if times else None
 
     @property
-    def overhead_fps(self) -> float:
-        """Mean control frames per radio per second across the fields."""
+    def overhead_fps(self) -> float | None:
+        """Mean control frames per radio per second across the fields, or
+        `None` when there are none."""
+        if not self.failures:
+            return None
         return statistics.mean(f.overhead_fps for f in self.failures)
 
 
@@ -321,7 +365,10 @@ def summarise(failures: Sequence[Failure]) -> list[Setting]:
 
 def pair(settings: Sequence[Setting]) -> list[Setting]:
     """`settings` cut down to the fields measured under every one of them,
-    so each statistic is over the same flows on the same fields."""
+    so each statistic is over the same flows on the same fields. Each
+    setting comes back with no failures when no field qualifies."""
+    if not settings:
+        return []
     common = set.intersection(
         *({f.seed for f in s.failures if f.outcome in MEASURED} for s in settings)
     )
@@ -370,27 +417,46 @@ def _finite(value: float | None) -> float | None:
     return None if value is None or math.isinf(value) else value
 
 
+def _fps(value: float | None) -> str:
+    return "—" if value is None else f"{value:.2f}"
+
+
+def _find(settings: Sequence[Setting], keepalive_ms: int | None) -> Setting:
+    """The setting for `keepalive_ms`, or an empty one if it was not run."""
+    return next(
+        (st for st in settings if st.keepalive_ms == keepalive_ms),
+        Setting(keepalive_ms, ()),
+    )
+
+
 def print_summary(failures: Sequence[Failure], skipped: Sequence[int]) -> None:
     settings = summarise(failures)
     paired = pair(settings)
     print("Reroute sweep — the relay a flow crosses, powered off at t = 40 s")
     if skipped:
         print(f"  fields with no multi-hop flow to measure: seeds {list(skipped)}")
+    if not settings:
+        print("  no field had a flow to measure")
+        return
     print("  every failure, by outcome")
     print("  detection              frames/s/radio  " + "  ".join(OUTCOMES))
     for st in settings:
         c = st.counts
         print(
-            f"  {_label(st.keepalive_ms):<22} {st.overhead_fps:>14.2f}  "
+            f"  {_label(st.keepalive_ms):<22} {_fps(st.overhead_fps):>14}  "
             + "  ".join(f"{c[o]:>{len(o)}}" for o in OUTCOMES)
         )
     print(f"  on the {len(paired[0].failures)} fields measured under every setting")
-    print("  detection              rerouted  not restored  median s  worst s")
+    print(
+        "  time to the first clean 2 s after the failure; 'held' = rerouted and"
+        f" then delivered {HEALTHY_DELIVERY:.0%} to the end"
+    )
+    print("  detection              rerouted  held  not restored  median s  worst s")
     for st in paired:
         c = st.counts
         print(
-            f"  {_label(st.keepalive_ms):<22} {c['rerouted']:>8} {c['not_restored']:>13}"
-            f" {_fmt(st.median_s):>9} {_fmt(st.worst_s):>8}"
+            f"  {_label(st.keepalive_ms):<22} {c['rerouted']:>8} {st.held:>5}"
+            f" {c['not_restored']:>13} {_fmt(st.median_s):>9} {_fmt(st.worst_s):>8}"
         )
 
 
@@ -399,38 +465,42 @@ def showcase(failures: Sequence[Failure], *, seeds: int) -> Showcase:
     fields measured under every setting."""
     settings = summarise(failures)
     paired = pair(settings)
-    fields = len(paired[0].failures)
-    plain = next(st for st in paired if st.keepalive_ms is None)
-    every = next(st for st in settings if st.keepalive_ms is None)
-    with_ka = [st for st in paired if st.keepalive_ms is not None]
-    fastest = min(
-        with_ka, key=lambda st: (st.median_s is None, st.median_s), default=plain
+    fields = len(paired[0].failures) if paired else 0
+    plain = _find(paired, None)
+    every = _find(settings, None)
+    named = _find(paired, HEADLINE_KEEPALIVE_MS)
+    cost = (
+        f", +{named.overhead_fps / plain.overhead_fps * 100 - 100:.0f}% control traffic"
+        if named.overhead_fps is not None and plain.overhead_fps
+        else ""
     )
-    cost = fastest.overhead_fps / plain.overhead_fps - 1 if plain.overhead_fps else 0.0
     return Showcase(
         slug="reroute-sweep",
         title="Kill a relay, on many different fields",
         category="resilience",
         scenario="sim/scenarios/reroute_sweep.py",
         question=(
-            "When the relay my traffic crosses dies, how long until it flows again, "
-            "on any field rather than one grid?"
+            "When the relay my traffic crosses dies, how long until packets get "
+            "through cleanly again, and does it stay that way, on any field rather "
+            "than one grid?"
         ),
         headlines=[
             Headline(
                 f"{_fmt(plain.median_s)} s",
-                "median time to reroute",
-                f"routing adverts alone, on {fields} fields",
+                "median to the first clean 2 s",
+                f"routing adverts alone, on {fields} fields; "
+                f"{plain.held} of {plain.counts['rerouted']} reroutes then held 90%",
             ),
             Headline(
-                f"{_fmt(fastest.median_s)} s",
+                f"{_fmt(named.median_s)} s",
                 "median with keep-alives",
-                f"{fastest.keepalive_ms} ms heartbeat, +{cost * 100:.0f}% control traffic",
+                f"{HEADLINE_KEEPALIVE_MS} ms heartbeat{cost}; "
+                f"{named.held} of {named.counts['rerouted']} reroutes then held 90%",
             ),
             Headline(
                 f"{every.counts['unhealthy']} of {len(every.failures)}",
-                "flows under 90% before any failure",
-                "multi-hop flows on drawn fields, routing adverts alone",
+                "flows measured under 90% before any failure",
+                "routing adverts alone; cause not yet known (issue #223)",
             ),
         ],
         summary=(
@@ -438,10 +508,17 @@ def showcase(failures: Sequence[Failure], *, seeds: int) -> Showcase:
             "some moving, on a drawn 14 to 18 dBm radio channel. The scenario finds the strongest "
             "flow that has to cross a relay and could route around it, streams it, and powers that "
             f"relay off. On the {fields} fields where that could be timed under every setting, "
-            f"routing adverts alone took a median {_fmt(plain.median_s)} s to heal, and keep-alive "
-            f"heartbeats every {fastest.keepalive_ms} ms took {_fmt(fastest.median_s)} s. Many "
-            "flows could not be timed at all, because they were already losing more than a tenth "
-            "of their packets before anything failed."
+            f"routing adverts alone took a median {_fmt(plain.median_s)} s to the first clean "
+            f"2 s, and keep-alive heartbeats every {HEADLINE_KEEPALIVE_MS} ms (the cheapest "
+            f"setting, named in advance) took {_fmt(named.median_s)} s. That is when packets "
+            f"first got through again, not that they kept doing so: only {plain.held} of "
+            f"{plain.counts['rerouted']} reroutes under adverts alone, and {named.held} of "
+            f"{named.counts['rerouted']} with the {HEADLINE_KEEPALIVE_MS} ms heartbeat, then held "
+            "90% to the end of the run. The tail is not capped: some reroutes take tens of "
+            "seconds. The ranking between the 1000, 500 and 250 ms settings is unresolved on "
+            "this many fields; the table shows all three. Many flows could not be timed at all, "
+            "because they were already losing more than a tenth of their packets before anything "
+            "failed, on routes whose links are strong; why is not yet known (issue #223)."
         ),
         method=(
             "Each radio runs the real wayfinder router inside a discrete-event simulation, on one "
@@ -450,9 +527,12 @@ def showcase(failures: Sequence[Failure], *, seeds: int) -> Showcase:
             "square (0.8 to 1.5 km) than its defaults, so flows have relays to lose, and a sharp "
             "1/dB waterfall. The flow is picked from a traffic-free run at 40 s: a pair out of "
             "direct range, routed over a relay, still connected on the noiseless map without it, "
-            "strongest weakest link first. Each run kills the relay its own flow crosses at 40 s. "
-            "Time to reroute is from the power-off until 95% of packets arrive over 2 s; a flow "
-            "that never steadies counts as slower than the 60 s window. The headline numbers use "
+            "strongest weakest link first. Each run kills the relay its own flow crosses at 40 s, "
+            "which on a few fields is a different relay under different settings. "
+            "Time to reroute is from the power-off to the start of the first 2 s in which 95% of "
+            "packets arrive; a flow that never gets there counts as slower than the 60 s window. "
+            "A reroute held if delivery from the end of that 2 s to the end of the run was 90% "
+            "or better. The headline numbers use "
             "only the fields where every setting's flow was routed over a relay, had a way "
             "around it, and delivered 90% in the 10 s before."
         ),
@@ -460,11 +540,11 @@ def showcase(failures: Sequence[Failure], *, seeds: int) -> Showcase:
             Chart(
                 title="Every timed failure, by detection setting",
                 x_label="control frames / s / radio",
-                y_label="time to reroute (s)",
+                y_label="time to the first clean 2 s (s)",
                 series=[
                     Series(
                         _label(st.keepalive_ms),
-                        [st.overhead_fps] * len(st.restored_s),
+                        [st.overhead_fps or 0.0] * len(st.restored_s),
                         list(st.restored_s),
                         kind="scatter",
                     )
@@ -478,11 +558,11 @@ def showcase(failures: Sequence[Failure], *, seeds: int) -> Showcase:
             Chart(
                 title="Median reroute vs. what it costs",
                 x_label="control frames / s / radio",
-                y_label="median time to reroute (s)",
+                y_label="median time to the first clean 2 s (s)",
                 series=[
                     Series(
                         "median",
-                        [st.overhead_fps for st in paired],
+                        [st.overhead_fps or 0.0 for st in paired],
                         [_finite(st.median_s) for st in paired],
                         kind="line",
                     )
@@ -494,6 +574,7 @@ def showcase(failures: Sequence[Failure], *, seeds: int) -> Showcase:
                 "detection",
                 "frames/s/radio",
                 "rerouted",
+                "held 90% after",
                 "not restored",
                 "median reroute (s)",
                 "worst reroute (s)",
@@ -503,8 +584,9 @@ def showcase(failures: Sequence[Failure], *, seeds: int) -> Showcase:
         + [
             [
                 _label(st.keepalive_ms),
-                round(st.overhead_fps, 2),
+                None if st.overhead_fps is None else round(st.overhead_fps, 2),
                 st.counts["rerouted"],
+                st.held,
                 st.counts["not_restored"],
                 _cell(st.median_s),
                 _cell(st.worst_s),
@@ -520,6 +602,8 @@ def showcase(failures: Sequence[Failure], *, seeds: int) -> Showcase:
             "end_s": END_S,
             "healthy_delivery": HEALTHY_DELIVERY,
             "keepalive_ms": [k for k in KEEPALIVE_MS if k is not None],
+            "headline_keepalive_ms": HEADLINE_KEEPALIVE_MS,
+            "restore_window_s": RESTORE_WINDOW_S,
         },
     )
 
@@ -540,8 +624,9 @@ def main(argv: Sequence[str] | None = None) -> None:
             f"  seed {f.seed:>2} {_label(f.keepalive_ms):<22} {f.outcome:<14}"
             f" victim {f.victim or '—':<4} before {f.delivered_before:.2f}"
             f" restored {_fmt(f.restored_s):>5} after {f.delivered_after:.2f}"
+            f" held {'—' if f.held_after is None else f'{f.held_after:.2f}'}"
         )
-    if args.export:
+    if args.export and failures:
         path = write_showcase(
             showcase(failures, seeds=args.seeds - len(skipped)), args.export
         )
