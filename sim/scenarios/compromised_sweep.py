@@ -243,10 +243,10 @@ def showcase(sweep: Sweep) -> Showcase:
         ),
         headlines=[
             Headline(
-                f"{by['central', one].mean_loss:.0%}",
+                f"{by['central', one].mean_loss * 100:.0f} points",
                 f"of delivery lost to {one} captured busiest relay"
                 + ("s" if one != 1 else ""),
-                f"against {by['uniform', one].mean_loss:.0%} when captured at "
+                f"against {by['uniform', one].mean_loss * 100:.0f} when captured at "
                 f"random; mean over {seeds} fields",
             ),
             Headline(
@@ -256,8 +256,8 @@ def showcase(sweep: Sweep) -> Showcase:
                 f"{by['central', counts[0]].mean_delivery:.0%} with none",
             ),
             Headline(
-                f"{max(by['central', k].worst_loss for k in counts):.0%}",
-                "the most delivery one field lost",
+                f"{max(by['central', k].worst_loss for k in counts) * 100:.0f} points",
+                "of delivery the worst-hit field lost",
                 "a field whose traffic funnels through a few relays",
             ),
         ],
