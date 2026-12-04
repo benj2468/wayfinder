@@ -30,6 +30,7 @@ members = [
     "libs/wayfinder-client",
     "libs/wayfinder-hil",
     "libs/wayfinder-memory-layout",
+    "libs/wayfinder-fwupdate",
     "bins/wayfinder-tap",
     "bins/wayfinder-tui",
     "bins/wayfinder-ctl",

@@ -1,0 +1,19 @@
+[package]
+name = "wayfinder-fwupdate"
+version = "0.1.0"
+edition = "2024"
+description = "Firmware-update staging for a board: the signed manifest, the FirmwareSlot trait and the Updater state machine (design 31)"
+
+[lints]
+workspace = true
+
+[dependencies]
+# `verify_signature` is the one Ed25519 check every board already links, and
+# `Keypair::sign` is what the CLI will sign a manifest with. No default
+# features: the default is the host's `std`, which a board must not get.
+wayfinder-auth.workspace = true
+# The image digest. The same `sha2` that Ed25519 already hashes with, so a
+# board that picked `compact-sha512` gets the rolled loop here too (cargo
+# unifies the two to one copy) and the digest costs no new flash.
+sha2 = { version = "0.10", default-features = false }
+heapless.workspace = true
