@@ -1,14 +1,15 @@
 # Design: rank a path by how much of what we send its neighbour hears
 
-**Status:** Proposed. Fixes #227. §9 has two decisions for Ben, each with a
-recommendation.
+**Status:** Proposed. Fixes #227. §9 has three decisions for Ben, each with a
+recommendation. The implementation lands after design 34's (§9.1).
 
 **Scope:** path ranking in `BatmanEngine` (`libs/batman/src/engine.rs`,
 `effective_tq`) and the per-neighbour echo evidence it reads
-(`libs/batman/src/symmetry.rs`). No new packet type, no new field, and no
-change to path ageing, Trickle or the proof and link-symmetry filters. What a
-node *advertises* changes (§3.3). On an authenticated mesh, §9.2 decides
-whether `OgmEcho` is sent there too.
+(`libs/batman/src/symmetry.rs`), on an **open mesh**. No new packet type, no
+new field, and no change to path ageing, Trickle or the proof and
+link-symmetry filters. What a node *advertises* changes (§3.3). An
+authenticated mesh ranks as today; sending `OgmEcho` there so the term applies
+too is #231 (§9.2).
 
 ## 1. Motivation
 
@@ -112,11 +113,29 @@ per interface, advanced in `emitted`.
   current window. Because of the previous rule, that is true exactly when the
   latest real echo is still in the window, which is today's test. `seqno` is
   no longer needed.
+- **The sweep re-aligns a lapsed entry.** `count - at` is a wrapping `u16`.
+  An entry nobody echoes for 65,536 emissions on that interface would read a
+  shift near zero, its old bits would come back as current, and a neighbour
+  silent for about 36 hours (at `i_max` 2 s) would be **verified again**, with
+  no echo: the black hole design 30 closed. Today's test compares a `u32`
+  seqno with the ring's contents and cannot alias. So `purge_stale` walks the
+  table, and for every interface whose shift `count - at` is 16 or more it
+  sets `bits = 0` and `at = count`. That is what an echo-time shift would have
+  done, so it changes no reading; it only keeps the shift short. Between two
+  sweeps an interface emits a handful of times, far from 65,536, so no shift
+  the engine reads can wrap. This is the same precondition as
+  `STAMP_AGE_CEILING_MS`: it holds because every shell calls `purge_stale` on
+  its periodic tick, and a test pins it (§10, test 6).
+- **A neighbour that lapses and comes back keeps its history.** The cold-start
+  fill is for the first echo only (`held` unset), and the sweep above leaves
+  `held` set. A neighbour unheard for a whole window returns at 1/16 and
+  climbs 1/16 per echoed emission, so a clean return ranks at a scale of 0.5
+  after 4 emissions and 0.87 after 12 (§5).
 
 ### 3.3 The ratio and the rank
 
-For neighbour `n` and interface `i` with a non-empty ring, not exempt, and
-`held`:
+On an open mesh (proof not required), for neighbour `n` and interface `i`
+with a non-empty ring, not exempt, and `held`:
 
 - the window is the ring's length, at most 16;
 - **the newest emission counts only once echoed**, so a reply still in flight
@@ -125,8 +144,8 @@ For neighbour `n` and interface `i` with a non-empty ring, not exempt, and
 - `r(n, i) = echoed / window`.
 
 `r(n)` is the best of `r(n, i)` over interfaces, and `None` when `n` has no
-entry or no interface qualifies. `None` means "unknown", not "bad", as with
-`normalize_quality`.
+entry, no interface qualifies, or proof is required. `None` means "unknown",
+not "bad", as with `normalize_quality`.
 
 `effective_tq(p)`, for a path through `n`, becomes:
 
@@ -142,9 +161,13 @@ else match r(n) {
 symmetric link it is exact. A link delivering 0.9 each way has a round trip of
 0.81 and is scaled by 0.9, not 0.81. Seed 0's direct hop (0.16–0.22 each way,
 about 0.04 round trip) is scaled by about 0.2, so TQ 137 ranks at about 27.
-§8 has the alternatives. It is computed as `isqrt((echoed << 16) / window)`,
-a value in 0..=256, then `(last_tq * s) >> 8`. A 17-entry table indexed by
-`echoed` for each window length would do as well; the implementation picks.
+§8 has the alternatives. It is computed as `s = isqrt((echoed << 16) /
+window)`, a value in 0..=256, then `(last_tq * s) >> 8`, with `isqrt` the
+integer square root by Newton's method on a `u32`. That is what the prototype
+measured in §4 (with a linear search for the root, which gives the same
+values). A lookup table is not used: the window length varies from 1 to 16
+while the ring fills, so it would need one row per length, 136 entries, for a
+saving of a few cycles per ranked path.
 
 **It is a read-time overlay**, like the keep-alive zeroing it sits beside: it
 never writes `last_tq`, so it follows the ratio as our emissions slide the
@@ -164,9 +187,19 @@ reports must be what it does").
 ### 3.4 Composition with design 34
 
 Design 34 extends the key to `(!keepalive_missed, !late, effective_tq)`. This
-design changes only the last element. A lossy path that is also late is
-demoted by design 34; one that is merely lossy is demoted here; a clean path
-that is late is design 34's alone. Neither reads the other's state.
+design changes only the last element. Neither reads the other's state, but
+their effects are not independent, and the order they land in matters.
+
+This term lowers a live path whose neighbour misses our OGMs. It leaves a
+**frozen** path's `last_tq` alone whenever that path's neighbour still echoes
+us. That is the looping path of design 34 §5: the neighbour is alive and hears
+us, but it now routes the destination back through us, so its re-floods name
+us as `PrevSender` and never refresh our path through it. On `main` such a
+path loses as soon as a live path's fresh TQ overtakes it. Under this term
+alone the live path is scaled down and rarely overtakes, so frozen paths win
+more often and loops rise (§4, seeds 103 and 91). Design 34's lateness rule
+demotes exactly those paths. So this design is implemented **after** design
+34 (§9.1).
 
 ## 4. Measurements
 
@@ -176,42 +209,113 @@ neighbour's entry is created, rather than the bits older than the first echo
 per interface, and it keeps the old `seqno` beside the bitmap. The harnesses
 are in `prototype/` there.
 
+**Every figure here is from an open mesh.** The prototype applies the term
+only while proof is not required, and `note_echo` ignores echoes on an
+authenticated mesh (`engine.rs`, `note_echo`). Nothing of §9.2's option A has
+been measured, which is one reason it is not recommended for the first PR.
+
+Design 34's prototype is `agent/routing/frozen-tq-prototype` at `bb2f8ee3`,
+run in mode 1006, which is design 34's rule. Its selection change applies
+cleanly on top of this prototype, and the **34** and **34+41** columns are
+that build: design 34 alone, and both.
+
 ### The reroute sweep
 
-`reroute_sweep.run_failure` with adverts only (no keep-alive), seeds 0–39 at
-`RANGES`, `main` at `4d2cc2f` against the prototype. The baseline run picks
-each seed's flow; the prototype run streams the same pair
-(`prototype/ab.py --picks`), so the flows are paired. One run per seed and
-build. 39 seeds have a flow.
+`reroute_sweep.run_failure` with adverts only (no keep-alive), at `RANGES`,
+seeds 0–199, of which 197 have a flow. `main` (`4d2cc2f`) picks each seed's
+flow, and the other builds stream the same pair (`prototype/ab.py --picks`),
+so every comparison is paired by seed. The loss causes are #226's per-packet
+trace (`Failure.lost_before`, `agent/ml/trace-flow-loss` at `c8c9df97`, sim
+code only), so "marginal link" is the measure #227 is defined by.
 
-| | main | prototype |
-|---|---|---|
-| mean delivery, 30–40 s (before the failure) | 0.851 | 0.891 |
-| flows under 0.9 before the failure | 18 | 13 |
-| mean delivery, 40–100 s (from the failure) | 0.602 | 0.685 |
-| outcome `rerouted` | 18 | 24 |
-| outcome `unhealthy` | 16 | 12 |
-| outcome `not_restored` | 3 | 2 |
-| outcome `direct` | 2 | 1 |
+A run is deterministic for a given seed and build: seed 0 run twice gives the
+same packets. Repeating a run adds nothing, so the sample is the seeds. Each
+interval is a 95% paired bootstrap over them (10,000 resamples).
 
-On the 19 seeds measured (rerouted or not restored) under both builds:
+| seeds 0–199 (197 flows) | main | 41 | 34 | 34+41 |
+|---|---|---|---|---|
+| mean delivery, 30–40 s (before the failure) | 0.837 | 0.874 | 0.845 | 0.878 |
+| change against main, 95% interval | | +0.037 [+0.014, +0.060] | +0.008 [−0.001, +0.019] | +0.042 [+0.021, +0.061] |
+| seeds up / down by 0.05 or more | | 83 / 31 | 25 / 16 | 78 / 27 |
+| flows under 0.9 before the failure | 103 | 73 | 103 | 73 |
+| mean delivery, 40–100 s (from the failure) | 0.617 | 0.685 | 0.689 | 0.735 |
+| change against main, 95% interval | | +0.068 [+0.048, +0.088] | +0.072 [+0.058, +0.087] | +0.118 [+0.099, +0.138] |
+| outcome `rerouted` | 84 | 116 | 87 | 118 |
+| outcome `unhealthy` | 94 | 64 | 94 | 67 |
+| reroutes that held 0.9 after | 31 | 62 | 30 | 54 |
+| packets lost before the failure | 1,610 | 1,246 | 1,528 | 1,198 |
+| … on a marginal link | 1,023 | 560 | 1,013 | 607 |
+| … to fading on a strong link | 498 | 522 | 509 | 540 |
+| … in a loop (seeds) | 89 (5) | 162 (9) | 6 (2) | 50 (6) |
+| … dropped at a relay | 0 | 2 | 0 | 0 |
 
-| | main | prototype |
-|---|---|---|
-| median time to reroute | 13.6 s | 10.8 s |
-| reroutes that held 0.9 after | 6 | 12 |
+On seeds 0–39 (39 flows), the population #166's trace used:
 
-The two traced seeds:
+| seeds 0–39 (39 flows) | main | 41 | 34 | 34+41 |
+|---|---|---|---|---|
+| mean delivery before the failure | 0.851 | 0.891 | 0.848 | 0.893 |
+| change against main, 95% interval | | +0.041 [+0.005, +0.080] | −0.003 [−0.022, +0.016] | +0.043 [+0.016, +0.073] |
+| packets lost before the failure | 291 | 212 | 296 | 208 |
+| … on a marginal link | 140 | 90 | 191 | 67 |
+| … in a loop | 46 | 4 | 4 | 12 |
 
-- **Seed 0** (the lossy direct hop): 0.62 → 0.98 before the failure.
-- **Seed 1** (the n8 ↔ n7 loop, design 34 §5): 0.02 → 0.38. The loop is a
-  frozen path, which this design does not target. Why it moved was not
-  traced; design 34 is the fix for it.
+(#166's comment counts 134 of 259 over the 23 flows under 0.9. These rows
+count all 39 flows, as `reroute_sweep.py`'s docstring on #226 does.)
 
-Per-seed changes are noisy: one run per seed, and a different route changes
-the channel's random draws. Of the 39, before-failure delivery fell by 0.05 or
-more on five (seeds 3, 7, 20, 25 and 32, by 0.06–0.16) and rose by 0.05 or
-more on twelve. The aggregate is the measurement.
+What the numbers say:
+
+- **#227's measure falls by 45%.** Losses on marginal links go from 1,023 to
+  560 over 197 seeds. Design 34 alone leaves them at 1,013, so this is the
+  term's doing.
+- **The before-failure gain is real but small**: +0.037, with an interval
+  clear of zero over 197 paired seeds. Seeds 0–39 gave +0.041 with an interval
+  that nearly touched zero, which is why it needed the larger sample.
+- **Fading losses rise a little** (498 to 522). Routes move off marginal direct
+  hops onto more hops, each strong, each fading a little. That is the cost of
+  a longer route, and smaller than the marginal loss it replaces.
+- **Loops rise under the term alone**, from 89 packets on 5 seeds to 162 on 9,
+  and four seeds lose most of their flow to one. Seeds 103 and 91 were traced,
+  and both are §3.4's frozen path:
+  - **Seed 103** (0.80 → 0.00). n6 holds a path to n14 via n9 at TQ 180, last
+    refreshed at seqno 14. n9 meanwhile routes to n14 via n6, so n6 never
+    hears a refresh of that path. n9 echoes every n6 OGM, so the frozen path
+    keeps its full 180, while n6's live direct path (176–184 as heard) is
+    scaled below it. n6 ↔ n9 loops from 16 s to past the failure.
+  - **Seed 91** (0.96 → 0.28). The same at n0: a frozen path via n1 (TQ 174,
+    seqno 22) beats a live direct path heard at 167–173, and n0 ↔ n1 loops
+    from 34 s.
+
+  With design 34 beside it, the loops fall to 50 packets on 6 seeds. Seed 103
+  is clean, seed 91 drops from 32 looped packets to 10. Design 34 alone has 6
+  on 2. The residual is the time before design 34's rule demotes a path (1.5
+  of its intervals late and two numbers behind), during which the term makes
+  the frozen path likelier to win. This is the measured reason for §9.1's
+  order.
+- **With design 34 landed first**, the term's own effect is 34+41 against 34:
+  before-failure delivery +0.034 [+0.013, +0.052], 76 seeds up and 29 down.
+
+The five seeds of 0–39 that the term alone made worse by 0.05 or more:
+
+| seed | main | 41 | 34+41 | what happened under 41 |
+|---|---|---|---|---|
+| 20 | 0.78 | 0.62 | 0.84 | a frozen-path loop (4 packets) and more fading. Gone with design 34. |
+| 7 | 0.84 | 0.70 | 0.86 | the four-slot path table, traced below. |
+| 25 | 0.62 | 0.48 | 0.58 | marginal-link losses 14 → 25. Not traced further. |
+| 3 | 0.98 | 0.86 | 0.86 | fading losses 1 → 7 on a longer route. Not traced further. |
+| 32 | 0.98 | 0.92 | 0.92 | fading losses 1 → 4 on a longer route. Not traced further. |
+
+**Seed 7** was traced. n7 streams to n8. An originator record holds four
+paths and a full one admits no new path. Under the prototype, n7's four slots
+fill by 5 s with paths via n8 (direct, noiseless delivery 0.52–0.87), n14, n15
+and n10, and the clean path via n12 (0.99, then 1.0) is never admitted,
+although n12 holds n8 at TQ 176–233. n7 sends direct and loses all 15 packets
+on that link. On `main` the slots happen to fill with n8, n12, n14 and n4, and
+n7 forwards via n12. The term did not prefer the worse path; it changed the
+run's timing, and the slot race went the other way. That is a pre-existing
+limit on what any ranking term can fix, filed as #230.
+
+Seeds 3 and 32 are the expected cost of the fading bullet above. Seed 25 is
+the one regression whose cause is not known.
 
 ### Steady churn on the lossy grid
 
@@ -230,6 +334,18 @@ The lossy main row has 199 seeds (the harness skipped one with no multi-hop
 route to kill), the others 200. Latency and reordering did not move (mean
 120–124 ms, p99 144–162 ms, under 0.05 reordered packets per run in every row).
 
+**Before-failure delivery on the lossy grid did not move** (0.791 to 0.798),
+and that is the goal metric. That is what the design predicts on this
+topology. The grid is regular, 450 m between rows and columns, so every
+candidate route is built from the same few hop lengths, and the lossy radio
+(a shallow delivery waterfall, `late_paths.py`'s steepness argument) loses
+frames on every hop of those lengths rather than on one marginal hop with a
+clean way around it. The term reorders paths only where their first hops differ in loss.
+Here they barely do, so the stream loses what the radio loses whichever route
+it takes. The reroute sweep's random fields are where marginal hops beside
+clean ones occur, and that is where §4's gain is. This was not traced per
+packet: the grid harness predates #226's trace.
+
 Two things here were not the design's aim:
 
 - **Churn falls on the lossy radio**, 54.9 to 43.1 changes per run, and round
@@ -242,8 +358,7 @@ Two things here were not the design's aim:
   emissions, and our emissions speed up when the topology changes (Trickle
   resets to `i_min`). On the clean radio the reroute is 1.4 s and returns to
   the dead relay fall from 238 to 22, against design 34's 2.2 s and 0 on its
-  seed set. The two compose (§3.4), and §9.1 says why both are still
-  recommended.
+  seed set.
 
 ## 5. Correctness and edge cases
 
@@ -251,7 +366,21 @@ Two things here were not the design's aim:
   is `last_tq` exactly (`(t * 256) >> 8 = t`).
 - **A new neighbour** starts at 1 (§3.2) and falls as it misses. A neighbour
   with no entry has never echoed, so on an open mesh it is not selectable
-  anyway (design 30), and on an authenticated mesh §9.2 applies.
+  anyway (design 30). On an authenticated mesh the term does not apply
+  (§9.2).
+- **A neighbour that lapses and comes back** keeps its history (§3.2): it
+  returns at 1/16 and climbs 1/16 per echoed emission, while a brand-new
+  neighbour starts at 1. That asymmetry is chosen. A new neighbour has given
+  no evidence either way; a returning one has just missed a whole window. The
+  alternative, a reset on lapse, refills the bitmap on the first echo after
+  any 16 misses, so a link that echoes less than once in 16 emissions would
+  read as clean every time it scraped through, and the worst links would rank
+  best. The cost is recovery time. A clean return reaches a scale of 0.5
+  after 4 emissions and 0.87 after 12, which is 8 s and 24 s at `i_max` 2 s,
+  and one to three minutes at a LoRa `i_max` of 16 s. A returning neighbour is
+  usually a topology change that resets Trickle to `i_min`, so the emissions
+  come faster than that. It is never unroutable meanwhile: when its paths are
+  the only ones, they are still selected.
 - **A reply in flight** does not count as a loss (§3.3).
 - **A multi-homed originator** does not matter: the counter is ours, per
   interface of ours, and every one of our emissions on that interface is one
@@ -268,7 +397,37 @@ Two things here were not the design's aim:
   (`echo_direct_ogm`). The exceptions are a copy whose originator record is
   under seqno correction (`SeqnoAdmission::Watching`), and a neighbour running
   a build before design 30, which is not verified and so not selectable. On an
-  authenticated mesh no `OgmEcho` is sent today (§9.2).
+  authenticated mesh the term does not apply (§9.2).
+- **What the ratio measures on a fragmenting link.** The forward leg is a
+  whole OGM and the return leg is a re-flood (a whole OGM) or a 12-byte
+  `OgmEcho`. On a medium that fragments, a frame is lost if any fragment is.
+  So the ratio is the delivery of an OGM-sized frame, not of a data frame of
+  any size. Worked through for BLE legacy advertising, 18 frame bytes per
+  fragment (`FRAG_PAYLOAD_LEGACY`): an open-mesh OGM with its 14-byte link
+  header is at least 38 bytes, three fragments, and an echo 26 bytes, two. At
+  0.9 per fragment each way, the OGM gets across with 0.73 and the echo with
+  0.81, a round trip of 0.59 and a scale of 0.77. A UDP link losing one frame
+  in ten has a scale of 0.9. So at equal per-fragment loss the BLE hop ranks
+  below the UDP one, by its fragment count. That is the intended direction:
+  data over that hop fragments too, and an IP packet is usually larger than an
+  open-mesh OGM (a 100-byte one is seven fragments, 0.48 across), so an
+  OGM-sized frame **understates** the loss of most data there rather than
+  overstating it. A medium that carries an OGM in one frame (LoRa at 250
+  bytes per fragment, BLE extended advertising, 802.15.4 for an open-mesh
+  OGM) is measured per frame, as UDP is.
+- **Contention.** Every neighbour on a shared segment answers the same
+  emission at about the same time: up to N−1 re-floods or echoes (design 30
+  §3.3). Where those collide, every ratio on the segment falls together, by
+  more than the data path's loss, since data frames are not sent in such
+  bursts. That marks a crowded medium down against an uncrowded one, which is
+  partly right (it is crowded) and partly an artefact of the measurement.
+  **§4 cannot show it**: the reroute sweep's channel is uncontended
+  (`reroute_sweep.py`'s method note), and so is the lossy grid's. What would
+  show it is `sim/scenarios/crowded_lora.py`, which models a shared LoRa
+  segment, with the term on and off; or, for Ben, a HIL run on a few boards
+  on one LoRa channel. The implementation PR runs `crowded_lora` and quotes
+  it. If replies collide enough to move the ranking there, jittering the echo
+  is the fix to consider, which is not part of this design.
 - **Trickle backoff** changes how fast the window turns over, not what it
   counts. At `i_max` 2 s, 16 emissions are 32 s of history; at a LoRa
   `i_max` of 16 s, about four minutes. A link that degrades is then demoted
@@ -288,8 +447,11 @@ Two things here were not the design's aim:
   leans toward old relays over lossy links, which is today's behaviour, not a
   new failure. A new node behind an old one still applies its own hop's
   ratio.
-- **Loops.** A smaller advertised TQ cannot make a loop: design 29's clamp and
-  `PrevSender` still decide what is re-flooded and through whom.
+- **Loops.** A smaller advertised TQ cannot make a loop by itself: design 29's
+  clamp and `PrevSender` still decide what is re-flooded and through whom. But
+  the term makes an existing frozen path win more often, and a frozen path is
+  how loops form here (§3.4). Alone it raised looped packets in §4 from 89 to
+  162. With design 34 it is 50. Hence the order in §9.1.
 - **A route is never taken away.** The term scales a TQ, and a scaled-to-zero
   path is still selected when it is the only one.
 
@@ -303,20 +465,30 @@ The ratio can only lower a TQ, never raise it above `last_tq`.
 - **Suppressing echoes** (jamming the neighbour's replies) lowers the ratio of
   that neighbour's paths. An attacker who can jam that link can already make
   it lossy, and this design makes routing avoid it, which is the point.
-- **A re-flood counted as an echo** is the neighbour's own OGM traffic: on an
-  authenticated mesh it is our signed OGM, so it cannot be fabricated, only
-  replayed, and a replay of an old number is outside the window.
+- **Filling the evidence table.** `note_echo` makes a `LinkSymmetry` entry
+  for any `frame.src`, and a full table displaces only a lapsed entry. Forged
+  echoes under made-up MACs can fill it, and a real neighbour that arrives
+  after that has no entry and reads `None`, which is today's rank. That is
+  design 30's exposure already (it is the same table, and an entry is also
+  what verification needs); this design adds no new way in, and what it
+  degrades to is the rank every path has today.
+- **No new frames on an authenticated mesh.** The term applies on an open mesh
+  only (§9.2), where echoes are already sent and counted. An authenticated
+  node sends and counts nothing new, so an outsider gains no new reply from a
+  member. Option A would change that (§9.2, #231).
 
 ## 7. Footprint and observability
 
 - **State.** `Evidence` swaps `seqno: [u32; IFS]` (4 bytes per interface) for
   `bits: [u16; IFS]` and `at: [u16; IFS]` (4 bytes per interface): no change
-  per neighbour. `LinkSymmetry` gains `count: [u16; IFS]`: 16 bytes on the host
+  per neighbour. The wrap guard (§3.2) costs no state: it is the existing
+  sweep, which now also walks the evidence table, `N × IFS` comparisons per
+  `purge_stale` (64 × 8 on the host profile, 16 × 2 on a board). `LinkSymmetry` gains `count: [u16; IFS]`: 16 bytes on the host
   profile, 4 on a two-interface board. `capacity_tests.rs` gains that much; the
   implementation quotes the WL55 image before and after (`just build-wl55jc`,
   `just stack-budget`), per #72 and #75.
-- **Code.** One integer square root per ranked path (a 17-entry table or a
-  short loop), a popcount, two shifts. `just bench-alloc` and
+- **Code.** One integer square root per ranked path (Newton's method, §3.3),
+  a popcount, two shifts. `just bench-alloc` and
   `just bench-against main` for the receive and forward benches.
 - **Metric.** The ratio is a number an operator wants: it says which of a
   node's neighbours are lossy, which no current view shows (the link-quality
@@ -354,42 +526,71 @@ The ratio can only lower a TQ, never raise it above `last_tq`.
 
 **Recommended: scale the advertised and ranked TQ by the square root of the
 neighbour's echo ratio over our last 16 emissions, best interface, as §3.**
-§4 is the evidence: before-failure delivery on the reroute sweep 0.851 →
-0.891, reroutes that held 6 → 12 of 19, and on the lossy grid 21% fewer
-next-hop changes with no change on the clean one.
+§4 is the evidence, all of it open-mesh: on the reroute sweep's 197 paired
+seeds, losses on marginal links (#227's measure) fall from 1,023 to 560, and
+before-failure delivery rises by 0.037 (95% interval +0.014 to +0.060), by
+0.034 with design 34 already in. On the lossy grid next-hop changes fall by
+21%, with no change on the clean one.
 
 The alternatives are the unrooted ratio (harsher on symmetric lossy links,
 §8), and a local-only term (§8).
 
-**Design 34 is still recommended beside it.** This term also catches much of
-the dead-relay case (§4), but it does so through the rank, gradually, so it
-depends on how far the dead path's TQ leads: a dead path far ahead of the
-live one keeps winning until enough emissions have gone unechoed. Design 34's
-rule does not depend on that margin, and leaves 0 returns to the dead relay on
-the clean grid against this term's 22. They read different state and compose
-(§3.4). The implementation of whichever lands second measures the two
-together on §4's grid and sweep.
+**Design 34 lands first, and this term after it.** Alone, the term makes a
+frozen path win more often and raised looped packets on the sweep from 89 to
+162, with four seeds losing most of their flow (§3.4, §4). With design 34 in,
+loops are 50 packets and the term's gain holds. So the implementation PR for
+this design is opened once design 34's is merged, and it re-runs §4's sweep
+against that `main`.
+
+This term also catches much of the dead-relay case (§4), but it does so
+through the rank, gradually, so it depends on how far the dead path's TQ
+leads: a dead path far ahead of the live one keeps winning until enough
+emissions have gone unechoed. Design 34's rule does not depend on that margin,
+and leaves 0 returns to the dead relay on the clean grid against this term's
+22. That is a second reason to keep both.
 
 ### 9.2 Authenticated meshes
 
 An authenticated mesh sends no `OgmEcho` (`echo_direct_ogm` returns when proof
-is required), because next-hop proof already shows a round trip. Re-floods of
-our OGMs still arrive there, and are counted. But a neighbour that has no
-route back to us does not re-flood (design 29), and it would then read as
-fully lossy.
+is required), because next-hop proof already shows a round trip, and
+`note_echo` returns before counting anything when proof is required, re-floods
+included. So nothing is counted there today, and §4 measured nothing there.
 
 Options:
 
-- **A. Send `OgmEcho` on authenticated meshes too.** The packet type already
-  exists, so old nodes ignore it (`handle_ogm_echo` only reads it). Costs one
-  small frame per direct OGM not re-flooded, which on an open mesh is already
-  paid. An unsigned echo can only raise a ratio to today's rank (§6).
-- **B. Apply the term on open meshes only** for now, and leave the
-  authenticated mesh as today.
+- **A. Send and count `OgmEcho` on authenticated meshes too**, so both meshes
+  rank by one rule. Three things would have to be settled first, and none has
+  been measured:
+  - **Mixed versions.** An old authenticated member sends no echo in any of
+    design 30 §3.3's no-re-flood cases. Once `held` from one re-flood, each of
+    those reads as a loss, down to a scale of 0.25 on a clean link, for as
+    long as the member stays on the old build. Whether that is acceptable
+    depends on how often a member is in those cases, which needs a
+    mixed-version run.
+  - **The echo has to follow authentication.** On the normal receive path
+    `authenticate_inbound` runs first (`libs/wayfinder/src/lib.rs`, the
+    verdict match), so a rejected OGM is not echoed. But on a link with
+    `rx_ogm` off, the echo is built before authentication (the
+    `!features.rx_ogm` arm). Under A an outsider's unsigned OGM there would
+    draw one member frame per outsider frame, which is new on an
+    authenticated mesh. A must verify before echoing there, or not echo on
+    such links.
+  - **Table exhaustion** (§6) would reach the authenticated mesh too.
+- **B. Apply the term on open meshes only**, and leave the authenticated mesh
+  as today.
 
-**Recommended: A**, in the same PR, so both meshes rank by the same rule.
-It is a behaviour change on the wire (new frames on an authenticated mesh), so
-it is Ben's.
+**Recommended: B for the first implementation; A as its own issue, #231**,
+which carries the three questions above and asks for an authenticated-mesh
+measurement before any code. B is what §4 measured. It changes nothing on an
+authenticated mesh, on the wire or in ranking, so it has no mixed-version or
+authentication question to answer.
+
+### 9.3 The lapse rule
+
+**Recommended: a neighbour that lapses keeps its history** (§3.2, §5), so a
+link echoing less than once per window cannot reset itself to clean. The
+alternative is a reset on lapse, which recovers a returning clean neighbour
+faster and lets the worst links look best.
 
 ## 10. Implementation
 
@@ -405,28 +606,41 @@ In `libs/batman/src/symmetry_tests.rs`:
    (design 30's existing tests stay green unchanged).
 5. Alignment: an echo after emissions with no echo shifts the old bits out,
    including a shift of 16 or more; the per-interface counter wraps.
-6. An echo of a number no longer in the window changes nothing.
-7. Best interface: a neighbour clean on one interface and lossy on another
+6. The wrap guard: a neighbour echoes, then nothing for 65,536 emissions on
+   that interface with `purge_stale` run between them. It is not verified and
+   its ratio does not come back. The same with no sweep reads verified again,
+   so the test pins that the guard is what prevents it (as
+   `the_ceiling_needs_purge_to_run_before_the_half_range` does for stamps).
+7. Lapse and return: a neighbour misses 16 emissions, then echoes every one.
+   Its ratio reads k/16 after k echoes, not 16/16, and it stays verified from
+   the first.
+8. An echo of a number no longer in the window changes nothing.
+9. Best interface: a neighbour clean on one interface and lossy on another
    reads as clean.
 
 In `libs/batman/src/engine_tests.rs`:
 
-8. Two paths to one originator with equal `last_tq`: the one through a
+10. Two paths to one originator with equal `last_tq`: the one through a
    neighbour echoing 4 of 16 loses to the one through a clean neighbour, and
    keeps losing while its OGMs stop arriving (the #227 shape: frozen TQ,
    falling ratio).
-9. A clean neighbour's path ranks at exactly `last_tq`.
-10. A lossy path that is the only one is still selected.
-11. The re-flood advertises the scaled TQ; `max_tq` reports it.
-12. Keep-alive zeroing still wins over the ratio.
-13. (§9.2 A) An authenticated engine sends `OgmEcho` for a direct OGM it will
-    not re-flood, and counts it.
+11. A clean neighbour's path ranks at exactly `last_tq`.
+12. A lossy path that is the only one is still selected.
+13. The re-flood advertises the scaled TQ; `max_tq` reports it.
+14. Keep-alive zeroing still wins over the ratio.
+15. (§9.2 B) On an authenticated engine, a neighbour missing most emissions
+    ranks at exactly `last_tq`, and no `OgmEcho` is sent.
+16. Design 34's lateness still wins over the ratio: a frozen path through a
+    clean neighbour, late by design 34's rule, loses to a live path through a
+    lossy one (seed 103's shape).
 
 In `libs/wayfinder-test`: a three-node `TestRouter` scenario, A–B lossy direct
 and A–C–B clean, where A forwards to B via C once the window has filled.
 
-Then rerun `prototype/ab.py` (or the sweep's `Flow.fate` breakdown from #226,
-if merged) on seeds 0–39 and quote the before-failure figures beside §4's.
+Then rerun `prototype/ab.py` with #226's `lost_before` on seeds 0–199 against
+the `main` that has design 34, and quote the figures beside §4's 34+41 column;
+run `sim/scenarios/crowded_lora.py` with the term on and off (§5,
+contention).
 
 Files:
 
