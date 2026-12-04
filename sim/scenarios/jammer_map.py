@@ -239,22 +239,16 @@ def showcase(
             ),
         ],
         summary=(
-            f"Every radio in the field streams readings to HQ while a noise jammer switches on, then "
-            f"the jammer is moved and the run repeated, once per cell of a "
-            f"{len(grid_axes(step_m)[0])}×{len(grid_axes(step_m)[1])} grid. Jamming happens at the "
-            f"receiver: a frame dies when the jammer's power where it lands drowns the signal. A weak "
-            f"{weak:.0f} dBm jammer deafens only the radio it stands beside, and the mesh routes around "
-            f"it. It does real damage from {weak_bad} of {len(weak_runs)} positions, all "
-            f"{where_damaging(damage_reach_m(weak_runs), step_m)}, "
-            f"the one receiver every packet has to reach. At {strong:.0f} dBm the picture changes. A "
-            f"receiver can no longer hear its 450 m neighbour from several hundred metres away, so one "
-            f"jammer deafens several radios at once, and there's no clean path left to route around "
-            f"them. Traffic halves from {strong_bad} of {len(strong_runs)} positions, and the median "
-            f"position leaves {strong_median:.0%} getting through. Path diversity defends against a "
-            f"weak jammer. Against a strong one, the defences are shorter hops, which make every "
-            f"signal stronger than the noise, and more than one gateway."
+            f"A weak {weak:.0f} dBm jammer only does real damage "
+            f"{where_damaging(damage_reach_m(weak_runs), step_m)}; elsewhere the mesh routes around it. "
+            f"At {strong:.0f} dBm one jammer deafens several radios at once and halves traffic from "
+            f"{strong_bad} of {len(strong_runs)} positions."
         ),
         method=(
+            f"Jamming happens at the receiver: a frame dies when the jammer's power where it lands drowns "
+            f"the signal. The median {strong:.0f} dBm position leaves {strong_median:.0%} getting "
+            f"through. Path diversity defends against a weak jammer; against a strong one the defences "
+            f"are shorter hops and more than one gateway. "
             "The real wayfinder router on the failover scenario's grid (2.4 GHz, 24 dBm, 700 m range, "
             f"one shared channel). Every non-HQ node streams to HQ at {RATE_HZ:g} packets/s. The jammer is a "
             f"wideband noise source radiating {weak:.0f} or {strong:.0f} dBm with free-space loss, on "

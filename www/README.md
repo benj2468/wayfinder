@@ -204,7 +204,16 @@ convergence are in the tests' doc comments that pin each fix.)
   its raw results — but nothing fetches them.
 - **The schema is versioned** (`schema: 1`); `lab.js` ignores files it does not
   understand rather than mis-drawing them. Chart kinds: line, step, scatter,
-  bar, plus a heatmap with an overlay.
+  bar, plus a heatmap with an overlay. A scenario may also export a `setup`
+  diagram (its radios at their real positions, links, and the route before
+  and after the event), drawn beside the lead chart.
+- **Pictures first, prose capped.** Each scenario shows its numbers, a
+  takeaway of at most `MAX_SUMMARY_WORDS`, and two figures; any further
+  charts fold under "N more charts", so a scenario orders its charts
+  lead-first. Captions are capped at `MAX_CAPTION_WORDS`. Both caps are
+  enforced in `showcase.py`, so the prose cannot quietly grow back —
+  explanation that does not fit belongs in `method`, which the page folds
+  away.
 - **No inline styles.** The CSP has no `'unsafe-inline'` for `style-src`, so a
   `style="…"` attribute is silently dropped in production — and only there,
   because `just site-serve` sends no headers. `lab.js` sets per-element colour

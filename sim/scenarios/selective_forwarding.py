@@ -276,12 +276,13 @@ def showcase(sweep: Sweep) -> Showcase:
             ),
         ],
         summary=(
-            "A captured radio that keeps sending its routing adverts and drops the "
-            "data it is asked to relay looks exactly like a good relay. The mesh "
-            "judges paths by adverts, so it has no reason to leave. One that falls "
-            "silent altogether is treated as dead and routed around."
+            "A captured radio that keeps advertising but drops the data it relays "
+            "looks like a good relay, so the mesh keeps using it. One that falls "
+            "silent altogether is routed around."
         ),
         method=(
+            "The mesh judges paths by adverts alone, so an advertising relay gives "
+            "it no reason to leave. "
             "Every node runs the real wayfinder router with mesh authentication "
             "on. The captured radio keeps its genuine certificate and keys; the "
             "simulator discards chosen frames after its router emits them, so "

@@ -69,7 +69,10 @@ from wayfinder_sim.showcase import (
     Chart,
     Headline,
     Marker,
+    Route,
     Series,
+    Setup,
+    SetupNode,
     Showcase,
     downsample,
     write_showcase,
@@ -378,6 +381,41 @@ def _fmt_s(value: float | None) -> str:
     return "never" if value is None else f"{value:.1f} s"
 
 
+def grid_setup(
+    caption: str, extra: Sequence[SetupNode] = (), routes: Sequence[Route] = ()
+) -> Setup:
+    """The field grid as a setup diagram: every radio at its real position,
+    linked to the neighbours it hears well (the 450 m grid lines). `extra`
+    replaces a grid node of the same name (to give it a role) or adds one."""
+    grid = {HQ: SetupNode(HQ, 0.0, 0.0, role="hq", label="HQ")}
+    for r in range(ROWS):
+        for c in range(COLS):
+            name = node_name(r, c)
+            # Row 0 on top, as in the module docstring.
+            grid.setdefault(name, SetupNode(name, c * SPACING_M, -r * SPACING_M))
+    grid[TEAM].role, grid[TEAM].label = "team", "team"
+    for node in extra:
+        grid[node.name] = node
+    links = [
+        (node_name(r, c), node_name(r + dr, c + dc))
+        for r in range(ROWS)
+        for c in range(COLS)
+        for dr, dc in ((0, 1), (1, 0))
+        if r + dr < ROWS and c + dc < COLS
+    ]
+    return Setup(
+        caption=caption, nodes=list(grid.values()), links=links, routes=list(routes)
+    )
+
+
+def _grid_node(name: str, role: str, label: str) -> SetupNode:
+    """Grid node `name` at its real position, given a role in the story."""
+    r, c = next(
+        (r, c) for r in range(ROWS) for c in range(COLS) if node_name(r, c) == name
+    )
+    return SetupNode(name, c * SPACING_M, -r * SPACING_M, role=role, label=label)
+
+
 def showcase(run: FailoverRun, sweep: Sequence[SweepPoint]) -> Showcase:
     """The results-page entry for this scenario."""
     xs, ys = delivery_timeline(run.flow)
@@ -396,6 +434,18 @@ def showcase(run: FailoverRun, sweep: Sequence[SweepPoint]) -> Showcase:
         category="resilience",
         scenario="sim/scenarios/failover.py",
         question="When the radio carrying my traffic dies, how long until traffic flows again?",
+        setup=grid_setup(
+            f"{run.victim} carries the team's stream to HQ, then is powered off.",
+            [_grid_node(run.victim, role="target", label=f"{run.victim} (killed)")],
+            [
+                r
+                for r in (
+                    Route("before", list(run.path_before or ()), style="before"),
+                    Route("after", list(run.path_after or ()), style="after"),
+                )
+                if r.nodes
+            ],
+        ),
         headlines=[
             Headline(
                 f"{default.median_s:.1f} s",
@@ -415,18 +465,14 @@ def showcase(run: FailoverRun, sweep: Sequence[SweepPoint]) -> Showcase:
             ),
         ],
         summary=(
-            f"A field team streams to HQ across a twelve-radio grid. The relay carrying the "
-            f"stream is powered off mid-transfer, and the mesh routes around it with no operator "
-            f"action. In the run charted here it took {_fmt_s(run.recovered_s)} "
-            f"({run.lost} packets lost) to move from {' → '.join(run.path_before or ())} to "
-            f"{' → '.join(run.path_after or ()) or 'no path'}. How long healing takes is a design choice. "
-            f"With routing adverts alone, a dead relay is noticed only after six adverts go missing, so "
-            f"the worst case grows with the advert interval. Keep-alive heartbeats catch the "
-            f"failure after three misses for a fraction of the airtime: at {best_ka.setting_ms} ms they "
-            f"cap recovery at {best_ka.worst_s:.1f} s, where adverts alone needed "
-            f"{default.worst_s:.1f} s."
+            f"Kill the relay carrying the stream and the mesh reroutes by itself in "
+            f"{_fmt_s(run.recovered_s)}. Keep-alive heartbeats every {best_ka.setting_ms} ms cut the "
+            f"worst case from {default.worst_s:.1f} s to {best_ka.worst_s:.1f} s."
         ),
         method=(
+            "How long healing takes is a design choice. With routing adverts alone, a dead relay is "
+            "noticed only after six adverts go missing, so the worst case grows with the advert "
+            "interval; keep-alive heartbeats catch it after three misses for a fraction of the airtime. "
             "Each node runs the real wayfinder router, compiled from this repository, inside a "
             "discrete-event simulation. Radios follow free-space path loss with per-frame fading on "
             "one shared channel (24 dBm, 700 m hard range, 450 m grid). A powered-off node neither "
@@ -451,8 +497,7 @@ def showcase(run: FailoverRun, sweep: Sequence[SweepPoint]) -> Showcase:
                 series=[Series("path length", hop_x, hop_y, kind="step")],
                 markers=markers,
                 caption=(
-                    "A break in the line is a moment with no complete path. The flicker between "
-                    "lengths is near-equal routes trading places as fading moves their measured quality."
+                    "A gap is a moment with no complete path; flicker is near-equal routes trading places."
                 ),
             ),
             Chart(
@@ -497,9 +542,8 @@ def showcase(run: FailoverRun, sweep: Sequence[SweepPoint]) -> Showcase:
                     ),
                 ],
                 caption=(
-                    "Recovery is bimodal: instant when another path already looks better, slow when "
-                    "the mesh must wait for the dead one to age out — up to six advert gaps, which "
-                    "is why the worst case grows in step with the advert interval."
+                    "Bimodal: instant when another path already looks better, slow when the dead "
+                    "one must age out — up to six advert gaps."
                 ),
             ),
         ],
