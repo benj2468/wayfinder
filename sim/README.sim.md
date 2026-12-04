@@ -374,6 +374,10 @@ held frames, and the next hop refuses their older replay counters. Pass
 `sim/scenarios/selective_forwarding.py` measures it on the field grid. Dropping
 only data leaves every advert-derived metric unchanged, so the mesh keeps
 routing into the radio; going wholly silent gets it routed around.
+`sim/scenarios/compromised_sweep.py` sweeps it across random fields: delivery
+between honest radios against how many are captured (0 to 4), placed at
+random or on the busiest relays (`AttackRanges.placement`), each seed's loss
+paired against the same field with nobody captured.
 
 #### Asking the right question about membership
 
