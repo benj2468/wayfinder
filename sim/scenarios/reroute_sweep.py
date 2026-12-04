@@ -68,14 +68,17 @@ Many flows are `unhealthy`: 16-23 of 39 deliver under 90% before anything
 fails, although the picked route's weakest noiseless link is 0.96 or better
 on 37 of them. Each run traces every packet (`Flow.fate`) and charges each
 one lost in that window to one of `LOSS_CAUSES` (`Failure.lost_before`).
-With adverts alone, over the 23 unhealthy flows of seeds 0-39, the 259
-packets lost went: 134 on marginal links (under 0.95 noiseless) the route had
-moved onto, 79 to fading on strong links, 46 in one two-radio routing loop
-(seed 1), none at a relay and none at the source. Two thirds of the hops
-those flows took were off the probe run's picked path. Both the marginal
-links and the loop come from a path that is heard rarely keeping its last TQ
-(#166), so the share is a property of the router as it is today. Why many
-reroutes do not hold is still open (#223).
+With adverts alone, over all 39 flows of seeds 0-39, the 291 packets lost
+went: 140 on marginal links (under 0.95 noiseless) the route had moved onto,
+105 to fading on strong links, 46 in one two-radio routing loop (seed 1),
+none at a relay and none at the source. Keep-alives leave the split about
+the same, except that at 500 and 250 ms the loop mostly goes (5 and 6
+packets). In the flows under 90%, two thirds of the hops taken were off the
+probe run's picked path. On the two fields traced through the originator
+table (seed 0's marginal link, seed 1's loop), the cause was a path heard
+only now and then keeping its last TQ and beating the live path (#166). The
+other fields' marginal-link losses have not been traced to that one by one.
+Why many reroutes do not hold is still open (#223).
 
 The keep-alive headline is `HEADLINE_KEEPALIVE_MS`, named before the sweep
 ran, never the setting that happened to win: on a dozen paired fields the
@@ -620,9 +623,10 @@ def showcase(failures: Sequence[Failure], *, seeds: int) -> Showcase:
             "this many fields; the table shows all three. Many flows could not be timed at all, "
             "because they were already losing more than a tenth of their packets before anything "
             "failed. Tracing each lost packet says where: mostly on weak links the route had moved "
-            "onto, which a path heard only now and then wins by keeping its last route quality "
-            "(issue #166), then to fading on strong links, and on one field in a two-radio routing "
-            f"loop. Under adverts alone, {_causes(every.lost_before)}."
+            "onto, then to fading on strong links, and on one field in a two-radio routing loop. "
+            "On the fields traced in detail, a path heard only now and then kept its last route "
+            "quality and won over the live one (issue #166). Under adverts alone, "
+            f"{_causes(every.lost_before)}."
         ),
         method=(
             "Each radio runs the real wayfinder router inside a discrete-event simulation, on one "
