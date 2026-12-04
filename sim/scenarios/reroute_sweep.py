@@ -66,9 +66,16 @@ setting; the per-setting counts of every outcome are reported beside them.
 
 Many flows are `unhealthy`: 16-23 of 39 deliver under 90% before anything
 fails, although the picked route's weakest noiseless link is 0.96 or better
-on 37 of them. That loss is not explained yet, nor why many reroutes do not
-hold (#223), so the share is reported as a measurement, not presented as a
-property of the mesh.
+on 37 of them. Each run traces every packet (`Flow.fate`) and charges each
+one lost in that window to one of `LOSS_CAUSES` (`Failure.lost_before`).
+With adverts alone, over the 23 unhealthy flows of seeds 0-39, the 259
+packets lost went: 134 on marginal links (under 0.95 noiseless) the route had
+moved onto, 79 to fading on strong links, 46 in one two-radio routing loop
+(seed 1), none at a relay and none at the source. Two thirds of the hops
+those flows took were off the probe run's picked path. Both the marginal
+links and the loop come from a path that is heard rarely keeping its last TQ
+(#166), so the share is a property of the router as it is today. Why many
+reroutes do not hold is still open (#223).
 
 The keep-alive headline is `HEADLINE_KEEPALIVE_MS`, named before the sweep
 ran, never the setting that happened to win: on a dozen paired fields the
@@ -90,6 +97,7 @@ import math
 import statistics
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Protocol
 
 import wayfinder_py as wf
 from wayfinder_sim.randomise import (
@@ -99,6 +107,7 @@ from wayfinder_sim.randomise import (
     draw_field,
 )
 from wayfinder_sim.showcase import Chart, Headline, Series, Showcase, write_showcase
+from wayfinder_sim.traffic import Flow
 
 RANGES = FieldRanges(
     tx_power_dbm=(14.0, 18.0), side_m=(800.0, 1500.0), delivery_steepness=(1.0, 1.0)
@@ -150,6 +159,62 @@ MEASURED = ("rerouted", "not_restored")
 relay, with somewhere else to go."""
 
 
+LOSS_CAUSES: tuple[str, ...] = (
+    "looped",
+    "marginal_link",
+    "faded_link",
+    "dropped_at_relay",
+    "not_sent",
+)
+"""Why a packet sent before the failure was lost (`loss_causes`):
+
+- `looped`: it went round a routing loop until its TTL ran out.
+- `marginal_link`: lost on the air over a link whose noiseless delivery is
+  under `STRONG_LINK_DELIVERY`, which the route had moved onto.
+- `faded_link`: lost on the air over a link at `STRONG_LINK_DELIVERY` or
+  better: the per-frame fading the channel draws.
+- `dropped_at_relay`: a relay received it and never sent it on.
+- `not_sent`: it never left its source."""
+STRONG_LINK_DELIVERY = 0.95
+"""The noiseless delivery from which a link counts as strong. Fading still
+loses frames on one: with the sweep's 1/dB waterfall and up to 4 dB of
+jitter, a link at 0.96 noiseless delivers about 0.8 of its frames."""
+
+
+class LinkMap(Protocol):
+    """What `loss_causes` reads of a field: its noiseless link map."""
+
+    def delivery_at(self, a: str, b: str, t_s: float) -> float: ...
+
+
+def loss_causes(
+    flow: Flow, field: LinkMap, start_s: float, end_s: float
+) -> dict[str, int]:
+    """How many packets `flow` sent in `[start_s, end_s]` and lost went to
+    each of `LOSS_CAUSES`, every cause a key. A loss on the air is charged by
+    the noiseless delivery of the link it was lost on at that moment; a frame
+    addressed to no radio of the field counts as marginal, since no link on
+    the map could carry it."""
+    counts = dict.fromkeys(LOSS_CAUSES, 0)
+    for seq, sent_s in flow.sent:
+        if sent_s < start_s or sent_s > end_s:
+            continue
+        fate = flow.fate(seq)
+        if fate == "delivered":
+            continue
+        if fate == "lost_on_air":
+            hop = flow.last_hop(seq)
+            assert hop is not None
+            delivery = (
+                0.0
+                if hop.to is None
+                else field.delivery_at(hop.sender, hop.to, hop.t_s)
+            )
+            fate = "faded_link" if delivery >= STRONG_LINK_DELIVERY else "marginal_link"
+        counts[fate] += 1
+    return counts
+
+
 @dataclasses.dataclass(frozen=True)
 class FlowPick:
     """The flow measured on one field."""
@@ -187,6 +252,9 @@ class Failure:
     the reroute stayed. `None` unless the outcome is `rerouted`."""
     overhead_fps: float
     """Frames per second per radio before the stream starts."""
+    lost_before: dict[str, int]
+    """The packets lost over the `HEALTH_WINDOW_S` before the failure, by
+    `LOSS_CAUSES`."""
 
 
 def classify(
@@ -253,6 +321,7 @@ def run_failure(
     sim.run(until_s=FAIL_AT_S)
     path = sim.route_path(pick.src, pick.dst)
     delivered_before = flow.delivery_ratio(FAIL_AT_S - HEALTH_WINDOW_S, FAIL_AT_S)
+    lost_before = loss_causes(flow, draw, FAIL_AT_S - HEALTH_WINDOW_S, FAIL_AT_S)
     victim = path[1] if path is not None and len(path) >= 3 else None
     alternative = False
     if victim is not None:
@@ -283,6 +352,7 @@ def run_failure(
         delivered_after=flow.delivery_ratio(FAIL_AT_S, END_S) or 0.0,
         held_after=held_after,
         overhead_fps=overhead_fps,
+        lost_before=lost_before,
     )
 
 
@@ -313,6 +383,14 @@ class Setting:
             and f.held_after >= HEALTHY_DELIVERY
             for f in self.failures
         )
+
+    @property
+    def lost_before(self) -> dict[str, int]:
+        """Packets lost before the failure across every field, by
+        `LOSS_CAUSES`."""
+        return {
+            c: sum(f.lost_before.get(c, 0) for f in self.failures) for c in LOSS_CAUSES
+        }
 
     @property
     def restored_s(self) -> list[float]:
@@ -421,6 +499,19 @@ def _fps(value: float | None) -> str:
     return "—" if value is None else f"{value:.2f}"
 
 
+def _causes(lost: dict[str, int]) -> str:
+    """Where packets lost before the failure went, as shares of them."""
+    total = sum(lost.values())
+    if not total:
+        return "no packets were lost before the failure"
+    share = {c: round(100 * n / total) for c, n in lost.items()}
+    return (
+        f"of {total} packets lost before the failure, {share['marginal_link']}% on "
+        f"marginal links, {share['faded_link']}% to fading on strong links, "
+        f"{share['looped']}% in routing loops"
+    )
+
+
 def _find(settings: Sequence[Setting], keepalive_ms: int | None) -> Setting:
     """The setting for `keepalive_ms`, or an empty one if it was not run."""
     return next(
@@ -457,6 +548,16 @@ def print_summary(failures: Sequence[Failure], skipped: Sequence[int]) -> None:
         print(
             f"  {_label(st.keepalive_ms):<22} {c['rerouted']:>8} {st.held:>5}"
             f" {c['not_restored']:>13} {_fmt(st.median_s):>9} {_fmt(st.worst_s):>8}"
+        )
+    print(
+        f"  packets lost in the {HEALTH_WINDOW_S:.0f} s before the failure, every field"
+    )
+    print("  detection              " + "  ".join(LOSS_CAUSES))
+    for st in settings:
+        lost = st.lost_before
+        print(
+            f"  {_label(st.keepalive_ms):<22} "
+            + "  ".join(f"{lost[c]:>{len(c)}}" for c in LOSS_CAUSES)
         )
 
 
@@ -500,7 +601,7 @@ def showcase(failures: Sequence[Failure], *, seeds: int) -> Showcase:
             Headline(
                 f"{every.counts['unhealthy']} of {len(every.failures)}",
                 "flows measured under 90% before any failure",
-                "routing adverts alone; cause not yet known (issue #223)",
+                f"routing adverts alone; {_causes(every.lost_before)}",
             ),
         ],
         summary=(
@@ -518,7 +619,10 @@ def showcase(failures: Sequence[Failure], *, seeds: int) -> Showcase:
             "seconds. The ranking between the 1000, 500 and 250 ms settings is unresolved on "
             "this many fields; the table shows all three. Many flows could not be timed at all, "
             "because they were already losing more than a tenth of their packets before anything "
-            "failed, on routes whose links are strong; why is not yet known (issue #223)."
+            "failed. Tracing each lost packet says where: mostly on weak links the route had moved "
+            "onto, which a path heard only now and then wins by keeping its last route quality "
+            "(issue #166), then to fading on strong links, and on one field in a two-radio routing "
+            f"loop. Under adverts alone, {_causes(every.lost_before)}."
         ),
         method=(
             "Each radio runs the real wayfinder router inside a discrete-event simulation, on one "

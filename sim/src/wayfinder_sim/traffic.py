@@ -58,7 +58,13 @@ def decode_payload(payload: bytes) -> tuple[int, int] | None:
     return flow_id, seq
 
 
-FATES = ("delivered", "looped", "lost_on_air", "dropped_at_relay", "not_sent")
+FATES: tuple[str, ...] = (
+    "delivered",
+    "looped",
+    "lost_on_air",
+    "dropped_at_relay",
+    "not_sent",
+)
 """What became of a stream packet (`Flow.fate`), checked in this order:
 
 - `delivered`: it reached the destination.

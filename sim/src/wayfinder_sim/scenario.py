@@ -327,7 +327,9 @@ class Simulation:
         self._flows: list[Flow] = []
         # Each radio by its link-layer address, to name the radio a stream
         # hop was addressed to (`Flow.record_hop`).
-        self._mac_names = {bytes(st.mac.bytes): n for n, st in self._states.items()}
+        self._mac_names: dict[bytes, str] = {
+            bytes(st.mac.bytes): n for n, st in self._states.items()
+        }
         # Each wormhole is listed under both of its ends.
         self._wormholes: dict[str, Wormhole] = {}
         # Forwarding misbehaviour by node name, with the stream it draws from.
