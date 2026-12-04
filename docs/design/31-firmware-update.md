@@ -308,7 +308,7 @@ so that is where `embassy-boot` goes:
 | durable store (unchanged) | `0xDE000..0xE0000` | 8 KiB |
 | Nordic bootloader (unchanged) | `0xE0000..0x100000` | 128 KiB |
 
-About 89 KiB of headroom over today's 338,544-byte image. DFU is one page
+About 93 KiB of headroom over the dongle's 334,692-byte `--release` image (design 40 §5). DFU is one page
 larger than `embassy-boot` needs, because 848 KiB does not split into whole
 pages any other way. **The dongle's one sharp edge is
 interrupt forwarding.** Its `memory.x` explains that the MBR's vector table at

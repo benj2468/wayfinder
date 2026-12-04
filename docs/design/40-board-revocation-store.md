@@ -117,6 +117,24 @@ A lost revocation page is the safe kind of loss. `FlashStore` sees an erased
 page as empty, so the board boots with the list it last saved to the other
 page, or with no list at all. It never bricks.
 
+**What each outcome of that HIL step decides.** The dongle PR is not held on
+the answer. Three results are possible:
+
+| HIL result after a DFU reflash | Decision |
+|---|---|
+| identity and list both survive | Ship. Record the result in the dongle's `memory.x` comment. |
+| identity survives, list lost (one page or both) | **Ship anyway (recommended).** File an issue to record the bootloader build and its app-data size. |
+| identity lost too | Ship. File a `fix(nrf-dongle)` bug: this is a defect that exists today, and this PR does not change it. |
+
+The reasoning for the middle row: a list lost to DFU only puts the board back
+where it is today, and only on a DFU reflash, which is a deliberate act at a
+bench. The list then comes back as neighbours re-flood their records. Every
+ordinary reset still keeps the list. Holding the PR would leave the dongle
+losing its list on *every* reset, which is strictly worse. Moving the store
+lower does not help either, because the area the bootloader keeps is below
+the bootloader, and its size is the thing we do not know. The dongle's
+`memory.x` comment then says that a DFU reflash drops the revocation list.
+
 ### 3.4 ESP32: a partition of its own
 
 The `wayfinder` partition is 64 KiB, and `FlashStore` uses two of its sixteen
@@ -197,11 +215,54 @@ Each board does what #196's description lays out:
 On the nRF boards that wiring lives in `libs/wayfinder-nrf`'s `node::run`. The
 boards differ only in the base they pass in.
 
-**A second NVMC handle.** The identity store owns the flash peripheral for its
-whole life today. The two stores must share it, either through a
-`RefCell`-style shared-flash wrapper or by handing both `FlashStore`s one
-`&'static` blocking flash. The board PR picks the smaller in flash and states
-it. This is internal to each board and touches no shared crate.
+**Sharing the flash peripheral.** Today each identity store owns its flash
+driver by value: `FlashStore<Nvmc<'static>>` in
+`libs/wayfinder-nrf/src/identity.rs`, `Flash::new_blocking` in
+`bins/wayfinder-wl55jc/src/identity.rs`, and `FlashStorage<'static>` in
+`bins/wayfinder-esp32/src/identity.rs`. Two stores cannot both own it.
+
+**Decision: `embassy_embedded_hal::flash::partition::BlockingPartition`, the
+same on all three boards.** The board puts its flash driver in a
+`StaticCell<Mutex<NoopRawMutex, RefCell<F>>>` once at bring-up. Each store is
+then a `FlashStore<BlockingPartition<'static, NoopRawMutex, F>>` over its own
+partition: `(DURABLE_STORE_BASE, 2 pages)` and
+`(REVOCATION_STORE_BASE, 2 pages)`, or the two partitions' offsets on the
+ESP32. Each `FlashStore` is opened at offset 0 of its partition.
+
+Why this one:
+
+- **It is already in every board's dependency graph.** `embassy-embedded-hal`
+  0.6.0 and `embassy-sync` 0.8 are in all four boards' `Cargo.lock` today
+  (the nRF boards, the WL55 and the ESP32). So it adds no crate, and the
+  mechanism is identical on three HALs, since it is generic over
+  `embedded_storage::NorFlash`.
+- **Each store is bounded to its own region.** A partition refuses any access
+  past its size with `OutOfBounds`. So a `FlashStore` bug or a wrong base can
+  no longer write into the other store. The two hand-written alternatives give
+  no such check.
+- **`NoopRawMutex` is enough.** Both stores are opened at bring-up and then
+  used only from the one driver task, so nothing contends for the lock. A
+  re-entrant borrow would panic in `RefCell`, but no path holds one store's
+  borrow while calling the other: each `NorFlash` call takes the lock and
+  returns it.
+
+Rejected: two `&'static mut` handles to one driver (aliasing, not
+expressible), and changing `FlashStore` to borrow the flash per call (a
+behaviour change to `libs/wayfinder-storage`, a shared crate outside this
+lane, to get what the partition already gives).
+
+The cost is a `RefCell` flag check and a bounds check per flash call, and one
+more generic instantiation of `FlashStore`. Each board PR quotes flash before
+and after (§7). **The rule if that measurement surprises:** on the WL55 only,
+if the change costs more than 1 KiB of flash over the store itself, the PR says
+so and §9 decision 1 is put back to Ben with the number. On the other boards
+the cost is accepted, since they have hundreds of KiB of headroom.
+
+**Which shared crates this touches.** `libs/wayfinder-nrf` (both nRF boards'
+`identity.rs` and `node::run`, which are in this lane) and
+`libs/wayfinder-memory-layout` (the gate, §3.6). It does not change
+`libs/wayfinder-storage` or `libs/wayfinder-embedded-driver`: `FlashStore`,
+`BoardRevocations` and `set_revocation_store` are used as they are.
 
 ## 4. Correctness and edge cases
 
@@ -245,7 +306,10 @@ then `REVOCATION_STORE` and `DURABLE_STORE`.
 
 **Dongle:** ACTIVE `0x08000..0x71000` (420 KiB), DFU `0x71000..0xDC000`
 (428 KiB, one spare page), then `REVOCATION_STORE` and `DURABLE_STORE`. ACTIVE
-keeps 91,536 bytes (about 89 KiB) of headroom over today's 338,544-byte image.
+keeps 95,388 bytes (about 93 KiB) of headroom over the dongle's own
+`--release` image, which is 334,692 bytes on `main` at `dfbaf847`
+(`.vector_table` 256 + `.text` 236,880 + `.rodata` 93,228 + `.data` 4,328,
+read with `readelf -SW`).
 
 **ESP32:** the OTA table gains `wf_revoke` beside `wayfinder`. Neither moves.
 
