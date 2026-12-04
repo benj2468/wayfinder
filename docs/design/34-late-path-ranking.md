@@ -48,6 +48,9 @@ Non-goals:
 - Detecting a dead neighbour faster than its OGM cadence allows. Keep-alives
   do that, and they stay off by default.
 - Changing when a path is removed. `MAX_MISSED_OGMS` still decides that.
+- A live path that is heard rarely. It learns a long interval from its own
+  gaps and keeps the TQ of the frames that got through, so it is never late.
+  That needs a reception-ratio term, a separate design (#227; §5, §9).
 
 ## 3. Design
 
@@ -401,17 +404,34 @@ to that exposure. The one-behind rule added 16%.
   is still delivering: lateness is a ranking, so a frozen loop path that is
   the best one left keeps selection until it ages out, as today. The reroute
   sweep's seed 1 (#166, from the ml-engineer) shows such a loop:
-  `next_hop(n8, n9) = n7` and `next_hop(n7, n9) = n8` for 13 s, both at a flat
-  TQ of 94, which is about the age-out of a path heard every 2 s. Whether
-  either node still had a delivering path via n0 then was not recorded. If it
-  had, this design breaks the loop after two missed rounds. If not, nothing
-  here does. The implementing PR reruns that seed to say which. The
-  measurements above do not count loops directly.
+  `next_hop(n8, n9) = n7` and `next_hop(n7, n9) = n8` from 26.5 s to 39.5 s,
+  both at a flat TQ of 94. Rerunning that seed on `main` at `4d2cc2f` and
+  reading both nodes' originator records for n9 every 0.5 s shows what held
+  them:
+  - The loop paths are frozen. n8's path via n7 holds seqno 26, heard at
+    26.4 s (interval 3,559 ms). n7's path via n8 holds seqno 25, heard at
+    24.8 s (interval 4,068 ms). Neither moves until 39.1 s, because each
+    node's re-flood names the other as previous sender and is dropped.
+  - Both nodes kept live paths via n0 (and n4, n5) the whole time. Their
+    numbers advance from 28 to 33 between 30.3 s and 37.2 s, at TQ 74 falling
+    to 54, below the frozen 94.
+  - The loop ended at 39.5 s because the path via n0 climbed back to TQ 99,
+    not because anything aged out.
+
+  So this is the frozen path the design is for, not a loop it misses. Under
+  §3, n7's path via n8 is late at 31.7 s, when the path via n0 delivers seqno
+  29, four numbers newer and 6.9 s after 24.8 s (more than 1.5 × 4,068 ms).
+  n8's path via n7 is late between 31.7 s and 32.8 s, when the path via n0
+  delivers seqno 29 or 30 more than 1.5 × 3,559 ms after 26.4 s. The loop
+  would last about 5 s instead of 13. Whether the TQ 54–74 path via n0 then
+  carries the stream is the measurement §10's rerun takes. The other
+  measurements above do not count loops.
 - **A live path that is heard rarely** (out of scope, filed as #227; see §9).
   Each path learns its interval from the gaps between
   the OGMs it *hears* (`blend_interval_ms`, peak-held). A link that delivers
-  one OGM in three therefore learns three times the originator's interval, and
-  is never overdue on it. Its TQ is `min(ogm.tq - 10, local quality)`, and
+  one OGM in three therefore learns at least about three times the
+  originator's interval (its longest recent run of misses sets it), and is
+  rarely overdue on it. Its TQ is `min(ogm.tq - 10, local quality)`, and
   local quality is the signal strength of the frames that got through
   (`normalize_quality`). Nothing in it counts the frames that did not. So a
   20 % link keeps a TQ like a clean one's, and wins whenever the clean path's
@@ -419,8 +439,8 @@ to that exposure. The one-behind rule added 16%.
   path to n11 has noiseless delivery 0.16–0.22. It holds seqno 24 at TQ 137
   with a 5,950 ms interval from 29 s to 33 s, while the three-hop path via n10
   moves from 24 to 27 at TQ 117 to 135. The direct path was heard at most a
-  few seconds before 29 s, so it is never more than 1.5 × 5,950 ms overdue,
-  and this design never calls it late. Delivery on that flow over 30–40 s is
+  few seconds before 29 s, so it is never more than 1.5 × 5,950 ms past its
+  last OGM in that window, and this design never calls it late. Delivery on that flow over 30–40 s is
   0.62, all of the loss on the direct hop. The fix is a reception-ratio term
   in the path's rank, which §8 sets aside as BATMAN-IV's receive window. It is
   a new metric term with its own trade-offs, so it is a separate design, not a
@@ -563,13 +583,20 @@ churn. The 2× rules give up returns to the dead relay to save about one
 change per run. Neither is worth it.
 
 What this design does not fix: a path that is alive but heard rarely keeps a
-TQ like a clean path's and an interval that makes it never late (§5). The
-reroute sweep shows that this, not a dead relay, causes most loss on drawn
-fields before anything fails. Widening this rule to catch it would mean
+TQ like a clean path's and an interval that makes it never late (§5). On the
+reroute sweep it is the largest single cause of loss before anything fails:
+of the 259 packets lost before the failure on seeds 0–39 (#166), 134 were lost
+on marginal links the route had moved onto. Seed 0 is the one traced to this
+mechanism; the rest are attributed to it by that symptom. Widening this rule to catch it would mean
 judging a path by another path's interval, which breaks §5's
 different-cadence case. Recommended: ship this design for dead and frozen
 paths, and treat the rarely-heard path as its own bug, fixed by a
 reception-ratio design (#227).
+
+What this design does fix that the measurements above do not count: the
+reroute sweep's seed 1 loop (§5), 46 of the 259 packets. Both nodes held a
+live path via n0 throughout, so the frozen loop paths become late at about
+32 s and the 13 s loop shortens to about 5 s.
 
 Ben to confirm: the rule (recommended above), and that +5% steady churn on
 the lossy radio, plus the unmeasured multi-homed residual, is acceptable.
@@ -614,8 +641,8 @@ update `failover.py`'s prose where it says only age-out detects a dead relay.
 
 The PR also reruns `sim/scenarios/reroute_sweep.py` on seeds 0 and 1 (§5) and
 quotes the 30–40 s delivery for both flows: seed 0 should not move (it is the
-rarely-heard path this design leaves alone), and seed 1 says whether the
-n8 ↔ n7 loop is broken.
+rarely-heard path this design leaves alone), and seed 1's n8 ↔ n7 loop should
+end at about 32 s rather than 39.5 s (§5).
 
 Files:
 
