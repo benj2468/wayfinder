@@ -134,7 +134,11 @@ offered `security` (§4.10).
 RustCrypto's `chacha20poly1305` has a fixed 16-byte tag. The 8-byte ICV
 (version 1, §4.2) therefore means assembling RFC 8439 from `chacha20` +
 `poly1305` and truncating, with the RFC's test vectors and a constant-time
-compare — part of the §10 spike.
+compare — part of the §10 spike. **Built:** `wayfinder_auth::aead`
+(`seal_in_place`/`open_in_place`, feature `aead`), measured in §10.1. It lives
+in `wayfinder-auth` beside the crate's other primitives, so the spike needs no
+new crate before the gate; `wayfinder-linksec` depends on it rather than
+owning a copy.
 
 The SecTAG version field leaves room for an AES-CCM suite where hardware
 exists (nRF ECB, ESP32 AES, the WL55's AES engine).
@@ -276,6 +280,11 @@ dst(6) src(6) protocol=LINKSEC(2) │ TCI(1) PN(8) │ ciphertext(inner_proto(2)
 - **AAD** = `dst ‖ src ‖ LINKSEC ‖ TCI ‖ PN`, all fixed-width. In
   integrity-only mode the AAD additionally covers `inner_proto ‖ payload`, the
   plaintext is empty, and `E` (in the TCI) is authenticated.
+- **ICV** = the RFC 8439 Poly1305 tag (version 0), or **its first 8 bytes**
+  (version 1). Nothing else differs between the versions: same one-time key,
+  same MAC input, same ciphertext. A full tag's first 8 bytes therefore open
+  as a version-1 ICV; what stops a frame being cut from version 0 to 1 is the
+  version bits in the TCI, which the AAD covers.
 - **Nonce** = `0x00000000 ‖ PN`. Unique because the key is fresh per key id
   and the counter never repeats under it (§5.1).
 
@@ -963,6 +972,44 @@ prerequisite** (§10 step 0).
 8. **Integration**: keyed topologies (a revoked node is shut out; a mismatched
    PSK partitions; rollout `check` → `strict`; a rebooted receiver accepts no
    replay; a cross-segment relay is `NoSA`); `wayfinder-shark`.
+
+### 10.1 Spike, part 1: the AEAD (measured 2026-12-04)
+
+`wayfinder_auth::aead`, pinned by tests to RFC 8439 §2.8.2 (seal) and
+Appendix A.5 (open) at both ICV lengths, cross-checked against
+`chacha20poly1305` over every message length to 600 B, and fuzzed
+(`libs/wayfinder-auth/fuzz`, `aead_open`).
+
+**Flash**, seal and open together, from a `no_std` probe linking only them
+(`opt-level = "z"`, fat LTO, `--gc-sections`, the boards' release settings):
+
+| Target | `.text` | `.rodata` |
+|---|---|---|
+| `thumbv7em-none-eabi` (WL55) | 3,822 B | 16 B |
+| `thumbv7em-none-eabihf` (nRF, F411) | 3,800 B | 16 B |
+
+That is about 1.5% of the WL55's 256 KB. The ChaCha20 and Poly1305 state is on
+the stack, and no statics are added.
+
+**Time** (`cargo bench -p wayfinder-bench --bench auth -- auth/aead`, an
+aarch64 host, median):
+
+| Frame | seal, 16 B ICV | open, 16 B ICV | seal / open, 8 B ICV |
+|---|---|---|---|
+| 64 B | 505 ns | 539 ns | 508 / 532 ns |
+| 512 B | 956 ns | 978 ns | 962 / 967 ns |
+| 1400 B | 2.77 µs | 2.82 µs | 2.76 / 2.79 µs |
+
+A frame costs a fixed ~0.45 µs (the one-time key block and Poly1305's
+finalisation) plus ~2 ns/B. The ICV length makes no measurable difference.
+
+**Not measured: Cortex-M4 cycles per byte.** That needs a board, and §2.1's
+estimate (~40–60 cycles/B plus ~5 k per frame, about 0.5 ms for 512 B at
+64 MHz) stands until one runs. It is unlikely to decide the gate. At the
+estimate's 60 cycles/B, 802.15.4's full 250 kbit/s line rate (31 kB/s) costs
+about 1.9 M cycles a second, 3% of a 64 MHz nRF52840, and a LoRa link's few
+kbit/s is far less. The fragment counts (§10 step 1, second bullet) are what
+decide it. The board measurement is #220, in the firmware lane.
 
 **Capacity profiles.** `define_profile!` is positional with no defaults
 (`libs/interfaces/src/lib.rs:69`), so new `LinkSec` capacities touch every
