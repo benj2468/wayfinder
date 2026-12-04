@@ -78,6 +78,13 @@ strength and onset, listed in `FieldDraw.insiders` and applied by
 `build_simulation()`. The attack comes from its own stream of the seed, so the
 attacked draw has exactly the clean draw's field, and the two episodes are a
 paired comparison; `random_field.py:build_attacked_simulation` is that twin.
+`FieldDraw.delivery_at` and `FieldDraw.reaches` answer the planner's questions
+about a drawn field at any time (a link's noiseless delivery; whether two radios
+connect, optionally without some), and `build_simulation(keepalive_ms=...)`
+gives every radio a keep-alive heartbeat. `sim/scenarios/reroute_sweep.py`
+uses all three to kill the relay a flow is crossing on each of 40 fields and
+time the reroute, comparing keep-alive settings on the fields measured under
+every one.
 Terrain and a contended medium are not drawn yet.
 
 ### Terrain
