@@ -646,6 +646,7 @@ links:
       keying: membership        # membership | psk
       validate: strict          # strict | check
       encrypt: true             # false = integrity-only
+      icv_len: 16               # 16 = version 0 (default) | 8 = version 1, radio links only
       replay_window: 64
   - name: sim0
     type: UdpMulti
@@ -672,6 +673,9 @@ links:
     configured or `mac_state_path` MAC is copy-pasteable, §5.3).
   - `security` on a node with no entropy source is refused (§4.4).
   - More than eight secured interfaces is refused.
+  - `icv_len: 8` (version 1) on a `Udp`, `UdpMulti`, `Tap`, `RawL2` or
+    `RawIp` link is refused: its forgery ceiling (§4.2) is reachable in
+    about an hour where the attempt rate has no airtime limit.
   - A `warn!` when `strict` links coexist with `check` or unsecured links on
     the same node (§5.5).
 - `DEFAULT_MTU` (`libs/wayfinder/src/config.rs:449`, `TAP_ENCAP_OVERHEAD` at
@@ -680,7 +684,7 @@ links:
 - **Boards:** the nRF's USB-NCM management link is never offered `security`
   (pass-through), for CPU reasons (§2.1) and because it is not a mesh medium.
 
-**Runtime** — `SetLinkSecurity { interface, keying, validate, encrypt }`,
+**Runtime** — `SetLinkSecurity { interface, keying, validate, encrypt, icv_len }`,
 `SetLinkKey { interface, key }` and `ClearLinkKey { interface }` (both `psk`
 only), declared in `rpc.rs`'s `rpc_table!` at the admin tier and audited,
 reaching `LinkSec` through `RouterAdapter`. **Keys are write-only.** A key set
@@ -742,7 +746,11 @@ state is created for unverified input:
   it never issued (§5.3);
 - `LinkSecCounterJump(iface)`: a sender's counter jumped far ahead of its
   rate (insider pinning, §6);
-- `LinkSecTableFull(iface)`: a new SA was refused for capacity (§4.5).
+- `LinkSecTableFull(iface)`: a new SA was refused for capacity (§4.5);
+- `LinkIcvFailures(iface)`: the per-interface `NotValid` rate stays above a
+  threshold, the forgery-campaign signal version 1's limits depend on
+  (§4.2). Unlike `LinkKeyMismatch`, it counts every failed ICV, whether or
+  not a recent exchange installed the SA, and it keeps no per-`src` state.
 
 The board coalesces each, so a hostile flood is one row.
 
@@ -1008,14 +1016,17 @@ prerequisite** (§10 step 0).
 3. **`LinkSec` in `CentralRouter`**: capacity-profile entries (below), the
    entropy source, `receive_frame` and `protect_for` in driver-core and their
    call sites in all three shells, `record_linksec_drop` on `RouterOps`,
-   alarms, metrics (`add-metric`).
+   alarms, metrics (`add-metric`), including the per-interface `NotValid`
+   rate and the `LinkIcvFailures` alarm that §4.2's version-1 decision
+   depends on.
 4. **`psk` keying end to end** in `wayfinder-test` and the sim — the first
    integration target, since it needs no CA.
 5. **`membership` keying**: `W` from `OgmAuth`, certificates in the exchange,
    feeding verified certs into `NeighborKeys`, rekey on revocation.
 6. **Provisioning**: tap `security:` config and validation, the RPCs,
    `LoadCredential`, `wayfinderctl link security|key`, a TUI/web column,
-   `DEFAULT_MTU`, the secured-interface frame cap (§4.2).
+   `DEFAULT_MTU`, the secured-interface frame cap (§4.2), and the refusal
+   of version 1 on IP and raw-L2 carriers (§4.2, §4.10).
 7. **`confirm_peer` and `UdpMulti`** (§5.6).
 8. **Integration**: keyed topologies (a revoked node is shut out; a mismatched
    PSK partitions; rollout `check` → `strict`; a rebooted receiver accepts no
@@ -1223,7 +1234,13 @@ originators that is ~2 KiB plus a 512 B rx scratch, which fits the RAM design
 - `confirm_peer` is called only after a verified proof, with that datagram's
   address;
 - no entropy source, or no trust anchor under `membership` → `security`
-  refused at startup.
+  refused at startup;
+- version 1 on a `Udp`, `UdpMulti`, `Tap`, `RawL2` or `RawIp` link → a
+  config error at startup and over `SetLinkSecurity`; on a BLE, 802.15.4 or
+  LoRa link → accepted;
+- a sustained `NotValid` rate on one interface raises `LinkIcvFailures` once
+  (coalesced), including from frames under no recent exchange; an isolated
+  failure does not.
 
 ## 12. Key file map
 
