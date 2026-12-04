@@ -36,7 +36,7 @@ from .mobility import Mobility, Static, Vec3
 from .node import Node
 from .recorder import Recorder
 from .security import Mesh
-from .traffic import Flow, decode_payload, encode_payload
+from .traffic import Flow, Hop, decode_payload, encode_payload, find_payload
 from .wormhole import FramePredicate, Wormhole
 
 Probe = Callable[["Simulation"], Any]
@@ -325,6 +325,11 @@ class Simulation:
         # name — what a compromised node's firmware watches for and discards.
         self._revocation_bytes: dict[str, list[bytes]] = {}
         self._flows: list[Flow] = []
+        # Each radio by its link-layer address, to name the radio a stream
+        # hop was addressed to (`Flow.record_hop`).
+        self._mac_names: dict[bytes, str] = {
+            bytes(st.mac.bytes): n for n, st in self._states.items()
+        }
         # Each wormhole is listed under both of its ends.
         self._wormholes: dict[str, Wormhole] = {}
         # Forwarding misbehaviour by node name, with the stream it draws from.
@@ -1289,7 +1294,24 @@ class Simulation:
         state = self._states[name]
         state.tx_frames += 1
         state.tx_bytes += len(frame)
+        flow, seq = self._stream_packet(frame)
+        if flow is not None:
+            to = self._mac_names.get(bytes(frame[:6]))
+            flow.record_hop(seq, Hop(self.env.now / 1000.0, name, to))
         self._schedule_delivery(link, name, iface, frame)
+
+    def _stream_packet(self, frame: bytes) -> tuple[Flow | None, int]:
+        """The flow and seq of the stream packet `frame` carries, or
+        `(None, 0)` if it carries none."""
+        if not self._flows:
+            return None, 0
+        found = find_payload(frame)
+        if found is None or found[0] >= len(self._flows):
+            return None, 0
+        flow = self._flows[found[0]]
+        if not 0 <= found[1] < len(flow.sent):
+            return None, 0
+        return flow, found[1]
 
     def _misbehave_proc(self, node: str, insider: Insider, at_s: float):
         yield from self._wait_until(at_s)
@@ -1528,6 +1550,9 @@ class Simulation:
         unless that node is compromised and the frame carries its own
         revocation, which its firmware discards."""
         name = dst_state.node.name
+        flow, seq = self._stream_packet(frame)
+        if flow is not None and bytes(frame[:6]) == bytes(dst_state.mac.bytes):
+            flow.record_heard(seq, name)
         if name in self._compromised and any(
             record in frame for record in self._revocation_bytes.get(name, ())
         ):
