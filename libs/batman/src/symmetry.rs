@@ -19,6 +19,11 @@ struct Evidence<const IFS: usize> {
     held: u16,
     /// Interfaces where we send no OGMs, so it has nothing to echo there.
     exempt: u16,
+    /// PROTOTYPE (design 41): which of our last 16 emissions per interface it
+    /// echoed, bit k = the emission `k` before the one numbered `at`.
+    bits: [u16; IFS],
+    /// The emission count `bits` is aligned to.
+    at: [u16; IFS],
 }
 
 /// The sequence numbers recently sent on each interface, and the neighbours
@@ -32,6 +37,8 @@ pub(crate) struct LinkSymmetry<const N: usize, const IFS: usize> {
     /// The last sequence number pushed on any ring, so that an interface whose
     /// emission was suppressed does not take another interface's number.
     noted: u32,
+    /// PROTOTYPE: emissions per interface, wrapping.
+    count: [u16; IFS],
     table: FnvIndexMap<Mac, Evidence<IFS>, N>,
 }
 
@@ -44,6 +51,7 @@ impl<const N: usize, const IFS: usize> LinkSymmetry<N, IFS> {
         Self {
             ring: core::array::from_fn(|_| Deque::new()),
             noted: 0,
+            count: [0; IFS],
             table: FnvIndexMap::new(),
         }
     }
@@ -58,6 +66,9 @@ impl<const N: usize, const IFS: usize> LinkSymmetry<N, IFS> {
             return false;
         };
         self.noted = seqno;
+        if let Some(c) = self.count.get_mut(iface) {
+            *c = c.wrapping_add(1);
+        }
         let dropped = ring.is_full() && ring.pop_front().is_some();
         // Cannot fail: a full ring was just popped.
         let _ = ring.push_back(seqno);
@@ -93,16 +104,59 @@ impl<const N: usize, const IFS: usize> LinkSymmetry<N, IFS> {
             return;
         };
         let live = self.table.get(&neighbor).map_or(0, |e| self.echoed_mask(e));
+        let count = self.count[iface];
+        let k = self.ring[iface]
+            .iter()
+            .position(|s| *s == seqno)
+            .map(|pos| (self.ring[iface].len() - 1 - pos) as u32);
         let Some(e) = self.entry(neighbor, has_path) else {
             return;
         };
         let bit = 1 << iface;
+        // PROTOTYPE: mark the emission echoed.
+        if let Some(k) = k {
+            let shift = u32::from(count.wrapping_sub(e.at[iface]));
+            e.bits[iface] = e.bits[iface].checked_shl(shift).unwrap_or(0) | (1u16 << k);
+            e.at[iface] = count;
+        }
         // A late echo of an older number must not shorten the window.
         let older = live & bit != 0 && (seqno.wrapping_sub(e.seqno[iface]) as i32) < 0;
         if !older {
             e.seqno[iface] = seqno;
             e.held |= bit;
         }
+    }
+
+    /// PROTOTYPE (design 41): the best fraction of our recent emissions on
+    /// any one interface that `neighbor` echoed, as `(echoed, window)`.
+    /// `None` when it has no entry or no interface has a window. The newest
+    /// emission counts only once echoed, so a reply in flight is not a loss.
+    pub(crate) fn echo_ratio(&self, neighbor: Mac) -> Option<(u32, u32)> {
+        let e = self.table.get(&neighbor)?;
+        let mut best: Option<(u32, u32)> = None;
+        for k in 0..IFS {
+            let n = self.ring[k].len() as u32;
+            if n == 0 || e.exempt & (1 << k) != 0 {
+                continue;
+            }
+            let shift = u32::from(self.count[k].wrapping_sub(e.at[k]));
+            let bits = e.bits[k].checked_shl(shift).unwrap_or(0);
+            let mask: u16 = if n >= 16 { u16::MAX } else { (1u16 << n) - 1 };
+            let mut bits = bits & mask;
+            let mut den = n;
+            if bits & 1 == 0 {
+                bits &= !1;
+                den -= 1;
+            }
+            if den == 0 {
+                continue;
+            }
+            let num = bits.count_ones();
+            if best.is_none_or(|(bn, bd)| num * bd > bn * den) {
+                best = Some((num, den));
+            }
+        }
+        best
     }
 
     /// Count `neighbor` as verified on `iface`, where we send no OGMs.
@@ -135,6 +189,10 @@ impl<const N: usize, const IFS: usize> LinkSymmetry<N, IFS> {
                 seqno: [0; IFS],
                 held: 0,
                 exempt: 0,
+                // Unknown is not bad: a new neighbour starts as if it had
+                // echoed everything, and earns its ratio from here on.
+                bits: [u16::MAX; IFS],
+                at: self.count,
             };
             self.table.insert(neighbor, blank).ok()?;
         }
