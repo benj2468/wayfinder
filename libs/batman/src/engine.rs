@@ -649,7 +649,15 @@ impl<
         if self.keepalive_missed(now, path.neighbor_ident) {
             0
         } else {
-            path.last_tq
+            // PROTOTYPE (design 41): scale by the square root of the round
+            // trip echo ratio to the neighbour, an estimate of one-way delivery.
+            match self.symmetry.echo_ratio(path.neighbor_ident) {
+                Some((num, den)) if !self.require_proof => {
+                    let scaled = isqrt_u32((num << 16) / den); // 0..=256
+                    ((u32::from(path.last_tq) * scaled) >> 8) as u8
+                }
+                _ => path.last_tq,
+            }
         }
     }
 
@@ -6086,4 +6094,13 @@ mod tests {
         assert!(matches!(action, RoutingAction::Consumed));
         assert_eq!(reply.protocol, 0, "an expired renewal is not relayed");
     }
+}
+
+/// PROTOTYPE: integer square root.
+fn isqrt_u32(v: u32) -> u32 {
+    let mut x = 0u32;
+    while (x + 1) * (x + 1) <= v {
+        x += 1;
+    }
+    x
 }
