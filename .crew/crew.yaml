@@ -118,7 +118,7 @@ gates:
       - "libs/wayfinder-tls-mgmt/**"
       - "libs/wayfinder-protos/**"
       - "libs/wayfinder/src/auth/**"
-limits: {wipPerRole: 2, roundsPerCycle: 3, restartsPerCycle: 1, runTimeout: 90m}
+limits: {wipPerRole: 3, roundsPerCycle: 3, restartsPerCycle: 1, runTimeout: 90m}
 schedule:
   ml: "0 * * * *"
   security: "20 * * * *"
