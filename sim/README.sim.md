@@ -541,7 +541,10 @@ Four primitives for the resilience and capacity scenarios:
   through after a failure) and `restored_after(event_s)` (time until delivery
   is sustained again, which is what the failover scenario reports). Every
   result a scenario reports about healing is read off delivered packets, not
-  off routing tables.
+  off routing tables. Each packet's transmissions are traced too:
+  `hops(seq)` lists who sent it to whom, and `fate(seq)`/`fates(start, end)`
+  say whether a lost one looped, was lost on the air, was dropped at a relay
+  or never left its source.
 * **A contended medium.** A `Link(medium=medium.Medium(...))` makes a segment
   cost airtime (`LoRaPhy` time-on-air or `FixedRate`), sends one frame at a time
   per radio from a bounded queue, loses overlapping receptions that fail a
