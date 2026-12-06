@@ -6,6 +6,11 @@ by an open PR**, breaks it down if it is bigger than one PR, and ticks it off
 in the PR that finishes it. Reorder or edit this file to redirect the team; it
 is read from `origin/main` on every run, so a change takes effect once merged.
 
+For a single piece of work, such as one phase of an accepted design doc, an
+issue is the quicker lever: an open issue of Ben's labelled `agent::<role>`
+outranks this file for that role (`author.md`, `work` step 4), and takes
+effect without a merge.
+
 Direction (chosen 2026-11-26): software-only work first, focused on
 **adversarial modelling in the sim** and **AI on the Orin**. They are one plan:
 attacks produce exactly the scenarios where classical TQ is wrong, which is
