@@ -311,11 +311,10 @@ def showcase(sweep: Sweep) -> Showcase:
             ),
         ],
         summary=(
-            "A captured radio that keeps advertising routes and drops the data it "
-            "relays is never routed around. How much it costs depends on where it "
-            "sits: a randomly captured radio is often a leaf that carries little, "
-            "while one chosen for its position carries a large share of the "
-            "field's traffic."
+            "A captured radio that keeps advertising routes but drops the data it "
+            "relays is never routed around. Its cost depends on where it sits: a "
+            "random capture is often a leaf, a chosen one carries much of the "
+            "traffic."
         ),
         method=(
             "Every node runs the real wayfinder router. Each seed draws a whole "
