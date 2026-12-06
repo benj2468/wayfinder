@@ -20,7 +20,7 @@
    "detail": "from power-on, with no operator involvement"
   }
  ],
- "summary": "A captured radio is the hardest case. It holds a valid certificate and the matching key, so to any cryptographic check it is a member. The operator revokes it by pushing one signed record to the HQ gateway, and the mesh carries that record the rest of the way. In the run charted here, all 11 other radios held the revocation 0.25 s after the push, and 0.25 s after it none of them admitted the captured radio or held a route to it; from then on HQ accepted 0 of its packets. The field team's traffic had been relayed through the captured radio. It moved to another path, losing 0 packets in the 10 s after the push. Meanwhile three outsiders streamed at HQ from the 20 s mark: an open router, a node with a flawless certificate from another mesh, and a lapsed member. None of their packets were accepted. A genuinely new member's traffic was accepted 0.30 s after it switched on.",
+ "summary": "Revoke a stolen radio at HQ alone and the mesh carries the order: 0.25 s later no member admits it or routes to it. Outsiders got 0 packets in; a genuine new radio joined in 0.30 s.",
  "charts": [
   {
    "title": "The revocation crossing the mesh",
@@ -830,7 +830,7 @@
    ],
    "markers": [],
    "y_range": null,
-   "caption": "The order travels on routing adverts, and a new revocation resets each receiver to its fastest advert rate, so each hop adds a fraction of a second.",
+   "caption": "The order rides the routing adverts; each hop adds a fraction of a second.",
    "x_log": false,
    "heatmap": null
   },
@@ -1192,7 +1192,7 @@
   "stream_rate_hz": 10.0,
   "seeds": 10
  },
- "method": "Every node runs the real wayfinder router with mesh authentication on: Ed25519 membership certificates, signed routing adverts, pairwise-tagged unicast. Revocation is the production mechanism, a root-signed record re-flooded on the members' own adverts. The simulation never delivers it to anyone but HQ, and the captured radio's firmware discards the order (checked, so the exclusion is the members' doing). Exclusion is the first instant at which no member admits the captured radio and none holds a route to it. Radios: 24 dBm, 700 m range, one shared channel. Sweep: 10 seeds per delivery mode.",
+ "method": "A captured radio holds a valid certificate and its key, so to any cryptographic check it is a member; only a revocation shuts it out. The field team's stream, which it was relaying, lost 0 packets in the 10 s after the push. The three outsiders are an open router, a node with a flawless certificate from another mesh, and a lapsed member. Every node runs the real wayfinder router with mesh authentication on: Ed25519 membership certificates, signed routing adverts, pairwise-tagged unicast. Revocation is the production mechanism, a root-signed record re-flooded on the members' own adverts. The simulation never delivers it to anyone but HQ, and the captured radio's firmware discards the order (checked, so the exclusion is the members' doing). Exclusion is the first instant at which no member admits the captured radio and none holds a route to it. Radios: 24 dBm, 700 m range, one shared channel. Sweep: 10 seeds per delivery mode.",
  "table": [
   [
    "delivery",
@@ -1217,5 +1217,193 @@
   ]
  ],
  "category": "security",
- "scenario": "sim/scenarios/captured_device.py"
+ "scenario": "sim/scenarios/captured_device.py",
+ "setup": {
+  "caption": "n12 is captured; three outsiders and one new member try to reach HQ.",
+  "nodes": [
+   {
+    "name": "hq",
+    "x": 0.0,
+    "y": 0.0,
+    "role": "hq",
+    "label": "HQ"
+   },
+   {
+    "name": "n01",
+    "x": 450.0,
+    "y": 0.0,
+    "role": "node",
+    "label": null
+   },
+   {
+    "name": "n02",
+    "x": 900.0,
+    "y": 0.0,
+    "role": "node",
+    "label": null
+   },
+   {
+    "name": "n03",
+    "x": 1350.0,
+    "y": 0.0,
+    "role": "node",
+    "label": null
+   },
+   {
+    "name": "n10",
+    "x": 0.0,
+    "y": -450.0,
+    "role": "node",
+    "label": null
+   },
+   {
+    "name": "n11",
+    "x": 450.0,
+    "y": -450.0,
+    "role": "node",
+    "label": null
+   },
+   {
+    "name": "n12",
+    "x": 900.0,
+    "y": -450.0,
+    "role": "target",
+    "label": "n12 (captured)"
+   },
+   {
+    "name": "n13",
+    "x": 1350.0,
+    "y": -450.0,
+    "role": "node",
+    "label": null
+   },
+   {
+    "name": "n20",
+    "x": 0.0,
+    "y": -900.0,
+    "role": "node",
+    "label": null
+   },
+   {
+    "name": "n21",
+    "x": 450.0,
+    "y": -900.0,
+    "role": "node",
+    "label": null
+   },
+   {
+    "name": "n22",
+    "x": 900.0,
+    "y": -900.0,
+    "role": "node",
+    "label": null
+   },
+   {
+    "name": "team",
+    "x": 1350.0,
+    "y": -900.0,
+    "role": "team",
+    "label": "team"
+   },
+   {
+    "name": "open-router",
+    "x": 225.0,
+    "y": -225.0,
+    "role": "outsider",
+    "label": "no credentials"
+   },
+   {
+    "name": "foreign-cert",
+    "x": -200.0,
+    "y": -150.0,
+    "role": "outsider",
+    "label": "other mesh"
+   },
+   {
+    "name": "expired-cert",
+    "x": 150.0,
+    "y": 200.0,
+    "role": "outsider",
+    "label": "expired"
+   },
+   {
+    "name": "new-member",
+    "x": -150.0,
+    "y": 150.0,
+    "role": "joiner",
+    "label": "new member"
+   }
+  ],
+  "links": [
+   [
+    "hq",
+    "n01"
+   ],
+   [
+    "hq",
+    "n10"
+   ],
+   [
+    "n01",
+    "n02"
+   ],
+   [
+    "n01",
+    "n11"
+   ],
+   [
+    "n02",
+    "n03"
+   ],
+   [
+    "n02",
+    "n12"
+   ],
+   [
+    "n03",
+    "n13"
+   ],
+   [
+    "n10",
+    "n11"
+   ],
+   [
+    "n10",
+    "n20"
+   ],
+   [
+    "n11",
+    "n12"
+   ],
+   [
+    "n11",
+    "n21"
+   ],
+   [
+    "n12",
+    "n13"
+   ],
+   [
+    "n12",
+    "n22"
+   ],
+   [
+    "n13",
+    "team"
+   ],
+   [
+    "n20",
+    "n21"
+   ],
+   [
+    "n21",
+    "n22"
+   ],
+   [
+    "n22",
+    "team"
+   ]
+  ],
+  "routes": []
+ }
 }

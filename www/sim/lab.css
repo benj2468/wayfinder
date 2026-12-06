@@ -128,15 +128,9 @@
   color: var(--text);
 }
 
-.lab-stat__d {
-  display: block;
-  margin-top: 0.4rem;
-  font-size: 0.82rem;
-  color: var(--faint);
-}
-
 .lab-scn__summary {
-  max-width: 72ch;
+  max-width: 62ch;
+  font-size: clamp(1.02rem, 1.3vw, 1.12rem);
   margin: 0 0 2rem;
 }
 
@@ -246,6 +240,85 @@
   border-radius: 4px;
 }
 
+/* ------------------------------------------------------------ setup map -- */
+
+.lab-setup .lab-link {
+  stroke: var(--grid);
+  stroke-width: 2;
+}
+
+.lab-route {
+  fill: none;
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.lab-route--before {
+  stroke: var(--axis);
+  stroke-dasharray: 2 7;
+}
+
+.lab-route--after {
+  stroke: var(--s1);
+}
+
+.lab-node {
+  fill: var(--chart-surface);
+  stroke: var(--muted);
+  stroke-width: 2;
+}
+
+.lab-node--hq,
+.lab-node--team {
+  fill: var(--text);
+  stroke: var(--text);
+}
+
+.lab-node--target {
+  fill: var(--red);
+  stroke: var(--red);
+}
+
+.lab-node--outsider {
+  stroke: var(--red);
+  stroke-dasharray: 3 3;
+}
+
+.lab-node--joiner {
+  stroke: var(--s2);
+  stroke-width: 3;
+}
+
+.lab-node__x {
+  stroke: var(--paper-2);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.lab-svg .lab-node__label {
+  fill: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.lab-svg .lab-node__label--target {
+  fill: var(--red);
+}
+
+.lab-key--route {
+  height: 4px;
+  width: 18px;
+}
+
+.lab-key--route.lab-route--before {
+  background: var(--axis);
+}
+
+.lab-key--route.lab-route--after {
+  background: var(--s1);
+}
+
 /* ---------------------------------------------------------- details/data -- */
 
 .lab-more {
@@ -306,6 +379,20 @@
 }
 
 .lab-table th {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.lab-details__body.lab-charts {
+  padding-top: 0.25rem;
+}
+
+.lab-quals {
+  margin: 0 0 0.75rem;
+  padding-left: 1.1rem;
+}
+
+.lab-quals b {
   font-weight: 600;
   color: var(--text);
 }

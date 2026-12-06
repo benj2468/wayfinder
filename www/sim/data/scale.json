@@ -20,7 +20,7 @@
    "detail": "25 \u2192 26 frames/s per node"
   }
  ],
- "summary": "Square grids from 25 to 144 radios, every node streaming to HQ and HQ streaming back. Up to 128 nodes the mesh scales as it should: delivery stays at 99% or better both ways, every node has a route to HQ within 3 s of power-on, and each node's control traffic grows in step with the mesh. The default router profile remembers 128 other nodes. Past that, routers evict nodes to make room and hear them again a moment later. The router treats a node it evicted for room as one it already knew, so the re-learning does not reset its advertising rate, and control traffic stays at 25\u201327 frames/s per node across the edge. Delivery instead degrades with how much the tables cannot hold: at 144 nodes 86% reaches HQ and 80% comes back. So the default profile caps how many nodes each router can reach. A larger mesh needs the host profile (4,096 nodes) on every router.",
+ "summary": "Up to 128 nodes, delivery stays at 99% or better both ways. Past the default 128-node routing table it degrades (86% to HQ at 144 nodes); a larger mesh needs the host profile (4,096 nodes).",
  "charts": [
   {
    "title": "Traffic delivered, both directions",
@@ -237,7 +237,7 @@
   "table_capacity": 128,
   "stream_hz": 0.5
  },
- "method": "The real wayfinder router (default capacity profile) on square grids, 450 m apart, one shared 2.4 GHz channel at 24 dBm with a 700 m range. Adverts run on a 1\u201310 s schedule. After 60 s of warm-up, every node streams to HQ and HQ to every node at 0.5 packets/s for 60 s. Reachability is delivered packets; convergence is the first instant every node held a route to HQ, sampled every 0.5 s.",
+ "method": "Past the table's capacity, routers evict nodes and hear them again a moment later. An eviction for room does not reset a router's advertising rate, so control traffic stays at 25\u201327 frames/s per node across the edge. The real wayfinder router (default capacity profile) on square grids, 450 m apart, one shared 2.4 GHz channel at 24 dBm with a 700 m range. Adverts run on a 1\u201310 s schedule. After 60 s of warm-up, every node streams to HQ and HQ to every node at 0.5 packets/s for 60 s. Reachability is delivered packets; convergence is the first instant every node held a route to HQ, sampled every 0.5 s.",
  "table": [
   [
    "nodes",
@@ -322,5 +322,6 @@
   ]
  ],
  "category": "capacity",
- "scenario": "sim/scenarios/scale.py"
+ "scenario": "sim/scenarios/scale.py",
+ "setup": null
 }

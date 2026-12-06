@@ -20,7 +20,7 @@
    "detail": "aircraft, satellites, gateway: routed hop by hop by BATMAN"
   }
  ],
- "summary": "An aircraft flies out along a great circle, 7,648 km from its gateway by the end of the run, while the gateway tries to keep a route to it through a ring of satellites at 1,200 km, on real Keplerian orbits (109-minute period). Users can work a satellite only above 25\u00b0 elevation, and the planet blocks any path that dips below its surface. The gateway has a workable satellite 49% of the time, but the aircraft is often under a different one thousands of kilometres away, so the traffic has to cross the ring between satellites. With six satellites in one plane the mesh keeps a route 34% of the time, as deep as 3 hops. Split the same six across planes and that falls to 23%: the links between neighbouring satellites only close inside a plane, so splitting them breaks exactly the hops the long route depends on.",
+ "summary": "Six satellites in one plane keep a route to the aircraft 34% of the time, up to 3 hops deep. Split across planes, that falls to 23%: the links between satellites only close inside a plane.",
  "charts": [
   {
    "title": "Constellation geometry: sky vs. reach",
@@ -389,7 +389,7 @@
    ],
    "markers": [],
    "y_range": null,
-   "caption": "Two hops is one satellite both ends can see. Three or more and the route is crossing the ring between satellites, which is what the far end of the flight depends on.",
+   "caption": "Two hops is one satellite both ends see; three or more crosses the ring, which the far end of the flight depends on.",
    "x_log": false,
    "heatmap": null
   },
@@ -15110,7 +15110,7 @@
   ],
   "orbits": 5
  },
- "method": "Satellites follow circular Earth orbits rendered into a local east-north-up frame; the aircraft flies a great circle at 10 km and 250 m/s. User links are Ku-band (12 GHz) free-space loss at 66.7 dBm EIRP into a 35 dBi array, masked below 25\u00b0 elevation and by the Earth itself. Inter-satellite links are a high-gain RF stand-in for optical links with an 8,000 km acquisition range. Every node runs the real wayfinder router with 2\u201310 s adverts, sampled every 5 s over five orbits per geometry.",
+ "method": "The aircraft ends 7,648 km from its gateway; the satellites orbit at 1,200 km (109-minute period), usable above 25\u00b0 elevation. The gateway sees a satellite 49% of the time, but the aircraft is usually under another, so traffic must cross the ring. Satellites follow circular Earth orbits rendered into a local east-north-up frame; the aircraft flies a great circle at 10 km and 250 m/s. User links are Ku-band (12 GHz) free-space loss at 66.7 dBm EIRP into a 35 dBi array, masked below 25\u00b0 elevation and by the Earth itself. Inter-satellite links are a high-gain RF stand-in for optical links with an 8,000 km acquisition range. Every node runs the real wayfinder router with 2\u201310 s adverts, sampled every 5 s over five orbits per geometry.",
  "table": [
   [
    "geometry",
@@ -15178,5 +15178,6 @@
   ]
  ],
  "category": "range",
- "scenario": "sim/scenarios/satellite_relay.py"
+ "scenario": "sim/scenarios/satellite_relay.py",
+ "setup": null
 }

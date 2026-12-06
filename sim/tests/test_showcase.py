@@ -130,3 +130,73 @@ def test_the_page_assumptions_are_checked_up_front():
         Showcase(**{**s.__dict__, "slug": "Not A Slug"})
     with pytest.raises(ValueError):
         Showcase(**{**s.__dict__, "category": "marketing"})
+
+
+def test_a_summary_is_a_takeaway_not_an_essay():
+    """The page leads with charts; the prose under the numbers is one or two
+    sentences. A cap in the contract keeps it from growing back."""
+    import pytest
+    from wayfinder_sim.showcase import MAX_SUMMARY_WORDS
+
+    s = _showcase()
+    with pytest.raises(ValueError, match="summary"):
+        Showcase(**{**s.__dict__, "summary": "word " * (MAX_SUMMARY_WORDS + 1)})
+    Showcase(**{**s.__dict__, "summary": "word " * MAX_SUMMARY_WORDS})
+
+
+def test_a_caption_is_one_short_line():
+    import pytest
+    from wayfinder_sim.showcase import MAX_CAPTION_WORDS
+
+    series = [Series(name="a", x=[0.0], y=[1.0])]
+    with pytest.raises(ValueError, match="caption"):
+        Chart(
+            title="t",
+            x_label="x",
+            y_label="y",
+            series=series,
+            caption="word " * (MAX_CAPTION_WORDS + 1),
+        )
+
+
+def test_a_setup_diagram_round_trips(tmp_path):
+    from wayfinder_sim.showcase import Route, Setup, SetupNode
+
+    showcase = _showcase()
+    showcase.setup = Setup(
+        caption="The relay on the path dies.",
+        nodes=[
+            SetupNode("hq", 0.0, 0.0, role="hq", label="HQ"),
+            SetupNode("a", 1.0, 0.0, role="target"),
+            SetupNode("b", 1.0, 1.0),
+            SetupNode("team", 2.0, 0.0, role="team", label="team"),
+        ],
+        links=[("hq", "a"), ("a", "team"), ("hq", "b"), ("b", "team")],
+        routes=[
+            Route("before", ["team", "a", "hq"], style="before"),
+            Route("after", ["team", "b", "hq"], style="after"),
+        ],
+    )
+    data = json.loads(write_showcase(showcase, tmp_path).read_text())
+    assert data["setup"]["nodes"][1] == {
+        "name": "a",
+        "x": 1.0,
+        "y": 0.0,
+        "role": "target",
+        "label": None,
+    }
+    assert data["setup"]["links"][0] == ["hq", "a"]
+    assert data["setup"]["routes"][1]["nodes"] == ["team", "b", "hq"]
+
+
+def test_a_setup_diagram_names_only_its_own_nodes():
+    import pytest
+    from wayfinder_sim.showcase import Route, Setup, SetupNode
+
+    nodes = [SetupNode("a", 0.0, 0.0), SetupNode("b", 1.0, 0.0)]
+    with pytest.raises(ValueError, match="unknown"):
+        Setup(caption="c", nodes=nodes, links=[("a", "zz")])
+    with pytest.raises(ValueError, match="unknown"):
+        Setup(caption="c", nodes=nodes, routes=[Route("r", ["a", "zz"])])
+    with pytest.raises(ValueError, match="twice"):
+        Setup(caption="c", nodes=[*nodes, SetupNode("a", 2.0, 0.0)])

@@ -20,7 +20,7 @@
    "detail": "same readings, no mesh duties; radio only, before battery self-discharge"
   }
  ],
- "summary": "Every node in a wayfinder mesh is a router, so its receiver never sleeps: it has to hear its neighbours' routing adverts to keep its routes. An open LoRa receiver draws about 17 mW whether or not anything arrives, and that dominates everything else. A typical sensor here spends 95% of its energy listening and lasts 21 days on 2x AA lithium. Its transmissions (its readings, plus relayed adverts) barely register, which is why slowing the advert schedule hardly changes battery life (chart 2). The lever that matters is a receiver that can sleep between frames. Chart 4 prices the same measured traffic at lower listening power to show what that would be worth. A sensor that didn't route at all would last 10 years, which is the cost of being part of a mesh.",
+ "summary": "A mesh node's receiver never sleeps \u2014 it must hear its neighbours' adverts \u2014 so a sensor spends 95% of its energy listening and lasts 21 days on 2x AA lithium. One that didn't route would last 10 years.",
  "charts": [
   {
    "title": "Where the energy goes (per hour)",
@@ -210,7 +210,7 @@
    "18650 Li-ion cell": 12240.0
   }
  },
- "method": "The network and channel are the crowded-LoRa scenario's: SF7 at 868 MHz, 1% duty cycle, 6 sensors plus a gateway, one reading per 120 s. Every radio's transmit, receive and idle time is metered from the simulated medium over one hour after warm-up and priced for an SX1262-class radio at 3.3 V (150 mW transmit, 17 mW receive or listening). Batteries: 2x AA lithium \u2248 9 Wh. The listening-power and sleeping-leaf figures re-price measured activity and are upper bounds: wayfinder does not doze its receiver today, and a dozing receiver would miss frames this model does not account for.",
+ "method": "An open LoRa receiver draws about 17 mW whether or not anything arrives. Transmissions barely register, so slowing the advert schedule hardly changes battery life; a receiver that sleeps between frames is the lever that matters. The network and channel are the crowded-LoRa scenario's: SF7 at 868 MHz, 1% duty cycle, 6 sensors plus a gateway, one reading per 120 s. Every radio's transmit, receive and idle time is metered from the simulated medium over one hour after warm-up and priced for an SX1262-class radio at 3.3 V (150 mW transmit, 17 mW receive or listening). Batteries: 2x AA lithium \u2248 9 Wh. The listening-power and sleeping-leaf figures re-price measured activity and are upper bounds: wayfinder does not doze its receiver today, and a dozing receiver would miss frames this model does not account for.",
  "table": [
   [
    "node",
@@ -242,5 +242,6 @@
   ]
  ],
  "category": "planning",
- "scenario": "sim/scenarios/battery_life.py"
+ "scenario": "sim/scenarios/battery_life.py",
+ "setup": null
 }
