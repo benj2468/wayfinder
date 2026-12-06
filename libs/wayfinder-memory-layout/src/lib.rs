@@ -448,7 +448,8 @@ pub const STM32WL55JC: Part = Part {
 pub enum LayoutError {
     /// A region this board needs is not declared.
     Missing(&'static str),
-    /// A region the checker does not know, or a store on a board with none.
+    /// A region the checker does not know, a store on a board with none, or
+    /// an update region on a part whose A/B layout is not supported yet.
     Unexpected(String),
     /// A region is empty.
     Empty(String),
@@ -773,23 +774,35 @@ pub fn store_source(offset: u32) -> String {
 }
 
 /// The linker symbols `embassy-boot`'s `FirmwareUpdaterConfig::from_linkerfile`
-/// reads, as absolute addresses, for a map with an A/B layout; empty for one
-/// without. `build_script` appends them to the `memory.x` it hands the
-/// linker, so the board's file stays a bare `MEMORY` block this crate parses.
-pub fn linker_symbols(map: &MemoryMap) -> String {
+/// reads, for a map with an A/B layout; empty for one without.
+///
+/// They are **offsets into the flash device**, measured from `part`'s flash
+/// origin, not addresses: `from_linkerfile` hands them straight to
+/// `Partition::new(flash, start, end - start)`. The two coincide only on a
+/// part whose flash starts at 0 (the nRF52840); on an STM32 an address would
+/// point the updater past the end of its flash. `build_script` appends them
+/// to the `memory.x` it hands the linker, so the board's file stays a bare
+/// `MEMORY` block this crate parses.
+///
+/// Call this only on a map [`check`] accepted against `part`: that is what
+/// guarantees both regions lie inside `part.flash`, so the subtraction cannot
+/// underflow.
+pub fn linker_symbols(map: &MemoryMap, part: &Part) -> String {
     let (Some(state), Some(dfu)) = (map.get(BOOTLOADER_STATE), map.get(DFU)) else {
         return String::new();
     };
+    let base = part.flash.origin;
     format!(
-        "\n/* embassy-boot's FirmwareUpdater, derived by build.rs from the regions above. */\n\
+        "\n/* embassy-boot's FirmwareUpdater, derived by build.rs from the regions above:\n   \
+         offsets into the flash device, not addresses. */\n\
          __bootloader_state_start = {:#010x};\n\
          __bootloader_state_end = {:#010x};\n\
          __bootloader_dfu_start = {:#010x};\n\
          __bootloader_dfu_end = {:#010x};\n",
-        state.origin,
-        state.end(),
-        dfu.origin,
-        dfu.end(),
+        state.origin - base,
+        state.end() - base,
+        dfu.origin - base,
+        dfu.end() - base,
     )
 }
 
@@ -829,7 +842,7 @@ pub fn build_script(part: &Part) {
     let store = check(&map, part)
         .unwrap_or_else(|e| panic!("{}: unsafe flash layout: {e}", path.display()));
 
-    write("memory.x", &(src.clone() + &linker_symbols(&map)));
+    write("memory.x", &(src.clone() + &linker_symbols(&map, part)));
     if let Some(offset) = store {
         write("durable_store.rs", &store_source(offset));
     }
