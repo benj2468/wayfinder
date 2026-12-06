@@ -1,8 +1,7 @@
 # Design: a simulation sandbox in the browser
 
-**Status:** Proposed. Approved direction from Ben (run your own simulation on
-wayfndr.dev); §9 lists the decisions left to him before implementation starts.
-No code ships with this doc.
+**Status:** Accepted (approved on #238). §9 records the decisions. No code
+ships with this doc; phase 1 is next.
 
 **Scope:** a new `libs/wayfinder-sandbox` crate (a simulation engine around
 `wayfinder-tick-driver`), its wasm build, a page at `/sim/sandbox/`, a scenario
@@ -355,14 +354,15 @@ the engine.
 
 ## 9. Open decisions
 
-For Ben, before phase 3:
+Decided on approval:
 
-1. **Loading the wasm:** `connect-src 'self'` + streaming compile
-   (recommended), or keep `connect-src 'none'` and embed base64 (+33% size)?
-2. **Where it lives:** `/sim/sandbox/` as its own page (recommended: the lab
-   stays a fast read), or a section at the top of `/sim/`?
-3. **Nav placement:** a "Try it" button in the lab hero and the landing
-   page's nav, or the lab only at first?
+1. **Loading the wasm:** `connect-src 'self'` + streaming compile, not a
+   base64 embed.
+2. **Where it lives:** `/sim/sandbox/`, its own page, so the lab stays a fast
+   read.
+3. **Nav placement:** a "Try it" button in the lab hero first. The landing
+   page's nav gets a link once phase 4 (the editor) ships, so the first thing
+   a visitor from the front page meets is a sandbox they can design in.
 
 For the implementing session:
 
