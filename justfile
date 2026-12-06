@@ -385,7 +385,7 @@ sim-export:
     uv sync --group sim --reinstall-package wayfinder-py
     scratch="$(mktemp -d)"
     trap 'rm -rf "$scratch"' EXIT
-    for s in failover captured_device mountain_relay satellite_relay coverage_per_relay crowded_lora battery_life jammer_map scale; do
+    for s in failover captured_device mountain_relay satellite_relay coverage_per_relay crowded_lora battery_life jammer_map compromised_sweep scale; do
         uv run --group sim python "sim/scenarios/$s.py" --export "$scratch"
     done
     scripts/sim-inputs-hash.py > "$scratch/inputs.sha256"

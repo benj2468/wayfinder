@@ -31,6 +31,7 @@
     "failover",
     "captured-device",
     "jammer-map",
+    "compromised-sweep",
     "mountain-relay",
     "satellite-relay",
     "coverage-per-relay",
