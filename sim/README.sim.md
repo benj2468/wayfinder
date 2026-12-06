@@ -84,7 +84,11 @@ connect, optionally without some), and `build_simulation(keepalive_ms=...)`
 gives every radio a keep-alive heartbeat. `sim/scenarios/reroute_sweep.py`
 uses all three to kill the relay a flow is crossing on each of 40 fields and
 time the reroute, comparing keep-alive settings on the fields measured under
-every one.
+every one. `sim/scenarios/jammer_sweep.py` streams every radio of 20 static
+fields to one gateway and tries a jammer beside the gateway, beside the
+busiest relay (`relay_load`), at stand-off distances from the gateway and on
+a grid, to find the worst placement and how far from the gateway it still
+works.
 Terrain and a contended medium are not drawn yet.
 
 ### Terrain
