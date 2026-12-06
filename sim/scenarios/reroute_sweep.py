@@ -98,7 +98,7 @@ import dataclasses
 import itertools
 import math
 import statistics
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from pathlib import Path
 from typing import Protocol
 
@@ -168,6 +168,7 @@ LOSS_CAUSES: tuple[str, ...] = (
     "faded_link",
     "dropped_at_relay",
     "not_sent",
+    "to_dead_relay",
 )
 """Why a packet sent before the failure was lost (`loss_causes`):
 
@@ -177,7 +178,10 @@ LOSS_CAUSES: tuple[str, ...] = (
 - `faded_link`: lost on the air over a link at `STRONG_LINK_DELIVERY` or
   better: the per-frame fading the channel draws.
 - `dropped_at_relay`: a relay received it and never sent it on.
-- `not_sent`: it never left its source."""
+- `not_sent`: it never left its source.
+- `to_dead_relay`: lost on the air in a frame addressed to the relay the
+  sweep powered off, after it died: the route went (or went back) to a
+  radio that is no longer there."""
 STRONG_LINK_DELIVERY = 0.95
 """The noiseless delivery from which a link counts as strong. Fading still
 loses frames on one: with the sweep's 1/dB waterfall and up to 4 dB of
@@ -185,19 +189,30 @@ jitter, a link at 0.96 noiseless delivers about 0.8 of its frames."""
 
 
 class LinkMap(Protocol):
-    """What `loss_causes` reads of a field: its noiseless link map."""
+    """What `loss_causes` and `best_detour` read of a field: its radios and
+    its noiseless link map."""
+
+    @property
+    def names(self) -> Sequence[str]: ...
 
     def delivery_at(self, a: str, b: str, t_s: float) -> float: ...
 
 
 def loss_causes(
-    flow: Flow, field: LinkMap, start_s: float, end_s: float
+    flow: Flow,
+    field: LinkMap,
+    start_s: float,
+    end_s: float,
+    *,
+    dead: Collection[str] = (),
 ) -> dict[str, int]:
     """How many packets `flow` sent in `[start_s, end_s]` and lost went to
-    each of `LOSS_CAUSES`, every cause a key. A loss on the air is charged by
-    the noiseless delivery of the link it was lost on at that moment; a frame
-    addressed to no radio of the field counts as marginal, since no link on
-    the map could carry it."""
+    each of `LOSS_CAUSES`, every cause a key. A loss on the air in a frame
+    addressed to a radio in `dead` is `to_dead_relay`; `dead` must name only
+    radios that were off for the whole window. Any other loss on the air is
+    charged by the noiseless delivery of the link it was lost on at that
+    moment; a frame addressed to no radio of the field counts as marginal,
+    since no link on the map could carry it."""
     counts = dict.fromkeys(LOSS_CAUSES, 0)
     for seq, sent_s in flow.sent:
         if sent_s < start_s or sent_s > end_s:
@@ -208,6 +223,9 @@ def loss_causes(
         if fate == "lost_on_air":
             hop = flow.last_hop(seq)
             assert hop is not None
+            if hop.to in dead:
+                counts["to_dead_relay"] += 1
+                continue
             delivery = (
                 0.0
                 if hop.to is None
@@ -216,6 +234,38 @@ def loss_causes(
             fate = "faded_link" if delivery >= STRONG_LINK_DELIVERY else "marginal_link"
         counts[fate] += 1
     return counts
+
+
+def best_detour(
+    field: LinkMap,
+    src: str,
+    dst: str,
+    t_s: float,
+    *,
+    without: Collection[str] = (),
+) -> float:
+    """The weakest link, as noiseless delivery, of the best path from `src`
+    to `dst` at `t_s` through any radios but `without`: the widest path,
+    found by a max-min Dijkstra over every pair of radios. `0.0` when there
+    is no path at all. What a reroute could have got if routing chose the
+    strongest detour the field offered."""
+    names = [n for n in field.names if n not in without]
+    best = {src: 1.0}
+    done: set[str] = set()
+    while True:
+        open_ = [(b, n) for n, b in best.items() if n not in done]
+        if not open_:
+            return 0.0
+        width, u = max(open_)
+        if u == dst:
+            return width
+        done.add(u)
+        for v in names:
+            if v in done or v == u:
+                continue
+            w = min(width, field.delivery_at(u, v, t_s))
+            if w > best.get(v, 0.0):
+                best[v] = w
 
 
 @dataclasses.dataclass(frozen=True)
@@ -258,6 +308,13 @@ class Failure:
     lost_before: dict[str, int]
     """The packets lost over the `HEALTH_WINDOW_S` before the failure, by
     `LOSS_CAUSES`."""
+    lost_after: dict[str, int]
+    """The packets lost from the end of the restoration window to `END_S`,
+    by `LOSS_CAUSES`: why a reroute did or did not hold. All zero unless the
+    outcome is `rerouted`."""
+    detour_bottleneck: float | None
+    """The weakest link of the best noiseless detour around `victim` at
+    `FAIL_AT_S` (`best_detour`), or `None` when nothing was killed."""
 
 
 def classify(
@@ -338,10 +395,16 @@ def run_failure(
     )
     outcome = classify(path, alternative, delivered_before or 0.0, restored_s)
     held_after = None
-    if outcome == "rerouted" and restored_s is not None:
-        held_after = (
-            flow.delivery_ratio(FAIL_AT_S + restored_s + RESTORE_WINDOW_S, END_S) or 0.0
-        )
+    lost_after = dict.fromkeys(LOSS_CAUSES, 0)
+    if outcome == "rerouted" and restored_s is not None and victim is not None:
+        held_from = FAIL_AT_S + restored_s + RESTORE_WINDOW_S
+        held_after = flow.delivery_ratio(held_from, END_S) or 0.0
+        lost_after = loss_causes(flow, draw, held_from, END_S, dead={victim})
+    detour = (
+        None
+        if victim is None
+        else best_detour(draw, pick.src, pick.dst, FAIL_AT_S, without={victim})
+    )
     return Failure(
         seed=draw.seed,
         keepalive_ms=keepalive_ms,
@@ -356,6 +419,8 @@ def run_failure(
         held_after=held_after,
         overhead_fps=overhead_fps,
         lost_before=lost_before,
+        lost_after=lost_after,
+        detour_bottleneck=detour,
     )
 
 
@@ -394,6 +459,33 @@ class Setting:
         return {
             c: sum(f.lost_before.get(c, 0) for f in self.failures) for c in LOSS_CAUSES
         }
+
+    @property
+    def lost_after(self) -> dict[str, int]:
+        """Packets lost after each reroute's restoration window, across every
+        field, by `LOSS_CAUSES`."""
+        return {
+            c: sum(f.lost_after.get(c, 0) for f in self.failures) for c in LOSS_CAUSES
+        }
+
+    @property
+    def unheld(self) -> int:
+        """Reroutes whose delivery afterwards fell under `HEALTHY_DELIVERY`."""
+        return self.counts["rerouted"] - self.held
+
+    @property
+    def unheld_without_strong_detour(self) -> int:
+        """Reroutes that did not hold on a field whose best detour around the
+        victim has a link under `STRONG_LINK_DELIVERY`: the field, not the
+        route choice, set how well they could hold."""
+        return sum(
+            f.outcome == "rerouted"
+            and f.held_after is not None
+            and f.held_after < HEALTHY_DELIVERY
+            and f.detour_bottleneck is not None
+            and f.detour_bottleneck < STRONG_LINK_DELIVERY
+            for f in self.failures
+        )
 
     @property
     def restored_s(self) -> list[float]:
@@ -515,6 +607,20 @@ def _causes(lost: dict[str, int]) -> str:
     )
 
 
+def _after_causes(lost: dict[str, int]) -> str:
+    """Where packets lost after the reroutes went, as shares of them."""
+    total = sum(lost.values())
+    if not total:
+        return "no packets were lost after the reroutes"
+    share = {c: round(100 * n / total) for c, n in lost.items()}
+    return (
+        f"of {total} packets lost after the reroutes, {share['marginal_link']}% on "
+        f"marginal links, {share['faded_link']}% to fading on strong links, "
+        f"{share['to_dead_relay']}% to the dead relay, {share['looped']}% in "
+        "routing loops"
+    )
+
+
 def _find(settings: Sequence[Setting], keepalive_ms: int | None) -> Setting:
     """The setting for `keepalive_ms`, or an empty one if it was not run."""
     return next(
@@ -560,6 +666,20 @@ def print_summary(failures: Sequence[Failure], skipped: Sequence[int]) -> None:
         lost = st.lost_before
         print(
             f"  {_label(st.keepalive_ms):<22} "
+            + "  ".join(f"{lost[c]:>{len(c)}}" for c in LOSS_CAUSES)
+        )
+    print(
+        "  packets lost after each reroute's clean 2 s, every field; 'no strong"
+        f" detour' = did not hold, best detour under {STRONG_LINK_DELIVERY}"
+    )
+    print(
+        "  detection              not held  no strong detour  " + "  ".join(LOSS_CAUSES)
+    )
+    for st in settings:
+        lost = st.lost_after
+        print(
+            f"  {_label(st.keepalive_ms):<22} {st.unheld:>8}"
+            f" {st.unheld_without_strong_detour:>17}  "
             + "  ".join(f"{lost[c]:>{len(c)}}" for c in LOSS_CAUSES)
         )
 
@@ -629,6 +749,7 @@ def showcase(failures: Sequence[Failure], *, seeds: int) -> Showcase:
             "field in a two-radio routing loop. On the fields traced in detail, a path heard only "
             "now and then kept its last route quality and won over the live one (issue #166). "
             f"Under adverts alone, {_causes(every.lost_before)}. "
+            f"After the reroutes, {_after_causes(every.lost_after)}. "
             "Each radio runs the real wayfinder router inside a discrete-event simulation, on one "
             "uncontended shared channel with free-space path loss and per-frame fading. Fields "
             "come from wayfinder_sim.randomise with a weaker radio (14 to 18 dBm) over a wider "

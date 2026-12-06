@@ -312,6 +312,7 @@ def test_each_lost_packet_is_charged_to_one_cause():
         "faded_link": 1,
         "dropped_at_relay": 1,
         "not_sent": 1,
+        "to_dead_relay": 0,
     }
     assert tuple(loss_causes(flow, field, 0.0, 0.5)) == LOSS_CAUSES
     assert sum(loss_causes(flow, field, 0.0, 0.5).values()) == 0
