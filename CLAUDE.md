@@ -133,7 +133,8 @@ invocation from its own directory:
   members: as a bare path dependency its `[lints.clippy]` was never evaluated.
   So `just clippy-nrf52840` lints it, and `build-embedded` covers it through
   both boards that consume it.
-- `libs/*/fuzz` (`wayfinder`, `batman`, `wayfinder-auth`, `ieee802154`) —
+- `libs/*/fuzz` (`wayfinder`, `batman`, `wayfinder-auth`, `ieee802154`,
+  `lora-link`, `blue`) —
   `cargo-fuzz` targets, not unit tests; run explicitly with `cargo fuzz run`,
   not part of any `nextest` invocation.
 
