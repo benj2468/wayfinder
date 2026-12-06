@@ -84,15 +84,23 @@ after their first clean 2 s. Each rerouted failure also charges the packets
 lost from the end of that window to `END_S` (`Failure.lost_after`), with one
 more cause, frames still sent to the dead relay, and records the best
 noiseless detour around the victim at `FAIL_AT_S` (`best_detour`). Over
-seeds 0-39, every field: with adverts alone, 12 of 18 reroutes did not hold,
-and of the 707 packets they lost after the window, 545 went on marginal
-links, 104 to fading on strong links, 52 to the dead relay and 6 in loops.
-Only one of those 12 fields lacked a detour whose every link is 0.95 or
-better. Keep-alives take the dead-relay share to zero (a silent neighbour's
-TQ is zeroed, #166) but not the rest: 9, 7 and 11 reroutes still did not
-hold at 1000, 500 and 250 ms, with 513, 342 and 515 packets lost on marginal
-links. So a reroute that does not hold is, on these fields, the route
-settling onto a marginal link while a strong detour exists. That points at
+seeds 0-39, every field, with adverts alone 12 of 18 reroutes did not hold.
+Those 12 lost 655 packets after the window: 538 on marginal links, 59 to
+fading on strong links, 52 to the dead relay and 6 in loops (the 6 that
+held lost 52). One by one: 9 of the 12 lost most of theirs on marginal
+links while a detour with every link at 0.95 or better existed; 2 (seeds 3
+and 29) lost theirs to the dead relay and fading, with no marginal link,
+which is the route going back to a silent neighbour (#166); and 1 (seed 16,
+detour 0.925) had no strong detour. Keep-alives take the dead-relay share
+to zero (a silent neighbour's TQ is zeroed) but not the rest. At 1000 and
+500 ms, 9 and 7 reroutes did not hold, losing 526 and 326 packets, 92% and
+93% of them on marginal links; per reroute, 8 of 9 and 6 of 7 were
+marginal-dominated with a strong detour, the other being seed 16 again. At
+250 ms, 11 did not hold, losing 541 packets, 84% on marginal links; 7 were
+marginal-dominated with a strong detour, 2 had none (seeds 14 and 16), and
+2 lost about as many to fading as to marginal links (seeds 3 and 36). So
+most reroutes that do not hold, 30 of the 39 across the four settings,
+settle onto a marginal link while a strong detour exists. That points at
 path selection in the routing core, not at the field or at detection speed;
 it fits #227 (a path's rank ignores the OGMs it misses, so a lossy link
 outranks a clean one), but these fields have not been traced through the
@@ -480,11 +488,18 @@ class Setting:
 
     @property
     def lost_after(self) -> dict[str, int]:
-        """Packets lost after each reroute's restoration window, across every
-        field, by `LOSS_CAUSES`."""
-        return {
-            c: sum(f.lost_after.get(c, 0) for f in self.failures) for c in LOSS_CAUSES
-        }
+        """Packets lost after the restoration window of each reroute that did
+        not hold (`unheld`), across every field, by `LOSS_CAUSES`. A held
+        reroute's few losses are left out: they are not why reroutes fail to
+        hold."""
+        unheld = [
+            f
+            for f in self.failures
+            if f.outcome == "rerouted"
+            and f.held_after is not None
+            and f.held_after < HEALTHY_DELIVERY
+        ]
+        return {c: sum(f.lost_after.get(c, 0) for f in unheld) for c in LOSS_CAUSES}
 
     @property
     def unheld(self) -> int:
@@ -626,13 +641,14 @@ def _causes(lost: dict[str, int]) -> str:
 
 
 def _after_causes(lost: dict[str, int]) -> str:
-    """Where packets lost after the reroutes went, as shares of them."""
+    """Where packets lost after the reroutes that did not hold went, as
+    shares of them."""
     total = sum(lost.values())
     if not total:
-        return "no packets were lost after the reroutes"
+        return "no packets were lost after the reroutes that did not hold"
     share = {c: round(100 * n / total) for c, n in lost.items()}
     return (
-        f"of {total} packets lost after the reroutes, {share['marginal_link']}% on "
+        f"of {total} packets lost afterwards, {share['marginal_link']}% on "
         f"marginal links, {share['faded_link']}% to fading on strong links, "
         f"{share['to_dead_relay']}% to the dead relay, {share['looped']}% in "
         "routing loops"
@@ -687,8 +703,8 @@ def print_summary(failures: Sequence[Failure], skipped: Sequence[int]) -> None:
             + "  ".join(f"{lost[c]:>{len(c)}}" for c in LOSS_CAUSES)
         )
     print(
-        "  packets lost after each reroute's clean 2 s, every field; 'no strong"
-        f" detour' = did not hold, best detour under {STRONG_LINK_DELIVERY}"
+        "  packets lost after the clean 2 s of each reroute that did not hold,"
+        f" every field; 'no strong detour' = best detour under {STRONG_LINK_DELIVERY}"
     )
     print(
         "  detection              not held  no strong detour  " + "  ".join(LOSS_CAUSES)
@@ -767,7 +783,7 @@ def showcase(failures: Sequence[Failure], *, seeds: int) -> Showcase:
             "field in a two-radio routing loop. On the fields traced in detail, a path heard only "
             "now and then kept its last route quality and won over the live one (issue #166). "
             f"Under adverts alone, {_causes(every.lost_before)}. "
-            f"After the reroutes, {_after_causes(every.lost_after)}. "
+            f"Where a reroute did not hold, {_after_causes(every.lost_after)}. "
             "Each radio runs the real wayfinder router inside a discrete-event simulation, on one "
             "uncontended shared channel with free-space path loss and per-frame fading. Fields "
             "come from wayfinder_sim.randomise with a weaker radio (14 to 18 dBm) over a wider "
