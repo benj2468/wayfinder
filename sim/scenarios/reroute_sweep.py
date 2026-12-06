@@ -78,7 +78,25 @@ probe run's picked path. On the two fields traced through the originator
 table (seed 0's marginal link, seed 1's loop), the cause was a path heard
 only now and then keeping its last TQ and beating the live path (#166). The
 other fields' marginal-link losses have not been traced to that one by one.
-Why many reroutes do not hold is still open (#223).
+
+Many reroutes do not hold either: about half of them deliver under 90%
+after their first clean 2 s. Each rerouted failure also charges the packets
+lost from the end of that window to `END_S` (`Failure.lost_after`), with one
+more cause, frames still sent to the dead relay, and records the best
+noiseless detour around the victim at `FAIL_AT_S` (`best_detour`). Over
+seeds 0-39, every field: with adverts alone, 12 of 18 reroutes did not hold,
+and of the 707 packets they lost after the window, 545 went on marginal
+links, 104 to fading on strong links, 52 to the dead relay and 6 in loops.
+Only one of those 12 fields lacked a detour whose every link is 0.95 or
+better. Keep-alives take the dead-relay share to zero (a silent neighbour's
+TQ is zeroed, #166) but not the rest: 9, 7 and 11 reroutes still did not
+hold at 1000, 500 and 250 ms, with 513, 342 and 515 packets lost on marginal
+links. So a reroute that does not hold is, on these fields, the route
+settling onto a marginal link while a strong detour exists. That points at
+path selection in the routing core, not at the field or at detection speed;
+it fits #227 (a path's rank ignores the OGMs it misses, so a lossy link
+outranks a clean one), but these fields have not been traced through the
+originator table to confirm it.
 
 The keep-alive headline is `HEADLINE_KEEPALIVE_MS`, named before the sweep
 ran, never the setting that happened to win: on a dozen paired fields the
