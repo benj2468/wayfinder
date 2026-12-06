@@ -818,4 +818,130 @@ mod tests {
             assert_eq!(body1, &frame[budget..frame_len]);
         }
     }
+
+    /// Design 27 §10's gate on extended advertising: how many fragments each frame an
+    /// authenticated mesh sends takes on this carrier, in plaintext and under
+    /// the link-layer SecTAG at version 0 (+27 B) and version 1 (+19 B).
+    /// `None` is a frame over the reassembly cap, which the link refuses.
+    ///
+    /// The lengths are measured, not estimated, and include the 14 B link
+    /// header. `wayfinder-test`'s
+    /// `authenticated_frame_lengths_on_the_wire_are_pinned` and
+    /// `renewal_frame_lengths_on_the_wire_are_pinned`, and `wayfinder`'s
+    /// `a_signed_keepalive_is_88_bytes_on_the_air`, pin them; the key-exchange
+    /// messages are design 27 §4.3's sizes, sent in the clear with no ICV, so
+    /// they have one column. Design 27 §10.2 reads its verdict off this table.
+    #[test]
+    fn linksec_overhead_fragment_counts_extended() {
+        const V0: usize = 27;
+        const V1: usize = 19;
+        let extended = |len| fragment_count(len, BleAdvFormat::Extended);
+        let fits = |len: usize| (len <= MAX_REASSEMBLED_LEN).then(|| extended(len).unwrap());
+        let secured: [(&str, usize, [Option<usize>; 3]); 11] = [
+            (
+                "lazy-auth OGM, originated",
+                112,
+                [Some(1), Some(1), Some(1)],
+            ),
+            ("lazy-auth OGM, forwarded", 122, [Some(1), Some(1), Some(1)]),
+            ("full-cert OGM, originated", 260, [Some(2), None, None]),
+            ("full-cert OGM, forwarded", 270, [Some(2), None, None]),
+            ("keep-alive", 88, [Some(1), Some(1), Some(1)]),
+            ("CertReq", 243, [Some(2), Some(2), Some(2)]),
+            ("CertReply", 179, [Some(1), Some(1), Some(1)]),
+            (
+                "bridged frame, 100 B host payload",
+                161,
+                [Some(1), Some(1), Some(1)],
+            ),
+            (
+                "next-hop challenge or response",
+                56,
+                [Some(1), Some(1), Some(1)],
+            ),
+            ("RenewReq", 283, [None, None, None]),
+            ("RenewReply", 203, [Some(1), Some(1), Some(1)]),
+        ];
+        for (frame, len, want) in secured {
+            assert_eq!(
+                [fits(len), fits(len + V0), fits(len + V1)],
+                want,
+                "extended: {frame}"
+            );
+        }
+        let control: [(&str, usize, Option<usize>); 6] = [
+            ("KeyReq", 46, Some(1)),
+            ("KeyReq with cert", 194, Some(1)),
+            ("KeyResp", 114, Some(1)),
+            ("KeyResp with cert", 262, Some(2)),
+            ("KeyResp with want", 130, Some(1)),
+            ("KeyResp with want and cert", 278, None),
+        ];
+        for (frame, len, want) in control {
+            assert_eq!(fits(len), want, "extended: {frame}");
+        }
+    }
+
+    /// Design 27 §10's gate on legacy advertising: how many fragments each frame an
+    /// authenticated mesh sends takes on this carrier, in plaintext and under
+    /// the link-layer SecTAG at version 0 (+27 B) and version 1 (+19 B).
+    /// `None` is a frame over the reassembly cap, which the link refuses.
+    ///
+    /// The lengths are measured, not estimated, and include the 14 B link
+    /// header. `wayfinder-test`'s
+    /// `authenticated_frame_lengths_on_the_wire_are_pinned` and
+    /// `renewal_frame_lengths_on_the_wire_are_pinned`, and `wayfinder`'s
+    /// `a_signed_keepalive_is_88_bytes_on_the_air`, pin them; the key-exchange
+    /// messages are design 27 §4.3's sizes, sent in the clear with no ICV, so
+    /// they have one column. Design 27 §10.2 reads its verdict off this table.
+    #[test]
+    fn linksec_overhead_fragment_counts_legacy() {
+        const V0: usize = 27;
+        const V1: usize = 19;
+        let legacy = |len| fragment_count(len, BleAdvFormat::Legacy);
+        let fits = |len: usize| (len <= MAX_REASSEMBLED_LEN).then(|| legacy(len).unwrap());
+        let secured: [(&str, usize, [Option<usize>; 3]); 11] = [
+            (
+                "lazy-auth OGM, originated",
+                112,
+                [Some(7), Some(8), Some(8)],
+            ),
+            ("lazy-auth OGM, forwarded", 122, [Some(7), Some(9), Some(8)]),
+            ("full-cert OGM, originated", 260, [Some(15), None, None]),
+            ("full-cert OGM, forwarded", 270, [Some(15), None, None]),
+            ("keep-alive", 88, [Some(5), Some(7), Some(6)]),
+            ("CertReq", 243, [Some(14), Some(15), Some(15)]),
+            ("CertReply", 179, [Some(10), Some(12), Some(11)]),
+            (
+                "bridged frame, 100 B host payload",
+                161,
+                [Some(9), Some(11), Some(10)],
+            ),
+            (
+                "next-hop challenge or response",
+                56,
+                [Some(4), Some(5), Some(5)],
+            ),
+            ("RenewReq", 283, [None, None, None]),
+            ("RenewReply", 203, [Some(12), Some(13), Some(13)]),
+        ];
+        for (frame, len, want) in secured {
+            assert_eq!(
+                [fits(len), fits(len + V0), fits(len + V1)],
+                want,
+                "legacy: {frame}"
+            );
+        }
+        let control: [(&str, usize, Option<usize>); 6] = [
+            ("KeyReq", 46, Some(3)),
+            ("KeyReq with cert", 194, Some(11)),
+            ("KeyResp", 114, Some(7)),
+            ("KeyResp with cert", 262, Some(15)),
+            ("KeyResp with want", 130, Some(8)),
+            ("KeyResp with want and cert", 278, None),
+        ];
+        for (frame, len, want) in control {
+            assert_eq!(fits(len), want, "legacy: {frame}");
+        }
+    }
 }
