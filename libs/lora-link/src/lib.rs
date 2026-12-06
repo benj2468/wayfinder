@@ -577,8 +577,9 @@ mod tests {
     ///
     /// The lengths are measured, not estimated, and include the 14 B link
     /// header. `wayfinder-test`'s
-    /// `authenticated_frame_lengths_on_the_wire_are_pinned` and `wayfinder`'s
-    /// `a_signed_keepalive_is_88_bytes_on_the_air` pin them; the key-exchange
+    /// `authenticated_frame_lengths_on_the_wire_are_pinned` and
+    /// `renewal_frame_lengths_on_the_wire_are_pinned`, and `wayfinder`'s
+    /// `a_signed_keepalive_is_88_bytes_on_the_air`, pin them; the key-exchange
     /// messages are design 27 §4.3's sizes, sent in the clear with no ICV, so
     /// they have one column. Design 27 §10.2 reads its verdict off this table.
     #[test]
@@ -586,7 +587,7 @@ mod tests {
         const V0: usize = 27;
         const V1: usize = 19;
         let fits = |len: usize| (len <= MAX_REASSEMBLED_LEN).then(|| fragment_count(len).unwrap());
-        let secured: [(&str, usize, [Option<usize>; 3]); 9] = [
+        let secured: [(&str, usize, [Option<usize>; 3]); 11] = [
             (
                 "lazy-auth OGM, originated",
                 112,
@@ -612,6 +613,8 @@ mod tests {
                 56,
                 [Some(1), Some(1), Some(1)],
             ),
+            ("RenewReq", 283, [Some(2), Some(2), Some(2)]),
+            ("RenewReply", 203, [Some(1), Some(1), Some(1)]),
         ];
         for (frame, len, want) in secured {
             assert_eq!([fits(len), fits(len + V0), fits(len + V1)], want, "{frame}");

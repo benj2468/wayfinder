@@ -4667,3 +4667,64 @@ fn authenticated_frame_lengths_on_the_wire_are_pinned() {
         assert_eq!(*seen.lock().unwrap(), expected, "lazy = {lazy}");
     }
 }
+
+/// The on-air length of a mesh renewal's two frames (design 24), pinned for
+/// the same reason as [`authenticated_frame_lengths_on_the_wire_are_pinned`]:
+/// design 27 §10.2 decides fragment counts from them, and the radio crates'
+/// `linksec_overhead_*` tests copy the figures.
+///
+/// A `RenewReq` carries the requester's certificate and a signature behind a
+/// unicast-shaped header, the same shape as a `CertReq`, so on BLE it sits at
+/// the same edge. Both frames are directed and carry the pairwise trailer.
+/// Lengths include the 14 B link header.
+#[test]
+fn renewal_frame_lengths_on_the_wire_are_pinned() {
+    use std::collections::BTreeSet;
+    use std::sync::Mutex;
+
+    setup();
+    let mut harness = simple_pair();
+    let renew_req = BatmanPacketType::RenewReq.as_u8();
+    let renew_reply = BatmanPacketType::RenewReply.as_u8();
+    let seen: Arc<Mutex<BTreeSet<(u8, usize)>>> = Arc::default();
+    let switch = harness.switches.get_mut("switch1").unwrap();
+    for port in switch.port_ids() {
+        let seen = seen.clone();
+        switch
+            .add_tap(
+                port,
+                TapConfig::new(move |meta| {
+                    let data = meta.data;
+                    if meta.direction == Direction::ToSwitch
+                        && data.len() > 14
+                        && data[12..14] == DEFAULT_BATMAN_ETHER_TYPE.to_be_bytes()
+                        && (data[14] == renew_req || data[14] == renew_reply)
+                    {
+                        seen.lock().unwrap().insert((data[14], data.len()));
+                    }
+                    true
+                }),
+            )
+            .unwrap();
+    }
+
+    let (mut ca, _, asked) = renewing_pair(&mut harness);
+    ca.set_now_unix(NOW + asked.as_secs());
+    harness
+        .get_machine_mut("machine2")
+        .serve_mesh_renewals(asked, &mut ca);
+    harness.settle();
+    assert_eq!(
+        harness
+            .get_machine("machine1")
+            .router()
+            .renewal_replies_accepted(),
+        1,
+        "the renewal completed, so both frames crossed the switch"
+    );
+
+    assert_eq!(
+        *seen.lock().unwrap(),
+        BTreeSet::from([(renew_req, 283), (renew_reply, 203)])
+    );
+}
