@@ -35,8 +35,28 @@ pub use types::PyLinkMetrics;
 pub use types::PyMac;
 
 /// `wayfinder_py` module init.
+/// PROTOTYPE (design 43): (full-table sightings, stale victim, better newcomer).
+#[pyfunction]
+fn proto43_counts() -> (u32, u32, u32) {
+    use std::sync::atomic::Ordering::Relaxed;
+    use wayfinder::batman::*;
+    (
+        PROTO_SLOT_REFUSED.load(Relaxed),
+        PROTO_SLOT_STALE.load(Relaxed),
+        PROTO_SLOT_BETTER.load(Relaxed),
+    )
+}
+
 #[pymodule]
 fn wayfinder_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    // PROTOTYPE (design 43, not for merge): the path-slot admission mode.
+    if let Some(mode) = std::env::var("PROTO43")
+        .ok()
+        .and_then(|v| v.parse::<u8>().ok())
+    {
+        wayfinder::batman::PROTO_SLOT_MODE.store(mode, std::sync::atomic::Ordering::Relaxed);
+    }
+    m.add_function(wrap_pyfunction!(proto43_counts, m)?)?;
     m.add_class::<PyMac>()?;
     m.add_class::<PyLinkFeatures>()?;
     m.add_class::<PyLinkMetrics>()?;

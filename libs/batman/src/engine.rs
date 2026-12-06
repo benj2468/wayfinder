@@ -1579,6 +1579,32 @@ impl<
         // (`is_new_orig` false) or the block above just inserted it (eviction,
         // if any, only ever removes a *different* key since `orig_ident` was
         // absent at that point).
+        // PROTOTYPE (design 43, not for merge): rank each held path as a
+        // displacement victim before the record is borrowed mutably.
+        // Key: (not stale, eligible, effective TQ); the selected path is
+        // never a victim.
+        let slot_victim: Option<(Mac, bool, u8)> = {
+            let seed_ms = self.seed_interval_ms();
+            let now_m = Millis::from_duration(now);
+            self.originator_table.get(&orig_ident).and_then(|r| {
+                if r.paths.len() < 4 || r.paths.iter().any(|p| p.neighbor_ident == frame.src) {
+                    return None;
+                }
+                r.paths
+                    .iter()
+                    .filter(|p| r.best_next_hop != Some(p.neighbor_ident))
+                    .map(|p| {
+                        let stale = Self::path_stale(now_m, p, seed_ms);
+                        let eligible = self.proof_current(now, p.neighbor_ident)
+                            && self.hears_us(p.neighbor_ident);
+                        (p.neighbor_ident, stale, eligible, self.effective_tq(now, p))
+                    })
+                    .min_by_key(|&(_, stale, eligible, etq)| (!stale, eligible, etq))
+                    .map(|(m, stale, _, etq)| (m, stale, etq))
+            })
+        };
+        let slot_mode = PROTO_SLOT_MODE.load(core::sync::atomic::Ordering::Relaxed);
+
         #[expect(
             clippy::expect_used,
             reason = "orig_ident was just looked up or inserted above"
@@ -1734,6 +1760,35 @@ impl<
                     // seed budget covers the gap (see `path_stale`).
                     interval_estimate_ms: 0,
                 });
+            } else if let Some((victim, stale, etq)) = slot_victim {
+                PROTO_SLOT_REFUSED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                if stale {
+                    PROTO_SLOT_STALE.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                } else if computed_tq > etq {
+                    PROTO_SLOT_BETTER.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                }
+                // PROTOTYPE (design 43): mode 1 reclaims only a stale slot;
+                // mode 2 also displaces the weakest unselected path when the
+                // newcomer's TQ is strictly higher.
+                let admit = match slot_mode {
+                    1 => stale,
+                    2 => stale || computed_tq > etq,
+                    3 => stale || computed_tq > etq.saturating_add(16),
+                    _ => false,
+                };
+                if admit {
+                    if let Some(slot) = record.paths.iter_mut().find(|p| p.neighbor_ident == victim)
+                    {
+                        trace!(orig = ?orig_ident, ?victim, new = ?frame.src, stale, "path slot displaced");
+                        *slot = NeighborStats {
+                            neighbor_ident: frame.src,
+                            last_tq: computed_tq,
+                            last_seqno: incoming_seqno,
+                            last_heard: now_ms,
+                            interval_estimate_ms: 0,
+                        };
+                    }
+                }
             }
 
             // Re-select over the paths as they now stand. No hysteresis: the
@@ -6087,3 +6142,15 @@ mod tests {
         assert_eq!(reply.protocol, 0, "an expired renewal is not relayed");
     }
 }
+
+/// PROTOTYPE (design 43, not for merge): the path-slot admission mode the
+/// sim selects. 0 is `main`'s rule.
+pub static PROTO_SLOT_MODE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+/// PROTOTYPE counters (design 43): full-table admissions seen, and how many had a
+/// stale victim or a newcomer above the victim's TQ.
+pub static PROTO_SLOT_REFUSED: core::sync::atomic::AtomicU32 =
+    core::sync::atomic::AtomicU32::new(0);
+/// See [`PROTO_SLOT_REFUSED`].
+pub static PROTO_SLOT_STALE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// See [`PROTO_SLOT_REFUSED`].
+pub static PROTO_SLOT_BETTER: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
