@@ -115,7 +115,10 @@ let
   #
   # Unstamped, always: `stamp` wraps a binary in a launcher built for the build
   # host, which would make the result neither static nor the right arch. These
-  # report the version `wayfinder-version` finds at compile time.
+  # report the version `wayfinder-version` finds at compile time ("unknown").
+  # That is fine for what they are, CI's check that the musl build still links;
+  # the *published* static binaries come from containers/Dockerfile's
+  # `builder-static`, which compiles the build identity in.
   mkWayfinderStatic =
     pname:
     let

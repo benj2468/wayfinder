@@ -702,6 +702,11 @@ jobs:
   # cargo builds run through sccache against the same R2 bucket as the jobs
   # above when handed the `sccache` build secret (containers/with-sccache.sh);
   # a secret, not a build arg, so the credentials are in no image layer.
+  #
+  # The `*-static` images are `scratch` plus one static musl binary, published
+  # here rather than from `build-static`'s Nix build because this build compiles
+  # the identity in; a static binary has no launcher to set it at runtime. See
+  # `builder-static` in containers/Dockerfile for how to take the file out of one.
   deploy:
     if: >-
       startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.deploy)
@@ -757,7 +762,7 @@ jobs:
             echo "refusing to build an unlabelled image: IMAGE_TAG is empty" >&2
             exit 1
           fi
-          for app in tap tui ctl ctl-vpn web; do
+          for app in tap tui ctl ctl-vpn web tap-static tui-static ctl-static; do
             image="$registry/wayfinder-$app:$IMAGE_TAG"
             extra_tag_arg=""
             if [ -n "$EXTRA_TAG" ]; then
