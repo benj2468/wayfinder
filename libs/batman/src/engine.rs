@@ -1583,7 +1583,7 @@ impl<
         // displacement victim before the record is borrowed mutably.
         // Key: (not stale, eligible, effective TQ); the selected path is
         // never a victim.
-        let slot_victim: Option<(Mac, bool, u8)> = {
+        let slot_victim: Option<(Mac, bool, bool, u8)> = {
             let seed_ms = self.seed_interval_ms();
             let now_m = Millis::from_duration(now);
             self.originator_table.get(&orig_ident).and_then(|r| {
@@ -1597,12 +1597,21 @@ impl<
                         let stale = Self::path_stale(now_m, p, seed_ms);
                         let eligible = self.proof_current(now, p.neighbor_ident)
                             && self.hears_us(p.neighbor_ident);
-                        (p.neighbor_ident, stale, eligible, self.effective_tq(now, p))
+                        (p, stale, eligible, self.effective_tq(now, p))
                     })
-                    .min_by_key(|&(_, stale, eligible, etq)| (!stale, eligible, etq))
-                    .map(|(m, stale, _, etq)| (m, stale, etq))
+                    .min_by_key(|&(p, stale, eligible, etq)| {
+                        (
+                            !stale,
+                            eligible,
+                            etq,
+                            core::cmp::Reverse(now_m.elapsed_since(p.last_heard)),
+                        )
+                    })
+                    .map(|(p, stale, eligible, etq)| (p.neighbor_ident, stale, eligible, etq))
             })
         };
+        let newcomer_eligible = self.proof_current(now, frame.src) && self.hears_us(frame.src);
+        let newcomer_ka_missed = self.keepalive_missed(now, frame.src);
         let slot_mode = PROTO_SLOT_MODE.load(core::sync::atomic::Ordering::Relaxed);
 
         #[expect(
@@ -1760,7 +1769,7 @@ impl<
                     // seed budget covers the gap (see `path_stale`).
                     interval_estimate_ms: 0,
                 });
-            } else if let Some((victim, stale, etq)) = slot_victim {
+            } else if let Some((victim, stale, victim_eligible, etq)) = slot_victim {
                 PROTO_SLOT_REFUSED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                 if stale {
                     PROTO_SLOT_STALE.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
@@ -1774,6 +1783,10 @@ impl<
                     1 => stale,
                     2 => stale || computed_tq > etq,
                     3 => stale || computed_tq > etq.saturating_add(16),
+                    4 => {
+                        let new_rank = if newcomer_ka_missed { 0 } else { computed_tq };
+                        stale || (newcomer_eligible, new_rank) > (victim_eligible, etq)
+                    }
                     _ => false,
                 };
                 if admit {
