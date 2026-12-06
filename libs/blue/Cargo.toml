@@ -104,10 +104,11 @@ static_cell = { version = "2", optional = true }
 bluer = { version = "0.17.4", features = ["bluetoothd"], optional = true }
 
 # On musl, build libdbus from source and link it statically: Rust's musl target
-# links statically, and Alpine ships no `libdbus-1.a` to link against. Naming
-# `bluer`'s own `-sys` crate here only to turn on `vendored` — cargo unifies the
-# feature onto the copy `bluer` uses. The result is a self-contained
-# `wayfinder-tap` an Alpine host runs with no packages installed. glibc builds
-# keep linking the system libdbus through pkg-config, unchanged.
+# links statically, and neither Alpine nor nixpkgs' `pkgsStatic` offers a
+# static libdbus to link against. Naming `bluer`'s own `-sys` crate here only to
+# turn on `vendored` — cargo unifies the feature onto the copy `bluer` uses. The
+# result is a self-contained `wayfinder-tap` (`wayfinder-tap-static` in
+# nix/default.nix) a host runs with no packages installed. glibc builds keep
+# linking the system libdbus through pkg-config, unchanged.
 [target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
 libdbus-sys = { version = "0.2.7", features = ["vendored"], optional = true }

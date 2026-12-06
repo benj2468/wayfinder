@@ -258,8 +258,8 @@ fn read_host(bound_us: u64) -> ClockSync {
     // SAFETY: `libc::timex` is a plain struct of integers and padding with no
     // niche, so an all-zero bit pattern is a valid value for it.
     let mut buf: libc::timex = unsafe { core::mem::zeroed() };
-    // `adjtimex`, not `ntp_adjtime`: musl provides only the former, and an
-    // Alpine node is a deployment (CI's `build-alpine`). With `modes` zero the
+    // `adjtimex`, not `ntp_adjtime`: musl provides only the former, and a
+    // static musl node is a deployment (CI's `build-static`). With `modes` zero the
     // two are the same query — glibc's `ntp_adjtime` is a wrapper that differs
     // only in how it spells the mode bits being *set*, and none are.
     //

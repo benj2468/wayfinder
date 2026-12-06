@@ -104,6 +104,8 @@
             wayfinder-tap
             wayfinder-tui
             wayfinder-ctl
+            wayfinder-tap-static
+            wayfinder-ctl-static
             wayfinder-web
             wayfinder-shark
             wayfinder-tshark
@@ -662,6 +664,14 @@
             # docs/design/implemented/08-internet-links-headscale-vpn.md's own
             # stated gap.
             wayfinder-vpn-data-plane = nixpkgsUnstamped.callPackage ./nix/tests/vpn-data-plane.nix { };
+          }
+          # Static musl binaries, Linux systems only: `pkgsStatic` targets the
+          # system's own architecture, and there is no musl to target on darwin.
+          # From a Mac, ask for the Linux system explicitly
+          # (`.#packages.aarch64-linux.wayfinder-tap-static`) and a Linux
+          # builder does the work. See `mkWayfinderStatic` in nix/default.nix.
+          // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            inherit (nixpkgsUnstamped) wayfinder-tap-static wayfinder-ctl-static;
           };
 
           treefmt = {

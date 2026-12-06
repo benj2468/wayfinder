@@ -289,20 +289,20 @@ sim-down:
     ./scripts/topology.py down
 
 # ---------------------------------------------------------------------------
-# Alpine (musl) host binaries
+# Static (musl) host binaries
 # ---------------------------------------------------------------------------
 #
-# For a host whose libc is musl, not glibc — an Alpine router board running
-# `wayfinder-tap`. Built in an Alpine container for the container runtime's own
-# architecture, so on an Apple-silicon Mac this produces linux/arm64 binaries
-# with no cross toolchain. Output lands in `target/alpine/release/` and is fully
-# static: copy it to the board and run it, no packages needed. CI's
-# `build-alpine` job runs the same script, so what builds here is what CI
-# checks. See containers/alpine-builder.Dockerfile.
+# `wayfinder-tap` and `wayfinder-ctl` as single static files, for a host whose
+# libc is not glibc (an Alpine router board) or any Linux of the same arch:
+# copy the file over and run it. Built by Nix (`mkWayfinderStatic` in
+# nix/default.nix); on a Mac this needs a Linux builder for the named arch.
+# CI's `build-static` job builds the same packages.
 
-[doc("Build release wayfinder-tap and wayfinder-ctl for an Alpine (musl) host.")]
-alpine-binaries:
-    scripts/alpine-build.sh cargo build --locked --release -p wayfinder-tap -p wayfinder-ctl
+[doc("Build static musl wayfinder-tap and wayfinder-ctl for <arch>-linux.")]
+static-binaries arch="aarch64":
+    nix build --out-link result-static-{{ arch }} \
+        .#packages.{{ arch }}-linux.wayfinder-tap-static \
+        .#packages.{{ arch }}-linux.wayfinder-ctl-static
 
 # ---------------------------------------------------------------------------
 # Cloud certificate authority

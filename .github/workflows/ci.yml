@@ -204,62 +204,62 @@ jobs:
           secret-access-key: ${{ secrets.SCCACHE_R2_SECRET_ACCESS_KEY }}
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: sccache --show-stats
-  # The musl deployment: `wayfinder-tap` and `wayfinder-ctl` built in Alpine,
-  # the way an Alpine router board runs them, so a change that only breaks
-  # under musl (a dependency assuming glibc, a C library that will not
-  # build against it) fails a PR instead of a deployment. Every other path —
-  # the testenv image, containers/Dockerfile, the Nix packages — is glibc.
+  # The static musl deployment: `wayfinder-tap` and `wayfinder-ctl` as single
+  # files with no shared-library dependencies, for a host whose libc is not
+  # glibc (an Alpine router board) or any Linux of the same arch. Every other
+  # path — the testenv image, containers/Dockerfile, the dynamic Nix
+  # packages — is glibc, so without this a change that only breaks under musl
+  # (a dependency assuming glibc, a C library that will not build against it)
+  # would fail a deployment instead of a PR. It has: see `mkWayfinderStatic` in
+  # nix/default.nix.
   #
-  # On an **arm64 runner, not `CI_RUNNER`**: the boards this serves are
-  # aarch64, and that is not a detail — `c_char` is unsigned there, which is
-  # exactly the class of FFI mistake an x86 build cannot see. The script
-  # builds natively in a container, so the runner's architecture *is* the
-  # target's. Overridable with `CI_RUNNER_ARM64` for a self-hosted runner.
+  # One runner per architecture, each building natively, rather than
+  # cross-compiling both from x86_64: the aarch64 boards this serves are the
+  # point (aarch64 breakage is real — GCC's outline atomics only exist there),
+  # and a native runner can also *run* what it built. Overridable with
+  # `CI_RUNNER` / `CI_RUNNER_ARM64`.
   #
-  # Steps run on the runner, not in a `container:`: an Alpine job container
-  # cannot run JavaScript actions (the runner's node is glibc). `ci-cached.sh`
-  # runs inside the build container instead, where cargo is.
-  #
-  # Debug, then two checks on the result: linking is the half that musl breaks.
-  # It must have no `NEEDED` entries — the artifact is deployed by copying one
-  # file onto a board, so a dependency that quietly starts linking a shared
-  # library breaks every such host while still building here — and it must
-  # run (`--version`).
-  build-alpine:
-    runs-on: ${{ vars.CI_RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
-    env:
-      CI_JOB_NAME: build-alpine
+  # Two checks on each binary: no `NEEDED` entries — the artifact is deployed
+  # by copying one file, so a dependency that quietly starts linking a shared
+  # library breaks every such host while still building here — and it runs
+  # (`--version`). Nix's own caching skips the build when the inputs are
+  # unchanged, so this needs no `ci-cached.sh`.
+  build-static:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+          - arch: aarch64
+            runner: ${{ vars.CI_RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
-      - name: Use the R2 sccache bucket
-        if: vars.SCCACHE_BUCKET != ''
-        env:
-          BUCKET: ${{ vars.SCCACHE_BUCKET }}
-          ENDPOINT: ${{ vars.SCCACHE_ENDPOINT }}
-          KEY_ID: ${{ secrets.SCCACHE_R2_ACCESS_KEY_ID }}
-          SECRET: ${{ secrets.SCCACHE_R2_SECRET_ACCESS_KEY }}
+      - uses: ./.github/actions/nix
+        with:
+          cache-url: ${{ vars.NIX_CACHE_URL }}
+          public-key: ${{ vars.NIX_CACHE_PUBLIC_KEY }}
+          aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      - run: nix build --print-build-logs --out-link result-tap .#wayfinder-tap-static
+      - run: nix build --print-build-logs --out-link result-ctl .#wayfinder-ctl-static
+      - name: Check the binaries are static and run
         run: |
-          if [ -n "$KEY_ID" ]; then
-            {
-              echo "SCCACHE_BUCKET=$BUCKET"
-              echo "SCCACHE_ENDPOINT=$ENDPOINT"
-              echo "SCCACHE_REGION=auto"
-              echo "AWS_ACCESS_KEY_ID=$KEY_ID"
-              echo "AWS_SECRET_ACCESS_KEY=$SECRET"
-            } >> "$GITHUB_ENV"
-          fi
-      - uses: actions/cache/restore@v4
+          for bin in result-tap/bin/wayfinder-tap result-ctl/bin/wayfinder-ctl; do
+            if nix shell --inputs-from . nixpkgs#binutils -c readelf -d "$bin" | grep NEEDED; then
+              echo "$bin links shared libraries; it must be static" >&2
+              exit 1
+            fi
+            "$bin" --version
+          done
+      - uses: ./.github/actions/nix-cache-push
+        if: always()
         with:
-          path: .ci-passed
-          key: ci-passed-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ci-passed-${{ github.job }}-
-      - run: echo "CI_PASS_DIR=$PWD/.ci-passed" >> "$GITHUB_ENV"
-      - run: scripts/alpine-build.sh scripts/ci-cached.sh tap --package wayfinder-tap --extra containers/alpine-builder.Dockerfile --extra scripts/alpine-build.sh -- sh -c 'cargo build --locked -p wayfinder-tap && ! readelf -d target/alpine/debug/wayfinder-tap | grep NEEDED && target/alpine/debug/wayfinder-tap --version'
-      - run: scripts/alpine-build.sh scripts/ci-cached.sh ctl --package wayfinder-ctl --extra containers/alpine-builder.Dockerfile --extra scripts/alpine-build.sh -- sh -c 'cargo build --locked -p wayfinder-ctl && ! readelf -d target/alpine/debug/wayfinder-ctl | grep NEEDED && target/alpine/debug/wayfinder-ctl --version'
-      - uses: actions/cache/save@v4
-        with:
-          path: .ci-passed
-          key: ci-passed-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          cache-url: ${{ vars.NIX_CACHE_URL }}
+          signing-key: ${{ secrets.NIX_CACHE_SIGNING_KEY }}
+          aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
   # Cross-compiles the `no_std` stack for a real bare-metal target instead of
   # relying on `#![no_std]` type-checking under the host's target, which lets
   # a stray `std`-only dependency (a workspace default feature, say) slip
@@ -669,7 +669,7 @@ jobs:
       - lint-pr-title
       - secret-scan
       - build
-      - build-alpine
+      - build-static
       - build-embedded
       - build-stack-budget
       - build-web
