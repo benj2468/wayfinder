@@ -31,6 +31,14 @@ pub const RAM: &str = "RAM";
 /// places anything in it; it exists so `memory.x` states the store.
 pub const DURABLE_STORE: &str = "DURABLE_STORE";
 
+/// The `MEMORY` region `embassy-boot` itself occupies, on a board laid out
+/// for A/B updates (design 31 §3.6). The image never runs from it.
+pub const BOOTLOADER: &str = "BOOTLOADER";
+/// The `MEMORY` region holding `embassy-boot`'s swap state machine.
+pub const BOOTLOADER_STATE: &str = "BOOTLOADER_STATE";
+/// The `MEMORY` region an update is staged into before the swap.
+pub const DFU: &str = "DFU";
+
 /// How many erase pages `FlashStore` ping-pongs between.
 pub const STORE_PAGES: u64 = 2;
 
@@ -346,6 +354,15 @@ pub struct Part {
     /// Flash that something other than this image owns, by name — the nRF
     /// dongle's MBR and Open Bootloader. Neither image nor store may touch it.
     pub reserved: &'static [(&'static str, Region)],
+    /// Where the core starts executing after reset: the region the first
+    /// image runs from (`FLASH`, or `BOOTLOADER` on an A/B layout) must start
+    /// here. On the dongle it is where the Open Bootloader jumps, not 0.
+    pub boot_origin: u64,
+    /// The flash write size `embassy-boot` is built with on this part, or
+    /// `None` if the part has no A/B update layout and must not declare
+    /// [`BOOTLOADER`], [`BOOTLOADER_STATE`] or [`DFU`]. It sizes the STATE
+    /// region's swap-progress words.
+    pub update_write_size: Option<u64>,
 }
 
 const K: u64 = 1024;
@@ -360,6 +377,8 @@ pub const NRF52840_DK: Part = Part {
     page_size: 4 * K,
     has_store: true,
     reserved: &[],
+    boot_origin: 0,
+    update_write_size: Some(4),
 };
 
 /// The nRF52840 dongle (PCA10059): the DK's silicon, but shipped with Nordic's
@@ -384,6 +403,7 @@ pub const NRF52840_DONGLE: Part = Part {
             },
         ),
     ],
+    boot_origin: 0x1000,
     ..NRF52840_DK
 };
 
@@ -398,6 +418,8 @@ pub const STM32F411RE: Part = Part {
     page_size: 16 * K,
     has_store: false,
     reserved: &[],
+    boot_origin: 0x0800_0000,
+    update_write_size: None,
 };
 
 /// The NUCLEO-WL55JC1: 256 KiB of flash at `0x0800_0000` in 2 KiB pages.
@@ -409,6 +431,8 @@ pub const STM32WL55JC: Part = Part {
     page_size: 2 * K,
     has_store: true,
     reserved: &[],
+    boot_origin: 0x0800_0000,
+    update_write_size: None,
 };
 
 /// Why a layout is unsafe.
@@ -429,12 +453,52 @@ pub enum LayoutError {
         /// The part's flash.
         part: Region,
     },
-    /// The image region and the store share flash.
+    /// Two flash regions share at least one address.
     Overlap {
-        /// The image region.
-        image: Region,
-        /// The store.
-        store: Region,
+        /// The first region's name, in the order the check visits them.
+        a: String,
+        /// Where it is.
+        a_region: Region,
+        /// The second region's name.
+        b: String,
+        /// Where it is.
+        b_region: Region,
+    },
+    /// An A/B region does not start and end on erase-page boundaries.
+    NotWholePages {
+        /// The region's name.
+        name: String,
+        /// Where it is.
+        region: Region,
+        /// The part's erase-page size.
+        page_size: u64,
+    },
+    /// The first image the part runs does not start where the core boots.
+    BootOrigin {
+        /// `FLASH`, or `BOOTLOADER` on an A/B layout.
+        name: &'static str,
+        /// Where it is.
+        region: Region,
+        /// Where the core starts executing.
+        boot_origin: u64,
+    },
+    /// `DFU` is not at least one erase page larger than the image, the
+    /// scratch page `embassy-boot`'s swap needs.
+    DfuTooSmall {
+        /// The image region (`embassy-boot`'s ACTIVE).
+        active: Region,
+        /// The staging region.
+        dfu: Region,
+        /// The part's erase-page size.
+        page_size: u64,
+    },
+    /// `BOOTLOADER_STATE` cannot hold the swap progress for an image this
+    /// size: `embassy-boot` needs `(2 + 4 * pages) * write_size` bytes.
+    StateTooSmall {
+        /// The state region.
+        state: Region,
+        /// The bytes it needs.
+        needed: u64,
     },
     /// The store does not start on an erase-page boundary.
     Misaligned {
@@ -478,9 +542,40 @@ impl fmt::Display for LayoutError {
                     "{name} ({region}) reaches outside the part's flash ({part})"
                 )
             }
-            Self::Overlap { image, store } => {
-                write!(f, "FLASH ({image}) overlaps DURABLE_STORE ({store})")
-            }
+            Self::Overlap {
+                a,
+                a_region,
+                b,
+                b_region,
+            } => write!(f, "{a} ({a_region}) overlaps {b} ({b_region})"),
+            Self::NotWholePages {
+                name,
+                region,
+                page_size,
+            } => write!(
+                f,
+                "{name} ({region}) is not whole {page_size:#x}-byte erase pages"
+            ),
+            Self::BootOrigin {
+                name,
+                region,
+                boot_origin,
+            } => write!(
+                f,
+                "{name} ({region}) must start at {boot_origin:#010x}, where the core boots"
+            ),
+            Self::DfuTooSmall {
+                active,
+                dfu,
+                page_size,
+            } => write!(
+                f,
+                "DFU ({dfu}) must be at least one {page_size:#x}-byte page larger than FLASH ({active})"
+            ),
+            Self::StateTooSmall { state, needed } => write!(
+                f,
+                "BOOTLOADER_STATE ({state}) needs at least {needed:#x} bytes for the swap progress"
+            ),
             Self::Misaligned { store, page_size } => write!(
                 f,
                 "DURABLE_STORE ({store}) does not start on a {page_size:#x}-byte erase page"
@@ -561,7 +656,12 @@ pub fn check(map: &MemoryMap, part: &Part) -> Result<Option<u32>, LayoutError> {
         return Err(LayoutError::StoreSize { store, expected });
     }
     if image.overlaps(&store) {
-        return Err(LayoutError::Overlap { image, store });
+        return Err(LayoutError::Overlap {
+            a: FLASH.into(),
+            a_region: image,
+            b: DURABLE_STORE.into(),
+            b_region: store,
+        });
     }
     // `FlashStore` takes a `u32`; only a part with over 4 GiB of flash could
     // put a store beyond it.
@@ -582,6 +682,15 @@ pub fn store_source(offset: u32) -> String {
          /// region, which is the only statement of where the store lives.\n\
          pub const DURABLE_STORE_BASE: u32 = {offset:#010x};\n"
     )
+}
+
+/// The linker symbols `embassy-boot`'s `FirmwareUpdaterConfig::from_linkerfile`
+/// reads, as absolute addresses, for a map with an A/B layout; empty for one
+/// without. `build_script` appends them to the `memory.x` it hands the
+/// linker, so the board's file stays a bare `MEMORY` block this crate parses.
+pub fn linker_symbols(map: &MemoryMap) -> String {
+    let _ = map;
+    todo!()
 }
 
 /// The whole of a Cortex-M board's `build.rs`.
