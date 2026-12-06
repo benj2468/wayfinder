@@ -1210,6 +1210,20 @@ mod tests {
         assert!(a.augment_keepalive(&mut buf, 2).is_none());
     }
 
+    /// A signed keep-alive is 88 B on the air: the 14 B link header, the 2 B
+    /// keep-alive packet and the 72 B trailer (8 B counter, 64 B signature).
+    /// Pinned because design 27 §10.2 decides fragment counts from it, and the
+    /// radio crates' `linksec_overhead_*` tests copy the figure.
+    #[test]
+    fn a_signed_keepalive_is_88_bytes_on_the_air() {
+        const LINK_HEADER_LEN: usize = 14;
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+        let (mut buf, len) = bare_keepalive();
+        let len = a.augment_keepalive(&mut buf, len).expect("augment");
+        assert_eq!(LINK_HEADER_LEN + len, 88);
+    }
+
     /// Build a "lazy" OGM: header + `CertFp` (not `Cert`) + `OgmSig`, signed
     /// exactly as `augment_ogm` would (over the full cert bytes) — the shape
     /// lazy cert distribution's requester side must resolve from its cache.

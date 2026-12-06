@@ -569,4 +569,63 @@ mod tests {
             Err(LinkError::MalformedFrame)
         ));
     }
+
+    /// Design 27 §10's gate: how many fragments each frame an
+    /// authenticated mesh sends takes on this carrier, in plaintext and under
+    /// the link-layer SecTAG at version 0 (+27 B) and version 1 (+19 B).
+    /// `None` is a frame over the reassembly cap, which the link refuses.
+    ///
+    /// The lengths are measured, not estimated, and include the 14 B link
+    /// header. `wayfinder-test`'s
+    /// `authenticated_frame_lengths_on_the_wire_are_pinned` and `wayfinder`'s
+    /// `a_signed_keepalive_is_88_bytes_on_the_air` pin them; the key-exchange
+    /// messages are design 27 §4.3's sizes, sent in the clear with no ICV, so
+    /// they have one column. Design 27 §10.2 reads its verdict off this table.
+    #[test]
+    fn linksec_overhead_fragment_counts() {
+        const V0: usize = 27;
+        const V1: usize = 19;
+        let fits = |len: usize| (len <= MAX_REASSEMBLED_LEN).then(|| fragment_count(len).unwrap());
+        let secured: [(&str, usize, [Option<usize>; 3]); 9] = [
+            (
+                "lazy-auth OGM, originated",
+                112,
+                [Some(1), Some(1), Some(1)],
+            ),
+            ("lazy-auth OGM, forwarded", 122, [Some(1), Some(1), Some(1)]),
+            (
+                "full-cert OGM, originated",
+                260,
+                [Some(2), Some(2), Some(2)],
+            ),
+            ("full-cert OGM, forwarded", 270, [Some(2), Some(2), Some(2)]),
+            ("keep-alive", 88, [Some(1), Some(1), Some(1)]),
+            ("CertReq", 243, [Some(1), Some(2), Some(2)]),
+            ("CertReply", 179, [Some(1), Some(1), Some(1)]),
+            (
+                "bridged frame, 100 B host payload",
+                161,
+                [Some(1), Some(1), Some(1)],
+            ),
+            (
+                "next-hop challenge or response",
+                56,
+                [Some(1), Some(1), Some(1)],
+            ),
+        ];
+        for (frame, len, want) in secured {
+            assert_eq!([fits(len), fits(len + V0), fits(len + V1)], want, "{frame}");
+        }
+        let control: [(&str, usize, Option<usize>); 6] = [
+            ("KeyReq", 46, Some(1)),
+            ("KeyReq with cert", 194, Some(1)),
+            ("KeyResp", 114, Some(1)),
+            ("KeyResp with cert", 262, Some(2)),
+            ("KeyResp with want", 130, Some(1)),
+            ("KeyResp with want and cert", 278, Some(2)),
+        ];
+        for (frame, len, want) in control {
+            assert_eq!(fits(len), want, "{frame}");
+        }
+    }
 }

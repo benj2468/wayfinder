@@ -4567,3 +4567,103 @@ fn a_relay_that_loses_its_upstream_does_not_fall_back_to_its_downstream() {
     let x = harness.get_machine("x").ident;
     assert_eq!(best_hop(&harness, "r", "hq"), Some(x));
 }
+
+/// The on-air length of every frame an authenticated mesh sends, pinned
+/// because design 27 §10's gate is decided from them: the link-layer SecTAG
+/// adds a fixed 27 B (19 B at version 1) to each, and whether that crosses a
+/// carrier's fragment or reassembly boundary depends on the exact length, not
+/// on an estimate. The radio crates' `linksec_overhead_*` tests copy these
+/// numbers; a change here must be carried to them and to design 27 §10.2.
+///
+/// Lengths include the 14 B link header, since every small-MTU carrier
+/// fragments the whole `[dst][src][protocol][payload]` frame. A line of three
+/// is the smallest mesh that forwards, and a forwarded OGM is longer than an
+/// originated one by its `PrevSender` record.
+#[test]
+fn authenticated_frame_lengths_on_the_wire_are_pinned() {
+    use std::collections::BTreeSet;
+    use std::sync::Mutex;
+
+    /// A host frame of this many payload bytes, bridged across the mesh.
+    const BRIDGED_PAYLOAD: usize = 100;
+
+    let ogm = BatmanPacketType::Ogm.as_u8();
+    let unicast = BatmanPacketType::Unicast.as_u8();
+    let cert_req = BatmanPacketType::CertReq.as_u8();
+    let cert_reply = BatmanPacketType::CertReply.as_u8();
+    let challenge = BatmanPacketType::NextHopChallenge.as_u8();
+    let response = BatmanPacketType::NextHopResponse.as_u8();
+    // The bridged frame is the host's Ethernet frame (header 14 + payload)
+    // plus 47 B: the link header, the unicast header and the 24 B directed
+    // trailer.
+    let bridged = 14 + BRIDGED_PAYLOAD + 47;
+
+    for (lazy, expected) in [
+        (
+            false,
+            BTreeSet::from([
+                (ogm, 260),
+                (ogm, 270),
+                (unicast, bridged),
+                (challenge, 56),
+                (response, 56),
+            ]),
+        ),
+        (
+            true,
+            BTreeSet::from([
+                (ogm, 112),
+                (ogm, 122),
+                (unicast, bridged),
+                (cert_req, 243),
+                (cert_reply, 179),
+                (challenge, 56),
+                (response, 56),
+            ]),
+        ),
+    ] {
+        setup();
+        let mut harness = line_of_three();
+        let authority = wayfinder_auth::Authority::from_seed(&[1; 32], 0xABCD);
+        for (i, name) in ["machine1", "machine2", "machine3"].iter().enumerate() {
+            enable_auth(harness.get_machine_mut(name), &authority, i);
+            harness
+                .get_machine_mut(name)
+                .router_mut()
+                .set_lazy_cert_distribution(lazy);
+        }
+        let seen: Arc<Mutex<BTreeSet<(u8, usize)>>> = Arc::default();
+        for name in ["switch1", "switch2"] {
+            let switch = harness.switches.get_mut(name).unwrap();
+            for port in switch.port_ids() {
+                let seen = seen.clone();
+                switch
+                    .add_tap(
+                        port,
+                        TapConfig::new(move |meta| {
+                            let data = meta.data;
+                            if meta.direction == Direction::ToSwitch
+                                && data.len() > 14
+                                && data[12..14] == DEFAULT_BATMAN_ETHER_TYPE.to_be_bytes()
+                            {
+                                seen.lock().unwrap().insert((data[14], data.len()));
+                            }
+                            true
+                        }),
+                    )
+                    .unwrap();
+            }
+        }
+
+        for round in 1..=8u64 {
+            converge_at(&mut harness, Duration::from_secs(round));
+        }
+        let m3 = harness.get_machine("machine3").ident;
+        harness
+            .get_machine_mut("machine1")
+            .send_local(m3, &[0u8; BRIDGED_PAYLOAD]);
+        converge_at(&mut harness, Duration::from_secs(9));
+
+        assert_eq!(*seen.lock().unwrap(), expected, "lazy = {lazy}");
+    }
+}
