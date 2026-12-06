@@ -289,6 +289,22 @@ sim-down:
     ./scripts/topology.py down
 
 # ---------------------------------------------------------------------------
+# Alpine (musl) host binaries
+# ---------------------------------------------------------------------------
+#
+# For a host whose libc is musl, not glibc — an Alpine router board running
+# `wayfinder-tap`. Built in an Alpine container for the container runtime's own
+# architecture, so on an Apple-silicon Mac this produces linux/arm64 binaries
+# with no cross toolchain. Output lands in `target/alpine/release/` and is fully
+# static: copy it to the board and run it, no packages needed. CI's
+# `build-alpine` job runs the same script, so what builds here is what CI
+# checks. See containers/alpine-builder.Dockerfile.
+
+[doc("Build release wayfinder-tap and wayfinder-ctl for an Alpine (musl) host.")]
+alpine-binaries:
+    scripts/alpine-build.sh cargo build --locked --release -p wayfinder-tap -p wayfinder-ctl
+
+# ---------------------------------------------------------------------------
 # Cloud certificate authority
 # ---------------------------------------------------------------------------
 #
