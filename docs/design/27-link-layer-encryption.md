@@ -134,7 +134,11 @@ offered `security` (§4.10).
 RustCrypto's `chacha20poly1305` has a fixed 16-byte tag. The 8-byte ICV
 (version 1, §4.2) therefore means assembling RFC 8439 from `chacha20` +
 `poly1305` and truncating, with the RFC's test vectors and a constant-time
-compare — part of the §10 spike.
+compare — part of the §10 spike. **Built:** `wayfinder_auth::aead`
+(`seal_in_place`/`open_in_place`, feature `aead`), measured in §10.1. It lives
+in `wayfinder-auth` beside the crate's other primitives, so the spike needs no
+new crate before the gate; `wayfinder-linksec` depends on it rather than
+owning a copy.
 
 The SecTAG version field leaves room for an AES-CCM suite where hardware
 exists (nRF ECB, ESP32 AES, the WL55's AES engine).
@@ -276,6 +280,59 @@ dst(6) src(6) protocol=LINKSEC(2) │ TCI(1) PN(8) │ ciphertext(inner_proto(2)
 - **AAD** = `dst ‖ src ‖ LINKSEC ‖ TCI ‖ PN`, all fixed-width. In
   integrity-only mode the AAD additionally covers `inner_proto ‖ payload`, the
   plaintext is empty, and `E` (in the TCI) is authenticated.
+- **ICV** = the RFC 8439 Poly1305 tag (version 0), or **its first 8 bytes**
+  (version 1). Nothing else differs between the versions: same one-time key,
+  same MAC input, same ciphertext. A full tag's first 8 bytes therefore open
+  as a version-1 ICV; what stops a frame being cut from version 0 to 1 is the
+  version bits in the TCI, which the AAD covers.
+- **What version 1 costs.** A forger's chance per attempt against an 8-byte
+  ICV is at least 2^-64 (a blind guess) and, by Poly1305's proof, at most
+  `⌈L/16⌉ × 2^-39`, where `L` is the MAC input (AAD and ciphertext each padded
+  to 16 B, plus the 16 B length block). Bernstein's bound on two messages'
+  tags differing by one chosen value is `8⌈L/16⌉ / 2^106`; the ICV is the
+  tag's low 64 bits, so 2^64 differences pass, and the union bound multiplies
+  by 2^64. No known attack reaches this ceiling, but it is the proven figure,
+  so it is the one used below. A failed attempt does not move the replay
+  window, so a forger can retry one observed PN until it lands.
+
+  | Carrier (largest frame) | MAC blocks | Proven bound | Forger's rate (generous) | Time to a 1% / 50% chance |
+  |---|---|---|---|---|
+  | BLE (270 B cap) | 18 | 2^-34.8 | ~100 frames/s per radio | ~5 weeks / ~7 years |
+  | 802.15.4 (one 127 B fragment) | 9 | 2^-35.8 | ~230 frames/s | ~4 weeks / ~6 years |
+  | 802.15.4 (512 B, 5 fragments) | 34 | 2^-33.9 | ~50 frames/s | ~5 weeks / ~7 years |
+  | Raw LoRa (512 B, SF7, duty cycle ignored) | 34 | 2^-33.9 | ~2.5 frames/s | ~2 years / ~140 years |
+  | UDP / `Tap` (1500 B) | 95 | 2^-32.4 | 10^6 frames/s | ~1 minute / ~1 hour |
+
+  (`1% ≈ 0.01 / p`, `50% ≈ 0.69 / p` attempts.) At the 2^-64 floor every row
+  is out of reach, including UDP's (~400,000 years to even odds). At the
+  ceiling, an IP carrier is broken in an hour, and a radio forger who
+  transmits flat out for a month has about a 1% chance of landing one
+  frame.
+
+  **Decision (recommended to Ben):** version 1 stays, because BLE's
+  full-cert OGM needs it (the table below), with two limits:
+
+  1. **Only on airtime-bound radio carriers**: BLE, 802.15.4 and LoRa.
+     Configuration refuses version 1 on `Udp`, `UdpMulti`, `Tap`, `RawL2` and
+     `RawIp` (§10 step 6), where the attempt rate has no physical ceiling.
+  2. **Failed ICVs are counted and alarmed.** Each `NotValid` feeds a
+     per-interface rate (§10 step 3's metrics), and a sustained rate raises
+     an alarm. An honest link produces almost none, and a forgery campaign
+     needs over 10^8 attempts for a 1% chance, so it is visible for
+     weeks before it has odds worth having.
+
+  **Not proposed: a failed-ICV limit that forces a rekey.** The forger
+  attacks the *sender's* key, and the sender never sees the receiver's
+  failures. Dropping the receiver's SA re-learns the same key, which resets
+  nothing. A real limit needs a new control message telling the sender to
+  rekey, plus the rate limit that message would need. If Ben wants a hard
+  ceiling over the alarm, this is the place to add it.
+
+  **The alternative** is to raise BLE's 270 B cap so a full-cert OGM fits at
+  version 0, then drop version 1. The cap is `15 × 18` legacy fragment bytes
+  (`libs/blue/src/frame.rs:103`), so raising it changes the legacy wire
+  format (a 16th fragment) or gives up `Both` mode's coherence. That costs
+  more than the two limits above.
 - **Nonce** = `0x00000000 ‖ PN`. Unique because the key is fresh per key id
   and the counter never repeats under it (§5.1).
 
@@ -589,6 +646,7 @@ links:
       keying: membership        # membership | psk
       validate: strict          # strict | check
       encrypt: true             # false = integrity-only
+      icv_len: 16               # 16 = version 0 (default) | 8 = version 1, radio links only
       replay_window: 64
   - name: sim0
     type: UdpMulti
@@ -615,6 +673,9 @@ links:
     configured or `mac_state_path` MAC is copy-pasteable, §5.3).
   - `security` on a node with no entropy source is refused (§4.4).
   - More than eight secured interfaces is refused.
+  - `icv_len: 8` (version 1) on a `Udp`, `UdpMulti`, `Tap`, `RawL2` or
+    `RawIp` link is refused: its forgery ceiling (§4.2) is reachable in
+    about an hour where the attempt rate has no airtime limit.
   - A `warn!` when `strict` links coexist with `check` or unsecured links on
     the same node (§5.5).
 - `DEFAULT_MTU` (`libs/wayfinder/src/config.rs:449`, `TAP_ENCAP_OVERHEAD` at
@@ -623,7 +684,7 @@ links:
 - **Boards:** the nRF's USB-NCM management link is never offered `security`
   (pass-through), for CPU reasons (§2.1) and because it is not a mesh medium.
 
-**Runtime** — `SetLinkSecurity { interface, keying, validate, encrypt }`,
+**Runtime** — `SetLinkSecurity { interface, keying, validate, encrypt, icv_len }`,
 `SetLinkKey { interface, key }` and `ClearLinkKey { interface }` (both `psk`
 only), declared in `rpc.rs`'s `rpc_table!` at the admin tier and audited,
 reaching `LinkSec` through `RouterAdapter`. **Keys are write-only.** A key set
@@ -685,7 +746,11 @@ state is created for unverified input:
   it never issued (§5.3);
 - `LinkSecCounterJump(iface)`: a sender's counter jumped far ahead of its
   rate (insider pinning, §6);
-- `LinkSecTableFull(iface)`: a new SA was refused for capacity (§4.5).
+- `LinkSecTableFull(iface)`: a new SA was refused for capacity (§4.5);
+- `LinkIcvFailures(iface)`: the per-interface `NotValid` rate stays above a
+  threshold, the forgery-campaign signal version 1's limits depend on
+  (§4.2). Unlike `LinkKeyMismatch`, it counts every failed ICV, whether or
+  not a recent exchange installed the SA, and it keeps no per-`src` state.
 
 The board coalesces each, so a hostile flood is one row.
 
@@ -951,18 +1016,136 @@ prerequisite** (§10 step 0).
 3. **`LinkSec` in `CentralRouter`**: capacity-profile entries (below), the
    entropy source, `receive_frame` and `protect_for` in driver-core and their
    call sites in all three shells, `record_linksec_drop` on `RouterOps`,
-   alarms, metrics (`add-metric`).
+   alarms, metrics (`add-metric`), including the per-interface `NotValid`
+   rate and the `LinkIcvFailures` alarm that §4.2's version-1 decision
+   depends on.
 4. **`psk` keying end to end** in `wayfinder-test` and the sim — the first
    integration target, since it needs no CA.
 5. **`membership` keying**: `W` from `OgmAuth`, certificates in the exchange,
    feeding verified certs into `NeighborKeys`, rekey on revocation.
 6. **Provisioning**: tap `security:` config and validation, the RPCs,
    `LoadCredential`, `wayfinderctl link security|key`, a TUI/web column,
-   `DEFAULT_MTU`, the secured-interface frame cap (§4.2).
+   `DEFAULT_MTU`, the secured-interface frame cap (§4.2), and the refusal
+   of version 1 on IP and raw-L2 carriers (§4.2, §4.10).
 7. **`confirm_peer` and `UdpMulti`** (§5.6).
 8. **Integration**: keyed topologies (a revoked node is shut out; a mismatched
    PSK partitions; rollout `check` → `strict`; a rebooted receiver accepts no
    replay; a cross-segment relay is `NoSA`); `wayfinder-shark`.
+
+### 10.1 Spike, part 1: the AEAD (measured 2026-12-04)
+
+`wayfinder_auth::aead`, pinned by tests to RFC 8439 §2.8.2 (seal) and
+Appendix A.5 (open) at both ICV lengths, cross-checked against
+`chacha20poly1305` over every message length to 600 B, and fuzzed
+(`libs/wayfinder-auth/fuzz`, `aead_open`).
+
+**Flash**, seal and open together, from a `no_std` probe linking only them, at
+the boards' release settings (`opt-level = "z"`, fat LTO, one codegen unit,
+`panic = "abort"`). Two figures, because they count different things:
+
+| Target | Probe object `.text` | Linked image `.text` | `.rodata` |
+|---|---|---|---|
+| `thumbv7em-none-eabi` (WL55) | 2,734 B | 3,788 B | 16 B |
+| `thumbv7em-none-eabihf` (nRF, F411) | 2,734 B | 3,766 B | 16 B |
+
+- **Probe object** is the AEAD's own code: the LTO'd object in the static
+  library, without `compiler_builtins`. It calls out to `__aeabi_memcpy`,
+  `__aeabi_memcpy4` and `__aeabi_memclr4` and has no panic paths left (the
+  handler is an empty loop).
+- **Linked image** adds what those calls pull in from `compiler_builtins`
+  (`memcpy` alone is ~680 B). Every board image already links them, so the
+  object figure is the marginal cost and the linked one the upper bound.
+
+That is 1.1–1.5% of the WL55's 256 KB. The ChaCha20 and Poly1305 state is on
+the stack, and no statics are added. (A first measurement, made before this
+recipe was written down, gave 3,822 B; it counted the linked image under an
+unrecorded recipe and is superseded.)
+
+To reproduce, make a crate outside the workspace:
+
+```toml
+# Cargo.toml
+[package]
+name = "aead-probe"
+version = "0.0.0"
+edition = "2024"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+wayfinder-auth = { path = "<repo>/libs/wayfinder-auth", default-features = false, features = ["aead"] }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+[workspace]
+```
+
+```rust
+// src/lib.rs
+#![no_std]
+use wayfinder_auth::aead::{open_in_place, seal_in_place};
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn probe_seal(k: &[u8; 32], n: &[u8; 12], a: *const u8, al: usize,
+                             b: *mut u8, bl: usize, i: *mut u8, il: usize) -> i32 {
+    let (a, b, i) = unsafe { (core::slice::from_raw_parts(a, al),
+        core::slice::from_raw_parts_mut(b, bl), core::slice::from_raw_parts_mut(i, il)) };
+    seal_in_place(k, n, a, b, i).is_ok() as i32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn probe_open(k: &[u8; 32], n: &[u8; 12], a: *const u8, al: usize,
+                             b: *mut u8, bl: usize, i: *const u8, il: usize) -> i32 {
+    let (a, b, i) = unsafe { (core::slice::from_raw_parts(a, al),
+        core::slice::from_raw_parts_mut(b, bl), core::slice::from_raw_parts(i, il)) };
+    open_in_place(k, n, a, b, i).is_ok() as i32
+}
+```
+
+Then, per target (`T=thumbv7em-none-eabi` or `thumbv7em-none-eabihf`), with
+the toolchain's `llvm-size` from `$(rustc --print sysroot)/lib/rustlib/*/bin`:
+
+```bash
+cargo build --release --target $T
+# probe object: sum the .text* sections of the aead_probe member
+mkdir x && (cd x && ar x ../target/$T/release/libaead_probe.a)
+llvm-size -A x/aead_probe-*.o
+# linked image: keep only what the two exports reach
+rust-lld -flavor gnu --gc-sections -u probe_seal -u probe_open --entry probe_seal \
+  -o probe.elf target/$T/release/libaead_probe.a
+llvm-size -A probe.elf
+```
+
+Measured with rustc 1.99.0-nightly (2026-08-13), `chacha20` 0.10 and
+`poly1305` 0.9.
+
+**Time** (`cargo bench -p wayfinder-bench --bench auth -- auth/aead`, an
+aarch64 host, median):
+
+| Frame | seal, 16 B ICV | open, 16 B ICV | seal / open, 8 B ICV |
+|---|---|---|---|
+| 64 B | 505 ns | 539 ns | 508 / 532 ns |
+| 512 B | 956 ns | 978 ns | 962 / 967 ns |
+| 1400 B | 2.77 µs | 2.82 µs | 2.76 / 2.79 µs |
+
+A frame costs a fixed ~0.45 µs (the one-time key block and Poly1305's
+finalisation) plus ~2 ns/B. The ICV length makes no measurable difference.
+
+**Not measured: Cortex-M4 cycles per byte.** That needs a board, and §2.1's
+estimate (~40–60 cycles/B plus ~5 k per frame, about 0.5 ms for 512 B at
+64 MHz) stands until one runs. It is unlikely to decide the gate. At the
+estimate's 60 cycles/B, 802.15.4's full 250 kbit/s line rate (31 kB/s) costs
+about 1.9 M cycles a second, 3% of a 64 MHz nRF52840, and a LoRa link's few
+kbit/s is far less. The fragment counts (§10 step 1, second bullet) are what
+decide it. The board measurement is #220, in the firmware lane.
 
 **Capacity profiles.** `define_profile!` is positional with no defaults
 (`libs/interfaces/src/lib.rs:69`), so new `LinkSec` capacities touch every
@@ -1051,7 +1234,13 @@ originators that is ~2 KiB plus a 512 B rx scratch, which fits the RAM design
 - `confirm_peer` is called only after a verified proof, with that datagram's
   address;
 - no entropy source, or no trust anchor under `membership` → `security`
-  refused at startup.
+  refused at startup;
+- version 1 on a `Udp`, `UdpMulti`, `Tap`, `RawL2` or `RawIp` link → a
+  config error at startup and over `SetLinkSecurity`; on a BLE, 802.15.4 or
+  LoRa link → accepted;
+- a sustained `NotValid` rate on one interface raises `LinkIcvFailures` once
+  (coalesced), including from frames under no recent exchange; an isolated
+  failure does not.
 
 ## 12. Key file map
 
