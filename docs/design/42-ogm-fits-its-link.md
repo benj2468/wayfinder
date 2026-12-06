@@ -531,15 +531,56 @@ only what is handed to `send`.
    The shells only loop over it. **Recommendation: both, Part 1 first.** A
    gateway that bridges UDP and BLE is the deployment this mesh is built
    for, and it is exactly where Part 1 alone leaves a hole.
-2. **Who implements it.** `wayfinder-driver-core` has no owning role, and
-   `trim_revocations` sits in `libs/wayfinder/src/auth/`.
-   §3.2's `crossed` mask and the latched `warn!` sit in `libs/wayfinder`.
-   **Recommendation:** the firmware engineer takes Part 1's driver-core
-   change, the §3.6 warning and the end-to-end test. BLE and LoRa are this
-   lane's media, and the end-to-end test is a `libs/blue` test. The routing
-   engineer reviews the driver-core change. §3.2, the `poll` signature and
-   the latch, and Part 2's `trim_revocations`, go to whoever owns
-   `libs/wayfinder/src/auth/`.
+2. **Who implements it, and in what order.** The work spans three lanes:
+   `libs/wayfinder/src/lib.rs` and `router_ops.rs` are the routing
+   engineer's, `libs/wayfinder/src/auth/` is the security engineer's, and
+   `libs/blue` is the firmware engineer's. `wayfinder-driver-core` and the
+   three shells have no owning role. **Recommendation: five PRs, one role
+   each, in this order.** Each compiles and is green on its own, and each
+   starts from the §7 tests named against it.
+   - **Part 1, PR 1 (routing engineer, first).** `CentralRouter::poll`
+     becomes `poll(now, idx, buf)` and passes `idx` to `augment_ogm` and
+     `augment_ogm_lazy`, which take it and ignore it for now. The PR also
+     adds `RouterOps::ogm_floor()` and the latch on `poll`'s
+     augmentation-failure `warn!`. The two `auth/ogm.rs` signatures are its
+     only out-of-lane lines. Its tests: `ogm_floor()` equals the largest
+     write of `produce_periodic_broadcast` at the default profile, and a
+     second augmentation failure logs at `trace!`, not `warn!`. No
+     behaviour changes: driver-core passes the index it already has and
+     the same buffer.
+   - **Part 1, PR 2 (firmware engineer, after PR 1).** `poll_due_ogms`
+     sizes each interface's buffer to its cap and enforces the floor, §3.6's
+     startup warning goes in, and `libs/blue` gets the end-to-end test. It
+     starts from `an_ogm_with_a_pending_revocation_fits_a_capped_link`,
+     `a_lazy_ogm_on_a_capped_link_carries_what_fits`,
+     `a_cap_below_the_ogm_floor_emits_nothing_and_does_not_panic`,
+     `an_uncapped_interface_is_built_as_before` and both end-to-end cases.
+     The end-to-end cases do not need the mask, because a pair has one
+     interface each. This PR ends the refused sends, which is the bug #233
+     reports.
+   - **Part 1, PR 3 (security engineer, after PR 2).** The `crossed` mask in
+     `revocation_list.rs` and `augment_ogm`'s two-pass order (§3.2). It
+     starts from the two `revocation_list.rs` tests and from
+     `every_record_crosses_a_capped_link_beside_a_fast_one`. That test lives
+     in `wayfinder-driver-core` and needs PR 2's sizing to be red for the
+     right reason, so this PR comes after PR 2 and carries the test as an
+     out-of-lane file.
+   - **Part 2, PR 4 (security engineer, after Part 1).** `trim_revocations`
+     in `auth/`, with the trim-preserves-and-verifies test and the
+     property test.
+   - **Part 2, PR 5 (firmware engineer, after PR 4).** `plan_dispatch`'s
+     caps, `plan_deferred`, and the `while let` loop in each shell, with
+     the remaining Part 2 tests (forwarded intact and trimmed, the three
+     tiers, the non-OGM drop).
+
+   I recommend separate PRs over one role doing Part 1 whole. Each piece
+   is then reviewed by the role that knows the invariants it touches: the
+   router's `poll` path, the revocation flood, and the link caps. The
+   chain is linear, so no two PRs edit the same function at once. PRs 1
+   and 3 touch `auth/`, and so does PR 4, so each of them waits for Ben
+   whoever writes it. PRs 2 and 5 touch `wayfinder-driver-core` and the
+   host shells, which are outside every lane, so they list those files for
+   Ben too. The routing engineer reviews the driver-core changes.
 
 ## 10. Key files
 
