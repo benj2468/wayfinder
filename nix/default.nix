@@ -101,7 +101,7 @@ let
   # Fully static musl binaries for this system's architecture: one file to copy
   # onto a host whose libc is not glibc (an Alpine router board) or onto any
   # Linux of the same arch. CI builds them for x86_64 and aarch64
-  # (`build-static`) and fails if either picks up a `NEEDED` entry.
+  # (`build-static`) and fails if any picks up a `NEEDED` entry.
   #
   # Not `pkgsStatic.wayfinder-tap` / `pkgsCross.musl64.wayfinder-tap`, though
   # that is the obvious spelling: nixpkgs' `rustc` for those package sets is
@@ -138,14 +138,20 @@ let
           doCheck = false;
           CARGO_BUILD_TARGET = target;
           "CARGO_TARGET_${pkgs.lib.toUpper targetEnv}_LINKER" = "${cc}/bin/${cc.targetPrefix}cc";
+          # Three dependencies compile C through the `cc` crate: `ring`, the
+          # bundled sqlite (`rusqlite`, via wayfinder-server) and the vendored
+          # libdbus. Left to itself `cc` picks the sandbox's `cc`, which is
+          # stdenv's *glibc* compiler, and objects built against glibc's
+          # headers do not link into a musl binary. This points it at the musl
+          # one the linker above is.
           "CC_${targetEnv}" = "${cc}/bin/${cc.targetPrefix}cc";
-          "AR_${targetEnv}" = "${cc}/bin/${cc.targetPrefix}ar";
         }
-        # GCC compiles aarch64 atomics into calls to libgcc helpers
-        # (`__aarch64_ldadd4_sync`, ...) by default, and Rust's static musl
-        # link passes `-nodefaultlibs`, so libgcc is never searched and the
-        # vendored libdbus fails to link. Inline atomics emit the baseline
-        # LL/SC sequence, so they need nothing newer than ARMv8.0.
+        # Only for that C. GCC compiles aarch64 atomics into calls to libgcc
+        # helpers (`__aarch64_ldadd4_sync`, ...) by default, and Rust's static
+        # musl link passes `-nodefaultlibs`, so libgcc is never searched: without
+        # this the link fails on libdbus's `_dbus_atomic_inc`. Inline atomics
+        # emit the baseline LL/SC sequence, so they need nothing newer than
+        # ARMv8.0. x86_64 has no outline atomics, hence aarch64 only.
         // pkgs.lib.optionalAttrs static.stdenv.hostPlatform.isAarch64 {
           "CFLAGS_${targetEnv}" = "-mno-outline-atomics";
         };
@@ -159,6 +165,7 @@ let
 
   wayfinder-tap-static = mkWayfinderStatic "wayfinder-tap";
   wayfinder-ctl-static = mkWayfinderStatic "wayfinder-ctl";
+  wayfinder-tui-static = mkWayfinderStatic "wayfinder-tui";
 
   # The Wireshark/tshark Lua dissector (`libs/wayfinder-shark`), packaged as a
   # plugin *directory* rather than a bare file, so anything that scans one
@@ -330,6 +337,7 @@ in
     wayfinder-ctl
     wayfinder-tap-static
     wayfinder-ctl-static
+    wayfinder-tui-static
     wayfinder-web
     wayfinder-shark
     wayfinder-tshark

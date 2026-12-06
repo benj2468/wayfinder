@@ -106,6 +106,7 @@
             wayfinder-ctl
             wayfinder-tap-static
             wayfinder-ctl-static
+            wayfinder-tui-static
             wayfinder-web
             wayfinder-shark
             wayfinder-tshark
@@ -671,7 +672,7 @@
           # (`.#packages.aarch64-linux.wayfinder-tap-static`) and a Linux
           # builder does the work. See `mkWayfinderStatic` in nix/default.nix.
           // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-            inherit (nixpkgsUnstamped) wayfinder-tap-static wayfinder-ctl-static;
+            inherit (nixpkgsUnstamped) wayfinder-tap-static wayfinder-ctl-static wayfinder-tui-static;
           };
 
           treefmt = {

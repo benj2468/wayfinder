@@ -204,9 +204,10 @@ jobs:
           secret-access-key: ${{ secrets.SCCACHE_R2_SECRET_ACCESS_KEY }}
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: sccache --show-stats
-  # The static musl deployment: `wayfinder-tap` and `wayfinder-ctl` as single
-  # files with no shared-library dependencies, for a host whose libc is not
-  # glibc (an Alpine router board) or any Linux of the same arch. Every other
+  # The static musl deployment: `wayfinder-tap`, `wayfinder-ctl` and
+  # `wayfinder-tui` as single files with no shared-library dependencies, for a
+  # host whose libc is not glibc (an Alpine router board) or any Linux of the
+  # same arch. Every other
   # path — the testenv image, containers/Dockerfile, the dynamic Nix
   # packages — is glibc, so without this a change that only breaks under musl
   # (a dependency assuming glibc, a C library that will not build against it)
@@ -244,9 +245,10 @@ jobs:
           aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       - run: nix build --print-build-logs --out-link result-tap .#wayfinder-tap-static
       - run: nix build --print-build-logs --out-link result-ctl .#wayfinder-ctl-static
+      - run: nix build --print-build-logs --out-link result-tui .#wayfinder-tui-static
       - name: Check the binaries are static and run
         run: |
-          for bin in result-tap/bin/wayfinder-tap result-ctl/bin/wayfinder-ctl; do
+          for bin in result-tap/bin/wayfinder-tap result-ctl/bin/wayfinder-ctl result-tui/bin/wayfinder-tui; do
             if nix shell --inputs-from . nixpkgs#binutils -c readelf -d "$bin" | grep NEEDED; then
               echo "$bin links shared libraries; it must be static" >&2
               exit 1
