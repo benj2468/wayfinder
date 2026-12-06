@@ -420,3 +420,16 @@ def test_the_summary_and_showcase_say_why_reroutes_did_not_hold(capsys):
     data = showcase_dict(showcase(failures, seeds=2))
     assert "still open" not in data["method"]
     assert "75% to the dead relay" in data["method"]
+
+
+def test_only_reroutes_that_did_not_hold_are_charged_with_loss_after():
+    after = {**dict.fromkeys(LOSS_CAUSES, 0), "marginal_link": 2}
+    faded = {**dict.fromkeys(LOSS_CAUSES, 0), "faded_link": 5}
+    failures = [
+        _synthetic(0, None, "rerouted", 4.0, held=0.6, lost_after=after),
+        # Held: its few losses afterwards are not why a reroute fails to hold.
+        _synthetic(1, None, "rerouted", 4.0, held=0.95, lost_after=faded),
+    ]
+    (plain,) = summarise(failures)
+    assert plain.lost_after["marginal_link"] == 2
+    assert plain.lost_after["faded_link"] == 0
