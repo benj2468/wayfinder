@@ -1,7 +1,8 @@
 # 40: Where each board keeps its revocation list
 
 **Status:** Proposed. Waiting for Ben to accept the layouts in §3 and to settle
-the two decisions in §9. Once accepted, it is the board half of #185 (design 03
+the one decision still open in §9 (§9.2, the ESP32's store). Ben decided §9.1
+and the dongle's DFU question (§3.3) on 2026-12-05. Once accepted, it is the board half of #185 (design 03
 §3.1.5 step 5, the last slice of P1 #105), built as the PRs in §8.
 
 **Scope:**
@@ -118,7 +119,9 @@ page as empty, so the board boots with the list it last saved to the other
 page, or with no list at all. It never bricks.
 
 **What each outcome of that HIL step decides.** The dongle PR is not held on
-the answer. Three results are possible:
+the answer. **Decided by Ben, 2026-12-05: the dongle ships in every outcome
+below.** The table stays as the record of what was weighed. Three results are
+possible:
 
 | HIL result after a DFU reflash | Decision |
 |---|---|
@@ -154,6 +157,8 @@ wf_revoke,   data, undefined, 0x3F8000, 0x8000,
 - `wf_revoke` is found by label the same way, through the same table lookup
   `identity.rs` already does. That lookup becomes a shared helper taking the
   label.
+- This is the option §9.2 recommends, and §9.2 compares it with pages
+  inside `wayfinder`, including what a board on the old table does.
 - `espflash` writes the partition table on every `just flash-esp32`, and
   erases only what it writes. So the split takes effect on the next ordinary
   flash, and the identity seed at `0x3F0000` survives it.
@@ -174,7 +179,8 @@ relay image at `--release` uses 216,440 bytes of flash (`.vector_table` 312 +
 `.text` 156,420 + `.rodata` 55,784 + `.data` 3,924, read with `readelf -SW`).
 Today's headroom under `FLASH` is 41,608 bytes; it would be 37,512. Design 28 measured the
 management port 42.1 KiB over this part's flash (against an older, larger
-relay), so #75 needs every kilobyte it can find. §9 decision 1 asks whether the WL55 gets its store now.
+relay), so #75 needs every kilobyte it can find. **Decided by Ben,
+2026-12-05 (§9.1): the WL55 gets its store now, as the last board.**
 
 ### 3.6 The layout gate
 
@@ -255,7 +261,7 @@ The cost is a `RefCell` flag check and a bounds check per flash call, and one
 more generic instantiation of `FlashStore`. Each board PR quotes flash before
 and after (§7). **The rule if that measurement surprises:** on the WL55 only,
 if the change costs more than 1 KiB of flash over the store itself, the PR says
-so and §9 decision 1 is put back to Ben with the number. On the other boards
+so and §9.1 is put back to Ben with the number. On the other boards
 the cost is accepted, since they have hundreds of KiB of headroom.
 
 **Which shared crates this touches.** `libs/wayfinder-nrf` (both nRF boards'
@@ -354,24 +360,74 @@ One PR each, in this order:
 2. The DK.
 3. The dongle, with the DFU step in its HIL plan.
 4. The ESP32 (`partitions.csv`).
-5. The WL55, if §9 decision 1 says so.
+5. The WL55 (§9.1, decided: yes, last).
 
 Each board PR needs Ben's HIL run before merge.
 
-## 9. Open decisions for Ben
+## 9. Decisions
 
-1. **Does the WL55 get a store now?**
-   - **A (recommended): yes, last.** It is authenticated (its credential is
-     durable, `bins/wayfinder-wl55jc/src/main.rs`), so a reset relay forgets
-     revocations exactly like an nRF. 4 KiB is about 10% of the gap design 28
-     measured for the management port, and #75 can still take it back if the
-     port lands and needs it.
-   - **B: not until #75 is settled.** The relay keeps forgetting revocations on
-     a reset until then, and design 28 §9 owns the trade-off.
-2. **The ESP32's store as a partition (§3.4), or as pages inside `wayfinder`?**
-   Recommended: a partition. Pages inside `wayfinder` need no table change,
-   but then an offset is written in Rust as well as in `partitions.csv`, which
-   is the drift `identity.rs` was written to stop.
+### 9.1 Does the WL55 get a store now? Decided
+
+**Decided by Ben, 2026-12-05: yes, as the last board (option A).** The options
+stay here as the record.
+
+- **A (chosen): yes, last.** It is authenticated (its credential is durable,
+  `bins/wayfinder-wl55jc/src/main.rs`), so a reset relay forgets revocations
+  exactly like an nRF. 4 KiB is about 10% of the gap design 28 measured for
+  the management port, and #75 can still take it back if the port lands and
+  needs it.
+- **B: not until #75 is settled.** The relay would keep forgetting revocations
+  on a reset until then, and design 28 §9 owns the trade-off.
+
+The dongle's DFU question (§3.3) was decided the same day: ship in every HIL
+outcome.
+
+### 9.2 The ESP32's store: its own partition, or pages inside `wayfinder`? Open
+
+Ben asked (2026-12-05) whether all boards should be consistent, and what each
+option costs.
+
+**What "consistent" means here.** On every Cortex-M board, each store is its
+own named region in `memory.x` (`DURABLE_STORE`, `REVOCATION_STORE`), the
+firmware learns its base from that file through the gate (§3.6), and no Rust
+source states an offset. `partitions.csv` says of itself that it is to the
+ESP32 what `memory.x` is to the Cortex-M boards. So the consistent ESP32
+layout is **one named partition per store**: `wayfinder` for the identity,
+`wf_revoke` for the list, each found by label. Pages inside `wayfinder` are
+the ESP32 form of the alternative §10 rejects for the Cortex-M boards, "a
+larger shared store region carved into sub-stores in Rust": one declared
+region, two stores, and the split between them written in code.
+
+The comparison:
+
+| | **A: `wf_revoke` partition** (§3.4) | **B: pages inside `wayfinder`** |
+|---|---|---|
+| Where the offset is stated | `partitions.csv` only. Rust asks for the label. | `partitions.csv` for the partition, and Rust for the page offset inside it (for example `wayfinder` + `0x2000`). |
+| What bounds each store | `BlockingPartition` is built from the table's own offset and length for each label, so each bound comes from the table. | `BlockingPartition` bounds come from Rust constants. A wrong constant puts the list's pages over the `NodeRecord`'s, and nothing checks it. |
+| Same shape as the Cortex-M boards | Yes: one declared region per store. | No: the §10 shape the gate was built to rule out. |
+| Partition-table change | Yes, `wayfinder` goes from `0x10000` to `0x8000` and `wf_revoke` takes the other half. | None. `partitions.csv` only changes its comment ("unused, not a second store" stops being true). |
+| Cost of that change now | Nothing extra. `just flash-esp32` writes the table on every flash, and no OTA path exists yet. | — |
+| Cost after design 31's OTA ships | Every board in the field needs one cable reflash, because an OTA cannot change the table it is staged by. Design 31's OTA table is itself a table change that already needs that reflash, and it already carries `wf_revoke`, so doing both together, now or with design 31, costs one reflash in total. | Nothing: the pages are inside a partition that already exists. |
+| The identity at `0x3F0000` | Untouched. `wayfinder` keeps its offset and its label. Its first two pages, the only ones `FlashStore` uses, are inside the new `0x8000` size. | Untouched, so long as the Rust page offset is right. Its safety depends on that constant. |
+| New firmware on a board with the old table | No `wf_revoke` label is found. The board logs `error!`, raises `RevocationNotDurable` and runs with no store: the list is kept in memory, which is today's behaviour. The identity is found separately by its own label, so it loads as usual. It never bricks. | Works: the pages exist on any table that has `wayfinder`. |
+| Old firmware on a board with the new table | Covered in §4, Downgrade. | Old firmware ignores the pages, as in §4. |
+
+When can a board have new firmware and the old table? Through `just
+flash-esp32`, never: its runner always writes `partitions.csv`. Only through
+an OTA that ships before the split, or a hand-run `espflash` without the
+table. Option A's old-table case is therefore the case of a mistake, and
+option A degrades to today's behaviour when it happens.
+
+**Recommendation: A, a `wf_revoke` partition (unchanged).** It is the option
+that makes the ESP32 consistent with the other boards. Its one real cost, a
+table change, is free today and shares design 31's one reflash if it waits.
+Its failure mode on a stale table is today's behaviour, loudly. B's advantage,
+no table change, is only worth something after OTA has shipped. B's cost lasts:
+an offset in Rust that nothing checks, next to the identity store it could
+overwrite.
+
+If Ben prefers B, §3.4 changes to a page offset inside `wayfinder` and design
+31's table keeps `wayfinder` at `0x10000` with no `wf_revoke`.
 
 ## 10. Alternatives considered
 
