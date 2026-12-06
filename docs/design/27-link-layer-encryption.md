@@ -979,8 +979,10 @@ originators that is ~2 KiB plus a 512 B rx scratch, which fits the RAM design
 **Frame lengths.** Measured on an authenticated line of three, not estimated,
 with the 14 B link header included, since every small-MTU carrier fragments
 the whole `[dst][src][protocol][payload]` frame. Pinned by
-`authenticated_frame_lengths_on_the_wire_are_pinned` (`wayfinder-test`) and
+`authenticated_frame_lengths_on_the_wire_are_pinned` and
+`renewal_frame_lengths_on_the_wire_are_pinned` (`wayfinder-test`), and
 `a_signed_keepalive_is_88_bytes_on_the_air` (`wayfinder`'s `auth/ogm.rs`).
+The key-exchange rows are the exception, and are not measured (see below).
 
 | Frame | Length | Notes |
 |---|---|---|
@@ -990,7 +992,15 @@ the whole `[dst][src][protocol][payload]` frame. Pinned by
 | `CertReq` / `CertReply` | 243 B / 179 B | lazy distribution's fetch; the request carries the requester's cert |
 | bridged frame | host frame + 47 B | 161 B for a 100 B host payload |
 | next-hop challenge / response | 56 B | |
-| `KeyReq` / `KeyResp` | 46–278 B | §4.3's sizes; sent in the clear (`C` = 1) with no ICV |
+| `RenewReq` / `RenewReply` | 283 B / 203 B | design 24's mesh renewal; directed, so each carries the 24 B trailer |
+| `KeyReq` / `KeyResp` | 46–278 B | **§4.3's specified sizes, not measured**: the format does not exist yet. Sent in the clear (`C` = 1) with no ICV |
+
+**What the set covers.** Every fixed-shape frame an authenticated mesh sends.
+`Bcast`, `Mcast` and the echo pair are not in it: they carry a host payload or
+echo padding of the sender's choosing, so their length is variable and bounded
+only by the interface's frame cap. On a secured interface that cap is
+`link cap − overhead` (§4.2), so they fit by construction and can only cost
+fragments, as the bridged-frame row shows.
 
 Each OGM above also grows by a 4 B TVLV header plus its record for each
 revocation it floods, and by the multicast TVLV when the node has groups.
@@ -1010,8 +1020,10 @@ the `linksec_overhead_fragment_counts*` tests in `blue`, `ieee802154` and
 | `CertReply` | 1 → 1 → 1 | 10 → 12 → 11 | 2 → 2 → 2 | 1 → 1 → 1 |
 | bridged, 100 B | 1 → 1 → 1 | 9 → 11 → 10 | 2 → 2 → 2 | 1 → 1 → 1 |
 | challenge / response | 1 → 1 → 1 | 4 → 5 → 5 | 1 → 1 → 1 | 1 → 1 → 1 |
-| `KeyResp` with cert | 2 | 15 | 3 | 2 |
-| `KeyResp` with `want` and cert | ✗ | ✗ | 3 | 2 |
+| `RenewReq` | **✗ → ✗ → ✗** | **✗ → ✗ → ✗** | 3 → 3 → 3 | 2 → 2 → 2 |
+| `RenewReply` | 1 → 1 → 1 | 12 → 13 → 13 | **2 → 3** → 2 | 1 → 1 → 1 |
+| `KeyResp` with cert (specified, not measured) | 2 | 15 | 3 | 2 |
+| `KeyResp` with `want` and cert (specified, not measured) | ✗ | ✗ | 3 | 2 |
 
 **The decision rule (§10 step 1), applied:**
 
@@ -1027,31 +1039,70 @@ the `linksec_overhead_fragment_counts*` tests in `blue`, `ieee802154` and
 
    **Recommended: a secured BLE link requires lazy certificate
    distribution**, refused at startup otherwise (§10 step 6). With it every
-   secured frame fits at version 0. The largest is a `CertReq` at exactly
-   270 B, with no spare byte; the blue tests fail if it grows. Version 1 would
-   buy that request 8 B of margin, which is not worth a forgery ceiling of
-   2^-34.8 (§4.2). The alternative, a secured BLE link that is extended-only
-   with a higher cap, gives up `BleSendMode::Both` and changes design 07's
-   coherence rule. It is worth taking only if a full-cert BLE mesh is
-   required.
+   secured frame fits at version 0 except one, the `RenewReq`. The largest
+   that fits is a `CertReq` at exactly 270 B, with no spare byte; the blue
+   tests fail if it grows. The alternative, a secured BLE link that is
+   extended-only with a higher cap, gives up `BleSendMode::Both` and changes
+   design 07's coherence rule. It is worth taking only if a full-cert BLE mesh
+   is required.
 
-   If Ben accepts this, nothing in the table needs version 1, and version 1
-   could be dropped: no `icv_len`, and the `LinkIcvFailures` alarm is no
-   longer a precondition. The 8-byte construction in `wayfinder_auth::aead`
-   would stay as a tested option behind the version field.
+   **The `RenewReq` does not fit BLE even in plaintext** (283 B, 13 B over
+   the cap), so a board whose route to its authority crosses a BLE hop cannot
+   renew over the mesh today, with or without this design. It is a defect in
+   design 24's request format, not a cost of link-layer security, and no
+   version of the SecTAG could fix it. Filed as #235, with the fix direction:
+   name the certificate by fingerprint instead of carrying it, which brings
+   the request to about 159 B (186 B secured). The BLE half of this
+   recommendation holds only once #235 lands; until then, mesh renewal over
+   BLE is broken in plaintext too.
+
+   **Recommended: drop version 1.** Nothing in the table needs it. It
+   rescues no frame on any carrier: the full-cert OGM is over BLE's cap at
+   both versions, and the `RenewReq` is over it before any overhead. The one
+   frame it would give margin to, the 270 B `CertReq`, fits at version 0. Its
+   price is a weaker forgery bound. Poly1305's proven forgery probability per
+   attempt is `8⌈L/16⌉ / 2^106` for the full tag, where `L` is the padded MAC
+   input; truncating to the tag's low 64 bits lets 2^64 tag differences
+   through, so the bound for an 8-byte ICV is `⌈L/16⌉ × 2^-39`. For BLE's
+   largest frame (270 B, 18 MAC blocks with the length block) that is
+   18 × 2^-39 ≈ 2^-34.8 per attempt, where the full tag's is ≈ 2^-98.8. (The
+   per-carrier table of that bound is in #221's revision of §4.2.) That is not
+   worth paying for margin no frame needs, nor is a construction with no RFC
+   behind it that nothing uses.
+
+   If Ben accepts, design 27 is revised as #236 lists: §2.1 loses the
+   truncated-tag assembly, §4.2 defines version 0 only (1–3 reserved, overhead
+   27 B), §4.6 step 2 becomes `version != 0` → `BadTag`, §4.10 loses
+   `icv_len` and §4.12 the `LinkIcvFailures` alarm (both added by #221), §10
+   steps 1, 3 and 6 lose the version-1 work, and §11's version test becomes
+   "any version other than 0 → `BadTag`". #221's 8-byte path is removed
+   before it merges rather than kept as an unused option. The version-1
+   columns above stay as the record of why.
 
 2. **"A `KeyResp` with a certificate must fit every carrier's reassembly
-   cap." Passes**: 262 B, 8 B under BLE's cap. With `want` it is 278 B and
-   does not fit BLE, which §4.3 already handles by sending a separate
-   `KeyReq` on BLE.
+   cap." Passes on the specified format, provisionally**: 262 B, 8 B under
+   BLE's cap. With `want` it is 278 B and does not fit BLE, which §4.3
+   already handles by sending a separate `KeyReq` on BLE. Unlike every other
+   row, these sizes are §4.3's arithmetic for a message that does not exist
+   yet, and 8 B is a small margin. **The verdict stands only once §10 step 2
+   pins the real `KeyReq`/`KeyResp` lengths with a test**, in the same form
+   as the frames above; if the built `KeyResp` with a certificate exceeds
+   270 B, this rule fails and BLE needs a split message.
 
-3. **802.15.4 (§9's first question): accept the extra fragment.** Only the
-   originated lazy OGM (1 → 2 at both versions) and the keep-alive (1 → 2 at
-   version 0) change. A forwarded lazy OGM is already two fragments, and on
+3. **802.15.4 (§9's first question): accept the extra fragment.** Three
+   frames change: the originated lazy OGM (1 → 2 at both versions), the
+   keep-alive and the `RenewReply` (each one more at version 0). A forwarded lazy OGM is already two fragments, and on
    any mesh of more than two nodes a node forwards more OGMs than it
-   originates, so most OGM airtime gains bytes but not fragments. §5.8's
-   address elision does not save the originated OGM either: 112 + 27 − 12 =
-   127 B, still over 114.
+   originates, so most OGM airtime gains bytes but not fragments. The
+   `RenewReply` is sent once per certificate lifetime.
+
+   Accepting has a named cost: the keep-alive. At version 0 it is 115 B, one
+   byte over the 114 B fragment, so every keep-alive on a secured 802.15.4
+   link is two frames on the air. §5.8's address elision would bring it back
+   to one (115 − 12 = 103 B), but it does not save the originated OGM (112 +
+   27 − 12 = 127 B, still over 114), so it is not worth landing first for the
+   OGM's sake. Recommended: accept both, and take the elision later if
+   keep-alive airtime shows up in the crowded-radio scenarios.
 
 4. **Raw LoRa passes.** Only a `CertReq` goes from 1 fragment to 2, once per
    newly heard originator. Every OGM count is unchanged.
