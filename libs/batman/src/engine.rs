@@ -1583,6 +1583,7 @@ impl<
         // displacement victim before the record is borrowed mutably.
         // Key: (not stale, eligible, effective TQ); the selected path is
         // never a victim.
+        let slot_mode = PROTO_SLOT_MODE.load(core::sync::atomic::Ordering::Relaxed);
         let slot_victim: Option<(Mac, bool, bool, u8)> = {
             let seed_ms = self.seed_interval_ms();
             let now_m = Millis::from_duration(now);
@@ -1590,9 +1591,15 @@ impl<
                 if r.paths.len() < 4 || r.paths.iter().any(|p| p.neighbor_ident == frame.src) {
                     return None;
                 }
+                // Mode 5 protects the path forwarding would use now, not the cache.
+                let protected = if slot_mode == 5 {
+                    self.select_path(now, r).map(|p| p.neighbor_ident)
+                } else {
+                    r.best_next_hop
+                };
                 r.paths
                     .iter()
-                    .filter(|p| r.best_next_hop != Some(p.neighbor_ident))
+                    .filter(|p| protected != Some(p.neighbor_ident))
                     .map(|p| {
                         let stale = Self::path_stale(now_m, p, seed_ms);
                         let eligible = self.proof_current(now, p.neighbor_ident)
@@ -1612,7 +1619,6 @@ impl<
         };
         let newcomer_eligible = self.proof_current(now, frame.src) && self.hears_us(frame.src);
         let newcomer_ka_missed = self.keepalive_missed(now, frame.src);
-        let slot_mode = PROTO_SLOT_MODE.load(core::sync::atomic::Ordering::Relaxed);
 
         #[expect(
             clippy::expect_used,
@@ -1771,11 +1777,6 @@ impl<
                 });
             } else if let Some((victim, stale, victim_eligible, etq)) = slot_victim {
                 PROTO_SLOT_REFUSED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-                if stale {
-                    PROTO_SLOT_STALE.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-                } else if computed_tq > etq {
-                    PROTO_SLOT_BETTER.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-                }
                 // PROTOTYPE (design 43): mode 1 reclaims only a stale slot;
                 // mode 2 also displaces the weakest unselected path when the
                 // newcomer's TQ is strictly higher.
@@ -1783,13 +1784,20 @@ impl<
                     1 => stale,
                     2 => stale || computed_tq > etq,
                     3 => stale || computed_tq > etq.saturating_add(16),
-                    4 => {
+                    4 | 5 => {
                         let new_rank = if newcomer_ka_missed { 0 } else { computed_tq };
-                        stale || (newcomer_eligible, new_rank) > (victim_eligible, etq)
+                        (slot_mode == 4 || admission.contents_are_current())
+                            && (stale || (newcomer_eligible, new_rank) > (victim_eligible, etq))
                     }
                     _ => false,
                 };
                 if admit {
+                    // Recounted for the design 43 review: STALE = displacements,
+                    // BETTER = displacements made on a copy whose contents are not current.
+                    PROTO_SLOT_STALE.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                    if !admission.contents_are_current() {
+                        PROTO_SLOT_BETTER.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                    }
                     if let Some(slot) = record.paths.iter_mut().find(|p| p.neighbor_ident == victim)
                     {
                         trace!(orig = ?orig_ident, ?victim, new = ?frame.src, stale, "path slot displaced");
