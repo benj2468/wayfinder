@@ -11,6 +11,10 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 mod engine;
+pub use engine::PROTO_SLOT_BETTER;
+pub use engine::PROTO_SLOT_MODE;
+pub use engine::PROTO_SLOT_REFUSED;
+pub use engine::PROTO_SLOT_STALE;
 mod symmetry;
 pub mod trickle;
 /// On-wire BATMAN packet formats (OGM, unicast, broadcast, multicast, TVLV) and
