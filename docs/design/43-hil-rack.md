@@ -143,8 +143,10 @@ Rules that matter more than the brackets:
 design depends on:
 
 - **A hub with per-port power switching that `uhubctl` supports.** The Pi's own
-  ports are ganged (all four switch together on a Pi 4 and a Pi 5), so the hub
-  is where per-port power has to come from. Verify on arrival:
+  ports are useless for this: on a Pi 3 all four switch together, and they sit
+  on the same internal hub chip as the Ethernet controller, so cutting their
+  power cuts the Pi's own network. The harness must never be pointed at the
+  Pi's internal hub; the external hub is where per-port power comes from. Verify on arrival:
   `uhubctl` must report `ppps`, and `uhubctl -l <loc> -p <n> -a cycle` must
   drop and restore the board on that port. A hub that reports `ganged` goes
   back.
@@ -157,11 +159,17 @@ design depends on:
 
 | device | supply | switchable by the harness |
 |---|---|---|
-| Pi | its own PSU | no — it is the harness |
+| Pi 3 | its own 5.1 V / 2.5 A micro-USB PSU | no — it is the harness |
 | hub | its own PSU | no |
 | DK, dongle, WL55 | hub ports | **yes**, per port |
 | RYLR998 (+ adapter) | hub port | yes |
 | NanoPi | its own PSU | no, in phase 1 — §4.6 |
+
+The Pi 3 shares about 1.2 A across its own USB ports, less than the DK and
+the WL55 can draw together through their debug probes, so no board is plugged
+into the Pi directly: everything goes through the powered hub, and the Pi
+carries one upstream cable. An undersized Pi supply shows up as undervoltage
+resets mid-run, which the rig-health step would report as a flaky rig.
 
 The NanoPi stays on its own supply at first. A hub port's budget is shared
 with three boards, and the NanoPi under load is the one device likely to brown
@@ -189,10 +197,24 @@ rather than remembered. It carries:
   interface; no `sshd` on the LAN.
 - **`uhubctl`, `probe-rs`, `nrfutil`** on the `hil` user's path.
 
-**The Pi model is an open decision (§9).** NixOS on a Pi 4 is mainstream; on a
-Pi 5 it depends on a community flake and is younger. If it turns out to be a
-Pi 5 and NixOS on it is not solid, the fallback is Raspberry Pi OS with Nix
-installed — losing the declarative system, keeping everything else.
+**The Pi is a Raspberry Pi 3.** Its Cortex-A53 runs aarch64, and nixpkgs'
+generic `sd-image-aarch64` supports it with the mainline kernel, so NixOS needs
+no community flake and `gantz`'s aarch64 output runs on it unchanged. Three
+limits shape the rest of this design:
+
+- **1 GB of RAM.** Enough to run the runner, `probe-rs` and a nextest archive;
+  not enough to compile the workspace, which would be killed by the OOM killer
+  before it finished. So the Pi never compiling (§4.4) is a requirement from
+  phase 1, not an optimisation, and `zramSwap` is on to give a `nix` evaluation
+  some headroom.
+- **One USB 2.0 bus, shared with Ethernet.** The Pi 3's Ethernet is a USB
+  device on the same 480 Mbit/s link as every board. Serial and probe traffic
+  are far below that; copying closures from `gantz` competes with them, so
+  substitution happens in the build step, before anything is flashed.
+- **A microSD card holds everything** — the system, the Nix store and the
+  runner's work directory. It is a high-endurance card, the runner is ephemeral
+  so its work directory does not grow, and `nix.gc` runs weekly so the store
+  does not either.
 
 ### 4.4 The Pi never compiles: images and tests come from `gantz`
 
@@ -402,35 +424,37 @@ with a tailnet route to `gantz`. So:
   reattach on re-enumeration is exactly the class of intermittent failure
   design 21 §6.4 exists to avoid. `probe-rs` over USB/IP also adds latency to
   every probe transaction.
-- **Building on the Pi.** Simplest to wire. Rejected by goal 3: a workspace
-  compile on a Pi takes long enough that a nightly run would be mostly
-  compilation, and the Pi's SD card or SSD wears for nothing.
+- **Building on the Pi.** Simplest to wire, and not possible on this one: a
+  workspace compile does not fit in a Pi 3's 1 GB (§4.3). On a bigger Pi it
+  would still be rejected by goal 3 — a nightly run would be mostly
+  compilation, and the SD card wears for nothing.
 - **A cron job on `gantz` instead of a GitHub runner.** No GitHub dependency,
   but results would need their own reporting path, and dispatching against a
   branch would need its own interface. The runner gets both for free.
 
 ## 9. Open decisions
 
-1. **Which Raspberry Pi** — decides NixOS-on-the-Pi vs Raspberry Pi OS plus Nix
-   (§4.3).
-2. **Does nextest run an archive without `cargo` present?** If not, the job
+1. **Does nextest run an archive without `cargo` present?** If not, the job
    carries a toolchain closure for `cargo` alone, which is fine but worth
    knowing before shaping the derivation (§4.4).
-3. **The NanoPi on a switched port** — measure its draw under BLE + LoRa load
+2. **The NanoPi on a switched port** — measure its draw under BLE + LoRa load
    before deciding (§4.2).
-4. **Nightly time** — 03:17 UTC is a placeholder; it should avoid whatever else
+3. **Nightly time** — 03:17 UTC is a placeholder; it should avoid whatever else
    `gantz` does at night.
 
 ## 10. Phases
 
 Each is one MR, and each leaves the rig more useful than before it.
 
-1. **Rack and runner.** Assemble §4.1, `nix/machines/hil-rig`, the workflow with
-   steps 1, 4 and 6 only — building on the Pi for now, since only the harness
-   compiles and that is tolerable once. Proves the runner, the udev rules and
-   the reporting.
-2. **Builds move to `gantz`.** §4.4's derivations and `WAYFINDER_HIL_FIRMWARE`.
-   Steps 2 and 3 join the workflow.
+1. **Rack and runner.** Assemble §4.1, `nix/machines/hil-rig` with `gantz` as
+   its builder, `.#wayfinder-hil-archive`, and the workflow with steps 1, 2
+   (the archive only), 4 and 6. The Pi 3 cannot compile the harness itself
+   (§4.3), so the archive derivation cannot wait for phase 2. Boards keep
+   whatever firmware is on them. Proves the runner, the udev rules, the remote
+   builder and the reporting.
+2. **Firmware from `gantz`.** The `.#firmware-<board>` derivations and
+   `WAYFINDER_HIL_FIRMWARE`; step 2 builds images too, and step 3 joins the
+   workflow.
 3. **Switched power.** §4.5 and §5 tests 1 and 5; step 5 joins the workflow.
 4. **The NanoPi.** §4.6 and §5 tests 3, 4 and 6.
 5. **RF and timing.** Its own design, once the bench has numbers.
