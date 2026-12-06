@@ -563,9 +563,10 @@ fn the_first_image_the_part_runs_starts_where_it_boots() {
 
 #[test]
 fn linker_symbols_name_state_and_dfu_for_embassy_boot() {
-    // `FirmwareUpdaterConfig::from_linkerfile` reads these four, as absolute
-    // addresses.
-    let src = linker_symbols(&parse(&memory(DK_AB)));
+    // `FirmwareUpdaterConfig::from_linkerfile` reads these four as offsets
+    // into the flash device. nRF flash starts at 0, so here they equal the
+    // regions' addresses.
+    let src = linker_symbols(&parse(&memory(DK_AB)), &NRF52840_DK);
     for line in [
         "__bootloader_state_start = 0x00006000;",
         "__bootloader_state_end = 0x00007000;",
@@ -575,10 +576,36 @@ fn linker_symbols_name_state_and_dfu_for_embassy_boot() {
         assert!(src.contains(line), "{line} missing from:\n{src}");
     }
     assert_eq!(
-        linker_symbols(&parse(DK_MEMORY_X)),
+        linker_symbols(&parse(DK_MEMORY_X), &NRF52840_DK),
         "",
         "a board with no bootloader defines none"
     );
+}
+
+#[test]
+fn linker_symbols_are_offsets_from_the_parts_flash_origin() {
+    // `from_linkerfile` builds `Partition::new(flash, start, end - start)`:
+    // an offset into the flash device, not an address. On a part whose flash
+    // starts at 0x0800_0000 an absolute address would point the updater
+    // 128 MiB past the end of its flash.
+    let src = linker_symbols(
+        &parse(&memory(&[
+            "BOOTLOADER : ORIGIN = 0x08000000, LENGTH = 24K",
+            "BOOTLOADER_STATE : ORIGIN = 0x08006000, LENGTH = 4K",
+            "FLASH : ORIGIN = 0x08007000, LENGTH = 100K",
+            "DFU : ORIGIN = 0x08020000, LENGTH = 104K",
+            "RAM : ORIGIN = 0x20000000, LENGTH = 64K",
+        ])),
+        &STM32WL55JC,
+    );
+    for line in [
+        "__bootloader_state_start = 0x00006000;",
+        "__bootloader_state_end = 0x00007000;",
+        "__bootloader_dfu_start = 0x00020000;",
+        "__bootloader_dfu_end = 0x0003a000;",
+    ] {
+        assert!(src.contains(line), "{line} missing from:\n{src}");
+    }
 }
 
 // --- generated source ----------------------------------------------------
