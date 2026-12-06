@@ -5515,6 +5515,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wayfinder-fwupdate"
+version = "0.1.0"
+dependencies = [
+ "heapless",
+ "sha2",
+ "wayfinder-auth",
+]
+
+[[package]]
 name = "wayfinder-hil"
 version = "0.1.0"
 dependencies = [

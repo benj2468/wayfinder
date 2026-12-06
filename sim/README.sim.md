@@ -78,6 +78,13 @@ strength and onset, listed in `FieldDraw.insiders` and applied by
 `build_simulation()`. The attack comes from its own stream of the seed, so the
 attacked draw has exactly the clean draw's field, and the two episodes are a
 paired comparison; `random_field.py:build_attacked_simulation` is that twin.
+`FieldDraw.delivery_at` and `FieldDraw.reaches` answer the planner's questions
+about a drawn field at any time (a link's noiseless delivery; whether two radios
+connect, optionally without some), and `build_simulation(keepalive_ms=...)`
+gives every radio a keep-alive heartbeat. `sim/scenarios/reroute_sweep.py`
+uses all three to kill the relay a flow is crossing on each of 40 fields and
+time the reroute, comparing keep-alive settings on the fields measured under
+every one.
 Terrain and a contended medium are not drawn yet.
 
 ### Terrain
@@ -539,7 +546,10 @@ Four primitives for the resilience and capacity scenarios:
   through after a failure) and `restored_after(event_s)` (time until delivery
   is sustained again, which is what the failover scenario reports). Every
   result a scenario reports about healing is read off delivered packets, not
-  off routing tables.
+  off routing tables. Each packet's transmissions are traced too:
+  `hops(seq)` lists who sent it to whom, and `fate(seq)`/`fates(start, end)`
+  say whether a lost one looped, was lost on the air, was dropped at a relay
+  or never left its source.
 * **A contended medium.** A `Link(medium=medium.Medium(...))` makes a segment
   cost airtime (`LoRaPhy` time-on-air or `FixedRate`), sends one frame at a time
   per radio from a bounded queue, loses overlapping receptions that fail a

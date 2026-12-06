@@ -20,7 +20,7 @@
    "detail": "the relay comes back with an empty routing table"
   }
  ],
- "summary": "A field team streams to HQ across a twelve-radio grid. The relay carrying the stream is powered off mid-transfer, and the mesh routes around it with no operator action. In the run charted here it took 8.4 s (84 packets lost) to move from team \u2192 n12 \u2192 n01 \u2192 hq to team \u2192 n13 \u2192 n02 \u2192 n01 \u2192 hq. How long healing takes is a design choice. With routing adverts alone, a dead relay is noticed only after six adverts go missing, so the worst case grows with the advert interval. Keep-alive heartbeats catch the failure after three misses for a fraction of the airtime: at 250 ms they cap recovery at 0.8 s, where adverts alone needed 10.6 s.",
+ "summary": "Kill the relay carrying the stream and the mesh reroutes by itself in 8.4 s. Keep-alive heartbeats every 250 ms cut the worst case from 10.6 s to 0.8 s.",
  "charts": [
   {
    "title": "Packets delivered, per second",
@@ -1669,7 +1669,7 @@
     }
    ],
    "y_range": null,
-   "caption": "A break in the line is a moment with no complete path. The flicker between lengths is near-equal routes trading places as fading moves their measured quality.",
+   "caption": "A gap is a moment with no complete path; flicker is near-equal routes trading places.",
    "x_log": false,
    "heatmap": null
   },
@@ -1923,7 +1923,7 @@
    ],
    "markers": [],
    "y_range": null,
-   "caption": "Recovery is bimodal: instant when another path already looks better, slow when the mesh must wait for the dead one to age out \u2014 up to six advert gaps, which is why the worst case grows in step with the advert interval.",
+   "caption": "Bimodal: instant when another path already looks better, slow when the dead one must age out \u2014 up to six advert gaps.",
    "x_log": false,
    "heatmap": null
   }
@@ -1953,7 +1953,7 @@
   ],
   "seeds": 10
  },
- "method": "Each node runs the real wayfinder router, compiled from this repository, inside a discrete-event simulation. Radios follow free-space path loss with per-frame fading on one shared channel (24 dBm, 700 m hard range, 450 m grid). A powered-off node neither sends nor hears; a reboot gives it a fresh router. Recovery is measured from delivered packets, not routing tables: it is the time from power-off until delivery is sustained again (95% over a 2 s window). Each setting repeats the failure under 10 random seeds; overhead is all frames sent per node per second before any data flows.",
+ "method": "How long healing takes is a design choice. With routing adverts alone, a dead relay is noticed only after six adverts go missing, so the worst case grows with the advert interval; keep-alive heartbeats catch it after three misses for a fraction of the airtime. Each node runs the real wayfinder router, compiled from this repository, inside a discrete-event simulation. Radios follow free-space path loss with per-frame fading on one shared channel (24 dBm, 700 m hard range, 450 m grid). A powered-off node neither sends nor hears; a reboot gives it a fresh router. Recovery is measured from delivered packets, not routing tables: it is the time from power-off until delivery is sustained again (95% over a 2 s window). Each setting repeats the failure under 10 random seeds; overhead is all frames sent per node per second before any data flows.",
  "table": [
   [
    "detection",
@@ -2027,5 +2027,187 @@
   ]
  ],
  "category": "resilience",
- "scenario": "sim/scenarios/failover.py"
+ "scenario": "sim/scenarios/failover.py",
+ "setup": {
+  "caption": "n12 carries the team's stream to HQ, then is powered off.",
+  "nodes": [
+   {
+    "name": "hq",
+    "x": 0.0,
+    "y": 0.0,
+    "role": "hq",
+    "label": "HQ"
+   },
+   {
+    "name": "n01",
+    "x": 450.0,
+    "y": 0.0,
+    "role": "node",
+    "label": null
+   },
+   {
+    "name": "n02",
+    "x": 900.0,
+    "y": 0.0,
+    "role": "node",
+    "label": null
+   },
+   {
+    "name": "n03",
+    "x": 1350.0,
+    "y": 0.0,
+    "role": "node",
+    "label": null
+   },
+   {
+    "name": "n10",
+    "x": 0.0,
+    "y": -450.0,
+    "role": "node",
+    "label": null
+   },
+   {
+    "name": "n11",
+    "x": 450.0,
+    "y": -450.0,
+    "role": "node",
+    "label": null
+   },
+   {
+    "name": "n12",
+    "x": 900.0,
+    "y": -450.0,
+    "role": "target",
+    "label": "n12 (killed)"
+   },
+   {
+    "name": "n13",
+    "x": 1350.0,
+    "y": -450.0,
+    "role": "node",
+    "label": null
+   },
+   {
+    "name": "n20",
+    "x": 0.0,
+    "y": -900.0,
+    "role": "node",
+    "label": null
+   },
+   {
+    "name": "n21",
+    "x": 450.0,
+    "y": -900.0,
+    "role": "node",
+    "label": null
+   },
+   {
+    "name": "n22",
+    "x": 900.0,
+    "y": -900.0,
+    "role": "node",
+    "label": null
+   },
+   {
+    "name": "team",
+    "x": 1350.0,
+    "y": -900.0,
+    "role": "team",
+    "label": "team"
+   }
+  ],
+  "links": [
+   [
+    "hq",
+    "n01"
+   ],
+   [
+    "hq",
+    "n10"
+   ],
+   [
+    "n01",
+    "n02"
+   ],
+   [
+    "n01",
+    "n11"
+   ],
+   [
+    "n02",
+    "n03"
+   ],
+   [
+    "n02",
+    "n12"
+   ],
+   [
+    "n03",
+    "n13"
+   ],
+   [
+    "n10",
+    "n11"
+   ],
+   [
+    "n10",
+    "n20"
+   ],
+   [
+    "n11",
+    "n12"
+   ],
+   [
+    "n11",
+    "n21"
+   ],
+   [
+    "n12",
+    "n13"
+   ],
+   [
+    "n12",
+    "n22"
+   ],
+   [
+    "n13",
+    "team"
+   ],
+   [
+    "n20",
+    "n21"
+   ],
+   [
+    "n21",
+    "n22"
+   ],
+   [
+    "n22",
+    "team"
+   ]
+  ],
+  "routes": [
+   {
+    "label": "before",
+    "nodes": [
+     "team",
+     "n12",
+     "n01",
+     "hq"
+    ],
+    "style": "before"
+   },
+   {
+    "label": "after",
+    "nodes": [
+     "team",
+     "n13",
+     "n02",
+     "n01",
+     "hq"
+    ],
+    "style": "after"
+   }
+  ]
+ }
 }

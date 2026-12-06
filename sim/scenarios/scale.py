@@ -215,26 +215,17 @@ def showcase(runs: Sequence[ScaleRun]) -> Showcase:
             ),
         ],
         summary=(
-            f"Square grids from {ns[0]} to {ns[-1]} radios, every node streaming to HQ and HQ streaming "
-            f"back. Up to {edge.nodes} nodes the mesh scales as it should: delivery stays at "
-            f"{min(min(r.to_hq, r.from_hq) for r in fits):.0%} or better both ways, every node has a route "
-            f"to HQ within {max(r.converged_s or 0 for r in fits):.0f} s of power-on, and each node's control traffic "
-            f"grows in step with the mesh. The default router profile remembers {TABLE_CAPACITY} other "
-            f"nodes. Past that, routers evict nodes to make room and hear them again a moment later. "
-            f"The router treats a node it evicted for room as one it already knew, so the re-learning "
-            f"does not reset its advertising rate, and control traffic stays at "
-            f"{edge.frames_per_node_s:.0f}–{max(r.frames_per_node_s for r in over or [edge]):.0f} "
-            f"frames/s per node across the edge. "
-            + (
-                f"Delivery instead degrades with how much the tables cannot hold: at {worst.nodes} nodes "
-                f"{worst.to_hq:.0%} reaches HQ and {worst.from_hq:.0%} comes back. "
-                if worst
-                else ""
-            )
-            + f"So the default profile caps how many nodes each router can reach. A larger mesh needs "
-            f"the host profile ({HOST_TABLE_CAPACITY:,} nodes) on every router."
+            f"Up to {edge.nodes} nodes, delivery stays at "
+            f"{min(min(r.to_hq, r.from_hq) for r in fits):.0%} or better both ways. Past the default "
+            f"{TABLE_CAPACITY}-node routing table it degrades"
+            + (f" ({worst.to_hq:.0%} to HQ at {worst.nodes} nodes)" if worst else "")
+            + f"; a larger mesh needs the host profile ({HOST_TABLE_CAPACITY:,} nodes)."
         ),
         method=(
+            f"Past the table's capacity, routers evict nodes and hear them again a moment later. An "
+            f"eviction for room does not reset a router's advertising rate, so control traffic stays at "
+            f"{edge.frames_per_node_s:.0f}–{max(r.frames_per_node_s for r in over or [edge]):.0f} "
+            f"frames/s per node across the edge. "
             f"The real wayfinder router (default capacity profile) on square grids, {SPACING_M:.0f} m apart, "
             "one shared 2.4 GHz channel at 24 dBm with a 700 m range. Adverts run on a "
             f"{TRICKLE[0] / 1000:g}–{TRICKLE[1] / 1000:g} s schedule. After {WARMUP_S:.0f} s of warm-up, "

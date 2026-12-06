@@ -71,38 +71,29 @@
           <p class="eyebrow">Simulation lab</p>
           <h1 class="lab-hero__title">Measured, not claimed.</h1>
           <p class="lede">
-            What happens when a relay dies, a radio is stolen, a jammer switches
-            on or a LoRa channel fills up? Every number on this page comes from
-            the real Wayfinder router &mdash; the same Rust that runs on the
-            boards &mdash; compiled into a discrete-event simulator and run
-            against models of radios, terrain, interference and failure.
+            The real Wayfinder router, run inside a physics simulation. Relays
+            die, radios are stolen, jammers switch on. Here is what happens
+            next.
           </p>
           <ol class="lab-how" aria-label="How a result is produced">
             <li>
-              <span class="lab-how__k">Router</span>
-              One real routing engine per node, compiled from this repository,
-              stepped on a virtual clock.
+              <span class="lab-how__k">01 &middot; Router</span>The Rust that
+              runs on the boards
             </li>
             <li>
-              <span class="lab-how__k">Physics</span>
-              Free-space and terrain-diffraction path loss, LoRa time-on-air,
-              collisions with capture, half-duplex radios, duty-cycle limits,
-              jammers.
+              <span class="lab-how__k">02 &middot; Physics</span>Path loss,
+              terrain, collisions, jammers
             </li>
             <li>
-              <span class="lab-how__k">Measurement</span>
-              Results are read off delivered packets and metered airtime
-              wherever traffic can answer the question, not off a routing
-              table's opinion of itself.
+              <span class="lab-how__k">03 &middot; Measure</span>Delivered
+              packets, not routing tables
             </li>
           </ol>
           <p class="lab-hero__note">
-            These are simulations, not field trials: each section states its
-            model and parameters, and every chart can be reproduced with one
-            command from the
+            Simulation, not field trials. Every chart is reproducible from its
             <a
               href="https://github.com/benj2468/wayfinder/tree/main/sim/scenarios"
-              >scenario scripts</a
+              >scenario script</a
             >.
           </p>
         </div>
@@ -125,37 +116,21 @@
       <section class="section section--ink" id="found">
         <div class="wrap">
           <p class="eyebrow">What it found</p>
-          <h2 class="section__title">
-            A simulator earns its keep by being wrong about you.
-          </h2>
-          <p class="section__lede">
-            Building these scenarios turned up problems no unit test had: the
-            tests drove one router at a time, or wired nodes through an ideal
-            switch. Each is fixed in the router, with a test that fails without
-            the fix &mdash; except the last, which is open.
-          </p>
+          <h2 class="section__title">Four router bugs no unit test caught.</h2>
           <div class="found">
             <article class="found__item">
               <p class="found__k">Fixed &middot; router</p>
               <h3 class="found__title">A unicast storm on shared radios</h3>
               <p>
-                A LoRa or Bluetooth radio hears every frame in range, including
-                ones addressed to a neighbour. An open mesh relayed those
-                overheard frames, and on a shared channel one packet multiplied
-                until its hop limit ran out &mdash; forty copies across three
-                nodes in a fifth of a second.
+                Overheard frames were relayed: 40 copies of one packet in 0.2 s.
               </p>
             </article>
             <article class="found__item">
               <p class="found__k">Fixed &middot; timing</p>
-              <h3 class="found__title">
-                Advert jitter that stopped at 4.3 seconds
-              </h3>
+              <h3 class="found__title">Advert jitter that stopped at 4.3 s</h3>
               <p>
-                Routing adverts are spread at random across each interval so
-                neighbours don't transmit together. The randomness was a 32-bit
-                count of nanoseconds, so for any interval longer than about nine
-                seconds every advert bunched at the start of its window.
+                A 32-bit nanosecond count bunched every long-interval advert
+                together.
               </p>
             </article>
             <article class="found__item">
@@ -163,22 +138,14 @@
               <h3 class="found__title">
                 New nodes too busy listening to speak
               </h3>
-              <p>
-                Each newly discovered neighbour rescheduled a node's own advert.
-                Joining a hundred-node mesh, a node kept postponing its
-                introduction until discovery settled: 33 seconds to become
-                reachable, now 2.
-              </p>
+              <p>Joining a 100-node mesh took 33 s. Now it takes 2.</p>
             </article>
-            <article class="found__item found__item--open">
-              <p class="found__k">Open &middot; scale</p>
-              <h3 class="found__title">A full routing table becomes a storm</h3>
+            <article class="found__item">
+              <p class="found__k">Fixed &middot; scale</p>
+              <h3 class="found__title">A full routing table became a storm</h3>
               <p>
-                Past the default router's 128-node table, evicted nodes are
-                re-learned a moment later, each re-learning resets that router's
-                advert timer, and with every router churning the mesh drowns in
-                its own adverts. The &ldquo;Growing the mesh&rdquo; result above
-                shows the cliff.
+                Evicting for room reset advert timers mesh-wide. Now it
+                doesn&rsquo;t.
               </p>
             </article>
           </div>
@@ -190,11 +157,6 @@
           <div>
             <p class="eyebrow">Reproduce it</p>
             <h2 class="start__title">Every chart is one command.</h2>
-            <p class="lede">
-              The scenarios are plain Python scripts over the
-              <code>wayfinder-sim</code> package. Each writes the JSON this page
-              draws.
-            </p>
           </div>
           <div class="start__card">
             <p class="start__card-k">From a checkout</p>
