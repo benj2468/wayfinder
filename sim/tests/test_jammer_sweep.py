@@ -31,6 +31,7 @@ from jammer_sweep import (
     Placement,
     placements,
     print_summary,
+    reach_counts,
     run_field,
     run_placement,
     showcase,
@@ -63,14 +64,31 @@ def test_placements_stand_where_their_kind_says():
     (beside_gw,) = [p for p in ps if p.kind == "gateway"]
     assert math.hypot(beside_gw.x - gw.x, beside_gw.y - gw.y) < 10.0
 
+    # The relay is the one the most best paths *to the gateway* cross: every
+    # flow in the sweep ends there. On this field that is not the radio
+    # with the most load over every pair, so the two definitions are told
+    # apart here.
     points = [m.position(0.0) for m in draw.mobilities]
-    load = relay_load(points, draw.radio)
-    busiest = max(
-        (n for n in draw.names if n != GATEWAY),
-        key=lambda n: (load[draw.names.index(n)], -draw.names.index(n)),
-    )
+    gw_i = draw.names.index(GATEWAY)
+    to_gw = relay_load(points, draw.radio, towards=gw_i)
+    every_pair = relay_load(points, draw.radio)
+
+    def busiest(load):
+        return max(
+            (n for n in draw.names if n != GATEWAY),
+            key=lambda n: (load[draw.names.index(n)], -draw.names.index(n)),
+        )
+
+    assert busiest(to_gw) != busiest(every_pair)
     (beside_relay,) = [p for p in ps if p.kind == "busiest_relay"]
-    assert beside_relay.target == busiest
+    assert beside_relay.target == busiest(to_gw)
+    # The share of the gateway's flows that crossed it, beside `kept` in the
+    # report, is what tells a reroute from a relay that carried little.
+    flows = len(draw.names) - 1
+    assert beside_relay.share == pytest.approx(
+        to_gw[draw.names.index(busiest(to_gw))] / flows
+    )
+    assert 0.0 < beside_relay.share <= 1.0
     b = _pos(draw, busiest)
     assert math.hypot(beside_relay.x - b.x, beside_relay.y - b.y) < 10.0
 
@@ -95,8 +113,8 @@ def test_a_jammer_changes_nothing_before_it_switches_on():
     assert quiet.kept == pytest.approx(quiet.during / quiet.before)
 
 
-def _run(kind, kept, standoff_m=None):
-    p = Placement(kind, 0.0, 0.0, standoff_m=standoff_m)
+def _run(kind, kept, standoff_m=None, share=None):
+    p = Placement(kind, 0.0, 0.0, standoff_m=standoff_m, share=share)
     return JamRun(seed=0, power_dbm=5.0, placement=p, before=1.0, during=kept)
 
 
@@ -122,6 +140,48 @@ def test_a_fields_worst_case_and_reach_are_read_off_its_runs():
     assert result.gateway_is_worst
     # The farthest stand-off that still denied half the traffic.
     assert result.reach_m() == 800.0
+
+
+def test_reach_counts_count_the_runs_at_each_distance():
+    """ "Halved from d m" is the run at d, not every field whose farthest
+    halving stand-off is d or beyond: a field halved from 200 m and not from
+    100 m is not counted at 100 m."""
+    result = FieldResult(
+        seed=0,
+        power_dbm=5.0,
+        runs=(
+            _run("gateway", 0.02),
+            _run("standoff", 0.8, 100.0),
+            _run("standoff", 0.4, 200.0),
+            _run("standoff", 0.9, 400.0),
+            _run("standoff", 0.6, 800.0),
+        ),
+    )
+    assert result.reach_m() == 200.0
+    assert reach_counts([result]) == {100.0: 0, 200.0: 1, 400.0: 0, 800.0: 0}
+
+
+@pytest.mark.parametrize(
+    ("kept", "share", "rerouted"),
+    [
+        # Half the flows crossed the relay, and far more than half survived.
+        (0.8, 0.5, True),
+        # About what was left once the relay's own flows were lost: the
+        # relay carried few, not the mesh routing round it.
+        (0.85, 0.2, False),
+        (0.55, 0.5, False),
+    ],
+)
+def test_a_reroute_is_claimed_only_above_the_flows_that_missed_the_relay(
+    kept, share, rerouted
+):
+    result = FieldResult(
+        seed=0,
+        power_dbm=5.0,
+        runs=(_run("gateway", 0.0), _run("busiest_relay", kept, share=share)),
+    )
+    assert result.relay_share == share
+    assert result.relay_rerouted is rerouted
 
 
 def test_a_field_where_no_standoff_halves_traffic_has_no_reach():
