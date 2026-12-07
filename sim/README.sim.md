@@ -91,7 +91,7 @@ the dead relay), and records the best noiseless detour around the victim, so
 a reroute that does not hold says whether the field or the route was to
 blame. `sim/scenarios/jammer_sweep.py` streams every radio of 20 static
 fields to one gateway and tries a jammer beside the gateway, beside the
-busiest relay (`relay_load`), at stand-off distances from the gateway and on
+relay the most gateway-bound paths cross (`relay_load(towards=...)`), at stand-off distances from the gateway and on
 a grid, to find the worst placement and how far from the gateway it still
 works.
 Terrain and a contended medium are not drawn yet.

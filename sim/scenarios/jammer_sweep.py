@@ -20,8 +20,9 @@ so the stretch before the jammer is identical in every one.
 
 - `gateway`: beside the gateway (`BESIDE_M` east of it).
 - `busiest_relay`: beside the radio other than the gateway that the most
-  best paths cross (`randomise.relay_load`): the target an attacker reading
-  the topology would pick.
+  best paths *to the gateway* cross (`randomise.relay_load` with `towards`):
+  the target an attacker reading the topology of a one-gateway mesh would
+  pick. `Placement.share` records the share of the flows it carried.
 - `standoff`: at each of `STANDOFFS_M` from the gateway, on the side away
   from the radios' centroid. What an attacker kept off the field's edge can
   still do.
@@ -37,16 +38,22 @@ denied half the traffic (`reach_m`).
 field's radios transmit 14 to 18 dBm). No placement tried did worse than
 beside the gateway, on any field at either power: it kept at most 0.25% of
 the traffic. At 20 dBm many other spots tie it, so "worst" there means
-"no better". Beside the busiest relay, a 5 dBm jammer kept a median 74% (under
-half on 5 of 20 fields): the mesh routes around one deafened relay. A 20 dBm
-one kept a median 1% from the same spot. The difference between the powers
-is reach. A 5 dBm jammer halved traffic from 100 m off the gateway on 17 of
-20 fields, from 200 m on 4 and from 400 m on none. A 20 dBm one did so from
-400 m on all 20 and from 800 m on 17. Median kept by stand-off (0, 100, 200,
-400, 800 m): 5 dBm 0.00, 0.19, 0.76, 0.99, 1.00; 20 dBm 0.00, 0.00, 0.00,
-0.02, 0.27. So on a single-gateway mesh what decides the damage is how close
-to the gateway a jammer gets, and a weak jammer gains little by targeting
-the busiest relay instead. A second gateway is the defence this points at;
+"no better". The busiest relay towards the gateway carried a median 43% of
+the field's flows. A 5 dBm jammer beside it kept a median 46% (under half on
+11 of 20 fields): roughly the flows that never crossed the relay, and on
+several fields less, because the jammer also deafens the relay's
+neighbours. Only on 6 of 20 did clearly more survive than missed the relay
+(`relay_rerouted`), so the mesh routing around the relay is the exception
+here, not the rule. A 20 dBm one kept a median 0% from the same spot and
+under half on all 20. The stand-offs show what power buys: reach. A 5 dBm
+jammer 100 m off the gateway halved traffic on 17 of 20 fields, at 200 m on
+4 and at 400 m on none. A 20 dBm one did so at 400 m on all 20 and at 800 m
+on 17. Median kept by stand-off (0, 100, 200, 400, 800 m): 5 dBm 0.00, 0.19,
+0.76, 0.99, 1.00; 20 dBm 0.00, 0.00, 0.00, 0.02, 0.27. With no jammer at all
+`kept` stays within about 8% of 1, far from these numbers. So on a
+single-gateway mesh what decides the damage is how close to the gateway a
+jammer gets: the busiest relay costs a weak jammer about half the traffic,
+the gateway costs it all of it. A second gateway is the defence this points at;
 the sweep does not model one.
 
 Run: `uv run --group sim python sim/scenarios/jammer_sweep.py [--seeds N]
@@ -402,6 +409,8 @@ def showcase(results: Sequence[FieldResult], *, seeds: int) -> Showcase:
     n = len(w)
     gw_worst = sum(r.gateway_is_worst for r in results)
     relay_median = statistics.median(r.kept_at("busiest_relay") for r in w)
+    share_median = statistics.median(r.relay_share for r in w)
+    rerouted = sum(r.relay_rerouted for r in w)
     w_reach, s_reach = reach_counts(w), reach_counts(s)
     far = max(STANDOFFS_M)
 
@@ -431,20 +440,21 @@ def showcase(results: Sequence[FieldResult], *, seeds: int) -> Showcase:
             Headline(
                 f"{relay_median:.0%}",
                 f"of traffic kept with a {weak:.0f} dBm jammer beside the busiest relay",
-                f"median of {n} fields; the mesh routes around it",
+                f"median of {n} fields; it carried a median {share_median:.0%} of "
+                f"their flows; clearly more survived than missed it on {rerouted} of {n}",
             ),
             Headline(
                 f"{s_reach[far]} of {n}",
-                f"fields a {strong:.0f} dBm jammer halves from {far:.0f} m off the gateway",
-                f"a {weak:.0f} dBm one: {w_reach[STANDOFFS_M[0]]} of {n} from "
-                f"{STANDOFFS_M[0]:.0f} m",
+                f"fields a {strong:.0f} dBm jammer {far:.0f} m off the gateway halves",
+                f"a {weak:.0f} dBm one at {STANDOFFS_M[0]:.0f} m: "
+                f"{w_reach[STANDOFFS_M[0]]} of {n}",
             ),
         ],
         summary=(
             "On every drawn field no spot did worse than beside the gateway. A "
-            f"{weak:.0f} dBm jammer halves traffic from {STANDOFFS_M[0]:.0f} m on "
-            f"{w_reach[STANDOFFS_M[0]]} of {n} fields; a {strong:.0f} dBm one from "
-            f"{far:.0f} m on {s_reach[far]}."
+            f"{weak:.0f} dBm jammer {STANDOFFS_M[0]:.0f} m off the gateway halves "
+            f"traffic on {w_reach[STANDOFFS_M[0]]} of {n} fields; a {strong:.0f} dBm "
+            f"one {far:.0f} m off does on {s_reach[far]}."
         ),
         method=(
             f"{seeds} fields drawn from a seed: 6 to 24 static radios at 14 to 18 dBm "
@@ -453,13 +463,14 @@ def showcase(results: Sequence[FieldResult], *, seeds: int) -> Showcase:
             f"of {weak:.0f} or {strong:.0f} dBm is on for {JAM_FOR_S:.0f} s; a reception "
             "survives only if it beats the jammer's power at the receiver by 6 dB. "
             "Each placement is its own run: beside the gateway, beside the radio the "
-            "most best paths cross, at "
+            "most best paths to the gateway cross, at "
             + ", ".join(f"{d:.0f}" for d in STANDOFFS_M)
             + " m from the gateway on the side away from the field, and on a "
             f"{GRID_N}x{GRID_N} grid over the square. The number is the share of "
             "traffic still delivered while it was on, over the share delivered in "
             "the equal stretch before, since many fields lose some packets with no "
-            "jammer at all."
+            "jammer at all; with no jammer that ratio wanders about 8% either side "
+            "of 1."
         ),
         charts=[
             Chart(
@@ -488,7 +499,9 @@ def showcase(results: Sequence[FieldResult], *, seeds: int) -> Showcase:
                 "gateway worst",
                 "max kept, gateway",
                 "median kept, busiest relay",
-                *(f"halved from {d:.0f} m" for d in STANDOFFS_M),
+                "median share of flows through it",
+                "relay rerouted",
+                *(f"halved by a jammer at {d:.0f} m" for d in STANDOFFS_M),
             ]
         ]
         + [
@@ -498,6 +511,8 @@ def showcase(results: Sequence[FieldResult], *, seeds: int) -> Showcase:
                 sum(r.gateway_is_worst for r in rs),
                 round(max(r.kept_at("gateway") for r in rs), 4),
                 round(statistics.median(r.kept_at("busiest_relay") for r in rs), 4),
+                round(statistics.median(r.relay_share for r in rs), 4),
+                sum(r.relay_rerouted for r in rs),
                 *reach_counts(rs).values(),
             ]
             for p, rs in ((weak, w), (strong, s))
