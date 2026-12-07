@@ -84,7 +84,11 @@ connect, optionally without some), and `build_simulation(keepalive_ms=...)`
 gives every radio a keep-alive heartbeat. `sim/scenarios/reroute_sweep.py`
 uses all three to kill the relay a flow is crossing on each of 40 fields and
 time the reroute, comparing keep-alive settings on the fields measured under
-every one.
+every one. It charges every packet lost before the failure, and after each
+reroute's first clean 2 s, to a cause (a loop, a marginal or a strong link,
+the dead relay), and records the best noiseless detour around the victim, so
+a reroute that does not hold says whether the field or the route was to
+blame.
 Terrain and a contended medium are not drawn yet.
 
 ### Terrain

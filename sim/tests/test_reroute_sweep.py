@@ -30,6 +30,7 @@ from reroute_sweep import (
     OUTCOMES,
     RANGES,
     Failure,
+    best_detour,
     classify,
     loss_causes,
     pair,
@@ -104,6 +105,8 @@ def _synthetic(
     restored: float | None,
     held: float | None = None,
     lost: dict[str, int] | None = None,
+    lost_after: dict[str, int] | None = None,
+    detour: float | None = 1.0,
 ):
     if held is None and outcome == "rerouted":
         held = 1.0
@@ -121,6 +124,8 @@ def _synthetic(
         held_after=held,
         overhead_fps=2.0 if ka is None else 6.0,
         lost_before=lost or dict.fromkeys(LOSS_CAUSES, 0),
+        lost_after=lost_after or dict.fromkeys(LOSS_CAUSES, 0),
+        detour_bottleneck=detour,
     )
 
 
@@ -272,6 +277,7 @@ class _Map:
 
     def __init__(self, links: dict[tuple[str, str], float]):
         self.links = links
+        self.names = sorted({n for link in links for n in link})
 
     def delivery_at(self, a: str, b: str, t_s: float) -> float:
         return self.links.get((a, b), 0.0)
@@ -306,6 +312,7 @@ def test_each_lost_packet_is_charged_to_one_cause():
         "faded_link": 1,
         "dropped_at_relay": 1,
         "not_sent": 1,
+        "to_dead_relay": 0,
     }
     assert tuple(loss_causes(flow, field, 0.0, 0.5)) == LOSS_CAUSES
     assert sum(loss_causes(flow, field, 0.0, 0.5).values()) == 0
@@ -338,3 +345,91 @@ def test_the_summary_and_showcase_name_the_causes_of_pre_failure_loss(capsys):
     assert "not yet known" not in data["summary"]
     assert "not yet known" not in data["headlines"][2]["detail"]
     assert "75%" in data["headlines"][2]["detail"]
+
+
+# --- why reroutes do not hold (#223 part 2) ---------------------------------
+
+
+def test_a_frame_lost_to_the_dead_relay_is_charged_to_it():
+    flow = Flow(src="a", dest="c", flow_id=0)
+    for seq in range(2):
+        flow.record_sent(seq, float(seq))
+    # 0: sent to the relay that has died.
+    flow.record_hop(0, Hop(0.0, "a", "b"))
+    # 1: lost on the strong detour: fading.
+    flow.record_hop(1, Hop(1.0, "a", "d"))
+    field = _Map({("a", "b"): 1.0, ("a", "d"): 1.0, ("d", "c"): 1.0})
+    lost = loss_causes(flow, field, 0.0, 2.0, dead={"b"})
+    assert lost["to_dead_relay"] == 1
+    assert lost["faded_link"] == 1
+    # With no radio dead, the same frame is fading on a strong link.
+    assert loss_causes(flow, field, 0.0, 2.0)["to_dead_relay"] == 0
+
+
+def test_the_best_detour_is_the_widest_path_around_the_victim():
+    field = _Map(
+        {
+            ("a", "r"): 1.0,
+            ("r", "c"): 1.0,
+            ("a", "x"): 0.99,
+            ("x", "c"): 0.7,
+            ("a", "y"): 0.8,
+            ("y", "c"): 0.9,
+        }
+    )
+    # Around r, the best detour is through y (weakest link 0.8), not x (0.7).
+    assert best_detour(field, "a", "c", 0.0, without={"r"}) == pytest.approx(0.8)
+    assert best_detour(field, "a", "c", 0.0) == pytest.approx(1.0)
+    assert best_detour(field, "a", "c", 0.0, without={"r", "x", "y"}) == 0.0
+
+
+def test_a_reroute_records_why_its_flow_lost_packets_afterwards():
+    # Seed 3's flow, with adverts alone, goes back to its dead relay after it
+    # first reroutes (#166).
+    d = draw_field(3, RANGES)
+    f = run_failure(d, pick_flow(d), keepalive_ms=None)
+    assert f.outcome == "rerouted"
+    assert set(f.lost_after) == set(LOSS_CAUSES)
+    assert f.lost_after["to_dead_relay"] > 0
+    assert f.detour_bottleneck is not None and f.detour_bottleneck >= 0.95
+
+
+def test_only_a_reroute_charges_loss_after_it():
+    d = draw_field(1, RANGES)
+    f = run_failure(d, pick_flow(d), keepalive_ms=None)
+    assert f.outcome != "rerouted"
+    assert sum(f.lost_after.values()) == 0
+
+
+def test_the_summary_and_showcase_say_why_reroutes_did_not_hold(capsys):
+    after = {**dict.fromkeys(LOSS_CAUSES, 0), "to_dead_relay": 3, "marginal_link": 1}
+    failures = [
+        _synthetic(0, None, "rerouted", 4.0, held=0.6, lost_after=after, detour=0.7),
+        _synthetic(1, None, "rerouted", 4.0, held=0.95, detour=0.99),
+        _synthetic(0, 1000, "rerouted", 1.0, held=0.6, lost_after=after, detour=0.99),
+        _synthetic(1, 1000, "rerouted", 1.0, held=0.95, detour=0.99),
+    ]
+    plain, ka = summarise(failures)
+    assert plain.lost_after["to_dead_relay"] == 3
+    # A reroute that did not hold, on a field whose best detour is marginal.
+    assert plain.unheld_without_strong_detour == 1
+    assert ka.unheld_without_strong_detour == 0
+    print_summary(failures, [])
+    out = capsys.readouterr().out
+    assert "to_dead_relay" in out
+    data = showcase_dict(showcase(failures, seeds=2))
+    assert "still open" not in data["method"]
+    assert "75% to the dead relay" in data["method"]
+
+
+def test_only_reroutes_that_did_not_hold_are_charged_with_loss_after():
+    after = {**dict.fromkeys(LOSS_CAUSES, 0), "marginal_link": 2}
+    faded = {**dict.fromkeys(LOSS_CAUSES, 0), "faded_link": 5}
+    failures = [
+        _synthetic(0, None, "rerouted", 4.0, held=0.6, lost_after=after),
+        # Held: its few losses afterwards are not why a reroute fails to hold.
+        _synthetic(1, None, "rerouted", 4.0, held=0.95, lost_after=faded),
+    ]
+    (plain,) = summarise(failures)
+    assert plain.lost_after["marginal_link"] == 2
+    assert plain.lost_after["faded_link"] == 0
