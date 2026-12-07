@@ -3,7 +3,7 @@
 #
 # Each agent keeps one persistent worktree so its target/ survives between
 # runs, and the incremental caches under it are what grows: 17 GB across three
-# worktrees in two days on gantz, until every run died at the free-disk check.
+# worktrees in two days on the agents' host, until every run died at the free-disk check.
 # They only speed up rebuilding the workspace's own crates; compiled
 # dependencies (target/*/deps) and binaries stay, so the cost of clearing them
 # is one slower build per agent. Board workspaces keep their own target/

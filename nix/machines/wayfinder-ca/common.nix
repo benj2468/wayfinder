@@ -434,7 +434,7 @@ in
   # connect and install; `nixos-anywhere` does not carry it into the system
   # it installs. In practice the same key belongs in both places.
   users.users.root.openssh.authorizedKeys.keys = [
-    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJnzxkEIglEd359gj7fUp48N3VnX7bVjBkVzrAuHdvOL bcape@gantz.haganah.net"
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJnzxkEIglEd359gj7fUp48N3VnX7bVjBkVzrAuHdvOL"
   ];
 
   # An unreachable box is a worse failure than a build-time warning, and this
