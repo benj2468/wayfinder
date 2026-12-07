@@ -157,9 +157,16 @@ is the shape to copy).
 ## Fuzzing
 
 The air-facing boundary is `accept_fragment`: header validation, fragment-header
-parsing, and reassembly, all reachable by anyone in radio range. A `fuzz/`
-target should mirror `libs/ieee802154/fuzz`, including the part that is easy to
-get wrong — **the reassembler must persist across inputs**, since reassembly is
-stateful (capacity eviction, duplicate indices, a mid-message count change) and
-a fresh table per call never reaches any of it. No seed corpus needed; it is
-structural parsing with no crypto barrier.
+parsing, and reassembly, all reachable by anyone in radio range.
+`fuzz/`'s `accept_fragment` target (`just fuzz lora-link accept_fragment 300`)
+drives it and hands every completed reassembly to `decode_frame`, as the real
+path does.
+
+Reassembly is stateful (capacity eviction, duplicate indices, a mid-message
+count change), and a single packet on a fresh table never reaches any of that.
+`libs/ieee802154/fuzz` answers this by keeping one table across inputs. This
+target instead splits **one input into several length-prefixed packets on a
+fresh table**, so every stateful path is reachable from one input, and a crash
+reproduces from that input alone rather than from whatever the run fed the
+table before it. No seed corpus needed; it is structural parsing with no
+crypto barrier.

@@ -1,0 +1,36 @@
+[package]
+name = "blue-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+# `now_or_never`, to poll `recv` once per report without a runtime.
+futures = "0.3"
+
+# The portable `BleLink` core only: `std` would pull in BlueZ, and `hardware`
+# links the SoftDevice, neither of which a fuzz build can have. Both backends
+# hand their reports to the same parse and reassemblers this reaches.
+[dependencies.blue]
+path = ".."
+default-features = false
+features = ["generic"]
+
+[dependencies.wayfinder]
+path = "../../wayfinder"
+default-features = false
+
+# Use independent workspace for fuzzers
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "recv_report"
+path = "fuzz_targets/recv_report.rs"
+test = false
+doc = false
+bench = false
