@@ -166,9 +166,9 @@ AGENT_REF=HEAD scripts/agents/run-loop.sh status
 ## Scheduling
 
 Each authoring role runs hourly, staggered so they rarely meet: `ml` at :00,
-`security` at :20, `routing` at :40 and `firmware` at :50. `sweep` runs daily at 23:30. On Ben's NixOS server
-(`gantz`) these are systemd **user timers** declared in
-`~/nixconf/host/gantz/default.nix`, with linger on.
+`security` at :20, `routing` at :40 and `firmware` at :50. `sweep` runs daily at 23:30. On the host that runs
+the agents these are systemd **user timers**, declared in that host's own NixOS
+configuration (outside this repository), with linger on.
 
 - Runs share one lock. An authoring run that finds it taken skips, and its
   next hourly slot retries.
