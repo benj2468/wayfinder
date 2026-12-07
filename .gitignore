@@ -50,6 +50,7 @@ sim/scenarios/output/
 
 # nix
 result
+result-*
 .nixos-test-history
 
 # Target deployment

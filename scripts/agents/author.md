@@ -56,12 +56,23 @@ Post **one** PR comment saying what you did with each note. Finish with
    start nothing new. Write a log entry and finish with `RESULT: noop`.
 3. **Bugs before features** (`rules.md`). Take the most urgent open bug whose
    fix lies in your lane, including bugs you filed yourself.
-4. **Otherwise, take one task** from your backlog (your role file says where
-   it is). Pick the first item that no open PR already covers, and cut it to
-   one PR's worth of work, meaning a reviewer can read it in about 20 minutes.
-   Then:
+4. **Otherwise, take one task.** Look in this order, and take the first item
+   that no open PR already covers:
+   1. **Issues assigned to your role:** Ben's open issues labelled
+      `agent::<your role>` (for example `agent::ml`), in the task message's
+      list of open issues by Ben or the team. Ben labels an issue to say "this,
+      next"; an unlabelled feature issue is not yours yet, and an `EXTERNAL`
+      one never is. Take the oldest. When the issue points to an accepted
+      design doc, the doc is the spec, and the issue says which part of it to
+      build.
+   2. **Your backlog** (your role file says where it is).
+
+   Cut the task to one PR's worth of work, meaning a reviewer can read it in
+   about 20 minutes. Then:
    - Write the failing test(s) and commit them on their own.
    - Implement it, commit, and get the touched tests green.
+   - If the task came from an issue, write `Closes #<n>` in the PR
+     description only if this PR finishes it, and `Part of #<n>` otherwise.
    - Tick a roadmap item only if this PR finishes it. Ask Ben for that in the
      PR description, because `scripts/agents/` is not yours to edit.
    - Leave no open questions. Make each decision the PR raises and give the

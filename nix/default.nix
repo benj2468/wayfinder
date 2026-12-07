@@ -98,6 +98,78 @@ let
   wayfinder-tui = mkWayfinderPkg "wayfinder-tui";
   wayfinder-ctl = mkWayfinderPkg "wayfinder-ctl";
 
+  # Fully static musl binaries for this system's architecture: one file to copy
+  # onto a host whose libc is not glibc (an Alpine router board) or onto any
+  # Linux of the same arch. CI builds them for x86_64 and aarch64
+  # (`build-static`) and fails if any picks up a `NEEDED` entry.
+  #
+  # Not `pkgsStatic.wayfinder-tap` / `pkgsCross.musl64.wayfinder-tap`, though
+  # that is the obvious spelling: nixpkgs' `rustc` for those package sets is
+  # not in cache.nixos.org, so it would compile rustc before compiling us. Their
+  # C toolchains *are* cached, and fenix serves a prebuilt musl `rust-std`, so
+  # this pairs the two: rustc from fenix, linker and C compiler (for `ring`, the
+  # bundled sqlite and the vendored libdbus) from `pkgsStatic`.
+  #
+  # libdbus is compiled from source on musl (libs/blue/Cargo.toml), so there is
+  # no `dbus` build input here, and nothing for the binary to need at runtime.
+  #
+  # Unstamped, always: `stamp` wraps a binary in a launcher built for the build
+  # host, which would make the result neither static nor the right arch. These
+  # report the version `wayfinder-version` finds at compile time ("unknown").
+  # That is fine for what they are, CI's check that the musl build still links;
+  # the *published* static binaries come from containers/Dockerfile's
+  # `builder-static`, which compiles the build identity in.
+  mkWayfinderStatic =
+    pname:
+    let
+      static = pkgs.pkgsStatic;
+      target = static.stdenv.hostPlatform.rust.rustcTarget;
+      targetEnv = builtins.replaceStrings [ "-" ] [ "_" ] target;
+      cc = static.stdenv.cc;
+      toolchain = pkgs.fenix.combine [
+        pkgs.fenix.stable.cargo
+        pkgs.fenix.stable.rustc
+        pkgs.fenix.targets.${target}.stable.rust-std
+      ];
+      craneLibStatic = pkgs.craneLib.overrideToolchain toolchain;
+      args =
+        commonArgs
+        // {
+          pname = "${pname}-static";
+          buildInputs = [ ];
+          cargoExtraArgs = "-p ${pname}";
+          doCheck = false;
+          CARGO_BUILD_TARGET = target;
+          "CARGO_TARGET_${pkgs.lib.toUpper targetEnv}_LINKER" = "${cc}/bin/${cc.targetPrefix}cc";
+          # Three dependencies compile C through the `cc` crate: `ring`, the
+          # bundled sqlite (`rusqlite`, via wayfinder-server) and the vendored
+          # libdbus. Left to itself `cc` picks the sandbox's `cc`, which is
+          # stdenv's *glibc* compiler, and objects built against glibc's
+          # headers do not link into a musl binary. This points it at the musl
+          # one the linker above is.
+          "CC_${targetEnv}" = "${cc}/bin/${cc.targetPrefix}cc";
+        }
+        # Only for that C. GCC compiles aarch64 atomics into calls to libgcc
+        # helpers (`__aarch64_ldadd4_sync`, ...) by default, and Rust's static
+        # musl link passes `-nodefaultlibs`, so libgcc is never searched: without
+        # this the link fails on libdbus's `_dbus_atomic_inc`. Inline atomics
+        # emit the baseline LL/SC sequence, so they need nothing newer than
+        # ARMv8.0. x86_64 has no outline atomics, hence aarch64 only.
+        // pkgs.lib.optionalAttrs static.stdenv.hostPlatform.isAarch64 {
+          "CFLAGS_${targetEnv}" = "-mno-outline-atomics";
+        };
+    in
+    craneLibStatic.buildPackage (
+      args
+      // {
+        cargoArtifacts = craneLibStatic.buildDepsOnly args;
+      }
+    );
+
+  wayfinder-tap-static = mkWayfinderStatic "wayfinder-tap";
+  wayfinder-ctl-static = mkWayfinderStatic "wayfinder-ctl";
+  wayfinder-tui-static = mkWayfinderStatic "wayfinder-tui";
+
   # The Wireshark/tshark Lua dissector (`libs/wayfinder-shark`), packaged as a
   # plugin *directory* rather than a bare file, so anything that scans one
   # finds it. Nothing but the `.lua` lands in the output; the build input is
@@ -266,6 +338,9 @@ in
     wayfinder-tap
     wayfinder-tui
     wayfinder-ctl
+    wayfinder-tap-static
+    wayfinder-ctl-static
+    wayfinder-tui-static
     wayfinder-web
     wayfinder-shark
     wayfinder-tshark
