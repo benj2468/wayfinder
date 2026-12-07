@@ -89,7 +89,7 @@ def test_placements_stand_where_their_kind_says():
         to_gw[draw.names.index(busiest(to_gw))] / flows
     )
     assert 0.0 < beside_relay.share <= 1.0
-    b = _pos(draw, busiest)
+    b = _pos(draw, busiest(to_gw))
     assert math.hypot(beside_relay.x - b.x, beside_relay.y - b.y) < 10.0
 
     standoff = [p for p in ps if p.kind == "standoff"]

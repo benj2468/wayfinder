@@ -113,6 +113,12 @@ as the worst: two runs a packet or two apart are the same answer."""
 HALVED = 0.5
 """A placement denies a field's traffic when it keeps under this share."""
 
+REROUTE_MARGIN = 0.1
+"""How far above `1 - share` a relay placement's `kept` must be before the
+sweep says the mesh routed around the relay (`FieldResult.relay_rerouted`).
+With no jammer at all `kept` wanders about ±8% between the two stretches, so
+anything closer is the flows that never crossed the relay, not a reroute."""
+
 SEEDS = tuple(range(20))
 
 KINDS = ("gateway", "busiest_relay", "standoff", "grid")
@@ -129,6 +135,11 @@ class Placement:
     """Its distance from the gateway; set for `standoff` placements only."""
     target: str | None = None
     """The radio it stands beside, for `gateway` and `busiest_relay`."""
+    share: float | None = None
+    """For `busiest_relay`: the share of the gateway's flows whose best paths
+    cross `target` (`relay_load` towards the gateway, over the flow count).
+    If the mesh did nothing, deafening the relay would leave about
+    `1 - share` of the traffic."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -166,11 +177,42 @@ class FieldResult:
         """The lowest `kept` of any placement."""
         return min(r.kept for r in self.runs)
 
+    def _one(self, kind: str) -> JamRun:
+        (run,) = [r for r in self.runs if r.placement and r.placement.kind == kind]
+        return run
+
     def kept_at(self, kind: str) -> float:
         """`kept` of the one placement of `kind` (`gateway` or
         `busiest_relay`)."""
-        (run,) = [r for r in self.runs if r.placement and r.placement.kind == kind]
+        return self._one(kind).kept
+
+    def kept_at_standoff(self, standoff_m: float) -> float:
+        """`kept` of the stand-off placement `standoff_m` from the gateway."""
+        (run,) = [
+            r
+            for r in self.runs
+            if r.placement
+            and r.placement.kind == "standoff"
+            and r.placement.standoff_m == standoff_m
+        ]
         return run.kept
+
+    @property
+    def relay_share(self) -> float:
+        """The share of the gateway's flows that crossed the busiest relay
+        (`Placement.share`)."""
+        share = self._one("busiest_relay").placement.share
+        assert share is not None
+        return share
+
+    @property
+    def relay_rerouted(self) -> bool:
+        """Whether more of the traffic survived a jammer beside the busiest
+        relay than the flows that never crossed it account for, by
+        `REROUTE_MARGIN`: some of the relay's own flows found another way.
+        A high `kept` alone does not say that; the relay may have carried
+        few flows to begin with."""
+        return self.kept_at("busiest_relay") > 1.0 - self.relay_share + REROUTE_MARGIN
 
     @property
     def gateway_is_worst(self) -> bool:
@@ -199,8 +241,11 @@ class FieldResult:
 def placements(draw: FieldDraw) -> list[Placement]:
     """Every placement tried on `draw` (module docstring), in `KINDS` order."""
     points = [m.position(0.0) for m in draw.mobilities]
-    gw = points[draw.names.index(GATEWAY)]
-    load = relay_load(points, draw.radio)
+    gw_i = draw.names.index(GATEWAY)
+    gw = points[gw_i]
+    # Every flow ends at the gateway, so the relay that matters is the one
+    # the most best paths *to it* cross, not the busiest over every pair.
+    load = relay_load(points, draw.radio, towards=gw_i)
     busiest = max(
         (i for i, n in enumerate(draw.names) if n != GATEWAY),
         key=lambda i: (load[i], -i),
@@ -208,7 +253,13 @@ def placements(draw: FieldDraw) -> list[Placement]:
     b = points[busiest]
     out = [
         Placement("gateway", gw.x + BESIDE_M, gw.y, target=GATEWAY),
-        Placement("busiest_relay", b.x + BESIDE_M, b.y, target=draw.names[busiest]),
+        Placement(
+            "busiest_relay",
+            b.x + BESIDE_M,
+            b.y,
+            target=draw.names[busiest],
+            share=load[busiest] / (len(draw.names) - 1),
+        ),
     ]
 
     cx = statistics.fmean(p.x for p in points)
@@ -304,9 +355,13 @@ def _powers(results: Sequence[FieldResult]) -> list[float]:
 
 
 def reach_counts(results: Sequence[FieldResult]) -> dict[float, int]:
-    """For each of `STANDOFFS_M`, how many of `results` had a reach at least
-    that far."""
-    return {d: sum(r.reach_m() >= d for r in results) for d in STANDOFFS_M}
+    """For each of `STANDOFFS_M`, how many of `results` a jammer standing
+    that far off the gateway halved: the run at that distance, not the
+    field's `reach_m`, which also counts a field only halved from farther
+    out."""
+    return {
+        d: sum(r.kept_at_standoff(d) < HALVED for r in results) for d in STANDOFFS_M
+    }
 
 
 def print_summary(results: Sequence[FieldResult]) -> None:
@@ -324,14 +379,18 @@ def print_summary(results: Sequence[FieldResult]) -> None:
         relay = [r.kept_at("busiest_relay") for r in rs]
         print(
             f"  beside the busiest relay kept a median {statistics.median(relay):.0%}; "
-            f"under half on {sum(k < HALVED for k in relay)} of {n}"
+            f"under half on {sum(k < HALVED for k in relay)} of {n}; its flows "
+            f"a median {statistics.median(r.relay_share for r in rs):.0%} of the "
+            f"field's; rerouted on {sum(r.relay_rerouted for r in rs)} of {n}"
         )
         reach = ", ".join(f"{d:.0f} m: {c}" for d, c in reach_counts(rs).items())
-        print(f"  fields halved from at least ... {reach}")
+        print(f"  fields halved by a jammer at ... {reach}")
         for r in rs:
             print(
                 f"    seed {r.seed:>2} worst {r.worst:.2f} gateway {r.kept_at('gateway'):.2f}"
-                f" relay {r.kept_at('busiest_relay'):.2f} reach {r.reach_m():.0f} m"
+                f" relay {r.kept_at('busiest_relay'):.2f} (share {r.relay_share:.2f}"
+                f"{', rerouted' if r.relay_rerouted else ''})"
+                f" reach {r.reach_m():.0f} m"
             )
 
 

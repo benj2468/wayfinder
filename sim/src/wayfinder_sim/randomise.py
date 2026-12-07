@@ -390,10 +390,17 @@ def _draw_insiders(
     return tuple(draws)
 
 
-def relay_load(points: list[Vec3], radio: FreeSpacePathLoss) -> list[float]:
+def relay_load(
+    points: list[Vec3], radio: FreeSpacePathLoss, *, towards: int | None = None
+) -> list[float]:
     """How many radio pairs route through each point: its betweenness
     centrality over the best paths between every ordered pair, a pair with
     several equal best paths splitting its one unit among them.
+
+    With `towards`, only the pairs that end at that point count: one flow
+    from every other radio to it, which is the load that matters when all
+    traffic goes to one gateway. A path's cost is the same in both
+    directions, so this is the same sum taken from that one source.
 
     A path's cost follows BATMAN's TQ, which multiplies the quality of each
     hop and docks `HOP_PENALTY` per hop: a link costs
@@ -411,7 +418,7 @@ def relay_load(points: list[Vec3], radio: FreeSpacePathLoss) -> list[float]:
             if p >= CONNECTED_DELIVERY:
                 cost[i][j] = cost[j][i] = -math.log(p * p * (1.0 - HOP_PENALTY))
     load = [0.0] * n
-    for s in range(n):
+    for s in range(n) if towards is None else (towards,):
         # Brandes (2001): Dijkstra from s, then accumulate dependencies.
         dist = [math.inf] * n
         paths = [0] * n
