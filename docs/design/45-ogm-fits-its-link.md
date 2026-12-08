@@ -1,7 +1,8 @@
-# 42 — An OGM that fits the link it goes out on
+# 45 — An OGM that fits the link it goes out on
 
-**Status:** Proposed. Fixes #233. §9 has two decisions for Ben, each with a
-recommendation. No code until it is accepted.
+**Status:** Proposed. Fixes #233. Ben decided both §9 questions on
+2026-12-08 (both parts; the linear five-PR order). No code until the doc is
+merged.
 
 **Scope:**
 - `libs/wayfinder-driver-core`: `poll_due_ogms`, `poll_due_all`,
@@ -521,21 +522,25 @@ only what is handed to `send`.
   rejected because it slows revocation on uncapped links, where forwarding
   is the fast path.
 
-## 9. Decisions for Ben
+## 9. Decisions
+
+Ben decided both questions on 2026-12-08, in each case as recommended:
+**do both parts**, and **implement them in the linear order below**. The
+options and reasoning are kept as they were put to him.
 
 1. **Part 2, or Part 1 only.** Part 1 ends the refused sends of the
    originator's own OGMs and gets every record across every link. Part 2
    makes a dual-homed relay forward the far side's OGMs over BLE or a 512 B
    LoRa link during a revocation flood. Its price is an in-place TVLV rewrite
    and a second planning call (`plan_deferred`) in `wayfinder-driver-core`.
-   The shells only loop over it. **Recommendation: both, Part 1 first.** A
+   The shells only loop over it. **Decided: both, Part 1 first.** A
    gateway that bridges UDP and BLE is the deployment this mesh is built
    for, and it is exactly where Part 1 alone leaves a hole.
 2. **Who implements it, and in what order.** The work spans three lanes:
    `libs/wayfinder/src/lib.rs` and `router_ops.rs` are the routing
    engineer's, `libs/wayfinder/src/auth/` is the security engineer's, and
    `libs/blue` is the firmware engineer's. `wayfinder-driver-core` and the
-   three shells have no owning role. **Recommendation: five PRs, one role
+   three shells have no owning role. **Decided: five PRs, one role
    each, in this order.** Each compiles and is green on its own, and each
    starts from the §7 tests named against it.
    - **Part 1, PR 1 (routing engineer, first).** `CentralRouter::poll`
