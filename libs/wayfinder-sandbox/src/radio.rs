@@ -28,8 +28,15 @@ const SPEED_OF_LIGHT_M_S: f64 = 299_792_458.0;
 /// distances under a metre count as one, so a jammer on top of a node is a
 /// strong signal rather than a `log(0)`.
 pub(crate) fn path_loss_db(distance_m: f64, freq_hz: f64) -> f64 {
-    let _ = (distance_m, freq_hz, SPEED_OF_LIGHT_M_S);
-    todo!()
+    let d = distance_m.max(1.0);
+    20.0 * libm::log10(d)
+        + 20.0 * libm::log10(freq_hz)
+        + 20.0 * libm::log10(4.0 * core::f64::consts::PI / SPEED_OF_LIGHT_M_S)
+}
+
+/// dBm to milliwatts.
+fn mw(dbm: f64) -> f64 {
+    libm::pow(10.0, dbm / 10.0)
 }
 
 /// What became of one reception when its frame ended.
@@ -61,21 +68,147 @@ pub(crate) enum Loss {
     Noise,
 }
 
+/// One frame arriving at one receiver.
+struct Reception {
+    id: u64,
+    src: usize,
+    start_us: u64,
+    end_us: u64,
+    rssi_dbm: f64,
+    /// `FreeSpacePathLoss.delivery_probability` at `rssi_dbm`.
+    delivery_probability: f64,
+    /// The sender's and receiver's boot epochs when it started: a change in
+    /// either by the end means that end powered off during it.
+    src_epoch: u32,
+    dst_epoch: u32,
+    frame: Rc<[u8]>,
+    /// Already settled; kept only while it can still overlap one that is not.
+    settled: bool,
+}
+
+/// One node's radio: what it sent and what it is hearing.
+#[derive(Default)]
+struct RadioState {
+    /// `[start, end)` of its own transmissions, for half-duplex.
+    tx: Vec<(u64, u64)>,
+    rx: Vec<Reception>,
+}
+
+impl RadioState {
+    /// Forget what can no longer overlap anything unsettled: a settled
+    /// reception or a transmission that ended before every pending reception
+    /// started (and before `now_us`, since any new one starts at or after it).
+    fn prune(&mut self, now_us: u64) {
+        let horizon = self
+            .rx
+            .iter()
+            .filter(|r| !r.settled)
+            .map(|r| r.start_us)
+            .min()
+            .map_or(now_us, |s| s.min(now_us));
+        self.rx.retain(|r| !r.settled || r.end_us > horizon);
+        self.tx.retain(|&(_, end)| end > horizon);
+    }
+}
+
+/// A jammer, with its received power at each node precomputed.
+struct Jam {
+    on_us: u64,
+    off_us: Option<u64>,
+    /// Its power at node `i`, in milliwatts.
+    at_node_mw: Vec<f64>,
+}
+
+impl Jam {
+    /// `Jammer.overlaps` for a continuous jammer: on at any point in
+    /// `[start, end]`.
+    fn overlaps(&self, start_us: u64, end_us: u64) -> bool {
+        self.on_us <= end_us && self.off_us.is_none_or(|off| off > start_us)
+    }
+}
+
 /// The shared channel every node is on. See the module docs.
-pub(crate) struct Medium {}
+pub(crate) struct Medium {
+    tx_power_dbm: f64,
+    bitrate_bps: f64,
+    capture_db: f64,
+    noise_sigma_db: f64,
+    delivery_steepness: f64,
+    /// `path_loss[src][dst]`, or `None` beyond `max_range_m`. Nodes never
+    /// move, so this is fixed at construction.
+    path_loss: Vec<Vec<Option<f64>>>,
+    jammers: Vec<Jam>,
+    radios: Vec<RadioState>,
+    next_id: u64,
+}
+
+/// Seconds to whole microseconds, saturating (validation bounds every input).
+fn us(seconds: f64) -> u64 {
+    libm::round(seconds * 1e6) as u64
+}
 
 impl Medium {
     /// A medium for these nodes (indexed as in `nodes`) and jammers.
     pub(crate) fn new(radio: &Radio, nodes: &[NodeSpec], jammers: &[JammerSpec]) -> Self {
-        let _ = (radio, nodes, jammers);
-        todo!()
+        let distance = |ax: f64, ay: f64, bx: f64, by: f64| libm::hypot(ax - bx, ay - by);
+        let path_loss = nodes
+            .iter()
+            .map(|a| {
+                nodes
+                    .iter()
+                    .map(|b| {
+                        let d = distance(a.x, a.y, b.x, b.y);
+                        (d <= radio.max_range_m).then(|| path_loss_db(d, radio.freq_hz))
+                    })
+                    .collect()
+            })
+            .collect();
+        let jammers = jammers
+            .iter()
+            .map(|j| Jam {
+                on_us: us(j.on_s),
+                off_us: j.off_s.map(us),
+                // A jammer is heard at any distance, as `Jammer.received_dbm`
+                // is: the cut-off is the node radios' link budget, not physics.
+                at_node_mw: nodes
+                    .iter()
+                    .map(|n| {
+                        mw(j.power_dbm - path_loss_db(distance(j.x, j.y, n.x, n.y), radio.freq_hz))
+                    })
+                    .collect(),
+            })
+            .collect();
+        Self {
+            tx_power_dbm: radio.tx_power_dbm,
+            bitrate_bps: radio.bitrate_bps,
+            capture_db: radio.capture_db,
+            noise_sigma_db: radio.noise_sigma_db,
+            delivery_steepness: radio.delivery_steepness,
+            path_loss,
+            jammers,
+            radios: nodes.iter().map(|_| RadioState::default()).collect(),
+            next_id: 0,
+        }
     }
 
     /// How long a frame of `len` bytes is on the air, in microseconds
     /// (`FixedRate.airtime_s` with no overhead bytes). Never zero.
     pub(crate) fn airtime_us(&self, len: usize) -> u64 {
-        let _ = len;
-        todo!()
+        us(len as f64 * 8.0 / self.bitrate_bps).max(1)
+    }
+
+    /// `FreeSpacePathLoss.quality`: RSSI mapped linearly onto `0..=255`
+    /// between the floor and the ceiling.
+    fn quality(rssi_dbm: f64) -> u8 {
+        let frac = (rssi_dbm - RSSI_FLOOR_DBM) / (RSSI_CEILING_DBM - RSSI_FLOOR_DBM);
+        libm::round(frac.clamp(0.0, 1.0) * 255.0) as u8
+    }
+
+    /// `FreeSpacePathLoss.delivery_probability`: a logistic waterfall centred
+    /// between the floor and the ceiling.
+    fn delivery_probability(&self, rssi_dbm: f64) -> f64 {
+        let midpoint = (RSSI_FLOOR_DBM + RSSI_CEILING_DBM) / 2.0;
+        1.0 / (1.0 + libm::exp(-self.delivery_steepness * (rssi_dbm - midpoint)))
     }
 
     /// Put `frame` on the air from `src` over `[now_us, now_us + airtime_us)`.
@@ -84,6 +217,10 @@ impl Medium {
     /// one's faded RSSI from `rng`, and returns `(receiver, reception id)` for
     /// the caller to [`settle`](Self::settle) when the frame ends. `epochs`
     /// and `up` are every node's current boot epoch and power state.
+    ///
+    /// Port of `Simulation._transmit`/`_air_contended` (`scenario.py`), with
+    /// `FreeSpacePathLoss.evaluate` (`channel.py`) for each receiver.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn transmit(
         &mut self,
         src: usize,
@@ -94,8 +231,43 @@ impl Medium {
         up: &[bool],
         rng: &mut Rng,
     ) -> Vec<(usize, u64)> {
-        let _ = (src, now_us, airtime_us, frame, epochs, up, rng);
-        todo!()
+        let end_us = now_us.saturating_add(airtime_us);
+        if let Some(radio) = self.radios.get_mut(src) {
+            radio.prune(now_us);
+            radio.tx.push((now_us, end_us));
+        }
+        let Some(losses) = self.path_loss.get(src) else {
+            return Vec::new();
+        };
+        let src_epoch = epochs.get(src).copied().unwrap_or_default();
+        let mut opened = Vec::new();
+        for (dst, loss) in losses.iter().enumerate() {
+            let Some(loss) = *loss else { continue };
+            if dst == src || !up.get(dst).copied().unwrap_or(false) {
+                continue;
+            }
+            let rssi_dbm = self.tx_power_dbm - loss + rng.gauss() * self.noise_sigma_db;
+            let id = self.next_id;
+            self.next_id += 1;
+            let reception = Reception {
+                id,
+                src,
+                start_us: now_us,
+                end_us,
+                rssi_dbm,
+                delivery_probability: self.delivery_probability(rssi_dbm),
+                src_epoch,
+                dst_epoch: epochs.get(dst).copied().unwrap_or_default(),
+                frame: Rc::clone(&frame),
+                settled: false,
+            };
+            if let Some(radio) = self.radios.get_mut(dst) {
+                radio.prune(now_us);
+                radio.rx.push(reception);
+                opened.push((dst, id));
+            }
+        }
+        opened
     }
 
     /// Decide reception `id` at `dst`, now that its frame has ended.
@@ -111,8 +283,75 @@ impl Medium {
         up: &[bool],
         rng: &mut Rng,
     ) -> Outcome {
-        let _ = (dst, id, epochs, up, rng);
-        todo!()
+        let outcome = self.decide(dst, id, epochs, up, rng);
+        if let Some(radio) = self.radios.get_mut(dst) {
+            if let Some(rec) = radio.rx.iter_mut().find(|r| r.id == id) {
+                rec.settled = true;
+            }
+            let now_us = radio.rx.iter().find(|r| r.id == id).map(|r| r.end_us);
+            if let Some(now_us) = now_us {
+                radio.prune(now_us);
+            }
+        }
+        outcome
+    }
+
+    fn decide(&self, dst: usize, id: u64, epochs: &[u32], up: &[bool], rng: &mut Rng) -> Outcome {
+        let Some(radio) = self.radios.get(dst) else {
+            return Outcome::Lost(Loss::Outage);
+        };
+        let Some(rec) = radio.rx.iter().find(|r| r.id == id) else {
+            return Outcome::Lost(Loss::Outage);
+        };
+        let epoch = |n: usize| epochs.get(n).copied().unwrap_or_default();
+        if !up.get(dst).copied().unwrap_or(false) || epoch(dst) != rec.dst_epoch {
+            return Outcome::Lost(Loss::Outage); // the receiver powered off mid-frame
+        }
+        if epoch(rec.src) != rec.src_epoch {
+            return Outcome::Lost(Loss::Outage); // the transmitter powered off mid-frame
+        }
+        // `_Radio.transmitted_during`: any own transmission overlapping it.
+        if radio
+            .tx
+            .iter()
+            .any(|&(s, e)| s < rec.end_us && e > rec.start_us)
+        {
+            return Outcome::Lost(Loss::HalfDuplex);
+        }
+        let overlap_mw: f64 = radio
+            .rx
+            .iter()
+            .filter(|o| o.id != id && o.start_us < rec.end_us && o.end_us > rec.start_us)
+            .map(|o| mw(o.rssi_dbm))
+            .sum();
+        let jam_mw: f64 = self
+            .jammers
+            .iter()
+            .filter(|j| j.overlaps(rec.start_us, rec.end_us))
+            .filter_map(|j| j.at_node_mw.get(dst))
+            .sum();
+        let interference_mw = overlap_mw + jam_mw;
+        if interference_mw > 0.0
+            && rec.rssi_dbm - 10.0 * libm::log10(interference_mw) < self.capture_db
+        {
+            // Blame whichever contributed more, as `_reception_proc` does.
+            return Outcome::Lost(if jam_mw >= overlap_mw {
+                Loss::Jammed
+            } else {
+                Loss::Collision
+            });
+        }
+        if rng.uniform() >= rec.delivery_probability {
+            return Outcome::Lost(Loss::Noise);
+        }
+        Outcome::Delivered {
+            frame: Rc::clone(&rec.frame),
+            metrics: LinkMetrics {
+                rssi_dbm: Some(libm::round(rec.rssi_dbm) as i16),
+                snr_db: None,
+                quality: Some(Self::quality(rec.rssi_dbm)),
+            },
+        }
     }
 }
 

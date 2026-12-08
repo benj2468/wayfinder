@@ -203,6 +203,166 @@ impl Scenario {
     /// numbers, unique node names, and that streams and events name nodes
     /// that exist.
     pub fn validate(&self) -> Result<(), ScenarioError> {
-        todo!()
+        if self.schema != SCHEMA_VERSION {
+            return fail(format!(
+                "schema {} is not supported (this sandbox reads schema {SCHEMA_VERSION})",
+                self.schema
+            ));
+        }
+        within("duration_s", self.duration_s, 0.0, MAX_DURATION_S)?;
+        if self.duration_s <= 0.0 {
+            return fail("duration_s must be positive".into());
+        }
+        self.radio.validate()?;
+        self.router.validate()?;
+
+        if self.nodes.len() > MAX_NODES {
+            return fail(format!(
+                "{} nodes is too many: the sandbox runs up to {MAX_NODES} nodes",
+                self.nodes.len()
+            ));
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for node in &self.nodes {
+            if node.name.is_empty() {
+                return fail("a node has an empty name".into());
+            }
+            if !names.insert(node.name.as_str()) {
+                return fail(format!("duplicate node name {:?}", node.name));
+            }
+            position(&node.name, node.x, node.y)?;
+        }
+        let known = |role: &str, name: &str| {
+            if names.contains(name) {
+                Ok(())
+            } else {
+                fail(format!("{role} names node {name:?}, which does not exist"))
+            }
+        };
+
+        if self.jammers.len() > MAX_JAMMERS {
+            return fail(format!(
+                "{} jammers is too many: the sandbox runs up to {MAX_JAMMERS} jammers",
+                self.jammers.len()
+            ));
+        }
+        for jammer in &self.jammers {
+            position("a jammer", jammer.x, jammer.y)?;
+            within(
+                "jammer power_dbm",
+                jammer.power_dbm,
+                POWER_DBM_RANGE.0,
+                POWER_DBM_RANGE.1,
+            )?;
+            within("jammer on_s", jammer.on_s, 0.0, f64::MAX)?;
+            if let Some(off_s) = jammer.off_s {
+                within("jammer off_s", off_s, 0.0, f64::MAX)?;
+                if off_s <= jammer.on_s {
+                    return fail("a jammer's off_s must be after its on_s".into());
+                }
+            }
+        }
+
+        if self.streams.len() > MAX_STREAMS {
+            return fail(format!(
+                "{} streams is too many: the sandbox runs up to {MAX_STREAMS} streams",
+                self.streams.len()
+            ));
+        }
+        for stream in &self.streams {
+            known("a stream", &stream.src)?;
+            known("a stream", &stream.dst)?;
+            within("stream rate_hz", stream.rate_hz, 0.0, MAX_RATE_HZ)?;
+            if stream.rate_hz <= 0.0 {
+                return fail("a stream's rate_hz must be positive".into());
+            }
+            within("stream start_s", stream.start_s, 0.0, f64::MAX)?;
+        }
+
+        if self.events.len() > MAX_EVENTS {
+            return fail(format!(
+                "{} events is too many: the sandbox runs up to {MAX_EVENTS} events",
+                self.events.len()
+            ));
+        }
+        for event in &self.events {
+            within("event at_s", event.at_s, 0.0, f64::MAX)?;
+            match (&event.kill, &event.revive) {
+                (Some(name), None) | (None, Some(name)) => known("an event", name)?,
+                _ => return fail("an event must name exactly one of kill or revive".into()),
+            }
+        }
+        Ok(())
     }
+}
+
+impl Radio {
+    fn validate(&self) -> Result<(), ScenarioError> {
+        within(
+            "radio tx_power_dbm",
+            self.tx_power_dbm,
+            POWER_DBM_RANGE.0,
+            POWER_DBM_RANGE.1,
+        )?;
+        within(
+            "radio max_range_m",
+            self.max_range_m,
+            0.0,
+            4.0 * MAX_COORD_M,
+        )?;
+        within("radio freq_hz", self.freq_hz, 1e3, 1e12)?;
+        within("radio bitrate_bps", self.bitrate_bps, MIN_BITRATE_BPS, 1e10)?;
+        within("radio capture_db", self.capture_db, 0.0, 60.0)?;
+        within("radio noise_sigma_db", self.noise_sigma_db, 0.0, 30.0)?;
+        within(
+            "radio delivery_steepness",
+            self.delivery_steepness,
+            0.0,
+            10.0,
+        )?;
+        if self.max_range_m <= 0.0 || self.delivery_steepness <= 0.0 {
+            return fail("radio max_range_m and delivery_steepness must be positive".into());
+        }
+        Ok(())
+    }
+}
+
+impl RouterSettings {
+    fn validate(&self) -> Result<(), ScenarioError> {
+        let [i_min, i_max] = self.trickle_ms;
+        let (lo, hi) = INTERVAL_MS_RANGE;
+        if !(lo <= i_min && i_min <= i_max && i_max <= hi) {
+            return fail(format!(
+                "router trickle_ms [{i_min}, {i_max}] must satisfy {lo} <= i_min <= i_max <= {hi}"
+            ));
+        }
+        if let Some(k) = self.keepalive_ms
+            && !(lo..=hi).contains(&k)
+        {
+            return fail(format!(
+                "router keepalive_ms {k} must be between {lo} and {hi}"
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn fail<T>(message: String) -> Result<T, ScenarioError> {
+    Err(ScenarioError(message))
+}
+
+/// `value` must be finite and in `[lo, hi]`.
+fn within(field: &str, value: f64, lo: f64, hi: f64) -> Result<(), ScenarioError> {
+    if !value.is_finite() {
+        return fail(format!("{field} must be a finite number"));
+    }
+    if !(lo..=hi).contains(&value) {
+        return fail(format!("{field} {value} must be between {lo} and {hi}"));
+    }
+    Ok(())
+}
+
+fn position(what: &str, x: f64, y: f64) -> Result<(), ScenarioError> {
+    within(&format!("{what}'s x"), x, -MAX_COORD_M, MAX_COORD_M)?;
+    within(&format!("{what}'s y"), y, -MAX_COORD_M, MAX_COORD_M)
 }
