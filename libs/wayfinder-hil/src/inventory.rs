@@ -158,11 +158,51 @@ pub struct RadioSpec {
     pub frequency_hz: u32,
 }
 
+/// One Linux node reached over the network, as the inventory describes it
+/// (design 43 §4.6).
+///
+/// Not a board: it has no probe and no USB serial, and its management API is
+/// the TLS listener `wayfinder-tap` serves rather than a serial port. A test
+/// asks for it by role exactly as it asks for a board.
+///
+/// **Nothing secret lives in this table.** `identity` and `cert` are *paths* to
+/// the rig's client credential, provisioned onto the rig and never committed
+/// (design 21 §7.2); `node_key` is a public key.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostSpec {
+    /// The name tests ask for. Unique across boards, radios and hosts alike.
+    pub role: String,
+    /// The node's management API, as `host:port`. Checked to be one when the
+    /// inventory loads, so a typo names the config line rather than surfacing
+    /// as a connect failure mid-test.
+    pub address: String,
+    /// The SSH destination the binary under test is installed through
+    /// (`user@host`). Parsed now so a `[[host]]` written for the deploy step
+    /// loads today; nothing in the harness uses it yet.
+    pub deploy: String,
+    /// Path to the 32-byte Ed25519 seed the rig authenticates to the node
+    /// with. Read at attach time, never at load time, so an inventory naming a
+    /// credential this machine lacks still loads and its *board* tests run.
+    pub identity: PathBuf,
+    /// Path to the membership certificate presented with `identity`. Absent,
+    /// the rig presents none, which a node admits only when `identity` is the
+    /// node's own seed (the self-key tier).
+    #[serde(default)]
+    pub cert: Option<PathBuf>,
+    /// The node's Ed25519 public key, 64 hex digits, pinned in the TLS
+    /// handshake. Absent, the pin is `identity`'s own public key — right only
+    /// when the rig holds the node's own seed.
+    #[serde(default)]
+    pub node_key: Option<String>,
+}
+
 /// The set of boards attached to this machine.
 #[derive(Debug, Clone, Default)]
 pub struct Inventory {
     boards: Vec<BoardSpec>,
     radios: Vec<RadioSpec>,
+    hosts: Vec<HostSpec>,
     /// Where the inventory was read from, so a [`Missing`] can say what was
     /// consulted. `None` when no file existed.
     source: Option<PathBuf>,
@@ -215,6 +255,20 @@ pub enum InventoryError {
         role: String,
         /// The kind that requires one.
         kind: BoardKind,
+    },
+    /// A `[[host]]`'s `address` is not a `host:port`.
+    #[error("the HIL inventory's role {role:?} has an address {address:?} that is not host:port")]
+    BadAddress {
+        /// The host role with the bad address.
+        role: String,
+        /// The address as written.
+        address: String,
+    },
+    /// A `[[host]]`'s `node_key` is not 32 bytes of hex, so it pins nothing.
+    #[error("the HIL inventory's role {role:?} has a `node_key` that is not 64 hex digits")]
+    BadNodeKey {
+        /// The host role with the bad key.
+        role: String,
     },
 }
 
@@ -424,6 +478,7 @@ impl Inventory {
         Ok(Inventory {
             boards: file.board,
             radios: file.radio,
+            hosts: Vec::new(),
             source: Some(path.to_path_buf()),
         })
     }
@@ -433,6 +488,7 @@ impl Inventory {
         Inventory {
             boards: Vec::new(),
             radios: Vec::new(),
+            hosts: Vec::new(),
             source: None,
         }
     }
@@ -469,6 +525,23 @@ impl Inventory {
     /// Every radio module the inventory names, in file order.
     pub fn radios(&self) -> &[RadioSpec] {
         &self.radios
+    }
+
+    /// The Linux host playing `role`, or why there is none.
+    pub fn host(&self, role: &str) -> Result<&HostSpec, Missing> {
+        self.hosts
+            .iter()
+            .find(|h| h.role == role)
+            .ok_or_else(|| Missing {
+                role: role.to_string(),
+                known: self.hosts.iter().map(|h| h.role.clone()).collect(),
+                source: self.source.clone(),
+            })
+    }
+
+    /// Every Linux host the inventory names, in file order.
+    pub fn hosts(&self) -> &[HostSpec] {
+        &self.hosts
     }
 }
 
@@ -558,6 +631,114 @@ kind = "rylr998"
 usb  = "0001"
 "#;
         assert!(matches!(parse(text), Err(InventoryError::Parse { .. })));
+    }
+
+    /// The NanoPi on the rig's DUT segment, beside a DK (design 43 §4.6).
+    const BOARD_AND_HOST: &str = r#"
+[[board]]
+role  = "alpha"
+kind  = "nrf52840-dk"
+probe = "001050288335"
+usb   = "F4CE3684A1B2"
+
+[[host]]
+role     = "gateway"
+address  = "10.77.0.10:7700"
+deploy   = "root@10.77.0.10"
+identity = "/var/lib/hil-rig/identity.seed"
+node_key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+"#;
+
+    /// A `[[host]]` resolves by role, and is a host rather than a board: asking
+    /// for it as a board is a skip, as asking for a radio as a board is.
+    #[test]
+    fn a_host_resolves_as_a_role_distinct_from_any_board() {
+        let inv = parse(BOARD_AND_HOST).unwrap();
+
+        let host = inv.host("gateway").unwrap();
+        assert_eq!(host.address, "10.77.0.10:7700");
+        assert_eq!(host.deploy, "root@10.77.0.10");
+        assert_eq!(
+            host.identity,
+            PathBuf::from("/var/lib/hil-rig/identity.seed")
+        );
+        assert_eq!(host.cert, None);
+        assert!(host.node_key.is_some());
+
+        assert_eq!(inv.hosts().len(), 1);
+        assert_eq!(inv.boards().len(), 1, "a host is not counted as a board");
+        assert!(inv.board("gateway").is_err());
+        assert!(inv.host("alpha").is_err());
+
+        let missing = inv.host("relay").unwrap_err();
+        assert!(missing.known.contains("gateway"), "{missing}");
+    }
+
+    /// One role names one device, whichever table it is in.
+    #[test]
+    fn a_role_named_by_a_board_and_a_host_is_refused() {
+        let text = r#"
+[[board]]
+role = "alpha"
+kind = "nrf52840-dongle"
+usb  = "CD1F4A0099EE"
+
+[[host]]
+role     = "alpha"
+address  = "10.77.0.10:7700"
+deploy   = "root@10.77.0.10"
+identity = "/var/lib/hil-rig/identity.seed"
+"#;
+        assert!(
+            matches!(parse(text), Err(InventoryError::DuplicateRole { role }) if role == "alpha")
+        );
+    }
+
+    /// Adding the table changed nothing for a file without one.
+    #[test]
+    fn an_inventory_without_hosts_parses_as_before() {
+        let inv = parse(TWO_BOARDS).unwrap();
+        assert!(inv.hosts().is_empty());
+        assert_eq!(inv.boards().len(), 2);
+        assert!(inv.host("alpha").is_err());
+    }
+
+    /// A host the rig has no credential for cannot be attached, so the entry
+    /// is incomplete rather than a host whose tests would fail on connect.
+    #[test]
+    fn a_host_without_an_identity_is_refused() {
+        let text = r#"
+[[host]]
+role    = "gateway"
+address = "10.77.0.10:7700"
+deploy  = "root@10.77.0.10"
+"#;
+        assert!(matches!(parse(text), Err(InventoryError::Parse { .. })));
+    }
+
+    /// An address with no port is caught at load, naming the role, rather than
+    /// as a connect error in the middle of a test.
+    #[test]
+    fn a_host_address_without_a_port_is_refused() {
+        let text = BOARD_AND_HOST.replace("10.77.0.10:7700", "10.77.0.10");
+        assert!(matches!(
+            parse(&text),
+            Err(InventoryError::BadAddress { role, .. }) if role == "gateway"
+        ));
+    }
+
+    /// A pin that is not a 32-byte key would be refused at every attach; say
+    /// so once, at load.
+    #[test]
+    fn a_host_node_key_that_is_not_a_key_is_refused() {
+        let text = BOARD_AND_HOST.replace(
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+            "d75a98",
+        );
+        assert!(matches!(
+            parse(&text),
+            Err(InventoryError::BadNodeKey { role }) if role == "gateway"
+        ));
     }
 
     /// One role names one device, across both tables: a test that asks for

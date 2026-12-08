@@ -15,6 +15,7 @@ use wayfinder_client::Client;
 
 use crate::board::Board;
 use crate::diagnostics::Diagnostics;
+use crate::inventory::HostSpec;
 
 /// The baud rate a board's CDC-ACM port is opened at.
 ///
@@ -83,6 +84,13 @@ impl Node {
         })
     }
 
+    /// Connect to `host`'s TLS management API and authenticate as the rig,
+    /// retrying until it answers or [`ATTACH_TIMEOUT`] elapses.
+    pub async fn attach_host(host: &HostSpec) -> anyhow::Result<Node> {
+        let _ = host;
+        anyhow::bail!("not implemented")
+    }
+
     /// The role of the board behind this connection.
     pub fn role(&self) -> &str {
         &self.role
@@ -135,5 +143,43 @@ impl Deref for Node {
 impl DerefMut for Node {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.client
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn host(identity: PathBuf) -> HostSpec {
+        HostSpec {
+            role: "gateway".to_string(),
+            // Nothing listens here; the attach must not get that far.
+            address: "127.0.0.1:9".to_string(),
+            deploy: "root@127.0.0.1".to_string(),
+            identity,
+            cert: None,
+            node_key: None,
+        }
+    }
+
+    /// A credential the rig does not have is a configuration fault, not a node
+    /// that has not come up yet: the attach fails at once, naming the file,
+    /// rather than retrying a read that cannot succeed for [`ATTACH_TIMEOUT`].
+    #[tokio::test]
+    async fn a_missing_identity_fails_at_once_naming_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("identity.seed");
+
+        let started = Instant::now();
+        let err = Node::attach_host(&host(path.clone())).await.err().unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "retried a missing credential for {:?}",
+            started.elapsed()
+        );
+        let chain = format!("{err:#}");
+        assert!(chain.contains(&path.display().to_string()), "{chain}");
+        assert!(chain.contains("gateway"), "{chain}");
     }
 }
