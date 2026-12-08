@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 
 from .channel import Channel
+from .interference import Band, validate_band
 from .medium import Medium
 
 
@@ -23,7 +24,11 @@ class Link:
     overrides every member's `Node.tx_keepalive_interval_ms` for that
     interface. `medium`, if set, makes the segment contended: frames take
     airtime, collide and obey a duty cycle (see `medium.py`); `None` keeps
-    instantaneous, collision-free delivery."""
+    instantaneous, collision-free delivery. `band`, if set, is the
+    `(low_hz, high_hz)` passband its receivers listen on, which decides how
+    much of a partial-band jammer's power they take in (see
+    `interference.in_band_fraction`); `None` takes in all of every jammer's.
+    It shapes jamming only: the link's own path loss comes from `channel`."""
 
     endpoints: tuple[str, ...]
     channel: Channel
@@ -31,6 +36,7 @@ class Link:
     trickle: tuple[int, int] | None = None
     tx_keepalive_interval_ms: int | None = None
     medium: Medium | None = None
+    band: Band | None = None
 
     def __post_init__(self) -> None:
         if len(set(self.endpoints)) < 2:
@@ -39,3 +45,4 @@ class Link:
             )
         if self.name is None:
             self.name = "-".join(self.endpoints)
+        validate_band(self.band, f"link {self.name!r}")

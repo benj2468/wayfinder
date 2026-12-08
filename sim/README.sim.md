@@ -582,6 +582,13 @@ Four primitives for the resilience and capacity scenarios:
   channel with no RSSI (`PerfectWire`) jamming is not modelled, so it hears
   nothing there and radiates nothing. Its `triggers` and `energy_j` price it
   the same way.
+  Either jammer can be partial-band: with `band=(low_hz, high_hz)` it spreads
+  its power over that span, and a link with `Link(band=...)` (or `pair`/
+  `shared_lan(band=...)`) counts only `in_band_fraction` of it, the overlap
+  over the jammer's width. On one 125 kHz channel a jammer puts all its power
+  in; spread over 902-928 MHz, 1/208 (-23 dB); off the channel, nothing, and
+  a reactive jammer there hears nothing. No `band` on either side counts all
+  of it, as before. `jam(adversary, ...)` has no band yet: it stays wideband.
 
 Static nodes behind a channel with a hard `max_range_m` are pruned from each
 other's receiver sets once, which is what makes 150-node grids tractable.

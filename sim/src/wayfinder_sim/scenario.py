@@ -992,6 +992,8 @@ class Simulation:
         for jammer, rng in self._reactive.values():
             if not jammer.reaches(link.name or ""):
                 continue
+            if jammer.in_band_fraction(link.band) == 0.0:
+                continue  # it listens off this link's band
             sample = channel.evaluate(tx_pos, jammer.mobility.position(t_s), t_s, rng)
             rssi = sample.metrics.rssi_dbm
             if rssi is None:
@@ -1002,22 +1004,36 @@ class Simulation:
             jammer.hear(t_s, float(rssi))
 
     def interference_dbm(self, node: str) -> float | None:
-        """Total power of the jammers active right now at `node`'s position,
-        on any of its links, or `None` when none is."""
+        """Total in-band power of the jammers active right now at `node`'s
+        position, or `None` when none is. Each jammer counts with the
+        largest share of its power any of `node`'s links it reaches takes in
+        (`Jammer.in_band_fraction`), so one entirely off their bands counts
+        for nothing."""
         t_s = self.env.now / 1000.0
         pos = self.position(node)
-        names = {link.name for link in self._states[node].interfaces.values()}
-        return sum_dbm(
-            j.received_dbm(pos, t_s)
-            for j in self._jammers
-            if j.is_active(t_s) and any(j.reaches(n or "") for n in names)
-        )
+        links = list(self._states[node].interfaces.values())
+        levels = []
+        for j in self._jammers:
+            if not j.is_active(t_s):
+                continue
+            share = max(
+                (
+                    j.in_band_fraction(link.band)
+                    for link in links
+                    if j.reaches(link.name or "")
+                ),
+                default=0.0,
+            )
+            if share > 0.0:
+                levels.append(j.received_dbm(pos, t_s) + 10.0 * math.log10(share))
+        return sum_dbm(levels)
 
     def _jamming_mw(self, link: Link, rx: Vec3, start_s: float, end_s: float) -> float:
-        """Summed power, in mW, of jammers reaching `link` and transmitting
-        at some point in `[start_s, end_s]`, arriving at `rx`."""
+        """Summed in-band power, in mW, of jammers reaching `link` and
+        transmitting at some point in `[start_s, end_s]`, arriving at `rx`:
+        each jammer's power times the share of it inside `link.band`."""
         return sum(
-            10.0 ** (j.received_dbm(rx, start_s) / 10.0)
+            10.0 ** (j.received_dbm(rx, start_s) / 10.0) * j.in_band_fraction(link.band)
             for j in self._jammers
             if j.reaches(link.name or "") and j.overlaps(start_s, end_s)
         )
