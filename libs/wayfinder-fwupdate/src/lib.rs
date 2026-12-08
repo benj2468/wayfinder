@@ -21,10 +21,15 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod flash;
 pub mod manifest;
 pub mod slot;
 pub mod updater;
 
+pub use flash::FlashSlot;
+pub use flash::FlashSlotError;
+pub use flash::Handshake;
+pub use flash::LayoutError;
 pub use manifest::BoardId;
 pub use manifest::BuildId;
 pub use manifest::FirmwareManifest;
@@ -36,5 +41,7 @@ pub use updater::RunningImage;
 pub use updater::UpdateError;
 pub use updater::Updater;
 
+#[cfg(test)]
+mod flash_tests;
 #[cfg(test)]
 mod tests;
