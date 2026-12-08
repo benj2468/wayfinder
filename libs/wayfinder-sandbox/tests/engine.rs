@@ -1,0 +1,427 @@
+//! Design 42 §4 phase 1: the engine runs the real router over the sandbox's
+//! radio world and the routing behaviours the page shows come out of it.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use wayfinder_sandbox::Engine;
+use wayfinder_sandbox::Scenario;
+use wayfinder_sandbox::Snapshot;
+use wayfinder_sandbox::scenario::EventSpec;
+use wayfinder_sandbox::scenario::JammerSpec;
+use wayfinder_sandbox::scenario::NodeSpec;
+use wayfinder_sandbox::scenario::Radio;
+use wayfinder_sandbox::scenario::RouterSettings;
+use wayfinder_sandbox::scenario::StreamSpec;
+
+/// 20 dBm at 2.4 GHz with a 300 m cut-off: a node 200 m away is heard at
+/// about -66 dBm (≈98% per frame), one 400 m away not at all. So nodes 200 m
+/// apart on a line hear only their neighbours.
+fn radio() -> Radio {
+    Radio {
+        tx_power_dbm: 20.0,
+        max_range_m: 300.0,
+        freq_hz: 2.4e9,
+        bitrate_bps: 250_000.0,
+        capture_db: 6.0,
+        noise_sigma_db: 1.5,
+        delivery_steepness: 0.3,
+    }
+}
+
+fn node(name: &str, x: f64, y: f64) -> NodeSpec {
+    NodeSpec {
+        name: name.into(),
+        x,
+        y,
+    }
+}
+
+fn stream(src: &str, dst: &str, rate_hz: f64, start_s: f64) -> StreamSpec {
+    StreamSpec {
+        src: src.into(),
+        dst: dst.into(),
+        rate_hz,
+        start_s,
+    }
+}
+
+fn kill(at_s: f64, name: &str) -> EventSpec {
+    EventSpec {
+        at_s,
+        kill: Some(name.into()),
+        revive: None,
+    }
+}
+
+fn revive(at_s: f64, name: &str) -> EventSpec {
+    EventSpec {
+        at_s,
+        kill: None,
+        revive: Some(name.into()),
+    }
+}
+
+fn scenario(nodes: Vec<NodeSpec>) -> Scenario {
+    Scenario {
+        schema: 1,
+        seed: 7,
+        duration_s: 120.0,
+        radio: radio(),
+        router: RouterSettings {
+            trickle_ms: [1000, 8000],
+            keepalive_ms: None,
+        },
+        nodes,
+        jammers: vec![],
+        streams: vec![],
+        events: vec![],
+    }
+}
+
+fn line_of_three() -> Scenario {
+    let mut s = scenario(vec![
+        node("a", 0.0, 0.0),
+        node("b", 200.0, 0.0),
+        node("c", 400.0, 0.0),
+    ]);
+    s.streams = vec![stream("a", "c", 5.0, 10.0)];
+    s
+}
+
+fn path(snap: &Snapshot, stream: usize) -> Option<Vec<&str>> {
+    snap.streams[stream]
+        .path
+        .as_ref()
+        .map(|p| p.iter().map(String::as_str).collect())
+}
+
+/// Share of the packets stream `idx` sent between two snapshots that arrived
+/// by the later one.
+fn delivery(before: &Snapshot, after: &Snapshot, idx: usize) -> f64 {
+    let sent = after.streams[idx].sent - before.streams[idx].sent;
+    let got = after.streams[idx].delivered - before.streams[idx].delivered;
+    assert!(sent > 0, "nothing sent in the window");
+    got as f64 / sent as f64
+}
+
+fn run_to(engine: &mut Engine, t_s: u64) -> Snapshot {
+    engine.run_until(t_s * 1000);
+    engine.snapshot()
+}
+
+#[test]
+fn a_line_of_three_converges_through_its_middle() {
+    let mut e = Engine::new(&line_of_three()).unwrap();
+    let snap = run_to(&mut e, 10);
+    assert_eq!(snap.t_ms, 10_000);
+    assert_eq!(path(&snap, 0), Some(vec!["a", "b", "c"]));
+    let ends: Vec<usize> = snap.nodes.iter().map(|n| n.neighbours).collect();
+    assert_eq!(ends, vec![1, 2, 1], "each hears only its neighbours");
+    // Links are reported as each router sees them.
+    assert!(
+        snap.links
+            .iter()
+            .any(|l| l.node == "a" && l.neighbour == "b" && l.quality.is_some())
+    );
+    assert!(
+        !snap
+            .links
+            .iter()
+            .any(|l| l.node == "a" && l.neighbour == "c")
+    );
+}
+
+#[test]
+fn traffic_crosses_a_grid() {
+    // 3×3 at 200 m: diagonals (283 m) are in range, opposite corners are not.
+    let mut nodes = vec![];
+    for row in 0..3 {
+        for col in 0..3 {
+            nodes.push(node(
+                &format!("n{row}{col}"),
+                200.0 * col as f64,
+                200.0 * row as f64,
+            ));
+        }
+    }
+    let mut s = scenario(nodes);
+    s.streams = vec![stream("n00", "n22", 10.0, 10.0)];
+    let mut e = Engine::new(&s).unwrap();
+    let start = run_to(&mut e, 10);
+    let end = run_to(&mut e, 40);
+    let p = path(&end, 0).expect("a route across the grid");
+    assert!(p.len() >= 3, "opposite corners are out of range: {p:?}");
+    let d = delivery(&start, &end, 0);
+    assert!(d >= 0.9, "delivered {d}");
+    assert!(end.nodes.iter().any(|n| n.tx_frames > 0 && n.rx_frames > 0));
+}
+
+/// A diamond: `a` reaches `c` through either `b1` or `b2`, never directly.
+fn diamond() -> Scenario {
+    let mut s = scenario(vec![
+        node("a", 0.0, 0.0),
+        node("b1", 200.0, 100.0),
+        node("b2", 200.0, -100.0),
+        node("c", 400.0, 0.0),
+    ]);
+    s.streams = vec![stream("a", "c", 5.0, 10.0)];
+    s
+}
+
+#[test]
+fn killing_the_relay_in_use_reroutes_through_the_other() {
+    let relay = {
+        let mut e = Engine::new(&diamond()).unwrap();
+        let snap = run_to(&mut e, 30);
+        let p = path(&snap, 0).expect("converged");
+        assert_eq!(p.len(), 3, "{p:?}");
+        p[1].to_string()
+    };
+    let other = if relay == "b1" { "b2" } else { "b1" };
+
+    let mut s = diamond();
+    s.events = vec![kill(30.0, &relay)];
+    let mut e = Engine::new(&s).unwrap();
+    let snap = run_to(&mut e, 31);
+    assert!(!snap.nodes.iter().find(|n| n.name == relay).unwrap().up);
+    let before = run_to(&mut e, 80);
+    let after = run_to(&mut e, 90);
+    assert_eq!(path(&after, 0), Some(vec!["a", other, "c"]));
+    let d = delivery(&before, &after, 0);
+    assert!(d >= 0.8, "delivered {d} after the reroute");
+}
+
+#[test]
+fn a_rebooted_relay_starts_empty_and_relearns_its_routes() {
+    let mut s = line_of_three();
+    s.events = vec![kill(20.0, "b"), revive(30.0, "b")];
+    let mut e = Engine::new(&s).unwrap();
+    let up = run_to(&mut e, 20);
+    assert_eq!(path(&up, 0), Some(vec!["a", "b", "c"]));
+
+    let down = run_to(&mut e, 25);
+    let a_to_c_while_down = delivery(&up, &down, 0);
+    assert!(
+        a_to_c_while_down < 0.1,
+        "delivered {a_to_c_while_down} through a dead relay"
+    );
+
+    e.run_until(30_001);
+    let b = e.snapshot().nodes[1].clone();
+    assert!(b.up);
+    assert_eq!(b.neighbours, 0, "a revived router is a fresh one");
+
+    let before = run_to(&mut e, 50);
+    let after = run_to(&mut e, 60);
+    assert_eq!(path(&after, 0), Some(vec!["a", "b", "c"]));
+    assert!(delivery(&before, &after, 0) >= 0.9);
+}
+
+#[test]
+fn a_jammer_beside_the_destination_stops_delivery_only_while_it_is_on() {
+    let mut s = line_of_three();
+    s.jammers = vec![JammerSpec {
+        x: 410.0,
+        y: 0.0,
+        power_dbm: 20.0,
+        on_s: 30.0,
+        off_s: Some(50.0),
+    }];
+    let mut e = Engine::new(&s).unwrap();
+    let clear = run_to(&mut e, 20);
+    let jam_on = run_to(&mut e, 30);
+    assert!(delivery(&clear, &jam_on, 0) >= 0.9);
+    let jam_end = run_to(&mut e, 50);
+    assert!(delivery(&jam_on, &jam_end, 0) < 0.05);
+    assert!(
+        jam_end.nodes[2].jammed > 0,
+        "c counts what it lost to the jammer"
+    );
+    let late = run_to(&mut e, 80);
+    let recovered = run_to(&mut e, 90);
+    assert!(delivery(&late, &recovered, 0) >= 0.9);
+}
+
+#[test]
+fn a_seed_reproduces_a_run_exactly_and_another_seed_does_not() {
+    let mut s = diamond();
+    s.events = vec![kill(30.0, "b1"), revive(45.0, "b1")];
+    let run = |seed: u64| {
+        let mut s = s.clone();
+        s.seed = seed;
+        let mut e = Engine::new(&s).unwrap();
+        (1..=12).map(|i| run_to(&mut e, i * 5)).collect::<Vec<_>>()
+    };
+    assert_eq!(run(3), run(3));
+    assert_ne!(run(3), run(4));
+}
+
+#[test]
+fn run_until_stops_at_the_scenario_duration() {
+    let mut s = line_of_three();
+    s.duration_s = 15.0;
+    let mut e = Engine::new(&s).unwrap();
+    e.run_until(60_000);
+    assert_eq!(e.now_ms(), 15_000);
+    // Going backwards is a no-op, not a panic.
+    e.run_until(1_000);
+    assert_eq!(e.now_ms(), 15_000);
+}
+
+// --- validation ---------------------------------------------------------
+
+fn rejects(s: &Scenario, needle: &str) {
+    let err = Engine::new(s).err().expect("should be rejected");
+    assert!(
+        err.to_string().contains(needle),
+        "expected {needle:?} in {err}"
+    );
+}
+
+#[test]
+fn the_section_3_4_limits_are_enforced() {
+    let many = |n: usize| {
+        (0..n)
+            .map(|i| node(&format!("n{i}"), i as f64, 0.0))
+            .collect()
+    };
+    assert!(Engine::new(&scenario(many(64))).is_ok());
+    rejects(&scenario(many(65)), "64 nodes");
+
+    let mut s = line_of_three();
+    s.duration_s = 601.0;
+    rejects(&s, "600");
+
+    let mut s = line_of_three();
+    s.streams = vec![stream("a", "c", 1.0, 0.0); 9];
+    rejects(&s, "8 streams");
+
+    let mut s = line_of_three();
+    s.jammers = vec![
+        JammerSpec {
+            x: 0.0,
+            y: 0.0,
+            power_dbm: 10.0,
+            on_s: 0.0,
+            off_s: None,
+        };
+        9
+    ];
+    rejects(&s, "8 jammers");
+}
+
+#[test]
+fn non_finite_numbers_are_rejected() {
+    let mut s = line_of_three();
+    s.nodes[1].x = f64::NAN;
+    rejects(&s, "finite");
+    let mut s = line_of_three();
+    s.radio.tx_power_dbm = f64::INFINITY;
+    rejects(&s, "finite");
+    let mut s = line_of_three();
+    s.streams[0].rate_hz = f64::NAN;
+    rejects(&s, "finite");
+}
+
+#[test]
+fn malformed_references_are_rejected() {
+    let mut s = line_of_three();
+    s.nodes[2].name = "a".into();
+    rejects(&s, "duplicate");
+    let mut s = line_of_three();
+    s.streams[0].dst = "nobody".into();
+    rejects(&s, "nobody");
+    let mut s = line_of_three();
+    s.events = vec![kill(10.0, "ghost")];
+    rejects(&s, "ghost");
+    let mut s = line_of_three();
+    s.events = vec![EventSpec {
+        at_s: 1.0,
+        kill: Some("a".into()),
+        revive: Some("a".into()),
+    }];
+    rejects(&s, "exactly one");
+    let mut s = line_of_three();
+    s.schema = 2;
+    rejects(&s, "schema");
+    let mut s = line_of_three();
+    s.router.trickle_ms = [5000, 1000];
+    rejects(&s, "trickle");
+}
+
+#[test]
+fn the_design_example_parses() {
+    let json = r#"{
+      "schema": 1, "seed": 7, "duration_s": 120,
+      "radio": { "tx_power_dbm": 24, "max_range_m": 700, "freq_hz": 2.4e9,
+                 "bitrate_bps": 250000, "capture_db": 6 },
+      "router": { "trickle_ms": [1000, 8000], "keepalive_ms": null },
+      "nodes":   [ { "name": "hq", "x": 0, "y": 0 },
+                   { "name": "team", "x": 500, "y": 0 },
+                   { "name": "n12", "x": 250, "y": 100 } ],
+      "jammers": [ { "x": 450, "y": 0, "power_dbm": 20, "on_s": 30, "off_s": null } ],
+      "streams": [ { "src": "team", "dst": "hq", "rate_hz": 10, "start_s": 20 } ],
+      "events":  [ { "at_s": 60, "kill": "n12" }, { "at_s": 120, "revive": "n12" } ]
+    }"#;
+    let s = Scenario::from_json(json).unwrap();
+    assert_eq!(s.nodes.len(), 3);
+    assert_eq!(
+        s.radio.noise_sigma_db, 1.5,
+        "defaults to the Python model's"
+    );
+    assert!(Scenario::from_json(r#"{"schema": 1}"#).is_err());
+    assert!(Scenario::from_json(&json.replace("\"seed\"", "\"sneed\"")).is_err());
+}
+
+// --- edge cases a visitor's tab must survive (§5) ------------------------
+
+#[test]
+fn edge_cases_run_without_panicking() {
+    let mut cases = vec![scenario(vec![])];
+
+    let mut lonely = scenario(vec![node("a", 0.0, 0.0), node("b", 5_000.0, 0.0)]);
+    lonely.streams = vec![stream("a", "b", 10.0, 0.0), stream("a", "a", 10.0, 0.0)];
+    cases.push(lonely);
+
+    let mut all_dead = line_of_three();
+    all_dead.events = vec![
+        kill(5.0, "a"),
+        kill(5.0, "b"),
+        kill(5.0, "c"),
+        kill(6.0, "c"),
+    ];
+    cases.push(all_dead);
+
+    let mut on_top = line_of_three();
+    on_top.jammers = vec![JammerSpec {
+        x: 200.0,
+        y: 0.0,
+        power_dbm: 60.0,
+        on_s: 0.0,
+        off_s: None,
+    }];
+    on_top.events = vec![revive(1.0, "a"), kill(500.0, "b")];
+    cases.push(on_top);
+
+    let mut slow = line_of_three();
+    slow.radio.bitrate_bps = 100.0;
+    cases.push(slow);
+
+    for s in cases {
+        let mut e = Engine::new(&s).unwrap();
+        e.run_until(u64::MAX);
+        let snap = e.snapshot();
+        assert_eq!(snap.t_ms, 120_000);
+    }
+}
+
+#[test]
+fn a_stream_with_no_route_counts_its_packets_as_lost() {
+    let mut s = scenario(vec![node("a", 0.0, 0.0), node("b", 5_000.0, 0.0)]);
+    s.streams = vec![stream("a", "b", 10.0, 0.0)];
+    let mut e = Engine::new(&s).unwrap();
+    let snap = run_to(&mut e, 10);
+    assert_eq!(snap.streams[0].sent, 100);
+    assert_eq!(snap.streams[0].delivered, 0);
+    assert_eq!(snap.streams[0].path, None);
+}
