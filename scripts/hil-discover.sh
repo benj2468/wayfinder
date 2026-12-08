@@ -4,6 +4,12 @@
 #   hil-discover                       # review it
 #   hil-discover > /var/lib/hil-rig/hil.toml
 #
+# **A stopgap.** It repeats knowledge the harness owns (`libs/wayfinder-hil`'s
+# `usb.rs` matching and board kinds) in shell, because the rig cannot compile
+# the harness and nothing prebuilt carries it yet. The `hil` binary (roadmap
+# H.6: `discover`, `list`, `health`) replaces it, built from the harness's own
+# matching so the draft and the harness cannot disagree; delete this then.
+#
 # A *draft*: it reads USB descriptors from sysfs and classifies by vendor and
 # product id, which settles most of an inventory and cannot settle all of it.
 # What it cannot know is written out as a comment beside the entry rather
@@ -87,7 +93,11 @@ tty_of() {
 # `1-1.3.4.4` → hub `1-1.3.4`, port `4`: what `uhubctl -l … -p …` takes.
 where() {
 	local name="$1"
-	printf 'hub %s port %s' "${name%.*}" "${name##*.}"
+	# A device on a root port (`1-1`) has no parent hub to switch it from.
+	case "$name" in
+	*.*) printf 'hub %s port %s' "${name%.*}" "${name##*.}" ;;
+	*) printf 'root port %s' "$name" ;;
+	esac
 }
 
 jlinks=()
@@ -123,7 +133,7 @@ done
 
 field() { cut -d'|' -f"$2" <<<"$1"; }
 
-echo "# Drafted by hil-discover on $(hostname) at $(date -u +%Y-%m-%dT%H:%M:%SZ)."
+echo "# Drafted by hil-discover on $(uname -n) at $(date -u +%Y-%m-%dT%H:%M:%SZ)."
 echo "# Review every entry before using it: see the notes beside each."
 
 if ((${#hubs[@]})); then

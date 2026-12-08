@@ -261,7 +261,10 @@ in
     # is no prebuilt harness to take it from until design 43's archive lands.
     (writeShellApplication {
       name = "hil-discover";
-      runtimeInputs = [ coreutils ];
+      runtimeInputs = [
+        coreutils
+        gawk
+      ];
       text = builtins.readFile ../../../scripts/hil-discover.sh;
     })
   ];
