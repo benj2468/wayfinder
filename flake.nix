@@ -289,6 +289,20 @@
           # provisions the instance it is installed onto.
           // mkCloudSystems {
             wayfinder-ca.modules = [ ];
+          }
+          # The hardware-in-the-loop rig (design 43): a Raspberry Pi 3 booted
+          # from an SD-card image, so neither builder above fits — there is no
+          # disk to partition and no installer, the card *is* the system.
+          # `.config.system.build.sdImage` is the card;
+          # `.config.system.build.toplevel` is what later updates substitute.
+          // {
+            hil-rig = nixpkgs.lib.nixosSystem {
+              specialArgs = { inherit inputs; };
+              modules = [
+                ./nix/machines/hil-rig/common.nix
+                ./nix/machines/hil-rig/system.nix
+              ];
+            };
           };
       };
 
