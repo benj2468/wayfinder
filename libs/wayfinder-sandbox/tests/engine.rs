@@ -530,3 +530,21 @@ fn a_medium_too_slow_for_its_traffic_drops_at_the_queue() {
         snap.nodes[0]
     );
 }
+
+#[test]
+fn a_dead_node_shows_no_neighbours_and_no_links() {
+    let mut s = line_of_three();
+    s.events = vec![kill(30.0, "b")];
+    let mut e = Engine::new(&s).unwrap();
+    let before = run_to(&mut e, 29);
+    let b = |snap: &Snapshot| snap.nodes.iter().find(|n| n.name == "b").cloned().unwrap();
+    assert!(b(&before).neighbours > 0, "b had neighbours while up");
+    let after = run_to(&mut e, 31);
+    assert!(!b(&after).up);
+    assert_eq!(b(&after).neighbours, 0);
+    assert!(
+        after.links.iter().all(|l| l.node != "b"),
+        "a dead node draws no links: {:?}",
+        after.links
+    );
+}
