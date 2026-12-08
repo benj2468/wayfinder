@@ -42,6 +42,13 @@ use embassy_sync::blocking_mutex::Mutex;
 fn main() -> ! {
     // The default configuration runs on the internal HF oscillator, which the
     // swap needs nothing more than; the application starts the crystal itself.
+    //
+    // The handoff depends on this `init` agreeing with the application's
+    // (`libs/wayfinder-nrf/src/lib.rs`): the same `embassy-nrf` version, the
+    // same UICR-affecting features (neither `reset-pin-as-gpio` nor
+    // `nfc-pins-as-gpio`) and the same LFCLK source. Otherwise one of the two
+    // rewrites the UICR and resets, or the application reconfigures LFCLK
+    // while the bootloader's is running. Change either side, change both.
     let p = embassy_nrf::init(Default::default());
     let flash = Mutex::new(RefCell::new(Nvmc::new(p.NVMC)));
 

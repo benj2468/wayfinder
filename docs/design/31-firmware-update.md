@@ -293,6 +293,32 @@ ESP32.
 | revocation store (design 40) | `0xFC000..0xFE000` | 8 KiB |
 | durable store (unchanged) | `0xFE000..0x100000` | 8 KiB |
 
+**The DK's bootloader as built** (`bins/wayfinder-nrf52840-boot`, #256).
+Three decisions are made there, and the dongle's bootloader inherits the
+first two:
+
+- **Size.** `embassy-boot-nrf` 0.11 (`embassy-boot` 0.7), the release on the
+  application's `embassy-nrf` 0.10 line, measures **3,512 B** of flash at
+  `--release` (`.vector_table + .text + .rodata`) and 4 B of `.bss`. The
+  24 KiB allowance above is **kept** anyway. The bootloader is the one piece
+  no update can replace, so its slack is worth more than the 8 KiB per slot a
+  smaller allowance would buy, and shrinking the allowance later moves
+  ACTIVE's origin, which is a cable reflash of every board.
+- **RAM.** The bootloader links into only the **bottom 16 KiB** of RAM. The
+  application keeps its fault guard and fault record in `.uninit`, which
+  `flip-link` places at the top of RAM, and every reset passes through the
+  bootloader: one linked over all of RAM would put its stack there and erase
+  the record of the fault that caused the reset, and the consecutive-fault
+  count that stops a deterministic fault from reboot-looping. The bottom of
+  RAM is the application's stack, which it never expects to find intact. The
+  generated script comes from `wayfinder_memory_layout::bootloader_script`.
+- **No watchdog yet.** §3.7 step 4 has the bootloader start the nRF `WDT`. It
+  cannot be stopped once started and today's application feeds none, so it
+  goes in with probation and feeding, as one change. Until that change lands
+  **this bootloader must not go onto a board that leaves the bench**: adding
+  the watchdog later means a probe reflash of the bootloader, which no update
+  can do for it.
+
 **nRF52840 dongle.** The Nordic MBR (`0x0..0x1000`) and Open Bootloader (top
 128 KiB) both stay; §8 explains why. The Open Bootloader jumps to `0x1000`,
 so that is where `embassy-boot` goes:
@@ -546,9 +572,10 @@ rollback enabled (§9).
 
 ## 9. Open decisions for the implementing session
 
-- **embassy-boot version vs `embassy-nrf` 0.10.** Pick the embassy-boot
-  release that matches the nRF boards' embassy line. Measure its bootloader
-  size and recompute §3.6.
+- ~~**embassy-boot version vs `embassy-nrf` 0.10.**~~ Decided (#256):
+  `embassy-boot-nrf` 0.11 / `embassy-boot` 0.7, measured at 3,512 B; §3.6's
+  24 KiB allowance is kept, for the reason given under "The DK's bootloader
+  as built".
 - **The ESP32 rollback bootloader.** Rollback requires the second-stage
   bootloader to be built with app rollback enabled. Check whether the
   bootloader `espflash` bundles has it. If not, build and pin one, and pass it

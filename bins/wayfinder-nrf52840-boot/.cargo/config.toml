@@ -8,5 +8,7 @@ target = "thumbv7em-none-eabihf"
 # the application's `.uninit`.
 linker = "flip-link"
 rustflags = ["-C", "link-arg=-Tlink.x"]
-# Not flashed on any board yet: see this crate's `main.rs`.
-runner = "probe-rs run --chip nRF52840_xxAA"
+# No `runner`, deliberately: the DK's application still links at 0, so a
+# `cargo run` here would write this over its first pages on whatever DK is
+# attached. The change that moves the DK onto the A/B layout adds the runner
+# with the flashing procedure (see `main.rs`).
