@@ -1,7 +1,8 @@
 # Design: a simulation sandbox in the browser
 
-**Status:** Accepted (approved on #238). §9 records the decisions. No code
-ships with this doc; phase 1 is next.
+**Status:** Accepted (approved on #238). §9 records the decisions. Phase 1
+(the engine, `libs/wayfinder-sandbox`) is implemented by #254; phases 2–5
+(#249–#252) are next.
 
 **Scope:** a new `libs/wayfinder-sandbox` crate (a simulation engine around
 `wayfinder-tick-driver`), its wasm build, a page at `/sim/sandbox/`, a scenario
@@ -110,10 +111,10 @@ Python engine's scheme closely enough that parity (§5) is a fair comparison:
   `delivery_steepness`) → link quality stamped on `push_rx`'s metrics. Hard
   range cut-off. Parameters: TX power, frequency, max range.
 - **Medium.** A port of `medium.py`'s `Medium`: airtime per frame (`FixedRate`
-  in v1; `LoRaPhy` time-on-air is a small, self-contained formula and is a
-  stretch goal), one frame at a time per radio with a bounded queue,
-  collisions with capture (`capture_db`), half-duplex. Duty cycle is
-  optional, off by default.
+  in v1; `LoRaPhy` time-on-air is left out of phase 1, §9 item 5), one frame
+  at a time per radio with a bounded queue of 32 frames (`queue_drops` counts
+  the overflow), collisions with capture (`capture_db`), half-duplex. No duty
+  cycle in phase 1.
 - **Jammers.** A port of `interference.py`'s `Jammer`: a position, a power,
   an active window. It adds its received power to the interference sum at each
   receiver it overlaps, through the same capture rule as colliding frames.
@@ -135,10 +136,34 @@ pub fn Engine::new(scenario: &Scenario) -> Result<Engine, ScenarioError>;
 pub fn Engine::run_until(&mut self, t_ms: u64);
 /// What the page draws: per-node up/down and neighbour count, per-link
 /// quality as each router sees it, each stream's current path (walked
-/// hop by hop through the routers' own tables), and windowed stats
-/// (delivery ratio, frames/s per node, channel busy share).
+/// hop by hop through the routers' own tables), and cumulative counters
+/// (per node: frames sent and received, airtime, and each kind of loss;
+/// per stream: packets sent and delivered).
 pub fn Engine::snapshot(&self) -> Snapshot;
 ```
+
+**The snapshot's counters are cumulative from the start of the run, not
+windowed** (decided in phase 1). The page gets a windowed figure by differencing
+two snapshots it already holds, `(after − before) / (t_after − t_before)`, so
+the engine carries no window length and the page picks its own. The windowed
+figures the page draws are:
+
+- **Delivery ratio** of a stream: `Δdelivered / Δsent`.
+- **Frames/s** of a node: `Δtx_frames / Δt`.
+- **Airtime share** of a node: `Δtx_airtime_us / Δt`, the fraction of the
+  window that node kept its transmitter on. This replaces "channel busy share".
+  On a plane with a range cut-off there is no one channel to be busy: each
+  receiver hears a different subset of transmitters. And summing the per-node
+  airtimes over-counts, because overlapping transmissions (a collision, or two
+  nodes out of each other's range) are each counted in full, so the sum can
+  pass 100%. The page shows per-node airtime share, and never a sum of it
+  presented as a channel figure.
+
+A powered-off node reports `neighbours: 0` and contributes no links: its router
+keeps its tables frozen until a revive rebuilds it, and the page must not draw
+them as live. A stream's path is still walked through a dead router's frozen
+table, because that is the route traffic is actually being sent along until
+the routers upstream notice.
 
 `Snapshot` reads the router through `CentralRouter`'s existing observability
 accessors (the ones the management API and `wayfinder-py`'s
@@ -156,7 +181,8 @@ the Python simulator:
   "seed": 7,
   "duration_s": 120,
   "radio": { "tx_power_dbm": 24, "max_range_m": 700, "freq_hz": 2.4e9,
-             "bitrate_bps": 250000, "capture_db": 6 },
+             "bitrate_bps": 250000, "capture_db": 6,
+             "noise_sigma_db": 1.5, "delivery_steepness": 0.3 },
   "router": { "trickle_ms": [1000, 8000], "keepalive_ms": null },
   "nodes":   [ { "name": "hq", "x": 0, "y": 0 }, ... ],
   "jammers": [ { "x": 450, "y": 0, "power_dbm": 20,
@@ -166,7 +192,12 @@ the Python simulator:
 }
 ```
 
-Positions are metres on a flat plane. The format is deliberately the subset of
+Positions are metres on a flat plane. `radio.noise_sigma_db` (per-frame
+Gaussian RSSI jitter, in dB) and `radio.delivery_steepness` (the width of the
+delivery waterfall, in 1/dB) are optional and default to `FreeSpacePathLoss`'s
+own defaults, 1.5 and 0.3; a loader must read them when present. Unknown fields
+are an error (the Python loader must reject them too), so a typo is never
+silently ignored. The format is deliberately the subset of
 the Python `Simulation`'s constructor arguments the sandbox implements. That
 gives the two-way bridge:
 
@@ -208,7 +239,29 @@ Hand-authored like the rest of `www/` — no framework, no bundler:
   anything.
 - **Limits, stated on the page:** up to 64 nodes, 8 jammers, 8 streams,
   600 simulated seconds. These bound runtime and memory, and the page says why
-  a limit was hit rather than slowing to a crawl.
+  a limit was hit rather than slowing to a crawl. The engine also bounds every
+  other field, because a shared link is attacker-chosen JSON (§6) and each of
+  these is a way to make a visitor's tab do unbounded work or meet a
+  non-finite number. `Scenario::validate` enforces them and names the field in
+  its error; the constants are in `libs/wayfinder-sandbox/src/scenario.rs`.
+
+  | Field | Bound | Why |
+  |---|---|---|
+  | `events` | at most 256 (4 per node) | each is a scheduled event |
+  | `streams[].rate_hz` | `(0, 100]` | with 8 streams and 600 s, at most 480 000 packets |
+  | `radio.bitrate_bps` | `[100, 1e10]` | below 100 bps a full frame is on the air for minutes |
+  | `router.trickle_ms`, `router.keepalive_ms` | `[10, 600 000]` ms, `i_min ≤ i_max` | the engine's finest tick, and the longest run |
+  | node and jammer `x`, `y` | `±100 000` m | far past any range the format expresses; keeps distances finite |
+  | `radio.tx_power_dbm`, `jammers[].power_dbm` | `[-50, 60]` dBm | |
+  | `radio.max_range_m` | `(0, 400 000]` m | |
+  | `radio.freq_hz` | `[1e3, 1e12]` Hz | |
+  | `radio.capture_db` | `[0, 60]` dB | |
+  | `radio.noise_sigma_db` | `[0, 30]` dB | |
+  | `radio.delivery_steepness` | `(0, 10]` /dB | |
+  | `duration_s` | `(0, 600]` s | |
+  | `jammers[].off_s` | after `on_s`, or `null` | |
+
+  Every number must also be finite, and names must be unique and non-empty.
 - **The label.** "Sandbox — the real router over a simplified radio model.
   For measured results see the lab; to run this design at full fidelity,
   export it." Visible on the page, not in a footnote.
@@ -364,14 +417,23 @@ Decided on approval:
    page's nav gets a link once phase 4 (the editor) ships, so the first thing
    a visitor from the front page meets is a sandbox they can design in.
 
+Decided in phase 1 (#254):
+
+5. **Phase 1 does not include `LoRaPhy` time-on-air** (nor the duty cycle).
+   Phase 1's airtime is `8 n / bitrate_bps` on one fixed-rate medium, which is
+   every story the phase 3 presets tell. `LoRaPhy` is a self-contained addition
+   to the engine's `Medium` (one more airtime function, plus a `radio` field the
+   format and the Python loader would both grow), so it belongs with the
+   "crowded LoRa" preset that needs it, not ahead of it, where it would widen
+   the format phase 2's parity test has to cover without a scenario using it.
+
 For the implementing session:
 
 4. `wasm-bindgen` glue vs. a hand-written `extern "C"` ABI over linear
    memory. `wasm-bindgen` is already pinned in the devShell and is the default.
-   Switch only if its generated JS fights the CSP.
-5. Whether phase 1 includes `LoRaPhy` time-on-air. It is ~20 lines and makes
-   the "crowded LoRa" story possible. Include it if it fits.
-6. Exact parity tolerances, once the first numbers are in.
+   Switch only if its generated JS fights the CSP. (Phase 3: phase 1 only
+   checks the crate builds for `wasm32-unknown-unknown`.)
+6. Exact parity tolerances, once the first numbers are in (phase 2).
 
 ## 10. Key file map for the implementer
 
