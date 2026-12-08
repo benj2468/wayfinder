@@ -589,6 +589,15 @@ Four primitives for the resilience and capacity scenarios:
   in; spread over 902-928 MHz, 1/208 (-23 dB); off the channel, nothing, and
   a reactive jammer there hears nothing. No `band` on either side counts all
   of it, as before. `jam(adversary, ...)` has no band yet: it stays wideband.
+  A link can hop instead of sitting on one band: `Link(hopping=Hopping(...))`
+  (or `Hopping.evenly_spaced(span, count=, width_hz=, dwell_s=, seed=)`)
+  retunes every `dwell_s` along a seeded permutation of its channels, and a
+  frame couples to jammers through the channel it started on
+  (`Link.band_at`). A jammer parked on one of 8 channels then denies about
+  1/8 of the frames (12.3% measured, `tests/test_hopping.py`) for the same
+  energy, about 8x the energy per denied packet; spread over the hop set it
+  needs the bandwidth ratio in power, as against a fixed channel. Members hop
+  in perfect step: time sync and rendezvous are not modelled (`hopping.py`).
 
 Static nodes behind a channel with a hard `max_range_m` are pruned from each
 other's receiver sets once, which is what makes 150-node grids tractable.

@@ -992,7 +992,7 @@ class Simulation:
         for jammer, rng in self._reactive.values():
             if not jammer.reaches(link.name or ""):
                 continue
-            if jammer.in_band_fraction(link.band) == 0.0:
+            if jammer.in_band_fraction(link.band_at(t_s)) == 0.0:
                 continue  # it listens off this link's band
             sample = channel.evaluate(tx_pos, jammer.mobility.position(t_s), t_s, rng)
             rssi = sample.metrics.rssi_dbm
@@ -1018,7 +1018,7 @@ class Simulation:
                 continue
             share = max(
                 (
-                    j.in_band_fraction(link.band)
+                    j.in_band_fraction(link.band_at(t_s))
                     for link in links
                     if j.reaches(link.name or "")
                 ),
@@ -1031,9 +1031,11 @@ class Simulation:
     def _jamming_mw(self, link: Link, rx: Vec3, start_s: float, end_s: float) -> float:
         """Summed in-band power, in mW, of jammers reaching `link` and
         transmitting at some point in `[start_s, end_s]`, arriving at `rx`:
-        each jammer's power times the share of it inside `link.band`."""
+        each jammer's power times the share of it inside the band `link` is
+        on at `start_s` (a frame stays on the channel it started on)."""
+        band = link.band_at(start_s)
         return sum(
-            10.0 ** (j.received_dbm(rx, start_s) / 10.0) * j.in_band_fraction(link.band)
+            10.0 ** (j.received_dbm(rx, start_s) / 10.0) * j.in_band_fraction(band)
             for j in self._jammers
             if j.reaches(link.name or "") and j.overlaps(start_s, end_s)
         )

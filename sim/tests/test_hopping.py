@@ -48,7 +48,9 @@ TRICKLE = (200, 2000)
 RADIO = FreeSpacePathLoss(
     freq_hz=F0, tx_power_dbm=14.0, noise_sigma_db=0.0, delivery_steepness=5.0
 )
-SLOW = Medium(phy=FixedRate(10_000))
+# Fast enough that a 10 pkt/s stream never meets an OGM half-duplex, and
+# every frame (~6 ms) fits well inside a dwell.
+CONTENDED = Medium(phy=FixedRate(50_000))
 WINDOW = (6.0, 46.0)
 # 200 m past `b`, as far from it as `a` is: on the channel its noise arrives
 # as strong as the signal (SIR 0 dB, under the 6 dB capture margin).
@@ -127,7 +129,7 @@ def test_the_topology_builders_pass_hopping_through():
 # --- against a mesh -----------------------------------------------------------
 
 
-def _run_pair(jammer, *, hopping: bool, medium: Medium | None = SLOW):
+def _run_pair(jammer, *, hopping: bool, medium: Medium | None = CONTENDED):
     """`a` streams to `b` 200 m away at 10 pkt/s, on `FIXED` or hopping over
     `HOPS`, with `jammer` added; returns `(flow, sim)`, the flow checked clean
     before the jamming window."""
@@ -158,19 +160,18 @@ def _denied(flow) -> int:
     )
 
 
-def _on_channel(band=FIXED, **kw) -> Jammer:
+def _on_channel(band=FIXED, active=WINDOW) -> Jammer:
     return Jammer(
         "c",
         mobility=PAST_B,
         power_dbm=14.0,
         freq_hz=_centre(band),
         band=band,
-        active=WINDOW,
-        **kw,
+        active=active,
     )
 
 
-@pytest.mark.parametrize("medium", [SLOW, None], ids=["contended", "uncontended"])
+@pytest.mark.parametrize("medium", [CONTENDED, None], ids=["contended", "uncontended"])
 def test_a_jammer_on_one_channel_denies_a_fixed_link_but_about_1_in_n_hops(medium):
     fixed, _ = _run_pair(_on_channel(), hopping=False, medium=medium)
     assert fixed.delivery_ratio(WINDOW[0] + 0.5, WINDOW[1] - 0.5) == 0.0
