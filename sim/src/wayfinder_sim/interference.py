@@ -170,7 +170,9 @@ class ReactiveJammer:
     through its own noise, and a frame heard between a trigger and the end of
     its burst would only key it up for the burst it is already committed to,
     so from a trigger until its burst ends it hears nothing: one burst per
-    trigger, never extended. A burst is cut at the end of `active`.
+    trigger, never extended. A burst is cut at the end of `active`. A frame
+    on a channel that reports no RSSI (`PerfectWire`) is never heard: jamming
+    is not modelled there, so a burst could deny nothing.
 
     Unlike a `Jammer` it carries state, the bursts it has fired (`bursts`,
     filled by the `Simulation` calling `hear`), so one instance serves one

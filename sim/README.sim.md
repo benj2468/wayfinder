@@ -573,8 +573,10 @@ Four primitives for the resilience and capacity scenarios:
   stronger, through the link's channel), `reaction_s` later, for `hold_s`, and
   is deaf until that burst ends. Against frames longer than its reaction it
   denies what a continuous jammer does for the energy of one burst per frame;
-  on an uncontended link it never catches the frame that keyed it. Its
-  `triggers` and `energy_j` price it the same way.
+  on an uncontended link it never catches the frame that keyed it. On a
+  channel with no RSSI (`PerfectWire`) jamming is not modelled, so it hears
+  nothing there and radiates nothing. Its `triggers` and `energy_j` price it
+  the same way.
 
 Static nodes behind a channel with a hard `max_range_m` are pruned from each
 other's receiver sets once, which is what makes 150-node grids tractable.

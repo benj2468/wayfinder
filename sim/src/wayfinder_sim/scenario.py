@@ -992,14 +992,12 @@ class Simulation:
         for jammer, rng in self._reactive.values():
             if not jammer.reaches(link.name or ""):
                 continue
-            if sender is not None and sender.name == jammer.name:
-                continue
             sample = channel.evaluate(tx_pos, jammer.mobility.position(t_s), t_s, rng)
             rssi = sample.metrics.rssi_dbm
             if rssi is None:
-                # A channel with no RSSI (`PerfectWire`): heard if it carries.
-                if sample.delivery_probability > 0.0:
-                    jammer.hear(t_s, math.inf)
+                # A channel with no RSSI (`PerfectWire`) is one jamming is not
+                # modelled on: its bursts could never deny a frame, so it does
+                # not hear there and radiates nothing.
                 continue
             jammer.hear(t_s, float(rssi))
 
