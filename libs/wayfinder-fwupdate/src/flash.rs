@@ -18,6 +18,10 @@
 //! chunk and flushed, padded, by [`FirmwareSlot::arm`]. Reads see them, so
 //! the [`Updater`](crate::Updater)'s digest and its re-send check work on
 //! what has been staged rather than on what has reached flash.
+//!
+//! One path writes a word twice: a flash write that fails inside
+//! [`FirmwareSlot::arm`] leaves the tail held, and the retried `Finish`
+//! writes the same word again. See `FlashSlot::flush_tail`.
 
 use embedded_storage::nor_flash::NorFlash;
 
@@ -179,6 +183,16 @@ impl<F: NorFlash, H: Handshake<F>> FlashSlot<F, H> {
     }
 
     /// Write the partial word held in RAM, padded with the erased value.
+    ///
+    /// If the flash write fails, the tail stays held and the
+    /// [`Updater`](crate::Updater) keeps the session, so a retried `Finish`
+    /// writes the same word a second time without an erase between. The
+    /// bits are the same, which the nRF's NVMC allows (two writes per
+    /// erase); a part with flash ECC may not, and what that word then holds
+    /// is up to the part. The `Updater` has no
+    /// step back from `Finish` that would re-erase the page, so the way out
+    /// is a reset or a new `Begin` with another manifest, which drops the
+    /// tail and re-erases from offset 0.
     fn flush_tail(&mut self) -> Result<(), F::Error> {
         if self.tail_len == 0 {
             return Ok(());
