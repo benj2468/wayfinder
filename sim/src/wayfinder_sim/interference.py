@@ -20,9 +20,18 @@ denies only the frames that arrive inside a pulse, about `on_s / period_s` of
 them. `energy_j`
 prices either, so scenarios can report attacker energy per denied packet.
 
-It does not model a reactive jammer (one that keys up only on hearing a
-preamble) or a protocol-aware one; both would sit behind the same
-`received_dbm` and `overlaps`.
+A `ReactiveJammer` keys up only on hearing a frame start on a link it
+targets: `reaction_s` later, for `hold_s`. It sits behind the same
+`received_dbm` and `overlaps`, so a reception is judged against it exactly as
+against any other jammer. What it buys is energy: it radiates only when there
+is traffic, so against frames whose airtime outlasts its reaction it denies as
+much as a continuous jammer for a small fraction of the energy. What it cannot
+do is catch a frame shorter than its reaction, and on an uncontended link (no
+airtime) that is every frame: it only hits whatever arrives during the burst
+an earlier frame set off.
+
+A protocol-aware jammer (one that picks which frames to react to by their
+contents) is not modelled.
 """
 
 from __future__ import annotations
@@ -33,7 +42,7 @@ import math
 from .channel import FreeSpacePathLoss
 from .mobility import Mobility, Vec3
 
-__all__ = ["DEFAULT_CAPTURE_DB", "Jammer", "sum_dbm"]
+__all__ = ["DEFAULT_CAPTURE_DB", "Jammer", "ReactiveJammer", "sum_dbm"]
 
 DEFAULT_CAPTURE_DB = 6.0
 """Signal-to-interference margin a reception needs on a link with no
@@ -141,6 +150,125 @@ class Jammer:
 
     def reaches(self, link: str) -> bool:
         """Whether it targets `link`."""
+        return self.links is None or link in self.links
+
+    def received_dbm(self, rx: Vec3, t_s: float) -> float:
+        """Its power arriving at `rx`, ignoring whether it is active."""
+        distance = self.mobility.position(t_s).distance_to(rx)
+        return self.power_dbm - FreeSpacePathLoss(freq_hz=self.freq_hz).path_loss_db(
+            distance
+        )
+
+
+@dataclasses.dataclass
+class ReactiveJammer:
+    """A noise source that transmits only after hearing a frame.
+
+    A frame on a link in `links` (`None`: any link) that reaches the jammer at
+    `sense_dbm` or stronger, starting inside `active` (`None`: always), keys
+    it up `reaction_s` after the frame starts, for `hold_s`. It cannot listen
+    through its own noise, and a frame heard between a trigger and the end of
+    its burst would only key it up for the burst it is already committed to,
+    so from a trigger until its burst ends it hears nothing: one burst per
+    trigger, never extended. A burst is cut at the end of `active`. A frame
+    on a channel that reports no RSSI (`PerfectWire`) is never heard: jamming
+    is not modelled there, so a burst could deny nothing.
+
+    Unlike a `Jammer` it carries state, the bursts it has fired (`bursts`,
+    filled by the `Simulation` calling `hear`), so one instance serves one
+    simulation: `Simulation.add_jammer` refuses one that has already fired.
+
+    `sense_dbm` defaults to -100 dBm, the floor of `FreeSpacePathLoss`'s
+    usable range: a jammer built from the same radio hears what a member
+    would. `reaction_s` is the time to detect a preamble and switch to
+    transmit; a millisecond is the order the published reactive jammers built
+    on software-defined radios reach.
+    """
+
+    name: str
+    mobility: Mobility
+    power_dbm: float
+    freq_hz: float = 2.4e9
+    links: tuple[str, ...] | None = None
+    active: tuple[float, float] | None = None
+    sense_dbm: float = -100.0
+    reaction_s: float = 0.001
+    hold_s: float = 0.010
+    bursts: list[tuple[float, float]] = dataclasses.field(
+        default_factory=list, init=False
+    )
+    """`[start_s, end_s)` of every burst so far, in time order."""
+    _busy_until_s: float = dataclasses.field(default=-math.inf, init=False, repr=False)
+    """Until when it hears nothing: the end of its last burst, uncut."""
+
+    def __post_init__(self) -> None:
+        if self.reaction_s < 0.0:
+            raise ValueError(f"jammer {self.name!r}: reaction_s must not be negative")
+        if not self.hold_s > 0.0:
+            raise ValueError(f"jammer {self.name!r}: hold_s must be positive")
+        if self.active is not None and not self.active[0] < self.active[1]:
+            raise ValueError(
+                f"jammer {self.name!r}: active window {self.active} is empty"
+            )
+        if isinstance(self.links, str):
+            raise TypeError(
+                f"jammer {self.name!r}: links must be a tuple of names, not a str"
+            )
+        if self.links is not None:
+            self.links = tuple(self.links)
+
+    @property
+    def triggers(self) -> int:
+        """How many frames have keyed it up."""
+        return len(self.bursts)
+
+    def hear(self, t_s: float, heard_dbm: float) -> bool:
+        """A frame starting at `t_s` reaches it at `heard_dbm`; returns whether
+        that keyed it up. Calls must come in time order."""
+        if self.active is not None and not self.active[0] <= t_s < self.active[1]:
+            return False
+        if heard_dbm < self.sense_dbm or t_s < self._busy_until_s:
+            return False
+        start_s = t_s + self.reaction_s
+        end_s = start_s + self.hold_s
+        self._busy_until_s = end_s
+        if self.active is not None:
+            end_s = min(end_s, self.active[1])
+        # Still counted when the window closes before it keys up: it heard
+        # the frame and committed to the burst.
+        self.bursts.append((start_s, max(start_s, end_s)))
+        return True
+
+    def is_active(self, t_s: float) -> bool:
+        """Whether it is transmitting at `t_s`."""
+        return any(start <= t_s < end for start, end in self.bursts)
+
+    def overlaps(self, start_s: float, end_s: float) -> bool:
+        """Whether it transmits at any point in `[start_s, end_s]`, with an
+        instant query agreeing with `is_active` as `Jammer.overlaps` does."""
+        if start_s == end_s:
+            return self.is_active(start_s)
+        return any(
+            start < end and start <= end_s and end > start_s
+            for start, end in self.bursts
+        )
+
+    def on_time_s(self, start_s: float, end_s: float) -> float:
+        """How long, in seconds, it transmits within `[start_s, end_s)`."""
+        if end_s < start_s:
+            raise ValueError(f"interval [{start_s}, {end_s}) is reversed")
+        return sum(
+            max(0.0, min(end, end_s) - max(start, start_s))
+            for start, end in self.bursts
+        )
+
+    def energy_j(self, start_s: float, end_s: float) -> float:
+        """Energy it radiates within `[start_s, end_s)`, in joules, as for
+        `Jammer.energy_j`."""
+        return 10.0 ** (self.power_dbm / 10.0) / 1000.0 * self.on_time_s(start_s, end_s)
+
+    def reaches(self, link: str) -> bool:
+        """Whether it targets (and listens on) `link`."""
         return self.links is None or link in self.links
 
     def received_dbm(self, rx: Vec3, t_s: float) -> float:

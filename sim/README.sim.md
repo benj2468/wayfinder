@@ -266,8 +266,8 @@ adversary's position (plus its `antenna_gain_db`), on every link or the
 `energy_budget_mj` as its frames, and the jammer switches off when the budget
 runs out. `adversary_stats(eve).jam_s` counts that time. The adversary cannot
 hear through its own noise. A jammer is on continuously, so an adversary with
-a `duty_cycle` below 1 cannot jam. Pulsed and reactive jamming are not
-modelled yet (roadmap 1.3).
+a `duty_cycle` below 1 cannot jam. Pulsed and reactive jamming are only
+modelled for a bare jammer (below), not yet for an adversary.
 
 ### Red-teaming an authenticated mesh
 
@@ -574,6 +574,14 @@ Four primitives for the resilience and capacity scenarios:
   energy; an uncontended link has no airtime, so there it denies only the
   frames arriving inside a pulse (about `on_s / period_s` of them).
   `Jammer.energy_j` prices either for an energy-per-denied-packet comparison.
+  A `ReactiveJammer` keys up only on hearing a frame start (at `sense_dbm` or
+  stronger, through the link's channel), `reaction_s` later, for `hold_s`, and
+  is deaf until that burst ends. Against frames longer than its reaction it
+  denies what a continuous jammer does for the energy of one burst per frame;
+  on an uncontended link it never catches the frame that keyed it. On a
+  channel with no RSSI (`PerfectWire`) jamming is not modelled, so it hears
+  nothing there and radiates nothing. Its `triggers` and `energy_j` price it
+  the same way.
 
 Static nodes behind a channel with a hard `max_range_m` are pruned from each
 other's receiver sets once, which is what makes 150-node grids tractable.
