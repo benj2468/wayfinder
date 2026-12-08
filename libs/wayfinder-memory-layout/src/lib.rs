@@ -806,6 +806,57 @@ pub fn linker_symbols(map: &MemoryMap, part: &Part) -> String {
     )
 }
 
+/// Why [`bootloader_script`] cannot write a bootloader's linker script.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BootScriptError {
+    /// The map has no A/B layout to boot: it lacks this region.
+    Missing(&'static str),
+    /// The map's `RAM` region is smaller than the RAM the bootloader is given.
+    RamTooSmall {
+        /// The `RAM` region's length.
+        ram: u64,
+        /// The RAM the bootloader asked for.
+        boot_ram: u64,
+    },
+}
+
+impl fmt::Display for BootScriptError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing(name) => write!(
+                f,
+                "no {name} region, so there is no A/B layout to boot (design 31 §3.6)"
+            ),
+            Self::RamTooSmall { ram, boot_ram } => {
+                write!(f, "RAM is {ram} bytes, under the bootloader's {boot_ram}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for BootScriptError {}
+
+/// The linker script for an `embassy-boot` bootloader booting `map`'s A/B
+/// layout: a `MEMORY` block and the six `__bootloader_*` symbols
+/// `BootLoaderConfig::from_linkerfile_blocking` reads.
+///
+/// - `FLASH` is `map`'s [`BOOTLOADER`] region: to `cortex-m-rt`'s `link.x`,
+///   where the vector table and code go.
+/// - `RAM` is the first `boot_ram` bytes of `map`'s `RAM`, and no more, so the
+///   bootloader cannot reach the application's `.uninit` at the top.
+/// - The symbols are **offsets into the flash device** of STATE, ACTIVE
+///   (`map`'s [`FLASH`]) and DFU, as in [`linker_symbols`].
+///
+/// Call this only on a map [`check`] accepted against `part`.
+pub fn bootloader_script(
+    map: &MemoryMap,
+    part: &Part,
+    boot_ram: u64,
+) -> Result<String, BootScriptError> {
+    let _ = (map, part, boot_ram);
+    unimplemented!()
+}
+
 /// The whole of a Cortex-M board's `build.rs`.
 ///
 /// Reads `memory.x` from the crate root, [`check`]s it against `part` and
