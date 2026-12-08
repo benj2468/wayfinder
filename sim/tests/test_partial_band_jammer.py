@@ -13,6 +13,7 @@ does to a link.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 
 import pytest
@@ -207,3 +208,30 @@ def test_a_reactive_jammer_on_the_channel_still_hears_and_denies():
     flow = _run_pair(on)
     assert on.triggers > 0
     assert flow.delivery_ratio(6.5, 9.9) == 0.0
+
+
+def test_a_nodes_reported_interference_counts_only_the_in_band_share():
+    nodes = [
+        Node("a", mobility=Static(Vec3(0.0, 0.0, 0.0)), trickle=TRICKLE),
+        Node("b", mobility=Static(Vec3(200.0, 0.0, 0.0)), trickle=TRICKLE),
+    ]
+    sim = Simulation(nodes, shared_lan(["a", "b"], RADIO, band=CHANNEL), seed=0)
+    on = Jammer("c", mobility=PAST_B, power_dbm=14.0, freq_hz=F0, band=CHANNEL)
+    sim.add_jammer(on)
+    sim.run(until_s=1.0)
+    on_dbm = sim.interference_dbm("b")
+    assert on_dbm is not None
+
+    sim = Simulation(nodes, shared_lan(["a", "b"], RADIO, band=CHANNEL), seed=0)
+    sim.add_jammer(dataclasses.replace(on, band=ISM))
+    sim.run(until_s=1.0)
+    assert sim.interference_dbm("b") == pytest.approx(
+        on_dbm + 10.0 * math.log10(125e3 / 26e6)
+    )
+
+    sim = Simulation(nodes, shared_lan(["a", "b"], RADIO, band=CHANNEL), seed=0)
+    sim.add_jammer(
+        dataclasses.replace(on, freq_hz=NEXT_CHANNEL[0] + 1e3, band=NEXT_CHANNEL)
+    )
+    sim.run(until_s=1.0)
+    assert sim.interference_dbm("b") is None

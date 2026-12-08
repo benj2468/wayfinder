@@ -30,6 +30,18 @@ do is catch a frame shorter than its reaction, and on an uncontended link (no
 airtime) that is every frame: it only hits whatever arrives during the burst
 an earlier frame set off.
 
+Either kind can be partial-band. A jammer with a `band` spreads its power
+evenly over that span, and a link with a `band` (`Link.band`) takes in only
+what falls inside it, so the share of the jammer's power counted against a
+reception is `in_band_fraction`: the overlap of the two bands over the
+jammer's width. Concentrated on one 125 kHz channel, all of it lands there;
+spread over the 26 MHz 902-928 MHz band, 1/208 (-23 dB) of it does; off the
+channel, none does, and a reactive jammer off the channel hears nothing
+either. A jammer or a link with no `band` couples fully, which is how every
+jammer behaved before bands existed. The passband is taken as a brick wall:
+a real receiver's filter skirts and a jammer's spectral mask leak a little
+past the edges, which is not modelled.
+
 A protocol-aware jammer (one that picks which frames to react to by their
 contents) is not modelled.
 """
@@ -42,11 +54,56 @@ import math
 from .channel import FreeSpacePathLoss
 from .mobility import Mobility, Vec3
 
-__all__ = ["DEFAULT_CAPTURE_DB", "Jammer", "ReactiveJammer", "sum_dbm"]
+__all__ = [
+    "DEFAULT_CAPTURE_DB",
+    "Jammer",
+    "ReactiveJammer",
+    "in_band_fraction",
+    "sum_dbm",
+]
 
 DEFAULT_CAPTURE_DB = 6.0
 """Signal-to-interference margin a reception needs on a link with no
 `Medium` to supply its own `capture_db`."""
+
+
+Band = tuple[float, float]
+"""A frequency span `(low_hz, high_hz)`."""
+
+
+def validate_band(band: Band | None, what: str) -> None:
+    """Refuse a `band` that is not a span of positive frequencies with
+    `low_hz < high_hz`; `what` names its owner in the message."""
+    if band is None:
+        return
+    low_hz, high_hz = band
+    if not 0.0 < low_hz < high_hz:
+        raise ValueError(f"{what}: band {band} needs 0 < low_hz < high_hz")
+
+
+def in_band_fraction(jammer_band: Band | None, rx_band: Band | None) -> float:
+    """The share of a jammer's power, spread evenly over `jammer_band`, that
+    lands inside a receiver's `rx_band`: their overlap over the jammer's
+    width, in 0..1. Either band unstated (`None`) counts every milliwatt."""
+    if jammer_band is None or rx_band is None:
+        return 1.0
+    overlap_hz = min(jammer_band[1], rx_band[1]) - max(jammer_band[0], rx_band[0])
+    if overlap_hz <= 0.0:
+        return 0.0
+    return overlap_hz / (jammer_band[1] - jammer_band[0])
+
+
+def _check_band(name: str, freq_hz: float, band: Band | None) -> Band | None:
+    if band is None:
+        return None
+    band = (float(band[0]), float(band[1]))
+    validate_band(band, f"jammer {name!r}")
+    if not band[0] <= freq_hz <= band[1]:
+        # Its path loss is evaluated at `freq_hz`.
+        raise ValueError(
+            f"jammer {name!r}: freq_hz {freq_hz} lies outside its band {band}"
+        )
+    return band
 
 
 @dataclasses.dataclass(frozen=True)
@@ -55,7 +112,11 @@ class Jammer:
     them — a wideband jammer); `active` is the `(start_s, end_s)` window it
     transmits in (`None`: always). `pulse`, when set, is `(period_s, on_s)`:
     inside the window it transmits for the first `on_s` of every `period_s`,
-    with periods counted from the window's start (from 0 with no window)."""
+    with periods counted from the window's start (from 0 with no window).
+    `band`, when set, is the `(low_hz, high_hz)` span it spreads its power
+    over, which must hold `freq_hz` (its path loss is evaluated there); see
+    `in_band_fraction` for how much of it a link then takes in. `None`
+    counts all of its power on every link it reaches."""
 
     name: str
     mobility: Mobility
@@ -64,6 +125,7 @@ class Jammer:
     links: tuple[str, ...] | None = None
     active: tuple[float, float] | None = None
     pulse: tuple[float, float] | None = None
+    band: Band | None = None
 
     def __post_init__(self) -> None:
         if self.pulse is not None:
@@ -84,6 +146,9 @@ class Jammer:
             )
         if self.links is not None:
             object.__setattr__(self, "links", tuple(self.links))
+        object.__setattr__(
+            self, "band", _check_band(self.name, self.freq_hz, self.band)
+        )
 
     @property
     def _phase_s(self) -> float:
@@ -152,6 +217,11 @@ class Jammer:
         """Whether it targets `link`."""
         return self.links is None or link in self.links
 
+    def in_band_fraction(self, rx_band: Band | None) -> float:
+        """The share of its power a receiver listening on `rx_band` takes in
+        (see the module function)."""
+        return in_band_fraction(self.band, rx_band)
+
     def received_dbm(self, rx: Vec3, t_s: float) -> float:
         """Its power arriving at `rx`, ignoring whether it is active."""
         distance = self.mobility.position(t_s).distance_to(rx)
@@ -172,7 +242,9 @@ class ReactiveJammer:
     so from a trigger until its burst ends it hears nothing: one burst per
     trigger, never extended. A burst is cut at the end of `active`. A frame
     on a channel that reports no RSSI (`PerfectWire`) is never heard: jamming
-    is not modelled there, so a burst could deny nothing.
+    is not modelled there, so a burst could deny nothing. With a `band`
+    (as for `Jammer`) it listens only there: a frame on a link whose band
+    does not overlap it is never heard.
 
     Unlike a `Jammer` it carries state, the bursts it has fired (`bursts`,
     filled by the `Simulation` calling `hear`), so one instance serves one
@@ -194,6 +266,7 @@ class ReactiveJammer:
     sense_dbm: float = -100.0
     reaction_s: float = 0.001
     hold_s: float = 0.010
+    band: Band | None = None
     bursts: list[tuple[float, float]] = dataclasses.field(
         default_factory=list, init=False
     )
@@ -216,6 +289,7 @@ class ReactiveJammer:
             )
         if self.links is not None:
             self.links = tuple(self.links)
+        self.band = _check_band(self.name, self.freq_hz, self.band)
 
     @property
     def triggers(self) -> int:
@@ -270,6 +344,12 @@ class ReactiveJammer:
     def reaches(self, link: str) -> bool:
         """Whether it targets (and listens on) `link`."""
         return self.links is None or link in self.links
+
+    def in_band_fraction(self, rx_band: Band | None) -> float:
+        """The share of its power a receiver listening on `rx_band` takes in
+        (see the module function); zero means it does not hear that band
+        either."""
+        return in_band_fraction(self.band, rx_band)
 
     def received_dbm(self, rx: Vec3, t_s: float) -> float:
         """Its power arriving at `rx`, ignoring whether it is active."""
