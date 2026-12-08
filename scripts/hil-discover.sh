@@ -29,7 +29,8 @@
 # bus order alone would hand `dongle` to whichever dongle was plugged in last,
 # and a test asking for `dongle` would quietly start driving a different part.
 
-sys=/sys/bus/usb/devices
+# The USB device tree; overridable so the tests can point it at a fixture.
+sys="${HIL_SYS:-/sys/bus/usb/devices}"
 
 attr() { cat "$1/$2" 2>/dev/null || true; }
 

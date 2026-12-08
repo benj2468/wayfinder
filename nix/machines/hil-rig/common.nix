@@ -262,7 +262,7 @@ in
     (writeShellApplication {
       name = "hil-discover";
       runtimeInputs = [ coreutils ];
-      text = builtins.readFile ./hil-discover.sh;
+      text = builtins.readFile ../../../scripts/hil-discover.sh;
     })
   ];
 
