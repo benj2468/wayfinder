@@ -157,7 +157,8 @@ def test_reacting_slower_than_a_frame_lasts_lets_it_through():
     )
     flow, _ = _run_pair(slow)
     assert slow.triggers > 0
-    assert flow.delivery_ratio(6.5, 9.9) > 0.8
+    ratio = flow.delivery_ratio(6.5, 9.9)
+    assert ratio is not None and ratio > 0.8
 
 
 def test_on_an_uncontended_link_it_cannot_catch_the_frame_that_keyed_it():
@@ -171,7 +172,8 @@ def test_on_an_uncontended_link_it_cannot_catch_the_frame_that_keyed_it():
     )
     flow, _ = _run_pair(reactive, medium=None)
     assert reactive.triggers > 0
-    assert flow.delivery_ratio(6.5, 9.9) > 0.8
+    ratio = flow.delivery_ratio(6.5, 9.9)
+    assert ratio is not None and ratio > 0.8
 
 
 def test_a_jammer_that_hears_nothing_radiates_nothing():
