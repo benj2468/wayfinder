@@ -136,7 +136,8 @@ pub struct NodeView {
     pub name: String,
     /// Whether it is powered on.
     pub up: bool,
-    /// Originators its router reaches directly (`CentralRouter::neighbor_count`).
+    /// Originators its router reaches directly (`CentralRouter::neighbor_count`);
+    /// 0 while it is powered off.
     pub neighbours: usize,
     /// Frames it put on the air.
     pub tx_frames: u64,
@@ -156,7 +157,8 @@ pub struct NodeView {
     pub queue_drops: u64,
 }
 
-/// A router's own estimate of the link it hears a neighbour on.
+/// A router's own estimate of the link it hears a neighbour on. A powered-off
+/// node contributes none.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LinkView {
     /// The node holding the estimate.
@@ -297,7 +299,13 @@ impl Engine {
             .map(|n| NodeView {
                 name: n.name.clone(),
                 up: n.up,
-                neighbours: n.driver.router().neighbor_count(),
+                // A dead node's router keeps its tables frozen until the
+                // revive rebuilds it; the page must not draw them as live.
+                neighbours: if n.up {
+                    n.driver.router().neighbor_count()
+                } else {
+                    0
+                },
                 tx_frames: n.stats.tx_frames,
                 tx_airtime_us: n.stats.tx_airtime_us,
                 rx_frames: n.stats.rx_frames,
@@ -311,6 +319,7 @@ impl Engine {
         let links = self
             .nodes
             .iter()
+            .filter(|n| n.up)
             .flat_map(|n| {
                 n.driver
                     .router()
