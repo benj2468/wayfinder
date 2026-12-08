@@ -322,7 +322,7 @@ impl std::fmt::Display for Missing {
     }
 }
 
-/// The `hil.toml` schema: a list of `[[board]]` tables.
+/// The `hil.toml` schema: `[[board]]`, `[[radio]]` and `[[host]]` tables.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct InventoryFile {
@@ -330,6 +330,8 @@ struct InventoryFile {
     board: Vec<BoardSpec>,
     #[serde(default)]
     radio: Vec<RadioSpec>,
+    #[serde(default)]
+    host: Vec<HostSpec>,
 }
 
 impl Inventory {
@@ -475,10 +477,34 @@ impl Inventory {
             }
         }
 
+        // And for hosts. Only the shape of what the harness will use is checked
+        // here; the credential files are read at attach time, so a rig missing
+        // one still runs its board tests.
+        for host in &file.host {
+            if !seen.insert(host.role.clone()) {
+                return Err(InventoryError::DuplicateRole {
+                    role: host.role.clone(),
+                });
+            }
+            if host.address.parse::<wayfinder_client::NodeAddr>().is_err() {
+                return Err(InventoryError::BadAddress {
+                    role: host.role.clone(),
+                    address: host.address.clone(),
+                });
+            }
+            if let Some(key) = &host.node_key
+                && wayfinder_client::parse_key32(key).is_err()
+            {
+                return Err(InventoryError::BadNodeKey {
+                    role: host.role.clone(),
+                });
+            }
+        }
+
         Ok(Inventory {
             boards: file.board,
             radios: file.radio,
-            hosts: Vec::new(),
+            hosts: file.host,
             source: Some(path.to_path_buf()),
         })
     }

@@ -69,3 +69,29 @@ usb  = "CD1F4A0099EE"
 # kind         = "rylr998"
 # usb          = "0001"
 # frequency_hz = 915000000
+
+# A Linux node running `wayfinder-tap`, reached over its management API's TLS
+# listener rather than a USB port (design 43 §4.6) -- on the rack, the NanoPi on
+# the rig's DUT segment. Tests ask for it by role, like a board.
+#
+# `identity` and `cert` are *paths* to the rig's own client credential: a
+# 32-byte Ed25519 seed and, optionally, the membership certificate it presents.
+# Both are provisioned onto the rig and never committed (design 21 §7.2). With
+# no `cert`, the node admits the rig only if `identity` is the node's own seed.
+# They are read when a test attaches, so a rig without them still loads this
+# file and runs its board tests.
+#
+# `node_key` pins the node's Ed25519 public key (64 hex digits) in the TLS
+# handshake. Without it the pin is `identity`'s own public key, which is right
+# only when the rig holds the node's own seed.
+#
+# `deploy` is the SSH destination the binary under test is installed through.
+# Nothing uses it yet; whatever the node holds after it starts goes over the
+# management API, never into its filesystem.
+# [[host]]
+# role     = "gateway"
+# address  = "10.77.0.10:7700"
+# deploy   = "root@10.77.0.10"
+# identity = "/var/lib/hil-rig/identity.seed"
+# cert     = "/var/lib/hil-rig/identity.cert"
+# node_key = "<64 hex digits>"

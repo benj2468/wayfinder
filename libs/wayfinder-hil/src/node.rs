@@ -1,4 +1,5 @@
-//! A management-API client bound to a physical board.
+//! A management-API client bound to a physical board, or to a Linux node on
+//! the rig's network (design 43 §4.6).
 //!
 //! Every test drives a node through [`wayfinder_client::Client`] and never
 //! through a transport of its own. That is deliberate: the board's port is
@@ -11,7 +12,9 @@ use std::time::Instant;
 use std::ops::Deref;
 use std::ops::DerefMut;
 
+use anyhow::Context;
 use wayfinder_client::Client;
+use wayfinder_client::Endpoint;
 
 use crate::board::Board;
 use crate::diagnostics::Diagnostics;
@@ -86,9 +89,47 @@ impl Node {
 
     /// Connect to `host`'s TLS management API and authenticate as the rig,
     /// retrying until it answers or [`ATTACH_TIMEOUT`] elapses.
+    ///
+    /// Readiness is the same as for a board — a successful `GetNodeInfo`, not
+    /// a successful connect — and the retry is the same: a `wayfinder-tap`
+    /// just restarted refuses connections until its listener is bound.
+    ///
+    /// The credential is read **once, before** the loop. A seed file the rig
+    /// does not have is a misconfiguration, not a node still coming up, and
+    /// retrying it would only turn the error into a timeout.
     pub async fn attach_host(host: &HostSpec) -> anyhow::Result<Node> {
-        let _ = host;
-        anyhow::bail!("not implemented")
+        let endpoint = host_endpoint(host)
+            .with_context(|| format!("host {:?}: loading the rig's credential", host.role))?;
+        let deadline = Instant::now() + ATTACH_TIMEOUT;
+        let mut last: Option<anyhow::Error> = None;
+
+        while Instant::now() < deadline {
+            match Node::try_attach_host(&endpoint, &host.role).await {
+                Ok(node) => return Ok(node),
+                Err(e) => last = Some(e),
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+
+        Err(match last {
+            Some(e) => e.context(format!(
+                "host {:?} did not answer its management API at {} within {:?}",
+                host.role, host.address, ATTACH_TIMEOUT
+            )),
+            None => anyhow::anyhow!("host {:?}: attach deadline already passed", host.role),
+        })
+    }
+
+    /// One TLS attach attempt: connect, authenticate, and prove the node
+    /// answers.
+    async fn try_attach_host(endpoint: &Endpoint, role: &str) -> anyhow::Result<Node> {
+        let mut client =
+            Client::connect_tls(&endpoint.addr, &endpoint.node_key, &endpoint.identity).await?;
+        client.node_info().await?;
+        Ok(Node {
+            client,
+            role: role.to_string(),
+        })
     }
 
     /// The role of the board behind this connection.
@@ -130,6 +171,25 @@ impl Node {
             }
         }
     }
+}
+
+/// The address, pin and credential a host's [`HostSpec`] names, read from the
+/// rig's disk.
+///
+/// The files are the *rig's* (the operator's side of the line the root
+/// `CLAUDE.md` draws): the harness reads its own credential here and never
+/// writes anything the node is expected to read.
+fn host_endpoint(host: &HostSpec) -> anyhow::Result<Endpoint> {
+    let addr = host
+        .address
+        .parse()
+        .with_context(|| format!("parsing address {:?}", host.address))?;
+    Endpoint::load(
+        addr,
+        &host.identity,
+        host.cert.as_deref(),
+        host.node_key.as_deref(),
+    )
 }
 
 impl Deref for Node {

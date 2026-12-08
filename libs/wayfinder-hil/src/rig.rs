@@ -87,7 +87,11 @@ impl Rig {
         }
     }
 
-    /// Attach to the board playing `role`, or `None` — having said why.
+    /// Attach to the board or Linux host playing `role`, or `None` — having
+    /// said why.
+    ///
+    /// A board is reached over its USB management port and a host over TLS
+    /// ([`Node::attach_host`]); a test names the role and does not choose.
     ///
     /// The whole preamble of a hardware test, in one line:
     ///
@@ -102,6 +106,11 @@ impl Rig {
     /// [`Node::attach`] instead, since the board outlives any one connection
     /// to it.
     pub async fn attach(&self, role: &str) -> anyhow::Result<Option<Node>> {
+        // A role is unique across tables (the inventory refuses otherwise), so
+        // trying the host table first cannot shadow a board.
+        if let Ok(host) = self.inventory.host(role) {
+            return Ok(Some(Node::attach_host(host).await?));
+        }
         let Some(board) = self.board(role) else {
             return Ok(None);
         };
@@ -111,8 +120,13 @@ impl Rig {
     /// The Linux host playing `role`, or `None` — having printed why, as
     /// [`board`](Self::board) does.
     pub fn host(&self, role: &str) -> Option<HostSpec> {
-        let _ = role;
-        None
+        match self.inventory.host(role) {
+            Ok(spec) => Some(spec.clone()),
+            Err(missing) => {
+                eprintln!("SKIP: {missing}");
+                None
+            }
+        }
     }
 
     /// Every board the inventory names.
