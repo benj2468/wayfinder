@@ -434,3 +434,99 @@ fn a_stream_with_no_route_counts_its_packets_as_lost() {
     assert_eq!(snap.streams[0].delivered, 0);
     assert_eq!(snap.streams[0].path, None);
 }
+
+#[test]
+fn the_bounds_beyond_section_3_4_are_enforced() {
+    let mut s = line_of_three();
+    s.streams[0].rate_hz = 100.0;
+    assert!(Engine::new(&s).is_ok(), "the fastest rate is allowed");
+    s.streams[0].rate_hz = 100.5;
+    rejects(&s, "rate_hz");
+    let mut s = line_of_three();
+    s.streams[0].rate_hz = 0.0;
+    rejects(&s, "rate_hz");
+
+    let mut s = line_of_three();
+    s.radio.bitrate_bps = 100.0;
+    assert!(Engine::new(&s).is_ok(), "the slowest bit rate is allowed");
+    s.radio.bitrate_bps = 99.0;
+    rejects(&s, "bitrate_bps");
+
+    let mut s = line_of_three();
+    s.events = vec![kill(1.0, "a"); 256];
+    assert!(Engine::new(&s).is_ok(), "256 events are allowed");
+    s.events.push(revive(2.0, "a"));
+    rejects(&s, "257 events");
+
+    for trickle in [[9, 8000], [1000, 600_001]] {
+        let mut s = line_of_three();
+        s.router.trickle_ms = trickle;
+        rejects(&s, "trickle");
+    }
+    let mut s = line_of_three();
+    s.router.trickle_ms = [10, 600_000];
+    assert!(Engine::new(&s).is_ok(), "the interval range is inclusive");
+    for keepalive in [9, 600_001] {
+        let mut s = line_of_three();
+        s.router.keepalive_ms = Some(keepalive);
+        rejects(&s, "keepalive_ms");
+    }
+
+    let mut s = line_of_three();
+    s.nodes[0].x = 100_000.0;
+    assert!(Engine::new(&s).is_ok(), "±100 km is allowed");
+    s.nodes[0].x = 100_001.0;
+    rejects(&s, "x");
+    let mut s = line_of_three();
+    s.nodes[0].y = -100_001.0;
+    rejects(&s, "y");
+
+    let jammer = |on_s: f64, off_s: Option<f64>| JammerSpec {
+        x: 0.0,
+        y: 0.0,
+        power_dbm: 10.0,
+        on_s,
+        off_s,
+    };
+    for off_s in [10.0, 5.0] {
+        let mut s = line_of_three();
+        s.jammers = vec![jammer(10.0, Some(off_s))];
+        rejects(&s, "off_s");
+    }
+    let mut s = line_of_three();
+    s.jammers = vec![jammer(0.0, None)];
+    s.jammers[0].power_dbm = 61.0;
+    rejects(&s, "power_dbm");
+
+    let mut s = line_of_three();
+    s.duration_s = 0.0;
+    rejects(&s, "duration_s");
+    let mut s = line_of_three();
+    s.radio.max_range_m = 0.0;
+    rejects(&s, "max_range_m");
+}
+
+#[test]
+fn a_medium_too_slow_for_its_traffic_drops_at_the_queue() {
+    // At 2 kbps an OGM still fits between Trickle rounds, so a and b become
+    // neighbours; then a 100 Hz stream of frames that each take tens of
+    // milliseconds on the air outruns the medium and a's 32-frame queue
+    // overflows. (At 100 bps nothing converges, so a stream's packets die in
+    // the router for want of a route and never reach the queue at all.)
+    let mut s = scenario(vec![node("a", 0.0, 0.0), node("b", 100.0, 0.0)]);
+    s.radio.bitrate_bps = 2_000.0;
+    s.streams = vec![stream("a", "b", 100.0, 30.0)];
+    let mut e = Engine::new(&s).unwrap();
+    let converged = run_to(&mut e, 30);
+    assert!(
+        converged.nodes[0].neighbours > 0,
+        "a and b must be neighbours before the stream starts"
+    );
+    let snap = run_to(&mut e, 40);
+    assert!(snap.streams[0].delivered > 0, "some packets get through");
+    assert!(
+        snap.nodes[0].queue_drops > 0,
+        "no queue drops on a saturated medium: {:?}",
+        snap.nodes[0]
+    );
+}
