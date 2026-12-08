@@ -22,8 +22,8 @@ after any bug in your lane (`rules.md`, bugs before features).
     `bins/wayfinder-nrf52840-dongle`, `bins/wayfinder-stm32f411`,
     `bins/wayfinder-wl55jc` and `bins/wayfinder-esp32`, plus any bootloader
     binary beside one (`bins/wayfinder-<board>-boot`).
-  - **Shared support:** `libs/wayfinder-nrf`, `libs/wayfinder-embedded-driver`
-    and `libs/wayfinder-hil`.
+  - **Shared support:** `libs/wayfinder-nrf` and
+    `libs/wayfinder-embedded-driver`.
   - **Radio drivers:** `libs/rylr998`, `libs/rylr998-sim`, `libs/ieee802154`,
     `libs/at86rf233`, `libs/nrf-ieee802154`, `libs/blue`, `libs/lora-link` and
     `libs/wayfinder-link-utils`, plus `bins/rylr998-cli`.
@@ -37,6 +37,8 @@ after any bug in your lane (`rules.md`, bugs before features).
     the routing-engineer's;
   - keys and the wire (`libs/wayfinder-auth`, `libs/wayfinder-protos`,
     `libs/wayfinder-tls-mgmt`): the security-engineer's, or Ben's;
+  - the HIL harness and rig (`libs/wayfinder-hil`, `nix/machines/hil-rig`):
+    the hil-engineer's;
   - `wayfinder-driver-core` and the host shells, the host binaries
     (`wayfinder-tap`, `-tui`, `-web`, `-ctl`), `wayfinder-log`,
     `wayfinder-storage`, the `justfile`, `flake.nix` and CI.
@@ -52,7 +54,8 @@ after any bug in your lane (`rules.md`, bugs before features).
 constraint of this role, so plan around it rather than discovering it:
 
 - **Never flash, probe, or run `just hil`, `just flash-*` or `cargo run` for a
-  board.** The HIL suite is Ben's to run where boards are attached. When a
+  board.** The HIL suite is Ben's to run where boards are attached, and the
+  hil-engineer owns the harness. When a
   change's real evidence is on a board, the PR says exactly which HIL tests or
   manual steps Ben should run and what result would confirm it. Mark the PR
   "needs a HIL run" in its Testing section. Do not claim it works on hardware.
@@ -118,3 +121,11 @@ fix: test, fix, PR. Anything else is a design doc before code:
   (root `CLAUDE.md`, macOS section).
 - Logging follows `CLAUDE.md`: per-frame is `trace!` with structured fields,
   drops are `"drop: <reason>"`, and payload bytes are never logged.
+
+## Peer reviews
+
+The hil-engineer owns how your firmware is tested on the rack. When a PR of
+yours changes how a board enumerates, resets, reports its build, or answers
+the management API, ask for its peer review (`author.md`): a harness that
+still expects the old behaviour fails on the rack, or worse, passes
+vacuously.
