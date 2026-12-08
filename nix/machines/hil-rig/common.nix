@@ -7,8 +7,8 @@
 # goals:
 #
 # - **Outbound only.** The runner long-polls GitHub, Nix substitutes from the
-#   caches, Tailscale dials its coordinator. Nothing listens on the LAN: `sshd`
-#   is reachable over the tailnet and nowhere else.
+#   caches, Tailscale dials its coordinator. The one listener is a key-only
+#   `sshd`, so that a freshly flashed Pi can be reached to run `tailscale up`.
 # - **The Pi never builds.** `max-jobs = 0` makes a path missing from the
 #   binary cache an error rather than a compile on a 1 GB board. Its own system
 #   arrives the same way — CI builds this configuration's toplevel and the Pi
@@ -17,14 +17,15 @@
 #   probes, serial ports and hub through udev group ownership and has no sudo.
 #
 # **Secrets and per-bench values are not in this repo.** They live under
-# `stateDir`, and reach it one of two ways: dropped onto the SD card's FAT
-# partition before first boot (see `importFromCard`), or `scp`'d over the
-# tailnet afterwards. Not in Nix, because the store is world-readable; and the
-# cache's address is not here either, since it names a personal domain this
-# public repository has stopped carrying.
+# `stateDir` and are written there over SSH by `scripts/hil-rig-secrets.sh`.
+# Not in Nix, because the store is world-readable; and the cache's address is
+# not here either, since it names a personal domain this public repository has
+# stopped carrying.
+#
+# Bringing up a new card: flash `.config.system.build.sdImage`, boot it on the
+# LAN, `ssh root@<its address> tailscale up`, then run the secrets script.
 {
   config,
-  lib,
   pkgs,
   inputs,
   ...
@@ -35,42 +36,28 @@ let
   # and by the runner; each secret is mode 0400 on its own.
   stateDir = "/var/lib/hil-rig";
 
-  # What an operator provisions into `stateDir`, and the mode each lands with.
-  provisioned = {
-    # A fine-grained PAT scoped to this repository with "Administration:
-    # read and write" — what registering a runner needs. A PAT rather than a
-    # registration token because the runner is ephemeral: it re-registers after
-    # every job, and a registration token is dead an hour after it is minted.
-    "github-runner.token" = "0400";
+  # What an operator provisions into `stateDir`; `scripts/hil-rig-secrets.sh`
+  # writes each with the mode shown.
+  #
+  # - `github-runner.token` (0400): a fine-grained PAT scoped to this
+  #   repository with "Administration: read and write", what registering a
+  #   runner needs. A PAT rather than a registration token because the runner
+  #   is ephemeral: it re-registers after every job, and a registration token
+  #   is dead an hour after it is minted.
+  # - `r2-read.env` (0400): `AWS_ACCESS_KEY_ID=…` / `AWS_SECRET_ACCESS_KEY=…`
+  #   for a **read-only** R2 token on the binary cache bucket. Given to
+  #   `nix-daemon` alone, which is what substitutes; the `hil` user, and so
+  #   every job, cannot read it (design 43 §6.1).
+  # - `nix-cache.conf` (0644): the values `ci.yml` reads from the
+  #   `NIX_CACHE_URL` and `NIX_CACHE_PUBLIC_KEY` repository variables, as
+  #   `extra-substituters = …` and `extra-trusted-public-keys = …`. Not a
+  #   secret, and readable by every Nix client: one that cannot read an
+  #   `!include` is an error, not a skip.
+  # - `hil.toml` (0644): the board inventory, drafted by `hil-discover`. The
+  #   wiring is per-bench, so it is provisioned rather than committed — design
+  #   21 keeps `hil.toml` gitignored for the same reason.
 
-    # `AWS_ACCESS_KEY_ID=…` / `AWS_SECRET_ACCESS_KEY=…` for a **read-only** R2
-    # token on the binary cache bucket. Given to `nix-daemon` alone, which is
-    # what substitutes; the `hil` user, and so every job, cannot read it
-    # (design 43 §6.1).
-    "r2-read.env" = "0400";
-
-    # Two lines, the same values `ci.yml` reads from the `NIX_CACHE_URL` and
-    # `NIX_CACHE_PUBLIC_KEY` repository variables:
-    #
-    #     extra-substituters = s3://<bucket>?endpoint=<account>.r2.cloudflarestorage.com&region=auto
-    #     extra-trusted-public-keys = <name>:<base64>
-    #
-    # Not a secret, but readable by every Nix client on the box rather than
-    # 0400: a client that cannot read an `!include` is an error, not a skip.
-    "nix-cache.conf" = "0644";
-
-    # The board inventory (`example.hil.toml`, filled in for this rack). The
-    # wiring is per-bench, so it is provisioned like the rest rather than
-    # committed — design 21 keeps `hil.toml` gitignored for the same reason.
-    "hil.toml" = "0644";
-
-    # A Tailscale pre-auth key, consumed once on first boot. Mint it
-    # single-use with a short expiry: it is the one secret expected to sit on
-    # the card's FAT partition, and FAT's delete does not scrub.
-    "tailscale.key" = "0400";
-  };
-
-  # The operator's way in, over the tailnet: the key the cloud CA authorises
+  # The operator's way in: the key the cloud CA authorises
   # (see `nix/machines/wayfinder-ca/common.nix`), and the one the rig's
   # operator already reaches it with. This is root's only way in — there is no
   # other login on the box — so dropping a key here is how one loses the rig.
@@ -78,40 +65,6 @@ let
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJnzxkEIglEd359gj7fUp48N3VnX7bVjBkVzrAuHdvOL"
     "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDIpz1QY/LidJUEHlU0exA55GnjFhxRgLFHHxkXhJ4NDjyHg/1u5E3+rr/dm/tpzObMDl7mlKotQCkXPW9vBpBPTPycRdshKuZQ4gzuLBWIGrVGNaZ+stdRehUb3wsJq1rbzG63rL3/GWBrtyVN39K157QAmwz66//RHqzE8DNbGrpUxX8LknMSbU/SAP4TvipzHoEHCl12qXRp4U5R/nLBPDNAgcLqYuB7zcbQt00LG3sKX8PCyV8UqKL+kPmVqlQJ4wjbf017Ua8aJYE4yfenjA/YpeCCLkRt0vmlHgMc/kojiIIqC0rYWvUcDlGCdWPMEXhU72vDHkNVWo5fzqEeWLvhiZGNeqZYepUBnPBlFas2GKUE7WSZ39jXZLSWsCg6qFMAWtqusa5TlRPk1dQcY4H8ALUJMPoK+36f16IRdqwpM2rKzZp5FaUkim+nzcpYu3wBLgi4kQr4Nz7PFIUglhdWD0kjFqjJCoon2bdqgCSBGqLZHWbaJ5zkZEeEk6k="
   ];
-
-  # Move anything in `provisioned` that an operator left on the SD card's FAT
-  # partition into `stateDir`, and delete it from the card.
-  #
-  # The FAT partition is the one part of a freshly flashed card a laptop can
-  # write without an ext4 driver, which makes "copy these files onto the card,
-  # put it in the Pi" the whole of first-boot provisioning: the Pi joins the
-  # tailnet and registers its runner with nobody at a console. On every later
-  # boot the card holds nothing and this does nothing, and it is also how a
-  # rotated secret gets onto a rig whose tailnet access is the thing that
-  # broke.
-  importFromCard = pkgs.writeShellScript "hil-rig-import" ''
-    set -eu
-    mnt=/boot/firmware
-    mounted=
-    if ! ${pkgs.util-linux}/bin/mountpoint -q "$mnt"; then
-      # `noauto` in the image's fstab: nothing mounts it unless asked, and on
-      # a card not flashed from this image nothing has made the directory.
-      ${pkgs.coreutils}/bin/mkdir -p "$mnt"
-      ${pkgs.util-linux}/bin/mount "$mnt" || exit 0
-      mounted=1
-    fi
-    ${lib.concatStrings (
-      lib.mapAttrsToList (name: mode: ''
-        if [ -f "$mnt/${name}" ]; then
-          ${pkgs.coreutils}/bin/install -m ${mode} -o root -g root "$mnt/${name}" ${stateDir}/${name}
-          ${pkgs.coreutils}/bin/rm -f "$mnt/${name}"
-          echo "imported ${name} from the SD card"
-        fi
-      '') provisioned
-    )}
-    ${pkgs.coreutils}/bin/sync
-    if [ -n "$mounted" ]; then ${pkgs.util-linux}/bin/umount "$mnt"; fi
-  '';
 in
 {
   networking.hostName = "golda";
@@ -121,23 +74,6 @@ in
     mode = "0755";
     user = "root";
     group = "root";
-  };
-
-  systemd.services.hil-rig-import = {
-    description = "Import HIL rig secrets left on the SD card's FAT partition";
-    wantedBy = [ "multi-user.target" ];
-    # Everything that reads one of the files has to start after it is there.
-    before = [
-      "nix-daemon.service"
-      "tailscaled-autoconnect.service"
-      "github-runner-hil.service"
-    ];
-    after = [ "systemd-tmpfiles-setup.service" ];
-    serviceConfig = {
-      Type = "oneshot";
-      RemainAfterExit = true;
-      ExecStart = importFromCard;
-    };
   };
 
   # --- The job user and its devices -----------------------------------------
@@ -260,7 +196,7 @@ in
     always-allow-substitutes = true;
   };
 
-  # The R2 cache's address and key; see `provisioned`. `!include` skips a
+  # The R2 cache's address and key (`nix-cache.conf` above). `!include` skips a
   # missing file, so a rig not provisioned yet still substitutes from
   # cache.nixos.org.
   nix.extraOptions = ''
@@ -279,17 +215,19 @@ in
     options = "--delete-older-than 14d";
   };
 
-  # --- Remote access: the tailnet only ----------------------------------------
+  # --- Remote access ------------------------------------------------------------
 
-  services.tailscale = {
-    enable = true;
-    authKeyFile = "${stateDir}/tailscale.key";
-  };
+  # Logged in by hand (`tailscale up`) when a card is first brought up; the
+  # login lives in /var/lib/tailscale and survives every rebuild after.
+  services.tailscale.enable = true;
 
   services.openssh = {
     enable = true;
-    # Not on the LAN: the firewall below admits SSH from `tailscale0` alone.
-    openFirewall = false;
+    # On the LAN as well as the tailnet — a deviation from design 43 §4.3,
+    # which wanted the tailnet only. A fresh card has no tailnet login, and
+    # root has no password, so without this nothing could reach the Pi to
+    # give it one. Key-only, and the rig is not port-forwarded.
+    openFirewall = true;
     settings = {
       PasswordAuthentication = false;
       KbdInteractiveAuthentication = false;
