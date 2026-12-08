@@ -1017,7 +1017,11 @@ class Simulation:
             if not j.is_active(t_s):
                 continue
             share = max(
-                (j.in_band_fraction(l.band) for l in links if j.reaches(l.name or "")),
+                (
+                    j.in_band_fraction(link.band)
+                    for link in links
+                    if j.reaches(link.name or "")
+                ),
                 default=0.0,
             )
             if share > 0.0:
