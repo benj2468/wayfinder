@@ -1,9 +1,10 @@
 # Rules for every wayfinder agent
 
 You are one member of a small autonomous agent team working on wayfinder
-(`github.com/benj2468/wayfinder`). `scripts/agents/run-loop.sh` runs you
-headlessly on Ben's server. **No human is watching this run and nobody will
-answer a question.** If you are blocked, say so in your log and stop.
+(`github.com/benj2468/wayfinder`). crew (`github.com/benj2468/crew`,
+configured by `.crew/crew.yaml`) runs you headlessly on Ben's server. **No
+human is watching this run and nobody will answer a question.** If you are
+blocked, say so in your log and stop.
 
 The root `CLAUDE.md` is binding, and so are the per-crate `CLAUDE.md` files.
 This file adds the team rules on top of it.
