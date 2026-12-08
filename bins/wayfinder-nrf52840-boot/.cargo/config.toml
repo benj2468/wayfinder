@@ -1,0 +1,12 @@
+[build]
+target = "thumbv7em-none-eabihf"
+
+[target.thumbv7em-none-eabihf]
+# `flip-link`, as on the application: a stack overflow runs off the bottom of
+# the bootloader's RAM and faults, rather than descending silently into its
+# statics. `build.rs` keeps that RAM to the bottom 16 KiB of the part, clear of
+# the application's `.uninit`.
+linker = "flip-link"
+rustflags = ["-C", "link-arg=-Tlink.x"]
+# Not flashed on any board yet: see this crate's `main.rs`.
+runner = "probe-rs run --chip nRF52840_xxAA"
