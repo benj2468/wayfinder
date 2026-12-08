@@ -14,13 +14,13 @@ import pytest
 
 pytest.importorskip("simpy")
 
-from wayfinder_sim.channel import FreeSpacePathLoss
+from wayfinder_sim.channel import FreeSpacePathLoss, PerfectWire
 from wayfinder_sim.interference import Jammer, ReactiveJammer
 from wayfinder_sim.medium import FixedRate, Medium
 from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
 from wayfinder_sim.scenario import Simulation
-from wayfinder_sim.topology import shared_lan
+from wayfinder_sim.topology import pair, shared_lan
 
 TRICKLE = (200, 2000)
 RADIO = FreeSpacePathLoss(tx_power_dbm=14.0, noise_sigma_db=0.0, delivery_steepness=5.0)
@@ -196,3 +196,54 @@ def test_one_reactive_jammer_cannot_serve_two_simulations():
     _run_pair(j)
     with pytest.raises(ValueError):
         _run_pair(j)
+
+
+def test_it_hears_only_the_links_it_targets():
+    """Two links side by side: `a-b` within earshot, `c-d` far beyond it.
+    The jammer on `c-d` sits beside `a-b`'s loud frames and must not hear
+    them, which only the link filter in the mesh glue can explain."""
+    nodes = [
+        Node("a", mobility=Static(Vec3(0.0, 0.0, 0.0)), trickle=TRICKLE),
+        Node("b", mobility=Static(Vec3(200.0, 0.0, 0.0)), trickle=TRICKLE),
+        Node("c", mobility=Static(Vec3(1e6, 0.0, 0.0)), trickle=TRICKLE),
+        Node("d", mobility=Static(Vec3(1e6 + 200.0, 0.0, 0.0)), trickle=TRICKLE),
+    ]
+    links = shared_lan(["a", "b"], RADIO, medium=SLOW) + shared_lan(
+        ["c", "d"], RADIO, medium=SLOW
+    )
+    on_ab = ReactiveJammer(
+        "ab", mobility=BESIDE_B, power_dbm=20.0, active=WINDOW, links=("a-b",)
+    )
+    on_cd = ReactiveJammer(
+        "cd", mobility=BESIDE_B, power_dbm=20.0, active=WINDOW, links=("c-d",)
+    )
+    sim = Simulation(nodes, links, seed=0)
+    sim.stream("a", "b", rate_hz=2, start_s=3.0, duration_s=10.0)
+    sim.stream("c", "d", rate_hz=2, start_s=3.0, duration_s=10.0)
+    sim.add_jammer(on_ab)
+    sim.add_jammer(on_cd)
+    sim.run(until_s=14.0)
+    assert on_ab.triggers > 0
+    assert on_cd.triggers == 0
+    assert on_cd.energy_j(0.0, 14.0) == 0.0
+
+
+def test_on_a_link_with_no_rssi_it_hears_nothing_and_radiates_nothing():
+    """A channel that reports no RSSI (`PerfectWire`) cannot be jammed, so a
+    reactive jammer must not key up on it either: energy charged there would
+    read as an infinite cost per denial on a link jamming does not model."""
+    nodes = [
+        Node("a", mobility=Static(Vec3(0.0, 0.0, 0.0)), trickle=TRICKLE),
+        Node("b", mobility=Static(Vec3(200.0, 0.0, 0.0)), trickle=TRICKLE),
+    ]
+    links = [pair("a", "b", PerfectWire())]
+    j = ReactiveJammer(
+        "r", mobility=BESIDE_B, power_dbm=20.0, active=WINDOW, hold_s=1.0
+    )
+    sim = Simulation(nodes, links, seed=0)
+    flow = sim.stream("a", "b", rate_hz=50, start_s=3.0, duration_s=10.0)
+    sim.add_jammer(j)
+    sim.run(until_s=14.0)
+    assert j.triggers == 0
+    assert j.energy_j(0.0, 14.0) == 0.0
+    assert flow.delivery_ratio(6.5, 9.9) == 1.0
