@@ -209,10 +209,9 @@ impl<const R: usize, const W: usize> CheckStaged for Slot<R, W> {
             img,
             "armed before the image was in flash"
         );
-        let (flash, boot) = std::mem::replace(self, slot()).release();
+        let flash = self.flash_mut();
         assert_eq!(&flash.slot_bytes()[..img.len()], img);
         assert!(flash.outside_untouched());
-        *self = FlashSlot::new(flash, boot, BASE, CAPACITY).unwrap();
     }
 }
 
@@ -311,15 +310,16 @@ fn erase_and_write_land_at_the_slot_base() {
 #[test]
 fn chunks_that_end_mid_word_stage_the_whole_image() {
     let img = image(301);
-    for chunk in [1, 2, 3, 5, 7, 64, 100, 301] {
+    for chunk in (1..=40).chain([64, 100, 301]) {
         stage_and_finish::<4, 4>(&img, chunk);
+        stage_and_finish::<1, 4>(&img, chunk);
     }
 }
 
 #[test]
 fn an_eight_byte_word_and_word_sized_reads_stage_the_whole_image() {
     let img = image(301);
-    for chunk in [1, 3, 9, 13, 301] {
+    for chunk in (1..=40).chain([301]) {
         stage_and_finish::<8, 8>(&img, chunk);
     }
 }
@@ -390,9 +390,8 @@ fn a_failed_flash_write_resumes_from_the_page_without_a_double_write() {
     while at < img.len() {
         if at > 130 && !failed {
             // The next chunk's flash write fails.
-            let (mut flash, boot) = std::mem::replace(u.slot_mut(), slot()).release();
-            flash.fail_write_in = Some(0);
-            *u.slot_mut() = FlashSlot::new(flash, boot, BASE, CAPACITY).unwrap();
+            // A 7-byte chunk always completes a word, so it always writes.
+            u.slot_mut().flash_mut().fail_write_in = Some(0);
             let end = (at + 7).min(img.len());
             assert!(u.write_chunk(at as u32, &img[at..end]).is_err());
             failed = true;
@@ -413,9 +412,7 @@ fn a_failed_arm_retries_without_writing_the_last_word_twice() {
     let mut u = Updater::new(slot::<4, 4>(), signer().ed_pubkey(), RUNNING);
     u.begin(&manifest_for(&img)).unwrap();
     u.write_chunk(0, &img).unwrap();
-    let (flash, mut boot) = std::mem::replace(u.slot_mut(), slot()).release();
-    boot.fail_next_arm = true;
-    *u.slot_mut() = FlashSlot::new(flash, boot, BASE, CAPACITY).unwrap();
+    u.slot_mut().handshake_mut().fail_next_arm = true;
     assert!(matches!(
         u.finish(),
         Err(crate::UpdateError::Slot(FlashSlotError::Handshake(

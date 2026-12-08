@@ -10,6 +10,9 @@
 //! - [`FirmwareSlot`], the contract a board implements over its own
 //!   bootloader (`embassy-boot` on the nRF52840, ESP-IDF's OTA slots on the
 //!   ESP32): stage, arm, confirm;
+//! - [`FlashSlot`], the flash half of a [`FirmwareSlot`] whose staging slot
+//!   is a range of the board's own NOR flash, which both of those are. A
+//!   board adds only its bootloader [`Handshake`];
 //! - [`Updater`], the state machine that owns every check: the signature, the
 //!   board, the anti-rollback floor, the slot's capacity, the strict in-order
 //!   offsets, the lazy erase and the digest at the end.
