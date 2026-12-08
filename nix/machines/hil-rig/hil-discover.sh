@@ -20,11 +20,51 @@
 #   switches per port if `uhubctl` reports `ppps` for it.
 #
 # Roles are the ones the tests ask for (`alpha`, `beta`, `dongle`, `wl55`,
-# `lora`).
+# `lora`). A device the current inventory already names keeps its role, matched
+# by serial, and every role that inventory uses stays reserved: numbering by
+# bus order alone would hand `dongle` to whichever dongle was plugged in last,
+# and a test asking for `dongle` would quietly start driving a different part.
 
 sys=/sys/bus/usb/devices
 
 attr() { cat "$1/$2" 2>/dev/null || true; }
+
+inventory="${WAYFINDER_HIL_CONFIG:-/var/lib/hil-rig/hil.toml}"
+
+# `<serial> <role>` for every `usb`/`probe` serial the current inventory names.
+# A line-level read of the format this script writes, not a TOML parser: an
+# entry it cannot read is simply offered a fresh role.
+declare -A known=()
+declare -A taken=()
+if [ -r "$inventory" ]; then
+	while read -r serial role; do
+		known[$serial]=$role
+		taken[$role]=1
+	done < <(awk '
+		function flush() { if (role != "") for (s in ser) print s, role; role = ""; delete ser }
+		/^\[\[/ { flush() }
+		/^[ \t]*role[ \t]*=/ { split($0, a, "\""); role = a[2] }
+		/^[ \t]*(usb|probe)[ \t]*=/ { split($0, a, "\""); if (a[2] != "") ser[a[2]] = 1 }
+		END { flush() }
+	' "$inventory")
+fi
+
+# The role for a device: the one the inventory already gives its serial, or
+# else `base`, `base1`, `base2`… — the first not taken.
+role_for() {
+	local serial="$1" base="$2" role n=0
+	if [ -n "$serial" ] && [ -n "${known[$serial]:-}" ]; then
+		echo "${known[$serial]}"
+		return
+	fi
+	role=$base
+	while [ -n "${taken[$role]:-}" ]; do
+		n=$((n + 1))
+		role="$base$n"
+	done
+	taken[$role]=1
+	echo "$role"
+}
 
 # The tty a USB device exposes, if any (first interface that has one).
 tty_of() {
@@ -89,10 +129,13 @@ fi
 
 # --- nRF52840 DKs: one per J-Link -----------------------------------------------
 
-dk_roles=(alpha beta)
-i=0
 for j in "${jlinks[@]}"; do
-	role=${dk_roles[$i]:-dk$i}
+	# `alpha` first, then `beta`: the two roles the DK tests ask for.
+	if [ -z "${known[$(field "$j" 2)]:-}" ] && [ -z "${taken[alpha]:-}" ]; then
+		role=$(role_for "" alpha)
+	else
+		role=$(role_for "$(field "$j" 2)" beta)
+	fi
 	echo
 	echo "# J-Link $(field "$j" 2) on $(where "$(field "$j" 1)")."
 	echo "# usb: pair with its board's management port from the list below —"
@@ -102,7 +145,6 @@ for j in "${jlinks[@]}"; do
 	echo "kind  = \"nrf52840-dk\""
 	echo "probe = \"$(field "$j" 2)\""
 	echo "usb   = \"FILL-IN\""
-	i=$((i + 1))
 done
 
 # --- Management ports ------------------------------------------------------------
@@ -125,10 +167,8 @@ if ((${#jlinks[@]})); then
 else
 	# No J-Link, so no DK: every management port is a dongle. More than one
 	# needs roles the tests do not ask for yet, so they are numbered.
-	i=0
 	for n in "${nodes[@]}"; do
-		role=dongle
-		((i)) && role="dongle$i"
+		role=$(role_for "$(field "$n" 2)" dongle)
 		echo
 		echo "# Management port /dev/$(field "$n" 3) on $(where "$(field "$n" 1)")."
 		echo "# No J-Link attached, so this is taken to be a dongle."
@@ -136,7 +176,6 @@ else
 		echo "role = \"$role\""
 		echo "kind = \"nrf52840-dongle\""
 		echo "usb  = \"$(field "$n" 2)\""
-		i=$((i + 1))
 	done
 fi
 
@@ -154,7 +193,7 @@ for s in "${stlinks[@]}"; do
 	echo "# STLINK $(field "$s" 4) on $(where "$(field "$s" 1)"), VCP /dev/$(field "$s" 3)."
 	echo "# probe and usb share a serial on this board — see example.hil.toml."
 	echo "[[board]]"
-	echo "role  = \"wl55\""
+	echo "role  = \"$(role_for "$(field "$s" 2)" wl55)\""
 	echo "kind  = \"stm32wl55-nucleo\""
 	echo "probe = \"$(field "$s" 2)\""
 	echo "usb   = \"$(field "$s" 2)\""
@@ -173,7 +212,7 @@ for u in "${uarts[@]}"; do
 	fi
 	echo "# frequency_hz: the licence-free band where the rig is (902-928 MHz US)."
 	echo "[[radio]]"
-	echo "role         = \"lora\""
+	echo "role         = \"$(role_for "$serial" lora)\""
 	echo "kind         = \"rylr998\""
 	echo "usb          = \"$serial\""
 	echo "frequency_hz = 915000000"
