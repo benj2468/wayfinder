@@ -315,6 +315,7 @@
                 }
                 ./nix/machines/hil-rig/common.nix
                 ./nix/machines/hil-rig/system.nix
+                ./nix/machines/hil-rig/dut-network.nix
               ];
             };
           };
