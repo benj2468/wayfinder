@@ -18,6 +18,10 @@
 # - **Per-port power.** Each device's hub location and port is printed, for
 #   design 43 §4.5's `power` table once the harness parses one; a hub only
 #   switches per port if `uhubctl` reports `ppps` for it.
+# - **Linux hosts.** A device on the DUT segment (`dut-network.nix`) is found
+#   from the Pi's DHCP leases, not USB, and drafted as design 43 §4.6's
+#   `[[host]]` — commented out, because the harness rejects tables it does not
+#   know and so would refuse the whole file until it parses `[[host]]`.
 #
 # Roles are the ones the tests ask for (`alpha`, `beta`, `dongle`, `wl55`,
 # `lora`). A device the current inventory already names keeps its role, matched
@@ -218,7 +222,31 @@ for u in "${uarts[@]}"; do
 	echo "frequency_hz = 915000000"
 done
 
-if ! ((${#jlinks[@]} + ${#stlinks[@]} + ${#nodes[@]} + ${#uarts[@]} + ${#dfu[@]})); then
+# --- Linux hosts on the DUT segment ----------------------------------------------
+
+leases="${HIL_DUT_LEASES:-/var/lib/dnsmasq/dnsmasq.leases}"
+hosts=0
+if [ -r "$leases" ]; then
+	# `<expiry> <mac> <ip> <hostname> <client-id>`, one per lease.
+	while read -r _ mac ip name _; do
+		hosts=$((hosts + 1))
+		# Whether a wayfinder-tap is up on it: the management API's listener.
+		if timeout 2 bash -c "</dev/tcp/$ip/7700" 2>/dev/null; then
+			mgmt="its management API answers on :7700"
+		else
+			mgmt="nothing listens on :7700 yet (no wayfinder-tap running)"
+		fi
+		echo
+		echo "# Linux host $name ($mac) at $ip on the DUT segment; $mgmt."
+		echo "# Commented out until the harness parses [[host]] (design 43 §4.6)."
+		echo "# [[host]]"
+		echo "# role    = \"$(role_for "$mac" gateway)\""
+		echo "# address = \"$ip:7700\""
+		echo "# deploy  = \"root@$ip\""
+	done <"$leases"
+fi
+
+if ! ((${#jlinks[@]} + ${#stlinks[@]} + ${#nodes[@]} + ${#uarts[@]} + ${#dfu[@]} + hosts)); then
 	echo
 	echo "# Nothing recognised is attached. \`lsusb\` shows what the kernel sees."
 fi
