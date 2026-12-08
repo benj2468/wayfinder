@@ -54,12 +54,15 @@ if [ -r "$inventory" ]; then
 	' "$inventory")
 fi
 
-# The role for a device: the one the inventory already gives its serial, or
-# else `base`, `base1`, `base2`… — the first not taken.
+# Set `role` to the role for a device: the one the inventory already gives
+# its serial, or else `base`, `base1`, `base2`… — the first not taken, which
+# it then reserves. Through a global rather than `echo`, because called as
+# `$(role_for …)` it would run in a subshell and its reservation would be
+# lost: two new dongles would both be drafted as `dongle`.
 role_for() {
-	local serial="$1" base="$2" role n=0
+	local serial="$1" base="$2" n=0
 	if [ -n "$serial" ] && [ -n "${known[$serial]:-}" ]; then
-		echo "${known[$serial]}"
+		role=${known[$serial]}
 		return
 	fi
 	role=$base
@@ -68,7 +71,6 @@ role_for() {
 		role="$base$n"
 	done
 	taken[$role]=1
-	echo "$role"
 }
 
 # The tty a USB device exposes, if any (first interface that has one).
@@ -137,9 +139,9 @@ fi
 for j in "${jlinks[@]}"; do
 	# `alpha` first, then `beta`: the two roles the DK tests ask for.
 	if [ -z "${known[$(field "$j" 2)]:-}" ] && [ -z "${taken[alpha]:-}" ]; then
-		role=$(role_for "" alpha)
+		role_for "" alpha
 	else
-		role=$(role_for "$(field "$j" 2)" beta)
+		role_for "$(field "$j" 2)" beta
 	fi
 	echo
 	echo "# J-Link $(field "$j" 2) on $(where "$(field "$j" 1)")."
@@ -173,7 +175,7 @@ else
 	# No J-Link, so no DK: every management port is a dongle. More than one
 	# needs roles the tests do not ask for yet, so they are numbered.
 	for n in "${nodes[@]}"; do
-		role=$(role_for "$(field "$n" 2)" dongle)
+		role_for "$(field "$n" 2)" dongle
 		echo
 		echo "# Management port /dev/$(field "$n" 3) on $(where "$(field "$n" 1)")."
 		echo "# No J-Link attached, so this is taken to be a dongle."
@@ -198,7 +200,8 @@ for s in "${stlinks[@]}"; do
 	echo "# STLINK $(field "$s" 4) on $(where "$(field "$s" 1)"), VCP /dev/$(field "$s" 3)."
 	echo "# probe and usb share a serial on this board — see example.hil.toml."
 	echo "[[board]]"
-	echo "role  = \"$(role_for "$(field "$s" 2)" wl55)\""
+	role_for "$(field "$s" 2)" wl55
+	echo "role  = \"$role\""
 	echo "kind  = \"stm32wl55-nucleo\""
 	echo "probe = \"$(field "$s" 2)\""
 	echo "usb   = \"$(field "$s" 2)\""
@@ -217,7 +220,8 @@ for u in "${uarts[@]}"; do
 	fi
 	echo "# frequency_hz: the licence-free band where the rig is (902-928 MHz US)."
 	echo "[[radio]]"
-	echo "role         = \"$(role_for "$serial" lora)\""
+	role_for "$serial" lora
+	echo "role         = \"$role\""
 	echo "kind         = \"rylr998\""
 	echo "usb          = \"$serial\""
 	echo "frequency_hz = 915000000"
@@ -241,7 +245,8 @@ if [ -r "$leases" ]; then
 		echo "# Linux host $name ($mac) at $ip on the DUT segment; $mgmt."
 		echo "# Commented out until the harness parses [[host]] (design 43 §4.6)."
 		echo "# [[host]]"
-		echo "# role    = \"$(role_for "$mac" gateway)\""
+		role_for "$mac" gateway
+		echo "# role    = \"$role\""
 		echo "# address = \"$ip:7700\""
 		echo "# deploy  = \"root@$ip\""
 	done <"$leases"
