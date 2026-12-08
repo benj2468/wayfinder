@@ -30,6 +30,13 @@
       url = "github:nix-community/disko";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+
+    # The GitHub Actions runner for the HIL rig, and nothing else. GitHub stops
+    # serving jobs to a runner release a few weeks after its successor ships,
+    # and nixpkgs disables the runner's self-update, so the runner has to move
+    # on GitHub's schedule rather than the workspace's: `nix flake update
+    # nixpkgs-github-runner` bumps it without touching anything else.
+    nixpkgs-github-runner.url = "github:nixos/nixpkgs/nixos-unstable";
   };
 
   outputs =
@@ -299,6 +306,13 @@
             hil-rig = nixpkgs.lib.nixosSystem {
               specialArgs = { inherit inputs; };
               modules = [
+                {
+                  # For `wayfinder-ctl`/`wayfinder-tui` on the rig.
+                  nixpkgs.overlays = [
+                    fenix.overlays.default
+                    overlay
+                  ];
+                }
                 ./nix/machines/hil-rig/common.nix
                 ./nix/machines/hil-rig/system.nix
               ];

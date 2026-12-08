@@ -26,6 +26,7 @@
   config,
   lib,
   pkgs,
+  inputs,
   ...
 }:
 let
@@ -196,6 +197,13 @@ in
     # the stale registration the last card left behind.
     replace = true;
 
+    # From its own nixpkgs input rather than the system's — see
+    # `nixpkgs-github-runner` in `flake.nix`. A runner GitHub has deprecated
+    # registers fine and is then refused every job, so this falling behind
+    # looks like a healthy service that never picks anything up.
+    package =
+      inputs.nixpkgs-github-runner.legacyPackages.${pkgs.stdenv.hostPlatform.system}.github-runner;
+
     user = "hil";
     group = "hil";
 
@@ -302,6 +310,22 @@ in
     probe-rs-tools
     uhubctl
     usbutils
+
+    # Talking to a board by hand, over its management port:
+    # `wayfinder-ctl --serial /dev/ttyACM0 node-info`, or the dashboard with
+    # `wayfinder-tui --serial …`. The first thing to reach for when a test
+    # says a board did not answer.
+    wayfinder-ctl
+    wayfinder-tui
+
+    # Drafts `hil.toml` from what is plugged in. Shell rather than a
+    # `wayfinder-hil` binary because this box cannot compile one, and there
+    # is no prebuilt harness to take it from until design 43's archive lands.
+    (writeShellApplication {
+      name = "hil-discover";
+      runtimeInputs = [ coreutils ];
+      text = builtins.readFile ./hil-discover.sh;
+    })
   ];
 
   system.stateVersion = "26.05";

@@ -1,0 +1,185 @@
+# shellcheck shell=bash
+# Print a draft `hil.toml` for whatever is plugged into this rig.
+#
+#   hil-discover                       # review it
+#   hil-discover > /var/lib/hil-rig/hil.toml
+#
+# A *draft*: it reads USB descriptors from sysfs and classifies by vendor and
+# product id, which settles most of an inventory and cannot settle all of it.
+# What it cannot know is written out as a comment beside the entry rather
+# than guessed, because a wrong guess here is a test driving the wrong board:
+#
+# - **DK or dongle.** Both run the same nRF52840 USB stack and enumerate as the
+#   same `1209:0001` management port, serialled by MAC. A DK's J-Link is a
+#   separate USB device on a separate cable, so nothing on the bus pairs a probe
+#   with its board's management port. With no J-Link present every management
+#   port is a dongle; with one, the operator pairs them.
+# - **Which USB-UART adapter is a RYLR998,** and the frequency it may use.
+# - **Per-port power.** Each device's hub location and port is printed, for
+#   design 43 §4.5's `power` table once the harness parses one; a hub only
+#   switches per port if `uhubctl` reports `ppps` for it.
+#
+# Roles are the ones the tests ask for (`alpha`, `beta`, `dongle`, `wl55`,
+# `lora`).
+
+sys=/sys/bus/usb/devices
+
+attr() { cat "$1/$2" 2>/dev/null || true; }
+
+# The tty a USB device exposes, if any (first interface that has one).
+tty_of() {
+	local t
+	for t in "$1":*/tty/* "$1":*/ttyUSB*; do
+		[ -e "$t" ] && {
+			basename "$t"
+			return
+		}
+	done
+}
+
+# `1-1.3.4.4` → hub `1-1.3.4`, port `4`: what `uhubctl -l … -p …` takes.
+where() {
+	local name="$1"
+	printf 'hub %s port %s' "${name%.*}" "${name##*.}"
+}
+
+jlinks=()
+stlinks=()
+nodes=()
+uarts=()
+dfu=()
+hubs=()
+
+for d in "$sys"/*; do
+	name=$(basename "$d")
+	# Interfaces (`1-1:1.0`) and root hubs (`usb1`) are not devices of ours.
+	case "$name" in *:* | usb*) continue ;; esac
+	vid=$(attr "$d" idVendor)
+	pid=$(attr "$d" idProduct)
+	serial=$(attr "$d" serial)
+	entry="$name|$serial|$(tty_of "$d")|$(attr "$d" product)"
+	case "$vid:$pid" in
+	1366:*) jlinks+=("$entry") ;;
+	0483:374[8bdef] | 0483:375[234]) stlinks+=("$entry") ;;
+	1209:0001) nodes+=("$entry") ;;
+	1915:521f) dfu+=("$entry") ;;
+	10c4:ea60 | 0403:* | 1a86:*) uarts+=("$entry") ;;
+	*)
+		# An external hub: below the Pi's own (`1-1`), and not its Microchip
+		# chip — the same exclusion as the udev rule in common.nix.
+		if [ "$(attr "$d" bDeviceClass)" = 09 ] && [ "$vid" != 0424 ]; then
+			hubs+=("$entry|$vid:$pid")
+		fi
+		;;
+	esac
+done
+
+field() { cut -d'|' -f"$2" <<<"$1"; }
+
+echo "# Drafted by hil-discover on $(hostname) at $(date -u +%Y-%m-%dT%H:%M:%SZ)."
+echo "# Review every entry before using it: see the notes beside each."
+
+if ((${#hubs[@]})); then
+	echo "#"
+	echo "# External hubs (check each with \`uhubctl -l <hub>\`; per-port power needs \`ppps\`):"
+	for h in "${hubs[@]}"; do
+		echo "#   $(field "$h" 1)  $(field "$h" 5)  $(field "$h" 4)"
+	done
+fi
+
+# --- nRF52840 DKs: one per J-Link -----------------------------------------------
+
+dk_roles=(alpha beta)
+i=0
+for j in "${jlinks[@]}"; do
+	role=${dk_roles[$i]:-dk$i}
+	echo
+	echo "# J-Link $(field "$j" 2) on $(where "$(field "$j" 1)")."
+	echo "# usb: pair with its board's management port from the list below —"
+	echo "# the DK's *nRF USB* connector, not the J-Link's own serial ports."
+	echo "[[board]]"
+	echo "role  = \"$role\""
+	echo "kind  = \"nrf52840-dk\""
+	echo "probe = \"$(field "$j" 2)\""
+	echo "usb   = \"FILL-IN\""
+	i=$((i + 1))
+done
+
+# --- Management ports ------------------------------------------------------------
+
+if ((${#jlinks[@]})); then
+	# Some of these belong to the DKs above. List them all; the operator moves
+	# each DK's into its `usb` and keeps at most one as the dongle.
+	echo
+	echo "# Wayfinder management ports (1209:0001). Each DK above owns one of"
+	echo "# these; the one left over, if any, is the dongle."
+	for n in "${nodes[@]}"; do
+		echo "#   usb = \"$(field "$n" 2)\"  /dev/$(field "$n" 3)  $(where "$(field "$n" 1)")"
+	done
+	if ((${#nodes[@]} > ${#jlinks[@]})); then
+		echo "[[board]]"
+		echo "role = \"dongle\""
+		echo "kind = \"nrf52840-dongle\""
+		echo "usb  = \"FILL-IN\""
+	fi
+else
+	# No J-Link, so no DK: every management port is a dongle. More than one
+	# needs roles the tests do not ask for yet, so they are numbered.
+	i=0
+	for n in "${nodes[@]}"; do
+		role=dongle
+		((i)) && role="dongle$i"
+		echo
+		echo "# Management port /dev/$(field "$n" 3) on $(where "$(field "$n" 1)")."
+		echo "# No J-Link attached, so this is taken to be a dongle."
+		echo "[[board]]"
+		echo "role = \"$role\""
+		echo "kind = \"nrf52840-dongle\""
+		echo "usb  = \"$(field "$n" 2)\""
+		i=$((i + 1))
+	done
+fi
+
+for f in "${dfu[@]}"; do
+	echo
+	echo "# A dongle in its DFU bootloader on $(where "$(field "$f" 1)") (serial $(field "$f" 2))."
+	echo "# Flash it and re-run: its management port serial is only known once it"
+	echo "# runs our firmware."
+done
+
+# --- NUCLEO-WL55JC: the STLINK carries probe and VCP under one serial -----------
+
+for s in "${stlinks[@]}"; do
+	echo
+	echo "# STLINK $(field "$s" 4) on $(where "$(field "$s" 1)"), VCP /dev/$(field "$s" 3)."
+	echo "# probe and usb share a serial on this board — see example.hil.toml."
+	echo "[[board]]"
+	echo "role  = \"wl55\""
+	echo "kind  = \"stm32wl55-nucleo\""
+	echo "probe = \"$(field "$s" 2)\""
+	echo "usb   = \"$(field "$s" 2)\""
+done
+
+# --- USB-UART adapters: RYLR998 candidates --------------------------------------
+
+for u in "${uarts[@]}"; do
+	serial=$(field "$u" 2)
+	echo
+	echo "# USB-UART adapter $(field "$u" 4) on $(where "$(field "$u" 1)"), /dev/$(field "$u" 3)."
+	echo "# A RYLR998 only if that is what is wired to it."
+	if [ "$serial" = 0001 ] || [ -z "$serial" ]; then
+		echo "# Its serial ($serial) is a factory default, shared by every such adapter:"
+		echo "# it identifies this one only while it is the only one attached."
+	fi
+	echo "# frequency_hz: the licence-free band where the rig is (902-928 MHz US)."
+	echo "[[radio]]"
+	echo "role         = \"lora\""
+	echo "kind         = \"rylr998\""
+	echo "usb          = \"$serial\""
+	echo "frequency_hz = 915000000"
+done
+
+if ! ((${#jlinks[@]} + ${#stlinks[@]} + ${#nodes[@]} + ${#uarts[@]} + ${#dfu[@]})); then
+	echo
+	echo "# Nothing recognised is attached. \`lsusb\` shows what the kernel sees."
+fi
