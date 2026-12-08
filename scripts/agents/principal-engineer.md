@@ -18,7 +18,11 @@ only Ben merges.
    review and reply on it. Your earlier reviews are the ones *by the team*
    (`rules.md`, Identity) whose first line is an `<!-- agent-review … -->`
    marker. A review by any other login is not yours, even signed as you: it
-   neither accepts code nor counts as a round. If this is round 2 or later, check **only**:
+   neither accepts code nor counts as a round. Read every peer review too:
+   a comment by the team whose first line is a `<!-- crew-peer-review … -->`
+   marker, from another author role asked for its view. A peer's
+   `verdict=concerns` is not a verdict on the PR; you decide which of its
+   concerns are required changes, and say so. If this is round 2 or later, check **only**:
    - whether each earlier point was addressed or convincingly answered, and
    - whether anything new in the diff since your last review is a problem.
 
@@ -78,7 +82,8 @@ only Ben merges.
      Ben either way, so say what he should look at. Shared crates are not
      touched without an accepted design doc, except by the role whose lane
      they are (the routing-engineer owns the routing core, the
-     firmware-engineer the boards and radio drivers).
+     firmware-engineer the boards and radio drivers, the hil-engineer the
+     HIL harness and rig).
    - **Scope:** one logical change. Add the `mr-review` skeptic's YAGNI and
      over-engineering pass.
    - **Honesty:** the PR claims only what its numbers show. In particular, a
@@ -118,6 +123,20 @@ only Ben merges.
      that is done you may approve, and the review must open its prose with
      "Ben to confirm:" followed by each such decision. A decision with no
      recommendation does not get an approval.
+   - **Asking a peer.** When the PR changes something another author role
+     owns or depends on, and you want that role's view before you decide,
+     add `peers=<role>[,<role>]` to the marker, after `notes=`:
+
+     ```
+     <!-- agent-review verdict=changes sha=<sha> notes=<N> peers=firmware,hil -->
+     ```
+
+     The orchestrator runs each named role at once. With `verdict=changes`
+     the author then answers your review and the peers' together; with
+     `verdict=approve` the approval does not stand yet, and the PR comes back
+     to you for another round with the peers' reviews in hand. Name a peer
+     only for a question you cannot settle yourself, and never on the final
+     round, where the extra round it costs would hand the PR to Ben.
    - **The final round** (`round=<max>/<max>`) is when you decide whether
      there should be a 4th round. If the PR is still not approvable, append a
      decision to the marker, `next=restart` or `next=ben`:

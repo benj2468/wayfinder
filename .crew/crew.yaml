@@ -3,8 +3,8 @@
 # never from a working tree: an agent cannot change its own rules until Ben
 # merges the change. Validate a change with `crew check --root .`.
 #
-# The branch prefix, labels and marker tag keep the names run-loop.sh used,
-# so PRs already in flight carry over.
+# The branch prefix, labels and marker tag keep the names wayfinder's old
+# run-loop.sh used, so PRs opened under it carried over.
 project: wayfinder
 repos: [benj2468/wayfinder]
 humans: [benj2468]
@@ -53,7 +53,15 @@ roles:
     model: opus
     budgetUsd: 15
     lane:
-      include: ["sim/**", "ml/**", uv.lock, "docs/design/[0-9][0-9]-*.md"]
+      # The browser sandbox (design 42) is the sim's second engine, and
+      # www/sim/ is where the sim's results are published.
+      include:
+        - "sim/**"
+        - "ml/**"
+        - "libs/wayfinder-sandbox/**"
+        - "www/sim/**"
+        - uv.lock
+        - "docs/design/[0-9][0-9]-*.md"
       exclude: [sim/scenarios/red_team.py]
   security:
     kind: author
@@ -97,11 +105,26 @@ roles:
         - "bins/wayfinder-{nrf52840,stm32f411,wl55jc,esp32}*/**"
         - "libs/wayfinder-nrf/**"
         - "libs/wayfinder-embedded-driver/**"
-        - "libs/wayfinder-hil/**"
         - "libs/wayfinder-fwupdate/**"
         - "libs/{rylr998,rylr998-sim,ieee802154,at86rf233,nrf-ieee802154,blue,lora-link,wayfinder-link-utils}/**"
         - "bins/rylr998-cli/**"
         - scripts/stack-budget.py
+        - "docs/design/[0-9][0-9]-*.md"
+        - Cargo.lock
+  hil:
+    kind: author
+    title: hil-engineer
+    prompt: scripts/agents/hil-engineer.md
+    model: opus
+    budgetUsd: 15
+    lane:
+      # The harness, the Pi that hosts the rack, and the workflow that runs
+      # it unattended (design 43). The firmware it flashes stays firmware's.
+      include:
+        - "libs/wayfinder-hil/**"
+        - "nix/machines/hil-rig/**"
+        - example.hil.toml
+        - scripts/hil-rig-secrets.sh
         - "docs/design/[0-9][0-9]-*.md"
         - Cargo.lock
   principal:
@@ -124,5 +147,6 @@ schedule:
   security: "20 * * * *"
   routing: "40 * * * *"
   firmware: "50 * * * *"
+  hil: "30 * * * *"
   poke: "*/3 * * * *"
   sweep: "30 23 * * *"

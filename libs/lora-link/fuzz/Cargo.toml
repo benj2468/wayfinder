@@ -1,0 +1,31 @@
+[package]
+name = "lora-link-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+# Framing only: the `link` half is channels to a board's radio task and parses
+# nothing off the air.
+[dependencies.lora-link]
+path = ".."
+default-features = false
+
+[dependencies.interfaces]
+path = "../../interfaces"
+
+# Use independent workspace for fuzzers
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "accept_fragment"
+path = "fuzz_targets/accept_fragment.rs"
+test = false
+doc = false
+bench = false

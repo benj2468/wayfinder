@@ -6,6 +6,11 @@ by an open PR**, breaks it down if it is bigger than one PR, and ticks it off
 in the PR that finishes it. Reorder or edit this file to redirect the team; it
 is read from `origin/main` on every run, so a change takes effect once merged.
 
+For a single piece of work, such as one phase of an accepted design doc, an
+issue is the quicker lever: an open issue of Ben's labelled `agent::<role>`
+outranks this file for that role (`author.md`, `work` step 4), and takes
+effect without a merge.
+
 Direction (chosen 2026-11-26): software-only work first, focused on
 **adversarial modelling in the sim** and **AI on the Orin**. They are one plan:
 attacks produce exactly the scenarios where classical TQ is wrong, which is
@@ -168,3 +173,39 @@ this lane's work.
   design and stop.
 - [ ] **F.6 ESP32 mesh medium** (#65, #69, #70): design doc first. The board
   routes over nothing today.
+
+## HIL (lane: hil-engineer)
+
+Design 43 (`docs/design/43-hil-rack.md`) is accepted, and its §10 phases are
+this lane's order. The rack exists: the Pi (`nix/machines/hil-rig`, hostname
+golda) runs the GitHub runner, with an nRF52840 dongle and a NUCLEO-WL55JC on
+its hub and a NanoPi on its DUT segment. There is no hardware on the agents'
+box (`rules.md`), so every item ships host tests, and the HIL run Ben should
+start for what only the rack can show.
+
+- [ ] **H.1 The prebuilt test archive** (design 43 §4.4, phase 1):
+  `.#wayfinder-hil-archive`, a crane derivation running `cargo nextest
+  archive -p wayfinder-hil`. Settle §9.1 first: whether nextest runs an
+  archive without `cargo` on the box. `nix/default.nix` and `flake.nix` are
+  Ben's, so the PR waits for him.
+- [ ] **H.2 `hil.yml`** (design 43 §4.7, phase 1): the hosted aarch64 build
+  job and the rig job's steps 1, 2 (archive only), 4 and 6, with rig health
+  reported apart from test failures. `.github/` is Ben's and not editable by
+  agents: build what the workflow runs (the health step, the report), and
+  give the workflow itself in the PR for Ben to commit.
+- [ ] **H.3 Firmware from the cache** (design 43 §4.4, phase 2):
+  `WAYFINDER_HIL_FIRMWARE` in `firmware.rs`, test-first (the §10 test that it
+  returns the prebuilt image and never invokes `cargo`). The `.#firmware-*`
+  derivations wait for Ben.
+- [ ] **H.4 Switched power** (design 43 §4.5, phase 3): the `power` table in
+  `inventory.rs` and `Board::power_cycle()`, with §10's failing tests first.
+  The rack's hubs are generic Realtek RTS5411s: whether they switch per port
+  (`uhubctl` reports `ppps`) is a HIL question for Ben, asked in the PR.
+- [ ] **H.5 `[[host]]`** (#260, design 43 §4.6, phase 4): parse it, attach
+  over TLS. The NanoPi is at `10.77.0.10` on the rig's DUT segment, and its
+  entry waits commented out in golda's `hil.toml`.
+- [ ] **H.6 A `hil` binary** in `libs/wayfinder-hil`: `discover`, `list`,
+  `health`, and later `power`, replacing `hil-devices`, `just hil-list`'s
+  shell half and `nix/machines/hil-rig/hil-discover.sh`. `discover` uses the
+  harness's own `usb.rs` matching, so the draft and the harness cannot
+  disagree, and can ask a management port what board it is.

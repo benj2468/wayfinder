@@ -1,0 +1,602 @@
+//! The event loop: nodes, the shared medium, streams and events.
+
+use std::cmp::Reverse;
+use std::collections::BTreeSet;
+use std::collections::BinaryHeap;
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::time::Duration;
+
+use serde::Serialize;
+use wayfinder::config::TrickleConfig;
+use wayfinder::features::KeepAliveConfig;
+use wayfinder::features::LinkFeatures;
+use wayfinder::interfaces::frame::Mac;
+use wayfinder_tick_driver::Driver;
+
+use crate::radio::Loss;
+use crate::radio::Medium;
+use crate::radio::Outcome;
+use crate::rng::Rng;
+use crate::scenario::Scenario;
+use crate::scenario::ScenarioError;
+
+/// Tick cadence: `i_min / 4`, clamped to `[10, 1000]` ms (`scenario.py`'s
+/// `_TICK_INTERVAL_DIVISOR`, `_MIN_TICK_INTERVAL_MS`, `_MAX_TICK_INTERVAL_MS`).
+const TICK_DIVISOR: u64 = 4;
+const TICK_MS_RANGE: (u64, u64) = (10, 1000);
+/// Frames a radio holds waiting for the air before it drops (`Medium.queue_limit`).
+const QUEUE_LIMIT: usize = 32;
+/// The locally administered OUI auto-derived MACs use (`scenario.py`'s
+/// `_AUTO_MAC_OUI`); the last byte is the node's index.
+const AUTO_MAC_OUI: [u8; 5] = [0x02, 0, 0, 0, 0];
+/// A stream packet's payload: this magic, then the flow id (u16) and sequence
+/// number (u32), big-endian — `traffic.py`'s `encode_payload`.
+const FLOW_MAGIC: &[u8; 6] = b"wfFLOW";
+const FLOW_PAYLOAD_LEN: usize = 12;
+/// Odd constant separating the per-node phase streams from the delivery stream.
+const PHASE_STREAM: u64 = 0xa076_1d64_78bd_642f;
+
+/// One scheduled happening. The derived order only breaks ties between events
+/// at the same instant *and* insertion number, which never happens; it exists
+/// so the heap can hold them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Event {
+    /// Node `0` ticks its router. `true` keeps its tick chain going.
+    Tick(usize, bool),
+    /// Node `0` finished sending a frame; it was in boot epoch `1`.
+    TxDone(usize, u32),
+    /// Reception `1` at node `0` ended.
+    RxEnd(usize, u64),
+    /// Stream `0` sends packet `1`.
+    Stream(usize, u32),
+    /// Node `0` powers off.
+    Kill(usize),
+    /// Node `0` powers back on with a fresh router.
+    Revive(usize),
+}
+
+/// Per-node radio counters, mirroring `medium.py`'s `RadioStats`.
+#[derive(Debug, Clone, Copy, Default)]
+struct Stats {
+    tx_frames: u64,
+    tx_airtime_us: u64,
+    rx_frames: u64,
+    collisions: u64,
+    jammed: u64,
+    half_duplex_losses: u64,
+    noise_losses: u64,
+    queue_drops: u64,
+}
+
+struct Node {
+    name: String,
+    mac: Mac,
+    driver: Driver,
+    up: bool,
+    /// Bumped on every power-off and reboot, so frames from or to a previous
+    /// life are recognised as lost.
+    epoch: u32,
+    tick_us: u64,
+    /// Frames waiting for the air behind the one being sent.
+    queue: VecDeque<Vec<u8>>,
+    sending: bool,
+    stats: Stats,
+}
+
+struct Stream {
+    src: usize,
+    dst: usize,
+    start_us: u64,
+    rate_hz: f64,
+    sent: u64,
+    delivered: BTreeSet<u32>,
+}
+
+/// A running sandbox: the routers, the radio world around them, and a virtual
+/// clock. Build with [`Engine::new`], advance with [`Engine::run_until`], read
+/// with [`Engine::snapshot`].
+pub struct Engine {
+    now_us: u64,
+    end_us: u64,
+    trickle: TrickleConfig,
+    features: LinkFeatures,
+    nodes: Vec<Node>,
+    streams: Vec<Stream>,
+    medium: Medium,
+    /// The one stream every fading and delivery draw comes from, as
+    /// `Simulation._delivery_rng` is in Python.
+    rng: Rng,
+    /// `(time µs, insertion number, event)`: the insertion number makes
+    /// same-instant events run in the order they were scheduled, so a run is
+    /// a pure function of its scenario.
+    queue: BinaryHeap<Reverse<(u64, u64, Event)>>,
+    inserted: u64,
+}
+
+/// What the page draws at one instant. Counters are cumulative from the start
+/// of the run; a page derives windowed rates (delivery ratio, frames/s,
+/// channel busy share) by differencing two snapshots.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Snapshot {
+    /// The virtual time this snapshot was taken at, in milliseconds.
+    pub t_ms: u64,
+    /// One entry per node, in scenario order.
+    pub nodes: Vec<NodeView>,
+    /// Every link a router has an estimate for, as that router sees it.
+    pub links: Vec<LinkView>,
+    /// One entry per stream, in scenario order.
+    pub streams: Vec<StreamView>,
+}
+
+/// One node's state and radio counters.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct NodeView {
+    /// The node's scenario name.
+    pub name: String,
+    /// Whether it is powered on.
+    pub up: bool,
+    /// Originators its router reaches directly (`CentralRouter::neighbor_count`);
+    /// 0 while it is powered off.
+    pub neighbours: usize,
+    /// Frames it put on the air.
+    pub tx_frames: u64,
+    /// Time it spent transmitting, in microseconds.
+    pub tx_airtime_us: u64,
+    /// Frames it received intact and handed to its router.
+    pub rx_frames: u64,
+    /// Receptions lost to overlapping frames.
+    pub collisions: u64,
+    /// Receptions lost to a jammer.
+    pub jammed: u64,
+    /// Receptions lost because it was transmitting at the time.
+    pub half_duplex_losses: u64,
+    /// Receptions that were alone on the air and lost to the channel anyway.
+    pub noise_losses: u64,
+    /// Frames dropped because its transmit queue was full.
+    pub queue_drops: u64,
+}
+
+/// A router's own estimate of the link it hears a neighbour on. A powered-off
+/// node contributes none.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LinkView {
+    /// The node holding the estimate.
+    pub node: String,
+    /// The neighbour it hears.
+    pub neighbour: String,
+    /// The router's EWMA link quality, `0..=255`, or `None` if unmeasured.
+    pub quality: Option<u8>,
+}
+
+/// One stream's delivery and its current path.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StreamView {
+    /// Sending node's name.
+    pub src: String,
+    /// Receiving node's name.
+    pub dst: String,
+    /// Packets the source's application has sent so far.
+    pub sent: u64,
+    /// Distinct packets that reached the destination's application.
+    pub delivered: u64,
+    /// The path a packet would walk right now, hop by hop through each
+    /// router's own next-hop choice, from `src` to `dst`; `None` if it breaks
+    /// anywhere (no route, or a loop).
+    pub path: Option<Vec<String>>,
+}
+
+impl Engine {
+    /// Build an engine from a scenario, validating it first. Fails with a
+    /// reason a page can show.
+    pub fn new(scenario: &Scenario) -> Result<Self, ScenarioError> {
+        scenario.validate()?;
+        let [i_min_ms, i_max_ms] = scenario.router.trickle_ms;
+        let trickle = TrickleConfig { i_min_ms, i_max_ms };
+        let features = LinkFeatures {
+            tx_keepalive: scenario
+                .router
+                .keepalive_ms
+                .map(|interval_ms| KeepAliveConfig { interval_ms }),
+            ..LinkFeatures::default()
+        };
+        let tick_us = (i_min_ms / TICK_DIVISOR).clamp(TICK_MS_RANGE.0, TICK_MS_RANGE.1) * 1000;
+        let index_of = |name: &str| scenario.nodes.iter().position(|n| n.name == name);
+
+        let mut engine = Self {
+            now_us: 0,
+            end_us: secs_to_us(scenario.duration_s),
+            trickle,
+            features,
+            nodes: Vec::with_capacity(scenario.nodes.len()),
+            streams: Vec::new(),
+            medium: Medium::new(&scenario.radio, &scenario.nodes, &scenario.jammers),
+            rng: Rng::new(scenario.seed),
+            queue: BinaryHeap::new(),
+            inserted: 0,
+        };
+        for (idx, spec) in scenario.nodes.iter().enumerate() {
+            let [a, b, c, d, e] = AUTO_MAC_OUI;
+            // Validation caps nodes at 64, so the index fits a byte.
+            let mac = Mac([a, b, c, d, e, idx as u8]);
+            engine.nodes.push(Node {
+                name: spec.name.clone(),
+                mac,
+                driver: engine.fresh_driver(mac),
+                up: true,
+                epoch: 0,
+                tick_us,
+                queue: VecDeque::new(),
+                sending: false,
+                stats: Stats::default(),
+            });
+            // Tick at boot, then on a grid of the node's own phase
+            // (`Simulation._tick_proc`): a shared grid would key every node's
+            // emissions to the same instants, and half-duplex nodes in
+            // lockstep never hear each other.
+            let mut phase_rng = Rng::new(scenario.seed ^ PHASE_STREAM.wrapping_mul(idx as u64 + 1));
+            let phase_us = (phase_rng.uniform() * tick_us as f64) as u64;
+            engine.schedule(0, Event::Tick(idx, false));
+            engine.schedule(phase_us, Event::Tick(idx, true));
+        }
+        for spec in &scenario.streams {
+            if let (Some(src), Some(dst)) = (index_of(&spec.src), index_of(&spec.dst)) {
+                let start_us = secs_to_us(spec.start_s);
+                engine.schedule(start_us, Event::Stream(engine.streams.len(), 0));
+                engine.streams.push(Stream {
+                    src,
+                    dst,
+                    start_us,
+                    rate_hz: spec.rate_hz,
+                    sent: 0,
+                    delivered: BTreeSet::new(),
+                });
+            }
+        }
+        for spec in &scenario.events {
+            let at_us = secs_to_us(spec.at_s);
+            if let Some(n) = spec.kill.as_deref().and_then(index_of) {
+                engine.schedule(at_us, Event::Kill(n));
+            } else if let Some(n) = spec.revive.as_deref().and_then(index_of) {
+                engine.schedule(at_us, Event::Revive(n));
+            }
+        }
+        Ok(engine)
+    }
+
+    /// The virtual clock, in milliseconds.
+    pub fn now_ms(&self) -> u64 {
+        self.now_us / 1000
+    }
+
+    /// Advance the virtual clock to `t_ms` (at most the scenario's
+    /// `duration_s`), processing every event strictly before it. A `t_ms` at
+    /// or before the current time does nothing.
+    pub fn run_until(&mut self, t_ms: u64) {
+        let target_us = t_ms.saturating_mul(1000).min(self.end_us);
+        while let Some(&Reverse((at_us, _, event))) = self.queue.peek() {
+            if at_us >= target_us {
+                break;
+            }
+            self.queue.pop();
+            self.now_us = at_us;
+            self.handle(event);
+        }
+        self.now_us = self.now_us.max(target_us);
+    }
+
+    /// What the page draws now.
+    pub fn snapshot(&self) -> Snapshot {
+        let name_of = |mac: Mac| {
+            self.nodes
+                .iter()
+                .find(|n| n.mac == mac)
+                .map(|n| n.name.clone())
+        };
+        let nodes = self
+            .nodes
+            .iter()
+            .map(|n| NodeView {
+                name: n.name.clone(),
+                up: n.up,
+                // A dead node's router keeps its tables frozen until the
+                // revive rebuilds it; the page must not draw them as live.
+                neighbours: if n.up {
+                    n.driver.router().neighbor_count()
+                } else {
+                    0
+                },
+                tx_frames: n.stats.tx_frames,
+                tx_airtime_us: n.stats.tx_airtime_us,
+                rx_frames: n.stats.rx_frames,
+                collisions: n.stats.collisions,
+                jammed: n.stats.jammed,
+                half_duplex_losses: n.stats.half_duplex_losses,
+                noise_losses: n.stats.noise_losses,
+                queue_drops: n.stats.queue_drops,
+            })
+            .collect();
+        let links = self
+            .nodes
+            .iter()
+            .filter(|n| n.up)
+            .flat_map(|n| {
+                n.driver
+                    .router()
+                    .link_quality_records()
+                    .iter()
+                    .filter_map(move |r| {
+                        Some(LinkView {
+                            node: n.name.clone(),
+                            neighbour: name_of(r.neighbor)?,
+                            quality: r.ewma_quality,
+                        })
+                    })
+            })
+            .collect();
+        let streams = self
+            .streams
+            .iter()
+            .map(|s| StreamView {
+                src: self
+                    .nodes
+                    .get(s.src)
+                    .map(|n| n.name.clone())
+                    .unwrap_or_default(),
+                dst: self
+                    .nodes
+                    .get(s.dst)
+                    .map(|n| n.name.clone())
+                    .unwrap_or_default(),
+                sent: s.sent,
+                delivered: s.delivered.len() as u64,
+                path: self.path(s.src, s.dst),
+            })
+            .collect();
+        Snapshot {
+            t_ms: self.now_ms(),
+            nodes,
+            links,
+            streams,
+        }
+    }
+
+    /// The path `src`'s traffic to `dst` walks now, through each router's own
+    /// best next hop (`Simulation.route_path`); `None` if it breaks or loops.
+    fn path(&self, src: usize, dst: usize) -> Option<Vec<String>> {
+        let dst_mac = self.nodes.get(dst)?.mac;
+        let mut hops = vec![src];
+        let mut at = src;
+        while at != dst {
+            let next_mac = self
+                .nodes
+                .get(at)?
+                .driver
+                .router()
+                .originator_table()
+                .find(|r| r.neighbor_ident == dst_mac)?
+                .best_next_hop?;
+            let next = self.nodes.iter().position(|n| n.mac == next_mac)?;
+            if hops.contains(&next) {
+                return None;
+            }
+            hops.push(next);
+            at = next;
+        }
+        Some(
+            hops.iter()
+                .filter_map(|&i| self.nodes.get(i).map(|n| n.name.clone()))
+                .collect(),
+        )
+    }
+
+    fn fresh_driver(&self, mac: Mac) -> Driver {
+        Driver::new(mac, &[self.trickle], &[self.features], &["radio"])
+    }
+
+    /// Queue `event` at `at_us`, unless that is past the end of the run.
+    fn schedule(&mut self, at_us: u64, event: Event) {
+        if at_us > self.end_us {
+            return;
+        }
+        self.queue.push(Reverse((at_us, self.inserted, event)));
+        self.inserted += 1;
+    }
+
+    fn handle(&mut self, event: Event) {
+        match event {
+            Event::Tick(n, chain) => {
+                if chain && let Some(node) = self.nodes.get(n) {
+                    let next = self.now_us + node.tick_us;
+                    self.schedule(next, Event::Tick(n, true));
+                }
+                self.tick(n);
+            }
+            Event::TxDone(n, epoch) => self.tx_done(n, epoch),
+            Event::RxEnd(n, id) => self.rx_end(n, id),
+            Event::Stream(s, seq) => self.stream_send(s, seq),
+            Event::Kill(n) => {
+                if let Some(node) = self.nodes.get_mut(n)
+                    && node.up
+                {
+                    node.up = false;
+                    node.epoch += 1;
+                    node.queue.clear();
+                    node.sending = false;
+                }
+            }
+            Event::Revive(n) => {
+                let Some(mac) = self.nodes.get(n).map(|node| node.mac) else {
+                    return;
+                };
+                let driver = self.fresh_driver(mac);
+                if let Some(node) = self.nodes.get_mut(n) {
+                    // Reviving a node that is up reboots it.
+                    if node.up {
+                        node.epoch += 1;
+                        node.queue.clear();
+                        node.sending = false;
+                    }
+                    node.driver = driver;
+                    node.up = true;
+                }
+                self.tick(n);
+            }
+        }
+    }
+
+    /// `Simulation._tick_node`: tick the router, put what it staged on the
+    /// air, and count what it delivered locally.
+    fn tick(&mut self, n: usize) {
+        let now = Duration::from_micros(self.now_us);
+        let Some(node) = self.nodes.get_mut(n) else {
+            return;
+        };
+        if !node.up {
+            return;
+        }
+        node.driver.tick(now);
+        let mut frames = Vec::new();
+        while let Some(frame) = node.driver.poll_egress(0) {
+            frames.push(frame);
+        }
+        let mut payloads = Vec::new();
+        while let Some(payload) = node.driver.poll_local() {
+            payloads.push(payload);
+        }
+        for frame in frames {
+            self.enqueue(n, frame);
+        }
+        for payload in payloads {
+            self.count_delivery(n, &payload);
+        }
+    }
+
+    /// `Simulation._enqueue`: straight onto the air if the radio is idle,
+    /// into its bounded queue otherwise.
+    fn enqueue(&mut self, n: usize, frame: Vec<u8>) {
+        let Some(node) = self.nodes.get_mut(n) else {
+            return;
+        };
+        if !node.sending {
+            self.start_tx(n, frame);
+        } else if node.queue.len() < QUEUE_LIMIT {
+            node.queue.push_back(frame);
+        } else {
+            node.stats.queue_drops += 1;
+        }
+    }
+
+    fn start_tx(&mut self, n: usize, frame: Vec<u8>) {
+        let airtime_us = self.medium.airtime_us(frame.len());
+        let epochs: Vec<u32> = self.nodes.iter().map(|node| node.epoch).collect();
+        let up: Vec<bool> = self.nodes.iter().map(|node| node.up).collect();
+        let Some(node) = self.nodes.get_mut(n) else {
+            return;
+        };
+        node.sending = true;
+        node.stats.tx_frames += 1;
+        node.stats.tx_airtime_us += airtime_us;
+        let epoch = node.epoch;
+        let opened = self.medium.transmit(
+            n,
+            self.now_us,
+            airtime_us,
+            Rc::from(frame),
+            &epochs,
+            &up,
+            &mut self.rng,
+        );
+        let end_us = self.now_us + airtime_us;
+        for (dst, id) in opened {
+            self.schedule(end_us, Event::RxEnd(dst, id));
+        }
+        self.schedule(end_us, Event::TxDone(n, epoch));
+    }
+
+    fn tx_done(&mut self, n: usize, epoch: u32) {
+        let Some(node) = self.nodes.get_mut(n) else {
+            return;
+        };
+        // A frame from a previous life: whatever the node is doing now is not
+        // this transmission's business.
+        if node.epoch != epoch {
+            return;
+        }
+        node.sending = false;
+        if let Some(frame) = node.queue.pop_front() {
+            self.start_tx(n, frame);
+        }
+    }
+
+    fn rx_end(&mut self, n: usize, id: u64) {
+        let epochs: Vec<u32> = self.nodes.iter().map(|node| node.epoch).collect();
+        let up: Vec<bool> = self.nodes.iter().map(|node| node.up).collect();
+        let outcome = self.medium.settle(n, id, &epochs, &up, &mut self.rng);
+        let Some(node) = self.nodes.get_mut(n) else {
+            return;
+        };
+        let stats = &mut node.stats;
+        match outcome {
+            Outcome::Delivered { frame, metrics } => {
+                stats.rx_frames += 1;
+                // Every frame on the air came out of a router's own
+                // `poll_egress`, so it parses; a refusal is not worth a panic.
+                let _ = node.driver.push_rx(0, metrics, &frame);
+            }
+            Outcome::Lost(Loss::Outage) => {}
+            Outcome::Lost(Loss::HalfDuplex) => stats.half_duplex_losses += 1,
+            Outcome::Lost(Loss::Collision) => stats.collisions += 1,
+            Outcome::Lost(Loss::Jammed) => stats.jammed += 1,
+            Outcome::Lost(Loss::Noise) => stats.noise_losses += 1,
+        }
+    }
+
+    /// `Simulation._stream_proc`: count the packet as sent even when the
+    /// source is down (the application tried), and hand it to the source's
+    /// router when it is up.
+    fn stream_send(&mut self, s: usize, seq: u32) {
+        let Some(stream) = self.streams.get_mut(s) else {
+            return;
+        };
+        stream.sent += 1;
+        let (src, dst) = (stream.src, stream.dst);
+        let next_us = stream.start_us + secs_to_us(f64::from(seq + 1) / stream.rate_hz);
+        self.schedule(next_us, Event::Stream(s, seq + 1));
+
+        let Some(dst_mac) = self.nodes.get(dst).map(|n| n.mac) else {
+            return;
+        };
+        let mut payload = Vec::with_capacity(FLOW_PAYLOAD_LEN);
+        payload.extend_from_slice(FLOW_MAGIC);
+        // Validation caps streams at 8, so the index fits the u16 flow id.
+        payload.extend_from_slice(&(s as u16).to_be_bytes());
+        payload.extend_from_slice(&seq.to_be_bytes());
+        if let Some(node) = self.nodes.get_mut(src)
+            && node.up
+        {
+            node.driver.queue_local_send(dst_mac, &payload);
+        }
+    }
+
+    /// Count a stream packet the application at node `n` received
+    /// (`traffic.py`'s `decode_payload`). Anything else is ignored.
+    fn count_delivery(&mut self, n: usize, payload: &[u8]) {
+        if payload.len() != FLOW_PAYLOAD_LEN || !payload.starts_with(FLOW_MAGIC) {
+            return;
+        }
+        let flow = u16::from_be_bytes([payload[6], payload[7]]) as usize;
+        let seq = u32::from_be_bytes([payload[8], payload[9], payload[10], payload[11]]);
+        if let Some(stream) = self.streams.get_mut(flow)
+            && stream.dst == n
+        {
+            stream.delivered.insert(seq);
+        }
+    }
+}
+
+/// Seconds to whole microseconds. Validation bounds every input, so this
+/// never saturates in practice.
+fn secs_to_us(seconds: f64) -> u64 {
+    libm::round(seconds * 1e6) as u64
+}

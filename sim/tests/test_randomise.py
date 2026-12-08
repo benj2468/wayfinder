@@ -253,6 +253,18 @@ def test_relay_load_prefers_two_strong_hops_over_one_marginal_link():
     assert relay_load(points, radio)[1] > 0.0
 
 
+def test_relay_load_towards_one_radio_counts_only_the_flows_to_it():
+    """A four-radio chain where only neighbours hear each other. Towards n0,
+    n1 carries the flows from n2 and n3, n2 the one from n3, and nothing
+    is charged to the flows' ends."""
+    radio = FreeSpacePathLoss(tx_power_dbm=0.0)
+    step = _edge_of_range(radio) * 0.9
+    points = [Vec3(i * step, 0, 2) for i in range(4)]
+    assert relay_load(points, radio, towards=0) == pytest.approx([0.0, 2.0, 1.0, 0.0])
+    # Over every ordered pair instead, the two middle radios tie.
+    assert relay_load(points, radio) == pytest.approx([0.0, 4.0, 4.0, 0.0])
+
+
 def test_uniform_is_the_default_placement():
     assert AttackRanges().placement == "uniform"
 

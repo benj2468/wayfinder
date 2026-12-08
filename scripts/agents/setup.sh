@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# One-time, idempotent GitHub setup for the agent team: the labels
-# run-loop.sh drives the review loop with, and one log issue per agent.
-# Safe to re-run; it creates only what is missing.
+# One-time, idempotent GitHub setup for the agent team: the labels crew
+# drives the review loop with (.crew/crew.yaml's `labels`), and one log issue
+# per role, which crew requires before it starts any session. Run it before a
+# new role's crew.yaml entry merges, or every role's runs stop. Safe to
+# re-run; it creates only what is missing.
 set -euo pipefail
 : "${REPO:=benj2468/wayfinder}"
 
@@ -10,6 +12,7 @@ label agent::ml 00A6A6 "PR authored by the ml-engineer agent"
 label agent::security 8E44AD "PR authored by the security-engineer agent"
 label agent::routing 1D76DB "PR authored by the routing-engineer agent"
 label agent::firmware E67E22 "PR authored by the firmware-engineer agent"
+label agent::hil 6E5494 "PR authored by the hil-engineer agent"
 label agent::needs-review FBCA04 "Agent loop: waiting for the principal-engineer agent"
 label agent::changes-requested D93F0B "Agent loop: waiting for the authoring agent"
 label agent::approved 0E8A16 "Agent loop: principal agent satisfied; waiting for Ben"
@@ -24,10 +27,11 @@ log_issue() { # <role> <lane summary>
   fi
   gh issue create -R "$REPO" --label agent-log --title "$title" --body "🤖 **orchestrator**: run log for the \`$1\` agent ($2).
 
-Each run appends one comment: **Done / Next / Blocked**. Every agent reads all logs before choosing work. Driven by \`scripts/agents/run-loop.sh\`; see \`scripts/agents/README.md\`."
+Each run appends one comment: **Done / Next / Blocked**. Every agent reads all logs before choosing work. Driven by crew (\`.crew/crew.yaml\`); see \`scripts/agents/README.md\`."
 }
 log_issue ml-engineer "lane: sim/, ml/, proposed design docs"
 log_issue security-engineer "lane: wayfinder-auth, wayfinder-linksec, the router's auth/, red_team.py"
 log_issue routing-engineer "lane: the routing core: batman, wayfinder (less auth/), interfaces, wayfinder-test"
-log_issue firmware-engineer "lane: the board binaries, wayfinder-nrf, the embedded driver, radio drivers, HIL"
+log_issue firmware-engineer "lane: the board binaries, wayfinder-nrf, the embedded driver, radio drivers"
+log_issue hil-engineer "lane: the HIL harness, the rig's NixOS system, the hil workflow"
 log_issue principal-engineer "reviews every agent PR; daily sweep"

@@ -1,7 +1,0 @@
-[
-  {"number": 1, "headRefName": "agent/ml/real", "isCrossRepository": false, "author": {"login": "benj2468"}, "labels": [{"name": "agent::needs-review"}]},
-  {"number": 2, "headRefName": "agent/ml/by-app", "isCrossRepository": false, "author": {"login": "app/crew-benj2468"}, "labels": [{"name": "agent::changes-requested"}]},
-  {"number": 3, "headRefName": "agent/ml/from-a-fork", "isCrossRepository": true, "author": {"login": "mallory"}, "labels": []},
-  {"number": 4, "headRefName": "agent/ml/forged-branch", "isCrossRepository": false, "author": {"login": "mallory"}, "labels": []},
-  {"number": 5, "headRefName": "feature/ben", "isCrossRepository": false, "author": {"login": "benj2468"}, "labels": []}
-]

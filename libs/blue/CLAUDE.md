@@ -372,6 +372,18 @@ Note `ad.rs` and `frame::build_fragment_ad` carry
 self-framing path, reached only by the nRF backend and by tests, so a plain
 host build would otherwise warn on all of it.
 
+## Fuzzing
+
+`fuzz/`'s `recv_report` target (`just fuzz blue recv_report 300`) drives the
+receive path through the public API: reports into `BleReportSink::submit`, and
+`LinkT::recv` on a `BleLink` polled once per report. That covers the format
+tag, the fragment header, the embedded origin, both reassemblers and the
+`LinkFrame` cast, all of it from bytes anyone in radio range can send.
+`NrfBleLink` repeats the same dispatch over the same `frame` helpers, so it is
+covered by proxy. `ad::find_mesh_fragment`, the nRF backend's AD-structure
+scan, is crate-private and is not reached. As in `libs/lora-link/fuzz`, one
+input is several length-prefixed reports on a fresh link.
+
 ## `unsafe impl Send`/`Sync` are single-core/single-executor assumptions
 
 `src/nrf_link.rs`'s `SdHandle` (`&'static Softdevice`) and `ReportQueue`

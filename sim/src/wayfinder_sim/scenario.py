@@ -29,7 +29,7 @@ from . import NoLinkError
 from .adversary import Adversary, CapturedFrame, Wiretap
 from .channel import Channel, ChannelSample, PerfectWire, with_gain
 from .insider import Insider
-from .interference import DEFAULT_CAPTURE_DB, Jammer, sum_dbm
+from .interference import DEFAULT_CAPTURE_DB, Jammer, ReactiveJammer, sum_dbm
 from .link import Link
 from .medium import EnergyModel, RadioStats, off_time_s
 from .mobility import Mobility, Static, Vec3
@@ -308,7 +308,10 @@ class Simulation:
         self._down_links: set[str] = set()
         self._failure_windows: dict[tuple[str, str], list[tuple[float, float]]] = {}
         self._radios: dict[tuple[str, str], _Radio] = {}
-        self._jammers: list[Jammer] = []
+        self._jammers: list[Jammer | ReactiveJammer] = []
+        # Each reactive jammer's own draws for what it hears, so adding one
+        # never shifts the channel's stream: keyed by `id(jammer)`.
+        self._reactive: dict[int, tuple[ReactiveJammer, Random]] = {}
         # Each adversary's jamming windows, `[start_s, end_s, jammer]`, the end
         # cut short when its budget runs out.
         self._jams: dict[str, list[list]] = {}
@@ -847,10 +850,21 @@ class Simulation:
         """Total size of the frames counted by `tx_frames`."""
         return self._states[node].tx_bytes
 
-    def add_jammer(self, jammer: Jammer) -> None:
+    def add_jammer(self, jammer: Jammer | ReactiveJammer) -> None:
         """Switch on `jammer` (see `interference.py`): from now on every
         reception on the links it reaches must beat its power by the capture
-        margin."""
+        margin. A `ReactiveJammer` also listens on those links, hearing each
+        frame through the link's channel from the transmitter to its own
+        position; it holds its bursts, so one that has fired already (in
+        another simulation) raises `ValueError`."""
+        if isinstance(jammer, ReactiveJammer):
+            if jammer.bursts:
+                raise ValueError(
+                    f"reactive jammer {jammer.name!r} has already fired; "
+                    "build a fresh one for each simulation"
+                )
+            rng = Random(f"{self._seed}:reactive:{jammer.name}")
+            self._reactive[id(jammer)] = (jammer, rng)
         if jammer.links is not None:
             known = {link.name for link in self._links}
             for name in jammer.links:
@@ -965,23 +979,61 @@ class Simulation:
             old, active=(window[0], end_s)
         )
 
+    def _react(
+        self, link: Link, tx_pos: Vec3, t_s: float, sender: Adversary | None
+    ) -> None:
+        """Let every reactive jammer listening on `link` hear a frame starting
+        from `tx_pos` now. Called as the frame goes on the air, before any
+        reception of it is judged, so the burst it sets off counts against it
+        on a contended link."""
+        if not self._reactive:
+            return
+        channel = self._gained(link, sender.tx_gain_db if sender else 0.0)
+        for jammer, rng in self._reactive.values():
+            if not jammer.reaches(link.name or ""):
+                continue
+            if jammer.in_band_fraction(link.band) == 0.0:
+                continue  # it listens off this link's band
+            sample = channel.evaluate(tx_pos, jammer.mobility.position(t_s), t_s, rng)
+            rssi = sample.metrics.rssi_dbm
+            if rssi is None:
+                # A channel with no RSSI (`PerfectWire`) is one jamming is not
+                # modelled on: its bursts could never deny a frame, so it does
+                # not hear there and radiates nothing.
+                continue
+            jammer.hear(t_s, float(rssi))
+
     def interference_dbm(self, node: str) -> float | None:
-        """Total power of the jammers active right now at `node`'s position,
-        on any of its links, or `None` when none is."""
+        """Total in-band power of the jammers active right now at `node`'s
+        position, or `None` when none is. Each jammer counts with the
+        largest share of its power any of `node`'s links it reaches takes in
+        (`Jammer.in_band_fraction`), so one entirely off their bands counts
+        for nothing."""
         t_s = self.env.now / 1000.0
         pos = self.position(node)
-        names = {link.name for link in self._states[node].interfaces.values()}
-        return sum_dbm(
-            j.received_dbm(pos, t_s)
-            for j in self._jammers
-            if j.is_active(t_s) and any(j.reaches(n or "") for n in names)
-        )
+        links = list(self._states[node].interfaces.values())
+        levels = []
+        for j in self._jammers:
+            if not j.is_active(t_s):
+                continue
+            share = max(
+                (
+                    j.in_band_fraction(link.band)
+                    for link in links
+                    if j.reaches(link.name or "")
+                ),
+                default=0.0,
+            )
+            if share > 0.0:
+                levels.append(j.received_dbm(pos, t_s) + 10.0 * math.log10(share))
+        return sum_dbm(levels)
 
     def _jamming_mw(self, link: Link, rx: Vec3, start_s: float, end_s: float) -> float:
-        """Summed power, in mW, of jammers reaching `link` and transmitting
-        at some point in `[start_s, end_s]`, arriving at `rx`."""
+        """Summed in-band power, in mW, of jammers reaching `link` and
+        transmitting at some point in `[start_s, end_s]`, arriving at `rx`:
+        each jammer's power times the share of it inside `link.band`."""
         return sum(
-            10.0 ** (j.received_dbm(rx, start_s) / 10.0)
+            10.0 ** (j.received_dbm(rx, start_s) / 10.0) * j.in_band_fraction(link.band)
             for j in self._jammers
             if j.reaches(link.name or "") and j.overlaps(start_s, end_s)
         )
@@ -1378,6 +1430,7 @@ class Simulation:
         # before they reach their intended receiver.
         # `Link.__post_init__` always fills `name`; the `or ""` is only to
         # keep the key a `str` for the type checker.
+        self._react(link, tx_pos, t_s, sender)
         for tap in self._taps.get(link.name or "", ()):
             tap.capture(t_s, frame)
         for listener in self._listeners.get(link.name or "", ()):
@@ -1718,6 +1771,7 @@ class Simulation:
         now = self.env.now
         end = now + airtime_ms
         t_s = now / 1000.0
+        self._react(link, tx_pos, t_s, sender)
         for tap in self._taps.get(link.name or "", ()):
             tap.capture(t_s, frame)
         for listener in self._listeners.get(link.name or "", ()):

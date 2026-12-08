@@ -258,14 +258,19 @@ fn read_host(bound_us: u64) -> ClockSync {
     // SAFETY: `libc::timex` is a plain struct of integers and padding with no
     // niche, so an all-zero bit pattern is a valid value for it.
     let mut buf: libc::timex = unsafe { core::mem::zeroed() };
-    // SAFETY: `ntp_adjtime` reads and writes only through the pointer it is
+    // `adjtimex`, not `ntp_adjtime`: musl provides only the former, and a
+    // static musl node is a deployment (CI's `build-static`). With `modes` zero the
+    // two are the same query — glibc's `ntp_adjtime` is a wrapper that differs
+    // only in how it spells the mode bits being *set*, and none are.
+    //
+    // SAFETY: `adjtimex` reads and writes only through the pointer it is
     // handed, which is a valid, aligned, exclusively-borrowed local. A zeroed
     // `modes` is the documented query form (`man 2 adjtimex`: "If modes is
     // zero, then no values are changed"), so this cannot perturb the host clock
     // — a node must not discipline the clock it is merely asking about — and it
     // needs no `CAP_SYS_TIME`, which is what lets a node with an empty
     // capability set call it at all.
-    let ret = unsafe { libc::ntp_adjtime(&mut buf) };
+    let ret = unsafe { libc::adjtimex(&mut buf) };
     if ret < 0 {
         // Fails closed like `Unsynchronized`, but says so differently: the
         // errno is the only thing that distinguishes a seccomp-blocked syscall

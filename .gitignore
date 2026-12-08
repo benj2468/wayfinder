@@ -50,6 +50,7 @@ sim/scenarios/output/
 
 # nix
 result
+result-*
 .nixos-test-history
 
 # Target deployment
@@ -91,10 +92,10 @@ hil.toml
 #   * a compose layer stacked on docker-compose.vpn.yml; and
 #   * the node config that layer mounts.
 #
-# `<host>.yml` rather than a fixed name so a second bench can keep its own.
+# `local-<name>` rather than a fixed name so a second bench can keep its own.
 scripts/local-*.sh
-docker-compose.gantz.yml
-containers/gantz.yml
+docker-compose.local-*.yml
+containers/local-*.yml
 
 # Transit files for scripts/local-enroll-dongle.sh: a CSR and the certificate
 # the CA issues against it. Not secret (a CSR carries only public keys, and a

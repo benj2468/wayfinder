@@ -84,7 +84,16 @@ connect, optionally without some), and `build_simulation(keepalive_ms=...)`
 gives every radio a keep-alive heartbeat. `sim/scenarios/reroute_sweep.py`
 uses all three to kill the relay a flow is crossing on each of 40 fields and
 time the reroute, comparing keep-alive settings on the fields measured under
-every one.
+every one. 
+every one. It charges every packet lost before the failure, and after each
+reroute's first clean 2 s, to a cause (a loop, a marginal or a strong link,
+the dead relay), and records the best noiseless detour around the victim, so
+a reroute that does not hold says whether the field or the route was to
+blame. `sim/scenarios/jammer_sweep.py` streams every radio of 20 static
+fields to one gateway and tries a jammer beside the gateway, beside the
+relay the most gateway-bound paths cross (`relay_load(towards=...)`), at stand-off distances from the gateway and on
+a grid, to find the worst placement and how far from the gateway it still
+works.
 Terrain and a contended medium are not drawn yet.
 
 ### Terrain
@@ -257,8 +266,8 @@ adversary's position (plus its `antenna_gain_db`), on every link or the
 `energy_budget_mj` as its frames, and the jammer switches off when the budget
 runs out. `adversary_stats(eve).jam_s` counts that time. The adversary cannot
 hear through its own noise. A jammer is on continuously, so an adversary with
-a `duty_cycle` below 1 cannot jam. Pulsed and reactive jamming are not
-modelled yet (roadmap 1.3).
+a `duty_cycle` below 1 cannot jam. Pulsed and reactive jamming are only
+modelled for a bare jammer (below), not yet for an adversary.
 
 ### Red-teaming an authenticated mesh
 
@@ -374,6 +383,11 @@ held frames, and the next hop refuses their older replay counters. Pass
 `sim/scenarios/selective_forwarding.py` measures it on the field grid. Dropping
 only data leaves every advert-derived metric unchanged, so the mesh keeps
 routing into the radio; going wholly silent gets it routed around.
+`sim/scenarios/compromised_sweep.py` sweeps it across random fields: delivery
+between honest radios against how many are captured (0 to 4), placed at
+random or on the busiest relays (`AttackRanges.placement`), each episode's
+loss paired against the same field streaming the same pairs with nobody
+captured, from an onset where every flow is checked to have a route.
 
 #### Asking the right question about membership
 
@@ -560,6 +574,21 @@ Four primitives for the resilience and capacity scenarios:
   energy; an uncontended link has no airtime, so there it denies only the
   frames arriving inside a pulse (about `on_s / period_s` of them).
   `Jammer.energy_j` prices either for an energy-per-denied-packet comparison.
+  A `ReactiveJammer` keys up only on hearing a frame start (at `sense_dbm` or
+  stronger, through the link's channel), `reaction_s` later, for `hold_s`, and
+  is deaf until that burst ends. Against frames longer than its reaction it
+  denies what a continuous jammer does for the energy of one burst per frame;
+  on an uncontended link it never catches the frame that keyed it. On a
+  channel with no RSSI (`PerfectWire`) jamming is not modelled, so it hears
+  nothing there and radiates nothing. Its `triggers` and `energy_j` price it
+  the same way.
+  Either jammer can be partial-band: with `band=(low_hz, high_hz)` it spreads
+  its power over that span, and a link with `Link(band=...)` (or `pair`/
+  `shared_lan(band=...)`) counts only `in_band_fraction` of it, the overlap
+  over the jammer's width. On one 125 kHz channel a jammer puts all its power
+  in; spread over 902-928 MHz, 1/208 (-23 dB); off the channel, nothing, and
+  a reactive jammer there hears nothing. No `band` on either side counts all
+  of it, as before. `jam(adversary, ...)` has no band yet: it stays wideband.
 
 Static nodes behind a channel with a hard `max_range_m` are pruned from each
 other's receiver sets once, which is what makes 150-node grids tractable.

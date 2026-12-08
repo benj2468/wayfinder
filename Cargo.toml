@@ -22,6 +22,7 @@ members = [
     "libs/wayfinder-driver",
     "libs/wayfinder-embedded-driver",
     "libs/wayfinder-tick-driver",
+    "libs/wayfinder-sandbox",
     "libs/wayfinder-log",
     "libs/wayfinder-version",
     "libs/wayfinder-alarm",
