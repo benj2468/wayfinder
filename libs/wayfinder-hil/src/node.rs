@@ -98,9 +98,15 @@ impl Node {
     /// does not have is a misconfiguration, not a node still coming up, and
     /// retrying it would only turn the error into a timeout.
     pub async fn attach_host(host: &HostSpec) -> anyhow::Result<Node> {
+        Node::attach_host_within(host, ATTACH_TIMEOUT).await
+    }
+
+    /// [`attach_host`](Self::attach_host) with the deadline as a parameter, so
+    /// a test of the deadline does not take [`ATTACH_TIMEOUT`] to run.
+    async fn attach_host_within(host: &HostSpec, budget: Duration) -> anyhow::Result<Node> {
         let endpoint = host_endpoint(host)
             .with_context(|| format!("host {:?}: loading the rig's credential", host.role))?;
-        let deadline = Instant::now() + ATTACH_TIMEOUT;
+        let deadline = Instant::now() + budget;
         let mut last: Option<anyhow::Error> = None;
 
         while Instant::now() < deadline {
@@ -114,7 +120,7 @@ impl Node {
         Err(match last {
             Some(e) => e.context(format!(
                 "host {:?} did not answer its management API at {} within {:?}",
-                host.role, host.address, ATTACH_TIMEOUT
+                host.role, host.address, budget
             )),
             None => anyhow::anyhow!("host {:?}: attach deadline already passed", host.role),
         })
@@ -212,10 +218,14 @@ mod tests {
     use std::path::PathBuf;
 
     fn host(identity: PathBuf) -> HostSpec {
+        // Nothing listens here; the attach must not get that far.
+        host_at(identity, "127.0.0.1:9".to_string())
+    }
+
+    fn host_at(identity: PathBuf, address: String) -> HostSpec {
         HostSpec {
             role: "gateway".to_string(),
-            // Nothing listens here; the attach must not get that far.
-            address: "127.0.0.1:9".to_string(),
+            address,
             deploy: "root@127.0.0.1".to_string(),
             identity,
             cert: None,
@@ -241,5 +251,47 @@ mod tests {
         let chain = format!("{err:#}");
         assert!(chain.contains(&path.display().to_string()), "{chain}");
         assert!(chain.contains("gateway"), "{chain}");
+    }
+
+    /// A host that accepts the connection and then says nothing (a wedged
+    /// `wayfinder-tap`, or a listener behind a NanoPi dropping packets) must
+    /// not hang the run: the attach gives up at its deadline, naming the role
+    /// and the address, because one attempt in flight is bounded too.
+    #[tokio::test]
+    async fn a_silent_host_fails_at_the_deadline_naming_role_and_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let seed = dir.path().join("identity.seed");
+        std::fs::write(&seed, [7u8; 32]).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        // Accept every connection and hold it open without writing a byte.
+        let silent = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                held.push(stream);
+            }
+        });
+
+        let budget = Duration::from_millis(500);
+        let started = Instant::now();
+        let outcome = tokio::time::timeout(
+            budget + Duration::from_secs(3),
+            Node::attach_host_within(&host_at(seed, address.clone()), budget),
+        )
+        .await;
+        silent.abort();
+
+        let err = match outcome {
+            Err(_) => panic!(
+                "attach to a silent host was still waiting {:?} after its {budget:?} deadline",
+                started.elapsed() - budget
+            ),
+            Ok(Ok(_)) => panic!("attached to a host that never answered"),
+            Ok(Err(e)) => e,
+        };
+        let chain = format!("{err:#}");
+        assert!(chain.contains("gateway"), "{chain}");
+        assert!(chain.contains(&address), "{chain}");
     }
 }
