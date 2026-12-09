@@ -29,8 +29,11 @@ pub const DEFAULT_BAUD: u32 = 115_200;
 /// How long [`Node::attach`] keeps retrying a board that has not finished
 /// enumerating, at least.
 ///
-/// A floor rather than a ceiling: the deadline is checked between attempts, so
-/// one attempt in flight when it passes still runs to completion.
+/// For a board, a floor rather than a ceiling: the deadline is checked between
+/// attempts, so one serial attempt in flight when it passes still runs to
+/// completion. For a host ([`Node::attach_host`]) it is a ceiling: each TLS
+/// attempt is itself cut off at the deadline, because a host that accepts the
+/// connection and then says nothing would otherwise hang the run.
 ///
 /// A board re-enumerates after a reset, and the device node reappears before it
 /// is ready to answer. Retrying here rather than making every test sleep is
@@ -109,10 +112,19 @@ impl Node {
         let deadline = Instant::now() + budget;
         let mut last: Option<anyhow::Error> = None;
 
-        while Instant::now() < deadline {
-            match Node::try_attach_host(&endpoint, &host.role).await {
-                Ok(node) => return Ok(node),
-                Err(e) => last = Some(e),
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            // Bound the attempt itself, not only the gap between attempts:
+            // `connect_tls` puts no timeout on the TCP connect, the handshake
+            // or the `Authenticate` reply, so a host that accepts and then
+            // says nothing would otherwise hold this loop forever.
+            match tokio::time::timeout(left, Node::try_attach_host(&endpoint, &host.role)).await {
+                Ok(Ok(node)) => return Ok(node),
+                Ok(Err(e)) => last = Some(e),
+                Err(_) => {
+                    last = Some(anyhow::anyhow!(
+                        "no answer to the attempt within the {left:?} left"
+                    ))
+                }
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
