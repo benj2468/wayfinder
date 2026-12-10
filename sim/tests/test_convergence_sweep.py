@@ -21,6 +21,7 @@ pytest.importorskip("simpy")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scenarios"))
 
 from convergence_sweep import (
+    MIN_MEDIAN_FIELDS,
     RANGES,
     SCHEDULES_MS,
     Convergence,
@@ -93,7 +94,8 @@ def test_coverage_times_full_but_lost_by_the_end_has_not_settled():
 
 def test_ranges_are_static_fields():
     # Cold-start convergence of a deployed field: nothing moves, so a route
-    # lost later is the channel's doing, not a radio driving away.
+    # lost later is not a radio driving away. What does cost it is not
+    # established (see the module docstring).
     assert RANGES.mobile_fraction == (0.0, 0.0)
     for seed in range(5):
         assert draw_field(seed, RANGES).mobile_count == 0
@@ -185,3 +187,43 @@ def test_showcase_exports_one_table_row_per_schedule():
     data = showcase_dict(showcase(runs, seeds=2))
     assert data["slug"] == "convergence-sweep"
     assert [row[0] for row in data["table"][1:]] == ["50–500 ms", "200–2000 ms"]
+
+
+def _depth_runs() -> list[Convergence]:
+    """At the default schedule: MIN_MEDIAN_FIELDS fields each at depths 1 and
+    3, and one lone field at depth 4."""
+    runs = [
+        _conv(i, (200, 2000), 0.4, 0.4, diameter=1) for i in range(MIN_MEDIAN_FIELDS)
+    ]
+    runs += [
+        _conv(10 + i, (200, 2000), 1.6, 1.6, diameter=3)
+        for i in range(MIN_MEDIAN_FIELDS)
+    ]
+    runs.append(_conv(99, (200, 2000), 4.5, 4.5, diameter=4))
+    return runs
+
+
+def test_depth_headline_skips_a_bin_too_small_to_take_a_median_of():
+    # A depth bin of one field is one run, not a median: the deep end of the
+    # headline is the deepest bin with at least MIN_MEDIAN_FIELDS fields.
+    assert MIN_MEDIAN_FIELDS >= 3
+    data = showcase_dict(showcase(_depth_runs(), seeds=2 * MIN_MEDIAN_FIELDS + 1))
+    depth = data["headlines"][1]
+    assert depth["value"] == "0.4 s → 1.6 s"
+    # Each end says how many fields its median is over.
+    assert f"1 hop deep ({MIN_MEDIAN_FIELDS} fields)" in depth["label"]
+    assert f"3 hops deep ({MIN_MEDIAN_FIELDS} fields)" in depth["label"]
+    assert "4 hops" not in depth["label"]
+
+
+def test_depth_chart_caption_gives_each_depths_field_count():
+    data = showcase_dict(showcase(_depth_runs(), seeds=2 * MIN_MEDIAN_FIELDS + 1))
+    caption = data["charts"][0]["caption"]
+    assert f"depth 1: {MIN_MEDIAN_FIELDS} fields" in caption
+    assert f"depth 3: {MIN_MEDIAN_FIELDS} fields" in caption
+    assert "depth 4: 1 field" in caption
+
+
+def test_method_says_the_fastest_schedule_is_at_the_sampling_floor():
+    data = showcase_dict(showcase(_depth_runs(), seeds=11))
+    assert "sampling floor" in data["method"]
