@@ -13,6 +13,7 @@ holds working routes once converged.
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 from pathlib import Path
 
@@ -23,6 +24,7 @@ pytest.importorskip("simpy")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scenarios"))
 
 from mobility_sweep import (
+    FIELDS,
     PAIR_STATES,
     SPEEDS_M_S,
     Mobile,
@@ -179,12 +181,36 @@ def test_a_radio_driven_out_of_reach_is_counted_unreachable_not_broken():
     assert run.states["working"] == run.reachable
 
 
+def test_the_deep_population_draws_deeper_fields_than_the_default():
+    # The default ranges are mostly one or two hops deep, where few routes
+    # have a relay to lose; the deep population is what a moving relay is
+    # measured on.
+    assert set(FIELDS) == {"default", "deep"}
+    depth = {
+        name: sorted(
+            draw_at_speed(seed, 0.0, field=name).hop_diameter() for seed in range(8)
+        )
+        for name in FIELDS
+    }
+    assert depth["deep"][len(depth["deep"]) // 2] >= 3
+    assert (
+        depth["deep"][len(depth["deep"]) // 2]
+        > depth["default"][len(depth["default"]) // 2]
+    )
+
+
+def test_a_seed_draws_its_field_from_the_population_it_names():
+    assert draw_at_speed(3, 10.0) == draw_at_speed(3, 10.0, field="default")
+    assert draw_at_speed(3, 10.0, field="deep") != draw_at_speed(3, 10.0)
+
+
 def _mobile(speed: float, working: int, dead: int, seed: int = 0) -> Mobile:
     states = dict.fromkeys(PAIR_STATES, 0)
     states["working"] = working
     states["dead_link"] = dead
     return Mobile(
         seed=seed,
+        field="default",
         nodes=6,
         speed_m_s=speed,
         trickle_ms=(200, 2000),
@@ -202,7 +228,8 @@ def test_summarise_gives_a_median_share_per_schedule_and_speed():
         _mobile(10.0, 7, 3, seed=1),
         _mobile(10.0, 9, 1, seed=2),
     ]
-    rows = {(r.trickle_ms, r.speed_m_s): r for r in summarise(runs)}
+    rows = {(r.field, r.trickle_ms, r.speed_m_s): r for r in summarise(runs)}
+    rows = {k[1:]: v for k, v in rows.items() if k[0] == "default"}
     assert rows[((200, 2000), 0.0)].median_working_share == pytest.approx(0.9)
     assert rows[((200, 2000), 10.0)].median_working_share == pytest.approx(0.7)
     assert rows[((200, 2000), 10.0)].runs == 3
@@ -212,7 +239,8 @@ def test_summarise_gives_a_median_share_per_schedule_and_speed():
 
 def test_showcase_names_the_sweep_and_charts_every_schedule():
     runs = [
-        _mobile(s, 10 - int(s / 5), int(s / 5), seed=i)
+        dataclasses.replace(_mobile(s, 10 - int(s / 5), int(s / 5), seed=i), field=f)
+        for f in FIELDS
         for i in range(3)
         for s in SPEEDS_M_S
     ]
