@@ -28,10 +28,10 @@
 # up and registered.
 #
 # Environment:
-#   HIL_RIG_HOST   SSH destination of the rig (default root@golda)
+#   HIL_RIG_HOST   SSH destination of the rig (default root@wayfinder-hil)
 set -euo pipefail
 
-HOST="${HIL_RIG_HOST:-root@golda}"
+HOST="${HIL_RIG_HOST:-root@wayfinder-hil}"
 REPO="benj2468/wayfinder"
 STATE_DIR="/var/lib/hil-rig"
 

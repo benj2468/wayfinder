@@ -17,7 +17,7 @@ let
   ];
 in
 {
-  networking.hostName = "golda";
+  networking.hostName = "wayfinder-hil";
   time.timeZone = "UTC";
 
   systemd.tmpfiles.settings."10-hil-rig".${stateDir}.d = {
