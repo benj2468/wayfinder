@@ -65,6 +65,7 @@ pub use board::Board;
 pub use diagnostics::Diagnostics;
 pub use inventory::BoardKind;
 pub use inventory::BoardSpec;
+pub use inventory::HostSpec;
 pub use inventory::Inventory;
 pub use inventory::InventoryError;
 pub use inventory::Missing;

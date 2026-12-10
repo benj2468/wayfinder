@@ -1,4 +1,5 @@
-//! A management-API client bound to a physical board.
+//! A management-API client bound to a physical board, or to a Linux node on
+//! the rig's network (design 43 §4.6).
 //!
 //! Every test drives a node through [`wayfinder_client::Client`] and never
 //! through a transport of its own. That is deliberate: the board's port is
@@ -11,10 +12,13 @@ use std::time::Instant;
 use std::ops::Deref;
 use std::ops::DerefMut;
 
+use anyhow::Context;
 use wayfinder_client::Client;
+use wayfinder_client::Endpoint;
 
 use crate::board::Board;
 use crate::diagnostics::Diagnostics;
+use crate::inventory::HostSpec;
 
 /// The baud rate a board's CDC-ACM port is opened at.
 ///
@@ -25,8 +29,11 @@ pub const DEFAULT_BAUD: u32 = 115_200;
 /// How long [`Node::attach`] keeps retrying a board that has not finished
 /// enumerating, at least.
 ///
-/// A floor rather than a ceiling: the deadline is checked between attempts, so
-/// one attempt in flight when it passes still runs to completion.
+/// For a board, a floor rather than a ceiling: the deadline is checked between
+/// attempts, so one serial attempt in flight when it passes still runs to
+/// completion. For a host ([`Node::attach_host`]) it is a ceiling: each TLS
+/// attempt is itself cut off at the deadline, because a host that accepts the
+/// connection and then says nothing would otherwise hang the run.
 ///
 /// A board re-enumerates after a reset, and the device node reappears before it
 /// is ready to answer. Retrying here rather than making every test sleep is
@@ -83,6 +90,66 @@ impl Node {
         })
     }
 
+    /// Connect to `host`'s TLS management API and authenticate as the rig,
+    /// retrying until it answers or [`ATTACH_TIMEOUT`] elapses.
+    ///
+    /// Readiness is the same as for a board — a successful `GetNodeInfo`, not
+    /// a successful connect — and the retry is the same: a `wayfinder-tap`
+    /// just restarted refuses connections until its listener is bound.
+    ///
+    /// The credential is read **once, before** the loop. A seed file the rig
+    /// does not have is a misconfiguration, not a node still coming up, and
+    /// retrying it would only turn the error into a timeout.
+    pub async fn attach_host(host: &HostSpec) -> anyhow::Result<Node> {
+        Node::attach_host_within(host, ATTACH_TIMEOUT).await
+    }
+
+    /// [`attach_host`](Self::attach_host) with the deadline as a parameter, so
+    /// a test of the deadline does not take [`ATTACH_TIMEOUT`] to run.
+    async fn attach_host_within(host: &HostSpec, budget: Duration) -> anyhow::Result<Node> {
+        let endpoint = host_endpoint(host)
+            .with_context(|| format!("host {:?}: loading the rig's credential", host.role))?;
+        let deadline = Instant::now() + budget;
+        let mut last: Option<anyhow::Error> = None;
+
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            // Bound the attempt itself, not only the gap between attempts:
+            // `connect_tls` puts no timeout on the TCP connect, the handshake
+            // or the `Authenticate` reply, so a host that accepts and then
+            // says nothing would otherwise hold this loop forever.
+            match tokio::time::timeout(left, Node::try_attach_host(&endpoint, &host.role)).await {
+                Ok(Ok(node)) => return Ok(node),
+                Ok(Err(e)) => last = Some(e),
+                Err(_) => {
+                    last = Some(anyhow::anyhow!(
+                        "no answer to the attempt within the {left:?} left"
+                    ))
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+
+        Err(match last {
+            Some(e) => e.context(format!(
+                "host {:?} did not answer its management API at {} within {:?}",
+                host.role, host.address, budget
+            )),
+            None => anyhow::anyhow!("host {:?}: attach deadline already passed", host.role),
+        })
+    }
+
+    /// One TLS attach attempt: connect, authenticate, and prove the node
+    /// answers.
+    async fn try_attach_host(endpoint: &Endpoint, role: &str) -> anyhow::Result<Node> {
+        let mut client =
+            Client::connect_tls(&endpoint.addr, &endpoint.node_key, &endpoint.identity).await?;
+        client.node_info().await?;
+        Ok(Node {
+            client,
+            role: role.to_string(),
+        })
+    }
+
     /// The role of the board behind this connection.
     pub fn role(&self) -> &str {
         &self.role
@@ -124,6 +191,25 @@ impl Node {
     }
 }
 
+/// The address, pin and credential a host's [`HostSpec`] names, read from the
+/// rig's disk.
+///
+/// The files are the *rig's* (the operator's side of the line the root
+/// `CLAUDE.md` draws): the harness reads its own credential here and never
+/// writes anything the node is expected to read.
+fn host_endpoint(host: &HostSpec) -> anyhow::Result<Endpoint> {
+    let addr = host
+        .address
+        .parse()
+        .with_context(|| format!("parsing address {:?}", host.address))?;
+    Endpoint::load(
+        addr,
+        &host.identity,
+        host.cert.as_deref(),
+        host.node_key.as_deref(),
+    )
+}
+
 impl Deref for Node {
     type Target = Client;
 
@@ -135,5 +221,89 @@ impl Deref for Node {
 impl DerefMut for Node {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.client
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn host(identity: PathBuf) -> HostSpec {
+        // Nothing listens here; the attach must not get that far.
+        host_at(identity, "127.0.0.1:9".to_string())
+    }
+
+    fn host_at(identity: PathBuf, address: String) -> HostSpec {
+        HostSpec {
+            role: "gateway".to_string(),
+            address,
+            deploy: "root@127.0.0.1".to_string(),
+            identity,
+            cert: None,
+            node_key: None,
+        }
+    }
+
+    /// A credential the rig does not have is a configuration fault, not a node
+    /// that has not come up yet: the attach fails at once, naming the file,
+    /// rather than retrying a read that cannot succeed for [`ATTACH_TIMEOUT`].
+    #[tokio::test]
+    async fn a_missing_identity_fails_at_once_naming_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("identity.seed");
+
+        let started = Instant::now();
+        let err = Node::attach_host(&host(path.clone())).await.err().unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "retried a missing credential for {:?}",
+            started.elapsed()
+        );
+        let chain = format!("{err:#}");
+        assert!(chain.contains(&path.display().to_string()), "{chain}");
+        assert!(chain.contains("gateway"), "{chain}");
+    }
+
+    /// A host that accepts the connection and then says nothing (a wedged
+    /// `wayfinder-tap`, or a listener behind a NanoPi dropping packets) must
+    /// not hang the run: the attach gives up at its deadline, naming the role
+    /// and the address, because one attempt in flight is bounded too.
+    #[tokio::test]
+    async fn a_silent_host_fails_at_the_deadline_naming_role_and_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let seed = dir.path().join("identity.seed");
+        std::fs::write(&seed, [7u8; 32]).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        // Accept every connection and hold it open without writing a byte.
+        let silent = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                held.push(stream);
+            }
+        });
+
+        let budget = Duration::from_millis(500);
+        let started = Instant::now();
+        let outcome = tokio::time::timeout(
+            budget + Duration::from_secs(3),
+            Node::attach_host_within(&host_at(seed, address.clone()), budget),
+        )
+        .await;
+        silent.abort();
+
+        let err = match outcome {
+            Err(_) => panic!(
+                "attach to a silent host was still waiting {:?} after its {budget:?} deadline",
+                started.elapsed() - budget
+            ),
+            Ok(Ok(_)) => panic!("attached to a host that never answered"),
+            Ok(Err(e)) => e,
+        };
+        let chain = format!("{err:#}");
+        assert!(chain.contains("gateway"), "{chain}");
+        assert!(chain.contains(&address), "{chain}");
     }
 }
