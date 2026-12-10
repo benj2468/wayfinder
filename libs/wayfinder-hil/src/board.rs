@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use crate::inventory::BoardSpec;
+use crate::node::Node;
 use crate::probe;
 use crate::usb;
 
@@ -98,6 +99,52 @@ impl Board {
         .map(drop)
     }
 
+    /// Cut this board's power and restore it, then attach once it answers.
+    ///
+    /// Runs `uhubctl -a cycle` on the hub port the inventory's `power` table
+    /// names (design 43 §4.5), then waits for the management port the way
+    /// [`Node::attach`] defines readiness: a successful `GetNodeInfo`, not a
+    /// device node reappearing. The live connection is returned because a test
+    /// that cut power wants to ask the board what survived.
+    ///
+    /// **A board without a `power` table is an error here, never a reset.**
+    /// Ask for the board through [`Rig::powered`](crate::Rig::powered), which
+    /// skips such a board with a reason, rather than calling this on any board
+    /// and finding out at run time.
+    ///
+    /// A uhubctl failure is a rig fault, and its message says so: the board
+    /// was never power-cycled, so nothing about the code under test was
+    /// learned.
+    pub async fn power_cycle(&self) -> anyhow::Result<Node> {
+        let mut command = self.power_cycle_command()?;
+        run(&mut command).map_err(|e| {
+            e.context(format!(
+                "rig fault: could not power-cycle board {:?} (is its hub's port switchable? \
+                 `uhubctl` lists it with `ppps` if so)",
+                self.spec.role
+            ))
+        })?;
+        Node::attach(self).await
+    }
+
+    /// The `uhubctl` invocation that cycles this board's port, or why there is
+    /// none. Split out so the command line is testable without a hub.
+    fn power_cycle_command(&self) -> anyhow::Result<Command> {
+        let Some(power) = &self.spec.power else {
+            anyhow::bail!(
+                "board {:?} has no `power` table, so the harness cannot cut its power \
+                 (a reset is a different experiment; ask for it with `Rig::powered`)",
+                self.spec.role
+            );
+        };
+        let mut command = Command::new("uhubctl");
+        command
+            .args(["-l", &power.hub])
+            .args(["-p", &power.port.to_string()])
+            .args(["-a", "cycle"]);
+        Ok(command)
+    }
+
     /// Flash `elf` onto this board, reset it, and confirm it booted the image.
     ///
     /// `probe-rs download` leaves the core halted in its flash loader in RAM,
@@ -176,13 +223,21 @@ fn run(command: &mut Command) -> anyhow::Result<String> {
     let output = command
         .output()
         .map_err(|e| anyhow::anyhow!("running {rendered}: {e}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+        return Ok(stdout);
     }
+    // Some tools (uhubctl among them) explain a failure on stdout; fall back
+    // to it so the error is never just an exit code.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let said = if stderr.trim().is_empty() {
+        stdout.trim()
+    } else {
+        stderr.trim()
+    };
     Err(anyhow::anyhow!(
-        "{rendered} exited {}: {}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr).trim()
+        "{rendered} exited {}: {said}",
+        output.status
     ))
 }
 

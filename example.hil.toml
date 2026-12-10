@@ -29,6 +29,14 @@ usb   = "F4CE3684A1B2"
 role = "dongle"
 kind = "nrf52840-dongle"
 usb  = "CD1F4A0099EE"
+# Optional: the switched hub port that powers this board, so a test can cut
+# its power (`Rig::powered`, `Board::power_cycle`). Without it a power-loss
+# test skips, naming `power` -- it is never reset instead, because a reset is
+# a different experiment. `hub` is a uhubctl location: copy it from `uhubctl`'s
+# own listing (a hub that can switch per port shows `ppps`), since a 7-port hub
+# is usually two chained 4-port hubs with two locations. Ports number from 1,
+# and two boards may not share one.
+# power = { hub = "1-1.4", port = 2 }
 
 # A second probed board, for the tests that need two parts (the OGM/keep-alive
 # interop and the fragmentation table). Tests asking for it skip while it is

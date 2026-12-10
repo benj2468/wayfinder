@@ -123,6 +123,56 @@ pub struct BoardSpec {
     /// The USB serial number of the device exposing the management port, used
     /// to find its `/dev/ttyACM*` node.
     pub usb: String,
+    /// The switched hub port this board is powered from, for a rig that can
+    /// cut its power (design 43 §4.5).
+    ///
+    /// Absent means the harness cannot power-cycle this board, and a test that
+    /// needs a power cut **skips** on it rather than resetting instead: a
+    /// reset is a different experiment (design 21 §6.2).
+    #[serde(default)]
+    pub power: Option<PowerSpec>,
+}
+
+/// Where a board's power comes from: one port of a hub `uhubctl` can switch.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PowerSpec {
+    /// The hub's `uhubctl` location (`1-1.4`), copied from `uhubctl`'s own
+    /// listing rather than derived: a 7-port hub is usually two 4-port chips
+    /// chained inside, and shows up as two locations.
+    pub hub: String,
+    /// The port on that hub the board is plugged into, numbered from 1 as
+    /// `uhubctl` numbers them.
+    pub port: u8,
+}
+
+impl PowerSpec {
+    /// Why this is not a port `uhubctl` can switch, or `None` if it is.
+    fn fault(&self) -> Option<String> {
+        if self.port == 0 {
+            return Some("`port` is 0, and uhubctl numbers ports from 1".to_string());
+        }
+        if !is_uhubctl_location(&self.hub) {
+            return Some(format!(
+                "`hub` {:?} is not a uhubctl location such as \"1-1.4\" -- copy it from `uhubctl`'s listing",
+                self.hub
+            ));
+        }
+        None
+    }
+}
+
+/// Whether `hub` is a `uhubctl -l` location: a bus number, optionally followed
+/// by `-` and a dot-separated chain of port numbers (`1`, `1-1`, `2-1.4.3`).
+///
+/// Strict on purpose. An empty location is "every hub" to uhubctl, and anything
+/// starting with `-` would be read as a flag; neither may reach a command line.
+fn is_uhubctl_location(hub: &str) -> bool {
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    match hub.split_once('-') {
+        None => number(hub),
+        Some((bus, chain)) => number(bus) && chain.split('.').all(number),
+    }
 }
 
 /// What kind of radio module a [`RadioSpec`] is.
@@ -256,6 +306,29 @@ pub enum InventoryError {
         /// The kind that requires one.
         kind: BoardKind,
     },
+    /// A board's `power` table names a port `uhubctl` cannot switch.
+    #[error("the HIL inventory's role {role:?} has a bad `power` table: {reason}")]
+    BadPower {
+        /// The board role with the bad table.
+        role: String,
+        /// What is wrong with it.
+        reason: String,
+    },
+    /// Two boards name the same switched port, so cycling either would cut
+    /// power to both.
+    #[error(
+        "the HIL inventory's roles {other:?} and {role:?} are both powered from port {port} of hub {hub:?}"
+    )]
+    SharedPowerPort {
+        /// The later of the two roles.
+        role: String,
+        /// The role that named the port first.
+        other: String,
+        /// The hub location both name.
+        hub: String,
+        /// The port both name.
+        port: u8,
+    },
     /// A `[[host]]`'s `address` is not a `host:port`.
     #[error("the HIL inventory's role {role:?} has an address {address:?} that is not host:port")]
     BadAddress {
@@ -291,6 +364,18 @@ pub struct Missing {
     pub known: BTreeSet<String>,
     /// The file consulted, or `None` if there was no inventory at all.
     pub source: Option<PathBuf>,
+    /// The capability the named board lacks, when the role *is* in the
+    /// inventory but cannot do what the test asked of it. `None` is the
+    /// ordinary case: no entry plays the role at all.
+    pub lacks: Option<Capability>,
+}
+
+/// Something a test can need from a board beyond its being attached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Capability {
+    /// A switched hub port the harness can cut its power with (design 43
+    /// §4.5), named by the board's `power` table.
+    Power,
 }
 
 impl std::fmt::Display for Missing {
@@ -303,6 +388,13 @@ impl std::fmt::Display for Missing {
                 f,
                 "no HIL inventory (set {} or create {}), so no board plays the role {:?}",
                 INVENTORY_PATH_ENV, DEFAULT_INVENTORY_PATH, self.role
+            ),
+            Some(path) if self.lacks == Some(Capability::Power) => write!(
+                f,
+                "{} gives the role {:?} no `power` table, so the harness cannot cut its power \
+                 (a reset is not a substitute; design 21 §6.2)",
+                path.display(),
+                self.role
             ),
             Some(path) => {
                 write!(
@@ -441,6 +533,7 @@ impl Inventory {
         })?;
 
         let mut seen = BTreeSet::new();
+        let mut ports: Vec<(&PowerSpec, &str)> = Vec::new();
         for board in &file.board {
             if !seen.insert(board.role.clone()) {
                 return Err(InventoryError::DuplicateRole {
@@ -460,6 +553,23 @@ impl Inventory {
                     role: board.role.clone(),
                     kind: board.kind,
                 });
+            }
+            if let Some(power) = &board.power {
+                if let Some(reason) = power.fault() {
+                    return Err(InventoryError::BadPower {
+                        role: board.role.clone(),
+                        reason,
+                    });
+                }
+                if let Some((_, other)) = ports.iter().find(|(p, _)| *p == power) {
+                    return Err(InventoryError::SharedPowerPort {
+                        role: board.role.clone(),
+                        other: other.to_string(),
+                        hub: power.hub.clone(),
+                        port: power.port,
+                    });
+                }
+                ports.push((power, &board.role));
             }
         }
         // The same checks for radios, and into the same `seen`: one role names
@@ -528,7 +638,27 @@ impl Inventory {
                 role: role.to_string(),
                 known: self.boards.iter().map(|b| b.role.clone()).collect(),
                 source: self.source.clone(),
+                lacks: None,
             })
+    }
+
+    /// The board playing `role` and the switched port that powers it, or why
+    /// there is none.
+    ///
+    /// A board without a `power` table is a [`Missing`] that says so
+    /// ([`Capability::Power`]), never the board on its own: a caller that
+    /// asked for power must not be handed something it can only reset.
+    pub fn powered_board(&self, role: &str) -> Result<(&BoardSpec, &PowerSpec), Missing> {
+        let board = self.board(role)?;
+        match &board.power {
+            Some(power) => Ok((board, power)),
+            None => Err(Missing {
+                role: role.to_string(),
+                known: self.boards.iter().map(|b| b.role.clone()).collect(),
+                source: self.source.clone(),
+                lacks: Some(Capability::Power),
+            }),
+        }
     }
 
     /// Every board the inventory names, in file order.
@@ -545,6 +675,7 @@ impl Inventory {
                 role: role.to_string(),
                 known: self.radios.iter().map(|r| r.role.clone()).collect(),
                 source: self.source.clone(),
+                lacks: None,
             })
     }
 
@@ -562,6 +693,7 @@ impl Inventory {
                 role: role.to_string(),
                 known: self.hosts.iter().map(|h| h.role.clone()).collect(),
                 source: self.source.clone(),
+                lacks: None,
             })
     }
 
