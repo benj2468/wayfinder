@@ -1052,7 +1052,14 @@ class Simulation:
                 continue
             owner = self._reactive_owner.get(id(jammer))
             if owner is None:
+                # A bare jammer has no owner whose frames it could know as
+                # its own, so it hears an adversary's injections too.
                 jammer.hear(t_s, float(rssi))
+                continue
+            if sender == owner:
+                # Its own injection: like its wiretaps, an adversary's jammer
+                # skips what it sent itself rather than denying (and paying
+                # for) it.
                 continue
             jammer.hear(
                 t_s,
