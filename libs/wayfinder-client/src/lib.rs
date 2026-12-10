@@ -153,6 +153,44 @@ enum Conn {
     Serial(Box<Framed<SerialStream, LengthDelimitedCodec>>),
 }
 
+/// Ending a TLS session is the client's to announce. `tokio-rustls` sends
+/// nothing when a stream is dropped, so without this every finished call — each
+/// `wayfinderctl` invocation, each dashboard reconnect — ended in a bare TCP
+/// close that the node had to read as a truncation.
+///
+/// `Drop` cannot `await`, so this queues the `close_notify` alert and writes it
+/// with a non-blocking `try_write`. Best effort by design: a full socket buffer
+/// or a dead peer just means the alert is not delivered, which is exactly the
+/// situation that existed before. The serial transport has no session to close.
+impl Drop for Conn {
+    fn drop(&mut self) {
+        let Conn::Tls(framed) = self else { return };
+        let (tcp, session) = framed.get_mut().get_mut();
+        session.send_close_notify();
+        while session.wants_write() {
+            let mut sink = TryWriter(tcp);
+            if session.write_tls(&mut sink).is_err() {
+                break;
+            }
+        }
+    }
+}
+
+/// Adapts a tokio socket's non-blocking `try_write` to [`std::io::Write`], so a
+/// synchronous `rustls` call can flush into it from `Drop`. A would-block
+/// surfaces as an error, which ends the flush.
+struct TryWriter<'a>(&'a mut TcpStream);
+
+impl std::io::Write for TryWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.try_write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 impl Conn {
     /// Send one already-encoded request frame over whichever transport backs
     /// this connection.
