@@ -32,6 +32,30 @@ use crate::node::Node;
 /// So this is a readability bound on the dump, not a protection.
 pub const DUMP_LOG_RECORDS: u32 = 64;
 
+/// The phrase a board's report of a fault in its previous boot carries.
+///
+/// `wayfinder_nrf::fault` logs a retained HardFault record (with its CFSR,
+/// HFSR, MMFAR and BFAR) or panic message once, at `error!`, on the boot after
+/// it. The message, not the target, is matched: it is the stable half, and the
+/// one an operator greps a dump for. It is matched anywhere in the record
+/// rather than as a prefix, because where the structured fields land relative
+/// to the message is the formatter's choice, not this harness's.
+pub const FAULT_REPORT_PHRASE: &str = "previous boot ended in a";
+
+/// The records in which a board reports that its previous boot ended in a
+/// HardFault or a panic, oldest first.
+///
+/// A reset is detectable from uptime alone; *why* the board reset is only in
+/// these records, and only until the ring wraps past them. So a test that sees
+/// a reset reads the ring straight away and quotes these, rather than leaving
+/// the operator to find one line in a 64-record tail.
+pub fn fault_reports(records: &[LogRecord]) -> Vec<&LogRecord> {
+    records
+        .iter()
+        .filter(|r| r.message.contains(FAULT_REPORT_PHRASE))
+        .collect()
+}
+
 /// How long any one collection step may take before it is recorded as a
 /// non-answer.
 ///

@@ -13,9 +13,14 @@
 
 use std::time::Duration;
 
+use wayfinder_hil::Board;
+use wayfinder_hil::BoardKind;
 use wayfinder_hil::Diagnostics;
 use wayfinder_hil::Node;
 use wayfinder_hil::Rig;
+use wayfinder_hil::diagnostics::DUMP_LOG_RECORDS;
+use wayfinder_hil::diagnostics::fault_reports;
+use wayfinder_protos::wayfinder::v1alpha::LogRecord;
 
 /// How many attach/detach cycles the fault test performs.
 const MGMT_ATTACH_CYCLES: usize = 20;
@@ -93,34 +98,66 @@ async fn a_full_log_ring_does_not_reset_the_board() -> anyhow::Result<()> {
     .await
 }
 
-/// **Reproduction for the management-port HardFault** (design 21 §5's test 7).
+/// **Reproduction for the management-port HardFault** (design 21 §5's test 7,
+/// issue #106).
 ///
 /// A management client attaching HardFaults the board — not a panic, a
 /// HardFault, with stack overflow ruled out by measurement.
+///
+/// Runs on **every nRF52840 the inventory names**, DK or dongle, rather than on
+/// the role `alpha`: both run the same USB stack, and the rack's only nRF52840
+/// is a dongle, so a role-shaped test skipped on exactly the rig meant to
+/// answer #106. No nRF52840 at all is a stated skip.
 ///
 /// The detector is **uptime going backwards**, not a failed request. A board
 /// that faults resets and re-enumerates well inside `ATTACH_TIMEOUT`, so the
 /// next cycle attaches and answers perfectly well: without this check the test
 /// passes whether or not the board faulted, unless it stays dead for twenty
-/// continuous seconds.
+/// continuous seconds. The attach after the last cycle is checked too, since
+/// the detach is where the fault was seen and the last one has no next cycle.
 ///
 /// The firmware writes a retained fault record and logs it at the *next* boot
-/// (`wayfinder_nrf::fault: previous boot ended in a hardfault … cfsr=…`), so
-/// the CFSR is reachable — but only through the log ring after the reset, which
-/// is why this test reports the log tail on failure rather than claiming the
-/// dump is itself a CFSR. Design 21 §4.5's "reset and re-read the fault record"
-/// step is not implemented; see §12.
+/// (`wayfinder_nrf::fault: previous boot ended in a hardfault … cfsr=…`), so on
+/// a reset the test reads the log ring at once, before it can wrap, and quotes
+/// that record — CFSR, HFSR, MMFAR, BFAR — at the head of the failure. Design
+/// 21 §4.5's "reset and re-read the fault record" step over a probe is still
+/// not implemented; see §12.
 #[tokio::test]
-#[ignore = "needs hardware: a board playing the role \"alpha\""]
+#[ignore = "needs hardware: an nRF52840 DK or dongle"]
 async fn repeated_management_attach_does_not_fault_the_board() -> anyhow::Result<()> {
     let rig = Rig::load()?;
-    let Some(board) = rig.board("alpha") else {
-        return Ok(());
-    };
+    for board in rig.boards_of_kind(&[BoardKind::Nrf52840Dk, BoardKind::Nrf52840Dongle]) {
+        attach_soak(&board)
+            .await
+            .map_err(|e| e.context(format!("board {:?}", board.role())))?;
+    }
+    Ok(())
+}
 
-    let mut previous_uptime_ms = 0;
-    for cycle in 0..MGMT_ATTACH_CYCLES {
-        let mut node = Node::attach(&board)
+/// [`MGMT_ATTACH_CYCLES`] attach/detach cycles against one board, failing on
+/// the first sign it reset.
+async fn attach_soak(board: &Board) -> anyhow::Result<()> {
+    // A fault report already in the ring is from a boot before this test, so
+    // it is not this test's to fail on. But it is the evidence #106 asks for,
+    // so it is printed rather than dropped.
+    let mut node = Node::attach(board).await?;
+    let earlier = node.logs(0, DUMP_LOG_RECORDS).await?;
+    for r in fault_reports(&earlier.records) {
+        eprintln!(
+            "WARNING: {:?} reported a fault from a boot before this test: [{}ms] {}",
+            board.role(),
+            r.uptime_ms,
+            r.message,
+        );
+    }
+    let mut previous_uptime_ms = node.alarms().await?.now_ms;
+    drop(node);
+    tokio::time::sleep(DETACH_PAUSE).await;
+
+    // One more attach than there are cycles: the last one checks the final
+    // detach and reports on the board.
+    for cycle in 0..=MGMT_ATTACH_CYCLES {
+        let mut node = Node::attach(board)
             .await
             .map_err(|e| e.context(format!("attach cycle {cycle} of {MGMT_ATTACH_CYCLES}")))?;
         node.node_info()
@@ -129,23 +166,50 @@ async fn repeated_management_attach_does_not_fault_the_board() -> anyhow::Result
 
         let uptime_ms = node.alarms().await?.now_ms;
         if uptime_ms < previous_uptime_ms {
+            // The ring first, on its own: the fault record is logged once at
+            // boot, and every request from here on adds records that push it
+            // closer to rotating out.
+            let reports = match node.logs(0, DUMP_LOG_RECORDS).await {
+                Ok(logs) => quote(&fault_reports(&logs.records)),
+                Err(e) => format!("  (could not read the log ring: {e:#})"),
+            };
             let dump = Diagnostics::collect(&mut node).await;
             anyhow::bail!(
-                "the board reset between cycle {} and {cycle}: uptime went {previous_uptime_ms}ms \
-                 -> {uptime_ms}ms. Look for `previous boot ended in a hardfault` with a CFSR in \
-                 the log tail below.\n{dump}",
-                cycle.saturating_sub(1),
+                "the board reset within {detaches} attach/detach cycles: uptime went \
+                 {previous_uptime_ms}ms -> {uptime_ms}ms.\nIts report of why:\n{reports}\n{dump}",
+                detaches = cycle + 1,
             );
         }
         previous_uptime_ms = uptime_ms;
 
+        if cycle == MGMT_ATTACH_CYCLES {
+            node.report().await;
+            break;
+        }
+
         // The detach is the interesting half: `serve_forever` tears the
         // connection down and re-arms, and that is where the fault was seen.
         drop(node);
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(DETACH_PAUSE).await;
     }
-
-    // Whatever the board says about itself after the soak.
-    Node::attach(&board).await?.report().await;
     Ok(())
+}
+
+/// How long the soak leaves a board detached between cycles.
+const DETACH_PAUSE: Duration = Duration::from_millis(200);
+
+/// Fault reports as indented lines, or a line saying the ring had none — which
+/// is itself a finding: a reset with no record is a watchdog, a brown-out or a
+/// ring that wrapped, not a HardFault the handler caught.
+fn quote(reports: &[&LogRecord]) -> String {
+    if reports.is_empty() {
+        return "  (no fault record in the log ring: not a HardFault or panic the board \
+                caught, or the ring has already wrapped past it)"
+            .to_string();
+    }
+    reports
+        .iter()
+        .map(|r| format!("  [{}ms] {}", r.uptime_ms, r.message))
+        .collect::<Vec<_>>()
+        .join("\n")
 }

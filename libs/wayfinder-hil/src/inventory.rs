@@ -64,6 +64,18 @@ pub enum BoardKind {
 }
 
 impl BoardKind {
+    /// The name `hil.toml` spells this kind with (its `kind = "…"` value).
+    ///
+    /// For skip lines, so what an operator reads can be pasted back into the
+    /// file. Matched exhaustively, like [`chip`](Self::chip).
+    pub fn name(self) -> &'static str {
+        match self {
+            BoardKind::Nrf52840Dk => "nrf52840-dk",
+            BoardKind::Nrf52840Dongle => "nrf52840-dongle",
+            BoardKind::Stm32wl55Nucleo => "stm32wl55-nucleo",
+        }
+    }
+
     /// Whether a part of this kind is reached through a debug probe.
     ///
     /// Governs both halves of what a harness can do with it: only a probed
@@ -268,6 +280,52 @@ impl std::fmt::Display for Missing {
     }
 }
 
+/// Why the inventory has no board of any of the kinds a test can run on.
+///
+/// The kind-shaped twin of [`Missing`], for a test that needs a part rather
+/// than a particular board: the management-attach fault (#106) reproduces on
+/// any nRF52840, and the rack's only one is a dongle, not the bench's `alpha`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingKind {
+    /// The kinds that were asked for, any one of which would do.
+    pub kinds: Vec<BoardKind>,
+    /// The boards the inventory does name, with their kinds, for the skip
+    /// message.
+    pub known: Vec<(String, BoardKind)>,
+    /// The file consulted, or `None` if there was no inventory at all.
+    pub source: Option<PathBuf>,
+}
+
+impl std::fmt::Display for MissingKind {
+    /// The skip line a test prints: the kinds it could have run on, what was
+    /// consulted, and what is attached, each kind spelled as `hil.toml`
+    /// spells it.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kinds: Vec<&str> = self.kinds.iter().map(|k| k.name()).collect();
+        let kinds = kinds.join(" or ");
+        match &self.source {
+            None => write!(
+                f,
+                "no HIL inventory (set {} or create {}), so there is no board of kind {kinds}",
+                INVENTORY_PATH_ENV, DEFAULT_INVENTORY_PATH,
+            ),
+            Some(path) => {
+                write!(f, "{} names no board of kind {kinds}", path.display())?;
+                if self.known.is_empty() {
+                    write!(f, " (it names no boards at all)")
+                } else {
+                    let known: Vec<String> = self
+                        .known
+                        .iter()
+                        .map(|(role, kind)| format!("{role} ({})", kind.name()))
+                        .collect();
+                    write!(f, " (it names: {})", known.join(", "))
+                }
+            }
+        }
+    }
+}
+
 /// The `hil.toml` schema: a list of `[[board]]` tables.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -447,6 +505,32 @@ impl Inventory {
                 known: self.boards.iter().map(|b| b.role.clone()).collect(),
                 source: self.source.clone(),
             })
+    }
+
+    /// Every board of any of `kinds`, in file order, or why there is none.
+    ///
+    /// For a test that holds of a *part* rather than of a role: it runs on
+    /// each board it can, so the rack and a bench both exercise it, where a
+    /// fixed role would skip on whichever of the two names its board
+    /// differently.
+    pub fn boards_of_kind(&self, kinds: &[BoardKind]) -> Result<Vec<&BoardSpec>, MissingKind> {
+        let found: Vec<&BoardSpec> = self
+            .boards
+            .iter()
+            .filter(|b| kinds.contains(&b.kind))
+            .collect();
+        if found.is_empty() {
+            return Err(MissingKind {
+                kinds: kinds.to_vec(),
+                known: self
+                    .boards
+                    .iter()
+                    .map(|b| (b.role.clone(), b.kind))
+                    .collect(),
+                source: self.source.clone(),
+            });
+        }
+        Ok(found)
     }
 
     /// Every board the inventory names, in file order.

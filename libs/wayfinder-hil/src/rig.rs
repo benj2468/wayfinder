@@ -14,6 +14,7 @@
 //! [`Rig::load`] as an error before any role is asked for.
 
 use crate::board::Board;
+use crate::inventory::BoardKind;
 use crate::inventory::Inventory;
 use crate::inventory::InventoryError;
 use crate::inventory::Missing;
@@ -72,6 +73,21 @@ impl Rig {
             .board(role)
             .map(|spec| Board::new(spec.clone()))
             .map_err(|missing| missing.clone())
+    }
+
+    /// Every board of any of `kinds`, or none — having printed why.
+    ///
+    /// The kind-shaped [`board`](Self::board): an empty answer has already
+    /// printed its `SKIP:` line, so the caller's loop over it running zero
+    /// times is a stated skip, never a silent pass.
+    pub fn boards_of_kind(&self, kinds: &[BoardKind]) -> Vec<Board> {
+        match self.inventory.boards_of_kind(kinds) {
+            Ok(specs) => specs.into_iter().cloned().map(Board::new).collect(),
+            Err(missing) => {
+                eprintln!("SKIP: {missing}");
+                Vec::new()
+            }
+        }
     }
 
     /// The radio module playing `role`, or `None` — having printed why, as
