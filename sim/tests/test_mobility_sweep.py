@@ -1,0 +1,219 @@
+"""Pins what `sim/scenarios/mobility_sweep.py` claims: on a field whose radios
+move, how often the route a router holds would actually carry a packet, how
+often it is stale, and how often there is none, against how fast the radios
+move and how fast the field advertises.
+
+The sweep over forty fields is the script's job. These tests pin what a
+published number rests on: how one pair's route is judged against the
+geometry (`classify_pair`), that pairs the geometry has cut apart are counted
+apart rather than charged to the router, that the speed sweep moves only the
+speed (`draw_at_speed`, `static_twin`), and that a field nothing moves on
+holds working routes once converged.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("simpy")
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scenarios"))
+
+from mobility_sweep import (
+    PAIR_STATES,
+    SPEEDS_M_S,
+    Mobile,
+    classify_pair,
+    draw_at_speed,
+    run_field,
+    showcase,
+    static_twin,
+    summarise,
+    tally,
+)
+from wayfinder_sim.channel import FreeSpacePathLoss
+from wayfinder_sim.mobility import Static, Vec3, Waypoints
+from wayfinder_sim.randomise import FieldDraw
+from wayfinder_sim.showcase import showcase_dict
+
+
+def _linked_by(edges: set[frozenset[str]]):
+    return lambda a, b: frozenset((a, b)) in edges
+
+
+def _edges(*pairs: str) -> set[frozenset[str]]:
+    return {frozenset(p) for p in pairs}
+
+
+# A line a - b - c: a reaches c only through b.
+LINE = _edges("ab", "bc")
+
+
+def test_a_route_walked_over_live_links_to_its_destination_works():
+    hops = {"a": {"c": "b"}, "b": {"c": "c"}}
+    assert classify_pair(hops, _linked_by(LINE), "a", "c") == "working"
+
+
+def test_a_source_with_no_next_hop_has_no_route():
+    assert classify_pair({"a": {}}, _linked_by(LINE), "a", "c") == "no_route"
+
+
+def test_a_route_over_a_link_that_is_gone_is_a_dead_link():
+    # a still forwards to c directly, as it did when c was beside it.
+    hops = {"a": {"c": "c"}}
+    assert classify_pair(hops, _linked_by(LINE), "a", "c") == "dead_link"
+
+
+def test_a_relay_with_no_route_onward_is_a_dead_end():
+    hops = {"a": {"c": "b"}, "b": {}}
+    assert classify_pair(hops, _linked_by(LINE), "a", "c") == "dead_end"
+
+
+def test_relays_forwarding_back_and_forth_are_a_loop():
+    hops = {"a": {"c": "b"}, "b": {"c": "a"}}
+    assert classify_pair(hops, _linked_by(LINE), "a", "c") == "loop"
+
+
+def test_the_first_fault_on_the_walk_is_the_one_reported():
+    # a's first hop is dead, and so is everything after it: the dead link is
+    # what a packet hits first.
+    hops = {"a": {"c": "x"}, "x": {}}
+    assert classify_pair(hops, _linked_by(LINE), "a", "c") == "dead_link"
+
+
+def test_tally_leaves_pairs_the_geometry_has_cut_apart_out_of_the_states():
+    # d hears nobody: every pair involving it is unreachable, whatever the
+    # routers believe, and is counted as such rather than as a router fault.
+    names = ("a", "b", "c", "d")
+    hops = {
+        "a": {"b": "b", "c": "b", "d": "d"},
+        "b": {"a": "a", "c": "c"},
+        "c": {"a": "b", "b": "b"},
+        "d": {},
+    }
+    counts = tally(names, hops, _linked_by(LINE))
+    assert counts["unreachable"] == 6
+    assert counts["working"] == 6
+    assert sum(counts[s] for s in PAIR_STATES) == 6
+    assert set(counts) == {*PAIR_STATES, "unreachable"}
+
+
+def test_every_speed_draws_the_same_field_and_routes():
+    slow, fast = (draw_at_speed(3, s) for s in (2.0, 20.0))
+    assert slow.names == fast.names
+    assert slow.radio == fast.radio
+    moving = [
+        (a, b)
+        for a, b in zip(slow.mobilities, fast.mobilities)
+        if isinstance(a, Waypoints)
+    ]
+    assert moving, "the sweep's fields must have movers"
+    for a, b in moving:
+        assert a.points == b.points
+        assert (a.speed_m_s, b.speed_m_s) == (2.0, 20.0)
+
+
+def test_the_static_twin_freezes_every_radio_where_it_started():
+    draw = draw_at_speed(3, 10.0)
+    twin = static_twin(draw)
+    assert twin.names == draw.names and twin.radio == draw.radio
+    assert all(isinstance(m, Static) for m in twin.mobilities)
+    assert [m.position(0.0) for m in twin.mobilities] == [
+        m.position(0.0) for m in draw.mobilities
+    ]
+
+
+def test_speed_zero_is_the_static_twin():
+    assert SPEEDS_M_S[0] == 0.0
+    draw = draw_at_speed(3, 0.0)
+    assert all(isinstance(m, Static) for m in draw.mobilities)
+    assert draw == static_twin(draw_at_speed(3, 10.0))
+
+
+def _half_delivery_range_m(radio: FreeSpacePathLoss) -> float:
+    midpoint = (radio.rssi_floor_dbm + radio.rssi_ceiling_dbm) / 2
+    budget_db = radio.tx_power_dbm + radio.rx_gain_dbi - midpoint
+    return 10 ** ((budget_db - radio.path_loss_db(1.0)) / 20)
+
+
+def _line_field(mover: Waypoints | None = None) -> FieldDraw:
+    radio = FreeSpacePathLoss(tx_power_dbm=14.0, noise_sigma_db=0.5)
+    reach = _half_delivery_range_m(radio)
+    spacing = 0.6 * reach
+    mobilities = [Static(Vec3(i * spacing, 0.0, 2.0)) for i in range(3)]
+    if mover is not None:
+        mobilities[2] = mover
+    return FieldDraw(
+        seed=0,
+        side_m=3 * spacing,
+        names=("n0", "n1", "n2"),
+        mobilities=tuple(mobilities),
+        radio=radio,
+    )
+
+
+def test_a_converged_static_line_holds_only_working_routes():
+    run = run_field(_line_field(), (200, 2000), speed_m_s=0.0, end_s=30.0)
+    assert run.unreachable == 0
+    assert run.states["working"] == run.reachable
+    assert run.working_share == 1.0
+
+
+def test_a_radio_driven_out_of_reach_is_counted_unreachable_not_broken():
+    radio = _line_field().radio
+    reach = _half_delivery_range_m(radio)
+    far = Vec3(20 * reach, 0.0, 2.0)
+    start = _line_field().mobilities[2].position(0.0)
+    # Leaves at once, fast, and is out of everyone's reach well before the
+    # measured window opens.
+    mover = Waypoints((start, far), speed_m_s=reach, loop="once")
+    run = run_field(_line_field(mover), (200, 2000), speed_m_s=reach, end_s=30.0)
+    assert run.unreachable > 0
+    # Of the pairs still in reach (n0 and n1, both ways), every one works.
+    assert run.states["working"] == run.reachable
+
+
+def _mobile(speed: float, working: int, dead: int, seed: int = 0) -> Mobile:
+    states = dict.fromkeys(PAIR_STATES, 0)
+    states["working"] = working
+    states["dead_link"] = dead
+    return Mobile(
+        seed=seed,
+        nodes=6,
+        speed_m_s=speed,
+        trickle_ms=(200, 2000),
+        states=states,
+        unreachable=0,
+        frames_per_radio_s=1.0,
+    )
+
+
+def test_summarise_gives_a_median_share_per_schedule_and_speed():
+    runs = [
+        _mobile(0.0, 10, 0, seed=0),
+        _mobile(0.0, 8, 2, seed=1),
+        _mobile(10.0, 5, 5, seed=0),
+        _mobile(10.0, 7, 3, seed=1),
+        _mobile(10.0, 9, 1, seed=2),
+    ]
+    rows = {(r.trickle_ms, r.speed_m_s): r for r in summarise(runs)}
+    assert rows[((200, 2000), 0.0)].median_working_share == pytest.approx(0.9)
+    assert rows[((200, 2000), 10.0)].median_working_share == pytest.approx(0.7)
+    assert rows[((200, 2000), 10.0)].runs == 3
+    # Pooled over every run's pair-samples, so a field's weight is its size.
+    assert rows[((200, 2000), 10.0)].shares["dead_link"] == pytest.approx(9 / 30)
+
+
+def test_showcase_names_the_sweep_and_charts_every_schedule():
+    runs = [
+        _mobile(s, 10 - int(s / 5), int(s / 5), seed=i)
+        for i in range(3)
+        for s in SPEEDS_M_S
+    ]
+    data = showcase_dict(showcase(runs, seeds=3))
+    assert data["slug"] == "mobility-sweep"
+    assert data["charts"][0]["series"]
+    assert len(data["table"]) == 1 + len(summarise(runs))
