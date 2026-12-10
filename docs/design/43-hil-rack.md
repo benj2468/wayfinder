@@ -261,11 +261,15 @@ aarch64 runner, pushed to R2, and substituted by the Pi:
   parameterised derivations — `firmware-wl55-echo { frequencyHz = …; }` — with
   the frequency coming from the workflow, not from parsing `hil.toml` in Nix.
 
-The harness then reads images from `WAYFINDER_HIL_FIRMWARE` (a directory of
-ELFs named by board kind) and refuses to build when it is set. On a desk, with
-it unset, `build_example` keeps working exactly as today.
+The harness then reads images from `WAYFINDER_HIL_FIRMWARE` and refuses to
+build when it is set. On a desk, with it unset, `build_example` keeps working
+exactly as today.
 
-The directory's layout is `<board crate>/<example>` for the ELF, beside
+The directory is keyed by board crate and example, not by board kind: the one
+image a test asks for today is an example (the WL55's echo firmware), which a
+board kind alone cannot name, and the crate directory and example name are
+exactly what `build_example` already takes. So the layout is
+`<board crate>/<example>` for the ELF (`wayfinder-wl55jc/hil_reyax_echo`), beside
 `<board crate>/<example>.env`: the build inputs it was built with, one
 `KEY=VALUE` per line (`WAYFINDER_LORA_FREQUENCY_HZ=868100000`). The harness
 refuses an image whose recorded inputs differ from what the test asks for, or
