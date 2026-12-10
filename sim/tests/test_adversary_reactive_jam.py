@@ -119,6 +119,26 @@ def test_a_reactive_adversary_off_the_channel_never_keys_up():
     assert flow.delivery_ratio() == 1.0
 
 
+def test_a_reactive_adversary_does_not_key_up_on_its_own_frames():
+    def run(injections: int) -> float:
+        nodes = [
+            Node("a", mobility=Static(Vec3(0.0, 0.0, 0.0)), trickle=TRICKLE),
+            Node("b", mobility=Static(Vec3(200.0, 0.0, 0.0)), trickle=TRICKLE),
+        ]
+        links = shared_lan(["a", "b"], RADIO, medium=SLOW, band=CHANNEL)
+        sim = Simulation(nodes, links, seed=0)
+        eve = Adversary("eve", PAST_B)
+        _jam(sim, eve, band=CHANNEL, reactive=REACTION, start_s=6.0, duration_s=4.0)
+        for k in range(injections):
+            sim.inject(eve, bytes(40), at_s=6.5 + 0.5 * k, link=links[0].name)
+        sim.run(until_s=12.0)
+        return sim.adversary_stats(eve).jam_s
+
+    # Its own injections are not frames it is listening for: like its
+    # wiretaps, its reactive jammer skips them, so they cost it nothing.
+    assert run(5) == pytest.approx(run(0))
+
+
 def test_it_fires_no_burst_its_budget_cannot_pay_for_whole():
     sim, flow = _pair()
     tx_mw = 100.0
