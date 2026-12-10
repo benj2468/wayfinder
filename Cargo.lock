@@ -5633,6 +5633,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
  "url",
  "wayfinder",
  "wayfinder-alarm",

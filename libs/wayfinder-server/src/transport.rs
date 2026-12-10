@@ -2978,6 +2978,117 @@ mod tests {
         assert!(matches!(resp.response, Some(Response::NodeInfo(_))));
     }
 
+    /// A `tracing` writer that appends to a shared buffer, so a test can read
+    /// back what a spawned connection task logged.
+    #[derive(Clone, Default)]
+    struct LogCapture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogCapture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCapture {
+        type Writer = LogCapture;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    impl LogCapture {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+        }
+    }
+
+    /// **A client that finishes its request and drops the socket without a TLS
+    /// `close_notify` is a normal close, not a `WARN`.**
+    ///
+    /// Anyone who can open a TCP connection to the listener can end a session
+    /// this way, so a `warn!` here is reachable by arbitrary remote input and
+    /// floods the `GetLogs` ring (issue #271). The length-delimited framing, not
+    /// `close_notify`, is what catches a truncated frame.
+    #[tokio::test]
+    async fn a_client_dropping_without_close_notify_is_not_a_warning() {
+        use tokio_rustls::TlsConnector;
+
+        let capture = LogCapture::default();
+        let _guard = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_writer(capture.clone())
+                .with_ansi(false)
+                .with_max_level(tracing::Level::DEBUG)
+                .finish(),
+        );
+
+        let server_seed = [7u8; 32];
+        let server_key = Keypair::from_seed(&server_seed).ed_pubkey();
+        let (snapshot_tx, snapshot_rx) = mpsc::channel::<oneshot::Sender<AuthSnapshot>>(4);
+        spawn_snapshots(
+            snapshot_rx,
+            Some(server_key),
+            None,
+            Vec::new(),
+            Mac([2, 0, 0, 0, 0, 1]),
+        );
+        let (query_tx, query_rx) = mpsc::channel(16);
+        spawn_echo(query_rx);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(serve_tls_server(
+            listener,
+            server_seed,
+            snapshot_tx,
+            query_tx,
+        ));
+
+        let connector = TlsConnector::from(crate::tls::test_support::test_client_config(
+            &server_seed,
+            &server_key,
+        ));
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        let server_name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+        let tls = connector.connect(server_name, tcp).await.unwrap();
+        let mut client = LengthDelimitedCodec::builder().new_framed(tls);
+        client
+            .send(encode_request(Request::Authenticate(AuthenticateRequest {
+                cert: Vec::new(),
+            })))
+            .await
+            .unwrap();
+        client.next().await.unwrap().unwrap();
+        client
+            .send(encode_request(Request::GetNodeInfo(GetNodeInfoRequest {})))
+            .await
+            .unwrap();
+        client.next().await.unwrap().unwrap();
+        // The routine end of a CLI call: no `shutdown()`, just gone.
+        drop(client);
+
+        // Wait for the connection task to say how it ended, whichever way.
+        for _ in 0..200 {
+            let text = capture.text();
+            if text.contains("connection error") || text.contains("connection closed") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let text = capture.text();
+        assert!(
+            !text.contains("WARN"),
+            "a close without close_notify must not warn; log was:\n{text}"
+        );
+        assert!(
+            text.contains("management TLS connection closed"),
+            "the close is still recorded, at debug; log was:\n{text}"
+        );
+    }
+
     /// The self-key window closes on the *next connection* after a seed
     /// rotation, not only after a restart: `own_key` is read fresh from the
     /// router-loop snapshot per connection (see [`AuthSnapshot::own_key`]),
