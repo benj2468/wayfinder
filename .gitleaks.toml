@@ -25,3 +25,12 @@ integer for a credential.
 """
 regexTarget = "secret"
 regexes = ['''^keepalive_ms=\d+$''']
+
+[[allowlists]]
+description = """
+RFC 8032 §7.1's first Ed25519 test vector's *public* key, used as a pinned
+`node_key` in test fixtures (the HIL inventory's `[[host]]` tests). A published
+standard's test vector, not a credential; `generic-api-key` matches it by shape.
+"""
+regexTarget = "match"
+regexes = ['''d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a''']
