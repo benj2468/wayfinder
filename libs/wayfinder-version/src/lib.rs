@@ -179,6 +179,58 @@ mod tests {
         assert_eq!(r.commit, resolve::UNKNOWN);
     }
 
+    #[cfg(feature = "std")]
+    #[test]
+    fn a_stamped_slot_yields_version_then_commit() {
+        let payload = slot::encode("v1.2.3-4-gabc1234", "abc1234").unwrap();
+
+        let (version, commit) = slot::parse(&payload);
+
+        assert_eq!(version, Some("v1.2.3-4-gabc1234"));
+        assert_eq!(commit, Some("abc1234"));
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn an_unstamped_slot_yields_nothing() {
+        // What the compiler emits: all zeros after the magic.
+        assert_eq!(slot::parse(&[0u8; slot::CAPACITY]), (None, None));
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn a_stamped_slot_without_a_commit_still_carries_the_version() {
+        let payload = slot::encode("v1", "").unwrap();
+
+        assert_eq!(slot::parse(&payload), (Some("v1"), None));
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn an_identity_too_long_for_the_slot_is_refused_not_truncated() {
+        let long = "x".repeat(slot::CAPACITY);
+
+        assert!(slot::encode(&long, "abc1234").is_none());
+        assert!(slot::encode("v1", &long).is_none());
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn a_slot_that_is_not_utf8_is_ignored() {
+        let mut payload = [0u8; slot::CAPACITY];
+        payload[0] = 0xff;
+        payload[1] = 0xfe;
+
+        assert_eq!(slot::parse(&payload), (None, None));
+    }
+
+    /// The slot in this very test binary is unpatched, so it must read as empty.
+    #[cfg(feature = "std")]
+    #[test]
+    fn this_binarys_own_slot_is_empty_until_a_packager_stamps_it() {
+        assert_eq!(slot::read_own(), (None, None));
+    }
+
     /// Run without the variables set, which is how every test runs.
     #[test]
     fn build_without_a_runtime_identity_is_the_compiled_one() {
