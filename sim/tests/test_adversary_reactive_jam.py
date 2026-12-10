@@ -133,13 +133,29 @@ def test_it_fires_no_burst_its_budget_cannot_pay_for_whole():
     assert flow.delivery_ratio(9.0, 13.0) == 1.0
 
 
+def test_a_later_continuous_window_is_not_charged_before_it_opens():
+    sim, _ = _pair()
+    tx_mw = 100.0
+    burst_mj = REACTION.hold_s * tx_mw
+    eve = Adversary("eve", PAST_B, tx_mw=tx_mw, energy_budget_mj=3.9 * burst_mj + 50.0)
+    _jam(sim, eve, band=CHANNEL, reactive=REACTION, start_s=6.0, duration_s=2.0)
+    # Booked for a full second, it can pay for only half of one by then.
+    _jam(sim, eve, band=CHANNEL, start_s=11.0, duration_s=1.0)
+    sim.run(until_s=14.0)
+
+    left_mj = 3.9 * burst_mj + 50.0 - 3 * burst_mj
+    assert sim.adversary_stats(eve).jam_s == pytest.approx(
+        3 * REACTION.hold_s + left_mj / tx_mw
+    )
+
+
 def test_its_antenna_gain_helps_it_hear():
     def run(gain_db: float) -> float:
         sim, _ = _pair()
         eve = Adversary("eve", PAST_B, antenna_gain_db=gain_db)
-        # `a`'s frames reach PAST_B at about -70 dBm: too weak for this
-        # sensitivity without the 10 dB of antenna gain.
-        deaf = Reaction(reaction_s=0.001, hold_s=0.005, sense_dbm=-65.0)
+        # `b`'s frames reach PAST_B at about -64 dBm and `a`'s at -70 dBm:
+        # too weak for this sensitivity without the 10 dB of antenna gain.
+        deaf = Reaction(reaction_s=0.001, hold_s=0.005, sense_dbm=-60.0)
         _jam(sim, eve, band=CHANNEL, reactive=deaf)
         sim.run(until_s=14.0)
         return sim.adversary_stats(eve).jam_s

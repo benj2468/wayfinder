@@ -29,7 +29,14 @@ from . import NoLinkError
 from .adversary import Adversary, CapturedFrame, Wiretap
 from .channel import Channel, ChannelSample, PerfectWire, with_gain
 from .insider import Insider
-from .interference import DEFAULT_CAPTURE_DB, Jammer, ReactiveJammer, sum_dbm
+from .interference import (
+    DEFAULT_CAPTURE_DB,
+    Band,
+    Jammer,
+    Reaction,
+    ReactiveJammer,
+    sum_dbm,
+)
 from .link import Link
 from .medium import EnergyModel, RadioStats, off_time_s
 from .mobility import Mobility, Static, Vec3
@@ -312,6 +319,10 @@ class Simulation:
         # Each reactive jammer's own draws for what it hears, so adding one
         # never shifts the channel's stream: keyed by `id(jammer)`.
         self._reactive: dict[int, tuple[ReactiveJammer, Random]] = {}
+        # The adversary behind each reactive jammer `jam` fielded, keyed by
+        # `id(jammer)`: it hears with that adversary's antenna and fires
+        # only the bursts that adversary's budget pays for.
+        self._reactive_owner: dict[int, Adversary] = {}
         # Each adversary's jamming windows, `[start_s, end_s, jammer]`, the end
         # cut short when its budget runs out.
         self._jams: dict[str, list[list]] = {}
@@ -881,6 +892,8 @@ class Simulation:
         duration_s: float | None = None,
         links: Sequence[str] | None = None,
         freq_hz: float = 2.4e9,
+        band: Band | None = None,
+        reactive: Reaction | None = None,
     ) -> None:
         """Have `adversary` radiate noise at `power_dbm` (plus its
         `antenna_gain_db`) from `start_s` for `duration_s` (`None`: for the
@@ -888,11 +901,21 @@ class Simulation:
 
         This is `add_jammer` with an owner. The noise leaves from the
         adversary's position and spreads as a `Jammer`'s does, by free-space
-        loss at `freq_hz`. Its time on is priced at `tx_mw` against the same
-        `energy_budget_mj` its frames spend, and the jammer goes off the
-        moment that runs out. `adversary_stats(...).jam_s` is the time it has
-        spent jamming. It cannot hear through its own noise, so its wiretaps
-        on those links miss what overlaps it.
+        loss at `freq_hz`, and with a `band` (which must hold `freq_hz`) is
+        spread evenly over it, so a link takes in only the share inside its
+        own band (`interference.in_band_fraction`). Its time on is priced at
+        `tx_mw` against the same `energy_budget_mj` its frames spend, and the
+        jammer goes off the moment that runs out. `adversary_stats(...).jam_s`
+        is the time it has spent jamming. It cannot hear through its own
+        noise, so its wiretaps on those links miss what overlaps it.
+
+        With a `reactive` `Reaction` the window is when it listens, not when
+        it radiates: it fields a `ReactiveJammer`, keyed up by each frame it
+        hears on those links (through its `antenna_gain_db`, which counts
+        against `sense_dbm`), and only its bursts are time on the air, in
+        `jam_s` and against its budget. A burst its budget cannot pay for
+        whole is not fired, as a frame it cannot afford whole is not sent;
+        what is left still pays for frames.
 
         `jam()` keeps its jammer on continuously (an adversary's pulsed
         jamming is not modelled, though a bare `Jammer` can pulse), so an
@@ -915,36 +938,62 @@ class Simulation:
         for other_start, other_end, _ in windows:
             if start_s < other_end and other_start < end_s:
                 raise ValueError(f"adversary {adversary.name!r} already jams then")
-        jammer = Jammer(
-            adversary.name,
-            adversary.mobility,
-            power_dbm + adversary.antenna_gain_db,
-            freq_hz=freq_hz,
-            links=None if links is None else tuple(links),
-            active=None if start_s <= 0.0 and duration_s is None else (start_s, end_s),
-        )
+        active = None if start_s <= 0.0 and duration_s is None else (start_s, end_s)
+        jammer: Jammer | ReactiveJammer
+        if reactive is None:
+            jammer = Jammer(
+                adversary.name,
+                adversary.mobility,
+                power_dbm + adversary.antenna_gain_db,
+                freq_hz=freq_hz,
+                links=None if links is None else tuple(links),
+                active=active,
+                band=band,
+            )
+        else:
+            jammer = ReactiveJammer(
+                adversary.name,
+                adversary.mobility,
+                power_dbm + adversary.antenna_gain_db,
+                freq_hz=freq_hz,
+                links=None if links is None else tuple(links),
+                active=active,
+                sense_dbm=reactive.sense_dbm,
+                reaction_s=reactive.reaction_s,
+                hold_s=reactive.hold_s,
+                band=band,
+            )
         for name in jammer.links or ():
             self._link_named(name)
         self._claim_adversary(adversary)
         self.add_jammer(jammer)
         window = [start_s, end_s, jammer]
         self._jams.setdefault(adversary.name, []).append(window)
-        if adversary.energy_budget_mj is not None:
+        if isinstance(jammer, ReactiveJammer):
+            # Its bursts are paid for as they are fired, in `_react`.
+            self._reactive_owner[id(jammer)] = adversary
+        elif adversary.energy_budget_mj is not None:
             self.env.process(self._jam_budget_proc(adversary, window))
 
-    def _jam_s(self, adversary: Adversary) -> float:
-        """Time `adversary` has spent jamming so far."""
+    def _jam_s(self, adversary: Adversary, *, committed: bool = False) -> float:
+        """Time `adversary` has spent jamming so far. A reactive window counts
+        only its bursts, and with `committed` each burst already fired counts
+        whole, even the part still to come."""
         now_s = self.env.now / 1000.0
-        return sum(
-            max(0.0, min(now_s, end_s) - start_s)
-            for start_s, end_s, _ in self._jams.get(adversary.name, [])
-        )
+        total = 0.0
+        for start_s, end_s, jammer in self._jams.get(adversary.name, []):
+            if isinstance(jammer, ReactiveJammer):
+                total += jammer.on_time_s(0.0, math.inf if committed else now_s)
+            else:
+                total += max(0.0, min(now_s, end_s) - start_s)
+        return total
 
     def _adversary_spent_s(self, adversary: Adversary) -> float:
         """Time `adversary` has spent transmitting, frames and noise alike,
-        which is what its energy budget is spent on."""
+        which is what its energy budget is spent on. A reactive burst already
+        fired is spent whole, even the part still to come: it is committed."""
         return self._adversary_stats[adversary.name].tx_airtime_s + self._jam_s(
-            adversary
+            adversary, committed=True
         )
 
     def _jam_budget_proc(self, adversary: Adversary, window: list):
@@ -1001,7 +1050,17 @@ class Simulation:
                 # modelled on: its bursts could never deny a frame, so it does
                 # not hear there and radiates nothing.
                 continue
-            jammer.hear(t_s, float(rssi))
+            owner = self._reactive_owner.get(id(jammer))
+            if owner is None:
+                jammer.hear(t_s, float(rssi))
+                continue
+            jammer.hear(
+                t_s,
+                float(rssi) + owner.antenna_gain_db,
+                lambda burst_s, owner=owner: owner.can_afford(
+                    self._adversary_spent_s(owner) + burst_s
+                ),
+            )
 
     def interference_dbm(self, node: str) -> float | None:
         """Total in-band power of the jammers active right now at `node`'s
