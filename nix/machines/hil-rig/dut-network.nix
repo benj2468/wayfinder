@@ -1,30 +1,20 @@
-# The rig's private Ethernet segment for Linux devices under test — today the
-# NanoPi (design 43 §4.6), through a USB-Ethernet adapter on the Pi and,
-# later, a switch.
-#
-# A segment of its own rather than the home LAN because a device under test
-# runs branch builds (design 43 §6.2). The Pi is the segment's only router,
-# and it does not route: IP forwarding is off and nothing is NATed, so a DUT
-# can reach the Pi's DHCP and NTP and nothing else — not the LAN, not the
-# internet. The harness reaches *it*, outbound from the Pi, over SSH (deploy)
-# and the management API (tests).
-#
-# Time comes from the Pi rather than a pool: the DUT needs an NTP-disciplined
-# clock for the `adjtimex` path design 43 §4.6 wants exercised, and serving it
-# here is what lets that work without the segment touching the internet.
+# A private Ethernet segment for Linux DUTs (design 43 §4.6). The Pi serves
+# DHCP and NTP on it and does not route, so a DUT reaches nothing else.
 { ... }:
 let
-  # The USB-Ethernet adapter (an RTL8156), pinned by MAC so the segment keeps
-  # its name whichever USB port the adapter is in. A replacement adapter
-  # needs its MAC here.
-  adapterMac = "8c:ae:4c:b9:0e:57";
+  # The USB-Ethernet adapter (RTL8156). The Pi's own NIC is `smsc95xx`.
+  adapterDriver = "r8152";
+
+  # DUT reservations, `<mac>,<ip>,<name>` per line, provisioned on the rig.
+  # `systemctl reload dnsmasq` re-reads it.
+  dhcpHosts = "/var/lib/hil-rig/dhcp-hosts";
 
   iface = "dut0";
   prefix = "10.77.0";
 in
 {
   systemd.network.links."10-${iface}" = {
-    matchConfig.PermanentMACAddress = adapterMac;
+    matchConfig.Driver = adapterDriver;
     linkConfig.Name = iface;
   };
 
@@ -34,37 +24,28 @@ in
       prefixLength = 24;
     }
   ];
-  # The Pi is this segment's DHCP server, never one of its clients.
   networking.dhcpcd.denyInterfaces = [ iface ];
 
   services.dnsmasq = {
     enable = true;
-    # Not this box's resolver: dnsmasq here only hands out leases.
     resolveLocalQueries = false;
     settings = {
       interface = iface;
-      bind-interfaces = true;
-      # No DNS at all — a DUT has nothing to resolve on a segment that reaches
-      # nothing.
+      # Binds dut0 whenever the adapter appears.
+      bind-dynamic = true;
+      # DHCP only, no DNS.
       port = 0;
       dhcp-range = "${prefix}.100,${prefix}.199,12h";
-      # No default route: the Pi does not forward, and handing one out would
-      # only make a DUT wait on timeouts instead of failing at once.
+      # No default route: the Pi does not forward.
       dhcp-option = [
         "option:router"
         "option:ntp-server,${prefix}.1"
       ];
-      # Fixed addresses for the DUTs `hil.toml` names (`[[host]] address`).
-      dhcp-host = [
-        # The NanoPi. Its MAC is locally administered, which on these boards
-        # can mean regenerated every boot; if it changes, it lands in the
-        # dynamic range instead and this line needs the board's real one.
-        "a2:a1:3e:58:6e:7c,${prefix}.10,nanopi"
-      ];
+      dhcp-hostsfile = dhcpHosts;
     };
   };
 
-  # chrony rather than timesyncd because it can serve as well as sync.
+  # chrony, unlike timesyncd, can serve time as well as sync it.
   services.timesyncd.enable = false;
   services.chrony = {
     enable = true;
@@ -73,17 +54,20 @@ in
     '';
   };
 
-  # The isolation above rests on the Pi not routing, so it is stated rather
-  # than left to the kernel default — which anything that once ran here
-  # (docker did, on this box) can have flipped and left flipped until a reboot.
+  # The segment's isolation depends on this.
   boot.kernel.sysctl = {
     "net.ipv4.ip_forward" = 0;
     "net.ipv6.conf.all.forwarding" = 0;
   };
 
-  # DHCP and NTP from the segment; everything else on it is dropped.
   networking.firewall.interfaces.${iface}.allowedUDPPorts = [
     67
     123
   ];
+
+  systemd.tmpfiles.settings."10-hil-rig-dut".${dhcpHosts}.f = {
+    mode = "0644";
+    user = "root";
+    group = "root";
+  };
 }
