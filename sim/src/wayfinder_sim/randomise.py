@@ -275,6 +275,27 @@ class FieldDraw:
                     frontier.append(v)
         return dst in reached
 
+    def hop_diameter(self, t_s: float = 0.0) -> int | None:
+        """The most hops any pair of radios needs at `t_s`, over links of at
+        least `CONNECTED_DELIVERY` noiseless delivery: the longest of the
+        shortest paths. `None` if some pair cannot reach each other at all;
+        0 for a single radio. How deep a field is, which bounds how many
+        advert rounds a route needs to cross it."""
+        pos = [m.position(t_s) for m in self.mobilities]
+        worst = 0
+        for src in range(len(pos)):
+            hops = {src: 0}
+            frontier = [src]
+            for u in frontier:
+                for v in range(len(pos)):
+                    if v not in hops and _linked(pos[u], pos[v], self.radio):
+                        hops[v] = hops[u] + 1
+                        frontier.append(v)
+            if len(hops) < len(pos):
+                return None
+            worst = max(worst, *hops.values())
+        return worst
+
     def _positions(self, t_s: float) -> dict[str, Vec3]:
         return {n: m.position(t_s) for n, m in zip(self.names, self.mobilities)}
 
