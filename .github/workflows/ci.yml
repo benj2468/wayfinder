@@ -223,7 +223,7 @@ jobs:
   # Two checks on each binary: no `NEEDED` entries — the artifact is deployed
   # by copying one file, so a dependency that quietly starts linking a shared
   # library breaks every such host while still building here — and it runs
-  # (`--version`). Nix's own caching skips the build when the inputs are
+  # (`--version`) and names its build (the identity is compiled in). Nix's own caching skips the build when the inputs are
   # unchanged, so this needs no `ci-cached.sh`.
   build-static:
     strategy:
@@ -253,7 +253,11 @@ jobs:
               echo "$bin links shared libraries; it must be static" >&2
               exit 1
             fi
-            "$bin" --version
+            out=$("$bin" --version)
+            echo "$out"
+            case "$out" in
+              *unknown*) echo "$bin reports an unknown build identity" >&2; exit 1 ;;
+            esac
           done
       - uses: ./.github/actions/nix-cache-push
         if: always()

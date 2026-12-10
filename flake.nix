@@ -88,7 +88,8 @@
         if rev == null then null else builtins.substring 0 7 rev;
 
       # The overlay, parameterised on the build identity it stamps into the
-      # binaries. See `overlay` and `unstampedOverlay` below for the two uses.
+      # binaries (wrapped at runtime, except the `*-static` ones, which have it
+      # compiled in). See `overlay` and `unstampedOverlay` below for the two uses.
       mkOverlay =
         { buildVersion, buildCommit }:
         final: prev: {
@@ -671,8 +672,10 @@
           # From a Mac, ask for the Linux system explicitly
           # (`.#packages.aarch64-linux.wayfinder-tap-static`) and a Linux
           # builder does the work. See `mkWayfinderStatic` in nix/default.nix.
+          # From the stamped nixpkgs: the identity is compiled in, since a
+          # wrapper cannot go on a file copied to a host with no Nix store.
           // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-            inherit (nixpkgsUnstamped) wayfinder-tap-static wayfinder-ctl-static wayfinder-tui-static;
+            inherit (nixpkgs) wayfinder-tap-static wayfinder-ctl-static wayfinder-tui-static;
           };
 
           # What a static binary must be, asserted on the built artifact. Linux
@@ -698,9 +701,9 @@
                       echo "$bin links shared libraries; it must be static" >&2
                       exit 1
                     fi
-                    out=$("$bin" --version)
-                    echo "$bin: $out"
-                    case "$out" in
+                    ver=$("$bin" --version)
+                    echo "$bin: $ver"
+                    case "$ver" in
                       *unknown*) echo "$bin reports an unknown build identity" >&2; exit 1 ;;
                     esac
                   done

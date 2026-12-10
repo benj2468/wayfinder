@@ -113,12 +113,16 @@ let
   # libdbus is compiled from source on musl (libs/blue/Cargo.toml), so there is
   # no `dbus` build input here, and nothing for the binary to need at runtime.
   #
-  # Unstamped, always: `stamp` wraps a binary in a launcher built for the build
-  # host, which would make the result neither static nor the right arch. These
-  # report the version `wayfinder-version` finds at compile time ("unknown").
-  # That is fine for what they are, CI's check that the musl build still links;
-  # the *published* static binaries come from containers/Dockerfile's
-  # `builder-static`, which compiles the build identity in.
+  # Stamped by compiling the identity in, not by `stamp`: that wraps a binary
+  # in a launcher built for the build host, which would make the result neither
+  # static nor the right arch, and the point of these is ONE file copied to a
+  # host with no Nix store. So `WAYFINDER_BUILD_VERSION`/`_COMMIT` go into the
+  # environment of the workspace crates' compile, where `wayfinder-version`'s
+  # build script reads them (the same mechanism as containers/Dockerfile's
+  # `builder-static`). They are set on the final `buildPackage` only, never on
+  # `args`, so `cargoArtifacts` (`buildDepsOnly`) is identical on every commit:
+  # the third-party dependencies stay cached and only the workspace crates
+  # recompile per commit.
   mkWayfinderStatic =
     pname:
     let
@@ -162,7 +166,14 @@ let
     craneLibStatic.buildPackage (
       args
       // {
+        # Deliberately built from `args`, which carries no identity.
         cargoArtifacts = craneLibStatic.buildDepsOnly args;
+      }
+      // pkgs.lib.optionalAttrs (buildVersion != null) {
+        WAYFINDER_BUILD_VERSION = buildVersion;
+      }
+      // pkgs.lib.optionalAttrs (buildCommit != null) {
+        WAYFINDER_BUILD_COMMIT = buildCommit;
       }
     );
 
