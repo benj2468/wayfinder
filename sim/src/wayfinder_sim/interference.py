@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+from collections.abc import Callable
 
 from .channel import FreeSpacePathLoss
 from .mobility import Mobility, Vec3
@@ -57,6 +58,7 @@ from .mobility import Mobility, Vec3
 __all__ = [
     "DEFAULT_CAPTURE_DB",
     "Jammer",
+    "Reaction",
     "ReactiveJammer",
     "in_band_fraction",
     "sum_dbm",
@@ -230,6 +232,24 @@ class Jammer:
         )
 
 
+@dataclasses.dataclass(frozen=True)
+class Reaction:
+    """How a reactive jammer keys up, as `ReactiveJammer`'s fields of the same
+    names: `reaction_s` after hearing a frame at `sense_dbm` or stronger, for
+    `hold_s`. Passed to `Simulation.jam` to make an adversary's jammer
+    reactive."""
+
+    reaction_s: float = 0.001
+    hold_s: float = 0.010
+    sense_dbm: float = -100.0
+
+    def __post_init__(self) -> None:
+        if not self.reaction_s >= 0.0:
+            raise ValueError("reaction_s must not be negative")
+        if not self.hold_s > 0.0:
+            raise ValueError("hold_s must be positive")
+
+
 @dataclasses.dataclass
 class ReactiveJammer:
     """A noise source that transmits only after hearing a frame.
@@ -296,18 +316,31 @@ class ReactiveJammer:
         """How many frames have keyed it up."""
         return len(self.bursts)
 
-    def hear(self, t_s: float, heard_dbm: float) -> bool:
+    def hear(
+        self,
+        t_s: float,
+        heard_dbm: float,
+        can_afford: Callable[[float], bool] | None = None,
+    ) -> bool:
         """A frame starting at `t_s` reaches it at `heard_dbm`; returns whether
-        that keyed it up. Calls must come in time order."""
+        that keyed it up. Calls must come in time order.
+
+        `can_afford`, when given, is asked whether the burst the frame would
+        set off (its length in seconds, after any cut at the end of `active`)
+        may be paid for. A burst it refuses is not fired, nor any part of it,
+        and the jammer goes on listening as if it had not heard the frame."""
         if self.active is not None and not self.active[0] <= t_s < self.active[1]:
             return False
         if heard_dbm < self.sense_dbm or t_s < self._busy_until_s:
             return False
         start_s = t_s + self.reaction_s
         end_s = start_s + self.hold_s
-        self._busy_until_s = end_s
+        busy_until_s = end_s
         if self.active is not None:
             end_s = min(end_s, self.active[1])
+        if can_afford is not None and not can_afford(max(0.0, end_s - start_s)):
+            return False
+        self._busy_until_s = busy_until_s
         # Still counted when the window closes before it keys up: it heard
         # the frame and committed to the burst.
         self.bursts.append((start_s, max(start_s, end_s)))

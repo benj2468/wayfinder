@@ -264,14 +264,20 @@ Range is a probability, not a line: near the edge most frames are lost, so
 send enough of them before concluding a position cannot reach a node.
 
 An adversary can also **jam**. `sim.jam(eve, power_dbm=20.0, start_s=10.0,
-duration_s=5.0)` is `add_jammer` with an owner: wideband noise from the
-adversary's position (plus its `antenna_gain_db`), on every link or the
-`links` named. Time spent jamming is priced at `tx_mw` from the same
-`energy_budget_mj` as its frames, and the jammer switches off when the budget
-runs out. `adversary_stats(eve).jam_s` counts that time. The adversary cannot
-hear through its own noise. A jammer is on continuously, so an adversary with
-a `duty_cycle` below 1 cannot jam. Pulsed and reactive jamming are only
-modelled for a bare jammer (below), not yet for an adversary.
+duration_s=5.0)` is `add_jammer` with an owner: noise from the adversary's
+position (plus its `antenna_gain_db`), on every link or the `links` named,
+wideband unless a `band` spreads it over a span (below). Time spent jamming is
+priced at `tx_mw` from the same `energy_budget_mj` as its frames, and the
+jammer switches off when the budget runs out. `adversary_stats(eve).jam_s`
+counts that time. The adversary cannot hear through its own noise.
+
+`reactive=Reaction(reaction_s=0.001, hold_s=0.005)` makes the window a time to
+listen in rather than to radiate: the adversary fields a `ReactiveJammer`
+(below), keyed up by each frame it hears (its antenna gain helps it hear), and
+only the bursts count in `jam_s` and against the budget. A burst the budget
+cannot pay for whole is not fired. Jamming is continuous or reactive, never
+pulsed, so an adversary with a `duty_cycle` below 1 cannot jam; pulsed jamming
+is modelled only for a bare jammer.
 
 ### Red-teaming an authenticated mesh
 
