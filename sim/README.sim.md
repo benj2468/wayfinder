@@ -93,7 +93,11 @@ blame. `sim/scenarios/jammer_sweep.py` streams every radio of 20 static
 fields to one gateway and tries a jammer beside the gateway, beside the
 relay the most gateway-bound paths cross (`relay_load(towards=...)`), at stand-off distances from the gateway and on
 a grid, to find the worst placement and how far from the gateway it still
-works.
+works. `sim/scenarios/convergence_sweep.py` powers on 40 static fields
+under three Trickle schedules and times how long until every radio holds a
+route to every other, binned by the field's hop diameter at power-on
+(`FieldDraw.hop_diameter`), and how often a route is lost again before
+coverage settles.
 Terrain and a contended medium are not drawn yet.
 
 ### Terrain
