@@ -39,6 +39,38 @@ shared limit on the ports (design 43 §4.2: about 1.2 A). The undervoltage flag
 trips when that input sags below about 4.63 V, so anything that draws through
 the Pi, plus the resistance of the supply cable, eats into one margin.
 
+### 1.1 Measured the next morning (2026-12-10)
+
+Two things changed before these boots, together: the Pi moved from its own
+external supply to the rack's supply, and the two ESP32 boards were unplugged.
+
+- **The hub reports itself self-powered.** Both RTS5411s give
+  `bmAttributes = 0xe0` (bit 6 set) and `bMaxPower = 0 mA`. That narrows cause
+  (1) without clearing it (§3 step 1).
+- **The RTL8156 adapter declares 200 mA** (`bMaxPower`) and draws it from the
+  Pi's own port `1-1.4`.
+- **Its bring-up dips the rail.** The journal holds seven boots with the
+  adapter attached. Four of them logged an undervoltage event during start-up,
+  and in each of those four it lands within a second of the kernel binding
+  `dut0`. The other three logged none at bring-up. The five most recent boots:
+
+  | boot | `dut0` bound | first undervoltage | later events |
+  |---|---|---|---|
+  | evening, −4 | 38.56 s | 38.99 s | 17 more through 152 s |
+  | evening, −3 | 33.63 s | 34.21 s | 5 more through 401 s |
+  | evening, −2 | 28.11 s | 29.05 s | none |
+  | morning, −1 | 27.98 s | none | one at 716 s: the operator's power cut |
+  | morning, 0 | 39.02 s | 39.97 s | none |
+
+- **The repeated events are gone** on the rack supply with the ESP32s out: zero
+  in 677 s on one boot, and only the bring-up dip on the next. Which of the two
+  changes cured them is not yet separable. Re-attaching the ESP32s (on
+  data-carrying cables, now on order) with the rack supply unchanged is the test.
+
+So cause (2) is confirmed as a transient at bring-up, and moving the adapter
+behind the hub (§4.1) is expected to remove it. The repeated events point at
+cause (1) or (3) and wait on the ESP32 re-test.
+
 ## 2. Candidate causes
 
 These are not exclusive; more than one may contribute.
