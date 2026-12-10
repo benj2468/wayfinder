@@ -84,6 +84,8 @@ async fn echo_rig() -> anyhow::Result<Option<RadioLink>> {
     // Built here rather than by a recipe, because the frequency is the
     // inventory's to choose: the band that is licence-free depends on where
     // the rig is (`Inventory` refuses a radio without one).
+    // On the rack, `WAYFINDER_HIL_FIRMWARE` supplies a prebuilt image instead,
+    // and this refuses one built for a different frequency.
     let elf = firmware::build_example(
         "bins/wayfinder-wl55jc",
         "hil_reyax_echo",

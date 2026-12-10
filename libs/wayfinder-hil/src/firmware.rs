@@ -9,12 +9,35 @@
 //! The board crates are each their own Cargo workspace with their own target,
 //! so this shells out to `cargo` in that directory, exactly as a human would.
 //! It needs the devShell's embedded toolchain, which `just hil` runs inside.
+//!
+//! **On the rack it never builds** (design 43 §4.4, goal 3): the workflow sets
+//! [`FIRMWARE_DIR_ENV`] to a directory of images built off the rig, and the
+//! harness takes the image from there or fails. It never falls back to
+//! `cargo`, since a Pi 3 compiling firmware mid-run is the thing that
+//! directory exists to prevent. The layout is
+//!
+//! ```text
+//! $WAYFINDER_HIL_FIRMWARE/<board crate>/<example>      the ELF
+//! $WAYFINDER_HIL_FIRMWARE/<board crate>/<example>.env  its build inputs
+//! ```
+//!
+//! where `<board crate>` is the last component of the crate directory
+//! (`wayfinder-wl55jc`). The `.env` file records the environment the image was
+//! built with, one `KEY=VALUE` per line, and must equal what the test asks
+//! for: an echo image built for another frequency would otherwise flash, never
+//! answer, and fail as a radio fault.
 
 use std::ffi::OsStr;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Stdio;
+
+/// The environment variable naming a directory of prebuilt firmware images.
+///
+/// Set, even to an empty string, it means "never build": see the module docs
+/// for the layout it must have.
+pub const FIRMWARE_DIR_ENV: &str = "WAYFINDER_HIL_FIRMWARE";
 
 /// Build `example` in the board crate at `crate_dir` (relative to the
 /// repository root) in release mode, with `env` set for the build, and return
@@ -23,7 +46,90 @@ use std::process::Stdio;
 /// The path comes from cargo's own `--message-format=json` report rather than
 /// being assembled from a target triple and a `target/` layout, which
 /// `CARGO_TARGET_DIR` and a board's `.cargo/config.toml` can each move.
+///
+/// With [`FIRMWARE_DIR_ENV`] set, nothing is built: the prebuilt image is
+/// returned if it exists and was built with exactly `env`, and anything else is
+/// an error (see the module docs).
 pub fn build_example(
+    crate_dir: &str,
+    example: &str,
+    env: &[(&str, &str)],
+) -> anyhow::Result<PathBuf> {
+    build_example_in(
+        std::env::var_os(FIRMWARE_DIR_ENV).as_deref(),
+        crate_dir,
+        example,
+        env,
+    )
+}
+
+/// [`build_example`], with the value of [`FIRMWARE_DIR_ENV`] passed in.
+fn build_example_in(
+    prebuilt: Option<&OsStr>,
+    crate_dir: &str,
+    example: &str,
+    env: &[(&str, &str)],
+) -> anyhow::Result<PathBuf> {
+    match prebuilt {
+        Some(dir) => prebuilt_example(dir, crate_dir, example, env),
+        None => cargo_build_example(crate_dir, example, env),
+    }
+}
+
+/// The image for `example` in the prebuilt directory `dir`, checked against
+/// the build inputs `env` it must have been built with.
+fn prebuilt_example(
+    dir: &OsStr,
+    crate_dir: &str,
+    example: &str,
+    env: &[(&str, &str)],
+) -> anyhow::Result<PathBuf> {
+    anyhow::ensure!(
+        !dir.is_empty(),
+        "{FIRMWARE_DIR_ENV} is set but empty; it must name a directory of prebuilt images \
+         (unset it to build locally)"
+    );
+    let board = Path::new(crate_dir)
+        .file_name()
+        .ok_or_else(|| anyhow::anyhow!("board crate directory {crate_dir:?} has no name"))?;
+    let board_dir = Path::new(dir).join(board);
+    let elf = board_dir.join(example);
+    anyhow::ensure!(
+        elf.is_file(),
+        "no prebuilt image {} ({FIRMWARE_DIR_ENV} is set, so the harness does not build it)",
+        elf.display()
+    );
+
+    let record = board_dir.join(format!("{example}.env"));
+    let recorded = std::fs::read_to_string(&record).map_err(|e| {
+        anyhow::anyhow!(
+            "reading {}, the build inputs of {}: {e}",
+            record.display(),
+            elf.display()
+        )
+    })?;
+    let mut built_with: Vec<&str> = recorded
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    built_with.sort_unstable();
+    let wanted_lines: Vec<String> = env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    let mut wanted: Vec<&str> = wanted_lines.iter().map(String::as_str).collect();
+    wanted.sort_unstable();
+    anyhow::ensure!(
+        built_with == wanted,
+        "prebuilt image {} was built with [{}], but this test needs [{}]",
+        elf.display(),
+        built_with.join(", "),
+        wanted.join(", ")
+    );
+    Ok(elf)
+}
+
+/// Build `example` with `cargo` in its board crate, as [`build_example`] does
+/// when [`FIRMWARE_DIR_ENV`] is unset.
+fn cargo_build_example(
     crate_dir: &str,
     example: &str,
     env: &[(&str, &str)],
@@ -49,19 +155,6 @@ pub fn build_example(
     executable_of(&String::from_utf8_lossy(&output.stdout), example).ok_or_else(|| {
         anyhow::anyhow!("{rendered} succeeded but reported no executable for {example:?}")
     })
-}
-
-/// The environment variable naming a directory of prebuilt firmware images.
-pub const FIRMWARE_DIR_ENV: &str = "WAYFINDER_HIL_FIRMWARE";
-
-/// Stub: dispatch between a prebuilt image and a local build.
-fn build_example_in(
-    _prebuilt: Option<&OsStr>,
-    _crate_dir: &str,
-    _example: &str,
-    _env: &[(&str, &str)],
-) -> anyhow::Result<PathBuf> {
-    anyhow::bail!("not implemented")
 }
 
 /// The repository root, from this crate's manifest directory.
