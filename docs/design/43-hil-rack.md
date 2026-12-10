@@ -101,7 +101,7 @@ flowchart LR
     HUB --> DONGLE[nRF52840 dongle]
     HUB --> WL55[NUCLEO-WL55JC<br/>STLINK + VCP]
     HUB --> RYLR[RYLR998<br/>via 3.3 V UART]
-    PI -- "Ethernet / LAN" --> NANO[NanoPi NEO3 Plus<br/>wayfinder-tap, static]
+    PI -- "Ethernet / LAN" --> NANO[NanoPi NEO3 Plus<br/>wayfinder-tap, from the Nix store]
     NANO -- USB --> RYLR2[RYLR998 #2]
     NANO -- USB --> BT[BT adapter]
   end
@@ -118,7 +118,7 @@ elsewhere.
   binary cache `ci.yml` already uses (`.github/actions/nix-cache-push`). It is
   aarch64 like the Pi, so what it builds runs on the Pi as-is.
 - **The NanoPi** is a device under test, not infrastructure: a Linux mesh node
-  running the static `wayfinder-tap`.
+  running `wayfinder-tap` from a Nix store of its own (§4.6).
 
 ### 4.1 The rack
 
@@ -312,8 +312,23 @@ deploy   = "hil@nanopi"          # ssh target for installing the binary
 - **Attach** is `Client::connect_tls`, authenticated the way any management
   client is. The rig's identity seed is a secret on the Pi, provisioned once and
   never in the repo (design 21 §7.2).
-- **Deploying** the binary under test is `scp` of `.#wayfinder-tap-static` plus
-  an OpenRC restart. That is installing software, which is an operator-side act;
+- **Deploying** the binary under test is `nix copy --to ssh-ng://<deploy>` of
+  the ordinary, stamped `.#wayfinder-tap`, run *from the Pi*, plus an OpenRC
+  restart pointing the service at the copied store path. The NanoPi runs Alpine
+  with Nix installed (Alpine's own `nix` package, or the single-user installer),
+  so it has a store to receive a closure into.
+
+  Why a store rather than a copied static file: the deployed binary is then
+  exactly the store path CI built and the Pi substituted, with the same build
+  identity stamped on as every other deployment. That stamp is a
+  `makeBinaryWrapper` launcher that execs the real binary by store path. It
+  needs the store present, and `*-static`, which must stay a single file with
+  no store, cannot carry it (#272). Moving the closure is cheap: it travels over
+  the DUT segment from the Pi's store, which already substituted it. The
+  NanoPi never builds, and it never holds the R2 token: a device under test
+  runs branch builds, so the cache credential stays on the Pi.
+
+  Installing software is an operator-side act;
   **everything the node holds after it starts goes over RPC** (`SetAuth`,
   `SetConfig`), per the root `CLAUDE.md` rule. The deploy step must not grow
   into writing seeds or certificates into the NanoPi's filesystem.
@@ -322,7 +337,7 @@ deploy   = "hil@nanopi"          # ssh target for installing the binary
 
 What this unlocks: BLE interop between `StdBleLink` (NanoPi, USB adapter,
 BlueZ) and `NrfBleLink` (DK); a LoRa path from a Linux node to the WL55; the
-static musl binary running on the board it was built for; and `adjtimex`
+the Nix-built node running on a non-NixOS Linux host; and `adjtimex`
 answering on a real NTP-disciplined kernel, which PR #240 could only reason
 about.
 
@@ -389,9 +404,12 @@ Ordered by what they would catch. The first two need nothing but this design.
 5. **Recovery** — wedge a board (the HardFault reproduction design 21 already
    has), assert the harness power-cycles it and reads the fault record from
    `GetLogs` on the next boot — design 21 §12's deferred "reset and re-read".
-6. **Static binary on its target** — `wayfinder-tap-static --version` and a
-   `GetNodeInfo` on the NanoPi, so PR #240's artifact is exercised by a test
-   rather than by hand.
+6. **Static binary on its target** — `wayfinder-tap-static --version` runs on
+   the NanoPi (copied beside the deployed node, not instead of it), so PR #240's
+   artifact is exercised by a test rather than by hand. It asserts the binary
+   runs and links nothing, not its build identity: the static outputs are
+   unstamped (#272), and the node under test is the stamped one (§4.6), whose
+   `GetNodeInfo` build field the deploy step checks.
 
 ## 6. Security
 
