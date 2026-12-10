@@ -31,21 +31,29 @@ for every ordered pair of radios (`tally`):
   next-hop choice (`classify_pair`), the path a packet would actually take.
   It is *working* if the walk reaches the destination over links that are all
   at least `CONNECTED_DELIVERY` right now. If not, the first fault on the walk
-  names it: *no route* (the source has none), *dead link* (a hop the walk
-  takes is below `CONNECTED_DELIVERY`: a neighbour that has driven away, or a
-  grey-zone link the router chose), *dead end* (a relay with no route onward) or *loop* (the walk comes
+  names it: *no route* (the source has none), *weak link* (a hop the walk
+  takes delivers from `GONE_DELIVERY` up to `CONNECTED_DELIVERY`: a grey-zone
+  link the router chose, or one a mover is leaving through), *gone link* (a
+  hop below `GONE_DELIVERY`: its far end is out of earshot, so the route is
+  stale), *dead end* (a relay with no route onward) or *loop* (the walk comes
   back to a radio it has visited).
 
 A working route is a route a packet would most likely cross, not one it did:
-no traffic flows, and per-frame fading is left out of the judgement. A dead
+no traffic flows, and per-frame fading is left out of the judgement. A weak
 link is "below half delivery", not "silent": a route over a 40% link is
 counted broken, because a better one would exist on any field where the pair
-is reachable over links of at least half. On still fields the hop judged
-dead is mostly a grey-zone link, its noiseless delivery around 0.4 (seeds
-0-2 of the default population: medians 0.40 and 0.45, a few at 0.15-0.20).
-The static twin is the yardstick for both: whatever it scores below 100% is
-the router on a still field, and the drop from it at each speed is what
-movement costs.
+is reachable over links of at least half. On still fields nearly every
+broken route is a weak link, its noiseless delivery around 0.4 (seeds 0-2 of
+the default population: medians 0.40 and 0.45, a few at 0.15-0.20), which is
+the router's path choice (#227), not movement.
+
+**What movement costs is the gone links**, not the drop in working share.
+Speed also changes where the movers spend the window (a slow one stays near
+its start, a fast one sweeps its whole route), so the geometry being judged
+differs between speeds, and the working share moves with it for reasons that
+are not staleness. A gone link is the one fault a still field cannot make:
+its static twin should have none, and every one at speed is a route the
+router kept after its next hop left.
 
 **What a schedule costs** is its steady advert traffic: frames per radio per
 second over the measured window (`Mobile.frames_per_radio_s`).
@@ -119,26 +127,38 @@ SAMPLE_MS = 500
 
 SEEDS = tuple(range(40))
 
-PAIR_STATES = ("working", "no_route", "dead_link", "dead_end", "loop")
+GONE_DELIVERY = 0.05
+"""Below this noiseless delivery a hop is *gone*: one frame in twenty or
+fewer arrives, so its far end is out of earshot rather than in the grey
+zone. The weakest hop a router chose on a still field (seeds 0-2) delivered
+0.15, three times this."""
+
+PAIR_STATES = ("working", "no_route", "weak_link", "gone_link", "dead_end", "loop")
 """What a reachable pair's route can be, in `classify_pair`'s terms."""
 
-Linked = Callable[[str, str], bool]
+Delivery = Callable[[str, str], float]
+"""`delivery(a, b)`: the noiseless delivery probability of the link between
+radios `a` and `b` at the instant being judged."""
 NextHops = Mapping[str, Mapping[str, str]]
 """`next_hops[node][dest]`: the neighbour `node` forwards to `dest` through.
 A dest missing from `node`'s map is one it has no route to."""
 
 
-def classify_pair(next_hops: NextHops, linked: Linked, src: str, dst: str) -> str:
+def classify_pair(next_hops: NextHops, delivery: Delivery, src: str, dst: str) -> str:
     """Walk `src`'s route to `dst` through each relay's own next hop and
     name it, one of `PAIR_STATES`: the first fault a packet would hit, or
-    `"working"` if it reaches `dst` over links `linked` says are up."""
+    `"working"` if it reaches `dst` over links that each deliver at least
+    `CONNECTED_DELIVERY`."""
     hop = next_hops.get(src, {}).get(dst)
     if hop is None:
         return "no_route"
     here, seen = src, {src}
     while True:
-        if not linked(here, hop):
-            return "dead_link"
+        d = delivery(here, hop)
+        if d < GONE_DELIVERY:
+            return "gone_link"
+        if d < CONNECTED_DELIVERY:
+            return "weak_link"
         if hop == dst:
             return "working"
         if hop in seen:
@@ -150,7 +170,7 @@ def classify_pair(next_hops: NextHops, linked: Linked, src: str, dst: str) -> st
             return "dead_end"
 
 
-def _components(names: Sequence[str], linked: Linked) -> dict[str, int]:
+def _components(names: Sequence[str], delivery: Delivery) -> dict[str, int]:
     component: dict[str, int] = {}
     for root in names:
         if root in component:
@@ -161,23 +181,23 @@ def _components(names: Sequence[str], linked: Linked) -> dict[str, int]:
         while frontier:
             u = frontier.pop()
             for v in names:
-                if v not in component and linked(u, v):
+                if v not in component and delivery(u, v) >= CONNECTED_DELIVERY:
                     component[v] = label
                     frontier.append(v)
     return component
 
 
-def tally(names: Sequence[str], next_hops: NextHops, linked: Linked) -> Counter:
+def tally(names: Sequence[str], next_hops: NextHops, delivery: Delivery) -> Counter:
     """Count every ordered pair of `names` into `PAIR_STATES` and
-    `"unreachable"` (no chain of `linked` pairs joins them), at one instant.
-    Every key is present, zero or not."""
+    `"unreachable"` (no chain of links of at least `CONNECTED_DELIVERY` joins
+    them), at one instant. Every key is present, zero or not."""
     counts = Counter(dict.fromkeys((*PAIR_STATES, "unreachable"), 0))
-    component = _components(names, linked)
+    component = _components(names, delivery)
     for src, dst in itertools.permutations(names, 2):
         if component[src] != component[dst]:
             counts["unreachable"] += 1
         else:
-            counts[classify_pair(next_hops, linked, src, dst)] += 1
+            counts[classify_pair(next_hops, delivery, src, dst)] += 1
     return counts
 
 
@@ -274,8 +294,7 @@ def run_field(
         t = s.env.now / 1000.0
         if t < warmup_s:
             return 0
-        linked = _linker(draw, t)
-        totals.update(tally(names, _next_hops(s, names), linked))
+        totals.update(tally(names, _next_hops(s, names), _deliveries(draw, t)))
         frames_at.append((t, sum(s.tx_frames(n) for n in names)))
         return 0
 
@@ -299,11 +318,11 @@ def run_field(
     )
 
 
-def _linker(draw: FieldDraw, t_s: float) -> Linked:
+def _deliveries(draw: FieldDraw, t_s: float) -> Delivery:
     positions = {n: m.position(t_s) for n, m in zip(draw.names, draw.mobilities)}
-    cache: dict[frozenset[str], bool] = {}
+    cache: dict[frozenset[str], float] = {}
 
-    def linked(a: str, b: str) -> bool:
+    def delivery(a: str, b: str) -> float:
         key = frozenset((a, b))
         if key not in cache:
             rssi = (
@@ -311,10 +330,10 @@ def _linker(draw: FieldDraw, t_s: float) -> Linked:
                 + draw.radio.rx_gain_dbi
                 - draw.radio.path_loss_db(positions[a].distance_to(positions[b]))
             )
-            cache[key] = draw.radio.delivery_probability(rssi) >= CONNECTED_DELIVERY
+            cache[key] = draw.radio.delivery_probability(rssi)
         return cache[key]
 
-    return linked
+    return delivery
 
 
 @dataclasses.dataclass(frozen=True)
@@ -416,12 +435,6 @@ def _pct(share: float) -> str:
     return f"{100 * share:.1f}%"
 
 
-def _stale(row: SpeedRow) -> float:
-    """Share of `row`'s reachable pair-samples whose route was held but would
-    not have carried a packet: a dead link, a dead end or a loop."""
-    return sum(row.shares[s] for s in ("dead_link", "dead_end", "loop"))
-
-
 def print_summary(runs: Sequence[Mobile], skipped: Sequence[tuple[str, int]]) -> None:
     print("Mobility sweep — drawn fields, half the radios moving, no traffic")
     if skipped:
@@ -482,29 +495,24 @@ def showcase(runs: Sequence[Mobile], *, seeds: int) -> Showcase:
                 f"{_label(still.trickle_ms)} adverts, {still.runs} fields",
             ),
             Headline(
-                _pct(fastest.median_working_share),
-                f"with half the radios at {_speed(fastest.speed_m_s)}",
-                f"median, same {shown} fields, {_label(fastest.trickle_ms)} adverts",
+                _pct(still.shares["weak_link"]),
+                f"of reachable pairs on still {shown} fields route over a grey-zone "
+                "hop (under half delivery)",
+                f"pooled; {_pct(shallow_still.shares['weak_link'])} on {fields[0]} fields",
             ),
             Headline(
-                _pct(still.shares["dead_link"]),
-                f"of reachable pairs on still {shown} fields route over a hop "
-                "below half delivery",
-                f"pooled; {_pct(shallow_still.shares['dead_link'])} on {fields[0]} fields",
+                _pct(fastest.shares["gone_link"]),
+                f"route through a neighbour already out of earshot, movers at "
+                f"{_speed(fastest.speed_m_s)}",
+                f"pooled, same {shown} fields; {_pct(still.shares['gone_link'])} still",
             ),
         ],
         summary=(
             f"On still {shown} fields a median {_pct(still.median_working_share)} of "
-            f"routes work, and {_pct(fastest.median_working_share)} with half the radios "
-            f"at {_speed(fastest.speed_m_s)}. Most broken routes cross a marginal link "
-            "the router chose with nothing moving."
-        )
-        if _stale(still) > _stale(fastest) - _stale(still)
-        else (
-            f"On still {shown} fields a median {_pct(still.median_working_share)} of "
-            f"routes work, and {_pct(fastest.median_working_share)} with half the radios "
-            f"at {_speed(fastest.speed_m_s)}. Movement breaks more routes than the still "
-            "field does."
+            f"routes work. Most of the rest cross a grey-zone link the router chose with "
+            f"nothing moving. With movers at {_speed(fastest.speed_m_s)}, "
+            f"{_pct(fastest.shares['gone_link'])} of routes point at a neighbour that "
+            "has left."
         ),
         method=(
             f"Each of {seeds} seeds draws a field from wayfinder_sim.randomise in each "
@@ -516,9 +524,10 @@ def showcase(runs: Sequence[Mobile], *, seeds: int) -> Showcase:
             f"traffic, for {END_S:.0f} s. From {WARMUP_S:.0f} s, every {SAMPLE_MS} ms, "
             "every ordered pair's route is walked hop by hop through each relay's own "
             "choice. It works if every hop is a link that delivers at least half its "
-            "frames without fading at that moment. Pairs no such chain joins are "
-            "unreachable and left out. No packet is sent: a working route is one a "
-            "packet would most likely cross."
+            "frames without fading at that moment. A hop under half is a weak link; "
+            f"one under {GONE_DELIVERY:.0%} is gone, its far end out of earshot. "
+            "Pairs no working chain joins are unreachable and left out. No packet is "
+            "sent: a working route is one a packet would most likely cross."
         ),
         charts=[
             Chart(
@@ -596,6 +605,7 @@ def showcase(runs: Sequence[Mobile], *, seeds: int) -> Showcase:
             "speeds_m_s": list(SPEEDS_M_S),
             "schedules_ms": [list(s) for s in SCHEDULES_MS],
             "mobile_fraction": MOBILE_FRACTION,
+            "gone_delivery": GONE_DELIVERY,
             "warmup_s": WARMUP_S,
             "end_s": END_S,
             "sample_ms": SAMPLE_MS,
