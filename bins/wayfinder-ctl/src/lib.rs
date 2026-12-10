@@ -874,6 +874,70 @@ mod tests {
         );
     }
 
+    /// Parse a `node-info` invocation with no credential flags.
+    fn bare_cli() -> Cli {
+        Cli::parse_from(["wayfinderctl", "--connect", "127.0.0.1:7700", "node-info"])
+    }
+
+    /// **With no `--identity` and no stored session, the default seed path is
+    /// the credential** — what `--help` promises, and what a client run on the
+    /// node's own host relies on (issue #270).
+    #[tokio::test]
+    async fn no_flag_and_no_session_falls_back_to_the_default_seed() {
+        let dir = tempfile::tempdir().unwrap();
+        let seed_path = dir.path().join("identity.seed");
+        std::fs::write(&seed_path, [7u8; 32]).unwrap();
+
+        let endpoint = build_endpoint_in(&bare_cli(), &dir.path().join("config"), &seed_path)
+            .await
+            .unwrap();
+        assert_eq!(endpoint.identity.seed, [7u8; 32]);
+    }
+
+    /// With neither a session nor a seed, the error stays the clear "no
+    /// credential" one and names the default path it looked at.
+    #[tokio::test]
+    async fn no_credential_error_names_the_default_seed_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("absent.seed");
+
+        let error = build_endpoint_in(&bare_cli(), &dir.path().join("config"), &missing)
+            .await
+            .unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains("no credential"), "{text}");
+        assert!(text.contains(missing.to_str().unwrap()), "{text}");
+    }
+
+    /// A stored session outranks the default seed: precedence is explicit
+    /// `--identity`, then the session, then the default. An expired session is
+    /// the observable tell — falling through to the seed would succeed instead.
+    #[tokio::test]
+    async fn a_stored_session_outranks_the_default_seed() {
+        let dir = tempfile::tempdir().unwrap();
+        let seed_path = dir.path().join("identity.seed");
+        std::fs::write(&seed_path, [7u8; 32]).unwrap();
+        let config = dir.path().join("config");
+        session::store(
+            &config,
+            &[1u8; 32],
+            b"cert",
+            &session::SessionMeta {
+                username: "operator".to_string(),
+                provider: "ca.example:7700".to_string(),
+                provider_key: "00".repeat(32),
+                not_before: 0,
+                not_after: 1,
+            },
+        )
+        .unwrap();
+
+        let error = build_endpoint_in(&bare_cli(), &config, &seed_path)
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("expired"), "{error:#}");
+    }
+
     /// The suffixed forms an operator reaches for, and the bare one the
     /// management API speaks.
     #[test]
