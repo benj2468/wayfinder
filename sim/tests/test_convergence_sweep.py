@@ -219,9 +219,8 @@ def test_depth_headline_skips_a_bin_too_small_to_take_a_median_of():
 def test_depth_chart_caption_gives_each_depths_field_count():
     data = showcase_dict(showcase(_depth_runs(), seeds=2 * MIN_MEDIAN_FIELDS + 1))
     caption = data["charts"][0]["caption"]
-    assert f"depth 1: {MIN_MEDIAN_FIELDS} fields" in caption
-    assert f"depth 3: {MIN_MEDIAN_FIELDS} fields" in caption
-    assert "depth 4: 1 field" in caption
+    n = MIN_MEDIAN_FIELDS
+    assert f"Fields at depth 1, 3, 4: {n}, {n}, 1." in caption
 
 
 def test_method_says_the_fastest_schedule_is_at_the_sampling_floor():

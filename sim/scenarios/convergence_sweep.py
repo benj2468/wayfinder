@@ -27,8 +27,10 @@ freshly deployed field could carry traffic between any two radios.
 
 Between the two, coverage can drop: a route held and then lost. Each run
 counts the drops (`Convergence.drops`). The fields are static, so a drop is
-the channel's per-frame fading costing a marginal link its adverts, not a
-radio moving away.
+not a radio moving away; that is all this sweep establishes about it. What
+does cost the route is not established here. Per-frame fading on a marginal
+link is one candidate; path selection ignoring missed OGMs (#227) and a dead
+relay's frozen TQ (#166) are others.
 
 **What a schedule costs** is its steady advert traffic: frames per radio per
 second over the second half of the run (`Convergence.frames_per_radio_s`),
@@ -82,7 +84,14 @@ END_S = 60.0
 even it has backed off and had time to settle."""
 
 SAMPLE_MS = 100
-"""How often coverage is sampled; the resolution of every time reported."""
+"""How often coverage is sampled; the resolution of every time reported. It
+is twice the fastest schedule's `i_min`, so that schedule's times sit at the
+sampling floor: they bound its convergence from above, they do not resolve
+it."""
+
+MIN_MEDIAN_FIELDS = 5
+"""The fewest fields a depth bin needs before the headline quotes its median.
+Deep fields are rare in the drawn population, and a bin of one is one run."""
 
 SEEDS = tuple(range(40))
 
@@ -247,6 +256,12 @@ def _label(trickle_ms: tuple[int, int]) -> str:
     return f"{trickle_ms[0]}–{trickle_ms[1]} ms"
 
 
+def _depth(row: Schedule) -> str:
+    hops = "hop" if row.diameter == 1 else "hops"
+    fields = "field" if row.runs == 1 else "fields"
+    return f"{row.diameter} {hops} deep ({row.runs} {fields})"
+
+
 def _fmt(value: float) -> str:
     return "not within the run" if math.isinf(value) else f"{value:.1f} s"
 
@@ -282,10 +297,16 @@ def showcase(runs: Sequence[Convergence], *, seeds: int) -> Showcase:
     rows = summarise(runs)
     deep = summarise(runs, by_diameter=True)
     default = next(r for r in rows if r.trickle_ms == DEFAULT_SCHEDULE_MS)
-    depths = sorted({r.diameter for r in deep if r.diameter is not None})
     at_default = [r for r in deep if r.trickle_ms == DEFAULT_SCHEDULE_MS]
-    shallow = min(at_default, key=lambda r: r.diameter or 0)
-    deepest = max(at_default, key=lambda r: r.diameter or 0)
+    # Depth is a property of the field, so every schedule bins the same fields.
+    # Compact, because a chart caption is capped at 25 words.
+    counts = (
+        f"Fields at depth {', '.join(str(r.diameter) for r in at_default)}: "
+        f"{', '.join(str(r.runs) for r in at_default)}."
+    )
+    medianable = [r for r in at_default if r.runs >= MIN_MEDIAN_FIELDS] or at_default
+    shallow = min(medianable, key=lambda r: r.diameter or 0)
+    deepest = max(medianable, key=lambda r: r.diameter or 0)
     return Showcase(
         slug="convergence-sweep",
         title="Power on a field, and wait for every route",
@@ -304,8 +325,9 @@ def showcase(runs: Sequence[Convergence], *, seeds: int) -> Showcase:
             ),
             Headline(
                 f"{_fmt(shallow.median_first_full_s)} → {_fmt(deepest.median_first_full_s)}",
-                f"{shallow.diameter} hop(s) deep → {deepest.diameter} hops deep",
-                f"median, {_label(DEFAULT_SCHEDULE_MS)}",
+                f"{_depth(shallow)} → {_depth(deepest)}",
+                f"median, {_label(DEFAULT_SCHEDULE_MS)}; depths with fewer than "
+                f"{MIN_MEDIAN_FIELDS} fields are in the chart only",
             ),
             Headline(
                 f"{default.dropped} of {default.runs}",
@@ -328,7 +350,8 @@ def showcase(runs: Sequence[Convergence], *, seeds: int) -> Showcase:
             f"schedule ({', '.join(_label(s) for s in SCHEDULES_MS)}) for {END_S:.0f} s "
             "with no traffic. Every "
             f"{SAMPLE_MS} ms the run asks every router whether it holds a route to every "
-            "other radio. First full is the first sample where all of them do; settled is "
+            f"other radio, so times under the {_label(SCHEDULES_MS[0])} schedule are at the "
+            "sampling floor: an upper bound, not a resolved time. First full is the first sample where all of them do; settled is "
             "the start of the final stretch where all of them do, and a field not full at "
             "the end counts as slower than any that settled. Depth is the most hops any "
             "pair needs at power-on over links that deliver at least half their frames "
@@ -354,7 +377,7 @@ def showcase(runs: Sequence[Convergence], *, seeds: int) -> Showcase:
                     )
                     for s in dict.fromkeys(r.trickle_ms for r in rows)
                 ],
-                caption=f"Medians over the fields at each depth ({', '.join(str(d) for d in depths)}).",
+                caption=f"{counts} A depth of one field is its time, not a median.",
             ),
             Chart(
                 title="Settled coverage vs. what it costs",
