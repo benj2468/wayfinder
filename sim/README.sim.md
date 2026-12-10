@@ -608,6 +608,12 @@ Four primitives for the resilience and capacity scenarios:
   energy, about 8x the energy per denied packet; spread over the hop set it
   needs the bandwidth ratio in power, as against a fixed channel. Members hop
   in perfect step: time sync and rendezvous are not modelled (`hopping.py`).
+  `sim/scenarios/hopping_sweep.py` sweeps that price over 1 to 128 channels
+  for a continuous and a reactive jammer, parked on one channel or spread
+  over the band. The continuous parked jammer pays about n times more per
+  denial. The reactive one pays 0.25-0.29 mJ per denial at every hop count,
+  because it transmits only when it hears a frame on its channel: hopping
+  bounds it to 1/n of the traffic but does not raise its price.
 
 Static nodes behind a channel with a hard `max_range_m` are pruned from each
 other's receiver sets once, which is what makes 150-node grids tractable.
