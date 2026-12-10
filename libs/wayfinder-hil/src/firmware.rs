@@ -10,6 +10,7 @@
 //! so this shells out to `cargo` in that directory, exactly as a human would.
 //! It needs the devShell's embedded toolchain, which `just hil` runs inside.
 
+use std::ffi::OsStr;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -50,6 +51,19 @@ pub fn build_example(
     })
 }
 
+/// The environment variable naming a directory of prebuilt firmware images.
+pub const FIRMWARE_DIR_ENV: &str = "WAYFINDER_HIL_FIRMWARE";
+
+/// Stub: dispatch between a prebuilt image and a local build.
+fn build_example_in(
+    _prebuilt: Option<&OsStr>,
+    _crate_dir: &str,
+    _example: &str,
+    _env: &[(&str, &str)],
+) -> anyhow::Result<PathBuf> {
+    anyhow::bail!("not implemented")
+}
+
 /// The repository root, from this crate's manifest directory.
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -74,6 +88,136 @@ fn executable_of(stdout: &str, example: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A board crate that does not exist, so a test that wrongly reaches
+    /// `cargo` gets cargo's error rather than a real (slow) firmware build.
+    const NO_SUCH_CRATE: &str = "bins/hil-no-such-board";
+    const ECHO: &str = "hil_reyax_echo";
+    const FREQUENCY: (&str, &str) = ("WAYFINDER_LORA_FREQUENCY_HZ", "868100000");
+
+    /// A firmware directory holding `ECHO` for `NO_SUCH_CRATE`, built with
+    /// the given environment file contents (or none).
+    fn firmware_dir(build_env: Option<&str>) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("hil-no-such-board");
+        std::fs::create_dir(&board).unwrap();
+        std::fs::write(board.join(ECHO), b"\x7fELF").unwrap();
+        if let Some(contents) = build_env {
+            std::fs::write(board.join(format!("{ECHO}.env")), contents).unwrap();
+        }
+        dir
+    }
+
+    /// Design 43 §10: with `WAYFINDER_HIL_FIRMWARE` set, the prebuilt
+    /// image's path comes back and `cargo` is never run. The crate directory
+    /// does not exist, so a build attempt could only have failed.
+    #[test]
+    fn a_firmware_dir_returns_the_prebuilt_image_without_building() {
+        let dir = firmware_dir(Some("WAYFINDER_LORA_FREQUENCY_HZ=868100000\n"));
+        let elf = build_example_in(
+            Some(dir.path().as_os_str()),
+            NO_SUCH_CRATE,
+            ECHO,
+            &[FREQUENCY],
+        )
+        .unwrap();
+        assert_eq!(elf, dir.path().join("hil-no-such-board").join(ECHO));
+    }
+
+    /// An image the directory lacks is an error naming where it looked and
+    /// the variable that sent it there: never a fall-back to building, which
+    /// on the rig is the compile design 43 goal 3 forbids.
+    #[test]
+    fn a_missing_prebuilt_image_is_an_error_not_a_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = build_example_in(
+            Some(dir.path().as_os_str()),
+            NO_SUCH_CRATE,
+            ECHO,
+            &[FREQUENCY],
+        )
+        .unwrap_err()
+        .to_string();
+        let expected = dir.path().join("hil-no-such-board").join(ECHO);
+        assert!(err.contains(&expected.display().to_string()), "{err}");
+        assert!(err.contains(FIRMWARE_DIR_ENV), "{err}");
+        assert!(!err.contains("cargo"), "{err}");
+    }
+
+    /// Set but empty is a misconfigured workflow, not "unset": treating it as
+    /// unset would quietly compile on the rig.
+    #[test]
+    fn an_empty_firmware_dir_is_an_error_not_a_build() {
+        let err = build_example_in(Some(OsStr::new("")), NO_SUCH_CRATE, ECHO, &[FREQUENCY])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(FIRMWARE_DIR_ENV), "{err}");
+        assert!(!err.contains("cargo"), "{err}");
+    }
+
+    /// A prebuilt image built for another frequency would flash and then
+    /// fail as "no echo", indistinguishable from a radio fault. The image's
+    /// recorded build inputs must match what the test asked for.
+    #[test]
+    fn a_prebuilt_image_built_with_other_inputs_is_refused() {
+        let dir = firmware_dir(Some("WAYFINDER_LORA_FREQUENCY_HZ=915000000\n"));
+        let err = build_example_in(
+            Some(dir.path().as_os_str()),
+            NO_SUCH_CRATE,
+            ECHO,
+            &[FREQUENCY],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("915000000"), "{err}");
+        assert!(err.contains("868100000"), "{err}");
+    }
+
+    /// An image with no record of its build inputs cannot be checked, so it
+    /// is refused rather than trusted.
+    #[test]
+    fn a_prebuilt_image_without_its_build_env_is_refused() {
+        let dir = firmware_dir(None);
+        let err = build_example_in(
+            Some(dir.path().as_os_str()),
+            NO_SUCH_CRATE,
+            ECHO,
+            &[FREQUENCY],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains(&format!("{ECHO}.env")), "{err}");
+    }
+
+    /// The record is a set: order, blank lines and a trailing newline do not
+    /// matter, and an image built with no inputs has an empty record.
+    #[test]
+    fn the_build_env_record_is_compared_as_a_set() {
+        let dir = firmware_dir(Some("\nB=2\n\nA=1"));
+        build_example_in(
+            Some(dir.path().as_os_str()),
+            NO_SUCH_CRATE,
+            ECHO,
+            &[("A", "1"), ("B", "2")],
+        )
+        .unwrap();
+
+        let dir = firmware_dir(Some(""));
+        build_example_in(Some(dir.path().as_os_str()), NO_SUCH_CRATE, ECHO, &[]).unwrap();
+
+        // An input the image was built with but the test did not ask for is a
+        // mismatch too.
+        let dir = firmware_dir(Some("A=1\nB=2\n"));
+        assert!(
+            build_example_in(
+                Some(dir.path().as_os_str()),
+                NO_SUCH_CRATE,
+                ECHO,
+                &[("A", "1")]
+            )
+            .is_err()
+        );
+    }
 
     /// Trimmed from a real `cargo build --example … --message-format=json`: a
     /// dependency's artifact, then the example's, then the build summary.
