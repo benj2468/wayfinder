@@ -158,6 +158,8 @@ def _line_field(mover: Waypoints | None = None) -> FieldDraw:
 def test_a_converged_static_line_holds_only_working_routes():
     run = run_field(_line_field(), (200, 2000), speed_m_s=0.0, end_s=30.0)
     assert run.unreachable == 0
+    # Six ordered pairs, judged every 0.5 s over the 10 s after warm-up.
+    assert run.reachable == 6 * 20
     assert run.states["working"] == run.reachable
     assert run.working_share == 1.0
 
@@ -172,6 +174,7 @@ def test_a_radio_driven_out_of_reach_is_counted_unreachable_not_broken():
     mover = Waypoints((start, far), speed_m_s=reach, loop="once")
     run = run_field(_line_field(mover), (200, 2000), speed_m_s=reach, end_s=30.0)
     assert run.unreachable > 0
+    assert run.reachable > 0
     # Of the pairs still in reach (n0 and n1, both ways), every one works.
     assert run.states["working"] == run.reachable
 

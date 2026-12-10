@@ -1,0 +1,569 @@
+"""Mobility sweep: on a field whose radios move, how often would the route a
+router holds actually carry a packet, against how fast the radios move and
+how fast the field advertises?
+
+`convergence_sweep.py` times how long a *static* field takes to hold every
+route, and leaves mobility out on purpose. This is its other half. A route on
+a moving field ages: the next hop it names drives out of reach, and the
+router keeps the route until enough adverts go missing to retire it. The
+question is how much of the time the routing tables are right, not how long
+they take to fill.
+
+**The fields.** Each seed draws a field from `randomise.draw_field` with
+`FieldRanges`' defaults except that half the radios move (`MOBILE_FRACTION`)
+and every mover goes at one speed. The same seed draws the same field at every
+speed in `SPEEDS_M_S` (`draw_at_speed`): the same radios, channel, start
+positions and waypoint routes, so speed is the only thing that differs. Speed
+0 is that field's *static twin* (`static_twin`): every radio frozen where it
+started. Each field runs once per speed under each Trickle schedule in
+`SCHEDULES_MS`, from the same seed.
+
+**Judging a route against the geometry.** Every `SAMPLE_MS` after `WARMUP_S`,
+for every ordered pair of radios (`tally`):
+
+- If the geometry has cut the pair apart (no chain of links of at least
+  `CONNECTED_DELIVERY` noiseless delivery joins them right now), the pair is
+  *unreachable*. No router could route it, so it is counted apart and left out
+  of every share below.
+- Otherwise the pair's route is walked hop by hop, each relay making its own
+  next-hop choice (`classify_pair`), the path a packet would actually take.
+  It is *working* if the walk reaches the destination over links that are all
+  at least `CONNECTED_DELIVERY` right now. If not, the first fault on the walk
+  names it: *no route* (the source has none), *dead link* (a hop the walk
+  takes is below `CONNECTED_DELIVERY`, typically a neighbour that has driven
+  away), *dead end* (a relay with no route onward) or *loop* (the walk comes
+  back to a radio it has visited).
+
+A working route is a route a packet would most likely cross, not one it did:
+no traffic flows, and per-frame fading is left out of the judgement. A dead
+link is "below half delivery", not "silent": a route over a 40% link is
+counted stale, because a better one would exist on any field where the pair
+is reachable over links of at least half. The static twin is the yardstick
+for both: whatever it scores below 100% is the router on a still field, and
+the drop from it at each speed is what movement costs.
+
+**What a schedule costs** is its steady advert traffic: frames per radio per
+second over the measured window (`Mobile.frames_per_radio_s`).
+
+Results (seeds 0-39) are in the PR that added this file and on the page it
+exports.
+
+Run: `uv run --group sim python sim/scenarios/mobility_sweep.py [--seeds N]
+[--export DIR]`
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import itertools
+import statistics
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from pathlib import Path
+
+import wayfinder_py as wf
+from wayfinder_sim.mobility import Static
+from wayfinder_sim.node import Node
+from wayfinder_sim.randomise import (
+    CONNECTED_DELIVERY,
+    FieldDraw,
+    FieldRanges,
+    draw_field,
+)
+from wayfinder_sim.scenario import Simulation
+from wayfinder_sim.showcase import Chart, Headline, Series, Showcase, write_showcase
+from wayfinder_sim.topology import shared_lan
+
+MOBILE_FRACTION = 0.5
+"""Share of each field's radios that move: the top of `FieldRanges`' default
+range, so every field has movers to measure."""
+
+SPEEDS_M_S: tuple[float, ...] = (0.0, 2.0, 5.0, 10.0, 20.0)
+"""Speeds every mover in a field is run at, from walking to a vehicle on a
+road. 0 is the field's static twin."""
+
+SCHEDULES_MS: tuple[tuple[int, int], ...] = ((50, 500), (200, 2000))
+"""(i_min, i_max) Trickle schedules: `Node`'s default, and the fastest
+`convergence_sweep.py` measured. A faster schedule retires a stale route
+sooner and costs more frames; this asks how much sooner."""
+
+DEFAULT_SCHEDULE_MS = (200, 2000)
+"""The schedule the headline numbers are about."""
+
+WARMUP_S = 20.0
+"""When measuring starts: well past `convergence_sweep.py`'s settled time for
+the default schedule, so cold start is not counted as staleness."""
+
+END_S = 120.0
+"""How long each run lasts. At 2 m/s a mover covers 200 m of its route in the
+measured window, at 20 m/s 2 km: several times the field's side."""
+
+SAMPLE_MS = 500
+"""How often the routes are judged."""
+
+SEEDS = tuple(range(40))
+
+PAIR_STATES = ("working", "no_route", "dead_link", "dead_end", "loop")
+"""What a reachable pair's route can be, in `classify_pair`'s terms."""
+
+Linked = Callable[[str, str], bool]
+NextHops = Mapping[str, Mapping[str, str]]
+"""`next_hops[node][dest]`: the neighbour `node` forwards to `dest` through.
+A dest missing from `node`'s map is one it has no route to."""
+
+
+def classify_pair(next_hops: NextHops, linked: Linked, src: str, dst: str) -> str:
+    """Walk `src`'s route to `dst` through each relay's own next hop and
+    name it, one of `PAIR_STATES`: the first fault a packet would hit, or
+    `"working"` if it reaches `dst` over links `linked` says are up."""
+    hop = next_hops.get(src, {}).get(dst)
+    if hop is None:
+        return "no_route"
+    here, seen = src, {src}
+    while True:
+        if not linked(here, hop):
+            return "dead_link"
+        if hop == dst:
+            return "working"
+        if hop in seen:
+            return "loop"
+        seen.add(hop)
+        here = hop
+        hop = next_hops.get(here, {}).get(dst)
+        if hop is None:
+            return "dead_end"
+
+
+def _components(names: Sequence[str], linked: Linked) -> dict[str, int]:
+    component: dict[str, int] = {}
+    for root in names:
+        if root in component:
+            continue
+        component[root] = len(component)
+        label = component[root]
+        frontier = [root]
+        while frontier:
+            u = frontier.pop()
+            for v in names:
+                if v not in component and linked(u, v):
+                    component[v] = label
+                    frontier.append(v)
+    return component
+
+
+def tally(names: Sequence[str], next_hops: NextHops, linked: Linked) -> Counter:
+    """Count every ordered pair of `names` into `PAIR_STATES` and
+    `"unreachable"` (no chain of `linked` pairs joins them), at one instant.
+    Every key is present, zero or not."""
+    counts = Counter(dict.fromkeys((*PAIR_STATES, "unreachable"), 0))
+    component = _components(names, linked)
+    for src, dst in itertools.permutations(names, 2):
+        if component[src] != component[dst]:
+            counts["unreachable"] += 1
+        else:
+            counts[classify_pair(next_hops, linked, src, dst)] += 1
+    return counts
+
+
+def draw_at_speed(seed: int, speed_m_s: float) -> FieldDraw:
+    """Seed `seed`'s field with every mover at `speed_m_s`; at 0, its static
+    twin. The speed range is pinned, and `draw_field` draws a pinned value
+    from the same point in its stream, so every speed draws the same field."""
+    if speed_m_s == 0.0:
+        return static_twin(draw_at_speed(seed, SPEEDS_M_S[-1]))
+    ranges = FieldRanges(
+        mobile_fraction=(MOBILE_FRACTION, MOBILE_FRACTION),
+        speed_m_s=(speed_m_s, speed_m_s),
+    )
+    return draw_field(seed, ranges)
+
+
+def static_twin(draw: FieldDraw) -> FieldDraw:
+    """`draw` with every radio frozen where it starts."""
+    return dataclasses.replace(
+        draw, mobilities=tuple(Static(m.position(0.0)) for m in draw.mobilities)
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class Mobile:
+    """One field at one speed under one schedule: pair-samples over the
+    measured window."""
+
+    seed: int
+    nodes: int
+    speed_m_s: float
+    trickle_ms: tuple[int, int]
+    states: Mapping[str, int]
+    """Pair-samples in each of `PAIR_STATES`, summed over the window."""
+    unreachable: int
+    """Pair-samples the geometry had cut apart."""
+    frames_per_radio_s: float
+
+    @property
+    def reachable(self) -> int:
+        """Pair-samples the routers could have routed."""
+        return sum(self.states.values())
+
+    @property
+    def working_share(self) -> float:
+        """Share of reachable pair-samples whose route worked; 1.0 if there
+        were none to route."""
+        return self.states["working"] / self.reachable if self.reachable else 1.0
+
+
+def _next_hops(sim: Simulation, names: Sequence[str]) -> dict[str, dict[str, str]]:
+    # One table read per radio, not one per pair: `Simulation.next_hop` scans
+    # the whole originator table for each question.
+    hops: dict[str, dict[str, str]] = {}
+    for n in names:
+        row: dict[str, str] = {}
+        for record in sim.driver(n).originator_table():
+            if record.best_next_hop is None:
+                continue
+            dest = sim.node_for_mac(record.originator)
+            hop = sim.node_for_mac(record.best_next_hop)
+            if dest is not None and hop is not None:
+                row[dest] = hop
+        hops[n] = row
+    return hops
+
+
+def run_field(
+    draw: FieldDraw,
+    trickle_ms: tuple[int, int],
+    *,
+    speed_m_s: float,
+    end_s: float = END_S,
+    warmup_s: float = WARMUP_S,
+) -> Mobile:
+    """Run `draw` with every radio on `trickle_ms` and no traffic, and judge
+    every pair's route every `SAMPLE_MS` from `warmup_s` to `end_s`.
+    `speed_m_s` only labels the result; the draw's mobilities are what
+    move."""
+    names = list(draw.names)
+    nodes = [
+        Node(n, mobility=m, trickle=trickle_ms) for n, m in zip(names, draw.mobilities)
+    ]
+    sim = Simulation(nodes, shared_lan(names, draw.radio), seed=draw.seed)
+    totals: Counter = Counter(dict.fromkeys((*PAIR_STATES, "unreachable"), 0))
+    frames_at: list[tuple[float, int]] = []
+
+    def judge(s: Simulation) -> int:
+        t = s.env.now / 1000.0
+        if t < warmup_s:
+            return 0
+        linked = _linker(draw, t)
+        totals.update(tally(names, _next_hops(s, names), linked))
+        frames_at.append((t, sum(s.tx_frames(n) for n in names)))
+        return 0
+
+    sim.record("judged", judge)
+    sim.run(until_s=end_s, sample_interval_ms=SAMPLE_MS)
+
+    fps = 0.0
+    if len(frames_at) >= 2:
+        (t0, f0), (t1, f1) = frames_at[0], frames_at[-1]
+        if t1 > t0:
+            fps = (f1 - f0) / (len(names) * (t1 - t0))
+    return Mobile(
+        seed=draw.seed,
+        nodes=draw.node_count,
+        speed_m_s=speed_m_s,
+        trickle_ms=trickle_ms,
+        states={s: totals[s] for s in PAIR_STATES},
+        unreachable=totals["unreachable"],
+        frames_per_radio_s=fps,
+    )
+
+
+def _linker(draw: FieldDraw, t_s: float) -> Linked:
+    positions = {n: m.position(t_s) for n, m in zip(draw.names, draw.mobilities)}
+    cache: dict[frozenset[str], bool] = {}
+
+    def linked(a: str, b: str) -> bool:
+        key = frozenset((a, b))
+        if key not in cache:
+            rssi = (
+                draw.radio.tx_power_dbm
+                + draw.radio.rx_gain_dbi
+                - draw.radio.path_loss_db(positions[a].distance_to(positions[b]))
+            )
+            cache[key] = draw.radio.delivery_probability(rssi) >= CONNECTED_DELIVERY
+        return cache[key]
+
+    return linked
+
+
+@dataclasses.dataclass(frozen=True)
+class SpeedRow:
+    """Every run of one schedule at one speed."""
+
+    trickle_ms: tuple[int, int]
+    speed_m_s: float
+    runs: int
+    median_working_share: float
+    """The median field's share of working pair-samples."""
+    shares: Mapping[str, float]
+    """Each of `PAIR_STATES`' share of every reachable pair-sample pooled
+    over the runs, so a bigger field weighs more."""
+    unreachable_share: float
+    """Share of all pair-samples the geometry had cut apart."""
+    frames_per_radio_s: float
+
+
+def summarise(runs: Sequence[Mobile]) -> list[SpeedRow]:
+    """One row per schedule and speed, schedules in the order first seen and
+    speeds ascending."""
+    groups: dict[tuple[tuple[int, int], float], list[Mobile]] = {}
+    for r in runs:
+        groups.setdefault((r.trickle_ms, r.speed_m_s), []).append(r)
+    schedules = list(dict.fromkeys(r.trickle_ms for r in runs))
+    rows = []
+    for (trickle, speed), group in sorted(
+        groups.items(), key=lambda kv: (schedules.index(kv[0][0]), kv[0][1])
+    ):
+        reachable = sum(r.reachable for r in group)
+        everything = reachable + sum(r.unreachable for r in group)
+        rows.append(
+            SpeedRow(
+                trickle_ms=trickle,
+                speed_m_s=speed,
+                runs=len(group),
+                median_working_share=statistics.median(r.working_share for r in group),
+                shares={
+                    s: (
+                        sum(r.states[s] for r in group) / reachable
+                        if reachable
+                        else 0.0
+                    )
+                    for s in PAIR_STATES
+                },
+                unreachable_share=(
+                    sum(r.unreachable for r in group) / everything
+                    if everything
+                    else 0.0
+                ),
+                frames_per_radio_s=statistics.mean(r.frames_per_radio_s for r in group),
+            )
+        )
+    return rows
+
+
+def run_sweep(
+    seeds: Iterable[int] = SEEDS,
+    speeds: Sequence[float] = SPEEDS_M_S,
+    schedules: Sequence[tuple[int, int]] = SCHEDULES_MS,
+    *,
+    end_s: float = END_S,
+) -> tuple[list[Mobile], list[int]]:
+    """Every seed at every speed under every schedule. Returns the runs and
+    the seeds whose field could not be drawn."""
+    runs: list[Mobile] = []
+    skipped: list[int] = []
+    for seed in seeds:
+        try:
+            draws = {s: draw_at_speed(seed, s) for s in speeds}
+        except ValueError:
+            skipped.append(seed)
+            continue
+        for trickle in schedules:
+            runs.extend(
+                run_field(d, trickle, speed_m_s=s, end_s=end_s)
+                for s, d in draws.items()
+            )
+    return runs, skipped
+
+
+def _label(trickle_ms: tuple[int, int]) -> str:
+    return f"{trickle_ms[0]}–{trickle_ms[1]} ms"
+
+
+def _speed(speed_m_s: float) -> str:
+    return "static" if speed_m_s == 0.0 else f"{speed_m_s:g} m/s"
+
+
+def _pct(share: float) -> str:
+    return f"{100 * share:.1f}%"
+
+
+def _stale(row: SpeedRow) -> float:
+    """Share of `row`'s reachable pair-samples whose route was held but would
+    not have carried a packet: a dead link, a dead end or a loop."""
+    return sum(row.shares[s] for s in ("dead_link", "dead_end", "loop"))
+
+
+def print_summary(runs: Sequence[Mobile], skipped: Sequence[int]) -> None:
+    print("Mobility sweep — drawn fields, half the radios moving, no traffic")
+    if skipped:
+        print(f"  skipped seeds (no connected placement): {list(skipped)}")
+    print(
+        "  schedule          speed     runs  median working  "
+        + "  ".join(f"{s:>9}" for s in PAIR_STATES)
+        + "  unreachable  frames/s/radio"
+    )
+    for row in summarise(runs):
+        print(
+            f"  {_label(row.trickle_ms):<16}  {_speed(row.speed_m_s):>8}  {row.runs:>5}"
+            f"  {_pct(row.median_working_share):>14}  "
+            + "  ".join(f"{_pct(row.shares[s]):>9}" for s in PAIR_STATES)
+            + f"  {_pct(row.unreachable_share):>11}  {row.frames_per_radio_s:>14.2f}"
+        )
+
+
+def showcase(runs: Sequence[Mobile], *, seeds: int) -> Showcase:
+    """The results-page entry: how much of the time a held route works, by
+    speed and schedule, and what the stale ones are."""
+    rows = summarise(runs)
+    at_default = [r for r in rows if r.trickle_ms == DEFAULT_SCHEDULE_MS] or rows
+    still = min(at_default, key=lambda r: r.speed_m_s)
+    fastest = max(at_default, key=lambda r: r.speed_m_s)
+    stale_still = _stale(still)
+    stale_fast = _stale(fastest)
+    schedules = list(dict.fromkeys(r.trickle_ms for r in rows))
+    return Showcase(
+        slug="mobility-sweep",
+        title="When radios move, how often is the route right?",
+        category="planning",
+        scenario="sim/scenarios/mobility_sweep.py",
+        question=(
+            "Once a field has converged and half its radios start moving, how much of "
+            "the time would the route a radio holds actually carry a packet, and how "
+            "does that fall with speed and with how fast the field advertises?"
+        ),
+        headlines=[
+            Headline(
+                _pct(still.median_working_share),
+                "median share of routes that work on a field nothing moves on",
+                f"{_label(still.trickle_ms)} adverts, {still.runs} fields",
+            ),
+            Headline(
+                _pct(fastest.median_working_share),
+                f"with half the radios at {_speed(fastest.speed_m_s)}",
+                f"median, same fields, {_label(fastest.trickle_ms)} adverts",
+            ),
+            Headline(
+                _pct(stale_still),
+                "of reachable pairs held a broken route on the still fields",
+                f"pooled; {_pct(still.shares['dead_link'])} over a hop below half delivery",
+            ),
+        ],
+        summary=(
+            f"A median {_pct(still.median_working_share)} of routes work on a still "
+            f"field, {_pct(fastest.median_working_share)} with half the radios at "
+            f"{_speed(fastest.speed_m_s)}. Pooled, {_pct(stale_still)} of reachable pairs "
+            f"hold a broken route with nothing moving; {_pct(stale_fast)} at "
+            f"{_speed(fastest.speed_m_s)}."
+        ),
+        method=(
+            f"Each of {seeds} seeds draws a field from wayfinder_sim.randomise: 6 to 24 "
+            f"radios over 0.4 to 1.5 km on a drawn 2.4 GHz channel with fading, "
+            f"{MOBILE_FRACTION:.0%} of them following waypoint routes. The same field "
+            f"runs with its movers at {', '.join(_speed(s) for s in SPEEDS_M_S)}, under "
+            f"each Trickle schedule ({', '.join(_label(s) for s in schedules)}), with no "
+            f"traffic, for {END_S:.0f} s. From {WARMUP_S:.0f} s, every {SAMPLE_MS} ms, "
+            "every ordered pair's route is walked hop by hop through each relay's own "
+            "choice. It works if every hop is a link that delivers at least half its "
+            "frames without fading at that moment. Pairs no such chain joins are "
+            "unreachable and left out. No packet is sent: a working route is one a "
+            "packet would most likely cross."
+        ),
+        charts=[
+            Chart(
+                title="Routes that work, by speed",
+                x_label="mover speed (m/s)",
+                y_label="median share of reachable pairs with a working route",
+                series=[
+                    Series(
+                        _label(s),
+                        [r.speed_m_s for r in rows if r.trickle_ms == s],
+                        [
+                            round(r.median_working_share, 4)
+                            for r in rows
+                            if r.trickle_ms == s
+                        ],
+                        kind="line",
+                    )
+                    for s in schedules
+                ],
+                caption="Speed 0 is each field's static twin: the same radios frozen where they start.",
+            ),
+            Chart(
+                title="What a route that does not work is",
+                x_label="mover speed (m/s)",
+                y_label=f"share of reachable pairs, {_label(at_default[0].trickle_ms)}",
+                series=[
+                    Series(
+                        state.replace("_", " "),
+                        [r.speed_m_s for r in at_default],
+                        [round(r.shares[state], 4) for r in at_default],
+                        kind="line",
+                    )
+                    for state in PAIR_STATES
+                    if state != "working"
+                ],
+                caption="Pooled over every field's pair-samples, so a bigger field weighs more.",
+            ),
+        ],
+        table=[
+            [
+                "schedule",
+                "speed",
+                "fields",
+                "median working",
+                *(s.replace("_", " ") for s in PAIR_STATES),
+                "unreachable",
+                "frames/s/radio",
+            ]
+        ]
+        + [
+            [
+                _label(r.trickle_ms),
+                _speed(r.speed_m_s),
+                r.runs,
+                _pct(r.median_working_share),
+                *(_pct(r.shares[s]) for s in PAIR_STATES),
+                _pct(r.unreachable_share),
+                round(r.frames_per_radio_s, 2),
+            ]
+            for r in rows
+        ],
+        params={
+            "seeds": seeds,
+            "speeds_m_s": list(SPEEDS_M_S),
+            "schedules_ms": [list(s) for s in SCHEDULES_MS],
+            "mobile_fraction": MOBILE_FRACTION,
+            "warmup_s": WARMUP_S,
+            "end_s": END_S,
+            "sample_ms": SAMPLE_MS,
+        },
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
+    parser.add_argument("--seeds", type=int, default=len(SEEDS))
+    parser.add_argument(
+        "--export", type=Path, help="write showcase JSON into this directory"
+    )
+    args = parser.parse_args(argv)
+    wf.init_tracing()
+
+    runs, skipped = run_sweep(seeds=range(args.seeds))
+    print_summary(runs, skipped)
+    for r in runs:
+        print(
+            f"  seed {r.seed:>2} {_label(r.trickle_ms):<14} {_speed(r.speed_m_s):>8}"
+            f" radios {r.nodes:>2} working {_pct(r.working_share)}"
+            f" {dict(r.states)} unreachable {r.unreachable}"
+        )
+    if args.export and runs:
+        path = write_showcase(
+            showcase(runs, seeds=args.seeds - len(skipped)), args.export
+        )
+        print(f"wrote {path}")
+
+
+if __name__ == "__main__":
+    main()

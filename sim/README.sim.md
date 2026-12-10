@@ -97,7 +97,11 @@ works. `sim/scenarios/convergence_sweep.py` powers on 40 static fields
 under three Trickle schedules and times how long until every radio holds a
 route to every other, binned by the field's hop diameter at power-on
 (`FieldDraw.hop_diameter`), and how often a route is lost again before
-coverage settles.
+coverage settles. `sim/scenarios/mobility_sweep.py` is its moving half:
+the same 40 seeds with half the radios on waypoint routes at 2 to 20 m/s (and
+each field's static twin), judging every pair's route every 0.5 s by walking
+it hop by hop against the geometry, as working, missing, or stale (a dead
+link, a dead end or a loop).
 Terrain and a contended medium are not drawn yet.
 
 ### Terrain
