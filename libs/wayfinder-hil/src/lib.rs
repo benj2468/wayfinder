@@ -11,6 +11,8 @@
 //!
 //! ```text
 //! just hil-list   # what probe-rs sees, and how the inventory resolves
+//! cargo run -p wayfinder-hil --bin hil -- list
+//!                 # the same per role, with the harness's own matching
 //! just hil        # every hardware test
 //!
 //! # flashing is `cargo run` in the board's own directory, which also

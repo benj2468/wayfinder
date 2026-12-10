@@ -64,6 +64,18 @@ pub enum BoardKind {
 }
 
 impl BoardKind {
+    /// The `kind` string the inventory writes for this part.
+    ///
+    /// Must equal the variant's `serde(rename)`; `kind_names_round_trip`
+    /// holds the two together.
+    pub fn name(self) -> &'static str {
+        match self {
+            BoardKind::Nrf52840Dk => "nrf52840-dk",
+            BoardKind::Nrf52840Dongle => "nrf52840-dongle",
+            BoardKind::Stm32wl55Nucleo => "stm32wl55-nucleo",
+        }
+    }
+
     /// Whether a part of this kind is reached through a debug probe.
     ///
     /// Governs both halves of what a harness can do with it: only a probed
@@ -136,6 +148,18 @@ pub enum RadioKind {
     /// adapter.
     #[serde(rename = "rylr998")]
     Rylr998,
+}
+
+impl RadioKind {
+    /// The `kind` string the inventory writes for this module.
+    ///
+    /// Must equal the variant's `serde(rename)`; `kind_names_round_trip`
+    /// holds the two together.
+    pub fn name(self) -> &'static str {
+        match self {
+            RadioKind::Rylr998 => "rylr998",
+        }
+    }
 }
 
 /// One attached radio module, as the inventory describes it.
@@ -569,11 +593,41 @@ impl Inventory {
     pub fn hosts(&self) -> &[HostSpec] {
         &self.hosts
     }
+
+    /// The file this inventory was read from, or `None` when there was none.
+    pub fn source(&self) -> Option<&Path> {
+        self.source.as_deref()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `name()` is what `hil list` prints as an entry's kind, so it must be
+    /// the string an operator would write in `hil.toml` for that kind.
+    #[test]
+    fn kind_names_round_trip() {
+        #[derive(Deserialize)]
+        struct Board {
+            kind: BoardKind,
+        }
+        #[derive(Deserialize)]
+        struct Radio {
+            kind: RadioKind,
+        }
+        for kind in [
+            BoardKind::Nrf52840Dk,
+            BoardKind::Nrf52840Dongle,
+            BoardKind::Stm32wl55Nucleo,
+        ] {
+            let parsed: Board = toml::from_str(&format!("kind = {:?}", kind.name())).unwrap();
+            assert_eq!(parsed.kind, kind);
+        }
+        let parsed: Radio =
+            toml::from_str(&format!("kind = {:?}", RadioKind::Rylr998.name())).unwrap();
+        assert_eq!(parsed.kind, RadioKind::Rylr998);
+    }
 
     /// An inventory naming one DK and one dongle — the rig design 21 §10 takes
     /// as the floor.

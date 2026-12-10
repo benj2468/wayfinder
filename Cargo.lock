@@ -5536,6 +5536,7 @@ name = "wayfinder-hil"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "clap",
  "embedded-io-adapters",
  "rand 0.10.2",
  "rylr998",

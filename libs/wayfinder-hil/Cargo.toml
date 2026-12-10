@@ -59,6 +59,8 @@ tokio-serial.workspace = true
 embedded-io-adapters.workspace = true
 # Reading cargo's `--message-format=json` when a test builds firmware.
 serde_json.workspace = true
+# The `hil` binary's subcommands.
+clap.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
@@ -68,3 +70,10 @@ tempfile = "3"
 [[bin]]
 name = "hil-devices"
 path = "src/bin/hil-devices.rs"
+
+# The rig's tool: `hil list` resolves the inventory against what is attached,
+# with the harness's own matching. Design 43's `discover`, `health` and `power`
+# join it (roadmap H.6), replacing `hil-devices` and `hil-discover.sh`.
+[[bin]]
+name = "hil"
+path = "src/bin/hil.rs"

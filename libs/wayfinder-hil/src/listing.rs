@@ -21,6 +21,8 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use crate::inventory::DEFAULT_INVENTORY_PATH;
+use crate::inventory::INVENTORY_PATH_ENV;
 use crate::inventory::Inventory;
 use crate::probe;
 use crate::probe::AttachedProbe;
@@ -93,30 +95,169 @@ impl Listing {
     /// A host is not counted either way: a listing does not contact it. An
     /// empty inventory is complete — there is nothing it names to be absent.
     pub fn complete(&self) -> bool {
-        true
+        self.entries
+            .iter()
+            .flat_map(|e| &e.checks)
+            .all(|c| !matches!(c.status, Status::Absent(_)))
     }
 }
 
 /// Resolve `inventory` against the attached serial `devices` and `probes`.
+///
+/// Matching is [`usb::match_device`] and [`probe::resolve`], the functions a
+/// test's [`Board`](crate::Board) uses, so a role listed as found here is the
+/// device a test will drive.
 pub fn resolve(inventory: &Inventory, devices: &[SerialDevice], probes: &ProbeScan) -> Listing {
-    let _ = (
-        inventory,
-        devices,
-        probes,
-        usb::match_device,
-        probe::resolve,
-    );
+    let usb_check = |serial: &str| Check {
+        field: "usb",
+        value: serial.to_string(),
+        status: match usb::match_device(devices, serial) {
+            Ok(node) => Status::Found(node.display().to_string()),
+            Err(e) => Status::Absent(e.to_string()),
+        },
+    };
+    let probe_check = |serial: &str| Check {
+        field: "probe",
+        value: serial.to_string(),
+        status: match probes {
+            ProbeScan::Listed(attached) => match probe::resolve(attached, serial) {
+                Ok(selector) => Status::Found(selector.to_string()),
+                Err(e) => Status::Absent(e.to_string()),
+            },
+            ProbeScan::Failed(why) => Status::Absent(format!("probes could not be listed: {why}")),
+        },
+    };
+
+    let mut entries = Vec::new();
+    for board in inventory.boards() {
+        let mut checks = vec![usb_check(&board.usb)];
+        // Load-time validation guarantees a probed kind has a `probe`; a
+        // probe-less kind gets no check rather than a vacuous pass.
+        if let (true, Some(serial)) = (board.kind.has_probe(), board.probe.as_deref()) {
+            checks.push(probe_check(serial));
+        }
+        entries.push(Entry {
+            role: board.role.clone(),
+            kind: format!("board {}", board.kind.name()),
+            checks,
+        });
+    }
+    for radio in inventory.radios() {
+        entries.push(Entry {
+            role: radio.role.clone(),
+            kind: format!("radio {}", radio.kind.name()),
+            checks: vec![usb_check(&radio.usb)],
+        });
+    }
+    for host in inventory.hosts() {
+        entries.push(Entry {
+            role: host.role.clone(),
+            kind: "host".to_string(),
+            checks: vec![Check {
+                field: "address",
+                value: host.address.clone(),
+                status: Status::NotChecked(
+                    "a listing does not contact nodes; a test attaching to it does".to_string(),
+                ),
+            }],
+        });
+    }
+
+    let usb_named: Vec<&str> = inventory
+        .boards()
+        .iter()
+        .map(|b| b.usb.as_str())
+        .chain(inventory.radios().iter().map(|r| r.usb.as_str()))
+        .collect();
+    let probe_named: Vec<&str> = inventory
+        .boards()
+        .iter()
+        .filter_map(|b| b.probe.as_deref())
+        .collect();
+
+    let (unclaimed_probes, probe_scan_error) = match probes {
+        // Claimed the way `probe::resolve` matches: by serial or by full
+        // selector, since an inventory may give either.
+        ProbeScan::Listed(attached) => (
+            attached
+                .iter()
+                .filter(|p| {
+                    !probe_named
+                        .iter()
+                        .any(|n| *n == p.serial() || *n == p.selector())
+                })
+                .cloned()
+                .collect(),
+            None,
+        ),
+        ProbeScan::Failed(why) => (Vec::new(), Some(why.clone())),
+    };
+
     Listing {
-        source: None,
-        entries: Vec::new(),
-        unclaimed_devices: Vec::new(),
-        unclaimed_probes: Vec::new(),
-        probe_scan_error: None,
+        source: inventory.source().map(PathBuf::from),
+        entries,
+        unclaimed_devices: devices
+            .iter()
+            .filter(|d| !usb_named.contains(&d.usb_serial.as_str()))
+            .cloned()
+            .collect(),
+        unclaimed_probes,
+        probe_scan_error,
     }
 }
 
 impl fmt::Display for Listing {
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    /// One block per role, then the unclaimed parts. Meant for a person at
+    /// the rig, so it says where each part is or why it is not, in words.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.source {
+            Some(path) => writeln!(f, "inventory: {}", path.display())?,
+            None => writeln!(
+                f,
+                "no HIL inventory (set {INVENTORY_PATH_ENV} or create {DEFAULT_INVENTORY_PATH} \
+                 here or in a parent directory)"
+            )?,
+        }
+        for entry in &self.entries {
+            writeln!(f)?;
+            writeln!(f, "{}  ({})", entry.role, entry.kind)?;
+            for check in &entry.checks {
+                let (word, detail) = match &check.status {
+                    Status::Found(at) => ("found", at),
+                    Status::Absent(why) => ("ABSENT", why),
+                    Status::NotChecked(why) => ("not checked", why),
+                };
+                writeln!(
+                    f,
+                    "  {:<7} {:<26} {word}: {detail}",
+                    check.field, check.value
+                )?;
+            }
+        }
+        if !self.unclaimed_devices.is_empty() {
+            writeln!(f)?;
+            writeln!(f, "serial devices no entry names:")?;
+            for d in &self.unclaimed_devices {
+                writeln!(f, "  {:<14} usb = {:?}", d.node.display(), d.usb_serial)?;
+            }
+        }
+        if !self.unclaimed_probes.is_empty() {
+            writeln!(f)?;
+            writeln!(f, "probes no entry names:")?;
+            for p in &self.unclaimed_probes {
+                writeln!(
+                    f,
+                    "  {:<14} probe = {:?}  ({})",
+                    p.identifier(),
+                    p.serial(),
+                    p.selector()
+                )?;
+            }
+        }
+        if let Some(why) = &self.probe_scan_error {
+            writeln!(f)?;
+            writeln!(f, "probes could not be listed: {why}")?;
+        }
         Ok(())
     }
 }
