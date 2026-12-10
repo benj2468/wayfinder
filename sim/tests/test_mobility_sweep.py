@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scenarios"))
 
 from mobility_sweep import (
     FIELDS,
+    GONE_DELIVERY,
     PAIR_STATES,
     SPEEDS_M_S,
     Mobile,
@@ -42,8 +43,19 @@ from wayfinder_sim.randomise import FieldDraw
 from wayfinder_sim.showcase import showcase_dict
 
 
-def _linked_by(edges: set[frozenset[str]]):
-    return lambda a, b: frozenset((a, b)) in edges
+def _delivery_by(edges: set[frozenset[str]], weak: set[frozenset[str]] = frozenset()):
+    """A delivery function: 1.0 over `edges`, just under half over `weak`
+    (a grey-zone link), and nothing over any other pair."""
+
+    def delivery(a: str, b: str) -> float:
+        pair = frozenset((a, b))
+        if pair in edges:
+            return 1.0
+        if pair in weak:
+            return 0.4
+        return 0.0
+
+    return delivery
 
 
 def _edges(*pairs: str) -> set[frozenset[str]]:
@@ -56,34 +68,56 @@ LINE = _edges("ab", "bc")
 
 def test_a_route_walked_over_live_links_to_its_destination_works():
     hops = {"a": {"c": "b"}, "b": {"c": "c"}}
-    assert classify_pair(hops, _linked_by(LINE), "a", "c") == "working"
+    assert classify_pair(hops, _delivery_by(LINE), "a", "c") == "working"
 
 
 def test_a_source_with_no_next_hop_has_no_route():
-    assert classify_pair({"a": {}}, _linked_by(LINE), "a", "c") == "no_route"
+    assert classify_pair({"a": {}}, _delivery_by(LINE), "a", "c") == "no_route"
 
 
-def test_a_route_over_a_link_that_is_gone_is_a_dead_link():
-    # a still forwards to c directly, as it did when c was beside it.
+def test_a_route_over_a_link_that_is_gone_is_a_gone_link():
+    # a still forwards to c directly, as it did when c was beside it, but c
+    # is now out of earshot: the route is stale.
     hops = {"a": {"c": "c"}}
-    assert classify_pair(hops, _linked_by(LINE), "a", "c") == "dead_link"
+    assert classify_pair(hops, _delivery_by(LINE), "a", "c") == "gone_link"
+
+
+def test_a_route_over_a_grey_zone_link_is_a_weak_link():
+    # a forwards to c over a link that still delivers some frames, just
+    # under half: a choice the router made, not a radio that left.
+    hops = {"a": {"c": "c"}}
+    delivery = _delivery_by(LINE, weak=_edges("ac"))
+    assert classify_pair(hops, delivery, "a", "c") == "weak_link"
+
+
+def test_a_link_is_gone_below_gone_delivery_and_weak_from_it_up_to_half():
+    hops = {"a": {"c": "c"}}
+
+    def at(d: float):
+        return lambda a, b: d if frozenset((a, b)) == frozenset("ac") else 1.0
+
+    assert 0.0 < GONE_DELIVERY < 0.5
+    assert classify_pair(hops, at(GONE_DELIVERY / 2), "a", "c") == "gone_link"
+    assert classify_pair(hops, at(GONE_DELIVERY), "a", "c") == "weak_link"
+    assert classify_pair(hops, at(0.49), "a", "c") == "weak_link"
+    assert classify_pair(hops, at(0.5), "a", "c") == "working"
 
 
 def test_a_relay_with_no_route_onward_is_a_dead_end():
     hops = {"a": {"c": "b"}, "b": {}}
-    assert classify_pair(hops, _linked_by(LINE), "a", "c") == "dead_end"
+    assert classify_pair(hops, _delivery_by(LINE), "a", "c") == "dead_end"
 
 
 def test_relays_forwarding_back_and_forth_are_a_loop():
     hops = {"a": {"c": "b"}, "b": {"c": "a"}}
-    assert classify_pair(hops, _linked_by(LINE), "a", "c") == "loop"
+    assert classify_pair(hops, _delivery_by(LINE), "a", "c") == "loop"
 
 
 def test_the_first_fault_on_the_walk_is_the_one_reported():
     # a's first hop is dead, and so is everything after it: the dead link is
     # what a packet hits first.
     hops = {"a": {"c": "x"}, "x": {}}
-    assert classify_pair(hops, _linked_by(LINE), "a", "c") == "dead_link"
+    assert classify_pair(hops, _delivery_by(LINE), "a", "c") == "gone_link"
 
 
 def test_tally_leaves_pairs_the_geometry_has_cut_apart_out_of_the_states():
@@ -96,7 +130,7 @@ def test_tally_leaves_pairs_the_geometry_has_cut_apart_out_of_the_states():
         "c": {"a": "b", "b": "b"},
         "d": {},
     }
-    counts = tally(names, hops, _linked_by(LINE))
+    counts = tally(names, hops, _delivery_by(LINE))
     assert counts["unreachable"] == 6
     assert counts["working"] == 6
     assert sum(counts[s] for s in PAIR_STATES) == 6
@@ -207,7 +241,7 @@ def test_a_seed_draws_its_field_from_the_population_it_names():
 def _mobile(speed: float, working: int, dead: int, seed: int = 0) -> Mobile:
     states = dict.fromkeys(PAIR_STATES, 0)
     states["working"] = working
-    states["dead_link"] = dead
+    states["gone_link"] = dead
     return Mobile(
         seed=seed,
         field="default",
@@ -234,7 +268,7 @@ def test_summarise_gives_a_median_share_per_schedule_and_speed():
     assert rows[((200, 2000), 10.0)].median_working_share == pytest.approx(0.7)
     assert rows[((200, 2000), 10.0)].runs == 3
     # Pooled over every run's pair-samples, so a field's weight is its size.
-    assert rows[((200, 2000), 10.0)].shares["dead_link"] == pytest.approx(9 / 30)
+    assert rows[((200, 2000), 10.0)].shares["gone_link"] == pytest.approx(9 / 30)
 
 
 def test_showcase_names_the_sweep_and_charts_every_schedule():
