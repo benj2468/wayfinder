@@ -54,6 +54,7 @@ pub mod board;
 pub mod diagnostics;
 pub mod firmware;
 pub mod inventory;
+pub mod listing;
 pub mod mesh;
 pub mod node;
 pub mod probe;
