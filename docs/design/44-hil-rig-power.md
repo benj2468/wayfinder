@@ -67,8 +67,9 @@ external supply to the rack's supply, and the two ESP32 boards were unplugged.
   changes cured them is not yet separable. Re-attaching the ESP32s (on
   data-carrying cables, now on order) with the rack supply unchanged is the test.
 
-So cause (2) is confirmed as a transient at bring-up, and moving the adapter
-behind the hub (§4.1) is expected to remove it. The repeated events point at
+So cause (2) is confirmed as a transient at bring-up. Moving the adapter
+behind the hub (§4.1) removed it: on hub `1-1.2` port 1, `dut0` bound at 204 s
+with no undervoltage event that boot. The repeated events point at
 cause (1) or (3) and wait on the ESP32 re-test.
 
 ## 2. Candidate causes
