@@ -859,4 +859,77 @@ usb  = "111"
         let msg = inv.board("alpha").unwrap_err().to_string();
         assert!(msg.contains("no boards at all"), "{msg}");
     }
+
+    /// The nRF52840 kinds, which the management-attach fault test (#106) runs
+    /// against: a DK and a dongle run the same USB stack.
+    const NRF52840: &[BoardKind] = &[BoardKind::Nrf52840Dk, BoardKind::Nrf52840Dongle];
+
+    /// Every board of the asked-for kinds comes back, in file order, so a test
+    /// that can run on any nRF52840 runs on the rack's dongle as well as on a
+    /// bench DK, instead of skipping because no board is called `alpha`.
+    #[test]
+    fn boards_of_kind_returns_every_match_in_file_order() {
+        let inv = parse(&format!("{TWO_BOARDS}{WL55_AND_RADIO}")).unwrap();
+
+        let roles: Vec<&str> = inv
+            .boards_of_kind(NRF52840)
+            .unwrap()
+            .iter()
+            .map(|b| b.role.as_str())
+            .collect();
+        assert_eq!(roles, ["alpha", "dongle"]);
+
+        let wl55: Vec<&str> = inv
+            .boards_of_kind(&[BoardKind::Stm32wl55Nucleo])
+            .unwrap()
+            .iter()
+            .map(|b| b.role.as_str())
+            .collect();
+        assert_eq!(wl55, ["wl55"]);
+    }
+
+    /// No board of the kinds is a skip reason that names the kinds asked for,
+    /// the file consulted, and what it does name, as `Missing` does for a
+    /// role: the operator has to know whether to plug something in.
+    #[test]
+    fn no_board_of_the_kinds_names_the_kinds_and_what_is_attached() {
+        let inv = parse(WL55_AND_RADIO).unwrap();
+
+        let missing = inv.boards_of_kind(NRF52840).unwrap_err();
+        let line = missing.to_string();
+        assert!(line.contains("nrf52840-dk"), "{line}");
+        assert!(line.contains("nrf52840-dongle"), "{line}");
+        assert!(line.contains("hil.toml"), "{line}");
+        assert!(line.contains("wl55 (stm32wl55-nucleo)"), "{line}");
+    }
+
+    /// With no inventory at all the reason says so, rather than claiming a
+    /// file named nothing.
+    #[test]
+    fn no_inventory_is_its_own_reason_for_a_kind() {
+        let line = Inventory::empty()
+            .boards_of_kind(NRF52840)
+            .unwrap_err()
+            .to_string();
+        assert!(line.contains("no HIL inventory"), "{line}");
+        assert!(line.contains("nrf52840-dk"), "{line}");
+    }
+
+    /// A kind's name is the string `hil.toml` spells it with, so a skip line
+    /// can be pasted back into the file.
+    #[test]
+    fn a_kind_name_parses_back_to_that_kind() {
+        for kind in [
+            BoardKind::Nrf52840Dk,
+            BoardKind::Nrf52840Dongle,
+            BoardKind::Stm32wl55Nucleo,
+        ] {
+            let text = format!(
+                "[[board]]\nrole = \"x\"\nkind = \"{}\"\nprobe = \"p\"\nusb = \"u\"\n",
+                kind.name()
+            );
+            let inv = parse(&text).unwrap_or_else(|e| panic!("{}: {e}", kind.name()));
+            assert_eq!(inv.boards()[0].kind, kind);
+        }
+    }
 }

@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use wayfinder_protos::wayfinder::v1alpha::AlarmKind;
 use wayfinder_protos::wayfinder::v1alpha::LogLevel;
+use wayfinder_protos::wayfinder::v1alpha::LogRecord;
 
 use crate::node::Node;
 
@@ -283,5 +284,42 @@ mod tests {
             alarm_kind(AlarmKind::ClockUnsynchronized as i32),
             "ClockUnsynchronized"
         );
+    }
+
+    fn record(seq: u64, target: &str, message: &str) -> LogRecord {
+        LogRecord {
+            seq,
+            uptime_ms: seq * 10,
+            level: LogLevel::Error as i32,
+            target: target.to_string(),
+            message: message.to_string(),
+        }
+    }
+
+    /// A board reports a fault from its previous boot as one `error!` at the
+    /// next boot (`wayfinder_nrf::fault`). The fault test (#106) has to find
+    /// that record, because its CFSR is the whole point of the run, and must
+    /// not mistake any other error for it.
+    #[test]
+    fn fault_reports_finds_the_hardfault_and_panic_records_only() {
+        let records = vec![
+            record(0, "wayfinder_nrf::node", "booting"),
+            record(
+                1,
+                "wayfinder_nrf::fault",
+                "previous boot ended in a hardfault pc=0x00012345 cfsr=0x00000400",
+            ),
+            record(2, "wayfinder::router", "drop: no route"),
+            record(
+                3,
+                "wayfinder_nrf::fault",
+                "previous boot ended in a panic detail=out of memory",
+            ),
+        ];
+
+        let seqs: Vec<u64> = fault_reports(&records).iter().map(|r| r.seq).collect();
+        assert_eq!(seqs, [1, 3]);
+        assert!(fault_reports(&records[..1]).is_empty());
+        assert!(fault_reports(&[]).is_empty());
     }
 }
