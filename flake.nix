@@ -88,7 +88,8 @@
         if rev == null then null else builtins.substring 0 7 rev;
 
       # The overlay, parameterised on the build identity it stamps into the
-      # binaries. See `overlay` and `unstampedOverlay` below for the two uses.
+      # binaries (wrapped at runtime, except the `*-static` ones, which have it
+      # compiled in). See `overlay` and `unstampedOverlay` below for the two uses.
       mkOverlay =
         { buildVersion, buildCommit }:
         final: prev: {
@@ -671,8 +672,43 @@
           # From a Mac, ask for the Linux system explicitly
           # (`.#packages.aarch64-linux.wayfinder-tap-static`) and a Linux
           # builder does the work. See `mkWayfinderStatic` in nix/default.nix.
+          # From the stamped nixpkgs: the identity is compiled in, since a
+          # wrapper cannot go on a file copied to a host with no Nix store.
           // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-            inherit (nixpkgsUnstamped) wayfinder-tap-static wayfinder-ctl-static wayfinder-tui-static;
+            inherit (nixpkgs) wayfinder-tap-static wayfinder-ctl-static wayfinder-tui-static;
+          };
+
+          # What a static binary must be, asserted on the built artifact. Linux
+          # only, like the packages it runs (the check executes the binary, so
+          # it needs a builder of the binary's own architecture).
+          checks = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            # The static binaries are copied to hosts with no Nix store, so
+            # they cannot be wrapped to learn their identity at runtime: it
+            # has to be compiled in, and they must stay one self-contained
+            # file. Asserts both: `--version` names a build rather than
+            # "unknown", and there are no `NEEDED` entries.
+            static-identity =
+              pkgs.runCommand "static-identity"
+                {
+                  nativeBuildInputs = [ pkgs.binutils ];
+                }
+                ''
+                  for bin in \
+                    ${nixpkgs.wayfinder-tap-static}/bin/wayfinder-tap \
+                    ${nixpkgs.wayfinder-ctl-static}/bin/wayfinder-ctl \
+                    ${nixpkgs.wayfinder-tui-static}/bin/wayfinder-tui; do
+                    if readelf -d "$bin" | grep NEEDED; then
+                      echo "$bin links shared libraries; it must be static" >&2
+                      exit 1
+                    fi
+                    ver=$("$bin" --version)
+                    echo "$bin: $ver"
+                    case "$ver" in
+                      *unknown*) echo "$bin reports an unknown build identity" >&2; exit 1 ;;
+                    esac
+                  done
+                  touch $out
+                '';
           };
 
           treefmt = {
