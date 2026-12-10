@@ -81,6 +81,36 @@ let
         '';
       };
 
+  # The same idea for a static binary, which cannot take a launcher: `stamp`'s
+  # wrapper is a dynamic binary for the build host that execs the real one from
+  # another store path, so the result would be neither static nor one file.
+  # Instead this copies the unstamped binary and patches its identity slot
+  # (`wayfinder_version::slot`) in the copy — a few KB of work per commit, the
+  # compile untouched. The output is still one self-contained static ELF, so
+  # it keeps its identity when copied off the Nix store; `passthru.unwrapped`
+  # is the compile it came from, as with `stamp`.
+  stampStatic =
+    pkg:
+    if buildVersion == null && buildCommit == null then
+      pkg
+    else
+      pkgs.runCommand pkg.name
+        {
+          inherit (pkg) meta;
+          nativeBuildInputs = [ pkgs.perl ];
+          passthru.unwrapped = pkg;
+        }
+        ''
+          mkdir -p $out/bin
+          for bin in ${pkg}/bin/*; do
+            cp "$bin" "$out/bin/$(basename "$bin")"
+            chmod u+w "$out/bin/$(basename "$bin")"
+            perl ${./stamp-slot.pl} "$out/bin/$(basename "$bin")" \
+              ${pkgs.lib.escapeShellArg (toString buildVersion)} \
+              ${pkgs.lib.escapeShellArg (toString buildCommit)}
+          done
+        '';
+
   mkWayfinderPkg =
     pname:
     stamp (
@@ -113,12 +143,11 @@ let
   # libdbus is compiled from source on musl (libs/blue/Cargo.toml), so there is
   # no `dbus` build input here, and nothing for the binary to need at runtime.
   #
-  # Unstamped, always: `stamp` wraps a binary in a launcher built for the build
-  # host, which would make the result neither static nor the right arch. These
-  # report the version `wayfinder-version` finds at compile time ("unknown").
-  # That is fine for what they are, CI's check that the musl build still links;
-  # the *published* static binaries come from containers/Dockerfile's
-  # `builder-static`, which compiles the build identity in.
+  # This is the unstamped compile. The exported `*-static` packages below wrap
+  # it in `stampStatic`, not `stamp`: `stamp`'s launcher is built for the build
+  # host, which would make the result neither static nor the right arch. The
+  # *published* static container images still come from containers/Dockerfile's
+  # `builder-static`, which compiles the identity in.
   mkWayfinderStatic =
     pname:
     let
@@ -166,9 +195,9 @@ let
       }
     );
 
-  wayfinder-tap-static = mkWayfinderStatic "wayfinder-tap";
-  wayfinder-ctl-static = mkWayfinderStatic "wayfinder-ctl";
-  wayfinder-tui-static = mkWayfinderStatic "wayfinder-tui";
+  wayfinder-tap-static = stampStatic (mkWayfinderStatic "wayfinder-tap");
+  wayfinder-ctl-static = stampStatic (mkWayfinderStatic "wayfinder-ctl");
+  wayfinder-tui-static = stampStatic (mkWayfinderStatic "wayfinder-tui");
 
   # The Wireshark/tshark Lua dissector (`libs/wayfinder-shark`), packaged as a
   # plugin *directory* rather than a bare file, so anything that scans one

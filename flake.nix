@@ -671,8 +671,12 @@
           # From a Mac, ask for the Linux system explicitly
           # (`.#packages.aarch64-linux.wayfinder-tap-static`) and a Linux
           # builder does the work. See `mkWayfinderStatic` in nix/default.nix.
+          #
+          # Stamped like the rest, but by patching the binary rather than
+          # wrapping it (`stampStatic`): a launcher would not be static. The
+          # unstamped compile (`.unwrapped`) is still what the cache serves.
           // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-            inherit (nixpkgsUnstamped) wayfinder-tap-static wayfinder-ctl-static wayfinder-tui-static;
+            inherit (nixpkgs) wayfinder-tap-static wayfinder-ctl-static wayfinder-tui-static;
           };
 
           # Linux only, for the same reason as the static packages it runs.

@@ -78,6 +78,95 @@ pub const BUILD: Resolved<'static> = Resolved {
     source: SOURCE,
 };
 
+/// A fixed-size region of the binary that a packager can overwrite after the
+/// compile, to stamp an identity into a file that cannot take a launcher.
+///
+/// The dynamic Nix packages are stamped by a wrapper that sets the environment
+/// variables [`build`] reads. That is no use for a *static* binary: the
+/// wrapper is a dynamic launcher for the build host, and it execs the real
+/// binary from another store path, so the "one static file to copy" is two
+/// files and one of them is not static. The slot gets the same result without
+/// either problem: the compile carries a blank slot, so it is the same
+/// derivation on every commit and comes from the binary cache, and the
+/// packager patches the bytes of a *copy* of the file.
+///
+/// Layout: a 16-byte magic the patcher searches for, then [`CAPACITY`] bytes
+/// holding `version NUL commit NUL`, zero-padded. Blank (all zeros) means
+/// unstamped. `nix/default.nix` is the only writer.
+#[cfg(feature = "std")]
+pub mod slot {
+    /// What the patcher searches the binary for. It must occur exactly once in
+    /// a binary, so nothing else may spell it out: the runtime never compares
+    /// against it, it only skips it.
+    const MAGIC: [u8; 16] = *b"WFYIDENTSLOT\xa5\x5a\xc3\x3c";
+
+    /// Bytes available for `version NUL commit NUL`.
+    pub const CAPACITY: usize = 144;
+
+    const LEN: usize = MAGIC.len() + CAPACITY;
+
+    /// The slot itself. `used` keeps it through linker garbage collection; it
+    /// is read with volatile loads, so the compiler cannot fold it to the blank
+    /// it was compiled with.
+    #[used]
+    static SLOT: [u8; LEN] = {
+        let mut slot = [0u8; LEN];
+        let mut i = 0;
+        while i < MAGIC.len() {
+            slot[i] = MAGIC[i];
+            i += 1;
+        }
+        slot
+    };
+
+    /// Lay out a payload for the slot, or `None` if it does not fit.
+    ///
+    /// Mirrors what the Nix packager writes, so the format has one test.
+    /// Values may not contain NUL, which is the separator.
+    pub fn encode(version: &str, commit: &str) -> Option<[u8; CAPACITY]> {
+        let needed = version.len() + 1 + commit.len() + 1;
+        if needed > CAPACITY || version.contains('\0') || commit.contains('\0') {
+            return None;
+        }
+        let mut out = [0u8; CAPACITY];
+        out[..version.len()].copy_from_slice(version.as_bytes());
+        let start = version.len() + 1;
+        out[start..start + commit.len()].copy_from_slice(commit.as_bytes());
+        Some(out)
+    }
+
+    /// Read `(version, commit)` back out of a payload. Empty or non-UTF-8
+    /// fields are `None`, so an unstamped slot yields `(None, None)`.
+    pub fn parse(payload: &[u8]) -> (Option<&str>, Option<&str>) {
+        let mut fields = payload.split(|&b| b == 0);
+        let mut next = || {
+            fields
+                .next()
+                .and_then(|f| core::str::from_utf8(f).ok())
+                .filter(|f| !f.is_empty())
+        };
+        let version = next();
+        let commit = next();
+        (version, commit)
+    }
+
+    /// The identity patched into this binary's own slot.
+    pub fn read_own() -> (Option<&'static str>, Option<&'static str>) {
+        // Copied out with volatile reads into a static the caller can borrow.
+        static COPY: std::sync::OnceLock<[u8; CAPACITY]> = std::sync::OnceLock::new();
+        let copy = COPY.get_or_init(|| {
+            let base = SLOT.as_ptr();
+            let mut out = [0u8; CAPACITY];
+            for (i, b) in out.iter_mut().enumerate() {
+                // SAFETY: `MAGIC.len() + i < LEN`, inside the static.
+                *b = unsafe { core::ptr::read_volatile(base.add(MAGIC.len() + i)) };
+            }
+            out
+        });
+        parse(copy)
+    }
+}
+
 /// The build identity this process should report.
 ///
 /// Without the `std` feature this is [`BUILD`]. With it, an identity injected
@@ -104,7 +193,13 @@ pub fn build() -> Resolved<'static> {
                 std::env::var("WAYFINDER_BUILD_COMMIT").ok(),
             )
         });
-        with_runtime(BUILD, version.as_deref(), commit.as_deref())
+        // The environment wins over the slot: it is the more deliberate act.
+        let (slot_version, slot_commit) = slot::read_own();
+        with_runtime(
+            BUILD,
+            version.as_deref().or(slot_version),
+            commit.as_deref().or(slot_commit),
+        )
     }
     #[cfg(not(feature = "std"))]
     {
