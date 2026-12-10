@@ -36,6 +36,9 @@ usb  = "CD1F4A0099EE"
 # own listing (a hub that can switch per port shows `ppps`), since a 7-port hub
 # is usually two chained 4-port hubs with two locations. Ports number from 1,
 # and two boards may not share one.
+# On an nRF52840 DK, which has two USB connectors (J2 and the nRF USB) and
+# powers from either, a `power` table cuts nothing unless every cable that can
+# power the board goes through this switched port.
 # power = { hub = "1-1.4", port = 2 }
 
 # A second probed board, for the tests that need two parts (the OGM/keep-alive

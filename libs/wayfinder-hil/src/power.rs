@@ -72,8 +72,24 @@ pub fn judge_power_cycle(
     after_ms: u64,
     records_after: &[LogRecord],
 ) -> PowerCycleOutcome {
-    let _ = (before_ms, elapsed, after_ms, records_after);
-    unimplemented!()
+    let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+    let margin_ms = u64::try_from(UPTIME_MARGIN.as_millis()).unwrap_or(u64::MAX);
+    let kept_running_floor = before_ms
+        .saturating_add(elapsed_ms)
+        .saturating_sub(margin_ms);
+    if after_ms >= kept_running_floor {
+        return PowerCycleOutcome::NeverRestarted;
+    }
+    let faults: Vec<String> = records_after
+        .iter()
+        .filter(|r| r.message.contains(FAULT_REPORT_PHRASE))
+        .map(|r| format!("{}: {}", r.target, r.message))
+        .collect();
+    if faults.is_empty() {
+        PowerCycleOutcome::Restarted
+    } else {
+        PowerCycleOutcome::FaultReset(faults)
+    }
 }
 
 #[cfg(test)]

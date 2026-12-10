@@ -134,6 +134,10 @@ pub struct BoardSpec {
 }
 
 /// Where a board's power comes from: one port of a hub `uhubctl` can switch.
+///
+/// The port must be the board's *only* source of power. A DK has two USB
+/// connectors and runs from either, so on a DK this cuts nothing unless every
+/// cable that can power it goes through this port.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PowerSpec {
