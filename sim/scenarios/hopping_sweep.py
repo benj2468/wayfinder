@@ -25,8 +25,9 @@ capture margin, so every frame it overlaps is lost.
 - `spread_reactive`: the spread jammer, reactive. It listens across the whole
   span, so it hears every frame.
 
-**Per run** (`HopRun`): the stream packets sent in the jam window less half a
-second at each end, how many of those never arrived (`denied`), and the
+**Per run** (`HopRun`): the stream packets sent in `COUNTED_WINDOW`, the
+jam window less half a second at each end and two whole hop cycles of the
+largest hop set long (51.2 s), how many of those never arrived (`denied`), and the
 energy the jammer radiated over the same stretch. `mj_per_denial` is that
 energy over the denials, and `None` when it denied nothing. The same seed is
 run again without the jammer, and only a packet that twin delivered counts as
@@ -35,13 +36,16 @@ about 6% of them to half-duplex with no jammer at all (`baseline_lost`). A
 denial counts whatever caused it: a packet lost to noise, or one the source
 dropped because jammed OGMs had cost it the route.
 
-**Results.** Seeds 0-4 (the seed draws the hop order), hop counts 1 to 128,
-medians over the seeds. Against a continuous jammer parked on one channel,
-hopping does what it is for: the jammer denies 1/n of the traffic (50.2% at
-2 channels, 12.7% at 8, 0.8% at 128) and pays about n times more per denial
-(2.5 mJ on a fixed channel, 20 mJ over 8 channels, 82 mJ over 32, 245 mJ over
-128; the last is 98x rather than 128x because a 40 s run sees only 3 or 4
-denials there). Spread over the span it denies everything at every hop count
+**Results.** Seeds 0-4 (the seed draws the hop order), hop counts 1 to 128.
+The share denied is the mean over the seeds, the price per denial the median
+over the seeds that denied anything. Against a continuous jammer parked on one
+channel, hopping does what it is for: the jammer denies 1/n of the traffic
+(50.1% at 2 channels, 12.4% at 8, 0.8% at 128) and pays n times more per
+denial (2.5 mJ on a fixed channel, 20 mJ over 8 channels, 80 mJ over 32,
+322 mJ over 128: 128x). At 128 channels that rests on few denials, the
+jammer's channel coming up twice in the window for two packets a dwell: 4 on
+seeds 0-2, and 5 and 2 on seeds 3 and 4, whose jammer-free twins lose packets
+to half-duplex. Spread over the span it denies everything at every hop count
 for 521 mJ a denial, so it is the cheaper choice for the jammer only past
 about `MAX_CHANNELS` (208) channels: by construction, since both pay for the
 same power per channel, the crossover is the span over the channel width.
@@ -50,9 +54,9 @@ A reactive jammer pays only for what it hears. Parked on one channel it
 denies the same 1/n as the continuous one, but its price per denial does not
 grow with n: 0.25-0.29 mJ from 2 to 128 channels. Hopping cuts how much it can
 deny, not what a denial costs it. On a fixed channel it pays less still,
-0.14 mJ, because a jammed OGM also costs the source its route, and the packets
+0.11 mJ, because a jammed OGM also costs the source its route, and the packets
 dropped for want of one cost the jammer nothing. Spread and reactive, it
-denies everything at every hop count for 28 mJ a denial, an eighteenth of
+denies everything at every hop count for 23 mJ a denial, a twenty-second of
 what the continuous spread jammer pays. So hopping prices a continuous jammer
 out; against one that listens before it transmits, what it buys is the 1/n
 bound on a jammer parked on one channel, and a spread jammer that has to be
@@ -114,10 +118,18 @@ REACTION_S = 0.001
 
 RATE_HZ = 10.0
 STREAM_START_S = 3.0
-JAM_WINDOW = (6.0, 46.0)
 MARGIN_S = 0.5
 """Trimmed off each end of `JAM_WINDOW` before counting, so a packet in
 flight at a switch is counted in neither state."""
+COUNTED_S = 2 * max(HOP_COUNTS) * DWELL_S
+"""How long denials and energy are counted for: 51.2 s, two whole cycles of
+the largest hop set, so a whole number of cycles of every one in
+`HOP_COUNTS`. The hop order is a repeated permutation, so a window that cuts
+a cycle short sees the jammer's channel once or twice depending on where the
+seed put it in the permutation rather than the fraction its length implies."""
+JAM_WINDOW = (6.0, 6.0 + COUNTED_S + 2 * MARGIN_S)
+COUNTED_WINDOW = (JAM_WINDOW[0] + MARGIN_S, JAM_WINDOW[1] - MARGIN_S)
+"""Where a run's packets, denials and jammer energy are counted."""
 TRICKLE = (200, 2000)
 
 STRATEGIES = {
@@ -264,7 +276,7 @@ def run_case(
     flow = _simulate(hops, band, seed, jammer)
     twin = _simulate(hops, band, seed, None)
 
-    lo, hi = JAM_WINDOW[0] + MARGIN_S, JAM_WINDOW[1] - MARGIN_S
+    lo, hi = COUNTED_WINDOW
     counted = [seq for seq, t in flow.sent if lo <= t <= hi]
     return HopRun(
         strategy=strategy,
@@ -362,7 +374,8 @@ def showcase(runs: Sequence[HopRun], *, seeds: int) -> Showcase:
         if price("parked", top) and price("parked", 1)
         else None
     )
-    reactive = [price("parked_reactive", n) for n in counts]
+    hopping = [n for n in counts if n > 1]
+    reactive = [price("parked_reactive", n) for n in hopping]
     reactive_priced = [p for p in reactive if p is not None]
     return Showcase(
         slug="hopping-sweep",
@@ -388,7 +401,8 @@ def showcase(runs: Sequence[HopRun], *, seeds: int) -> Showcase:
                     else f"{min(reactive_priced):.2g}-{max(reactive_priced):.2g} mJ"
                 ),
                 "what a reactive jammer on one channel pays per denial, "
-                f"at every hop count from 1 to {top}",
+                f"at every hop count from {min(hopping, default=top)} to {top}",
+                f"{mj(price('parked_reactive', 1))} on a fixed channel; "
                 f"it denies {share('parked_reactive', top):.1%} over {top} channels",
             ),
             Headline(
@@ -410,14 +424,16 @@ def showcase(runs: Sequence[HopRun], *, seeds: int) -> Showcase:
             f"over n channels spread evenly across "
             f"{SPAN[0] / 1e6:g}-{SPAN[1] / 1e6:g} MHz, in perfect step (time sync "
             "and rendezvous are not modelled). A jammer 200 m past the receiver "
-            f"is on for {JAM_WINDOW[1] - JAM_WINDOW[0]:g} s: on one channel at "
+            f"is on for {JAM_WINDOW[1] - JAM_WINDOW[0]:g} s, counted over "
+            f"{COUNTED_S:g} s, a whole number of hop cycles at every n: on one channel at "
             f"{POWER_DBM:g} dBm, where its noise arrives as strong as the signal, "
             f"or over the whole band {SPREAD_BOOST_DB:.1f} dB stronger, the same "
             "power per channel. A reactive jammer keys up for "
             f"{HOLD_S * 1000:g} ms {REACTION_S * 1000:g} ms after hearing a frame "
             "on the band it covers, and pays only for those bursts. A denial is "
             "a packet that never arrived, whether noise destroyed it or jammed "
-            f"OGMs cost the source its route. Median over {seeds} hop orders."
+            f"OGMs cost the source its route. Over {seeds} hop orders, the share "
+            "denied is the mean and the price per denial the median."
         ),
         charts=[
             Chart(
@@ -469,6 +485,7 @@ def showcase(runs: Sequence[HopRun], *, seeds: int) -> Showcase:
             "reaction_s": REACTION_S,
             "stream_rate_hz": RATE_HZ,
             "jam_window_s": list(JAM_WINDOW),
+            "counted_window_s": list(COUNTED_WINDOW),
         },
     )
 
