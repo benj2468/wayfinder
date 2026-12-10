@@ -1710,12 +1710,34 @@ pub async fn serve_tls_server_with_vpn(
             router: router.clone(),
         };
         tokio::spawn(async move {
-            if let Err(e) = serve_tls_connection(acceptor, tcp, peer, snapshot_tx, guard, ctx).await
-            {
-                tracing::warn!(%peer, error = ?e, "management TLS connection error");
+            match serve_tls_connection(acceptor, tcp, peer, snapshot_tx, guard, ctx).await {
+                Ok(()) => {}
+                // The peer went away without a TLS `close_notify`. Anyone who
+                // can open a TCP connection can end one this way, so it must
+                // not be a `warn!` (arbitrary remote input would fill the
+                // `GetLogs` ring). Nothing is lost by treating it as a close:
+                // the framing is length-delimited, so a truncated frame is
+                // caught there, not by `close_notify`.
+                Err(e) if is_unclean_peer_close(&e) => {
+                    tracing::debug!(%peer, "management TLS connection closed without close_notify");
+                }
+                Err(e) => {
+                    tracing::warn!(%peer, error = ?e, "management TLS connection error");
+                }
             }
         });
     }
+}
+
+/// Whether `e` is the peer simply hanging up: an `UnexpectedEof` anywhere in its
+/// cause chain, which is how rustls reports a TCP close that arrived without a
+/// `close_notify` alert.
+fn is_unclean_peer_close(e: &anyhow::Error) -> bool {
+    e.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::UnexpectedEof)
+    })
 }
 
 /// Complete the TLS handshake, recover the client's raw public key, snapshot the
