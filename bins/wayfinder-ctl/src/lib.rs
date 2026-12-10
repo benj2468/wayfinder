@@ -34,6 +34,7 @@ use anyhow::Context;
 use anyhow::bail;
 use clap::Parser;
 use clap::Subcommand;
+use std::path::Path;
 use wayfinder_auth::Keypair;
 use wayfinder_auth::MembershipCert;
 use wayfinder_client::Client;
@@ -285,6 +286,28 @@ impl Command {
 /// [`ConnectArgs::resolve_target`] does not share, because only this side has a
 /// stored login session to choose against.
 pub async fn build_endpoint(cli: &Cli) -> anyhow::Result<Endpoint> {
+    build_endpoint_in(
+        cli,
+        &session::config_dir()?,
+        Path::new(ConnectArgs::DEFAULT_IDENTITY_PATH),
+    )
+    .await
+}
+
+/// [`build_endpoint`] with the session directory and the default identity seed
+/// path passed in, so a test can point both at a temporary directory without
+/// touching the process environment or `/var/lib`.
+///
+/// Precedence: `--cert-from` (identity path), then an explicit `--identity`,
+/// then a stored login session, then `default_identity` if that file exists.
+/// A stored session outranks the default seed because it is the credential the
+/// operator deliberately logged in with; the seed is the fallback for a client
+/// on a node's own host that has never logged in.
+async fn build_endpoint_in(
+    cli: &Cli,
+    config: &Path,
+    default_identity: &Path,
+) -> anyhow::Result<Endpoint> {
     // `--cert-from` decides the credential outright, and decides it *before*
     // the identity question below: it says the certificate presented is a
     // node's own, and a node's certificate names the key in its identity seed.
@@ -316,10 +339,23 @@ pub async fn build_endpoint(cli: &Cli) -> anyhow::Result<Endpoint> {
     }
     // Otherwise a stored session is the credential, and the recorded pin is the
     // node key — which is what removes all three flags from routine use.
-    let config = session::config_dir()?;
-    let session = session::load(&config)?.context(
-        "no credential: pass --identity <seed-path>, or run `wayfinderctl login --user <name>`",
-    )?;
+    let Some(session) = session::load(config)? else {
+        // No session: the default seed is the last resort, but only if it is
+        // there, so an absent one keeps the clear "no credential" error.
+        if default_identity.exists() {
+            return Endpoint::load(
+                cli.connection.connect.clone(),
+                default_identity,
+                cli.connection.cert.as_deref(),
+                cli.connection.node_key.as_deref(),
+            );
+        }
+        bail!(
+            "no credential: pass --identity <seed-path>, run `wayfinderctl login --user <name>`, \
+             or place an identity seed at the default {}",
+            default_identity.display()
+        );
+    };
     let now = now_unix()?;
     if session.meta.expired(now) {
         bail!(
@@ -332,7 +368,7 @@ pub async fn build_endpoint(cli: &Cli) -> anyhow::Result<Endpoint> {
     let addr = cli.connection.connect.to_string();
     let node_key = match cli.connection.node_key.as_deref() {
         Some(hex) => wayfinder_client::parse_key32(hex).context("parsing --node-key")?,
-        None => session::pinned_key(&config, &addr)?.with_context(|| {
+        None => session::pinned_key(config, &addr)?.with_context(|| {
             format!(
                 "no key recorded for {addr}: pass --node-key <hex>, or connect once \
                  interactively to record it"
@@ -903,7 +939,8 @@ mod tests {
 
         let error = build_endpoint_in(&bare_cli(), &dir.path().join("config"), &missing)
             .await
-            .unwrap_err();
+            .err()
+            .expect("no credential should resolve");
         let text = format!("{error:#}");
         assert!(text.contains("no credential"), "{text}");
         assert!(text.contains(missing.to_str().unwrap()), "{text}");
@@ -934,7 +971,8 @@ mod tests {
 
         let error = build_endpoint_in(&bare_cli(), &config, &seed_path)
             .await
-            .unwrap_err();
+            .err()
+            .expect("no credential should resolve");
         assert!(format!("{error:#}").contains("expired"), "{error:#}");
     }
 
