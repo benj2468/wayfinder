@@ -246,6 +246,10 @@ jobs:
       - run: nix build --print-build-logs --out-link result-tap .#wayfinder-tap-static
       - run: nix build --print-build-logs --out-link result-ctl .#wayfinder-ctl-static
       - run: nix build --print-build-logs --out-link result-tui .#wayfinder-tui-static
+      # The identity is patched into a copy of the binary, never wrapped in a
+      # launcher (see `stampStatic`), so it must stay one static file that still
+      # says which build it is.
+      - run: nix build --print-build-logs --no-link .#checks.${{ matrix.arch }}-linux.static-identity
       - name: Check the binaries are static and run
         run: |
           for bin in result-tap/bin/wayfinder-tap result-ctl/bin/wayfinder-ctl result-tui/bin/wayfinder-tui; do
