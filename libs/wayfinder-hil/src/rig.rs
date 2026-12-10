@@ -234,4 +234,41 @@ identity = "/nonexistent/hil-rig/identity.seed"
         let err = err.expect("a host role must not be skipped as a missing board");
         assert!(format!("{err:#}").contains("identity.seed"), "{err:#}");
     }
+
+    /// Design 43 §10: asking for power on a board with no `power` entry is a
+    /// [`Missing`] naming `power`, never a reset -- the board exists and could
+    /// be reset, and handing it back would let a power-loss test pass on a rig
+    /// that never cut power.
+    #[test]
+    fn asking_for_power_on_a_board_without_it_is_a_skip_naming_power() {
+        let rig = Rig::with_inventory(
+            Inventory::parse(
+                r#"
+[[board]]
+role  = "alpha"
+kind  = "nrf52840-dk"
+probe = "001050288335"
+usb   = "F4CE3684A1B2"
+
+[[board]]
+role  = "beta"
+kind  = "nrf52840-dk"
+probe = "001050288336"
+usb   = "F4CE3684A1B3"
+power = { hub = "1-1.4", port = 2 }
+"#,
+                Path::new("hil.toml"),
+            )
+            .unwrap(),
+        );
+
+        let missing = rig
+            .require_powered("alpha")
+            .expect_err("alpha has no power entry");
+        assert!(missing.to_string().contains("`power`"), "{missing}");
+        assert!(rig.require("alpha").is_ok(), "alpha is still a board");
+
+        let beta = rig.require_powered("beta").expect("beta is switchable");
+        assert_eq!(beta.role(), "beta");
+    }
 }

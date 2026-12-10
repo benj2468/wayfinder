@@ -189,6 +189,8 @@ fn run(command: &mut Command) -> anyhow::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::inventory::BoardKind;
+    use crate::inventory::PowerSpec;
 
     /// The shape `probe-rs read` prints, including the warning it emits on a
     /// dual-core part — which goes to stderr, but is tolerated here anyway.
@@ -214,5 +216,38 @@ mod tests {
             booted_from_main_flash(0xFFFF_FF00),
             "only MEM_MODE's three bits count"
         );
+    }
+
+    fn spec(power: Option<PowerSpec>) -> BoardSpec {
+        BoardSpec {
+            role: "alpha".to_string(),
+            kind: BoardKind::Nrf52840Dk,
+            probe: Some("001050288335".to_string()),
+            usb: "F4CE3684A1B2".to_string(),
+            power,
+        }
+    }
+
+    /// A power cycle is uhubctl cutting and restoring the board's own hub
+    /// port, addressed by the location and port the inventory names.
+    #[test]
+    fn a_power_cycle_is_uhubctl_on_the_boards_port() {
+        let board = Board::new(spec(Some(PowerSpec {
+            hub: "1-1.4".to_string(),
+            port: 2,
+        })));
+        let command = board.power_cycle_command().unwrap();
+        assert_eq!(command.get_program(), "uhubctl");
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, ["-l", "1-1.4", "-p", "2", "-a", "cycle"]);
+    }
+
+    /// A board with no `power` entry cannot be power-cycled, and is not reset
+    /// instead (design 43 §4.5): the error names `power` and runs nothing.
+    #[test]
+    fn a_board_without_power_is_not_reset_instead() {
+        let board = Board::new(spec(None));
+        let err = board.power_cycle_command().unwrap_err().to_string();
+        assert!(err.contains("`power`"), "{err}");
     }
 }
