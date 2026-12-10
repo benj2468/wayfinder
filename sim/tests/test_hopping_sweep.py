@@ -22,6 +22,8 @@ pytest.importorskip("simpy")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scenarios"))
 
 from hopping_sweep import (
+    COUNTED_WINDOW,
+    DWELL_S,
     HOP_COUNTS,
     JAM_WINDOW,
     MAX_CHANNELS,
@@ -46,6 +48,18 @@ def test_one_channel_is_a_fixed_link_and_more_hop_inside_the_span():
     assert MAX_CHANNELS == math.floor((SPAN[1] - SPAN[0]) / WIDTH_HZ)
     assert max(HOP_COUNTS) <= MAX_CHANNELS
     assert HOP_COUNTS[0] == 1
+
+
+def test_the_counted_window_is_whole_hop_cycles_at_every_hop_count():
+    # The hop order is a repeated permutation, so a window that is not a whole
+    # number of cycles sees the jammer's channel once or twice depending on
+    # where the seed put it, not the fraction the window's length implies.
+    lo, hi = COUNTED_WINDOW
+    assert JAM_WINDOW[0] < lo < hi < JAM_WINDOW[1]
+    for n in HOP_COUNTS:
+        cycles = (hi - lo) / (n * DWELL_S)
+        assert cycles >= 1.0
+        assert cycles == pytest.approx(round(cycles), abs=1e-9), n
 
 
 def test_the_strategies_are_parked_and_spread_continuous_and_reactive():
