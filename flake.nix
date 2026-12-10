@@ -675,6 +675,23 @@
             inherit (nixpkgsUnstamped) wayfinder-tap-static wayfinder-ctl-static wayfinder-tui-static;
           };
 
+          # Linux only, for the same reason as the static packages it runs.
+          checks = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            static-identity =
+              let
+                identity = "check-0.0.0";
+              in
+              pkgs.callPackage ./nix/tests/static-identity.nix {
+                expectedVersion = identity;
+                stamped =
+                  (nixpkgs.callPackage ./nix {
+                    src = pkgs.lib.cleanSource ./.;
+                    buildVersion = identity;
+                    buildCommit = "abcdef0";
+                  }).wayfinder-tap-static;
+              };
+          };
+
           treefmt = {
             projectRootFile = "Cargo.toml";
             programs = {
