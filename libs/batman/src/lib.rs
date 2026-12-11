@@ -648,6 +648,8 @@ pub struct NeighborStats {
     /// Transmission quality (0..=255) of the most recent OGM accepted on this
     /// path, after per-hop penalty and any local-link clamp.
     pub last_tq: u8,
+    /// Prototype: the TQ the neighbour offered (before our hop penalty).
+    pub offered_tq: u8,
     /// Sequence number of the most recent OGM accepted on this path, used to
     /// reject stale/duplicate OGMs arriving out of order.
     pub last_seqno: u32,
@@ -743,6 +745,8 @@ pub struct OriginatorRecord {
     /// is answered once. Zero before the first, which a counter that starts at
     /// one reaches only by wrapping.
     pub last_echoed: u32,
+    /// Prototype: feasibility distance (seqno, tq) last advertised, if any.
+    pub fd: Option<(u32, u8)>,
 }
 
 /// A snapshot of one interface's adaptive OGM emission schedule, as paced by

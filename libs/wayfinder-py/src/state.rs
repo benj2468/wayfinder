@@ -65,6 +65,7 @@ impl PyNeighborStats {
         let NeighborStats {
             neighbor_ident,
             last_tq,
+            offered_tq: _,
             last_seqno,
             last_heard,
             interval_estimate_ms,
@@ -142,6 +143,7 @@ impl PyOriginatorRecord {
             paths,
             // Echo dedup bookkeeping (design 30), the same.
             last_echoed: _,
+            fd: _,
         } = record;
         Self {
             originator: PyMac(*neighbor_ident),

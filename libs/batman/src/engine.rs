@@ -167,13 +167,36 @@ impl<
         record: &'a OriginatorRecord,
     ) -> Option<&'a NeighborStats> {
         let seed_ms = self.seed_interval_ms();
-        record
-            .paths
-            .iter()
-            .filter(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms))
-            .filter(|p| self.proof_current(now, p.neighbor_ident))
-            .filter(|p| self.hears_us(p.neighbor_ident))
-            .max_by_key(|p| self.effective_tq(now, p))
+        let usable = || {
+            record
+                .paths
+                .iter()
+                .filter(move |p| !Self::path_stale(Millis::from_duration(now), p, seed_ms))
+                .filter(move |p| self.proof_current(now, p.neighbor_ident))
+                .filter(move |p| self.hears_us(p.neighbor_ident))
+        };
+        let best = usable()
+            .filter(|p| Self::feasible(record, p))
+            .max_by_key(|p| self.effective_tq(now, p));
+        if best.is_none() && option_env!("WF_FALLBACK").is_some() {
+            return usable().max_by_key(|p| self.effective_tq(now, p));
+        }
+        best
+    }
+
+    /// Prototype feasibility condition (Babel-style).
+    fn feasible(record: &OriginatorRecord, p: &NeighborStats) -> bool {
+        if option_env!("WF_NO_FEAS").is_some() {
+            return true;
+        }
+        let Some((fd_seq, fd_tq)) = record.fd else {
+            return true;
+        };
+        let d = p.last_seqno.wrapping_sub(fd_seq).cast_signed();
+        if option_env!("WF_OFFERED").is_some() {
+            return d > 0 || (d == 0 && p.offered_tq > fd_tq);
+        }
+        d > 0 || (d == 0 && p.last_tq > 0 && p.last_tq >= fd_tq)
     }
 
     /// Whether the link-symmetry check admits `neighbor`: it has shown it
@@ -1565,6 +1588,7 @@ impl<
                 resync_watch: restored.and_then(|r| r.resync_watch),
                 paths: heapless::Vec::new(),
                 last_echoed: 0,
+                fd: None,
             };
             // Past capacity the same originators are evicted and re-learned
             // every round, which must not be an `info!` line per OGM.
@@ -1645,6 +1669,7 @@ impl<
         };
         let is_new_seqno = admission.advanced();
         if matches!(admission, crate::SeqnoAdmission::Resynchronised { .. }) {
+            record.fd = None;
             self.seqno_resyncs = self.seqno_resyncs.saturating_add(1);
         }
         // Counted only while a correction is actually in flight: an ordinary
@@ -1723,18 +1748,30 @@ impl<
                         Self::blend_interval_ms(path.interval_estimate_ms, gap_ms);
                 }
                 path.last_tq = computed_tq;
+                path.offered_tq = ogm.tq;
                 path.last_seqno = incoming_seqno;
                 path.last_heard = now_ms;
-            } else if record.paths.len() < 4 {
-                let _ = record.paths.push(NeighborStats {
+            } else {
+                let fresh = NeighborStats {
                     neighbor_ident: frame.src,
                     last_tq: computed_tq,
+                    offered_tq: ogm.tq,
                     last_seqno: incoming_seqno,
                     last_heard: now_ms,
-                    // Unsampled until a second OGM gives a gap to measure; the
-                    // seed budget covers the gap (see `path_stale`).
                     interval_estimate_ms: 0,
-                });
+                };
+                if record.paths.len() < 4 {
+                    let _ = record.paths.push(fresh);
+                } else if option_env!("WF_DISPLACE").is_some() {
+                    if let Some(stalest) = record
+                        .paths
+                        .iter_mut()
+                        .min_by_key(|p| p.last_seqno.wrapping_sub(incoming_seqno).cast_signed())
+                        .filter(|p| incoming_seqno.wrapping_sub(p.last_seqno).cast_signed() > 0)
+                    {
+                        *stalest = fresh;
+                    }
+                }
             }
 
             // Re-select over the paths as they now stand. No hysteresis: the
@@ -1881,6 +1918,10 @@ impl<
                     .and_then(|len| u16::try_from(len).ok());
 
                 if let Some(wire_len) = stamped {
+                    if let Some(r) = self.originator_table.get_mut(&orig_ident) {
+                        r.fd = Some((incoming_seqno, outbound_ogm.tq));
+                    }
+                    self.refresh_selection(now, orig_ident);
                     outbound_ogm.tvlv_len = wire_len.to_be();
                     reply.dst = Mac::BROADCAST;
                     reply.protocol = ETH_P_BATMAN;
