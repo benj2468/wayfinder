@@ -483,9 +483,12 @@ and the tailnet. So:
 
 ## 9. Open decisions
 
-1. **Does nextest run an archive without `cargo` present?** If not, the job
-   carries a toolchain closure for `cargo` alone, which is fine but worth
-   knowing before shaping the derivation (§4.4).
+1. **Does nextest run an archive without `cargo` present?** *Answered: yes.*
+   With only `cargo-nextest` on `PATH` it runs the archive from the metadata
+   inside it. It does need the source tree at `--workspace-remap`: each test
+   runs in its crate's directory there, and `.config/nextest.toml` (the `hil`
+   test group) is read from its root. So the rig's job checks out the ref
+   first. `libs/wayfinder-hil/nix/archive-check.nix` keeps this checked.
 2. **The NanoPi on a switched port** — measure its draw under BLE + LoRa load
    before deciding (§4.2).
 3. **Nightly time** — 03:17 UTC is a placeholder.
