@@ -405,7 +405,12 @@ test into passed, failed, skipped (with the reason it printed) or flaky:
 
 Both print the job summary as markdown for `$GITHUB_STEP_SUMMARY`. One
 consequence for the order above: the health test ships in the archive, so the
-archive's substitution (half of step 2) comes before step 1.
+archive's substitution (half of step 2) comes before step 1. `hil-report`
+reaches the Pi the same way (goal 3): it is an output of the archive
+derivation, so the Pi substitutes it with the archive and never builds it.
+Each step moves its JUnit aside before the next nextest runs, so a nextest
+that dies before writing a report leaves no file, and `hil-report` fails on
+the missing report instead of reading the previous step's.
 
 Nightly failures notify through GitHub's ordinary failed-scheduled-run email.
 
