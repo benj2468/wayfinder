@@ -362,7 +362,11 @@ where
         let mut data = String::<MAX_RCV_DATA>::new();
         let text = core::str::from_utf8(&raw[..length]).ok();
         if text.and_then(|t| data.push_str(t).ok()).is_none() {
-            trace!(addr = address, len = length, "drop: +RCV data is not text");
+            trace!(
+                addr = address,
+                len = length,
+                "drop: +RCV data does not fit or is not text"
+            );
             return Ok(None);
         }
         Ok(Some(ReceivedPacket {

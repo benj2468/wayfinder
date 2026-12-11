@@ -75,3 +75,9 @@ forged `+OK`/`+ERR` line in the stream. A peer's packet that does not fit
 `ReceivedPacket::data` (over 240 bytes, or not UTF-8) is consumed and dropped
 with a `trace!`; only a header or tail the module itself wrote badly is an
 error.
+
+That guarantee holds for a read that runs to completion. The framing state
+(the header read so far, the data bytes still owed) lives on the read future's
+stack, so a `recv` dropped mid-line, as the embedded driver's `select` against
+its timer does, leaves the rest of the line in the UART buffer for the next
+reader to take as lines of its own. Making the read cancel-safe is #292.

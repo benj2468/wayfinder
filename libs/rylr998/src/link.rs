@@ -740,4 +740,73 @@ mod tests {
         assert_eq!(received.frame.src, mac(3));
         assert_eq!(&received.frame.payload, &[0xca, 0xfe]);
     }
+
+    // Boundaries of the `<Length>` field: what the client does at, just past
+    // and far past each limit `read_rcv` enforces.
+
+    /// `<Length>` = 0 is an empty packet, received with empty data.
+    #[tokio::test]
+    async fn a_rcv_of_length_zero_is_received_empty() {
+        let line = raw_rcv_line(5, b"", -40, 10);
+        let mut client = RylrClient::new(FakeSerial::new(&line)).unwrap();
+
+        let packet = client.listen_for_packet().await.unwrap();
+        assert_eq!(packet.address, 5);
+        assert_eq!(packet.length, 0);
+        assert!(packet.data.is_empty());
+        assert_eq!((packet.rssi, packet.snr), (-40, 10));
+    }
+
+    /// 240 bytes of text fill `ReceivedPacket::data` exactly and are received
+    /// whole.
+    #[tokio::test]
+    async fn a_rcv_at_data_capacity_is_received_whole() {
+        let data = [b'a'; 240];
+        let line = raw_rcv_line(5, &data, -40, 10);
+        let mut client = RylrClient::new(FakeSerial::new(&line)).unwrap();
+
+        let packet = client.listen_for_packet().await.unwrap();
+        assert_eq!(packet.length, 240);
+        assert_eq!(packet.data.as_bytes(), &data[..]);
+    }
+
+    /// Text one byte past capacity, and at the most `<Length>` can say, is
+    /// consumed and dropped, and the `+OK` after it still satisfies the send
+    /// waiting on it.
+    #[tokio::test]
+    async fn a_rcv_past_data_capacity_is_dropped_without_failing_a_send() {
+        for len in [241, 255] {
+            let mut inbound = raw_rcv_line(5, &vec![b'a'; len], -40, 10);
+            inbound.extend_from_slice(b"+OK\r\n");
+            let mut client = RylrClient::new(FakeSerial::new(&inbound)).unwrap();
+
+            client.send_data(RYLR_BROADCAST_ADDR, "hi").await.unwrap();
+            assert!(client.rx_queue.is_empty(), "len {len}");
+        }
+    }
+
+    /// A `<Length>` of 256 is more than the module can report, so the header
+    /// is the module's error.
+    #[tokio::test]
+    async fn a_rcv_length_past_the_module_maximum_is_invalid() {
+        let line = raw_rcv_line(5, &[b'a'; 256], -40, 10);
+        let mut client = RylrClient::new(FakeSerial::new(&line)).unwrap();
+
+        assert!(matches!(
+            client.listen_for_packet().await,
+            Err(LoraError::InvalidResponse)
+        ));
+    }
+
+    /// A `+RCV=` line that ends before the comma closing `<Length>` is a
+    /// malformed header.
+    #[tokio::test]
+    async fn a_rcv_line_ending_before_its_data_is_invalid() {
+        let mut client = RylrClient::new(FakeSerial::new(b"+RCV=5,3\r\n")).unwrap();
+
+        assert!(matches!(
+            client.listen_for_packet().await,
+            Err(LoraError::InvalidResponse)
+        ));
+    }
 }
