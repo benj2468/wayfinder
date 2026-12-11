@@ -209,6 +209,31 @@ class Jammer:
 
         return on_since_phase(end_s) - on_since_phase(start_s)
 
+    def when_on_for(self, start_s: float, on_s: float) -> float:
+        """The instant by which it has transmitted for `on_s` since `start_s`:
+        the inverse of `on_time_s`, so `on_time_s(start_s, when_on_for(start_s,
+        on_s)) == on_s`. The earliest such instant, so a whole number of pulses
+        ends at the last one's end, not at the next one's start. `math.inf`
+        when its window closes first. This is what an energy budget priced on
+        time on runs out at."""
+        if on_s < 0.0:
+            raise ValueError("on_s must not be negative")
+        if self.active is not None:
+            start_s = max(start_s, self.active[0])
+        window_end_s = math.inf if self.active is None else self.active[1]
+        if on_s == 0.0:
+            return start_s
+        if self.pulse is None:
+            t_s = start_s + on_s
+        else:
+            period_s, pulse_on_s = self.pulse
+            periods, into_s = divmod(start_s - self._phase_s, period_s)
+            # Time on in [phase, t) at the target, then which pulse holds it.
+            target_s = periods * pulse_on_s + min(pulse_on_s, into_s) + on_s
+            k = math.ceil(target_s / pulse_on_s) - 1
+            t_s = self._phase_s + k * period_s + (target_s - k * pulse_on_s)
+        return t_s if t_s <= window_end_s else math.inf
+
     def energy_j(self, start_s: float, end_s: float) -> float:
         """Energy it radiates within `[start_s, end_s)`, in joules: its
         `power_dbm` times `on_time_s`. Radiated, not drawn from a supply —
