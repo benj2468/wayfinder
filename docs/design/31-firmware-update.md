@@ -242,9 +242,20 @@ pub struct Updater<S: FirmwareSlot> { /* manifest, staged_len, erased_up_to */ }
 - It is host-testable against an in-memory `FirmwareSlot` with a
   configurable erase size and injected write failures. This is where the
   test-first work goes (§9).
-- The board implementations (`EmbassyBootSlot`, `EspOtaSlot`) stay thin and
-  live in their board-support crates. Their behaviour beyond the trait is
-  covered by HIL (§7).
+- Both first boards stage into a plain range of their own NOR flash, so the
+  flash half of `FirmwareSlot` is written once, in this crate, as
+  `FlashSlot<F: NorFlash, H: Handshake<F>>`. It holds a chunk's trailing
+  partial word in RAM until the next chunk completes it or `arm` flushes it
+  padded with `0xFF`, because `NorFlash` writes whole words only and a word
+  is written once per erase (the one exception, a failed flush retried by
+  `Finish`, is documented on `flush_tail`).
+- The board implementations (`EmbassyBootSlot`, `EspOtaSlot`) implement
+  `Handshake<F>` (`arm`, `confirm`, `running_state`) rather than
+  `FirmwareSlot`, and live in their board-support crates. Each handshake
+  method borrows the slot's flash (`&mut F`), because the bootloader's state
+  (`embassy-boot`'s `STATE` page, the ESP32's `otadata`) is in the same flash
+  behind the same driver. Their behaviour beyond the trait is covered by
+  HIL (§7).
 - The staged manifest is held in RAM only. A reset mid-transfer loses the
   staging session, and the operator calls `Begin` again. The bytes already
   in `DFU` are not trusted across a reset: `staged_len` restarts at 0. Trusting

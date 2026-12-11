@@ -10,6 +10,9 @@
 //! - [`FirmwareSlot`], the contract a board implements over its own
 //!   bootloader (`embassy-boot` on the nRF52840, ESP-IDF's OTA slots on the
 //!   ESP32): stage, arm, confirm;
+//! - [`FlashSlot`], the flash half of a [`FirmwareSlot`] whose staging slot
+//!   is a range of the board's own NOR flash, which both of those are. A
+//!   board adds only its bootloader [`Handshake`];
 //! - [`Updater`], the state machine that owns every check: the signature, the
 //!   board, the anti-rollback floor, the slot's capacity, the strict in-order
 //!   offsets, the lazy erase and the digest at the end.
@@ -21,10 +24,15 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod flash;
 pub mod manifest;
 pub mod slot;
 pub mod updater;
 
+pub use flash::FlashSlot;
+pub use flash::FlashSlotError;
+pub use flash::Handshake;
+pub use flash::LayoutError;
 pub use manifest::BoardId;
 pub use manifest::BuildId;
 pub use manifest::FirmwareManifest;
@@ -36,5 +44,7 @@ pub use updater::RunningImage;
 pub use updater::UpdateError;
 pub use updater::Updater;
 
+#[cfg(test)]
+mod flash_tests;
 #[cfg(test)]
 mod tests;
