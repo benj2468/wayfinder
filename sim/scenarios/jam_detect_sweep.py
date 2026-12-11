@@ -55,14 +55,27 @@ jammed radio-samples.
   purges a silent neighbour's record (`batman::MAX_MISSED_OGMS` of its
   learned interval) and the radio is left holding fewer than two.
 - *False alarms* at that setting: 30 of 156,190 clear samples (0.02%).
-  27 are the target in the second or so after the jammer switches off,
-  before it hears anyone again; 3 are one neighbour of a powered-off radio.
-  None on a quiet field. A neighbour powering off is told apart from a
-  jammer.
+  27 are the target at the one sample on the instant the jammer switches
+  off, when the label flips to clear before any frame could have arrived:
+  a labelling boundary, not a detector error. 3 are one neighbour of a
+  powered-off radio. None on a quiet field.
+- *How many neighbours a radio holds decides that.* With six neighbours,
+  one powering off cannot silence them all, so the `fail` runs only test
+  the discrimination on radios holding few records, and these fields are
+  dense: the targets held 4 to 20 records before the event (median 8.5),
+  and only 1.3% of clear samples are radios holding 2 or 3. Split by
+  records held (`false_alarms_by_records`), the headline setting's false
+  alarms are 12 of 370 clear samples at 2 records (3.2%), 9 of 1,654 at 3
+  (0.5%) and 9 of 154,029 at 4 or more (0.006%); all 3 power-off false
+  alarms are on radios holding 2 or 3. A neighbour powering off is told
+  apart from a jammer on a well-connected radio; on a sparse one this
+  sweep has little data, and what it has says the rule is weakest there.
 - *Radios the jammer only partly drowns* are the hard case. Most jammed
   samples are the target's neighbours, which lose at least half their
   neighbours but still hear some. "Every neighbour silent" misses them:
-  36% of jammed samples past the first window are caught. "Half silent"
+  36% of jammed samples past the first window are caught, and almost all
+  of those are the target's (none of the 1,830 late jammed samples on
+  other radios). "Half silent"
   catches 73% of them, at 1.4% false alarms, mostly fading links; "three
   quarters" sits between (46%, 0.1%). Shorter windows alarm sooner and
   false-alarm more: 3 s and half silent is 80% at 4.5%.
@@ -78,7 +91,10 @@ everyone is indistinguishable from a jammed one by this signal, and is
 arguably worth the same alarm. The jammer is continuous and wideband; a
 reactive or partial-band one (`jam(reactive=...)`, `band=`) drowns only
 some frames, which this sweep does not try. The medium is uncontended, so
-collisions never silence a neighbour.
+collisions never silence a neighbour. Sparse meshes are barely sampled:
+`RANGES` draws fields where most radios hear six or more neighbours, so a
+LoRa chain, where a radio holds two, is where this rule is least tested
+and, from the 2-record false-alarm rate above, weakest.
 
 Run: `uv run --group sim python sim/scenarios/jam_detect_sweep.py [--seeds N]
 [--export DIR]`
@@ -378,6 +394,36 @@ def score(samples: Sequence[Sample], *, window_s: float, threshold: float) -> Sc
     )
 
 
+RECORD_BUCKETS = ("0-1", "2", "3", "4+")
+"""How `false_alarms_by_records` groups radios by the direct records they
+hold. Below two the detector never alarms; at two or three one neighbour
+powering off is a large share of what the radio hears, so that is where the
+rule's discrimination is actually tested."""
+
+
+def _records_bucket(records: int) -> str:
+    if records < MIN_NEIGHBOURS:
+        return "0-1"
+    return str(records) if records < 4 else "4+"
+
+
+def false_alarms_by_records(
+    samples: Sequence[Sample], *, window_s: float, threshold: float
+) -> dict[str, tuple[int, int]]:
+    """Clear samples split by how many direct records the radio holds
+    (`RECORD_BUCKETS`): for each, `(false alarms, clear samples)`. Shows how
+    much of a false-alarm rate comes from radios with few neighbours, the
+    only ones a single neighbour powering off can fool."""
+    counts = {b: [0, 0] for b in RECORD_BUCKETS}
+    for s in samples:
+        if s.jammed or s.partly:
+            continue
+        c = counts[_records_bucket(len(s.ages_ms))]
+        c[0] += _alarmed(s, window_s, threshold)
+        c[1] += 1
+    return {b: (fa, n) for b, (fa, n) in counts.items()}
+
+
 def detection_delays(
     samples: Sequence[Sample], *, window_s: float, threshold: float
 ) -> list[float | None]:
@@ -496,6 +542,36 @@ def print_summary(samples: Sequence[Sample]) -> None:
             f"  {'-' if med is None else f'{med:.1f}s':>8}"
             f"  {st.missed:>2}/{len(st.delays)}  {_pct(st.hold):>6}"
         )
+    by = false_alarms_by_records(
+        samples, window_s=DEFAULT_WINDOW_S, threshold=DEFAULT_THRESHOLD
+    )
+    print(
+        f"\nfalse alarms by records held, {DEFAULT_WINDOW_S:.0f}s window, "
+        f"threshold {DEFAULT_THRESHOLD:.2f}:"
+    )
+    for b, (fa, n) in by.items():
+        print(f"  {b:>3} records: {fa:>4} of {n:<7} clear samples")
+    targets = _target_records(samples)
+    if targets:
+        print(
+            f"targets' records before the event: {min(targets)} to {max(targets)}"
+            f" (median {statistics.median(targets)})"
+        )
+
+
+def _target_records(samples: Sequence[Sample]) -> list[int]:
+    """Direct records each `jam` run's target held at its last sample before
+    the jammer switched on, in seed order."""
+    last: dict[int, Sample] = {}
+    for s in samples:
+        if (
+            s.kind == "jam"
+            and s.target
+            and s.t_s < EVENT_S
+            and (s.seed not in last or s.t_s > last[s.seed].t_s)
+        ):
+            last[s.seed] = s
+    return [len(last[k].ages_ms) for k in sorted(last)]
 
 
 def showcase(samples: Sequence[Sample], *, seeds: int) -> Showcase:
@@ -508,6 +584,24 @@ def showcase(samples: Sequence[Sample], *, seeds: int) -> Showcase:
         and r.score.threshold == DEFAULT_THRESHOLD
     ]
     head, med = st.score, st.median_delay_s
+    by = false_alarms_by_records(
+        samples, window_s=DEFAULT_WINDOW_S, threshold=DEFAULT_THRESHOLD
+    )
+    clear = sum(n for _, n in by.values()) or 1
+    sparse = by["2"][1] + by["3"][1]
+    targets = _target_records(samples)
+    density = (
+        f"The fields are dense: the jammed radios held "
+        f"{min(targets)} to {max(targets)} neighbour records before the jammer "
+        f"(median {statistics.median(targets)}), and only "
+        f"{_pct(sparse / clear)} of clear samples are radios holding 2 or 3, the "
+        "only ones a single neighbour powering off can fool. At the headline "
+        f"setting those gave {by['2'][0] + by['3'][0]} of the "
+        f"{sum(fa for fa, _ in by.values())} false alarms. A sparse mesh, a LoRa "
+        "chain say, is where the rule is weakest and this sweep has least data."
+        if targets
+        else ""
+    )
     setting = f"{DEFAULT_WINDOW_S:.0f} s window, every neighbour silent"
     return Showcase(
         slug="jam-detect-sweep",
@@ -536,9 +630,10 @@ def showcase(samples: Sequence[Sample], *, seeds: int) -> Showcase:
             ),
         ],
         summary=(
-            "A jammer silences every neighbour a radio hears at once; a neighbour "
-            "powering off silences one. Counting the neighbours gone quiet, from "
-            "timestamps the router already keeps, tells the two apart."
+            "A jammer silences every neighbour a radio hears; a neighbour powering "
+            "off silences one. Counting neighbours gone quiet tells them apart on a "
+            "well-connected radio; with two or three neighbours, one powering off "
+            "can look like jamming."
         ),
         method=(
             f"Each of {seeds} seeds draws a static field from wayfinder_sim.randomise "
@@ -552,7 +647,7 @@ def showcase(samples: Sequence[Sample], *, seeds: int) -> Showcase:
             "The truth comes from the geometry: a radio is jammed when at least half "
             "of its usable neighbours' signals no longer beat the jammer by the "
             f"{DEFAULT_CAPTURE_DB:.0f} dB capture margin. Partly jammed radios are "
-            "counted apart."
+            f"counted apart. {density}"
         ),
         charts=[],
         table=[
