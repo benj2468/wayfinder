@@ -96,6 +96,17 @@ in
     };
   };
 
+  # The Pi 3 has no RTC: it boots on timesyncd's saved timestamp, which can be
+  # a day stale, and GitHub refuses the session the runner signs on that clock
+  # ("the runner registration has been deleted"), leaving the unit failed.
+  # Hold the runner until NTP has synced.
+  systemd.additionalUpstreamSystemUnits = [ "systemd-time-wait-sync.service" ];
+  systemd.services.systemd-time-wait-sync.wantedBy = [ "time-sync.target" ];
+  systemd.services.github-runner-hil = {
+    wants = [ "time-sync.target" ];
+    after = [ "time-sync.target" ];
+  };
+
   nix.settings = {
     experimental-features = [
       "nix-command"
