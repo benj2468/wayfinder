@@ -34,6 +34,7 @@ from jam_detect_sweep import (
     score,
     showcase,
     silent_share,
+    target_hold,
     target_of,
 )
 from wayfinder_sim.randomise import draw_field
@@ -88,7 +89,9 @@ def _s(kind, denied, ages, *, node="a", t_s=50.0, target=False):
 
 
 def test_score_splits_samples_by_their_label():
+    early = EVENT_S + 1.0
     samples = [
+        _s("jam", 1.0, (9000.0, 100.0), t_s=early),  # jammed, within the window
         _s("jam", 1.0, (9000.0, 9000.0)),  # jammed, alarmed
         _s("jam", 0.6, (100.0, 9000.0)),  # jammed, missed
         _s("jam", 1.0, (9000.0,)),  # jammed, one neighbour: undecidable
@@ -98,12 +101,27 @@ def test_score_splits_samples_by_their_label():
         _s("quiet", None, ()),  # no usable neighbour: clear
     ]
     sc = score(samples, window_s=5.0, threshold=1.0)
-    assert (sc.jammed, sc.caught, sc.undecidable) == (3, 1, 1)
+    assert (sc.jammed, sc.caught, sc.too_few, sc.early) == (4, 1, 1, 1)
     assert (sc.partly, sc.partly_alarmed) == (1, 1)
     assert sc.clear == 3
     assert sc.false_alarms == {"fail": 1}
     assert sc.false_alarm_rate == pytest.approx(1 / 3)
-    assert sc.detection_rate == pytest.approx(1 / 3)
+    assert sc.detection_rate == pytest.approx(1 / 4)
+    # Past the first window, the only misses left are the ones the signal
+    # could have caught.
+    assert sc.late_detection_rate == pytest.approx(1 / 3)
+
+
+def test_target_hold_is_the_share_of_the_jamming_the_alarm_stays_up():
+    start = EVENT_S + 5.0
+    samples = [
+        _s("jam", 1.0, (9000.0, 9000.0), t_s=EVENT_S + 1.0, target=True),  # early
+        _s("jam", 1.0, (9000.0, 9000.0), t_s=start, target=True),
+        _s("jam", 1.0, (9000.0,), t_s=start + 5.0, target=True),  # records purged
+        _s("jam", 0.0, (9000.0, 9000.0), t_s=EVENT_S + EVENT_FOR_S, target=True),
+        _s("jam", 1.0, (9000.0, 9000.0), node="b", t_s=start),
+    ]
+    assert target_hold(samples, window_s=5.0, threshold=1.0) == 0.5
 
 
 def test_detection_delay_is_the_first_alarm_on_the_target_after_the_jammer():
