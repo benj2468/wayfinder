@@ -96,6 +96,32 @@ in
     };
   };
 
+  # The Pi 3 has no RTC: it boots on the mtime of timesyncd's clock file, which
+  # nothing touches under chrony, so every boot starts at the same stale time.
+  # GitHub refuses the session the runner signs on that clock ("the runner
+  # registration has been deleted"), leaving the unit failed. Hold the runner
+  # until chrony (`dut-network.nix`) has synced. This is chrony's own
+  # `chrony-wait.service`, which nixpkgs does not ship; `systemd-time-wait-sync`
+  # only ever hears from timesyncd, so with chrony it waits forever.
+  systemd.services.chrony-wait = {
+    description = "Wait for chrony to synchronize the system clock";
+    requires = [ "chronyd.service" ];
+    after = [ "chronyd.service" ];
+    before = [ "time-sync.target" ];
+    wantedBy = [ "time-sync.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = "${config.services.chrony.package}/bin/chronyc waitsync 0 0.1 0.0 1";
+      TimeoutStartSec = 180;
+      StandardOutput = "null";
+    };
+  };
+  systemd.services.github-runner-hil = {
+    wants = [ "time-sync.target" ];
+    after = [ "time-sync.target" ];
+  };
+
   nix.settings = {
     experimental-features = [
       "nix-command"
