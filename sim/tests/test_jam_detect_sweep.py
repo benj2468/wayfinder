@@ -30,6 +30,7 @@ from jam_detect_sweep import (
     alarm,
     denied_share,
     detection_delays,
+    false_alarms_by_records,
     run_field,
     score,
     showcase,
@@ -136,6 +137,26 @@ def test_detection_delay_is_the_first_alarm_on_the_target_after_the_jammer():
     assert detection_delays(never, window_s=5.0, threshold=1.0) == [None]
 
 
+def test_false_alarms_split_by_how_many_records_the_radio_holds():
+    # The rule's discrimination is only tested on a radio with few
+    # neighbours: with six, one powering off cannot silence them all.
+    samples = [
+        _s("fail", 0.0, (9000.0, 9000.0)),  # 2 records, false alarm
+        _s("fail", 0.0, (100.0, 9000.0)),  # 2 records, clear
+        _s("fail", 0.0, (9000.0, 9000.0, 9000.0)),  # 3 records, false alarm
+        _s("quiet", 0.0, (100.0,) * 6),  # 4+ records, clear
+        _s("quiet", 0.0, (9000.0,)),  # 1 record: never alarms
+        _s("jam", 1.0, (9000.0, 9000.0)),  # jammed: not a clear sample
+        _s("jam", 0.3, (9000.0, 9000.0)),  # partly jammed: not clear either
+    ]
+    assert false_alarms_by_records(samples, window_s=5.0, threshold=1.0) == {
+        "0-1": (0, 1),
+        "2": (1, 2),
+        "3": (1, 1),
+        "4+": (0, 1),
+    }
+
+
 @pytest.fixture(scope="module")
 def small_runs():
     draw = draw_field(SMALL_SEED, RANGES)
@@ -177,3 +198,4 @@ def test_showcase_reports_every_window_and_threshold(small_runs):
     header, *rows = data["table"]
     assert header[:2] == ["window (s)", "threshold"]
     assert len(rows) == 9
+    assert "records" in data["method"]
