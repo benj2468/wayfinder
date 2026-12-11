@@ -312,9 +312,14 @@ mod tests {
     /// In-memory `embedded_io_async` serial: `read` drains a preloaded inbound
     /// queue (the module's responses) and `write` records every byte the client
     /// sends, so a test can assert on the exact AT command emitted.
+    ///
+    /// `readable` is how many more inbound bytes `read` hands out before it
+    /// returns `Pending`, the way a UART with nothing more in its buffer does.
+    /// Unlimited unless a test lowers it to cancel a read part way through.
     struct FakeSerial {
         inbound: VecDeque<u8>,
         outbound: Vec<u8>,
+        readable: usize,
     }
 
     impl FakeSerial {
@@ -322,6 +327,7 @@ mod tests {
             Self {
                 inbound: inbound.iter().copied().collect(),
                 outbound: Vec::new(),
+                readable: usize::MAX,
             }
         }
     }
@@ -332,10 +338,14 @@ mod tests {
 
     impl embedded_io_async::Read for FakeSerial {
         async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
-            let n = core::cmp::min(buf.len(), self.inbound.len());
+            if self.readable == 0 && !buf.is_empty() {
+                return core::future::pending().await;
+            }
+            let n = buf.len().min(self.inbound.len()).min(self.readable);
             for slot in buf.iter_mut().take(n) {
                 *slot = self.inbound.pop_front().unwrap();
             }
+            self.readable -= n;
             Ok(n)
         }
     }
@@ -808,5 +818,71 @@ mod tests {
             client.listen_for_packet().await,
             Err(LoraError::InvalidResponse)
         ));
+    }
+
+    // A read cancelled part way through a `+RCV` line (#292). The embedded
+    // driver races `recv` against its OGM timer and drops the loser, so a read
+    // can stop at any byte. Whatever it had consumed must still frame the rest
+    // of the line for the next reader.
+
+    /// Poll `fut` once, as a `select` that the other arm then wins does, and
+    /// report whether it finished. Dropping it afterwards cancels it.
+    fn poll_once<F: Future>(fut: F) -> bool {
+        let mut fut = core::pin::pin!(fut);
+        let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+        fut.as_mut().poll(&mut cx).is_ready()
+    }
+
+    /// The principal's probe on #291: a peer's data holds `\n+ERR=4\n`. Cancel
+    /// `listen_for_packet` after each prefix of the line, then send. The send
+    /// must see the module's `+OK`, never the peer's `+ERR`, and the packet must
+    /// still arrive whole.
+    #[tokio::test]
+    async fn a_listen_cancelled_at_any_byte_of_a_rcv_line_keeps_the_framing() {
+        let data = b"AAAA\n+ERR=4\nAAAA";
+        let line = raw_rcv_line(5, data, -40, 10);
+        for cut in 0..line.len() {
+            let mut inbound = line.clone();
+            inbound.extend_from_slice(b"+OK\r\n");
+            let mut client = RylrClient::new(FakeSerial::new(&inbound)).unwrap();
+            client.stream.readable = cut;
+
+            assert!(!poll_once(client.listen_for_packet()), "cut {cut}");
+            client.stream.readable = usize::MAX;
+
+            client
+                .send_data(RYLR_BROADCAST_ADDR, "hi")
+                .await
+                .unwrap_or_else(|e| panic!("cut {cut}: send failed: {e:?}"));
+            let packet = client.listen_for_packet().await.unwrap();
+            assert_eq!(packet.data.as_bytes(), data, "cut {cut}");
+            assert_eq!((packet.address, packet.rssi, packet.snr), (5, -40, 10));
+        }
+    }
+
+    /// The same on the mesh link: a `recv` dropped mid-fragment and polled
+    /// again delivers the frame, rather than losing it.
+    #[tokio::test]
+    async fn a_recv_cancelled_mid_fragment_still_delivers_the_frame() {
+        let content = {
+            let mut b = [0u8; 16];
+            b[..6].copy_from_slice(&mac(4).0);
+            b[6..12].copy_from_slice(&mac(3).0);
+            b[12..14].copy_from_slice(&0x4305u16.to_be_bytes());
+            b[14..16].copy_from_slice(&[0xca, 0xfe]);
+            b
+        };
+        let line = encode_rcv_line(0, frag::pack_header(9, 0, 1), &content, -50, 7);
+        for cut in [3, 12, line.len() / 2, line.len() - 3] {
+            let mut client = RylrClient::new(FakeSerial::new(line.as_bytes())).unwrap();
+            client.stream.readable = cut;
+
+            assert!(!poll_once(client.recv()), "cut {cut}");
+            client.stream.readable = usize::MAX;
+
+            let received = client.recv().await.unwrap();
+            assert_eq!(received.frame.src, mac(3), "cut {cut}");
+            assert_eq!(&received.frame.payload, &[0xca, 0xfe], "cut {cut}");
+        }
     }
 }
