@@ -26,7 +26,9 @@ What it models, per design 46 §3.2-§3.4:
   `RATIO_HALF_LIFE_MS`. The alarm rises below `ALARM_BELOW` with at least
   `ALARM_MIN_JUDGED` verdicts, and clears above `ALARM_CLEAR`.
 
-What it does not model: the report's own path is lossless with a fixed
+What it does not model: epochs (a flow is one source row for its whole
+life, with no reboot, eviction or wrap, so no epoch change or grace), and the
+report's own path is lossless with a fixed
 `report_delay_s`. Report loss can only turn a "received" into a timeout's
 "lost", so this is the generous case for an honest flow and changes nothing
 for an attacked one, whose verdicts are already "lost". The insider is the one
