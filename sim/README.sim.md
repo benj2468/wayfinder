@@ -93,7 +93,11 @@ blame. `sim/scenarios/jammer_sweep.py` streams every radio of 20 static
 fields to one gateway and tries a jammer beside the gateway, beside the
 relay the most gateway-bound paths cross (`relay_load(towards=...)`), at stand-off distances from the gateway and on
 a grid, to find the worst placement and how far from the gateway it still
-works.
+works. `sim/scenarios/convergence_sweep.py` powers on 40 static fields
+under three Trickle schedules and times how long until every radio holds a
+route to every other, binned by the field's hop diameter at power-on
+(`FieldDraw.hop_diameter`), and how often a route is lost again before
+coverage settles.
 Terrain and a contended medium are not drawn yet.
 
 ### Terrain
@@ -260,14 +264,20 @@ Range is a probability, not a line: near the edge most frames are lost, so
 send enough of them before concluding a position cannot reach a node.
 
 An adversary can also **jam**. `sim.jam(eve, power_dbm=20.0, start_s=10.0,
-duration_s=5.0)` is `add_jammer` with an owner: wideband noise from the
-adversary's position (plus its `antenna_gain_db`), on every link or the
-`links` named. Time spent jamming is priced at `tx_mw` from the same
-`energy_budget_mj` as its frames, and the jammer switches off when the budget
-runs out. `adversary_stats(eve).jam_s` counts that time. The adversary cannot
-hear through its own noise. A jammer is on continuously, so an adversary with
-a `duty_cycle` below 1 cannot jam. Pulsed and reactive jamming are only
-modelled for a bare jammer (below), not yet for an adversary.
+duration_s=5.0)` is `add_jammer` with an owner: noise from the adversary's
+position (plus its `antenna_gain_db`), on every link or the `links` named,
+wideband unless a `band` spreads it over a span (below). Time spent jamming is
+priced at `tx_mw` from the same `energy_budget_mj` as its frames, and the
+jammer switches off when the budget runs out. `adversary_stats(eve).jam_s`
+counts that time. The adversary cannot hear through its own noise.
+
+`reactive=Reaction(reaction_s=0.001, hold_s=0.005)` makes the window a time to
+listen in rather than to radiate: the adversary fields a `ReactiveJammer`
+(below), keyed up by each frame it hears (its antenna gain helps it hear), and
+only the bursts count in `jam_s` and against the budget. A burst the budget
+cannot pay for whole is not fired. Jamming is continuous or reactive, never
+pulsed, so an adversary with a `duty_cycle` below 1 cannot jam; pulsed jamming
+is modelled only for a bare jammer.
 
 ### Red-teaming an authenticated mesh
 
@@ -589,6 +599,24 @@ Four primitives for the resilience and capacity scenarios:
   in; spread over 902-928 MHz, 1/208 (-23 dB); off the channel, nothing, and
   a reactive jammer there hears nothing. No `band` on either side counts all
   of it, as before. `jam(adversary, ...)` has no band yet: it stays wideband.
+  A link can hop instead of sitting on one band: `Link(hopping=Hopping(...))`
+  (or `Hopping.evenly_spaced(span, count=, width_hz=, dwell_s=, seed=)`)
+  retunes every `dwell_s` along a seeded permutation of its channels, and a
+  frame couples to jammers through the channel it started on
+  (`Link.band_at`). A jammer parked on one of 8 channels then denies about
+  1/8 of the frames (12.3% measured, `tests/test_hopping.py`) for the same
+  energy, about 8x the energy per denied packet; spread over the hop set it
+  needs the bandwidth ratio in power, as against a fixed channel. Members hop
+  in perfect step: time sync and rendezvous are not modelled (`hopping.py`).
+  `sim/scenarios/hopping_sweep.py` sweeps that price over 1 to 128 channels
+  for a continuous and a reactive jammer, parked on one channel or spread
+  over the band, counting over a whole number of hop cycles at every hop
+  count. The continuous parked jammer pays n times more per denial. The
+  reactive one pays 0.25-0.29 mJ per denial at every hop count from 2 to 128,
+  because it transmits only when it hears a frame on its channel: hopping
+  bounds it to 1/n of the traffic but does not raise its price. On a fixed
+  channel it pays 0.11 mJ, less still, because the packets dropped for want
+  of a route after jammed OGMs cost it nothing.
 
 Static nodes behind a channel with a hard `max_range_m` are pruned from each
 other's receiver sets once, which is what makes 150-node grids tractable.

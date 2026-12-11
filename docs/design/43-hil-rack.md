@@ -261,9 +261,21 @@ aarch64 runner, pushed to R2, and substituted by the Pi:
   parameterised derivations — `firmware-wl55-echo { frequencyHz = …; }` — with
   the frequency coming from the workflow, not from parsing `hil.toml` in Nix.
 
-The harness then reads images from `WAYFINDER_HIL_FIRMWARE` (a directory of
-ELFs named by board kind) and refuses to build when it is set. On a desk, with
-it unset, `build_example` keeps working exactly as today.
+The harness then reads images from `WAYFINDER_HIL_FIRMWARE` and refuses to
+build when it is set. On a desk, with it unset, `build_example` keeps working
+exactly as today.
+
+The directory is keyed by board crate and example, not by board kind: the one
+image a test asks for today is an example (the WL55's echo firmware), which a
+board kind alone cannot name, and the crate directory and example name are
+exactly what `build_example` already takes. So the layout is
+`<board crate>/<example>` for the ELF (`wayfinder-wl55jc/hil_reyax_echo`), beside
+`<board crate>/<example>.env`: the build inputs it was built with, one
+`KEY=VALUE` per line (`WAYFINDER_LORA_FREQUENCY_HZ=868100000`). The harness
+refuses an image whose recorded inputs differ from what the test asks for, or
+that has no record. Without that check an echo image built for the wrong band
+flashes, never answers, and fails as though the radio were broken. Set but
+empty, the variable is an error too, never a quiet fall-back to building.
 
 This is also what makes a run reproducible: the job records the store paths of
 the archive and every image it flashed, and that set *is* the run.

@@ -154,11 +154,11 @@ impl FirmwareSlot for MemSlot {
     }
 }
 
-fn signer() -> Keypair {
+pub(crate) fn signer() -> Keypair {
     Keypair::from_seed(&[0x11; 32])
 }
 
-fn image(len: usize) -> Vec<u8> {
+pub(crate) fn image(len: usize) -> Vec<u8> {
     (0..len).map(|i| (i * 7 + 3) as u8).collect()
 }
 
@@ -167,12 +167,12 @@ fn image(len: usize) -> Vec<u8> {
 const THIS_BOARD: BoardId = BoardId::new(0x5744_0001);
 const OTHER_BOARD: BoardId = BoardId::new(0x5744_0002);
 
-const RUNNING: RunningImage = RunningImage {
+pub(crate) const RUNNING: RunningImage = RunningImage {
     board: THIS_BOARD,
     security_version: 3,
 };
 
-fn manifest_for(img: &[u8]) -> FirmwareManifest {
+pub(crate) fn manifest_for(img: &[u8]) -> FirmwareManifest {
     let mut m = FirmwareManifest {
         format: MANIFEST_FORMAT,
         board: THIS_BOARD,

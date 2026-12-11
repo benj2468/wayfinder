@@ -10,6 +10,7 @@ import itertools
 from collections.abc import Callable, Sequence
 
 from .channel import Channel
+from .hopping import Hopping
 from .interference import Band
 from .link import Link
 from .medium import Medium
@@ -36,9 +37,11 @@ def pair(
     tx_keepalive_interval_ms: int | None = None,
     medium: Medium | None = None,
     band: Band | None = None,
+    hopping: Hopping | None = None,
 ) -> Link:
     """A single point-to-point link between `a` and `b`; `band` is its
-    receivers' passband (`Link.band`)."""
+    receivers' passband (`Link.band`), or `hopping` its hop schedule
+    (`Link.hopping`)."""
     return Link(
         (a, b),
         _resolve(channel, a, b),
@@ -46,6 +49,7 @@ def pair(
         tx_keepalive_interval_ms=tx_keepalive_interval_ms,
         medium=medium,
         band=band,
+        hopping=hopping,
     )
 
 
@@ -69,13 +73,14 @@ def shared_lan(
     *,
     medium: Medium | None = None,
     band: Band | None = None,
+    hopping: Hopping | None = None,
 ) -> list[Link]:
     """One segment shared by all `names` (a single multi-access link) — every
     member hears every other, with per-pair metrics still evaluated from
     `channel` at delivery time. `medium` makes it a contended radio channel
     (airtime, collisions, duty cycle); `band` is its receivers' passband
-    (`Link.band`)."""
-    return [Link(tuple(names), channel, medium=medium, band=band)]
+    (`Link.band`), or `hopping` its hop schedule (`Link.hopping`)."""
+    return [Link(tuple(names), channel, medium=medium, band=band, hopping=hopping)]
 
 
 def diamond(a: str, b: str, c: str, d: str, channel: ChannelLike) -> list[Link]:

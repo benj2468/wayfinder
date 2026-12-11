@@ -17,3 +17,7 @@ wayfinder-auth.workspace = true
 # unifies the two to one copy) and the digest costs no new flash.
 sha2 = { version = "0.10", default-features = false }
 heapless.workspace = true
+# `FlashSlot`'s flash: the blocking `NorFlash` trait that `embassy-nrf`'s
+# `Nvmc` and `esp-storage`'s `FlashStorage` both implement, and that
+# `wayfinder-storage`'s `FlashStore` is already written against.
+embedded-storage.workspace = true

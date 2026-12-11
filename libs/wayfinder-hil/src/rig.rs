@@ -15,6 +15,7 @@
 
 use crate::board::Board;
 use crate::inventory::BoardKind;
+use crate::inventory::HostSpec;
 use crate::inventory::Inventory;
 use crate::inventory::InventoryError;
 use crate::inventory::Missing;
@@ -90,6 +91,32 @@ impl Rig {
         }
     }
 
+    /// The board playing `role`, if the harness can cut its power — or
+    /// `None`, having printed why, as [`board`](Self::board) does.
+    ///
+    /// For a test of what survives a power loss. A board that is attached but
+    /// has no `power` table is a skip naming `power`, **never** the board
+    /// handed back to be reset instead (design 43 §4.5): the two are different
+    /// experiments, and the substitution would let a power test pass on a rig
+    /// with no hub.
+    pub fn powered(&self, role: &str) -> Option<Board> {
+        match self.require_powered(role) {
+            Ok(board) => Some(board),
+            Err(missing) => {
+                eprintln!("SKIP: {missing}");
+                None
+            }
+        }
+    }
+
+    /// [`powered`](Self::powered), returning the [`Missing`] rather than
+    /// printing it, as [`require`](Self::require) is to [`board`](Self::board).
+    pub fn require_powered(&self, role: &str) -> Result<Board, Missing> {
+        self.inventory
+            .powered_board(role)
+            .map(|(spec, _)| Board::new(spec.clone()))
+    }
+
     /// The radio module playing `role`, or `None` — having printed why, as
     /// [`board`](Self::board) does.
     pub fn radio(&self, role: &str) -> Option<Radio> {
@@ -102,7 +129,11 @@ impl Rig {
         }
     }
 
-    /// Attach to the board playing `role`, or `None` — having said why.
+    /// Attach to the board or Linux host playing `role`, or `None` — having
+    /// said why.
+    ///
+    /// A board is reached over its USB management port and a host over TLS
+    /// ([`Node::attach_host`]); a test names the role and does not choose.
     ///
     /// The whole preamble of a hardware test, in one line:
     ///
@@ -117,10 +148,27 @@ impl Rig {
     /// [`Node::attach`] instead, since the board outlives any one connection
     /// to it.
     pub async fn attach(&self, role: &str) -> anyhow::Result<Option<Node>> {
+        // A role is unique across tables (the inventory refuses otherwise), so
+        // trying the host table first cannot shadow a board.
+        if let Ok(host) = self.inventory.host(role) {
+            return Ok(Some(Node::attach_host(host).await?));
+        }
         let Some(board) = self.board(role) else {
             return Ok(None);
         };
         Ok(Some(Node::attach(&board).await?))
+    }
+
+    /// The Linux host playing `role`, or `None` — having printed why, as
+    /// [`board`](Self::board) does.
+    pub fn host(&self, role: &str) -> Option<HostSpec> {
+        match self.inventory.host(role) {
+            Ok(spec) => Some(spec.clone()),
+            Err(missing) => {
+                eprintln!("SKIP: {missing}");
+                None
+            }
+        }
     }
 
     /// Every board the inventory names.
@@ -184,5 +232,85 @@ usb   = "F4CE3684A1B2"
             .expect_err("beta is not in the inventory");
         assert_eq!(missing.role, "beta");
         assert!(missing.known.contains("alpha"), "{missing}");
+    }
+
+    fn with_host() -> Rig {
+        Rig::with_inventory(
+            Inventory::parse(
+                r#"
+[[board]]
+role = "dongle"
+kind = "nrf52840-dongle"
+usb  = "CD1F4A0099EE"
+
+[[host]]
+role     = "gateway"
+address  = "127.0.0.1:9"
+deploy   = "root@127.0.0.1"
+identity = "/nonexistent/hil-rig/identity.seed"
+"#,
+                Path::new("hil.toml"),
+            )
+            .unwrap(),
+        )
+    }
+
+    /// A host is found by its role, and is not a board.
+    #[test]
+    fn a_host_role_yields_its_host() {
+        let rig = with_host();
+        let host = rig.host("gateway").expect("gateway is in the inventory");
+        assert_eq!(host.address, "127.0.0.1:9");
+        assert!(rig.require("gateway").is_err(), "a host is not a board");
+    }
+
+    /// `attach` takes a role, not a kind of device: a test naming a host's
+    /// role is attached over TLS rather than skipped for want of a board.
+    ///
+    /// Seen through the credential: the identity file does not exist, so
+    /// reaching the TLS attach is an error naming it, where the board path
+    /// would have been a silent `Ok(None)`.
+    #[tokio::test]
+    async fn attach_reaches_a_host_by_its_role() {
+        let err = with_host().attach("gateway").await.err();
+        let err = err.expect("a host role must not be skipped as a missing board");
+        assert!(format!("{err:#}").contains("identity.seed"), "{err:#}");
+    }
+
+    /// Design 43 §10: asking for power on a board with no `power` entry is a
+    /// [`Missing`] naming `power`, never a reset -- the board exists and could
+    /// be reset, and handing it back would let a power-loss test pass on a rig
+    /// that never cut power.
+    #[test]
+    fn asking_for_power_on_a_board_without_it_is_a_skip_naming_power() {
+        let rig = Rig::with_inventory(
+            Inventory::parse(
+                r#"
+[[board]]
+role  = "alpha"
+kind  = "nrf52840-dk"
+probe = "001050288335"
+usb   = "F4CE3684A1B2"
+
+[[board]]
+role  = "beta"
+kind  = "nrf52840-dk"
+probe = "001050288336"
+usb   = "F4CE3684A1B3"
+power = { hub = "1-1.4", port = 2 }
+"#,
+                Path::new("hil.toml"),
+            )
+            .unwrap(),
+        );
+
+        let missing = rig
+            .require_powered("alpha")
+            .expect_err("alpha has no power entry");
+        assert!(missing.to_string().contains("`power`"), "{missing}");
+        assert!(rig.require("alpha").is_ok(), "alpha is still a board");
+
+        let beta = rig.require_powered("beta").expect("beta is switchable");
+        assert_eq!(beta.role(), "beta");
     }
 }

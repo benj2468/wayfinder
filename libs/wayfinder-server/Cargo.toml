@@ -154,6 +154,9 @@ wayfinder-log = { workspace = true, features = ["ring"] }
 # `test-util` for the paused clock: the handshake-timeout test would otherwise
 # have to wait out `HANDSHAKE_TIMEOUT` in real seconds.
 tokio = { workspace = true, features = ["test-util"] }
+# A capturing subscriber, so a test can assert on what a connection task *logged*
+# (the close-without-`close_notify` test is about a log level, nothing else).
+tracing-subscriber.workspace = true
 # `test-support` for `rpc::every_request_kind()`, which the authorization
 # sweeps in `authz.rs` iterate so they cover the whole request surface rather
 # than a sample of it. A dev-dependency so the 41 default-message constructors

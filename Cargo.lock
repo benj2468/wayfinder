@@ -5526,6 +5526,7 @@ dependencies = [
 name = "wayfinder-fwupdate"
 version = "0.1.0"
 dependencies = [
+ "embedded-storage",
  "heapless",
  "sha2",
  "wayfinder-auth",
@@ -5633,6 +5634,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
  "url",
  "wayfinder",
  "wayfinder-alarm",
