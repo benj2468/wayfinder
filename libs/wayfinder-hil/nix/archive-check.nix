@@ -11,11 +11,10 @@
 # directory there and `.config/nextest.toml` (the `hil` test group) is read
 # from its root.
 #
-# The run happens in the build sandbox, which holds only this check's inputs'
-# closures. So it also checks that the archive's closure carries what its test
-# binaries load at run time: a tarball hides every store path inside it from
-# Nix's reference scanner, and a library missing from the closure is one the
-# Pi does not substitute.
+# This does not check the archive's closure: the sandbox already holds the
+# glibc and gcc-lib that `stdenv` and `cargo-nextest` bring, so a run here
+# passes whether or not the archive registers them. `check.sh` checks that
+# separately, against `nix-store --query --references`.
 {
   pkgs,
   # The `wayfinder-hil-archive` derivation.

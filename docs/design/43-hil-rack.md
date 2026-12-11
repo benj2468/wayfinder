@@ -252,8 +252,8 @@ aarch64 runner, pushed to R2, and substituted by the Pi:
 - **`.#wayfinder-hil-archive`** — a crane derivation running
   `cargo nextest archive -p wayfinder-hil`, output a single archive. The job
   runs it with `cargo-nextest nextest run --archive-file … --run-ignored all`.
-  Whether nextest needs `cargo` itself to *run* an archive is the first thing
-  to check when this is built (§9).
+  It does not need `cargo` to *run* the archive, only a checkout at
+  `--workspace-remap` (§9.1).
 - **`.#firmware-<board>`** — each board's release ELF, built with crane and the
   fenix embedded target, as `wayfinder-tap-static` is built in PR #240. The
   board crates are separate Cargo workspaces, so each is its own derivation.
