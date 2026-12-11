@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scenarios"))
 from mobility_sweep import (
     FIELDS,
     GONE_DELIVERY,
+    MOVEMENT_FAULTS,
     PAIR_STATES,
     SPEEDS_M_S,
     Mobile,
@@ -282,3 +283,29 @@ def test_showcase_names_the_sweep_and_charts_every_schedule():
     assert data["slug"] == "mobility-sweep"
     assert data["charts"][0]["series"]
     assert len(data["table"]) == 1 + len(summarise(runs))
+
+
+def test_movement_share_counts_the_faults_a_still_field_cannot_explain():
+    # Over the full sweep, loops grew with speed more than gone links did
+    # on the default fields (0.2% -> 1.4% at 20 m/s), so the cost of
+    # movement is every fault a stale table makes, not gone links alone.
+    states = dict.fromkeys(PAIR_STATES, 0)
+    states.update(working=90, weak_link=4, gone_link=3, dead_end=1, loop=2)
+    run = dataclasses.replace(_mobile(20.0, 0, 0), states=states)
+    (row,) = summarise([run])
+    assert MOVEMENT_FAULTS == ("gone_link", "dead_end", "loop")
+    # The weak link is the router's path choice, which a still field makes
+    # too: it is not counted.
+    assert row.movement_share == pytest.approx(6 / 100)
+
+
+def test_the_showcase_quotes_what_movement_costs_at_the_fastest_speed():
+    def run(speed: float, loops: int) -> Mobile:
+        states = dict.fromkeys(PAIR_STATES, 0)
+        states.update(working=100 - loops, loop=loops)
+        return dataclasses.replace(_mobile(speed, 0, 0), states=states)
+
+    data = showcase_dict(showcase([run(0.0, 1), run(20.0, 4)], seeds=1))
+    stale = data["headlines"][2]
+    assert stale["value"] == "4.0%"
+    assert "1.0%" in stale["detail"]
