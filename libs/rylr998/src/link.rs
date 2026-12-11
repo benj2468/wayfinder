@@ -700,6 +700,24 @@ mod tests {
         assert_eq!(packet.snr, 10);
     }
 
+    /// A `+RCV=` line that ends after its first comma is an error, and the
+    /// comma it counted must not carry into the next line: the following
+    /// well-formed packet is received.
+    #[tokio::test]
+    async fn a_short_rcv_line_does_not_carry_its_comma_into_the_next() {
+        let mut inbound = b"+RCV=5,\r\n".to_vec();
+        inbound.extend_from_slice(&raw_rcv_line(7, b"abc", -40, 10));
+        let mut client = RylrClient::new(FakeSerial::new(&inbound)).unwrap();
+
+        assert!(matches!(
+            client.listen_for_packet().await,
+            Err(LoraError::InvalidResponse)
+        ));
+        let packet = client.listen_for_packet().await.unwrap();
+        assert_eq!(packet.address, 7);
+        assert_eq!(packet.data.as_str(), "abc");
+    }
+
     /// A peer's data that contains a line break and a module response must not
     /// be read as that response. Here it forges `+ERR=4` while a send waits
     /// for `+OK`.
