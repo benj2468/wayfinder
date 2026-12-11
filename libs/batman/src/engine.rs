@@ -4125,6 +4125,55 @@ mod tests {
         );
     }
 
+    /// An echo from the neighbour that held our *only* path to `orig` loses
+    /// the route: that changes what we advertise, so Trickle resets, as when
+    /// `purge_stale` ages the last path out. The record stays, with its
+    /// high-water, and the neighbour's next unstamped copy re-learns the path.
+    #[test]
+    fn an_echo_that_takes_the_last_path_loses_the_route_and_resets_trickle() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        engine.configure_interface_ogm(0, I_MIN, I_MAX, core::time::Duration::ZERO);
+        // `mac(3)` is reachable only via `mac(2)`.
+        rx_at(&mut engine, 0, &ogm_via_stamped(3, 2, 1, 200, mac(3)));
+        assert_eq!(engine.next_hop(ms(0), mac(3)), Some(mac(2)));
+        back_off(&mut engine, 0);
+
+        rx_at(&mut engine, 1_000, &ogm_via_stamped(3, 2, 2, 200, mac(1)));
+
+        assert_eq!(engine.next_hop(ms(1_000), mac(3)), None);
+        let record = &engine.originator_table[&mac(3)];
+        assert!(record.paths.is_empty(), "the only path was withdrawn");
+        assert_eq!(record.best_next_hop, None);
+        assert_eq!(
+            engine.ogm_timers[0].interval(),
+            I_MIN,
+            "losing the last route must reset the Trickle backoff"
+        );
+
+        // `mac(2)` moves its route off us again: its next copy names `mac(3)`.
+        rx_at(&mut engine, 2_000, &ogm_via(3, 2, 3, 180));
+        assert_eq!(engine.next_hop(ms(2_000), mac(3)), Some(mac(2)));
+    }
+
+    /// An echo from a neighbour that holds no path to `orig` withdraws nothing,
+    /// so it changes no route and resets nothing.
+    #[test]
+    fn an_echo_from_a_neighbour_with_no_path_changes_nothing() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        engine.configure_interface_ogm(0, I_MIN, I_MAX, core::time::Duration::ZERO);
+        // `mac(2)` is a known neighbour, but our only path to `mac(3)` is direct.
+        rx_at(&mut engine, 0, &ogm_via(2, 2, 1, 200));
+        rx_at(&mut engine, 0, &ogm_via(3, 3, 1, 200));
+        let backed_off = back_off(&mut engine, 0);
+
+        rx_at(&mut engine, 1_000, &ogm_via_stamped(3, 2, 2, 200, mac(1)));
+
+        assert_eq!(engine.next_hop(ms(1_000), mac(3)), Some(mac(3)));
+        assert_eq!(engine.originator_table[&mac(3)].paths.len(), 1);
+        assert_eq!(engine.ogm_timers[0].interval(), backed_off);
+        assert_eq!(engine.ogm_echoes_dropped(), 1);
+    }
+
     fn ms(at: u64) -> core::time::Duration {
         core::time::Duration::from_millis(at)
     }

@@ -319,14 +319,14 @@ def test_each_lost_packet_is_charged_to_one_cause():
 
 
 def test_a_failure_records_why_its_flow_lost_packets_before_the_failure():
-    # Seed 1's flow spends most of the ten seconds before the failure in a
-    # two-radio routing loop (#223).
+    # Seed 1's flow used to spend most of the ten seconds before the failure
+    # in a two-radio routing loop (#223): 46 packets lost to it. That loop is
+    # gone since #289, where a neighbour that echoes our OGM back loses the
+    # path it offered earlier, so this now guards against its return.
     d = draw_field(1, RANGES)
     f = run_failure(d, pick_flow(d), keepalive_ms=None)
     assert set(f.lost_before) == set(LOSS_CAUSES)
-    assert f.lost_before["looped"] > sum(f.lost_before.values()) / 2
-    assert f.delivered_before < 0.1
-    assert sum(f.lost_before.values()) >= 40  # of the ~50 sent in those 10 s
+    assert f.lost_before["looped"] == 0
 
 
 def test_the_summary_and_showcase_name_the_causes_of_pre_failure_loss(capsys):
