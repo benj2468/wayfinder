@@ -63,13 +63,15 @@ jammed radio-samples.
   one powering off cannot silence them all, so the `fail` runs only test
   the discrimination on radios holding few records, and these fields are
   dense: the targets held 4 to 20 records before the event (median 8.5),
-  and only 1.3% of clear samples are radios holding 2 or 3. Split by
-  records held (`false_alarms_by_records`), the headline setting's false
-  alarms are 12 of 370 clear samples at 2 records (3.2%), 9 of 1,654 at 3
-  (0.5%) and 9 of 154,029 at 4 or more (0.006%); all 3 power-off false
-  alarms are on radios holding 2 or 3. A neighbour powering off is told
-  apart from a jammer on a well-connected radio; on a sparse one this
-  sweep has little data, and what it has says the rule is weakest there.
+  and only 1.3% of clear samples are radios holding 2 or 3. In the
+  power-off runs alone (`power_off_false_alarms_by_records`; the jam
+  target at the switch-off instant is left out, since it holds few
+  records only because its router purged the rest), the headline setting
+  raised the alarm on 0 of 144 clear samples at 2 records, 3 of 585 at 3
+  (0.5%) and 0 of 52,003 at 4 or more. A neighbour powering off is told
+  apart from a jammer on a well-connected radio. On a sparse one the
+  sweep saw 3 false alarms in 729 samples: too few to rank 2 records
+  against 3, or to size the problem on a sparse mesh.
 - *Radios the jammer only partly drowns* are the hard case. Most jammed
   samples are the target's neighbours, which lose at least half their
   neighbours but still hear some. "Every neighbour silent" misses them:
@@ -93,8 +95,9 @@ reactive or partial-band one (`jam(reactive=...)`, `band=`) drowns only
 some frames, which this sweep does not try. The medium is uncontended, so
 collisions never silence a neighbour. Sparse meshes are barely sampled:
 `RANGES` draws fields where most radios hear six or more neighbours, so a
-LoRa chain, where a radio holds two, is where this rule is least tested
-and, from the 2-record false-alarm rate above, weakest.
+LoRa chain, where a radio holds two, is where this rule is least tested;
+by construction it is also where one neighbour powering off is most
+likely to look like jamming.
 
 Run: `uv run --group sim python sim/scenarios/jam_detect_sweep.py [--seeds N]
 [--export DIR]`
@@ -395,10 +398,10 @@ def score(samples: Sequence[Sample], *, window_s: float, threshold: float) -> Sc
 
 
 RECORD_BUCKETS = ("0-1", "2", "3", "4+")
-"""How `false_alarms_by_records` groups radios by the direct records they
-hold. Below two the detector never alarms; at two or three one neighbour
-powering off is a large share of what the radio hears, so that is where the
-rule's discrimination is actually tested."""
+"""How `power_off_false_alarms_by_records` groups radios by the direct
+records they hold. Below two the detector never alarms; at two or three one
+neighbour powering off is a large share of what the radio hears, so that is
+where the rule's discrimination is actually tested."""
 
 
 def _records_bucket(records: int) -> str:
@@ -407,16 +410,21 @@ def _records_bucket(records: int) -> str:
     return str(records) if records < 4 else "4+"
 
 
-def false_alarms_by_records(
+def power_off_false_alarms_by_records(
     samples: Sequence[Sample], *, window_s: float, threshold: float
 ) -> dict[str, tuple[int, int]]:
-    """Clear samples split by how many direct records the radio holds
-    (`RECORD_BUCKETS`): for each, `(false alarms, clear samples)`. Shows how
-    much of a false-alarm rate comes from radios with few neighbours, the
-    only ones a single neighbour powering off can fool."""
+    """The `fail` runs' clear samples split by how many direct records the
+    radio holds (`RECORD_BUCKETS`): for each, `(false alarms, clear
+    samples)`. Shows whether radios with few neighbours, the only ones a
+    single neighbour powering off can fool, are fooled.
+
+    Only `fail` runs count: they are the runs that test the discrimination.
+    A `jam` target at the switch-off instant also alarms on few records, but
+    only because its router purged the rest during the jam; that is a
+    labelling boundary, not a sparse radio."""
     counts = {b: [0, 0] for b in RECORD_BUCKETS}
     for s in samples:
-        if s.jammed or s.partly:
+        if s.kind != "fail" or s.jammed or s.partly:
             continue
         c = counts[_records_bucket(len(s.ages_ms))]
         c[0] += _alarmed(s, window_s, threshold)
@@ -542,11 +550,12 @@ def print_summary(samples: Sequence[Sample]) -> None:
             f"  {'-' if med is None else f'{med:.1f}s':>8}"
             f"  {st.missed:>2}/{len(st.delays)}  {_pct(st.hold):>6}"
         )
-    by = false_alarms_by_records(
+    by = power_off_false_alarms_by_records(
         samples, window_s=DEFAULT_WINDOW_S, threshold=DEFAULT_THRESHOLD
     )
     print(
-        f"\nfalse alarms by records held, {DEFAULT_WINDOW_S:.0f}s window, "
+        f"\npower-off runs' false alarms by records held, "
+        f"{DEFAULT_WINDOW_S:.0f}s window, "
         f"threshold {DEFAULT_THRESHOLD:.2f}:"
     )
     for b, (fa, n) in by.items():
@@ -584,21 +593,22 @@ def showcase(samples: Sequence[Sample], *, seeds: int) -> Showcase:
         and r.score.threshold == DEFAULT_THRESHOLD
     ]
     head, med = st.score, st.median_delay_s
-    by = false_alarms_by_records(
+    by = power_off_false_alarms_by_records(
         samples, window_s=DEFAULT_WINDOW_S, threshold=DEFAULT_THRESHOLD
     )
-    clear = sum(n for _, n in by.values()) or 1
-    sparse = by["2"][1] + by["3"][1]
+    fail_clear = sum(n for _, n in by.values()) or 1
+    sparse_n = by["2"][1] + by["3"][1]
+    sparse_fa = by["2"][0] + by["3"][0]
     targets = _target_records(samples)
     density = (
         f"The fields are dense: the jammed radios held "
         f"{min(targets)} to {max(targets)} neighbour records before the jammer "
-        f"(median {statistics.median(targets)}), and only "
-        f"{_pct(sparse / clear)} of clear samples are radios holding 2 or 3, the "
-        "only ones a single neighbour powering off can fool. At the headline "
-        f"setting those gave {by['2'][0] + by['3'][0]} of the "
-        f"{sum(fa for fa, _ in by.values())} false alarms. A sparse mesh, a LoRa "
-        "chain say, is where the rule is weakest and this sweep has least data."
+        f"(median {statistics.median(targets)}). Only a radio holding 2 or 3 "
+        "can be fooled by one neighbour powering off, and in the power-off runs "
+        f"those are {sparse_n:,} of {fail_clear:,} clear samples "
+        f"({_pct(sparse_n / fail_clear)}); {sparse_fa} of them raised the alarm "
+        "at the headline setting. That is too little to size the problem on a "
+        "sparse mesh, a LoRa chain say, where most radios hold two."
         if targets
         else ""
     )
