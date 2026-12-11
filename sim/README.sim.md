@@ -293,7 +293,9 @@ with `on_s / period_s <= duty_cycle`: each burst is followed by the off-time a
 `Medium` would leave after a frame that long. A 1%-duty-cycle attacker that
 keeps to EU 868 MHz rules is `Adversary(..., duty_cycle=0.01)` jamming with
 `pulse=(1.0, 0.01)`. Pulses are not spaced against the frames it sends, nor
-combined with `reactive`.
+combined with `reactive`. The duty cycle holds within one `jam` window, not
+between windows: each window phases its pulses from its own `start_s`, so two
+windows placed back to back can run two bursts together with no off-time.
 
 ### Red-teaming an authenticated mesh
 

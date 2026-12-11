@@ -933,8 +933,10 @@ class Simulation:
         least `on_s * (1 / duty_cycle - 1)` off). Continuous or reactive
         jamming, or a denser pulse, raises `ValueError`. Frames it sends
         between pulses keep their own off-time; pulses and frames are not
-        spaced against each other. One
-        adversary has one jamming radio, so overlapping windows raise
+        spaced against each other. The duty cycle is kept within a window, not
+        between windows: each window's pulses are phased from its own
+        `start_s`, so windows placed back to back can put two bursts together
+        with no off-time between them. One adversary has one jamming radio, so overlapping windows raise
         `ValueError`, and an unknown link raises `KeyError`. A negative
         `start_s` raises `ValueError`: the run starts at 0, and a window
         opening before it would count jamming time that never happened.
@@ -954,7 +956,9 @@ class Simulation:
                     "can only jam in pulses"
                 )
             period_s, on_s = pulse
-            if on_s > adversary.duty_cycle * period_s:
+            # Relative slack, so a pulse exactly at the duty cycle is admitted
+            # though `duty_cycle * period_s` rounds below it in binary.
+            if on_s > adversary.duty_cycle * period_s * (1.0 + 1e-9):
                 raise ValueError(
                     f"adversary {adversary.name!r}: pulse {pulse} is on for more "
                     f"than its duty_cycle {adversary.duty_cycle}"

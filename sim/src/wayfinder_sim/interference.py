@@ -230,7 +230,13 @@ class Jammer:
             periods, into_s = divmod(start_s - self._phase_s, period_s)
             # Time on in [phase, t) at the target, then which pulse holds it.
             target_s = periods * pulse_on_s + min(pulse_on_s, into_s) + on_s
-            k = math.ceil(target_s / pulse_on_s) - 1
+            pulses = target_s / pulse_on_s
+            # A whole number of pulses can divide out a hair above its integer
+            # (`0.07 / 0.01` is `7.000000000000001`); rounding that up would
+            # skip to the next pulse's start rather than end at the last one's.
+            whole = round(pulses)
+            pulses = whole if math.isclose(pulses, whole, rel_tol=1e-9) else pulses
+            k = math.ceil(pulses) - 1
             t_s = self._phase_s + k * period_s + (target_s - k * pulse_on_s)
         return t_s if t_s <= window_end_s else math.inf
 
