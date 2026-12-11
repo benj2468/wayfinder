@@ -35,6 +35,7 @@ use anyhow::bail;
 use clap::Parser;
 use clap::Subcommand;
 use std::path::Path;
+use std::path::PathBuf;
 use wayfinder_auth::Keypair;
 use wayfinder_auth::MembershipCert;
 use wayfinder_client::Client;
@@ -288,7 +289,7 @@ impl Command {
 pub async fn build_endpoint(cli: &Cli) -> anyhow::Result<Endpoint> {
     build_endpoint_in(
         cli,
-        &session::config_dir()?,
+        session::config_dir(),
         Path::new(ConnectArgs::DEFAULT_IDENTITY_PATH),
     )
     .await
@@ -298,6 +299,11 @@ pub async fn build_endpoint(cli: &Cli) -> anyhow::Result<Endpoint> {
 /// path passed in, so a test can point both at a temporary directory without
 /// touching the process environment or `/var/lib`.
 ///
+/// `config` arrives unresolved, and its error is raised only once a stored
+/// session is actually consulted: a client given `--identity` needs no session
+/// directory, and one run as a systemd unit (no `User=`, so no `HOME`) has none
+/// to name — `wayfinder-headscale-selfjoin` is exactly that.
+///
 /// Precedence: `--cert-from` (identity path), then an explicit `--identity`,
 /// then a stored login session, then `default_identity` if that file exists.
 /// A stored session outranks the default seed because it is the credential the
@@ -305,7 +311,7 @@ pub async fn build_endpoint(cli: &Cli) -> anyhow::Result<Endpoint> {
 /// on a node's own host that has never logged in.
 async fn build_endpoint_in(
     cli: &Cli,
-    config: &Path,
+    config: anyhow::Result<PathBuf>,
     default_identity: &Path,
 ) -> anyhow::Result<Endpoint> {
     // `--cert-from` decides the credential outright, and decides it *before*
@@ -339,7 +345,8 @@ async fn build_endpoint_in(
     }
     // Otherwise a stored session is the credential, and the recorded pin is the
     // node key — which is what removes all three flags from routine use.
-    let Some(session) = session::load(config)? else {
+    let config = config?;
+    let Some(session) = session::load(&config)? else {
         // No session: the default seed is the last resort, but only if it is
         // there, so an absent one keeps the clear "no credential" error.
         if default_identity.exists() {
@@ -368,7 +375,7 @@ async fn build_endpoint_in(
     let addr = cli.connection.connect.to_string();
     let node_key = match cli.connection.node_key.as_deref() {
         Some(hex) => wayfinder_client::parse_key32(hex).context("parsing --node-key")?,
-        None => session::pinned_key(config, &addr)?.with_context(|| {
+        None => session::pinned_key(&config, &addr)?.with_context(|| {
             format!(
                 "no key recorded for {addr}: pass --node-key <hex>, or connect once \
                  interactively to record it"
@@ -924,7 +931,7 @@ mod tests {
         let seed_path = dir.path().join("identity.seed");
         std::fs::write(&seed_path, [7u8; 32]).unwrap();
 
-        let endpoint = build_endpoint_in(&bare_cli(), &dir.path().join("config"), &seed_path)
+        let endpoint = build_endpoint_in(&bare_cli(), Ok(dir.path().join("config")), &seed_path)
             .await
             .unwrap();
         assert_eq!(endpoint.identity.seed, [7u8; 32]);
@@ -937,7 +944,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("absent.seed");
 
-        let error = build_endpoint_in(&bare_cli(), &dir.path().join("config"), &missing)
+        let error = build_endpoint_in(&bare_cli(), Ok(dir.path().join("config")), &missing)
             .await
             .err()
             .expect("no credential should resolve");
@@ -969,11 +976,41 @@ mod tests {
         )
         .unwrap();
 
-        let error = build_endpoint_in(&bare_cli(), &config, &seed_path)
+        let error = build_endpoint_in(&bare_cli(), Ok(config), &seed_path)
             .await
             .err()
             .expect("no credential should resolve");
         assert!(format!("{error:#}").contains("expired"), "{error:#}");
+    }
+
+    /// **An explicit `--identity` never needs a session directory.** A systemd
+    /// unit without `User=` has no `HOME`, so `session::config_dir` fails there;
+    /// that must not fail a call that named its seed outright, as the headscale
+    /// self-join does.
+    #[tokio::test]
+    async fn an_explicit_identity_needs_no_session_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let seed_path = dir.path().join("identity.seed");
+        std::fs::write(&seed_path, [7u8; 32]).unwrap();
+        let cli = Cli::parse_from([
+            "wayfinderctl",
+            "--connect",
+            "127.0.0.1:7700",
+            "--identity",
+            seed_path.to_str().unwrap(),
+            "node-info",
+        ]);
+
+        let endpoint = build_endpoint_in(
+            &cli,
+            Err(anyhow::anyhow!(
+                "neither WAYFINDER_CONFIG_HOME, XDG_CONFIG_HOME nor HOME is set"
+            )),
+            &dir.path().join("absent.seed"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(endpoint.identity.seed, [7u8; 32]);
     }
 
     /// The suffixed forms an operator reaches for, and the bare one the
