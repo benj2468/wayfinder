@@ -257,6 +257,9 @@ impl RcvFramer {
             }
             Phase::Line { commas } => {
                 if b == b'\n' {
+                    // The comma count is per line: one left over would make
+                    // the next `+RCV=` line's first comma close its header.
+                    self.phase = Phase::Line { commas: 0 };
                     return Ok(Some(Fed::Line(core::mem::take(&mut self.line))));
                 }
                 if b == b'\r' {
@@ -359,9 +362,10 @@ const RX_QUEUE_DEPTH: usize = 8;
 
 /// Longest single line (a command response, or the header or tail of a
 /// `+RCV=...`) the module can send us. A `+RCV` data field never passes
-/// through it: [`RcvFramer`] reads that by its length into its own buffer. Left at the size it had when the data did (`+RCV=65535,240,<240
-/// chars>,-130,-20` is ~264 chars), since shrinking it is a footprint change of
-/// its own.
+/// through it: [`RcvFramer`] reads that by its length into its own buffer.
+/// Left at the size it had when the data did (`+RCV=65535,240,<240 chars>,
+/// -130,-20` is ~264 chars), since shrinking it is a footprint change of its
+/// own.
 const LINE_BUF_LEN: usize = 300;
 
 /// The core RYLR998/RYLR498 Client driver structure.
