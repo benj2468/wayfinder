@@ -104,6 +104,21 @@ def test_a_duty_cycled_adversary_may_pulse_within_its_duty_cycle():
     assert sim.adversary_stats(eve).jam_s == pytest.approx(0.2)
 
 
+@pytest.mark.parametrize(
+    ("duty_cycle", "pulse"),
+    [(0.09, (10.0, 0.9)), (0.07, (100.0, 7.0)), (0.01, (1.0, 0.01))],
+)
+def test_a_pulse_exactly_at_the_duty_cycle_is_admitted(duty_cycle, pulse):
+    # `0.09 * 10.0` is `0.8999999999999999` in binary: a bare float comparison
+    # would refuse a pulse that keeps exactly to the rule.
+    sim = _pair_sim()
+    sim.jam(
+        Adversary("eve", _at(210.0), duty_cycle=duty_cycle),
+        power_dbm=20.0,
+        pulse=pulse,
+    )
+
+
 def test_a_pulse_is_validated():
     sim = _pair_sim()
     with pytest.raises(ValueError, match="duty_cycle"):
@@ -140,6 +155,13 @@ def test_a_jammer_says_when_it_will_have_been_on_for_a_given_time():
     # Eight pulses fit in the window: 2 s on at most.
     assert pulsed.when_on_for(2.0, 2.0) == pytest.approx(9.25)
     assert pulsed.when_on_for(2.0, 2.01) == float("inf")
+
+    # A whole number of pulses whose length is not exact in binary still ends
+    # at the last pulse's end: `0.3 / 0.1` is `3.0000000000000004`.
+    tenth = Jammer("t", _at(0.0), 20.0, pulse=(1.0, 0.1))
+    assert tenth.when_on_for(0.0, 0.3) == pytest.approx(2.1)
+    hundredth = Jammer("h", _at(0.0), 20.0, pulse=(1.0, 0.01))
+    assert hundredth.when_on_for(0.0, 0.07) == pytest.approx(6.01)
 
     continuous = Jammer("c", _at(0.0), 20.0)
     assert continuous.when_on_for(1.0, 2.0) == pytest.approx(3.0)
