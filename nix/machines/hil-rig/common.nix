@@ -45,9 +45,15 @@ in
     # The external hub for `uhubctl`, which on Linux 6.0+ needs its sysfs port
     # `disable` files. Vendor 0424 is the Pi's own hub, which also carries the
     # Ethernet; switching it takes the rig offline.
+    #
+    # The port files hang off the hub's interface, not the hub device
+    # (`1-1.2.4/1-1.2.4:1.0/1-1.2.4-port4/disable`), hence the `*/`. Without
+    # them uhubctl still switches through a control request on the device node,
+    # but the kernel re-powers the port within about a second, against seven
+    # with them.
     SUBSYSTEM=="usb", DRIVER=="usb", KERNEL=="1-1.*", ATTR{bDeviceClass}=="09", ATTR{idVendor}!="0424", \
       GROUP="hil", MODE="0660", \
-      RUN+="${pkgs.runtimeShell} -c '${pkgs.coreutils}/bin/chgrp hil $sys$devpath/*-port*/disable; ${pkgs.coreutils}/bin/chmod g+w $sys$devpath/*-port*/disable'"
+      RUN+="${pkgs.runtimeShell} -c '${pkgs.coreutils}/bin/chgrp hil $sys$devpath/*/*-port*/disable; ${pkgs.coreutils}/bin/chmod g+w $sys$devpath/*/*-port*/disable'"
   '';
 
   services.github-runners.hil = {
