@@ -263,8 +263,8 @@ and close #286 once #289 merges.
 Under A, the router does not change. The one deliverable is a regression
 guard in the sim, which is the ml-engineer's lane: a test that runs
 `mobility_sweep`'s static twins (default and deep, a few seeds) and asserts the
-loop share stays at or below its value with #289. It is filed as its own
-issue, linked from the PR, so it lands after #289 merges.
+loop share stays at or below its value with #289. It is #294, and
+lands after #289 merges.
 
 Under B, §3 gives the tests. In `libs/batman/src/engine_tests.rs`:
 
