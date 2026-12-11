@@ -1514,6 +1514,7 @@ impl<
                 "drop: OGM we forwarded, echoed back by a neighbour",
             );
             self.ogm_echoes_dropped = self.ogm_echoes_dropped.saturating_add(1);
+            self.withdraw_echoed_path(now, orig_ident, frame.src, u32::from_be(ogm.seqno));
             return RoutingAction::Consumed;
         }
 
@@ -1894,6 +1895,55 @@ impl<
         }
         self.apply_topology_change(now);
         RoutingAction::Consumed
+    }
+
+    /// Forget the path to `orig` via `neighbor`, which has just echoed back
+    /// `seqno` stamped with our address: its route to `orig` now runs through
+    /// us (#286).
+    ///
+    /// Dropping the echo alone is not enough. The path via `neighbor` was
+    /// learned from an earlier re-flood, when its route did not run through
+    /// us, and would otherwise keep that copy's TQ until it aged out (six of
+    /// its learned intervals). Selecting it in that time is the very loop the
+    /// stamp reports, and a dip on any other path to `orig` selects it. Two
+    /// neighbours that each heard `orig` directly could then hold each other
+    /// as next hop for seconds.
+    ///
+    /// Only a copy newer than the path already holds counts, by the same
+    /// per-path freshness rule a normal copy is judged by: an old frame says
+    /// nothing about where the neighbour routes now. A copy that new could
+    /// equally have set the path's TQ to zero, so this hands a forger nothing
+    /// it lacked. The record itself stays, with its high-water, even if this
+    /// empties it; `purge_stale` removes an empty record as it does a
+    /// fully aged one.
+    fn withdraw_echoed_path(
+        &mut self,
+        now: core::time::Duration,
+        orig: Mac,
+        neighbor: Mac,
+        seqno: u32,
+    ) {
+        let Some(record) = self.originator_table.get_mut(&orig) else {
+            return;
+        };
+        let before = record.paths.len();
+        record.paths.retain(|p| {
+            p.neighbor_ident != neighbor || seqno.wrapping_sub(p.last_seqno).cast_signed() <= 0
+        });
+        if record.paths.len() != before {
+            trace!(
+                ?orig,
+                ?neighbor,
+                "path withdrawn: neighbour routes through us"
+            );
+            // Losing the last route is a change to what we advertise, as when
+            // `purge_stale` ages one out; moving onto another path is not
+            // (design 33).
+            if self.refresh_selection(now, orig) {
+                self.topology_changed = true;
+                self.apply_topology_change(now);
+            }
+        }
     }
 
     /// Route an incoming keep-alive heartbeat (`BatmanPacketType::Keepalive`): link-local
