@@ -6725,6 +6725,41 @@ mod lazy_cert_distribution_switchover {
         a.set_lazy_cert_distribution(true);
         assert!(a.poll(core::time::Duration::ZERO, &mut tx).is_none());
     }
+
+    /// A link too small for the certificate and signature fails augmentation
+    /// on every OGM interval for the life of the node, and that is
+    /// configuration, not news: the first failure is a `warn!`, every later
+    /// one a `trace!` naming the interface (design 45 §3.4).
+    #[test]
+    #[tracing_test::traced_test]
+    fn a_repeated_augmentation_failure_warns_once() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = router_with_auth(&authority, 1);
+        let hdr_len = core::mem::size_of::<batman::wire::BatmanOgmPacket>();
+        let mut tx = vec![0u8; hdr_len + 8];
+        for _ in 0..3 {
+            assert!(a.poll(core::time::Duration::ZERO, 1, &mut tx).is_none());
+        }
+
+        logs_assert(|lines: &[&str]| {
+            let failures: Vec<&&str> = lines
+                .iter()
+                .filter(|l| l.contains("augmentation failed"))
+                .collect();
+            let warns = failures.iter().filter(|l| l.contains("WARN")).count();
+            let traces = failures
+                .iter()
+                .filter(|l| l.contains("TRACE") && l.contains("iface_idx=1"))
+                .count();
+            if (warns, traces) == (1, 2) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "expected 1 warn and 2 traces, got {warns} and {traces}: {failures:?}"
+                ))
+            }
+        });
+    }
 }
 
 #[cfg(test)]
