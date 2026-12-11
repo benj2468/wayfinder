@@ -4011,6 +4011,83 @@ mod tests {
         assert_eq!(engine.ogm_echoes_dropped(), 1);
     }
 
+    /// An echo also withdraws the path its sender offered us *earlier*, when
+    /// its route to `orig` did not yet run through us (#286).
+    ///
+    /// Two neighbours that each hear `orig` directly also each learn a path
+    /// via the other, from the other's re-flood. When one of them (here
+    /// `mac(2)`) moves its route onto us, its next re-flood names us and is
+    /// dropped as an echo — but before this fix the path via `mac(2)` kept
+    /// the TQ of the last copy it brought, from when `mac(2)` still went
+    /// direct. A dip on our own direct path then made us select `mac(2)`,
+    /// whose route runs back through us: a two-node loop, lasting until one
+    /// direct path recovered or the frozen path aged out (seconds).
+    #[test]
+    fn an_echo_withdraws_the_path_its_sender_offered_before() {
+        let mut engine: BatmanEngine<4> = crate::two_way(BatmanEngine::new(mac(1)));
+
+        // Round 1: `mac(3)` heard directly (TQ 190), and `mac(2)` re-floods
+        // the same OGM from its own direct route (TQ 180 here). We go direct.
+        feed_ms(&mut engine, 0, &ogm_via(3, 3, 1, 200));
+        feed_ms(&mut engine, 10, &ogm_via_stamped(3, 2, 1, 190, mac(3)));
+        assert_eq!(engine.next_hop(ms(10), mac(3)), Some(mac(3)));
+
+        // Round 2: `mac(2)` has moved its route onto us, so its re-flood names
+        // us. Then our own direct copy arrives weaker than the 180 that
+        // `mac(2)` offered last round.
+        feed_ms(&mut engine, 1_000, &ogm_via_stamped(3, 2, 2, 190, mac(1)));
+        feed_ms(&mut engine, 1_010, &ogm_via(3, 3, 2, 170));
+
+        assert_eq!(
+            engine.next_hop(ms(1_010), mac(3)),
+            Some(mac(3)),
+            "`mac(2)` has told us its route to `mac(3)` runs through us; \
+             forwarding to it is a loop"
+        );
+        assert!(
+            engine.originator_table[&mac(3)]
+                .paths
+                .iter()
+                .all(|p| p.neighbor_ident != mac(2)),
+            "the path via the echoing neighbour is withdrawn, not kept at its \
+             old TQ"
+        );
+    }
+
+    /// The withdrawal is judged by the same freshness rule as any other copy:
+    /// an echo no newer than what the path already holds is a stale copy (a
+    /// late or replayed frame), and is not news about that neighbour's route.
+    #[test]
+    fn a_stale_echo_does_not_withdraw_a_path() {
+        let mut engine: BatmanEngine<4> = crate::two_way(BatmanEngine::new(mac(1)));
+
+        feed_ms(&mut engine, 0, &ogm_via(3, 3, 5, 150));
+        feed_ms(&mut engine, 10, &ogm_via_stamped(3, 2, 5, 230, mac(3)));
+        assert_eq!(engine.next_hop(ms(10), mac(3)), Some(mac(2)));
+
+        // A copy of seqno 4, older than the 5 the path via `mac(2)` holds.
+        feed_ms(&mut engine, 20, &ogm_via_stamped(3, 2, 4, 230, mac(1)));
+
+        assert_eq!(
+            engine.next_hop(ms(20), mac(3)),
+            Some(mac(2)),
+            "an old echo says nothing about `mac(2)`'s route now"
+        );
+    }
+
+    fn ms(at: u64) -> core::time::Duration {
+        core::time::Duration::from_millis(at)
+    }
+
+    /// [`feed`] on a millisecond clock.
+    fn feed_ms(engine: &mut BatmanEngine<4>, at_ms: u64, frame: &[u8]) {
+        let mut tx = [0u8; 128];
+        let parsed = LinkFrame::ref_from_prefix(frame).unwrap().0;
+        let mut reply: LinkFrameDataMut<'_> = (&mut tx[..]).into();
+        engine.handle_rx(ms(at_ms), parsed, None, &mut reply, &mut ());
+        assert_originator_invariants(engine);
+    }
+
     /// A stamp from the previous hop is *replaced*, not accumulated, so the
     /// cost of the guard is flat rather than proportional to path length.
     #[test]
