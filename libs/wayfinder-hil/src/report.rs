@@ -80,7 +80,12 @@ impl TestResult {
     /// tests that run in CI as well, so they cannot make a rig run count as
     /// having tested something.
     pub fn on_hardware(&self) -> bool {
-        todo!()
+        self.binary.contains("::")
+    }
+
+    /// `` `binary` `name` ``, how the summary names a test.
+    fn label(&self) -> String {
+        format!("`{}` `{}`", self.binary, self.name)
     }
 }
 
@@ -129,13 +134,31 @@ pub struct Report {
 
 impl Report {
     /// Read nextest's JUnit output.
-    pub fn from_junit(_xml: &str) -> Result<Self, ReportError> {
-        todo!()
+    pub fn from_junit(xml: &str) -> Result<Self, ReportError> {
+        let doc = roxmltree::Document::parse(xml)?;
+        let results = doc
+            .descendants()
+            .filter(|n| n.has_tag_name("testcase"))
+            .map(test_result)
+            .collect::<Result<_, _>>()?;
+        Ok(Self { results })
     }
 
     /// The run's verdict. See [`Verdict`].
     pub fn verdict(&self) -> Verdict {
-        todo!()
+        let failed = self
+            .results
+            .iter()
+            .any(|r| matches!(r.outcome, Outcome::Failed { .. } | Outcome::Flaky { .. }));
+        let exercised = self
+            .results
+            .iter()
+            .any(|r| r.on_hardware() && r.outcome == Outcome::Passed);
+        match (failed, exercised) {
+            (true, _) => Verdict::Failed,
+            (false, false) => Verdict::Vacuous,
+            (false, true) => Verdict::Clean,
+        }
     }
 
     /// The rig's health, read from a report of the health step's run.
@@ -145,12 +168,93 @@ impl Report {
     /// without the test means the step did not run it, and either way nothing
     /// says the boards answer.
     pub fn health(&self) -> Health {
-        todo!()
+        let Some(check) = self.results.iter().find(|r| r.name == HEALTH_TEST) else {
+            return Health::Unhealthy {
+                reason: format!("the health step's report has no `{HEALTH_TEST}` result"),
+            };
+        };
+        let reason = match &check.outcome {
+            Outcome::Passed => return Health::Healthy,
+            Outcome::Failed { message } => message.clone(),
+            Outcome::Skipped { reason } => format!("it skipped: {reason}"),
+            Outcome::Flaky {
+                failed_tries,
+                first_message,
+            } => {
+                format!("it passed only after {failed_tries} failed tries, first: {first_message}")
+            }
+        };
+        Health::Unhealthy { reason }
     }
 
     /// The job summary for the test run, in GitHub-flavoured markdown.
     pub fn to_markdown(&self) -> String {
-        todo!()
+        let of = |pick: fn(&Outcome) -> bool| -> Vec<&TestResult> {
+            self.results.iter().filter(|r| pick(&r.outcome)).collect()
+        };
+        let passed = of(|o| matches!(o, Outcome::Passed));
+        let failed = of(|o| matches!(o, Outcome::Failed { .. }));
+        let skipped = of(|o| matches!(o, Outcome::Skipped { .. }));
+        let flaky = of(|o| matches!(o, Outcome::Flaky { .. }));
+        let hardware_passed = passed.iter().filter(|r| r.on_hardware()).count();
+
+        let counts = format!(
+            "{} passed ({hardware_passed} on hardware), {} failed, {} flaky, {} skipped",
+            passed.len(),
+            failed.len(),
+            flaky.len(),
+            skipped.len(),
+        );
+        let mut md = String::new();
+        let headline = match self.verdict() {
+            Verdict::Clean => "passed",
+            Verdict::Failed => "failed",
+            Verdict::Vacuous => "no hardware test ran",
+        };
+        // Writing to a `String` cannot fail.
+        let _ = writeln!(md, "## HIL: {headline}\n\n{counts}");
+
+        if !failed.is_empty() {
+            let _ = writeln!(md, "\n### Failed\n");
+            for r in &failed {
+                if let Outcome::Failed { message } = &r.outcome {
+                    let _ = writeln!(md, "- {}: {}", r.label(), one_line(message));
+                }
+            }
+        }
+        if !flaky.is_empty() {
+            let _ = writeln!(md, "\n### Flaky: passed only on a retry\n");
+            for r in &flaky {
+                if let Outcome::Flaky {
+                    failed_tries,
+                    first_message,
+                } = &r.outcome
+                {
+                    let _ = writeln!(
+                        md,
+                        "- {}: failed {failed_tries} time(s) before passing; first failure: {}",
+                        r.label(),
+                        one_line(first_message)
+                    );
+                }
+            }
+        }
+        if !skipped.is_empty() {
+            let _ = writeln!(md, "\n### Skipped\n");
+            for r in &skipped {
+                if let Outcome::Skipped { reason } = &r.outcome {
+                    let _ = writeln!(md, "- {}: {}", r.label(), one_line(reason));
+                }
+            }
+        }
+        let on_hardware: Vec<_> = passed.iter().filter(|r| r.on_hardware()).collect();
+        if !on_hardware.is_empty() {
+            let _ = writeln!(md, "\n### Passed on hardware\n");
+            for r in on_hardware {
+                let _ = writeln!(md, "- {}", r.label());
+            }
+        }
+        md
     }
 }
 
@@ -158,8 +262,70 @@ impl Health {
     /// The job summary for the health step, in GitHub-flavoured markdown.
     /// An unhealthy rig gets its own heading, never the test run's.
     pub fn to_markdown(&self) -> String {
-        todo!()
+        match self {
+            Health::Healthy => "## HIL: rig healthy\n\nEvery inventoried board answered.\n".into(),
+            Health::Unhealthy { reason } => format!(
+                "## HIL: rig unhealthy, no test ran\n\n\
+                 `{HEALTH_TEST}` did not pass, so the rig was not trusted to run tests. \
+                 This is a rig fault, not a test failure.\n\n{}\n",
+                one_line(reason)
+            ),
+        }
     }
+}
+
+/// One `<testcase>`'s result.
+fn test_result(case: roxmltree::Node<'_, '_>) -> Result<TestResult, ReportError> {
+    let binary = case
+        .attribute("classname")
+        .ok_or(ReportError::MissingAttribute("classname"))?;
+    let name = case
+        .attribute("name")
+        .ok_or(ReportError::MissingAttribute("name"))?;
+    let children = || case.children().filter(roxmltree::Node::is_element);
+    let message =
+        |n: roxmltree::Node<'_, '_>| n.attribute("message").unwrap_or_default().to_owned();
+
+    let failure = children().find(|n| n.has_tag_name("failure") || n.has_tag_name("error"));
+    let flakes: Vec<_> = children()
+        .filter(|n| n.has_tag_name("flakyFailure"))
+        .collect();
+    let outcome = if let Some(failure) = failure {
+        Outcome::Failed {
+            message: message(failure),
+        }
+    } else if let Some(first) = flakes.first() {
+        Outcome::Flaky {
+            failed_tries: flakes.len(),
+            first_message: message(*first),
+        }
+    } else {
+        // Only the final try's own output: a retry's sits inside its
+        // `flakyFailure`, and a flake has been handled above anyway.
+        let skips: Vec<&str> = children()
+            .filter(|n| n.has_tag_name("system-out") || n.has_tag_name("system-err"))
+            .filter_map(|n| n.text())
+            .flat_map(str::lines)
+            .filter_map(|l| l.strip_prefix(SKIP_PREFIX))
+            .collect();
+        if skips.is_empty() {
+            Outcome::Passed
+        } else {
+            Outcome::Skipped {
+                reason: skips.join("; "),
+            }
+        }
+    };
+    Ok(TestResult {
+        binary: binary.to_owned(),
+        name: name.to_owned(),
+        outcome,
+    })
+}
+
+/// `text` on one markdown list line: a panic message spans several.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]

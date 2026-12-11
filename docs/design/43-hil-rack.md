@@ -386,6 +386,27 @@ secrets `ci.yml`'s Nix jobs use. The `hil` job's steps, in order:
    diagnostic bundles from `Node::with_diagnostics` as artifacts, and the store
    paths of everything flashed.
 
+**Steps 1 and 6 are `hil-report`** (`libs/wayfinder-hil/src/report.rs`).
+nextest's exit code cannot carry either verdict: a test that finds no board
+prints `SKIP:` and returns `Ok`, so nextest counts it as a pass, and a pass on
+a retry is a pass to nextest's exit code too. So both steps run nextest with
+`--profile hil`, whose JUnit keeps a *passing* test's output
+(`store-success-output`), and hand that JUnit to `hil-report`, which sorts every
+test into passed, failed, skipped (with the reason it printed) or flaky:
+
+- `hil-report health <junit>` exits 2 unless the health test passed without
+  skipping. A skip means the rig has no inventory, and a missing report means
+  the step proved nothing; both are the rig's fault.
+- `hil-report run <junit>` exits 1 on a failure or a flake, and also on a
+  **vacuous** run: one where no hardware test (a test in an integration test
+  binary, not one of the library's unit tests) passed without skipping. A
+  renamed role in `hil.toml` produces exactly that run, and it must not be
+  green.
+
+Both print the job summary as markdown for `$GITHUB_STEP_SUMMARY`. One
+consequence for the order above: the health test ships in the archive, so the
+archive's substitution (half of step 2) comes before step 1.
+
 Nightly failures notify through GitHub's ordinary failed-scheduled-run email.
 
 ## 5. Tests this rack makes possible

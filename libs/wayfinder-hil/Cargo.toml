@@ -71,3 +71,9 @@ tempfile = "3"
 [[bin]]
 name = "hil-devices"
 path = "src/bin/hil-devices.rs"
+
+# A rig run's job summary and exit status, from nextest's JUnit (design 43
+# §4.7 steps 1 and 6). See `report.rs`.
+[[bin]]
+name = "hil-report"
+path = "src/bin/hil-report.rs"
