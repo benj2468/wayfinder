@@ -38,8 +38,13 @@ for every ordered pair of radios (`tally`):
   stale), *dead end* (a relay with no route onward) or *loop* (the walk comes
   back to a radio it has visited).
 
-A working route is a route a packet would most likely cross, not one it did:
-no traffic flows, and per-frame fading is left out of the judgement. A weak
+"Working" says every hop on the walk is a link that delivers at least half
+its frames, not that a packet would most likely cross end to end: a
+multi-hop route of 0.6 links delivers well under half (still fields, seeds
+0-3, judged at 60 s: 28%
+of working routes on deep fields and 7% on default ones had an end-to-end
+noiseless product under 0.5). No traffic flows, and per-frame fading is left
+out of the judgement. A weak
 link is "below half delivery", not "silent": a route over a 40% link is
 counted broken, because a better one would exist on any field where the pair
 is reachable over links of at least half. On still fields nearly every
@@ -52,10 +57,14 @@ links, dead ends and loops), not the drop in working share. Speed also
 changes where the movers spend the window (a slow one stays near its start,
 a fast one sweeps its whole route), so the geometry being judged differs
 between speeds, and the working share moves with it for reasons that are
-not staleness. A gone link is the one fault a still field cannot make: every
-one at speed is a route the router kept after its next hop left. Dead ends
-and loops a still field makes rarely (its static twin is the baseline), and
-at speed they are relays whose tables disagree while a change propagates.
+not staleness. A gone link is the fault a still field almost never makes
+(0.1% on still deep fields, the grey zone's tail): nearly every one at speed
+is a route the router kept after its next hop left. Dead ends and loops a
+still field makes rarely (its static twin is the baseline), and at speed
+they are relays whose tables disagree while a change propagates. A still
+field's loops are transient and recurring, neighbours picking each other
+for a few seconds at a time with nothing moving: that is a routing fault,
+#286, and it is the baseline the stale share at speed is measured against.
 Over seeds 0-39 loops, not gone links, were most of what speed added on the
 default fields (0.2% of reachable pairs still, 1.4% at 20 m/s, default
 schedule). A weak link is left out: it is the router's path choice, which a
@@ -543,7 +552,8 @@ def showcase(runs: Sequence[Mobile], *, seeds: int) -> Showcase:
             "frames without fading at that moment. A hop under half is a weak link; "
             f"one under {GONE_DELIVERY:.0%} is gone, its far end out of earshot. "
             "Pairs no working chain joins are unreachable and left out. No packet is "
-            "sent: a working route is one a packet would most likely cross."
+            "sent, and working means every hop delivers at least half, not that "
+            "the route as a whole does."
         ),
         charts=[
             Chart(
