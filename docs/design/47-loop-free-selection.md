@@ -2,7 +2,8 @@
 
 **Status:** Proposed. For #286's remainder: the loops of three or more radios
 that #289's echo withdrawal cannot see. §9 has a decision for Ben, with a
-recommendation: accept those loops as transient and TTL-bounded for now, and
+recommendation: accept those loops as transient and bounded by the data TTL
+of 50 (a looped packet costs up to 50 transmissions, §9), and
 do not adopt the feasibility condition below until it has a remedy for
 starvation, which is a wire change and its own design.
 
@@ -102,6 +103,12 @@ when X re-floods, and then X's selected path must be feasible against the new
 value or X moves off it. Nothing in the argument depends on cycle length,
 timing or on frames arriving.
 
+Two events reset `fd` and fall outside that argument: the resync above, and an
+originator record evicted at capacity and later re-learned with no `fd`. Both
+make the node accept any path for that originator once, exactly as on `main`,
+so in that window it can join a loop; the guarantee holds again from its next
+re-flood.
+
 ## 4. Measurements
 
 Setup: `sim/scenarios/mobility_sweep.py` (#284) fields `default` and `deep`,
@@ -113,9 +120,26 @@ build. The prototype is on branch `agent/routing/feasibility-prototype`
 switches, and the scripts in `sim/scenarios/feasibility/`. *Base* is #289
 alone.
 
-Shares of reachable pair-samples. *no route + dead end* is a walk that stops
-at a radio with no next hop. *changes* is next-hop changes summed over the 30
-runs.
+Shares of reachable pair-samples, **pooled**: every pair-sample of the 30
+seeds counts once, so a large field weighs more than a small one (seed 0's
+deep field has 306 ordered pairs, seed 2's has 42). *no route + dead end* is a
+walk that stops at a radio with no next hop. The rows do not sum to 1: the
+remainder is `weak_link` and `gone_link`, a walk that reaches a hop the sweep
+judges too lossy or out of range (37 % of base deep still, 8 % of base default
+still). *changes* is next-hop changes summed over the 30 runs.
+
+Each build is the prototype compiled with the switches named here
+(`option_env!`, so set at `cargo build` time, then `uv sync
+--reinstall-package wayfinder-py`):
+
+| build | switches |
+|---|---|
+| base | `WF_NO_FEAS` |
+| strict, 4 slots | none |
+| strict + displacement | `WF_DISPLACE` |
+| §3 | `WF_OFFERED` + `WF_DISPLACE` |
+| fallback | `WF_FALLBACK` (strict, 4 slots) |
+| displacement only | `WF_NO_FEAS` + `WF_DISPLACE` |
 
 | build | field | speed | working | loop | no route + dead end | changes |
 |---|---|---|---|---|---|---|
@@ -134,22 +158,39 @@ runs.
 | fallback (§8) | deep | still | 0.6247 | 0.00275 | 0.0004 | 242,116 |
 | displacement only | deep | still | 0.5899 | 0.01555 | 0.0008 | 298,020 |
 
-*Strict* compares our own clamped `last_tq` instead of `offered_tq`, which is
-also sound but stricter.
+*Strict* is the condition without `offered_tq`. At an equal seqno it admits
+*p* when `p.last_tq > 0 && p.last_tq >= fd.tq`, where `last_tq` is
+`min(offered − 10, local)`, our post-penalty, post-clamp TQ
+(`engine.rs`, the `computed_tq` lines of the OGM arm). That is still sound,
+because the hop penalty is a fixed 10 with `saturating_sub`: a `last_tq` above
+zero means `offered ≥ last_tq + 10 > last_tq ≥ fd.tq`, so `offered > fd.tq`
+and §3's argument applies unchanged. The `> 0` term is what excludes the
+saturated case, where `offered` could be below 10 and so not above `fd.tq`.
+The bound leans on the penalty being a constant of at least 1; a configurable
+or zero penalty would need `offered_tq`. It is stricter than §3 by at least the
+penalty, which is why it starves more.
 
-Paired by seed, §3 against base, change in working share (mean ± standard
-error over 30 seeds):
+Paired by seed, §3 against base, change in working share. This is the **mean
+of per-seed shares**, each seed weighing the same, with the standard error
+over 30 seeds:
 
 | field | still | 5 m/s |
 |---|---|---|
 | default | −0.0079 ± 0.0035 (worse in 13/30) | +0.0030 ± 0.0025 |
 | deep | **−0.0412 ± 0.0045 (worse in 28/30)** | +0.0016 ± 0.0063 |
 
+The two tables use different averages, and they differ most where a few
+large fields dominate the pool: subtracting rows of the pooled table gives
+−4.51 points on deep still (paired −4.12), −1.21 on default still (−0.79) and
++1.55 on deep at 5 m/s (+0.16 ± 0.63). The per-seed figure is the one that
+asks "is this seed's mesh better or worse", so the headline numbers below are
+per-seed.
+
 Read together:
 
 - §3 removes every loop, as §3's argument says it must.
 - To remove a 0.10 % loop share on the deep still field, it gives up 4.1 points
-  of working share, nearly all of it to radios with no feasible next hop. On a
+  of working share (per-seed mean; 4.5 pooled), nearly all of it to radios with no feasible next hop. On a
   moving field it is a wash.
 - Next-hop changes go up 2.2–3×.
 - Displacing the oldest-seqno slot without the condition raises loops about
@@ -246,17 +287,41 @@ and close #286 once #289 merges.
 
 - **A. Accept** (recommended). After #289, loops are 0.01–0.02 % of reachable
   pair-samples on the default fields and 0.10 % on the deep ones, mostly three
-  and four radios, the longest 9.5 s. A looped packet is dropped at TTL 0. The
-  mobility sweep's still-field loop share is the regression number, and a
-  sim test pins it (§10).
+  and four radios, the longest 9.5 s. The mobility sweep's still-field loop
+  share is the regression number, and a sim test pins it (§10).
+
+  **What a looped packet costs.** Unicast, multicast copies and echo probes
+  leave with TTL 50 (`libs/wayfinder/src/lib.rs`: `handle_local`,
+  `handle_local_mcast`, the ping emitter), and a relay
+  drops at `ttl <= 1` and otherwise forwards at `ttl − 1`
+  (`libs/batman/src/engine.rs`, the unicast arm). A packet caught in a loop is
+  therefore sent 50 times before it is dropped, and never delivered. A
+  delivered one is sent *h* times for an *h*-hop path. The walk does not record
+  *h*; taking *h* = 3 as typical of these fields, if traffic were spread over
+  pairs as the walk's samples are, loops add 0.001 × 50 / 3 ≈ **1.7 % airtime
+  on the deep fields** and 0.0002 × 50 / 3 ≈ 0.3 % on the default ones, on top
+  of losing those packets.
+
+  The average hides the shape, which is the uncomfortable part. The cost lands
+  on the two to four radios in the cycle, in a burst: in a three-radio loop
+  each one relays about 16 copies of every packet that enters it, for as long
+  as the loop holds (up to 9.5 s). On a duty-cycled radio that is a real
+  budget: a LoRa frame of ~200 ms airtime looped 50 times is 10 s on air,
+  about 3.3 s per radio, which at a 1 % duty cycle is over five minutes of
+  each radio's allowance, from one packet. Under a steady flow, every packet
+  sent while the loop holds pays it. On the sim's fields (no duty cycle, no
+  flows) this does not show, which is why C's trigger below is a traffic
+  measurement and not the walk.
 - **B. Adopt §3 now.** Loop-free by construction, but −4.1 points of working
   share on the deep still field (worse in 28 of 30 seeds), 2–3× next-hop
   churn, 8 bytes per record, and a one-interval route denial for a TQ forger.
 - **C. Design seqno requests, then adopt §3 with them.** The sound fix. It
   costs a wire change, and nothing here shows the loops cost more than what
-  it would take. Revisit if a traffic measurement (delivery and airtime with
-  flows running, not the walk) shows loops costing more than the 0.1 % walk
-  share suggests.
+  it would take on the meshes measured. Revisit if a traffic measurement
+  (delivery and airtime with flows running, not the walk) shows loops costing
+  more than the 0.1 % walk share suggests, and before a duty-cycled LoRa
+  deployment of more than a few relays, where A's per-packet burst is the
+  worst case.
 
 ## 10. Implementation
 
