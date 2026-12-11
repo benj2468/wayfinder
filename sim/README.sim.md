@@ -102,8 +102,9 @@ coverage settles. `sim/scenarios/mobility_sweep.py` is its moving half:
 half the radios on waypoint routes at 2 to 20 m/s (and each field's static
 twin), judging every pair's route every 0.5 s by walking it hop by hop against
 the geometry: working, missing, over a weak (grey-zone) link, over a gone link
-(a neighbour out of earshot, which is what movement costs), a dead end or a
-loop.
+(a neighbour out of earshot), a dead end or a loop. Gone links, dead ends and
+loops together are what movement costs; on the default fields loops were
+most of it.
 Terrain and a contended medium are not drawn yet.
 
 ### Terrain

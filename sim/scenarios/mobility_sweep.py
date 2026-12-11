@@ -47,13 +47,19 @@ broken route is a weak link, its noiseless delivery around 0.4 (seeds 0-2 of
 the default population: medians 0.40 and 0.45, a few at 0.15-0.20), which is
 the router's path choice (#227), not movement.
 
-**What movement costs is the gone links**, not the drop in working share.
-Speed also changes where the movers spend the window (a slow one stays near
-its start, a fast one sweeps its whole route), so the geometry being judged
-differs between speeds, and the working share moves with it for reasons that
-are not staleness. A gone link is the one fault a still field cannot make:
-its static twin should have none, and every one at speed is a route the
-router kept after its next hop left.
+**What movement costs is the stale-table faults** (`MOVEMENT_FAULTS`: gone
+links, dead ends and loops), not the drop in working share. Speed also
+changes where the movers spend the window (a slow one stays near its start,
+a fast one sweeps its whole route), so the geometry being judged differs
+between speeds, and the working share moves with it for reasons that are
+not staleness. A gone link is the one fault a still field cannot make: every
+one at speed is a route the router kept after its next hop left. Dead ends
+and loops a still field makes rarely (its static twin is the baseline), and
+at speed they are relays whose tables disagree while a change propagates.
+Over seeds 0-39 loops, not gone links, were most of what speed added on the
+default fields (0.2% of reachable pairs still, 1.4% at 20 m/s, default
+schedule). A weak link is left out: it is the router's path choice, which a
+still field makes as often.
 
 **What a schedule costs** is its steady advert traffic: frames per radio per
 second over the measured window (`Mobile.frames_per_radio_s`).
@@ -135,6 +141,11 @@ zone. The weakest hop a router chose on a still field (seeds 0-2) delivered
 
 PAIR_STATES = ("working", "no_route", "weak_link", "gone_link", "dead_end", "loop")
 """What a reachable pair's route can be, in `classify_pair`'s terms."""
+
+MOVEMENT_FAULTS = ("gone_link", "dead_end", "loop")
+"""The `PAIR_STATES` a stale routing table makes: a next hop that has left,
+or relays whose tables disagree. Their share at speed, against the static
+twin's, is what movement costs (`SpeedRow.movement_share`)."""
 
 Delivery = Callable[[str, str], float]
 """`delivery(a, b)`: the noiseless delivery probability of the link between
@@ -353,6 +364,11 @@ class SpeedRow:
     """Share of all pair-samples the geometry had cut apart."""
     frames_per_radio_s: float
 
+    @property
+    def movement_share(self) -> float:
+        """Share of reachable pair-samples in `MOVEMENT_FAULTS`, pooled."""
+        return sum(self.shares[s] for s in MOVEMENT_FAULTS)
+
 
 def summarise(runs: Sequence[Mobile]) -> list[SpeedRow]:
     """One row per field population, schedule and speed: populations and
@@ -501,18 +517,18 @@ def showcase(runs: Sequence[Mobile], *, seeds: int) -> Showcase:
                 f"pooled; {_pct(shallow_still.shares['weak_link'])} on {fields[0]} fields",
             ),
             Headline(
-                _pct(fastest.shares["gone_link"]),
-                f"route through a neighbour already out of earshot, movers at "
-                f"{_speed(fastest.speed_m_s)}",
-                f"pooled, same {shown} fields; {_pct(still.shares['gone_link'])} still",
+                _pct(fastest.movement_share),
+                f"of routes are stale (a next hop out of earshot, a dead end or a "
+                f"loop), movers at {_speed(fastest.speed_m_s)}",
+                f"pooled, same {shown} fields; {_pct(still.movement_share)} still",
             ),
         ],
         summary=(
             f"On still {shown} fields a median {_pct(still.median_working_share)} of "
             f"routes work. Most of the rest cross a grey-zone link the router chose with "
             f"nothing moving. With movers at {_speed(fastest.speed_m_s)}, "
-            f"{_pct(fastest.shares['gone_link'])} of routes point at a neighbour that "
-            "has left."
+            f"{_pct(fastest.movement_share)} of routes are stale, against "
+            f"{_pct(still.movement_share)} still."
         ),
         method=(
             f"Each of {seeds} seeds draws a field from wayfinder_sim.randomise in each "
