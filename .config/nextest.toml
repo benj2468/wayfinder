@@ -44,3 +44,19 @@ filter = "package(wayfinder-hil)"
 test-group = "hil"
 success-output = "immediate"
 slow-timeout = { period = "60s", terminate-after = 5 }
+
+# The rig's profile (design 43 §4.7). `hil-report` reads its JUnit, and a skip
+# is told from a pass only by the `SKIP:` line a passing test printed, so the
+# report needs a *passing* test's output kept: `store-success-output`.
+[profile.hil]
+fail-fast = false
+
+[profile.hil.junit]
+path = "junit.xml"
+store-success-output = true
+
+[[profile.hil.overrides]]
+filter = "package(wayfinder-hil)"
+test-group = "hil"
+success-output = "immediate"
+slow-timeout = { period = "60s", terminate-after = 5 }

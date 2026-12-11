@@ -59,6 +59,7 @@ pub mod node;
 pub mod power;
 pub mod probe;
 pub mod radio;
+pub mod report;
 pub mod rig;
 pub mod usb;
 
