@@ -129,45 +129,68 @@ mod frag;
 #[cfg(feature = "link")]
 pub use frag::MAX_REASSEMBLED_LEN;
 
-/// Parse a `+RCV=<Address>,<Length>,<Data>,<RSSI>,<SNR>` line (the `+RCV=`
-/// prefix must already be present) into a [`ReceivedPacket`].
-fn parse_rcv(line: &str) -> Result<ReceivedPacket, LoraError> {
-    // Format payload: +RCV=<Address>,<Length>,<Data>,<RSSI>,<SNR>
-    // Manual parsing to avoid Vec
-    let clean_target = line
+/// Most bytes a `+RCV` data field can hold: the module's own `AT+SEND` limit,
+/// and the capacity of [`ReceivedPacket::data`].
+const MAX_RCV_DATA: usize = 240;
+
+/// Most bytes the client will consume as a `+RCV` data field before it gives
+/// up on the line. The on-air length byte is a `u8`, so a module cannot report
+/// more than this whatever a peer transmits. A field longer than
+/// [`MAX_RCV_DATA`] but within this is a peer's packet, consumed and dropped.
+const MAX_RCV_CONSUMED: usize = u8::MAX as usize;
+
+/// Parse the `<Address>,<Length>,` that opens a `+RCV=` line (the `+RCV=`
+/// prefix must already be present). The module writes these fields, so a
+/// failure here is the module's fault.
+fn parse_rcv_header(header: &str) -> Result<(u16, usize), LoraError> {
+    let fields = header
         .strip_prefix("+RCV=")
         .ok_or(LoraError::InvalidResponse)?;
-    let mut parts = clean_target.split(',');
+    let mut parts = fields.split(',');
+    let address = parts
+        .next()
+        .and_then(|a| a.parse::<u16>().ok())
+        .ok_or(LoraError::InvalidResponse)?;
+    let length = parts
+        .next()
+        .and_then(|l| l.parse::<usize>().ok())
+        .ok_or(LoraError::InvalidResponse)?;
+    Ok((address, length))
+}
 
-    let address_str = parts.next().ok_or(LoraError::InvalidResponse)?;
-    let length_str = parts.next().ok_or(LoraError::InvalidResponse)?;
-    let data_str = parts.next().ok_or(LoraError::InvalidResponse)?;
-    let rssi_str = parts.next().ok_or(LoraError::InvalidResponse)?;
-    let snr_str = parts.next().ok_or(LoraError::InvalidResponse)?;
+/// Longest `,<RSSI>,<SNR>` tail of a `+RCV=` line: `,-130,-20` is 9 chars,
+/// so this leaves room for any value an `i32` the module prints could need in
+/// practice without reserving a full line on the stack.
+const RCV_TAIL_LEN: usize = 24;
 
-    let address = address_str
-        .parse::<u16>()
-        .map_err(|_| LoraError::InvalidResponse)?;
-    let length = length_str
-        .parse::<usize>()
-        .map_err(|_| LoraError::InvalidResponse)?;
-    let mut data = String::<240>::new();
-    data.push_str(data_str)
-        .map_err(|_| LoraError::InvalidResponse)?;
-    let rssi = rssi_str
-        .parse::<i32>()
-        .map_err(|_| LoraError::InvalidResponse)?;
-    let snr = snr_str
-        .parse::<i32>()
-        .map_err(|_| LoraError::InvalidResponse)?;
+/// Parse the `,<RSSI>,<SNR>` that closes a `+RCV=` line, after its data field.
+fn parse_rcv_tail(tail: &str) -> Result<(i32, i32), LoraError> {
+    let mut parts = tail
+        .trim()
+        .strip_prefix(',')
+        .ok_or(LoraError::InvalidResponse)?
+        .split(',');
+    let rssi = parts
+        .next()
+        .and_then(|r| r.parse::<i32>().ok())
+        .ok_or(LoraError::InvalidResponse)?;
+    let snr = parts
+        .next()
+        .and_then(|r| r.parse::<i32>().ok())
+        .ok_or(LoraError::InvalidResponse)?;
+    if parts.next().is_some() {
+        return Err(LoraError::InvalidResponse);
+    }
+    Ok((rssi, snr))
+}
 
-    Ok(ReceivedPacket {
-        address,
-        length,
-        data,
-        rssi,
-        snr,
-    })
+/// Where [`RylrClient::read_line`] stopped.
+enum LineEnd {
+    /// At a line feed, which is not part of the line.
+    Newline,
+    /// Just past the second comma of a `+RCV=` line: the next bytes are the
+    /// data field, whose length the header gives.
+    RcvHeader,
 }
 
 /// Depth of [`RylrClient::rx_queue`]: how many unsolicited `+RCV` packets can
@@ -180,12 +203,12 @@ fn parse_rcv(line: &str) -> Result<ReceivedPacket, LoraError> {
 /// an exact worst case.
 const RX_QUEUE_DEPTH: usize = 8;
 
-/// Longest single line (a command response or an unsolicited `+RCV=...`) the
-/// module can send us. Sized for the worst case: the module's own 240-char
-/// maximum `<Data>` field, plus the largest `<Address>`/`<RSSI>`/`<SNR>`
-/// fields the AT protocol allows (`+RCV=65535,240,<240 chars>,-130,-20` is
-/// ~264 chars) — comfortably covers a maximal on-air fragment once the
-/// `link` feature is base64-encoding one into a `+RCV` line.
+/// Longest single line (a command response, or the header or tail of a
+/// `+RCV=...`) the module can send us. A `+RCV` data field never passes
+/// through it: [`RylrClient::read_rcv`] reads that by its length into its own
+/// buffer. Left at the size it had when the data did (`+RCV=65535,240,<240
+/// chars>,-130,-20` is ~264 chars), since shrinking it is a footprint change of
+/// its own.
 const LINE_BUF_LEN: usize = 300;
 
 /// The core RYLR998/RYLR498 Client driver structure.
@@ -275,22 +298,80 @@ where
         self.expect(expected).await
     }
 
-    async fn read_line(&mut self, line: &mut String<LINE_BUF_LEN>) -> Result<(), LoraError> {
+    /// Read one byte from the module.
+    async fn read_byte(&mut self) -> Result<u8, LoraError> {
         let mut buf = [0u8; 1];
+        self.stream
+            .read_exact(&mut buf)
+            .await
+            .map_err(|_| LoraError::Io)?;
+        Ok(buf[0])
+    }
+
+    /// Read into `line` up to the next line feed, dropping carriage returns.
+    ///
+    /// A `+RCV=` line stops early, just past the comma that closes its
+    /// `<Length>` field. Its data field is a peer's bytes and may hold commas,
+    /// line breaks or anything else, so only [`Self::read_rcv`], which knows its
+    /// length, may consume it.
+    async fn read_line<const N: usize>(
+        &mut self,
+        line: &mut String<N>,
+    ) -> Result<LineEnd, LoraError> {
+        let mut commas = 0;
         loop {
-            self.stream
-                .read_exact(&mut buf)
-                .await
-                .map_err(|_| LoraError::Io)?;
-            let c = buf[0] as char;
-            if c == '\n' {
-                break;
+            let b = self.read_byte().await?;
+            if b == b'\n' {
+                return Ok(LineEnd::Newline);
             }
-            if c != '\r' {
-                line.push(c).map_err(|_| LoraError::InvalidResponse)?;
+            if b == b'\r' {
+                continue;
+            }
+            line.push(b as char)
+                .map_err(|_| LoraError::InvalidResponse)?;
+            if b == b',' && line.trim_start().starts_with("+RCV=") {
+                commas += 1;
+                if commas == 2 {
+                    return Ok(LineEnd::RcvHeader);
+                }
             }
         }
-        Ok(())
+    }
+
+    /// Read the rest of a `+RCV=` line whose `header` ([`LineEnd::RcvHeader`])
+    /// has been read: exactly `<Length>` data bytes, then `,<RSSI>,<SNR>`.
+    ///
+    /// `Ok(None)` is a peer's packet that is consumed and dropped: data longer
+    /// than [`ReceivedPacket::data`] holds, or not UTF-8. Neither is the
+    /// module's fault, so neither may fail the command the caller is waiting
+    /// on. An error is the module's: a header or tail it wrote that does not
+    /// parse.
+    async fn read_rcv(&mut self, header: &str) -> Result<Option<ReceivedPacket>, LoraError> {
+        let (address, length) = parse_rcv_header(header)?;
+        if length > MAX_RCV_CONSUMED {
+            return Err(LoraError::InvalidResponse);
+        }
+        let mut raw = [0u8; MAX_RCV_CONSUMED];
+        for slot in &mut raw[..length] {
+            *slot = self.read_byte().await?;
+        }
+        let mut tail = String::<RCV_TAIL_LEN>::new();
+        self.read_line(&mut tail).await?;
+        let (rssi, snr) = parse_rcv_tail(&tail)?;
+
+        let mut data = String::<MAX_RCV_DATA>::new();
+        let text = core::str::from_utf8(&raw[..length]).ok();
+        if text.and_then(|t| data.push_str(t).ok()).is_none() {
+            trace!(addr = address, len = length, "drop: +RCV data is not text");
+            return Ok(None);
+        }
+        Ok(Some(ReceivedPacket {
+            address,
+            length,
+            data,
+            rssi,
+            snr,
+        }))
     }
 
     /// Read and classify one line off the serial port, skipping blank lines
@@ -301,20 +382,18 @@ where
     /// directly — this is what lets `listen_for_packet` still observe a
     /// packet that arrived while [`Self::expect`] was awaiting a command
     /// response, instead of it being silently dropped. Returns `None` in that
-    /// case; `Some(line)` for any other (non-blank) line.
+    /// case, and also when [`Self::read_rcv`] drops a peer's packet;
+    /// `Some(line)` for any other (non-blank) line.
     async fn next_line(&mut self) -> Result<Option<String<LINE_BUF_LEN>>, LoraError> {
         loop {
             let mut line = String::<LINE_BUF_LEN>::new();
-            self.read_line(&mut line).await?;
+            let end = self.read_line(&mut line).await?;
             trace!(len = line.len(), "read_line");
 
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-
-            if trimmed.starts_with("+RCV=") {
-                let packet = parse_rcv(trimmed)?;
+            if let LineEnd::RcvHeader = end {
+                let Some(packet) = self.read_rcv(line.trim_start()).await? else {
+                    continue;
+                };
                 if self.rx_queue.is_full()
                     && let Some(evicted) = self.rx_queue.pop_front()
                 {
@@ -329,6 +408,16 @@ where
                     .push_back(packet)
                     .unwrap_or_else(|_| unreachable!("just ensured room above"));
                 return Ok(None);
+            }
+
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            // A `+RCV=` that ended before its data field: the module's
+            // header is malformed.
+            if trimmed.starts_with("+RCV=") {
+                return Err(LoraError::InvalidResponse);
             }
 
             return Ok(Some(line));
