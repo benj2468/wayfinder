@@ -611,7 +611,11 @@ rollback enabled (§9).
 - `bins/wayfinder-nrf52840{,-dongle}/memory.x` and `main.rs`: the layouts in
   §3.6; `DURABLE_STORE_BASE` is unchanged on both.
 - `bins/wayfinder-nrf52840{,-dongle}-boot/` (new, own `[workspace]`): the
-  embassy-boot bootloader binaries.
+  embassy-boot bootloader binaries. Not members of their board's workspace,
+  because Cargo would unify the application's `embassy-nrf` features
+  (`time-driver-rtc1`, `gpiote`) into the bootloader, whose `init` would then
+  start RTC1 and GPIOTE and hand them, interrupts enabled, to the application.
+  A bootloader's image must not depend on what its application enables.
 - `bins/wayfinder-esp32/partitions.csv`, plus a new `src/fwslot.rs`
   (`EspOtaSlot`) and `main.rs` (probation).
 - `bins/wayfinder-ctl/src/`: a `firmware` command group (`sign`, `push`,

@@ -5,9 +5,20 @@ edition = "2024"
 publish = false
 description = "The nRF52840-DK's embassy-boot bootloader: swaps a staged image into place (design 31 §3.1)"
 
-# Independent workspace, like the board it boots: a bare-metal target with its
-# own linker script and panic handler, which must not leak into the root
-# workspace's host builds.
+# Its own workspace, and deliberately *not* a member of the DK's
+# (`bins/wayfinder-nrf52840`), although both share a target, linker and
+# profiles. Cargo unifies features across a workspace's build, so as a member a
+# plain `cargo build` there (what `just build-nrf52840` and CI run) would hand
+# this crate the application's `embassy-nrf` features (`time-driver-rtc1`,
+# `gpiote`, ...). `embassy_nrf::init` then starts the RTC1 time driver and
+# GPIOTE and enables their interrupts, and `embassy-boot-nrf`'s `load` does not
+# mask them before the jump: the application would start with RTC1 running
+# before its own time driver is set up. Measured as a member, the image grew
+# from 3,228 B to 4,196 B of `.text` and gained real RTC1/GPIOTE handlers, and
+# `cargo build -p` gave the smaller one, so the same source built two different
+# bootloaders. The bootloader is the one image no update can replace; its
+# contents must not change because the application gained a feature. The cost
+# is a second lockfile and its own `just` recipes and CI line (#257).
 [workspace]
 
 # `opt-level = "z"` and fat LTO in both profiles: the bootloader has 24 KiB
