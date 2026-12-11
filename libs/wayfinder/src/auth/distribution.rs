@@ -1244,7 +1244,7 @@ mod tests {
         let mut a = member(&authority, 2, mac(2), 1000);
         let mut b = member(&authority, 3, mac(3), 1000);
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).unwrap();
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         assert_eq!(b.cert_store_occupancy(), (1, MAX_NEIGHBOR_KEYS));
     }

@@ -194,8 +194,25 @@ pub trait RouterOps {
 
     // ---- periodic emission ------------------------------------------------
 
-    /// Produce this node's due periodic OGM into `tx_buf`, if one is due.
-    fn poll<'tx>(&mut self, now: Duration, tx_buf: &'tx mut [u8]) -> Option<LinkFrameData<'tx>>;
+    /// Produce this node's due periodic OGM for interface `iface_idx` into
+    /// `tx_buf`, if one is due. See [`CentralRouter::poll`]. `tx_buf` must hold
+    /// at least [`ogm_floor`](Self::ogm_floor) bytes.
+    fn poll<'tx>(
+        &mut self,
+        now: Duration,
+        iface_idx: usize,
+        tx_buf: &'tx mut [u8],
+    ) -> Option<LinkFrameData<'tx>>;
+
+    /// The largest payload the engine writes for this node's own OGM before
+    /// authentication adds to it: the OGM header plus a multicast TVLV naming
+    /// as many groups as the profile holds (design 45 §3.4).
+    ///
+    /// The engine writes that much into `poll`'s buffer with no bounds check,
+    /// so a driver sizing the buffer to a link's cap must not call `poll` with
+    /// less. Computed from the profile's own constants, so it always matches
+    /// the engine it guards.
+    fn ogm_floor(&self) -> usize;
 
     /// Produce a due keep-alive into `tx_buf`, if one is due.
     fn poll_keepalive<'tx>(&mut self, tx_buf: &'tx mut [u8]) -> Option<LinkFrameData<'tx>>;
@@ -547,8 +564,19 @@ impl<
         Self::handle_frame_with_metrics(self, now, iface_idx, frame, metrics, tx_buf, out)
     }
 
-    fn poll<'tx>(&mut self, now: Duration, tx_buf: &'tx mut [u8]) -> Option<LinkFrameData<'tx>> {
-        Self::poll(self, now, tx_buf)
+    fn poll<'tx>(
+        &mut self,
+        now: Duration,
+        iface_idx: usize,
+        tx_buf: &'tx mut [u8],
+    ) -> Option<LinkFrameData<'tx>> {
+        Self::poll(self, now, iface_idx, tx_buf)
+    }
+
+    fn ogm_floor(&self) -> usize {
+        core::mem::size_of::<batman::wire::BatmanOgmPacket>()
+            + core::mem::size_of::<batman::wire::BatmanTvlvHdr>()
+            + LOCAL_MCAST * core::mem::size_of::<Mac>()
     }
 
     fn poll_keepalive<'tx>(&mut self, tx_buf: &'tx mut [u8]) -> Option<LinkFrameData<'tx>> {
@@ -859,7 +887,7 @@ mod tests {
         }
 
         let due = router.due_interface(now)?;
-        let frame = router.poll(now, tx_buf)?;
+        let frame = router.poll(now, due, tx_buf)?;
         let emitted = frame.payload.to_vec();
         router.on_interface_emitted(due, now);
         router.record_tx(due, emitted.len(), now);

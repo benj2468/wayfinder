@@ -3248,7 +3248,7 @@ fn cert_fetch_round_trip_resolves_via_seeded_first_hop() {
         tvlv_len: 0,
     };
     ogm_buf[..ogm_hdr_len].copy_from_slice(ogm.as_bytes());
-    let ogm_len = a_auth.augment_ogm(&mut ogm_buf, ogm_hdr_len).unwrap();
+    let ogm_len = a_auth.augment_ogm(0, &mut ogm_buf, ogm_hdr_len).unwrap();
     let lazy_ogm = to_lazy_ogm(&ogm_buf[..ogm_len], ogm_hdr_len);
 
     // Inject it as A's own transmission on switch1, spoofing A's identity —
@@ -3323,7 +3323,7 @@ fn cert_fetch_round_trip_resolves_via_seeded_first_hop() {
         ..ogm
     };
     ogm_buf2[..ogm_hdr_len].copy_from_slice(ogm2.as_bytes());
-    let ogm2_len = a_auth.augment_ogm(&mut ogm_buf2, ogm_hdr_len).unwrap();
+    let ogm2_len = a_auth.augment_ogm(0, &mut ogm_buf2, ogm_hdr_len).unwrap();
     let lazy_ogm2 = to_lazy_ogm(&ogm_buf2[..ogm2_len], ogm_hdr_len);
     let wire2 = build_frame(m1, Mac::BROADCAST, DEFAULT_BATMAN_ETHER_TYPE, &lazy_ogm2);
     raw_port.egress.try_send(wire2).unwrap();
@@ -3396,7 +3396,9 @@ fn cert_fetch_round_trip_with_real_responder() {
             .router_mut()
             .auth_mut()
             .unwrap();
-        b_auth.augment_ogm(&mut b_ogm_buf, b_ogm_hdr_len).unwrap()
+        b_auth
+            .augment_ogm(0, &mut b_ogm_buf, b_ogm_hdr_len)
+            .unwrap()
     };
     harness.get_machine_mut("machine1").receive_with_metrics(
         Duration::from_secs(1),
@@ -3443,7 +3445,7 @@ fn cert_fetch_round_trip_with_real_responder() {
             .router_mut()
             .auth_mut()
             .unwrap();
-        a_auth.augment_ogm(&mut ogm_buf, ogm_hdr_len).unwrap()
+        a_auth.augment_ogm(0, &mut ogm_buf, ogm_hdr_len).unwrap()
     };
     let lazy_ogm = to_lazy_ogm(&ogm_buf[..ogm_len], ogm_hdr_len);
 

@@ -2057,7 +2057,7 @@ mod tests {
         assert!(RouterAdapter::new(&mut router, Duration::ZERO).runtime_config_active());
 
         let mut tx = [0u8; 1500];
-        let ogm = router.poll(Duration::ZERO, &mut tx).unwrap().payload;
+        let ogm = router.poll(Duration::ZERO, 0, &mut tx).unwrap().payload;
         let hdr_len = core::mem::size_of::<BatmanOgmPacket>();
         assert!(
             find_tvlv(&ogm[hdr_len..], TvlvType::Cert).is_none(),
@@ -2562,7 +2562,9 @@ mod tests {
         let mut buf = [0u8; 512];
         let hdr = ogm.as_bytes();
         buf[..hdr.len()].copy_from_slice(hdr);
-        let len = peer_auth.augment_ogm(&mut buf, hdr.len()).expect("augment");
+        let len = peer_auth
+            .augment_ogm(0, &mut buf, hdr.len())
+            .expect("augment");
         let bytes = link_frame_bytes(
             peer,
             Mac::BROADCAST,
@@ -2826,7 +2828,9 @@ mod tests {
         let mut buf = [0u8; 512];
         let hdr = ogm.as_bytes();
         buf[..hdr.len()].copy_from_slice(hdr);
-        let len = peer_auth.augment_ogm(&mut buf, hdr.len()).expect("augment");
+        let len = peer_auth
+            .augment_ogm(0, &mut buf, hdr.len())
+            .expect("augment");
         let bytes = link_frame_bytes(
             peer,
             Mac::BROADCAST,
