@@ -147,6 +147,11 @@ testers.nixosTest {
     # The dashboard needs no credential of its own from the laptop's side —
     # it authenticates to the node locally, using its own copy of that same
     # seed (`services.wayfinder.web.identityPath`'s default).
-    laptop.succeed("curl -sf http://10.55.21.1:8080/ | grep -qi '<html'")
+    #
+    # Saved, then grepped: `curl | grep -q` races. `grep -q` exits on the first
+    # match and closes the pipe, so a page longer than what curl has written by
+    # then fails curl with EPIPE (exit 23), and the driver's `pipefail` reports it.
+    laptop.succeed("curl -sf -o /tmp/index.html http://10.55.21.1:8080/")
+    laptop.succeed("grep -qi '<html' /tmp/index.html")
   '';
 }
