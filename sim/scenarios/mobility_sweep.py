@@ -39,18 +39,17 @@ for every ordered pair of radios (`tally`):
   back to a radio it has visited).
 
 "Working" says every hop on the walk is a link that delivers at least half
-its frames, not that a packet would most likely cross end to end: a
-multi-hop route of 0.6 links delivers well under half (still fields, seeds
-0-3, judged at 60 s: 28%
-of working routes on deep fields and 7% on default ones had an end-to-end
-noiseless product under 0.5). No traffic flows, and per-frame fading is left
-out of the judgement. A weak
-link is "below half delivery", not "silent": a route over a 40% link is
-counted broken, because a better one would exist on any field where the pair
-is reachable over links of at least half. On still fields nearly every
-broken route is a weak link, its noiseless delivery around 0.4 (seeds 0-2 of
-the default population: medians 0.40 and 0.45, a few at 0.15-0.20), which is
-the router's path choice (#227), not movement.
+its frames, not that a packet would most likely cross end to end: a multi-hop
+route of 0.6 links delivers well under half (still fields, seeds 0-3, judged
+at 60 s: 28% of working routes on deep fields and 7% on default ones had an
+end-to-end noiseless product under 0.5). No traffic flows, and per-frame
+fading is left out of the judgement. A weak link is "below half delivery",
+not "silent": a route over a 40% link is counted broken, because a better one
+would exist on any field where the pair is reachable over links of at least
+half. On still fields nearly every broken route is a weak link, its noiseless
+delivery around 0.4 (seeds 0-2 of the default population: medians 0.40 and
+0.45, a few at 0.15-0.20), which is the router's path choice (#227), not
+movement.
 
 **What movement costs is the stale-table faults** (`MOVEMENT_FAULTS`: gone
 links, dead ends and loops), not the drop in working share. Speed also
