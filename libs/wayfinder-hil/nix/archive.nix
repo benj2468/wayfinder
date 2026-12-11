@@ -62,7 +62,7 @@ let
     commonArgs
     // profileArgs
     // {
-      pname = "wayfinder-hil-deps";
+      pname = "wayfinder-hil"; # crane names it `wayfinder-hil-deps`
       doCheck = false;
       buildPhaseCargoCommand = ''
         cargo test --no-run --locked --release -p wayfinder-hil
