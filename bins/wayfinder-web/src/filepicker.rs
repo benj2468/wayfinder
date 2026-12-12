@@ -61,7 +61,16 @@ pub fn read_chosen_bytes(
     read_chosen(
         ev,
         web_sys::FileReader::read_as_array_buffer,
-        |value| Some(js_sys::Uint8Array::new(&value).to_vec()),
+        |value| {
+            // `dyn_into` rather than wrapping: `Uint8Array::new` of the `null`
+            // a failed read leaves behind is an *empty* array, which would
+            // deliver a zero-byte file as though it had been read.
+            use wasm_bindgen::JsCast;
+            value
+                .dyn_into::<js_sys::ArrayBuffer>()
+                .ok()
+                .map(|buffer| js_sys::Uint8Array::new(&buffer).to_vec())
+        },
         "this file could not be read",
         deliver,
     );
@@ -70,8 +79,10 @@ pub fn read_chosen_bytes(
 /// The read both public functions share: find the chosen file, start `start`
 /// on it, and `deliver` what `convert` makes of the result.
 ///
-/// `convert` answers `None` for a result of the wrong kind, which is where a
-/// failed read lands (see below), and `unreadable` is what to say then.
+/// `convert` answers `None` for a result that is not the kind asked for, which
+/// is where a failed read lands (see below: its `result` is `null`, and each
+/// converter checks the kind rather than coercing), and `unreadable` is what
+/// to say then.
 #[cfg(feature = "hydrate")]
 fn read_chosen<T: 'static>(
     ev: &leptos::ev::Event,

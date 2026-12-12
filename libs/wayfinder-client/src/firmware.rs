@@ -70,6 +70,34 @@ pub fn check_image(manifest: &FirmwareManifest, image: &[u8]) -> anyhow::Result<
     Ok(())
 }
 
+/// The node's reply to a chunk disagreed with the push's own arithmetic: it
+/// reports a staged length other than where the chunk ended.
+///
+/// Its own type because it is a *whole reply on a sound stream*, unlike a lost
+/// connection, and a caller that reconnects on every error needs to tell them
+/// apart. The way back is a fresh `Begin`, which answers with what the node
+/// actually holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutOfStep {
+    /// The staged length the node reported.
+    pub reported: u32,
+    /// Where the chunk just sent ended, so what it should have reported.
+    pub expected: u32,
+}
+
+impl fmt::Display for OutOfStep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the node reports {} bytes staged after a chunk ending at {}; it is out of step \
+             with this update, and staging it again resynchronises",
+            self.reported, self.expected
+        )
+    }
+}
+
+impl std::error::Error for OutOfStep {}
+
 /// A push, decoded and checked, ready to send.
 ///
 /// Holding one proves the image matches the manifest, so nothing built from it
@@ -136,11 +164,12 @@ impl PushJob {
     /// return the node's staged length afterwards.
     ///
     /// Errors if `staged` is at or past the end of the image, or if the node
-    /// reports anything other than `staged` plus the chunk's length: that
-    /// means it is not where the caller thinks, and the way back is a fresh
-    /// `Begin`, which answers with what it actually holds. A refusal from the
-    /// node is returned as the [`ServerError`](crate::ServerError) it is, so a
-    /// caller can tell it from a lost connection.
+    /// reports anything other than `staged` plus the chunk's length, which is
+    /// an [`OutOfStep`]: it is not where the caller thinks, and the way back is
+    /// a fresh `Begin`, which answers with what it actually holds. A refusal
+    /// from the node is returned as the [`ServerError`](crate::ServerError) it
+    /// is. Both are whole replies on a sound stream, so a caller can tell them
+    /// from a lost connection by downcasting.
     pub async fn write_next(&self, client: &mut Client, staged: u32) -> anyhow::Result<u32> {
         let start = staged as usize;
         if start >= self.image.len() {
@@ -156,11 +185,11 @@ impl PushJob {
             .write_firmware_chunk(staged, self.image[start..end].to_vec())
             .await?;
         if now != staged + chunk_len {
-            bail!(
-                "the node reports {now} bytes staged after a chunk ending at {}; begin the \
-                 update again to resynchronise",
-                staged + chunk_len
-            );
+            return Err(OutOfStep {
+                reported: now,
+                expected: staged + chunk_len,
+            }
+            .into());
         }
         Ok(now)
     }

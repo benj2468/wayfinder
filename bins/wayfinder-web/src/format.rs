@@ -14,6 +14,8 @@ use wayfinder_protos::wayfinder::v1alpha::Alarm;
 use wayfinder_protos::wayfinder::v1alpha::AlarmKind;
 use wayfinder_protos::wayfinder::v1alpha::AlarmSeverity;
 use wayfinder_protos::wayfinder::v1alpha::Alarms;
+use wayfinder_protos::wayfinder::v1alpha::FirmwareAttemptOutcome;
+use wayfinder_protos::wayfinder::v1alpha::FirmwareImageState;
 use wayfinder_protos::wayfinder::v1alpha::LinkFeaturesEntry;
 use wayfinder_protos::wayfinder::v1alpha::LogLevel;
 use wayfinder_protos::wayfinder::v1alpha::alarm::Subject as AlarmSubject;
@@ -561,23 +563,38 @@ pub fn firmware_build(version: &str, commit: &str, dirty: bool) -> String {
 /// `FirmwareImageState` as the wire carries it; anything unrecognised is
 /// "Unknown" rather than a guess.
 pub fn firmware_state(state: i32) -> &'static str {
-    match state {
-        1 => "Confirmed",
-        2 => "ON PROBATION",
+    match FirmwareImageState::try_from(state) {
+        Ok(FirmwareImageState::Confirmed) => "Confirmed",
+        Ok(FirmwareImageState::Probation) => "ON PROBATION",
         _ => "Unknown",
     }
+}
+
+/// Whether `state` (a `FirmwareImageState` as the wire carries it) is a build
+/// still on trial.
+pub fn firmware_on_probation(state: i32) -> bool {
+    FirmwareImageState::try_from(state) == Ok(FirmwareImageState::Probation)
 }
 
 /// What the image state means, for the line beneath its headline. Empty when
 /// there is nothing to explain.
 pub fn firmware_state_note(state: i32) -> &'static str {
-    match state {
-        2 => {
-            "This build has not yet confirmed itself. A reset before it does reverts to the \
-             previous image."
-        }
-        _ => "",
+    if firmware_on_probation(state) {
+        "This build has not yet confirmed itself. A reset before it does reverts to the \
+         previous image."
+    } else {
+        ""
     }
+}
+
+/// Whether `outcome` (a `FirmwareAttemptOutcome` as the wire carries it) is a
+/// failed update: one that was reverted or rejected, which an operator should
+/// notice rather than skim past.
+pub fn firmware_attempt_failed(outcome: i32) -> bool {
+    matches!(
+        FirmwareAttemptOutcome::try_from(outcome),
+        Ok(FirmwareAttemptOutcome::Reverted | FirmwareAttemptOutcome::Rejected)
+    )
 }
 
 /// How the most recent update attempt ended, in a sentence.
@@ -585,13 +602,17 @@ pub fn firmware_state_note(state: i32) -> &'static str {
 /// `outcome` is a `FirmwareAttemptOutcome` as the wire carries it, and
 /// `rejection` the node's own reason, used only for a rejection.
 pub fn firmware_attempt(outcome: i32, rejection: &str) -> String {
-    match outcome {
-        1 => "Activated: the new image booted and confirmed itself".to_string(),
-        2 => "REVERTED: the new image reset before confirming itself, and the previous \
-              image was restored"
-            .to_string(),
-        3 if rejection.is_empty() => "Rejected".to_string(),
-        3 => format!("Rejected: {rejection}"),
+    match FirmwareAttemptOutcome::try_from(outcome) {
+        Ok(FirmwareAttemptOutcome::Activated) => {
+            "Activated: the new image booted and confirmed itself".to_string()
+        }
+        Ok(FirmwareAttemptOutcome::Reverted) => {
+            "REVERTED: the new image reset before confirming itself, and the previous \
+             image was restored"
+                .to_string()
+        }
+        Ok(FirmwareAttemptOutcome::Rejected) if rejection.is_empty() => "Rejected".to_string(),
+        Ok(FirmwareAttemptOutcome::Rejected) => format!("Rejected: {rejection}"),
         _ => "None since the node last booted a confirmed image".to_string(),
     }
 }

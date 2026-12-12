@@ -30,6 +30,11 @@
 //! [`InstallPanel`]'s own body and never inside a `move ||` over the snapshot,
 //! so the once-a-second poll cannot rebuild it and wipe the chosen files.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
 use leptos::prelude::*;
 
 use crate::api::firmware_finish;
@@ -43,8 +48,19 @@ use crate::components::widgets::Field;
 use crate::components::widgets::Panel;
 use crate::components::widgets::Pending;
 use crate::filepicker::read_chosen_bytes;
+use crate::firmware::FinishOutcome;
 use crate::firmware::FirmwareStatusView;
 use crate::format;
+
+/// How often the page asks a restarting node whether it is back.
+const RESTART_POLL: Duration = Duration::from_secs(2);
+
+/// How many times it asks before giving up: about ninety seconds.
+///
+/// A board takes a few seconds to reset into a new image, and a host-side
+/// serial link a few more to re-enumerate; ninety is generous without leaving
+/// the page waiting on a node that is not coming back.
+const RESTART_POLLS: u32 = 45;
 
 /// Render the Firmware tab.
 #[component]
@@ -139,7 +155,7 @@ pub fn StatusPanel(
         FirmwareStatusView::Status(status) => {
             let running = status.running.unwrap_or_default();
             let state = status.image_state;
-            let probation = state == 2;
+            let probation = format::firmware_on_probation(state);
             let staged = status.staged.as_ref().map(|manifest| {
                 let build = manifest.build.clone().unwrap_or_default();
                 (
@@ -148,7 +164,7 @@ pub fn StatusPanel(
                 )
             });
             let attempt = format::firmware_attempt(status.last_attempt, &status.last_rejection);
-            let reverted = status.last_attempt == 2 || status.last_attempt == 3;
+            let reverted = format::firmware_attempt_failed(status.last_attempt);
             view! {
                 <div>
                     <Field
@@ -164,7 +180,7 @@ pub fn StatusPanel(
                         <span class="wf-field-label">"Image"</span>
                         <span
                             class="wf-field-value"
-                            class:wf-firmware-probation=probation
+                            class:wf-firmware-attention=probation
                         >
                             {format::firmware_state(state)}
                         </span>
@@ -193,7 +209,7 @@ pub fn StatusPanel(
                         <span class="wf-field-label">"Last attempt"</span>
                         <span
                             class="wf-field-value"
-                            class:wf-firmware-probation=reverted
+                            class:wf-firmware-attention=reverted
                         >
                             {attempt}
                         </span>
@@ -229,6 +245,13 @@ enum Install {
     },
     /// Every byte is staged and the node is verifying and arming it.
     Finishing,
+    /// `Finish` went out and the connection died before a reply, so the node
+    /// may have armed the image and be restarting into it. There is nothing to
+    /// retry: the page asks the node which build it runs once it answers.
+    Restarting {
+        /// The version that was pushed, to compare with what comes back.
+        version: String,
+    },
     /// The node armed the image.
     Done {
         /// The installed build's version, as signed.
@@ -238,7 +261,7 @@ enum Install {
     Failed(String),
 }
 
-/// The two-file form that installs a signed update.
+/// The form that installs a signed update.
 ///
 /// An administrator's control: a read-only viewer is told so instead of being
 /// offered a button the node would refuse, and the node refuses regardless.
@@ -257,10 +280,25 @@ fn InstallPanel(
     let read_error = RwSignal::new(None::<String>);
     let pending = RwSignal::new(None::<Pending<()>>);
 
+    // Cleared when this panel is torn down (a tab change), so an install still
+    // under way stops at its next step rather than writing to signals and
+    // callbacks that no longer exist. The node is unaffected: a push abandoned
+    // part-way resumes the next time its files are chosen.
+    let running = Arc::new(AtomicBool::new(true));
+    on_cleanup({
+        let running = Arc::clone(&running);
+        move || running.store(false, Ordering::Relaxed)
+    });
+    // The same flag, in a `Copy` handle the click closures can share.
+    let alive = StoredValue::new(running);
+
     let busy = move || {
         matches!(
             install.get(),
-            Install::Staging | Install::Sending { .. } | Install::Finishing
+            Install::Staging
+                | Install::Sending { .. }
+                | Install::Finishing
+                | Install::Restarting { .. }
         )
     };
     let ready = move || manifest.with(Option::is_some) && image.with(Option::is_some) && !busy();
@@ -284,13 +322,25 @@ fn InstallPanel(
         else {
             return;
         };
+        let alive = alive.get_value();
         leptos::task::spawn_local(async move {
             install.set(Install::Staging);
-            let result = drive(manifest, image, install).await;
-            install.set(match result {
-                Ok(version) => Install::Done { version },
-                Err(message) => Install::Failed(message),
-            });
+            let result = drive(manifest, image, install, &alive).await;
+            if !alive.load(Ordering::Relaxed) {
+                return;
+            }
+            match result {
+                Ok(Driven::Armed { version }) => install.set(Install::Done { version }),
+                Ok(Driven::MaybeArmed { version }) => {
+                    install.set(Install::Restarting {
+                        version: version.clone(),
+                    });
+                    await_restart(version, 1, alive, install, on_done);
+                    return;
+                }
+                Ok(Driven::Abandoned) => return,
+                Err(message) => install.set(Install::Failed(message)),
+            }
             on_done.run(());
         });
     };
@@ -421,6 +471,16 @@ fn progress_view(state: Install, retry: Callback<()>) -> impl IntoView {
             </p>
         }
         .into_any(),
+        Install::Restarting { version } => view! {
+            <p class="wf-note" role="status">
+                {format!(
+                    "The connection to the node closed while it was verifying the image, which \
+                     is what a restart into {version} looks like. Waiting for it to answer \
+                     again; this can take up to a minute and a half.",
+                )}
+            </p>
+        }
+        .into_any(),
         Install::Done { version } => view! {
             <p class="wf-note wf-note-strong" role="status">
                 {format!(
@@ -445,19 +505,42 @@ fn progress_view(state: Install, retry: Callback<()>) -> impl IntoView {
     }
 }
 
+/// How [`drive`] ended, short of an error.
+enum Driven {
+    /// The node said it armed the image.
+    Armed {
+        /// The installed build's version, as signed.
+        version: String,
+    },
+    /// `Finish` went out and its reply was lost; see [`Install::Restarting`].
+    MaybeArmed {
+        /// The version that was pushed.
+        version: String,
+    },
+    /// The panel was torn down part-way; nothing is left to report to.
+    Abandoned,
+}
+
 /// Walk a push to its end: stage, step until whole, finish.
 ///
-/// Returns the installed build's version, or the message to show. Progress is
-/// published through `install` between steps, which is also where each step
-/// hands the node connection back to the dashboard's poll.
+/// Returns how it ended, or the message to show. Progress is published through
+/// `install` between steps, which is also where each step hands the node
+/// connection back to the dashboard's poll. `alive` is checked after every
+/// await, before anything is touched: it goes false when the panel unmounts,
+/// after which the signals are gone and the loop must simply stop.
 async fn drive(
     manifest: Vec<u8>,
     image: Vec<u8>,
     install: RwSignal<Install>,
-) -> Result<String, String> {
+    alive: &AtomicBool,
+) -> Result<Driven, String> {
+    let alive = || alive.load(Ordering::Relaxed);
     let summary = firmware_stage(manifest, image)
         .await
         .map_err(|e| e.to_string())?;
+    if !alive() {
+        return Ok(Driven::Abandoned);
+    }
     let mut staged = summary.resumed_from;
     let sending = |staged| Install::Sending {
         staged,
@@ -466,10 +549,111 @@ async fn drive(
     };
     install.set(sending(staged));
     while staged < summary.image_len {
-        staged = firmware_step().await.map_err(|e| e.to_string())?.staged;
+        let progress = firmware_step(summary.push_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        if !alive() {
+            return Ok(Driven::Abandoned);
+        }
+        // A server that reports another image, or no progress, would have this
+        // loop spinning on a node that is not taking the bytes. It cannot
+        // happen against a sound server; the checks are for one that is not.
+        if progress.image_len != summary.image_len {
+            return Err(format!(
+                "the server reports an image of {} bytes where {} was staged",
+                progress.image_len, summary.image_len
+            ));
+        }
+        if progress.staged <= staged {
+            return Err(format!(
+                "the node made no progress past byte {staged}; choose the files again to resume"
+            ));
+        }
+        staged = progress.staged;
         install.set(sending(staged));
     }
     install.set(Install::Finishing);
-    firmware_finish().await.map_err(|e| e.to_string())?;
-    Ok(summary.version)
+    let outcome = firmware_finish(summary.push_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    if !alive() {
+        return Ok(Driven::Abandoned);
+    }
+    Ok(match outcome {
+        FinishOutcome::Armed => Driven::Armed {
+            version: summary.version,
+        },
+        FinishOutcome::MaybeArmed { .. } => Driven::MaybeArmed {
+            version: summary.version,
+        },
+    })
+}
+
+/// Ask a node that may be restarting which build it runs, every few seconds,
+/// until it answers or the time is up; then say what it says.
+///
+/// A timer chain rather than a loop around a sleep, because the browser's
+/// timers are callbacks and this crate has no async sleep for wasm. Each link
+/// checks `alive` before it touches anything, so an unmounted panel ends the
+/// chain.
+///
+/// The node *answering* is the event: it is then restarted (or never went),
+/// and what it runs settles the question. Running the pushed version is
+/// success; anything else is a failure, with the node's own account of its
+/// last attempt, because the commonest cause is an image that was refused or
+/// that reset before confirming itself.
+fn await_restart(
+    version: String,
+    attempt: u32,
+    alive: Arc<AtomicBool>,
+    install: RwSignal<Install>,
+    on_done: Callback<()>,
+) {
+    set_timeout(
+        move || {
+            if !alive.load(Ordering::Relaxed) {
+                return;
+            }
+            leptos::task::spawn_local(async move {
+                let answer = firmware_status().await;
+                if !alive.load(Ordering::Relaxed) {
+                    return;
+                }
+                let ended = match answer {
+                    Ok(FirmwareStatusView::Status(status)) => {
+                        let running = status.running.unwrap_or_default().version;
+                        Some(if running == version {
+                            Install::Done {
+                                version: version.clone(),
+                            }
+                        } else {
+                            Install::Failed(format!(
+                                "the node is back and runs {running}, not {version}. {}",
+                                format::firmware_attempt(
+                                    status.last_attempt,
+                                    &status.last_rejection
+                                )
+                            ))
+                        })
+                    }
+                    Ok(FirmwareStatusView::Unsupported) => Some(Install::Failed(
+                        "the node answered that it cannot be updated this way".to_string(),
+                    )),
+                    Err(_) if attempt < RESTART_POLLS => None,
+                    Err(e) => Some(Install::Failed(format!(
+                        "the node did not answer within {} seconds of the update: {e}",
+                        RESTART_POLL.as_secs() * u64::from(RESTART_POLLS)
+                    ))),
+                };
+                match ended {
+                    Some(state) => {
+                        install.set(state);
+                        on_done.run(());
+                    }
+                    None => await_restart(version, attempt + 1, alive, install, on_done),
+                }
+            });
+        },
+        RESTART_POLL,
+    );
 }

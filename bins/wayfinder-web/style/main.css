@@ -982,7 +982,7 @@ body {
 /* A state that needs acting on — an image on probation, an update that was
  * reverted or refused — in the warning ink rather than the accent, which the
  * tabs use for "you are here". */
-.wf-firmware-probation {
+.wf-firmware-attention {
   color: var(--wf-warn);
   font-weight: 600;
 }
@@ -2193,7 +2193,7 @@ body {
 
 /* The page's furniture gives out before its contents do, so it has a
  * breakpoint of its own. 760px is where the tab bar stops fitting — eight
- * router tabs need about 720px of row — and where the header stops fitting once
+ * router tabs need about 720px of row (estimated, not measured) — and where the header stops fitting once
  * it carries the scope switch and a signed-in name. The tables hold on much
  * longer, and collapse in the second block below.
  *
