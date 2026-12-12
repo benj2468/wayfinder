@@ -1931,7 +1931,10 @@ impl From<wayfinder_version::BuildSource> for BuildSource {
 /// Costs two short `String` allocations on the response path and no computation.
 /// Worth being precise about rather than calling it free: the dongle answers
 /// this from a 32 KiB heap.
-fn build_info() -> BuildInfo {
+///
+/// `pub` so a board's firmware status (design 31) reports exactly the build
+/// `GetNodeInfo` does.
+pub fn build_info() -> BuildInfo {
     build_info_from(wayfinder_version::build())
 }
 
