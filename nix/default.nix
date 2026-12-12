@@ -181,6 +181,17 @@ let
   wayfinder-ctl-static = mkWayfinderStatic "wayfinder-ctl";
   wayfinder-tui-static = mkWayfinderStatic "wayfinder-tui";
 
+  # The HIL rig's tests as one prebuilt `cargo nextest archive` (design 43
+  # §4.4). See `libs/wayfinder-hil/nix/archive.nix`.
+  wayfinder-hil-archive = import ../libs/wayfinder-hil/nix/archive.nix {
+    inherit
+      pkgs
+      commonArgs
+      buildVersion
+      buildCommit
+      ;
+  };
+
   # The Wireshark/tshark Lua dissector (`libs/wayfinder-shark`), packaged as a
   # plugin *directory* rather than a bare file, so anything that scans one
   # finds it. Nothing but the `.lua` lands in the output; the build input is
@@ -352,6 +363,7 @@ in
     wayfinder-tap-static
     wayfinder-ctl-static
     wayfinder-tui-static
+    wayfinder-hil-archive
     wayfinder-web
     wayfinder-shark
     wayfinder-tshark
