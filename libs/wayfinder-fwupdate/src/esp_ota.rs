@@ -138,37 +138,109 @@ impl<'p> EspOtaHandshake<'p> {
         &self,
         flash: &mut F,
     ) -> Result<BootOutcome, Error> {
-        let _ = flash;
-        todo!()
+        Ok(match self.selection(flash)? {
+            None => BootOutcome::Confirmed,
+            Some((slot, state)) if slot == self.booted => {
+                if on_trial(state) {
+                    BootOutcome::Probation
+                } else {
+                    BootOutcome::Confirmed
+                }
+            }
+            // The bootloader booted a slot `otadata` does not select. With a
+            // rollback-enabled bootloader that is the revert: it marks the
+            // trial image `Aborted` (or an earlier image of ours marked it
+            // `Invalid`) and boots the other slot.
+            Some((_, OtaImageState::Aborted | OtaImageState::Invalid)) => BootOutcome::Reverted,
+            // Selected but not booted for another reason, such as an image
+            // that failed the bootloader's own checks. Nothing is on trial.
+            Some(_) => BootOutcome::Confirmed,
+        })
     }
+
+    /// The slot `otadata` selects and its state, or `None` when `otadata` is
+    /// blank. The library calls blank `InvalidState`, and a blank `otadata`
+    /// is a normal state (design 31 §9, requirement 1), so it is not an
+    /// error here.
+    fn selection<F: embedded_storage::Storage>(
+        &self,
+        flash: &mut F,
+    ) -> Result<Option<(OtaSlot, OtaImageState)>, Error> {
+        let mut ota = ota(self.otadata, flash)?;
+        let state = match ota.current_ota_state() {
+            Ok(state) => state,
+            Err(Error::InvalidState) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let slot = match ota.current_app_partition()? {
+            AppPartitionSubType::Ota0 => OtaSlot::Ota0,
+            AppPartitionSubType::Ota1 => OtaSlot::Ota1,
+            // Two slots means the library computes 0 or 1. Anything else is an
+            // `otadata` this layout did not write.
+            _ => return Err(Error::Invalid),
+        };
+        Ok(Some((slot, state)))
+    }
+}
+
+/// `New` is armed and not yet booted; `PendingVerify` is booted once and not
+/// confirmed. Either way, a reset that finds it still so reverts.
+fn on_trial(state: OtaImageState) -> bool {
+    matches!(state, OtaImageState::New | OtaImageState::PendingVerify)
 }
 
 impl<F: embedded_storage::Storage> Handshake<F> for EspOtaHandshake<'_> {
     type Error = Error;
 
+    /// Select the staging slot and mark it `New`, which the rollback
+    /// bootloader turns into `PendingVerify` on the trial boot.
+    ///
+    /// On a blank `otadata`, selecting `ota_1` straight away writes sequence
+    /// number 0, which the library reads back only because `u32` wraps
+    /// (design 31 §9). So from blank `ota_0` is selected first, at sequence
+    /// 1, and `ota_1` after it, at 2. Selecting the slot already selected
+    /// (re-arming after a revert) writes no new sequence number.
     fn arm(&mut self, flash: &mut F) -> Result<(), Error> {
-        let _ = flash;
-        todo!()
+        let blank = self.selection(flash)?.is_none();
+        let staging = self.staging();
+        let mut ota = ota(self.otadata, flash)?;
+        if blank && staging == OtaSlot::Ota1 {
+            ota.set_current_app_partition(OtaSlot::Ota0.subtype())?;
+        }
+        ota.set_current_app_partition(staging.subtype())?;
+        ota.set_current_ota_state(OtaImageState::New)
     }
 
+    /// Mark the booted image `Valid` if it is on trial. The library's setters
+    /// act on the *selected* entry, so this writes only when that is the
+    /// booted slot. It writes nothing on a blank `otadata`, on an image
+    /// already confirmed, or after a revert, whose `Aborted` entry is the
+    /// record of the revert.
     fn confirm(&mut self, flash: &mut F) -> Result<(), Error> {
-        let _ = flash;
-        todo!()
+        match self.selection(flash)? {
+            Some((slot, state)) if slot == self.booted && on_trial(state) => {
+                ota(self.otadata, flash)?.set_current_ota_state(OtaImageState::Valid)
+            }
+            _ => Ok(()),
+        }
     }
 
+    /// `Probation` only for the booted slot, selected and on trial. A blank
+    /// `otadata` and the state after a revert are `Confirmed` (design 31 §9's
+    /// two requirements), so neither stops `Begin`.
     fn running_state(&mut self, flash: &mut F) -> Result<RunningState, Error> {
-        let _ = flash;
-        todo!()
+        Ok(match self.boot_outcome(flash)? {
+            BootOutcome::Probation => RunningState::Probation,
+            BootOutcome::Confirmed | BootOutcome::Reverted => RunningState::Confirmed,
+        })
     }
 }
 
-#[allow(dead_code)]
+/// `esp-bootloader-esp-idf`'s view of `otadata`, borrowing `flash` for one
+/// operation. Cheap: it reads nothing until asked.
 fn ota<'a, F: embedded_storage::Storage>(
     otadata: PartitionEntry<'a>,
     flash: &'a mut F,
 ) -> Result<Ota<'a, F>, Error> {
     Ota::new(otadata.as_embedded_storage(flash), OTA_SLOTS)
 }
-
-#[allow(dead_code)]
-const _: Option<OtaImageState> = None;

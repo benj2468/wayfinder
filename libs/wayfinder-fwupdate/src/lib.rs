@@ -13,6 +13,9 @@
 //! - [`FlashSlot`], the flash half of a [`FirmwareSlot`] whose staging slot
 //!   is a range of the board's own NOR flash, which both of those are. A
 //!   board adds only its bootloader [`Handshake`];
+//! - `esp_ota::EspOtaHandshake` (feature `esp-ota`), the ESP32's
+//!   [`Handshake`] over ESP-IDF's `otadata`, host-tested against
+//!   `esp-bootloader-esp-idf`'s own code;
 //! - [`Updater`], the state machine that owns every check: the signature, the
 //!   board, the anti-rollback floor, the slot's capacity, the strict in-order
 //!   offsets, the lazy erase and the digest at the end.
