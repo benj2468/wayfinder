@@ -309,3 +309,62 @@ def test_the_showcase_quotes_what_movement_costs_at_the_fastest_speed():
     stale = data["headlines"][2]
     assert stale["value"] == "4.0%"
     assert "1.0%" in stale["detail"]
+
+
+STILL_LOOP_SEEDS = range(6)
+"""Seeds the still-field loop ceiling is checked over: the first six, which
+run in about 12 s for both populations together."""
+
+STILL_LOOP_CEILING = {"default": 0.0007, "deep": 0.0010}
+"""Most of the reachable pair-samples a still field may spend in a loop,
+pooled over `STILL_LOOP_SEEDS`, per population.
+
+Design 47 accepts the loops left after #289 (three or more radios
+picking each other while nothing moves, #286) as transient and bounded by
+TTL, rather than adopting a loop-free rule that starves routes. This
+ceiling is what keeps that decision honest: a router change that brings
+the loops back fails here.
+
+Measured at `1a31ad26` (default schedule, judged every `SAMPLE_MS` from
+`WARMUP_S` to `END_S`, every run deterministic for its seed):
+
+| population | seeds | with #289 | before #289 (`95f43df5`) |
+|------------|-------|-----------|--------------------------|
+| default    | 0-5   | 0.035%    | 0.49%                    |
+| deep       | 0-5   | 0.067%    | 0.38%                    |
+| default    | 0-29  | 0.013%    | 0.21%                    |
+| deep       | 0-29  | 0.100%    | 0.87%                    |
+
+Each ceiling is about 1.5-2 times its population's value with #289, so a
+change that only reshuffles which seeds loop for a few samples does not
+trip it, and well under the value before #289 (7 and 3.8 times lower)."""
+
+
+@pytest.mark.parametrize("field", sorted(STILL_LOOP_CEILING))
+def test_a_still_field_loops_no_more_than_it_did_with_289(field):
+    runs = [
+        run_field(
+            draw_at_speed(seed, 0.0, field=field),
+            (200, 2000),
+            speed_m_s=0.0,
+            field=field,
+        )
+        for seed in STILL_LOOP_SEEDS
+        if _drawable(seed, field)
+    ]
+    assert runs
+    loops = sum(r.states["loop"] for r in runs)
+    reachable = sum(r.reachable for r in runs)
+    assert loops / reachable <= STILL_LOOP_CEILING[field], (
+        f"{field} fields, seeds {STILL_LOOP_SEEDS.start}-"
+        f"{STILL_LOOP_SEEDS.stop - 1}: {loops} of {reachable} reachable "
+        f"pair-samples looped ({100 * loops / reachable:.3f}%)"
+    )
+
+
+def _drawable(seed: int, field: str) -> bool:
+    try:
+        draw_at_speed(seed, 0.0, field=field)
+    except ValueError:
+        return False
+    return True
