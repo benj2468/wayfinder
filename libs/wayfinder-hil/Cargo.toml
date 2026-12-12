@@ -68,3 +68,9 @@ tempfile = "3"
 [[bin]]
 name = "hil-devices"
 path = "src/bin/hil-devices.rs"
+
+# The rig's operator commands (`discover`), built from the harness's own
+# inventory and board kinds so what they draft is what the harness reads.
+[[bin]]
+name = "hil"
+path = "src/bin/hil.rs"

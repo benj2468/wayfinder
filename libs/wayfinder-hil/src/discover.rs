@@ -109,29 +109,392 @@ impl Known {
     /// an inventory the harness refuses still says which roles are in use, and
     /// the draft must not hand them out again. Text that is not TOML at all
     /// reserves nothing, and the draft says so.
-    pub fn from_inventory(_text: &str) -> Known {
-        Known::default()
+    pub fn from_inventory(text: &str) -> Known {
+        let table: toml::Table = match toml::from_str(text) {
+            Ok(table) => table,
+            Err(e) => {
+                return Known {
+                    unreadable: Some(e.message().to_string()),
+                    ..Known::default()
+                };
+            }
+        };
+        let mut known = Known::default();
+        for kind in ["board", "radio", "host"] {
+            let Some(entries) = table.get(kind).and_then(toml::Value::as_array) else {
+                continue;
+            };
+            for entry in entries.iter().filter_map(toml::Value::as_table) {
+                let Some(role) = entry.get("role").and_then(toml::Value::as_str) else {
+                    continue;
+                };
+                known.roles.insert(role.to_string());
+                for key in ["usb", "probe", "address"] {
+                    if let Some(value) = entry.get(key).and_then(toml::Value::as_str)
+                        && !value.is_empty()
+                    {
+                        known.by_key.insert(value.to_string(), role.to_string());
+                    }
+                }
+            }
+        }
+        known
     }
 }
 
 /// Read every USB device under `dir` (normally [`USB_DEVICES_DIR`]), sorted
 /// by name. Interfaces (`1-1:1.0`) and root hubs (`usb1`) are not devices and
 /// are skipped. An absent `dir` is an empty bus, not an error.
-pub fn enumerate_usb(_dir: &Path) -> std::io::Result<Vec<UsbDevice>> {
-    Ok(Vec::new())
+pub fn enumerate_usb(dir: &Path) -> std::io::Result<Vec<UsbDevice>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        if let Some(name) = entry?.file_name().to_str() {
+            names.push(name.to_string());
+        }
+    }
+    names.sort();
+
+    let attr = |name: &str, attr: &str| {
+        std::fs::read_to_string(dir.join(name).join(attr))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default()
+    };
+    let mut devices = Vec::new();
+    for name in &names {
+        if name.contains(':') || name.starts_with("usb") {
+            continue;
+        }
+        let vendor = attr(name, "idVendor");
+        if vendor.is_empty() {
+            continue;
+        }
+        devices.push(UsbDevice {
+            vendor,
+            product_id: attr(name, "idProduct"),
+            serial: attr(name, "serial"),
+            product: attr(name, "product"),
+            tty: tty_of(dir, name, &names),
+            class: attr(name, "bDeviceClass"),
+            name: name.clone(),
+        });
+    }
+    Ok(devices)
+}
+
+/// The first tty an interface of `device` exposes: under the interface's
+/// `tty/` for a CDC-ACM port, or directly under it as `ttyUSB*` for a
+/// USB-UART adapter. `names` is the sorted listing of `dir`.
+fn tty_of(dir: &Path, device: &str, names: &[String]) -> Option<String> {
+    let prefix = format!("{device}:");
+    names
+        .iter()
+        .filter(|n| n.starts_with(&prefix))
+        .find_map(|iface| {
+            let iface = dir.join(iface);
+            let first = |path: &Path, wanted: &dyn Fn(&str) -> bool| {
+                let mut ttys: Vec<String> = std::fs::read_dir(path)
+                    .ok()?
+                    .filter_map(|e| e.ok()?.file_name().into_string().ok())
+                    .filter(|n| wanted(n))
+                    .collect();
+                ttys.sort();
+                ttys.into_iter().next()
+            };
+            first(&iface.join("tty"), &|_| true)
+                .or_else(|| first(&iface, &|n| n.starts_with("ttyUSB")))
+        })
 }
 
 /// Parse a dnsmasq lease file: `<expiry> <mac> <ip> <hostname> <client-id>`
 /// per line. A line with fewer fields is skipped.
-pub fn parse_leases(_text: &str) -> Vec<Lease> {
-    Vec::new()
+pub fn parse_leases(text: &str) -> Vec<Lease> {
+    text.lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let _expiry = fields.next()?;
+            Some(Lease {
+                mac: fields.next()?.to_string(),
+                ip: fields.next()?.to_string(),
+                hostname: fields.next()?.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// What a USB device is, by vendor and product id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Class {
+    /// A SEGGER J-Link: an nRF52840 DK's probe.
+    JLink,
+    /// An STLINK-V2-1/V3: a NUCLEO-WL55JC's probe and VCP in one.
+    StLink,
+    /// A board running our firmware: its management port.
+    Node,
+    /// An nRF52840 dongle in its DFU bootloader.
+    Dfu,
+    /// A USB-UART adapter, which a RYLR998 may be wired to.
+    Uart,
+    /// An external hub, a candidate for switched power.
+    Hub,
+}
+
+fn classify(d: &UsbDevice) -> Option<Class> {
+    match (d.vendor.as_str(), d.product_id.as_str()) {
+        ("1366", _) => Some(Class::JLink),
+        ("0483", "3748" | "374b" | "374d" | "374e" | "374f" | "3752" | "3753" | "3754") => {
+            Some(Class::StLink)
+        }
+        ("1209", "0001") => Some(Class::Node),
+        ("1915", "521f") => Some(Class::Dfu),
+        ("10c4", "ea60") | ("0403" | "1a86", _) => Some(Class::Uart),
+        // Not the Pi's own Microchip hub, which also carries its Ethernet:
+        // the same exclusion as the udev rule in `nix/machines/hil-rig`.
+        (vendor, _) if d.class == "09" && vendor != "0424" => Some(Class::Hub),
+        _ => None,
+    }
+}
+
+/// `1-1.3.4.4` → `hub 1-1.3.4 port 4`: what `uhubctl -l … -p …` and the
+/// inventory's `power` table take. A device on a root port has no parent hub
+/// to switch it from.
+fn location(name: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((hub, port)) => format!("hub {hub} port {port}"),
+        None => format!("root port {name}"),
+    }
+}
+
+/// Hands out roles: the one the inventory already gives a key, or else the
+/// base name, then `base1`, `base2`… — the first not taken, which it then
+/// reserves.
+struct Roles<'a> {
+    known: &'a Known,
+    taken: BTreeSet<String>,
+}
+
+impl Roles<'_> {
+    fn known(&self, key: &str) -> Option<&str> {
+        (!key.is_empty())
+            .then(|| self.known.by_key.get(key))
+            .flatten()
+            .map(String::as_str)
+    }
+
+    fn is_taken(&self, role: &str) -> bool {
+        self.taken.contains(role)
+    }
+
+    fn role_for(&mut self, key: &str, base: &str) -> String {
+        if let Some(role) = self.known(key) {
+            return role.to_string();
+        }
+        let mut role = base.to_string();
+        let mut n = 0;
+        while self.taken.contains(&role) {
+            n += 1;
+            role = format!("{base}{n}");
+        }
+        self.taken.insert(role.clone());
+        role
+    }
 }
 
 /// The draft `hil.toml` for `usb` and `hosts`, given what the inventory
 /// already says. `header` is the first comment line (who drafted it, where,
 /// when).
-pub fn draft(_usb: &[UsbDevice], _hosts: &[DutHost], _known: &Known, _header: &str) -> String {
-    String::new()
+pub fn draft(usb: &[UsbDevice], hosts: &[DutHost], known: &Known, header: &str) -> String {
+    use std::fmt::Write;
+
+    use crate::BoardKind;
+    use crate::RadioKind;
+
+    let of = |class: Class| -> Vec<&UsbDevice> {
+        usb.iter().filter(|d| classify(d) == Some(class)).collect()
+    };
+    let (jlinks, stlinks, nodes, dfu, uarts, hubs) = (
+        of(Class::JLink),
+        of(Class::StLink),
+        of(Class::Node),
+        of(Class::Dfu),
+        of(Class::Uart),
+        of(Class::Hub),
+    );
+    let tty = |d: &UsbDevice| d.tty.clone().unwrap_or_else(|| "(no tty)".into());
+    let mut roles = Roles {
+        known,
+        taken: known.roles.clone(),
+    };
+
+    let mut out = String::new();
+    let o = &mut out;
+    // `write!` to a `String` cannot fail.
+    macro_rules! line {
+        ($($arg:tt)*) => { let _ = writeln!(o, $($arg)*); };
+    }
+
+    line!("{header}");
+    line!("# Review every entry before using it: see the notes beside each.");
+    if let Some(reason) = &known.unreadable {
+        line!("#");
+        line!("# The current inventory could not be read ({reason}),");
+        line!("# so no role it names is reserved: check this draft's roles against it.");
+    }
+    if !hubs.is_empty() {
+        line!("#");
+        line!("# External hubs (check each with `uhubctl -l <hub>`; per-port power needs `ppps`):");
+        for h in &hubs {
+            line!(
+                "#   {}  {}:{}  {}",
+                h.name,
+                h.vendor,
+                h.product_id,
+                h.product
+            );
+        }
+    }
+
+    // nRF52840 DKs: one per J-Link. `alpha` first, then `beta`: the two roles
+    // the DK tests ask for.
+    for j in &jlinks {
+        let role = if roles.known(&j.serial).is_none() && !roles.is_taken("alpha") {
+            roles.role_for("", "alpha")
+        } else {
+            roles.role_for(&j.serial, "beta")
+        };
+        line!();
+        line!("# J-Link {} on {}.", j.serial, location(&j.name));
+        line!("# Its `usb`: pair it with its board's management port from the list below,");
+        line!("# the DK's *nRF USB* connector, not the J-Link's own serial ports.");
+        line!("[[board]]");
+        line!("role  = \"{role}\"");
+        line!("kind  = \"{}\"", BoardKind::Nrf52840Dk.name());
+        line!("probe = \"{}\"", j.serial);
+        line!("usb   = \"FILL-IN\"");
+    }
+
+    // Management ports.
+    if !jlinks.is_empty() {
+        // Some of these belong to the DKs above. List them all; the operator
+        // moves each DK's into its `usb` and keeps at most one as the dongle.
+        line!();
+        line!("# Wayfinder management ports (1209:0001). Each DK above owns one of");
+        line!("# these; the one left over, if any, is the dongle.");
+        for n in &nodes {
+            line!(
+                "#   usb: \"{}\"  /dev/{}  {}",
+                n.serial,
+                tty(n),
+                location(&n.name)
+            );
+        }
+        if nodes.len() > jlinks.len() {
+            line!("[[board]]");
+            line!("role = \"{}\"", roles.role_for("", "dongle"));
+            line!("kind = \"{}\"", BoardKind::Nrf52840Dongle.name());
+            line!("usb  = \"FILL-IN\"");
+        }
+    } else {
+        // No J-Link, so no DK: every management port is a dongle.
+        for n in &nodes {
+            line!();
+            line!(
+                "# Management port /dev/{} on {}.",
+                tty(n),
+                location(&n.name)
+            );
+            line!("# No J-Link attached, so this is taken to be a dongle.");
+            line!("[[board]]");
+            line!("role = \"{}\"", roles.role_for(&n.serial, "dongle"));
+            line!("kind = \"{}\"", BoardKind::Nrf52840Dongle.name());
+            line!("usb  = \"{}\"", n.serial);
+        }
+    }
+
+    for f in &dfu {
+        line!();
+        line!(
+            "# A dongle in its DFU bootloader on {} (serial {}).",
+            location(&f.name),
+            f.serial
+        );
+        line!("# Flash it and re-run: its management port serial is only known once it");
+        line!("# runs our firmware.");
+    }
+
+    // NUCLEO-WL55JC: the STLINK carries probe and VCP under one serial.
+    for s in &stlinks {
+        line!();
+        line!(
+            "# STLINK {} on {}, VCP /dev/{}.",
+            s.product,
+            location(&s.name),
+            tty(s)
+        );
+        line!("# Its probe and usb share a serial on this board: see example.hil.toml.");
+        line!("[[board]]");
+        line!("role  = \"{}\"", roles.role_for(&s.serial, "wl55"));
+        line!("kind  = \"{}\"", BoardKind::Stm32wl55Nucleo.name());
+        line!("probe = \"{}\"", s.serial);
+        line!("usb   = \"{}\"", s.serial);
+    }
+
+    // USB-UART adapters: RYLR998 candidates.
+    for u in &uarts {
+        line!();
+        line!(
+            "# USB-UART adapter {} on {}, /dev/{}.",
+            u.product,
+            location(&u.name),
+            tty(u)
+        );
+        line!("# A RYLR998 only if that is what is wired to it.");
+        if u.serial == "0001" || u.serial.is_empty() {
+            line!(
+                "# Its serial ({}) is a factory default, shared by every such adapter:",
+                u.serial
+            );
+            line!("# it identifies this one only while it is the only one attached.");
+        }
+        line!("# frequency_hz: the licence-free band where the rig is (902-928 MHz US).");
+        line!("[[radio]]");
+        line!("role         = \"{}\"", roles.role_for(&u.serial, "lora"));
+        line!("kind         = \"{}\"", RadioKind::Rylr998.name());
+        line!("usb          = \"{}\"", u.serial);
+        line!("frequency_hz = 915000000");
+    }
+
+    // Linux hosts on the DUT segment.
+    for h in hosts {
+        let Lease { mac, ip, hostname } = &h.lease;
+        let address = format!("{ip}:{MGMT_PORT}");
+        let mgmt = if h.mgmt_answers {
+            format!("its management API answers on :{MGMT_PORT}")
+        } else {
+            format!("nothing listens on :{MGMT_PORT} yet (no wayfinder-tap running)")
+        };
+        line!();
+        line!("# Linux host {hostname} ({mac}) at {ip} on the DUT segment; {mgmt}.");
+        line!("# Uncomment once the rig holds a credential for it: `identity` names the");
+        line!("# seed the rig authenticates with, and `node_key` is the node's public key");
+        line!("# (64 hex digits; leave it out only when `identity` is the node's own seed).");
+        line!("# [[host]]");
+        line!("# role     = \"{}\"", roles.role_for(&address, "gateway"));
+        line!("# address  = \"{address}\"");
+        line!("# deploy   = \"root@{ip}\"");
+        line!("# identity = \"/var/lib/hil-rig/FILL-IN.seed\"");
+        line!("# node_key = \"FILL-IN\"");
+    }
+
+    if jlinks.len() + stlinks.len() + nodes.len() + uarts.len() + dfu.len() + hosts.len() == 0 {
+        line!();
+        line!("# Nothing recognised is attached. `lsusb` shows what the kernel sees.");
+    }
+    out
 }
 
 #[cfg(test)]
@@ -291,8 +654,9 @@ mod tests {
         let out = run(&usb, &[host("10.77.0.10", true)], "");
         let inventory = Inventory::parse(&out, Path::new("draft.toml"))
             .unwrap_or_else(|e| panic!("{e}\n{out}"));
-        assert_eq!(inventory.board("dongle").unwrap().usb, "D20FDF88F6BF");
-        assert_eq!(inventory.board("dongle1").unwrap().usb, "BE6473473CF1");
+        // New devices take roles in bus order.
+        assert_eq!(inventory.board("dongle").unwrap().usb, "BE6473473CF1");
+        assert_eq!(inventory.board("dongle1").unwrap().usb, "D20FDF88F6BF");
         assert_eq!(inventory.board("wl55").unwrap().usb, "0039003141");
         assert_eq!(inventory.radio("lora").unwrap().usb, "A1B2");
         assert!(inventory.hosts().is_empty());

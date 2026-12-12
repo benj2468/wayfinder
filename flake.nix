@@ -112,6 +112,7 @@
             wayfinder-tap
             wayfinder-tui
             wayfinder-ctl
+            wayfinder-hil
             wayfinder-tap-static
             wayfinder-ctl-static
             wayfinder-tui-static
