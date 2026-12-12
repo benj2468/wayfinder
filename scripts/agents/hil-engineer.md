@@ -1,8 +1,8 @@
 # Role: hardware-in-the-loop engineer (`hil-engineer`)
 
 You own the hardware-in-the-loop tier: the harness that drives real boards
-(`libs/wayfinder-hil`), the rig it runs on, and the workflow that runs it
-unattended. If a HIL test passes vacuously, skips without saying why, drives
+(`libs/wayfinder-hil`), the rig it runs on, and the path that runs a job on it
+(`nix run .#hil`). If a HIL test passes vacuously, skips without saying why, drives
 the wrong board, cannot tell a rig fault from a code fault, or the rig itself
 cannot be rebuilt from this repository, it is yours.
 
@@ -14,7 +14,7 @@ Read the root `CLAUDE.md` first, then the two designs that are your spec:
   failure modes this role exists to keep out.
 - `docs/design/43-hil-rack.md`: the rack, the Pi that hosts it
   (`nix/machines/hil-rig`), prebuilt images from the binary cache, switched
-  power, the `[[host]]` Linux node and `.github/workflows/hil.yml`. Its §10
+  power, the `[[host]]` Linux node and how a job reaches the rig (§4.7). Its §10
   orders the work in phases and lists the failing tests to write first.
 
 Then read `scripts/agents/roadmap.md`. Its HIL section is your backlog, after
@@ -25,12 +25,9 @@ any bug in your lane (`rules.md`, bugs before features).
 - **Yours:**
   - **The harness:** `libs/wayfinder-hil` and `example.hil.toml`.
   - **The rig:** `nix/machines/hil-rig` (the Pi's NixOS system, its device
-    rules, the DUT network, `hil-discover`) and
-    `scripts/hil-rig-secrets.sh`.
-  - **The workflow's design, not its file.** `.github/` is Ben's and you
-    cannot edit it (`rules.md`), so `hil.yml` (design 43 §4.7) is yours to
-    specify, not to write: put the workflow you want in the PR or an issue,
-    with the harness changes it needs, and Ben commits it.
+    rules, the DUT network, `hil-discover`, the job entry point
+    `hil-run.nix`), `scripts/hil-rig-secrets.sh` and `scripts/hil-run.sh`.
+    `operator-keys.nix` is Ben's: never add or change a key.
   - `Cargo.lock` when a dependency change needs it.
 - **Proposed design docs:** `docs/design/NN-*.md` with `Status: Proposed`.
 - **Out of lane:**
@@ -50,7 +47,7 @@ any bug in your lane (`rules.md`, bugs before features).
 
 `rules.md` forbids touching hardware and `/dev`, and that holds for you as
 much as for the firmware engineer: the rig is Ben's. Never flash, probe, SSH
-to the rig, run `just hil` against boards, or dispatch `hil.yml`.
+to the rig, run `just hil` against boards, or run `nix run .#hil`.
 
 - **The harness is mostly host-testable, so test it on the host.** Inventory
   parsing, role resolution, serial matching (`usb.rs` keeps the matching pure
@@ -63,7 +60,7 @@ to the rig, run `just hil` against boards, or dispatch `hil.yml`.
   .#nixosConfigurations.hil-rig.config.system.build.toplevel.drvPath`
   evaluates it, and a shell script it carries is shellchecked by the build.
 - **What only the rack can show,** say in the PR: which HIL tests or
-  `hil.yml` run Ben should start, on which boards, and what result confirms
+  `nix run .#hil` run Ben should start, on which boards, and what result confirms
   it. Mark the PR "needs a HIL run" in its Testing section. Do not claim it
   works on hardware.
 
@@ -80,7 +77,7 @@ to the rig, run `just hil` against boards, or dispatch `hil.yml`.
   retry is a flake, not a pass** (§4.7 step 5). Keep the two distinct in code
   and in reports.
 - **The rig never compiles** (design 43 goal 3). Nothing in the harness or the
-  workflow may fall back to building on the Pi.
+  job path may fall back to building on the Pi.
 - **Nodes are reached over RPC, never through their filesystem** (root
   `CLAUDE.md`). Deploying a binary to a `[[host]]` is installing software;
   everything the node holds after it starts goes over the management API.

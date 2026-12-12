@@ -188,11 +188,10 @@ start for what only the rack can show.
   archive -p wayfinder-hil`. Settle §9.1 first: whether nextest runs an
   archive without `cargo` on the box. `nix/default.nix` and `flake.nix` are
   Ben's, so the PR waits for him.
-- [ ] **H.2 `hil.yml`** (design 43 §4.7, phase 1): the hosted aarch64 build
-  job and the rig job's steps 1, 2 (archive only), 4 and 6, with rig health
-  reported apart from test failures. `.github/` is Ben's and not editable by
-  agents: build what the workflow runs (the health step, the report), and
-  give the workflow itself in the PR for Ben to commit.
+- [x] **H.2 Running a job** (design 43 §4.7, phase 1): `nix run .#hil` and
+  the rig's `hil-run.nix`, with steps 1, 2 (archive only), 4 and 6 and rig
+  health reported apart from test failures. It replaced the first version, a
+  GitHub runner and `hil.yml` (design 43 §6.1).
 - [ ] **H.3 Firmware from the cache** (design 43 §4.4, phase 2):
   `WAYFINDER_HIL_FIRMWARE` in `firmware.rs`, test-first (the §10 test that it
   returns the prebuilt image and never invokes `cargo`). The `.#firmware-*`
