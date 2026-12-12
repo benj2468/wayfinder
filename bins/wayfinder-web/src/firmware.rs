@@ -159,7 +159,7 @@ mod ssr {
         drop(conn.take_push());
 
         let begun = conn
-            .run(async |client| answered(client.begin_firmware_update(job.wire.clone()).await))
+            .run(async |client| answered(client.begin_firmware_update(job.wire().clone()).await))
             .await
             .context("the node could not be asked to begin the update")?;
         let resumed_from = begun
@@ -172,15 +172,15 @@ mod ssr {
                  it is not staging this image"
             );
         }
-        let build = &job.manifest.build;
+        let build = &job.manifest().build;
         let summary = StageSummary {
             image_len,
             resumed_from,
             version: build.version.as_str().to_string(),
             commit: build.commit.as_str().to_string(),
             dirty: build.dirty,
-            board: job.manifest.board.get(),
-            security_version: job.manifest.security_version,
+            board: job.manifest().board.get(),
+            security_version: job.manifest().security_version,
         };
         conn.set_push(PendingPush {
             job,

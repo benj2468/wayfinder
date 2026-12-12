@@ -289,9 +289,9 @@ pub async fn run(
 /// command again: `Begin` with this manifest answers with the node's staged
 /// length, and that is where the next run starts.
 pub async fn push(client: &mut Client, job: &PushJob, stream: bool) -> anyhow::Result<PushReport> {
-    let image_len = job.manifest.image_len;
+    let image_len = job.manifest().image_len;
     let resumed_from = client
-        .begin_firmware_update(job.wire.clone())
+        .begin_firmware_update(job.wire().clone())
         .await
         .context("the node did not accept the manifest")?;
     if resumed_from > image_len {
@@ -329,7 +329,7 @@ pub async fn push(client: &mut Client, job: &PushJob, stream: bool) -> anyhow::R
         image_len,
         resumed_from,
         sent: image_len - resumed_from,
-        version: job.manifest.build.version.as_str().to_string(),
+        version: job.manifest().build.version.as_str().to_string(),
         armed: true,
     })
 }

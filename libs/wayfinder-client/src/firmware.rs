@@ -9,6 +9,8 @@
 //! So this module owns the checks and the single-chunk primitive, and each
 //! front end owns its own loop.
 
+use std::fmt;
+
 use anyhow::bail;
 use prost::Message;
 use sha2::Digest;
@@ -71,15 +73,28 @@ pub fn check_image(manifest: &FirmwareManifest, image: &[u8]) -> anyhow::Result<
 /// A push, decoded and checked, ready to send.
 ///
 /// Holding one proves the image matches the manifest, so nothing built from it
-/// can stage the wrong bytes on a node.
-#[derive(Debug, Clone)]
+/// can stage the wrong bytes on a node. The fields are private for exactly
+/// that reason: the only way to a `PushJob` is [`PushJob::new`], which checks,
+/// and nothing can swap in a different image afterwards.
 pub struct PushJob {
     /// The manifest exactly as decoded, for `Begin`.
-    pub wire: wire::FirmwareManifest,
+    wire: wire::FirmwareManifest,
     /// The same manifest, parsed.
-    pub manifest: FirmwareManifest,
+    manifest: FirmwareManifest,
     /// The image bytes, already checked against `manifest`.
-    pub image: Vec<u8>,
+    image: Vec<u8>,
+}
+
+impl fmt::Debug for PushJob {
+    /// The manifest and the image's length, never its bytes: a job is
+    /// megabytes, and a log line or a failed assertion that printed it would
+    /// bury everything else.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PushJob")
+            .field("manifest", &self.manifest)
+            .field("image_len", &self.image.len())
+            .finish()
+    }
 }
 
 impl PushJob {
@@ -94,6 +109,22 @@ impl PushJob {
             manifest,
             image,
         })
+    }
+
+    /// The manifest exactly as it decoded: what `Begin` carries, verbatim, so
+    /// a resume sends the node the bytes it already holds.
+    pub fn wire(&self) -> &wire::FirmwareManifest {
+        &self.wire
+    }
+
+    /// The manifest, parsed: the signed build, board and security version.
+    pub fn manifest(&self) -> &FirmwareManifest {
+        &self.manifest
+    }
+
+    /// The image, already checked against [`manifest`](Self::manifest).
+    pub fn image(&self) -> &[u8] {
+        &self.image
     }
 
     /// The image's length in bytes, as the manifest signs it.
