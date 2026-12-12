@@ -964,6 +964,166 @@ message SetTimeRequest {
   uint64 installer_unix = 1;
 }
 
+// --- Firmware updates (docs/design/31-firmware-update.md) -------------------
+//
+// Stage, verify and activate a new image over this API.  The four requests are
+// answered by a board's firmware slot, never by the router or a certificate
+// authority; a host node, which updates through Nix or its package, answers
+// every one of them with an error.
+
+// A signed firmware build's identity, as the manifest carries it.
+//
+// BuildInfo's fields less `source`: that field says how far to trust a
+// *self-reported* identity, and this one is covered by the manifest signature.
+// Both strings are bounded (design 31 §3.2), and the bounds are part of the
+// signed format.
+message FirmwareBuildId {
+  // The build's display identity, as BuildInfo.version.  At most 64 bytes.
+  string version = 1;
+
+  // The full hex commit hash.  At most 40 bytes.
+  string commit = 2;
+
+  // Whether the tree had uncommitted changes when this was built.
+  bool dirty = 3;
+}
+
+// The signed description of one firmware image, pushed before its bytes.
+//
+// The signature is over a canonical byte string built from these fields
+// (design 31 §3.2), not over this encoding, so it does not depend on field
+// order or on how protobuf encodes them.
+message FirmwareManifest {
+  // The manifest format.  1 is the only one defined; a node refuses others.
+  uint32 format = 1;
+
+  // The board the image was built for, as the integrating firmware numbers
+  // its boards.  A node refuses an image for any board but its own.
+  uint32 board = 2;
+
+  // The image's length in bytes.  Must fit the node's staging slot.
+  uint32 image_len = 3;
+
+  // SHA-512 of the image, 64 bytes.  Checked at FinishFirmwareUpdate.
+  bytes image_sha512 = 4;
+
+  // The build the image is, for display and audit.
+  FirmwareBuildId build = 5;
+
+  // The anti-rollback floor: a node refuses an image whose security_version
+  // is below the one it runs.  Not derived from the build; set by whoever
+  // signs.
+  uint32 security_version = 6;
+
+  // Ed25519 signature over every field above by the firmware signing key, 64
+  // bytes.  Checked at BeginFirmwareUpdate, before any flash is erased.
+  bytes signature = 7;
+}
+
+// Start (or resume) staging an image.
+//
+// Checks the manifest's signature, board and security_version and erases
+// nothing.  Sending the same manifest again resumes, and the response says
+// how many bytes are already staged; a different manifest that passes every
+// check replaces the session and restarts from 0.
+message BeginFirmwareUpdateRequest {
+  // The signed manifest of the image to stage.
+  FirmwareManifest manifest = 1;
+}
+
+// Response to BeginFirmwareUpdateRequest.
+message BeginFirmwareUpdateResponse {
+  // Bytes of this image already staged: 0 for a new session, or where to
+  // resume a dropped one.
+  uint32 staged_len = 1;
+}
+
+// Stage the next chunk of the image.
+//
+// Offsets are strictly in order: `offset` must equal the staged length.  A
+// re-send of the last chunk (same offset and bytes) is accepted as a no-op, so
+// a client that lost a reply can repeat it.
+message WriteFirmwareChunkRequest {
+  // Where in the image this chunk starts.
+  uint32 offset = 1;
+
+  // The chunk, at most 2 KiB so a frame fits the smallest board's buffers.
+  bytes data = 2;
+}
+
+// Response to WriteFirmwareChunkRequest.
+message WriteFirmwareChunkResponse {
+  // Bytes of the image staged after this chunk.
+  uint32 staged_len = 1;
+}
+
+// Verify the staged image and arm it.
+//
+// Requires the whole image staged.  Reads it back and checks its SHA-512 against
+// the manifest; on a match, arms the bootloader, answers with Empty, and resets
+// the node shortly after so the reply leaves first.  The new image then boots
+// on probation (GetFirmwareStatus).
+message FinishFirmwareUpdateRequest {}
+
+// Read what the node runs and any update in progress.
+message GetFirmwareStatusRequest {}
+
+// Response to GetFirmwareStatusRequest.
+message GetFirmwareStatusResponse {
+  // The build the node is running.
+  BuildInfo running = 1;
+
+  // Whether that build has confirmed itself.
+  FirmwareImageState image_state = 2;
+
+  // The manifest being staged, absent when no update is in progress.
+  FirmwareManifest staged = 3;
+
+  // Bytes of `staged` written so far.  0 when nothing is staged.
+  uint32 staged_len = 4;
+
+  // Whether the staged image is verified and armed, so the next reset boots
+  // it.
+  bool armed = 5;
+
+  // How the most recent update attempt ended.
+  FirmwareAttemptOutcome last_attempt = 6;
+
+  // Why the last attempt was refused, when `last_attempt` is REJECTED.  For a
+  // person to read, not to match on.
+  string last_rejection = 7;
+}
+
+// Whether the running image has confirmed itself.
+enum FirmwareImageState {
+  // Unset; a node that answers this request always sets it.
+  FIRMWARE_IMAGE_STATE_UNSPECIFIED = 0;
+
+  // The image confirmed itself (or was never on trial).  A reset boots it
+  // again.
+  FIRMWARE_IMAGE_STATE_CONFIRMED = 1;
+
+  // A newly activated image that has not yet confirmed itself.  Any reset
+  // before it does reverts to the previous image (design 31 §3.7).
+  FIRMWARE_IMAGE_STATE_PROBATION = 2;
+}
+
+// How the most recent firmware update attempt ended.
+enum FirmwareAttemptOutcome {
+  // No attempt since the node last booted a confirmed image.
+  FIRMWARE_ATTEMPT_OUTCOME_UNSPECIFIED = 0;
+
+  // The new image booted and confirmed itself.
+  FIRMWARE_ATTEMPT_OUTCOME_ACTIVATED = 1;
+
+  // The new image reset before confirming itself, and the previous image was
+  // restored.
+  FIRMWARE_ATTEMPT_OUTCOME_REVERTED = 2;
+
+  // A Begin, Write or Finish was refused; `last_rejection` says why.
+  FIRMWARE_ATTEMPT_OUTCOME_REJECTED = 3;
+}
+
 // Where a node renews the membership certificate it holds, as installed
 // alongside that certificate by SetAuth.
 message RenewalProvider {
@@ -1529,6 +1689,18 @@ message WayfinderRequest {
 
     // Anchor the node's wall clock without re-issuing its certificate.
     SetTimeRequest set_time = 45;
+
+    // Start or resume staging a signed firmware image.
+    BeginFirmwareUpdateRequest begin_firmware_update = 46;
+
+    // Stage the next chunk of a firmware image.
+    WriteFirmwareChunkRequest write_firmware_chunk = 47;
+
+    // Verify and arm the staged firmware image, then reset into it.
+    FinishFirmwareUpdateRequest finish_firmware_update = 48;
+
+    // Read the running firmware and any update in progress.
+    GetFirmwareStatusRequest get_firmware_status = 49;
   }
 }
 
@@ -2993,5 +3165,15 @@ message WayfinderResponse {
 
     // Response to CancelPingRequest.
     CancelPingResponse cancel_ping = 35;
+
+    // Response to BeginFirmwareUpdateRequest.
+    BeginFirmwareUpdateResponse begin_firmware_update = 36;
+
+    // Response to WriteFirmwareChunkRequest.
+    WriteFirmwareChunkResponse write_firmware_chunk = 37;
+
+    // Response to GetFirmwareStatusRequest.  FinishFirmwareUpdateRequest
+    // answers with Empty.
+    GetFirmwareStatusResponse firmware_status = 38;
   }
 }

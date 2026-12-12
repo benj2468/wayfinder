@@ -954,6 +954,11 @@ mod tests {
                     // enforced until an operator corrects it, and the node has
                     // no way to second-guess it.
                     | ReqKind::SetTime(_)
+                    // Replacing the node's code. `GetFirmwareStatus` beside
+                    // them is a query and stays open to a viewer.
+                    | ReqKind::BeginFirmwareUpdate(_)
+                    | ReqKind::WriteFirmwareChunk(_)
+                    | ReqKind::FinishFirmwareUpdate(_)
                     | ReqKind::SetConfig(_)
                     | ReqKind::SetLogLevel(_)
                     // Starting a ping is not the read its status is. It puts

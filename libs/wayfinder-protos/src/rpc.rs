@@ -60,6 +60,13 @@ pub enum RequestFacet {
     /// Answered from certificate-authority state alone, by
     /// `service::handle_authority`.
     Authority,
+    /// Answered by the board's firmware slot (design 31 §3.3): staging,
+    /// verifying and arming an update, and reporting on one. Neither router
+    /// state nor the CA is involved, so a board hands these to the slot it
+    /// owns, the way it hands `SetAuth`'s record to its store. A node with no
+    /// slot, which is every host, answers them with
+    /// `service::FIRMWARE_UNSUPPORTED`.
+    Device,
     /// Answered by the transport itself rather than by either dispatcher: the
     /// VPN requests are served in the connection task (they are scoped to the
     /// caller's own identity, which no provider holds), and `Authenticate` is
@@ -388,6 +395,31 @@ rpc_table! {
     SetTime(SetTimeRequest) {
         owner: RouterWrite, audit: Mutation,
         access: [Admin, SelfKey],
+        limit: Unmetered,
+    }
+    /// Stage a signed firmware image (design 31 §3.3). `SetAuth`'s access:
+    /// whoever may replace the node's credential may replace its code.
+    BeginFirmwareUpdate(BeginFirmwareUpdateRequest) {
+        owner: Device, audit: Mutation,
+        access: [Admin, SelfKey],
+        limit: Unmetered,
+    }
+    /// Audited as a query, not a mutation: an image is ~170 chunks, and a
+    /// record each would flood the ring. `Begin` and `Finish` carry the
+    /// update's audit record.
+    WriteFirmwareChunk(WriteFirmwareChunkRequest) {
+        owner: Device, audit: Query,
+        access: [Admin, SelfKey],
+        limit: Unmetered,
+    }
+    FinishFirmwareUpdate(FinishFirmwareUpdateRequest) {
+        owner: Device, audit: Mutation,
+        access: [Admin, SelfKey],
+        limit: Unmetered,
+    }
+    GetFirmwareStatus(GetFirmwareStatusRequest) {
+        owner: Device, audit: Query,
+        access: [Admin, SelfKey, Viewer],
         limit: Unmetered,
     }
     SetConfig(SetConfigRequest) {
