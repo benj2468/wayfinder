@@ -96,8 +96,9 @@ invocation from its own directory:
 - `libs/wayfinder-py` — a separate `[workspace]` (needs a linkable libpython;
   must not leak into the main host build). Host-testable: `cd libs/wayfinder-py
   && cargo nextest run`. Wired into CI's `test-python` job, alongside pytest.
-- `bins/wayfinder-nrf52840`, `bins/wayfinder-nrf52840-dongle`,
-  `bins/wayfinder-stm32f411`, `bins/wayfinder-wl55jc`, `bins/wayfinder-esp32`
+- `bins/wayfinder-nrf52840`, `bins/wayfinder-nrf52840-boot`,
+  `bins/wayfinder-nrf52840-dongle`, `bins/wayfinder-stm32f411`,
+  `bins/wayfinder-wl55jc`, `bins/wayfinder-esp32`
   — separate `[workspace]`s, `no_std`/`no_main` firmware binaries with `test =
   false`; a host test harness can't link against them at all.
   `wayfinder-wl55jc` has a second reason to stay out: it carries the repo's only
@@ -584,6 +585,12 @@ the root workspace" above)
   port, capacity profile and `node::run` bring-up sequence both nRF boards
   share. A board binary is then only its pins, flash layout and `memory.x`.
 - **bins/wayfinder-nrf52840** — the DK (PCA10056).
+- **bins/wayfinder-nrf52840-boot** — the DK's `embassy-boot` bootloader
+  (design 31 §3.1), in its own `[workspace]` so the application's
+  `embassy-nrf` features never unify into it. Not flashed on any board until
+  the DK's `memory.x` moves onto the A/B layout. Its `embassy_nrf::init` must
+  agree with the application's on `embassy-nrf`'s UICR-affecting features and
+  LFCLK source, or the handoff breaks silently.
 - **bins/wayfinder-nrf52840-dongle** — the dongle (PCA10059): no probe, no
   LFXO, less flash. Logs are readable only over the USB management port.
 - **bins/wayfinder-stm32f411** — NUCLEO-F411RE, a LoRa-only relay on a
