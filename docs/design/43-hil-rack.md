@@ -449,7 +449,11 @@ Ordered by what they would catch. The first two need nothing but this design.
    `GetLogs` on the next boot — design 21 §12's deferred "reset and re-read".
 6. **Static binary on its target** — `wayfinder-tap-static --version` and a
    `GetNodeInfo` on the NanoPi, so PR #240's artifact is exercised by a test
-   rather than by hand.
+   rather than by hand. Written as `every_host_runs_the_build_in_this_tree`:
+   the `GetNodeInfo` half, under the same rule as the boards' build-identity
+   test (`provenance::check`). The `--version` half is the flake's
+   `static-identity` check, which needs no rig. The rig's default run leaves
+   the test out until the deploy step exists.
 
 ## 6. Security
 

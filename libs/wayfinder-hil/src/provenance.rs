@@ -108,8 +108,37 @@ pub fn check(
     reported: Option<&BuildInfo>,
     this: &Identity<'_>,
 ) -> Result<(), BuildMismatch> {
-    let _ = (role, reported, this);
-    unimplemented!()
+    use wayfinder_version::resolve::UNKNOWN;
+
+    let Some(node) = reported else {
+        return Err(BuildMismatch::NotReported {
+            role: role.to_string(),
+        });
+    };
+    // Unknown first: an unknown build cannot be clean or dirty in any sense
+    // that matters, and "rebuild with an identity" is the fix to name.
+    if node.version == UNKNOWN || this.version == UNKNOWN {
+        return Err(BuildMismatch::Unknown {
+            role: role.to_string(),
+            node: node.version.clone(),
+            this: this.version.to_string(),
+        });
+    }
+    if node.dirty || this.dirty {
+        return Err(BuildMismatch::Dirty {
+            role: role.to_string(),
+            node: node.version.clone(),
+            this: this.version.to_string(),
+        });
+    }
+    if node.version != this.version {
+        return Err(BuildMismatch::Different {
+            role: role.to_string(),
+            node: format!("{} ({})", node.version, node.commit),
+            this: format!("{} ({})", this.version, this.commit),
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
