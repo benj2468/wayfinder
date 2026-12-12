@@ -2720,6 +2720,16 @@ pub fn handle_unowned(request: WayfinderRequest) -> WayfinderResponse {
             message: "empty request".into(),
         }),
 
+        // Answered by a board's firmware slot, which a board's own dispatch
+        // reaches before this. Arriving here means the node has none: every
+        // host, which updates through Nix or its package.
+        Some(
+            RequestKind::BeginFirmwareUpdate(_)
+            | RequestKind::WriteFirmwareChunk(_)
+            | RequestKind::FinishFirmwareUpdate(_)
+            | RequestKind::GetFirmwareStatus(_),
+        ) => return firmware_unsupported_response(),
+
         // Unreachable as called: this function only ever sees what both
         // dispatchers declined, which is exactly the transport-owned kinds and
         // `None`. Answered rather than unreachable!() so that a request kind

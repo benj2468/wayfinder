@@ -627,7 +627,9 @@ async fn serve_by_facet(
         RequestFacet::RouterWrite | RequestFacet::Transport => {
             forward_to_router(request, query_tx).await
         }
-        RequestFacet::Device => forward_to_router(request, query_tx).await,
+        // A host has no firmware slot (it updates through Nix or its
+        // package), so there is nothing on the loop to forward to.
+        RequestFacet::Device => Ok(wayfinder_protos::service::firmware_unsupported_response()),
     }
 }
 
