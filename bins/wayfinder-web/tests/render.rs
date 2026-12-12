@@ -1794,8 +1794,8 @@ fn firmware_confirmed_with_nothing_staged_is_quiet() {
     assert!(!html.contains("REVERTED"), "{html}");
 }
 
-/// **An administrator is offered one file input by default**: the `.wffw`
-/// bundle, with the separate manifest-and-image form behind a toggle.
+/// **An administrator is offered one file input**, for the `.wffw` bundle, and
+/// no second way in: the manifest and image are never paired by hand here.
 #[test]
 fn firmware_offers_an_administrator_the_bundle_form() {
     let html = render_with(Some(seeded_snapshot()), || view! { <Firmware /> });
@@ -1807,8 +1807,8 @@ fn firmware_offers_an_administrator_the_bundle_form() {
     );
     assert!(html.contains("Update file (.wffw)"), "{html}");
     assert!(
-        html.contains("Use a separate manifest and image instead"),
-        "{html}"
+        !html.contains("separate manifest"),
+        "no two-file form: {html}"
     );
     assert!(html.contains("Install an update"), "{html}");
     assert!(html.contains("Running firmware"), "{html}");

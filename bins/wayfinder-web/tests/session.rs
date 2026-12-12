@@ -1361,7 +1361,7 @@ fn totp_code_now(secret: &[u8]) -> String {
 async fn a_signed_in_session_may_upload_past_the_default_body_limit() {
     let app = common::login_router().await;
     let cookie = sign_in(&app, MOCK_ADMIN_USER).await;
-    let body = serde_json::json!({ "manifest": [], "image": vec![0u8; 1_200_000] }).to_string();
+    let body = serde_json::json!({ "bundle": vec![0u8; 1_200_000] }).to_string();
     assert!(body.len() > 2 * 1024 * 1024, "past axum's default limit");
 
     let response = app

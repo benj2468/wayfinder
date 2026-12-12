@@ -359,9 +359,7 @@ async fn step_to_the_end(conn: &NodeConnection, push: u64) -> usize {
 
 /// Stage `image` as a push and step it to the end, returning the push's id.
 async fn staged_whole(conn: &NodeConnection, image: &[u8]) -> u64 {
-    let summary = firmware::stage(conn, manifest_for(image), image.to_vec())
-        .await
-        .unwrap();
+    let summary = firmware::stage(conn, bundle_for(image)).await.unwrap();
     step_to_the_end(conn, summary.push_id).await;
     summary.push_id
 }
@@ -382,13 +380,11 @@ async fn interleaved_installs_never_mix_their_chunks() {
             .into_iter()
             .map(|byte| byte ^ 0x5a)
             .collect::<Vec<u8>>();
-        let first = firmware::stage(&conn, manifest_for(&a), a.clone())
-            .await
-            .unwrap();
+        let first = firmware::stage(&conn, bundle_for(&a)).await.unwrap();
 
         let (stepped, second) = tokio::join!(
             firmware::step(&conn, first.push_id),
-            firmware::stage(&conn, manifest_for(&b), b.clone()),
+            firmware::stage(&conn, bundle_for(&b)),
         );
         let second = second.unwrap();
         if let Err(e) = stepped {
@@ -415,10 +411,8 @@ async fn a_stale_push_id_is_refused_and_leaves_the_current_push_alone() {
     let conn = spawn_board(Arc::clone(&board)).await;
     let a = image_of(2 * CHUNK_LEN);
     let b = image_of(2 * CHUNK_LEN + 9);
-    let first = firmware::stage(&conn, manifest_for(&a), a).await.unwrap();
-    let second = firmware::stage(&conn, manifest_for(&b), b.clone())
-        .await
-        .unwrap();
+    let first = firmware::stage(&conn, bundle_for(&a)).await.unwrap();
+    let second = firmware::stage(&conn, bundle_for(&b)).await.unwrap();
     assert_ne!(first.push_id, second.push_id);
 
     let err = firmware::step(&conn, first.push_id).await.unwrap_err();
@@ -450,9 +444,7 @@ async fn a_refused_chunk_names_the_byte_and_keeps_the_connection() {
     }));
     let conn = spawn_board(Arc::clone(&board)).await;
     let image = image_of(6 * CHUNK_LEN);
-    let summary = firmware::stage(&conn, manifest_for(&image), image)
-        .await
-        .unwrap();
+    let summary = firmware::stage(&conn, bundle_for(&image)).await.unwrap();
 
     let err = firmware::step(&conn, summary.push_id).await.unwrap_err();
 
@@ -479,10 +471,8 @@ async fn a_wrong_length_reply_is_out_of_step_and_a_restage_resyncs() {
     }));
     let conn = spawn_board(Arc::clone(&board)).await;
     let image = image_of(5 * CHUNK_LEN);
-    let manifest = manifest_for(&image);
-    let summary = firmware::stage(&conn, manifest.clone(), image.clone())
-        .await
-        .unwrap();
+    let bundle = bundle_for(&image);
+    let summary = firmware::stage(&conn, bundle.clone()).await.unwrap();
 
     let err = firmware::step(&conn, summary.push_id).await.unwrap_err();
 
@@ -496,9 +486,7 @@ async fn a_wrong_length_reply_is_out_of_step_and_a_restage_resyncs() {
     assert!(!text.contains("lost"), "{text}");
     assert!(conn.is_connected());
 
-    let resumed = firmware::stage(&conn, manifest, image.clone())
-        .await
-        .unwrap();
+    let resumed = firmware::stage(&conn, bundle).await.unwrap();
     assert_eq!(resumed.resumed_from as usize, 2 * CHUNK_LEN);
     step_to_the_end(&conn, resumed.push_id).await;
     firmware::finish(&conn, resumed.push_id).await.unwrap();
@@ -584,9 +572,7 @@ async fn a_restage_the_node_refuses_leaves_nothing_pending() {
     let board = Arc::new(Mutex::new(Board::default()));
     let conn = spawn_board(Arc::clone(&board)).await;
     let image = image_of(2 * CHUNK_LEN);
-    let first = firmware::stage(&conn, manifest_for(&image), image.clone())
-        .await
-        .unwrap();
+    let first = firmware::stage(&conn, bundle_for(&image)).await.unwrap();
     // The node refuses this one: signed by a key it does not trust.
     let mut untrusted = FirmwareManifest::from_proto(
         &wayfinder_protos::wayfinder::v1alpha::FirmwareManifest::decode(
@@ -596,22 +582,26 @@ async fn a_restage_the_node_refuses_leaves_nothing_pending() {
     )
     .unwrap();
     untrusted.sign(&Keypair::from_seed(&[1; 32]));
-    firmware::stage(&conn, untrusted.to_proto().encode_to_vec(), image.clone())
-        .await
-        .unwrap_err();
+    firmware::stage(
+        &conn,
+        wayfinder_client::firmware::encode_bundle(&untrusted.to_proto().encode_to_vec(), &image),
+    )
+    .await
+    .unwrap_err();
 
     let err = firmware::step(&conn, first.push_id).await.unwrap_err();
     assert!(format!("{err:#}").contains(NO_PENDING), "{err:#}");
 
     // And a restage the local check refuses does the same.
-    let again = firmware::stage(&conn, manifest_for(&image), image.clone())
-        .await
-        .unwrap();
+    let again = firmware::stage(&conn, bundle_for(&image)).await.unwrap();
     let mut wrong = image.clone();
     wrong[0] ^= 1;
-    firmware::stage(&conn, manifest_for(&image), wrong)
-        .await
-        .unwrap_err();
+    firmware::stage(
+        &conn,
+        wayfinder_client::firmware::encode_bundle(&manifest_for(&image), &wrong),
+    )
+    .await
+    .unwrap_err();
     let err = firmware::step(&conn, again.push_id).await.unwrap_err();
     assert!(format!("{err:#}").contains(NO_PENDING), "{err:#}");
 }
@@ -626,9 +616,7 @@ async fn resuming_a_complete_image_sends_nothing_and_arms() {
     staged_whole(&conn, &image).await;
     let writes = board.lock().unwrap().writes.len();
 
-    let summary = firmware::stage(&conn, manifest_for(&image), image.clone())
-        .await
-        .unwrap();
+    let summary = firmware::stage(&conn, bundle_for(&image)).await.unwrap();
     assert_eq!(summary.resumed_from as usize, image.len());
     let progress = firmware::step(&conn, summary.push_id).await.unwrap();
     assert_eq!(progress.staged, progress.image_len);
@@ -649,7 +637,7 @@ async fn a_node_reporting_more_than_the_image_is_refused() {
     let conn = spawn_board(Arc::clone(&board)).await;
     let image = image_of(CHUNK_LEN);
 
-    let err = firmware::stage(&conn, manifest_for(&image), image)
+    let err = firmware::stage(&conn, bundle_for(&image))
         .await
         .unwrap_err();
 
@@ -686,9 +674,7 @@ async fn a_push_stages_every_chunk_in_order_and_arms_the_image() {
     let conn = spawn_board(Arc::clone(&board)).await;
     let image = image_of(5 * CHUNK_LEN + 123);
 
-    let summary = firmware::stage(&conn, manifest_for(&image), image.clone())
-        .await
-        .unwrap();
+    let summary = firmware::stage(&conn, bundle_for(&image)).await.unwrap();
     assert_eq!(summary.image_len as usize, image.len());
     assert_eq!(summary.resumed_from, 0);
     assert_eq!(summary.version, "v1.1.0");
@@ -719,52 +705,6 @@ async fn a_push_stages_every_chunk_in_order_and_arms_the_image() {
     );
 }
 
-/// **A bundle pushes and arms exactly as the two-file form does**, sharing
-/// everything after the job is built.
-#[tokio::test]
-async fn a_bundle_stages_and_arms_the_image() {
-    let board = Arc::new(Mutex::new(Board::default()));
-    let conn = spawn_board(Arc::clone(&board)).await;
-    let image = image_of(3 * CHUNK_LEN + 17);
-
-    let summary = firmware::stage_bundle(&conn, bundle_for(&image))
-        .await
-        .unwrap();
-    assert_eq!(summary.image_len as usize, image.len());
-    assert_eq!(summary.version, "v1.1.0");
-    step_to_the_end(&conn, summary.push_id).await;
-    firmware::finish(&conn, summary.push_id).await.unwrap();
-
-    let board = board.lock().unwrap();
-    assert!(board.armed);
-    assert_eq!(board.staged, image);
-}
-
-/// **A bundle whose image is not the one its manifest signed sends nothing**,
-/// and nor does a file that is not a bundle.
-#[tokio::test]
-async fn a_mismatched_bundle_is_refused_before_anything_is_sent() {
-    let board = Arc::new(Mutex::new(Board::default()));
-    let conn = spawn_board(Arc::clone(&board)).await;
-    let image = image_of(2 * CHUNK_LEN);
-    let mut tampered = image.clone();
-    tampered[7] ^= 1;
-    let bundle = wayfinder_client::firmware::encode_bundle(&manifest_for(&image), &tampered);
-
-    let err = firmware::stage_bundle(&conn, bundle).await.unwrap_err();
-    assert!(format!("{err:#}").contains("SHA-512"), "{err:#}");
-    let err = firmware::stage_bundle(&conn, vec![1; 40])
-        .await
-        .unwrap_err();
-    assert!(
-        format!("{err:#}").contains("not a firmware bundle"),
-        "{err:#}"
-    );
-
-    assert_eq!(board.lock().unwrap().requests, 0, "nothing was sent");
-    assert!(!conn.is_connected(), "nor was a connection opened");
-}
-
 /// **A single step sends at most the bounded number of chunks**, so the
 /// connection's lock is handed back to the dashboard's poll between steps
 /// rather than held for a whole image.
@@ -774,9 +714,7 @@ async fn one_step_sends_a_bounded_number_of_chunks() {
     let conn = spawn_board(Arc::clone(&board)).await;
     let image = image_of((STEP_CHUNKS * 3) * CHUNK_LEN);
 
-    let summary = firmware::stage(&conn, manifest_for(&image), image.clone())
-        .await
-        .unwrap();
+    let summary = firmware::stage(&conn, bundle_for(&image)).await.unwrap();
     let progress = firmware::step(&conn, summary.push_id).await.unwrap();
 
     assert_eq!(board.lock().unwrap().writes.len(), STEP_CHUNKS);
@@ -800,16 +738,17 @@ async fn a_mismatched_image_is_refused_before_anything_is_sent() {
     let mut wrong = image.clone();
     wrong[100] ^= 1;
 
-    let err = firmware::stage(&conn, manifest_for(&image), wrong)
-        .await
-        .unwrap_err();
+    let err = firmware::stage(
+        &conn,
+        wayfinder_client::firmware::encode_bundle(&manifest_for(&image), &wrong),
+    )
+    .await
+    .unwrap_err();
     assert!(format!("{err:#}").contains("SHA-512"), "{err:#}");
 
-    let err = firmware::stage(&conn, vec![0xff; 9], image.clone())
-        .await
-        .unwrap_err();
+    let err = firmware::stage(&conn, vec![0xff; 9]).await.unwrap_err();
     assert!(
-        format!("{err:#}").contains("not a firmware manifest"),
+        format!("{err:#}").contains("not a firmware bundle"),
         "{err:#}"
     );
 
@@ -829,11 +768,9 @@ async fn a_dropped_push_resumes_from_the_nodes_staged_length() {
     }));
     let conn = spawn_board(Arc::clone(&board)).await;
     let image = image_of(10 * CHUNK_LEN + 7);
-    let manifest = manifest_for(&image);
+    let bundle = bundle_for(&image);
 
-    let first = firmware::stage(&conn, manifest.clone(), image.clone())
-        .await
-        .unwrap();
+    let first = firmware::stage(&conn, bundle.clone()).await.unwrap();
     firmware::step(&conn, first.push_id).await.unwrap_err();
     let err = firmware::step(&conn, first.push_id).await.unwrap_err();
     assert!(
@@ -841,9 +778,7 @@ async fn a_dropped_push_resumes_from_the_nodes_staged_length() {
         "a failed step leaves nothing pending: the browser re-stages: {err:#}"
     );
 
-    let summary = firmware::stage(&conn, manifest, image.clone())
-        .await
-        .unwrap();
+    let summary = firmware::stage(&conn, bundle).await.unwrap();
     assert_eq!(
         summary.resumed_from as usize,
         3 * CHUNK_LEN,
@@ -878,9 +813,12 @@ async fn a_refused_manifest_reports_the_nodes_reason_and_keeps_the_connection() 
     .unwrap();
     manifest.sign(&Keypair::from_seed(&[1; 32]));
 
-    let err = firmware::stage(&conn, manifest.to_proto().encode_to_vec(), image)
-        .await
-        .unwrap_err();
+    let err = firmware::stage(
+        &conn,
+        wayfinder_client::firmware::encode_bundle(&manifest.to_proto().encode_to_vec(), &image),
+    )
+    .await
+    .unwrap_err();
 
     assert!(format!("{err:#}").contains("bad signature"), "{err:#}");
     assert!(conn.is_connected(), "a refusal does not drop the node");
@@ -892,9 +830,7 @@ async fn finishing_an_unfinished_push_is_refused() {
     let board = Arc::new(Mutex::new(Board::default()));
     let conn = spawn_board(Arc::clone(&board)).await;
     let image = image_of(STEP_CHUNKS * 2 * CHUNK_LEN);
-    let summary = firmware::stage(&conn, manifest_for(&image), image)
-        .await
-        .unwrap();
+    let summary = firmware::stage(&conn, bundle_for(&image)).await.unwrap();
     firmware::step(&conn, summary.push_id).await.unwrap();
 
     let err = firmware::finish(&conn, summary.push_id).await.unwrap_err();
@@ -933,8 +869,8 @@ async fn a_host_node_is_unsupported_and_stays_connected() {
 }
 
 /// **A megabyte image gets through the real router.** axum caps a request body
-/// at 2 MiB unless told otherwise, and this one is up to four megabytes of JSON: the
-/// route has to lift the limit, or `server_fn` refuses it as "length limit
+/// at 2 MiB unless told otherwise, and this one is up to four megabytes of JSON:
+/// the route has to lift the limit, or `server_fn` refuses it as "length limit
 /// exceeded" before the function runs. The host answers "unsupported", which
 /// is a refusal *from the node* — proof the body was decoded, the local check
 /// passed and the request reached the Begin.
@@ -947,37 +883,10 @@ async fn a_megabyte_upload_reaches_the_node_through_the_router() {
         common::test_hosts(),
     );
     let image = image_of(1024 * 1024);
-    let body = serde_json::json!({
-        "manifest": manifest_for(&image),
-        "image": image,
-    })
-    .to_string();
-    assert!(body.len() > 2 * 1024 * 1024, "past a 2 MiB default limit");
-
-    let (status, text) = post(app, wayfinder_web::server::FIRMWARE_UPLOAD_PATH, body).await;
-
-    assert_ne!(status, StatusCode::PAYLOAD_TOO_LARGE, "{text}");
-    assert!(
-        text.contains("firmware updates are not served"),
-        "the node's own refusal came back: {status} {text}"
-    );
-}
-
-/// **A megabyte bundle gets through the router at its own endpoint**, past the
-/// same 2 MiB default the two-file upload needed lifted.
-#[tokio::test]
-async fn a_megabyte_bundle_reaches_the_node_through_the_router() {
-    let conn = common::serve_mock_node().await;
-    let app = wayfinder_web::server::build_router(
-        common::test_leptos_options(),
-        common::static_access(conn),
-        common::test_hosts(),
-    );
-    let image = image_of(1024 * 1024);
     let body = serde_json::json!({ "bundle": bundle_for(&image) }).to_string();
     assert!(body.len() > 2 * 1024 * 1024, "past a 2 MiB default limit");
 
-    let (status, text) = post(app, wayfinder_web::server::FIRMWARE_BUNDLE_PATH, body).await;
+    let (status, text) = post(app, wayfinder_web::server::FIRMWARE_UPLOAD_PATH, body).await;
 
     assert_ne!(status, StatusCode::PAYLOAD_TOO_LARGE, "{text}");
     assert!(
@@ -1040,9 +949,7 @@ async fn an_upload_with_no_session_keeps_the_default_limit() {
 /// POST `body` to `path` as the dashboard's own page would, returning the
 /// status and the body text.
 async fn post(app: axum::Router, path: &str, body: String) -> (StatusCode, String) {
-    let content_type = if path == wayfinder_web::server::FIRMWARE_UPLOAD_PATH
-        || path == wayfinder_web::server::FIRMWARE_BUNDLE_PATH
-    {
+    let content_type = if path == wayfinder_web::server::FIRMWARE_UPLOAD_PATH {
         "application/json"
     } else {
         "application/x-www-form-urlencoded"
