@@ -39,8 +39,12 @@ pub const BUNDLE_VERSION: u8 = 1;
 const BUNDLE_HEADER_LEN: usize = 4 + 1 + 4;
 
 /// The longest manifest a bundle may claim. A signed manifest is a few
-/// hundred bytes at most; the bound stops a corrupt header from claiming
-/// gigabytes.
+/// hundred bytes at most.
+///
+/// Not a guard on memory: the claim only picks a split point inside bytes
+/// already read. It gives a corrupt header a clear error instead of a vaguer
+/// "runs past the end", and keeps `BUNDLE_HEADER_LEN + claimed` from
+/// overflowing `usize` on a 32-bit target, where `u32::MAX` would.
 pub const MAX_BUNDLE_MANIFEST_LEN: usize = 4096;
 
 /// Lay out a bundle file from an encoded manifest and the image it signs.
@@ -195,8 +199,9 @@ impl PushJob {
     /// checks [`PushJob::new`] does, so a bundle whose image is not the one
     /// its manifest signed is refused before anything is sent.
     ///
-    /// Takes the bytes by value: the image is the tail of the buffer and is
-    /// kept without a second copy.
+    /// Takes the bytes by value: the manifest is copied out and the buffer's
+    /// own allocation, with the header and manifest drained from its front, is
+    /// kept as the image, so the image is not copied a second time.
     pub fn from_bundle(mut bytes: Vec<u8>) -> anyhow::Result<Self> {
         ensure!(
             bytes.len() >= BUNDLE_HEADER_LEN && bytes[..4] == BUNDLE_MAGIC,
@@ -210,7 +215,7 @@ impl PushJob {
         let claimed = u32::from_le_bytes([bytes[5], bytes[6], bytes[7], bytes[8]]) as usize;
         ensure!(
             claimed <= MAX_BUNDLE_MANIFEST_LEN,
-            "the bundle claims a {claimed}-byte manifest; a manifest is under \
+            "the bundle claims a {claimed}-byte manifest; a manifest is at most \
              {MAX_BUNDLE_MANIFEST_LEN} bytes, so the file is corrupt"
         );
         let manifest_end = BUNDLE_HEADER_LEN + claimed;
@@ -222,8 +227,9 @@ impl PushJob {
             manifest_end < bytes.len(),
             "the bundle holds a manifest but no image"
         );
-        let image = bytes.split_off(manifest_end);
-        Self::new(&bytes[BUNDLE_HEADER_LEN..], image)
+        let manifest = bytes[BUNDLE_HEADER_LEN..manifest_end].to_vec();
+        bytes.drain(..manifest_end);
+        Self::new(&manifest, bytes)
     }
 
     /// The image's length in bytes, as the manifest signs it.
