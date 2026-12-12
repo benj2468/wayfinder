@@ -223,4 +223,32 @@ mod tests {
     fn a_push_job_refuses_a_bad_manifest() {
         assert!(PushJob::new(&[0xff; 7], vec![1]).is_err());
     }
+
+    /// **A job's parts are read through accessors**, so the only way to hold
+    /// one is the checking constructor: nothing can swap in an image the
+    /// manifest was not signed over.
+    #[test]
+    fn a_push_job_exposes_its_parts_read_only() {
+        let image = vec![3u8; 100];
+        let manifest = signed(&image);
+        let job = PushJob::new(&encoded(&manifest), image.clone()).unwrap();
+
+        assert_eq!(job.wire(), &manifest.to_proto());
+        assert_eq!(job.manifest(), &manifest);
+        assert_eq!(job.image(), image.as_slice());
+    }
+
+    /// A job's `Debug` says how long the image is and what the manifest signs,
+    /// not the image: a log line must never carry megabytes of firmware.
+    #[test]
+    fn a_push_job_debug_shows_the_length_and_not_the_bytes() {
+        let image = vec![0xabu8; 5000];
+        let job = PushJob::new(&encoded(&signed(&image)), image).unwrap();
+
+        let shown = format!("{job:?}");
+
+        assert!(shown.contains("image_len: 5000"), "{shown}");
+        assert!(shown.contains("v1.2.3"), "the manifest is shown: {shown}");
+        assert!(shown.len() < 1000, "not the bytes: {} chars", shown.len());
+    }
 }
