@@ -1,46 +1,45 @@
 # 46 — End-to-end delivery reports: a data-plane signal for the router
 
 **Status:** Proposed. Roadmap 2.1 (ml lane). §9 has five decisions for Ben, each
-with a recommendation. No Rust until the doc is accepted. The Rust is the
-routing and security engineers' (roadmap R.2). The ml lane builds the sim and
-model halves (§7); the sim reference ships with this doc
+with a recommendation. No Rust until the doc is accepted. This design is
+**detection only**: the signal, the alarm and the ML feature. Ranking routes
+by the signal is not part of it (§3.6). §9.4 names who builds each file and
+which PRs leave their author's lane. The ml lane builds the sim and model
+halves (§7); the sim reference ships with this doc
 (`sim/src/wayfinder_sim/delivery.py`, `sim/scenarios/delivery_reports.py`).
 
 **Scope:**
 - `libs/batman/src/wire.rs`: two new packet types, `UnicastTracked` (0x0f) and
   `DeliveryReport` (0x10) (§3.1, §3.3).
 - `libs/batman/src/engine.rs`: relay `UnicastTracked` in `handle_unicast`, and
-  route `DeliveryReport` through `handle_credential_control` (§3.7). Phase 2
-  only: a `(dest, neighbour) → u8` factor map read by `select_path` (§3.6).
+  route `DeliveryReport` through `handle_credential_control` (§3.7).
 - `libs/wayfinder`: a new `delivery.rs` holding both ledgers and building both
-  frames (§3.2–§3.4, §3.7), the packet-type gates (§3.7), and one constructor
-  argument, the node's boot epoch (§3.1).
-- `bins/wayfinder-tap`: a boot-counter file bound to the node's identity, read,
-  advanced and written before the router is built (§3.1). The tick driver and
-  `wayfinder-py` take the epoch from their caller. No board takes a counter or
-  a flash region: every board today is a relay with no local egress (§3.1).
-- Every `define_profile!` call, because the two new capacity fields
-  (`MAX_TRACKED_DESTS`, `MAX_REPORTING_SOURCES`) have no default
-  (`libs/interfaces/src/lib.rs`): the boards' `libs/wayfinder-nrf/src/lib.rs`
-  and the `main.rs` of `bins/wayfinder-stm32f411`, `bins/wayfinder-wl55jc` and
-  `bins/wayfinder-esp32`, all set to 0; and the host and test profiles
-  (`libs/wayfinder/src/lib.rs`, `router_ops.rs`, `capacity_tests.rs`,
-  `libs/wayfinder-driver/src/driver.rs`,
-  `libs/wayfinder-embedded-driver/src/lib.rs`). The ESP32's is checked only by
-  `just build-esp32`, which CI does not run (§9.4).
+  frames (§3.2–§3.4, §3.7), the packet-type gates (§3.7), the alarm detectors
+  and metric accessor (§5), the `delivery_reports` config setting, and a
+  one-shot setter for the node's boot epoch (§3.1).
+- `libs/interfaces/src/lib.rs`: two capacity fields in `define_profile!`
+  (`tracked_dests`, `reporting_sources`), **optional and 0 when omitted**, so
+  no board file and no driver shell's profile changes. Only the host profile
+  (`libs/wayfinder/src/lib.rs`) and the tests that need rows set them (§3.2).
 - `libs/wayfinder/src/auth/pairwise.rs`: the data and report tags, both
   `wayfinder_auth::frame_tag` under the existing pairwise key (§3.1, §3.3).
 - `libs/wayfinder-driver-core`: `RequiredProof` for the two types, and the
   oversize check in `plan_dispatch` (§3.7, §4.1).
 - `libs/wayfinder-alarm`: two `AlarmKind`s (§5).
-- `libs/wayfinder-py`: one read-only binding for the ledger (§7).
+- `bins/wayfinder-tap`: a boot-counter file bound to the node's identity, read,
+  advanced and written before the router is started (§3.1). No board takes a
+  counter or a flash region: every board today is a relay with no local
+  egress (§3.1).
+- `libs/wayfinder-tick-driver` and `libs/wayfinder-py`: pass the epoch through
+  from the caller, and one read-only binding for the ledger (§7).
+- The management read (protos, server, client, TUI) for §5's metric.
 - `libs/wayfinder-shark`, `sim/src/wayfinder_sim/forge.py`,
   `sim/src/wayfinder_sim/insider.py`: the two packet types.
 
-**Not touched:** the OGM and its TVLVs (what a node advertises changes only
-through what it selects, §3.6), Trickle, path ageing, the next-hop proof (design 36), link symmetry and
-OgmEcho (designs 30 and 41), the hop-by-hop directed trailer, multicast, and
-the `LinkT`/`FrameIo` surface.
+**Not touched:** `select_path` and every ranking rule (§3.6), the OGM and its
+TVLVs, Trickle, path ageing, the next-hop proof (design 36), link symmetry and
+OgmEcho (designs 30 and 41), the hop-by-hop directed trailer, multicast, the
+`LinkT`/`FrameIo` surface, and every board file.
 
 ## 1. Motivation
 
@@ -79,16 +78,13 @@ Goals:
   cannot forge on an authenticated mesh.
 - That ratio is state in `CentralRouter` (root `CLAUDE.md`, *metrics are
   first-class*), exposed to operators, to the alarm board and to the ML
-  feature set.
-- Phase 2 (§3.6, decision §9.2): the ratio lowers the path's rank in this
-  node's own selection, so the source moves off a first hop whose data does
-  not arrive.
+  feature set (roadmap 2.2's retrain is its consumer).
 
 Non-goals:
+- **Changing a route.** Ranking paths by the ratio is not in this design. It
+  comes back as its own proposal with measurements (§3.6, §9.2).
 - **Locating the attacker.** A source learns that data sent via neighbour N
   to D did not arrive. It does not learn which hop beyond N dropped it.
-- **Routing around a dropper that every first hop leads to.** The source
-  controls only its first hop (§4.4).
 - **Payload confidentiality or per-frame acknowledgement.** Reports are
   aggregate and periodic. No frame is retransmitted.
 - Multicast and broadcast data. They have no single destination to report
@@ -190,12 +186,18 @@ the live one:
   row was evicted, so its last seqno is at or below the floor, and the new
   row never reuses one.
 - **The boot counter is read, advanced and durably written by the shell
-  before it constructs the router**, which takes it as `boot_epoch:
-  Option<u32>`. It is used only after the write has completed: a crash between
+  before it starts the router**, and handed over through
+  `CentralRouter::set_boot_epoch(u32)`. The router starts with no epoch
+  (`None`), and the setter takes effect once: a second call is refused and
+  logged at `error!`, because two epochs in one boot would break the
+  ordering below. A setter rather than a constructor argument, so that no
+  shell that does not track (every board, the async test driver) changes at
+  all. It is used only after the write has completed: a crash between
   the write and its use skips a value, which is harmless, and nothing ever
   reuses one. A shell writes it only when `delivery_reports` is on, so a node
-  that does not track pays nothing. `None` means the node sends no tracked
-  frames of its own; it still relays them, and still counts and reports on
+  that does not track pays nothing. With no epoch the node sends no tracked
+  frames of its own (plain `Unicast`, so a frame sent before the setter runs
+  is simply untracked); it still relays them, and still counts and reports on
   frames addressed to it. The metric of §5 says so, so the operator knows its
   own traffic is unwatched.
 - **The counter is bound to the identity, and fails closed.** Write-then-use
@@ -206,8 +208,8 @@ the live one:
   value)`, and at startup the shell:
   1. finds a record bound to this identity's key: it writes `value + 1`, and
      uses it once the write completes;
-  2. finds a record it cannot read, or one bound to another key: it passes
-     `None` and raises `AlarmKind::DeliveryEpochLost` (§5). It never starts
+  2. finds a record it cannot read, or one bound to another key: it sets no
+     epoch and raises `AlarmKind::DeliveryEpochLost` (§5). It never starts
      again from 0. The record is left as it is for the operator to look at;
      the way back is a new identity, which changes every `K_SD`, so no old
      epoch can be reused under it;
@@ -215,8 +217,7 @@ the live one:
      starts at depends on whether a lost record can be told apart from one
      that never existed:
      - If the node minted its identity in this same boot
-       (`wayfinder-tap`'s generated management seed, or a board's
-       `load_or_init_record` reporting a fresh mint), no earlier epoch can
+       (`wayfinder-tap`'s generated management seed), no earlier epoch can
        exist under this key. It starts at 1.
      - Otherwise (a host whose seed an operator provisioned), the shell cannot
        tell a first boot from a deleted file, and failing closed here would
@@ -253,12 +254,11 @@ the live one:
   - **A board today: nowhere.** Every board in the tree is a radio relay with
     no local egress (`wayfinder-embedded-driver`: "there is no local host
     device"), so it never originates tracked data and is never the
-    destination of any. Its shell passes `boot_epoch: None`, its capacity
-    profile sets `MAX_TRACKED_DESTS` and `MAX_REPORTING_SOURCES` to 0, and it
-    takes no flash region. A relay forwards both packet types with no ledger
-    state (§3.7). On the WL55 that saves the ~700 bytes of statics the rows
-    and factor map would cost (#75).
-  - **Code on a board, not only statics.** `boot_epoch: None` is a runtime
+    destination of any. Its shell never calls `set_boot_epoch`, its capacity
+    profile omits the two new fields and so has 0 rows in both ledgers
+    (§3.2), and it takes no flash region. A relay forwards both packet types
+    with no ledger state (§3.7).
+  - **Code on a board, not only statics.** A missing epoch is a runtime
     value, so on its own it would leave the ledgers, the report builder and
     `verify_data_tag` linked into every board image. So every ledger path is
     behind a branch on the profile's const capacity (`if MAX_TRACKED_DESTS == 0`
@@ -267,27 +267,9 @@ the live one:
     `handle_credential_control`. The implementing PR quotes `.text + .rodata`
     at `--release` before and after for `wayfinder-wl55jc` and
     `wayfinder-stm32f411`; the WL55 has no flash to spare (#75, design 28).
-  - **A board that gains local egress** (the ESP32 under #70 is the likely
-    first) needs a counter primitive, because an A/B `FlashStore` write per
-    boot erases a page every boot. That is a `MonotonicCounter` in
-    `wayfinder-storage`: an append-only log in its own flash region, its first
-    unit holding the identity binding, then one program unit per boot and
-    one page erase per page of units. The unit is per part, not one
-    constant:
-
-    | part | erase page | program unit | boots per page | endurance per page | reset loop every 5 s |
-    |---|---|---|---|---|---|
-    | nRF52840 | 4 KiB | 32-bit word | 1,024 | 10,000 cycles: ~10⁷ boots | ~1.6 years |
-    | STM32WL55 | 2 KiB | 64-bit double-word (ECC, one program per erase) | 256 | 10,000 cycles: ~2.6×10⁶ boots | ~5 months |
-    | STM32F411 | 16 KiB smallest sector | n/a | n/a | no durable store; `build.rs` refuses one | n/a |
-    | ESP32 | 4 KiB sector (SPI NOR) | 32-bit word | 1,024 | per the module's flash part | |
-
-    The region is a second one beside `DURABLE_STORE` in `memory.x` (or a
-    partition in the ESP32's `partitions.csv`), and
-    `libs/wayfinder-memory-layout`'s `build.rs` check (whole erase pages, no
-    overlap with `FLASH` or the identity store, inside the part) learns to
-    check it. That work is not part of this design's build order; it comes
-    with the first board that originates data, under its own issue.
+  - **A board that gains local egress** cannot use this design's counter as
+    it stands: an A/B `FlashStore` write per boot erases a flash page every
+    boot. It needs its own counter design, filed with that board's work.
 
 - **Why a persisted counter and not a random per-boot value.** A random epoch
   needs no flash, but the destination cannot tell a new random epoch from an
@@ -311,7 +293,21 @@ the destination cannot verify it and does not count it, so it reads as lost
 
 `CentralRouter` keeps up to `MAX_TRACKED_DESTS` rows (capacity-profile
 constant: 16 on a host, 0 on every board today, §3.1), one per destination
-it is sending to, least-recently-sent evicted:
+it is sending to, least-recently-sent evicted.
+
+**The container, and a capacity of 0.** Both ledgers are a
+`heapless::Vec<Row, N>` searched linearly by MAC, never a `heapless`
+`IndexMap`/`FnvIndexMap`: `IndexMap::new` asserts `N > 1` and a power of two
+at compile time (heapless 0.9, `index_map.rs`), so a zero-row board profile
+would not build. A `Vec<_, 0>` builds, holds nothing and every lookup misses.
+A linear scan over at most 32 six-byte keys per data frame is cheaper than
+the frame's own BLAKE2s pass. Neither capacity has to be a power of two. The
+two fields reach `CentralRouter` as two more const generics through
+`router_for!`, which already spells out every capacity, so no shell or board
+names them. Their `define_profile!` arm treats them as optional with a
+default of 0 (`tracked_dests`, `reporting_sources`).
+
+One row:
 
 ```
 dest            Mac
@@ -342,7 +338,8 @@ chosen (no route) takes no seqno and is not tracked.
 ### 3.3 The report
 
 The destination keeps up to `MAX_REPORTING_SOURCES` rows (32 on a host, 0 on
-every board today, §3.1), one per source it is receiving from:
+every board today, §3.1), one per source it is receiving from, in the same
+kind of container as the source ledger (§3.2):
 
 ```
 orig               Mac
@@ -484,8 +481,8 @@ report can only turn a verdict into "lost", so *detection* would be no
 slower. The honest-field result below (no alarm on the fields that delivered
 ≥ 90%) is the one that leans on the assumption: a lossy or adversarial return
 path would lower those ratios, and §4.2's report-path insider lowers them on
-purpose. The Phase 2 sweep (§9.2) runs with reports carried over the
-simulated reverse route.
+purpose. Any later ranking proposal's sweep (§3.6) must carry reports over
+the simulated reverse route.
 
 **The simulator's insider only drops.** It does not forward header-only or
 junk frames and does not replay reports, so these numbers say nothing about
@@ -509,96 +506,48 @@ battery.
   #227 and seed 1's two-node loop (#223, #289).
 
 So the signal does what it should on an attack. On an honest field it reports
-the truth, which includes accidental loss. That is useful (§5), but it is the
-reason §3.6 is a separate decision.
+the truth, which includes accidental loss. That is useful (§5), and it is one
+reason ranking by it is not in this design (§3.6).
 
-### 3.6 Phase 2: rank by it, locally
+### 3.6 Not in this design: ranking by the ratio
 
-**Decision: the factor applies in `select_path` only.** `effective_tq` is
-unchanged, and `next_hop_unproven_ok` keeps using it. The OGM re-flood keeps
-taking its TQ from `effective_tq` of the path `select_path` returns
-(`engine.rs`, `outbound_ogm.tq = computed_tq.min(via_tq)`), so **what this
-node advertises follows its factored selection**: when the factor moves it
-off a path, it advertises the undiscounted TQ of the path it now uses.
+Earlier drafts had a Phase 2 that lowered a path's rank by its ratio. It is
+out: nothing measures that it helps, §4.2 shows a way it hurts, and its
+design would be rewritten around the measurements anyway. Ranking by the
+ratio comes back, if at all, as its own proposal. The routing engineer's
+review of this doc gives it its starting requirements, kept here so they are
+not rediscovered:
 
-The alternative was to fold the factor into `effective_tq` itself, which
-would advertise one node's verdict about its own flows to every node
-downstream as a lower TQ to `dest`. That is the wrong scope, for three
-reasons:
-- The verdict is about *this node's* flows. A downstream node sending to
-  `dest` has its own ledger and its own first hops; if its data is also lost,
-  its ledger says so.
-- It would let one node's traffic pattern move a whole subtree's routes, and
-  §4.3's oscillation argument would have to be mesh-wide: verdicts feeding
-  OGMs feeding other nodes' selections feeding their verdicts.
-- Following the selection advertises the TQ of the path the node actually
-  forwards on, which is the honest number, and it is what design 29 (#120)
-  made the re-flood do. A second, unfactored selection just for the re-flood
-  would advertise a path the node does not use, which is what #120 removed.
-
-**Not when two or more first hops are all bad.** The factor is not applied
-for a destination when **at least two distinct first hops each have
-≥ `MIN_JUDGED` verdicts in their current ratio, and every one of them reads
-below the alarm threshold (0.5)**. The paths then rank by `effective_tq`
-alone. Loss through two different first hops is not a first-hop problem: it
-is a dropper past both (§4.4), or a destination that is not counting (§4.4,
-receiver capacity). Demoting every path in turn would only churn the route,
-and a rank of zero everywhere would leave the order to tie-breaking.
-
-The two-hop minimum is what lets the rule coexist with the case Phase 2
-exists for. A source normally has verdicts for one first hop only, the one
-it is sending through. When that hop is the selective forwarder, it is the
-only hop with a verdict; with a rule over "every hop that has a verdict" it
-would be vacuously all-bad and the route would never move. Under the
-two-hop minimum the factor applies, the route moves to another first hop,
-and only if that one also reads bad once it has `MIN_JUDGED` verdicts does
-the rule return the order to `effective_tq`. That costs one detour's worth
-of verdicts when the loss really is past every first hop, and then the
-route settles. A ratio decays toward unknown with the 60 s half-life (§3.4),
-so a hop that stops being used leaves the rule's count once it rises past
-0.5, and the source probes it again about once per half-life (§4.3).
-
-
-`next_hop_unproven_ok` ranks certificate-plane traffic, which is not tracked,
-so a data verdict says nothing about it.
-
-**The factor lives in the engine, keyed by `(dest, neighbour)`, outside
-`NeighborStats`.** The engine gains
-`delivery: FnvIndexMap<(Mac, Mac), u8, MAX_DELIVERY_FACTORS>`
-(`MAX_DELIVERY_FACTORS = 4 × MAX_TRACKED_DESTS`, one per ledger slot), written
-by `CentralRouter` through `BatmanEngine::set_delivery(dest, neighbour,
-factor)` whenever a slot's ratio changes, and removed when it returns to
-unknown or the ledger row is evicted. It is the shape of `proven`: router
-judges, engine holds the value, and the value does not live in a path record.
-So a path that ages out and is relearned, or is evicted from a full four-path
-table (#230), comes back under the same factor. A discounted relay cannot
-reset its verdict by going quiet for one ageing budget. Only the source's own
-ledger eviction clears it, which happens when the source stops sending to that
-destination, and then the route to it no longer matters.
-
-`select_path` ranks by:
-
-```
-effective_tq(now, p) * delivery.get(&(dest, p.neighbor_ident)).unwrap_or(255) / 255
-```
-
-(subject to the two-hop rule above).
-
-It is a read-time overlay like the keep-alive zeroing, so `last_tq` is never
-mutated and the factor heals when the ratio does. Since `select_path` is also
-what forwards transit traffic, a source's verdict about `(D, N)` moves the
-traffic it relays toward D as well as its own. That is intended: the
-verdict is about whether data to D survives N, whoever's data it is. It
-applies only on an authenticated mesh (`require_proof`), for the reason in
-§4.2.
-
-On the captured grid this turns a selective forwarder's 157 into 0 within one
-judged window. The blackhole runs show the detour is found within about 5 s
-of that, so the expected outage is roughly 10–12 s, against today's "until
-the attacker stops". Decay brings the attacker back into contention about
-once every half-life. One detection's worth of loss per 60 s is about 10% of
-the stream at 10 pkt/s, and it is the price of not blacklisting forever on
-one verdict. Phase 2's sweep (§9.2) measures it.
+- **Scope: `select_path` only.** A factor in `effective_tq` would advertise
+  one node's verdict about its own flows to every node downstream, and make
+  any stability argument mesh-wide. In `select_path` the re-flooded TQ
+  follows the selection, which is what design 29 (#120) requires. It applies
+  only on an authenticated mesh (§4.2), and after every selection filter,
+  including any feasibility rule design 47 (#295) adds, so it only reorders
+  paths that are already admissible.
+- **The report-path attractor** (§4.2): one captured relay on the *reverse*
+  path drops reports, demotes the honest forward first hop, and draws the
+  flow onto itself if it is the next-best first hop; there it reads good.
+  Ranking makes that worse than today, where that relay is not on the flow.
+  This is the main thing the proposal has to answer.
+- **Loss on every first hop is not a first-hop problem.** A rule that stops
+  applying the factor when two or more first hops each have `MIN_JUDGED`
+  verdicts and all read bad avoids churning the route past a dropper every
+  hop leads to. It needs *two* hops, or a source with verdicts only for the
+  dropping hop never moves.
+- **Engine shape.** A factor map keyed `(dest, neighbour)` in `BatmanEngine`
+  needs a capacity none of the engine's four const generics gives: a fifth
+  generic, or a derived size, which changes the engine's public type on every
+  board (and meets design 45's series, #304). `set_delivery` must call
+  `refresh_selection(dest)`, or reads and forwarding disagree (#117); the
+  management read must say whether it reports raw or factored TQ; a
+  factor-driven change must not reset Trickle.
+- **What its shadow-mode sweep measures** (factor computed, not applied, on
+  the reroute and mobility sweeps, reports carried over the reverse route):
+  delivery and reroute time with and without the factor, how long a
+  report-path dropper on an asymmetric topology holds a flow it was not
+  carrying, how often the factor moves a route on accidental loss (§3.5: 16
+  of 39 honest fields alarm), and the still-field loop share (#294).
 
 ### 3.7 Who handles which packet type
 
@@ -641,9 +590,8 @@ so neither falls into a catch-all:
 
 ### 4.1 Bounded state, bounded traffic
 
-Both ledgers and the engine's factor map are fixed-capacity with least-recent
-eviction. An evicted source row only delays judgement: its pending seqnos are
-dropped unjudged, and its factors are removed. An evicted receiver row costs
+Both ledgers are fixed-capacity with least-recent eviction. An evicted source
+row only delays judgement: its pending seqnos are dropped unjudged. An evicted receiver row costs
 its source one timeout's worth of "lost" verdicts, the safe direction.
 Receiver rows are created only by verified frames (§3.3).
 
@@ -697,7 +645,7 @@ frame) a data frame can carry:
 **A tracked frame over its egress link's cap takes no verdict.** If the
 frame were sent and refused by the link's `send`, it would read as lost and
 charge the first hop, which never saw it: a false alarm against an honest
-neighbour, and in Phase 2 a route moved for a local MTU problem. So
+neighbour, for a local MTU problem. So
 `plan_dispatch` compares the assembled frame with the egress link's declared
 `FanOut::max_frame_len`, the check `merged_frame_fits` already makes for a
 multicast merge (#233 is the same failure for an OGM). A tracked frame over
@@ -748,53 +696,34 @@ path that carries it is the right response.
   rule that "no report" means lost is still right (judging it unknown would
   let a forward-path dropper go unjudged, and D cannot report on a flow it
   never saw), so this is a limit, stated:
-  - *Phase 1:* M can raise and hold a false `DataNotDelivered` against N for
-    as long as it likes, and the false ratio feeds the ML features (§7.3).
-    §5's alarm text does not name N as the culprit for this reason.
-  - *Phase 2:* the factor demotes N. If M is S's next-best first hop toward
-    D, S's data now goes through M: a relay that carried none of this flow
-    has drawn it onto itself, and since payloads are not encrypted end to
-    end, that is attraction for eavesdropping as well as for dropping. M then
-    forwards data and reports honestly and reads good, so the two-hop rule
-    does not fire. When N's ratio decays toward unknown (60 s half-life), S
-    tries N again and M drops reports again, so M holds the flow for most of
-    each half-life. This needs one captured relay on the reverse path, far
-    less than §4.4's 32 recordings. §9.2 weighs it, and the shadow-mode sweep
-    measures it before Phase 2 is turned on.
+  M can raise and hold a false `DataNotDelivered` against N for as long as
+  it likes, and the false ratio feeds the ML features (§7.3). §5's alarm
+  text does not name N as the culprit for this reason. No route moves, since
+  this design ranks nothing. Were the ratio used to rank, M could draw the
+  flow onto itself; §3.6 records that as the first thing a ranking proposal
+  must answer.
 - **An insider at the destination** controls the destination's own traffic
   anyway. It can claim it received nothing, which costs that source only its
-  route *to that destination*. The factor is per `(dest, neighbour)`, never
+  route *to that destination*. A verdict is per `(dest, first hop)`, never
   per neighbour.
-- **On an open mesh** anyone can forge a frame or a report. A forged "nothing
-  arrived" for an honest first hop would push traffic onto the forger's path.
-  So on an open mesh the ratio feeds metrics, the alarm and the ML features,
-  and never ranking.
+- **On an open mesh** anyone can forge a frame or a report, so a ratio there
+  can be made to say anything. It feeds metrics, the alarm and the ML
+  features only, and an operator reads it as unauthenticated.
 
 ### 4.3 Loops and oscillation
 
-The factor only lowers a path's rank in this node's own `select_path`, so it
-cannot create a path. A route that the factor moves stays one that BATMAN
-already considered viable, the same fail-safe `ml/README.md` gives the learned
-model. What other nodes see changes only as the re-flooded TQ stepping to the
-undiscounted TQ of another path this node really holds (§3.6): never above a
-real path's value, and only when this node's selection changes. To a
-downstream node that is the same event as this node's best path degrading,
-which BATMAN already handles, and it happens no more often than the
-alternation below. Two paths
-alternating under the factor need both ratios to fall, and with the 60 s
-half-life the alternation period is bounded below by that. A loop through the
-destination's neighbours (#286) loses data, which this signal sees as loss on
-the first hop that sends into it. It does not see the loop itself.
+None, by construction: this design changes no route, no TQ and nothing a node
+advertises. A loop (#286) loses data, which the signal sees as loss on the
+first hop that sends into it. It does not see the loop itself.
 
 ### 4.4 Limits
 
-- **A dropper past the first hop that every first hop leads to.** It is
-  detected (ratio and alarm) but not avoided. Avoiding it needs source routing
-  or per-hop reports, which is out of scope.
-- **A grayhole under the threshold** stays under the alarm. Under Phase 2 it
-  is still discounted in proportion. A 10% dropper costs its path 10% of its
-  rank, which may or may not move the route. That is the right answer for an
-  expected-delivery metric.
+- **Detection, not avoidance.** Every dropper this design detects keeps the
+  route it had: the source learns, the operator is alarmed, and the ML
+  features carry it. A dropper past the first hop is also not *located*:
+  doing that needs source routing or per-hop reports, which is out of scope.
+- **A grayhole under the threshold** stays under the alarm. Its ratio still
+  reads its true delivery share, which is what the ML feature wants.
 - **Low-rate flows** judge slowly, in proportion to their rate (§3.4), and
   never wrongly: the timeout is timed from a group's last frame and scales
   with the gap.
@@ -827,20 +756,19 @@ the first hop that sends into it. It does not see the loop itself.
     for as long as the member keeps replaying. Only a frame from the live
     source, which names a newer epoch, takes the row back (§3.3). So the
     32-row residual below is sustained, not time-limited.
-  - **What it buys against Phase 2.** If the victim's flow to the
-    destination starts while all 32 rows are held, the victim's frames are
-    not counted, so its first hop reads lost. The factor moves it to a second
-    first hop, which reads lost too, and the two-hop rule (§3.6) then returns
-    the order to `effective_tq`, which may hand the route back to the
-    insider. **The drop is still detected**: the victim's alarm stands on
-    both first hops, and the destination's counter shows the refused source.
-    It is not avoided.
-  - So, under the design as written, the red-team verdict for S.4 (selective
-    forwarding by a captured relay) is **PARTIAL**: always detected; avoided
-    unless the insider also holds recordings of 32 other flows to the same
-    destination and replays them from before the victim's flow starts. A
-    smaller `MAX_REPORTING_SOURCES` lowers that bar proportionally, which is
-    one reason a host's profile keeps 32.
+  - **What it buys.** If the victim's flow to the destination starts while
+    all 32 rows are held, the victim's frames are not counted, so every first
+    hop it uses reads lost: a false `DataNotDelivered` against honest hops,
+    sustained while the replays go on. The destination's "no free row"
+    counter shows the refused source, which is how an operator tells this
+    from real loss. A selective forwarder on the victim's path is still
+    flagged, since its verdict is "lost" either way.
+  - So the expected red-team verdict for S.4 (selective forwarding by a
+    captured relay) is **PARTIAL**: always detected, never avoided by this
+    design, and the alarm can be made noisy on a destination whose 32 rows a
+    replaying member holds. A smaller `MAX_REPORTING_SOURCES` lowers that bar
+    proportionally, which is one reason a host's profile keeps 32. The
+    verdict is the security engineer's to give (§7.4).
 
 - **No key for the other end.** Both tags need `K_SD`, which the key cache
   holds only while it has room for the other endpoint's certificate
@@ -849,7 +777,7 @@ the first hop that sends into it. It does not see the loop itself.
   safe, but noisily on a node whose cache is smaller than the set of nodes it
   talks to, so the metric counts untaggable frames and reports separately.
 - **No durable counter, or a lost one.** A shell with no store, whose write
-  fails, or whose record is unreadable or bound to another key passes `None`,
+  fails, or whose record is unreadable or bound to another key sets no epoch,
   and that node's own data is untracked (§3.1); the last two also raise
   `DeliveryEpochLost`. A shell that passed a value it had not durably written
   would reuse epochs across reboots, and with them replayable frames and
@@ -863,9 +791,8 @@ the first hop that sends into it. It does not see the loop itself.
   destination holds that destination's row at the old epoch, by the replay
   bound above, and the live source's frames to it are refused as older for as
   long as the member keeps replaying (§3.1). The source raises
-  `DataNotDelivered` on its honest first hops and, under Phase 2, the
-  two-hop rule then returns its order to `effective_tq`. §9.3 records this as
-  a cost of option A on a provisioned host.
+  `DataNotDelivered` on its honest first hops. §9.3 records this as a cost of
+  option A on a provisioned host.
 
 - **Seqno exhaustion**: 2³² frames per boot per source (§3.1). The source
   stops tracking until it reboots, and the metric says so.
@@ -881,10 +808,16 @@ Each is a failing test before its code, per the `tdd` skill:
    47 bytes) are dropped through `handle_rx` with no panic, and
    `libs/batman/fuzz` reaches both types: every relay, every board included,
    parses them from the air.
+1b. **An old node** (the engine with 0x0f and 0x10 unknown, emulated by a
+   test-only switch that sends both to `route_by_dest`, the path an
+   un-upgraded `handle_rx` takes) receiving either type on a relayed hop
+   returns `DeliverLocal`, and `inner_offset` gives 0. The test pins that
+   behaviour, so §9.1 describes what a mixed mesh really does.
 2. With tracking on, `handle_local` emits only `UnicastTracked`, with the
    router's `boot_epoch` and consecutive seqnos per destination. A row
    re-created after eviction starts at `seqno_floor`, above every seqno its
-   predecessor used. With `boot_epoch: None`, it emits plain `Unicast`.
+   predecessor used. With no epoch set, it emits plain `Unicast`. A second
+   `set_boot_epoch` is refused and leaves the first epoch in place.
 2b. A tracked frame whose assembled length exceeds the egress link's
    `FanOut::max_frame_len` is not sent, and its seqno is void: it is never
    judged lost, no ratio moves, and the `oversize` counter rises. One that
@@ -934,17 +867,11 @@ Each is a failing test before its code, per the `tdd` skill:
    `UnicastTracked` (a test-only egress filter): the source's ratio for that
    first hop falls below 0.5 within `timeout` + 2 windows, and the alarm is
    raised.
-8. Phase 2 only: in a diamond, the source's route moves off the dropping
-   first hop and returns once the drop stops and the ratio has recovered.
-   The source's re-flooded OGM TQ toward `dest` is the undiscounted TQ of the
-   path it selected, with and without the factor. **With verdicts on the
-   dropping first hop alone, the route moves** (the two-hop rule does not
-   apply to one hop). When two first hops each have `MIN_JUDGED` verdicts and
-   both read below 0.5, the route is the one `effective_tq` alone picks.
-8b. Phase 2 only: the dropping relay's path ages out (or is evicted from a
-   full table) and is relearned; it comes back under the same factor.
-9. The capacity tests (`capacity_tests.rs`) cover both ledgers and the factor
-   map at capacity, with least-recently-advanced eviction. **Frames with a
+8. In the same line, the source's route and its re-flooded OGM TQ toward
+   `dest` are identical with tracking on and off: the signal moves nothing.
+9. The capacity tests (`capacity_tests.rs`) cover both ledgers at capacity,
+   with least-recently-advanced eviction, and a profile that omits the two
+   fields (0 rows) builds and relays both types. **Frames with a
    spoofed `orig` that fail the data tag never create a receiver row or evict
    a verified one. A row whose `highest` advanced within its report period is
    never evicted. A row fed only by verified replays behind `highest` is
@@ -952,12 +879,11 @@ Each is a failing test before its code, per the `tdd` skill:
    for 120 s is released.**
 10. The host's boot counter (`wayfinder-tap`, over `FileStore`): each start
    with a record bound to this identity uses a value strictly above the last,
-   and only after it is written; a write that fails passes `None`. A record
-   bound to another key, or unreadable, passes `None`, raises
+   and only after it is written; a write that fails sets no epoch. A record
+   bound to another key, or unreadable, sets no epoch, raises
    `DeliveryEpochLost` and leaves the record untouched, and is never restarted
    at 0. No record with a freshly generated identity starts at 1; no record
-   with a provisioned identity starts in `[1, 2³¹)` from the injected RNG. A
-   board's shell passes `None` and its profile has zero rows.
+   with a provisioned identity starts in `[1, 2³¹)` from the injected RNG.
 
 
 `sim/tests/test_delivery.py` already pins the timing rules of 3, 4 and 6
@@ -1002,9 +928,8 @@ same verdicts.
   measures the *data* that flows, end to end. Design 41 fixes most of the
   accidental loss in §3.5 before any data is sent. This design catches what
   design 41 cannot see by construction: loss that is selective, or beyond the
-  first hop. Both lower a path's rank. Design 41 does it in the TQ itself,
-  which every downstream node then sees; this design does it only in what the
-  node selects, and what it advertises follows that selection (§3.6).
+  first hop. Design 41 acts on it, in the TQ itself; this design only
+  reports it (§3.6).
 - **Design 27** (link-layer encryption) hides packet types from an outsider,
   not from an insider, who decrypts per hop. Nothing here changes.
 - **`auth/pairwise.rs`'s reboot replay** needs the same per-boot value as
@@ -1031,16 +956,15 @@ None of this needs a Rust change from the ml lane:
    and replays them later: within the boot, across a source reboot, and
    forward into a destination that holds no row for that source, re-creating
    it after each release (§4.4); and a **report-path dropper** that drops only
-   `DeliveryReport` (§4.2). `selective_forwarding.py` gains a Phase 2 arm,
-   run on an asymmetric topology where the reverse route crosses the
-   report-path dropper, which measures how long that dropper holds a flow it
-   was not carrying. The security engineer then adds three red-team cases on
-   those primitives, **header-only/junk forwarding**, **frame and report
-   replay** and **report-path dropper**, and re-judges the
-   selective-forwarding case (roadmap S.4). Under the design as written the
-   expected verdict is PARTIAL, with two stated gaps: §4.4's sustained
-   residual (rows held by replay at the destination) and §4.2's report-path
-   attractor under Phase 2.
+   `DeliveryReport` (§4.2), run on an asymmetric topology where the reverse
+   route crosses it, which measures how often it raises a false alarm against
+   an honest forward hop. The security engineer then adds three red-team
+   cases on those primitives, **header-only/junk forwarding**, **frame and
+   report replay** and **report-path dropper**, and re-judges the
+   selective-forwarding case (roadmap S.4). For a design that detects and
+   does not avoid, the expected verdict is PARTIAL: the forwarder is always
+   flagged and keeps its route, and the alarm can be made noisy by §4.4's
+   replay-held rows and §4.2's report-path dropper.
 
 
 ## 8. Alternatives considered
@@ -1062,9 +986,9 @@ None of this needs a Rust change from the ml lane:
 - **E. Carry counts in the destination's OGM.** OGMs are flooded, so every
   node would pay for every pair's counts, and OGMs are signed by the
   originator but cannot be paced by data. Rejected for cost.
-- **F. Per-neighbour factor instead of per `(dest, neighbour)`.** Simpler
+- **F. Per-neighbour ratio instead of per `(dest, first hop)`.** Simpler
   state, but one dishonest destination (§4.2) or one lossy far branch would
-  then penalise a neighbour for every route through it. Rejected.
+  then mark a neighbour bad for every route through it. Rejected.
 - **G. Count frames by header alone, without a data tag.** 8 + 8 bytes
   cheaper. Rejected: the destination would vouch for whatever a relay sends
   under a real `(orig, seqno)`, so a selective forwarder strips the payload and
@@ -1098,76 +1022,65 @@ None of this needs a Rust change from the ml lane:
   burns epochs, so the guarantee would rest on a time source the design does
   not control. The limit is stated instead (§3.1, §4.4, §9.3). If the host
   shells later gain a trustworthy boot-time clock, this is the cheap fix.
+- **L. Rank paths by the ratio in this design (the earlier Phase 2).**
+  Rejected for now and recorded in §3.6: no measurement shows it helps, and
+  one captured relay on the reverse path can use it to draw a flow onto
+  itself.
 
 ## 9. Decisions for Ben
 
-1. **Wire compatibility.** Two new packet types. A node that predates them
-   drops `UnicastTracked` instead of relaying it, so a mixed mesh with
-   tracking on loses data across old relays. **Recommendation:** no
-   `BATMAN_VERSION` bump, upgrade in lockstep, and keep the setting off by
-   default, as design 36 §9.1 recommends for its own change. Every node
-   builds from this tree, but boards are reflashed by hand and so are the last
-   to upgrade, and a board that predates 0x0f is a black hole for tracked
-   data. So before turning tracking on, the operator checks every board's
-   build over the management API. The alternative is a version bump, which drops
-   *all* frames between mixed nodes. The per-data-frame cost is 22 bytes
-   (12.4% of a 178-byte rylr998 fragment, and 22 bytes off every medium's payload
-   ceiling, §4.1) and about 30% airtime on LoRa with reports (§4.1).
-2. **Phase 2 (ranking) in or out.** **Recommendation:** accept the design with
-   Phase 2, scoped to `select_path` (§3.6), but build it only after Phase 1
-   has run in the sim's reroute and mobility sweeps with the factor computed
-   and *not applied*. The PR that turns it on quotes those sweeps' delivery
-   and reroute numbers with and without it. The §3.5 honest-field numbers say
-   it will also act on accidental loss, and that interacts with design 41.
-   **What it claims, after the replay review:** a selective forwarder on the
-   first hop is always *detected*, and is *avoided* except in two cases, so
-   S.4 would be PARTIAL, not HELD:
-   - **Rows held by replay** (§4.4): the insider also holds recordings of 32
-     other flows to the same destination and replays them from before the
-     victim's flow starts. A recording re-creates its row after each
-     release, so this is sustained for as long as the attacker keeps
-     replaying, not time-limited. The outcome is today's (the route stays on
-     the insider), with an alarm that today does not exist.
-   - **A report-path attractor** (§4.2): one captured relay on the *reverse*
-     path, not the forward one, drops reports, demotes the honest first hop,
-     and draws the flow onto itself if it is the next-best first hop; it
-     reads good there, so nothing demotes it, and it holds the flow for most
-     of each 60 s half-life. This needs only one captured relay, and it is
-     worse than today: today that relay is not on the flow at all.
-
-   The shadow-mode sweep therefore runs the report-path dropper on an
-   asymmetric topology (§7.4) and reports how long the attractor holds the
-   flow, beside the delivery and reroute numbers. **The recommendation is
-   narrowed, not dropped:** accept Phase 1 outright (detection, and an alarm
-   worded so it blames no one, §5); accept Phase 2's design, but turn it on
-   only if that sweep shows the attractor's hold, weighed against the
-   selective forwarder it removes, is a net gain on the fields where both
-   are possible. If it is not, Phase 2 stays off and the ratio stays a
-   Phase 1 signal and an ML feature.
-3. **A persisted boot counter, now or with Phase 2.** It is what lets a
-   destination order a source's epochs and refuse a replay from an earlier
-   boot (§3.1). Since no board originates data (§3.1), it costs, today: a
+1. **Wire compatibility.** Two new packet types, 0x0f and 0x10. **What a node
+   built before them does** (test 1b pins it): `BatmanPacketType::from_u8`
+   returns `None`, so `handle_rx` routes the frame by its *link* destination
+   (`route_by_dest`). On a relayed hop that address is the old relay itself,
+   so it returns `DeliverLocal`, and `inner_offset`'s catch-all gives offset
+   0. An old **host** relay therefore writes the whole frame, header and all,
+   into its own TAP as an Ethernet frame; byte 0 is 0x0f, which has the group
+   bit set, so the host sees junk multicast. An old **board** relay has no
+   local egress and drops it. Either way the tracked data and the reports
+   are lost across that relay, and an old host also receives junk frames.
+   **Recommendation:** no `BATMAN_VERSION` bump, upgrade in lockstep, and keep
+   the setting off by default, as design 36 §9.1 recommends for its own
+   change. Boards are reflashed by hand and so are the last to upgrade, so
+   before turning tracking on, the operator checks every node's build over
+   the management API. A version bump is the alternative and drops *all*
+   frames between mixed nodes, which is worse during an upgrade than losing
+   tracked data across one old relay. The per-data-frame cost is 22 bytes
+   (12.4% of a 178-byte rylr998 fragment, and 22 bytes off every medium's
+   payload ceiling, §4.1) and about 30% airtime on LoRa with reports (§4.1).
+2. **Scope: detection only.** **Recommendation:** accept the signal, the
+   alarm, the metric and the ML feature (Phase 1 of earlier drafts). Ranking
+   by the ratio is not accepted by this doc; it comes back as its own
+   proposal, with shadow-mode numbers, and §3.6 lists what that proposal must
+   measure and answer. Detection on its own is worth having: today nothing in
+   the router sees a selective forwarder (§1), and it is the data-plane
+   feature roadmap 2.2's retrain asks for.
+3. **A persisted boot counter, or a random per-boot epoch.** The counter is
+   what lets a destination order a source's epochs and refuse a replay from
+   an earlier boot (§3.1). Since no board originates data (§3.1), it costs: a
    36-byte file per host (`wayfinder-tap`, the identity's public key and a
-   `u32`), one constructor argument through the four shells that build a
-   router (`wayfinder-tap`, `wayfinder-tick-driver`, `wayfinder-py`, and
-   `wayfinder-embedded-driver`, which passes `None`), and one alarm kind. No
-   flash region, no `wayfinder-storage` primitive and no board change, until
-   a board gains local egress.
-   - **A. The counter now (recommended).** Phase 1's ratio is then honest
-     against replay as well as against dropping: a recording from an earlier
-     boot cannot take a destination's row while the source is live.
-   - **B. Phase 1 on a random per-boot epoch, the counter with Phase 2.**
-     Nothing persisted. The destination cannot order random epochs, so it
-     needs §8.I's "adopt a different epoch after a quiet spell" rule, and any
-     member holding a recording of an earlier boot can take the row after a
-     pause. The victim's frames then go uncounted and its honest first hops
-     raise `DataNotDelivered`: a false alarm that the attacker can sustain.
-     That cannot move a BATMAN route in Phase 1, but the ratio is an input of
-     the learned next-hop model (§7.3), so once that model ranks, a false
-     "lost" is routing input. It also means building and testing two
-     receiver epoch rules, one of them thrown away.
-   A wins: with no board involved, all B saves is a small host file and a
-   constructor argument, and it pays for that with a forgeable alarm.
+   `u32`), the `set_boot_epoch` call in the shells that track
+   (`wayfinder-tap`, and the tick driver and `wayfinder-py` passing the
+   caller's value through), and one alarm kind. No flash region, no
+   `wayfinder-storage` primitive and no board change.
+   - **A. The counter (recommended).** A recording from an earlier boot
+     cannot take a destination's row while the source is live.
+   - **B. A random per-boot epoch, no counter.** Nothing persisted. The
+     destination cannot order random epochs, so it needs §8.I's "adopt a
+     different epoch after a quiet spell" rule, and any member holding a
+     recording of an earlier boot can take the row after a pause. The
+     victim's frames then go uncounted, and its honest first hops raise
+     `DataNotDelivered`.
+
+   **The case for A, with ranking out, is two things, both in this design's
+   own scope.** First, the alarm: under B any member holding a recording can
+   raise a false, sustained `DataNotDelivered` against honest neighbours
+   after every reboot of every node, and an alarm that can be forged that
+   cheaply is one operators learn to ignore, which costs the real detection
+   §3.5 measures. Second, the ML input: the ratio is a feature of roadmap
+   2.2's learned next-hop model (§7.3), so once that model ranks, a forgeable
+   "lost" is routing input there. B also means adding the counter later and
+   replacing the receiver's epoch rule then. A wins.
 
    **A's own cost, on a provisioned host.** A host whose identity was
    provisioned by an operator, and whose counter file is then lost while the
@@ -1180,85 +1093,113 @@ None of this needs a Rust change from the ml lane:
    but only after a lost file on such a host, not after every reboot. The
    operator's way out is a new identity. A wall-clock start would close most
    of it and is rejected (§8.K: a host is not reliably time-synced at boot).
-   A still wins: B has this exposure on every boot of every node.
 
-4. **Lane split.** **Recommendation:** `wire.rs` and the engine are the
-   routing engineer's (R.2). The data tag, the report tag and their checks
-   are the security engineer's. `delivery.rs`, the gates, the alarm, the
-   metric, the `plan_dispatch` size check and the host's counter file are the
-   routing engineer's. The firmware lane's part is the board profiles and the
-   board-image check: the two new `define_profile!` fields have no default, so
-   the routing PR that adds them edits every call (Scope) in the same PR, or
-   every board stops building. The board files in it (`libs/wayfinder-nrf`,
-   and the stm32f411, wl55jc and esp32 `main.rs`) are firmware's, so the
-   firmware engineer peer-reviews them, runs `just build-esp32` and
-   `just clippy-esp32` (CI does not), and checks the `.text + .rodata`
-   before/after the PR quotes for the WL55 and the STM32F411 (§3.1). Order:
-   the sim reference (ml, this PR) → wire + ledgers + gates + metric +
-   `boot_epoch` + every profile at zero (routing, with firmware's review of
-   the board profiles) → tags (security) →
-   binding, features and attack primitives (ml) → red-team cases (security)
-   → Phase 2 (routing).
+4. **Who builds what, and which PRs leave their author's lane.** The lanes
+   are the ones `scripts/agents/` gives. `libs/batman`, `libs/interfaces` and
+   `libs/wayfinder` outside `auth/` are routing's; `libs/wayfinder/src/auth/`
+   is security's; `libs/wayfinder-embedded-driver`, `libs/wayfinder-nrf` and
+   the board binaries are firmware's; `sim/` and `ml/` are ml's. **No agent
+   lane holds** `wayfinder-driver-core`, the driver shells
+   (`wayfinder-driver`, `wayfinder-tick-driver`), `bins/wayfinder-tap`,
+   `libs/wayfinder-alarm`, the management API (protos, server, client, TUI),
+   `libs/wayfinder-py` or `libs/wayfinder-shark`. A PR carrying any of those
+   leaves its author's lane and waits for Ben, and a protos change waits for
+   Ben whoever writes it. The design is cut so the in-lane part lands first
+   and inert:
+
+   | PR | files | builder | lane |
+   |---|---|---|---|
+   | **A.** wire, ledgers, gates | `libs/batman` (wire types, `handle_unicast` and `handle_rx` arms, fuzz), `libs/interfaces` (the two optional profile fields, default 0), `libs/wayfinder` (`delivery.rs`, `link_may_tx`, rx gate, `inner_offset`, `set_boot_epoch`, the host profile's rows, the metric accessor), tests 1, 1b, 2, 3, 4, 6, 9 | routing | in lane |
+   | **T.** tags | `libs/wayfinder/src/auth/pairwise.rs`, tests 5, 5b, 5c | security | in lane |
+   | **B.** turning it on | `libs/wayfinder-driver-core` (`RequiredProof::Tag`, the `plan_dispatch` size check), `libs/wayfinder-alarm` (two kinds), and in `libs/wayfinder` the `delivery_reports` setting and the alarm detectors; tests 2b, 7, 8 | routing | **leaves lane** (driver-core, alarm): waits for Ben |
+   | **C.** host counter | `bins/wayfinder-tap` (the counter file over `FileStore`, `set_boot_epoch`), test 10 | routing | **leaves lane**: waits for Ben |
+   | **D.** management read | protos, `wayfinder-server`, `wayfinder-client`, the TUI (the `add-metric` path) | filed by routing; builder Ben's call | **out of every lane**, and protos: waits for Ben |
+   | **E.** sim plumbing | `wayfinder-tick-driver` (pass the epoch), `wayfinder-py` (`delivery_ratios()`), `wayfinder-shark` (dissect both types) | ml | **leaves lane**: waits for Ben |
+   | **F.** features, primitives | `sim/`, `ml/` (§7.3, §7.4) | ml | in lane |
+   | **G.** red-team cases | `sim/scenarios/red_team.py` (§7.4) | security | in lane |
+
+   **Order and what can land alone.** A and T are independent of each other
+   and can land in either order. **A lands without B–E** and is inert: it
+   adds no setting, so nothing outside its tests can call `set_boot_epoch`
+   or emit 0x0f, and an A-built relay already forwards both types, which
+   shortens the lockstep upgrade of §9.1. **B cannot land before A and T**:
+   it is the PR that makes tracking reachable, and on an authenticated mesh
+   without T every tracked frame would read as lost. Test 7 runs through the
+   tick driver's `plan_dispatch`, so it needs B's `RequiredProof::Tag` and
+   sits there. C, D and E each need only A (E passes the sim's own epoch
+   through the tick driver and does not use C's file). F needs E; G needs
+   F.
+
+   **Firmware's part.** No board file and no `wayfinder-embedded-driver`
+   file changes: the profile fields are optional, and a board never calls
+   `set_boot_epoch`. What A does change on a board is its linked code: the
+   relay arms, plus whatever the const-capacity branches fail to fold away
+   (§3.1). So A quotes `.text + .rodata` at `--release` before and after for
+   `wayfinder-wl55jc` and `wayfinder-stm32f411`, and asks the firmware
+   engineer for a peer review that checks those numbers and runs `just
+   build-esp32`, which CI does not.
+
+   **Recommendation:** this split, with routing building A–C and ml building
+   E, each out-of-lane PR small and named as such. For D the routing role
+   file says to write the router half (the accessor, in A) and file the
+   rest, so routing files D as an issue and Ben picks its builder. The
+   alternative, leaving B and C unbuilt until a lane owns those crates,
+   leaves the design inert indefinitely, since nothing can turn tracking on
+   without B.
 5. **Constants.** `REPORT_EVERY_FRAMES` 16; report period
    `clamp(4 × gap, 2 s, 120 s)`; `timeout = 2 × period + 1 s`; groups of 8,
    timed from their last send; ring 64; `MIN_JUDGED` 8; `RATIO_HALF_LIFE_MS`
-   60,000; alarm below 0.5 with 16 judged, clear above 0.7; the two-hop rule
-   at two first hops; receiver rows released after 120 s without an advance;
-   data tag 8 bytes, report tag 16; rows 16 and 32 on a host, 0 on a board.
-   **Recommendation:** accept them. They are configuration, not wire (except
-   the two tag lengths), the sim reference pins the timing ones, and the
-   Phase 1 sim run (point 2) is where they get tuned.
+   60,000; alarm below 0.5 with 16 judged, clear above 0.7; receiver rows
+   released after 120 s without an advance; data tag 8 bytes, report tag 16;
+   rows 16 and 32 on a host, 0 on a board. **Recommendation:** accept them.
+   They are configuration, not wire (except the two tag lengths), the sim
+   reference pins the timing ones, and the Phase 1 sim runs (§7) are where
+   they get tuned.
 
 ## 10. Key file map
 
-- `libs/batman/src/wire.rs`: `BatmanPacketType` (add 0x0f, 0x10), new
+Each entry names its PR from §9.4.
+
+- `libs/batman/src/wire.rs` (A): `BatmanPacketType` (add 0x0f, 0x10), new
   `BatmanUnicastTrackedPacket`, `BatmanDeliveryReportPacket` (the latter
   implementing `CredentialControlHeader`).
-- `libs/batman/src/engine.rs`: `handle_unicast` matches the tracked type;
-  `handle_rx` sends 0x10 to `handle_credential_control`. Phase 2:
-  `select_path`, the `delivery` factor map, `set_delivery`.
-  `effective_tq`, the OGM re-flood and `next_hop_unproven_ok` are not changed.
-- `libs/wayfinder/src/lib.rs`: `handle_local` builds the tracked header and
-  feeds the source ledger; the local-delivery path feeds the receiver ledger;
-  `poll` emits due reports and judges timeouts. `link_may_tx`, the rx data
-  gate and `inner_offset` gain explicit arms (§3.7). The constructor takes
-  `boot_epoch`.
-- `libs/wayfinder/src/delivery.rs`: both ledgers and both frame builders.
-- `libs/wayfinder/src/auth/pairwise.rs`: `tag_data`/`verify_data` and
-  `tag_report`/`verify_report` over `frame_tag` and `NeighborKeys::pairwise_key`.
-- `libs/wayfinder-driver-core/src/lib.rs`: `RequiredProof::Tag` for both
+- `libs/batman/src/engine.rs` (A): `handle_unicast` matches the tracked type;
+  `handle_rx` sends 0x10 to `handle_credential_control`. `select_path`,
+  `effective_tq`, the OGM re-flood and `next_hop_unproven_ok` are not
+  changed.
+- `libs/interfaces/src/lib.rs` (A): `define_profile!` gains `tracked_dests`
+  and `reporting_sources`, optional, 0 when omitted.
+- `libs/wayfinder/src/lib.rs` (A): `router_for!` passes the two capacities;
+  `handle_local` builds the tracked header and feeds the source ledger; the
+  local-delivery path feeds the receiver ledger; `poll` emits due reports and
+  judges timeouts. `link_may_tx`, the rx data gate and `inner_offset` gain
+  explicit arms (§3.7). `set_boot_epoch`. The host profile sets 16 and 32
+  rows. The ledger paths sit behind the const capacities, so a zero-row
+  profile links none of them (§3.1).
+- `libs/wayfinder/src/delivery.rs` (A): both ledgers and both frame builders.
+- `libs/wayfinder/src/auth/pairwise.rs` (T): `tag_data`/`verify_data` and
+  `tag_report`/`verify_report` over `frame_tag` and
+  `NeighborKeys::pairwise_key`.
+- `libs/wayfinder-driver-core/src/lib.rs` (B): `RequiredProof::Tag` for both
   types; `plan_dispatch` refuses a tracked frame over the egress link's
   `max_frame_len` and voids its seqno (§4.1).
-- `libs/wayfinder-alarm`: `AlarmKind::DataNotDelivered` and
-  `AlarmKind::DeliveryEpochLost`.
-- `bins/wayfinder-tap`: the boot-counter file (identity public key + `u32`)
-  over `wayfinder-storage`'s `FileStore`, read, bound-checked, advanced and
-  written before the router is built (§3.1).
-- The other shells that construct a router: `wayfinder-tick-driver` and
-  `wayfinder-py` take `boot_epoch` from their caller;
-  `wayfinder-embedded-driver` passes `None`.
-- Every `define_profile!` call gains the two fields: at 0 in
-  `libs/wayfinder-nrf/src/lib.rs`, `bins/wayfinder-stm32f411/src/main.rs`,
-  `bins/wayfinder-wl55jc/src/main.rs` and `bins/wayfinder-esp32/src/main.rs`
-  (firmware's files, §9.4); at host or test values in
-  `libs/wayfinder/src/lib.rs`, `router_ops.rs`, `capacity_tests.rs`,
-  `libs/wayfinder-driver/src/driver.rs` and
-  `libs/wayfinder-embedded-driver/src/lib.rs`. The ledger paths in
-  `delivery.rs` and `lib.rs` sit behind the const capacities, so a zero-row
-  board links none of them (§3.1).
-- **Not in this design's build order**, for the first board that gains local
-  egress: `wayfinder-storage`'s `MonotonicCounter` (§3.1's per-part table),
-  its region in that board's `memory.x` or `partitions.csv`, and
-  `libs/wayfinder-memory-layout`'s `build.rs` check learning a second region.
-
-- `libs/wayfinder-py`: `delivery_ratios()`.
-- `sim/src/wayfinder_sim/forge.py`: `PACKET_UNICAST_TRACKED`,
-  `PACKET_DELIVERY_REPORT`. `sim/src/wayfinder_sim/insider.py` classifies
+- `libs/wayfinder-alarm` (B): `AlarmKind::DataNotDelivered` and
+  `AlarmKind::DeliveryEpochLost`; `libs/wayfinder`'s config gains
+  `delivery_reports` (B).
+- `bins/wayfinder-tap` (C): the boot-counter file (identity public key +
+  `u32`) over `wayfinder-storage`'s `FileStore`, read, bound-checked,
+  advanced and written before the router is started (§3.1).
+- Protos, `wayfinder-server`, `wayfinder-client`, `bins/wayfinder-tui` (D):
+  §5's management read.
+- `libs/wayfinder-tick-driver` and `libs/wayfinder-py` (E): pass the epoch
+  through; `delivery_ratios()`. `libs/wayfinder-shark` (E): dissect both
+  types.
+- `sim/src/wayfinder_sim/forge.py` (F): `PACKET_UNICAST_TRACKED`,
+  `PACKET_DELIVERY_REPORT`. `sim/src/wayfinder_sim/insider.py` (F) classifies
   only `PACKET_BCAST`, `PACKET_UNICAST` and `PACKET_MCAST` as data
   (`DATA_PACKET_TYPES`), so 0x0f must be added there or every insider
-  scenario silently stops dropping tracked data; plus the two primitives of
+  scenario silently stops dropping tracked data; plus the primitives of
   §7.4.
 - `sim/src/wayfinder_sim/delivery.py`, `sim/scenarios/delivery_reports.py`
-  (shipped): the reference ledger and §3.5's numbers.
-  `sim/scenarios/selective_forwarding.py`: the Phase 2 arm.
-- `libs/wayfinder-shark`: dissect both types.
+  (shipped with this doc): the reference ledger and §3.5's numbers.
+- No board file and no `wayfinder-embedded-driver` file (§9.4).
