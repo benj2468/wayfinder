@@ -939,6 +939,54 @@ body {
   opacity: 0.7;
 }
 
+/* -------------------------------------------------------------- firmware -- */
+
+/* A transfer's progress: a bar and its percentage on one line, beside the same
+ * `.wf-bar-text` figure the quality bars use. A native <progress> rather than
+ * a div pair, so it carries its own role and value for assistive technology;
+ * the fill is the accent, not a good/fair/poor band, because how far along a
+ * transfer is says nothing about whether it is going well. */
+.wf-firmware-progress {
+  display: flex;
+  align-items: center;
+  gap: var(--wf-space-2);
+  margin-top: var(--wf-space-3);
+}
+
+.wf-progress {
+  flex: 1;
+  min-width: 0;
+  height: 8px;
+  border: none;
+  border-radius: 4px;
+  background: var(--wf-surface-raised);
+  accent-color: var(--wf-accent);
+  appearance: none;
+  overflow: hidden;
+}
+
+.wf-progress::-webkit-progress-bar {
+  background: var(--wf-surface-raised);
+}
+
+.wf-progress::-webkit-progress-value {
+  border-radius: 4px;
+  background: var(--wf-accent);
+}
+
+.wf-progress::-moz-progress-bar {
+  border-radius: 4px;
+  background: var(--wf-accent);
+}
+
+/* A state that needs acting on — an image on probation, an update that was
+ * reverted or refused — in the warning ink rather than the accent, which the
+ * tabs use for "you are here". */
+.wf-firmware-attention {
+  color: var(--wf-warn);
+  font-weight: 600;
+}
+
 /* --------------------------------------------------------- status colours -- */
 
 .wf-status-on {
@@ -2144,14 +2192,14 @@ body {
 /* ------------------------------------------------- narrow: chrome -- */
 
 /* The page's furniture gives out before its contents do, so it has a
- * breakpoint of its own. 720px is where the tab bar stops fitting — seven
- * router tabs need about 630px of row — and where the header stops fitting once
+ * breakpoint of its own. 760px is where the tab bar stops fitting — eight
+ * router tabs need about 720px of row (estimated, not measured) — and where the header stops fitting once
  * it carries the scope switch and a signed-in name. The tables hold on much
  * longer, and collapse in the second block below.
  *
  * Two problems, in the order a reader meets them: a header that overflowed the
  * page, and a tab bar that hid half its tabs. */
-@media (width <= 720px) {
+@media (width <= 760px) {
   /* --- the header ------------------------------------------------------ */
 
   /* The header was a single nowrap row of five things — mark, scope switch,

@@ -553,23 +553,26 @@ look at if a duty-cycle-limited radio segment gets crowded.
 - **bins/wayfinder-tui** — `ratatui` dashboard (routing, link quality, OGM
   schedule, throughput/metrics, security tabs).
 - **bins/wayfinder-web** → the same seven views in a browser, for reaching a
-  node without a terminal and for supporting non-technical users, plus five the
-  TUI has no equivalent for. Leptos in SSR mode: one crate built twice, into an
+  node without a terminal and for supporting non-technical users, plus six the
+  TUI has no equivalent for (five provider tabs and Firmware, which installs a
+  signed update). Leptos in SSR mode: one crate built twice, into an
   axum server that holds the node connection and a wasm bundle that hydrates its
   markup. The browser never speaks the management protocol —
   `wayfinder-client` is tokio/rustls and does not build for wasm — so every node
-  interaction is a `#[server]` function. The twelve tabs sit in **two scopes**:
-  a generally-available *Router* scope (the TUI's seven) and an
+  interaction is a `#[server]` function. The thirteen tabs sit in **two scopes**:
+  a generally-available *Router* scope (the TUI's seven, plus Firmware) and an
   administrators-only *Provider* scope for what the node governs as the mesh's
   certificate authority. A node's two jobs, kept apart.
 - **bins/wayfinder-ctl** (`wayfinderctl`) — CLI mgmt client + offline `cert`
   tooling. Subcommands are grouped by subject, and the groups mirror the two
-  scopes `wayfinder-web` splits on: the node you name (`link`, `auth`, and the
-  bare reads), versus `provider` (alias `ca`) — members, revocation, the
+  scopes `wayfinder-web` splits on: the node you name (`link`, `auth`,
+  `firmware`, and the bare reads), versus `provider` (alias `ca`) — members, revocation, the
   enrollment queue, accounts and VPN peers — which is pointed at the CA and so
   needs its own `--connect`. `csr` carries an out-of-band enrollment; `cert` is
   the only offline half that touches authority state, and it operates on the
-  mesh root seed, never on a provider's `ca-state.json`. `user`, `vpn` and
+  mesh root seed, never on a provider's `ca-state.json`. `firmware sign` is
+  the other offline command: it signs an image's manifest with the firmware
+  signing key (design 31 §3.5), a different seed from the mesh root. `user`, `vpn` and
   `enroll` survive as hidden top-level aliases and `security` as a visible one,
   all folded into their grouped form by `Command::canonical`.
 - **bins/rylr998-cli** — a small host CLI for driving a RYLR998/498 module over

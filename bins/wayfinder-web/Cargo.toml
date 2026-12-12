@@ -55,6 +55,10 @@ leptos_axum = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 tower-http = { workspace = true, optional = true }
+# `server.rs` raises the request-body limit on the one route that takes a
+# firmware image, by wrapping the rest of the stack in axum's
+# `DefaultBodyLimit` layer for that path alone.
+tower = { version = "0.5", features = ["util"], optional = true }
 clap = { workspace = true, features = ["env"], optional = true }
 anyhow = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
@@ -74,7 +78,9 @@ console_error_panic_hook = { version = "0.1", optional = true }
 wasm-bindgen = { version = "=0.2.126", optional = true }
 # The browser's wall clock, for judging whether a stored registration handle is
 # already dead before letting it shadow a fresh invitation. `web-sys` does not
-# expose `Date`; this is the crate that does.
+# expose `Date`; this is the crate that does. Also `Uint8Array`, which turns a
+# `FileReader`'s `ArrayBuffer` into the bytes of a firmware image
+# (`src/filepicker.rs`).
 js-sys = { version = "0.3", optional = true }
 # Depended on explicitly, though `leptos` already pulls it in: the features are
 # additive and `src/clipboard.rs` needs two that leptos's own set does not
@@ -119,6 +125,7 @@ ssr = [
   "dep:axum",
   "dep:tokio",
   "dep:tower-http",
+  "dep:tower",
   "dep:clap",
   "dep:anyhow",
   "dep:tracing",
@@ -174,3 +181,13 @@ serde_json.workspace = true
 # rather than mocking the signal, since the behavior under test is exactly
 # whether the process's actual disposition reacts to it.
 libc.workspace = true
+# `tests/firmware.rs` builds a firmware-capable board of its own — a bare TLS
+# acceptor, since a host's real server answers every firmware request
+# "unsupported" — and signs manifests for it. These are what that needs; none
+# is a production dependency of this crate.
+wayfinder-fwupdate = { workspace = true, features = ["proto"] }
+sha2 = "0.10"
+prost = { version = "0.13", features = ["std"] }
+futures.workspace = true
+tokio-rustls.workspace = true
+tokio-util.workspace = true

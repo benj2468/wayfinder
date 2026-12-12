@@ -14,6 +14,8 @@ use wayfinder_protos::wayfinder::v1alpha::Alarm;
 use wayfinder_protos::wayfinder::v1alpha::AlarmKind;
 use wayfinder_protos::wayfinder::v1alpha::AlarmSeverity;
 use wayfinder_protos::wayfinder::v1alpha::Alarms;
+use wayfinder_protos::wayfinder::v1alpha::FirmwareAttemptOutcome;
+use wayfinder_protos::wayfinder::v1alpha::FirmwareImageState;
 use wayfinder_protos::wayfinder::v1alpha::LinkFeaturesEntry;
 use wayfinder_protos::wayfinder::v1alpha::LogLevel;
 use wayfinder_protos::wayfinder::v1alpha::alarm::Subject as AlarmSubject;
@@ -537,6 +539,127 @@ pub fn sessions_revoked(username: &str, revoked: u32) -> String {
     }
 }
 
+/// One line naming a firmware build: version, commit, and a note when the tree
+/// it was built from had uncommitted changes.
+///
+/// A modified tree is said aloud because such an image cannot be rebuilt from
+/// its commit, which is what an operator reaching for "what exactly is this
+/// node running?" needs to know.
+pub fn firmware_build(version: &str, commit: &str, dirty: bool) -> String {
+    let mut line = version.to_string();
+    if !commit.is_empty() {
+        line.push_str(&format!(" ({commit})"));
+    }
+    if dirty {
+        line.push_str(", built from a modified tree");
+    }
+    line
+}
+
+/// The running image's state, as the headline word.
+///
+/// Probation is shouted: it is the one state an operator has to act on, since
+/// a reset before the image confirms itself undoes the update. `state` is a
+/// `FirmwareImageState` as the wire carries it; anything unrecognised is
+/// "Unknown" rather than a guess.
+pub fn firmware_state(state: i32) -> &'static str {
+    match FirmwareImageState::try_from(state) {
+        Ok(FirmwareImageState::Confirmed) => "Confirmed",
+        Ok(FirmwareImageState::Probation) => "ON PROBATION",
+        _ => "Unknown",
+    }
+}
+
+/// Whether `state` (a `FirmwareImageState` as the wire carries it) is a build
+/// still on trial.
+pub fn firmware_on_probation(state: i32) -> bool {
+    FirmwareImageState::try_from(state) == Ok(FirmwareImageState::Probation)
+}
+
+/// What the image state means, for the line beneath its headline. Empty when
+/// there is nothing to explain.
+pub fn firmware_state_note(state: i32) -> &'static str {
+    if firmware_on_probation(state) {
+        "This build has not yet confirmed itself. A reset before it does reverts to the \
+         previous image."
+    } else {
+        ""
+    }
+}
+
+/// Whether `outcome` (a `FirmwareAttemptOutcome` as the wire carries it) is a
+/// failed update: one that was reverted or rejected, which an operator should
+/// notice rather than skim past.
+pub fn firmware_attempt_failed(outcome: i32) -> bool {
+    matches!(
+        FirmwareAttemptOutcome::try_from(outcome),
+        Ok(FirmwareAttemptOutcome::Reverted | FirmwareAttemptOutcome::Rejected)
+    )
+}
+
+/// How the most recent update attempt ended, in a sentence.
+///
+/// `outcome` is a `FirmwareAttemptOutcome` as the wire carries it, and
+/// `rejection` the node's own reason, used only for a rejection.
+pub fn firmware_attempt(outcome: i32, rejection: &str) -> String {
+    match FirmwareAttemptOutcome::try_from(outcome) {
+        Ok(FirmwareAttemptOutcome::Activated) => {
+            "Activated: the new image booted and confirmed itself".to_string()
+        }
+        Ok(FirmwareAttemptOutcome::Reverted) => {
+            "REVERTED: the new image reset before confirming itself, and the previous \
+             image was restored"
+                .to_string()
+        }
+        Ok(FirmwareAttemptOutcome::Rejected) if rejection.is_empty() => "Rejected".to_string(),
+        Ok(FirmwareAttemptOutcome::Rejected) => format!("Rejected: {rejection}"),
+        _ => "None since the node last booted a confirmed image".to_string(),
+    }
+}
+
+/// A whole percent of `total` that `done` is, held to 0..=100.
+///
+/// Zero for an empty total rather than a divide by zero, and widened to `u64`
+/// so a count near `u32::MAX` cannot overflow the multiplication.
+pub fn firmware_percent(done: u32, total: u32) -> u32 {
+    if total == 0 {
+        return 0;
+    }
+    let percent = u64::from(done) * 100 / u64::from(total);
+    u32::try_from(percent.min(100)).unwrap_or(100)
+}
+
+/// A byte count in binary units, as the node's flash slot is sized.
+pub fn firmware_bytes(bytes: u32) -> String {
+    const KIB: f64 = 1024.0;
+    let value = f64::from(bytes);
+    if value < KIB {
+        format!("{bytes} B")
+    } else if value < KIB * KIB {
+        format!("{:.1} KiB", value / KIB)
+    } else {
+        format!("{:.1} MiB", value / (KIB * KIB))
+    }
+}
+
+/// How much of the staged image the node holds: progress until it is whole,
+/// then whether it is armed.
+pub fn firmware_staged(staged_len: u32, image_len: u32, armed: bool) -> String {
+    if staged_len < image_len {
+        return format!(
+            "{} of {} staged ({}%)",
+            firmware_bytes(staged_len),
+            firmware_bytes(image_len),
+            firmware_percent(staged_len, image_len)
+        );
+    }
+    if armed {
+        "Verified and armed: the next reset boots it".to_string()
+    } else {
+        "Fully staged, not yet armed".to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -552,6 +675,88 @@ mod tests {
             tx_keepalive_interval_ms: None,
             iface_name: String::new(),
         }
+    }
+
+    /// The running build reads as one line, and a modified tree is said aloud:
+    /// an image nobody can rebuild from a commit is one an operator should know
+    /// about before trusting it.
+    #[test]
+    fn firmware_build_names_version_and_commit_and_flags_a_modified_tree() {
+        assert_eq!(firmware_build("v1.2.3", "abc123", false), "v1.2.3 (abc123)");
+        assert_eq!(
+            firmware_build("v1.2.3", "abc123", true),
+            "v1.2.3 (abc123), built from a modified tree"
+        );
+        assert_eq!(firmware_build("v1.2.3", "", false), "v1.2.3");
+    }
+
+    /// Probation is shouted and explained; confirmed is plain. A value the
+    /// dashboard does not know is not guessed at.
+    #[test]
+    fn firmware_state_shouts_probation_and_explains_it() {
+        use wayfinder_protos::wayfinder::v1alpha::FirmwareImageState as State;
+        assert_eq!(firmware_state(State::Confirmed as i32), "Confirmed");
+        assert_eq!(firmware_state(State::Probation as i32), "ON PROBATION");
+        assert_eq!(firmware_state(State::Unspecified as i32), "Unknown");
+        assert_eq!(firmware_state(77), "Unknown");
+        assert!(
+            firmware_state_note(State::Probation as i32).contains("reverts to the previous image")
+        );
+        assert!(firmware_state_note(State::Confirmed as i32).is_empty());
+    }
+
+    /// Each way an attempt can end has its own plain sentence, and a rejection
+    /// carries the node's own reason.
+    #[test]
+    fn firmware_attempt_says_how_the_last_update_ended() {
+        use wayfinder_protos::wayfinder::v1alpha::FirmwareAttemptOutcome as Outcome;
+        let attempt = |outcome: Outcome, why: &str| firmware_attempt(outcome as i32, why);
+        assert!(attempt(Outcome::Unspecified, "").starts_with("None"));
+        assert!(attempt(Outcome::Activated, "").starts_with("Activated"));
+        assert!(attempt(Outcome::Reverted, "").starts_with("REVERTED"));
+        assert_eq!(
+            attempt(Outcome::Rejected, "bad signature"),
+            "Rejected: bad signature"
+        );
+        assert_eq!(attempt(Outcome::Rejected, ""), "Rejected");
+    }
+
+    /// Progress is a whole percent, never past 100 and never a divide by zero.
+    #[test]
+    fn firmware_percent_is_bounded() {
+        assert_eq!(firmware_percent(0, 1000), 0);
+        assert_eq!(firmware_percent(500, 1000), 50);
+        assert_eq!(firmware_percent(999, 1000), 99);
+        assert_eq!(firmware_percent(1000, 1000), 100);
+        assert_eq!(firmware_percent(2000, 1000), 100);
+        assert_eq!(firmware_percent(5, 0), 0);
+        // No overflow at the top of the `u32` range.
+        assert_eq!(firmware_percent(u32::MAX, u32::MAX), 100);
+    }
+
+    /// Byte counts use binary units, the way the node's slot is sized.
+    #[test]
+    fn firmware_bytes_picks_a_unit() {
+        assert_eq!(firmware_bytes(512), "512 B");
+        assert_eq!(firmware_bytes(2048), "2.0 KiB");
+        assert_eq!(firmware_bytes(1_572_864), "1.5 MiB");
+    }
+
+    /// What is staged reads as progress until it is whole, then as armed.
+    #[test]
+    fn firmware_staged_reports_progress_then_armed() {
+        assert_eq!(
+            firmware_staged(2048, 4096, false),
+            "2.0 KiB of 4.0 KiB staged (50%)"
+        );
+        assert_eq!(
+            firmware_staged(4096, 4096, false),
+            "Fully staged, not yet armed"
+        );
+        assert_eq!(
+            firmware_staged(4096, 4096, true),
+            "Verified and armed: the next reset boots it"
+        );
     }
 
     /// A named interface is labelled by its name; an unnamed one falls back to

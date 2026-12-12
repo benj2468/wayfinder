@@ -171,6 +171,7 @@ pub async fn run(
     make_usb_driver: usb_mgmt::UsbDriverFactory,
     spawner: Spawner,
     mut led: Output<'static>,
+    firmware: Option<&'static mut dyn wayfinder_fwupdate::proto::FirmwareService>,
 ) -> ! {
     // First thing in the record, before any bring-up that might fail: on a board
     // with no probe attached this line and `GetNodeInfo` are the only ways to
@@ -291,6 +292,12 @@ pub async fn run(
                 )
             }
         }
+    }
+
+    // A board that can update itself serves the firmware requests from its
+    // slot; without one they are answered "no firmware slot" (design 31 §3.3).
+    if let Some(firmware) = firmware {
+        driver.set_firmware(firmware);
     }
 
     led.set_low();

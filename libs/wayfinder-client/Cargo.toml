@@ -25,6 +25,10 @@ wayfinder-auth = { workspace = true, features = ["std"] }
 # credential and a client stamping the time that installs it (design 20 §4.6);
 # neither of those crates depends on the other, which is why it is its own.
 wayfinder-clock-trust.workspace = true
+# The signed manifest `firmware::decode_manifest` parses and its proto
+# conversion, and the SHA-512 `firmware::check_image` compares it against.
+wayfinder-fwupdate = { workspace = true, features = ["proto"] }
+sha2 = "0.10"
 tokio = { workspace = true }
 tokio-util.workspace = true
 tokio-rustls.workspace = true

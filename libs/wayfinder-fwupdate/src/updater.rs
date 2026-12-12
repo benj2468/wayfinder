@@ -56,6 +56,10 @@ pub enum Rejection {
     /// An image is armed and the node is about to reset into it. Nothing may
     /// be staged over it.
     Armed,
+    /// The running image is on probation and has not confirmed itself. The
+    /// staging slot holds the previous image until it does: that is what the
+    /// bootloader reverts to, so nothing may be staged over it.
+    OnProbation,
     /// A chunk did not start where the staged bytes end.
     OutOfOrder {
         /// Where the next chunk must start.
@@ -142,7 +146,19 @@ impl<S: FirmwareSlot> Updater<S> {
     /// replaces the session and starts from 0. A refused one leaves an open
     /// session as it was: whoever can reach the port can send a bad manifest,
     /// and that must not cost an operator a half-finished transfer.
+    ///
+    /// Refused while the running image is on probation: the slot then holds
+    /// the previous image, the only thing the bootloader can revert to, and
+    /// erasing it turns a revert into a brick. A session can only be opened
+    /// on probation, never carried into it (the updater lives in RAM and
+    /// probation starts at boot), so `Begin` is the one place to check.
     pub fn begin(&mut self, manifest: &FirmwareManifest) -> Result<u32, UpdateError<S::Error>> {
+        if !matches!(self.state, State::Armed)
+            && self.slot.running_state().map_err(UpdateError::Slot)? == RunningState::Probation
+        {
+            self.last_rejection = Some(Rejection::OnProbation);
+            return Err(UpdateError::Rejected(Rejection::OnProbation));
+        }
         if let Err(why) = self.judge(manifest) {
             if why != Rejection::Armed {
                 self.last_rejection = Some(why);

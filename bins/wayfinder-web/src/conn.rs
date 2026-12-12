@@ -17,12 +17,19 @@
 //! node restarting, or a cable moving, then costs one failed poll rather than a
 //! dashboard that is wedged until someone restarts it.
 
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+
 use tokio::sync::Mutex;
+use tokio::sync::MutexGuard;
 use tracing::debug;
 use tracing::info;
 use tracing::trace;
 use tracing::warn;
 use wayfinder_client::Client;
+use wayfinder_client::ServerError;
+use wayfinder_client::firmware::OutOfStep;
+use wayfinder_client::firmware::PushJob;
 
 /// How the dashboard reaches the node: the authenticated TLS management API of
 /// a host node, or the unauthenticated serial port an embedded node exposes for
@@ -33,6 +40,43 @@ use wayfinder_client::Client;
 /// how a client reaches a node — a new transport, a different reconnect
 /// behaviour — reaches all three dashboards at once.
 pub use wayfinder_client::ConnectTarget as Target;
+
+/// Why a [`NodeConnection::run`] never reached the node: the connection could
+/// not be established, so *nothing was sent*.
+///
+/// A distinct type so a caller can downcast to it. The difference matters to a
+/// request that cannot be repeated blindly: a firmware `Finish` that failed to
+/// connect was never sent and armed nothing, while one that failed after the
+/// request went out may have been acted on. It renders as the connect error
+/// it wraps, so the text an operator reads is unchanged.
+#[derive(Debug)]
+pub struct NotConnected(anyhow::Error);
+
+impl std::fmt::Display for NotConnected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl std::error::Error for NotConnected {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        // The wrapped error's own causes, so `{:#}` prints the same chain it
+        // would have without the wrapper.
+        std::error::Error::source(&*self.0)
+    }
+}
+
+/// Whether `error` is a failure of the *request* on a stream that is still
+/// sound, so the connection must be kept.
+///
+/// The node answering "no" ([`ServerError`]) and the node answering something
+/// other than what a chunk's arithmetic expects ([`OutOfStep`]) are both whole
+/// replies read off a healthy stream. Dropping the client for either would
+/// reconnect to the same node for nothing, and log "cannot reach" about one
+/// that is plainly reachable.
+fn stream_is_sound(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<ServerError>().is_some() || error.downcast_ref::<OutOfStep>().is_some()
+}
 
 /// What has already been said about the connection's health.
 ///
@@ -85,12 +129,49 @@ struct State {
     health: Health,
 }
 
+/// A firmware push the browser has begun and is driving a step at a time.
+///
+/// Held on the connection rather than in the browser: the image is up to megabytes
+/// and the browser only ever asks for "the next step", so the bytes stay where
+/// the chunks are cut from. See [`crate::firmware`] for why a push is driven in
+/// bounded steps at all.
+pub(crate) struct PendingPush {
+    /// Names this push among the ones the connection has held, so a step or
+    /// finish can tell that the push it was started for has been replaced.
+    pub(crate) id: u64,
+    /// The checked manifest and image being sent.
+    pub(crate) job: PushJob,
+    /// Bytes of the image the node reports staged: where the next step starts.
+    pub(crate) staged: u32,
+}
+
 /// A lazily-established, automatically-reconnecting connection to one node.
 pub struct NodeConnection {
     /// What to connect to, and how.
     target: Target,
     /// The client and what has been said about it.
     state: Mutex<State>,
+    /// The push in progress, if any.
+    ///
+    /// On the connection because a connection is already scoped to the
+    /// credential that uploaded the image: per session in login mode, per
+    /// process in static mode. A plain `std` mutex, held only to move the value
+    /// in or out and never across an `.await`, so it cannot queue behind the
+    /// client's lock and starve the dashboard's poll.
+    pending_push: std::sync::Mutex<Option<PendingPush>>,
+    /// Held across a whole firmware operation (stage, step or finish), so two
+    /// of them on one connection run one at a time.
+    ///
+    /// Separate from `state` because a step must hand the client's lock back
+    /// to the poll between steps, while the *push's* consistency spans the
+    /// take-the-push, send and put-it-back inside one: without this, a `stage`
+    /// for another image could send `Begin` in that gap and the step's chunk
+    /// would land in the new image's session. Taken before `state` and never
+    /// the other way round, and the poll never takes it, so it cannot starve
+    /// the poll.
+    firmware_op: Mutex<()>,
+    /// The last push id handed out; ids start at 1.
+    last_push_id: AtomicU64,
 }
 
 impl NodeConnection {
@@ -103,7 +184,41 @@ impl NodeConnection {
         Self {
             target,
             state: Mutex::new(State::default()),
+            pending_push: std::sync::Mutex::new(None),
+            firmware_op: Mutex::new(()),
+            last_push_id: AtomicU64::new(0),
         }
+    }
+
+    /// Wait for, and hold, the right to run one firmware operation on this
+    /// connection; see the `firmware_op` field.
+    pub(crate) async fn exclusive_firmware(&self) -> MutexGuard<'_, ()> {
+        self.firmware_op.lock().await
+    }
+
+    /// A push id no earlier push on this connection has had.
+    pub(crate) fn next_push_id(&self) -> u64 {
+        self.last_push_id.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Record `push` as the one in progress, replacing any earlier one.
+    pub(crate) fn set_push(&self, push: PendingPush) {
+        *self
+            .pending_push
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(push);
+    }
+
+    /// Take the push in progress, leaving none.
+    ///
+    /// Taking rather than borrowing is how an error clears it: a step that
+    /// fails simply does not put the push back, and the browser's retry stages
+    /// again, which resynchronises with what the node actually holds.
+    pub(crate) fn take_push(&self) -> Option<PendingPush> {
+        self.pending_push
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
     }
 
     /// The connection's display label; see [`Target::label`].
@@ -155,6 +270,14 @@ impl NodeConnection {
     /// reasons anyway: a response that arrived late would be read as the answer
     /// to the *next* request, which is worse than reconnecting.
     ///
+    /// **The exception is the node answering.** An error that downcasts to
+    /// [`ServerError`] (a refusal) or [`OutOfStep`] (a reply that disagrees
+    /// with a chunk's arithmetic) was read whole off a sound stream: the client
+    /// is kept, no failure is recorded or logged, and the error is still
+    /// returned for the caller to report. A failure to *connect* is wrapped in
+    /// [`NotConnected`], so a caller can tell "nothing was sent" from a
+    /// request that went out and was never answered.
+    ///
     /// Failures are also logged, gated by [`Health`] so a node that stays down
     /// is reported once rather than once per poll. The `stage` field separates
     /// the two ways a poll can fail, because they have different causes:
@@ -180,7 +303,7 @@ impl NodeConnection {
                             .await
                             .map_err(|e| ("request", e))
                     }
-                    Err(e) => Err(("connect", e)),
+                    Err(e) => Err(("connect", anyhow::Error::new(NotConnected(e)))),
                 }
             }
         };
@@ -191,6 +314,13 @@ impl NodeConnection {
                     info!(%node, "node reachable again");
                 }
                 Ok(value)
+            }
+            Err((_, e)) if stream_is_sound(&e) => {
+                // The node answered; see the doc comment above.
+                if guard.health.succeeded() {
+                    info!(%node, "node reachable again");
+                }
+                Err(e)
             }
             Err((stage, e)) => {
                 // Drop the client on any failure; see the doc comment above.

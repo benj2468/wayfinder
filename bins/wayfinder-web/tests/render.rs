@@ -13,7 +13,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use leptos::prelude::*;
+use wayfinder_protos::wayfinder::v1alpha::BuildInfo;
 use wayfinder_protos::wayfinder::v1alpha::EnrollmentPolicyStatus;
+use wayfinder_protos::wayfinder::v1alpha::FirmwareManifest as WireManifest;
+use wayfinder_protos::wayfinder::v1alpha::GetFirmwareStatusResponse;
 use wayfinder_protos::wayfinder::v1alpha::GetSecurityStatusResponse;
 use wayfinder_protos::wayfinder::v1alpha::InterfaceThroughput;
 use wayfinder_protos::wayfinder::v1alpha::KeepAliveEntry;
@@ -36,6 +39,8 @@ use wayfinder_protos::wayfinder::v1alpha::TableOccupancy;
 use wayfinder_protos::wayfinder::v1alpha::UserAccount;
 use wayfinder_protos::wayfinder::v1alpha::VpnPeerStatus;
 use wayfinder_web::components::dashboard::Dashboard;
+use wayfinder_web::components::firmware::Firmware;
+use wayfinder_web::components::firmware::StatusPanel;
 use wayfinder_web::components::link_quality::LinkQuality;
 use wayfinder_web::components::links::Links;
 use wayfinder_web::components::logs::Logs;
@@ -50,6 +55,7 @@ use wayfinder_web::components::provider::vpn::Vpn;
 use wayfinder_web::components::register::TotpEnrolment;
 use wayfinder_web::components::routing::Routing;
 use wayfinder_web::components::security::Security;
+use wayfinder_web::firmware::FirmwareStatusView;
 use wayfinder_web::snapshot::NodeSnapshot;
 use wayfinder_web::state::History;
 use wayfinder_web::state::ThroughputSample;
@@ -1712,4 +1718,105 @@ fn a_table_row_folds_its_secondary_columns_behind_a_disclosure() {
     let rows = html.matches("class=\"wf-row\"").count();
     let toggles = html.matches("wf-row-more-input").count();
     assert_eq!(rows, toggles, "one disclosure per row: {html}");
+}
+
+/// A status as a board answers it: a build on probation, an update half
+/// staged, and a previous attempt that was rolled back.
+fn probation_status() -> GetFirmwareStatusResponse {
+    GetFirmwareStatusResponse {
+        running: Some(BuildInfo {
+            version: "v1.2.3".into(),
+            commit: "abc1234".into(),
+            dirty: true,
+            source: 0,
+        }),
+        image_state: 2,
+        staged: Some(WireManifest {
+            image_len: 4096,
+            ..Default::default()
+        }),
+        staged_len: 2048,
+        armed: false,
+        last_attempt: 2,
+        last_rejection: String::new(),
+    }
+}
+
+/// **A node that cannot be updated over the management API says why**, rather
+/// than rendering an empty panel that reads as "nothing staged".
+#[test]
+fn firmware_says_why_a_host_node_has_nothing_to_show() {
+    let html = render_with(None, || {
+        view! { <StatusPanel status=FirmwareStatusView::Unsupported /> }
+    });
+
+    assert!(
+        html.contains("package") && html.contains("Nix"),
+        "an empty state that says where updates come from: {html}"
+    );
+    assert!(!html.contains("ON PROBATION"), "{html}");
+}
+
+/// A build on probation is shouted and explained, with what is staged and how
+/// the last attempt ended.
+#[test]
+fn firmware_shows_probation_and_what_is_staged() {
+    let html = render_with(None, || {
+        view! { <StatusPanel status=FirmwareStatusView::Status(probation_status()) /> }
+    });
+
+    assert!(html.contains("ON PROBATION"), "{html}");
+    assert!(html.contains("reverts to the previous image"), "{html}");
+    assert!(html.contains("v1.2.3"), "the running version: {html}");
+    assert!(html.contains("abc1234"), "the running commit: {html}");
+    assert!(
+        html.contains("modified tree"),
+        "a dirty build is said: {html}"
+    );
+    assert!(html.contains("(50%)"), "the staged progress: {html}");
+    assert!(html.contains("REVERTED"), "the last attempt: {html}");
+}
+
+/// A confirmed build with nothing staged is quiet: no alarm wording.
+#[test]
+fn firmware_confirmed_with_nothing_staged_is_quiet() {
+    let status = GetFirmwareStatusResponse {
+        running: probation_status().running,
+        image_state: 1,
+        ..Default::default()
+    };
+    let html = render_with(None, move || {
+        view! { <StatusPanel status=FirmwareStatusView::Status(status.clone()) /> }
+    });
+
+    assert!(html.contains("Confirmed"), "{html}");
+    assert!(!html.contains("ON PROBATION"), "{html}");
+    assert!(!html.contains("REVERTED"), "{html}");
+}
+
+/// **An administrator is offered the form**: two file inputs (the manifest and
+/// the image it was signed over) and a button, outside anything a poll
+/// rebuilds.
+#[test]
+fn firmware_offers_an_administrator_the_two_file_form() {
+    let html = render_with(Some(seeded_snapshot()), || view! { <Firmware /> });
+
+    assert_eq!(
+        html.matches(r#"type="file""#).count(),
+        2,
+        "a manifest input and an image input: {html}"
+    );
+    assert!(html.contains("Install an update"), "{html}");
+    assert!(html.contains("Running firmware"), "{html}");
+}
+
+/// A read-only viewer sees what the node runs and no way to change it: a
+/// control that only fails when pressed is a promise the page should not make.
+#[test]
+fn firmware_withholds_the_form_from_a_read_only_viewer() {
+    let html = render_as_viewer(Some(seeded_snapshot()), || view! { <Firmware /> });
+
+    assert!(!html.contains(r#"type="file""#), "{html}");
+    assert!(html.contains("administrator"), "says who can: {html}");
+    assert!(html.contains("Running firmware"), "{html}");
 }

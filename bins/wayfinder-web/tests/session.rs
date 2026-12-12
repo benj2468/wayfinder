@@ -1350,3 +1350,34 @@ fn totp_code_now(secret: &[u8]) -> String {
     ]);
     format!("{:06}", binary % 1_000_000)
 }
+
+/// **A signed-in session may upload a firmware image past axum's default body
+/// limit**, which a session-less request may not (`tests/firmware.rs`): the
+/// limit is lifted only once the request resolves a node connection.
+///
+/// The login node is a host, so what comes back is *a* refusal from the
+/// function body, which is the proof: the body was read in full.
+#[tokio::test]
+async fn a_signed_in_session_may_upload_past_the_default_body_limit() {
+    let app = common::login_router().await;
+    let cookie = sign_in(&app, MOCK_ADMIN_USER).await;
+    let body = serde_json::json!({ "manifest": [], "image": vec![0u8; 1_200_000] }).to_string();
+    assert!(body.len() > 2 * 1024 * 1024, "past axum's default limit");
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post(wayfinder_web::server::FIRMWARE_UPLOAD_PATH)
+                .header("content-type", "application/json")
+                .header("accept", "application/json")
+                .header("cookie", format!("{SESSION_COOKIE}={cookie}"))
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let text = String::from_utf8_lossy(&response.into_body().collect().await.unwrap().to_bytes())
+        .into_owned();
+    assert!(!text.contains("length limit exceeded"), "{text}");
+}

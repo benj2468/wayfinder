@@ -22,7 +22,7 @@ const CAPACITY: u32 = 16 * PAGE;
 const ERASED: u8 = 0xFF;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SlotError {
+pub(crate) enum SlotError {
     /// The in-memory slot was asked to write a byte it had not erased.
     NotErased,
     /// Outside the slot.
@@ -31,7 +31,7 @@ enum SlotError {
     Injected,
 }
 
-struct MemSlot {
+pub(crate) struct MemSlot {
     data: Vec<u8>,
     erase_size: u32,
     /// How many times each page has been erased.
@@ -43,12 +43,14 @@ struct MemSlot {
     fail_next_erase: bool,
     /// Fail the next arm without arming.
     fail_next_arm: bool,
+    /// Fail the next running-state read.
+    fail_next_state: bool,
     armed: bool,
-    state: RunningState,
+    pub(crate) state: RunningState,
 }
 
 impl MemSlot {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::with_capacity(CAPACITY)
     }
 
@@ -63,8 +65,11 @@ impl MemSlot {
             fail_next_read: false,
             fail_next_erase: false,
             fail_next_arm: false,
+            fail_next_state: false,
             armed: false,
-            state: RunningState::Probation,
+            // A board's normal state. Staging is refused on probation, so the
+            // tests that want it set it.
+            state: RunningState::Confirmed,
         }
     }
 
@@ -150,6 +155,9 @@ impl FirmwareSlot for MemSlot {
     }
 
     fn running_state(&mut self) -> Result<RunningState, SlotError> {
+        if std::mem::take(&mut self.fail_next_state) {
+            return Err(SlotError::Injected);
+        }
         Ok(self.state)
     }
 }
@@ -165,7 +173,7 @@ pub(crate) fn image(len: usize) -> Vec<u8> {
 /// Board ids belong to the integrator's firmware, not to this crate: the
 /// tests pick their own, the way a board binary would.
 const THIS_BOARD: BoardId = BoardId::new(0x5744_0001);
-const OTHER_BOARD: BoardId = BoardId::new(0x5744_0002);
+pub(crate) const OTHER_BOARD: BoardId = BoardId::new(0x5744_0002);
 
 pub(crate) const RUNNING: RunningImage = RunningImage {
     board: THIS_BOARD,
@@ -746,7 +754,60 @@ fn nothing_is_staged_over_an_armed_image() {
 #[test]
 fn confirm_ends_probation() {
     let mut u = updater();
+    u.slot_mut().state = RunningState::Probation;
     assert_eq!(u.running_state(), Ok(RunningState::Probation));
     u.confirm().unwrap();
     assert_eq!(u.running_state(), Ok(RunningState::Confirmed));
+}
+
+/// On probation, the staging slot holds the *previous* image: it is what the
+/// bootloader swaps back if this one resets before confirming. Staging over
+/// it destroys the only rollback, and the bootloader, still mid-swap, then
+/// "reverts" whatever the slot holds. On the nRF52840 DK that bricked the
+/// board until it was re-flashed over SWD (#323). So `Begin` is refused, and
+/// nothing is erased, until the running image confirms itself.
+#[test]
+fn begin_is_refused_while_the_running_image_is_on_probation() {
+    let img = image(300);
+    let mut u = updater();
+    u.slot_mut().state = RunningState::Probation;
+
+    assert_eq!(
+        rejected(u.begin(&manifest_for(&img))),
+        Rejection::OnProbation
+    );
+    assert!(u.staged().is_none());
+    assert_eq!(u.slot().erased_pages(), 0);
+    // An operator's attempt, unlike a refusal while armed: status says why.
+    assert_eq!(u.last_rejection(), Some(Rejection::OnProbation));
+}
+
+/// Once the image confirms itself the slot is free to stage into again.
+#[test]
+fn begin_is_accepted_once_the_running_image_confirms() {
+    let img = image(300);
+    let m = manifest_for(&img);
+    let mut u = updater();
+    u.slot_mut().state = RunningState::Probation;
+    assert_eq!(rejected(u.begin(&m)), Rejection::OnProbation);
+
+    u.confirm().unwrap();
+    assert_eq!(u.begin(&m), Ok(0));
+    stage(&mut u, &img, 64);
+    u.finish().unwrap();
+    assert!(u.slot().armed);
+}
+
+/// A slot that cannot say whether the image is confirmed cannot be staged
+/// into: the failure is the slot's, and nothing is erased.
+#[test]
+fn begin_fails_when_the_running_state_cannot_be_read() {
+    let mut u = updater();
+    u.slot_mut().fail_next_state = true;
+    assert_eq!(
+        u.begin(&manifest_for(&image(300))),
+        Err(UpdateError::Slot(SlotError::Injected))
+    );
+    assert!(u.staged().is_none());
+    assert_eq!(u.slot().erased_pages(), 0);
 }

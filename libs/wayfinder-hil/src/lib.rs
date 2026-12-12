@@ -60,6 +60,7 @@ pub mod mesh;
 pub mod node;
 pub mod power;
 pub mod probe;
+pub mod provenance;
 pub mod radio;
 pub mod report;
 pub mod rig;

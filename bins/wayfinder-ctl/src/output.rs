@@ -9,6 +9,10 @@ use serde::Serialize;
 use wayfinder_protos::wayfinder::v1alpha::BuildInfo;
 use wayfinder_protos::wayfinder::v1alpha::BuildSource;
 use wayfinder_protos::wayfinder::v1alpha::ClockPosture;
+use wayfinder_protos::wayfinder::v1alpha::FirmwareAttemptOutcome;
+use wayfinder_protos::wayfinder::v1alpha::FirmwareImageState;
+use wayfinder_protos::wayfinder::v1alpha::FirmwareManifest;
+use wayfinder_protos::wayfinder::v1alpha::GetFirmwareStatusResponse;
 use wayfinder_protos::wayfinder::v1alpha::GetSecurityStatusResponse;
 use wayfinder_protos::wayfinder::v1alpha::IssuedCert;
 use wayfinder_protos::wayfinder::v1alpha::KeepAliveTable;
@@ -182,6 +186,69 @@ fn build_line(build: Option<&BuildInfo>) -> String {
     }
 
     line
+}
+
+/// Render [`GetFirmwareStatusResponse`]: the running build and whether it has
+/// confirmed itself, any update in progress, and how the last attempt ended.
+///
+/// Probation is shouted rather than stated, because it is the one state in
+/// which a reset changes what the board runs: until the image confirms
+/// itself, the next reset of any kind boots the previous one.
+pub fn firmware_status(v: &GetFirmwareStatusResponse, fmt: OutputFormat) -> anyhow::Result<String> {
+    render(v, fmt, |v| {
+        let state = match FirmwareImageState::try_from(v.image_state) {
+            Ok(FirmwareImageState::Confirmed) => "confirmed",
+            Ok(FirmwareImageState::Probation) => {
+                "ON PROBATION (a reset before it confirms itself reverts to the previous image)"
+            }
+            Ok(FirmwareImageState::Unspecified) | Err(_) => "not reported",
+        };
+        let staged = match &v.staged {
+            None => "none".to_string(),
+            Some(manifest) => format!(
+                "{}, {}/{} bytes{}",
+                staged_build(manifest),
+                v.staged_len,
+                manifest.image_len,
+                if v.armed {
+                    " (verified and armed: the next reset boots it)"
+                } else {
+                    ""
+                }
+            ),
+        };
+        let last = match FirmwareAttemptOutcome::try_from(v.last_attempt) {
+            Ok(FirmwareAttemptOutcome::Activated) => "activated".to_string(),
+            Ok(FirmwareAttemptOutcome::Reverted) => {
+                "REVERTED (the new image reset before confirming itself)".to_string()
+            }
+            Ok(FirmwareAttemptOutcome::Rejected) if v.last_rejection.is_empty() => {
+                "rejected".to_string()
+            }
+            Ok(FirmwareAttemptOutcome::Rejected) => format!("rejected: {}", v.last_rejection),
+            Ok(FirmwareAttemptOutcome::Unspecified) | Err(_) => "none".to_string(),
+        };
+        format!(
+            "running: {}\nimage state: {state}\nstaged: {staged}\nlast attempt: {last}",
+            build_line(v.running.as_ref())
+        )
+    })
+}
+
+/// One line naming the build a staged manifest describes, and the board and
+/// anti-rollback level it was signed for.
+fn staged_build(manifest: &FirmwareManifest) -> String {
+    let Some(build) = &manifest.build else {
+        return format!("unnamed build for board {:#x}", manifest.board);
+    };
+    format!(
+        "{} ({}{}) for board {:#x}, security version {}",
+        build.version,
+        build.commit,
+        if build.dirty { ", modified tree" } else { "" },
+        manifest.board,
+        manifest.security_version
+    )
 }
 
 /// Render the [`RoutingTable`] as one line per originator plus its paths.

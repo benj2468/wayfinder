@@ -1,9 +1,10 @@
 //! Reading the file a viewer chose in a `<input type="file">`.
 //!
 //! The counterpart to [`crate::clipboard`], and the second of the two places
-//! this crate touches a browser API directly. It exists for one thing: the
-//! sign-in form's `.wfauth` credential file, which has to reach the server as
-//! text before anything can be done with it.
+//! this crate touches a browser API directly. It serves two forms: the sign-in
+//! form's `.wfauth` credential file, which has to reach the server as text
+//! ([`read_chosen_file`]), and the Firmware tab's manifest and image, which are
+//! binary and have to reach it as bytes ([`read_chosen_bytes`]).
 //!
 //! # What is deliberately *not* here
 //!
@@ -11,10 +12,11 @@
 //! over bytes and this hands those bytes to a `#[server]` function; whether they
 //! are a credential, whose it is and whether it still works is decided
 //! server-side (`session::SessionStore::login_with_bundle`) and ultimately by
-//! the node. Anything else would put a second, weaker copy of that judgement in
-//! the wasm bundle, where it could disagree with the real one — and where the
-//! only thing it could actually achieve is refusing a file the node would have
-//! accepted.
+//! the node — and whether a pair of files are a manifest and the image it was
+//! signed over is decided by `firmware::stage` before anything is sent.
+//! Anything else would put a second, weaker copy of that judgement in the wasm
+//! bundle, where it could disagree with the real one — and where the only thing
+//! it could actually achieve is refusing a file the node would have accepted.
 //!
 //! # Why a callback rather than an `async fn`
 //!
@@ -36,6 +38,58 @@
 pub fn read_chosen_file(
     ev: &leptos::ev::Event,
     deliver: impl Fn(Result<(String, String), String>) + 'static,
+) {
+    read_chosen(
+        ev,
+        web_sys::FileReader::read_as_text,
+        |value| value.as_string(),
+        "this file could not be read as text — a credential file is a text file",
+        deliver,
+    );
+}
+
+/// Read the file chosen in a file input, handing its raw bytes to `deliver`.
+///
+/// The same arrangement as [`read_chosen_file`], for a file that is not text: a
+/// firmware image is arbitrary binary, and `read_as_text` would mangle it
+/// before anything had looked.
+#[cfg(feature = "hydrate")]
+pub fn read_chosen_bytes(
+    ev: &leptos::ev::Event,
+    deliver: impl Fn(Result<(String, Vec<u8>), String>) + 'static,
+) {
+    read_chosen(
+        ev,
+        web_sys::FileReader::read_as_array_buffer,
+        |value| {
+            // `dyn_into` rather than wrapping: `Uint8Array::new` of the `null`
+            // a failed read leaves behind is an *empty* array, which would
+            // deliver a zero-byte file as though it had been read.
+            use wasm_bindgen::JsCast;
+            value
+                .dyn_into::<js_sys::ArrayBuffer>()
+                .ok()
+                .map(|buffer| js_sys::Uint8Array::new(&buffer).to_vec())
+        },
+        "this file could not be read",
+        deliver,
+    );
+}
+
+/// The read both public functions share: find the chosen file, start `start`
+/// on it, and `deliver` what `convert` makes of the result.
+///
+/// `convert` answers `None` for a result that is not the kind asked for, which
+/// is where a failed read lands (see below: its `result` is `null`, and each
+/// converter checks the kind rather than coercing), and `unreadable` is what
+/// to say then.
+#[cfg(feature = "hydrate")]
+fn read_chosen<T: 'static>(
+    ev: &leptos::ev::Event,
+    start: fn(&web_sys::FileReader, &web_sys::Blob) -> Result<(), wasm_bindgen::JsValue>,
+    convert: fn(wasm_bindgen::JsValue) -> Option<T>,
+    unreadable: &'static str,
+    deliver: impl Fn(Result<(String, T), String>) + 'static,
 ) {
     use wasm_bindgen::JsCast;
     use wasm_bindgen::closure::Closure;
@@ -64,19 +118,15 @@ pub fn read_chosen_file(
     };
 
     // `onloadend` rather than `onload` plus `onerror`: it fires either way, and
-    // "the result is not a string" is exactly the condition both failure paths
-    // land in — so one closure covers a read that failed, a file that vanished
-    // between choosing and reading, and a binary that is not text.
+    // "the result is not the kind asked for" is exactly the condition both
+    // failure paths land in — so one closure covers a read that failed, a file
+    // that vanished between choosing and reading, and a binary read as text.
     let finished = {
         let reader = reader.clone();
         let deliver = std::rc::Rc::clone(&deliver);
-        Closure::<dyn FnMut()>::new(move || {
-            match reader.result().ok().and_then(|value| value.as_string()) {
-                Some(text) => deliver(Ok((name.clone(), text))),
-                None => deliver(Err(
-                    "this file could not be read as text — a credential file is a text file".into(),
-                )),
-            }
+        Closure::<dyn FnMut()>::new(move || match reader.result().ok().and_then(convert) {
+            Some(content) => deliver(Ok((name.clone(), content))),
+            None => deliver(Err(unreadable.into())),
         })
     };
     reader.set_onloadend(Some(finished.as_ref().unchecked_ref()));
@@ -88,7 +138,7 @@ pub fn read_chosen_file(
     // is an action measured in single digits per session.
     finished.forget();
 
-    if reader.read_as_text(&file).is_err() {
+    if start(&reader, &file).is_err() {
         deliver(Err("this browser refused to read the chosen file".into()));
     }
 }
@@ -103,5 +153,14 @@ pub fn read_chosen_file(
 pub fn read_chosen_file(
     _ev: &leptos::ev::Event,
     _deliver: impl Fn(Result<(String, String), String>) + 'static,
+) {
+}
+
+/// The server build's stand-in for [`read_chosen_bytes`]; see
+/// [`read_chosen_file`]'s.
+#[cfg(not(feature = "hydrate"))]
+pub fn read_chosen_bytes(
+    _ev: &leptos::ev::Event,
+    _deliver: impl Fn(Result<(String, Vec<u8>), String>) + 'static,
 ) {
 }
