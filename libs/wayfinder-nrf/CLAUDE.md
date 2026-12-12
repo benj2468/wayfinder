@@ -108,15 +108,20 @@ demand; nothing does now unless `init_platform` says so.
 
 ## Flashing
 
-The DK, over its onboard debugger — one command, nothing to stage first:
+The DK, over its onboard debugger:
 
 ```bash
-cd bins/wayfinder-nrf52840 && cargo run --release
+just flash-nrf52840
 ```
 
-There used to be a `probe-rs download` of `s140_nrf52_7.3.0_softdevice.hex`
-before this, once per board. It is not needed and not wanted: the image links
-from 0 and simply overwrites any S140 left there.
+That writes two images. The DK is on design 31's A/B layout: its
+`embassy-boot` bootloader (`bins/wayfinder-nrf52840-boot`) sits at 0 and the
+firmware links at `0x7000`, behind it. The recipe downloads the bootloader,
+then runs the firmware's `cargo run --release`. Once a DK has the bootloader,
+that `cargo run --release` alone reflashes the firmware: a download erases only
+the pages its image covers. A DK that is blank, or still holds a pre-A/B image
+at 0 (or an S140 SoftDevice from before that), needs the recipe; the firmware
+alone would leave nothing valid at the reset vector.
 
 The dongle has no onboard debugger. With an SWD probe on the pads the flow is
 identical. Without one, it is DFU over the Open Bootloader: hold the reset

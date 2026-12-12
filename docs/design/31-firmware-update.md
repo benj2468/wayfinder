@@ -330,6 +330,14 @@ first two:
   the watchdog later means a probe reflash of the bootloader, which no update
   can do for it.
 
+**The DK on the layout.** The DK's `memory.x` is the table above (less the
+revocation store, not yet accepted), and the bootloader's `build.rs` reads that
+file rather than a copy, so the two images cannot disagree on it. A DK is
+flashed with `just flash-nrf52840`, which writes the bootloader and then the
+application; after that the application reflashes alone. `just hil-fresh`
+erases the chip, so it writes both. An erased STATE page reads as "boot
+ACTIVE", so a freshly flashed DK needs no state written.
+
 **nRF52840 dongle.** The Nordic MBR (`0x0..0x1000`) and Open Bootloader (top
 128 KiB) both stay; §8 explains why. The Open Bootloader jumps to `0x1000`,
 so that is where `embassy-boot` goes:
