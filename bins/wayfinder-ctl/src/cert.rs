@@ -684,7 +684,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// Parse a `u32` accepting decimal or a `0x`-prefixed hex literal (for mesh ids).
-fn parse_u32(s: &str) -> Result<u32, std::num::ParseIntError> {
+pub(crate) fn parse_u32(s: &str) -> Result<u32, std::num::ParseIntError> {
     match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
         Some(hex) => u32::from_str_radix(hex, 16),
         None => s.parse::<u32>(),

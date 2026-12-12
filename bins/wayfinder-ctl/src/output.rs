@@ -9,6 +9,10 @@ use serde::Serialize;
 use wayfinder_protos::wayfinder::v1alpha::BuildInfo;
 use wayfinder_protos::wayfinder::v1alpha::BuildSource;
 use wayfinder_protos::wayfinder::v1alpha::ClockPosture;
+use wayfinder_protos::wayfinder::v1alpha::FirmwareAttemptOutcome;
+use wayfinder_protos::wayfinder::v1alpha::FirmwareImageState;
+use wayfinder_protos::wayfinder::v1alpha::FirmwareManifest;
+use wayfinder_protos::wayfinder::v1alpha::GetFirmwareStatusResponse;
 use wayfinder_protos::wayfinder::v1alpha::GetSecurityStatusResponse;
 use wayfinder_protos::wayfinder::v1alpha::IssuedCert;
 use wayfinder_protos::wayfinder::v1alpha::KeepAliveTable;
@@ -182,6 +186,33 @@ fn build_line(build: Option<&BuildInfo>) -> String {
     }
 
     line
+}
+
+/// Render [`GetFirmwareStatusResponse`]: the running build and whether it has
+/// confirmed itself, any update in progress, and how the last attempt ended.
+///
+/// Probation is shouted rather than stated, because it is the one state in
+/// which a reset changes what the board runs: until the image confirms
+/// itself, the next reset of any kind boots the previous one.
+pub fn firmware_status(v: &GetFirmwareStatusResponse, fmt: OutputFormat) -> anyhow::Result<String> {
+    let _ = (v, fmt);
+    todo!("render firmware status")
+}
+
+/// One line naming the build a staged manifest describes, and the board and
+/// anti-rollback level it was signed for.
+fn staged_build(manifest: &FirmwareManifest) -> String {
+    let Some(build) = &manifest.build else {
+        return format!("unnamed build for board {:#x}", manifest.board);
+    };
+    format!(
+        "{} ({}{}) for board {:#x}, security version {}",
+        build.version,
+        build.commit,
+        if build.dirty { ", modified tree" } else { "" },
+        manifest.board,
+        manifest.security_version
+    )
 }
 
 /// Render the [`RoutingTable`] as one line per originator plus its paths.

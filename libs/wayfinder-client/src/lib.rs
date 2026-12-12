@@ -58,6 +58,7 @@ use wayfinder_protos::wayfinder::v1alpha::ApproveCsrRequest;
 use wayfinder_protos::wayfinder::v1alpha::AuthenticateRequest;
 use wayfinder_protos::wayfinder::v1alpha::AuthenticateUserRequest;
 use wayfinder_protos::wayfinder::v1alpha::AuthenticateUserResponse;
+use wayfinder_protos::wayfinder::v1alpha::BeginFirmwareUpdateRequest;
 use wayfinder_protos::wayfinder::v1alpha::BeginUserRegistrationRequest;
 use wayfinder_protos::wayfinder::v1alpha::BeginUserRegistrationResponse;
 use wayfinder_protos::wayfinder::v1alpha::CancelPingRequest;
@@ -68,7 +69,11 @@ use wayfinder_protos::wayfinder::v1alpha::CreateUserInviteResponse;
 use wayfinder_protos::wayfinder::v1alpha::CreateUserRequest;
 use wayfinder_protos::wayfinder::v1alpha::DenyCsrRequest;
 use wayfinder_protos::wayfinder::v1alpha::EnrollmentPolicy;
+use wayfinder_protos::wayfinder::v1alpha::FinishFirmwareUpdateRequest;
+use wayfinder_protos::wayfinder::v1alpha::FirmwareManifest;
 use wayfinder_protos::wayfinder::v1alpha::GetAlarmsRequest;
+use wayfinder_protos::wayfinder::v1alpha::GetFirmwareStatusRequest;
+use wayfinder_protos::wayfinder::v1alpha::GetFirmwareStatusResponse;
 use wayfinder_protos::wayfinder::v1alpha::GetKeepAliveTableRequest;
 use wayfinder_protos::wayfinder::v1alpha::GetLinkFeaturesTableRequest;
 use wayfinder_protos::wayfinder::v1alpha::GetLinkQualityTableRequest;
@@ -131,6 +136,7 @@ use wayfinder_protos::wayfinder::v1alpha::Throughput;
 use wayfinder_protos::wayfinder::v1alpha::TrickleConfig;
 use wayfinder_protos::wayfinder::v1alpha::WayfinderRequest;
 use wayfinder_protos::wayfinder::v1alpha::WayfinderResponse;
+use wayfinder_protos::wayfinder::v1alpha::WriteFirmwareChunkRequest;
 use wayfinder_protos::wayfinder::v1alpha::wayfinder_request::Request as RequestKind;
 use wayfinder_protos::wayfinder::v1alpha::wayfinder_response::Response as ResponseKind;
 
@@ -1851,6 +1857,58 @@ impl Client {
             ResponseKind::Empty(_) => Ok(()),
             other => Err(unexpected("SetTime", &other)),
         }
+    }
+
+    /// Start, or resume, staging the image `manifest` describes (design 31
+    /// §3.3). Returns how many bytes of it the node already holds: 0 for a new
+    /// session, or where a dropped transfer left off.
+    ///
+    /// The node checks the signature, board and security version here, before
+    /// it erases anything, so a refusal comes back as a [`ServerError`]. The
+    /// same manifest sent again is how a transfer resumes; a different one
+    /// that passes every check replaces the session and restarts from 0. A
+    /// node with no firmware slot (every host) answers
+    /// [`FIRMWARE_UNSUPPORTED`](wayfinder_protos::service::FIRMWARE_UNSUPPORTED).
+    pub async fn begin_firmware_update(
+        &mut self,
+        manifest: FirmwareManifest,
+    ) -> anyhow::Result<u32> {
+        todo!("{manifest:?}")
+    }
+
+    /// Stage `data` at `offset` of the image the open session describes, and
+    /// return the node's staged length afterwards.
+    ///
+    /// Offsets are strictly in order: `offset` must equal the staged length,
+    /// except that a re-send of the last chunk (same offset, same bytes) is
+    /// accepted as a no-op, so a caller that lost a reply can repeat it.
+    /// `data` is at most 2 KiB, which keeps the frame inside the smallest
+    /// board's buffers.
+    pub async fn write_firmware_chunk(
+        &mut self,
+        offset: u32,
+        data: Vec<u8>,
+    ) -> anyhow::Result<u32> {
+        todo!("{offset} {}", data.len())
+    }
+
+    /// Ask the node to verify the fully staged image against the manifest's
+    /// digest and arm it.
+    ///
+    /// On success the node has already armed its bootloader and resets about
+    /// half a second after this reply leaves, so the connection dropping next
+    /// is expected. A transport error here does *not* mean the update failed:
+    /// the reply may have been lost after the node armed, and
+    /// [`firmware_status`](Self::firmware_status) on a fresh connection is how
+    /// to find out which.
+    pub async fn finish_firmware_update(&mut self) -> anyhow::Result<()> {
+        todo!()
+    }
+
+    /// Read the build the node runs, whether it is on probation, any update in
+    /// progress, and how the last attempt ended.
+    pub async fn firmware_status(&mut self) -> anyhow::Result<GetFirmwareStatusResponse> {
+        todo!()
     }
 }
 

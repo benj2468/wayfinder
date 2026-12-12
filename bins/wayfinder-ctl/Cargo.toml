@@ -30,6 +30,13 @@ serde.workspace = true
 serde_json = "1"
 # Reading a password from a terminal without echoing it.
 rpassword.workspace = true
+# `firmware sign`/`push` (design 31): the signed manifest and its wire
+# conversion, the image digest it carries, and the protobuf encoding the
+# manifest file is written in. A path dependency rather than a workspace one
+# because nothing else on the host links the crate yet.
+wayfinder-fwupdate = { path = "../../libs/wayfinder-fwupdate", features = ["proto"] }
+sha2 = "0.10"
+prost = { version = "0.13", features = ["std"] }
 
 [dev-dependencies]
 tempfile = "3"
@@ -45,3 +52,9 @@ wayfinder-auth = { workspace = true, features = ["std"] }
 # verify one.
 hmac.workspace = true
 sha1.workspace = true
+# The firmware tests' mock board: a bare TLS acceptor speaking the management
+# framing, because the real host transport answers every firmware request with
+# "unsupported" and so cannot stand in for a board.
+tokio-rustls.workspace = true
+tokio-util.workspace = true
+futures.workspace = true

@@ -12,6 +12,8 @@
 //!   trust-anchor files a node loads to join an authenticated mesh.
 //! * **[`csr`]** enrolls a node that cannot reach the provider, by carrying its
 //!   signing request there as a file and the certificate back.
+//! * **[`firmware`]** updates a board's image: `sign` is offline, like `cert`,
+//!   and `push`/`status` talk to the node you name.
 //!
 //! The library surface exists so the renderers and the cert tooling can be unit-
 //! tested; `main.rs` is a thin `clap` front end over [`run`].
@@ -22,6 +24,7 @@ pub mod auth;
 pub mod cert;
 pub mod clock;
 pub mod csr;
+pub mod firmware;
 pub mod link;
 pub mod output;
 pub mod ping;
@@ -68,7 +71,8 @@ pub struct Cli {
     ///
     /// Shared with the TUI so both clients take the same flags, defaults and
     /// environment variables. Ignored by the subcommands that open no
-    /// connection: `cert` (which works on the mesh root seed) and
+    /// connection: `cert` (which works on the mesh root seed), `firmware sign`
+    /// (which works on the firmware signing key) and
     /// `login`/`logout`/`whoami` (which work on the stored session file).
     /// `provider user` is *not* among them any more — see its module docs for
     /// why administering accounts through the provider's state file was removed
@@ -206,6 +210,10 @@ pub enum Command {
     /// Offline certificate / trust-anchor tooling (no node connection).
     #[command(subcommand)]
     Cert(cert::CertCommand),
+    /// The board's firmware: sign an image (offline), push it, and read what
+    /// the board runs.
+    #[command(subcommand)]
+    Firmware(firmware::FirmwareCommand),
     /// Log in to a provider and store the session it issues, so every other
     /// subcommand finds a credential with no flags.
     Login {
@@ -592,6 +600,16 @@ pub async fn run(mut cli: Cli) -> anyhow::Result<()> {
     // The offline tooling needs no node connection.
     match cli.command {
         Command::Cert(cmd) => return cert::run(cmd),
+        Command::Firmware(firmware::FirmwareCommand::Sign(args)) => return firmware::sign(&args),
+        // Checked before connecting, not only before sending: the wrong image
+        // is the likeliest mistake, and an operator should not have to reach
+        // the node (or unplug a serial console) to be told about it.
+        Command::Firmware(firmware::FirmwareCommand::Push {
+            ref manifest,
+            ref image,
+        }) => {
+            firmware::PushJob::load(manifest, image)?;
+        }
         Command::Logout => return logout(),
         Command::Whoami => return whoami(),
         Command::Login { provider, user } => {
@@ -661,6 +679,15 @@ pub async fn run(mut cli: Cli) -> anyhow::Result<()> {
         if cli.output == OutputFormat::Json && !rendered.is_empty() {
             println!("{rendered}");
         }
+        return Ok(());
+    }
+    // A push streams its progress for the same reason a ping streams its
+    // probes: it is long, and an operator wants to see it moving.
+    if let Command::Firmware(cmd) = cli.command {
+        println!(
+            "{}",
+            firmware::run(cmd, &mut client, cli.output, true).await?
+        );
         return Ok(());
     }
     println!(
@@ -771,6 +798,8 @@ async fn dispatch_query(
         Command::Time(cmd) => clock::run(cmd, client).await?,
         Command::Csr(cmd) => csr::run(cmd, client).await?,
         Command::Provider(cmd) => provider::run(cmd, client, output).await?,
+        // `firmware sign` is refused inside, for the reason `Cert` is below.
+        Command::Firmware(cmd) => firmware::run(cmd, client, output, false).await?,
         // Every command that needs no node connection is dispatched by `run`
         // before a client is opened; listing them here rather than under a
         // wildcard keeps a newly added offline command from silently reaching

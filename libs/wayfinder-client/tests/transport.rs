@@ -819,3 +819,150 @@ async fn dropping_a_client_sends_close_notify() {
         "a clean end-of-stream (close_notify), not UnexpectedEof"
     );
 }
+
+/// **The four firmware requests go out as the node expects and their answers
+/// come back unwrapped** (design 31 §3.3).
+///
+/// Against a bare acceptor rather than the real server, because a host has no
+/// firmware slot: it would answer every one of these "unsupported", which is
+/// the next test, and leave the success path unexercised.
+#[tokio::test]
+async fn firmware_requests_roundtrip() {
+    use futures::SinkExt;
+    use futures::StreamExt;
+    use prost::Message;
+    use tokio_util::codec::Decoder;
+    use tokio_util::codec::LengthDelimitedCodec;
+    use wayfinder_protos::wayfinder::v1alpha::BeginFirmwareUpdateResponse;
+    use wayfinder_protos::wayfinder::v1alpha::Empty;
+    use wayfinder_protos::wayfinder::v1alpha::FirmwareManifest;
+    use wayfinder_protos::wayfinder::v1alpha::GetFirmwareStatusResponse;
+    use wayfinder_protos::wayfinder::v1alpha::WriteFirmwareChunkResponse;
+    use wayfinder_protos::wayfinder::v1alpha::wayfinder_request::Request;
+    use wayfinder_protos::wayfinder::v1alpha::wayfinder_response::Response;
+
+    let node_seed = [9u8; 32];
+    let node_key = wayfinder_auth::Keypair::from_seed(&node_seed).ed_pubkey();
+    let acceptor =
+        tokio_rustls::TlsAcceptor::from(wayfinder_server::server_config(&node_seed).unwrap());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let tls = acceptor.accept(tcp).await.unwrap();
+        let mut framed = LengthDelimitedCodec::new().framed(tls);
+        // Authentication first, then each firmware request in turn.
+        let mut first = true;
+        while let Some(Ok(bytes)) = framed.next().await {
+            let request = WayfinderRequest::decode(bytes).unwrap().request.unwrap();
+            let response = match request {
+                _ if first => Response::Empty(Empty {}),
+                Request::BeginFirmwareUpdate(begin) => {
+                    assert_eq!(begin.manifest.unwrap().image_len, 4096);
+                    Response::BeginFirmwareUpdate(BeginFirmwareUpdateResponse { staged_len: 2048 })
+                }
+                Request::WriteFirmwareChunk(chunk) => {
+                    assert_eq!(chunk.offset, 2048);
+                    Response::WriteFirmwareChunk(WriteFirmwareChunkResponse {
+                        staged_len: chunk.offset + chunk.data.len() as u32,
+                    })
+                }
+                Request::FinishFirmwareUpdate(_) => Response::Empty(Empty {}),
+                Request::GetFirmwareStatus(_) => {
+                    Response::FirmwareStatus(GetFirmwareStatusResponse {
+                        staged_len: 4096,
+                        armed: true,
+                        ..Default::default()
+                    })
+                }
+                other => panic!("unexpected request {other:?}"),
+            };
+            first = false;
+            let mut buf = Vec::new();
+            WayfinderResponse {
+                response: Some(response),
+            }
+            .encode(&mut buf)
+            .unwrap();
+            framed.send(buf.into()).await.unwrap();
+        }
+    });
+
+    let identity = wayfinder_client::Identity {
+        seed: node_seed,
+        cert: Vec::new(),
+    };
+    let mut client = Client::connect_tls(&addr.into(), &node_key, &identity)
+        .await
+        .unwrap();
+    let manifest = FirmwareManifest {
+        image_len: 4096,
+        ..Default::default()
+    };
+    assert_eq!(client.begin_firmware_update(manifest).await.unwrap(), 2048);
+    assert_eq!(
+        client
+            .write_firmware_chunk(2048, vec![0; 2048])
+            .await
+            .unwrap(),
+        4096
+    );
+    client.finish_firmware_update().await.unwrap();
+    let status = client.firmware_status().await.unwrap();
+    assert_eq!(status.staged_len, 4096);
+    assert!(status.armed);
+}
+
+/// **A host refuses every firmware request as unsupported**, and the client
+/// surfaces that as the node's considered answer (`ServerError`) carrying the
+/// one message a caller can recognise, not as a broken connection.
+#[tokio::test]
+async fn firmware_requests_against_a_host_are_unsupported() {
+    use wayfinder_client::Identity;
+    use wayfinder_client::ServerError;
+    use wayfinder_protos::service::FIRMWARE_UNSUPPORTED;
+
+    let node_seed = [7u8; 32];
+    let node_key = wayfinder_auth::Keypair::from_seed(&node_seed).ed_pubkey();
+    let query_tx = spawn_service();
+    let (snapshot_tx, mut snapshot_rx) =
+        mpsc::channel::<oneshot::Sender<wayfinder_server::AuthSnapshot>>(8);
+    tokio::spawn(async move {
+        while let Some(reply) = snapshot_rx.recv().await {
+            let _ = reply.send(wayfinder_server::AuthSnapshot {
+                own_key: Some(node_key),
+                anchor: None,
+                revoked: Vec::new(),
+                own_mac: wayfinder_server::Mac([2, 0, 0, 0, 0, 1]),
+            });
+        }
+    });
+    let listener = wayfinder_server::bind_tcp_server(free_port())
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = wayfinder_server::serve_tls_server_with_vpn(
+            listener,
+            node_seed,
+            snapshot_tx,
+            query_tx,
+            wayfinder_server::ServerServices::default(),
+        )
+        .await;
+    });
+
+    let identity = Identity {
+        seed: node_seed,
+        cert: Vec::new(),
+    };
+    let mut client = Client::connect_tls(&addr.into(), &node_key, &identity)
+        .await
+        .unwrap();
+    let err = client.firmware_status().await.unwrap_err();
+    let refusal = err
+        .downcast_ref::<ServerError>()
+        .expect("a refusal, not a transport failure");
+    assert_eq!(refusal.message, FIRMWARE_UNSUPPORTED);
+}
