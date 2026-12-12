@@ -3,8 +3,8 @@
 //! The counterpart to [`crate::clipboard`], and the second of the two places
 //! this crate touches a browser API directly. It serves two forms: the sign-in
 //! form's `.wfauth` credential file, which has to reach the server as text
-//! ([`read_chosen_file`]), and the Firmware tab's manifest and image, which are
-//! binary and have to reach it as bytes ([`read_chosen_bytes`]).
+//! ([`read_chosen_file`]), and the Firmware tab's `.wffw` update bundle, which is
+//! binary and has to reach it as bytes ([`read_chosen_bytes`]).
 //!
 //! # What is deliberately *not* here
 //!
@@ -12,7 +12,7 @@
 //! over bytes and this hands those bytes to a `#[server]` function; whether they
 //! are a credential, whose it is and whether it still works is decided
 //! server-side (`session::SessionStore::login_with_bundle`) and ultimately by
-//! the node — and whether a pair of files are a manifest and the image it was
+//! the node — and whether a bundle's image is the one its manifest was
 //! signed over is decided by `firmware::stage` before anything is sent.
 //! Anything else would put a second, weaker copy of that judgement in the wasm
 //! bundle, where it could disagree with the real one — and where the only thing

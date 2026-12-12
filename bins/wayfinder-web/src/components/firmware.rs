@@ -14,15 +14,15 @@
 //!
 //! # Installing is driven from here, a step at a time
 //!
-//! The browser takes one `.wffw` bundle `wayfinderctl firmware sign` wrote
-//! (or, behind a toggle, the separate manifest and raw image) and walks the
-//! push through `firmware_stage_bundle` (or `firmware_stage`), `firmware_step` until the node holds every byte, and
-//! `firmware_finish`. Why it is not one call is in [`crate::firmware`]: a
+//! The browser takes one `.wffw` update file, which `wayfinderctl firmware
+//! sign` wrote with the signed manifest and the image it signs together so the
+//! two cannot be paired wrongly, and walks the push through `firmware_stage`,
+//! `firmware_step` until the node holds every byte, and `firmware_finish`. Why it is not one call is in [`crate::firmware`]: a
 //! single long request would hold the node connection's lock and freeze every
 //! other tab for the duration.
 //!
-//! A failure is retryable as it stands: the same two files are still chosen,
-//! and staging them again resumes from whatever the node holds.
+//! A failure is retryable as it stands: the same file is still chosen, and
+//! staging it again resumes from whatever the node holds.
 //!
 //! The one failure that is not retried blindly is a lost reply to `Finish`: the
 //! node resets about half a second after it arms the image, so the connection
@@ -44,7 +44,6 @@ use leptos::prelude::*;
 
 use crate::api::firmware_finish;
 use crate::api::firmware_stage;
-use crate::api::firmware_stage_bundle;
 use crate::api::firmware_status;
 use crate::api::firmware_step;
 use crate::components::dashboard::use_dashboard;
@@ -78,7 +77,7 @@ pub fn Firmware() -> impl IntoView {
     // resource into a plain signal for the same reason the dashboard mirrors
     // its viewer: the install form must not be built (or torn down) inside the
     // `Suspense` below, whose closure re-runs on every refetch and would wipe
-    // the files somebody had chosen. `None` until the first answer, which
+    // the file somebody had chosen. `None` until the first answer, which
     // leaves the form drawn — the node refuses an unsupported push in words,
     // and a form that flashed away on load would be worse.
     //
@@ -273,8 +272,7 @@ enum Install {
     Failed(String),
 }
 
-/// The form that installs a signed update: one bundle file, or behind a toggle
-/// a separate manifest and image.
+/// The form that installs a signed update from one `.wffw` file.
 ///
 /// An administrator's control: a read-only viewer is told so instead of being
 /// offered a button the node would refuse, and the node refuses regardless.
@@ -288,11 +286,6 @@ fn InstallPanel(
     // `(file name, bytes)`: held here, created once, so nothing re-renders
     // them away.
     let bundle = RwSignal::new(None::<(String, Vec<u8>)>);
-    let manifest = RwSignal::new(None::<(String, Vec<u8>)>);
-    let image = RwSignal::new(None::<(String, Vec<u8>)>);
-    // Whether the two-file form is showing. Held here, outside any closure over
-    // the snapshot, so the poll cannot reset it.
-    let separate = RwSignal::new(false);
     let install = RwSignal::new(Install::Idle);
     let read_error = RwSignal::new(None::<String>);
     let pending = RwSignal::new(None::<Pending<()>>);
@@ -318,55 +311,29 @@ fn InstallPanel(
                 | Install::Restarting { .. }
         )
     };
-    let ready = move || {
-        !busy()
-            && if separate.get() {
-                manifest.with(Option::is_some) && image.with(Option::is_some)
-            } else {
-                bundle.with(Option::is_some)
-            }
-    };
+    let ready = move || !busy() && bundle.with(Option::is_some);
 
-    // Pick a file into one of the two slots. The slot is cleared first, so a
-    // `change` that cleared the selection leaves it empty rather than holding
-    // the file the input no longer shows.
-    let choose = move |slot: RwSignal<Option<(String, Vec<u8>)>>, ev: leptos::ev::Event| {
-        slot.set(None);
+    // Pick the file. The slot is cleared first, so a `change` that cleared the
+    // selection leaves it empty rather than holding the file the input no
+    // longer shows.
+    let choose = move |ev: leptos::ev::Event| {
+        bundle.set(None);
         read_error.set(None);
         install.set(Install::Idle);
         read_chosen_bytes(&ev, move |result| match result {
-            Ok(file) => slot.set(Some(file)),
+            Ok(file) => bundle.set(Some(file)),
             Err(message) => read_error.set(Some(message)),
         });
     };
 
-    // Switching forms drops every chosen file: the inputs are rebuilt empty, so
-    // a slot still holding a file would disagree with what the page shows.
-    let toggle = move |_| {
-        bundle.set(None);
-        manifest.set(None);
-        image.set(None);
-        read_error.set(None);
-        install.set(Install::Idle);
-        separate.update(|on| *on = !*on);
-    };
-
     let run = move || {
-        let files = if separate.get_untracked() {
-            match (manifest.get_untracked(), image.get_untracked()) {
-                (Some((_, manifest)), Some((_, image))) => Upload::Parts(manifest, image),
-                _ => return,
-            }
-        } else {
-            match bundle.get_untracked() {
-                Some((_, bytes)) => Upload::Bundle(bytes),
-                None => return,
-            }
+        let Some((_, bytes)) = bundle.get_untracked() else {
+            return;
         };
         let alive = alive.get_value();
         leptos::task::spawn_local(async move {
             install.set(Install::Staging);
-            let result = drive(files, install, &alive).await;
+            let result = drive(bytes, install, &alive).await;
             if !alive.load(Ordering::Relaxed) {
                 return;
             }
@@ -417,65 +384,19 @@ fn InstallPanel(
                             <code>"wayfinderctl firmware sign"</code>
                             " wrote. The node checks the signature, board and version before it erases anything."
                         </p>
-                        {move || {
-                            if separate.get() {
-                                view! {
-                                    <div class="wf-setting-row">
-                                        <label class="wf-setting-label" for="wf-fw-manifest">
-                                            "Manifest"
-                                        </label>
-                                        <input
-                                            id="wf-fw-manifest"
-                                            class="wf-input"
-                                            type="file"
-                                            disabled=busy
-                                            on:change=move |ev| choose(manifest, ev)
-                                        />
-                                    </div>
-                                    <div class="wf-setting-row">
-                                        <label class="wf-setting-label" for="wf-fw-image">
-                                            "Image"
-                                        </label>
-                                        <input
-                                            id="wf-fw-image"
-                                            class="wf-input"
-                                            type="file"
-                                            disabled=busy
-                                            on:change=move |ev| choose(image, ev)
-                                        />
-                                    </div>
-                                }
-                                    .into_any()
-                            } else {
-                                view! {
-                                    <div class="wf-setting-row">
-                                        <label class="wf-setting-label" for="wf-fw-bundle">
-                                            "Update file (.wffw)"
-                                        </label>
-                                        <input
-                                            id="wf-fw-bundle"
-                                            class="wf-input"
-                                            type="file"
-                                            accept=".wffw"
-                                            disabled=busy
-                                            on:change=move |ev| choose(bundle, ev)
-                                        />
-                                    </div>
-                                }
-                                    .into_any()
-                            }
-                        }}
-                        <p class="wf-note">
-                            <button class="wf-button" disabled=busy on:click=toggle>
-                                {move || {
-                                    if separate.get() {
-                                        "Use a single update file instead"
-                                    } else {
-                                        "Use a separate manifest and image instead"
-                                    }
-                                }}
-                            </button>
-                        </p>
+                        <div class="wf-setting-row">
+                            <label class="wf-setting-label" for="wf-fw-bundle">
+                                "Update file (.wffw)"
+                            </label>
+                            <input
+                                id="wf-fw-bundle"
+                                class="wf-input"
+                                type="file"
+                                accept=".wffw"
+                                disabled=busy
+                                on:change=choose
+                            />
+                        </div>
                         {move || {
                             read_error
                                 .get()
@@ -507,7 +428,7 @@ fn progress_view(state: Install, retry: Callback<()>) -> impl IntoView {
         Install::Idle => ().into_any(),
         Install::Staging => view! {
             <p class="wf-note" role="status">
-                "Checking the files and asking the node to begin…"
+                "Checking the update file and asking the node to begin…"
             </p>
         }
         .into_any(),
@@ -597,14 +518,6 @@ enum Driven {
     Abandoned,
 }
 
-/// What the browser holds to upload.
-enum Upload {
-    /// A `.wffw` bundle.
-    Bundle(Vec<u8>),
-    /// A manifest and the image it signs.
-    Parts(Vec<u8>, Vec<u8>),
-}
-
 /// Walk a push to its end: stage, step until whole, finish.
 ///
 /// Returns how it ended, or the message to show. Progress is published through
@@ -613,16 +526,12 @@ enum Upload {
 /// await, before anything is touched: it goes false when the panel unmounts,
 /// after which the signals are gone and the loop must simply stop.
 async fn drive(
-    files: Upload,
+    bundle: Vec<u8>,
     install: RwSignal<Install>,
     alive: &AtomicBool,
 ) -> Result<Driven, String> {
     let alive = || alive.load(Ordering::Relaxed);
-    let summary = match files {
-        Upload::Bundle(bundle) => firmware_stage_bundle(bundle).await,
-        Upload::Parts(manifest, image) => firmware_stage(manifest, image).await,
-    }
-    .map_err(|e| e.to_string())?;
+    let summary = firmware_stage(bundle).await.map_err(|e| e.to_string())?;
     if !alive() {
         return Ok(Driven::Abandoned);
     }
@@ -651,7 +560,7 @@ async fn drive(
         }
         if progress.staged <= staged {
             return Err(format!(
-                "the node made no progress past byte {staged}; choose the files again to resume"
+                "the node made no progress past byte {staged}; choose the update file again to resume"
             ));
         }
         staged = progress.staged;
