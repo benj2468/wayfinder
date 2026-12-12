@@ -445,10 +445,10 @@ clean-py:
 # dependency — e.g. one pulled in by a workspace default feature.
 
 [doc("Build every board, plus the drivers no board links.")]
-build-embedded: build-nrf52840 build-nrf52840-dongle build-stm32f411 build-wl55jc build-loose-drivers
+build-embedded: build-nrf52840 build-nrf52840-boot build-nrf52840-dongle build-stm32f411 build-wl55jc build-loose-drivers
 
 [doc("Lint every board, plus the drivers no board links.")]
-clippy-embedded: clippy-nrf52840 clippy-nrf52840-dongle clippy-stm32f411 clippy-wl55jc clippy-loose-drivers
+clippy-embedded: clippy-nrf52840 clippy-nrf52840-boot clippy-nrf52840-dongle clippy-stm32f411 clippy-wl55jc clippy-loose-drivers
 
 # Reads the linked ELF, so it depends on the build rather than on clippy (which
 # never links). Mirrors CI's `build-stack-budget`; see `scripts/stack-budget.py`
@@ -558,6 +558,7 @@ stack-budget-wl55jc: (_ci-rust "bins/wayfinder-wl55jc" "cargo build --release --
 [doc("Remove every board workspace's target directory.")]
 clean-embedded:
     cd bins/wayfinder-nrf52840 && cargo clean
+    cd bins/wayfinder-nrf52840-boot && cargo clean
     cd bins/wayfinder-nrf52840-dongle && cargo clean
     cd bins/wayfinder-stm32f411 && cargo clean
     cd bins/wayfinder-wl55jc && cargo clean
@@ -577,6 +578,17 @@ build-nrf52840-release:
 [doc("Lint the nRF52840-DK firmware.")]
 clippy-nrf52840:
     cd bins/wayfinder-nrf52840 && cargo clippy --locked -- -D warnings
+
+# Its own workspace so the application's `embassy-nrf` features never unify into
+# it (design 31 §10). Its `build.rs` runs the A/B layout check on `dk-layout.x`,
+# so building it is that layout's gate too.
+[doc("Build the nRF52840-DK's embassy-boot bootloader.")]
+build-nrf52840-boot:
+    cd bins/wayfinder-nrf52840-boot && cargo build --locked
+
+[doc("Lint the nRF52840-DK's embassy-boot bootloader.")]
+clippy-nrf52840-boot:
+    cd bins/wayfinder-nrf52840-boot && cargo clippy --locked -- -D warnings
 
 # Building both nRF boards is what proves `libs/wayfinder-nrf` still serves both
 # rather than having drifted onto one.
