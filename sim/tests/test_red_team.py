@@ -109,6 +109,9 @@ BASELINE = {
     "attack_outsider_from_range_names_fresh_originators": red_team.GAP,  # #197
     # --- an outsider who only jams: no frame sent, no key held ---
     "attack_jammed_through_the_revocation_flood": red_team.GAP,  # #296
+    # --- a captured member: genuine keys, misbehaving firmware (§8.15) ---
+    "attack_insider_selective_forwarding": red_team.GAP,
+    "attack_insider_goes_silent": red_team.HELD,
 }
 """Expected verdict per attack — the baseline the ``09-mesh-auth-gaps.md`` design
 doc records. A newly-succeeding attack (or a fix that closes a gap) must flip the
