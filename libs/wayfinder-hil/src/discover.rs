@@ -722,6 +722,70 @@ mod tests {
         );
     }
 
+    /// With a J-Link attached, the management ports cannot all be paired by
+    /// bus alone, but the inventory pairs the ones it knows: a DK keeps its
+    /// `usb`, and the dongle keeps its role and serial instead of being
+    /// redrafted as a fresh `dongle1` with `FILL-IN`.
+    #[test]
+    fn a_known_dongle_keeps_its_role_beside_a_jlink() {
+        let usb = [
+            jlink("1-1.3.1", "J"),
+            dongle("1-1.3.2", "A", "ttyACM0"),
+            dongle("1-1.3.3", "D", "ttyACM1"),
+        ];
+        let inventory = "[[board]]\nrole = \"alpha\"\nkind = \"nrf52840-dk\"\nprobe = \"J\"\nusb = \"A\"\n\n\
+                         [[board]]\nrole = \"dongle\"\nkind = \"nrf52840-dongle\"\nusb = \"D\"\n";
+        let out = run(&usb, &[], inventory);
+        assert_eq!(
+            entries(&out, false),
+            vec![
+                pairs(&[
+                    ("table", "board"),
+                    ("role", "alpha"),
+                    ("kind", "nrf52840-dk"),
+                    ("probe", "J"),
+                    ("usb", "A"),
+                ]),
+                pairs(&[
+                    ("table", "board"),
+                    ("role", "dongle"),
+                    ("kind", "nrf52840-dongle"),
+                    ("usb", "D"),
+                ]),
+            ],
+            "{out}"
+        );
+        Inventory::parse(&out, Path::new("draft.toml")).unwrap_or_else(|e| panic!("{e}\n{out}"));
+    }
+
+    /// A management port nobody knows, beside a DK whose port is known, can
+    /// only be the dongle: it is drafted with its serial.
+    #[test]
+    fn an_unknown_port_beside_a_paired_dk_is_the_dongle() {
+        let usb = [
+            jlink("1-1.3.1", "J"),
+            dongle("1-1.3.2", "A", "ttyACM0"),
+            dongle("1-1.3.3", "N", "ttyACM1"),
+        ];
+        let inventory =
+            "[[board]]\nrole = \"alpha\"\nkind = \"nrf52840-dk\"\nprobe = \"J\"\nusb = \"A\"\n";
+        let out = run(&usb, &[], inventory);
+        let dongles: Vec<_> = entries(&out, false)
+            .into_iter()
+            .filter(|e| field(e, "kind") == Some("nrf52840-dongle"))
+            .collect();
+        assert_eq!(
+            dongles,
+            vec![pairs(&[
+                ("table", "board"),
+                ("role", "dongle"),
+                ("kind", "nrf52840-dongle"),
+                ("usb", "N"),
+            ])],
+            "{out}"
+        );
+    }
+
     #[test]
     fn a_role_in_the_inventory_stays_reserved_while_unplugged() {
         let usb = [dongle("1-1.3.3", "BE6473473CF1", "ttyACM1")];
