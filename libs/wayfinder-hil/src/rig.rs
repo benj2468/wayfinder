@@ -181,6 +181,24 @@ impl Rig {
             .collect()
     }
 
+    /// The role of every node the inventory names: each `[[board]]`, then
+    /// each `[[host]]`, in file order — everything [`attach`](Self::attach)
+    /// can reach over a management API.
+    ///
+    /// Rig health (design 43 §4.7 step 1) walks this, not
+    /// [`boards`](Self::boards): an inventoried host that does not answer is a
+    /// rig fault, and left out of the health step it would surface later as a
+    /// failure of whichever test first attached it. `[[radio]]` modules are
+    /// not nodes and have no management API, so they are not here.
+    pub fn node_roles(&self) -> Vec<String> {
+        self.inventory
+            .boards()
+            .iter()
+            .map(|b| b.role.clone())
+            .chain(self.inventory.hosts().iter().map(|h| h.role.clone()))
+            .collect()
+    }
+
     /// The inventory behind this rig.
     pub fn inventory(&self) -> &Inventory {
         &self.inventory
@@ -262,6 +280,39 @@ identity = "/nonexistent/hil-rig/identity.seed"
         let host = rig.host("gateway").expect("gateway is in the inventory");
         assert_eq!(host.address, "127.0.0.1:9");
         assert!(rig.require("gateway").is_err(), "a host is not a board");
+    }
+
+    /// Rig health must reach a host as well as a board: `node_roles` names
+    /// both, boards first, and an empty rig names nothing.
+    #[test]
+    fn node_roles_name_every_board_and_host() {
+        assert_eq!(with_host().node_roles(), ["dongle", "gateway"]);
+        assert!(
+            Rig::with_inventory(Inventory::empty())
+                .node_roles()
+                .is_empty()
+        );
+    }
+
+    /// A rig with only a host still has a node to check: an inventory naming
+    /// no boards must not make the health step skip a host it names.
+    #[test]
+    fn a_host_only_rig_has_a_node_to_check() {
+        let rig = Rig::with_inventory(
+            Inventory::parse(
+                r#"
+[[host]]
+role     = "gateway"
+address  = "127.0.0.1:9"
+deploy   = "root@127.0.0.1"
+identity = "/nonexistent/hil-rig/identity.seed"
+"#,
+                Path::new("hil.toml"),
+            )
+            .unwrap(),
+        );
+        assert!(rig.boards().is_empty());
+        assert_eq!(rig.node_roles(), ["gateway"]);
     }
 
     /// `attach` takes a role, not a kind of device: a test naming a host's
