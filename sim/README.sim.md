@@ -641,6 +641,13 @@ Four primitives for the resilience and capacity scenarios:
   bounds it to 1/n of the traffic but does not raise its price. On a fixed
   channel it pays 0.11 mJ, less still, because the packets dropped for want
   of a route after jammed OGMs cost it nothing.
+  `sim/scenarios/pulse_jam_sweep.py` asks what a duty-cycle limit leaves a
+  jammer: an `Adversary` at the EU 868 MHz 1% or 10% duty cycle, pulsing
+  0.2 ms to 1 s against a LoRa SF7 or SF9 link. Pulses spaced no wider than
+  a frame's airtime (78 ms at SF7, 260 ms at SF9) deny the whole link, mostly
+  by killing the route, for the duty share of a continuous jammer's energy.
+  At 1% that needs pulses under a LoRa symbol, which the model, judging any
+  overlap a loss, scores pessimistically for the link.
 
 Static nodes behind a channel with a hard `max_range_m` are pruned from each
 other's receiver sets once, which is what makes 150-node grids tractable.

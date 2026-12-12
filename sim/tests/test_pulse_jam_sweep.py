@@ -67,13 +67,16 @@ def test_only_packets_sent_inside_the_jam_window_are_counted():
     assert run.sent == pytest.approx((hi - lo) * RATE_HZ, abs=1)
 
 
-def test_the_link_is_clean_without_a_jammer_but_for_its_own_ogms():
-    # The jammer-free twin loses only the packets its own OGMs collide with
-    # (half-duplex), well under a fifth; those are not counted as denials.
+def test_without_a_jammer_the_link_loses_only_to_its_own_adverts():
+    # The jammer-free twin loses the stream frames that land on `b`'s own
+    # OGMs (no carrier sense): about a fifth at SF7, about half at SF9, whose
+    # adverts are four times longer. Those are not counted as denials, and a
+    # denial share is over what the twin delivered.
+    bound = {7: 0.25, 9: 0.6}
     for sf in SFS:
         run = run_case(sf, 1.0, None, seed=0)
         assert run.sent >= 150
-        assert run.baseline_lost / run.sent < 0.2
+        assert run.baseline_lost / run.sent < bound[sf]
 
 
 def test_a_continuous_jammer_denies_everything_mostly_by_killing_the_route():
