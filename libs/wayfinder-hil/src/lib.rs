@@ -71,6 +71,7 @@ pub use inventory::HostSpec;
 pub use inventory::Inventory;
 pub use inventory::InventoryError;
 pub use inventory::Missing;
+pub use inventory::MissingKind;
 pub use inventory::PowerSpec;
 pub use inventory::RadioKind;
 pub use inventory::RadioSpec;

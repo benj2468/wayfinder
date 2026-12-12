@@ -64,6 +64,18 @@ pub enum BoardKind {
 }
 
 impl BoardKind {
+    /// The name `hil.toml` spells this kind with (its `kind = "…"` value).
+    ///
+    /// For skip lines, so what an operator reads can be pasted back into the
+    /// file. Matched exhaustively, like [`chip`](Self::chip).
+    pub fn name(self) -> &'static str {
+        match self {
+            BoardKind::Nrf52840Dk => "nrf52840-dk",
+            BoardKind::Nrf52840Dongle => "nrf52840-dongle",
+            BoardKind::Stm32wl55Nucleo => "stm32wl55-nucleo",
+        }
+    }
+
     /// Whether a part of this kind is reached through a debug probe.
     ///
     /// Governs both halves of what a harness can do with it: only a probed
@@ -418,6 +430,52 @@ impl std::fmt::Display for Missing {
     }
 }
 
+/// Why the inventory has no board of any of the kinds a test can run on.
+///
+/// The kind-shaped twin of [`Missing`], for a test that needs a part rather
+/// than a particular board: the management-attach fault (#106) reproduces on
+/// any nRF52840, and the rack's only one is a dongle, not the bench's `alpha`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingKind {
+    /// The kinds that were asked for, any one of which would do.
+    pub kinds: Vec<BoardKind>,
+    /// The boards the inventory does name, with their kinds, for the skip
+    /// message.
+    pub known: Vec<(String, BoardKind)>,
+    /// The file consulted, or `None` if there was no inventory at all.
+    pub source: Option<PathBuf>,
+}
+
+impl std::fmt::Display for MissingKind {
+    /// The skip line a test prints: the kinds it could have run on, what was
+    /// consulted, and what is attached, each kind spelled as `hil.toml`
+    /// spells it.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kinds: Vec<&str> = self.kinds.iter().map(|k| k.name()).collect();
+        let kinds = kinds.join(" or ");
+        match &self.source {
+            None => write!(
+                f,
+                "no HIL inventory (set {} or create {}), so there is no board of kind {kinds}",
+                INVENTORY_PATH_ENV, DEFAULT_INVENTORY_PATH,
+            ),
+            Some(path) => {
+                write!(f, "{} names no board of kind {kinds}", path.display())?;
+                if self.known.is_empty() {
+                    write!(f, " (it names no boards at all)")
+                } else {
+                    let known: Vec<String> = self
+                        .known
+                        .iter()
+                        .map(|(role, kind)| format!("{role} ({})", kind.name()))
+                        .collect();
+                    write!(f, " (it names: {})", known.join(", "))
+                }
+            }
+        }
+    }
+}
+
 /// The `hil.toml` schema: `[[board]]`, `[[radio]]` and `[[host]]` tables.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -644,6 +702,32 @@ impl Inventory {
                 source: self.source.clone(),
                 lacks: None,
             })
+    }
+
+    /// Every board of any of `kinds`, in file order, or why there is none.
+    ///
+    /// For a test that holds of a *part* rather than of a role: it runs on
+    /// each board it can, so the rack and a bench both exercise it, where a
+    /// fixed role would skip on whichever of the two names its board
+    /// differently.
+    pub fn boards_of_kind(&self, kinds: &[BoardKind]) -> Result<Vec<&BoardSpec>, MissingKind> {
+        let found: Vec<&BoardSpec> = self
+            .boards
+            .iter()
+            .filter(|b| kinds.contains(&b.kind))
+            .collect();
+        if found.is_empty() {
+            return Err(MissingKind {
+                kinds: kinds.to_vec(),
+                known: self
+                    .boards
+                    .iter()
+                    .map(|b| (b.role.clone(), b.kind))
+                    .collect(),
+                source: self.source.clone(),
+            });
+        }
+        Ok(found)
     }
 
     /// The board playing `role` and the switched port that powers it, or why
@@ -1201,6 +1285,79 @@ usb  = "111"
         assert!(inv.boards().is_empty());
         let msg = inv.board("alpha").unwrap_err().to_string();
         assert!(msg.contains("no boards at all"), "{msg}");
+    }
+
+    /// The nRF52840 kinds, which the management-attach fault test (#106) runs
+    /// against: a DK and a dongle run the same USB stack.
+    const NRF52840: &[BoardKind] = &[BoardKind::Nrf52840Dk, BoardKind::Nrf52840Dongle];
+
+    /// Every board of the asked-for kinds comes back, in file order, so a test
+    /// that can run on any nRF52840 runs on the rack's dongle as well as on a
+    /// bench DK, instead of skipping because no board is called `alpha`.
+    #[test]
+    fn boards_of_kind_returns_every_match_in_file_order() {
+        let inv = parse(&format!("{TWO_BOARDS}{WL55_AND_RADIO}")).unwrap();
+
+        let roles: Vec<&str> = inv
+            .boards_of_kind(NRF52840)
+            .unwrap()
+            .iter()
+            .map(|b| b.role.as_str())
+            .collect();
+        assert_eq!(roles, ["alpha", "dongle"]);
+
+        let wl55: Vec<&str> = inv
+            .boards_of_kind(&[BoardKind::Stm32wl55Nucleo])
+            .unwrap()
+            .iter()
+            .map(|b| b.role.as_str())
+            .collect();
+        assert_eq!(wl55, ["wl55"]);
+    }
+
+    /// No board of the kinds is a skip reason that names the kinds asked for,
+    /// the file consulted, and what it does name, as `Missing` does for a
+    /// role: the operator has to know whether to plug something in.
+    #[test]
+    fn no_board_of_the_kinds_names_the_kinds_and_what_is_attached() {
+        let inv = parse(WL55_AND_RADIO).unwrap();
+
+        let missing = inv.boards_of_kind(NRF52840).unwrap_err();
+        let line = missing.to_string();
+        assert!(line.contains("nrf52840-dk"), "{line}");
+        assert!(line.contains("nrf52840-dongle"), "{line}");
+        assert!(line.contains("hil.toml"), "{line}");
+        assert!(line.contains("wl55 (stm32wl55-nucleo)"), "{line}");
+    }
+
+    /// With no inventory at all the reason says so, rather than claiming a
+    /// file named nothing.
+    #[test]
+    fn no_inventory_is_its_own_reason_for_a_kind() {
+        let line = Inventory::empty()
+            .boards_of_kind(NRF52840)
+            .unwrap_err()
+            .to_string();
+        assert!(line.contains("no HIL inventory"), "{line}");
+        assert!(line.contains("nrf52840-dk"), "{line}");
+    }
+
+    /// A kind's name is the string `hil.toml` spells it with, so a skip line
+    /// can be pasted back into the file.
+    #[test]
+    fn a_kind_name_parses_back_to_that_kind() {
+        for kind in [
+            BoardKind::Nrf52840Dk,
+            BoardKind::Nrf52840Dongle,
+            BoardKind::Stm32wl55Nucleo,
+        ] {
+            let text = format!(
+                "[[board]]\nrole = \"x\"\nkind = \"{}\"\nprobe = \"p\"\nusb = \"u\"\n",
+                kind.name()
+            );
+            let inv = parse(&text).unwrap_or_else(|e| panic!("{}: {e}", kind.name()));
+            assert_eq!(inv.boards()[0].kind, kind);
+        }
     }
 
     /// A DK on a switched hub port (design 43 §4.5), and a dongle on none.
