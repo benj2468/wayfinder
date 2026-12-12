@@ -103,10 +103,10 @@ test-workspace:
 # workspace member precisely so it keeps compiling on machines with no boards,
 # which is what stops it rotting between bench sessions.
 #
-# Never a CI gate on the shared runner: it has no boards, by the same argument
-# that keeps the wall-clock benchmarks manual. A self-hosted runner with parts
-# attached would take these as a job pinned to that runner's label, triggered
-# only by `workflow_dispatch`.
+# Never a CI gate: the shared runner has no boards, by the same argument that
+# keeps the wall-clock benchmarks manual. On the rack they run as a job an
+# operator starts with `nix run .#hil` (design 43 §4.7); this recipe is for
+# boards plugged into the machine you are on.
 #
 # With no `hil.toml` every test skips with a reason and this exits clean, so
 # running it on a machine with nothing plugged in is a no-op rather than a

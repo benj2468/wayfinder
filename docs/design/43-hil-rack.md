@@ -6,10 +6,18 @@ when someone sits at a desk with boards plugged in and types `just hil`.
 
 Design 21 §4.6 wrote down what a self-hosted runner would need "so standing one
 up later is not a research project". This is that later: a physical rack, the
-machine that drives it, where its builds come from, and the workflow that ties
-them to GitHub. It also picks up the three gaps design 21 left open
+machine that drives it, where its builds come from, and how a job reaches it.
+It also picks up the three gaps design 21 left open
 because they needed hardware the desk did not have — switchable power (§6.2),
 a second node (§12, test 4), and a Linux node beside the boards.
+
+**Amended 2026-12-12: no GitHub runner.** Jobs reach the rig over SSH from an
+operator's machine (`nix run .#hil`), not from a GitHub Actions runner. On a
+public repository a self-hosted runner takes a job from any workflow file that
+names its labels, including one in a fork's PR, so the repository's settings
+were the only boundary around code that runs next to the boards and on the home
+network (§6.1). §4.7 and §6.1 describe the SSH path; the runner and `hil.yml`
+are gone.
 
 ## 1. Scope
 
@@ -17,19 +25,19 @@ a second node (§12, test 4), and a Linux node beside the boards.
 
 - **The rack** — what goes on which shelf, and how it is wired (§4.1).
 - **`nix/machines/hil-rig`** (new) — the Raspberry Pi's NixOS system: udev
-  rules, the GitHub runner service, Tailscale, `uhubctl`, and a substitute-only
+  rules, the SSH job entry point (§4.7), Tailscale, `uhubctl`, and a substitute-only
   Nix that reads the R2 binary cache and never builds (§4.3).
 - **`libs/wayfinder-hil`** — three additions, each its own MR: per-port power in
   the inventory (§4.5), a host-node kind for the NanoPi (§4.6), and running
   from prebuilt images instead of building firmware mid-test (§4.4).
 - **`nix/default.nix`** — the firmware images and the HIL test archive as Nix
   derivations, so the rig substitutes them instead of compiling (§4.4).
-- **`.github/workflows/hil.yml`** (new) — the hardware workflow, including the
-  hosted aarch64 job that builds what the rig runs and pushes it to R2 (§4.7).
+- **`nix run .#hil`** (new, `scripts/hil-run.sh`) — builds what the rig runs,
+  copies it there and starts it (§4.7).
 
 **Explicitly not touched:**
 
-- **`ci.yml` and `ci-ok`.** The hardware workflow gates nothing (design 21 §4.6,
+- **`ci.yml` and `ci-ok`.** The rig gates nothing (design 21 §4.6,
   unchanged): a merge never waits on a rig in someone's house.
 - **The boards' firmware.** Design 21 §6.3 holds — a test that needs a firmware
   change is a different MR.
@@ -56,7 +64,7 @@ hardware:
 |---|---|---|
 | §6.2 | reboot means probe reset, not power cut | per-port switched hub (§4.5) |
 | §12, test 4 | needs a second node | the dongle and WL55 beside the DK; the NanoPi |
-| §4.6 | no runner | the Pi as a self-hosted runner (§4.3, §4.7) |
+| §4.6 | no runner | the Pi, taking jobs over SSH (§4.3, §4.7) |
 
 And one gap design 21 did not have to face, because nothing in the mesh ran
 Linux on the bench: **the Linux node path is untested on hardware.**
@@ -67,10 +75,10 @@ the static musl build (PR #240) has never run on the board it was made for.
 
 **Goals**
 
-1. The HIL suite runs nightly against `main` and on demand against any branch,
-   with no person present.
+1. The HIL suite runs on demand against any branch or commit, started by an
+   operator, with no person at the rack.
 2. Nothing on the rig is reachable from the internet. It makes only outbound
-   connections (GitHub, the Nix caches, the tailnet).
+   connections (the Nix caches, the tailnet).
 3. The Pi never builds. Everything it runs — the test archive, the firmware
    and its own system — is built by CI and substituted from the R2 cache.
 4. A rig fault is distinguishable from a test failure (design 21 §6.4).
@@ -91,10 +99,10 @@ the static musl build (PR #240) has never run on the board it was made for.
 
 ```mermaid
 flowchart LR
-  GH[GitHub Actions] -- "job (outbound long-poll)" --> PI[Raspberry Pi<br/>runner + rig host]
-  GH -- "build job" --> ARM[hosted aarch64 runner]
-  ARM -- "nix copy (signed)" --> R2[(R2 binary cache)]
-  R2 -- "substitute only" --> PI
+  OP[operator's Mac or gantz] -- "nix run .#hil (build)" --> ARM[aarch64-linux builder<br/>gantz]
+  ARM -- "nix copy" --> PI[Raspberry Pi<br/>rig host]
+  OP -- "ssh hil-run@ (start, results)" --> PI
+  R2[(R2 binary cache)] -- "substitute only" --> PI
   subgraph rack [rack, home LAN]
     PI -- USB --> HUB[7-port switched hub]
     HUB --> DK[nRF52840 DK<br/>J-Link + mgmt]
@@ -113,10 +121,11 @@ has to run on the machine the boards are plugged into.** The harness opens
 every reset. Everything else — building, scheduling, reporting — can live
 elsewhere.
 
-- **The Pi** holds the USB devices and runs the tests. It is the GitHub runner.
-- **A GitHub-hosted `ubuntu-24.04-arm` runner** builds, and pushes to the R2
-  binary cache `ci.yml` already uses (`.github/actions/nix-cache-push`). It is
-  aarch64 like the Pi, so what it builds runs on the Pi as-is.
+- **The Pi** holds the USB devices and runs the tests, one job at a time, as
+  jobs arrive over SSH.
+- **An aarch64-linux builder** (`gantz`) builds what the Pi runs, so it runs
+  on the Pi as-is. `nix run .#hil` builds there from a Mac, or locally on an
+  aarch64-linux machine.
 - **The NanoPi** is a device under test, not infrastructure: a Linux mesh node
   running the static `wayfinder-tap`.
 
@@ -185,9 +194,9 @@ the others out. Power-cycling it is a phase-2 question with a measured answer.
 `mkWayfinderSystem`'s installer ISO), so the rig is rebuilt from the repo
 rather than remembered. It carries:
 
-- **`services.github-runners.hil`** — the runner, as a dedicated `hil` user,
-  labels `[self-hosted, hardware]`. It long-polls GitHub over outbound HTTPS, so
-  it needs no inbound port and works behind NAT (goal 2).
+- **`hil-run.nix`** — the job entry point (§4.7): an SSH user with a forced
+  command, a root launcher it may call through sudo, and a sandboxed transient
+  unit that runs each job as the unprivileged `hil` user.
 - **udev rules** giving the `hil` group the probe USB nodes, `/dev/ttyACM*`,
   `/dev/ttyUSB*` (the RYLR998's UART adapter) and the hub's USB device node
   (what `uhubctl` writes). Design 21 §4.6: the CDC-ACM half is the one people
@@ -204,10 +213,10 @@ rather than remembered. It carries:
 
 **The Pi is a Raspberry Pi 3.** Its Cortex-A53 runs aarch64, and nixpkgs'
 generic `sd-image-aarch64` supports it with the mainline kernel, so NixOS needs
-no community flake and the hosted runner's aarch64 output runs on it unchanged. Three
+no community flake and an aarch64 builder's output runs on it unchanged. Three
 limits shape the rest of this design:
 
-- **1 GB of RAM.** Enough to run the runner, `probe-rs` and a nextest archive;
+- **1 GB of RAM.** Enough to run `probe-rs` and a nextest archive;
   not enough to compile the workspace, which would be killed by the OOM killer
   before it finished. So the Pi never compiling (§4.4) is a requirement from
   phase 1, not an optimisation, and `zramSwap` is on to give a `nix` evaluation
@@ -216,10 +225,9 @@ limits shape the rest of this design:
   device on the same 480 Mbit/s link as every board. Serial and probe traffic
   are far below that; substituting closures from R2 competes with them, so
   substitution happens in the build step, before anything is flashed.
-- **A microSD card holds everything** — the system, the Nix store and the
-  runner's work directory. It is a high-endurance card, the runner is ephemeral
-  so its work directory does not grow, and `nix.gc` runs weekly so the store
-  does not either.
+- **A microSD card holds everything** — the system, the Nix store and each
+  job's state directory. It is a high-endurance card, job directories expire
+  after 14 days, and `nix.gc` runs weekly so the store does not grow either.
 
 **Updating the Pi's own system never builds on it either.** CI builds
 `nixosConfigurations.hil-rig.config.system.build.toplevel` (§4.7) and the Pi
@@ -246,20 +254,20 @@ Two things the harness compiles today, and the Pi should do neither:
    shells out to `cargo` in a board's directory, because `reyax_interop`'s echo
    image takes the rig's radio frequency at build time.
 
-Both become Nix derivations, built by the workflow's `build` job on a hosted
-aarch64 runner, pushed to R2, and substituted by the Pi:
+Both become Nix derivations, built on an aarch64-linux builder and copied to
+the Pi (§4.7), or substituted from R2:
 
 - **`.#wayfinder-hil-archive`** — a crane derivation running
   `cargo nextest archive -p wayfinder-hil`, output a single archive. The job
   runs it with `cargo-nextest nextest run --archive-file … --run-ignored all`.
-  It does not need `cargo` to *run* the archive, only a checkout at
-  `--workspace-remap` (§9.1).
+  It does not need `cargo` to *run* the archive, only the workspace skeleton
+  the archive carries for `--workspace-remap` (§9.1).
 - **`.#firmware-<board>`** — each board's release ELF, built with crane and the
   fenix embedded target, as `wayfinder-tap-static` is built in PR #240. The
   board crates are separate Cargo workspaces, so each is its own derivation.
 - **Inventory-dependent images** (the echo firmware's frequency) become
   parameterised derivations — `firmware-wl55-echo { frequencyHz = …; }` — with
-  the frequency coming from the workflow, not from parsing `hil.toml` in Nix.
+  the frequency coming from `nix run .#hil`, not from parsing `hil.toml` in Nix.
 
 The harness then reads images from `WAYFINDER_HIL_FIRMWARE` and refuses to
 build when it is set. On a desk, with it unset, `build_example` keeps working
@@ -338,54 +346,64 @@ static musl binary running on the board it was built for; and `adjtimex`
 answering on a real NTP-disciplined kernel, which PR #240 could only reason
 about.
 
-### 4.7 The workflow
+### 4.7 Running a job
 
-`.github/workflows/hil.yml`, separate from `ci.yml` so nothing in `ci.yml` can
-`needs:` it by accident:
+An operator starts a job from their own machine:
 
-```yaml
-on:
-  workflow_dispatch:
-    inputs:
-      ref: { description: Branch or commit to test, default: main }
-  schedule:
-    - cron: "17 3 * * *"        # nightly, against main
-concurrency:
-  group: hil                    # one rig; queue, never cancel a run mid-flash
-  cancel-in-progress: false
-jobs:
-  build:
-    runs-on: ubuntu-24.04-arm   # GitHub-hosted, aarch64 like the Pi
-    permissions: { contents: read }
-    # .github/actions/nix, build, then .github/actions/nix-cache-push
-  hil:
-    needs: build
-    runs-on: [self-hosted, hardware]
-    timeout-minutes: 60
-    permissions: { contents: read }
+```sh
+nix run .#hil -- [--flake <ref>] [--filter <nextest expr>] [--out <dir>]
 ```
 
-The `build` job builds `.#wayfinder-hil-archive`, `.#firmware-*` and the
-`hil-rig` toplevel at the requested ref and pushes them to R2, with the same
-secrets `ci.yml`'s Nix jobs use. The `hil` job's steps, in order:
+`scripts/hil-run.sh`:
 
-1. **Rig health.** `every_inventoried_board_answers` on its own: every `[[board]]`
-   and every `[[host]]` answers `GetNodeInfo`. A failure here
-   ends the job as **rig unhealthy** — a distinct job-summary heading and exit
-   path — and no test runs (goal 4). A rig fault is never reported as a test
-   failure.
-2. **Substitute.** `nix build --max-jobs 0 .#wayfinder-hil-archive .#firmware-*`
-   at the requested ref. Everything comes from R2; a miss fails the step, and
-   nothing falls back to compiling.
-3. **Flash** each board from the built images.
+1. **Builds** `wayfinder-hil-archive` for aarch64-linux: locally on an
+   aarch64-linux machine, otherwise on `HIL_BUILDER` (default `gantz`)
+   through its store. `--flake` picks what to build: this checkout by
+   default, or any flake reference, such as a commit on GitHub.
+2. **Copies** the archive to the rig's store as root, with an operator key.
+3. **Starts** it: `ssh hil-run@<rig> run <archive> [<filter>]`. The job's
+   output streams back over the connection.
+4. **Fetches** the job's JUnit and summary (`results <id>`) into
+   `<out>/<job id>`, and exits with the job's status.
+
+On the rig (`nix/machines/hil-rig/hil-run.nix`):
+
+- **`hil-run`** is the SSH user. Its keys are `operator-keys.nix`, each with
+  `restrict` and a forced command, `hil-gate`. The gate accepts `run` and
+  `results` and nothing else. It splits the command line and never evaluates
+  it.
+- **`hil-job-launch`** runs as root, through a sudo rule naming that one
+  program. It checks that the argument is a valid `wayfinder-hil-archive`
+  store path, takes `/run/hil-job.lock` (one rig, one job; a second job
+  exits 75), and starts the job as a transient systemd unit.
+- **The unit** runs `hil-job` as the unprivileged `hil` user. Its sandbox:
+  - `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp` and
+    `NoNewPrivileges`, with only its state directory writable;
+  - `IPAddressDeny=any` except loopback and the DUT segment;
+  - `RuntimeMaxSec=1h`.
+
+  It reaches the boards through the udev groups of §4.3. Its state directory,
+  `/var/lib/hil-jobs/<id>`, keeps the JUnit and summary for 14 days.
+
+The job's steps, in order:
+
+1. **Rig health.** `every_inventoried_board_answers` on its own: every
+   `[[board]]` and every `[[host]]` answers `GetNodeInfo`. A failure here ends
+   the job as **rig unhealthy**: a distinct summary heading and exit status (2),
+   and no test runs (goal 4). A rig fault is never reported as a test failure.
+2. **Substitute.** The archive arrives by `nix copy` (step 2 above); firmware
+   images will arrive the same way, or from R2.
+3. **Flash** each board from the built images. Not built yet (#309). Until it
+   is, the default filter leaves out `every_board_runs_the_build_in_this_tree`,
+   which fails against any firmware but the exact commit's.
 4. **Run** the archive. Design 21's nextest group still serialises board access.
 5. **Recover once.** A test that fails because its board stopped answering
    power-cycles that board and reruns *that test* once, and the summary says it
-   did. A pass on retry is reported as a flake, not a pass — design 21 §6.4's
+   did. A pass on retry is reported as a flake, not a pass: design 21 §6.4's
    re-run culture is exactly what an automatic retry could hide.
-6. **Report.** Job summary (pass, fail, skip with reasons, flakes), the
-   diagnostic bundles from `Node::with_diagnostics` as artifacts, and the store
-   paths of everything flashed.
+6. **Report.** The summary (pass, fail, skip with reasons, flakes), the
+   diagnostic bundles from `Node::with_diagnostics`, and the store paths of
+   everything flashed.
 
 **Steps 1 and 6 are `hil-report`** (`libs/wayfinder-hil/src/report.rs`).
 nextest's exit code cannot carry either verdict: a test that finds no board
@@ -404,16 +422,17 @@ test into passed, failed, skipped (with the reason it printed) or flaky:
   renamed role in `hil.toml` produces exactly that run, and it must not be
   green.
 
-Both print the job summary as markdown for `$GITHUB_STEP_SUMMARY`. One
-consequence for the order above: the health test ships in the archive, so the
-archive's substitution (half of step 2) comes before step 1. `hil-report`
-reaches the Pi the same way (goal 3): it is an output of the archive
-derivation, so the Pi substitutes it with the archive and never builds it.
-Each step moves its JUnit aside before the next nextest runs, so a nextest
-that dies before writing a report leaves no file, and `hil-report` fails on
-the missing report instead of reading the previous step's.
+Both print the summary as markdown. `hil-report` reaches the Pi with the
+archive (goal 3): it is an output of the archive derivation, which also
+carries the workspace skeleton `--workspace-remap` needs (§9.1), so the rig
+needs no checkout. Each step moves its JUnit aside before the next nextest
+runs, so a nextest that dies before writing a report leaves no file, and
+`hil-report` fails on the missing report instead of reading the previous
+step's.
 
-Nightly failures notify through GitHub's ordinary failed-scheduled-run email.
+Nothing runs on a schedule. A nightly run would be a timer on an operator's
+machine calling `nix run .#hil`, kept outside the rig so the rig never starts
+work on its own.
 
 ## 5. Tests this rack makes possible
 
@@ -434,37 +453,37 @@ Ordered by what they would catch. The first two need nothing but this design.
 
 ## 6. Security
 
-### 6.1 A self-hosted runner on a public repository
+### 6.1 Who can run code on the rig
 
-`ci.yml`'s header already says it: a fork's PR on a self-hosted runner is
-arbitrary code on that machine. On this rig that machine is on a home network
-and the tailnet. So:
+A job is arbitrary code on a machine on a home network and the tailnet, next to
+the boards. So the set of people who can start one is the set of operator
+keys, and nothing else:
 
-- **No `pull_request` or `pull_request_target` trigger, ever.** Only
-  `workflow_dispatch` (requires write access to the repository) and `schedule`
-  (runs `main`).
-- **`workflow_dispatch` with a ref runs that ref's code** with the `hardware`
-  label — so dispatching against an unreviewed branch from a collaborator is
-  running their code on the rig. That is the intended use and the reason the
-  trigger is write-access only; it is recorded so nobody adds a broader trigger
-  believing the workflow file is the boundary.
-- **The `hil` job holds no secrets and pushes nowhere.** Its reads from R2 go
-  through `nix-daemon`, whose read-only token the job cannot see. The `build`
-  job holds the cache's write token and signing key, on a GitHub-hosted runner,
-  exactly as `ci.yml`'s Nix jobs do.
-- **The `hil` user is unprivileged**: no sudo, device access through udev
-  groups only. The runner is `ephemeral`, so each job starts from a fresh
-  registration and work directory and nothing one job leaves behind is there
-  for the next. Ephemeral re-registration needs a token on the Pi, scoped to
-  registering runners on this repository. With the R2 read token, those are
-  the only two secrets the rig holds.
-- **Repository settings to set:** "Require approval for all outside
-  collaborators" on fork workflows, as a second fence behind the triggers.
+- **No CI service can start a job.** This design first used a GitHub Actions
+  runner. On a public repository a self-hosted runner takes a job from any
+  workflow file that names its labels, including one in a fork's PR, and
+  anyone with write access can push such a file to a branch. The workflow's
+  own triggers were not the boundary; the repository's approval settings were.
+  The runner is gone, and the rig holds no GitHub token.
+- **`hil-run`'s keys can only start a job or read results.** The forced
+  command takes no shell, no forwarding and no pty, and passes only a
+  validated store path and a filter string to the launcher.
+- **Copying the archive needs root**, because the rig's Nix accepts unsigned
+  paths only from a trusted user. So today a `hil-run` key is useful only
+  alongside an operator's root key. A key that should start jobs without root
+  needs the archive signed with a key the rig trusts, or substituted from R2.
+- **The job is unprivileged and boxed in** (§4.7): it runs as `hil`, has device
+  access through udev groups only, and has no network beyond loopback and the
+  DUT segment. It runs in a transient unit whose filesystem is read-only apart
+  from its own state directory.
+- **The job holds no secrets.** R2 reads go through `nix-daemon`, whose
+  read-only token the job cannot see. That token is the only secret the rig
+  holds.
 
 ### 6.2 The rig's network position
 
 - **The Pi is reachable on the tailnet and nowhere else.** No port-forward, no
-  public listener. The runner's connection is outbound.
+  public listener.
 - **The boards' management ports are USB-only**, so #59's open port is reachable
   from the Pi's `hil` user and nobody else. That is design 21 §7.1's argument,
   unchanged: physical (here, local-user) access is already total control.
@@ -472,9 +491,8 @@ and the tailnet. So:
   ordinary access tiers, so this adds nothing new — but the NanoPi should sit on
   a VLAN or at least not be port-forwarded, since a DUT runs branch builds.
 - **Cache trust runs one way.** The Pi trusts whatever the cache's key signed
-  and can only read. A dispatched branch can put signed paths in the cache
-  through the `build` job — the same exposure `ci.yml`'s same-repository PR
-  jobs already have, and builds are sandboxed.
+  and can only read. Paths an operator copies in are trusted because an
+  operator's root key copied them.
 
 ## 7. Observability
 
@@ -504,9 +522,17 @@ and the tailnet. So:
   workspace compile does not fit in a Pi 3's 1 GB (§4.3). On a bigger Pi it
   would still be rejected by goal 3 — a nightly run would be mostly
   compilation, and the SD card wears for nothing.
-- **A cron job on the Pi instead of a GitHub runner.** No GitHub dependency,
-  but results would need their own reporting path, and dispatching against a
-  branch would need its own interface. The runner gets both for free.
+- **A GitHub Actions runner on the Pi** (this design's first version). It gets
+  dispatch, scheduling and a results page for free. Rejected after it ran:
+  on a public repository the runner takes a job from any workflow naming its
+  labels, so the repository's settings, not this design, decided who could run
+  code on the rig (§6.1). Restricting a runner to one workflow needs an
+  organisation's runner groups.
+- **A lab scheduler** (labgrid, LAVA) or **a CI server** (Buildbot, Laminar,
+  Woodpecker). Each adds a server and its own accounts. For one rig and two
+  operators, SSH keys and a systemd unit give the same isolation with nothing
+  new to run. Worth revisiting with more rigs, or with operators who should
+  not hold root.
 
 ## 9. Open decisions
 
@@ -514,8 +540,9 @@ and the tailnet. So:
    With only `cargo-nextest` on `PATH` it runs the archive from the metadata
    inside it. It does need the source tree at `--workspace-remap`: each test
    runs in its crate's directory there, and `.config/nextest.toml` (the `hil`
-   test group) is read from its root. So the rig's job checks out the ref
-   first. `libs/wayfinder-hil/nix/archive-check.nix` keeps this checked.
+   test group) is read from its root. The archive carries that skeleton in its
+   output (`workspace/`), so the rig needs no checkout.
+   `libs/wayfinder-hil/nix/archive-check.nix` keeps this checked.
 2. **The NanoPi on a switched port** — measure its draw under BLE + LoRa load
    before deciding (§4.2).
 3. **Nightly time** — 03:17 UTC is a placeholder.
@@ -524,17 +551,17 @@ and the tailnet. So:
 
 Each is one MR, and each leaves the rig more useful than before it.
 
-1. **Rack and runner.** Assemble §4.1, `nix/machines/hil-rig` (substitute-only,
-   updated by hand), `.#wayfinder-hil-archive`, and the workflow's `build` job
-   plus steps 1, 2 (the archive only), 4 and 6. The Pi 3 cannot compile the harness itself
+1. **Rack and job path.** Assemble §4.1, `nix/machines/hil-rig` (substitute-only,
+   updated by hand), `.#wayfinder-hil-archive`, and `nix run .#hil` with
+   steps 1, 2 (the archive only), 4 and 6. The Pi 3 cannot compile the harness itself
    (§4.3), so the archive derivation cannot wait for phase 2. Boards keep
-   whatever firmware is on them. Proves the runner, the udev rules, the
-   build-to-cache path and the reporting. comin can follow once the toplevel
+   whatever firmware is on them. Proves the job path, the udev rules and the
+   reporting. comin can follow once the toplevel
    is reliably in the cache.
 2. **Firmware from the cache.** The `.#firmware-<board>` derivations and
-   `WAYFINDER_HIL_FIRMWARE`; step 2 builds images too, and step 3 joins the
-   workflow.
-3. **Switched power.** §4.5 and §5 tests 1 and 5; step 5 joins the workflow.
+   `WAYFINDER_HIL_FIRMWARE`; step 2 copies images too, and step 3 joins the
+   job.
+3. **Switched power.** §4.5 and §5 tests 1 and 5; step 5 joins the job.
 4. **The NanoPi.** §4.6 and §5 tests 3, 4 and 6.
 5. **RF and timing.** Its own design, once the bench has numbers.
 
@@ -563,5 +590,6 @@ Per the repo's test-first rule, each harness MR opens with these red:
 | `libs/wayfinder-hil/src/node.rs` | attach over TLS for a host |
 | `libs/wayfinder-hil/src/firmware.rs` | prebuilt images via `WAYFINDER_HIL_FIRMWARE` |
 | `example.hil.toml` | the new fields, commented |
-| `.github/workflows/hil.yml` | new |
+| `nix/machines/hil-rig/hil-run.nix` | new — the SSH job entry point (§4.7) |
+| `scripts/hil-run.sh` | new — `nix run .#hil` |
 | `justfile` | `hil-list` prints uhubctl locations |
