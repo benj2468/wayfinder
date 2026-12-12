@@ -630,12 +630,24 @@ rollback enabled (§9).
     `v5.5.1-838-gd66ebb86d2e`. espflash's `main` builds from ESP-IDF
     `release/v6.1` (`9a97f6c5`). So today, a board's bootloader depends on
     which espflash last flashed it. A pinned bootloader also ends that.
-  - **`esp-bootloader-esp-idf` 0.5 needs no bump.** `ota::Ota` and `OtaUpdater`
-    read and write an `otadata` entry's `ota_state` (`current_ota_state`,
-    `set_current_ota_state`) and select the next slot
-    (`activate_next_partition`). That is all `EspOtaSlot` needs:
-    - `arm`: activate the next slot, then set its state to `New`. The rollback
-      bootloader turns `New` into `PendingVerify` on the trial boot.
+  - **`esp-bootloader-esp-idf` 0.5 needs no bump.** `ota::Ota` reads and
+    writes an `otadata` entry's `ota_state` (`current_ota_state`,
+    `set_current_ota_state`) and selects a slot by name
+    (`set_current_app_partition`, public, `ota.rs:236`), and `PartitionTable::
+    booted_partition` reads the booted slot from the MMU. That is all
+    `EspOtaSlot` needs. It does **not** use `OtaUpdater::activate_next_partition`
+    or `next_partition`, because on a blank `otadata` their "next slot" is the
+    running image (below).
+    - **Staging slot:** `EspOtaSlot` picks it itself, as the OTA slot that is
+      not the booted one. With two slots that is `ota_1` when `ota_0` is
+      booted and `ota_0` when `ota_1` is. It never asks which slot `otadata`
+      *selects*, so the answer holds in every state `running_state` reports as
+      `Confirmed`: blank, confirmed, and after a revert.
+    - `arm`: select the staging slot with `set_current_app_partition`, then
+      set its state to `New`. The rollback bootloader turns `New` into
+      `PendingVerify` on the trial boot. On a blank `otadata`, `arm` first
+      selects the booted slot and only then the staging slot, so that no
+      sequence number 0 is ever written (below).
     - `confirm`: set the selected slot's state to `Valid`.
     - `running_state` returns one of the two `RunningState` values
       (`libs/wayfinder-fwupdate/src/slot.rs`), and nothing else:
@@ -648,7 +660,7 @@ rollback enabled (§9).
     refuses `Probation` with `Rejection::OnProbation`, because the staging slot
     then holds the previous image, the only one a rollback can boot. It fails
     `Begin` as a slot error if `running_state` errors. The ESP32 has the same
-    hazard: during `PendingVerify`, the slot `next_partition` would hand out is
+    hazard: during `PendingVerify`, the staging slot (the one not booted) is
     the rollback image. So `running_state`'s answer gates every update, not
     only `GetFirmwareStatus`, and `EspOtaSlot` must meet two requirements:
 
@@ -658,10 +670,32 @@ rollback enabled (§9).
        does not read it as `Undefined`: `current_ota_state` and
        `set_current_ota_state` both return `Err(Error::InvalidState)` because
        no entry is selected (`ota.rs:327`, `:344` in 0.5.0). `running_state`
-       must map `InvalidState` to `Confirmed` (the factory image is running,
-       with nothing on trial), and `confirm` must treat it as nothing to do. If
-       it errored instead, a freshly flashed board could never take its first
-       update.
+       must map `InvalidState` to `Confirmed`, and `confirm` must treat it as
+       nothing to do. Under §3.1's layout there is no `factory` partition, so
+       the bootloader boots `ota_0` and that image is running, with nothing
+       on trial. If `running_state` errored instead, a freshly flashed board
+       could never take its first update.
+
+       Accepting `Begin` here is only safe because `EspOtaSlot` chooses the
+       staging slot itself. The library's own choice is wrong in exactly this
+       state. `next_ota_part` (`ota_updater.rs:89-113`) sees the selected
+       partition as `Factory`, proposes `Ota0`, finds `Ota0` booted, and
+       skips by computing `(Factory.ota_app_number() + 2) % 2`.
+       `ota_app_number` is `0x00 - 0x10` (`partitions.rs:431-433`): it wraps
+       to `0xF0` in `--release`, which sets no `overflow-checks`, so the
+       result is `Ota0` again, the running image. A dev build panics on the
+       subtraction instead. `activate_next_partition` would therefore stage
+       the first update on every freshly flashed board over the image that is
+       running it.
+
+       Selecting `ota_1` straight from blank has a second trap.
+       `set_current_app_partition` computes the new sequence number as
+       `(1 + 1 + 2) % 2 = 0` (`ota.rs:266-269`), and `current_app_partition`
+       then reads it back as `(0 - 1) % 2` (`ota.rs:206`), which is right only
+       because `u32` wraps, and panics in a dev build. So from blank, `arm`
+       selects `ota_0` first (sequence 1, the running image, its state left
+       `Undefined`, which the bootloader treats as valid) and then `ota_1`
+       (sequence 2).
     2. **After a revert, `running_state` returns `Confirmed`, never
        `Probation`.** After a revert the selected entry is the `Aborted` slot
        and the booted slot is the other one. Both setters act on the
@@ -669,23 +703,27 @@ rollback enabled (§9).
        booted one, so `confirm` must write only when the two match, and it
        therefore never clears this state. Reported as `Probation`, it would make
        `Begin` refuse every later update, permanently. `Confirmed` is also
-       safe to stage over: `next_ota_part` skips the booted slot (0.5.0,
-       `ota_updater.rs`), so the next `arm` targets the `Aborted` slot and not
-       the running image. The revert reaches status the way it does on the nRF
+       safe to stage over: the staging slot is the one that is not booted,
+       which after a revert is the `Aborted` slot, not the running image. The
+       revert reaches status the way it does on the nRF
        (`libs/wayfinder-nrf/src/fwslot.rs`): the board reads `otadata` at boot
        and passes `FirmwareAttemptOutcome::Reverted` as `last_attempt` to
        `FirmwareService::new`, not through `RunningState`.
 
     **Host tests that pin both**, against a fake `otadata`, land with
     `EspOtaSlot`:
-    - blank `otadata`: `running_state() == Confirmed`, and `Begin` is accepted;
+    - blank `otadata`, booted `ota_0`: `running_state() == Confirmed`,
+      `Begin` is accepted, the slot it stages into is `ota_1` and not the
+      booted one, and after `arm` the fake's `otadata` holds sequence numbers
+      1 and 2, never 0. The fake has to model the booted slot separately from
+      `otadata` for this to mean anything;
     - the booted slot selected, state `New` or `PendingVerify`: `Probation`,
       and `Begin` is refused with `OnProbation`;
     - after a revert (selected slot `Aborted`, booted slot the other one):
       `Confirmed`, `Begin` is accepted, and the slot it stages into is the
       `Aborted` one;
-    - after `confirm` on a `PendingVerify` image: `Confirmed`, and `Begin` is
-      accepted.
+    - after `confirm` on a `PendingVerify` image: `Confirmed`, `Begin` is
+      accepted, and the slot it stages into is not the booted one.
   - **Options:**
     - **A. Check in one pinned bootloader binary (recommended).** Build it once
       with espflash's own recipe (`cargo build-bootloaders`, an alias for
@@ -709,7 +747,9 @@ rollback enabled (§9).
       revert in the image under test, which is what §3.7 step 5 rules out. An
       image that faults before it reaches the check loops on itself forever.
   - **HIL confirmation, whichever is chosen.** Flash the pinned bootloader and
-    the OTA table, arm an image that never confirms, then reset twice. The
+    the OTA table. First, on that board fresh from `espflash`, a
+    `firmware push` must complete and the board must come back running
+    `ota_1` (the blank-`otadata` case of requirement 1). Then arm an image that never confirms, then reset twice. The
     board must come back on the old slot with `otadata` reading `Aborted`, and
     `firmware status` must report the last attempt as reverted. A
     `firmware push` made after that must then be accepted (requirement 2).
