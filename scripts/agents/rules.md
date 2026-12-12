@@ -85,8 +85,9 @@ around them.
     that doc (`docs/design/`, `Status: Proposed`, following
     `docs/design/README.md`) as the task, and stop there.
   - Small out-of-lane edits that a task strictly needs, such as tests, benches
-    or a workspace member line, are allowed. The PR is reviewed as usual, then
-    waits for Ben (`needs-ben`) with the out-of-lane files listed.
+    or a workspace member line, are allowed. The PR is reviewed as usual; when
+    the principal judges it out of lane, it then waits for Ben (`needs-ben`).
+    Say in the PR which files are outside your lane and why.
   - Any PR touching keys, credentials or the wire (`wayfinder-auth`,
     `wayfinder-linksec`, `wayfinder-tls-mgmt`, `wayfinder-protos`) also waits
     for Ben, whoever wrote it.
