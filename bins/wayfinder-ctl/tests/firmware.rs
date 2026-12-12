@@ -81,6 +81,11 @@ struct Board {
     /// Drop the connection, after staging the chunk, once this many chunks
     /// have been staged in total. Cleared when it fires, so it happens once.
     drop_after_writes: Option<usize>,
+    /// Answer the chunk that brings the total to this many with a staged
+    /// length one byte short of the truth: a node that is out of step.
+    misreport_after_writes: Option<usize>,
+    /// Close the connection on `Begin` without replying.
+    drop_on_begin: bool,
 }
 
 /// What one request does to the connection carrying it.
@@ -106,6 +111,9 @@ impl Board {
         self.requests += 1;
         match request {
             Request::BeginFirmwareUpdate(begin) => {
+                if self.drop_on_begin {
+                    return Outcome::Drop;
+                }
                 let Some(wire) = begin.manifest else {
                     return Outcome::Reply(refuse("no manifest"));
                 };
@@ -155,8 +163,9 @@ impl Board {
                     self.drop_after_writes = None;
                     return Outcome::Drop;
                 }
+                let short = u32::from(self.misreport_after_writes == Some(self.writes.len()));
                 Outcome::Reply(Response::WriteFirmwareChunk(WriteFirmwareChunkResponse {
-                    staged_len: self.staged.len() as u32,
+                    staged_len: self.staged.len() as u32 - short,
                 }))
             }
             Request::FinishFirmwareUpdate(_) => {
@@ -428,8 +437,66 @@ async fn push_reports_a_manifest_the_board_refuses() {
     let err = run_query(push(&foreign, &image_path), &endpoint, OutputFormat::Human)
         .await
         .expect_err("the board refuses an untrusted signature");
-    assert!(format!("{err:#}").contains("bad signature"), "{err:#}");
+    let rendered = format!("{err:#}");
+    assert!(rendered.contains("bad signature"), "{rendered}");
+    assert!(
+        rendered.contains("the node did not accept the manifest"),
+        "a refusal is the node's answer: {rendered}"
+    );
     assert!(board.lock().unwrap().writes.is_empty());
+}
+
+/// **A `Begin` that never got an answer is not "the node did not accept the
+/// manifest"**: nobody refused anything, the connection died, and the message
+/// says it could not ask.
+#[tokio::test]
+async fn push_reports_a_begin_that_got_no_answer_as_a_transport_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = image_of(100);
+    let (manifest, image_path) = sign(dir.path(), &image).await;
+    let board = Arc::new(Mutex::new(Board {
+        drop_on_begin: true,
+        ..Board::default()
+    }));
+    let endpoint = spawn_board(Arc::clone(&board)).await;
+
+    let err = run_query(push(&manifest, &image_path), &endpoint, OutputFormat::Human)
+        .await
+        .expect_err("the connection dropped at Begin");
+
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("could not ask the node to begin"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("did not accept"), "{rendered}");
+}
+
+/// **A reply that disagrees with the chunk sent is the node being out of
+/// step, and is reported as that** rather than as a lost connection: the
+/// connection is fine, and running the command again resynchronises.
+#[tokio::test]
+async fn push_reports_a_wrong_length_reply_as_out_of_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = image_of(5 * CHUNK_LEN);
+    let (manifest, image_path) = sign(dir.path(), &image).await;
+    let board = Arc::new(Mutex::new(Board {
+        misreport_after_writes: Some(2),
+        ..Board::default()
+    }));
+    let endpoint = spawn_board(Arc::clone(&board)).await;
+
+    let err = run_query(push(&manifest, &image_path), &endpoint, OutputFormat::Human)
+        .await
+        .expect_err("the node's reply disagrees with the chunk");
+
+    let rendered = format!("{err:#}");
+    assert!(rendered.contains("out of step"), "{rendered}");
+    assert!(!rendered.contains("lost the connection"), "{rendered}");
+    assert!(
+        rendered.contains("run the same command again"),
+        "{rendered}"
+    );
 }
 
 /// `firmware status` shows the running build, probation, and the staged
