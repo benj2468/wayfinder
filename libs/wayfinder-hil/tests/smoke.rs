@@ -83,7 +83,7 @@ async fn every_board_runs_the_build_in_this_tree() -> anyhow::Result<()> {
             .map_err(|e| e.context(format!("board {role:?}")))?;
         let info = node.node_info().await?;
         // "Reinstall" for a board means reflash it: `just flash-<board>`, or
-        // `hil-flash` on the rig.
+        // `hil flash` on the rig.
         provenance::check(role, info.build_info.as_ref(), &Identity::THIS_TREE)?;
     }
     Ok(())
@@ -103,7 +103,7 @@ async fn every_board_runs_the_build_in_this_tree() -> anyhow::Result<()> {
 /// check; this test is what shows the binary on the host is that one.
 ///
 /// Kept apart from the board test so each can join the rig's default run when
-/// its own install step exists: boards when `hil-flash` runs in the job
+/// its own install step exists: boards when `hil flash` runs in the job
 /// (#309), hosts when the deploy step of design 43 §4.6 does.
 ///
 /// Skips, saying so, when the inventory names no host.

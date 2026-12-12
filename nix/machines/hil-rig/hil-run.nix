@@ -29,6 +29,12 @@ let
   # deploy step (design 43 §4.6) a host runs whatever was last installed by
   # hand, so its build-identity test fails on every commit but that one, and
   # stays out until that step exists.
+  #
+  # So the rig's inventory holds only boards the archive has images for and
+  # that answer the management API: the DK. The dongle stays out until it has
+  # a DFU path, and the WL55 until the archive carries its image and the
+  # build-identity test skips boards with no management port (#309). Either
+  # one inventoried as a `[[board]]` fails every job.
   defaultFilter = "not test(=every_host_runs_the_build_in_this_tree)";
 
   # Runs inside the unit, as `hil`. The archive carries the workspace skeleton
