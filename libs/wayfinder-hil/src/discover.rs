@@ -16,7 +16,8 @@
 //!   the same `1209:0001` management port, serialled by MAC. A DK's J-Link is a
 //!   separate USB device on a separate cable, so nothing on the bus pairs a
 //!   probe with its board's management port. With no J-Link present every
-//!   management port is a dongle; with one, the operator pairs them.
+//!   management port is a dongle; with one, the operator pairs them, except
+//!   where the current inventory already gives a port's serial to a DK.
 //! - **Which USB-UART adapter is a RYLR998,** and the frequency it may use.
 //! - **Per-port power.** Each device's hub and port is printed, for design 43
 //!   §4.5's `power` table; a hub only switches per port if `uhubctl` reports
@@ -359,28 +360,48 @@ pub fn draft(usb: &[UsbDevice], hosts: &[DutHost], known: &Known, header: &str) 
     }
 
     // nRF52840 DKs: one per J-Link. `alpha` first, then `beta`: the two roles
-    // the DK tests ask for.
+    // the DK tests ask for. Nothing on the bus pairs a J-Link with its DK's
+    // management port, but the inventory may: a port whose serial it gives
+    // the DK's role is that DK's `usb`.
+    let mut paired = BTreeSet::new();
+    let mut unpaired_dks = 0;
     for j in &jlinks {
         let role = if roles.known(&j.serial).is_none() && !roles.is_taken("alpha") {
             roles.role_for("", "alpha")
         } else {
             roles.role_for(&j.serial, "beta")
         };
+        let port = nodes
+            .iter()
+            .find(|n| roles.known(&n.serial) == Some(role.as_str()));
         line!();
         line!("# J-Link {} on {}.", j.serial, location(&j.name));
-        line!("# Its `usb`: pair it with its board's management port from the list below,");
-        line!("# the DK's *nRF USB* connector, not the J-Link's own serial ports.");
+        match port {
+            Some(n) => {
+                paired.insert(n.serial.as_str());
+                line!("# Its `usb` is the management port the current inventory pairs it with.");
+            }
+            None => {
+                unpaired_dks += 1;
+                line!("# Its `usb`: pair it with its board's management port from the list below,");
+                line!("# the DK's *nRF USB* connector, not the J-Link's own serial ports.");
+            }
+        }
         line!("[[board]]");
         line!("role  = \"{role}\"");
         line!("kind  = \"{}\"", BoardKind::Nrf52840Dk.name());
         line!("probe = \"{}\"", j.serial);
-        line!("usb   = \"FILL-IN\"");
+        line!(
+            "usb   = \"{}\"",
+            port.map_or("FILL-IN", |n| n.serial.as_str())
+        );
     }
 
     // Management ports.
     if !jlinks.is_empty() {
         // Some of these belong to the DKs above. List them all; the operator
-        // moves each DK's into its `usb` and keeps at most one as the dongle.
+        // moves each unpaired DK's into its `usb` and keeps at most one as the
+        // dongle.
         line!();
         line!("# Wayfinder management ports (1209:0001). Each DK above owns one of");
         line!("# these; the one left over, if any, is the dongle.");
@@ -392,7 +413,26 @@ pub fn draft(usb: &[UsbDevice], hosts: &[DutHost], known: &Known, header: &str) 
                 location(&n.name)
             );
         }
-        if nodes.len() > jlinks.len() {
+        let (known_left, unknown_left): (Vec<&&UsbDevice>, Vec<&&UsbDevice>) = nodes
+            .iter()
+            .filter(|n| !paired.contains(n.serial.as_str()))
+            .partition(|n| roles.known(&n.serial).is_some());
+        // A port the inventory names and no attached DK claims keeps its role.
+        for n in known_left {
+            line!("[[board]]");
+            line!("role = \"{}\"", roles.role_for(&n.serial, "dongle"));
+            line!("kind = \"{}\"", BoardKind::Nrf52840Dongle.name());
+            line!("usb  = \"{}\"", n.serial);
+        }
+        if unpaired_dks == 0 {
+            // Every DK is paired, so whatever is left is a dongle, serial and all.
+            for n in unknown_left {
+                line!("[[board]]");
+                line!("role = \"{}\"", roles.role_for(&n.serial, "dongle"));
+                line!("kind = \"{}\"", BoardKind::Nrf52840Dongle.name());
+                line!("usb  = \"{}\"", n.serial);
+            }
+        } else if unknown_left.len() > unpaired_dks {
             line!("[[board]]");
             line!("role = \"{}\"", roles.role_for("", "dongle"));
             line!("kind = \"{}\"", BoardKind::Nrf52840Dongle.name());
