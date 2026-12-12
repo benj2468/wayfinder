@@ -17,7 +17,9 @@
 //!   board, the anti-rollback floor, the slot's capacity, the strict in-order
 //!   offsets, the lazy erase and the digest at the end.
 //!
-//! The crate is `no_std` and allocation-free, and host-tested against an
+//! The crate is `no_std`, and allocation-free without the `proto` feature
+//! (whose `ManagedUpdater` builds wire messages and error strings). It is
+//! host-tested against an
 //! in-memory slot. A board's slot stays thin; its behaviour past the trait is
 //! covered by the hardware-in-the-loop tests (design 31 §7).
 
@@ -26,6 +28,8 @@
 
 pub mod flash;
 pub mod manifest;
+#[cfg(feature = "proto")]
+pub mod proto;
 pub mod slot;
 pub mod updater;
 
@@ -46,5 +50,7 @@ pub use updater::Updater;
 
 #[cfg(test)]
 mod flash_tests;
+#[cfg(all(test, feature = "proto"))]
+mod proto_tests;
 #[cfg(test)]
 mod tests;

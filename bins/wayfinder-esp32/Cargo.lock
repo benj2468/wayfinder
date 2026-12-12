@@ -2258,6 +2258,7 @@ dependencies = [
  "wayfinder",
  "wayfinder-alarm",
  "wayfinder-driver-core",
+ "wayfinder-fwupdate",
  "wayfinder-protos",
  "wayfinder-server",
  "wayfinder-storage",
@@ -2285,6 +2286,18 @@ dependencies = [
  "wayfinder-server",
  "wayfinder-storage",
  "wayfinder-version",
+]
+
+[[package]]
+name = "wayfinder-fwupdate"
+version = "0.1.0"
+dependencies = [
+ "embedded-storage",
+ "heapless 0.9.3",
+ "sha2 0.10.9",
+ "tracing",
+ "wayfinder-auth",
+ "wayfinder-protos",
 ]
 
 [[package]]

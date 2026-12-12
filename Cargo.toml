@@ -92,6 +92,7 @@ all = "deny"
 interfaces = { path = "./libs/interfaces" }
 batman = { path = "./libs/batman" }
 wayfinder-auth = { path = "./libs/wayfinder-auth", default-features = false }
+wayfinder-fwupdate = { path = "./libs/wayfinder-fwupdate" }
 wayfinder = { path = "./libs/wayfinder" }
 wayfinder-protos = { path = "./libs/wayfinder-protos" }
 wayfinder-server = { path = "./libs/wayfinder-server" }

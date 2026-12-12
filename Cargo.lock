@@ -5524,6 +5524,7 @@ dependencies = [
  "wayfinder-alarm",
  "wayfinder-auth",
  "wayfinder-driver-core",
+ "wayfinder-fwupdate",
  "wayfinder-protos",
  "wayfinder-server",
  "wayfinder-storage",
@@ -5538,7 +5539,9 @@ dependencies = [
  "embedded-storage",
  "heapless",
  "sha2",
+ "tracing",
  "wayfinder-auth",
+ "wayfinder-protos",
 ]
 
 [[package]]
