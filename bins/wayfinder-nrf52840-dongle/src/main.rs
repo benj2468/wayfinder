@@ -50,7 +50,8 @@ bind_interrupts!(struct Irqs {
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     let p = wayfinder_nrf::init_platform(RAM_ORIGIN);
-    let identity = wayfinder_nrf::identity::resolve(p.NVMC, p.RNG, DURABLE_STORE_BASE);
+    let flash = wayfinder_nrf::flash::share(p.NVMC);
+    let identity = wayfinder_nrf::identity::resolve(flash, p.RNG, DURABLE_STORE_BASE);
 
     // LD1 (P0.06, active-low) lit = reached the run loop. The dongle does not
     // route the DK's P0.13. Moved into the task that actually lights it, since
@@ -72,6 +73,8 @@ async fn main(spawner: Spawner) {
         |usbd| usb::Driver::new(usbd, Irqs, HardwareVbusDetect::new(Irqs)),
         spawner,
         led,
+        // No A/B layout yet (design 31 §3.6 puts the dongle last).
+        None,
     ) else {
         error!("failed to spawn node task; halting");
         loop {
