@@ -42,6 +42,11 @@
 #    substituting the archive on the Pi brings them along. Without it the
 #    archive arrives without the glibc loader its binaries name as their
 #    interpreter. `check.sh` checks that Nix registered each of them.
+#
+# `bin/hil-report` rides in the same output (design 43 §4.7): the rig turns
+# its JUnit into a verdict with it, and substitutes it with the archive rather
+# than building it. `cargo nextest archive` already compiled it, as a binary
+# target of the archived package.
 {
   pkgs,
   # `nix/default.nix`'s crane arguments: the filtered source and the build
@@ -80,6 +85,11 @@ pkgs.craneLib.mkCargoDerivation (
       pkgs.cargo-nextest
       pkgs.patchelf
       pkgs.zstd
+      # `buildPackage` has these and `mkCargoDerivation` does not. Without
+      # them `bin/hil-report`'s panic locations keep the vendored crate
+      # sources (650 MiB) in the closure the Pi substitutes.
+      pkgs.craneLib.removeReferencesToVendoredSourcesHook
+      pkgs.craneLib.removeReferencesToRustToolchainHook
     ];
     doCheck = false;
     doInstallCargoArtifacts = false;
@@ -90,6 +100,7 @@ pkgs.craneLib.mkCargoDerivation (
     installPhaseCommand = ''
       mkdir -p $out/nix-support
       cp wayfinder-hil.tar.zst $out/
+      install -Dm755 target/release/hil-report $out/bin/hil-report
 
       unpacked=$(mktemp -d)
       tar --zstd -xf wayfinder-hil.tar.zst -C "$unpacked"
