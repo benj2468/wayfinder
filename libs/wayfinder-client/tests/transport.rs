@@ -678,10 +678,14 @@ async fn assert_invite_roundtrip(client: &mut Client) {
 /// to either transport — a TCP peer that accepts and goes silent strands a
 /// caller exactly the same way.
 ///
-/// `start_paused` so the deadline is reached by advancing the clock rather than
-/// by waiting out a real one: the runtime auto-advances once every task is
-/// parked, which is precisely the state this test puts it in.
-#[tokio::test(start_paused = true)]
+/// The clock is paused once the connection is up, so the deadline is reached by
+/// advancing it rather than by waiting out a real one: the runtime
+/// auto-advances once every task is parked, which is precisely the state this
+/// test puts it in. Not `start_paused`: the TLS handshake parks every task too,
+/// on real socket I/O, and the clock would then jump past the server's
+/// `HANDSHAKE_TIMEOUT` and drop the connection before the client finished it
+/// (a "connection reset" at connect, most runs on macOS).
+#[tokio::test]
 async fn request_against_a_node_that_never_answers_fails_rather_than_hanging() {
     use wayfinder_client::Identity;
 
@@ -736,6 +740,7 @@ async fn request_against_a_node_that_never_answers_fails_rather_than_hanging() {
     let mut client = Client::connect_tls(&addr.into(), &node_key, &identity)
         .await
         .unwrap();
+    tokio::time::pause();
 
     let err = client
         .node_info()
