@@ -31,6 +31,7 @@ use wayfinder_auth::Keypair;
 use wayfinder_client::Client;
 use wayfinder_client::ServerError;
 pub use wayfinder_client::firmware::CHUNK_LEN;
+use wayfinder_client::firmware::OutOfStep;
 pub use wayfinder_client::firmware::PushJob;
 pub use wayfinder_client::firmware::check_image;
 use wayfinder_fwupdate::BoardId;
@@ -293,7 +294,15 @@ pub async fn push(client: &mut Client, job: &PushJob, stream: bool) -> anyhow::R
     let resumed_from = client
         .begin_firmware_update(job.wire().clone())
         .await
-        .context("the node did not accept the manifest")?;
+        .map_err(|error| {
+            // Only a refusal is "the node did not accept it"; a transport
+            // error means nobody was asked, or nobody answered.
+            if error.downcast_ref::<ServerError>().is_some() {
+                error.context("the node did not accept the manifest")
+            } else {
+                error.context("could not ask the node to begin the update")
+            }
+        })?;
     if resumed_from > image_len {
         bail!(
             "the node reports {resumed_from} bytes staged for an image of {image_len}; \
@@ -344,12 +353,21 @@ fn next_progress_mark(staged: u32, image_len: u32) -> u32 {
 
 /// Explain a chunk that did not land.
 ///
-/// A refusal is the node's own reason. Anything else means the connection is
-/// gone, and the operator's next move is to run the command again, so that is
-/// what the message says.
+/// A refusal is the node's own reason, and a reply that disagrees with the
+/// chunk sent is the node being out of step: both arrive on a sound
+/// connection, and the message must not call either a lost connection. For the
+/// second the operator's move is to run the command again, which resynchronises
+/// from what the node holds. Anything else means the connection is gone, and
+/// the move is the same, so that is what its message says too.
 fn chunk_failure(error: anyhow::Error, offset: u32, image_len: u32) -> anyhow::Error {
     if error.downcast_ref::<ServerError>().is_some() {
         return error.context(format!("the node refused the chunk at byte {offset}"));
+    }
+    if error.downcast_ref::<OutOfStep>().is_some() {
+        return error.context(format!(
+            "the node is out of step with the chunk sent at byte {offset} of {image_len}; run \
+             the same command again to resynchronise from what it has staged"
+        ));
     }
     error.context(format!(
         "lost the connection at byte {offset} of {image_len}; run the same command again \
