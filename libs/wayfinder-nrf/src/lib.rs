@@ -15,6 +15,8 @@
 
 pub mod clock;
 pub mod fault;
+pub mod flash;
+pub mod fwslot;
 pub mod identity;
 pub mod link;
 pub mod node;

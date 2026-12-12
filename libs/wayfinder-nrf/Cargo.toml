@@ -44,12 +44,25 @@ wayfinder-storage = { path = "../wayfinder-storage", default-features = false, f
     "flash",
 ] }
 wayfinder-log = { path = "../wayfinder-log" }
+# The wire types `fwslot` reports through (`build_info`, the attempt outcome).
+wayfinder-protos = { path = "../wayfinder-protos" }
+# Firmware updates over the management port (design 31): the `Updater`, the
+# generic NOR-flash slot and the wire half (`ManagedUpdater`).
+wayfinder-fwupdate = { path = "../wayfinder-fwupdate", features = ["proto"] }
 nrf-ieee802154 = { path = "../nrf-ieee802154" }
 # `MAX_REASSEMBLED_LEN`, which the capacity profile's `max_frame_len` is pinned
 # to by a static assertion in `lib.rs`.
 ieee802154 = { path = "../ieee802154" }
 
 embassy-sync = "0.8.0"
+# The application side of the DK's bootloader: the STATE page's magic
+# (`mark_updated`/`mark_booted`/`get_state`) and the DFU/STATE partitions from
+# the linker symbols `memory.x` defines. 0.7, the release the bootloader
+# (`bins/wayfinder-nrf52840-boot`) is built from, so both read STATE alike.
+embassy-boot = "0.7"
+# `BlockingPartition`: the identity store, the DFU slot and the STATE page
+# each get their own view of the one `Nvmc`.
+embassy-embedded-hal = "0.6"
 embassy-futures = "0.1.2"
 embassy-nrf = { version = "0.10.0", features = [
     "nrf52840",

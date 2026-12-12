@@ -31,6 +31,19 @@ include!(concat!(env!("OUT_DIR"), "/durable_store.rs"));
 /// block (see `wayfinder_nrf::stack::paint`).
 const RAM_ORIGIN: usize = 0x2000_0000;
 
+/// This board's id in a firmware manifest (design 31 §3.2): "WF", then 1 for
+/// the DK. A manifest for any other board is refused before a byte is staged.
+const BOARD: wayfinder_nrf::fwslot::Board = wayfinder_nrf::fwslot::Board::new(0x5746_0001);
+
+/// The anti-rollback floor this image runs at. Raised only when a release
+/// fixes something an older image must not be allowed back to.
+const SECURITY_VERSION: u32 = 0;
+
+/// The firmware signing key's public half, as 64 hex digits, from the build
+/// environment. Absent, the board serves no firmware updates: there is no
+/// default key, so no image is accepted that nobody chose to trust.
+const FIRMWARE_KEY: Option<&str> = option_env!("WAYFINDER_FIRMWARE_KEY");
+
 // RADIO for the 802.15.4 link; USBD for the device stack carrying the
 // management API and the CDC-NCM mesh interface; CLOCK_POWER for VBUS
 // detection, which reads `POWER` directly now that no SoftDevice reserves it.
@@ -43,7 +56,30 @@ bind_interrupts!(struct Irqs {
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     let p = wayfinder_nrf::init_platform(RAM_ORIGIN);
-    let identity = wayfinder_nrf::identity::resolve(p.NVMC, p.RNG, DURABLE_STORE_BASE);
+    let flash = wayfinder_nrf::flash::share(p.NVMC);
+    let identity = wayfinder_nrf::identity::resolve(flash, p.RNG, DURABLE_STORE_BASE);
+
+    // Here and not in `wayfinder-nrf`: only this board's `memory.x` defines the
+    // DFU and STATE symbols the partitions are read from.
+    let firmware = match FIRMWARE_KEY.map(wayfinder_nrf::fwslot::signing_key_from_hex) {
+        Some(Some(signing_key)) => wayfinder_nrf::fwslot::install(
+            wayfinder_nrf::fwslot::Partitions::from_linkerfile_blocking(flash, flash),
+            wayfinder_nrf::fwslot::FirmwareConfig {
+                signing_key,
+                board: BOARD,
+                security_version: SECURITY_VERSION,
+            },
+            spawner,
+        ),
+        Some(None) => {
+            error!("WAYFINDER_FIRMWARE_KEY is not 64 hex digits; firmware updates are off");
+            None
+        }
+        None => {
+            info!("built without WAYFINDER_FIRMWARE_KEY; firmware updates are off");
+            None
+        }
+    };
 
     // LED1 (P0.13, active-low) lit = reached the run loop. Moved into the task
     // that actually lights it: `Output`'s `Drop` disconnects the pin, and `main`
@@ -65,6 +101,7 @@ async fn main(spawner: Spawner) {
         |usbd| usb::Driver::new(usbd, Irqs, HardwareVbusDetect::new(Irqs)),
         spawner,
         led,
+        firmware,
     ) else {
         // With no mesh task there is nothing to run, and continuing would leave
         // LED1 dark while the board sat idle looking booted.
