@@ -59,9 +59,13 @@ cycle, or on a link that dropped the burst (#233) is left the same way.
 
 **Goals**
 - A member that holds fewer live revocations than a 1-hop neighbour learns the
-  rest within `3 × i_max` of the miss ending (96 s at the default Trickle,
-  §4), with no reboot, no CA and no route, whatever other neighbours on the
-  same interface do.
+  rest with no reboot, no CA and no route. For a miss that ends before the
+  neighbour's first re-offer (the #296 case: a jam of a few seconds), that is
+  within `3 × i_max` of the miss ending (96 s at the default Trickle). For a
+  miss of length `J` past the first re-offer it is within `min(J + 60 s,
+  3,600 s) + 3 × i_max` (§4). Either bound holds whatever other neighbours on
+  the same interface do, while at most `REV_DIGEST_PEERS` of them mismatch at
+  once (§3.4 says what more costs).
 - Nothing is sent on a mesh with no live revocations.
 - A captured member cannot use the mechanism to make its neighbours send more
   than a bounded, backed-off amount.
@@ -90,7 +94,7 @@ TVLV to **every** OGM it originates. The TVLV header's own `version` byte is 1
 | 0..4 | `digest` | XOR over live records of `Blake2s256(REV_DIGEST_LABEL ‖ record)[..4]` |
 | 4 | `count` | number of live records, saturating at 255 |
 | 5 | `flags` | bit 0 `full`: the list is at its capacity. Bits 1–7 are reserved: sent as 0, ignored on receipt |
-| 6..10 | `wall` | the sender's wall-clock reading in unix seconds, big-endian `u32`; 0 if it has none (§3.2) |
+| 6..10 | `wall` | the sender's wall-clock reading in unix seconds, big-endian `u32`; 0 if it has none (§3.2). `Clocked` holds a `u64`: the sender writes `min(t, u32::MAX)`, which is exact until 2106 |
 
 On the wire that is 4 B of TVLV header plus 10 B: **14 B per originated OGM**,
 and only while a revocation is live.
@@ -186,21 +190,41 @@ neighbour's `wall`, it takes `M_T`, the records it holds whose `not_after >
 T + margin` (every record it holds when `T = 0`), and computes `d(M_T)` and
 `|M_T|` from the cached per-record hashes (an O(`R`) XOR, no hashing). A
 missing TVLV reads as `(digest 0, count 0, full = false, wall = 0)`. It acts
-only if it may hold something the neighbour lacks:
+only if it may hold something the neighbour lacks.
+
+The neighbour is **behind** when this node has a reading (`wall_mine ≠ 0`) and
+`theirs.wall + margin < wall_mine`; a `wall` of 0 next to a clocked node is
+always behind. A behind neighbour may still count records this node has
+already pruned, and this node cannot see which, so its `count` and `full`
+prove nothing about what it lacks. The shortcuts in rows 3 and 4 therefore
+apply only to a neighbour that is not behind:
 
 | neighbour vs. `M_T` | action |
 |---|---|
+| `M_T` is empty | nothing: there is nothing to offer |
 | same digest | nothing; the neighbour **agrees** (§3.4) |
-| different digest, `theirs.count > |M_T|` | nothing: they are ahead, and they will act on my OGM |
-| different digest, `theirs.count < |M_T|`, `theirs.full` | nothing: they cannot hold more |
-| different digest, otherwise | **re-offer** the records of `M_T` on the interface the OGM arrived on (§3.3), subject to §3.4 |
+| different digest, not behind, `theirs.count > |M_T|` | nothing: they are ahead, and they will act on my OGM |
+| different digest, not behind, `theirs.count < |M_T|`, `theirs.full` | nothing: they cannot hold more |
+| different digest, otherwise (including every mismatch from a behind neighbour) | **re-offer** the records of `M_T` on the interface the OGM arrived on (§3.3), subject to §3.4 |
 
 Judging in the neighbour's frame is what makes mixed clocks converge:
 
-- **Clocked host `H`, clockless or floor-clocked board `B`.** `B` still holds a
-  record `H` has pruned as expired. `B` filters by `H`'s `wall`, so that record
-  is outside `M_T`, and the two agree. `H` sees `B`'s count above its own and
-  does nothing. Neither re-offers the expired record.
+- **Clocked host `H`, clockless or floor-clocked board `B`, `B` missing
+  nothing.** `B` still holds records `H` has pruned as expired. `B` judges at
+  `H`'s `wall`, so those records are outside its `M_T`; it sees `H`'s set as
+  its own and does nothing. `H` sees `B` behind, so any mismatch re-offers
+  `H`'s live set to `B`, which `B` already holds and drops as duplicates.
+  Neither re-offers an expired record. The digests never agree while `B`
+  keeps its stale records, so this costs `H` its full §3.4 schedule toward
+  `B`: seven re-offers in the first hour, then one an hour, each
+  `ceil(|M_T| / 4)` OGMs of at most 384 B, for as long as `B` cannot prove the
+  expiry. That is the price of closing the next case.
+- **The same pair, `B` also missing a live record `Y`.** Take `H` holding
+  `{Y}` and `B` holding `{E1, E2}`, both expired and pruned by `H`. Without
+  the behind rule, `H` would read `B`'s count of 2 as "ahead" and `B` would
+  read `H`'s count of 1 against its own empty `M_T`, and neither would ever
+  act: #296 on the node class goal 4 names. With it, `H` sees `B` behind and
+  re-offers `{Y}`; `B` ingests it.
 - **Two hosts whose clocks differ by more than the margin.** Each judges the
   other's set at the other's time, so the comparison is exact.
 - **Two clockless boards.** Both have `wall = 0` and count every held record;
@@ -257,19 +281,31 @@ and 256 B per profile.
   `next_allowed = now + min(REV_DIGEST_REARM_MIN_SECS × 2^exp,
   REV_DIGEST_REARM_MAX_SECS)` (propose 60 s and 3,600 s) and increments the
   exponent. A mismatch also sets `agree_since = 0`.
-- **Agreement** (the first three rows of §3.2's table) sets `agree_since =
+- **Agreement** (every row of §3.2's table but the last) sets `agree_since =
   now` if it is 0. The entry is removed once the neighbour has agreed
   continuously for `REV_DIGEST_REARM_MAX_SECS`. Waiting that long is what
   stops a liar from alternating agree and disagree to reset itself to the
   minimum each time.
 - **This node's own list changes:** the table is cleared. A new revocation is
   a new reason to repair everyone.
-- **The table is full** and a new neighbour mismatches: evict the entry that
-  has agreed longest; failing that, the one with the smallest exponent, oldest
-  `next_allowed` first. A neighbour evicted while mismatching restarts at the
-  minimum, so this costs extra re-offers only while more than
-  `REV_DIGEST_PEERS` verified direct neighbours mismatch at once. Each needs a
-  certificate of its own, so an outsider cannot fill the table.
+- **The table is full** and a new neighbour mismatches: it may take over only
+  a slot whose `next_allowed ≤ now`, preferring one that has agreed longest,
+  then the earliest `next_allowed`. It **keeps that slot's exponent**: it
+  re-offers at once, and `next_allowed` and the exponent advance from the
+  slot's values, not from 0. If no slot is due, nothing is re-offered and
+  nothing is evicted; the newcomer tries again on its next OGM. A slot's
+  exponent therefore never goes back to 0 except when the slot is freed (an
+  hour of agreement) or the table is cleared.
+
+  The cost of overflow is then fixed by the table, not by the number of
+  mismatching neighbours: at most `REV_DIGEST_PEERS` schedules run, so in the
+  worst case `REV_DIGEST_PEERS × 7` re-offers in the first hour and
+  `REV_DIGEST_PEERS` an hour after that (8 an hour on the default profile),
+  each `ceil(|M_T| / 4)` OGMs of at most 384 B. A neighbour in the overflow
+  set waits for a slot to come due, up to `REV_DIGEST_REARM_MAX_SECS`, but a
+  re-offer is a broadcast (below), so any re-offer on its interface, whoever
+  triggered it, repairs it first. Each entry needs a certificate of its own,
+  so an outsider cannot fill the table.
 
 A re-offer on `i` is a broadcast, so it reaches every neighbour on `i`, but it
 advances only the backoff of the neighbour that triggered it.
@@ -278,7 +314,8 @@ The bound for a neighbour that never converges is then `|M_T|` records at most
 once per `REV_DIGEST_REARM_MIN_SECS × 2^exp`: once at once, then after 60 s,
 120 s, … and once an hour from the seventh re-offer (about 1 h 3 min in). The
 cap is not removed, so a member that was jammed again during a re-offer is
-retried, and a jammer has to come back every time.
+retried, and a jammer has to come back every time. §4 gives what that costs
+the jammer.
 
 ### 3.5 Strip on forward, in the engine
 
@@ -327,27 +364,60 @@ a `wire.rs` unit test and a bounded fuzz run of the new skip (§10).
   3. its first re-offer to the victim is immediate (§3.4), so the records ride
      its next OGM on that interface: at most 48 s.
 
-  **Worst case: `max(settle remaining, 1.5 × i_max) + 1.5 × i_max` = 96 s
-  after the jam ends** on the default config, when the flood ended more than
-  30 s before that. With a longer `i_max` (a per-link LoRa schedule) it scales
-  as `3 × i_max`. If the victim's or the neighbour's Trickle has reset (a lost
-  route during the jam does that), it is shorter.
+  **Short jam: `max(settle remaining, 1.5 × i_max) + 1.5 × i_max` = 96 s
+  after the jam ends** on the default config, when the jam ends before the
+  neighbour's first re-offer (the settle window plus the victim's next OGM:
+  30–78 s after the flood). The #296 case (a 10 s jam) is this one. With a
+  longer `i_max` (a per-link LoRa schedule) it scales as `3 × i_max`. If the
+  victim's or the neighbour's Trickle has reset (a lost route during the jam
+  does that), it is shorter.
+- **Longer jam.** The jam blocks only the victim's receiver, so its OGMs still
+  reach the neighbour, which keeps re-offering into the jam and backs off
+  while it does. Re-offers go out at `t₀`, `t₀ + 60`, `+ 180`, `+ 420`,
+  `+ 900`, `+ 1,860`, `+ 3,780` s and hourly after (each up to `3 × i_max`
+  later on the air). A re-offer at `t₀ + 60(2^k − 1)` is followed by one
+  `60 × 2^k` s later, which is its own offset plus 60 s. So for a jam that ends
+  `J` seconds after the first re-offer, **the victim is repaired within
+  `min(J + 60 s, 3,600 s) + 3 × i_max` after the jam ends**: roughly the jam's
+  own length again, capped at an hour and 96 s. A 2-minute jam past the first
+  re-offer costs up to 4 min 36 s after it ends; a 20-minute one up to 22 min
+  36 s.
+- **What a jammer pays to hold the victim.** Once the neighbour's entry is at
+  the cap, the next re-offer is due exactly an hour after the last, and the
+  attacker can read the last one off the neighbour's OGMs (its `Revoke`
+  records). To defeat it, the attacker jams the victim's receiver from the
+  moment it is due until the neighbour's next OGM after the victim's next OGM
+  has passed: at most `3 × i_max` = 96 s. Every neighbour of the victim that
+  holds the record runs its own schedule, so it costs **about 96 s of jamming
+  per hour per such neighbour (2.7% duty each)**, after a first hour in which
+  it must cover all seven re-offers. A list change anywhere upstream clears
+  every table (§3.4) and restarts at once. That is targeted, low-duty jamming,
+  cheaper than the sustained jamming design 09 §8.13 accepts. The backoff cap
+  sets the price: 600 s would make it 16% duty per neighbour and would cost a
+  non-converging neighbour 6 re-offers an hour instead of one. §9.2 puts the
+  choice to Ben.
 - **Ordinary flood.** A node that has just ingested a record is inside its
   settle window and does not act. A neighbour that has not ingested it yet sees
   `theirs.count > |M_T|` and does not act either. The flood itself delivers the
   record; nobody re-offers.
 - **Expiry, and nodes without a wall clock.** §3.2 judges each comparison at
   the neighbour's `wall`, so a record one side has pruned and the other still
-  holds never causes a re-offer from the side that holds it. The settled
-  states are listed there. A clockless board keeps an expired record until
-  its own clock can prove expiry, exactly as today; this doc does not change
-  what it accepts.
+  holds never causes a re-offer from the side that holds it. A board behind its
+  neighbour in time is re-offered to on any mismatch, so a board holding
+  expired records and missing a live one is still repaired, at the cost §3.2
+  states: one hourly re-offer from each clocked neighbour while the board keeps
+  stale records. A clockless board keeps an expired record until its own clock
+  can prove expiry, exactly as today; this doc does not change what it
+  accepts.
 - **Mixed capacities.** A WL55 with 4 records next to a host with 10 reports
   `full`, and the host does not act. A full node that cannot report it (an
   older build) is the backoff's case, on its own entry.
 - **A neighbour that never converges** (a liar, an older build, a full-cert
-  BLE node whose digest does not fit) costs at most its own §3.4 bound and
-  does not delay anybody else's repair.
+  BLE node whose digest does not fit, a board with stale records) costs at
+  most its own §3.4 bound and does not delay anybody else's repair while the
+  table has room. More than `REV_DIGEST_PEERS` of them at once cost the
+  table's fixed overflow bound (§3.4), and an overflow victim then waits for
+  the next re-offer on its interface, up to `REV_DIGEST_REARM_MAX_SECS`.
 - **Revocation of the neighbour itself.** If the record a member re-offers
   revokes the neighbour it is talking to, the neighbour discards it as usual
   (design 16), and is cut off by every other member. Its OGMs stop verifying,
@@ -361,13 +431,17 @@ rewrite frames on air by overpowering them. A captured member holds a valid
 certificate and key and can say anything in its own OGMs.
 
 **After this change:**
-- **The #296 attack no longer lasts.** A short jam delays the victim's
-  revocation by at most 96 s after the jam ends on the default Trickle
-  (`3 × i_max`, §4), whatever other neighbours on the interface do. To keep
-  the victim trusting the revoked node, the attacker has to defeat every
-  re-offer, which keeps coming every hour at the latest for as long as the
-  mismatch lasts. That is the sustained jamming design 09 §8.13 already treats
-  as an availability attack.
+- **The #296 attack no longer lasts unattended.** A jam that ends before the
+  neighbour's first re-offer delays the victim's revocation by at most 96 s
+  after it ends on the default Trickle (`3 × i_max`, §4). A jam of `J` seconds
+  past that delays it by at most `min(J + 60 s, 3,600 s) + 96 s`. To keep the
+  victim trusting the revoked node indefinitely, the attacker has to defeat
+  every re-offer: in steady state about 96 s of targeted jamming per hour per
+  neighbour holding the record (§4), at times it can predict. That is cheaper
+  than the sustained jamming design 09 §8.13 accepts, and this doc does not
+  close it; it turns ten seconds once into a recurring, observable cost (the
+  `revocation_reoffers` rate in §7 stays non-zero while it lasts). The cap
+  that sets the price is §9.2's decision.
 - **An outsider cannot inject a digest.** It cannot originate an OGM that
   verifies, and a digest is read only from a verified OGM that came directly
   from its originator.
@@ -387,8 +461,12 @@ certificate and key and can say anything in its own OGMs.
   it, because an entry is dropped only after an hour of agreement (§3.4). It
   can claim to be ahead, full, or a `wall` in the future, and so withhold its
   own repair, which only harms itself. It cannot forge a record, stop a
-  neighbour ingesting one, slow another neighbour's repair, or move anyone's
-  clock: `wall` is never a time source.
+  neighbour ingesting one, or move anyone's clock: `wall` is never a time
+  source. One captured member cannot slow another neighbour's repair; it takes
+  one slot of the §3.4 table. `REV_DIGEST_PEERS` captured members around one
+  node can fill it, and a victim there then waits for the next re-offer on its
+  interface, up to an hour (§3.4); that needs that many certificates already
+  compromised.
 - **Disclosure.** A re-offer sends records to members that are entitled to
   every revocation already. The digest reveals the number of live revocations
   to anyone in radio range. That number is already visible during every flood.
@@ -412,7 +490,11 @@ the two counts and the new interval. No record bytes and no digest bytes.
 unknown and sends none. A new node reads that as an empty set. If the old node
 does hold revocations, the new node re-offers to it at that old node's own
 backoff (§3.4: hourly after about an hour), and that entry does not slow
-anybody else's repair. The old node ingests what it
+anybody else's repair. During a rolling upgrade a new node may have more than
+`REV_DIGEST_PEERS` older-build neighbours holding revocations; it then pays
+the table's fixed overflow cost (§3.4: `REV_DIGEST_PEERS` re-offers an hour
+in steady state, 8 on the default profile), not one per neighbour per OGM.
+The old node ingests what it
 lacks, which helps it, and drops the duplicates. The cost ends when the old
 node is upgraded.
 
@@ -465,11 +547,26 @@ verify each other as before.
 2. **The constants**: 300 s expiry margin, 30 s settle, 60 s to 3,600 s
    per-neighbour backoff with removal after 3,600 s of agreement, and
    `REV_DIGEST_PEERS` of 4 / 8 / 16 (WL55 / nRF and default / host). The
-   true worst cases these give: repair 96 s after a jam ends on the default
-   Trickle (`3 × i_max`), independent of other neighbours; a neighbour that
-   never converges costs at most 384 B per OGM, hourly after about an hour.
-   Recommendation: accept them; the red-team case and a unit test pin each
-   one, so they can be tuned with evidence later.
+   true worst cases these give, on the default Trickle:
+   - repair within 96 s of a jam's end when the jam ends before the
+     neighbour's first re-offer (30–78 s after the flood), and within
+     `min(J + 60 s, 3,600 s) + 96 s` for a jam that runs `J` seconds past it;
+   - an attacker holds the victim indefinitely with about 96 s of targeted
+     jamming per hour per neighbour holding the record (2.7% duty each);
+   - a neighbour that never converges (including a board with stale records
+     next to a clocked node) costs 7 re-offers in its first hour and one an
+     hour after, each at most 384 B on an OGM that was going out anyway;
+   - more than `REV_DIGEST_PEERS` such neighbours cost at most
+     `REV_DIGEST_PEERS` re-offers an hour in total, and a victim among them
+     waits up to an hour and 96 s.
+
+   The 3,600 s cap is the lever between the second and third lines: 600 s
+   raises the attacker's cost to about 16% duty per neighbour, and costs six
+   re-offers an hour per non-converging neighbour instead of one.
+   Recommendation: accept them with the 3,600 s cap. A captured member is the
+   cheaper attack on revocation (it simply keeps routing), and a recurring 2.7%
+   duty jam is visible in §7's metric; the red-team cases and unit tests pin
+   each number, so the cap can be lowered with evidence later.
 3. **Build after design 45 §3.2** (the `crossed` mask, Part 1 PR 3, which is
    the security-engineer's) or before it with the `floods_left` fallback in
    §3.3. Recommendation: after. The fallback re-offers on the wrong interface
@@ -498,8 +595,12 @@ Unit, in `libs/wayfinder/src/auth/`:
   `Unknown` counts every held record and sends `wall = 0`;
 - **a clockless (`Unknown`) board holding a record a clocked (`At`) host has
   pruned**: judged at the host's `wall`, the board does not re-offer it, and
-  the host, seeing the board ahead, does not act; the same for `AtLeast`
-  against `Unknown`;
+  the host re-offers only its own live set; the same for `AtLeast` against
+  `Unknown`;
+- **a clockless board holding two expired records and missing one live one is
+  repaired**: the host reads it as behind, ignores its higher count, and
+  re-offers the live record, which the board ingests; the same with the board
+  at an `AtLeast` floor more than the margin behind;
 - each row of the §3.2 table, plus the forwarded-copy rule and the settle
   window;
 - a re-offer clears `crossed` bit `i` only, on the records of `M_T` only, and
@@ -511,7 +612,13 @@ Unit, in `libs/wayfinder/src/auth/`:
   caps for that neighbour only; a second neighbour's first re-offer on the
   same interface is immediate while the first is backed off; alternating
   agree/disagree does not reset it; an hour of agreement removes the entry; a
-  list change clears the table; a full table evicts as §3.4 says;
+  list change clears the table; the re-offer times follow §4's schedule
+  (`t₀`, `+60`, `+180`, … `+3,780` s, then hourly);
+- table overflow: with `REV_DIGEST_PEERS + 1` neighbours mismatching on one
+  interface, a newcomer to a full table is not re-offered to until a slot is
+  due, then takes it with that slot's exponent; over a simulated two hours the
+  total re-offers stay within `REV_DIGEST_PEERS × 7` in the first hour and
+  `REV_DIGEST_PEERS` in the second;
 - a `RevDigest` of the wrong length, the wrong header version, or present
   twice reads as absent; one with reserved `flags` bits set is read normally.
 
@@ -528,8 +635,11 @@ target, which gets a seed OGM carrying a digest, and is run the same way.
 
 Sim: `attack_jammed_through_the_revocation_flood` flips from `GAP` to `HELD`,
 and its finding states why: on the scenario's default Trickle (`i_max` 32 s),
-the victim holds the revocation **within 96 s of the jam's end**, and its
-delivery from the revoked node is 0%. The control run is unchanged. A second
+its 10 s jam ends before the neighbours' first re-offer, so the victim holds
+the revocation **within 96 s of the jam's end**, and its delivery from the
+revoked node is 0%. The control run is unchanged. A long-jam variant (a
+120 s jam) asserts the §4 bound for `J` past the first re-offer instead, so
+the doc's longer-jam number is measured rather than claimed. A second
 case, a captured member that lies about its digest on the victim's interface,
 checks two things against §3.4: what it makes its neighbours send stays within
 the bound, and the jammed victim's repair still lands within 96 s.
