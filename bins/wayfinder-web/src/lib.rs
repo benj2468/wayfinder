@@ -46,6 +46,9 @@ pub mod components;
 // Browser-only in effect, and not gated for the same reason `clipboard` is not:
 // the `on:change` handler that calls it is compiled into both builds.
 pub mod filepicker;
+// The status, summary and progress types cross the wire, so the browser needs
+// them; the push itself speaks to a node and is gated within the module.
+pub mod firmware;
 pub mod format;
 /// The invitation flow's view models: what an administrator sees of the
 /// invitations they have minted, and what the person redeeming one sees.
@@ -87,6 +90,7 @@ use leptos_router::hooks::use_location;
 use crate::components::alarms::AlarmStrip;
 use crate::components::dashboard::Dashboard;
 use crate::components::dashboard::provide_dashboard;
+use crate::components::firmware::Firmware;
 use crate::components::link_quality::LinkQuality;
 use crate::components::links::Links;
 use crate::components::login::Login;
@@ -135,7 +139,7 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
 ///
 /// A node can be doing two jobs at once, and they are not the same job. Almost
 /// every node only routes: it carries frames, keeps a routing table, and an
-/// operator watches the seven views in [`ROUTER_TABS`] to see whether the mesh
+/// operator watches the views in [`ROUTER_TABS`] to see whether the mesh
 /// is working. A handful of nodes are *also* the mesh's certificate authority,
 /// and that job is about other nodes — who is admitted, who is ejected, and who
 /// holds an account that decides either.
@@ -228,11 +232,13 @@ impl Scope {
 /// One entry in a scope's tab bar: its route path, its label, and the scope it
 /// belongs to.
 ///
-/// [`ROUTER_TABS`] mirrors `wayfinder_tui::app::Tab`, in the same order, so the
-/// two dashboards stay comparable when reading one against the other. The TUI
-/// has no equivalent of [`PROVIDER_TABS`]: those are pages of forms rather than
-/// views of the mesh, and the TUI's Security tab already carries the parts of
-/// them worth watching.
+/// The first seven of [`ROUTER_TABS`] mirror `wayfinder_tui::app::Tab`, in the
+/// same order, so the two dashboards stay comparable when reading one against
+/// the other. Firmware, the eighth and last, is the one router tab the TUI
+/// lacks: a terminal operator installs an update with `wayfinderctl firmware
+/// push`. Nor does the TUI have an equivalent of [`PROVIDER_TABS`]: those are
+/// pages of forms rather than views of the mesh, and the TUI's Security tab
+/// already carries the parts of them worth watching.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct TabDef {
     /// Route path, relative to the site root. `""` is the index route.
@@ -250,7 +256,7 @@ pub struct TabDef {
 }
 
 /// The router scope's tabs, in display order. Generally available.
-pub const ROUTER_TABS: [TabDef; 7] = [
+pub const ROUTER_TABS: [TabDef; 8] = [
     TabDef {
         path: "",
         title: "Overview",
@@ -284,6 +290,11 @@ pub const ROUTER_TABS: [TabDef; 7] = [
     TabDef {
         path: "logs",
         title: "Logs",
+        scope: Scope::Router,
+    },
+    TabDef {
+        path: "firmware",
+        title: "Firmware",
         scope: Scope::Router,
     },
 ];
@@ -434,6 +445,7 @@ fn RegistrationAware(
                         <Route path=StaticSegment("metrics") view=Metrics />
                         <Route path=StaticSegment("security") view=Security />
                         <Route path=StaticSegment("logs") view=Logs />
+                        <Route path=StaticSegment("firmware") view=Firmware />
                         // The provider scope. Flat routes under a shared
                         // first segment rather than a nested `<Routes>`:
                         // the two scopes share the whole chrome above and
@@ -545,7 +557,7 @@ fn Header(
 /// scope is about a job it does not have — the overwhelming majority of nodes.
 /// A viewer who may not administer is refused every call those tabs make, so
 /// the scope is about a job that is not theirs. Either way the switch is absent
-/// entirely, and the dashboard is the seven router views it always was: a
+/// entirely, and the dashboard is the router views alone: a
 /// control that is drawn and then leads to a refusal is the same broken promise
 /// as a button that fails when pressed.
 ///
@@ -792,7 +804,7 @@ fn StatusStrip(
 ///
 /// # Why there is a menu underneath it
 ///
-/// Seven tabs need about 630px of row and a phone has 390. The bar used to meet
+/// Eight tabs need about 720px of row and a phone has 390. The bar used to meet
 /// that with `overflow-x: auto`, which is the failure mode worth naming: it does
 /// not look broken. It renders four tabs and puts the other three behind a
 /// sideways scroll that nothing on the screen announces — so on a phone the

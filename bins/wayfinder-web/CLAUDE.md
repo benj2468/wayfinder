@@ -1,16 +1,18 @@
 # bins/wayfinder-web
 
 A browser dashboard for a running node: the seven views `wayfinder-tui` shows in
-a terminal, reachable over HTTP, plus five the TUI has no equivalent for. Built
+a terminal, reachable over HTTP, plus six the TUI has no equivalent for (the five
+provider tabs and Firmware). Built
 with Leptos in SSR mode — an axum server plus a wasm hydration bundle, compiled
 from this one crate.
 
 ## Two scopes, because a node does two jobs
 
-The twelve tabs are not one bar. `Scope` (in `lib.rs`) splits them:
+The thirteen tabs are not one bar. `Scope` (in `lib.rs`) splits them:
 
-- **Router** — the seven views the TUI has. What this node can reach, over
-  which links, how well. Generally available.
+- **Router** — the seven views the TUI has, then Firmware, which it lacks. What
+  this node can reach, over which links, how well, and which image it runs.
+  Generally available to look at; installing is the node's call (see below).
 - **Provider** — Requests, Members, Enrollment, Accounts, VPN. What this node
   governs as the mesh's *certificate authority*: who is admitted, who is
   ejected, and who holds an account that decides either. **Administrators
@@ -18,7 +20,7 @@ The twelve tabs are not one bar. `Scope` (in `lib.rs`) splits them:
 
 A header pill switches between them and the one tab bar redraws; the pill is
 absent entirely unless both conditions hold, so on the overwhelming majority of
-deployments the dashboard is the seven router views it always was.
+deployments the dashboard is the router views alone.
 
 Three things about that split are load-bearing:
 
@@ -183,8 +185,12 @@ be bumped as one:
   geometry in `assets/logo/`, pinned to it by unit tests — see that directory's
   README before replacing the logo.
 - `clipboard.rs` — the one copy-to-clipboard path, browser-side only.
-- `filepicker.rs` — the one read-a-chosen-file path, browser-side only, for the
-  sign-in form's credential file. Reads bytes and judges nothing.
+- `filepicker.rs` — the one read-a-chosen-file path, browser-side only: text for
+  the sign-in form's credential file, bytes for the Firmware tab's manifest and
+  image. Judges nothing.
+- `firmware.rs` — installing signed firmware (design 31), the web twin of
+  `wayfinderctl firmware push`, built on `wayfinder_client::firmware`. See
+  "Firmware updates" below.
 - `mock.rs` (`mock-node` feature) — a canned node, for tests and for
   `examples/mock_node.rs`.
 
@@ -300,6 +306,51 @@ cargo nextest run -p wayfinder-web --features mock-node     # all of the below
   is the only thing that proves the feature's actual claim — a bundle sign-in
   that quietly asked the provider anyway would pass every other test here.
 
+## Firmware updates
+
+The Firmware tab installs a signed image the way `wayfinderctl firmware push`
+does, from two files: the manifest `firmware sign` wrote and the raw image it
+signed. The reusable parts — decoding, the image check, the single-chunk
+primitive — live in `wayfinder_client::firmware`, shared with the CLI; this
+crate owns only the pacing. Four things govern it:
+
+- **A push is driven by the browser, a step at a time.** `NodeConnection::run`
+  holds the connection's lock for its whole closure and the once-a-second poll
+  goes through the same lock, so a whole image inside one `run` freezes every
+  tab for as long as the transfer takes — a minute or more over `--serial`.
+  `firmware::stage`, `step` (at most `STEP_CHUNKS` chunks) and `finish` are
+  three separate calls, and the poll gets the lock between them. The push in
+  progress is held on the `NodeConnection`, so it is scoped to the credential
+  that uploaded it.
+- **The wrong image never leaves the server.** `stage` runs the length and
+  SHA-512 check before any request: staged wrong bytes plus resume semantics
+  would wedge the node on a session it cannot finish.
+- **Failing is resuming.** A step that errors clears the pending push; the
+  retry stages the same files again and `Begin` answers with what the node
+  holds. Nothing about progress is remembered here.
+- **A refusal is an answer, not a lost node.** Inside `run`, a `ServerError` is
+  returned as `Ok` and unwrapped outside it, because an `Err` drops the client
+  and logs "cannot reach the node's management API" for a node that is fine.
+  This matters most for `status`: a host answers every firmware request with
+  `FIRMWARE_UNSUPPORTED`, which the tab renders as an empty state saying updates
+  come through the package or Nix, not as a failure.
+
+The upload is JSON (`input = Json`), because the default URL-form encoding has
+no workable spelling for a megabyte of bytes. **That makes a megabyte image four
+megabytes of body, past axum's 2 MiB default** — `server_fn` reads the body
+through that limit and refuses it as "length limit exceeded" before the function
+runs. `server.rs` lifts the limit for `/api/firmware_stage` alone, by wrapping
+the rest of the stack in `DefaultBodyLimit` for that path; a router-wide limit
+would let the unauthenticated login endpoint buffer the same. Both halves are
+pinned by `tests/firmware.rs`, which pushes a megabyte through the real router
+and checks `/api/login` still refuses three. Who may
+install is the node's call — the dashboard shows the form to administrators and
+shows the node's refusal to anyone else who gets past it.
+
+The install form's signals live in `InstallPanel`'s own body, outside the
+status `Suspense`, so neither the poll nor a status refetch rebuilds it and
+wipes the chosen files.
+
 ## Narrow viewports
 
 Everything that changes for a small screen is in **two `@media` blocks at the
@@ -307,8 +358,11 @@ end of `style/main.css`**, not scattered through it, so "what does this look
 like on a phone" is one place to read. There are two because the page's
 furniture and its contents give out at different widths:
 
-- **`<= 720px`, the chrome.** Where the tab bar stops fitting — seven router
-  tabs need about 630px of row — and where the header stops fitting once it
+- **`<= 760px`, the chrome.** Where the tab bar stops fitting — eight router
+  tabs need about 720px of row (seven needed about 630; Firmware adds a ~52px
+  label, 32px of padding and a 4px gap, estimated from those figures rather than
+  measured in a browser, so the breakpoint keeps ~40px of slack and not the 2px
+  the old 720px would have left) — and where the header stops fitting once it
   carries the scope switch and a signed-in name.
 - **`<= 600px`, the tables.** Where a four-column row of MACs and intervals
   genuinely stops fitting: about 520px of content plus the panel's and the
@@ -316,8 +370,8 @@ furniture and its contents give out at different widths:
   scroll, which is the right answer on a screen wide enough to show there is
   more.
 
-Collapsing both at 720 was tried and is wrong in both directions: a 700px
-window got a column of `label ... value` lines with a hand's width of gap down
+Collapsing both at the chrome's breakpoint (720px then) was tried and is wrong in both
+directions: a 700px window got a column of `label ... value` lines with a hand's width of gap down
 the middle, for a table that fitted perfectly well as a table.
 
 Three things were broken, and each failed quietly rather than visibly:

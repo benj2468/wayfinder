@@ -1785,7 +1785,7 @@ fn firmware_confirmed_with_nothing_staged_is_quiet() {
         image_state: 1,
         ..Default::default()
     };
-    let html = render_with(None, || {
+    let html = render_with(None, move || {
         view! { <StatusPanel status=FirmwareStatusView::Status(status.clone()) /> }
     });
 

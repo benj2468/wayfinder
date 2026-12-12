@@ -23,6 +23,7 @@ use tracing::info;
 use tracing::trace;
 use tracing::warn;
 use wayfinder_client::Client;
+use wayfinder_client::firmware::PushJob;
 
 /// How the dashboard reaches the node: the authenticated TLS management API of
 /// a host node, or the unauthenticated serial port an embedded node exposes for
@@ -85,12 +86,33 @@ struct State {
     health: Health,
 }
 
+/// A firmware push the browser has begun and is driving a step at a time.
+///
+/// Held on the connection rather than in the browser: the image is megabytes
+/// and the browser only ever asks for "the next step", so the bytes stay where
+/// the chunks are cut from. See [`crate::firmware`] for why a push is driven in
+/// bounded steps at all.
+pub struct PendingPush {
+    /// The checked manifest and image being sent.
+    pub job: PushJob,
+    /// Bytes of the image the node reports staged: where the next step starts.
+    pub staged: u32,
+}
+
 /// A lazily-established, automatically-reconnecting connection to one node.
 pub struct NodeConnection {
     /// What to connect to, and how.
     target: Target,
     /// The client and what has been said about it.
     state: Mutex<State>,
+    /// The push in progress, if any.
+    ///
+    /// On the connection because a connection is already scoped to the
+    /// credential that uploaded the image: per session in login mode, per
+    /// process in static mode. A plain `std` mutex, held only to move the value
+    /// in or out and never across an `.await`, so it cannot queue behind the
+    /// client's lock and starve the dashboard's poll.
+    pending_push: std::sync::Mutex<Option<PendingPush>>,
 }
 
 impl NodeConnection {
@@ -103,7 +125,28 @@ impl NodeConnection {
         Self {
             target,
             state: Mutex::new(State::default()),
+            pending_push: std::sync::Mutex::new(None),
         }
+    }
+
+    /// Record `push` as the one in progress, replacing any earlier one.
+    pub fn set_push(&self, push: PendingPush) {
+        *self
+            .pending_push
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(push);
+    }
+
+    /// Take the push in progress, leaving none.
+    ///
+    /// Taking rather than borrowing is how an error clears it: a step that
+    /// fails simply does not put the push back, and the browser's retry stages
+    /// again, which resynchronises with what the node actually holds.
+    pub fn take_push(&self) -> Option<PendingPush> {
+        self.pending_push
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
     }
 
     /// The connection's display label; see [`Target::label`].

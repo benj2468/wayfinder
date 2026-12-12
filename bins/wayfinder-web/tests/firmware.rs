@@ -316,15 +316,16 @@ async fn a_push_stages_every_chunk_in_order_and_arms_the_image() {
     step_to_the_end(&conn).await;
     firmware::finish(&conn).await.unwrap();
 
-    let board = board.lock().unwrap();
-    assert!(board.armed);
-    assert_eq!(board.staged, image);
-    assert_eq!(board.finishes, 1);
-    let offsets: Vec<u32> = board.writes.iter().map(|(offset, _)| *offset).collect();
-    let expected: Vec<u32> = (0..6).map(|i| (i * CHUNK_LEN) as u32).collect();
-    assert_eq!(offsets, expected, "chunks go in order, each once");
-    assert!(board.writes.iter().all(|(_, len)| *len <= CHUNK_LEN));
-    drop(board);
+    {
+        let board = board.lock().unwrap();
+        assert!(board.armed);
+        assert_eq!(board.staged, image);
+        assert_eq!(board.finishes, 1);
+        let offsets: Vec<u32> = board.writes.iter().map(|(offset, _)| *offset).collect();
+        let expected: Vec<u32> = (0..6).map(|i| (i * CHUNK_LEN) as u32).collect();
+        assert_eq!(offsets, expected, "chunks go in order, each once");
+        assert!(board.writes.iter().all(|(_, len)| *len <= CHUNK_LEN));
+    }
 
     let err = firmware::step(&conn).await.unwrap_err();
     assert!(
@@ -495,10 +496,11 @@ async fn a_host_node_is_unsupported_and_stays_connected() {
     assert!(conn.is_connected());
 }
 
-/// **A megabyte image gets through the real router.** The default body limit
-/// of an axum extractor would refuse it with a 413 before the function ran;
-/// `server_fn` reads the body whole. The host answers "unsupported", which is
-/// a refusal *from the node* — proof the body was decoded, the local check
+/// **A megabyte image gets through the real router.** axum caps a request body
+/// at 2 MiB unless told otherwise, and this one is four megabytes of JSON: the
+/// route has to lift the limit, or `server_fn` refuses it as "length limit
+/// exceeded" before the function runs. The host answers "unsupported", which
+/// is a refusal *from the node* — proof the body was decoded, the local check
 /// passed and the request reached the Begin.
 #[tokio::test]
 async fn a_megabyte_upload_reaches_the_node_through_the_router() {
@@ -516,10 +518,46 @@ async fn a_megabyte_upload_reaches_the_node_through_the_router() {
     .to_string();
     assert!(body.len() > 2 * 1024 * 1024, "past a 2 MiB default limit");
 
+    let (status, text) = post(app, wayfinder_web::server::FIRMWARE_UPLOAD_PATH, body).await;
+
+    assert_ne!(status, StatusCode::PAYLOAD_TOO_LARGE, "{text}");
+    assert!(
+        text.contains("firmware updates are not served"),
+        "the node's own refusal came back: {status} {text}"
+    );
+}
+
+/// **The raised limit is the upload's alone.** The unauthenticated sign-in
+/// endpoint keeps axum's 2 MiB default, so lifting it for an image does not
+/// let anyone who can reach the port make the dashboard buffer sixteen
+/// megabytes.
+#[tokio::test]
+async fn other_routes_keep_the_default_body_limit() {
+    let conn = common::serve_mock_node().await;
+    let app = wayfinder_web::server::build_router(
+        common::test_leptos_options(),
+        common::static_access(conn),
+        common::test_hosts(),
+    );
+    let oversized = format!("username={}&totp_code=1", "a".repeat(3 * 1024 * 1024));
+
+    let (_, text) = post(app, "/api/login", oversized).await;
+
+    assert!(text.contains("length limit exceeded"), "{text}");
+}
+
+/// POST `body` to `path` as the dashboard's own page would, returning the
+/// status and the body text.
+async fn post(app: axum::Router, path: &str, body: String) -> (StatusCode, String) {
+    let content_type = if path == wayfinder_web::server::FIRMWARE_UPLOAD_PATH {
+        "application/json"
+    } else {
+        "application/x-www-form-urlencoded"
+    };
     let response = app
         .oneshot(
-            Request::post("/api/firmware_stage")
-                .header("content-type", "application/json")
+            Request::post(path)
+                .header("content-type", content_type)
                 .header("origin", format!("http://{}", common::TEST_LISTEN))
                 .header("sec-fetch-site", "same-origin")
                 .header("host", common::TEST_LISTEN)
@@ -528,13 +566,8 @@ async fn a_megabyte_upload_reaches_the_node_through_the_router() {
         )
         .await
         .unwrap();
-
     let status = response.status();
     let text = String::from_utf8_lossy(&response.into_body().collect().await.unwrap().to_bytes())
         .into_owned();
-    assert_ne!(status, StatusCode::PAYLOAD_TOO_LARGE, "{text}");
-    assert!(
-        text.contains("firmware updates are not served"),
-        "the node's own refusal came back: {status} {text}"
-    );
+    (status, text)
 }
