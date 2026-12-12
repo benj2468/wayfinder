@@ -602,11 +602,11 @@ async fn a_restage_the_node_refuses_leaves_nothing_pending() {
     let again = firmware::stage(&conn, manifest_for(&image), image.clone())
         .await
         .unwrap();
-    let mut wrong = image;
+    let mut wrong = image.clone();
     wrong[0] ^= 1;
-    firmware::stage(&conn, manifest_for(&wrong), wrong)
+    firmware::stage(&conn, manifest_for(&image), wrong)
         .await
-        .unwrap();
+        .unwrap_err();
     let err = firmware::step(&conn, again.push_id).await.unwrap_err();
     assert!(format!("{err:#}").contains(NO_PENDING), "{err:#}");
 }
@@ -927,6 +927,38 @@ async fn other_routes_keep_the_default_body_limit() {
     let oversized = format!("username={}&totp_code=1", "a".repeat(3 * 1024 * 1024));
 
     let (_, text) = post(app, "/api/login", oversized).await;
+
+    assert!(text.contains("length limit exceeded"), "{text}");
+}
+
+/// **The limit is lifted for a request that has a node to talk to, and only
+/// that far.** A body past the upload's own ceiling is refused on the upload
+/// path, so raising the limit is not removing it.
+#[tokio::test]
+async fn a_body_over_the_upload_limit_is_refused_on_the_upload_path() {
+    let conn = common::serve_mock_node().await;
+    let app = wayfinder_web::server::build_router(
+        common::test_leptos_options(),
+        common::static_access(conn),
+        common::test_hosts(),
+    );
+    let oversized = "0".repeat(wayfinder_web::server::FIRMWARE_UPLOAD_LIMIT + 1);
+
+    let (_, text) = post(app, wayfinder_web::server::FIRMWARE_UPLOAD_PATH, oversized).await;
+
+    assert!(text.contains("length limit exceeded"), "{text}");
+}
+
+/// **Nobody is buffered sixteen megabytes before they have signed in.** In
+/// login mode a request with no session has no node to talk to, so the upload
+/// path keeps axum's default limit for it like any other route; the limit is
+/// lifted only once a session resolves.
+#[tokio::test]
+async fn an_upload_with_no_session_keeps_the_default_limit() {
+    let app = common::login_router().await;
+    let large = "0".repeat(3 * 1024 * 1024);
+
+    let (_, text) = post(app, wayfinder_web::server::FIRMWARE_UPLOAD_PATH, large).await;
 
     assert!(text.contains("length limit exceeded"), "{text}");
 }
