@@ -102,6 +102,14 @@ pkgs.craneLib.mkCargoDerivation (
       cp wayfinder-hil.tar.zst $out/
       install -Dm755 target/release/hil-report $out/bin/hil-report
 
+      # What `--workspace-remap` needs and nothing else (design 43 §9.1): each
+      # test runs in its crate's directory, nextest reads its profiles and the
+      # `hil` test group from `.config/nextest.toml`, and it refuses a root
+      # with no workspace manifest. With this the rig needs no checkout.
+      install -Dm644 .config/nextest.toml $out/workspace/.config/nextest.toml
+      install -Dm644 Cargo.toml $out/workspace/Cargo.toml
+      install -Dm644 libs/wayfinder-hil/Cargo.toml $out/workspace/libs/wayfinder-hil/Cargo.toml
+
       unpacked=$(mktemp -d)
       tar --zstd -xf wayfinder-hil.tar.zst -C "$unpacked"
       find "$unpacked" -type f | while read -r file; do
