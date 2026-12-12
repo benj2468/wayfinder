@@ -645,6 +645,12 @@ pub struct CentralRouter<
     /// Receiving already tolerates both wire forms unconditionally (see
     /// [`OgmAuth::verify_ogm`]); only what this node *emits* is gated.
     lazy_cert_distribution: bool,
+    /// Whether [`poll`](CentralRouter::poll) has already logged an OGM
+    /// augmentation failure at `warn!`. A link too small for the certificate
+    /// and signature fails on every OGM interval for the life of the node, so
+    /// the first failure warns and every later one is a `trace!` (design 45
+    /// §3.4). Never cleared: the condition is configuration, not an event.
+    ogm_augment_failure_warned: bool,
     /// Count of locally originated host frames dropped because they did not fit
     /// in the transmit buffer once wrapped in mesh encapsulation — i.e. the host
     /// sent a frame larger than the mesh can carry (a misconfigured MTU).  A
@@ -769,6 +775,7 @@ impl<
             self_revocation: None,
             pending_self_revocation: None,
             lazy_cert_distribution: false,
+            ogm_augment_failure_warned: false,
             oversize_drops: 0,
             mcast_group_drops: 0,
             mcast_unroutable_local: 0,
@@ -2547,10 +2554,17 @@ impl<
     /// Drive periodic router maintenance at time `now`, returning a
     /// Trickle-paced OGM broadcast to emit (built into `tx_buf`) when one is
     /// due, or `None` otherwise.  Called each tick of the executor loop.
+    ///
+    /// `iface_idx` is the interface the OGM is built for, and `tx_buf` may be
+    /// sized to that link's cap. It is handed to the authentication
+    /// augmentation and used for nothing else (design 45 §3.1). `tx_buf` must
+    /// hold at least [`RouterOps::ogm_floor`](router_ops::RouterOps::ogm_floor)
+    /// bytes: the engine writes the bare OGM unchecked.
     #[tracing::instrument(skip_all, level = "info")]
     pub fn poll<'tx>(
         &mut self,
         now: core::time::Duration,
+        iface_idx: usize,
         tx_buf: &'tx mut [u8],
     ) -> Option<LinkFrameData<'tx>> {
         // Arm a self-revocation that was held for its effective instant or for
@@ -2584,8 +2598,10 @@ impl<
             // can verify this OGM; the engine already wrote the base OGM
             // into tx_buf.
             let final_len = match self.auth.as_mut() {
-                Some(auth) if self.lazy_cert_distribution => auth.augment_ogm_lazy(tx_buf, len),
-                Some(auth) => auth.augment_ogm(tx_buf, len),
+                Some(auth) if self.lazy_cert_distribution => {
+                    auth.augment_ogm_lazy(iface_idx, tx_buf, len)
+                }
+                Some(auth) => auth.augment_ogm(iface_idx, tx_buf, len),
                 None => Some(len),
             };
             let Some(final_len) = final_len else {
@@ -2598,9 +2614,22 @@ impl<
                 // cryptographic backing — fail-open on exactly the guarantee
                 // this feature exists to provide. Suppress this emission
                 // instead; the next Trickle round retries.
-                warn!(
-                    "auth: dropping OGM emission — augmentation failed (buffer too small for the mesh MTU?)"
-                );
+                //
+                // Latched: a link too small for the additions fails on every
+                // round, so only the first failure is worth an operator's
+                // attention (design 45 §3.4).
+                if self.ogm_augment_failure_warned {
+                    trace!(
+                        iface_idx,
+                        "drop: OGM augmentation failed (buffer too small for the mesh MTU?)"
+                    );
+                } else {
+                    self.ogm_augment_failure_warned = true;
+                    warn!(
+                        iface_idx,
+                        "auth: dropping OGM emission — augmentation failed (buffer too small for the mesh MTU?)"
+                    );
+                }
                 return None;
             };
             // Flood the OGM out of every radio interface to map the surrounding topology
@@ -4318,7 +4347,7 @@ mod cert_responder {
             tvlv_len: 0,
         };
         buf[..ogm_hdr_len].copy_from_slice(ogm.as_bytes());
-        let len = orig_auth.augment_ogm(&mut buf, ogm_hdr_len).unwrap();
+        let len = orig_auth.augment_ogm(0, &mut buf, ogm_hdr_len).unwrap();
         buf.truncate(len);
         buf
     }
@@ -4508,7 +4537,9 @@ mod cert_responder {
             tvlv_len: 0,
         };
         buf[..ogm_hdr_len].copy_from_slice(ogm.as_bytes());
-        let len = orig_auth.augment_ogm_lazy(&mut buf, ogm_hdr_len).unwrap();
+        let len = orig_auth
+            .augment_ogm_lazy(0, &mut buf, ogm_hdr_len)
+            .unwrap();
         buf.truncate(len);
         buf
     }
@@ -5597,7 +5628,7 @@ mod ogm_auth_integration {
     /// Drive one OGM out of `r` and return its serialized payload.
     fn poll_ogm_bytes(r: &mut CentralRouter) -> Vec<u8> {
         let mut tx = [0u8; 1500];
-        let out = r.poll(Duration::ZERO, &mut tx).expect("ogm produced");
+        let out = r.poll(Duration::ZERO, 0, &mut tx).expect("ogm produced");
         out.payload.to_vec()
     }
 
@@ -6037,7 +6068,7 @@ mod ogm_auth_integration {
         // Locked: the router emits nothing on poll (total mesh silence).
         let mut tx = [0u8; 1500];
         assert!(
-            node.poll(Duration::ZERO, &mut tx).is_none(),
+            node.poll(Duration::ZERO, 0, &mut tx).is_none(),
             "locked node must not emit OGMs"
         );
 
@@ -6620,7 +6651,10 @@ mod lazy_cert_distribution_switchover {
         let authority = Authority::from_seed(&[1; 32], 0xABCD);
         let mut a = router_with_auth(&authority, 1);
         let mut tx = [0u8; 1500];
-        let ogm = a.poll(core::time::Duration::ZERO, &mut tx).unwrap().payload;
+        let ogm = a
+            .poll(core::time::Duration::ZERO, 0, &mut tx)
+            .unwrap()
+            .payload;
         let hdr_len = core::mem::size_of::<batman::wire::BatmanOgmPacket>();
         assert!(find_tvlv(&ogm[hdr_len..], TvlvType::Cert).is_some());
         assert!(find_tvlv(&ogm[hdr_len..], TvlvType::CertFp).is_none());
@@ -6634,7 +6668,10 @@ mod lazy_cert_distribution_switchover {
         let mut a = router_with_auth(&authority, 1);
         a.set_lazy_cert_distribution(true);
         let mut tx = [0u8; 1500];
-        let ogm = a.poll(core::time::Duration::ZERO, &mut tx).unwrap().payload;
+        let ogm = a
+            .poll(core::time::Duration::ZERO, 0, &mut tx)
+            .unwrap()
+            .payload;
         let hdr_len = core::mem::size_of::<batman::wire::BatmanOgmPacket>();
         assert!(find_tvlv(&ogm[hdr_len..], TvlvType::Cert).is_none());
         assert!(find_tvlv(&ogm[hdr_len..], TvlvType::CertFp).is_some());
@@ -6654,7 +6691,10 @@ mod lazy_cert_distribution_switchover {
         assert!(a.runtime_config_active());
 
         let mut tx = [0u8; 1500];
-        let ogm = a.poll(core::time::Duration::ZERO, &mut tx).unwrap().payload;
+        let ogm = a
+            .poll(core::time::Duration::ZERO, 0, &mut tx)
+            .unwrap()
+            .payload;
         let hdr_len = core::mem::size_of::<batman::wire::BatmanOgmPacket>();
         assert!(find_tvlv(&ogm[hdr_len..], TvlvType::Cert).is_none());
         assert!(find_tvlv(&ogm[hdr_len..], TvlvType::CertFp).is_some());
@@ -6717,13 +6757,48 @@ mod lazy_cert_distribution_switchover {
         // cert/fingerprint plus a 64-byte signature.
         let mut tx = vec![0u8; hdr_len + 8];
         assert!(
-            a.poll(core::time::Duration::ZERO, &mut tx).is_none(),
+            a.poll(core::time::Duration::ZERO, 0, &mut tx).is_none(),
             "must suppress emission rather than broadcast an unsigned OGM"
         );
 
         // Same for the lazy path.
         a.set_lazy_cert_distribution(true);
-        assert!(a.poll(core::time::Duration::ZERO, &mut tx).is_none());
+        assert!(a.poll(core::time::Duration::ZERO, 0, &mut tx).is_none());
+    }
+
+    /// A link too small for the certificate and signature fails augmentation
+    /// on every OGM interval for the life of the node, and that is
+    /// configuration, not news: the first failure is a `warn!`, every later
+    /// one a `trace!` naming the interface (design 45 §3.4).
+    #[test]
+    #[tracing_test::traced_test]
+    fn a_repeated_augmentation_failure_warns_once() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = router_with_auth(&authority, 1);
+        let hdr_len = core::mem::size_of::<batman::wire::BatmanOgmPacket>();
+        let mut tx = vec![0u8; hdr_len + 8];
+        for _ in 0..3 {
+            assert!(a.poll(core::time::Duration::ZERO, 1, &mut tx).is_none());
+        }
+
+        logs_assert(|lines: &[&str]| {
+            let failures: Vec<&&str> = lines
+                .iter()
+                .filter(|l| l.contains("augmentation failed"))
+                .collect();
+            let warns = failures.iter().filter(|l| l.contains("WARN")).count();
+            let traces = failures
+                .iter()
+                .filter(|l| l.contains("TRACE") && l.contains("iface_idx=1"))
+                .count();
+            if (warns, traces) == (1, 2) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "expected 1 warn and 2 traces, got {warns} and {traces}: {failures:?}"
+                ))
+            }
+        });
     }
 }
 
@@ -7268,7 +7343,7 @@ mod self_revocation {
         let mut tx = [0u8; 512];
         assert!(
             router
-                .poll(core::time::Duration::from_secs(60), &mut tx)
+                .poll(core::time::Duration::from_secs(60), 0, &mut tx)
                 .is_none(),
             "and originates nothing"
         );
@@ -7373,7 +7448,7 @@ mod self_revocation {
         let hdr = core::mem::size_of::<BatmanOgmPacket>();
         let mut payload = vec![0u8; 1024];
         payload[..hdr].copy_from_slice(ogm.as_bytes());
-        let len = peer.augment_ogm(&mut payload, hdr).unwrap();
+        let len = peer.augment_ogm(0, &mut payload, hdr).unwrap();
         payload.truncate(len);
 
         let mut frame_bytes = Vec::new();

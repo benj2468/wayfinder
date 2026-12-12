@@ -194,8 +194,25 @@ pub trait RouterOps {
 
     // ---- periodic emission ------------------------------------------------
 
-    /// Produce this node's due periodic OGM into `tx_buf`, if one is due.
-    fn poll<'tx>(&mut self, now: Duration, tx_buf: &'tx mut [u8]) -> Option<LinkFrameData<'tx>>;
+    /// Produce this node's due periodic OGM for interface `iface_idx` into
+    /// `tx_buf`, if one is due. See [`CentralRouter::poll`]. `tx_buf` must hold
+    /// at least [`ogm_floor`](Self::ogm_floor) bytes.
+    fn poll<'tx>(
+        &mut self,
+        now: Duration,
+        iface_idx: usize,
+        tx_buf: &'tx mut [u8],
+    ) -> Option<LinkFrameData<'tx>>;
+
+    /// The largest payload the engine writes for this node's own OGM before
+    /// authentication adds to it: the OGM header plus a multicast TVLV naming
+    /// as many groups as the profile holds (design 45 §3.4).
+    ///
+    /// The engine writes that much into `poll`'s buffer with no bounds check,
+    /// so a driver sizing the buffer to a link's cap must not call `poll` with
+    /// less. Computed from the profile's own constants, so it always matches
+    /// the engine it guards.
+    fn ogm_floor(&self) -> usize;
 
     /// Produce a due keep-alive into `tx_buf`, if one is due.
     fn poll_keepalive<'tx>(&mut self, tx_buf: &'tx mut [u8]) -> Option<LinkFrameData<'tx>>;
@@ -547,8 +564,19 @@ impl<
         Self::handle_frame_with_metrics(self, now, iface_idx, frame, metrics, tx_buf, out)
     }
 
-    fn poll<'tx>(&mut self, now: Duration, tx_buf: &'tx mut [u8]) -> Option<LinkFrameData<'tx>> {
-        Self::poll(self, now, tx_buf)
+    fn poll<'tx>(
+        &mut self,
+        now: Duration,
+        iface_idx: usize,
+        tx_buf: &'tx mut [u8],
+    ) -> Option<LinkFrameData<'tx>> {
+        Self::poll(self, now, iface_idx, tx_buf)
+    }
+
+    fn ogm_floor(&self) -> usize {
+        core::mem::size_of::<batman::wire::BatmanOgmPacket>()
+            + core::mem::size_of::<batman::wire::BatmanTvlvHdr>()
+            + LOCAL_MCAST * core::mem::size_of::<Mac>()
     }
 
     fn poll_keepalive<'tx>(&mut self, tx_buf: &'tx mut [u8]) -> Option<LinkFrameData<'tx>> {
@@ -859,12 +887,51 @@ mod tests {
         }
 
         let due = router.due_interface(now)?;
-        let frame = router.poll(now, tx_buf)?;
+        let frame = router.poll(now, due, tx_buf)?;
         let emitted = frame.payload.to_vec();
         router.on_interface_emitted(due, now);
         router.record_tx(due, emitted.len(), now);
 
         Some(emitted)
+    }
+
+    /// `ogm_floor` is the largest payload `produce_periodic_broadcast` writes
+    /// (design 45 §3.4): the bare OGM plus a multicast TVLV naming every group
+    /// the profile can hold. A driver that hands `poll` a buffer shorter than
+    /// this risks an out-of-bounds write in the engine, so the floor must be
+    /// exactly what the engine writes, at every profile, and not a constant
+    /// that drifts from it.
+    #[test]
+    fn ogm_floor_is_the_largest_ogm_the_engine_writes() {
+        // More groups than any profile holds: the engine keeps as many as fit.
+        let groups: alloc::vec::Vec<Mac> = (0..=u8::MAX)
+            .map(|n| Mac([0x01, 0x00, 0x5e, 0, 1, n]))
+            .collect();
+        let mut tx = [0u8; 1500];
+
+        let mut default_router: CentralRouter = CentralRouter::new(mac(1));
+        default_router.set_local_mcast_groups(Duration::ZERO, &groups);
+        let written = default_router
+            .poll(Duration::ZERO, 0, &mut tx)
+            .expect("an OGM is produced")
+            .payload
+            .len();
+        assert_eq!(RouterOps::ogm_floor(&default_router), written);
+        assert_eq!(written, 18 + 4 + 16 * 6, "design 45 §3.4 quotes 118 B");
+
+        let mut tiny = TinyRouter::with_capacities(mac(1));
+        tiny.set_local_mcast_groups(Duration::ZERO, &groups);
+        let written = tiny
+            .poll(Duration::ZERO, 0, &mut tx)
+            .expect("an OGM is produced")
+            .payload
+            .len();
+        assert_eq!(RouterOps::ogm_floor(&tiny), written);
+        assert_eq!(
+            written,
+            18 + 4 + 4 * 6,
+            "a smaller profile lowers the floor"
+        );
     }
 
     /// The contract, stated once: the same generic function drives the default
