@@ -66,7 +66,9 @@ for a few seconds at a time with nothing moving: that is a routing fault,
 #286, and it is the baseline the stale share at speed is measured against.
 Over seeds 0-39 loops, not gone links, were most of what speed added on the
 default fields (0.2% of reachable pairs still, 1.4% at 20 m/s, default
-schedule). A weak link is left out: it is the router's path choice, which a
+schedule, before #289). #289 cut the still share to 0.013% on default
+fields and 0.10% on deep ones (seeds 0-29, from 0.21% and 0.87%), and
+`test_a_still_field_loops_no_more_than_it_did_with_289` keeps it there. A weak link is left out: it is the router's path choice, which a
 still field makes as often.
 
 **What a schedule costs** is its steady advert traffic: frames per radio per
