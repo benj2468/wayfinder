@@ -174,3 +174,13 @@ serde_json.workspace = true
 # rather than mocking the signal, since the behavior under test is exactly
 # whether the process's actual disposition reacts to it.
 libc.workspace = true
+# `tests/firmware.rs` builds a firmware-capable board of its own — a bare TLS
+# acceptor, since a host's real server answers every firmware request
+# "unsupported" — and signs manifests for it. These are what that needs; none
+# is a production dependency of this crate.
+wayfinder-fwupdate = { workspace = true, features = ["proto"] }
+sha2 = "0.10"
+prost = { version = "0.13", features = ["std"] }
+futures.workspace = true
+tokio-rustls.workspace = true
+tokio-util.workspace = true

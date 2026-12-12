@@ -1022,6 +1022,25 @@ mod tests {
         }
     }
 
+    /// Firmware is the router scope's last tab, and the one the TUI lacks.
+    ///
+    /// The first seven mirror the TUI in order; an eighth appended after them
+    /// leaves that correspondence intact, and every viewer sees it because the
+    /// capability check hangs on the scope rather than the tab (the node itself
+    /// refuses a read-only account the controls).
+    #[test]
+    fn firmware_is_the_last_router_tab() {
+        assert_eq!(ROUTER_TABS.len(), 8);
+        let last = ROUTER_TABS.last().unwrap();
+        assert_eq!((last.path, last.title), ("firmware", "Firmware"));
+        assert_eq!(ROUTER_TABS[6].title, "Logs");
+        assert_eq!(Scope::of_path("/firmware"), Scope::Router);
+        assert_eq!(
+            Scope::Router.tab_at("/firmware").map(|tab| tab.title),
+            Some("Firmware")
+        );
+    }
+
     /// A trailing slash is the same route, so it names the same tab. The
     /// router treats `/routing/` as `/routing`, and a menu that answered
     /// "Menu" there would say the page has no tab while standing on one.

@@ -554,6 +554,83 @@ mod tests {
         }
     }
 
+    /// The running build reads as one line, and a modified tree is said aloud:
+    /// an image nobody can rebuild from a commit is one an operator should know
+    /// about before trusting it.
+    #[test]
+    fn firmware_build_names_version_and_commit_and_flags_a_modified_tree() {
+        assert_eq!(firmware_build("v1.2.3", "abc123", false), "v1.2.3 (abc123)");
+        assert_eq!(
+            firmware_build("v1.2.3", "abc123", true),
+            "v1.2.3 (abc123), built from a modified tree"
+        );
+        assert_eq!(firmware_build("v1.2.3", "", false), "v1.2.3");
+    }
+
+    /// Probation is shouted and explained; confirmed is plain. A value the
+    /// dashboard does not know is not guessed at.
+    #[test]
+    fn firmware_state_shouts_probation_and_explains_it() {
+        assert_eq!(firmware_state(1), "Confirmed");
+        assert_eq!(firmware_state(2), "ON PROBATION");
+        assert_eq!(firmware_state(0), "Unknown");
+        assert_eq!(firmware_state(77), "Unknown");
+        assert!(firmware_state_note(2).contains("reverts to the previous image"));
+        assert!(firmware_state_note(1).is_empty());
+    }
+
+    /// Each way an attempt can end has its own plain sentence, and a rejection
+    /// carries the node's own reason.
+    #[test]
+    fn firmware_attempt_says_how_the_last_update_ended() {
+        assert!(firmware_attempt(0, "").starts_with("None"));
+        assert!(firmware_attempt(1, "").starts_with("Activated"));
+        assert!(firmware_attempt(2, "").starts_with("REVERTED"));
+        assert_eq!(
+            firmware_attempt(3, "bad signature"),
+            "Rejected: bad signature"
+        );
+        assert_eq!(firmware_attempt(3, ""), "Rejected");
+    }
+
+    /// Progress is a whole percent, never past 100 and never a divide by zero.
+    #[test]
+    fn firmware_percent_is_bounded() {
+        assert_eq!(firmware_percent(0, 1000), 0);
+        assert_eq!(firmware_percent(500, 1000), 50);
+        assert_eq!(firmware_percent(999, 1000), 99);
+        assert_eq!(firmware_percent(1000, 1000), 100);
+        assert_eq!(firmware_percent(2000, 1000), 100);
+        assert_eq!(firmware_percent(5, 0), 0);
+        // No overflow at the top of the `u32` range.
+        assert_eq!(firmware_percent(u32::MAX, u32::MAX), 100);
+    }
+
+    /// Byte counts use binary units, the way the node's slot is sized.
+    #[test]
+    fn firmware_bytes_picks_a_unit() {
+        assert_eq!(firmware_bytes(512), "512 B");
+        assert_eq!(firmware_bytes(2048), "2.0 KiB");
+        assert_eq!(firmware_bytes(1_572_864), "1.5 MiB");
+    }
+
+    /// What is staged reads as progress until it is whole, then as armed.
+    #[test]
+    fn firmware_staged_reports_progress_then_armed() {
+        assert_eq!(
+            firmware_staged(2048, 4096, false),
+            "2.0 KiB of 4.0 KiB staged (50%)"
+        );
+        assert_eq!(
+            firmware_staged(4096, 4096, false),
+            "Fully staged, not yet armed"
+        );
+        assert_eq!(
+            firmware_staged(4096, 4096, true),
+            "Verified and armed: the next reset boots it"
+        );
+    }
+
     /// A named interface is labelled by its name; an unnamed one falls back to
     /// a `#`-prefixed index so the cell is never blank.
     #[test]

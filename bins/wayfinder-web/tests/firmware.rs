@@ -1,0 +1,540 @@
+//! The dashboard's firmware push, against a firmware-capable board.
+//!
+//! A host node has no firmware slot and answers every firmware request
+//! "unsupported", so the push needs a board of its own to talk to. This is a
+//! bare TLS acceptor speaking the management framing, with an in-memory model
+//! of the node's half of the contract behind it (the same shape as
+//! `wayfinder-ctl`'s `tests/firmware.rs`): staged bytes, strictly in-order
+//! offsets, a re-sent last chunk as a no-op, a digest check at `Finish`, and
+//! the reset after a successful `Finish` as a closed connection. It can also
+//! drop the connection after staging a chunk and before replying — the case
+//! where the client cannot know how far the node got, and so the case resume
+//! has to get right.
+//!
+//! What is under test is the module the `#[server]` functions wrap
+//! (`wayfinder_web::firmware`), driven through a static-mode
+//! `NodeConnection` exactly as a request would drive it.
+
+#![cfg(feature = "mock-node")]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use std::sync::Arc;
+use std::sync::Mutex;
+
+use axum::body::Body;
+use axum::http::Request;
+use axum::http::StatusCode;
+use futures::SinkExt;
+use futures::StreamExt;
+use http_body_util::BodyExt;
+use prost::Message;
+use sha2::Digest;
+use sha2::Sha512;
+use tokio::net::TcpListener;
+use tokio_util::codec::Decoder;
+use tokio_util::codec::LengthDelimitedCodec;
+use tower::ServiceExt;
+use wayfinder_auth::Keypair;
+use wayfinder_client::Endpoint;
+use wayfinder_client::Identity;
+use wayfinder_client::firmware::CHUNK_LEN;
+use wayfinder_fwupdate::BoardId;
+use wayfinder_fwupdate::BuildId;
+use wayfinder_fwupdate::FirmwareManifest;
+use wayfinder_fwupdate::MANIFEST_FORMAT;
+use wayfinder_protos::wayfinder::v1alpha::BeginFirmwareUpdateResponse;
+use wayfinder_protos::wayfinder::v1alpha::BuildInfo;
+use wayfinder_protos::wayfinder::v1alpha::Empty;
+use wayfinder_protos::wayfinder::v1alpha::ErrorResponse;
+use wayfinder_protos::wayfinder::v1alpha::FirmwareImageState;
+use wayfinder_protos::wayfinder::v1alpha::GetFirmwareStatusResponse;
+use wayfinder_protos::wayfinder::v1alpha::WayfinderRequest;
+use wayfinder_protos::wayfinder::v1alpha::WayfinderResponse;
+use wayfinder_protos::wayfinder::v1alpha::WriteFirmwareChunkResponse;
+use wayfinder_protos::wayfinder::v1alpha::wayfinder_request::Request as Req;
+use wayfinder_protos::wayfinder::v1alpha::wayfinder_response::Response;
+use wayfinder_web::conn::NodeConnection;
+use wayfinder_web::conn::Target;
+use wayfinder_web::firmware;
+use wayfinder_web::firmware::FirmwareStatusView;
+use wayfinder_web::firmware::STEP_CHUNKS;
+
+/// The firmware signing key the tests sign with, and the board trusts.
+const SIGNING_SEED: [u8; 32] = [0x5e; 32];
+
+/// The board number the mock answers to.
+const BOARD: u32 = 0x52840;
+
+/// The mock's TLS identity; the dashboard presents the same seed (self-key).
+const NODE_SEED: [u8; 32] = [9; 32];
+
+/// The node half of the update contract, shared across connections the way a
+/// board's staging session outlives the connection that started it.
+#[derive(Default)]
+struct Board {
+    /// The manifest of the open session, as `Begin` carried it.
+    manifest: Option<FirmwareManifest>,
+    /// The bytes staged so far.
+    staged: Vec<u8>,
+    /// Whether `Finish` verified the staged image and armed it.
+    armed: bool,
+    /// Every `Begin`, as the staged length it answered with.
+    begins: Vec<u32>,
+    /// Every chunk's `(offset, len)`, in arrival order.
+    writes: Vec<(u32, usize)>,
+    /// How many `Finish` requests arrived.
+    finishes: u32,
+    /// Firmware requests of any kind that arrived — zero means the dashboard
+    /// refused before sending anything.
+    requests: u32,
+    /// Drop the connection, after staging the chunk, once this many chunks
+    /// have been staged in total. Cleared when it fires, so it happens once.
+    drop_after_writes: Option<usize>,
+}
+
+/// What one request does to the connection carrying it.
+enum Outcome {
+    /// Reply, and keep serving.
+    Reply(Response),
+    /// Reply, then close: the reset after a successful `Finish`.
+    ReplyThenReset(Response),
+    /// Close without replying: a cable pulled mid-push.
+    Drop,
+}
+
+/// A refusal, as a board's management arm answers one.
+fn refuse(message: impl Into<String>) -> Response {
+    Response::Error(ErrorResponse {
+        message: message.into(),
+    })
+}
+
+impl Board {
+    /// Serve one request the way a board's firmware slot would.
+    fn handle(&mut self, request: Req) -> Outcome {
+        self.requests += 1;
+        match request {
+            Req::BeginFirmwareUpdate(begin) => {
+                let Some(wire) = begin.manifest else {
+                    return Outcome::Reply(refuse("no manifest"));
+                };
+                let manifest = match FirmwareManifest::from_proto(&wire) {
+                    Ok(manifest) => manifest,
+                    Err(e) => return Outcome::Reply(refuse(e.to_string())),
+                };
+                if !manifest.verify(&Keypair::from_seed(&SIGNING_SEED).ed_pubkey()) {
+                    return Outcome::Reply(refuse("bad signature"));
+                }
+                if manifest.board.get() != BOARD {
+                    return Outcome::Reply(refuse("wrong board"));
+                }
+                // The same manifest resumes; a different one restarts.
+                if self.manifest.as_ref() != Some(&manifest) {
+                    self.manifest = Some(manifest);
+                    self.staged.clear();
+                    self.armed = false;
+                }
+                let staged_len = self.staged.len() as u32;
+                self.begins.push(staged_len);
+                Outcome::Reply(Response::BeginFirmwareUpdate(BeginFirmwareUpdateResponse {
+                    staged_len,
+                }))
+            }
+            Req::WriteFirmwareChunk(chunk) => {
+                if self.manifest.is_none() {
+                    return Outcome::Reply(refuse("no update in progress"));
+                }
+                if chunk.data.len() > CHUNK_LEN {
+                    return Outcome::Reply(refuse("chunk over 2 KiB"));
+                }
+                let staged_len = self.staged.len();
+                let offset = chunk.offset as usize;
+                let resend = offset + chunk.data.len() == staged_len
+                    && self.staged[offset..] == chunk.data[..];
+                if !resend {
+                    if offset != staged_len {
+                        return Outcome::Reply(refuse(format!(
+                            "offset {offset} is not the staged length {staged_len}"
+                        )));
+                    }
+                    self.staged.extend_from_slice(&chunk.data);
+                    self.writes.push((chunk.offset, chunk.data.len()));
+                }
+                if self.drop_after_writes == Some(self.writes.len()) {
+                    self.drop_after_writes = None;
+                    return Outcome::Drop;
+                }
+                Outcome::Reply(Response::WriteFirmwareChunk(WriteFirmwareChunkResponse {
+                    staged_len: self.staged.len() as u32,
+                }))
+            }
+            Req::FinishFirmwareUpdate(_) => {
+                self.finishes += 1;
+                let Some(manifest) = &self.manifest else {
+                    return Outcome::Reply(refuse("no update in progress"));
+                };
+                if self.staged.len() != manifest.image_len as usize {
+                    return Outcome::Reply(refuse("image not fully staged"));
+                }
+                let digest: [u8; 64] = Sha512::digest(&self.staged).into();
+                if digest != manifest.image_sha512 {
+                    return Outcome::Reply(refuse("digest mismatch"));
+                }
+                self.armed = true;
+                Outcome::ReplyThenReset(Response::Empty(Empty {}))
+            }
+            Req::GetFirmwareStatus(_) => {
+                Outcome::Reply(Response::FirmwareStatus(GetFirmwareStatusResponse {
+                    running: Some(BuildInfo {
+                        version: "v1.0.0".into(),
+                        commit: "1111111".into(),
+                        dirty: false,
+                        source: 0,
+                    }),
+                    image_state: FirmwareImageState::Probation as i32,
+                    staged: self.manifest.as_ref().map(FirmwareManifest::to_proto),
+                    staged_len: self.staged.len() as u32,
+                    armed: self.armed,
+                    last_attempt: 0,
+                    last_rejection: String::new(),
+                }))
+            }
+            _ => Outcome::Reply(refuse("this mock serves firmware requests only")),
+        }
+    }
+}
+
+/// Encode one response frame.
+fn frame(response: Response) -> tokio_util::bytes::Bytes {
+    WayfinderResponse {
+        response: Some(response),
+    }
+    .encode_to_vec()
+    .into()
+}
+
+/// Spawn the mock board and return a dashboard connection to it.
+async fn spawn_board(board: Arc<Mutex<Board>>) -> Arc<NodeConnection> {
+    let acceptor =
+        tokio_rustls::TlsAcceptor::from(wayfinder_server::server_config(&NODE_SEED).unwrap());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let tls = acceptor.accept(tcp).await.unwrap();
+            let board = Arc::clone(&board);
+            tokio::spawn(async move {
+                let mut framed = LengthDelimitedCodec::new().framed(tls);
+                // The authentication frame: admitted on the node's own key.
+                framed.next().await.unwrap().unwrap();
+                framed.send(frame(Response::Empty(Empty {}))).await.unwrap();
+                while let Some(Ok(bytes)) = framed.next().await {
+                    let request = WayfinderRequest::decode(bytes).unwrap().request.unwrap();
+                    let outcome = board.lock().unwrap().handle(request);
+                    match outcome {
+                        Outcome::Reply(response) => {
+                            framed.send(frame(response)).await.unwrap();
+                        }
+                        Outcome::ReplyThenReset(response) => {
+                            framed.send(frame(response)).await.unwrap();
+                            return;
+                        }
+                        Outcome::Drop => return,
+                    }
+                }
+            });
+        }
+    });
+    Arc::new(NodeConnection::new(Target::Tls(Endpoint {
+        addr: addr.into(),
+        node_key: Keypair::from_seed(&NODE_SEED).ed_pubkey(),
+        identity: Identity {
+            seed: NODE_SEED,
+            cert: Vec::new(),
+        },
+    })))
+}
+
+/// An image of `len` bytes that is not periodic at the chunk size, so a chunk
+/// staged at the wrong offset changes the digest.
+fn image_of(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i * 7 + i / 251) as u8).collect()
+}
+
+/// The encoded manifest `firmware sign` would write for `image`.
+fn manifest_for(image: &[u8]) -> Vec<u8> {
+    let mut manifest = FirmwareManifest {
+        format: MANIFEST_FORMAT,
+        board: BoardId::new(BOARD),
+        image_len: image.len() as u32,
+        image_sha512: Sha512::digest(image).into(),
+        build: BuildId {
+            version: "v1.1.0".try_into().unwrap(),
+            commit: "0123456789abcdef".try_into().unwrap(),
+            dirty: false,
+        },
+        security_version: 2,
+        signature: [0; 64],
+    };
+    manifest.sign(&Keypair::from_seed(&SIGNING_SEED));
+    manifest.to_proto().encode_to_vec()
+}
+
+/// Drive `step` until the image is whole, returning how many steps it took.
+async fn step_to_the_end(conn: &NodeConnection) -> usize {
+    let mut steps = 0;
+    loop {
+        let progress = firmware::step(conn).await.unwrap();
+        steps += 1;
+        if progress.staged == progress.image_len {
+            return steps;
+        }
+    }
+}
+
+/// **A whole push stages the image in order, in bounded steps, and arms it.**
+/// The board resets after `Finish`; the push still reports success, and the
+/// pending push is gone afterwards.
+#[tokio::test]
+async fn a_push_stages_every_chunk_in_order_and_arms_the_image() {
+    let board = Arc::new(Mutex::new(Board::default()));
+    let conn = spawn_board(Arc::clone(&board)).await;
+    let image = image_of(5 * CHUNK_LEN + 123);
+
+    let summary = firmware::stage(&conn, manifest_for(&image), image.clone())
+        .await
+        .unwrap();
+    assert_eq!(summary.image_len as usize, image.len());
+    assert_eq!(summary.resumed_from, 0);
+    assert_eq!(summary.version, "v1.1.0");
+    assert_eq!(summary.board, BOARD);
+    assert_eq!(summary.security_version, 2);
+
+    step_to_the_end(&conn).await;
+    firmware::finish(&conn).await.unwrap();
+
+    let board = board.lock().unwrap();
+    assert!(board.armed);
+    assert_eq!(board.staged, image);
+    assert_eq!(board.finishes, 1);
+    let offsets: Vec<u32> = board.writes.iter().map(|(offset, _)| *offset).collect();
+    let expected: Vec<u32> = (0..6).map(|i| (i * CHUNK_LEN) as u32).collect();
+    assert_eq!(offsets, expected, "chunks go in order, each once");
+    assert!(board.writes.iter().all(|(_, len)| *len <= CHUNK_LEN));
+    drop(board);
+
+    let err = firmware::step(&conn).await.unwrap_err();
+    assert!(
+        format!("{err:#}").contains("again"),
+        "no pending push after finishing: {err:#}"
+    );
+}
+
+/// **A single step sends at most the bounded number of chunks**, so the
+/// connection's lock is handed back to the dashboard's poll between steps
+/// rather than held for a whole image.
+#[tokio::test]
+async fn one_step_sends_a_bounded_number_of_chunks() {
+    let board = Arc::new(Mutex::new(Board::default()));
+    let conn = spawn_board(Arc::clone(&board)).await;
+    let image = image_of((STEP_CHUNKS * 3) * CHUNK_LEN);
+
+    firmware::stage(&conn, manifest_for(&image), image.clone())
+        .await
+        .unwrap();
+    let progress = firmware::step(&conn).await.unwrap();
+
+    assert_eq!(board.lock().unwrap().writes.len(), STEP_CHUNKS);
+    assert_eq!(progress.staged as usize, STEP_CHUNKS * CHUNK_LEN);
+    assert_eq!(progress.image_len as usize, image.len());
+    assert_eq!(step_to_the_end(&conn).await, 2, "the other two thirds");
+}
+
+/// **The wrong image never reaches the node.** A manifest signed over other
+/// bytes is refused locally, before any request is sent: staged wrong bytes
+/// plus resume semantics would wedge the node.
+#[tokio::test]
+async fn a_mismatched_image_is_refused_before_anything_is_sent() {
+    let board = Arc::new(Mutex::new(Board::default()));
+    let conn = spawn_board(Arc::clone(&board)).await;
+    let image = image_of(3 * CHUNK_LEN);
+    let mut wrong = image.clone();
+    wrong[100] ^= 1;
+
+    let err = firmware::stage(&conn, manifest_for(&image), wrong)
+        .await
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("SHA-512"), "{err:#}");
+
+    let err = firmware::stage(&conn, vec![0xff; 9], image.clone())
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{err:#}").contains("not a firmware manifest"),
+        "{err:#}"
+    );
+
+    assert_eq!(board.lock().unwrap().requests, 0, "nothing was sent");
+    assert!(!conn.is_connected(), "nor was a connection opened");
+}
+
+/// **A transfer that drops mid-push resumes from what the node holds**, each
+/// chunk crossing the link once: the failed step clears the pending push, and
+/// staging the same files again reads the node's staged length off `Begin`.
+#[tokio::test]
+async fn a_dropped_push_resumes_from_the_nodes_staged_length() {
+    let board = Arc::new(Mutex::new(Board {
+        // The chunk is staged, and the reply never leaves.
+        drop_after_writes: Some(3),
+        ..Board::default()
+    }));
+    let conn = spawn_board(Arc::clone(&board)).await;
+    let image = image_of(10 * CHUNK_LEN + 7);
+    let manifest = manifest_for(&image);
+
+    firmware::stage(&conn, manifest.clone(), image.clone())
+        .await
+        .unwrap();
+    firmware::step(&conn).await.unwrap_err();
+    assert!(
+        firmware::step(&conn).await.is_err(),
+        "a failed step leaves nothing pending: the browser re-stages"
+    );
+
+    let summary = firmware::stage(&conn, manifest, image.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        summary.resumed_from as usize,
+        3 * CHUNK_LEN,
+        "the node kept the chunk it staged before the drop"
+    );
+    step_to_the_end(&conn).await;
+    firmware::finish(&conn).await.unwrap();
+
+    let board = board.lock().unwrap();
+    assert!(board.armed);
+    assert_eq!(board.staged, image);
+    let offsets: Vec<u32> = board.writes.iter().map(|(offset, _)| *offset).collect();
+    let expected: Vec<u32> = (0..11).map(|i| (i * CHUNK_LEN) as u32).collect();
+    assert_eq!(offsets, expected, "every chunk was sent exactly once");
+    assert_eq!(board.begins, vec![0, (3 * CHUNK_LEN) as u32]);
+}
+
+/// A node that refuses the manifest says why, and the connection stays up: a
+/// refusal is an answer, not a lost node.
+#[tokio::test]
+async fn a_refused_manifest_reports_the_nodes_reason_and_keeps_the_connection() {
+    let board = Arc::new(Mutex::new(Board::default()));
+    let conn = spawn_board(Arc::clone(&board)).await;
+    let image = image_of(CHUNK_LEN);
+    // Signed by a key the board does not trust.
+    let mut manifest = FirmwareManifest::from_proto(
+        &wayfinder_protos::wayfinder::v1alpha::FirmwareManifest::decode(
+            manifest_for(&image).as_slice(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    manifest.sign(&Keypair::from_seed(&[1; 32]));
+
+    let err = firmware::stage(&conn, manifest.to_proto().encode_to_vec(), image)
+        .await
+        .unwrap_err();
+
+    assert!(format!("{err:#}").contains("bad signature"), "{err:#}");
+    assert!(conn.is_connected(), "a refusal does not drop the node");
+}
+
+/// `finish` before the image is whole is refused, and says so.
+#[tokio::test]
+async fn finishing_an_unfinished_push_is_refused() {
+    let board = Arc::new(Mutex::new(Board::default()));
+    let conn = spawn_board(Arc::clone(&board)).await;
+    let image = image_of(STEP_CHUNKS * 2 * CHUNK_LEN);
+    firmware::stage(&conn, manifest_for(&image), image)
+        .await
+        .unwrap();
+    firmware::step(&conn).await.unwrap();
+
+    let err = firmware::finish(&conn).await.unwrap_err();
+
+    assert!(format!("{err:#}").contains("not fully staged"), "{err:#}");
+    assert!(!board.lock().unwrap().armed);
+    assert_eq!(board.lock().unwrap().finishes, 0, "never asked the node");
+}
+
+/// Status is whatever the board reports, passed through.
+#[tokio::test]
+async fn status_passes_through_what_a_board_reports() {
+    let board = Arc::new(Mutex::new(Board::default()));
+    let conn = spawn_board(board).await;
+
+    let FirmwareStatusView::Status(status) = firmware::status(&conn).await.unwrap() else {
+        panic!("a firmware-capable board reports a status");
+    };
+
+    assert_eq!(status.running.unwrap().version, "v1.0.0");
+    assert_eq!(status.image_state, FirmwareImageState::Probation as i32);
+}
+
+/// **A host node answers "unsupported", and that is a state rather than a
+/// failure**: the view says so, and the connection is not dropped — a dropped
+/// client would log a misleading "cannot reach the node" warning every time
+/// someone opened the tab on a host.
+#[tokio::test]
+async fn a_host_node_is_unsupported_and_stays_connected() {
+    let conn = common::serve_mock_node().await;
+
+    let view = firmware::status(&conn).await.unwrap();
+
+    assert_eq!(view, FirmwareStatusView::Unsupported);
+    assert!(conn.is_connected());
+}
+
+/// **A megabyte image gets through the real router.** The default body limit
+/// of an axum extractor would refuse it with a 413 before the function ran;
+/// `server_fn` reads the body whole. The host answers "unsupported", which is
+/// a refusal *from the node* — proof the body was decoded, the local check
+/// passed and the request reached the Begin.
+#[tokio::test]
+async fn a_megabyte_upload_reaches_the_node_through_the_router() {
+    let conn = common::serve_mock_node().await;
+    let app = wayfinder_web::server::build_router(
+        common::test_leptos_options(),
+        common::static_access(conn),
+        common::test_hosts(),
+    );
+    let image = image_of(1024 * 1024);
+    let body = serde_json::json!({
+        "manifest": manifest_for(&image),
+        "image": image,
+    })
+    .to_string();
+    assert!(body.len() > 2 * 1024 * 1024, "past a 2 MiB default limit");
+
+    let response = app
+        .oneshot(
+            Request::post("/api/firmware_stage")
+                .header("content-type", "application/json")
+                .header("origin", format!("http://{}", common::TEST_LISTEN))
+                .header("sec-fetch-site", "same-origin")
+                .header("host", common::TEST_LISTEN)
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let status = response.status();
+    let text = String::from_utf8_lossy(&response.into_body().collect().await.unwrap().to_bytes())
+        .into_owned();
+    assert_ne!(status, StatusCode::PAYLOAD_TOO_LARGE, "{text}");
+    assert!(
+        text.contains("firmware updates are not served"),
+        "the node's own refusal came back: {status} {text}"
+    );
+}
