@@ -437,10 +437,42 @@ mod tests {
         let mut huge = good.clone();
         huge[5..9].copy_from_slice(&u32::MAX.to_le_bytes());
         let err = PushJob::from_bundle(huge).unwrap_err();
-        assert!(err.to_string().contains("manifest"), "{err}");
+        assert!(
+            err.to_string().contains(&format!(
+                "a manifest is at most {MAX_BUNDLE_MANIFEST_LEN} bytes"
+            )),
+            "{err}"
+        );
 
         // No image after the manifest.
         let err = PushJob::from_bundle(encode_bundle(&manifest, &[])).unwrap_err();
         assert!(err.to_string().contains("no image"), "{err}");
+    }
+
+    /// **A claim of exactly the cap is not refused by the cap.** The limit is
+    /// "more than the cap", so a header claiming `MAX_BUNDLE_MANIFEST_LEN` gets
+    /// the next check's answer (the manifest runs past the end of a short
+    /// file), not the cap's.
+    #[test]
+    fn a_manifest_claim_of_exactly_the_cap_is_not_refused_by_the_cap() {
+        let mut at_cap = encode_bundle(&[0u8; 20], &[1u8; 20]);
+        at_cap[5..9].copy_from_slice(&(MAX_BUNDLE_MANIFEST_LEN as u32).to_le_bytes());
+
+        let err = PushJob::from_bundle(at_cap).unwrap_err();
+
+        assert!(err.to_string().contains("past the end"), "{err}");
+        assert!(!err.to_string().contains("at most"), "{err}");
+    }
+
+    /// A file with the right magic that stops inside the header is not a
+    /// bundle, and is refused without indexing past its end.
+    #[test]
+    fn a_file_shorter_than_the_header_is_refused() {
+        for len in 0..BUNDLE_HEADER_LEN {
+            let mut short = encode_bundle(&[1, 2, 3], &[4, 5, 6]);
+            short.truncate(len);
+            let err = PushJob::from_bundle(short).unwrap_err();
+            assert!(err.to_string().contains("not a firmware bundle"), "{err}");
+        }
     }
 }
