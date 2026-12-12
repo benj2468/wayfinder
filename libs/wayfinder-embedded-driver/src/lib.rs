@@ -66,6 +66,7 @@ use wayfinder_driver_core::handle_link_result;
 use wayfinder_driver_core::plan_dispatch;
 use wayfinder_driver_core::poll_due_all;
 use wayfinder_driver_core::poll_due_renewal;
+use wayfinder_fwupdate::proto::FirmwareRequests;
 
 pub mod identity;
 
@@ -94,6 +95,12 @@ pub use revocations::RevocationStore;
 /// years, which is not a service life; a daily one buys 55 and costs a wider
 /// deficit for nothing.
 pub const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// How long after answering the `FinishFirmwareUpdate` that armed an image the
+/// node resets into it (design 31 §3.7 step 1). Long enough for the reply to
+/// drain out of a USB CDC or 115200-baud UART FIFO; a client that sees the
+/// reply and then a dropped connection has the expected outcome.
+pub const RESTART_DELAY: Duration = Duration::from_millis(500);
 
 /// What [`Driver::restore`] did with the record it was handed.
 ///
@@ -437,6 +444,14 @@ pub struct Driver<
     /// buffer become parameters of `Driver`, and the store's buffers live in
     /// the board's `static` rather than in this already-large value.
     revocations: Option<&'static mut dyn RevocationStore<R>>,
+    /// The board's firmware-update handler, if it can update itself
+    /// ([`set_firmware`](Self::set_firmware)). Without one the management arm
+    /// answers every firmware request `FIRMWARE_UNSUPPORTED`.
+    firmware: Option<&'static mut dyn FirmwareRequests>,
+    /// When to reset into an armed image: set once the reply to the
+    /// `FinishFirmwareUpdate` that armed it has been handed back, so the reply
+    /// leaves before the reset (design 31 §3.7 step 1).
+    restart_at: Option<Duration>,
 }
 
 /// Constructor at the default capacities.
@@ -571,6 +586,8 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
             stage: StageSink::default(),
             fan_out,
             revocations: None,
+            firmware: None,
+            restart_at: None,
         });
         driver.configure_interfaces(trickle, features, names);
         driver
@@ -618,6 +635,13 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
     /// a board forgets every revocation it held when it resets.
     pub fn set_revocation_store(&mut self, store: &'static mut dyn RevocationStore<R>) {
         self.revocations = Some(store);
+    }
+
+    /// Serve the firmware-update requests (design 31 §3.3) from `firmware`.
+    /// Call once at bring-up, before [`run_with_mgmt`](Self::run_with_mgmt).
+    /// Without it the board answers each of them `FIRMWARE_UNSUPPORTED`.
+    pub fn set_firmware(&mut self, firmware: &'static mut dyn FirmwareRequests) {
+        self.firmware = Some(firmware);
     }
 
     /// Run the event loop forever.  Never returns; the board spawns this on its
@@ -1675,6 +1699,147 @@ mod tests {
         assert!(
             driver.links[0].sent.is_empty(),
             "a served query stages nothing to send: dispatch is a no-op"
+        );
+    }
+
+    /// A [`FirmwareRequests`] that answers `Finish` with `Empty` and arms, and
+    /// anything else with an error naming itself, so a test can tell its
+    /// answer from the driver's. Its restart panics, for a test to catch.
+    #[derive(Default)]
+    struct FakeFirmware {
+        armed: bool,
+    }
+
+    const FAKE_FIRMWARE: &str = "answered by the fake firmware";
+    const FAKE_RESTART: &str = "the fake firmware restarted the node";
+
+    impl FirmwareRequests for FakeFirmware {
+        fn handle(
+            &mut self,
+            request: &wayfinder_protos::wayfinder::v1alpha::wayfinder_request::Request,
+        ) -> wayfinder_protos::wayfinder::v1alpha::WayfinderResponse {
+            use wayfinder_protos::wayfinder::v1alpha::Empty;
+            use wayfinder_protos::wayfinder::v1alpha::ErrorResponse;
+            use wayfinder_protos::wayfinder::v1alpha::WayfinderResponse;
+            use wayfinder_protos::wayfinder::v1alpha::wayfinder_request::Request as ReqKind;
+            use wayfinder_protos::wayfinder::v1alpha::wayfinder_response::Response as RespKind;
+            let response = match request {
+                ReqKind::FinishFirmwareUpdate(_) => {
+                    self.armed = true;
+                    RespKind::Empty(Empty {})
+                }
+                _ => RespKind::Error(ErrorResponse {
+                    message: FAKE_FIRMWARE.into(),
+                }),
+            };
+            WayfinderResponse {
+                response: Some(response),
+            }
+        }
+
+        fn restart_requested(&self) -> bool {
+            self.armed
+        }
+
+        fn restart(&mut self) -> ! {
+            panic!("{FAKE_RESTART}")
+        }
+    }
+
+    /// Serve one request on a fresh pass at `now`, with `clock` shared so a
+    /// later pass can run at a later time.
+    fn serve_firmware_request(
+        driver: &mut Driver<FakeLink, SharedClock, 1>,
+        request: wayfinder_protos::wayfinder::v1alpha::wayfinder_request::Request,
+    ) -> wayfinder_protos::wayfinder::v1alpha::WayfinderResponse {
+        use wayfinder_protos::wayfinder::v1alpha::WayfinderRequest;
+        let channel = wayfinder_server::EmbeddedQueryChannel::new();
+        let (tx, rx) = channel.split();
+        let client = async {
+            tx.query(WayfinderRequest {
+                request: Some(request),
+            })
+            .await
+        };
+        futures::executor::block_on(futures::future::join(
+            driver.run_once_with_mgmt(&rx, &mut NullStore::default()),
+            client,
+        ))
+        .1
+    }
+
+    fn firmware_driver(
+        time: &std::sync::Arc<std::sync::Mutex<Duration>>,
+    ) -> Driver<FakeLink, SharedClock, 1> {
+        let trickle = [TrickleParams::default()];
+        Driver::new(
+            mac(1),
+            [FakeLink::default()],
+            SharedClock(time.clone()),
+            &trickle,
+            &[],
+            &[],
+        )
+    }
+
+    fn status_request() -> wayfinder_protos::wayfinder::v1alpha::wayfinder_request::Request {
+        wayfinder_protos::wayfinder::v1alpha::wayfinder_request::Request::GetFirmwareStatus(
+            wayfinder_protos::wayfinder::v1alpha::GetFirmwareStatusRequest {},
+        )
+    }
+
+    /// A board that set no firmware handler says it has no slot.
+    #[test]
+    fn a_board_without_firmware_answers_unsupported() {
+        let time = std::sync::Arc::new(std::sync::Mutex::new(Duration::from_secs(1)));
+        let mut driver = firmware_driver(&time);
+        assert_eq!(
+            serve_firmware_request(&mut driver, status_request()),
+            wayfinder_protos::service::firmware_unsupported_response()
+        );
+    }
+
+    /// One that set a handler has every firmware request answered by it, not
+    /// by the router dispatcher.
+    #[test]
+    fn a_firmware_request_reaches_the_boards_handler() {
+        use wayfinder_protos::wayfinder::v1alpha::wayfinder_response::Response as RespKind;
+        let time = std::sync::Arc::new(std::sync::Mutex::new(Duration::from_secs(1)));
+        let mut driver = firmware_driver(&time);
+        driver.set_firmware(Box::leak(Box::new(FakeFirmware::default())));
+        match serve_firmware_request(&mut driver, status_request()).response {
+            Some(RespKind::Error(e)) => assert_eq!(e.message, FAKE_FIRMWARE),
+            other => panic!("expected the fake firmware's answer, got {other:?}"),
+        }
+    }
+
+    /// The `Finish` that arms an image is answered first, and the node resets
+    /// on a later pass, once `RESTART_DELAY` has passed.
+    #[test]
+    fn an_armed_image_restarts_the_node_after_the_reply() {
+        use wayfinder_protos::wayfinder::v1alpha::Empty;
+        use wayfinder_protos::wayfinder::v1alpha::FinishFirmwareUpdateRequest;
+        use wayfinder_protos::wayfinder::v1alpha::wayfinder_request::Request as ReqKind;
+        use wayfinder_protos::wayfinder::v1alpha::wayfinder_response::Response as RespKind;
+        let time = std::sync::Arc::new(std::sync::Mutex::new(Duration::from_secs(1)));
+        let mut driver = firmware_driver(&time);
+        driver.set_firmware(Box::leak(Box::new(FakeFirmware::default())));
+
+        let finish = ReqKind::FinishFirmwareUpdate(FinishFirmwareUpdateRequest {});
+        assert_eq!(
+            serve_firmware_request(&mut driver, finish).response,
+            Some(RespKind::Empty(Empty {})),
+            "the reply arrives; the reset has not happened yet"
+        );
+
+        *time.lock().expect("uncontended") = Duration::from_secs(1) + RESTART_DELAY;
+        let restarted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            serve_firmware_request(&mut driver, status_request())
+        }))
+        .expect_err("the next pass after the delay resets the node");
+        assert_eq!(
+            restarted.downcast_ref::<String>().map(String::as_str),
+            Some(FAKE_RESTART)
         );
     }
 

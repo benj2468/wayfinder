@@ -56,6 +56,10 @@ wayfinder-server = { path = "../wayfinder-server", default-features = false, fea
     "embedded",
 ] }
 wayfinder-protos.workspace = true
+# The firmware requests' handler (design 31 §3.3): a board that can update
+# itself hands the driver a `FirmwareRequests`, and the management arm routes
+# the Device-facet kinds to it.
+wayfinder-fwupdate = { workspace = true, features = ["proto"] }
 embassy-sync.workspace = true
 
 [dev-dependencies]
