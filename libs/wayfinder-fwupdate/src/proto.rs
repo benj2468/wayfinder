@@ -10,13 +10,22 @@
 
 extern crate alloc;
 
+use alloc::format;
+use alloc::string::String;
 use core::fmt;
+use core::fmt::Debug;
 
 use wayfinder_protos::wayfinder::v1alpha as wire;
+use wayfinder_protos::wayfinder::v1alpha::wayfinder_request::Request as RequestKind;
+use wayfinder_protos::wayfinder::v1alpha::wayfinder_response::Response as ResponseKind;
 
 use crate::BoardId;
 use crate::BuildId;
 use crate::FirmwareManifest;
+use crate::FirmwareSlot;
+use crate::RunningState;
+use crate::UpdateError;
+use crate::Updater;
 
 /// Why a wire manifest cannot become a [`FirmwareManifest`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,5 +124,84 @@ impl FirmwareManifest {
             security_version: wire.security_version,
             signature,
         })
+    }
+}
+
+/// What a board's management arm hands the firmware requests to (design 31
+/// §3.3): the four `RequestFacet::Device` kinds, answered from the board's
+/// update machinery rather than from router state.
+///
+/// Object-safe, so the HAL-agnostic embedded driver can hold a
+/// `&mut dyn FirmwareRequests` without knowing the board's slot type.
+pub trait FirmwareRequests {
+    /// Answer one firmware request. A kind that is not one of the four gets an
+    /// error response; the driver routes by facet, so that is a bug to read in
+    /// the reply, not a reason to stop the node.
+    fn handle(&mut self, request: &RequestKind) -> wire::WayfinderResponse;
+
+    /// Whether a `FinishFirmwareUpdate` armed an image, so the node should
+    /// reset into it once the reply has left (design 31 §3.7 step 1).
+    fn restart_requested(&self) -> bool;
+
+    /// Reset the part. Called by the driver a short delay after
+    /// [`restart_requested`](Self::restart_requested) turns true, never from
+    /// [`handle`](Self::handle), so the `Finish` reply is not lost in the
+    /// reset.
+    fn restart(&mut self) -> !;
+}
+
+/// [`FirmwareRequests`] over an [`Updater`]: the wire half of a board's
+/// update path, with no board in it.
+///
+/// What it adds to the `Updater` is what the protocol reports and the state
+/// machine does not keep: the build the node runs, and how the last attempt
+/// ended.
+pub struct ManagedUpdater<S: FirmwareSlot> {
+    updater: Updater<S>,
+    running: wire::BuildInfo,
+    last_attempt: wire::FirmwareAttemptOutcome,
+    last_rejection: Option<String>,
+    restart: fn() -> !,
+}
+
+impl<S: FirmwareSlot> ManagedUpdater<S>
+where
+    S::Error: Debug,
+{
+    /// Serve `updater`'s firmware requests on a node running `running`.
+    ///
+    /// `last_attempt` is what the board learned at boot about the update
+    /// before this one (activated, reverted, or none); `restart` resets the
+    /// part, for [`FirmwareRequests::restart`].
+    pub fn new(
+        updater: Updater<S>,
+        running: wire::BuildInfo,
+        last_attempt: wire::FirmwareAttemptOutcome,
+        restart: fn() -> !,
+    ) -> Self {
+        todo!()
+    }
+
+    /// The state machine underneath, for the board's probation logic
+    /// (confirming the running image).
+    pub fn updater_mut(&mut self) -> &mut Updater<S> {
+        todo!()
+    }
+}
+
+impl<S: FirmwareSlot> FirmwareRequests for ManagedUpdater<S>
+where
+    S::Error: Debug,
+{
+    fn handle(&mut self, request: &RequestKind) -> wire::WayfinderResponse {
+        todo!()
+    }
+
+    fn restart_requested(&self) -> bool {
+        todo!()
+    }
+
+    fn restart(&mut self) -> ! {
+        (self.restart)()
     }
 }

@@ -22,7 +22,7 @@ const CAPACITY: u32 = 16 * PAGE;
 const ERASED: u8 = 0xFF;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SlotError {
+pub(crate) enum SlotError {
     /// The in-memory slot was asked to write a byte it had not erased.
     NotErased,
     /// Outside the slot.
@@ -31,7 +31,7 @@ enum SlotError {
     Injected,
 }
 
-struct MemSlot {
+pub(crate) struct MemSlot {
     data: Vec<u8>,
     erase_size: u32,
     /// How many times each page has been erased.
@@ -48,7 +48,7 @@ struct MemSlot {
 }
 
 impl MemSlot {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::with_capacity(CAPACITY)
     }
 
@@ -165,7 +165,7 @@ pub(crate) fn image(len: usize) -> Vec<u8> {
 /// Board ids belong to the integrator's firmware, not to this crate: the
 /// tests pick their own, the way a board binary would.
 const THIS_BOARD: BoardId = BoardId::new(0x5744_0001);
-const OTHER_BOARD: BoardId = BoardId::new(0x5744_0002);
+pub(crate) const OTHER_BOARD: BoardId = BoardId::new(0x5744_0002);
 
 pub(crate) const RUNNING: RunningImage = RunningImage {
     board: THIS_BOARD,
