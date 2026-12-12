@@ -112,6 +112,7 @@ BASELINE = {
     # --- a captured member: genuine keys, misbehaving firmware (§8.15) ---
     "attack_insider_selective_forwarding": red_team.GAP,
     "attack_insider_goes_silent": red_team.HELD,
+    "attack_insider_holds_every_frame": red_team.GAP,
 }
 """Expected verdict per attack — the baseline the ``09-mesh-auth-gaps.md`` design
 doc records. A newly-succeeding attack (or a fix that closes a gap) must flip the
