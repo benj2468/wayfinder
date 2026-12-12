@@ -82,8 +82,9 @@ def test_without_a_jammer_the_link_loses_only_to_its_own_adverts():
 def test_a_continuous_jammer_denies_everything_mostly_by_killing_the_route():
     run = run_case(7, 1.0, None, seed=0)
     assert run.denied_share == 1.0
-    # Its OGMs never arrive, so the source drops the stream for want of a
-    # route rather than sending it into the noise.
+    # `b` hears nothing, so it never re-floods `a`'s OGMs, `a` never sees its
+    # link to `b` as bidirectional, and the source drops the stream for want
+    # of a route rather than sending it into the noise.
     assert run.route_lost > 0.8 * run.denied
 
 
