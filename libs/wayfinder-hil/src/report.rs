@@ -26,6 +26,8 @@
 
 use std::fmt::Write as _;
 
+pub use crate::recovery::RECOVERED_PREFIX;
+
 /// The line prefix a hardware test prints when it skips, as [`crate::rig`]
 /// and the tests that skip by hand write it.
 pub const SKIP_PREFIX: &str = "SKIP: ";
@@ -71,6 +73,10 @@ pub struct TestResult {
     pub name: String,
     /// How it ended.
     pub outcome: Outcome,
+    /// Every board the rig power-cycled to recover this test before a retry
+    /// (design 43 §4.7 step 5): each [`RECOVERED_PREFIX`] line any of its
+    /// tries printed, prefix removed. Empty when nothing was recovered.
+    pub recovered: Vec<String>,
 }
 
 impl TestResult {
@@ -81,6 +87,15 @@ impl TestResult {
     /// having tested something.
     pub fn on_hardware(&self) -> bool {
         self.binary.contains("::")
+    }
+
+    /// The summary's clause naming what was power-cycled before a retry, or
+    /// nothing if no board was.
+    fn recovery_note(&self) -> String {
+        if self.recovered.is_empty() {
+            return String::new();
+        }
+        format!("; recovered: {}", one_line(&self.recovered.join("; ")))
     }
 
     /// `` `binary` `name` ``, how the summary names a test.
@@ -184,7 +199,9 @@ impl Report {
                 format!("it passed only after {failed_tries} failed tries, first: {first_message}")
             }
         };
-        Health::Unhealthy { reason }
+        Health::Unhealthy {
+            reason: format!("{reason}{}", check.recovery_note()),
+        }
     }
 
     /// The job summary for the test run, in GitHub-flavoured markdown.
@@ -218,7 +235,13 @@ impl Report {
             let _ = writeln!(md, "\n### Failed\n");
             for r in &failed {
                 if let Outcome::Failed { message } = &r.outcome {
-                    let _ = writeln!(md, "- {}: {}", r.label(), one_line(message));
+                    let _ = writeln!(
+                        md,
+                        "- {}: {}{}",
+                        r.label(),
+                        one_line(message),
+                        r.recovery_note()
+                    );
                 }
             }
         }
@@ -232,9 +255,10 @@ impl Report {
                 {
                     let _ = writeln!(
                         md,
-                        "- {}: failed {failed_tries} time(s) before passing; first failure: {}",
+                        "- {}: failed {failed_tries} time(s) before passing; first failure: {}{}",
                         r.label(),
-                        one_line(first_message)
+                        one_line(first_message),
+                        r.recovery_note()
                     );
                 }
             }
@@ -316,10 +340,22 @@ fn test_result(case: roxmltree::Node<'_, '_>) -> Result<TestResult, ReportError>
             }
         }
     };
+    // Every try's output, not only the case's own: a failed test's retry
+    // prints inside its `<rerunFailure>`, a flake's first try inside its
+    // `<flakyFailure>`, and a recovery happens on a retry.
+    let recovered = case
+        .descendants()
+        .filter(|n| n.has_tag_name("system-out") || n.has_tag_name("system-err"))
+        .filter_map(|n| n.text())
+        .flat_map(str::lines)
+        .filter_map(|l| l.strip_prefix(RECOVERED_PREFIX))
+        .map(str::to_owned)
+        .collect();
     Ok(TestResult {
         binary: binary.to_owned(),
         name: name.to_owned(),
         outcome,
+        recovered,
     })
 }
 
@@ -338,6 +374,10 @@ mod tests {
     /// A real nextest run with `retries = 1`, renamed onto harness test
     /// names: one pass, one pass on retry, one failure on both tries.
     const RETRIES: &str = include_str!("../fixtures/junit/retries.xml");
+    /// A real nextest run with `retries = 1` whose retries print the line a
+    /// recovery prints: one flake recovered by a power-cycle, one failure
+    /// recovered and still failing, one pass.
+    const RECOVERED: &str = include_str!("../fixtures/junit/recovered.xml");
 
     fn outcome<'a>(report: &'a Report, name: &str) -> &'a Outcome {
         &report
@@ -476,11 +516,13 @@ mod tests {
         let flake_only = Report {
             results: vec![
                 TestResult {
+                    recovered: vec![],
                     binary: "wayfinder-hil::smoke".into(),
                     name: "a".into(),
                     outcome: Outcome::Passed,
                 },
                 TestResult {
+                    recovered: vec![],
                     binary: "wayfinder-hil::smoke".into(),
                     name: "b".into(),
                     outcome: Outcome::Flaky {
@@ -498,11 +540,13 @@ mod tests {
         let report = Report {
             results: vec![
                 TestResult {
+                    recovered: vec![],
                     binary: "wayfinder-hil::smoke".into(),
                     name: "a".into(),
                     outcome: Outcome::Passed,
                 },
                 TestResult {
+                    recovered: vec![],
                     binary: "wayfinder-hil".into(),
                     name: "u".into(),
                     outcome: Outcome::Failed {
@@ -539,6 +583,7 @@ mod tests {
     fn a_failed_health_test_is_unhealthy_with_its_message() {
         let report = Report {
             results: vec![TestResult {
+                recovered: vec![],
                 binary: "wayfinder-hil::smoke".into(),
                 name: HEALTH_TEST.into(),
                 outcome: Outcome::Failed {
@@ -556,6 +601,7 @@ mod tests {
     fn a_flaky_health_test_is_unhealthy() {
         let report = Report {
             results: vec![TestResult {
+                recovered: vec![],
                 binary: "wayfinder-hil::smoke".into(),
                 name: HEALTH_TEST.into(),
                 outcome: Outcome::Flaky {
@@ -574,6 +620,80 @@ mod tests {
             panic!()
         };
         assert!(reason.contains(HEALTH_TEST), "{reason}");
+    }
+
+    fn recovered<'a>(report: &'a Report, name: &str) -> &'a [String] {
+        &report
+            .results
+            .iter()
+            .find(|r| r.name == name)
+            .unwrap_or_else(|| panic!("no {name} in {report:?}"))
+            .recovered
+    }
+
+    #[test]
+    fn a_flake_names_the_board_recovered_before_its_retry() {
+        let report = Report::from_junit(RECOVERED).unwrap();
+        assert!(matches!(
+            outcome(&report, "reboots_cleanly"),
+            Outcome::Flaky { .. }
+        ));
+        let lines = recovered(&report, "reboots_cleanly");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with("board \"alpha\""), "{lines:?}");
+    }
+
+    #[test]
+    fn a_failure_names_the_board_recovered_before_its_retry() {
+        // A failed test's retry output sits inside `<rerunFailure>`, not in
+        // the test case's own `<system-out>`, which is the first try's.
+        let report = Report::from_junit(RECOVERED).unwrap();
+        assert!(matches!(
+            outcome(&report, "survives_a_burst"),
+            Outcome::Failed { .. }
+        ));
+        let lines = recovered(&report, "survives_a_burst");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with("board \"beta\""), "{lines:?}");
+        assert!(recovered(&report, "answers_after_reset").is_empty());
+    }
+
+    #[test]
+    fn a_retry_without_a_recovery_names_none() {
+        let report = Report::from_junit(RETRIES).unwrap();
+        assert!(report.results.iter().all(|r| r.recovered.is_empty()));
+    }
+
+    #[test]
+    fn a_recovery_does_not_turn_a_flake_into_a_pass() {
+        assert_eq!(
+            Report::from_junit(RECOVERED).unwrap().verdict(),
+            Verdict::Failed
+        );
+    }
+
+    #[test]
+    fn the_summary_says_which_boards_were_power_cycled() {
+        let md = Report::from_junit(RECOVERED).unwrap().to_markdown();
+        let flake = md
+            .lines()
+            .find(|l| l.contains("`reboots_cleanly`"))
+            .unwrap_or_else(|| panic!("{md}"));
+        assert!(flake.contains("board \"alpha\""), "{flake}");
+        let failure = md
+            .lines()
+            .find(|l| l.contains("`survives_a_burst`"))
+            .unwrap_or_else(|| panic!("{md}"));
+        assert!(failure.contains("board \"beta\""), "{failure}");
+    }
+
+    #[test]
+    fn a_health_test_that_needed_a_recovery_says_so() {
+        let xml = RECOVERED.replace("\"reboots_cleanly\"", &format!("\"{HEALTH_TEST}\""));
+        let Health::Unhealthy { reason } = Report::from_junit(&xml).unwrap().health() else {
+            panic!("a health test that passed only after a power-cycle is not healthy")
+        };
+        assert!(reason.contains("board \"alpha\""), "{reason}");
     }
 
     #[test]
