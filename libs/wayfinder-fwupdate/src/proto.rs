@@ -37,14 +37,41 @@ pub enum WireManifestError {
 
 impl fmt::Display for WireManifestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!()
+        match *self {
+            Self::Format(format) => write!(f, "manifest format {format} does not fit a byte"),
+            Self::MissingBuild => f.write_str("manifest carries no build"),
+            Self::Digest(len) => write!(f, "image digest is {len} bytes, not 64"),
+            Self::Signature(len) => write!(f, "signature is {len} bytes, not 64"),
+            Self::VersionTooLong(len) => write!(
+                f,
+                "build version is {len} bytes, over {}",
+                crate::manifest::MAX_VERSION_LEN
+            ),
+            Self::CommitTooLong(len) => write!(
+                f,
+                "build commit is {len} bytes, over {}",
+                crate::manifest::MAX_COMMIT_LEN
+            ),
+        }
     }
 }
 
 impl FirmwareManifest {
     /// This manifest as the management API carries it.
     pub fn to_proto(&self) -> wire::FirmwareManifest {
-        todo!()
+        wire::FirmwareManifest {
+            format: u32::from(self.format),
+            board: self.board.get(),
+            image_len: self.image_len,
+            image_sha512: self.image_sha512.to_vec(),
+            build: Some(wire::FirmwareBuildId {
+                version: self.build.version.as_str().into(),
+                commit: self.build.commit.as_str().into(),
+                dirty: self.build.dirty,
+            }),
+            security_version: self.security_version,
+            signature: self.signature.to_vec(),
+        }
     }
 
     /// The manifest `wire` describes, if the signed format can represent it.
@@ -52,6 +79,41 @@ impl FirmwareManifest {
     /// Checks shape only; whether it is signed, and for this board, is
     /// [`Updater::begin`](crate::Updater::begin)'s to decide.
     pub fn from_proto(wire: &wire::FirmwareManifest) -> Result<Self, WireManifestError> {
-        todo!()
+        let format =
+            u8::try_from(wire.format).map_err(|_| WireManifestError::Format(wire.format))?;
+        let build = wire.build.as_ref().ok_or(WireManifestError::MissingBuild)?;
+        let image_sha512 = wire
+            .image_sha512
+            .as_slice()
+            .try_into()
+            .map_err(|_| WireManifestError::Digest(wire.image_sha512.len()))?;
+        let signature = wire
+            .signature
+            .as_slice()
+            .try_into()
+            .map_err(|_| WireManifestError::Signature(wire.signature.len()))?;
+        let version = build
+            .version
+            .as_str()
+            .try_into()
+            .map_err(|_| WireManifestError::VersionTooLong(build.version.len()))?;
+        let commit = build
+            .commit
+            .as_str()
+            .try_into()
+            .map_err(|_| WireManifestError::CommitTooLong(build.commit.len()))?;
+        Ok(Self {
+            format,
+            board: BoardId::new(wire.board),
+            image_len: wire.image_len,
+            image_sha512,
+            build: BuildId {
+                version,
+                commit,
+                dirty: build.dirty,
+            },
+            security_version: wire.security_version,
+            signature,
+        })
     }
 }
