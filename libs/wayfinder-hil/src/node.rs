@@ -19,6 +19,8 @@ use wayfinder_client::Endpoint;
 use crate::board::Board;
 use crate::diagnostics::Diagnostics;
 use crate::inventory::HostSpec;
+use crate::recovery;
+use crate::recovery::Recovery;
 
 /// The baud rate a board's CDC-ACM port is opened at.
 ///
@@ -53,7 +55,56 @@ impl Node {
     /// Readiness is a successful `GetNodeInfo`, not a successful `open`: the
     /// device node appears while the far side is still bringing USB up, so an
     /// open that succeeds proves nothing about the node behind it.
+    ///
+    /// **On a nextest retry, a board that does not answer is power-cycled
+    /// once** and attached again, if the inventory gives it a switched port
+    /// (design 43 §4.7 step 5, [`crate::recovery`]). It prints a
+    /// [`RECOVERED_PREFIX`](crate::recovery::RECOVERED_PREFIX) line when it
+    /// does, which the run's report carries into its summary. On a first try,
+    /// or for a board without a `power` table, not answering is the error.
     pub async fn attach(board: &Board) -> anyhow::Result<Node> {
+        let silent = match Node::wait_for(board).await {
+            Ok(node) => return Ok(node),
+            Err(e) => e,
+        };
+        let power = board.spec().power.as_ref();
+        match recovery::plan(
+            recovery::current_attempt(),
+            power,
+            recovery::already_recovered(),
+        ) {
+            Recovery::FirstTry => Err(silent),
+            Recovery::NoPower => Err(silent.context(format!(
+                "board {:?} stopped answering on a retry and has no `power` table, so the rig \
+                 could not recover it",
+                board.role()
+            ))),
+            Recovery::AlreadyRecovered => Err(silent.context(format!(
+                "board {:?} stopped answering on a retry that had already power-cycled a board \
+                 once; recovery is once",
+                board.role()
+            ))),
+            Recovery::PowerCycle => {
+                recovery::mark_recovered();
+                if let Some(power) = power {
+                    eprintln!("{}", recovery::recovered_line(board.role(), power));
+                }
+                board.power_cycle().await.with_context(|| {
+                    format!(
+                        "board {:?} stopped answering on a retry, and power-cycling it did not \
+                         bring it back (before the cycle: {silent:#})",
+                        board.role()
+                    )
+                })
+            }
+        }
+    }
+
+    /// Wait for `board`'s management port to answer, retrying until it does
+    /// or [`ATTACH_TIMEOUT`] elapses. [`attach`](Self::attach) without the
+    /// recovery, which is what [`Board::power_cycle`] waits with: recovering
+    /// a board by power-cycling it must not recurse into another recovery.
+    pub(crate) async fn wait_for(board: &Board) -> anyhow::Result<Node> {
         let deadline = Instant::now() + ATTACH_TIMEOUT;
         let mut last: Option<anyhow::Error> = None;
 

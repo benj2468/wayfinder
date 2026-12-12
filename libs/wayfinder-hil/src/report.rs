@@ -89,6 +89,15 @@ impl TestResult {
         self.binary.contains("::")
     }
 
+    /// The summary's clause naming what was power-cycled before a retry, or
+    /// nothing if no board was.
+    fn recovery_note(&self) -> String {
+        if self.recovered.is_empty() {
+            return String::new();
+        }
+        format!("; recovered: {}", one_line(&self.recovered.join("; ")))
+    }
+
     /// `` `binary` `name` ``, how the summary names a test.
     fn label(&self) -> String {
         format!("`{}` `{}`", self.binary, self.name)
@@ -190,7 +199,9 @@ impl Report {
                 format!("it passed only after {failed_tries} failed tries, first: {first_message}")
             }
         };
-        Health::Unhealthy { reason }
+        Health::Unhealthy {
+            reason: format!("{reason}{}", check.recovery_note()),
+        }
     }
 
     /// The job summary for the test run, in GitHub-flavoured markdown.
@@ -224,7 +235,13 @@ impl Report {
             let _ = writeln!(md, "\n### Failed\n");
             for r in &failed {
                 if let Outcome::Failed { message } = &r.outcome {
-                    let _ = writeln!(md, "- {}: {}", r.label(), one_line(message));
+                    let _ = writeln!(
+                        md,
+                        "- {}: {}{}",
+                        r.label(),
+                        one_line(message),
+                        r.recovery_note()
+                    );
                 }
             }
         }
@@ -238,9 +255,10 @@ impl Report {
                 {
                     let _ = writeln!(
                         md,
-                        "- {}: failed {failed_tries} time(s) before passing; first failure: {}",
+                        "- {}: failed {failed_tries} time(s) before passing; first failure: {}{}",
                         r.label(),
-                        one_line(first_message)
+                        one_line(first_message),
+                        r.recovery_note()
                     );
                 }
             }
@@ -322,11 +340,22 @@ fn test_result(case: roxmltree::Node<'_, '_>) -> Result<TestResult, ReportError>
             }
         }
     };
+    // Every try's output, not only the case's own: a failed test's retry
+    // prints inside its `<rerunFailure>`, a flake's first try inside its
+    // `<flakyFailure>`, and a recovery happens on a retry.
+    let recovered = case
+        .descendants()
+        .filter(|n| n.has_tag_name("system-out") || n.has_tag_name("system-err"))
+        .filter_map(|n| n.text())
+        .flat_map(str::lines)
+        .filter_map(|l| l.strip_prefix(RECOVERED_PREFIX))
+        .map(str::to_owned)
+        .collect();
     Ok(TestResult {
         binary: binary.to_owned(),
         name: name.to_owned(),
         outcome,
-        recovered: Vec::new(),
+        recovered,
     })
 }
 

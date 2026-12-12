@@ -56,16 +56,22 @@ pub enum Recovery {
 /// (1-based), with `power` its inventory's `power` table, and `already`
 /// whether this try has power-cycled a board before.
 pub fn plan(attempt: u32, power: Option<&PowerSpec>, already: bool) -> Recovery {
-    let _ = (attempt, power, already);
-    todo!()
+    match (attempt, power, already) {
+        (0 | 1, _, _) => Recovery::FirstTry,
+        (_, _, true) => Recovery::AlreadyRecovered,
+        (_, None, false) => Recovery::NoPower,
+        (_, Some(_), false) => Recovery::PowerCycle,
+    }
 }
 
 /// The try number in `value`, nextest's [`ATTEMPT_ENV`]. Absent or
 /// unparseable reads as the first try: outside nextest there is no retry, so
 /// nothing may be recovered.
 pub fn attempt_from(value: Option<&str>) -> u32 {
-    let _ = value;
-    todo!()
+    value
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|&n| n >= 1)
+        .unwrap_or(1)
 }
 
 /// This process's try number, from the environment.
@@ -75,8 +81,11 @@ pub fn current_attempt() -> u32 {
 
 /// The line a recovery prints for board `role` on `power`'s port.
 pub fn recovered_line(role: &str, power: &PowerSpec) -> String {
-    let _ = (role, power);
-    todo!()
+    format!(
+        "{RECOVERED_PREFIX}board {role:?} stopped answering, so it was power-cycled \
+         (hub {} port {}) before this retry",
+        power.hub, power.port
+    )
 }
 
 /// Whether this process has power-cycled a board to recover it. One test runs

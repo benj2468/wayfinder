@@ -124,7 +124,7 @@ impl Board {
                 self.spec.role
             ))
         })?;
-        Node::attach(self).await
+        Node::wait_for(self).await
     }
 
     /// The `uhubctl` invocation that cycles this board's port, or why there is

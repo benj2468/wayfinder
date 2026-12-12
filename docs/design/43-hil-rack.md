@@ -401,6 +401,15 @@ The job's steps, in order:
    power-cycles that board and reruns *that test* once, and the summary says it
    did. A pass on retry is reported as a flake, not a pass: design 21 §6.4's
    re-run culture is exactly what an automatic retry could hide.
+   Built as nextest's retry plus a check on it, because nextest cannot see
+   *why* a test failed. The `hil` profile retries every failed test once
+   (`retries = 1`). On the retry, and only there, `Node::attach` power-cycles a
+   board that does not answer, at most once per try, and prints a `RECOVERED:`
+   line that `hil-report` puts beside the flake or failure
+   (`libs/wayfinder-hil/src/recovery.rs`). A test that failed for any other
+   reason is retried as well, against a board that still answers. That costs
+   one rerun and changes no verdict: a flake still fails the run. A board with
+   no `power` table is never reset instead, so its retry fails and says why.
 6. **Report.** The summary (pass, fail, skip with reasons, flakes), the
    diagnostic bundles from `Node::with_diagnostics`, and the store paths of
    everything flashed.
