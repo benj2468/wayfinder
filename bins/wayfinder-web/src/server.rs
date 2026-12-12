@@ -122,7 +122,13 @@ pub fn build_router(options: LeptosOptions, access: Arc<Access>, hosts: HostPoli
         })
         .fallback(leptos_axum::file_and_error_handler(shell))
         .layer(from_fn(revalidate))
-        .layer(from_fn(raise_body_limit_for_firmware_upload))
+        .layer(from_fn({
+            let access = Arc::clone(&download);
+            move |request: Request, next: Next| {
+                let access = Arc::clone(&access);
+                async move { raise_body_limit_for_firmware_upload(&access, request, next).await }
+            }
+        }))
         .layer(from_fn({
             let hosts = Arc::clone(&hosts);
             move |request: Request, next: Next| {
@@ -154,8 +160,8 @@ pub const FIRMWARE_UPLOAD_PATH: &str = "/api/firmware_stage";
 /// board here has, with room to spare.
 pub const FIRMWARE_UPLOAD_LIMIT: usize = 16 * 1024 * 1024;
 
-/// Lift axum's 2 MiB request-body default for the firmware upload, and for
-/// nothing else.
+/// Lift axum's 2 MiB request-body default for the firmware upload, for a
+/// request that has a node to talk to, and for nothing else.
 ///
 /// `server_fn` reads a body through the limit axum attaches to every route, so
 /// a megabyte image — four megabytes of JSON — is refused as "length limit
@@ -164,8 +170,19 @@ pub const FIRMWARE_UPLOAD_LIMIT: usize = 16 * 1024 * 1024;
 /// registration endpoints buffer sixteen megabytes from anyone who can reach
 /// the port, so the wider limit is applied by wrapping the rest of the stack
 /// for one path.
-async fn raise_body_limit_for_firmware_upload(request: Request, next: Next) -> Response {
-    if request.uri().path() != FIRMWARE_UPLOAD_PATH {
+///
+/// **And only once the request resolves a node connection**: in static mode
+/// every request does, but in login mode it takes a live session cookie. The
+/// upload path is otherwise as reachable as the sign-in form, and a client with
+/// no session would be handed a sixteen-megabyte buffer to fill only to be told
+/// to log in. This is the same lookup the server function itself makes, so the
+/// two cannot disagree about who is entitled to upload.
+async fn raise_body_limit_for_firmware_upload(
+    access: &Access,
+    request: Request,
+    next: Next,
+) -> Response {
+    if request.uri().path() != FIRMWARE_UPLOAD_PATH || !resolves_a_node(access, request.headers()) {
         return next.run(request).await;
     }
     match DefaultBodyLimit::max(FIRMWARE_UPLOAD_LIMIT)
@@ -177,6 +194,18 @@ async fn raise_body_limit_for_firmware_upload(request: Request, next: Next) -> R
         // `Next`'s error type is `Infallible`; there is no value to match.
         Err(never) => match never {},
     }
+}
+
+/// Whether a request carrying `headers` would be given a node connection.
+fn resolves_a_node(access: &Access, headers: &HeaderMap) -> bool {
+    let session = headers
+        .get(axum::http::header::COOKIE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(crate::session::id_from_cookie_header);
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    access.connection(session, now_unix).is_some()
 }
 
 /// The host names this dashboard answers to.
