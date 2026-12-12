@@ -67,17 +67,29 @@ Two related, unrelated-looking fixes shipped alongside this:
 
 `<Data>` is whatever bytes a peer put on the air: commas, CR/LF and non-UTF-8
 bytes included, since anything in range with a raw LoRa radio can transmit
-them. So `read_line` stops just past the comma closing `<Length>`, and
-`read_rcv` takes exactly that many bytes before reading `,<RSSI>,<SNR>`.
-Splitting the line on commas or newlines instead let a peer fail the command
-`expect` was waiting on, raise a `LinkErrors` alarm through `recv`, or put a
-forged `+OK`/`+ERR` line in the stream. A peer's packet that does not fit
-`ReceivedPacket::data` (over 240 bytes, or not UTF-8) is consumed and dropped
-with a `trace!`; only a header or tail the module itself wrote badly is an
-error.
+them. So a `+RCV=` line stops being a line just past the comma that closes its
+`<Length>`, and exactly that many bytes are taken as data before
+`,<RSSI>,<SNR>`. Splitting the line on commas or newlines instead let a peer
+fail the command `expect` was waiting on, raise a `LinkErrors` alarm through
+`recv`, or put a forged `+OK`/`+ERR` line in the stream. A peer's packet that
+does not fit `ReceivedPacket::data` (over 240 bytes, or not UTF-8) is consumed
+and dropped with a `trace!`; only a header or tail the module itself wrote
+badly is an error, and the rest of that line is discarded.
 
-That guarantee holds for a read that runs to completion. The framing state
-(the header read so far, the data bytes still owed) lives on the read future's
-stack, so a `recv` dropped mid-line, as the embedded driver's `select` against
-its timer does, leaves the rest of the line in the UART buffer for the next
-reader to take as lines of its own. Making the read cancel-safe is #292.
+## Reads are cancel-safe
+
+The embedded driver races `recv` against its OGM timer with `select` and drops
+the loser, so a read can stop at any byte, and the next reader is usually the
+`AT+SEND` the timer fired for. The framing state (the line so far, the
+`+RCV=` data still owed) therefore lives in the client, in `RcvFramer`, never
+on a read future's stack: each byte goes into the framer in the same poll that
+read it, so a dropped read loses nothing and the next one resumes mid-line.
+Keep it that way: an `await` between reading a byte and feeding it, or a
+local that carries framing across an `await`, brings back #292 (a peer's data
+read as the module's reply, and the packet lost). It rests on the stream's
+`read` consuming nothing when dropped before it completes, which embassy's
+`BufferedUart` does. The tests cut a read at every byte of a `+RCV=` line.
+
+Only reads are covered. A `send_data` dropped after writing its command would
+leave the module's `+OK` for the next command to take as its own; nothing
+cancels a send today.
