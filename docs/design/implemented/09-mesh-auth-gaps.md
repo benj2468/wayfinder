@@ -1888,7 +1888,10 @@ Two limits on what the attacker can do, both measured in the same diamond
 (not in the battery):
 
 - *Holding past about 2 s costs it the route.* With a hold of 1.25, 1.5 and
-  1.75 s the route stays on `relay` at TQ 235 (delivery 99.5%, 99.2%, 98.6%).
+  1.75 s the route stays on `relay` at TQ 235 and no frame is lost. (The
+  measured delivery, 99.5%, 99.2% and 98.6%, falls short only because the
+  run ends 1 s after the last counted send: frames sent in the window's last
+  *h* − 1 s are still in the relay's queue when it stops.)
   At 2 s the relay's OGMs arrive too late to keep its path, and `field` moves
   to the three-hop path, whose latency is a hop's, not the hold's. In this
   topology 1.75 s per packet is roughly what a captured relay can add without
