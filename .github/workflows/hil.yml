@@ -92,12 +92,16 @@ jobs:
             -E 'test(=every_inventoried_board_answers)' || true
           mv target/nextest/hil/junit.xml health.xml || true
           hil-archive/bin/hil-report health health.xml >> "$GITHUB_STEP_SUMMARY"
-      # Steps 4 and 6.
+      # Steps 4 and 6. `every_board_runs_the_build_in_this_tree` is left out
+      # until this job flashes the boards (step 3, #309): it requires each
+      # board's firmware to be this exact commit, so without flashing it fails
+      # every run but one against whatever was last flashed by hand.
       - name: Run
         run: |
           rm -f target/nextest/hil/junit.xml
           cargo-nextest nextest run --archive-file hil-archive/wayfinder-hil.tar.zst \
-            --workspace-remap . --profile hil --run-ignored all || true
+            --workspace-remap . --profile hil --run-ignored all \
+            -E 'not test(=every_board_runs_the_build_in_this_tree)' || true
           hil-archive/bin/hil-report run target/nextest/hil/junit.xml >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
