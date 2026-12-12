@@ -21,8 +21,8 @@ each says which.
 > did not predict; the fourth is the proof-starvation scare, which was a
 > mismeasurement rather than a gap.
 
-**Where the red team stands.** It runs 54 attacks and reports **46 held, 4 by
-design, 4 gaps**. The first gap is the wormhole (#121, §4's "Residual:
+**Where the red team stands.** It runs 55 attacks and reports **46 held, 4 by
+design, 5 gaps**. The first gap is the wormhole (#121, §4's "Residual:
 wormhole"): it is measured as a blackhole, and design 36 (#187, proposed)
 addresses it. The second is an outsider naming a fresh originator in every
 lazy-distribution OGM, which buys each member one certificate fetch per
@@ -30,7 +30,9 @@ in-flight slot (#197, §8.13's "Residual"); its fix needs a decision. The third
 is an outsider jamming one member through a revocation's flood, which leaves it
 trusting the revoked node while it stays up (#296, §8.14). The fourth is a
 captured member that relays adverts and drops data (§8.15), which no
-control-plane check can see. The same
+control-plane check can see. The fifth is the same captured member holding
+every frame for a second instead (§8.15): nothing is lost, so a delivery count
+passes it too, and nothing in the mesh measures latency. The same
 outsider naming one originator whose fingerprint changes every frame (#194) is
 held since the fetch stopped restarting on a fingerprint change. The four "by
 design" verdicts are not gaps in waiting: they are properties this mesh
@@ -1838,7 +1840,7 @@ control run does not deliver the revocation to `victim`, or when the jammed
 run's flood never gets past `hq`. Either failure would otherwise credit the
 jammer with a flood that never reached the victim.
 
-## 8.15 A captured member: selective forwarding a gap, silence held
+## 8.15 A captured member: selective forwarding and holding gaps, silence held
 
 Every other attacker in the battery holds no key, or holds a key the mesh
 should refuse. This one holds a genuine one. `Simulation.misbehave` applies an
@@ -1875,14 +1877,48 @@ the attack, and 93% over the minute counting the outage. The attacker's gain
 is that outage, which a power failure would cost as well. The verdict turns to
 `GAP` if the route stays on the silent relay or delivery never recovers.
 
+**Holding every frame: a gap.** The firmware drops nothing and holds every
+frame it would send for 1 s, control included (`Insider.delaying(1000, None)`,
+#126). Order is kept, so every advert, proof and data frame arrives, late and
+genuinely signed. The route stays `field->relay->hq` at TQ 235, delivery stays
+100%, and every packet arrives 1.00 s later than before the attack (median,
+1,471 frames held). Nothing in the mesh measures latency, so nothing sees it.
+
+Two limits on what the attacker can do, both measured in the same diamond
+(not in the battery):
+
+- *Holding past about 2 s costs it the route.* With a hold of 1.25, 1.5 and
+  1.75 s the route stays on `relay` at TQ 235 (delivery 99.5%, 99.2%, 98.6%).
+  At 2 s the relay's OGMs arrive too late to keep its path, and `field` moves
+  to the three-hop path, whose latency is a hop's, not the hold's. In this
+  topology 1.75 s per packet is roughly what a captured relay can add without
+  being routed around.
+- *The replay window is not a limit on it.* Holding data alone, while the
+  relay's own control traffic overtakes it, loses held frames to design 32's
+  time bound past T = 1 s (32.5% lost at 2 s). That is an artefact of where
+  the simulator holds a frame: after the router has tagged it. A captured
+  firmware can hold the plaintext and have the router tag it on release, which
+  no replay window can tell from a fresh frame. So the case holds everything,
+  which keeps the order and stays inside the window, the same as a pre-tag
+  hold would.
+
+The fix is in the same place as selective forwarding's: an end-to-end signal.
+A delivery count alone would not catch this one. Design 46 (#293, proposed)
+counts frames delivered, and every frame here is delivered, so the signal
+would need a latency component as well as a count. The verdict turns to `HELD`
+if the route moves off `relay`, its TQ changes, delivery falls below 90% or
+the added latency falls below 0.9 s.
+
 ### Reproduced by
 
-`red_team.py::attack_insider_selective_forwarding` (`GAP`) and
-`attack_insider_goes_silent` (`HELD`), with their `BASELINE` entries. Both read
-one run each from `_insider_run`, which refuses to report a verdict if the
-stream was not going through `relay` before the attack.
+`red_team.py::attack_insider_selective_forwarding` (`GAP`),
+`attack_insider_goes_silent` (`HELD`) and `attack_insider_holds_every_frame`
+(`GAP`), with their `BASELINE` entries. All three read one run each from
+`_insider_run`, which refuses to report a verdict if the stream was not going
+through `relay` before the attack.
 `test_insider.py::test_selective_forwarding_drops_data_while_the_route_looks_perfect`
-pins the primitive's own behaviour on a three-node chain.
+and `test_a_delaying_relay_delivers_late_while_the_route_looks_perfect` pin the
+primitive's own behaviour on a three-node chain.
 
 ---
 
