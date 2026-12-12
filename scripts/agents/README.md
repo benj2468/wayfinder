@@ -51,6 +51,7 @@ crew work <role>                     (hourly per role, staggered)
                               → approve, notes>0 ─author fixes─→ needs-review …
                               → approve, peers=… ─peers review─→ needs-review …
                               → changes ─────────author responds→ needs-review …
+                              → reject (any round) ─→ PR closed, Ben told (reopen to overrule)
        approved + (gate or out-of-lane files) → also needs-ben
        round 3 still with changes → restart the cycle once, or hand to Ben
 crew sweep     the principal comments on whatever the loop missed (daily)
@@ -91,8 +92,10 @@ never peer-reviews its own PR. `author.md` says when to ask.
 Every agent runs as the `crew-benj2468` GitHub App. GitHub does not let an
 account approve, or request changes on, its own PR, so the principal posts a
 comment review whose first line is
-`<!-- agent-review verdict=approve|changes sha=… notes=N -->`, and crew reads
-the verdict from that line.
+`<!-- agent-review verdict=approve|changes|reject sha=… notes=N -->`, and crew
+reads the verdict from that line. On `reject` (the PR should not exist), crew
+itself closes the PR and cc's Ben: the agents still cannot close anything, and
+Ben overrules a rejection by reopening it. crew never closes a PR Ben opened.
 
 Merging is gated twice:
 
