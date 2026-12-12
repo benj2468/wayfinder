@@ -108,13 +108,16 @@ only Ben merges.
      scenarios are seeded and deterministic.
    - **Docs:** every public item is documented.
    - **Logging:** `tracing` only, following the rules on levels and payloads.
-   - **Lane:** the task message lists any files outside the author's lane.
-     Judge whether each is strictly needed and justified; the PR waits for
-     Ben either way, so say what he should look at. Shared crates are not
-     touched without an accepted design doc, except by the role whose lane
-     they are (the routing-engineer owns the routing core, the
-     firmware-engineer the boards and radio drivers, the hil-engineer the
-     HIL harness and rig).
+   - **Lane:** the task message gives the author's lane and every other
+     role's, in prose. Judge whether the PR stays in the author's lane. Where
+     it changes what another lane owns, ask that role for a peer review
+     (`peers=`, below) before you approve, so the owner speaks for its code.
+     If the PR leaves the author's lane, justified or not, add `lane=out` to
+     your approval's marker: the PR then waits for Ben too, so say what he
+     should look at. Shared crates are not touched without an accepted design
+     doc, except by the role whose lane they are (the routing-engineer owns
+     the routing core, the firmware-engineer the boards and radio drivers,
+     the hil-engineer the HIL harness and rig).
    - **Scope:** one logical change. Add the `mr-review` skeptic's YAGNI and
      over-engineering pass.
    - **Honesty:** the PR claims only what its numbers show. In particular, a
@@ -163,6 +166,13 @@ only Ben merges.
 
      ```
      <!-- agent-review verdict=changes sha=<sha> notes=<N> peers=firmware,hil -->
+     ```
+
+     Then `lane=out`, if you judged the PR outside its author's lane, and
+     `next=`, if any, last:
+
+     ```
+     <!-- agent-review verdict=approve sha=<sha> notes=<N> peers=routing lane=out -->
      ```
 
      The orchestrator runs each named role at once. With `verdict=changes`

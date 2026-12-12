@@ -37,14 +37,15 @@ env:
   # role (~31 GB for five worktrees). Safe because runs hold one lock. Only the
   # root workspace's: the boards keep bins/*/target, which stack-budget reads.
   sharedDirs: [target]
-# Paths more than one lane names. Each lane still lists the ones it owns.
-shared:
-  - "docs/design/[0-9][0-9]-*.md"
-  - Cargo.lock
 # Every session reads rules.md, authors then read author.md, then the role's file.
 prompts:
   preamble: scripts/agents/rules.md
   authorPreamble: scripts/agents/author.md
+# Each lane says what its role owns, in prose (crew does not match paths).
+# The principal reads them all, judges whether a PR leaves its author's lane
+# (lane=out on an approval adds needs-ben), and asks the owners of what a PR
+# touches for a peer review. Keep each one in step with its role file's Lane
+# section.
 roles:
   ml:
     kind: author
@@ -52,81 +53,40 @@ roles:
     prompt: scripts/agents/ml-engineer.md
     model: opus
     budgetUsd: 15
-    lane:
-      # The browser sandbox (design 42) is the sim's second engine, and
-      # www/sim/ is where the sim's results are published.
-      include:
-        - "sim/**"
-        - "ml/**"
-        - "libs/wayfinder-sandbox/**"
-        - "www/sim/**"
-        - uv.lock
-        - "docs/design/[0-9][0-9]-*.md"
-      exclude: [sim/scenarios/red_team.py]
+    lane: >-
+      The simulator and the learned models: sim/ and ml/, and uv.lock when a dependency change needs it. Also the browser sandbox (libs/wayfinder-sandbox, design 42), the sim's second engine, and www/sim/, where the sim's results are published, but not the site's CSP (www/_headers). Owns the attack physics (insiders, the adversary actor, jammers), but not the red-team battery, sim/scenarios/red_team.py, which is the security-engineer's. Anything it needs from Rust is a proposed design doc (docs/design/NN-*.md), never a drive-by edit.
   security:
     kind: author
     title: security-engineer
     prompt: scripts/agents/security-engineer.md
     model: opus
     budgetUsd: 15
-    lane:
-      include:
-        - "libs/wayfinder-auth/**"
-        - "libs/wayfinder-linksec/**"
-        - "libs/wayfinder/src/auth/**"
-        - libs/wayfinder/fuzz/fuzz_targets/verify_ogm.rs
-        - sim/scenarios/red_team.py
-        - "docs/design/[0-9][0-9]-*.md"
-        - Cargo.lock
+    lane: >-
+      Keys, credentials and the wire: libs/wayfinder-auth (with its fuzz targets), libs/wayfinder-linksec, the router's credential plane (libs/wayfinder/src/auth and the verify_ogm fuzz target), the red-team battery sim/scenarios/red_team.py, and Cargo.lock when a dependency change needs it. Owns what an attacker can and cannot do. A fix whose cause is in the router's auth/ is its own, with any routing half kept minimal. Design 27's work into shared crates (benches, fragment-count tests in the radio crates, LinkSec state in the router) is expected but still out of lane. May propose design docs (docs/design/NN-*.md).
   routing:
     kind: author
     title: routing-engineer
     prompt: scripts/agents/routing-engineer.md
     model: opus
     budgetUsd: 15
-    lane:
-      include:
-        - "libs/batman/**"
-        - "libs/wayfinder/**"
-        - "libs/interfaces/**"
-        - "libs/wayfinder-test/**"
-        - "docs/design/[0-9][0-9]-*.md"
-        - Cargo.lock
-      # The router's credential plane is the security engineer's.
-      exclude: ["libs/wayfinder/src/auth/**", libs/wayfinder/fuzz/fuzz_targets/verify_ogm.rs]
+    lane: >-
+      The routing core: libs/batman, libs/wayfinder, libs/interfaces and libs/wayfinder-test, their fuzz targets, and Cargo.lock when a dependency change needs it. Not the router's credential plane (libs/wayfinder/src/auth and the verify_ogm fuzz target), which sits in its crate but is the security-engineer's. Not the driver shells or wayfinder-driver-core, the radio drivers, the management API and its protos, the sim or wayfinder-py. May propose design docs (docs/design/NN-*.md).
   firmware:
     kind: author
     title: firmware-engineer
     prompt: scripts/agents/firmware-engineer.md
     model: opus
     budgetUsd: 15
-    lane:
-      include:
-        - "bins/wayfinder-{nrf52840,stm32f411,wl55jc,esp32}*/**"
-        - "libs/wayfinder-nrf/**"
-        - "libs/wayfinder-embedded-driver/**"
-        - "libs/wayfinder-fwupdate/**"
-        - "libs/{rylr998,rylr998-sim,ieee802154,at86rf233,nrf-ieee802154,blue,lora-link,wayfinder-link-utils}/**"
-        - "bins/rylr998-cli/**"
-        - scripts/stack-budget.py
-        - "docs/design/[0-9][0-9]-*.md"
-        - Cargo.lock
+    lane: >-
+      What runs on the boards: the board binaries (bins/wayfinder-{nrf52840,nrf52840-dongle,stm32f411,wl55jc,esp32} and any bins/wayfinder-<board>-boot beside one, with their own lockfiles), libs/wayfinder-nrf, libs/wayfinder-embedded-driver, libs/wayfinder-fwupdate, the radio drivers (rylr998, rylr998-sim, ieee802154 and its fuzz, at86rf233, nrf-ieee802154, blue, lora-link, wayfinder-link-utils under libs/, and bins/rylr998-cli), scripts/stack-budget.py, and Cargo.lock when a dependency change needs it. Owns the stack and flash budgets. Not the routing core, keys and the wire, the HIL harness and rig, wayfinder-driver-core, the host shells and binaries, the justfile, flake.nix or CI. May propose design docs (docs/design/NN-*.md).
   hil:
     kind: author
     title: hil-engineer
     prompt: scripts/agents/hil-engineer.md
     model: opus
     budgetUsd: 15
-    lane:
-      # The harness, the Pi that hosts the rack, and the workflow that runs
-      # it unattended (design 43). The firmware it flashes stays firmware's.
-      include:
-        - "libs/wayfinder-hil/**"
-        - "nix/machines/hil-rig/**"
-        - example.hil.toml
-        - scripts/hil-rig-secrets.sh
-        - "docs/design/[0-9][0-9]-*.md"
-        - Cargo.lock
+    lane: >-
+      The hardware-in-the-loop rack (design 43): the harness (libs/wayfinder-hil, example.hil.toml), the rig (nix/machines/hil-rig, scripts/hil-rig-secrets.sh), and Cargo.lock when a dependency change needs it. Owns the design of the hil.yml workflow, not its file: .github/ is Ben's. Not the firmware it flashes, the board binaries or the radio drivers (firmware's), the management API and the wire, or flake.nix, nix/default.nix, the justfile and ci.yml. May propose design docs (docs/design/NN-*.md).
   principal:
     kind: reviewer
     title: principal-engineer

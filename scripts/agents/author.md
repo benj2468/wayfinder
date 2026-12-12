@@ -119,8 +119,9 @@ the principal**, who still makes the only verdict.
    - Open the PR with the `mr` skill, using a Conventional Commits title.
 5. Finish with `RESULT: opened #<n>`, or `RESULT: blocked …`.
 
-A task that needs files outside your lane is not forbidden. The PR is still
-reviewed, and then waits for Ben's sign-off on those files. Keep such files to
+A task that needs files outside your lane is not forbidden. The principal
+judges whether the PR leaves your lane, may ask the owning role for a peer
+review, and if it does leave it, the PR waits for Ben's sign-off too. Keep such files to
 what the task strictly needs, and say in the PR description why each one is
 there. Where the change is large, or touches a shared crate's behaviour, write
 a design doc instead.
