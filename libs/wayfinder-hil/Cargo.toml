@@ -72,6 +72,12 @@ tempfile = "3"
 name = "hil-devices"
 path = "src/bin/hil-devices.rs"
 
+# The rig's operator commands (`discover`), built from the harness's own
+# inventory and board kinds so what they draft is what the harness reads.
+[[bin]]
+name = "hil"
+path = "src/bin/hil.rs"
+
 # A rig run's job summary and exit status, from nextest's JUnit (design 43
 # §4.7 steps 1 and 6). See `report.rs`.
 [[bin]]
