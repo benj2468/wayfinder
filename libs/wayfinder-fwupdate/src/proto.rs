@@ -179,13 +179,82 @@ where
         last_attempt: wire::FirmwareAttemptOutcome,
         restart: fn() -> !,
     ) -> Self {
-        todo!()
+        Self {
+            updater,
+            running,
+            last_attempt,
+            last_rejection: None,
+            restart,
+        }
     }
 
     /// The state machine underneath, for the board's probation logic
     /// (confirming the running image).
     pub fn updater_mut(&mut self) -> &mut Updater<S> {
-        todo!()
+        &mut self.updater
+    }
+}
+
+impl<S: FirmwareSlot> ManagedUpdater<S>
+where
+    S::Error: Debug,
+{
+    fn begin(&mut self, req: &wire::BeginFirmwareUpdateRequest) -> Result<ResponseKind, String> {
+        let manifest = match req.manifest.as_deref().map(FirmwareManifest::from_proto) {
+            Some(Ok(manifest)) => manifest,
+            Some(Err(e)) => return Err(self.reject(format!("malformed manifest: {e}"))),
+            None => return Err(self.reject(String::from("the request carries no manifest"))),
+        };
+        let result = self.updater.begin(&manifest);
+        let staged_len = self.record(result)?;
+        // A new session is under way: whatever ended the last one is no longer
+        // the news, and `staged` now says how this one is going.
+        self.last_attempt = wire::FirmwareAttemptOutcome::Unspecified;
+        self.last_rejection = None;
+        Ok(ResponseKind::BeginFirmwareUpdate(
+            wire::BeginFirmwareUpdateResponse { staged_len },
+        ))
+    }
+
+    fn status(&mut self) -> Result<ResponseKind, String> {
+        let image_state = match self.updater.running_state() {
+            Ok(RunningState::Confirmed) => wire::FirmwareImageState::Confirmed,
+            Ok(RunningState::Probation) => wire::FirmwareImageState::Probation,
+            Err(e) => return Err(format!("reading the firmware slot: {e:?}")),
+        };
+        let (staged, staged_len) = match self.updater.staged() {
+            Some((manifest, len)) => (Some(manifest.to_proto()), len),
+            None => (None, 0),
+        };
+        Ok(ResponseKind::FirmwareStatus(
+            wire::GetFirmwareStatusResponse {
+                running: Some(self.running.clone()),
+                image_state: image_state as i32,
+                staged,
+                staged_len,
+                armed: self.updater.is_armed(),
+                last_attempt: self.last_attempt as i32,
+                last_rejection: self.last_rejection.clone().unwrap_or_default(),
+            },
+        ))
+    }
+
+    /// Turn an `Updater` result into the reply's, recording a failure as the
+    /// last attempt's outcome so `GetFirmwareStatus` can report it after the
+    /// client that caused it has gone.
+    fn record<T>(&mut self, result: Result<T, UpdateError<S::Error>>) -> Result<T, String> {
+        result.map_err(|e| match e {
+            UpdateError::Rejected(rejection) => {
+                self.reject(format!("update refused: {rejection:?}"))
+            }
+            UpdateError::Slot(e) => self.reject(format!("firmware slot failed: {e:?}")),
+        })
+    }
+
+    fn reject(&mut self, reason: String) -> String {
+        self.last_attempt = wire::FirmwareAttemptOutcome::Rejected;
+        self.last_rejection = Some(reason.clone());
+        reason
     }
 }
 
@@ -194,11 +263,34 @@ where
     S::Error: Debug,
 {
     fn handle(&mut self, request: &RequestKind) -> wire::WayfinderResponse {
-        todo!()
+        let answer = match request {
+            RequestKind::BeginFirmwareUpdate(req) => self.begin(req),
+            RequestKind::WriteFirmwareChunk(req) => {
+                let result = self.updater.write_chunk(req.offset, &req.data);
+                self.record(result).map(|staged_len| {
+                    ResponseKind::WriteFirmwareChunk(wire::WriteFirmwareChunkResponse {
+                        staged_len,
+                    })
+                })
+            }
+            RequestKind::FinishFirmwareUpdate(_) => {
+                let result = self.updater.finish();
+                self.record(result)
+                    .map(|()| ResponseKind::Empty(wire::Empty {}))
+            }
+            RequestKind::GetFirmwareStatus(_) => self.status(),
+            _ => Err(String::from("not a firmware request")),
+        };
+        wire::WayfinderResponse {
+            response: Some(
+                answer
+                    .unwrap_or_else(|message| ResponseKind::Error(wire::ErrorResponse { message })),
+            ),
+        }
     }
 
     fn restart_requested(&self) -> bool {
-        todo!()
+        self.updater.is_armed()
     }
 
     fn restart(&mut self) -> ! {

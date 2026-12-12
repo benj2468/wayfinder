@@ -275,7 +275,14 @@ fn status_reports_the_running_build_and_the_session() {
     let mut fw = managed();
     let s = status(&mut fw);
     assert_eq!(s.running, Some(running_build()));
-    assert_eq!(s.image_state, wire::FirmwareImageState::Confirmed as i32);
+    // The in-memory slot boots on probation, as a freshly swapped image does,
+    // and reports confirmed once the board's probation logic confirms it.
+    assert_eq!(s.image_state, wire::FirmwareImageState::Probation as i32);
+    fw.updater_mut().confirm().unwrap();
+    assert_eq!(
+        status(&mut fw).image_state,
+        wire::FirmwareImageState::Confirmed as i32
+    );
     assert!(s.staged.is_none());
     assert_eq!((s.staged_len, s.armed), (0, false));
 
