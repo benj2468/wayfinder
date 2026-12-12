@@ -14,7 +14,8 @@
 //! `--serial` to an nRF board that is a minute or more. So the push is cut into
 //! bounded pieces the browser asks for in turn:
 //!
-//! * [`stage`] checks the image against its manifest and sends `Begin`;
+//! * [`stage`] (or [`stage_bundle`], for the one-file `.wffw` form) checks the
+//!   image against its manifest and sends `Begin`;
 //! * [`step`] sends at most [`STEP_CHUNKS`] chunks and hands the lock back;
 //! * [`finish`] sends `Finish`.
 //!
@@ -138,6 +139,8 @@ pub use ssr::finish;
 #[cfg(feature = "ssr")]
 pub use ssr::stage;
 #[cfg(feature = "ssr")]
+pub use ssr::stage_bundle;
+#[cfg(feature = "ssr")]
 pub use ssr::status;
 #[cfg(feature = "ssr")]
 pub use ssr::step;
@@ -162,7 +165,7 @@ mod ssr {
     use crate::conn::PendingPush;
 
     /// What to tell somebody whose push is no longer pending.
-    const NO_PENDING: &str = "no update is in progress here; choose the manifest and image again";
+    const NO_PENDING: &str = "no update is in progress here; choose the update file again";
 
     /// What to tell somebody whose push was replaced by another install.
     const REPLACED: &str = "another install replaced this one; choose the manifest and image again";
@@ -203,8 +206,27 @@ mod ssr {
     ) -> anyhow::Result<StageSummary> {
         let _alone = conn.exclusive_firmware().await;
         drop(conn.take_push());
-        let job = PushJob::new(&manifest, image)?;
+        begin(conn, PushJob::new(&manifest, image)?).await
+    }
 
+    /// [`stage`] for a `.wffw` bundle: split it, run the same checks, and open
+    /// the node's session. A file that is not a bundle, or whose image is not
+    /// the one its manifest signed, is refused before anything is sent. A
+    /// pending push is superseded first, as in [`stage`].
+    pub async fn stage_bundle(
+        conn: &NodeConnection,
+        bundle: Vec<u8>,
+    ) -> anyhow::Result<StageSummary> {
+        let _alone = conn.exclusive_firmware().await;
+        drop(conn.take_push());
+        begin(conn, PushJob::from_bundle(bundle)?).await
+    }
+
+    /// Open (or resume) the node's session for a job already checked, and
+    /// hold it on `conn` for [`step`]. The path both staging forms share; the
+    /// caller holds the connection's firmware lock and has already cleared the
+    /// pending push.
+    async fn begin(conn: &NodeConnection, job: PushJob) -> anyhow::Result<StageSummary> {
         let resumed_from = conn
             .run(async |client| client.begin_firmware_update(job.wire().clone()).await)
             .await

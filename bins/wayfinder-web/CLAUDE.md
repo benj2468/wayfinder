@@ -309,8 +309,12 @@ cargo nextest run -p wayfinder-web --features mock-node     # all of the below
 ## Firmware updates
 
 The Firmware tab installs a signed image the way `wayfinderctl firmware push`
-does, from two files: the manifest `firmware sign` wrote and the raw image it
-signed. The reusable parts — decoding, the image check, the single-chunk
+does, from one `.wffw` bundle `firmware sign` wrote (a toggle reveals the old
+two-input form, a separate manifest and raw image). The bundle is split on the
+server by `PushJob::from_bundle`, which runs the same checks as the two-file
+form, so `firmware::stage_bundle` and `stage` share everything after the job is
+built; on the wire nothing changed. The toggle is a local signal in
+`InstallPanel`, so the poll cannot reset it. The reusable parts — decoding, the image check, the single-chunk
 primitive — live in `wayfinder_client::firmware`, shared with the CLI; this
 crate owns only the pacing. Six things govern it:
 
@@ -361,7 +365,7 @@ The upload is JSON (`input = Json`), because the default URL-form encoding has
 no workable spelling for a megabyte of bytes. **That makes a megabyte image up to
 four megabytes of body, past axum's 2 MiB default** — `server_fn` reads the body
 through that limit and refuses it as "length limit exceeded" before the function
-runs. `server.rs` lifts the limit for `/api/firmware_stage` alone, by wrapping
+runs. `server.rs` lifts the limit for `/api/firmware_stage` and `/api/firmware_stage_bundle` alone, by wrapping
 the rest of the stack in `DefaultBodyLimit` for that path, **and only for a
 request that resolves a node connection** (static mode, or login mode with a live
 session cookie): a router-wide limit, or one lifted before authentication, would

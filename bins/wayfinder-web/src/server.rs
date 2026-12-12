@@ -146,14 +146,20 @@ pub fn build_router(options: LeptosOptions, access: Arc<Access>, hosts: HostPoli
         .with_state(options)
 }
 
-/// The path of the one server function that takes a firmware image.
+/// The path of the server function that takes a manifest and image as two
+/// parts.
 ///
 /// Named here, beside the body limit that applies to it alone, and pinned to
 /// the `#[server]` declaration's `endpoint` by `tests/firmware.rs`, which
 /// uploads a megabyte through the real router.
 pub const FIRMWARE_UPLOAD_PATH: &str = "/api/firmware_stage";
 
-/// The largest request body [`FIRMWARE_UPLOAD_PATH`] accepts, in bytes.
+/// The path of the server function that takes a `.wffw` bundle: the same body
+/// limit applies as to [`FIRMWARE_UPLOAD_PATH`].
+pub const FIRMWARE_BUNDLE_PATH: &str = "/api/firmware_stage_bundle";
+
+/// The largest request body [`FIRMWARE_UPLOAD_PATH`] and
+/// [`FIRMWARE_BUNDLE_PATH`] accept, in bytes.
 ///
 /// An image travels as a JSON array of numbers, which is up to four characters
 /// a byte (`255,`), so 16 MiB admits images up to 4 MiB. The largest slot of
@@ -182,7 +188,10 @@ async fn raise_body_limit_for_firmware_upload(
     request: Request,
     next: Next,
 ) -> Response {
-    if request.uri().path() != FIRMWARE_UPLOAD_PATH || !resolves_a_node(access, request.headers()) {
+    let path = request.uri().path();
+    if ![FIRMWARE_UPLOAD_PATH, FIRMWARE_BUNDLE_PATH].contains(&path)
+        || !resolves_a_node(access, request.headers())
+    {
         return next.run(request).await;
     }
     match DefaultBodyLimit::max(FIRMWARE_UPLOAD_LIMIT)

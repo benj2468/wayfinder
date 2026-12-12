@@ -14,9 +14,9 @@
 //!
 //! # Installing is driven from here, a step at a time
 //!
-//! The browser takes two files — the manifest `wayfinderctl firmware sign`
-//! wrote and the raw image it was signed over — and walks the push through
-//! `firmware_stage`, `firmware_step` until the node holds every byte, and
+//! The browser takes one `.wffw` bundle `wayfinderctl firmware sign` wrote
+//! (or, behind a toggle, the separate manifest and raw image) and walks the
+//! push through `firmware_stage_bundle` (or `firmware_stage`), `firmware_step` until the node holds every byte, and
 //! `firmware_finish`. Why it is not one call is in [`crate::firmware`]: a
 //! single long request would hold the node connection's lock and freeze every
 //! other tab for the duration.
@@ -44,6 +44,7 @@ use leptos::prelude::*;
 
 use crate::api::firmware_finish;
 use crate::api::firmware_stage;
+use crate::api::firmware_stage_bundle;
 use crate::api::firmware_status;
 use crate::api::firmware_step;
 use crate::components::dashboard::use_dashboard;
@@ -272,7 +273,8 @@ enum Install {
     Failed(String),
 }
 
-/// The form that installs a signed update.
+/// The form that installs a signed update: one bundle file, or behind a toggle
+/// a separate manifest and image.
 ///
 /// An administrator's control: a read-only viewer is told so instead of being
 /// offered a button the node would refuse, and the node refuses regardless.
@@ -285,8 +287,12 @@ fn InstallPanel(
     let dash = use_dashboard();
     // `(file name, bytes)`: held here, created once, so nothing re-renders
     // them away.
+    let bundle = RwSignal::new(None::<(String, Vec<u8>)>);
     let manifest = RwSignal::new(None::<(String, Vec<u8>)>);
     let image = RwSignal::new(None::<(String, Vec<u8>)>);
+    // Whether the two-file form is showing. Held here, outside any closure over
+    // the snapshot, so the poll cannot reset it.
+    let separate = RwSignal::new(false);
     let install = RwSignal::new(Install::Idle);
     let read_error = RwSignal::new(None::<String>);
     let pending = RwSignal::new(None::<Pending<()>>);
@@ -312,7 +318,14 @@ fn InstallPanel(
                 | Install::Restarting { .. }
         )
     };
-    let ready = move || manifest.with(Option::is_some) && image.with(Option::is_some) && !busy();
+    let ready = move || {
+        !busy()
+            && if separate.get() {
+                manifest.with(Option::is_some) && image.with(Option::is_some)
+            } else {
+                bundle.with(Option::is_some)
+            }
+    };
 
     // Pick a file into one of the two slots. The slot is cleared first, so a
     // `change` that cleared the selection leaves it empty rather than holding
@@ -327,16 +340,33 @@ fn InstallPanel(
         });
     };
 
+    // Switching forms drops every chosen file: the inputs are rebuilt empty, so
+    // a slot still holding a file would disagree with what the page shows.
+    let toggle = move |_| {
+        bundle.set(None);
+        manifest.set(None);
+        image.set(None);
+        read_error.set(None);
+        install.set(Install::Idle);
+        separate.update(|on| *on = !*on);
+    };
+
     let run = move || {
-        let (Some((_, manifest)), Some((_, image))) =
-            (manifest.get_untracked(), image.get_untracked())
-        else {
-            return;
+        let files = if separate.get_untracked() {
+            match (manifest.get_untracked(), image.get_untracked()) {
+                (Some((_, manifest)), Some((_, image))) => Upload::Parts(manifest, image),
+                _ => return,
+            }
+        } else {
+            match bundle.get_untracked() {
+                Some((_, bytes)) => Upload::Bundle(bytes),
+                None => return,
+            }
         };
         let alive = alive.get_value();
         leptos::task::spawn_local(async move {
             install.set(Install::Staging);
-            let result = drive(manifest, image, install, &alive).await;
+            let result = drive(files, install, &alive).await;
             if !alive.load(Ordering::Relaxed) {
                 return;
             }
@@ -383,34 +413,69 @@ fn InstallPanel(
                 view! {
                     <div>
                         <p class="wf-note">
-                            "Choose the manifest that "
+                            "Choose the update file that "
                             <code>"wayfinderctl firmware sign"</code>
-                            " wrote and the raw image it was signed over. The node checks the signature, board and version before it erases anything."
+                            " wrote. The node checks the signature, board and version before it erases anything."
                         </p>
-                        <div class="wf-setting-row">
-                            <label class="wf-setting-label" for="wf-fw-manifest">
-                                "Manifest"
-                            </label>
-                            <input
-                                id="wf-fw-manifest"
-                                class="wf-input"
-                                type="file"
-                                disabled=busy
-                                on:change=move |ev| choose(manifest, ev)
-                            />
-                        </div>
-                        <div class="wf-setting-row">
-                            <label class="wf-setting-label" for="wf-fw-image">
-                                "Image"
-                            </label>
-                            <input
-                                id="wf-fw-image"
-                                class="wf-input"
-                                type="file"
-                                disabled=busy
-                                on:change=move |ev| choose(image, ev)
-                            />
-                        </div>
+                        {move || {
+                            if separate.get() {
+                                view! {
+                                    <div class="wf-setting-row">
+                                        <label class="wf-setting-label" for="wf-fw-manifest">
+                                            "Manifest"
+                                        </label>
+                                        <input
+                                            id="wf-fw-manifest"
+                                            class="wf-input"
+                                            type="file"
+                                            disabled=busy
+                                            on:change=move |ev| choose(manifest, ev)
+                                        />
+                                    </div>
+                                    <div class="wf-setting-row">
+                                        <label class="wf-setting-label" for="wf-fw-image">
+                                            "Image"
+                                        </label>
+                                        <input
+                                            id="wf-fw-image"
+                                            class="wf-input"
+                                            type="file"
+                                            disabled=busy
+                                            on:change=move |ev| choose(image, ev)
+                                        />
+                                    </div>
+                                }
+                                    .into_any()
+                            } else {
+                                view! {
+                                    <div class="wf-setting-row">
+                                        <label class="wf-setting-label" for="wf-fw-bundle">
+                                            "Update file (.wffw)"
+                                        </label>
+                                        <input
+                                            id="wf-fw-bundle"
+                                            class="wf-input"
+                                            type="file"
+                                            accept=".wffw"
+                                            disabled=busy
+                                            on:change=move |ev| choose(bundle, ev)
+                                        />
+                                    </div>
+                                }
+                                    .into_any()
+                            }
+                        }}
+                        <p class="wf-note">
+                            <button class="wf-button" disabled=busy on:click=toggle>
+                                {move || {
+                                    if separate.get() {
+                                        "Use a single update file instead"
+                                    } else {
+                                        "Use a separate manifest and image instead"
+                                    }
+                                }}
+                            </button>
+                        </p>
                         {move || {
                             read_error
                                 .get()
@@ -532,6 +597,14 @@ enum Driven {
     Abandoned,
 }
 
+/// What the browser holds to upload.
+enum Upload {
+    /// A `.wffw` bundle.
+    Bundle(Vec<u8>),
+    /// A manifest and the image it signs.
+    Parts(Vec<u8>, Vec<u8>),
+}
+
 /// Walk a push to its end: stage, step until whole, finish.
 ///
 /// Returns how it ended, or the message to show. Progress is published through
@@ -540,15 +613,16 @@ enum Driven {
 /// await, before anything is touched: it goes false when the panel unmounts,
 /// after which the signals are gone and the loop must simply stop.
 async fn drive(
-    manifest: Vec<u8>,
-    image: Vec<u8>,
+    files: Upload,
     install: RwSignal<Install>,
     alive: &AtomicBool,
 ) -> Result<Driven, String> {
     let alive = || alive.load(Ordering::Relaxed);
-    let summary = firmware_stage(manifest, image)
-        .await
-        .map_err(|e| e.to_string())?;
+    let summary = match files {
+        Upload::Bundle(bundle) => firmware_stage_bundle(bundle).await,
+        Upload::Parts(manifest, image) => firmware_stage(manifest, image).await,
+    }
+    .map_err(|e| e.to_string())?;
     if !alive() {
         return Ok(Driven::Abandoned);
     }

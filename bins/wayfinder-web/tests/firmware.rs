@@ -732,8 +732,8 @@ async fn a_bundle_stages_and_arms_the_image() {
         .unwrap();
     assert_eq!(summary.image_len as usize, image.len());
     assert_eq!(summary.version, "v1.1.0");
-    step_to_the_end(&conn).await;
-    firmware::finish(&conn).await.unwrap();
+    step_to_the_end(&conn, summary.push_id).await;
+    firmware::finish(&conn, summary.push_id).await.unwrap();
 
     let board = board.lock().unwrap();
     assert!(board.armed);
