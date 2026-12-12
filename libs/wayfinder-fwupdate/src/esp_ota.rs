@@ -37,6 +37,9 @@ use esp_bootloader_esp_idf::partitions::PartitionEntry;
 use esp_bootloader_esp_idf::partitions::PartitionTable;
 use esp_bootloader_esp_idf::partitions::PartitionType;
 
+use embedded_storage::ReadStorage;
+use embedded_storage::Storage;
+
 use crate::Handshake;
 use crate::RunningState;
 
@@ -192,23 +195,43 @@ fn on_trial(state: OtaImageState) -> bool {
 impl<F: embedded_storage::Storage> Handshake<F> for EspOtaHandshake<'_> {
     type Error = Error;
 
-    /// Select the staging slot and mark it `New`, which the rollback
-    /// bootloader turns into `PendingVerify` on the trial boot.
+    /// Select the staging slot with its state already `New`, which the
+    /// rollback bootloader turns into `PendingVerify` on the trial boot.
+    ///
+    /// The state is written into the `otadata` entry *before* the write
+    /// that selects it. `set_current_app_partition` replaces only the
+    /// entry's sequence number and keeps whatever state the entry last held,
+    /// which on a reused entry is a previous image's `Valid`. Selecting first
+    /// and setting `New` after would leave one sector write in which a power
+    /// loss boots the new image as already confirmed, never to revert. In
+    /// this order, a power loss before the selecting write leaves the running
+    /// image selected, and one after it leaves the new image on trial. The
+    /// sequence arithmetic stays the library's: this writes only the state
+    /// field of the entry the library will write next.
     ///
     /// On a blank `otadata`, selecting `ota_1` straight away writes sequence
     /// number 0, which the library reads back only because `u32` wraps
     /// (design 31 §9). So from blank `ota_0` is selected first, at sequence
-    /// 1, and `ota_1` after it, at 2. Selecting the slot already selected
-    /// (re-arming after a revert) writes no new sequence number.
+    /// 1, and `ota_1` after it, at 2. Re-arming the slot already selected
+    /// (after a revert) writes no new sequence number, only its state.
     fn arm(&mut self, flash: &mut F) -> Result<(), Error> {
-        let blank = self.selection(flash)?.is_none();
         let staging = self.staging();
-        let mut ota = ota(self.otadata, flash)?;
-        if blank && staging == OtaSlot::Ota1 {
-            ota.set_current_app_partition(OtaSlot::Ota0.subtype())?;
+        match self.selection(flash)? {
+            Some((slot, _)) if slot == staging => {
+                return ota(self.otadata, flash)?.set_current_ota_state(OtaImageState::New);
+            }
+            None if staging == OtaSlot::Ota1 => {
+                ota(self.otadata, flash)?.set_current_app_partition(OtaSlot::Ota0.subtype())?;
+            }
+            _ => {}
         }
-        ota.set_current_app_partition(staging.subtype())?;
-        ota.set_current_ota_state(OtaImageState::New)
+        let mut region = self.otadata.as_embedded_storage(flash);
+        let entry = next_entry(&mut region)?;
+        let mut bytes = [0u8; ENTRY_LEN];
+        region.read(entry, &mut bytes)?;
+        bytes[STATE_AT..STATE_AT + 4].copy_from_slice(&(OtaImageState::New as u32).to_le_bytes());
+        region.write(entry, &bytes)?;
+        ota(self.otadata, flash)?.set_current_app_partition(staging.subtype())
     }
 
     /// Mark the booted image `Valid` if it is on trial. The library's setters
@@ -234,6 +257,39 @@ impl<F: embedded_storage::Storage> Handshake<F> for EspOtaHandshake<'_> {
             BootOutcome::Confirmed | BootOutcome::Reverted => RunningState::Confirmed,
         })
     }
+}
+
+/// The two `otadata` entries' offsets inside the partition, a sector apart
+/// (ESP-IDF's `esp_ota_select_entry_t` layout, as the library reads it).
+const ENTRIES: [u32; 2] = [0x0000, 0x1000];
+/// One entry: `ota_seq: u32`, `seq_label: [u8; 20]`, `ota_state: u32`,
+/// `crc: u32`, little-endian.
+const ENTRY_LEN: usize = 32;
+/// Where `ota_state` sits in an entry.
+const STATE_AT: usize = 24;
+/// An erased entry's sequence number: no selection.
+const ERASED_SEQ: u32 = u32::MAX;
+
+/// The offset of the entry `set_current_app_partition` writes when it
+/// changes the selection: the one *not* holding the highest sequence number,
+/// or the first when both are erased. This is the library's private
+/// `current_slot().next()`, which its public API does not expose, and the
+/// test `a_power_loss_inside_arm_never_boots_the_staged_image_confirmed`
+/// fails if the two ever disagree.
+fn next_entry<S: embedded_storage::Storage<Error = Error>>(region: &mut S) -> Result<u32, Error> {
+    let mut seq = [[0u8; 4]; 2];
+    for (at, buf) in ENTRIES.iter().zip(seq.iter_mut()) {
+        region.read(*at, buf)?;
+    }
+    let [s0, s1] = seq.map(u32::from_le_bytes);
+    // The current entry is the one the library reads the selection from.
+    let current_is_0 = match (s0, s1) {
+        (ERASED_SEQ, ERASED_SEQ) => return Ok(ENTRIES[0]),
+        (ERASED_SEQ, _) => false,
+        (_, ERASED_SEQ) => true,
+        _ => s0 > s1,
+    };
+    Ok(if current_is_0 { ENTRIES[1] } else { ENTRIES[0] })
 }
 
 /// `esp-bootloader-esp-idf`'s view of `otadata`, borrowing `flash` for one
