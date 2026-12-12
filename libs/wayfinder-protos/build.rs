@@ -27,6 +27,9 @@ fn main() {
     // `result_large_err` threshold and every `Result<_, WayfinderRequest>` in
     // `service.rs` becomes a lint error.
     config.boxed(".wayfinder.v1alpha.SetAuthRequest.provider");
+    // The same, for the firmware manifest: two byte strings and a build id
+    // that only `BeginFirmwareUpdate` carries.
+    config.boxed(".wayfinder.v1alpha.BeginFirmwareUpdateRequest.manifest");
 
     config
         .include_file("_includes.rs")
