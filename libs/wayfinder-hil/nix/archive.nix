@@ -43,9 +43,11 @@
 #    archive arrives without the glibc loader its binaries name as their
 #    interpreter. `check.sh` checks that Nix registered each of them.
 #
-# `bin/hil-report` and `bin/hil-flash` ride in the same output (design 43
-# §4.7): the rig turns its JUnit into a verdict with the first and puts the
-# run's firmware on its boards with the second, and substitutes both with the
+# `bin/hil-report` and `bin/hil` ride in the same output (design 43 §4.7):
+# the rig turns its JUnit into a verdict with the first and puts the run's
+# firmware on its boards with the second's `hil flash`. The job runs this
+# `bin/hil` by its archive path, not the rig's own `hil` on `PATH`, so the
+# flash step is always the run's commit, and substitutes both with the
 # archive rather than building them. `cargo nextest archive` already compiled
 # them, as binary targets of the archived package.
 {
@@ -102,7 +104,7 @@ pkgs.craneLib.mkCargoDerivation (
       mkdir -p $out/nix-support
       cp wayfinder-hil.tar.zst $out/
       install -Dm755 target/release/hil-report $out/bin/hil-report
-      install -Dm755 target/release/hil-flash $out/bin/hil-flash
+      install -Dm755 target/release/hil $out/bin/hil
 
       # What `--workspace-remap` needs and nothing else (design 43 §9.1): each
       # test runs in its crate's directory, nextest reads its profiles and the

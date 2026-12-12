@@ -393,8 +393,9 @@ The job's steps, in order:
    and no test runs (goal 4). A rig fault is never reported as a test failure.
 2. **Substitute.** The archive arrives by `nix copy` (step 2 above); firmware
    images will arrive the same way, or from R2.
-3. **Flash** each board from the built images: `hil-flash`
-   (`libs/wayfinder-hil/src/flash.rs`), shipped in the archive, writes each
+3. **Flash** each board from the built images: `hil flash`
+   (`libs/wayfinder-hil/src/flash.rs`), run as the archive's own `bin/hil`
+   rather than the rig's `hil` so it is the run's commit, writes each
    probed board's node images from `WAYFINDER_HIL_FIRMWARE` (a DK's bootloader,
    then its application), resets it, and waits for it to answer its
    management port. A board whose node image serves no management port (the

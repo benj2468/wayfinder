@@ -72,8 +72,9 @@ tempfile = "3"
 name = "hil-devices"
 path = "src/bin/hil-devices.rs"
 
-# The rig's operator commands (`discover`), built from the harness's own
-# inventory and board kinds so what they draft is what the harness reads.
+# The rig's operator commands (`discover`, and `flash` for design 43 §4.7
+# step 3; see `flash.rs`), built from the harness's own inventory and board
+# kinds so what they draft and flash is what the harness reads.
 [[bin]]
 name = "hil"
 path = "src/bin/hil.rs"
@@ -83,9 +84,3 @@ path = "src/bin/hil.rs"
 [[bin]]
 name = "hil-report"
 path = "src/bin/hil-report.rs"
-
-# Flash every board with the run's prebuilt firmware before the tests (design
-# 43 §4.7 step 3). See `flash.rs`.
-[[bin]]
-name = "hil-flash"
-path = "src/bin/hil-flash.rs"

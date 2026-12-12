@@ -4,7 +4,7 @@
 //! `smoke::every_board_runs_the_build_in_this_tree` holds a board's firmware to
 //! the same commit as the test archive, so a run against firmware someone
 //! flashed by hand fails it on every commit but that one (#309). This step
-//! closes the gap: the job hands `hil-flash` a directory of images built off
+//! closes the gap: the job hands `hil flash` a directory of images built off
 //! the rig for the run's commit, and every board gets its image before any
 //! test runs.
 //!
@@ -19,7 +19,7 @@
 //! The step is split in two so everything but the probe is host-testable:
 //! [`plan`] decides what goes on which board from the inventory and the
 //! directory alone, and [`Summary`] turns what happened into the job summary
-//! and an exit status. `hil-flash` runs the plan in between.
+//! and an exit status. `hil flash` runs the plan in between.
 //!
 //! [`firmware::build_example`]: crate::firmware::build_example
 
@@ -101,7 +101,7 @@ pub fn boot_evidence(kind: BoardKind) -> BootEvidence {
     }
 }
 
-/// What `hil-flash` does once a step's images were written and the board
+/// What `hil flash` does once a step's images were written and the board
 /// reset cleanly.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AfterWrite {
@@ -264,7 +264,7 @@ pub enum Outcome {
     },
 }
 
-/// The flash step's verdict, which is also `hil-flash`'s exit status.
+/// The flash step's verdict, which is also `hil flash`'s exit status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     /// Every board was flashed and answered, or was skipped with a reason.
