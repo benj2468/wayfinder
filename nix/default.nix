@@ -104,6 +104,10 @@ let
   wayfinder-tap = mkWayfinderPkg "wayfinder-tap";
   wayfinder-tui = mkWayfinderPkg "wayfinder-tui";
   wayfinder-ctl = mkWayfinderPkg "wayfinder-ctl";
+  # The HIL harness's operator binaries (`hil discover`, `hil-devices`,
+  # `hil-report`), for the rig (`nix/machines/hil-rig`), which substitutes them
+  # and never builds.
+  wayfinder-hil = mkWayfinderPkg "wayfinder-hil";
 
   # Fully static musl binaries for this system's architecture: one file to copy
   # onto a host whose libc is not glibc (an Alpine router board) or onto any
@@ -367,6 +371,7 @@ in
     wayfinder-tap
     wayfinder-tui
     wayfinder-ctl
+    wayfinder-hil
     wayfinder-tap-static
     wayfinder-ctl-static
     wayfinder-tui-static

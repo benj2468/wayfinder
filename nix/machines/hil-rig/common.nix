@@ -170,14 +170,8 @@ in
     usbutils
     wayfinder-ctl
     wayfinder-tui
-    (writeShellApplication {
-      name = "hil-discover";
-      runtimeInputs = [
-        coreutils
-        gawk
-      ];
-      text = builtins.readFile ../../../scripts/hil-discover.sh;
-    })
+    # `hil discover` drafts a `hil.toml` for what is plugged in.
+    wayfinder-hil
   ];
 
   system.stateVersion = "26.05";
