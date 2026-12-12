@@ -526,6 +526,8 @@ fn firmware_commands_parse() {
         "fw.bin"
     ]));
     assert!(!accepts(&["firmware", "push", "--manifest", "fw.manifest"]));
+    // Either half of the two-file form alone is as incomplete as the other.
+    assert!(!accepts(&["firmware", "push", "--image", "fw.bin"]));
     assert!(matches!(
         parse(&["firmware", "status"]),
         Command::Firmware(FirmwareCommand::Status)
