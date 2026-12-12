@@ -204,6 +204,16 @@ pub enum RadioKind {
     Rylr998,
 }
 
+impl RadioKind {
+    /// The name `hil.toml` spells this kind with (its `kind = "…"` value),
+    /// as [`BoardKind::name`] is for a board.
+    pub fn name(self) -> &'static str {
+        match self {
+            RadioKind::Rylr998 => "rylr998",
+        }
+    }
+}
+
 /// One attached radio module, as the inventory describes it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
