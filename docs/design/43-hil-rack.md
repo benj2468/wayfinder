@@ -252,8 +252,8 @@ aarch64 runner, pushed to R2, and substituted by the Pi:
 - **`.#wayfinder-hil-archive`** — a crane derivation running
   `cargo nextest archive -p wayfinder-hil`, output a single archive. The job
   runs it with `cargo-nextest nextest run --archive-file … --run-ignored all`.
-  Whether nextest needs `cargo` itself to *run* an archive is the first thing
-  to check when this is built (§9).
+  It does not need `cargo` to *run* the archive, only a checkout at
+  `--workspace-remap` (§9.1).
 - **`.#firmware-<board>`** — each board's release ELF, built with crane and the
   fenix embedded target, as `wayfinder-tap-static` is built in PR #240. The
   board crates are separate Cargo workspaces, so each is its own derivation.
@@ -369,7 +369,8 @@ The `build` job builds `.#wayfinder-hil-archive`, `.#firmware-*` and the
 `hil-rig` toplevel at the requested ref and pushes them to R2, with the same
 secrets `ci.yml`'s Nix jobs use. The `hil` job's steps, in order:
 
-1. **Rig health.** `every_inventoried_board_answers` on its own. A failure here
+1. **Rig health.** `every_inventoried_board_answers` on its own: every `[[board]]`
+   and every `[[host]]` answers `GetNodeInfo`. A failure here
    ends the job as **rig unhealthy** — a distinct job-summary heading and exit
    path — and no test runs (goal 4). A rig fault is never reported as a test
    failure.
@@ -385,6 +386,32 @@ secrets `ci.yml`'s Nix jobs use. The `hil` job's steps, in order:
 6. **Report.** Job summary (pass, fail, skip with reasons, flakes), the
    diagnostic bundles from `Node::with_diagnostics` as artifacts, and the store
    paths of everything flashed.
+
+**Steps 1 and 6 are `hil-report`** (`libs/wayfinder-hil/src/report.rs`).
+nextest's exit code cannot carry either verdict: a test that finds no board
+prints `SKIP:` and returns `Ok`, so nextest counts it as a pass, and a pass on
+a retry is a pass to nextest's exit code too. So both steps run nextest with
+`--profile hil`, whose JUnit keeps a *passing* test's output
+(`store-success-output`), and hand that JUnit to `hil-report`, which sorts every
+test into passed, failed, skipped (with the reason it printed) or flaky:
+
+- `hil-report health <junit>` exits 2 unless the health test passed without
+  skipping. A skip means the rig has no inventory, and a missing report means
+  the step proved nothing; both are the rig's fault.
+- `hil-report run <junit>` exits 1 on a failure or a flake, and also on a
+  **vacuous** run: one where no hardware test (a test in an integration test
+  binary, not one of the library's unit tests) passed without skipping. A
+  renamed role in `hil.toml` produces exactly that run, and it must not be
+  green.
+
+Both print the job summary as markdown for `$GITHUB_STEP_SUMMARY`. One
+consequence for the order above: the health test ships in the archive, so the
+archive's substitution (half of step 2) comes before step 1. `hil-report`
+reaches the Pi the same way (goal 3): it is an output of the archive
+derivation, so the Pi substitutes it with the archive and never builds it.
+Each step moves its JUnit aside before the next nextest runs, so a nextest
+that dies before writing a report leaves no file, and `hil-report` fails on
+the missing report instead of reading the previous step's.
 
 Nightly failures notify through GitHub's ordinary failed-scheduled-run email.
 
@@ -483,9 +510,12 @@ and the tailnet. So:
 
 ## 9. Open decisions
 
-1. **Does nextest run an archive without `cargo` present?** If not, the job
-   carries a toolchain closure for `cargo` alone, which is fine but worth
-   knowing before shaping the derivation (§4.4).
+1. **Does nextest run an archive without `cargo` present?** *Answered: yes.*
+   With only `cargo-nextest` on `PATH` it runs the archive from the metadata
+   inside it. It does need the source tree at `--workspace-remap`: each test
+   runs in its crate's directory there, and `.config/nextest.toml` (the `hil`
+   test group) is read from its root. So the rig's job checks out the ref
+   first. `libs/wayfinder-hil/nix/archive-check.nix` keeps this checked.
 2. **The NanoPi on a switched port** — measure its draw under BLE + LoRa load
    before deciding (§4.2).
 3. **Nightly time** — 03:17 UTC is a placeholder.

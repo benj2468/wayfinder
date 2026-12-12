@@ -116,6 +116,7 @@
             wayfinder-tap-static
             wayfinder-ctl-static
             wayfinder-tui-static
+            wayfinder-hil-archive
             wayfinder-web
             wayfinder-shark
             wayfinder-tshark
@@ -706,6 +707,9 @@
           # wrapper cannot go on a file copied to a host with no Nix store.
           // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
             inherit (nixpkgs) wayfinder-tap-static wayfinder-ctl-static wayfinder-tui-static;
+            # The HIL rig's tests, prebuilt for the rig to substitute (design
+            # 43 §4.4). Linux only: its binaries name a glibc loader.
+            inherit (nixpkgs) wayfinder-hil-archive;
           };
 
           # What a static binary must be, asserted on the built artifact. Linux
@@ -739,6 +743,15 @@
                   done
                   touch $out
                 '';
+            # The archive run the way the rig runs it: `cargo-nextest` alone on
+            # PATH, no inventory, remapped onto the checkout. The only thing
+            # that catches an archive that stops running. See
+            # `libs/wayfinder-hil/nix/archive-check.nix`.
+            hil-archive-runs = pkgs.callPackage ./libs/wayfinder-hil/nix/archive-check.nix {
+              archive = nixpkgs.wayfinder-hil-archive;
+              src = pkgs.lib.cleanSource ./.;
+              expectCommit = buildCommit;
+            };
           };
 
           treefmt = {
