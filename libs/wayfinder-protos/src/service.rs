@@ -1208,6 +1208,25 @@ pub const NOT_A_PROVIDER: &str = "node is not a certificate-authority provider";
 /// a transport failure, which is a different problem with a different remedy.
 pub const NO_MEMBERSHIP_CERT: &str = "node holds no membership certificate";
 
+/// The answer a node with no firmware slot gives to every
+/// [`RequestFacet::Device`] request (design 31 §3.3).
+///
+/// Every host is such a node: it updates through Nix or its package, not over
+/// this API. One definition, so a client can tell "this node cannot be updated
+/// this way" apart from an update that was refused.
+pub const FIRMWARE_UNSUPPORTED: &str =
+    "firmware updates are not served by this node: it has no firmware slot";
+
+/// Build the response a node with no firmware slot gives to a
+/// [`RequestFacet::Device`] request. See [`FIRMWARE_UNSUPPORTED`].
+pub fn firmware_unsupported_response() -> WayfinderResponse {
+    WayfinderResponse {
+        response: Some(ResponseKind::Error(ErrorResponse {
+            message: FIRMWARE_UNSUPPORTED.into(),
+        })),
+    }
+}
+
 /// Project a [`PingSessionData`] onto its proto shape.
 fn proto_ping_session(s: PingSessionData) -> PingSession {
     PingSession {
@@ -4686,6 +4705,9 @@ mod tests {
             ResponseKind::SetUserRole(_) => "SetUserRole",
             ResponseKind::SetUserEnabled(_) => "SetUserEnabled",
             ResponseKind::OwnCert(_) => "OwnCert",
+            ResponseKind::BeginFirmwareUpdate(_) => "BeginFirmwareUpdate",
+            ResponseKind::WriteFirmwareChunk(_) => "WriteFirmwareChunk",
+            ResponseKind::FirmwareStatus(_) => "FirmwareStatus",
         }
     }
 
@@ -5021,6 +5043,57 @@ mod tests {
     /// All five are answered from certificate-authority state, so a forked
     /// caller must send them to that half — including the two an anonymous
     /// registrant reaches, which hold no router state at all.
+    /// The four firmware requests, each with an empty body.
+    fn firmware_requests() -> [RequestKind; 4] {
+        use crate::wayfinder::v1alpha::BeginFirmwareUpdateRequest;
+        use crate::wayfinder::v1alpha::FinishFirmwareUpdateRequest;
+        use crate::wayfinder::v1alpha::GetFirmwareStatusRequest;
+        use crate::wayfinder::v1alpha::WriteFirmwareChunkRequest;
+        [
+            RequestKind::BeginFirmwareUpdate(BeginFirmwareUpdateRequest::default()),
+            RequestKind::WriteFirmwareChunk(WriteFirmwareChunkRequest::default()),
+            RequestKind::FinishFirmwareUpdate(FinishFirmwareUpdateRequest {}),
+            RequestKind::GetFirmwareStatus(GetFirmwareStatusRequest {}),
+        ]
+    }
+
+    #[test]
+    fn the_firmware_requests_are_owned_by_the_device_facet() {
+        for kind in firmware_requests() {
+            assert_eq!(
+                request_facet(&kind),
+                RequestFacet::Device,
+                "{} is answered by the board's firmware slot",
+                request_kind_name(&kind)
+            );
+        }
+    }
+
+    /// Neither router dispatcher may answer one, and a node with no slot says
+    /// it has none, rather than "no handler", which reads as a node bug.
+    #[test]
+    fn a_node_without_a_firmware_slot_says_so() {
+        for kind in firmware_requests() {
+            let name = request_kind_name(&kind);
+            let request = WayfinderRequest {
+                request: Some(kind),
+            };
+            for (path, response) in [
+                ("handle_unowned", handle_unowned(request.clone())),
+                (
+                    "handle_without_authority",
+                    handle_without_authority(request.clone()),
+                ),
+            ] {
+                assert_eq!(
+                    response,
+                    firmware_unsupported_response(),
+                    "{name} through {path}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn the_invite_requests_are_owned_by_the_authority_facet() {
         use crate::wayfinder::v1alpha::BeginUserRegistrationRequest;

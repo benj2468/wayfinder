@@ -1739,6 +1739,9 @@ fn unexpected(want: &str, got: &ResponseKind) -> anyhow::Error {
         ResponseKind::SetUserEnabled(_) => "SetUserEnabled",
         ResponseKind::BeginUserRegistration(_) => "BeginUserRegistration",
         ResponseKind::OwnCert(_) => "OwnCert",
+        ResponseKind::BeginFirmwareUpdate(_) => "BeginFirmwareUpdate",
+        ResponseKind::WriteFirmwareChunk(_) => "WriteFirmwareChunk",
+        ResponseKind::FirmwareStatus(_) => "FirmwareStatus",
     };
     anyhow!("expected {want} response, got {got}")
 }

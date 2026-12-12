@@ -627,6 +627,7 @@ async fn serve_by_facet(
         RequestFacet::RouterWrite | RequestFacet::Transport => {
             forward_to_router(request, query_tx).await
         }
+        RequestFacet::Device => forward_to_router(request, query_tx).await,
     }
 }
 

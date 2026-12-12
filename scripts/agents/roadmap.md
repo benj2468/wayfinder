@@ -153,16 +153,22 @@ and with the HIL steps Ben should run when the real proof is on a board. #106
 (the nRF HardFault on management attach) is a HIL run, so it is Ben's, not
 this lane's work.
 
-- [ ] **F.1 A flash-layout gate** (design 31 §7, useful before it ships). Read
+- [x] **F.1 A flash-layout gate** (design 31 §7, useful before it ships). Read
   each Cortex-M board's `memory.x`, its `DURABLE_STORE_BASE` and its part's
   flash size, and fail if the image region and the durable store overlap or
   run past the part. Like `stack-budget`: a property decidable from the
   layout, checked rather than remembered. Its `justfile` recipe and CI line
   wait for Ben.
-- [ ] **F.2 `libs/wayfinder-fwupdate`** (design 31 §3.4), only once Ben
+- [x] **F.2 `libs/wayfinder-fwupdate`** (design 31 §3.4), only once Ben
   accepts the design (#151). The manifest, the `FirmwareSlot` trait and the
   `Updater` state machine, test-first against an in-memory slot. No board
   wiring in the same PR.
+- [ ] **F.2b The firmware RPCs and `wayfinderctl firmware`** (design 31 §3.3,
+  §10): the four request kinds, `RequestFacet::Device`, the embedded
+  management arm handing them to a board's `FirmwareSlot`, and `wayfinderctl
+  firmware sign|push|status`. **Ben is doing this one himself; do not take
+  it.** It is the step every board half below needs before an update can
+  reach a board.
 - [ ] **F.3 Board halves of design 31**, one board per PR, in the doc's order
   (DK, ESP32, dongle), after F.2. Each needs Ben's HIL run before merge.
 - [ ] **F.4 The WL55 footprint** (#75, #74): the levers design 28 measured,
