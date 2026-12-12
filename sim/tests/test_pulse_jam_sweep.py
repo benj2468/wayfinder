@@ -1,0 +1,129 @@
+"""Pins what `sim/scenarios/pulse_jam_sweep.py` claims: a jammer that keeps to
+a duty-cycle limit, as a regulation-compliant radio must, still denies a LoRa
+link everything if its pulses come at least once per frame airtime, for its
+duty cycle's share of a continuous jammer's energy.
+
+The full grid is the script's job. These tests pin what its numbers rest on:
+how a run's window and energy are counted, that every pulse in the grid keeps
+to its duty cycle, and, on a few cells, the shape the summary reports.
+"""
+
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("simpy")
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scenarios"))
+
+from pulse_jam_sweep import (
+    COUNTED_WINDOW,
+    DUTIES,
+    JAM_WINDOW,
+    ON_S,
+    POWER_DBM,
+    RATE_HZ,
+    SFS,
+    airtime_s,
+    run_case,
+    showcase,
+    summarise,
+    symbol_s,
+)
+from wayfinder_sim.showcase import showcase_dict
+
+
+def test_the_jam_window_is_whole_pulse_periods_for_every_cell():
+    # Any window a whole number of periods long holds exactly `duty` of it
+    # on, wherever the pulses fall: that is what makes every cell at one duty
+    # pay the same energy.
+    lo, hi = JAM_WINDOW
+    assert lo < hi
+    for duty in DUTIES:
+        for on_s in ON_S:
+            periods = (hi - lo) / (on_s / duty)
+            assert periods >= 2
+            assert math.isclose(periods, round(periods), rel_tol=1e-9)
+
+
+def test_energy_is_the_adversarys_own_time_on_and_its_duty_share():
+    continuous = run_case(7, 1.0, None, seed=0)
+    pulsed = run_case(7, 0.01, 0.1, seed=0)
+    width = JAM_WINDOW[1] - JAM_WINDOW[0]
+    assert continuous.jam_s == pytest.approx(width)
+    assert pulsed.jam_s == pytest.approx(0.01 * width)
+    assert continuous.energy_mj == pytest.approx(10 ** (POWER_DBM / 10) * width)
+    assert pulsed.energy_mj == pytest.approx(0.01 * continuous.energy_mj)
+
+
+def test_only_packets_sent_inside_the_jam_window_are_counted():
+    run = run_case(7, 1.0, None, seed=0)
+    lo, hi = COUNTED_WINDOW
+    assert JAM_WINDOW[0] <= lo < hi < JAM_WINDOW[1]
+    assert run.sent == pytest.approx((hi - lo) * RATE_HZ, abs=1)
+
+
+def test_the_link_is_clean_without_a_jammer_but_for_its_own_ogms():
+    # The jammer-free twin loses only the packets its own OGMs collide with
+    # (half-duplex), well under a fifth; those are not counted as denials.
+    for sf in SFS:
+        run = run_case(sf, 1.0, None, seed=0)
+        assert run.sent >= 150
+        assert run.baseline_lost / run.sent < 0.2
+
+
+def test_a_continuous_jammer_denies_everything_mostly_by_killing_the_route():
+    run = run_case(7, 1.0, None, seed=0)
+    assert run.denied_share == 1.0
+    # Its OGMs never arrive, so the source drops the stream for want of a
+    # route rather than sending it into the noise.
+    assert run.route_lost > 0.8 * run.denied
+
+
+def test_a_ten_percent_jammer_pulsing_faster_than_a_frame_denies_everything():
+    # SF7 frames take ~78 ms; 5 ms on every 50 ms leaves no gap one fits in.
+    assert airtime_s(7) > 0.05
+    run = run_case(7, 0.1, 0.005, seed=0)
+    assert run.denied_share == 1.0
+    assert run.mj_per_denial == pytest.approx(
+        0.1 * run_case(7, 1.0, None, seed=0).mj_per_denial
+    )
+
+
+def test_pulses_spaced_wider_than_a_frame_deny_little_more_than_their_share():
+    # 100 ms on every 10 s at 1%: frames slip between pulses.
+    run = run_case(7, 0.01, 0.1, seed=0)
+    assert run.denied_share < 0.05
+    assert run.route_lost == 0
+
+
+def test_the_threshold_tracks_the_frame_airtime():
+    # 20 ms on every 200 ms at 10%: wider than an SF7 frame, narrower than an
+    # SF9 one (~260 ms), which is four times longer.
+    assert airtime_s(9) > 0.2 > airtime_s(7)
+    assert run_case(9, 0.1, 0.02, seed=0).denied_share == 1.0
+    assert run_case(7, 0.1, 0.02, seed=0).denied_share < 0.7
+
+
+def test_symbols_are_the_lora_symbol_time():
+    assert symbol_s(7) == pytest.approx(1.024e-3)
+    assert symbol_s(9) == pytest.approx(4.096e-3)
+
+
+def test_the_summary_and_export_hold_on_a_cut_down_grid():
+    runs = [
+        run_case(sf, duty, on_s, seed=seed)
+        for seed in (0, 1)
+        for sf in (7,)
+        for duty, on_s in ((1.0, None), (0.1, 0.005), (0.1, 0.1))
+    ]
+    table = summarise(runs)
+    assert table[(7, 0.1, 0.005)].denied_share == 1.0
+    assert table[(7, 0.1, 0.1)].denied_share < 0.5
+    data = showcase_dict(showcase(runs, seeds=2))
+    assert data["slug"] == "pulse-jam-sweep"
+    assert data["table"][0][0] == "SF"
