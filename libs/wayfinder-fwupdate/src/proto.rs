@@ -129,11 +129,12 @@ impl FirmwareManifest {
 
 /// What a board's management arm hands the firmware requests to (design 31
 /// §3.3): the four `RequestFacet::Device` kinds, answered from the board's
-/// update machinery rather than from router state.
+/// update machinery rather than from router state. The firmware counterpart
+/// of `wayfinder_protos::service::WayfinderService`, which answers the rest.
 ///
 /// Object-safe, so the HAL-agnostic embedded driver can hold a
-/// `&mut dyn FirmwareRequests` without knowing the board's slot type.
-pub trait FirmwareRequests {
+/// `&mut dyn FirmwareService` without knowing the board's slot type.
+pub trait FirmwareService {
     /// Answer one firmware request. A kind that is not one of the four gets an
     /// error response; the driver routes by facet, so that is a bug to read in
     /// the reply, not a reason to stop the node.
@@ -150,7 +151,7 @@ pub trait FirmwareRequests {
     fn restart(&mut self) -> !;
 }
 
-/// [`FirmwareRequests`] over an [`Updater`]: the wire half of a board's
+/// [`FirmwareService`] over an [`Updater`]: the wire half of a board's
 /// update path, with no board in it.
 ///
 /// What it adds to the `Updater` is what the protocol reports and the state
@@ -172,7 +173,7 @@ where
     ///
     /// `last_attempt` is what the board learned at boot about the update
     /// before this one (activated, reverted, or none); `restart` resets the
-    /// part, for [`FirmwareRequests::restart`].
+    /// part, for [`FirmwareService::restart`].
     pub fn new(
         updater: Updater<S>,
         running: wire::BuildInfo,
@@ -258,7 +259,7 @@ where
     }
 }
 
-impl<S: FirmwareSlot> FirmwareRequests for ManagedUpdater<S>
+impl<S: FirmwareSlot> FirmwareService for ManagedUpdater<S>
 where
     S::Error: Debug,
 {

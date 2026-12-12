@@ -6,7 +6,7 @@ use crate::FirmwareManifest;
 use crate::Updater;
 use crate::manifest::MAX_COMMIT_LEN;
 use crate::manifest::MAX_VERSION_LEN;
-use crate::proto::FirmwareRequests;
+use crate::proto::FirmwareService;
 use crate::proto::ManagedUpdater;
 use crate::proto::WireManifestError;
 use crate::tests::MemSlot;

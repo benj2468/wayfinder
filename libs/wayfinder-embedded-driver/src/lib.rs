@@ -66,7 +66,7 @@ use wayfinder_driver_core::handle_link_result;
 use wayfinder_driver_core::plan_dispatch;
 use wayfinder_driver_core::poll_due_all;
 use wayfinder_driver_core::poll_due_renewal;
-use wayfinder_fwupdate::proto::FirmwareRequests;
+use wayfinder_fwupdate::proto::FirmwareService;
 
 pub mod identity;
 
@@ -447,7 +447,7 @@ pub struct Driver<
     /// The board's firmware-update handler, if it can update itself
     /// ([`set_firmware`](Self::set_firmware)). Without one the management arm
     /// answers every firmware request `FIRMWARE_UNSUPPORTED`.
-    firmware: Option<&'static mut dyn FirmwareRequests>,
+    firmware: Option<&'static mut dyn FirmwareService>,
     /// When to reset into an armed image: set once the reply to the
     /// `FinishFirmwareUpdate` that armed it has been handed back, so the reply
     /// leaves before the reset (design 31 §3.7 step 1).
@@ -640,7 +640,7 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
     /// Serve the firmware-update requests (design 31 §3.3) from `firmware`.
     /// Call once at bring-up, before [`run_with_mgmt`](Self::run_with_mgmt).
     /// Without it the board answers each of them `FIRMWARE_UNSUPPORTED`.
-    pub fn set_firmware(&mut self, firmware: &'static mut dyn FirmwareRequests) {
+    pub fn set_firmware(&mut self, firmware: &'static mut dyn FirmwareService) {
         self.firmware = Some(firmware);
     }
 
@@ -1740,7 +1740,7 @@ mod tests {
         );
     }
 
-    /// A [`FirmwareRequests`] that answers `Finish` with `Empty` and arms, and
+    /// A [`FirmwareService`] that answers `Finish` with `Empty` and arms, and
     /// anything else with an error naming itself, so a test can tell its
     /// answer from the driver's. Its restart panics, for a test to catch.
     #[derive(Default)]
@@ -1751,7 +1751,7 @@ mod tests {
     const FAKE_FIRMWARE: &str = "answered by the fake firmware";
     const FAKE_RESTART: &str = "the fake firmware restarted the node";
 
-    impl FirmwareRequests for FakeFirmware {
+    impl FirmwareService for FakeFirmware {
         fn handle(
             &mut self,
             request: &wayfinder_protos::wayfinder::v1alpha::wayfinder_request::Request,
