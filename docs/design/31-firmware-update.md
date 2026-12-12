@@ -642,16 +642,25 @@ rollback enabled (§9).
         `PendingVerify`: `Probation`;
       - the selected slot is `Aborted` and is not the booted one:
         `Reverted`;
-      - otherwise: `Confirmed`. A blank `otadata` reads as `Undefined`, which is
-        the state a board flashed by `espflash` starts in.
+      - otherwise: `Confirmed`.
 
-    The one catch is that both setters act on the *selected* entry (the one
+    A blank `otadata` (both sequence numbers `0xFFFFFFFF`) is the state every
+    board is in after the one-time `espflash` reflash to the OTA table, and the
+    API does not read it as `Undefined`: `current_ota_state` and
+    `set_current_ota_state` both return `Err(Error::InvalidState)` because no
+    entry is selected (`ota.rs:327`, `:344` in 0.5.0). So `running_state` maps
+    `InvalidState` to `Confirmed` (the factory image is running, with nothing
+    on trial), and `confirm` treats it as nothing to do. Without that,
+    `GetFirmwareStatus` would fail on every freshly flashed board.
+
+    The other catch is that both setters act on the *selected* entry (the one
     with the higher sequence number), not on the booted one. After a revert
     those are different slots, so `confirm` must only write when they match.
   - **Options:**
     - **A. Check in one pinned bootloader binary (recommended).** Build it once
-      with espflash's own recipe (`cargo build-bootloaders`, ESP-IDF at a
-      named commit, the ESP32 fragment plus
+      with espflash's own recipe (`cargo build-bootloaders`, an alias for
+      `cargo run -p xtask -- build-bootloaders` that exists only inside an
+      espflash checkout; ESP-IDF at a named commit, the ESP32 fragment plus
       `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`). Commit the `.bin` beside
       `partitions.csv` (about 26 KB), with a note giving the IDF commit, the
       fragment and the SHA-256. Then pass `--bootloader` in
