@@ -5539,6 +5539,7 @@ dependencies = [
  "heapless",
  "sha2",
  "wayfinder-auth",
+ "wayfinder-protos",
 ]
 
 [[package]]

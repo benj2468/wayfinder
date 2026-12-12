@@ -26,6 +26,8 @@
 
 pub mod flash;
 pub mod manifest;
+#[cfg(feature = "proto")]
+pub mod proto;
 pub mod slot;
 pub mod updater;
 
@@ -46,5 +48,7 @@ pub use updater::Updater;
 
 #[cfg(test)]
 mod flash_tests;
+#[cfg(all(test, feature = "proto"))]
+mod proto_tests;
 #[cfg(test)]
 mod tests;

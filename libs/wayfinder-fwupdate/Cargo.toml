@@ -21,3 +21,12 @@ heapless.workspace = true
 # `Nvmc` and `esp-storage`'s `FlashStorage` both implement, and that
 # `wayfinder-storage`'s `FlashStore` is already written against.
 embedded-storage.workspace = true
+# The management API's manifest message, for `proto`'s conversion only.
+wayfinder-protos = { workspace = true, optional = true }
+
+[features]
+# Conversion between `FirmwareManifest` and its wire message
+# (`wayfinder.v1alpha.FirmwareManifest`), for the board's management arm and
+# for `wayfinderctl`. Optional because it is the one part of this crate that
+# needs `alloc`, and only in the encoding direction a board never takes.
+proto = ["dep:wayfinder-protos"]
