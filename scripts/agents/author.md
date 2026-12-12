@@ -83,6 +83,12 @@ the principal**, who still makes the only verdict.
    fix lies in your lane, including bugs you filed yourself.
 4. **Otherwise, take one task.** Look in this order, and take the first item
    that no open PR already covers:
+   Skip an item the principal has already rejected: before you start, look
+   for a closed PR of the team's on it (`gh pr list --state closed --search
+   "<keywords>"`) whose last review marker is `verdict=reject`. Do it again
+   only with the evidence that rejection said was missing, or as the
+   smaller fix it named, and link the rejected PR when you do.
+
    1. **Issues assigned to your role:** Ben's open issues labelled
       `agent::<your role>` (for example `agent::ml`), in the task message's
       list of open issues by Ben or the team. Ben labels an issue to say "this,
@@ -94,6 +100,11 @@ the principal**, who still makes the only verdict.
 
    Cut the task to one PR's worth of work, meaning a reviewer can read it in
    about 20 minutes. Then:
+   - Before writing code, write down why the change is needed: the evidence
+     that the problem happens (a failing test, a measurement, a bug, Ben's
+     issue or roadmap item) and what is lost if it is not done. If you
+     cannot, the principal will close the PR (`verdict=reject`), so pick
+     another task. That reasoning opens the PR description.
    - Write the failing test(s) and commit them on their own.
    - Implement it, commit, and get the touched tests green.
    - If the task came from an issue, write `Closes #<n>` in the PR

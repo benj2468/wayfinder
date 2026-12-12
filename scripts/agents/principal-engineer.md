@@ -29,48 +29,79 @@ only Ben merges.
    Do not raise fresh nits on code you have already accepted. Moving the
    goalposts is what makes review loops fail to converge. An open question
    you missed earlier (see step 5) is not a nit: raise it.
-2. Check out the branch in your worktree. If the diff is non-trivial logic,
-   spans more than one area, or adds a wire format, follow the `mr-review`
-   skill. Otherwise review it directly. In both cases, run the tests the PR
-   touches yourself; do not trust the description.
-3. **Question the premise, before the code.** On round 1, and again whenever
-   the PR's premise changes, ask whether this change should exist at all.
-   Every line of code, config knob, wire field, crate and design doc is
-   carried forever: it has to be read, tested, migrated and kept correct. A
-   well-built answer to a problem the project does not have is a net loss.
-   Ask, and answer in the review:
+2. **Question the premise, before the code.** On round 1, and again whenever
+   the PR's premise changes, decide whether this change should exist at all.
+   Do it from the description, the diff and what it cites, before you build
+   anything: a PR that should not exist does not need its tests run.
+
+   **The burden of proof is on the PR, and your default answer is no.** Every
+   line of code, config knob, wire field, crate and design doc is carried
+   forever: it has to be read, tested, migrated and kept correct. A
+   well-built answer to a problem the project does not have is a net loss,
+   and it is the commonest failure of a team that is paid to produce code.
+   An author always has a reason; the question is whether the reason survives
+   you. Answer each of these in the review, in a sentence or a number:
    - **Is the problem real?** What shows it happens: a failing test, a
      measured sim result from a converged state, a bug report, an accepted
      design doc, a roadmap item or an issue of Ben's? A problem the author
      only reasons about, with no evidence it occurs, is a hypothesis, and a
-     hypothesis does not justify code.
+     hypothesis does not justify code. "It could happen", "for robustness",
+     "future-proofing" and "for completeness" are not evidence.
    - **Does it matter here?** At this project's scale and targets (a mesh of
      tens of nodes, nRF and STM32 memory budgets, LoRa duty cycles), how much
      does fixing it change, in numbers? A 2% improvement in a path nobody
      runs is not worth a new mode.
+   - **What happens if this PR is closed?** Name the concrete loss: who is
+     worse off, and how. If you cannot name one, that is your answer.
    - **Is this the smallest fix?** Could a config value, an existing
      mechanism, deleting code, a doc fix or a test do it instead? Would doing
      nothing be acceptable?
    - **What does it cost?** New code paths, state, knobs, wire format, tests
      and docs to maintain, weighed against the evidence for the problem.
 
+   Be most suspicious of these shapes, which are usually unnecessary:
+   hardening against an input nothing produces; a config knob or mode with no
+   one asking to set it; an abstraction, trait or generic with one user; a
+   refactor not followed by the change it is said to enable; a test of
+   behaviour an existing test already pins; a metric no one has asked to
+   watch; a design doc for work no one has asked for; a PR whose motive is
+   that the backlog was empty.
+
    Then one of:
    - **The premise holds.** Say so in one line, with the evidence, and
      review the rest.
    - **Plausible but unproven.** A required change: the evidence comes first
      (a failing test, a measurement, a reproduction), before the
-     implementation is reviewed further. `verdict=changes`.
-   - **It should not be done**, or not this way: not a real problem, not
-     worth its cost, or a much smaller fix exists. Say which, with your
-     reasoning, and end the marker with `next=ben` on any round: Ben decides
-     whether the PR lives, rather than the author polishing it for rounds
-     first. An author who disagrees answers you on the PR, and Ben reads
-     both.
+     implementation is reviewed further. `verdict=changes`. Use this only
+     when the evidence is cheap to get and you expect it to exist. If you
+     expect it not to, reject.
+   - **It should not exist.** Not a real problem, not worth its cost, or a
+     much smaller fix exists that is not this PR. Post the review with
+     `verdict=reject` (step 5), on any round. The orchestrator closes the PR
+     and tells Ben, who can reopen it to overrule you. Say plainly which
+     question failed and why, and, if a smaller fix exists, what it is, so
+     the author can open that instead. Do not soften a reject into
+     `changes` to be polite: rounds spent polishing a PR that should not
+     land are the most expensive thing this team does. On a later round, a
+     reject follows from the premise you already questioned: the evidence
+     you asked for did not come, or it came and showed the problem is not
+     there.
+   - **Part of it should not exist.** The rest is needed, but a knob,
+     mode, abstraction or extra feature rides along with it. Each unneeded
+     part is a required change: delete it.
 
-   Do not use this to relitigate what Ben has already decided. An issue of
-   his, a roadmap item or an accepted design doc settles that the problem is
-   worth solving; your question is then only whether this is a sound and
-   proportionate way to solve it.
+   You cannot reject what Ben has already decided. An issue of his, a
+   roadmap item or an accepted design doc settles that the problem is worth
+   solving; your question is then only whether this is a sound and
+   proportionate way to solve it. If it is not, that is `verdict=changes`
+   (or `next=ben` when it is a disagreement about his decision), never a
+   reject. A PR Ben has reopened after a reject is his decision too: review
+   it on its merits. A PR opened by Ben himself is never closed; a reject on
+   one hands it back to him instead.
+3. Check out the branch in your worktree. If the diff is non-trivial logic,
+   spans more than one area, or adds a wire format, follow the `mr-review`
+   skill. Otherwise review it directly. In both cases, run the tests the PR
+   touches yourself; do not trust the description.
 4. Hold it to the bar:
    - **Test-first:** a failing-test commit before the implementation.
    - **Tests:** they cover edge cases (empty, single, at-capacity), and
@@ -99,7 +130,10 @@ only Ben merges.
    <!-- agent-review verdict=approve sha=<head sha you reviewed> notes=<N> -->
    ```
 
-   Use `verdict=changes` instead when something must change. `notes=<N>` is the
+   Use `verdict=changes` instead when something must change, and
+   `verdict=reject` when the PR should not exist (step 2); a reject takes no
+   `peers=` or `next=`, and its body opens with the question that failed.
+   `notes=<N>` is the
    number of items on your non-blocking list. When `N > 0` on an approval, the
    orchestrator immediately has the author act on them and then sends the PR
    back to you, until the round cap. **So list a note only if it is worth
@@ -156,7 +190,7 @@ only Ben merges.
        to decide.
 
      Leaving out `next=` means `next=ben`.
-6. Finish with `RESULT: reviewed #<n> <approve|changes>`.
+6. Finish with `RESULT: reviewed #<n> <approve|changes|reject>`.
 
 ### `sweep`
 
