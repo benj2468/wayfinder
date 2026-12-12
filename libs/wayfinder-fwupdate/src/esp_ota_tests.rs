@@ -7,6 +7,7 @@
 //! board, so a handshake that read the slot back from `otadata` would fail
 //! them.
 
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -51,9 +52,10 @@ const ENTRY_1: usize = OTADATA as usize + PAGE;
 const ERASED_SEQ: u32 = u32::MAX;
 
 /// The whole flash, shared so a test can inspect it while a `FlashSlot` owns
-/// a handle.
+/// a handle. The second field is how many more writes succeed before the
+/// power goes (`None`: never), shared the same way.
 #[derive(Clone)]
-struct Flash(Rc<RefCell<Vec<u8>>>);
+struct Flash(Rc<RefCell<Vec<u8>>>, Rc<Cell<Option<usize>>>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FlashError;
@@ -85,7 +87,18 @@ impl Flash {
             e[12..12 + label.len()].copy_from_slice(label.as_bytes());
             e[28..32].fill(0);
         }
-        Self(Rc::new(RefCell::new(data)))
+        Self(Rc::new(RefCell::new(data)), Rc::new(Cell::new(None)))
+    }
+
+    /// Let `n` more writes through, then fail every one after: a power loss
+    /// before write `n + 1`.
+    fn lose_power_after(&self, n: usize) {
+        self.1.set(Some(n));
+    }
+
+    /// Power back on: every write succeeds again.
+    fn power_on(&self) {
+        self.1.set(None);
     }
 
     fn seq(&self, entry: usize) -> u32 {
@@ -121,6 +134,11 @@ impl embedded_storage::ReadStorage for Flash {
 /// read-modify-erase-write, so a plain overwrite models it.
 impl embedded_storage::Storage for Flash {
     fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), FlashError> {
+        match self.1.get() {
+            Some(0) => return Err(FlashError),
+            Some(n) => self.1.set(Some(n - 1)),
+            None => {}
+        }
         let at = offset as usize;
         self.0.borrow_mut()[at..at + bytes.len()].copy_from_slice(bytes);
         Ok(())
@@ -436,4 +454,58 @@ fn only_the_two_ota_slots_are_slots() {
         OtaSlot::Ota1.find(&table).unwrap().map(|e| e.offset()),
         Some(OTA_1)
     );
+}
+
+/// The board's state before its next `arm`, reached through the handshake
+/// itself: returns the flash and the slot the image runs from.
+fn history(updates: usize, revert_last: bool) -> (Flash, OtaSlot) {
+    let flash = Flash::blank();
+    let mut booted = reset(&flash);
+    for _ in 0..updates {
+        push(&flash, booted);
+        booted = reset(&flash);
+        confirm(&flash, booted);
+    }
+    if revert_last {
+        push(&flash, booted);
+        assert_eq!(reset(&flash), booted.other());
+        booted = reset(&flash);
+    }
+    (flash, booted)
+}
+
+/// Design 31 §3.7: an armed image is booted only on trial. A power loss at
+/// any point inside `arm` must leave either the running image selected or
+/// the staged one selected *and* on trial, never the staged one selected as
+/// though it had already confirmed. Each history reuses a different
+/// `otadata` entry: a blank one, one left `Undefined` by the blank-start
+/// selection, one a previous image confirmed `Valid`, and the `Aborted` one
+/// a revert left.
+#[test]
+fn a_power_loss_inside_arm_never_boots_the_staged_image_confirmed() {
+    let histories = [(0, false), (1, false), (2, false), (3, false), (1, true)];
+    for (updates, revert) in histories {
+        for writes in 0.. {
+            let (flash, booted) = history(updates, revert);
+            let staging = booted.other();
+            let mut h = handshake(&flash, booted);
+            flash.lose_power_after(writes);
+            let armed = Handshake::<Flash>::arm(&mut h, &mut flash.clone());
+            flash.power_on();
+
+            let next = reset(&flash);
+            let case = format!("{updates} updates, revert {revert}, {writes} writes");
+            if next == staging {
+                assert_eq!(outcome(&flash, next), BootOutcome::Probation, "{case}");
+                assert_eq!(state(&flash, next), RunningState::Probation, "{case}");
+            } else {
+                assert_eq!(next, booted, "{case}");
+                assert_eq!(state(&flash, next), RunningState::Confirmed, "{case}");
+            }
+            if armed.is_ok() {
+                assert_eq!(next, staging, "{case}: armed but not tried");
+                break;
+            }
+        }
+    }
 }
