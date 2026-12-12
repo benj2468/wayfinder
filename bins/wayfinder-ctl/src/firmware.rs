@@ -259,24 +259,53 @@ pub fn load_job(manifest: &Path, image: &Path) -> anyhow::Result<PushJob> {
     })
 }
 
+/// What a `push` was told to send: one bundle, or a manifest and image kept
+/// apart.
+///
+/// The three optional paths `clap` parses are folded into this once, right
+/// after parsing, so everything after it matches on two cases and nothing else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PushSource {
+    /// A `.wffw` bundle holding both.
+    Bundle(PathBuf),
+    /// A manifest `firmware sign --manifest-only` wrote and the image it signs.
+    Parts {
+        /// The manifest file.
+        manifest: PathBuf,
+        /// The raw image file.
+        image: PathBuf,
+    },
+}
+
+impl PushSource {
+    /// Fold `push`'s three optional paths into the form they name.
+    ///
+    /// `clap` guarantees exactly one form is present, so this is the one place
+    /// that sees a combination it could not have produced (a hand-built
+    /// command) and refuses it.
+    pub fn from_args(
+        bundle: Option<PathBuf>,
+        manifest: Option<PathBuf>,
+        image: Option<PathBuf>,
+    ) -> anyhow::Result<Self> {
+        match (bundle, manifest, image) {
+            (Some(bundle), None, None) => Ok(Self::Bundle(bundle)),
+            (None, Some(manifest), Some(image)) => Ok(Self::Parts { manifest, image }),
+            _ => bail!("name either a bundle, or both --manifest and --image"),
+        }
+    }
+}
+
 /// Read what a `push` names and check it: a bundle, or a manifest and image
 /// that belong together.
-///
-/// `clap` guarantees exactly one form is present; a combination it cannot
-/// have produced (a hand-built command) is refused here.
-pub fn load_push(
-    bundle: Option<&Path>,
-    manifest: Option<&Path>,
-    image: Option<&Path>,
-) -> anyhow::Result<PushJob> {
-    match (bundle, manifest, image) {
-        (Some(bundle), None, None) => {
+pub fn load_push(source: &PushSource) -> anyhow::Result<PushJob> {
+    match source {
+        PushSource::Bundle(bundle) => {
             let bytes = std::fs::read(bundle)
                 .with_context(|| format!("reading bundle {}", bundle.display()))?;
             PushJob::from_bundle(bytes).with_context(|| format!("bundle {}", bundle.display()))
         }
-        (None, Some(manifest), Some(image)) => load_job(manifest, image),
-        _ => bail!("name either a bundle, or both --manifest and --image"),
+        PushSource::Parts { manifest, image } => load_job(manifest, image),
     }
 }
 
@@ -301,15 +330,13 @@ pub struct PushReport {
 /// `stream` prints progress lines as a push proceeds; it is ignored for JSON,
 /// which has one document to emit and cannot emit it incrementally.
 /// [`FirmwareCommand::Sign`] is offline and is refused here, for the same
-/// reason `dispatch_query` refuses `cert`. `preloaded` is a push job the
-/// caller already loaded and checked before connecting; without one, a push
-/// loads its own.
+/// reason `dispatch_query` refuses `cert`. A push loads its own job; a caller
+/// that loaded and checked it before connecting uses [`run_push`] instead.
 pub async fn run(
     cmd: FirmwareCommand,
     client: &mut Client,
     output: OutputFormat,
     stream: bool,
-    preloaded: Option<PushJob>,
 ) -> anyhow::Result<String> {
     match cmd {
         FirmwareCommand::Sign(_) => {
@@ -323,15 +350,25 @@ pub async fn run(
             manifest,
             image,
         } => {
-            let job = match preloaded {
-                Some(job) => job,
-                None => load_push(bundle.as_deref(), manifest.as_deref(), image.as_deref())?,
-            };
-            let stream = stream && output == OutputFormat::Human;
-            let report = push(client, &job, stream).await?;
-            render_push(&report, output)
+            let job = load_push(&PushSource::from_args(bundle, manifest, image)?)?;
+            run_push(client, &job, output, stream).await
         }
     }
+}
+
+/// Push an already loaded and checked `job`, and render the result.
+///
+/// Split from [`run`] so the CLI can read and hash the image *before* it
+/// connects, and not again after.
+pub async fn run_push(
+    client: &mut Client,
+    job: &PushJob,
+    output: OutputFormat,
+    stream: bool,
+) -> anyhow::Result<String> {
+    let stream = stream && output == OutputFormat::Human;
+    let report = push(client, job, stream).await?;
+    render_push(&report, output)
 }
 
 /// Send `job` to the node: `Begin`, the chunks it does not yet hold, then
