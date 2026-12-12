@@ -97,7 +97,7 @@ pub enum BootEvidence {
 pub fn boot_evidence(kind: BoardKind) -> BootEvidence {
     match kind {
         BoardKind::Nrf52840Dk | BoardKind::Nrf52840Dongle => BootEvidence::ManagementPort,
-        BoardKind::Stm32wl55Nucleo => BootEvidence::ManagementPort,
+        BoardKind::Stm32wl55Nucleo => BootEvidence::ProbeOnly,
     }
 }
 
@@ -120,8 +120,10 @@ pub enum AfterWrite {
 /// What to do with a board whose `images` were written and whose reset and
 /// boot check passed, given what its firmware can show ([`boot_evidence`]).
 pub fn after_write(role: String, images: Vec<PathBuf>, evidence: BootEvidence) -> AfterWrite {
-    let _ = evidence;
-    AfterWrite::Attach { role, images }
+    match evidence {
+        BootEvidence::ManagementPort => AfterWrite::Attach { role, images },
+        BootEvidence::ProbeOnly => AfterWrite::Done(Outcome::FlashedNoPort { role, images }),
+    }
 }
 
 /// What the flash step does with one board.

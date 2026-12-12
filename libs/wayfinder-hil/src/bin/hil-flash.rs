@@ -8,7 +8,8 @@
 //!
 //! Reads the inventory as the tests do (`WAYFINDER_HIL_CONFIG`), writes each
 //! probed board's images from `<dir>`, and waits for the board to answer its
-//! management port. Prints the job summary's flash section as markdown on
+//! management port if its firmware serves one ([`flash::boot_evidence`]; the
+//! WL55's does not, so its reset and boot check are the only evidence). Prints the job summary's flash section as markdown on
 //! stdout and exits with `hil-report`'s codes: 0 clean, 1 a flashed board
 //! never answered (the firmware's fault), 2 a board could not be flashed or
 //! the plan could not be made (the rig's or the job's).
@@ -20,6 +21,7 @@ use wayfinder_hil::Inventory;
 use wayfinder_hil::Node;
 use wayfinder_hil::firmware::FIRMWARE_DIR_ENV;
 use wayfinder_hil::flash;
+use wayfinder_hil::flash::AfterWrite;
 use wayfinder_hil::flash::Outcome;
 use wayfinder_hil::flash::Step;
 use wayfinder_hil::flash::Summary;
@@ -46,7 +48,12 @@ async fn main() -> ExitCode {
     for step in steps {
         outcomes.push(match step {
             Step::Skip { role, reason, .. } => Outcome::Skipped { role, reason },
-            Step::Flash { role, images, .. } => {
+            Step::Flash {
+                role,
+                images,
+                evidence,
+                ..
+            } => {
                 // The plan names only inventoried boards, so this cannot miss;
                 // were it to, the board was not flashed, which is the rig's
                 // fault rather than the firmware's.
@@ -66,16 +73,19 @@ async fn main() -> ExitCode {
                         role,
                         error: format!("{e:#}"),
                     },
-                    Ok(()) => match reported_build(&board).await {
-                        Ok(build) => Outcome::Flashed {
-                            role,
-                            images,
-                            build,
-                        },
-                        Err(e) => Outcome::NoAnswer {
-                            role,
-                            images,
-                            error: format!("{e:#}"),
+                    Ok(()) => match flash::after_write(role, images, evidence) {
+                        AfterWrite::Done(outcome) => outcome,
+                        AfterWrite::Attach { role, images } => match reported_build(&board).await {
+                            Ok(build) => Outcome::Flashed {
+                                role,
+                                images,
+                                build,
+                            },
+                            Err(e) => Outcome::NoAnswer {
+                                role,
+                                images,
+                                error: format!("{e:#}"),
+                            },
                         },
                     },
                 }

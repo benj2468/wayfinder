@@ -195,6 +195,13 @@ impl Board {
     /// two are written back to back and the board is reset only once both
     /// are in place. Each image lands in its own flash region, so writing one
     /// does not disturb the other.
+    ///
+    /// **Caveat:** nothing here writes the DK's `BOOTLOADER_STATE` page
+    /// (`0x6000`, design 31 §3.1). Today nothing sets it, so the bootloader
+    /// boots the application just written. Once a test exercises a firmware
+    /// update (design 31, #318), that page can be left holding a pending
+    /// swap, and the reset here would swap a stale image over the new one:
+    /// the flash step must then erase that page before resetting.
     pub fn flash_all(&self, elves: &[PathBuf]) -> anyhow::Result<()> {
         let probe = self.probe_of_flashable(elves)?;
         for mut command in self.download_commands(&probe, elves)? {

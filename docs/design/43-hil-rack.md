@@ -396,9 +396,12 @@ The job's steps, in order:
 3. **Flash** each board from the built images: `hil-flash`
    (`libs/wayfinder-hil/src/flash.rs`), shipped in the archive, writes each
    probed board's node images from `WAYFINDER_HIL_FIRMWARE` (a DK's bootloader,
-   then its application) and waits for it to answer. A board that could not be
-   flashed is a rig fault (exit 2); one flashed that never answers is the
-   firmware's (exit 1). The dongle is skipped with a reason until the rig has a
+   then its application), resets it, and waits for it to answer its
+   management port. A board whose node image serves no management port (the
+   WL55 relay, until #75) cannot answer, so its reset and boot-remap check are
+   the only evidence it booted, and the summary says it cannot report a build.
+   A board that could not be flashed is a rig fault (exit 2); one flashed that
+   never answers is the firmware's (exit 1). The dongle is skipped with a reason until the rig has a
    DFU path to it. The job runs it once the `.#firmware-*` images exist to hand
    it (#309); until then the default filter leaves out
    `every_board_runs_the_build_in_this_tree`, which fails against any firmware
