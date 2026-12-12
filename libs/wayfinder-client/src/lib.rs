@@ -1873,7 +1873,17 @@ impl Client {
         &mut self,
         manifest: FirmwareManifest,
     ) -> anyhow::Result<u32> {
-        todo!("{manifest:?}")
+        match self
+            .request(RequestKind::BeginFirmwareUpdate(
+                BeginFirmwareUpdateRequest {
+                    manifest: Some(Box::new(manifest)),
+                },
+            ))
+            .await?
+        {
+            ResponseKind::BeginFirmwareUpdate(begun) => Ok(begun.staged_len),
+            other => Err(unexpected("BeginFirmwareUpdate", &other)),
+        }
     }
 
     /// Stage `data` at `offset` of the image the open session describes, and
@@ -1889,7 +1899,16 @@ impl Client {
         offset: u32,
         data: Vec<u8>,
     ) -> anyhow::Result<u32> {
-        todo!("{offset} {}", data.len())
+        match self
+            .request(RequestKind::WriteFirmwareChunk(WriteFirmwareChunkRequest {
+                offset,
+                data,
+            }))
+            .await?
+        {
+            ResponseKind::WriteFirmwareChunk(written) => Ok(written.staged_len),
+            other => Err(unexpected("WriteFirmwareChunk", &other)),
+        }
     }
 
     /// Ask the node to verify the fully staged image against the manifest's
@@ -1902,13 +1921,27 @@ impl Client {
     /// [`firmware_status`](Self::firmware_status) on a fresh connection is how
     /// to find out which.
     pub async fn finish_firmware_update(&mut self) -> anyhow::Result<()> {
-        todo!()
+        match self
+            .request(RequestKind::FinishFirmwareUpdate(
+                FinishFirmwareUpdateRequest {},
+            ))
+            .await?
+        {
+            ResponseKind::Empty(_) => Ok(()),
+            other => Err(unexpected("Empty", &other)),
+        }
     }
 
     /// Read the build the node runs, whether it is on probation, any update in
     /// progress, and how the last attempt ended.
     pub async fn firmware_status(&mut self) -> anyhow::Result<GetFirmwareStatusResponse> {
-        todo!()
+        match self
+            .request(RequestKind::GetFirmwareStatus(GetFirmwareStatusRequest {}))
+            .await?
+        {
+            ResponseKind::FirmwareStatus(status) => Ok(status),
+            other => Err(unexpected("FirmwareStatus", &other)),
+        }
     }
 }
 

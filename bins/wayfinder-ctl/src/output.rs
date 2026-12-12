@@ -195,8 +195,44 @@ fn build_line(build: Option<&BuildInfo>) -> String {
 /// which a reset changes what the board runs: until the image confirms
 /// itself, the next reset of any kind boots the previous one.
 pub fn firmware_status(v: &GetFirmwareStatusResponse, fmt: OutputFormat) -> anyhow::Result<String> {
-    let _ = (v, fmt);
-    todo!("render firmware status")
+    render(v, fmt, |v| {
+        let state = match FirmwareImageState::try_from(v.image_state) {
+            Ok(FirmwareImageState::Confirmed) => "confirmed",
+            Ok(FirmwareImageState::Probation) => {
+                "ON PROBATION (a reset before it confirms itself reverts to the previous image)"
+            }
+            Ok(FirmwareImageState::Unspecified) | Err(_) => "not reported",
+        };
+        let staged = match &v.staged {
+            None => "none".to_string(),
+            Some(manifest) => format!(
+                "{}, {}/{} bytes{}",
+                staged_build(manifest),
+                v.staged_len,
+                manifest.image_len,
+                if v.armed {
+                    " (verified and armed: the next reset boots it)"
+                } else {
+                    ""
+                }
+            ),
+        };
+        let last = match FirmwareAttemptOutcome::try_from(v.last_attempt) {
+            Ok(FirmwareAttemptOutcome::Activated) => "activated".to_string(),
+            Ok(FirmwareAttemptOutcome::Reverted) => {
+                "REVERTED (the new image reset before confirming itself)".to_string()
+            }
+            Ok(FirmwareAttemptOutcome::Rejected) if v.last_rejection.is_empty() => {
+                "rejected".to_string()
+            }
+            Ok(FirmwareAttemptOutcome::Rejected) => format!("rejected: {}", v.last_rejection),
+            Ok(FirmwareAttemptOutcome::Unspecified) | Err(_) => "none".to_string(),
+        };
+        format!(
+            "running: {}\nimage state: {state}\nstaged: {staged}\nlast attempt: {last}",
+            build_line(v.running.as_ref())
+        )
+    })
 }
 
 /// One line naming the build a staged manifest describes, and the board and

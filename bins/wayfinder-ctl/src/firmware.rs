@@ -142,16 +142,40 @@ pub fn sign_manifest(
     build_commit: &str,
     build_dirty: bool,
 ) -> anyhow::Result<FirmwareManifest> {
-    let _ = (
-        signing_seed,
-        image,
-        board,
+    if image.is_empty() {
+        bail!("the image is empty; there is nothing to sign");
+    }
+    let image_len = u32::try_from(image.len())
+        .with_context(|| format!("the image is {} bytes, past a u32 length", image.len()))?;
+    let version = build_version.try_into().map_err(|_| {
+        anyhow::anyhow!(
+            "--build-version is {} bytes; the signed format holds at most {}",
+            build_version.len(),
+            wayfinder_fwupdate::manifest::MAX_VERSION_LEN
+        )
+    })?;
+    let commit = build_commit.try_into().map_err(|_| {
+        anyhow::anyhow!(
+            "--build-commit is {} bytes; the signed format holds at most {}",
+            build_commit.len(),
+            wayfinder_fwupdate::manifest::MAX_COMMIT_LEN
+        )
+    })?;
+    let mut manifest = FirmwareManifest {
+        format: MANIFEST_FORMAT,
+        board: BoardId::new(board),
+        image_len,
+        image_sha512: Sha512::digest(image).into(),
+        build: BuildId {
+            version,
+            commit,
+            dirty: build_dirty,
+        },
         security_version,
-        build_version,
-        build_commit,
-        build_dirty,
-    );
-    todo!("sign a manifest")
+        signature: [0; 64],
+    };
+    manifest.sign(&Keypair::from_seed(signing_seed));
+    Ok(manifest)
 }
 
 /// Run `firmware sign`: read the key and image, sign, write the manifest, and
@@ -211,8 +235,22 @@ pub fn read_manifest(path: &Path) -> anyhow::Result<(wire::FirmwareManifest, Fir
 /// mistake, and catching it here costs one hash instead of a whole transfer
 /// and a rejection.
 pub fn check_image(manifest: &FirmwareManifest, image: &[u8]) -> anyhow::Result<()> {
-    let _ = (manifest, image);
-    todo!("check the image")
+    if u64::try_from(image.len()).ok() != Some(u64::from(manifest.image_len)) {
+        bail!(
+            "the image is {} bytes but the manifest was signed over {}; is this the image \
+             it was signed for?",
+            image.len(),
+            manifest.image_len
+        );
+    }
+    let digest: [u8; 64] = Sha512::digest(image).into();
+    if digest != manifest.image_sha512 {
+        bail!(
+            "the image's SHA-512 does not match the manifest's; is this the image it was \
+             signed for?"
+        );
+    }
+    Ok(())
 }
 
 /// A push, loaded and checked, ready to send.
@@ -293,8 +331,62 @@ pub async fn run(
 /// command again: `Begin` with this manifest answers with the node's staged
 /// length, and that is where the next run starts.
 pub async fn push(client: &mut Client, job: &PushJob, stream: bool) -> anyhow::Result<PushReport> {
-    let _ = (client, job, stream);
-    todo!("push the image")
+    let image_len = job.manifest.image_len;
+    let resumed_from = client
+        .begin_firmware_update(job.wire.clone())
+        .await
+        .context("the node did not accept the manifest")?;
+    if resumed_from > image_len {
+        bail!(
+            "the node reports {resumed_from} bytes staged for an image of {image_len}; \
+             it is not staging this image"
+        );
+    }
+    if stream && resumed_from > 0 {
+        println!("resuming at {resumed_from} of {image_len} bytes");
+    }
+
+    let mut staged = resumed_from;
+    let mut next_report = next_progress_mark(staged, image_len);
+    while staged < image_len {
+        // `staged` never exceeds `image.len()`: it starts at most `image_len`
+        // (checked above) and advances only by a chunk the image held.
+        let start = staged as usize;
+        let end = (start + CHUNK_LEN).min(job.image.len());
+        let chunk = job.image[start..end].to_vec();
+        let chunk_len = chunk.len() as u32;
+        let now = client
+            .write_firmware_chunk(staged, chunk)
+            .await
+            .map_err(|e| chunk_failure(e, staged, image_len))?;
+        if now != staged + chunk_len {
+            bail!(
+                "the node reports {now} bytes staged after a chunk ending at {}; run the \
+                 same command again to resynchronise",
+                staged + chunk_len
+            );
+        }
+        staged = now;
+        if stream && staged >= next_report {
+            println!(
+                "staged {staged} of {image_len} bytes ({}%)",
+                u64::from(staged) * 100 / u64::from(image_len)
+            );
+            next_report = next_progress_mark(staged, image_len);
+        }
+    }
+
+    client
+        .finish_firmware_update()
+        .await
+        .map_err(finish_failure)?;
+    Ok(PushReport {
+        image_len,
+        resumed_from,
+        sent: image_len - resumed_from,
+        version: job.manifest.build.version.as_str().to_string(),
+        armed: true,
+    })
 }
 
 /// The staged length at which the next progress line is due.
