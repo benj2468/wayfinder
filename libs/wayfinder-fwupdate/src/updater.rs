@@ -56,6 +56,10 @@ pub enum Rejection {
     /// An image is armed and the node is about to reset into it. Nothing may
     /// be staged over it.
     Armed,
+    /// The running image is on probation and has not confirmed itself. The
+    /// staging slot holds the previous image until it does: that is what the
+    /// bootloader reverts to, so nothing may be staged over it.
+    OnProbation,
     /// A chunk did not start where the staged bytes end.
     OutOfOrder {
         /// Where the next chunk must start.

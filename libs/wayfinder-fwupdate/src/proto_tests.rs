@@ -3,6 +3,7 @@ use wayfinder_protos::wayfinder::v1alpha::wayfinder_request::Request as RequestK
 use wayfinder_protos::wayfinder::v1alpha::wayfinder_response::Response as ResponseKind;
 
 use crate::FirmwareManifest;
+use crate::RunningState;
 use crate::Updater;
 use crate::manifest::MAX_COMMIT_LEN;
 use crate::manifest::MAX_VERSION_LEN;
@@ -273,10 +274,11 @@ fn status_reports_the_running_build_and_the_session() {
     let img = image(300);
     let m = manifest_for(&img);
     let mut fw = managed();
+    fw.updater_mut().slot_mut().state = RunningState::Probation;
     let s = status(&mut fw);
     assert_eq!(s.running, Some(running_build()));
-    // The in-memory slot boots on probation, as a freshly swapped image does,
-    // and reports confirmed once the board's probation logic confirms it.
+    // A freshly swapped image is on probation, and reports confirmed once the
+    // board's probation logic confirms it.
     assert_eq!(s.image_state, wire::FirmwareImageState::Probation as i32);
     fw.updater_mut().confirm().unwrap();
     assert_eq!(
