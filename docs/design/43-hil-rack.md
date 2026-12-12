@@ -369,7 +369,8 @@ The `build` job builds `.#wayfinder-hil-archive`, `.#firmware-*` and the
 `hil-rig` toplevel at the requested ref and pushes them to R2, with the same
 secrets `ci.yml`'s Nix jobs use. The `hil` job's steps, in order:
 
-1. **Rig health.** `every_inventoried_board_answers` on its own. A failure here
+1. **Rig health.** `every_inventoried_board_answers` on its own: every `[[board]]`
+   and every `[[host]]` answers `GetNodeInfo`. A failure here
    ends the job as **rig unhealthy** — a distinct job-summary heading and exit
    path — and no test runs (goal 4). A rig fault is never reported as a test
    failure.

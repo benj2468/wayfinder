@@ -195,6 +195,7 @@ impl Rig {
             .boards()
             .iter()
             .map(|b| b.role.clone())
+            .chain(self.inventory.hosts().iter().map(|h| h.role.clone()))
             .collect()
     }
 
