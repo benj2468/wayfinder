@@ -25,6 +25,19 @@ embedded-storage.workspace = true
 wayfinder-protos = { workspace = true, optional = true }
 # `ManagedUpdater`'s `warn!` on a refused update (design 31 §6).
 tracing = { version = "0.1.44", default-features = false, optional = true }
+# The ESP32's `otadata` handshake (`esp_ota`, feature `esp-ota`). Optional and
+# chip-less here: the board binary names the same crate with its chip feature
+# (`esp32`), which cargo unifies into this one. Only a crate that picks a chip
+# can enable `esp-ota`; the root workspace never does.
+esp-bootloader-esp-idf = { version = "0.5.0", default-features = false, optional = true }
+
+[dev-dependencies]
+# `esp_ota`'s tests run against the library's real `Ota`, whose `std` feature
+# swaps the ROM CRC and MD5 for host ones and needs no chip. The sequence-number
+# arithmetic design 31 §9 warns about is the library's, so the tests pin that
+# rather than a copy of it. `validation` (the partition table's MD5 check) is
+# off, so the tests' table needs no MD5 entry.
+esp-bootloader-esp-idf = { version = "0.5.0", default-features = false, features = ["std"] }
 
 [features]
 # Conversion between `FirmwareManifest` and its wire message
@@ -33,3 +46,7 @@ tracing = { version = "0.1.44", default-features = false, optional = true }
 # needs `alloc`: decoding a manifest allocates nothing, but `ManagedUpdater`
 # does (error messages, the status reply), on every board that enables it.
 proto = ["dep:wayfinder-protos", "dep:tracing"]
+# `esp_ota::EspOtaHandshake`, the ESP32's bootloader handshake over its
+# `otadata` partition (design 31 §9). Needs a chip feature on
+# `esp-bootloader-esp-idf` from the crate that enables it.
+esp-ota = ["dep:esp-bootloader-esp-idf"]

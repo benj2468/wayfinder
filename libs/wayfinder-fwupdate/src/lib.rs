@@ -26,6 +26,8 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+#[cfg(any(test, feature = "esp-ota"))]
+pub mod esp_ota;
 pub mod flash;
 pub mod manifest;
 #[cfg(feature = "proto")]
@@ -48,6 +50,8 @@ pub use updater::RunningImage;
 pub use updater::UpdateError;
 pub use updater::Updater;
 
+#[cfg(test)]
+mod esp_ota_tests;
 #[cfg(test)]
 mod flash_tests;
 #[cfg(all(test, feature = "proto"))]
