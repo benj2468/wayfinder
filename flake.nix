@@ -30,13 +30,6 @@
       url = "github:nix-community/disko";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-
-    # The GitHub Actions runner for the HIL rig, and nothing else. GitHub stops
-    # serving jobs to a runner release a few weeks after its successor ships,
-    # and nixpkgs disables the runner's self-update, so the runner has to move
-    # on GitHub's schedule rather than the workspace's: `nix flake update
-    # nixpkgs-github-runner` bumps it without touching anything else.
-    nixpkgs-github-runner.url = "github:nixos/nixpkgs/nixos-unstable";
   };
 
   outputs =
@@ -318,6 +311,7 @@
                 ./nix/machines/hil-rig/common.nix
                 ./nix/machines/hil-rig/system.nix
                 ./nix/machines/hil-rig/dut-network.nix
+                ./nix/machines/hil-rig/hil-run.nix
               ];
             };
           };
@@ -709,6 +703,25 @@
             # The HIL rig's tests, prebuilt for the rig to substitute (design
             # 43 §4.4). Linux only: its binaries name a glibc loader.
             inherit (nixpkgs) wayfinder-hil-archive;
+          };
+
+          # Run the HIL tests on the rig from an operator's machine (design 43
+          # §4.7): `nix run .#hil`. The system's own `nix` and `ssh` are used,
+          # so the user's SSH config and keys apply.
+          apps.hil = {
+            type = "app";
+            program = pkgs.lib.getExe (
+              pkgs.writeShellApplication {
+                name = "hil";
+                runtimeInputs = with pkgs; [
+                  coreutils
+                  gnused
+                  gnutar
+                ];
+                text = builtins.readFile ./scripts/hil-run.sh;
+              }
+            );
+            meta.description = "Run the HIL tests on the rig";
           };
 
           # What a static binary must be, asserted on the built artifact. Linux

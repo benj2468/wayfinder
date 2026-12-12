@@ -10,11 +10,8 @@
 #
 #   ./scripts/hil-rig-secrets.sh [--inventory <hil.toml>]
 #
-# Prompts for, each skippable with an empty answer (the rig's copy is kept):
+# Prompts for, skippable with an empty answer (the rig's copy is kept):
 #
-#   github-runner.token  A fine-grained PAT on this repository with
-#                        "Administration: read and write". Checked against the
-#                        GitHub API before it is written.
 #   r2-read.env          A read-only R2 API token's access key id and secret.
 #                        Checked by having the rig's Nix open the cache with it.
 #
@@ -24,8 +21,7 @@
 #                        variables, when `gh` can read them.
 #   hil.toml             The file given to --inventory, if any.
 #
-# Then restarts nix-daemon and the runner, and reports whether the runner came
-# up and registered.
+# Then restarts nix-daemon and checks the rig can read the cache.
 #
 # Environment:
 #   HIL_RIG_HOST   SSH destination of the rig (default root@wayfinder-hil)
@@ -79,31 +75,6 @@ info "checking SSH to $HOST"
 ssh -o BatchMode=yes -o ConnectTimeout=10 "$HOST" "test -d $STATE_DIR" ||
     die "cannot reach $HOST, or $STATE_DIR is missing — is it running the hil-rig configuration?"
 
-# --- GitHub runner PAT --------------------------------------------------------
-
-echo
-echo "GitHub runner token — a fine-grained PAT, repository $REPO only,"
-echo "permission \"Administration: read and write\". Empty to skip."
-pat="$(secret "PAT")"
-if [[ -n "$pat" ]]; then
-    # Listing the repository's runners needs exactly the permission registering
-    # one does, so a 200 here is the check that matters. The header goes in on
-    # stdin (`-H @-`) to keep the token out of curl's argv.
-    status="$(printf 'Authorization: Bearer %s\n' "$pat" |
-        curl -sS -o /dev/null -w '%{http_code}' -H @- \
-            -H 'Accept: application/vnd.github+json' \
-            "https://api.github.com/repos/$REPO/actions/runners")"
-    case "$status" in
-    200) info "PAT can administer $REPO's runners" ;;
-    401) die "GitHub rejected the PAT (401) — mistyped, or expired" ;;
-    403 | 404) die "the PAT cannot see $REPO's runners ($status) — it needs \"Administration: read and write\" on this repository" ;;
-    *) die "unexpected answer from GitHub checking the PAT: HTTP $status" ;;
-    esac
-    printf '%s\n' "$pat" | put github-runner.token 0400
-    unset pat
-    info "wrote github-runner.token"
-fi
-
 # --- R2 read token ------------------------------------------------------------
 
 echo
@@ -137,13 +108,13 @@ fi
 # --- Restart and verify -------------------------------------------------------
 
 echo
-info "restarting nix-daemon and the runner"
-ssh -o BatchMode=yes "$HOST" 'systemctl restart nix-daemon github-runner-hil' ||
-    warn "the runner did not start cleanly — see: ssh $HOST journalctl -u github-runner-hil -n 50"
+info "restarting nix-daemon"
+ssh -o BatchMode=yes "$HOST" 'systemctl restart nix-daemon' ||
+    warn "nix-daemon did not restart cleanly — see: ssh $HOST journalctl -u nix-daemon -n 50"
 
 # Open the cache the way the daemon will: with the provisioned credentials, at
 # the provisioned URL. A wrong key fails here rather than as a confusing
-# substitution miss on the first nightly run.
+# substitution miss on the first job.
 info "checking the rig can read the R2 cache"
 ssh -o BatchMode=yes "$HOST" bash -s -- "$STATE_DIR" <<'EOF' ||
 set -eu
@@ -154,14 +125,3 @@ url=$(sed -n 's/^extra-substituters *= *//p' "$dir/nix-cache.conf")
 nix store info --store "$url" >/dev/null
 EOF
     warn "the rig cannot open the R2 cache — check r2-read.env and nix-cache.conf"
-
-if ssh -o BatchMode=yes "$HOST" 'systemctl is-active --quiet github-runner-hil'; then
-    info "runner service is active"
-else
-    warn "runner service is not active — see: ssh $HOST journalctl -u github-runner-hil -n 50"
-fi
-
-if command -v gh >/dev/null; then
-    gh api "repos/$REPO/actions/runners" --jq '.runners[] | "\(.name)\t\(.status)\t\([.labels[].name] | join(","))"' 2>/dev/null |
-        sed 's/^/    /' || true
-fi

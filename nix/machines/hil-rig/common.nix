@@ -1,20 +1,17 @@
-# The HIL rig: a Raspberry Pi running `libs/wayfinder-hil` as a self-hosted
-# GitHub runner (design 43). Secrets and per-bench files live in `stateDir`,
+# The HIL rig: a Raspberry Pi running `libs/wayfinder-hil` (design 43). Jobs
+# arrive over SSH from an operator's machine (`nix run .#hil`, `hil-run.nix`),
+# never from a CI service. Secrets and per-bench files live in `stateDir`,
 # written by `scripts/hil-rig-secrets.sh`.
 {
   config,
   pkgs,
-  inputs,
   ...
 }:
 let
   stateDir = "/var/lib/hil-rig";
 
   # Root's only way in; dropping a key here can lock you out of the rig.
-  operatorKeys = [
-    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJnzxkEIglEd359gj7fUp48N3VnX7bVjBkVzrAuHdvOL"
-    "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDIpz1QY/LidJUEHlU0exA55GnjFhxRgLFHHxkXhJ4NDjyHg/1u5E3+rr/dm/tpzObMDl7mlKotQCkXPW9vBpBPTPycRdshKuZQ4gzuLBWIGrVGNaZ+stdRehUb3wsJq1rbzG63rL3/GWBrtyVN39K157QAmwz66//RHqzE8DNbGrpUxX8LknMSbU/SAP4TvipzHoEHCl12qXRp4U5R/nLBPDNAgcLqYuB7zcbQt00LG3sKX8PCyV8UqKL+kPmVqlQJ4wjbf017Ua8aJYE4yfenjA/YpeCCLkRt0vmlHgMc/kojiIIqC0rYWvUcDlGCdWPMEXhU72vDHkNVWo5fzqEeWLvhiZGNeqZYepUBnPBlFas2GKUE7WSZ39jXZLSWsCg6qFMAWtqusa5TlRPk1dQcY4H8ALUJMPoK+36f16IRdqwpM2rKzZp5FaUkim+nzcpYu3wBLgi4kQr4Nz7PFIUglhdWD0kjFqjJCoon2bdqgCSBGqLZHWbaJ5zkZEeEk6k="
-  ];
+  operatorKeys = import ./operator-keys.nix;
 in
 {
   networking.hostName = "wayfinder-hil";
@@ -55,72 +52,6 @@ in
       GROUP="hil", MODE="0660", \
       RUN+="${pkgs.runtimeShell} -c '${pkgs.coreutils}/bin/chgrp hil $sys$devpath/*/*-port*/disable; ${pkgs.coreutils}/bin/chmod g+w $sys$devpath/*/*-port*/disable'"
   '';
-
-  services.github-runners.hil = {
-    enable = true;
-    url = "https://github.com/benj2468/wayfinder";
-    name = config.networking.hostName;
-    tokenFile = "${stateDir}/github-runner.token";
-    extraLabels = [ "hardware" ];
-    ephemeral = true;
-    replace = true;
-
-    # Pinned separately: a runner GitHub has deprecated registers but never
-    # gets a job. See `nixpkgs-github-runner` in `flake.nix`.
-    package =
-      inputs.nixpkgs-github-runner.legacyPackages.${pkgs.stdenv.hostPlatform.system}.github-runner;
-
-    user = "hil";
-    group = "hil";
-
-    extraPackages = with pkgs; [
-      config.nix.package
-      cargo-nextest
-      probe-rs-tools
-      uhubctl
-    ];
-
-    extraEnvironment.WAYFINDER_HIL_CONFIG = "${stateDir}/hil.toml";
-
-    serviceOverrides = {
-      PrivateDevices = false;
-      DeviceAllow = [
-        "char-usb_device rw"
-        "char-ttyACM rw"
-        "char-ttyUSB rw"
-      ];
-      # `uhubctl` writes the hub's port `disable` files under /sys.
-      ProtectKernelTunables = false;
-      # Otherwise the udev group ownership above maps to `nobody`.
-      PrivateUsers = false;
-    };
-  };
-
-  # The Pi 3 has no RTC: it boots on the mtime of timesyncd's clock file, which
-  # nothing touches under chrony, so every boot starts at the same stale time.
-  # GitHub refuses the session the runner signs on that clock ("the runner
-  # registration has been deleted"), leaving the unit failed. Hold the runner
-  # until chrony (`dut-network.nix`) has synced. This is chrony's own
-  # `chrony-wait.service`, which nixpkgs does not ship; `systemd-time-wait-sync`
-  # only ever hears from timesyncd, so with chrony it waits forever.
-  systemd.services.chrony-wait = {
-    description = "Wait for chrony to synchronize the system clock";
-    requires = [ "chronyd.service" ];
-    after = [ "chronyd.service" ];
-    before = [ "time-sync.target" ];
-    wantedBy = [ "time-sync.target" ];
-    serviceConfig = {
-      Type = "oneshot";
-      RemainAfterExit = true;
-      ExecStart = "${config.services.chrony.package}/bin/chronyc waitsync 0 0.1 0.0 1";
-      TimeoutStartSec = 180;
-      StandardOutput = "null";
-    };
-  };
-  systemd.services.github-runner-hil = {
-    wants = [ "time-sync.target" ];
-    after = [ "time-sync.target" ];
-  };
 
   nix.settings = {
     experimental-features = [
