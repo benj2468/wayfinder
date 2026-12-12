@@ -1,0 +1,542 @@
+//! Flashing every inventoried board with the run's own firmware before the
+//! tests (design 43 §4.7 step 3).
+//!
+//! `smoke::every_board_runs_the_build_in_this_tree` holds a board's firmware to
+//! the same commit as the test archive, so a run against firmware someone
+//! flashed by hand fails it on every commit but that one (#309). This step
+//! closes the gap: the job hands `hil-flash` a directory of images built off
+//! the rig for the run's commit, and every board gets its image before any
+//! test runs.
+//!
+//! The images come from the same [`FIRMWARE_DIR_ENV`] directory, in the same
+//! layout, that [`firmware::build_example`] reads, so the rule there holds
+//! here too: **the rig never builds** (design 43 goal 3). A board's node image
+//! is `<board crate>/<binary>` beside its `<binary>.env` build record, which
+//! is empty because a node image takes no build inputs. An image the directory
+//! lacks is an error, never a fall-back to `cargo` and never a quiet skip that
+//! leaves a board on stale firmware.
+//!
+//! The step is split in two so everything but the probe is host-testable:
+//! [`plan`] decides what goes on which board from the inventory and the
+//! directory alone, and [`Summary`] turns what happened into the job summary
+//! and an exit status. `hil-flash` runs the plan in between.
+//!
+//! [`firmware::build_example`]: crate::firmware::build_example
+
+use std::ffi::OsStr;
+use std::path::PathBuf;
+
+use crate::firmware::FIRMWARE_DIR_ENV;
+use crate::inventory::BoardKind;
+use crate::inventory::Inventory;
+
+/// One image a board kind's node firmware is made of: a binary of a board
+/// crate, named the way the firmware directory names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NodeImage {
+    /// The board crate's directory, relative to the repository root
+    /// (`bins/wayfinder-nrf52840`). Its last component is the firmware
+    /// directory's subdirectory.
+    pub crate_dir: &'static str,
+    /// The binary's name, which is also the image's file name.
+    pub binary: &'static str,
+}
+
+/// The images that make up `kind`'s node firmware, **in the order they are
+/// written**.
+///
+/// An nRF52840 DK runs its application behind the `embassy-boot` bootloader
+/// (design 31 §3.1), so it takes two images, bootloader first, as `just
+/// flash-nrf52840` writes them. Flashing the application alone onto a blank DK
+/// leaves nothing at `0` to boot it.
+pub fn node_images(kind: BoardKind) -> &'static [NodeImage] {
+    let _ = kind;
+    todo!()
+}
+
+/// What the flash step does with one board.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// Write `images`, in order, then reset the board once.
+    Flash {
+        /// The board's role in the inventory.
+        role: String,
+        /// The board's kind.
+        kind: BoardKind,
+        /// Each image's path with every symlink resolved, so that a firmware
+        /// directory built as a farm of links names the store path of what was
+        /// flashed (design 43 §4.7 step 6).
+        images: Vec<PathBuf>,
+    },
+    /// Leave the board as it is, for `reason`. The summary prints the reason,
+    /// and the build-identity test still judges the board's firmware: a skip
+    /// here never turns into a pass there.
+    Skip {
+        /// The board's role in the inventory.
+        role: String,
+        /// The board's kind.
+        kind: BoardKind,
+        /// Why the rig cannot flash it, for the summary.
+        reason: String,
+    },
+}
+
+/// Decide what to flash onto each inventoried board, from the firmware
+/// directory `dir` (the value of [`FIRMWARE_DIR_ENV`]).
+///
+/// Errors when `dir` is unset or empty, or when a board the rig can flash has
+/// no image (or no build record) there: the job asked for a flash and cannot
+/// have one, which is a fault in how the job was assembled. A board the rig
+/// has no way to flash is a [`Step::Skip`] with the reason, whatever the
+/// directory holds.
+pub fn plan(inventory: &Inventory, dir: Option<&OsStr>) -> anyhow::Result<Vec<Step>> {
+    let _ = (inventory, dir);
+    todo!()
+}
+
+/// What happened to one board in the flash step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// Flashed, and the board then answered its management port reporting
+    /// `build`.
+    Flashed {
+        /// The board's role.
+        role: String,
+        /// The images written, as [`Step::Flash`] named them.
+        images: Vec<PathBuf>,
+        /// The version the board reported after booting them, or a note that
+        /// it reported none.
+        build: String,
+    },
+    /// Not flashed, for `reason` ([`Step::Skip`]).
+    Skipped {
+        /// The board's role.
+        role: String,
+        /// Why.
+        reason: String,
+    },
+    /// Writing an image or resetting the board failed. Nothing about the
+    /// firmware was learned: this is the rig's fault (design 43 goal 4).
+    FlashFailed {
+        /// The board's role.
+        role: String,
+        /// The probe's error.
+        error: String,
+    },
+    /// The images were written, and the board then never answered its
+    /// management port. The flash itself worked, so this is the firmware's
+    /// fault until shown otherwise: it is a test failure, not a rig fault.
+    NoAnswer {
+        /// The board's role.
+        role: String,
+        /// The images written.
+        images: Vec<PathBuf>,
+        /// The attach error.
+        error: String,
+    },
+}
+
+/// The flash step's verdict, which is also `hil-flash`'s exit status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// Every board was flashed and answered, or was skipped with a reason.
+    Clean,
+    /// A flashed board never answered: the run's firmware does not boot.
+    FirmwareFailed,
+    /// A board could not be flashed at all, or the plan could not be made.
+    RigFault,
+}
+
+impl Verdict {
+    /// The process exit status: the same numbers `hil-report` uses, so the
+    /// job's status means one thing whichever step set it (design 43 §4.7).
+    pub fn exit_code(self) -> u8 {
+        todo!()
+    }
+}
+
+/// The flash step's outcomes, rendered for the job summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Summary {
+    /// One per inventoried board, in inventory order.
+    pub outcomes: Vec<Outcome>,
+}
+
+impl Summary {
+    /// The worst outcome's verdict: a rig fault outranks a firmware failure,
+    /// since a board that could not be flashed says nothing about the code.
+    pub fn verdict(&self) -> Verdict {
+        todo!()
+    }
+
+    /// The summary as markdown: every board, what was written to it (by
+    /// store path) and what it then reported, and every skip with its reason.
+    pub fn to_markdown(&self) -> String {
+        todo!()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    const DK: &str = r#"
+[[board]]
+role  = "alpha"
+kind  = "nrf52840-dk"
+probe = "P1"
+usb   = "U1"
+"#;
+    const DONGLE: &str = r#"
+[[board]]
+role = "dongle"
+kind = "nrf52840-dongle"
+usb  = "U2"
+"#;
+    const WL55: &str = r#"
+[[board]]
+role  = "lora"
+kind  = "stm32wl55-nucleo"
+probe = "S3"
+usb   = "S3"
+"#;
+
+    fn inventory(text: &str) -> Inventory {
+        Inventory::parse(text, Path::new("hil.toml")).unwrap()
+    }
+
+    /// Write `image` (and, if `record`, its empty build record) into `dir`.
+    fn put(dir: &Path, image: &NodeImage, record: bool) -> PathBuf {
+        let board = dir.join(Path::new(image.crate_dir).file_name().unwrap());
+        std::fs::create_dir_all(&board).unwrap();
+        let elf = board.join(image.binary);
+        std::fs::write(&elf, b"\x7fELF").unwrap();
+        if record {
+            std::fs::write(board.join(format!("{}.env", image.binary)), "").unwrap();
+        }
+        elf
+    }
+
+    /// Every image every kind needs, with its record.
+    fn full_dir() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for kind in [
+            BoardKind::Nrf52840Dk,
+            BoardKind::Nrf52840Dongle,
+            BoardKind::Stm32wl55Nucleo,
+        ] {
+            for image in node_images(kind) {
+                put(dir.path(), image, true);
+            }
+        }
+        dir
+    }
+
+    fn canonical(dir: &Path, image: &NodeImage) -> PathBuf {
+        let board = Path::new(image.crate_dir).file_name().unwrap();
+        std::fs::canonicalize(dir.join(board).join(image.binary)).unwrap()
+    }
+
+    /// The DK boots through its bootloader, so it takes the bootloader first
+    /// and its application second; the others take their one node binary.
+    /// Each image names a real board crate, so a renamed crate fails here
+    /// rather than on the rig.
+    #[test]
+    fn each_kind_names_its_node_images_bootloader_first() {
+        assert_eq!(
+            node_images(BoardKind::Nrf52840Dk),
+            [
+                NodeImage {
+                    crate_dir: "bins/wayfinder-nrf52840-boot",
+                    binary: "wayfinder-nrf52840-boot",
+                },
+                NodeImage {
+                    crate_dir: "bins/wayfinder-nrf52840",
+                    binary: "wayfinder-nrf52840",
+                },
+            ]
+        );
+        assert_eq!(
+            node_images(BoardKind::Nrf52840Dongle),
+            [NodeImage {
+                crate_dir: "bins/wayfinder-nrf52840-dongle",
+                binary: "wayfinder-nrf52840-dongle",
+            }]
+        );
+        assert_eq!(
+            node_images(BoardKind::Stm32wl55Nucleo),
+            [NodeImage {
+                crate_dir: "bins/wayfinder-wl55jc",
+                binary: "wayfinder-wl55jc",
+            }]
+        );
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for kind in [
+            BoardKind::Nrf52840Dk,
+            BoardKind::Nrf52840Dongle,
+            BoardKind::Stm32wl55Nucleo,
+        ] {
+            for image in node_images(kind) {
+                let manifest =
+                    std::fs::read_to_string(root.join(image.crate_dir).join("Cargo.toml")).unwrap();
+                assert!(
+                    manifest.contains(&format!("name = \"{}\"", image.binary)),
+                    "{} has no binary {}",
+                    image.crate_dir,
+                    image.binary
+                );
+            }
+        }
+    }
+
+    /// Probed boards get their images, by resolved path, in write order.
+    #[test]
+    fn probed_boards_are_flashed_with_their_images_in_order() {
+        let dir = full_dir();
+        let steps = plan(
+            &inventory(&format!("{DK}{WL55}")),
+            Some(dir.path().as_os_str()),
+        )
+        .unwrap();
+        let dk = node_images(BoardKind::Nrf52840Dk);
+        let wl = node_images(BoardKind::Stm32wl55Nucleo);
+        assert_eq!(
+            steps,
+            [
+                Step::Flash {
+                    role: "alpha".into(),
+                    kind: BoardKind::Nrf52840Dk,
+                    images: vec![canonical(dir.path(), &dk[0]), canonical(dir.path(), &dk[1])],
+                },
+                Step::Flash {
+                    role: "lora".into(),
+                    kind: BoardKind::Stm32wl55Nucleo,
+                    images: vec![canonical(dir.path(), &wl[0])],
+                },
+            ]
+        );
+    }
+
+    /// A directory of links (how a Nix farm of per-board derivations looks)
+    /// reports the store path each link points at, which is what step 6
+    /// asks the summary to list.
+    #[test]
+    fn an_image_behind_a_symlink_is_reported_by_its_target() {
+        let store = tempfile::tempdir().unwrap();
+        let image = node_images(BoardKind::Stm32wl55Nucleo)[0];
+        let real = put(store.path(), &image, true);
+
+        let farm = tempfile::tempdir().unwrap();
+        let board = farm.path().join("wayfinder-wl55jc");
+        std::fs::create_dir(&board).unwrap();
+        std::os::unix::fs::symlink(&real, board.join(image.binary)).unwrap();
+        std::fs::write(board.join(format!("{}.env", image.binary)), "").unwrap();
+
+        let steps = plan(&inventory(WL55), Some(farm.path().as_os_str())).unwrap();
+        let [Step::Flash { images, .. }] = steps.as_slice() else {
+            panic!("{steps:?}");
+        };
+        assert_eq!(images, &[std::fs::canonicalize(&real).unwrap()]);
+    }
+
+    /// The dongle has no probe, and the rig has no DFU path to it yet, so it
+    /// is skipped with a reason that says so, even when its image is there.
+    /// The skip is visible; the build-identity test still judges the board.
+    #[test]
+    fn a_board_without_a_probe_is_skipped_with_a_reason() {
+        let dir = full_dir();
+        let steps = plan(&inventory(DONGLE), Some(dir.path().as_os_str())).unwrap();
+        let [
+            Step::Skip {
+                role,
+                kind: BoardKind::Nrf52840Dongle,
+                reason,
+            },
+        ] = steps.as_slice()
+        else {
+            panic!("{steps:?}");
+        };
+        assert_eq!(role, "dongle");
+        assert!(reason.contains("probe"), "{reason}");
+        assert!(reason.contains("DFU"), "{reason}");
+        assert!(reason.contains("#309"), "{reason}");
+    }
+
+    /// A board the rig can flash, with no image for it, fails the plan with
+    /// the path it looked for. Skipping would leave the board on stale
+    /// firmware, and building is what the directory exists to prevent.
+    #[test]
+    fn a_missing_image_for_a_probed_board_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        // The bootloader is there; the application is not.
+        put(dir.path(), &node_images(BoardKind::Nrf52840Dk)[0], true);
+        let err = plan(&inventory(DK), Some(dir.path().as_os_str()))
+            .unwrap_err()
+            .to_string();
+        let wanted = dir
+            .path()
+            .join("wayfinder-nrf52840")
+            .join("wayfinder-nrf52840");
+        assert!(err.contains(&wanted.display().to_string()), "{err}");
+        assert!(err.contains("alpha"), "{err}");
+        assert!(!err.contains("cargo"), "{err}");
+    }
+
+    /// An image with no build record is refused here as it is for a test's
+    /// example image: one layout, one rule.
+    #[test]
+    fn an_image_without_its_build_record_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        put(
+            dir.path(),
+            &node_images(BoardKind::Stm32wl55Nucleo)[0],
+            false,
+        );
+        let err = plan(&inventory(WL55), Some(dir.path().as_os_str()))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("wayfinder-wl55jc.env"), "{err}");
+    }
+
+    /// No directory means the job asked to flash and gave nothing to flash
+    /// with; set but empty is the same mistake, not "build it".
+    #[test]
+    fn an_unset_or_empty_firmware_dir_is_an_error() {
+        for dir in [None, Some(OsStr::new(""))] {
+            let err = plan(&inventory(WL55), dir).unwrap_err().to_string();
+            assert!(err.contains(FIRMWARE_DIR_ENV), "{dir:?}: {err}");
+        }
+    }
+
+    /// An inventory with no boards has nothing to flash, and that is not an
+    /// error: the run's health step already failed on it.
+    #[test]
+    fn an_empty_inventory_plans_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            plan(&Inventory::empty(), Some(dir.path().as_os_str())).unwrap(),
+            []
+        );
+    }
+
+    fn flashed(role: &str) -> Outcome {
+        Outcome::Flashed {
+            role: role.into(),
+            images: vec![PathBuf::from(format!(
+                "/nix/store/aaaa-firmware-{role}/{role}.elf"
+            ))],
+            build: "0.1.0-16e1b84".into(),
+        }
+    }
+
+    fn skipped() -> Outcome {
+        Outcome::Skipped {
+            role: "dongle".into(),
+            reason: "no probe, and no DFU path on the rig yet (#309)".into(),
+        }
+    }
+
+    fn no_answer() -> Outcome {
+        Outcome::NoAnswer {
+            role: "lora".into(),
+            images: vec![PathBuf::from("/nix/store/bbbb-firmware-lora/lora.elf")],
+            error: "did not answer its management port within 10s".into(),
+        }
+    }
+
+    fn flash_failed() -> Outcome {
+        Outcome::FlashFailed {
+            role: "alpha".into(),
+            error: "probe-rs download exited 1: no probe found".into(),
+        }
+    }
+
+    /// The exit statuses are `hil-report`'s: 0 clean, 1 the code's fault,
+    /// 2 the rig's.
+    #[test]
+    fn verdicts_exit_with_hil_reports_codes() {
+        assert_eq!(Verdict::Clean.exit_code(), 0);
+        assert_eq!(Verdict::FirmwareFailed.exit_code(), 1);
+        assert_eq!(Verdict::RigFault.exit_code(), 2);
+    }
+
+    /// A skip is reported, not failed: it is the build-identity test's job
+    /// to judge what the board runs.
+    #[test]
+    fn flashed_and_skipped_boards_are_clean() {
+        let summary = Summary {
+            outcomes: vec![flashed("alpha"), skipped()],
+        };
+        assert_eq!(summary.verdict(), Verdict::Clean);
+        assert_eq!(Summary { outcomes: vec![] }.verdict(), Verdict::Clean);
+    }
+
+    /// A board that took its images and then never answered ran the code
+    /// under test and failed: a firmware failure, not a rig fault.
+    #[test]
+    fn a_flashed_board_that_never_answers_is_a_firmware_failure() {
+        let summary = Summary {
+            outcomes: vec![flashed("alpha"), no_answer()],
+        };
+        assert_eq!(summary.verdict(), Verdict::FirmwareFailed);
+    }
+
+    /// A probe that cannot write says nothing about the code, and outranks
+    /// any firmware failure beside it (design 43 goal 4).
+    #[test]
+    fn a_failed_flash_is_a_rig_fault_whatever_else_happened() {
+        let summary = Summary {
+            outcomes: vec![no_answer(), flash_failed(), flashed("beta")],
+        };
+        assert_eq!(summary.verdict(), Verdict::RigFault);
+    }
+
+    /// The summary names every board, the store path of each image written
+    /// and the build it then reported, every skip's reason, and every
+    /// failure's error (design 43 §4.7 step 6).
+    #[test]
+    fn the_summary_lists_store_paths_reasons_and_errors() {
+        let md = Summary {
+            outcomes: vec![flashed("alpha"), skipped(), no_answer(), flash_failed()],
+        }
+        .to_markdown();
+        for wanted in [
+            "alpha",
+            "/nix/store/aaaa-firmware-alpha/alpha.elf",
+            "0.1.0-16e1b84",
+            "dongle",
+            "no DFU path on the rig yet (#309)",
+            "lora",
+            "/nix/store/bbbb-firmware-lora/lora.elf",
+            "did not answer its management port",
+            "no probe found",
+        ] {
+            assert!(md.contains(wanted), "missing {wanted:?} in:\n{md}");
+        }
+    }
+
+    /// Each verdict has its own heading, so a reader of the job summary can
+    /// tell "the rig could not flash" from "the firmware did not boot".
+    #[test]
+    fn the_summary_heading_names_the_verdict() {
+        let heading = |outcomes: Vec<Outcome>| {
+            Summary { outcomes }
+                .to_markdown()
+                .lines()
+                .next()
+                .unwrap()
+                .to_owned()
+        };
+        let clean = heading(vec![flashed("alpha")]);
+        let firmware = heading(vec![no_answer()]);
+        let rig = heading(vec![flash_failed()]);
+        assert!(clean.starts_with('#'), "{clean}");
+        assert!(rig.contains("rig"), "{rig}");
+        assert!(firmware.contains("firmware"), "{firmware}");
+        assert_ne!(clean, firmware);
+        assert_ne!(firmware, rig);
+    }
+}

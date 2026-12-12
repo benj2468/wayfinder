@@ -195,6 +195,27 @@ impl Board {
         }
         Ok(())
     }
+
+    /// Flash every image in `elves`, in order, then reset this board once and
+    /// confirm it booted, as [`flash`](Self::flash) does for one image.
+    ///
+    /// For a board whose firmware is more than one image: an nRF52840 DK
+    /// boots its application through a bootloader (design 31 §3.1), so the
+    /// two are written back to back and the board is reset only once both
+    /// are in place. Each image lands in its own flash region, so writing one
+    /// does not disturb the other.
+    pub fn flash_all(&self, elves: &[PathBuf]) -> anyhow::Result<()> {
+        let _ = elves;
+        todo!()
+    }
+
+    /// The `probe-rs download` invocations that write `elves`, in order, or
+    /// why there are none. Split out so the command lines are testable
+    /// without a probe.
+    fn download_commands(&self, elves: &[PathBuf]) -> anyhow::Result<Vec<Command>> {
+        let _ = elves;
+        todo!()
+    }
 }
 
 /// The word in a `probe-rs read b32 <addr> 1` line, `"40010000: 00000001"`.
@@ -304,5 +325,61 @@ mod tests {
         let board = Board::new(spec(None));
         let err = board.power_cycle_command().unwrap_err().to_string();
         assert!(err.contains("`power`"), "{err}");
+    }
+
+    /// Several images are several downloads, in the order given, each to
+    /// this board's own probe and chip.
+    #[test]
+    fn several_images_are_downloaded_in_order() {
+        let board = Board::new(spec(None));
+        let elves = [PathBuf::from("/s/boot"), PathBuf::from("/s/app")];
+        let commands = board.download_commands(&elves).unwrap();
+        let lines: Vec<Vec<_>> = commands
+            .iter()
+            .map(|c| {
+                assert_eq!(c.get_program(), "probe-rs");
+                c.get_args().collect()
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                [
+                    "download",
+                    "--chip",
+                    "nRF52840_xxAA",
+                    "--probe",
+                    "001050288335",
+                    "--non-interactive",
+                    "/s/boot"
+                ],
+                [
+                    "download",
+                    "--chip",
+                    "nRF52840_xxAA",
+                    "--probe",
+                    "001050288335",
+                    "--non-interactive",
+                    "/s/app"
+                ],
+            ]
+        );
+    }
+
+    /// Nothing to write is a mistake in the caller, not a bare reset; and a
+    /// board with no probe cannot be written at all.
+    #[test]
+    fn no_images_or_no_probe_downloads_nothing() {
+        let board = Board::new(spec(None));
+        assert!(board.download_commands(&[]).is_err());
+
+        let mut dongle = spec(None);
+        dongle.kind = BoardKind::Nrf52840Dongle;
+        dongle.probe = None;
+        let err = Board::new(dongle)
+            .download_commands(&[PathBuf::from("/s/app")])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no probe"), "{err}");
     }
 }
