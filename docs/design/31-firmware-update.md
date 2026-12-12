@@ -140,7 +140,7 @@ FirmwareManifest {
 - **The operator carries one file, a `.wffw` bundle**: `b"WFFW"`, a version
   byte (`1`), the manifest's length as a little-endian `u32`, the manifest,
   then the image. It is host-side only (`wayfinder_client::firmware`) and
-  exists so a manifest cannot be paired with the wrong image. The wire is
+  exists so the operator never pairs them by hand. The wire is
   unchanged: tools split the bundle and send `Begin` with the manifest, then
   chunks, then `Finish`, because the node verifies the small manifest before
   erasing anything and cannot hold an image in RAM. `firmware sign
@@ -667,5 +667,11 @@ rollback enabled (§9).
   (`EspOtaSlot`) and `main.rs` (probation).
 - `bins/wayfinder-ctl/src/`: a `firmware` command group (`sign`, `push`,
   `status`).
+- `libs/wayfinder-client/src/firmware.rs`: what both front ends share: manifest
+  decoding, the image check, the `.wffw` bundle format, and the single-chunk
+  primitive.
+- `bins/wayfinder-web/src/firmware.rs` and `components/firmware.rs`: the
+  dashboard's Firmware tab, which pushes a `.wffw` bundle a step at a time
+  (`bins/wayfinder-web/CLAUDE.md`, "Firmware updates").
 - `libs/wayfinder-hil/tests/`: the three update scenarios in §7.
 - `justfile`: `fw-image`, and the layout check from §7.

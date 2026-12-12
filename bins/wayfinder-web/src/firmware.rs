@@ -38,7 +38,7 @@
 //! # Failing is resuming
 //!
 //! A step that errors clears the pending push, and the browser's retry is
-//! [`stage`] again with the same files. `Begin` answers with how many bytes the
+//! [`stage`] again with the same update file. `Begin` answers with how many bytes the
 //! node holds, so nothing about progress is remembered on this side and nothing
 //! can disagree with the node.
 //!
@@ -324,7 +324,7 @@ mod ssr {
             .map_err(|error| {
                 if error.downcast_ref::<NotConnected>().is_some() {
                     error.context(
-                        "could not reach the node, so nothing was sent; choose the same files \
+                        "could not reach the node, so nothing was sent; choose the update file \
                          again to resume from what it has staged",
                     )
                 } else {
@@ -353,7 +353,7 @@ mod ssr {
         let image_len = pending.job.image_len();
         if pending.staged < image_len {
             bail!(
-                "the image is not fully staged ({} of {image_len} bytes); choose the same files \
+                "the image is not fully staged ({} of {image_len} bytes); choose the update file \
                  again to resume",
                 pending.staged
             );

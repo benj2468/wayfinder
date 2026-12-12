@@ -186,8 +186,8 @@ be bumped as one:
   README before replacing the logo.
 - `clipboard.rs` — the one copy-to-clipboard path, browser-side only.
 - `filepicker.rs` — the one read-a-chosen-file path, browser-side only: text for
-  the sign-in form's credential file, bytes for the Firmware tab's manifest and
-  image. Judges nothing.
+  the sign-in form's credential file, bytes for the Firmware tab's `.wffw` update
+  file. Judges nothing.
 - `firmware.rs` — installing signed firmware (design 31), the web twin of
   `wayfinderctl firmware push`, built on `wayfinder_client::firmware`. See
   "Firmware updates" below.
@@ -309,14 +309,14 @@ cargo nextest run -p wayfinder-web --features mock-node     # all of the below
 ## Firmware updates
 
 The Firmware tab installs a signed image the way `wayfinderctl firmware push`
-does, from one `.wffw` bundle `firmware sign` wrote (a toggle reveals the old
-two-input form, a separate manifest and raw image). The bundle is split on the
-server by `PushJob::from_bundle`, which runs the same checks as the two-file
-form, so `firmware::stage_bundle` and `stage` share everything after the job is
-built; on the wire nothing changed. The toggle is a local signal in
-`InstallPanel`, so the poll cannot reset it. The reusable parts — decoding, the image check, the single-chunk
-primitive — live in `wayfinder_client::firmware`, shared with the CLI; this
-crate owns only the pacing. Six things govern it:
+does, from **one `.wffw` bundle** `firmware sign` wrote: the signed manifest and
+the image it signs in a single file, so an operator cannot pair them wrongly.
+The dashboard takes the bundle and nothing else (the CLI keeps `push --manifest
+--image` and `sign --manifest-only` for scripts). `PushJob::from_bundle` splits
+and checks it on the server; the node sees the same Begin, chunks and Finish as
+for any push. The reusable parts — decoding, the image check, the bundle format,
+the single-chunk primitive — live in `wayfinder_client::firmware`, shared with
+the CLI; this crate owns only the pacing. Six things govern it:
 
 - **A push is driven by the browser, a step at a time.** `NodeConnection::run`
   holds the connection's lock for its whole closure and the once-a-second poll
@@ -329,7 +329,7 @@ crate owns only the pacing. Six things govern it:
 - **One firmware operation at a time per connection, and a push has an id.**
   Handing the lock back between steps would let a `stage` for another image
   send `Begin` between a step taking its push and sending its chunk, writing
-  the old image's bytes into the new session — a wrong prefix the node's
+  the first image's bytes into the new session — a wrong prefix the node's
   resume would then build on. So each operation holds the connection's
   `firmware_op` mutex for its whole run (the poll never takes it), and
   `stage` returns a push id that `step` and `finish` must give back; a stale
@@ -341,7 +341,7 @@ crate owns only the pacing. Six things govern it:
   pending push *first*, so a restage that is then refused leaves nothing
   pending.
 - **Failing is resuming.** A step that errors clears the pending push; the
-  retry stages the same files again and `Begin` answers with what the node
+  retry stages the same file again and `Begin` answers with what the node
   holds. Nothing about progress is remembered here.
 - **A refusal is an answer, not a lost node.** `NodeConnection::run` keeps the
   client, records no health failure and logs nothing when the error downcasts
@@ -365,7 +365,7 @@ The upload is JSON (`input = Json`), because the default URL-form encoding has
 no workable spelling for a megabyte of bytes. **That makes a megabyte image up to
 four megabytes of body, past axum's 2 MiB default** — `server_fn` reads the body
 through that limit and refuses it as "length limit exceeded" before the function
-runs. `server.rs` lifts the limit for `/api/firmware_stage` and `/api/firmware_stage_bundle` alone, by wrapping
+runs. `server.rs` lifts the limit for `/api/firmware_stage` alone, by wrapping
 the rest of the stack in `DefaultBodyLimit` for that path, **and only for a
 request that resolves a node connection** (static mode, or login mode with a live
 session cookie): a router-wide limit, or one lifted before authentication, would

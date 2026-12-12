@@ -758,7 +758,7 @@ async fn a_mismatched_image_is_refused_before_anything_is_sent() {
 
 /// **A transfer that drops mid-push resumes from what the node holds**, each
 /// chunk crossing the link once: the failed step clears the pending push, and
-/// staging the same files again reads the node's staged length off `Begin`.
+/// staging the same update file again reads the node's staged length off `Begin`.
 #[tokio::test]
 async fn a_dropped_push_resumes_from_the_nodes_staged_length() {
     let board = Arc::new(Mutex::new(Board {

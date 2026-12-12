@@ -8,6 +8,18 @@
 //! node's connection back between bounded steps so its poll is not starved.
 //! So this module owns the checks and the single-chunk primitive, and each
 //! front end owns its own loop.
+//!
+//! # The `.wffw` bundle
+//!
+//! What an operator carries is one file, so a manifest cannot be paired with
+//! the wrong image: [`BUNDLE_MAGIC`] (`WFFW`), a version byte
+//! ([`BUNDLE_VERSION`]), the manifest's length as a little-endian `u32`, the
+//! manifest, then the image to the end of the file. [`encode_bundle`] writes
+//! it and [`PushJob::from_bundle`] reads it back with every check
+//! [`PushJob::new`] makes. It is host-side only: the node never sees a bundle,
+//! only the `Begin`, chunks and `Finish` the tool cuts it into (design 31
+//! §3.2), because the node verifies the small manifest before erasing anything
+//! and cannot hold an image in RAM.
 
 use std::fmt;
 
