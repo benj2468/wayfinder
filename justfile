@@ -289,6 +289,23 @@ sim-down:
     ./scripts/topology.py down
 
 # ---------------------------------------------------------------------------
+# Static (musl) host binaries
+# ---------------------------------------------------------------------------
+#
+# `wayfinder-tap`, `wayfinder-ctl` and `wayfinder-tui` as single static files, for a host whose
+# libc is not glibc (an Alpine router board) or any Linux of the same arch:
+# copy the file over and run it. Built by Nix (`mkWayfinderStatic` in
+# nix/default.nix); on a Mac this needs a Linux builder for the named arch.
+# CI's `build-static` job builds the same packages.
+
+[doc("Build static musl wayfinder-tap, -ctl and -tui for <arch>-linux.")]
+static-binaries arch="aarch64":
+    nix build --out-link result-static-{{ arch }} \
+        .#packages.{{ arch }}-linux.wayfinder-tap-static \
+        .#packages.{{ arch }}-linux.wayfinder-ctl-static \
+        .#packages.{{ arch }}-linux.wayfinder-tui-static
+
+# ---------------------------------------------------------------------------
 # Cloud certificate authority
 # ---------------------------------------------------------------------------
 #
@@ -385,7 +402,7 @@ sim-export:
     uv sync --group sim --reinstall-package wayfinder-py
     scratch="$(mktemp -d)"
     trap 'rm -rf "$scratch"' EXIT
-    for s in failover captured_device mountain_relay satellite_relay coverage_per_relay crowded_lora battery_life jammer_map scale; do
+    for s in failover captured_device mountain_relay satellite_relay coverage_per_relay crowded_lora battery_life jammer_map compromised_sweep scale; do
         uv run --group sim python "sim/scenarios/$s.py" --export "$scratch"
     done
     scripts/sim-inputs-hash.py > "$scratch/inputs.sha256"

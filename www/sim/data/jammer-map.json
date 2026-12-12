@@ -20,7 +20,7 @@
    "detail": "0 m for a 5 dBm one (its only damaging spot)"
   }
  ],
- "summary": "Every radio in the field streams readings to HQ while a noise jammer switches on, then the jammer is moved and the run repeated, once per cell of a 14\u00d711 grid. Jamming happens at the receiver: a frame dies when the jammer's power where it lands drowns the signal. A weak 5 dBm jammer deafens only the radio it stands beside, and the mesh routes around it. It does real damage from 1 of 154 positions, all on top of HQ, the one receiver every packet has to reach. At 20 dBm the picture changes. A receiver can no longer hear its 450 m neighbour from several hundred metres away, so one jammer deafens several radios at once, and there's no clean path left to route around them. Traffic halves from 53 of 154 positions, and the median position leaves 63% getting through. Path diversity defends against a weak jammer. Against a strong one, the defences are shorter hops, which make every signal stronger than the noise, and more than one gateway.",
+ "summary": "A weak 5 dBm jammer only does real damage on top of HQ; elsewhere the mesh routes around it. At 20 dBm one jammer deafens several radios at once and halves traffic from 53 of 154 positions.",
  "charts": [
   {
    "title": "Traffic reaching HQ, by jammer position (20 dBm)",
@@ -659,8 +659,9 @@
   "jam_seconds": 30.0,
   "baseline_delivery": 1.0
  },
- "method": "The real wayfinder router on the failover scenario's grid (2.4 GHz, 24 dBm, 700 m range, one shared channel). Every non-HQ node streams to HQ at 2 packets/s. The jammer is a wideband noise source radiating 5 or 20 dBm with free-space loss, on for 30 s. A reception survives only if its signal exceeds the jammer's power at the receiver by a 6 dB capture margin. Each cell is a separate run, every 150 m.",
+ "method": "Jamming happens at the receiver: a frame dies when the jammer's power where it lands drowns the signal. The median 20 dBm position leaves 63% getting through. Path diversity defends against a weak jammer; against a strong one the defences are shorter hops and more than one gateway. The real wayfinder router on the failover scenario's grid (2.4 GHz, 24 dBm, 700 m range, one shared channel). Every non-HQ node streams to HQ at 2 packets/s. The jammer is a wideband noise source radiating 5 or 20 dBm with free-space loss, on for 30 s. A reception survives only if its signal exceeds the jammer's power at the receiver by a 6 dB capture margin. Each cell is a separate run, every 150 m.",
  "table": null,
  "category": "resilience",
- "scenario": "sim/scenarios/jammer_map.py"
+ "scenario": "sim/scenarios/jammer_map.py",
+ "setup": null
 }

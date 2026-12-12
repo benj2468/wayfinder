@@ -20,67 +20,8 @@
    "detail": "close enough by range, hidden behind a ridge"
   }
  ],
- "summary": "A drone crosses a mountain range at 80 m above the ground, and every relay has its own satellite backhaul, so the drone is in touch whenever it can reach any relay, directly or through another. Radio links are charged knife-edge diffraction loss for the worst ridge between the two ends, so line of sight decides coverage, not distance. With relays on the summits the drone stays in touch 78% of the way; the same flight with a single summit relay manages 50%. The last chart shows why: at the worst moment r1 was only 3.7 km away, inside radio range, but the ridge between them rises through the line of sight.",
+ "summary": "Line of sight, not distance, decides coverage. With relays on the summits the drone stays in touch 78% of the way; with a single summit relay, 50%.",
  "charts": [
-  {
-   "title": "Share of the transit with a route to the ground",
-   "x_label": "relay placement",
-   "y_label": "share of flight",
-   "series": [
-    {
-     "name": "connected",
-     "x": [
-      "summits",
-      "valley floor",
-      "mixed",
-      "single summit"
-     ],
-     "y": [
-      0.7846,
-      0.672,
-      0.7714,
-      0.5036
-     ],
-     "kind": "bar"
-    }
-   ],
-   "markers": [],
-   "y_range": [
-    0.0,
-    1.0
-   ],
-   "caption": null,
-   "x_log": false,
-   "heatmap": null
-  },
-  {
-   "title": "Longest blackout, by placement",
-   "x_label": "relay placement",
-   "y_label": "seconds",
-   "series": [
-    {
-     "name": "longest outage",
-     "x": [
-      "summits",
-      "valley floor",
-      "mixed",
-      "single summit"
-     ],
-     "y": [
-      60.6,
-      106.8,
-      67.2,
-      90.6
-     ],
-     "kind": "bar"
-    }
-   ],
-   "markers": [],
-   "y_range": null,
-   "caption": null,
-   "x_log": false,
-   "heatmap": null
-  },
   {
    "title": "Plan view: terrain, flight track and relays on the summits",
    "x_label": "east (m)",
@@ -1892,6 +1833,65 @@
     "label": "ground elevation (m)",
     "value_range": null
    }
+  },
+  {
+   "title": "Share of the transit with a route to the ground",
+   "x_label": "relay placement",
+   "y_label": "share of flight",
+   "series": [
+    {
+     "name": "connected",
+     "x": [
+      "summits",
+      "valley floor",
+      "mixed",
+      "single summit"
+     ],
+     "y": [
+      0.7846,
+      0.672,
+      0.7714,
+      0.5036
+     ],
+     "kind": "bar"
+    }
+   ],
+   "markers": [],
+   "y_range": [
+    0.0,
+    1.0
+   ],
+   "caption": null,
+   "x_log": false,
+   "heatmap": null
+  },
+  {
+   "title": "Longest blackout, by placement",
+   "x_label": "relay placement",
+   "y_label": "seconds",
+   "series": [
+    {
+     "name": "longest outage",
+     "x": [
+      "summits",
+      "valley floor",
+      "mixed",
+      "single summit"
+     ],
+     "y": [
+      60.6,
+      106.8,
+      67.2,
+      90.6
+     ],
+     "kind": "bar"
+    }
+   ],
+   "markers": [],
+   "y_range": null,
+   "caption": null,
+   "x_log": false,
+   "heatmap": null
   },
   {
    "title": "Relays in reach over the flight",
@@ -5027,7 +5027,7 @@
    ],
    "markers": [],
    "y_range": null,
-   "caption": "single summit placement, longest outage: r1 was only 3.7 km away, inside radio range, but the ridge between them rises through the line of sight. At 900 MHz anything inside the first Fresnel zone costs diffraction loss.",
+   "caption": "The longest outage (single summit placement): close enough by range, hidden behind a ridge.",
    "x_log": false,
    "heatmap": null
   }
@@ -5044,7 +5044,7 @@
    "single summit"
   ]
  },
- "method": "Terrain is a sum of Gaussian peaks over 8 \u00d7 6 km. Links are 900 MHz free-space loss at 30 dBm with a 6 km hard range, minus single knife-edge diffraction (ITU-R P.526) over the worst obstruction on each path. The drone follows the terrain at 80 m and 25 m/s; relays sit on a 10 m mast; every link runs 500 ms keep-alives. Connected means any route to any relay, sampled every 200 ms over one transit, with the real wayfinder router on every node.",
+ "method": "Every relay has its own satellite backhaul, so the drone is in touch whenever it reaches any relay, directly or through another. At the worst moment r1 was only 3.7 km away, inside radio range, but the ridge between them rises through the line of sight. Terrain is a sum of Gaussian peaks over 8 \u00d7 6 km. Links are 900 MHz free-space loss at 30 dBm with a 6 km hard range, minus single knife-edge diffraction (ITU-R P.526) over the worst obstruction on each path. The drone follows the terrain at 80 m and 25 m/s; relays sit on a 10 m mast; every link runs 500 ms keep-alives. Connected means any route to any relay, sampled every 200 ms over one transit, with the real wayfinder router on every node.",
  "table": [
   [
    "placement",
@@ -5083,5 +5083,6 @@
   ]
  ],
  "category": "range",
- "scenario": "sim/scenarios/mountain_relay.py"
+ "scenario": "sim/scenarios/mountain_relay.py",
+ "setup": null
 }

@@ -78,6 +78,33 @@ strength and onset, listed in `FieldDraw.insiders` and applied by
 `build_simulation()`. The attack comes from its own stream of the seed, so the
 attacked draw has exactly the clean draw's field, and the two episodes are a
 paired comparison; `random_field.py:build_attacked_simulation` is that twin.
+`FieldDraw.delivery_at` and `FieldDraw.reaches` answer the planner's questions
+about a drawn field at any time (a link's noiseless delivery; whether two radios
+connect, optionally without some), and `build_simulation(keepalive_ms=...)`
+gives every radio a keep-alive heartbeat. `sim/scenarios/reroute_sweep.py`
+uses all three to kill the relay a flow is crossing on each of 40 fields and
+time the reroute, comparing keep-alive settings on the fields measured under
+every one. 
+every one. It charges every packet lost before the failure, and after each
+reroute's first clean 2 s, to a cause (a loop, a marginal or a strong link,
+the dead relay), and records the best noiseless detour around the victim, so
+a reroute that does not hold says whether the field or the route was to
+blame. `sim/scenarios/jammer_sweep.py` streams every radio of 20 static
+fields to one gateway and tries a jammer beside the gateway, beside the
+relay the most gateway-bound paths cross (`relay_load(towards=...)`), at stand-off distances from the gateway and on
+a grid, to find the worst placement and how far from the gateway it still
+works. `sim/scenarios/convergence_sweep.py` powers on 40 static fields
+under three Trickle schedules and times how long until every radio holds a
+route to every other, binned by the field's hop diameter at power-on
+(`FieldDraw.hop_diameter`), and how often a route is lost again before
+coverage settles. `sim/scenarios/mobility_sweep.py` is its moving half:
+40 seeds of the default fields and of a deep (3 to 7 hop) population, with
+half the radios on waypoint routes at 2 to 20 m/s (and each field's static
+twin), judging every pair's route every 0.5 s by walking it hop by hop against
+the geometry: working, missing, over a weak (grey-zone) link, over a gone link
+(a neighbour out of earshot), a dead end or a loop. Gone links, dead ends and
+loops together are what movement costs; on the default fields loops were
+most of it.
 Terrain and a contended medium are not drawn yet.
 
 ### Terrain
@@ -244,14 +271,20 @@ Range is a probability, not a line: near the edge most frames are lost, so
 send enough of them before concluding a position cannot reach a node.
 
 An adversary can also **jam**. `sim.jam(eve, power_dbm=20.0, start_s=10.0,
-duration_s=5.0)` is `add_jammer` with an owner: wideband noise from the
-adversary's position (plus its `antenna_gain_db`), on every link or the
-`links` named. Time spent jamming is priced at `tx_mw` from the same
-`energy_budget_mj` as its frames, and the jammer switches off when the budget
-runs out. `adversary_stats(eve).jam_s` counts that time. The adversary cannot
-hear through its own noise. A jammer is on continuously, so an adversary with
-a `duty_cycle` below 1 cannot jam. Pulsed and reactive jamming are not
-modelled yet (roadmap 1.3).
+duration_s=5.0)` is `add_jammer` with an owner: noise from the adversary's
+position (plus its `antenna_gain_db`), on every link or the `links` named,
+wideband unless a `band` spreads it over a span (below). Time spent jamming is
+priced at `tx_mw` from the same `energy_budget_mj` as its frames, and the
+jammer switches off when the budget runs out. `adversary_stats(eve).jam_s`
+counts that time. The adversary cannot hear through its own noise.
+
+`reactive=Reaction(reaction_s=0.001, hold_s=0.005)` makes the window a time to
+listen in rather than to radiate: the adversary fields a `ReactiveJammer`
+(below), keyed up by each frame it hears (its antenna gain helps it hear), and
+only the bursts count in `jam_s` and against the budget. A burst the budget
+cannot pay for whole is not fired. Jamming is continuous or reactive, never
+pulsed, so an adversary with a `duty_cycle` below 1 cannot jam; pulsed jamming
+is modelled only for a bare jammer.
 
 ### Red-teaming an authenticated mesh
 
@@ -367,6 +400,11 @@ held frames, and the next hop refuses their older replay counters. Pass
 `sim/scenarios/selective_forwarding.py` measures it on the field grid. Dropping
 only data leaves every advert-derived metric unchanged, so the mesh keeps
 routing into the radio; going wholly silent gets it routed around.
+`sim/scenarios/compromised_sweep.py` sweeps it across random fields: delivery
+between honest radios against how many are captured (0 to 4), placed at
+random or on the busiest relays (`AttackRanges.placement`), each episode's
+loss paired against the same field streaming the same pairs with nobody
+captured, from an onset where every flow is checked to have a route.
 
 #### Asking the right question about membership
 
@@ -534,7 +572,10 @@ Four primitives for the resilience and capacity scenarios:
   through after a failure) and `restored_after(event_s)` (time until delivery
   is sustained again, which is what the failover scenario reports). Every
   result a scenario reports about healing is read off delivered packets, not
-  off routing tables.
+  off routing tables. Each packet's transmissions are traced too:
+  `hops(seq)` lists who sent it to whom, and `fate(seq)`/`fates(start, end)`
+  say whether a lost one looped, was lost on the air, was dropped at a relay
+  or never left its source.
 * **A contended medium.** A `Link(medium=medium.Medium(...))` makes a segment
   cost airtime (`LoRaPhy` time-on-air or `FixedRate`), sends one frame at a time
   per radio from a bounded queue, loses overlapping receptions that fail a
@@ -550,6 +591,39 @@ Four primitives for the resilience and capacity scenarios:
   energy; an uncontended link has no airtime, so there it denies only the
   frames arriving inside a pulse (about `on_s / period_s` of them).
   `Jammer.energy_j` prices either for an energy-per-denied-packet comparison.
+  A `ReactiveJammer` keys up only on hearing a frame start (at `sense_dbm` or
+  stronger, through the link's channel), `reaction_s` later, for `hold_s`, and
+  is deaf until that burst ends. Against frames longer than its reaction it
+  denies what a continuous jammer does for the energy of one burst per frame;
+  on an uncontended link it never catches the frame that keyed it. On a
+  channel with no RSSI (`PerfectWire`) jamming is not modelled, so it hears
+  nothing there and radiates nothing. Its `triggers` and `energy_j` price it
+  the same way.
+  Either jammer can be partial-band: with `band=(low_hz, high_hz)` it spreads
+  its power over that span, and a link with `Link(band=...)` (or `pair`/
+  `shared_lan(band=...)`) counts only `in_band_fraction` of it, the overlap
+  over the jammer's width. On one 125 kHz channel a jammer puts all its power
+  in; spread over 902-928 MHz, 1/208 (-23 dB); off the channel, nothing, and
+  a reactive jammer there hears nothing. No `band` on either side counts all
+  of it, as before. `jam(adversary, ...)` has no band yet: it stays wideband.
+  A link can hop instead of sitting on one band: `Link(hopping=Hopping(...))`
+  (or `Hopping.evenly_spaced(span, count=, width_hz=, dwell_s=, seed=)`)
+  retunes every `dwell_s` along a seeded permutation of its channels, and a
+  frame couples to jammers through the channel it started on
+  (`Link.band_at`). A jammer parked on one of 8 channels then denies about
+  1/8 of the frames (12.3% measured, `tests/test_hopping.py`) for the same
+  energy, about 8x the energy per denied packet; spread over the hop set it
+  needs the bandwidth ratio in power, as against a fixed channel. Members hop
+  in perfect step: time sync and rendezvous are not modelled (`hopping.py`).
+  `sim/scenarios/hopping_sweep.py` sweeps that price over 1 to 128 channels
+  for a continuous and a reactive jammer, parked on one channel or spread
+  over the band, counting over a whole number of hop cycles at every hop
+  count. The continuous parked jammer pays n times more per denial. The
+  reactive one pays 0.25-0.29 mJ per denial at every hop count from 2 to 128,
+  because it transmits only when it hears a frame on its channel: hopping
+  bounds it to 1/n of the traffic but does not raise its price. On a fixed
+  channel it pays 0.11 mJ, less still, because the packets dropped for want
+  of a route after jammed OGMs cost it nothing.
 
 Static nodes behind a channel with a hard `max_range_m` are pruned from each
 other's receiver sets once, which is what makes 150-node grids tractable.

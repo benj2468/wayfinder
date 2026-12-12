@@ -343,21 +343,17 @@ def showcase(results: Sequence[LayoutResult]) -> Showcase:
             ),
         ],
         summary=(
-            f"A drone crosses a mountain range at {world.AGL_M:.0f} m above the ground, and every "
-            f"relay has its own backhaul, so the drone is connected whenever it can reach any relay. "
-            f"Relays are added one at a time, each placed where it covers the most of what the others "
-            f"miss. The first relay alone covers {results[0].measured_mean:.0%} of the flight. "
-            f"Returns fall off quickly after that: {k.relays} relays reach {k.measured_mean:.0%}, "
-            f"and the next one adds less than {KNEE_GAIN:.0%}. Every layout is also flown "
-            f"through the real router, counting a second as covered only when a probe packet "
-            f"got through. Delivered coverage lands within "
+            f"One well-sited relay covers {results[0].measured_mean:.0%} of the drone's flight; "
+            f"{k.relays} reach {k.measured_mean:.0%}, and the next adds under {KNEE_GAIN:.0%}. "
+            f"Delivered traffic lands within "
             f"{max(abs(r.planned - r.measured_mean) for r in results) * 100:.1f} points of the "
-            f"geometric plan. The routing table is more optimistic: a route outlives a short "
-            f"shadow by several missed adverts, so route-based coverage reads up to "
-            f"{max(r.routed_mean - r.measured_mean for r in results) * 100:.1f} points higher "
-            f"than what traffic actually got."
+            f"geometric plan, so the planner can pick sites."
         ),
         method=(
+            f"Relays are added one at a time, each where it covers the most of what the others miss. "
+            f"The routing table is more optimistic than traffic: a route outlives a short shadow by "
+            f"several missed adverts, so route-based coverage reads up to "
+            f"{max(r.routed_mean - r.measured_mean for r in results) * 100:.1f} points high. "
             "Terrain is a sum of Gaussian peaks (8 x 6 km); radio links are 900 MHz free-space loss "
             "plus single knife-edge diffraction over the worst ridge (ITU-R P.526), 30 dBm with a "
             "6 km cutoff. Candidate sites are the 12 highest summits and 12 lowest corridor points. "

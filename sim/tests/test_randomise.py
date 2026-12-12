@@ -253,6 +253,18 @@ def test_relay_load_prefers_two_strong_hops_over_one_marginal_link():
     assert relay_load(points, radio)[1] > 0.0
 
 
+def test_relay_load_towards_one_radio_counts_only_the_flows_to_it():
+    """A four-radio chain where only neighbours hear each other. Towards n0,
+    n1 carries the flows from n2 and n3, n2 the one from n3, and nothing
+    is charged to the flows' ends."""
+    radio = FreeSpacePathLoss(tx_power_dbm=0.0)
+    step = _edge_of_range(radio) * 0.9
+    points = [Vec3(i * step, 0, 2) for i in range(4)]
+    assert relay_load(points, radio, towards=0) == pytest.approx([0.0, 2.0, 1.0, 0.0])
+    # Over every ordered pair instead, the two middle radios tie.
+    assert relay_load(points, radio) == pytest.approx([0.0, 4.0, 4.0, 0.0])
+
+
 def test_uniform_is_the_default_placement():
     assert AttackRanges().placement == "uniform"
 
@@ -300,3 +312,41 @@ def test_central_insiders_carry_more_relay_load_than_uniform_ones():
         return total / len(SEEDS)
 
     assert mean_load("central") > mean_load("uniform")
+
+
+def test_a_link_delivers_well_up_close_and_not_at_all_far_away():
+    d = draw_field(0)
+    a, b = d.names[0], d.names[1]
+    assert d.delivery_at(a, a, 0.0) == pytest.approx(1.0)
+    p = d.delivery_at(a, b, 0.0)
+    assert 0.0 <= p <= 1.0
+    assert d.delivery_at(a, b, 0.0) == d.delivery_at(b, a, 0.0)
+
+
+def test_every_radio_reaches_every_other_at_the_start():
+    d = draw_field(3)
+    assert all(d.reaches(d.names[0], other, 0.0) for other in d.names[1:])
+
+
+def test_removing_a_chain_middle_cuts_its_ends_apart():
+    radio = FreeSpacePathLoss(tx_power_dbm=0.0)
+    step = _edge_of_range(radio) * 0.9
+    d = dataclasses.replace(
+        draw_field(0, FieldRanges(nodes=(3, 3))),
+        radio=radio,
+        mobilities=tuple(Static(Vec3(i * step, 0.0, 2.0)) for i in range(3)),
+    )
+    a, mid, b = d.names
+    assert d.delivery_at(a, mid, 0.0) >= CONNECTED_DELIVERY
+    assert d.delivery_at(a, b, 0.0) < CONNECTED_DELIVERY
+    assert d.reaches(a, b, 0.0)
+    assert not d.reaches(a, b, 0.0, without={mid})
+
+
+def test_a_field_can_be_built_with_keepalives_on_every_radio():
+    d = draw_field(2)
+    quiet, chatty = d.build_simulation(), d.build_simulation(keepalive_ms=250)
+    quiet.run(until_s=10.0)
+    chatty.run(until_s=10.0)
+    sent = lambda sim: sum(sim.tx_frames(n) for n in sim.node_names)
+    assert sent(chatty) > sent(quiet)

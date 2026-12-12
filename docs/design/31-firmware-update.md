@@ -242,9 +242,20 @@ pub struct Updater<S: FirmwareSlot> { /* manifest, staged_len, erased_up_to */ }
 - It is host-testable against an in-memory `FirmwareSlot` with a
   configurable erase size and injected write failures. This is where the
   test-first work goes (§9).
-- The board implementations (`EmbassyBootSlot`, `EspOtaSlot`) stay thin and
-  live in their board-support crates. Their behaviour beyond the trait is
-  covered by HIL (§7).
+- Both first boards stage into a plain range of their own NOR flash, so the
+  flash half of `FirmwareSlot` is written once, in this crate, as
+  `FlashSlot<F: NorFlash, H: Handshake<F>>`. It holds a chunk's trailing
+  partial word in RAM until the next chunk completes it or `arm` flushes it
+  padded with `0xFF`, because `NorFlash` writes whole words only and a word
+  is written once per erase (the one exception, a failed flush retried by
+  `Finish`, is documented on `flush_tail`).
+- The board implementations (`EmbassyBootSlot`, `EspOtaSlot`) implement
+  `Handshake<F>` (`arm`, `confirm`, `running_state`) rather than
+  `FirmwareSlot`, and live in their board-support crates. Each handshake
+  method borrows the slot's flash (`&mut F`), because the bootloader's state
+  (`embassy-boot`'s `STATE` page, the ESP32's `otadata`) is in the same flash
+  behind the same driver. Their behaviour beyond the trait is covered by
+  HIL (§7).
 - The staged manifest is held in RAM only. A reset mid-transfer loses the
   staging session, and the operator calls `Begin` again. The bytes already
   in `DFU` are not trusted across a reset: `staged_len` restarts at 0. Trusting
@@ -288,8 +299,9 @@ ESP32.
 |---|---|---|
 | bootloader | `0x00000..0x06000` | 24 KiB |
 | STATE | `0x06000..0x07000` | 4 KiB |
-| ACTIVE | `0x07000..0x82000` | 492 KiB |
-| DFU | `0x82000..0xFE000` | 496 KiB |
+| ACTIVE | `0x07000..0x81000` | 488 KiB |
+| DFU | `0x81000..0xFC000` | 492 KiB |
+| revocation store (design 40) | `0xFC000..0xFE000` | 8 KiB |
 | durable store (unchanged) | `0xFE000..0x100000` | 8 KiB |
 
 **nRF52840 dongle.** The Nordic MBR (`0x0..0x1000`) and Open Bootloader (top
@@ -301,12 +313,15 @@ so that is where `embassy-boot` goes:
 | Nordic MBR (unchanged) | `0x00000..0x01000` | 4 KiB |
 | embassy-boot | `0x01000..0x07000` | 24 KiB |
 | STATE | `0x07000..0x08000` | 4 KiB |
-| ACTIVE | `0x08000..0x72000` | 424 KiB |
-| DFU | `0x72000..0xDE000` | 432 KiB |
+| ACTIVE | `0x08000..0x71000` | 420 KiB |
+| DFU | `0x71000..0xDC000` | 428 KiB |
+| revocation store (design 40) | `0xDC000..0xDE000` | 8 KiB |
 | durable store (unchanged) | `0xDE000..0xE0000` | 8 KiB |
 | Nordic bootloader (unchanged) | `0xE0000..0x100000` | 128 KiB |
 
-About 84 KiB of headroom over today's image. **The dongle's one sharp edge is
+About 93 KiB of headroom over the dongle's 334,692-byte `--release` image (design 40 §5). DFU is one page
+larger than `embassy-boot` needs, because 848 KiB does not split into whole
+pages any other way. **The dongle's one sharp edge is
 interrupt forwarding.** Its `memory.x` explains that the MBR's vector table at
 `0` trampolines every IRQ to a forwarding address held in RAM[0..8], which the
 Open Bootloader points at `0x1000`. With `embassy-boot` at `0x1000` and the
@@ -331,10 +346,11 @@ otadata,   data, ota,       0xd000,   0x2000,
 phy_init,  data, phy,       0xf000,   0x1000,
 ota_0,     app,  ota_0,     0x10000,  0x1F0000,
 ota_1,     app,  ota_1,     0x200000, 0x1F0000,
-wayfinder, data, undefined, 0x3F0000, 0x10000,
+wayfinder, data, undefined, 0x3F0000, 0x8000,
+wf_revoke, data, undefined, 0x3F8000, 0x8000,
 ```
 
-The `wayfinder` store keeps its offset, so `identity.rs` (which finds it by
+`wf_revoke` is the revocation store (design 40 §3.4). The `wayfinder` store keeps its offset, so `identity.rs` (which finds it by
 label) and the board's identity are unaffected. **Changing the partition table
 is itself a one-time `espflash` reflash.** No OTA can move the table it is
 staged by. Rollback also needs a second-stage bootloader built with app

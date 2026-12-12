@@ -8,8 +8,8 @@ pytest.importorskip("simpy")
 from wayfinder_sim.channel import PerfectWire
 from wayfinder_sim.node import Node
 from wayfinder_sim.scenario import Simulation
-from wayfinder_sim.topology import diamond, pair
-from wayfinder_sim.traffic import Flow, Outage
+from wayfinder_sim.topology import diamond, pair, path
+from wayfinder_sim.traffic import FATES, Flow, Hop, Outage
 
 FAST = (50, 500)
 
@@ -151,3 +151,114 @@ def test_a_flow_refuses_out_of_order_sends_and_unknown_receipts():
         flow.record_sent(1, 0.5)  # earlier than the last send
     with pytest.raises(ValueError):
         flow.record_received(7, 3.0)  # never sent
+
+
+# --- what became of each lost packet (#223) ---------------------------------
+
+
+def _sent(n: int) -> Flow:
+    flow = Flow(src="a", dest="c", flow_id=0)
+    for seq in range(n):
+        flow.record_sent(seq, float(seq))
+    return flow
+
+
+def test_fate_of_a_delivered_packet_is_delivered():
+    flow = _sent(1)
+    flow.record_hop(0, Hop(0.0, "a", "b"))
+    flow.record_heard(0, "b")
+    flow.record_hop(0, Hop(0.1, "b", "c"))
+    flow.record_heard(0, "c")
+    flow.record_received(0, 0.2)
+    assert flow.fate(0) == "delivered"
+
+
+def test_a_packet_no_radio_ever_sent_was_not_sent():
+    # The source had no route (or was down): the router never emitted it.
+    flow = _sent(1)
+    assert flow.fate(0) == "not_sent"
+
+
+def test_a_packet_whose_last_hop_was_never_heard_was_lost_on_air():
+    flow = _sent(1)
+    flow.record_hop(0, Hop(0.0, "a", "b"))
+    flow.record_heard(0, "b")
+    flow.record_hop(0, Hop(0.1, "b", "c"))
+    assert flow.fate(0) == "lost_on_air"
+    assert flow.last_hop(0) == Hop(0.1, "b", "c")
+
+
+def test_a_packet_a_relay_heard_but_never_sent_on_was_dropped_at_the_relay():
+    flow = _sent(1)
+    flow.record_hop(0, Hop(0.0, "a", "b"))
+    flow.record_heard(0, "b")
+    assert flow.fate(0) == "dropped_at_relay"
+
+
+def test_a_packet_a_radio_sent_twice_looped():
+    # a -> b -> a -> b ... until the TTL ran out: a loop, whatever the last
+    # hop's own fate was.
+    flow = _sent(1)
+    for i, (snd, to) in enumerate([("a", "b"), ("b", "a"), ("a", "b"), ("b", "a")]):
+        flow.record_hop(0, Hop(i * 0.05, snd, to))
+        flow.record_heard(0, to)
+    assert flow.fate(0) == "looped"
+
+
+def test_fates_count_every_outcome_over_a_window():
+    flow = _sent(4)
+    flow.record_hop(0, Hop(0.0, "a", "c"))
+    flow.record_heard(0, "c")
+    flow.record_received(0, 0.1)
+    flow.record_hop(1, Hop(1.0, "a", "b"))  # lost on air
+    flow.record_hop(2, Hop(2.0, "a", "b"))  # dropped at b
+    flow.record_heard(2, "b")
+    # 3 was never sent
+    assert flow.fates() == {
+        "delivered": 1,
+        "looped": 0,
+        "lost_on_air": 1,
+        "dropped_at_relay": 1,
+        "not_sent": 1,
+    }
+    assert set(flow.fates()) == set(FATES)
+    assert flow.fates(1.0, 2.0)["delivered"] == 0
+    assert sum(flow.fates(1.0, 2.0).values()) == 2
+
+
+def test_a_flow_refuses_hops_for_packets_never_sent():
+    flow = _sent(1)
+    with pytest.raises(ValueError):
+        flow.record_hop(3, Hop(0.0, "a", "b"))
+    with pytest.raises(ValueError):
+        flow.record_heard(3, "b")
+
+
+def test_a_simulated_stream_records_each_hop_it_took():
+    sim = Simulation(
+        [Node(n, trickle=FAST) for n in ("a", "b", "c")],
+        path(["a", "b", "c"], PerfectWire()),
+        seed=0,
+    )
+    flow = sim.stream("a", "c", rate_hz=10, start_s=3.0, duration_s=1.0)
+    sim.run(until_s=5.0)
+
+    assert flow.delivery_ratio() == 1.0
+    assert flow.fates()["delivered"] == len(flow.sent)
+    assert [(h.sender, h.to) for h in flow.hops(0)] == [("a", "b"), ("b", "c")]
+
+
+def test_a_simulated_stream_to_a_dead_radio_is_lost_on_air_then_not_sent():
+    sim = _pair_sim()
+    flow = sim.stream("a", "b", rate_hz=10, start_s=2.0, duration_s=1.0)
+    sim.fail_node("b", at_s=2.5)
+    sim.fail_node("a", at_s=2.75)
+    sim.run(until_s=4.0)
+
+    assert flow.fates(2.0, 2.45)["delivered"] == 5
+    # a still routes to b, so it sends; nobody is there to hear it.
+    assert flow.fates(2.55, 2.7) == {**dict.fromkeys(FATES, 0), "lost_on_air": 2}
+    last = flow.last_hop(6)
+    assert last is not None and (last.sender, last.to) == ("a", "b")
+    # a is off: its packets never leave it.
+    assert flow.fates(2.8, 3.0)["not_sent"] == len(flow._window(2.8, 3.0))

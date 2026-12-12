@@ -177,8 +177,10 @@ fn rejects_a_dk_image_grown_over_its_store() {
     assert_eq!(
         check(&parse(&src), &NRF52840_DK),
         Err(LayoutError::Overlap {
-            image: region(0, 1020 * 1024),
-            store: region(0xF_E000, 8 * 1024),
+            a: FLASH.into(),
+            a_region: region(0, 1020 * 1024),
+            b: DURABLE_STORE.into(),
+            b_region: region(0xF_E000, 8 * 1024),
         })
     );
 }
@@ -346,6 +348,264 @@ fn rejects_an_empty_image() {
         check(&parse(&src), &NRF52840_DK),
         Err(LayoutError::Empty(FLASH.into()))
     );
+}
+
+// --- A/B update layout (design 31 §3.6) ------------------------------------
+
+/// The DK's layout under design 31 §3.6, numbers verbatim: a 24 KiB
+/// `embassy-boot` at 0, one STATE page, ACTIVE and DFU, and the durable store
+/// where it is today. (Design 40's revocation store is not accepted yet, so
+/// `0xFC000..0xFE000` is left as a gap.)
+const DK_AB: &[&str] = &[
+    "BOOTLOADER : ORIGIN = 0x00000000, LENGTH = 24K",
+    "BOOTLOADER_STATE : ORIGIN = 0x00006000, LENGTH = 4K",
+    "FLASH : ORIGIN = 0x00007000, LENGTH = 488K",
+    "DFU : ORIGIN = 0x00081000, LENGTH = 492K",
+    "DURABLE_STORE : ORIGIN = 0x000FE000, LENGTH = 8K",
+    "RAM : ORIGIN = 0x20000000, LENGTH = 256K",
+];
+
+/// The dongle's layout under design 31 §3.6: `embassy-boot` where the Open
+/// Bootloader jumps (`0x1000`), above the MBR.
+const DONGLE_AB: &[&str] = &[
+    "BOOTLOADER : ORIGIN = 0x00001000, LENGTH = 24K",
+    "BOOTLOADER_STATE : ORIGIN = 0x00007000, LENGTH = 4K",
+    "FLASH : ORIGIN = 0x00008000, LENGTH = 420K",
+    "DFU : ORIGIN = 0x00071000, LENGTH = 428K",
+    "DURABLE_STORE : ORIGIN = 0x000DE000, LENGTH = 8K",
+    "RAM : ORIGIN = 0x20000008, LENGTH = 256K - 8",
+];
+
+/// `entries` with the one declaring `name` replaced by `entry`, or dropped
+/// when `entry` is `None`.
+fn with(entries: &[&str], name: &str, entry: Option<&str>) -> String {
+    let prefix = format!("{name} :");
+    assert!(
+        entries.iter().any(|e| e.starts_with(&prefix)),
+        "no {name} entry"
+    );
+    let entries: Vec<&str> = entries
+        .iter()
+        .filter_map(|e| {
+            if e.starts_with(&prefix) {
+                entry
+            } else {
+                Some(*e)
+            }
+        })
+        .collect();
+    memory(&entries)
+}
+
+#[test]
+fn design_31_layouts_pass_and_keep_the_store_where_it_is() {
+    // §3.6: "DURABLE_STORE_BASE is unchanged on both".
+    assert_eq!(
+        check(&parse(&memory(DK_AB)), &NRF52840_DK),
+        Ok(Some(0xF_E000))
+    );
+    assert_eq!(
+        check(&parse(&memory(DONGLE_AB)), &NRF52840_DONGLE),
+        Ok(Some(0xD_E000))
+    );
+}
+
+#[test]
+fn an_update_layout_declares_all_three_regions_or_none() {
+    for name in [BOOTLOADER, BOOTLOADER_STATE, DFU] {
+        assert_eq!(
+            check(&parse(&with(DK_AB, name, None)), &NRF52840_DK),
+            Err(LayoutError::Missing(name)),
+            "without {name}"
+        );
+    }
+}
+
+#[test]
+fn a_part_design_31_defers_has_no_update_layout() {
+    // §3.6 defers both STM32s: the F411's sectors are not uniform pages, and
+    // the WL55 has no room for a second slot.
+    let src = F411_MEMORY_X.replace(
+        "RAM : ORIGIN",
+        "BOOTLOADER : ORIGIN = 0x08000000, LENGTH = 16K
+  RAM : ORIGIN",
+    );
+    assert_eq!(
+        check(&parse(&src), &STM32F411RE),
+        Err(LayoutError::Unexpected(BOOTLOADER.into()))
+    );
+}
+
+#[test]
+fn dfu_must_be_at_least_one_page_larger_than_the_image() {
+    // embassy-boot's swap needs the scratch page: `dfu - active >= page_size`.
+    let equal = with(DK_AB, DFU, Some("DFU : ORIGIN = 0x00081000, LENGTH = 488K"));
+    assert_eq!(
+        check(&parse(&equal), &NRF52840_DK),
+        Err(LayoutError::DfuTooSmall {
+            active: region(0x7000, 488 * 1024),
+            dfu: region(0x8_1000, 488 * 1024),
+            page_size: 4096,
+        })
+    );
+}
+
+#[test]
+fn the_state_page_must_hold_the_swap_progress() {
+    // embassy-boot asserts `2 + 4 * pages <= state / write_size`. One 4 KiB
+    // page holds it at the nRF's 4-byte write for any image the part can hold,
+    // so a part with a wider write is what can fail it: 122 pages need
+    // (2 + 488) * 64 = 31,360 bytes.
+    let wide = Part {
+        update_write_size: Some(64),
+        ..NRF52840_DK
+    };
+    assert_eq!(
+        check(&parse(&memory(DK_AB)), &wide),
+        Err(LayoutError::StateTooSmall {
+            state: region(0x6000, 4096),
+            needed: 31_360,
+        })
+    );
+}
+
+#[test]
+fn update_regions_are_whole_erase_pages() {
+    for (name, entry) in [
+        (DFU, "DFU : ORIGIN = 0x00081800, LENGTH = 490K"),
+        (FLASH, "FLASH : ORIGIN = 0x00007000, LENGTH = 487K + 512"),
+        (
+            BOOTLOADER_STATE,
+            "BOOTLOADER_STATE : ORIGIN = 0x00006000, LENGTH = 2K",
+        ),
+    ] {
+        assert!(
+            matches!(
+                check(&parse(&with(DK_AB, name, Some(entry))), &NRF52840_DK),
+                Err(LayoutError::NotWholePages { name: n, page_size: 4096, .. }) if n == name
+            ),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn update_regions_may_not_share_flash() {
+    let dfu_over_store = with(DK_AB, DFU, Some("DFU : ORIGIN = 0x00084000, LENGTH = 492K"));
+    assert_eq!(
+        check(&parse(&dfu_over_store), &NRF52840_DK),
+        Err(LayoutError::Overlap {
+            a: DFU.into(),
+            a_region: region(0x8_4000, 492 * 1024),
+            b: DURABLE_STORE.into(),
+            b_region: region(0xF_E000, 8 * 1024),
+        })
+    );
+
+    let state_in_bootloader = with(
+        DK_AB,
+        BOOTLOADER_STATE,
+        Some("BOOTLOADER_STATE : ORIGIN = 0x00005000, LENGTH = 4K"),
+    );
+    assert!(matches!(
+        check(&parse(&state_in_bootloader), &NRF52840_DK),
+        Err(LayoutError::Overlap { a, b, .. }) if a == BOOTLOADER && b == BOOTLOADER_STATE
+    ));
+}
+
+#[test]
+fn a_dongle_dfu_may_not_reach_the_open_bootloader() {
+    // Reported as the reservation, not as the store it also runs over: each
+    // region is checked against the part before regions are compared.
+    let src = with(
+        DONGLE_AB,
+        DFU,
+        Some("DFU : ORIGIN = 0x00071000, LENGTH = 520K"),
+    );
+    assert!(matches!(
+        check(&parse(&src), &NRF52840_DONGLE),
+        Err(LayoutError::Reserved { name, owner: "Nordic Open Bootloader", .. }) if name == DFU
+    ));
+}
+
+#[test]
+fn the_first_image_the_part_runs_starts_where_it_boots() {
+    // With a bootloader, it is what must sit at the reset vector…
+    let moved = with(
+        DK_AB,
+        BOOTLOADER,
+        Some("BOOTLOADER : ORIGIN = 0x00001000, LENGTH = 20K"),
+    );
+    assert_eq!(
+        check(&parse(&moved), &NRF52840_DK),
+        Err(LayoutError::BootOrigin {
+            name: BOOTLOADER,
+            region: region(0x1000, 20 * 1024),
+            boot_origin: 0,
+        })
+    );
+    // …and without one, the image is. The dongle's layout on a DK leaves the
+    // reset vector in erased flash.
+    let src = replace_region(
+        DK_MEMORY_X,
+        FLASH,
+        "FLASH : ORIGIN = 0x00001000, LENGTH = 1012K",
+    );
+    assert_eq!(
+        check(&parse(&src), &NRF52840_DK),
+        Err(LayoutError::BootOrigin {
+            name: FLASH,
+            region: region(0x1000, 1012 * 1024),
+            boot_origin: 0,
+        })
+    );
+}
+
+#[test]
+fn linker_symbols_name_state_and_dfu_for_embassy_boot() {
+    // `FirmwareUpdaterConfig::from_linkerfile` reads these four as offsets
+    // into the flash device. nRF flash starts at 0, so here they equal the
+    // regions' addresses.
+    let src = linker_symbols(&parse(&memory(DK_AB)), &NRF52840_DK);
+    for line in [
+        "__bootloader_state_start = 0x00006000;",
+        "__bootloader_state_end = 0x00007000;",
+        "__bootloader_dfu_start = 0x00081000;",
+        "__bootloader_dfu_end = 0x000fc000;",
+    ] {
+        assert!(src.contains(line), "{line} missing from:\n{src}");
+    }
+    assert_eq!(
+        linker_symbols(&parse(DK_MEMORY_X), &NRF52840_DK),
+        "",
+        "a board with no bootloader defines none"
+    );
+}
+
+#[test]
+fn linker_symbols_are_offsets_from_the_parts_flash_origin() {
+    // `from_linkerfile` builds `Partition::new(flash, start, end - start)`:
+    // an offset into the flash device, not an address. On a part whose flash
+    // starts at 0x0800_0000 an absolute address would point the updater
+    // 128 MiB past the end of its flash.
+    let src = linker_symbols(
+        &parse(&memory(&[
+            "BOOTLOADER : ORIGIN = 0x08000000, LENGTH = 24K",
+            "BOOTLOADER_STATE : ORIGIN = 0x08006000, LENGTH = 4K",
+            "FLASH : ORIGIN = 0x08007000, LENGTH = 100K",
+            "DFU : ORIGIN = 0x08020000, LENGTH = 104K",
+            "RAM : ORIGIN = 0x20000000, LENGTH = 64K",
+        ])),
+        &STM32WL55JC,
+    );
+    for line in [
+        "__bootloader_state_start = 0x00006000;",
+        "__bootloader_state_end = 0x00007000;",
+        "__bootloader_dfu_start = 0x00020000;",
+        "__bootloader_dfu_end = 0x0003a000;",
+    ] {
+        assert!(src.contains(line), "{line} missing from:\n{src}");
+    }
 }
 
 // --- generated source ----------------------------------------------------

@@ -48,6 +48,7 @@ from __future__ import annotations
 import dataclasses
 import heapq
 import math
+from collections.abc import Collection
 from random import Random
 
 from .channel import FreeSpacePathLoss
@@ -243,11 +244,71 @@ class FieldDraw:
         noiseless delivery probability is at least `CONNECTED_DELIVERY`."""
         return _connected([m.position(t_s) for m in self.mobilities], self.radio)
 
-    def build_simulation(self) -> Simulation:
+    def delivery_at(self, a: str, b: str, t_s: float) -> float:
+        """The noiseless delivery probability of the link between radios `a`
+        and `b` at `t_s`: what a planner with a map would expect of it, with
+        the per-frame fading left out."""
+        pos = self._positions(t_s)
+        return _delivery(pos[a], pos[b], self.radio)
+
+    def reaches(
+        self,
+        src: str,
+        dst: str,
+        t_s: float,
+        *,
+        without: Collection[str] = (),
+    ) -> bool:
+        """Whether `src` reaches `dst` at `t_s` over links of at least
+        `CONNECTED_DELIVERY` noiseless delivery, through any radios but those
+        in `without`. The question a failure study asks before it kills a
+        relay: is there any way around it?"""
+        pos = self._positions(t_s)
+        names = [n for n in self.names if n not in without]
+        reached = {src}
+        frontier = [src]
+        while frontier:
+            u = frontier.pop()
+            for v in names:
+                if v not in reached and _linked(pos[u], pos[v], self.radio):
+                    reached.add(v)
+                    frontier.append(v)
+        return dst in reached
+
+    def hop_diameter(self, t_s: float = 0.0) -> int | None:
+        """The most hops any pair of radios needs at `t_s`, over links of at
+        least `CONNECTED_DELIVERY` noiseless delivery: the longest of the
+        shortest paths. `None` if some pair cannot reach each other at all;
+        0 for a single radio. How deep a field is, which bounds how many
+        advert rounds a route needs to cross it."""
+        pos = [m.position(t_s) for m in self.mobilities]
+        worst = 0
+        for src in range(len(pos)):
+            hops = {src: 0}
+            frontier = [src]
+            for u in frontier:
+                for v in range(len(pos)):
+                    if v not in hops and _linked(pos[u], pos[v], self.radio):
+                        hops[v] = hops[u] + 1
+                        frontier.append(v)
+            if len(hops) < len(pos):
+                return None
+            worst = max(worst, *hops.values())
+        return worst
+
+    def _positions(self, t_s: float) -> dict[str, Vec3]:
+        return {n: m.position(t_s) for n, m in zip(self.names, self.mobilities)}
+
+    def build_simulation(self, *, keepalive_ms: int | None = None) -> Simulation:
         """A fresh `Simulation` of this field, seeded with the draw's seed,
         with each insider's misbehaviour already scheduled. Every radio sits
-        on one uncontended shared segment."""
-        nodes = [Node(n, mobility=m) for n, m in zip(self.names, self.mobilities)]
+        on one uncontended shared segment. `keepalive_ms` gives every radio
+        that keep-alive heartbeat (`Node.tx_keepalive_interval_ms`); the
+        default sends none."""
+        nodes = [
+            Node(n, mobility=m, tx_keepalive_interval_ms=keepalive_ms)
+            for n, m in zip(self.names, self.mobilities)
+        ]
         sim = Simulation(
             nodes, shared_lan(list(self.names), self.radio), seed=self.seed
         )
@@ -350,10 +411,17 @@ def _draw_insiders(
     return tuple(draws)
 
 
-def relay_load(points: list[Vec3], radio: FreeSpacePathLoss) -> list[float]:
+def relay_load(
+    points: list[Vec3], radio: FreeSpacePathLoss, *, towards: int | None = None
+) -> list[float]:
     """How many radio pairs route through each point: its betweenness
     centrality over the best paths between every ordered pair, a pair with
     several equal best paths splitting its one unit among them.
+
+    With `towards`, only the pairs that end at that point count: one flow
+    from every other radio to it, which is the load that matters when all
+    traffic goes to one gateway. A path's cost is the same in both
+    directions, so this is the same sum taken from that one source.
 
     A path's cost follows BATMAN's TQ, which multiplies the quality of each
     hop and docks `HOP_PENALTY` per hop: a link costs
@@ -371,7 +439,7 @@ def relay_load(points: list[Vec3], radio: FreeSpacePathLoss) -> list[float]:
             if p >= CONNECTED_DELIVERY:
                 cost[i][j] = cost[j][i] = -math.log(p * p * (1.0 - HOP_PENALTY))
     load = [0.0] * n
-    for s in range(n):
+    for s in range(n) if towards is None else (towards,):
         # Brandes (2001): Dijkstra from s, then accumulate dependencies.
         dist = [math.inf] * n
         paths = [0] * n

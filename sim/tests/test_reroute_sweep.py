@@ -1,0 +1,435 @@
+"""Pins what `sim/scenarios/reroute_sweep.py` claims: roadmap 1.5's
+time-to-reroute sweep, over fields drawn from a seed rather than one grid.
+
+The expensive part (a sweep over twenty fields) is the script's job. These
+tests pin the parts a published number rests on: which flow is measured,
+how every failure is classified, that nothing is dropped from the summary
+silently, and that keep-alives heal faster on random fields too.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import sys
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("simpy")
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scenarios"))
+
+from reroute_sweep import (
+    FAIL_AT_S,
+    HEADLINE_KEEPALIVE_MS,
+    HEALTHY_DELIVERY,
+    KEEPALIVE_MS,
+    LOSS_CAUSES,
+    MEASURED,
+    OUTCOMES,
+    RANGES,
+    Failure,
+    best_detour,
+    classify,
+    loss_causes,
+    pair,
+    pick_flow,
+    print_summary,
+    run_failure,
+    showcase,
+    summarise,
+)
+from wayfinder_sim.randomise import CONNECTED_DELIVERY, draw_field
+from wayfinder_sim.showcase import showcase_dict
+from wayfinder_sim.traffic import Flow, Hop
+
+PICK_SEEDS = range(6)
+
+
+def test_the_measured_flow_cannot_go_direct_and_survives_its_relay():
+    picks = [
+        (draw_field(s, RANGES), pick_flow(draw_field(s, RANGES))) for s in PICK_SEEDS
+    ]
+    found = [(d, p) for d, p in picks if p is not None]
+    assert len(found) >= 4, "the sweep's fields should offer a multi-hop flow"
+    for d, p in found:
+        assert d.delivery_at(p.src, p.dst, FAIL_AT_S) < CONNECTED_DELIVERY
+        assert len(p.path) >= 3
+        assert p.path[0] == p.src and p.path[-1] == p.dst
+        assert d.reaches(p.src, p.dst, FAIL_AT_S, without={p.path[1]})
+
+
+def test_one_field_picks_one_flow():
+    assert pick_flow(draw_field(1, RANGES)) == pick_flow(draw_field(1, RANGES))
+
+
+@pytest.mark.parametrize(
+    "path, alternative, before, restored, expected",
+    [
+        (None, True, 0.0, None, "no_route"),
+        (("a", "b"), True, 1.0, None, "direct"),
+        (("a", "r", "b"), False, 1.0, 3.0, "no_alternative"),
+        (("a", "r", "b"), True, 0.5, 3.0, "unhealthy"),
+        (("a", "r", "b"), True, 1.0, 3.0, "rerouted"),
+        (("a", "r", "b"), True, 1.0, None, "not_restored"),
+    ],
+)
+def test_every_failure_lands_in_exactly_one_outcome(
+    path, alternative, before, restored, expected
+):
+    assert classify(path, alternative, before, restored) == expected
+    assert expected in OUTCOMES
+
+
+def test_a_failure_kills_the_relay_its_own_flow_crossed():
+    d = draw_field(3, RANGES)
+    f = run_failure(d, pick_flow(d), keepalive_ms=None)
+    assert f.outcome in MEASURED
+    assert f.path_before is not None
+    assert f.victim == f.path_before[1]
+    assert f.victim not in (f.src, f.dst)
+    assert f.overhead_fps > 0.0
+
+
+def test_a_failure_is_deterministic_for_its_seed():
+    d = draw_field(3, RANGES)
+    p = pick_flow(d)
+    assert run_failure(d, p, keepalive_ms=None) == run_failure(d, p, keepalive_ms=None)
+
+
+def _synthetic(
+    seed: int,
+    ka: int | None,
+    outcome: str,
+    restored: float | None,
+    held: float | None = None,
+    lost: dict[str, int] | None = None,
+    lost_after: dict[str, int] | None = None,
+    detour: float | None = 1.0,
+):
+    if held is None and outcome == "rerouted":
+        held = 1.0
+    return Failure(
+        seed=seed,
+        keepalive_ms=ka,
+        src="a",
+        dst="b",
+        path_before=("a", "r", "b"),
+        victim="r",
+        outcome=outcome,
+        delivered_before=1.0,
+        restored_s=restored,
+        delivered_after=0.9,
+        held_after=held,
+        overhead_fps=2.0 if ka is None else 6.0,
+        lost_before=lost or dict.fromkeys(LOSS_CAUSES, 0),
+        lost_after=lost_after or dict.fromkeys(LOSS_CAUSES, 0),
+        detour_bottleneck=detour,
+    )
+
+
+def test_the_summary_counts_every_outcome_and_censors_the_unrestored():
+    failures = [
+        _synthetic(0, None, "rerouted", 4.0),
+        _synthetic(1, None, "rerouted", 10.0),
+        _synthetic(2, None, "not_restored", None),
+        _synthetic(3, None, "direct", None),
+        _synthetic(0, 250, "rerouted", 1.0),
+    ]
+    by_setting = {s.keepalive_ms: s for s in summarise(failures)}
+    plain = by_setting[None]
+    assert plain.counts["rerouted"] == 2
+    assert plain.counts["not_restored"] == 1
+    assert plain.counts["direct"] == 1
+    assert sum(plain.counts.values()) == 4
+    assert plain.measured == 3
+    # A failure that never steadied took longer than the window: it sits at
+    # the top of the order, not outside it.
+    assert plain.median_s == 10.0
+    assert plain.worst_s == math.inf
+    assert by_setting[250].median_s == 1.0
+    assert by_setting[250].worst_s == 1.0
+
+
+def test_a_median_most_of_whose_failures_never_healed_is_unbounded():
+    failures = [
+        _synthetic(0, None, "rerouted", 4.0),
+        _synthetic(1, None, "not_restored", None),
+        _synthetic(2, None, "not_restored", None),
+    ]
+    (plain,) = summarise(failures)
+    assert plain.median_s == math.inf
+
+
+def test_settings_are_compared_only_on_fields_measured_under_every_one():
+    failures = [
+        _synthetic(0, None, "rerouted", 4.0),
+        _synthetic(0, 250, "rerouted", 1.0),
+        _synthetic(1, None, "rerouted", 30.0),
+        _synthetic(1, 250, "unhealthy", None),
+        _synthetic(2, None, "not_restored", None),
+        _synthetic(2, 250, "rerouted", 2.0),
+    ]
+    paired = {s.keepalive_ms: s for s in pair(summarise(failures))}
+    assert {f.seed for f in paired[None].failures} == {0, 2}
+    assert {f.seed for f in paired[250].failures} == {0, 2}
+    assert paired[None].worst_s == math.inf
+    assert paired[250].worst_s == 2.0
+
+
+def test_the_showcase_states_what_was_excluded():
+    failures = [
+        _synthetic(0, None, "rerouted", 4.0),
+        _synthetic(1, None, "unhealthy", None),
+        _synthetic(0, 250, "rerouted", 1.0),
+        _synthetic(1, 250, "not_restored", None),
+    ]
+    data = showcase_dict(showcase(failures, seeds=2))
+    assert data["slug"] == "reroute-sweep"
+    header, *rows = data["table"]
+    assert "not restored" in header
+    assert len(rows) == 2
+    json.dumps(data, allow_nan=False)
+
+
+def test_keepalives_heal_faster_on_the_same_fields():
+    failures = []
+    for seed in range(12):
+        draw = draw_field(seed, RANGES)
+        pick = pick_flow(draw)
+        if pick is not None:
+            failures += [run_failure(draw, pick, keepalive_ms=ka) for ka in (None, 250)]
+    paired = {s.keepalive_ms: s for s in pair(summarise(failures))}
+    assert len(paired[None].failures) >= 3
+    assert paired[250].median_s < paired[None].median_s
+
+
+def test_a_reroute_reports_how_well_delivery_held_afterwards():
+    d = draw_field(3, RANGES)
+    f = run_failure(d, pick_flow(d), keepalive_ms=None)
+    assert f.outcome == "rerouted"
+    assert f.held_after is not None and 0.0 <= f.held_after <= 1.0
+
+
+@pytest.mark.parametrize("outcome", ["not_restored", "unhealthy", "direct"])
+def test_only_a_reroute_has_an_after_window(outcome):
+    assert _synthetic(0, None, outcome, None).held_after is None
+
+
+def test_the_summary_counts_reroutes_that_held_apart_from_those_that_went_lossy():
+    failures = [
+        _synthetic(0, None, "rerouted", 3.0, held=0.99),
+        _synthetic(1, None, "rerouted", 3.6, held=0.68),
+        _synthetic(2, None, "rerouted", 5.0, held=HEALTHY_DELIVERY),
+        _synthetic(3, None, "not_restored", None),
+    ]
+    (plain,) = summarise(failures)
+    assert plain.held == 2
+    assert plain.counts["rerouted"] == 3
+
+
+def test_the_keepalive_headline_is_named_in_advance_not_the_winner():
+    assert HEADLINE_KEEPALIVE_MS in KEEPALIVE_MS
+    # 250 ms wins here; the headline must still report the named setting.
+    failures = []
+    for seed in range(2):
+        failures += [
+            _synthetic(seed, None, "rerouted", 10.0),
+            _synthetic(seed, 1000, "rerouted", 6.0),
+            _synthetic(seed, 500, "rerouted", 5.0),
+            _synthetic(seed, 250, "rerouted", 1.0),
+        ]
+    data = showcase_dict(showcase(failures, seeds=2))
+    ka = data["headlines"][1]
+    assert ka["value"] == "6.0 s"
+    assert f"{HEADLINE_KEEPALIVE_MS} ms" in ka["detail"]
+    assert "unresolved" in data["summary"]
+    assert "not capped" in data["summary"]
+
+
+def test_the_showcase_and_summary_survive_no_field_measured_under_every_setting(
+    capsys,
+):
+    failures = [
+        _synthetic(0, None, "rerouted", 4.0),
+        _synthetic(0, 1000, "unhealthy", None),
+        _synthetic(1, None, "no_route", None),
+        _synthetic(1, 1000, "rerouted", 2.0),
+    ]
+    print_summary(failures, [])
+    data = showcase_dict(showcase(failures, seeds=2))
+    json.dumps(data, allow_nan=False)
+    assert data["params"]["paired_fields"] == 0
+
+
+def test_the_summary_survives_every_seed_being_skipped(capsys):
+    assert pair([]) == []
+    print_summary([], [0, 1, 2])
+    assert "no field" in capsys.readouterr().out
+
+
+# --- why flows lose packets before anything fails (#223) --------------------
+
+
+class _Map:
+    """A field's noiseless link map, as `loss_causes` reads it."""
+
+    def __init__(self, links: dict[tuple[str, str], float]):
+        self.links = links
+        self.names = sorted({n for link in links for n in link})
+
+    def delivery_at(self, a: str, b: str, t_s: float) -> float:
+        return self.links.get((a, b), 0.0)
+
+
+def test_each_lost_packet_is_charged_to_one_cause():
+    flow = Flow(src="a", dest="c", flow_id=0)
+    for seq in range(6):
+        flow.record_sent(seq, float(seq))
+    # 0: delivered over the strong path.
+    flow.record_hop(0, Hop(0.0, "a", "b"))
+    flow.record_heard(0, "b")
+    flow.record_hop(0, Hop(0.0, "b", "c"))
+    flow.record_received(0, 0.1)
+    # 1: lost on the strong path's last hop: fading.
+    flow.record_hop(1, Hop(1.0, "a", "b"))
+    flow.record_heard(1, "b")
+    flow.record_hop(1, Hop(1.0, "b", "c"))
+    # 2: lost on a marginal shortcut the route switched to.
+    flow.record_hop(2, Hop(2.0, "a", "c"))
+    # 3: a loop between a and b.
+    for snd, to in [("a", "b"), ("b", "a"), ("a", "b")]:
+        flow.record_hop(3, Hop(3.0, snd, to))
+    # 4: b heard it and had nowhere to send it.
+    flow.record_hop(4, Hop(4.0, "a", "b"))
+    flow.record_heard(4, "b")
+    # 5: never left a.
+    field = _Map({("a", "b"): 1.0, ("b", "c"): 0.98, ("a", "c"): 0.3})
+    assert loss_causes(flow, field, 0.0, 5.0) == {
+        "looped": 1,
+        "marginal_link": 1,
+        "faded_link": 1,
+        "dropped_at_relay": 1,
+        "not_sent": 1,
+        "to_dead_relay": 0,
+    }
+    assert tuple(loss_causes(flow, field, 0.0, 0.5)) == LOSS_CAUSES
+    assert sum(loss_causes(flow, field, 0.0, 0.5).values()) == 0
+
+
+def test_a_failure_records_why_its_flow_lost_packets_before_the_failure():
+    # Seed 1's flow spends most of the ten seconds before the failure in a
+    # two-radio routing loop (#223).
+    d = draw_field(1, RANGES)
+    f = run_failure(d, pick_flow(d), keepalive_ms=None)
+    assert set(f.lost_before) == set(LOSS_CAUSES)
+    assert f.lost_before["looped"] > sum(f.lost_before.values()) / 2
+    assert f.delivered_before < 0.1
+    assert sum(f.lost_before.values()) >= 40  # of the ~50 sent in those 10 s
+
+
+def test_the_summary_and_showcase_name_the_causes_of_pre_failure_loss(capsys):
+    lost = {**dict.fromkeys(LOSS_CAUSES, 0), "marginal_link": 6, "looped": 2}
+    failures = [
+        _synthetic(0, None, "rerouted", 4.0),
+        _synthetic(1, None, "unhealthy", None, lost=lost),
+        _synthetic(0, 250, "rerouted", 1.0),
+        _synthetic(1, 250, "unhealthy", None, lost=lost),
+    ]
+    (plain, _) = summarise(failures)
+    assert plain.lost_before["marginal_link"] == 6
+    print_summary(failures, [])
+    assert "marginal_link" in capsys.readouterr().out
+    data = showcase_dict(showcase(failures, seeds=2))
+    assert "not yet known" not in data["summary"]
+    assert "not yet known" not in data["headlines"][2]["detail"]
+    assert "75%" in data["headlines"][2]["detail"]
+
+
+# --- why reroutes do not hold (#223 part 2) ---------------------------------
+
+
+def test_a_frame_lost_to_the_dead_relay_is_charged_to_it():
+    flow = Flow(src="a", dest="c", flow_id=0)
+    for seq in range(2):
+        flow.record_sent(seq, float(seq))
+    # 0: sent to the relay that has died.
+    flow.record_hop(0, Hop(0.0, "a", "b"))
+    # 1: lost on the strong detour: fading.
+    flow.record_hop(1, Hop(1.0, "a", "d"))
+    field = _Map({("a", "b"): 1.0, ("a", "d"): 1.0, ("d", "c"): 1.0})
+    lost = loss_causes(flow, field, 0.0, 2.0, dead={"b"})
+    assert lost["to_dead_relay"] == 1
+    assert lost["faded_link"] == 1
+    # With no radio dead, the same frame is fading on a strong link.
+    assert loss_causes(flow, field, 0.0, 2.0)["to_dead_relay"] == 0
+
+
+def test_the_best_detour_is_the_widest_path_around_the_victim():
+    field = _Map(
+        {
+            ("a", "r"): 1.0,
+            ("r", "c"): 1.0,
+            ("a", "x"): 0.99,
+            ("x", "c"): 0.7,
+            ("a", "y"): 0.8,
+            ("y", "c"): 0.9,
+        }
+    )
+    # Around r, the best detour is through y (weakest link 0.8), not x (0.7).
+    assert best_detour(field, "a", "c", 0.0, without={"r"}) == pytest.approx(0.8)
+    assert best_detour(field, "a", "c", 0.0) == pytest.approx(1.0)
+    assert best_detour(field, "a", "c", 0.0, without={"r", "x", "y"}) == 0.0
+
+
+def test_a_reroute_records_why_its_flow_lost_packets_afterwards():
+    # Seed 3's flow, with adverts alone, goes back to its dead relay after it
+    # first reroutes (#166).
+    d = draw_field(3, RANGES)
+    f = run_failure(d, pick_flow(d), keepalive_ms=None)
+    assert f.outcome == "rerouted"
+    assert set(f.lost_after) == set(LOSS_CAUSES)
+    assert f.lost_after["to_dead_relay"] > 0
+    assert f.detour_bottleneck is not None and f.detour_bottleneck >= 0.95
+
+
+def test_only_a_reroute_charges_loss_after_it():
+    d = draw_field(1, RANGES)
+    f = run_failure(d, pick_flow(d), keepalive_ms=None)
+    assert f.outcome != "rerouted"
+    assert sum(f.lost_after.values()) == 0
+
+
+def test_the_summary_and_showcase_say_why_reroutes_did_not_hold(capsys):
+    after = {**dict.fromkeys(LOSS_CAUSES, 0), "to_dead_relay": 3, "marginal_link": 1}
+    failures = [
+        _synthetic(0, None, "rerouted", 4.0, held=0.6, lost_after=after, detour=0.7),
+        _synthetic(1, None, "rerouted", 4.0, held=0.95, detour=0.99),
+        _synthetic(0, 1000, "rerouted", 1.0, held=0.6, lost_after=after, detour=0.99),
+        _synthetic(1, 1000, "rerouted", 1.0, held=0.95, detour=0.99),
+    ]
+    plain, ka = summarise(failures)
+    assert plain.lost_after["to_dead_relay"] == 3
+    # A reroute that did not hold, on a field whose best detour is marginal.
+    assert plain.unheld_without_strong_detour == 1
+    assert ka.unheld_without_strong_detour == 0
+    print_summary(failures, [])
+    out = capsys.readouterr().out
+    assert "to_dead_relay" in out
+    data = showcase_dict(showcase(failures, seeds=2))
+    assert "still open" not in data["method"]
+    assert "75% to the dead relay" in data["method"]
+
+
+def test_only_reroutes_that_did_not_hold_are_charged_with_loss_after():
+    after = {**dict.fromkeys(LOSS_CAUSES, 0), "marginal_link": 2}
+    faded = {**dict.fromkeys(LOSS_CAUSES, 0), "faded_link": 5}
+    failures = [
+        _synthetic(0, None, "rerouted", 4.0, held=0.6, lost_after=after),
+        # Held: its few losses afterwards are not why a reroute fails to hold.
+        _synthetic(1, None, "rerouted", 4.0, held=0.95, lost_after=faded),
+    ]
+    (plain,) = summarise(failures)
+    assert plain.lost_after["marginal_link"] == 2
+    assert plain.lost_after["faded_link"] == 0

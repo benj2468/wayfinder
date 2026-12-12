@@ -381,22 +381,18 @@ def showcase(runs: Sequence[ChannelRun]) -> Showcase:
             ),
         ],
         summary=(
-            f"Each sensor sends one short reading every {REPORT_S / 60:g} minutes, which by itself is a "
-            f"trivial load. The limit comes from the mesh itself. Every routing advert is re-broadcast "
-            f"by every node on the channel, so N sensors cost N² adverts per round. LoRa radios don't "
-            f"listen before they talk, so readings collide with that advert traffic, and the collisions "
-            f"bite before EU rules' {DUTY_CYCLE:.0%} duty cycle does. With adverts every {fast:g} s the "
-            f"channel delivers ≥{TARGET_DELIVERY:.0%} of readings for {cap_text(cap_fast)} sensors. Slowing "
-            f"adverts to every {slow / 60:g} minutes lifts that to {cap_text(cap_slow)}, but only by about the "
-            f"square root of the slowdown, because the advert load grows with N². Contention adds "
-            f"little to that load: a router returns to its fastest advertising rate only when it loses a "
-            f"route altogether, and a busy channel carries about {_median_amp(runs):.1f}x the advert "
-            f"airtime a quiet one would. Compare the simulated capacity with the closed-form ceiling "
-            f"(the last chart). Use the arithmetic as an upper "
-            f"bound and the simulation for sizing. Slower adverts also mean slower failover, as the "
-            f"relay scenario measures."
+            f"Routing adverts, not readings, fill the channel: every node repeats every advert, so "
+            f"N sensors cost N² frames. With adverts every {fast:g} s, {cap_text(cap_fast)} sensors "
+            f"deliver ≥{TARGET_DELIVERY:.0%}; slowing them to {slow / 60:g} minutes only lifts that to "
+            f"{cap_text(cap_slow)}."
         ),
         method=(
+            f"Each sensor sends one short reading every {REPORT_S / 60:g} minutes. LoRa radios don't "
+            f"listen before they talk, so readings collide with advert traffic, and collisions bite "
+            f"before the {DUTY_CYCLE:.0%} duty cycle does. A busy channel carries about "
+            f"{_median_amp(runs):.1f}x the advert airtime of a quiet one: only a lost route resets a "
+            f"router to its fastest rate. Use the closed-form ceiling as an upper bound and the "
+            f"simulation for sizing; slower adverts also mean slower failover. "
             f"One {FREQ_HZ / 1e6:.0f} MHz LoRa channel (SF7, 125 kHz, CR 4/5) modelled with real time-on-air, "
             "pure-ALOHA collisions with a 6 dB capture margin, half-duplex radios and ETSI-style "
             f"per-transmission off-time for a {DUTY_CYCLE:.0%} duty cycle. Sensors are uniform over a "
@@ -443,7 +439,7 @@ def showcase(runs: Sequence[ChannelRun]) -> Showcase:
                 x_label="sensors on the channel",
                 y_label="measured ÷ steady-state advert airtime",
                 series=per_schedule(lambda r: r.amplification),
-                caption="Above 1, contention is making the routers re-advertise faster than their schedule would on its own. Below 1, adverts are being lost or held back by the duty cycle.",
+                caption="Above 1, contention makes routers re-advertise faster than scheduled; below 1, adverts are lost or held by the duty cycle.",
             ),
             Chart(
                 title="Measured capacity vs. the arithmetic",
@@ -468,10 +464,9 @@ def showcase(runs: Sequence[ChannelRun]) -> Showcase:
                 ],
                 x_log=True,
                 caption=(
-                    "The closed form assumes a quiet channel's advert rate and counts only collisions "
-                    "with adverts. The duty-cycle ceiling (0.01·0.75I/T) is higher — "
+                    "Collisions bind long before the duty cycle does: its ceiling is "
                     f"{duty_limited_n(schedules[0]):.0f} to {duty_limited_n(schedules[-1]):.0f} sensors over "
-                    "this range — so collisions bind long before it does."
+                    "this range."
                 ),
             ),
         ],

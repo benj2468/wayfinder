@@ -256,18 +256,14 @@ def showcase(study: Study) -> Showcase:
             ),
         ],
         summary=(
-            f"Every node in a wayfinder mesh is a router, so its receiver never sleeps: it has to hear "
-            f"its neighbours' routing adverts to keep its routes. An open LoRa receiver draws about "
-            f"{RADIO.rx_mw:g} mW whether or not anything arrives, and that dominates everything else. "
-            f"A typical sensor here spends {listen_share(med):.0%} of its energy listening and lasts "
-            f"{med.life_days():.0f} days on {PRIMARY}. Its transmissions (its readings, plus relayed "
-            f"adverts) barely register, which is why slowing the advert schedule hardly changes battery "
-            f"life (chart 2). The lever that matters is a receiver that can sleep between frames. "
-            f"Chart 4 prices the same measured traffic at lower listening power to show what that "
-            f"would be worth. A sensor that didn't route at all would last {leaf_years:.0f} years, "
-            f"which is the cost of being part of a mesh."
+            f"A mesh node's receiver never sleeps — it must hear its neighbours' adverts — so a sensor "
+            f"spends {listen_share(med):.0%} of its energy listening and lasts {med.life_days():.0f} days "
+            f"on {PRIMARY}. One that didn't route would last {leaf_years:.0f} years."
         ),
         method=(
+            f"An open LoRa receiver draws about {RADIO.rx_mw:g} mW whether or not anything arrives. "
+            f"Transmissions barely register, so slowing the advert schedule hardly changes battery "
+            f"life; a receiver that sleeps between frames is the lever that matters. "
             "The network and channel are the crowded-LoRa scenario's: SF7 at 868 MHz, 1% duty cycle, "
             f"{SENSORS} sensors plus a gateway, one reading per {lora.REPORT_S:.0f} s. Every radio's transmit, "
             "receive and idle time is metered from the simulated medium over one hour after warm-up and "

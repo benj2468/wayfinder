@@ -204,6 +204,68 @@ jobs:
           secret-access-key: ${{ secrets.SCCACHE_R2_SECRET_ACCESS_KEY }}
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: sccache --show-stats
+  # The static musl deployment: `wayfinder-tap`, `wayfinder-ctl` and
+  # `wayfinder-tui` as single files with no shared-library dependencies, for a
+  # host whose libc is not glibc (an Alpine router board) or any Linux of the
+  # same arch. Every other
+  # path — the testenv image, containers/Dockerfile, the dynamic Nix
+  # packages — is glibc, so without this a change that only breaks under musl
+  # (a dependency assuming glibc, a C library that will not build against it)
+  # would fail a deployment instead of a PR. It has: see `mkWayfinderStatic` in
+  # nix/default.nix.
+  #
+  # One runner per architecture, each building natively, rather than
+  # cross-compiling both from x86_64: the aarch64 boards this serves are the
+  # point (aarch64 breakage is real — GCC's outline atomics only exist there),
+  # and a native runner can also *run* what it built. Overridable with
+  # `CI_RUNNER` / `CI_RUNNER_ARM64`.
+  #
+  # Two checks on each binary: no `NEEDED` entries — the artifact is deployed
+  # by copying one file, so a dependency that quietly starts linking a shared
+  # library breaks every such host while still building here — and it runs
+  # (`--version`) and names its build (the identity is compiled in). Nix's own caching skips the build when the inputs are
+  # unchanged, so this needs no `ci-cached.sh`.
+  build-static:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+          - arch: aarch64
+            runner: ${{ vars.CI_RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/nix
+        with:
+          cache-url: ${{ vars.NIX_CACHE_URL }}
+          public-key: ${{ vars.NIX_CACHE_PUBLIC_KEY }}
+          aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      - run: nix build --print-build-logs --out-link result-tap .#wayfinder-tap-static
+      - run: nix build --print-build-logs --out-link result-ctl .#wayfinder-ctl-static
+      - run: nix build --print-build-logs --out-link result-tui .#wayfinder-tui-static
+      - name: Check the binaries are static and run
+        run: |
+          for bin in result-tap/bin/wayfinder-tap result-ctl/bin/wayfinder-ctl result-tui/bin/wayfinder-tui; do
+            if nix shell --inputs-from . nixpkgs#binutils -c readelf -d "$bin" | grep NEEDED; then
+              echo "$bin links shared libraries; it must be static" >&2
+              exit 1
+            fi
+            out=$("$bin" --version)
+            echo "$out"
+            case "$out" in
+              *unknown*) echo "$bin reports an unknown build identity" >&2; exit 1 ;;
+            esac
+          done
+      - uses: ./.github/actions/nix-cache-push
+        if: always()
+        with:
+          cache-url: ${{ vars.NIX_CACHE_URL }}
+          signing-key: ${{ secrets.NIX_CACHE_SIGNING_KEY }}
+          aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
   # Cross-compiles the `no_std` stack for a real bare-metal target instead of
   # relying on `#![no_std]` type-checking under the host's target, which lets
   # a stray `std`-only dependency (a workspace default feature, say) slip
@@ -613,6 +675,7 @@ jobs:
       - lint-pr-title
       - secret-scan
       - build
+      - build-static
       - build-embedded
       - build-stack-budget
       - build-web
@@ -643,6 +706,11 @@ jobs:
   # cargo builds run through sccache against the same R2 bucket as the jobs
   # above when handed the `sccache` build secret (containers/with-sccache.sh);
   # a secret, not a build arg, so the credentials are in no image layer.
+  #
+  # The `*-static` images are `scratch` plus one static musl binary, published
+  # here rather than from `build-static`'s Nix build because this build compiles
+  # the identity in; a static binary has no launcher to set it at runtime. See
+  # `builder-static` in containers/Dockerfile for how to take the file out of one.
   deploy:
     if: >-
       startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.deploy)
@@ -698,7 +766,7 @@ jobs:
             echo "refusing to build an unlabelled image: IMAGE_TAG is empty" >&2
             exit 1
           fi
-          for app in tap tui ctl ctl-vpn web; do
+          for app in tap tui ctl ctl-vpn web tap-static tui-static ctl-static; do
             image="$registry/wayfinder-$app:$IMAGE_TAG"
             extra_tag_arg=""
             if [ -n "$EXTRA_TAG" ]; then

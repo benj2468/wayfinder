@@ -260,6 +260,90 @@ RUN --mount=type=secret,id=sccache,required=false \
     with-sccache cargo leptos build --release --frontend-only
 
 # ---------------------------------------------------------------------------
+# Static build stage: fully static musl binaries for TARGETARCH.
+# ---------------------------------------------------------------------------
+#
+# The `*-static` images below carry these: one file with no shared-library
+# dependencies, for a host whose libc is not glibc (an Alpine router board) or
+# that runs no container engine at all. They are images only so they publish to
+# the same registry, under the same tags, as everything else here; the point is
+# the file, which comes out without docker:
+#
+#   crane export --platform linux/arm64 <registry>/wayfinder-tap-static:nightly - \
+#       | tar x --strip-components=3 usr/local/bin/wayfinder-tap
+#
+# The Nix build of the same binaries (`mkWayfinderStatic` in nix/default.nix)
+# is what CI's `build-static` gates every PR with. This stage is the published
+# one because it can compile the build identity in (see `builder`); a Nix-built
+# static binary cannot be stamped without rebuilding it on every commit.
+#
+# Rust's musl targets bring their own libc and linker, but three dependencies
+# compile C — `ring`, the bundled sqlite and the vendored libdbus
+# (libs/blue/Cargo.toml) — and Debian ships no musl cross compiler for either
+# arch. zig does, with musl's headers built in, so `cargo zigbuild` points cc
+# and the linker at it per target. It also links zig's compiler-rt, which is
+# what supplies the aarch64 outline-atomics helpers the Nix build has to turn
+# off with `-mno-outline-atomics` instead.
+FROM --platform=$BUILDPLATFORM rust:1.96-slim-bookworm AS builder-static
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends protobuf-compiler xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+ENV PROTOC=/usr/bin/protoc
+COPY --from=sccache /usr/local/bin/sccache /usr/local/bin/with-sccache /usr/local/bin/
+
+# Both build-host archs fetched for the same reason as sccache's above.
+ARG BUILDARCH
+ADD --checksum=sha256:24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c \
+    https://ziglang.org/download/0.14.1/zig-x86_64-linux-0.14.1.tar.xz /tmp/zig-amd64.tar.xz
+ADD --checksum=sha256:f7a654acc967864f7a050ddacfaa778c7504a0eca8d2b678839c21eea47c992b \
+    https://ziglang.org/download/0.14.1/zig-aarch64-linux-0.14.1.tar.xz /tmp/zig-arm64.tar.xz
+RUN mkdir /opt/zig \
+    && tar -xJf "/tmp/zig-$BUILDARCH.tar.xz" -C /opt/zig --strip-components=1 \
+    && rm /tmp/zig-*.tar.xz
+ENV PATH=/opt/zig:$PATH
+
+# Upstream publishes a prebuilt cargo-zigbuild for x86_64 only, so it is
+# compiled; this layer does not depend on the source and stays cached.
+RUN --mount=type=secret,id=sccache,required=false \
+    with-sccache cargo install cargo-zigbuild --version 0.24.1 --locked
+
+ARG TARGETARCH
+RUN case "$TARGETARCH" in \
+        amd64) echo x86_64-unknown-linux-musl > /rust_target ;; \
+        arm64) echo aarch64-unknown-linux-musl > /rust_target ;; \
+        *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
+    esac
+RUN rustup target add "$(cat /rust_target)"
+
+# See `builder` for why these are per-command.
+ARG WAYFINDER_BUILD_VERSION=""
+ARG WAYFINDER_BUILD_COMMIT=""
+
+WORKDIR /app
+COPY Cargo.lock Cargo.toml ./
+COPY libs ./libs
+COPY bins ./bins
+COPY assets ./assets
+
+# The three binaries only: `wayfinder-web` serves a wasm bundle and is no
+# single file, and the rest of the workspace is libraries. The final check is
+# the property these images exist for, so a dependency that starts linking a
+# shared library fails the build instead of shipping a binary that dies at exec.
+RUN --mount=type=secret,id=sccache,required=false \
+    WAYFINDER_BUILD_VERSION="$WAYFINDER_BUILD_VERSION" \
+    WAYFINDER_BUILD_COMMIT="$WAYFINDER_BUILD_COMMIT" \
+    with-sccache cargo zigbuild --release --locked --target "$(cat /rust_target)" \
+        -p wayfinder-tap -p wayfinder-tui -p wayfinder-ctl \
+    && mkdir /out \
+    && for bin in wayfinder-tap wayfinder-tui wayfinder-ctl; do \
+        cp target/"$(cat /rust_target)"/release/$bin /out/ || exit 1; \
+        if readelf -d /out/$bin | grep -q NEEDED; then \
+            echo "$bin is not static:" >&2; readelf -d /out/$bin | grep NEEDED >&2; exit 1; \
+        fi; \
+    done
+
+# ---------------------------------------------------------------------------
 # Runtime libs stage: the shared libraries a distroless runtime image lacks.
 # ---------------------------------------------------------------------------
 #
@@ -392,6 +476,26 @@ COPY --from=builder /out/wayfinder-ctl /usr/local/bin/wayfinder-ctl
 COPY --from=docker.io/tailscale/tailscale:v1.102 \
     /usr/local/bin/tailscale /usr/local/bin/tailscale
 
+ENTRYPOINT ["/usr/local/bin/wayfinder-ctl"]
+
+# ---------------------------------------------------------------------------
+# wayfinder-{tap,tui,ctl}-static: the static binaries, alone.
+# ---------------------------------------------------------------------------
+#
+# `scratch`, because a static binary needs nothing else — and because what most
+# hosts want from these is the file, not the image (see `builder-static`). They
+# run under docker as well; a `tap-static` container needs the same capabilities
+# and mounts as `tap`.
+FROM scratch AS tap-static
+COPY --from=builder-static /out/wayfinder-tap /usr/local/bin/wayfinder-tap
+ENTRYPOINT ["/usr/local/bin/wayfinder-tap"]
+
+FROM scratch AS tui-static
+COPY --from=builder-static /out/wayfinder-tui /usr/local/bin/wayfinder-tui
+ENTRYPOINT ["/usr/local/bin/wayfinder-tui"]
+
+FROM scratch AS ctl-static
+COPY --from=builder-static /out/wayfinder-ctl /usr/local/bin/wayfinder-ctl
 ENTRYPOINT ["/usr/local/bin/wayfinder-ctl"]
 
 # ---------------------------------------------------------------------------

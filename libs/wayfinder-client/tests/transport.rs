@@ -747,3 +747,75 @@ async fn request_against_a_node_that_never_answers_fails_rather_than_hanging() {
         "the error should name the deadline that expired, got: {rendered}"
     );
 }
+
+/// **A client that has finished its query closes the TLS session properly.**
+///
+/// Dropping a `tokio-rustls` stream sends nothing, so every CLI call used to end
+/// with a bare TCP close that the node reads as a truncation (issue #271). The
+/// server here is a bare acceptor so the test can see exactly what the *client*
+/// put on the wire: a `close_notify` reads as end-of-file (`Ok(0)`), its
+/// absence as `UnexpectedEof`.
+#[tokio::test]
+async fn dropping_a_client_sends_close_notify() {
+    use futures::SinkExt;
+    use futures::StreamExt;
+    use prost::Message;
+    use tokio::io::AsyncReadExt;
+    use tokio_util::codec::Decoder;
+    use tokio_util::codec::LengthDelimitedCodec;
+    use wayfinder_protos::wayfinder::v1alpha::Empty;
+    use wayfinder_protos::wayfinder::v1alpha::NodeInfo;
+    use wayfinder_protos::wayfinder::v1alpha::wayfinder_response::Response;
+
+    let node_seed = [9u8; 32];
+    let node_key = wayfinder_auth::Keypair::from_seed(&node_seed).ed_pubkey();
+    let acceptor =
+        tokio_rustls::TlsAcceptor::from(wayfinder_server::server_config(&node_seed).unwrap());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let (closed_tx, closed_rx) = oneshot::channel();
+    tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let tls = acceptor.accept(tcp).await.unwrap();
+        let mut framed = LengthDelimitedCodec::new().framed(tls);
+        // The authentication frame, then one request: answer both.
+        for response in [
+            Response::Empty(Empty {}),
+            Response::NodeInfo(NodeInfo::default()),
+        ] {
+            framed.next().await.unwrap().unwrap();
+            let mut buf = Vec::new();
+            WayfinderResponse {
+                response: Some(response),
+            }
+            .encode(&mut buf)
+            .unwrap();
+            framed.send(buf.into()).await.unwrap();
+        }
+        // What the client's departure looks like from the node's side.
+        let mut tls = framed.into_inner();
+        let mut rest = [0u8; 1];
+        let _ = closed_tx.send(tls.read(&mut rest).await.map_err(|e| e.kind()));
+    });
+
+    let identity = wayfinder_client::Identity {
+        seed: node_seed,
+        cert: Vec::new(),
+    };
+    let mut client = Client::connect_tls(&addr.into(), &node_key, &identity)
+        .await
+        .unwrap();
+    client.node_info().await.unwrap();
+    drop(client);
+
+    let seen = tokio::time::timeout(std::time::Duration::from_secs(5), closed_rx)
+        .await
+        .expect("the node saw the connection end")
+        .unwrap();
+    assert_eq!(
+        seen,
+        Ok(0),
+        "a clean end-of-stream (close_notify), not UnexpectedEof"
+    );
+}

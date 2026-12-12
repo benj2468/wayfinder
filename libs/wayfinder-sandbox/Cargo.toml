@@ -1,0 +1,29 @@
+[package]
+name = "wayfinder-sandbox"
+version = "0.1.0"
+edition = "2024"
+
+[lints]
+workspace = true
+
+# The browser sandbox's simulation engine (design 42): the real router, one
+# `wayfinder-tick-driver::Driver` per node, over a simplified radio world —
+# free-space path loss, a shared medium with airtime, capture and half-duplex,
+# jammers, constant-rate streams and kill/revive events, all on a virtual clock.
+#
+# `std` on purpose: wasm32-unknown-unknown has `std`, and nothing here runs on a
+# board. Host-testable with plain `#[test]`s; the wasm bindings and the page are
+# later phases of design 42.
+
+[dependencies]
+wayfinder-tick-driver = { path = "../wayfinder-tick-driver" }
+wayfinder.workspace = true
+interfaces.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Pure-Rust float maths (log10, exp, ln, cos). The platform's own `f64::ln` and
+# friends call whatever libm the target links — glibc on the host, a different
+# implementation in a browser — and those may differ in the last bit. A seeded
+# run must reproduce bit-for-bit everywhere (design 42 §3.2), so every
+# transcendental the engine evaluates goes through this one implementation.
+libm = "0.2"

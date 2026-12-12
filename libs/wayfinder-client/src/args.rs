@@ -55,7 +55,7 @@ pub struct ConnectArgs {
     /// Path to this client's 32-byte Ed25519 identity seed (secret), presented
     /// as an RFC 7250 raw public key in the TLS handshake. To bootstrap an
     /// un-enrolled node, point this at the node's own identity seed and omit
-    /// `--cert`. Defaults to `/var/lib/wayfinder/identity.seed`.
+    /// `--cert`. When omitted, `wayfinderctl` uses its stored login session if there is one, else `/var/lib/wayfinder/identity.seed` if that file exists; other clients use that path directly.
     //
     // The default is [`ConnectArgs::DEFAULT_IDENTITY_PATH`], applied by
     // [`ConnectArgs::identity_path`] rather than by clap: a caller has to be

@@ -29,6 +29,17 @@ usb   = "F4CE3684A1B2"
 role = "dongle"
 kind = "nrf52840-dongle"
 usb  = "CD1F4A0099EE"
+# Optional: the switched hub port that powers this board, so a test can cut
+# its power (`Rig::powered`, `Board::power_cycle`). Without it a power-loss
+# test skips, naming `power` -- it is never reset instead, because a reset is
+# a different experiment. `hub` is a uhubctl location: copy it from `uhubctl`'s
+# own listing (a hub that can switch per port shows `ppps`), since a 7-port hub
+# is usually two chained 4-port hubs with two locations. Ports number from 1,
+# and two boards may not share one.
+# On an nRF52840 DK, which has two USB connectors (J2 and the nRF USB) and
+# powers from either, a `power` table cuts nothing unless every cable that can
+# power the board goes through this switched port.
+# power = { hub = "1-1.4", port = 2 }
 
 # A second probed board, for the tests that need two parts (the OGM/keep-alive
 # interop and the fragmentation table). Tests asking for it skip while it is
@@ -69,3 +80,29 @@ usb  = "CD1F4A0099EE"
 # kind         = "rylr998"
 # usb          = "0001"
 # frequency_hz = 915000000
+
+# A Linux node running `wayfinder-tap`, reached over its management API's TLS
+# listener rather than a USB port (design 43 §4.6) -- on the rack, the NanoPi on
+# the rig's DUT segment. Tests ask for it by role, like a board.
+#
+# `identity` and `cert` are *paths* to the rig's own client credential: a
+# 32-byte Ed25519 seed and, optionally, the membership certificate it presents.
+# Both are provisioned onto the rig and never committed (design 21 §7.2). With
+# no `cert`, the node admits the rig only if `identity` is the node's own seed.
+# They are read when a test attaches, so a rig without them still loads this
+# file and runs its board tests.
+#
+# `node_key` pins the node's Ed25519 public key (64 hex digits) in the TLS
+# handshake. Without it the pin is `identity`'s own public key, which is right
+# only when the rig holds the node's own seed.
+#
+# `deploy` is the SSH destination the binary under test is installed through.
+# Nothing uses it yet; whatever the node holds after it starts goes over the
+# management API, never into its filesystem.
+# [[host]]
+# role     = "gateway"
+# address  = "10.77.0.10:7700"
+# deploy   = "root@10.77.0.10"
+# identity = "/var/lib/hil-rig/identity.seed"
+# cert     = "/var/lib/hil-rig/identity.cert"
+# node_key = "<64 hex digits>"

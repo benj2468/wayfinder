@@ -17,7 +17,16 @@ from __future__ import annotations
 import dataclasses
 import struct
 
-__all__ = ["Flow", "Outage", "Recovery", "decode_payload", "encode_payload"]
+__all__ = [
+    "FATES",
+    "Flow",
+    "Hop",
+    "Outage",
+    "Recovery",
+    "decode_payload",
+    "encode_payload",
+    "find_payload",
+]
 
 _MAGIC = b"wfFLOW"
 _HEADER = struct.Struct(">6sHI")
@@ -28,6 +37,18 @@ def encode_payload(flow_id: int, seq: int) -> bytes:
     return _HEADER.pack(_MAGIC, flow_id, seq)
 
 
+def find_payload(frame: bytes) -> tuple[int, int] | None:
+    """`(flow_id, seq)` of the stream packet carried somewhere inside a whole
+    link frame, else `None`. Payloads are never encrypted, so the stream
+    header sits verbatim after the link and BATMAN headers, whatever their
+    length."""
+    at = frame.find(_MAGIC)
+    if at < 0 or len(frame) < at + _HEADER.size:
+        return None
+    _, flow_id, seq = _HEADER.unpack_from(frame, at)
+    return flow_id, seq
+
+
 def decode_payload(payload: bytes) -> tuple[int, int] | None:
     """`(flow_id, seq)` if `payload` is a stream packet, else `None` — so an
     ordinary `Simulation.send` payload passes through to `poll_local`."""
@@ -35,6 +56,37 @@ def decode_payload(payload: bytes) -> tuple[int, int] | None:
         return None
     _, flow_id, seq = _HEADER.unpack(payload)
     return flow_id, seq
+
+
+FATES: tuple[str, ...] = (
+    "delivered",
+    "looped",
+    "lost_on_air",
+    "dropped_at_relay",
+    "not_sent",
+)
+"""What became of a stream packet (`Flow.fate`), checked in this order:
+
+- `delivered`: it reached the destination.
+- `not_sent`: no radio ever put it on the air. The source was down, or its
+  router had no route and dropped it.
+- `looped`: some radio sent it more than once, so it went round a routing
+  loop until its TTL ran out.
+- `dropped_at_relay`: the radio its last transmission was addressed to
+  received it and never sent it on (no route there, or a router drop).
+- `lost_on_air`: the radio its last transmission was addressed to never
+  received it: the channel lost it, or that radio was off."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Hop:
+    """One transmission of a stream packet."""
+
+    t_s: float
+    sender: str
+    to: str | None
+    """The radio the frame was addressed to, or `None` when its link-layer
+    destination is not a radio of the simulation."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -75,6 +127,8 @@ class Flow:
     flow_id: int
     sent: list[tuple[int, float]] = dataclasses.field(default_factory=list)
     received: dict[int, float] = dataclasses.field(default_factory=dict)
+    _hops: dict[int, list[Hop]] = dataclasses.field(default_factory=dict)
+    _heard: dict[int, set[str]] = dataclasses.field(default_factory=dict)
 
     def record_sent(self, seq: int, t_s: float) -> None:
         """Note that packet `seq` left `src` at `t_s`. Sends must arrive in
@@ -96,6 +150,57 @@ class Flow:
         if not 0 <= seq < len(self.sent):
             raise ValueError(f"flow {self.flow_id}: received seq {seq} was never sent")
         self.received.setdefault(seq, t_s)
+
+    def record_hop(self, seq: int, hop: Hop) -> None:
+        """Note that a radio put packet `seq` on the air (`hop`), in the
+        order the transmissions happened."""
+        self._check_sent(seq)
+        self._hops.setdefault(seq, []).append(hop)
+
+    def record_heard(self, seq: int, node: str) -> None:
+        """Note that `node` received packet `seq` in a frame addressed to
+        it. Overheard copies addressed to someone else are not recorded:
+        a router discards them, so they say nothing about the route."""
+        self._check_sent(seq)
+        self._heard.setdefault(seq, set()).add(node)
+
+    def _check_sent(self, seq: int) -> None:
+        if not 0 <= seq < len(self.sent):
+            raise ValueError(f"flow {self.flow_id}: seq {seq} was never sent")
+
+    def hops(self, seq: int) -> list[Hop]:
+        """Every transmission of packet `seq`, in order."""
+        return list(self._hops.get(seq, ()))
+
+    def last_hop(self, seq: int) -> Hop | None:
+        """The last transmission of packet `seq`, or `None` if it never left
+        its source: where a lost packet was when it was lost."""
+        hops = self._hops.get(seq)
+        return hops[-1] if hops else None
+
+    def fate(self, seq: int) -> str:
+        """What became of packet `seq`: one of `FATES`."""
+        if seq in self.received:
+            return "delivered"
+        hops = self._hops.get(seq)
+        if not hops:
+            return "not_sent"
+        senders = [h.sender for h in hops]
+        if len(set(senders)) < len(senders):
+            return "looped"
+        if hops[-1].to in self._heard.get(seq, ()):
+            return "dropped_at_relay"
+        return "lost_on_air"
+
+    def fates(
+        self, start_s: float | None = None, end_s: float | None = None
+    ) -> dict[str, int]:
+        """How many packets sent in `[start_s, end_s]` met each of `FATES`;
+        every fate is a key, at zero if none met it."""
+        counts = dict.fromkeys(FATES, 0)
+        for seq, _ in self._window(start_s, end_s):
+            counts[self.fate(seq)] += 1
+        return counts
 
     def _window(
         self, start_s: float | None, end_s: float | None

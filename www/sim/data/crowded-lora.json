@@ -20,7 +20,7 @@
    "detail": "only a lost route resets a router to its fastest rate"
   }
  ],
- "summary": "Each sensor sends one short reading every 2 minutes, which by itself is a trivial load. The limit comes from the mesh itself. Every routing advert is re-broadcast by every node on the channel, so N sensors cost N\u00b2 adverts per round. LoRa radios don't listen before they talk, so readings collide with that advert traffic, and the collisions bite before EU rules' 1% duty cycle does. With adverts every 60 s the channel delivers \u226595% of readings for 2 sensors. Slowing adverts to every 30 minutes lifts that to 14, but only by about the square root of the slowdown, because the advert load grows with N\u00b2. Contention adds little to that load: a router returns to its fastest advertising rate only when it loses a route altogether, and a busy channel carries about 1.0x the advert airtime a quiet one would. Compare the simulated capacity with the closed-form ceiling (the last chart). Use the arithmetic as an upper bound and the simulation for sizing. Slower adverts also mean slower failover, as the relay scenario measures.",
+ "summary": "Routing adverts, not readings, fill the channel: every node repeats every advert, so N sensors cost N\u00b2 frames. With adverts every 60 s, 2 sensors deliver \u226595%; slowing them to 30 minutes only lifts that to 14.",
  "charts": [
   {
    "title": "Readings delivered",
@@ -405,7 +405,7 @@
    ],
    "markers": [],
    "y_range": null,
-   "caption": "Above 1, contention is making the routers re-advertise faster than their schedule would on its own. Below 1, adverts are being lost or held back by the duty cycle.",
+   "caption": "Above 1, contention makes routers re-advertise faster than scheduled; below 1, adverts are lost or held by the duty cycle.",
    "x_log": false,
    "heatmap": null
   },
@@ -449,7 +449,7 @@
    ],
    "markers": [],
    "y_range": null,
-   "caption": "The closed form assumes a quiet channel's advert rate and counts only collisions with adverts. The duty-cycle ceiling (0.01\u00b70.75I/T) is higher \u2014 5 to 155 sensors over this range \u2014 so collisions bind long before it does.",
+   "caption": "Collisions bind long before the duty cycle does: its ceiling is 5 to 155 sensors over this range.",
    "x_log": true,
    "heatmap": null
   }
@@ -476,7 +476,7 @@
   ],
   "measure_s": 3600.0
  },
- "method": "One 868 MHz LoRa channel (SF7, 125 kHz, CR 4/5) modelled with real time-on-air, pure-ALOHA collisions with a 6 dB capture margin, half-duplex radios and ETSI-style per-transmission off-time for a 1% duty cycle. Sensors are uniform over a 1.5 km disc at 14 dBm. Each point warms up for two advert rounds and then measures one hour. Routing and data airtime are split by packet type from a wiretap on the channel. Each point is the median-delivery run of 3 seeds.",
+ "method": "Each sensor sends one short reading every 2 minutes. LoRa radios don't listen before they talk, so readings collide with advert traffic, and collisions bite before the 1% duty cycle does. A busy channel carries about 1.0x the advert airtime of a quiet one: only a lost route resets a router to its fastest rate. Use the closed-form ceiling as an upper bound and the simulation for sizing; slower adverts also mean slower failover. One 868 MHz LoRa channel (SF7, 125 kHz, CR 4/5) modelled with real time-on-air, pure-ALOHA collisions with a 6 dB capture margin, half-duplex radios and ETSI-style per-transmission off-time for a 1% duty cycle. Sensors are uniform over a 1.5 km disc at 14 dBm. Each point warms up for two advert rounds and then measures one hour. Routing and data airtime are split by packet type from a wiretap on the channel. Each point is the median-delivery run of 3 seeds.",
  "table": [
   [
    "advert interval (s)",
@@ -777,5 +777,6 @@
   ]
  ],
  "category": "capacity",
- "scenario": "sim/scenarios/crowded_lora.py"
+ "scenario": "sim/scenarios/crowded_lora.py",
+ "setup": null
 }

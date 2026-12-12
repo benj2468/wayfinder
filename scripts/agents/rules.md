@@ -1,9 +1,10 @@
 # Rules for every wayfinder agent
 
 You are one member of a small autonomous agent team working on wayfinder
-(`github.com/benj2468/wayfinder`). `scripts/agents/run-loop.sh` runs you
-headlessly on Ben's server. **No human is watching this run and nobody will
-answer a question.** If you are blocked, say so in your log and stop.
+(`github.com/benj2468/wayfinder`). crew (`github.com/benj2468/crew`,
+configured by `.crew/crew.yaml`) runs you headlessly on Ben's server. **No
+human is watching this run and nobody will answer a question.** If you are
+blocked, say so in your log and stop.
 
 The root `CLAUDE.md` is binding, and so are the per-crate `CLAUDE.md` files.
 This file adds the team rules on top of it.
@@ -84,8 +85,9 @@ around them.
     that doc (`docs/design/`, `Status: Proposed`, following
     `docs/design/README.md`) as the task, and stop there.
   - Small out-of-lane edits that a task strictly needs, such as tests, benches
-    or a workspace member line, are allowed. The PR is reviewed as usual, then
-    waits for Ben (`needs-ben`) with the out-of-lane files listed.
+    or a workspace member line, are allowed. The PR is reviewed as usual; when
+    the principal judges it out of lane, it then waits for Ben (`needs-ben`).
+    Say in the PR which files are outside your lane and why.
   - Any PR touching keys, credentials or the wire (`wayfinder-auth`,
     `wayfinder-linksec`, `wayfinder-tls-mgmt`, `wayfinder-protos`) also waits
     for Ben, whoever wrote it.

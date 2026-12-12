@@ -47,6 +47,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import wayfinder_py as wf
+from failover import grid_setup
 from wayfinder_sim.channel import FreeSpacePathLoss
 from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
@@ -57,6 +58,7 @@ from wayfinder_sim.showcase import (
     Headline,
     Marker,
     Series,
+    SetupNode,
     Showcase,
     write_showcase,
 )
@@ -99,6 +101,23 @@ _JOINER_SITES = {
     EXPIRED: Vec3(150.0, -200.0, 2.0),
     NEWCOMER: Vec3(-150.0, -150.0, 2.0),
 }
+
+
+_SHORT_JOINER = {
+    OPEN_ROUTER: "no credentials",
+    FOREIGN: "other mesh",
+    EXPIRED: "expired",
+    NEWCOMER: "new member",
+}
+"""Labels for the setup diagram, short enough to sit beside a dot."""
+
+
+def _grid_xy(name: str) -> tuple[float, float]:
+    """`name`'s position in the setup diagram, rows running downward."""
+    r, c = next(
+        (r, c) for r in range(ROWS) for c in range(COLS) if node_name(r, c) == name
+    )
+    return c * SPACING_M, -r * SPACING_M
 
 
 def node_name(row: int, col: int) -> str:
@@ -453,6 +472,29 @@ def showcase(run: CaptureRun, sweep: Sequence[NotifySweep]) -> Showcase:
         category="security",
         scenario="sim/scenarios/captured_device.py",
         question="If someone steals one of our radios, how fast can we cut it off — and can an outsider get in at all?",
+        setup=grid_setup(
+            f"{run.captured} is captured; three outsiders and one new member try to reach HQ.",
+            [
+                *(
+                    # The grid's rows run downward in the diagram; flip the
+                    # joiners' north coordinate to match.
+                    SetupNode(
+                        name,
+                        site.x,
+                        -site.y,
+                        role="joiner" if name == NEWCOMER else "outsider",
+                        label=_SHORT_JOINER[name],
+                    )
+                    for name, site in _JOINER_SITES.items()
+                ),
+                SetupNode(
+                    run.captured,
+                    *_grid_xy(run.captured),
+                    role="target",
+                    label=f"{run.captured} (captured)",
+                ),
+            ],
+        ),
         headlines=[
             Headline(
                 f"{statistics.median(hq_only.excluded_s):.1f} s",
@@ -471,27 +513,16 @@ def showcase(run: CaptureRun, sweep: Sequence[NotifySweep]) -> Showcase:
             ),
         ],
         summary=(
-            f"A captured radio is the hardest case. It holds a valid certificate and the matching key, "
-            f"so to any cryptographic check it is a member. The operator revokes it by "
-            f"pushing one signed record to the HQ gateway, and the mesh carries that record the rest of the way. "
-            f"In the run charted here, all {run.member_count} other radios held the revocation "
-            f"{_fmt(run.all_know_s)} after the push, and {_fmt(run.excluded_s)} after it none of them "
-            f"admitted the captured radio or held a route to it; from then on HQ accepted "
-            f"{run.accepted_after_exclusion} of its packets. The "
-            f"field team's traffic had been relayed through the captured radio. It moved to another "
-            f"path, losing {_team_lost(run)} packet{'' if _team_lost(run) == 1 else 's'} in the "
-            f"{TEAM_WINDOW_S:.0f} s after the push. Meanwhile three outsiders streamed at HQ from "
-            f"the {STREAM_START_S:.0f} s mark: an open router, a node with a flawless certificate from "
-            f"another mesh, and a lapsed member. "
-            + (
-                "None of their packets were accepted. "
-                if outsider_accepted == 0
-                else f"{outsider_accepted} of their packets were accepted. "
-            )
-            + f"A genuinely new member's traffic was "
-            f"accepted {_fmt(run.newcomer_joined_s)} after it switched on."
+            f"Revoke a stolen radio at HQ alone and the mesh carries the order: "
+            f"{_fmt(run.excluded_s)} later no member admits it or routes to it. Outsiders got "
+            f"{outsider_accepted} packets in; a genuine new radio joined in {_fmt(run.newcomer_joined_s)}."
         ),
         method=(
+            f"A captured radio holds a valid certificate and its key, so to any cryptographic check it is "
+            f"a member; only a revocation shuts it out. The field team's stream, which it was relaying, "
+            f"lost {_team_lost(run)} packet{'' if _team_lost(run) == 1 else 's'} in the "
+            f"{TEAM_WINDOW_S:.0f} s after the push. The three outsiders are an open router, a node with "
+            f"a flawless certificate from another mesh, and a lapsed member. "
             "Every node runs the real wayfinder router with mesh authentication on: Ed25519 membership "
             "certificates, signed routing adverts, pairwise-tagged unicast. Revocation is the "
             "production mechanism, a root-signed record re-flooded on the members' own adverts. The "
@@ -542,8 +573,7 @@ def showcase(run: CaptureRun, sweep: Sequence[NotifySweep]) -> Showcase:
                     )
                 ],
                 caption=(
-                    "The order travels on routing adverts, and a new revocation resets each "
-                    "receiver to its fastest advert rate, so each hop adds a fraction of a second."
+                    "The order rides the routing adverts; each hop adds a fraction of a second."
                     + (
                         f" {never} member(s) never learned and are not plotted."
                         if (never := sum(t is None for t in run.learned_at_s.values()))
