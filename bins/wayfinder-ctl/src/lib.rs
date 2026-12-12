@@ -611,7 +611,7 @@ pub async fn run(mut cli: Cli) -> anyhow::Result<()> {
             ref manifest,
             ref image,
         }) => {
-            preloaded_push = Some(firmware::PushJob::load(manifest, image)?);
+            preloaded_push = Some(firmware::load_job(manifest, image)?);
         }
         Command::Logout => return logout(),
         Command::Whoami => return whoami(),
