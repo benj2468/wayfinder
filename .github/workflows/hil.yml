@@ -1,0 +1,110 @@
+# Hardware-in-the-loop: `libs/wayfinder-hil` against the boards on the rack
+# (design 43 §4.7). Separate from `ci.yml`, so nothing there can `needs:` it by
+# accident, and never on `pull_request`: the rig is a self-hosted runner on a
+# home network, and a fork's PR on it is arbitrary code on that machine
+# (design 43 §6.1).
+#
+# Two jobs, split by the one fact that drives the design: a HIL test has to
+# run on the machine the boards are plugged into, and that machine (a 1 GB
+# Pi) never compiles.
+#
+# - `build`, on a GitHub-hosted aarch64 runner like the Pi, builds the archive
+#   at the requested ref and pushes it to the R2 cache.
+# - `hil`, on the rig, substitutes that exact store path (no evaluation on the
+#   Pi, and a cache miss fails rather than building) and runs it.
+#
+# Not here yet, from §4.7: flashing (step 3) waits for phase 2's firmware
+# derivations, so the tests run against whatever each board already holds;
+# and recovering a wedged board once (step 5).
+name: hil
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or commit to test
+        default: main
+  schedule:
+    - cron: "17 3 * * *" # nightly, against main
+# One rig: queue, never cancel a run mid-flash.
+concurrency:
+  group: hil
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    outputs:
+      sha: ${{ steps.build.outputs.sha }}
+      archive: ${{ steps.build.outputs.archive }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref || 'main' }}
+      - uses: ./.github/actions/nix
+        with:
+          cache-url: ${{ vars.NIX_CACHE_URL }}
+          public-key: ${{ vars.NIX_CACHE_PUBLIC_KEY }}
+          aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      # The `hil` job checks out this same commit, not the ref again, so a
+      # push between the two jobs cannot pair one commit's archive with
+      # another's `.config/nextest.toml`.
+      - id: build
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          archive=$(nix build --print-build-logs --no-link --print-out-paths .#wayfinder-hil-archive)
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/nix-cache-push
+        if: always()
+        with:
+          cache-url: ${{ vars.NIX_CACHE_URL }}
+          signing-key: ${{ secrets.NIX_CACHE_SIGNING_KEY }}
+          aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+  hil:
+    needs: build
+    runs-on: [self-hosted, hardware]
+    timeout-minutes: 60
+    env:
+      ARCHIVE: ${{ needs.build.outputs.archive }}
+    steps:
+      # nextest needs the checkout at `--workspace-remap`: each test runs in
+      # its crate's directory there, and `.config/nextest.toml` (the `hil`
+      # profile and test group) is read from its root (design 43 §9.1).
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.build.outputs.sha }}
+      # Step 2's first half: the health test ships in the archive, so the
+      # archive comes before step 1. `max-jobs = 0` on the rig makes a miss an
+      # error rather than a build.
+      - name: Substitute the archive
+        run: nix build --max-jobs 0 --out-link hil-archive "$ARCHIVE"
+      # Step 1. `|| true` throughout: the verdict is `hil-report`'s exit code,
+      # not nextest's, which counts a skip as a pass. Each step moves its JUnit
+      # aside, so a nextest that dies before writing one leaves no file and
+      # `hil-report` fails on it instead of reading the previous step's.
+      - name: Rig health
+        run: |
+          rm -f target/nextest/hil/junit.xml health.xml
+          cargo-nextest nextest run --archive-file hil-archive/wayfinder-hil.tar.zst \
+            --workspace-remap . --profile hil --run-ignored all \
+            -E 'test(=every_inventoried_board_answers)' || true
+          mv target/nextest/hil/junit.xml health.xml || true
+          hil-archive/bin/hil-report health health.xml >> "$GITHUB_STEP_SUMMARY"
+      # Steps 4 and 6.
+      - name: Run
+        run: |
+          rm -f target/nextest/hil/junit.xml
+          cargo-nextest nextest run --archive-file hil-archive/wayfinder-hil.tar.zst \
+            --workspace-remap . --profile hil --run-ignored all || true
+          hil-archive/bin/hil-report run target/nextest/hil/junit.xml >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hil-junit
+          path: |
+            health.xml
+            target/nextest/hil/junit.xml
+          if-no-files-found: ignore
+          retention-days: 30

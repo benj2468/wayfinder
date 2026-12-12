@@ -17,12 +17,19 @@ let
   # `filterCargoSources` keeps only Rust/Cargo files — without this the web
   # package builds against a missing stylesheet.
   webAssetFilter = path: type: builtins.match ".*\\.(css|html|ico|svg|png|woff2)$" path != null;
+  # `wayfinder-hil`'s report tests `include_str!` their JUnit fixtures, so the
+  # HIL archive does not compile without them.
+  fixtureFilter = path: type: builtins.match ".*/libs/wayfinder-hil/fixtures/.*" path != null;
   commonArgs = {
     # We should add more filters here... we only need cargo files, protos, and rust files. No need for nix files.
     src = pkgs.lib.cleanSourceWith {
       inherit src;
       filter =
-        path: type: (filterCargoSources path type) || (protoFilter path type) || (webAssetFilter path type);
+        path: type:
+        (filterCargoSources path type)
+        || (protoFilter path type)
+        || (webAssetFilter path type)
+        || (fixtureFilter path type);
       name = "wayfinder-src"; # Be reproducible, regardless of the directory name
     };
     # This is just the name for the workspace pre-build. It will be overwritten by each package;

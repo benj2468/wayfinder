@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="3" skipped="0" failures="1" errors="0" uuid="c1b740ca-a917-4e23-8f93-7fdc2f1ac902" timestamp="2026-12-11T09:12:20.450-08:00" time="0.006">
+    <testsuite name="wayfinder-hil" tests="3" skipped="0" errors="0" failures="1">
+        <testcase name="answers_after_reset" classname="wayfinder-hil::resilience" timestamp="2026-12-11T09:12:20.450-08:00" time="0.002">
+            <system-out>
+running 1 test
+test answers_after_reset ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err></system-err>
+        </testcase>
+        <testcase name="reboots_cleanly" classname="wayfinder-hil::resilience" timestamp="2026-12-11T09:12:20.453-08:00" time="0.002">
+            <flakyFailure timestamp="2026-12-11T09:12:20.450-08:00" time="0.002" message="thread &apos;reboots_cleanly&apos; (523115) panicked at libs/wayfinder-hil/tests/resilience.rs:2:195" type="test failure with exit code 101">thread &apos;reboots_cleanly&apos; (523115) panicked at libs/wayfinder-hil/tests/resilience.rs:2:195:
+first try fails
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+                <system-out>
+running 1 test
+test reboots_cleanly ... FAILED
+
+failures:
+
+failures:
+    reboots_cleanly
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+</system-out>
+                <system-err>
+thread &apos;reboots_cleanly&apos; (523115) panicked at libs/wayfinder-hil/tests/resilience.rs:2:195:
+first try fails
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+            </flakyFailure>
+            <system-out>
+running 1 test
+test reboots_cleanly ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err></system-err>
+        </testcase>
+        <testcase name="survives_a_burst" classname="wayfinder-hil::resilience" timestamp="2026-12-11T09:12:20.450-08:00" time="0.002">
+            <failure message="thread &apos;survives_a_burst&apos; (523116) panicked at libs/wayfinder-hil/tests/resilience.rs:1:60" type="test failure with exit code 101">thread &apos;survives_a_burst&apos; (523116) panicked at libs/wayfinder-hil/tests/resilience.rs:1:60:
+boom
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <rerunFailure timestamp="2026-12-11T09:12:20.454-08:00" time="0.002" message="thread &apos;survives_a_burst&apos; (523120) panicked at libs/wayfinder-hil/tests/resilience.rs:1:60" type="test failure with exit code 101">thread &apos;survives_a_burst&apos; (523120) panicked at libs/wayfinder-hil/tests/resilience.rs:1:60:
+boom
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+                <system-out>
+running 1 test
+test survives_a_burst ... FAILED
+
+failures:
+
+failures:
+    survives_a_burst
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+</system-out>
+                <system-err>board went quiet
+
+thread &apos;survives_a_burst&apos; (523120) panicked at libs/wayfinder-hil/tests/resilience.rs:1:60:
+boom
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+            </rerunFailure>
+            <system-out>
+running 1 test
+test survives_a_burst ... FAILED
+
+failures:
+
+failures:
+    survives_a_burst
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>board went quiet
+
+thread &apos;survives_a_burst&apos; (523116) panicked at libs/wayfinder-hil/tests/resilience.rs:1:60:
+boom
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+    </testsuite>
+</testsuites>
