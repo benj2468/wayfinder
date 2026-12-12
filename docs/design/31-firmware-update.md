@@ -614,11 +614,75 @@ rollback enabled (§9).
   `embassy-boot-nrf` 0.11 / `embassy-boot` 0.7, measured at 3,512 B; §3.6's
   24 KiB allowance is kept, for the reason given under "The DK's bootloader
   as built".
-- **The ESP32 rollback bootloader.** Rollback requires the second-stage
-  bootloader to be built with app rollback enabled. Check whether the
-  bootloader `espflash` bundles has it. If not, build and pin one, and pass it
-  with `espflash --bootloader`. Confirm `esp-bootloader-esp-idf` 0.5's OTA API
-  can set and read the pending-verify state; it may need a version bump.
+- **The ESP32 rollback bootloader.** Answered (2026-12-12). Ben picks the
+  option below.
+  - **The bootloader `espflash` bundles has no rollback.** espflash builds its
+    bootloaders from the `sdkconfig` fragments in
+    `espflash/resources/bootloaders/manifest.yaml`. The ESP32 entry sets nothing
+    beyond ESP-IDF's defaults, and `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`
+    defaults to `n`. esp-hal#6936 (closed 2026-11-26) reports the same thing
+    and says what follows from it: with the default setup, `New`,
+    `PendingVerify` and `Aborted` have no effect, and "an update that never
+    confirms is never rolled back". With that bootloader, §3.7 steps 2 to 6
+    would do nothing. The board would boot a bad image again on every reset.
+  - **The bundled bootloader also changes with the host's espflash.** The
+    devShell's espflash 4.5.0 writes a bootloader that reports ESP-IDF
+    `v5.5.1-838-gd66ebb86d2e`. espflash's `main` builds from ESP-IDF
+    `release/v6.1` (`9a97f6c5`). So today, a board's bootloader depends on
+    which espflash last flashed it. A pinned bootloader also ends that.
+  - **`esp-bootloader-esp-idf` 0.5 needs no bump.** `ota::Ota` and `OtaUpdater`
+    read and write an `otadata` entry's `ota_state` (`current_ota_state`,
+    `set_current_ota_state`) and select the next slot
+    (`activate_next_partition`). That is all `EspOtaSlot` needs:
+    - `arm`: activate the next slot, then set its state to `New`. The rollback
+      bootloader turns `New` into `PendingVerify` on the trial boot.
+    - `confirm`: set the selected slot's state to `Valid`.
+    - `running_state`:
+      - the booted slot is the selected one and its state is `New` or
+        `PendingVerify`: `Probation`;
+      - the selected slot is `Aborted` and is not the booted one:
+        `Reverted`;
+      - otherwise: `Confirmed`.
+
+    A blank `otadata` (both sequence numbers `0xFFFFFFFF`) is the state every
+    board is in after the one-time `espflash` reflash to the OTA table, and the
+    API does not read it as `Undefined`: `current_ota_state` and
+    `set_current_ota_state` both return `Err(Error::InvalidState)` because no
+    entry is selected (`ota.rs:327`, `:344` in 0.5.0). So `running_state` maps
+    `InvalidState` to `Confirmed` (the factory image is running, with nothing
+    on trial), and `confirm` treats it as nothing to do. Without that,
+    `GetFirmwareStatus` would fail on every freshly flashed board.
+
+    The other catch is that both setters act on the *selected* entry (the one
+    with the higher sequence number), not on the booted one. After a revert
+    those are different slots, so `confirm` must only write when they match.
+  - **Options:**
+    - **A. Check in one pinned bootloader binary (recommended).** Build it once
+      with espflash's own recipe (`cargo build-bootloaders`, an alias for
+      `cargo run -p xtask -- build-bootloaders` that exists only inside an
+      espflash checkout; ESP-IDF at a named commit, the ESP32 fragment plus
+      `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`). Commit the `.bin` beside
+      `partitions.csv` (about 26 KB), with a note giving the IDF commit, the
+      fragment and the SHA-256. Then pass `--bootloader` in
+      `.cargo/config.toml`'s runner, which `just flash-esp32` also uses. This costs one
+      ESP-IDF install on one machine once, and the repo never builds it again.
+      It is the same trade `partitions.csv` already makes, with flash layout
+      fixed at flash time by a file in the tree. The cost is a binary in git
+      whose provenance is a written note, not a build.
+    - **B. Build it in Nix.** A derivation from ESP-IDF at a pinned commit
+      gives a reproducible bootloader, but it brings ESP-IDF's Python and
+      CMake toolchain into `flake.nix` for 26 KB of output. Worth it only if
+      the bootloader is expected to change often. It should not: it is the
+      one image no update can replace (§4).
+    - **C. Have the new image revert itself.** On a second unconfirmed boot,
+      the image would mark its own slot `Invalid`. Not recommended: this puts the
+      revert in the image under test, which is what §3.7 step 5 rules out. An
+      image that faults before it reaches the check loops on itself forever.
+  - **HIL confirmation, whichever is chosen.** Flash the pinned bootloader and
+    the OTA table, arm an image that never confirms, then reset twice. The
+    board must come back on the old slot with `otadata` reading `Aborted`.
+    Doing the same with the stock bootloader should show the bad image booting
+    both times. That run is the proof that the flag reached the binary.
 - **Who moves the dongle's IRQ forwarding address:** the bootloader before it
   jumps, or the application first thing. The bootloader is cleaner (the app
   stays layout-agnostic). The application is easier to iterate on, because
