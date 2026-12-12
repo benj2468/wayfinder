@@ -898,7 +898,18 @@ pub fn bootloader_script(
 /// panics — failing the build — on a layout it cannot read or that is unsafe.
 /// Otherwise copies it into `OUT_DIR` for `cortex-m-rt`'s `link.x` and, on a
 /// board with a store, writes `OUT_DIR/durable_store.rs` defining
-/// `DURABLE_STORE_BASE` for the firmware to `include!`.
+/// `DURABLE_STORE_BASE` for the firmware to `include!`. On a board with an A/B
+/// layout it also writes [`linker_symbols`] to `OUT_DIR/bootloader_symbols.x`
+/// and links it with `-T`.
+///
+/// **The symbols are their own script, not appended to the `memory.x` copy.**
+/// `link.x` names `memory.x` by a bare relative path, and lld resolves that
+/// against the working directory before any `-L` path. Cargo links from the
+/// crate's own directory, where the hand-written `memory.x` is, so the copy
+/// in `OUT_DIR` is never the one read: symbols appended to it never reached
+/// the linker, and `FirmwareUpdaterConfig::from_linkerfile_blocking` failed
+/// to link (undefined `__bootloader_dfu_start`). No crate has a
+/// `bootloader_symbols.x` of its own to shadow this one.
 pub fn build_script(part: &Part) {
     use std::path::PathBuf;
 
@@ -928,7 +939,12 @@ pub fn build_script(part: &Part) {
     let store = check(&map, part)
         .unwrap_or_else(|e| panic!("{}: unsafe flash layout: {e}", path.display()));
 
-    write("memory.x", &(src.clone() + &linker_symbols(&map, part)));
+    write("memory.x", &src);
+    let symbols = linker_symbols(&map, part);
+    if !symbols.is_empty() {
+        write("bootloader_symbols.x", &symbols);
+        println!("cargo:rustc-link-arg=-Tbootloader_symbols.x");
+    }
     if let Some(offset) = store {
         write("durable_store.rs", &store_source(offset));
     }

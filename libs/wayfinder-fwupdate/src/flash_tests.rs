@@ -147,7 +147,9 @@ enum HandshakeError {
 struct FakeBoot {
     armed_with: Option<Vec<u8>>,
     fail_next_arm: bool,
-    confirmed: bool,
+    /// Defaults to a confirmed image, a board's normal state: staging is
+    /// refused on probation, so most tests need it off.
+    on_probation: bool,
 }
 
 impl<const R: usize, const W: usize> Handshake<StrictFlash<R, W>> for FakeBoot {
@@ -162,15 +164,15 @@ impl<const R: usize, const W: usize> Handshake<StrictFlash<R, W>> for FakeBoot {
     }
 
     fn confirm(&mut self, _: &mut StrictFlash<R, W>) -> Result<(), HandshakeError> {
-        self.confirmed = true;
+        self.on_probation = false;
         Ok(())
     }
 
     fn running_state(&mut self, _: &mut StrictFlash<R, W>) -> Result<RunningState, HandshakeError> {
-        Ok(if self.confirmed {
-            RunningState::Confirmed
-        } else {
+        Ok(if self.on_probation {
             RunningState::Probation
+        } else {
+            RunningState::Confirmed
         })
     }
 }
@@ -426,6 +428,7 @@ fn a_failed_arm_retries_without_writing_the_last_word_twice() {
 #[test]
 fn confirm_and_running_state_go_to_the_handshake() {
     let mut s = slot::<4, 4>();
+    s.handshake_mut().on_probation = true;
     assert_eq!(s.running_state(), Ok(RunningState::Probation));
     s.confirm().unwrap();
     assert_eq!(s.running_state(), Ok(RunningState::Confirmed));

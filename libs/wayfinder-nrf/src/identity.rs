@@ -25,8 +25,6 @@
 //! in this file.
 
 use embassy_nrf::Peri;
-use embassy_nrf::nvmc::Nvmc;
-use embassy_nrf::peripherals::NVMC;
 use embassy_nrf::peripherals::RNG;
 use embassy_nrf::rng::Rng;
 use tracing::error;
@@ -45,7 +43,10 @@ use wayfinder_embedded_driver::settings::RecordSettings;
 use wayfinder_storage::FlashStore;
 
 /// The board's durable store, once its flash geometry has been accepted.
-type BoardStore = RecordSettings<FlashStore<Nvmc<'static>>>;
+use crate::flash::FlashPart;
+use crate::flash::SharedFlash;
+
+type BoardStore = RecordSettings<FlashStore<FlashPart>>;
 
 /// Derive this **board's** identifier from the nRF52840's factory-programmed
 /// FICR device ID.
@@ -160,7 +161,7 @@ impl Identity {
 /// undecodable record is reported as an error even though this boot recovers
 /// from it, because it means the node came up under a different mesh address
 /// than it had before and an operator should see that rather than infer it.
-pub fn resolve(nvmc: Peri<'static, NVMC>, rng: Peri<'static, RNG>, store_base: u32) -> Identity {
+pub fn resolve(flash: &'static SharedFlash, rng: Peri<'static, RNG>, store_base: u32) -> Identity {
     let mut rng = Rng::new_blocking(rng);
     let mint = || {
         let mut seed = [0u8; Keypair::SEED_LEN];
@@ -168,7 +169,9 @@ pub fn resolve(nvmc: Peri<'static, NVMC>, rng: Peri<'static, RNG>, store_base: u
         seed
     };
 
-    let store = match FlashStore::new(Nvmc::new(nvmc), store_base) {
+    // The whole part, so `store_base` stays the absolute address `memory.x`
+    // gives it.
+    let store = match FlashStore::new(crate::flash::whole(flash), store_base) {
         Ok(store) => store,
         Err(e) => {
             error!(
