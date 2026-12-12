@@ -6,6 +6,8 @@
 
 use wayfinder_hil::Node;
 use wayfinder_hil::Rig;
+use wayfinder_hil::provenance;
+use wayfinder_hil::provenance::Identity;
 
 /// Every board in the inventory enumerates, opens, and answers `GetNodeInfo`,
 /// and every `[[host]]` accepts the rig's TLS attach and answers it too.
@@ -59,7 +61,7 @@ async fn every_inventoried_board_answers() -> anyhow::Result<()> {
 ///   `git describe --dirty` yields the identical string for every edit of a
 ///   commit, so fifty edits later a board still compares byte-equal. Since a
 ///   bench flash is normally from a modified tree, that blind spot would be the
-///   common case — hence the refusal below rather than a green pass.
+///   common case — hence `provenance::check` refuses it rather than passing.
 /// - A mismatch is *usually* the finding rather than a flake, but not always:
 ///   the dirty marker can lag a build on either side (see `build.rs`'s
 ///   `watch_git_state`), so the same tree can disagree with itself. Requiring
@@ -79,39 +81,51 @@ async fn every_board_runs_the_build_in_this_tree() -> anyhow::Result<()> {
         let mut node = Node::attach(&board)
             .await
             .map_err(|e| e.context(format!("board {role:?}")))?;
-
         let info = node.node_info().await?;
-        let build = info.build_info.as_ref().ok_or_else(|| {
-            anyhow::anyhow!(
-                "board {role:?} reports no build at all: its firmware predates \
-                 build provenance, so it is certainly not this tree"
-            )
-        })?;
+        // "Reinstall" for a board means reflash it: `just flash-<board>`, or
+        // `hil-flash` on the rig.
+        provenance::check(role, info.build_info.as_ref(), &Identity::THIS_TREE)?;
+    }
+    Ok(())
+}
 
-        // Equality is only evidence when neither side is a dirty build, because
-        // every edit of a commit produces the same `-dirty` string. Refusing
-        // here rather than passing is the point: a green run must mean the
-        // firmware is this code, and against two dirty trees it cannot.
-        anyhow::ensure!(
-            !build.dirty && !wayfinder_version::DIRTY,
-            "board {role:?} reports {} and this tree is {} — at least one is a \
-             modified tree, so matching version strings would prove nothing \
-             about whether the flashed firmware is this code. Commit (or stash), \
-             reflash, then re-run.",
-            build.version,
-            wayfinder_version::VERSION,
-        );
+/// Every `[[host]]` runs `wayfinder-tap` built from *this* commit (design 43
+/// §5 test 6): the static binary on the board it was built for, answering
+/// `GetNodeInfo` over the rig's TLS attach.
+///
+/// The same rule as [`every_board_runs_the_build_in_this_tree`], read over the
+/// wire for the same reason (root `CLAUDE.md`: to learn what a node holds, ask
+/// the node). Both sides of the comparison come from the same flake
+/// revision when the rig is used as designed: the archive and
+/// `.#wayfinder-tap-static` are stamped with it, so they compare equal exactly
+/// when the deployed binary is this commit's. That the static binary names a
+/// build at all, rather than `unknown`, is the flake's `static-identity`
+/// check; this test is what shows the binary on the host is that one.
+///
+/// Kept apart from the board test so each can join the rig's default run when
+/// its own install step exists: boards when `hil-flash` runs in the job
+/// (#309), hosts when the deploy step of design 43 §4.6 does.
+///
+/// Skips, saying so, when the inventory names no host.
+#[tokio::test]
+#[ignore = "needs hardware: a [[host]] in the inventory"]
+async fn every_host_runs_the_build_in_this_tree() -> anyhow::Result<()> {
+    let rig = Rig::load()?;
+    let hosts = rig.inventory().hosts();
+    if hosts.is_empty() {
+        eprintln!("SKIP: the HIL inventory names no hosts");
+        return Ok(());
+    }
 
-        anyhow::ensure!(
-            build.version == wayfinder_version::VERSION,
-            "board {role:?} is running {} ({}) but this tree is {} ({}) — \
-             reflash it, or stop trusting this run: every other assertion here \
-             is about firmware that is not the code under test",
-            build.version,
-            build.commit,
-            wayfinder_version::VERSION,
-            wayfinder_version::COMMIT,
-        );
+    for host in hosts {
+        let role = &host.role;
+        let mut node = Node::attach_host(host)
+            .await
+            .map_err(|e| e.context(format!("host {role:?}")))?;
+        let info = node.node_info().await?;
+        // "Reinstall" for a host means redeploy `.#wayfinder-tap-static` to
+        // its `deploy` target and restart the service.
+        provenance::check(role, info.build_info.as_ref(), &Identity::THIS_TREE)?;
     }
     Ok(())
 }
