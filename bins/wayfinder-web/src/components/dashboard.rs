@@ -1,6 +1,6 @@
 //! The shared reactive state every tab reads, and the loop that keeps it fresh.
 //!
-//! One poll feeds all seven tabs (see [`crate::snapshot`]), so there is exactly
+//! One poll feeds the seven snapshot-backed tabs (see [`crate::snapshot`]), so there is exactly
 //! one [`Dashboard`] in context and the tabs are pure functions of it. A tab
 //! switch is then instant and free: the data is already here.
 //!

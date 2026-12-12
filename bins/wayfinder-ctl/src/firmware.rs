@@ -30,6 +30,10 @@ use sha2::Sha512;
 use wayfinder_auth::Keypair;
 use wayfinder_client::Client;
 use wayfinder_client::ServerError;
+pub use wayfinder_client::firmware::CHUNK_LEN;
+use wayfinder_client::firmware::OutOfStep;
+pub use wayfinder_client::firmware::PushJob;
+pub use wayfinder_client::firmware::check_image;
 use wayfinder_fwupdate::BoardId;
 use wayfinder_fwupdate::BuildId;
 use wayfinder_fwupdate::FirmwareManifest;
@@ -38,14 +42,6 @@ use wayfinder_protos::wayfinder::v1alpha as wire;
 
 use crate::output;
 use crate::output::OutputFormat;
-
-/// Payload bytes per `WriteFirmwareChunk` (design 31 §3.3).
-///
-/// The management frame limit is 4 KiB, and 2 KiB of payload leaves the
-/// envelope room inside it. It is also the batch size the dongle's 32 KiB heap
-/// was settled on for `GetLogs`, so a chunk never asks a board for more than a
-/// log page already does.
-pub const CHUNK_LEN: usize = 2048;
 
 /// How many progress lines a streamed push prints over a whole image.
 ///
@@ -211,71 +207,28 @@ pub fn sign(args: &SignArgs) -> anyhow::Result<()> {
 /// Read a manifest file `firmware sign` wrote, refusing anything the signed
 /// format cannot represent.
 ///
-/// Returns both forms: the wire message is what `Begin` carries, verbatim, so
-/// a resume sends the node byte-for-byte the manifest it already holds; the
-/// parsed one is what the local image check reads.
+/// A file wrapper over [`wayfinder_client::firmware::decode_manifest`], which
+/// the web dashboard shares; this adds only the path to its messages.
 pub fn read_manifest(path: &Path) -> anyhow::Result<(wire::FirmwareManifest, FirmwareManifest)> {
     let bytes =
         std::fs::read(path).with_context(|| format!("reading manifest {}", path.display()))?;
-    let wire = wire::FirmwareManifest::decode(bytes.as_slice()).with_context(|| {
+    wayfinder_client::firmware::decode_manifest(&bytes)
+        .with_context(|| format!("manifest {}", path.display()))
+}
+
+/// Read the manifest and image files and check they belong together.
+pub fn load_job(manifest: &Path, image: &Path) -> anyhow::Result<PushJob> {
+    let manifest_bytes = std::fs::read(manifest)
+        .with_context(|| format!("reading manifest {}", manifest.display()))?;
+    let image_bytes =
+        std::fs::read(image).with_context(|| format!("reading image {}", image.display()))?;
+    PushJob::new(&manifest_bytes, image_bytes).with_context(|| {
         format!(
-            "{} is not a firmware manifest (an encoded wayfinder.v1alpha.FirmwareManifest)",
-            path.display()
+            "manifest {} and image {}",
+            manifest.display(),
+            image.display()
         )
-    })?;
-    let manifest = FirmwareManifest::from_proto(&wire)
-        .map_err(|e| anyhow::anyhow!("manifest {} is malformed: {e}", path.display()))?;
-    Ok((wire, manifest))
-}
-
-/// Check that `image` is the image `manifest` was signed over.
-///
-/// The node checks the same digest at `Finish`, but only after every byte has
-/// crossed the link and been written to flash. The wrong file is the likeliest
-/// mistake, and catching it here costs one hash instead of a whole transfer
-/// and a rejection.
-pub fn check_image(manifest: &FirmwareManifest, image: &[u8]) -> anyhow::Result<()> {
-    if u64::try_from(image.len()).ok() != Some(u64::from(manifest.image_len)) {
-        bail!(
-            "the image is {} bytes but the manifest was signed over {}; is this the image \
-             it was signed for?",
-            image.len(),
-            manifest.image_len
-        );
-    }
-    let digest: [u8; 64] = Sha512::digest(image).into();
-    if digest != manifest.image_sha512 {
-        bail!(
-            "the image's SHA-512 does not match the manifest's; is this the image it was \
-             signed for?"
-        );
-    }
-    Ok(())
-}
-
-/// A push, loaded and checked, ready to send.
-pub struct PushJob {
-    /// The manifest exactly as read from its file, for `Begin`.
-    pub wire: wire::FirmwareManifest,
-    /// The same manifest, parsed.
-    pub manifest: FirmwareManifest,
-    /// The image bytes, already checked against `manifest`.
-    pub image: Vec<u8>,
-}
-
-impl PushJob {
-    /// Read the manifest and image and check they belong together.
-    pub fn load(manifest: &Path, image: &Path) -> anyhow::Result<Self> {
-        let (wire, parsed) = read_manifest(manifest)?;
-        let image_bytes =
-            std::fs::read(image).with_context(|| format!("reading image {}", image.display()))?;
-        check_image(&parsed, &image_bytes)?;
-        Ok(Self {
-            wire,
-            manifest: parsed,
-            image: image_bytes,
-        })
-    }
+    })
 }
 
 /// What a finished push did, for the JSON output and the human summary.
@@ -319,7 +272,7 @@ pub async fn run(
         FirmwareCommand::Push { manifest, image } => {
             let job = match preloaded {
                 Some(job) => job,
-                None => PushJob::load(&manifest, &image)?,
+                None => load_job(&manifest, &image)?,
             };
             let stream = stream && output == OutputFormat::Human;
             let report = push(client, &job, stream).await?;
@@ -337,11 +290,19 @@ pub async fn run(
 /// command again: `Begin` with this manifest answers with the node's staged
 /// length, and that is where the next run starts.
 pub async fn push(client: &mut Client, job: &PushJob, stream: bool) -> anyhow::Result<PushReport> {
-    let image_len = job.manifest.image_len;
+    let image_len = job.manifest().image_len;
     let resumed_from = client
-        .begin_firmware_update(job.wire.clone())
+        .begin_firmware_update(job.wire().clone())
         .await
-        .context("the node did not accept the manifest")?;
+        .map_err(|error| {
+            // Only a refusal is "the node did not accept it"; a transport
+            // error means nobody was asked, or nobody answered.
+            if error.downcast_ref::<ServerError>().is_some() {
+                error.context("the node did not accept the manifest")
+            } else {
+                error.context("could not ask the node to begin the update")
+            }
+        })?;
     if resumed_from > image_len {
         bail!(
             "the node reports {resumed_from} bytes staged for an image of {image_len}; \
@@ -355,23 +316,10 @@ pub async fn push(client: &mut Client, job: &PushJob, stream: bool) -> anyhow::R
     let mut staged = resumed_from;
     let mut next_report = next_progress_mark(staged, image_len);
     while staged < image_len {
-        // `staged` never exceeds `image.len()`: it starts at most `image_len`
-        // (checked above) and advances only by a chunk the image held.
-        let start = staged as usize;
-        let end = (start + CHUNK_LEN).min(job.image.len());
-        let chunk = job.image[start..end].to_vec();
-        let chunk_len = chunk.len() as u32;
-        let now = client
-            .write_firmware_chunk(staged, chunk)
+        let now = job
+            .write_next(client, staged)
             .await
             .map_err(|e| chunk_failure(e, staged, image_len))?;
-        if now != staged + chunk_len {
-            bail!(
-                "the node reports {now} bytes staged after a chunk ending at {}; run the \
-                 same command again to resynchronise",
-                staged + chunk_len
-            );
-        }
         staged = now;
         if stream && staged >= next_report {
             println!(
@@ -390,7 +338,7 @@ pub async fn push(client: &mut Client, job: &PushJob, stream: bool) -> anyhow::R
         image_len,
         resumed_from,
         sent: image_len - resumed_from,
-        version: job.manifest.build.version.as_str().to_string(),
+        version: job.manifest().build.version.as_str().to_string(),
         armed: true,
     })
 }
@@ -405,12 +353,21 @@ fn next_progress_mark(staged: u32, image_len: u32) -> u32 {
 
 /// Explain a chunk that did not land.
 ///
-/// A refusal is the node's own reason. Anything else means the connection is
-/// gone, and the operator's next move is to run the command again, so that is
-/// what the message says.
+/// A refusal is the node's own reason, and a reply that disagrees with the
+/// chunk sent is the node being out of step: both arrive on a sound
+/// connection, and the message must not call either a lost connection. For the
+/// second the operator's move is to run the command again, which resynchronises
+/// from what the node holds. Anything else means the connection is gone, and
+/// the move is the same, so that is what its message says too.
 fn chunk_failure(error: anyhow::Error, offset: u32, image_len: u32) -> anyhow::Error {
     if error.downcast_ref::<ServerError>().is_some() {
         return error.context(format!("the node refused the chunk at byte {offset}"));
+    }
+    if error.downcast_ref::<OutOfStep>().is_some() {
+        return error.context(format!(
+            "the node is out of step with the chunk sent at byte {offset} of {image_len}; run \
+             the same command again to resynchronise from what it has staged"
+        ));
     }
     error.context(format!(
         "lost the connection at byte {offset} of {image_len}; run the same command again \
@@ -547,23 +504,6 @@ mod tests {
         let long_commit = "c".repeat(wayfinder_fwupdate::manifest::MAX_COMMIT_LEN + 1);
         let err = sign_manifest(&KEY, &[1], 1, 0, "v", &long_commit, false).unwrap_err();
         assert!(err.to_string().contains("--build-commit"), "{err}");
-    }
-
-    /// **An image that is not the one signed is refused locally**, whether it
-    /// differs in length or only in content.
-    #[test]
-    fn check_image_refuses_a_different_image() {
-        let image = vec![1u8; 100];
-        let manifest = signed(&image);
-        check_image(&manifest, &image).unwrap();
-
-        let err = check_image(&manifest, &image[..99]).unwrap_err();
-        assert!(err.to_string().contains("99 bytes"), "{err}");
-
-        let mut tampered = image.clone();
-        tampered[50] ^= 1;
-        let err = check_image(&manifest, &tampered).unwrap_err();
-        assert!(err.to_string().contains("SHA-512"), "{err}");
     }
 
     /// A file that is not a manifest at all says so, rather than surfacing a

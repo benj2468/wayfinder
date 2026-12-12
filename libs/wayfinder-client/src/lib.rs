@@ -15,6 +15,7 @@
 mod addr;
 #[cfg(feature = "cli")]
 mod args;
+pub mod firmware;
 mod target;
 mod tls;
 

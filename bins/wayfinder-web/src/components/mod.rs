@@ -9,11 +9,14 @@
 //! one view that renders *instead of* a dashboard; everything else is one tab.
 //! Tabs are pure functions of the dashboard state — they issue no requests of
 //! their own, so switching tabs costs nothing and every tab is always as fresh
-//! as every other.
+//! as every other. [`firmware`] is the exception to that: it fetches its own
+//! status, because an image's state changes when somebody installs one rather
+//! than once a second.
 
 pub mod alarms;
 pub mod chart;
 pub mod dashboard;
+pub mod firmware;
 pub mod link_quality;
 pub mod links;
 pub mod login;

@@ -778,7 +778,7 @@ async fn server_fns_are_not_reachable_by_get() {
 
 /// On a narrow screen the tab bar is a menu, not a strip that scrolls sideways.
 ///
-/// The seven router tabs need ~630px of row; a phone has 390. The old bar met
+/// The eight router tabs need ~720px of row; a phone has 390. The old bar met
 /// that with `overflow-x: auto`, which does not fail loudly — it renders four
 /// tabs and puts the other three behind a sideways scroll nothing on screen
 /// says is there. A tab an operator cannot find is a tab they do not have.
