@@ -58,6 +58,11 @@
   # The build identity to compile in, from flake metadata; `null` for none.
   buildVersion ? null,
   buildCommit ? null,
+  # The node firmware `hil flash` writes (`nix/firmware.nix`), in the layout
+  # `WAYFINDER_HIL_FIRMWARE` names. Linked in as `$out/firmware`, so it is in
+  # the closure `nix copy` sends and every job flashes the images built with
+  # the same identity as its tests.
+  firmware,
 }:
 let
   profileArgs = {
@@ -105,6 +110,7 @@ pkgs.craneLib.mkCargoDerivation (
       cp wayfinder-hil.tar.zst $out/
       install -Dm755 target/release/hil-report $out/bin/hil-report
       install -Dm755 target/release/hil $out/bin/hil
+      ln -s ${firmware} $out/firmware
 
       # What `--workspace-remap` needs and nothing else (design 43 §9.1): each
       # test runs in its crate's directory, nextest reads its profiles and the

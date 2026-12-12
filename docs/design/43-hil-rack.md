@@ -403,10 +403,12 @@ The job's steps, in order:
    the only evidence it booted, and the summary says it cannot report a build.
    A board that could not be flashed is a rig fault (exit 2); one flashed that
    never answers is the firmware's (exit 1). The dongle is skipped with a reason until the rig has a
-   DFU path to it. The job runs it once the `.#firmware-*` images exist to hand
-   it (#309); until then the default filter leaves out
-   `every_board_runs_the_build_in_this_tree`, which fails against any firmware
-   but the exact commit's.
+   DFU path to it, so it stays out of the rig's inventory until then: the
+   build-identity test would fail on its hand-flashed firmware. The images
+   are `nix/firmware.nix`'s, stamped with the archive's own identity and
+   carried in it as `$archive/firmware`, so the job flashes every run and
+   the default filter includes `every_board_runs_the_build_in_this_tree`.
+   A flash that is not clean stops the job before the run.
 4. **Run** the archive. Design 21's nextest group still serialises board access.
 5. **Recover once.** A test that fails because its board stopped answering
    power-cycles that board and reruns *that test* once, and the summary says it
