@@ -641,11 +641,20 @@ rollback enabled (§9).
   - The identity (`GetOwnCert`, MAC) is unchanged across all three.
   - **Dongle only, and first:** does the Open Bootloader honour
     `NO_VALIDATION` (§3.6)? Build the dongle application with a
-    `fw-test-dirty-bank0` feature. On boot it rewrites one word in a page
-    reserved at the end of its own image, so bank 0 no longer matches the CRC
-    taken at DFU time. Then, unless `RESETREAS` shows `SREQ` (so it does this
-    once per power-up and cannot loop), it waits 10 s and issues
-    `SCB::sys_reset()`, the `SYSRESETREQ` §3.7's activation issues.
+    `fw-test-dirty-bank0` feature. On boot it reads one word in a page
+    reserved at the end of its own image. If the word is still clean (as the
+    DFU wrote it), it rewrites it, so bank 0 no longer matches the CRC taken
+    at DFU time, then waits 10 s and issues `SCB::sys_reset()`, the
+    `SYSRESETREQ` §3.7's activation issues. If the word is already dirty, it
+    does neither. The dirtied word is the latch: only a DFU makes it clean
+    again, so the self-reset fires on exactly the first boot after each DFU
+    and cannot loop. It deliberately does not key on `RESETREAS`, which is
+    cumulative until written or power-cycled: the Open Bootloader ends a DFU
+    with a system reset and then jumps to the image, so that first boot may
+    already show `SREQ`, and a guard on it would suppress the one reset the
+    step needs. Each DFU therefore sees exactly one `SYSRESETREQ` and then
+    one power cycle, in that order; after the power cycle the word is
+    already dirty, so the image does not reset itself again.
 
     **Never reset it by pin.** On the PCA10059 a pin reset is how DFU mode is
     entered, whatever the CRC says, so a pin reset would park control and
@@ -663,7 +672,11 @@ rollback enabled (§9).
       resets itself. It must come back as the Open Bootloader's DFU device,
       not as the management port. Then power-cycle the port, and it must
       still be the DFU device. If it boots at either reset, the bootloader
-      checks no CRC and the test proves nothing.
+      checks no CRC and the test proves nothing. Here `Board::power_cycle()`
+      returns an error, because it waits for `GetNodeInfo` and the
+      management port does not come back; that error is the expected
+      outcome, and "came back as the DFU device" is read from USB
+      enumeration (Nordic's DFU VID:PID), not from the harness.
     - **Test:** the same image packaged with
       `--app-boot-validation NO_VALIDATION`. The control left the dongle
       parked in DFU mode, so this DFU needs no button. After its
