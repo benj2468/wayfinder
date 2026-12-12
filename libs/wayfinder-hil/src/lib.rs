@@ -52,6 +52,7 @@
 
 pub mod board;
 pub mod diagnostics;
+pub mod discover;
 pub mod firmware;
 pub mod inventory;
 pub mod mesh;
