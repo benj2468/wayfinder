@@ -52,7 +52,8 @@ Two related, unrelated-looking fixes shipped alongside this:
 - The AT-command line buffer (`LINE_BUF_LEN` in `lib.rs`) had to grow from 256
   to 300 bytes, since a maximal fragment's `+RCV=<addr>,<len>,<240-char
   base64>,<rssi>,<snr>` line can reach ~264 characters — a pre-existing latent
-  limit that a maximal fragment now actually reaches.
+  limit that a maximal fragment now actually reaches. (A `+RCV` data field
+  no longer passes through it at all: see below.)
 - `expect()` (in `lib.rs`) was silently discarding an unsolicited `+RCV` line
   that arrived while it was waiting on a command's response — a pre-existing
   bug, not introduced by fragmentation, but fragmentation multiplies
@@ -61,3 +62,22 @@ Two related, unrelated-looking fixes shipped alongside this:
   `rx_queue`/`next_line` classifier: unsolicited `+RCV` lines seen mid-command
   are parsed and buffered (bounded, oldest-evicted) rather than dropped, so
   `listen_for_packet` still observes them afterward.
+
+## A `+RCV` data field is read by its length
+
+`<Data>` is whatever bytes a peer put on the air: commas, CR/LF and non-UTF-8
+bytes included, since anything in range with a raw LoRa radio can transmit
+them. So `read_line` stops just past the comma closing `<Length>`, and
+`read_rcv` takes exactly that many bytes before reading `,<RSSI>,<SNR>`.
+Splitting the line on commas or newlines instead let a peer fail the command
+`expect` was waiting on, raise a `LinkErrors` alarm through `recv`, or put a
+forged `+OK`/`+ERR` line in the stream. A peer's packet that does not fit
+`ReceivedPacket::data` (over 240 bytes, or not UTF-8) is consumed and dropped
+with a `trace!`; only a header or tail the module itself wrote badly is an
+error.
+
+That guarantee holds for a read that runs to completion. The framing state
+(the header read so far, the data bytes still owed) lives on the read future's
+stack, so a `recv` dropped mid-line, as the embedded driver's `select` against
+its timer does, leaves the rest of the line in the UART buffer for the next
+reader to take as lines of its own. Making the read cancel-safe is #292.

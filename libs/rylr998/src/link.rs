@@ -660,4 +660,153 @@ mod tests {
             ))
         );
     }
+
+    // A `+RCV` line's data field holds whatever bytes a peer put on the air.
+    // Commas, line breaks and non-text bytes in it are data, so the client must
+    // read the field by the length the module reports, not by splitting the
+    // line. Otherwise anyone in range can fail our commands or forge a module
+    // response.
+
+    /// Raw bytes of a `+RCV` line exactly as the module writes it, with `data`
+    /// copied verbatim.
+    fn raw_rcv_line(addr: u16, data: &[u8], rssi: i32, snr: i32) -> Vec<u8> {
+        let mut line = format!("+RCV={},{},", addr, data.len()).into_bytes();
+        line.extend_from_slice(data);
+        line.extend_from_slice(format!(",{rssi},{snr}\r\n").as_bytes());
+        line
+    }
+
+    /// A comma inside the data field is part of the data.
+    #[tokio::test]
+    async fn a_rcv_whose_data_holds_a_comma_is_received_whole() {
+        let line = raw_rcv_line(5, b"a,b,c", -40, 10);
+        let mut client = RylrClient::new(FakeSerial::new(&line)).unwrap();
+
+        let packet = client.listen_for_packet().await.unwrap();
+        assert_eq!(packet.address, 5);
+        assert_eq!(packet.length, 5);
+        assert_eq!(packet.data.as_str(), "a,b,c");
+        assert_eq!(packet.rssi, -40);
+        assert_eq!(packet.snr, 10);
+    }
+
+    /// A peer's data that contains a line break and a module response must not
+    /// be read as that response. Here it forges `+ERR=4` while a send waits
+    /// for `+OK`.
+    #[tokio::test]
+    async fn a_line_break_in_a_peers_data_cannot_forge_a_response() {
+        let mut inbound = raw_rcv_line(5, b"x\r\n+ERR=4", -40, 10);
+        inbound.extend_from_slice(b"+OK\r\n");
+        let mut client = RylrClient::new(FakeSerial::new(&inbound)).unwrap();
+
+        client.send_data(RYLR_BROADCAST_ADDR, "hi").await.unwrap();
+        let packet = client.listen_for_packet().await.unwrap();
+        assert_eq!(packet.data.as_str(), "x\r\n+ERR=4");
+    }
+
+    /// A peer's packet of non-text bytes is dropped. It does not fail the
+    /// command the client was waiting on. 200 bytes of `0xff` also overflowed
+    /// the line buffer when each byte was widened to a two-byte `char`.
+    #[tokio::test]
+    async fn a_peers_non_text_packet_does_not_fail_a_send() {
+        let mut inbound = raw_rcv_line(5, &[0xff; 200], -40, 10);
+        inbound.extend_from_slice(b"+OK\r\n");
+        let mut client = RylrClient::new(FakeSerial::new(&inbound)).unwrap();
+
+        client.send_data(RYLR_BROADCAST_ADDR, "hi").await.unwrap();
+        assert!(client.rx_queue.is_empty());
+    }
+
+    /// The same packet on the mesh link is dropped quietly, and `recv` goes on
+    /// to the next frame. An error here would be `LinkError::InvalidPacket`,
+    /// which raises a `LinkErrors` alarm that any stranger could keep latched.
+    #[tokio::test]
+    async fn a_peers_non_text_packet_is_skipped_by_recv() {
+        let content = {
+            let mut b = [0u8; 16];
+            b[..6].copy_from_slice(&mac(4).0);
+            b[6..12].copy_from_slice(&mac(3).0);
+            b[12..14].copy_from_slice(&0x4305u16.to_be_bytes());
+            b[14..16].copy_from_slice(&[0xca, 0xfe]);
+            b
+        };
+        let mut inbound = raw_rcv_line(5, &[0xff; 200], -40, 10);
+        inbound.extend_from_slice(
+            encode_rcv_line(0, frag::pack_header(9, 0, 1), &content, -50, 7).as_bytes(),
+        );
+        let mut client = RylrClient::new(FakeSerial::new(&inbound)).unwrap();
+
+        let received = client.recv().await.unwrap();
+        assert_eq!(received.frame.src, mac(3));
+        assert_eq!(&received.frame.payload, &[0xca, 0xfe]);
+    }
+
+    // Boundaries of the `<Length>` field: what the client does at, just past
+    // and far past each limit `read_rcv` enforces.
+
+    /// `<Length>` = 0 is an empty packet, received with empty data.
+    #[tokio::test]
+    async fn a_rcv_of_length_zero_is_received_empty() {
+        let line = raw_rcv_line(5, b"", -40, 10);
+        let mut client = RylrClient::new(FakeSerial::new(&line)).unwrap();
+
+        let packet = client.listen_for_packet().await.unwrap();
+        assert_eq!(packet.address, 5);
+        assert_eq!(packet.length, 0);
+        assert!(packet.data.is_empty());
+        assert_eq!((packet.rssi, packet.snr), (-40, 10));
+    }
+
+    /// 240 bytes of text fill `ReceivedPacket::data` exactly and are received
+    /// whole.
+    #[tokio::test]
+    async fn a_rcv_at_data_capacity_is_received_whole() {
+        let data = [b'a'; 240];
+        let line = raw_rcv_line(5, &data, -40, 10);
+        let mut client = RylrClient::new(FakeSerial::new(&line)).unwrap();
+
+        let packet = client.listen_for_packet().await.unwrap();
+        assert_eq!(packet.length, 240);
+        assert_eq!(packet.data.as_bytes(), &data[..]);
+    }
+
+    /// Text one byte past capacity, and at the most `<Length>` can say, is
+    /// consumed and dropped, and the `+OK` after it still satisfies the send
+    /// waiting on it.
+    #[tokio::test]
+    async fn a_rcv_past_data_capacity_is_dropped_without_failing_a_send() {
+        for len in [241, 255] {
+            let mut inbound = raw_rcv_line(5, &vec![b'a'; len], -40, 10);
+            inbound.extend_from_slice(b"+OK\r\n");
+            let mut client = RylrClient::new(FakeSerial::new(&inbound)).unwrap();
+
+            client.send_data(RYLR_BROADCAST_ADDR, "hi").await.unwrap();
+            assert!(client.rx_queue.is_empty(), "len {len}");
+        }
+    }
+
+    /// A `<Length>` of 256 is more than the module can report, so the header
+    /// is the module's error.
+    #[tokio::test]
+    async fn a_rcv_length_past_the_module_maximum_is_invalid() {
+        let line = raw_rcv_line(5, &[b'a'; 256], -40, 10);
+        let mut client = RylrClient::new(FakeSerial::new(&line)).unwrap();
+
+        assert!(matches!(
+            client.listen_for_packet().await,
+            Err(LoraError::InvalidResponse)
+        ));
+    }
+
+    /// A `+RCV=` line that ends before the comma closing `<Length>` is a
+    /// malformed header.
+    #[tokio::test]
+    async fn a_rcv_line_ending_before_its_data_is_invalid() {
+        let mut client = RylrClient::new(FakeSerial::new(b"+RCV=5,3\r\n")).unwrap();
+
+        assert!(matches!(
+            client.listen_for_packet().await,
+            Err(LoraError::InvalidResponse)
+        ));
+    }
 }
