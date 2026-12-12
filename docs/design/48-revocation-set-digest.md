@@ -9,12 +9,16 @@ This doc repairs a node that *stayed up* and missed the flood anyway.
 
 **Scope:**
 - `libs/batman/src/wire.rs`: one new OGM-tail TVLV, `TvlvType::RevDigest =
-  0x85`.
+  0x85`, and a **behaviour change**: `stamped_len`/`stamp_prev_sender` drop it
+  from a re-flood the way they already drop the previous hop's `PrevSender`
+  (§3.5). That half is the routing-engineer's to build and test.
+- `libs/batman/fuzz`: `RevDigest` joins `find_tvlv`'s type list.
 - `libs/wayfinder/src/auth/`: compute and attach this node's digest
-  (`ogm.rs`), compare a neighbour's (`revocation.rs`), and re-offer held
-  records on that neighbour's interface (`revocation_list.rs`).
+  (`ogm.rs`), compare a neighbour's (`revocation.rs`), keep the per-neighbour
+  backoff (`mod.rs`), and re-offer held records on that neighbour's interface
+  (`revocation_list.rs`).
 - `libs/wayfinder/src/lib.rs`: pass the link sender and the interface index
-  into the comparison, and strip the TVLV from a forwarded OGM.
+  into the comparison. Nothing else.
 
 **Not touched:** `RevocationRecord`, the signed message of an OGM, the
 `Revoke` TVLV, `REVOKE_FLOOD_BUDGET`, `LinkT`/`FrameIo`, any driver shell or
@@ -55,8 +59,9 @@ cycle, or on a link that dropped the burst (#233) is left the same way.
 
 **Goals**
 - A member that holds fewer live revocations than a 1-hop neighbour learns the
-  rest within a few of that neighbour's OGM intervals, with no reboot, no CA
-  and no route.
+  rest within `3 × i_max` of the miss ending (96 s at the default Trickle,
+  §4), with no reboot, no CA and no route, whatever other neighbours on the
+  same interface do.
 - Nothing is sent on a mesh with no live revocations.
 - A captured member cannot use the mechanism to make its neighbours send more
   than a bounded, backed-off amount.
@@ -69,7 +74,7 @@ cycle, or on a link that dropped the burst (#233) is left the same way.
   accepts; this doc retries for as long as the mismatch lasts (§3.4), so a
   jammer has to keep working.
 - Capacity. A node whose list is full (`revoked` is 4 on the WL55, 8 on the
-  nRF, 32 on a host) cannot hold more, and this does not change what it
+  nRF, 32 on the default profile, 1,024 on `host`) cannot hold more, and this does not change what it
   evicts.
 
 ## 3. Design
@@ -77,33 +82,92 @@ cycle, or on a link that dropped the burst (#233) is left the same way.
 ### 3.1 The digest
 
 Every member with at least one **live** revocation attaches one `RevDigest`
-TVLV to the OGMs it originates. Its value is 6 bytes:
+TVLV to **every** OGM it originates. The TVLV header's own `version` byte is 1
+(as for `PrevSender`). Its value is 10 bytes:
 
 | bytes | field | meaning |
 |---|---|---|
 | 0..4 | `digest` | XOR over live records of `Blake2s256(REV_DIGEST_LABEL ‖ record)[..4]` |
 | 4 | `count` | number of live records, saturating at 255 |
-| 5 | `flags` | bit 0 `full`: the list is at its capacity; the rest are 0 |
+| 5 | `flags` | bit 0 `full`: the list is at its capacity. Bits 1–7 are reserved: sent as 0, ignored on receipt |
+| 6..10 | `wall` | the sender's wall-clock reading in unix seconds, big-endian `u32`; 0 if it has none (§3.2) |
 
-On the wire that is 4 B of TVLV header plus 6 B: **10 B per originated OGM**,
+On the wire that is 4 B of TVLV header plus 10 B: **14 B per originated OGM**,
 and only while a revocation is live.
 
-- **Live** means `not_after > now_unix + REV_DIGEST_EXPIRY_MARGIN_SECS`
-  (propose 300 s). A record about to expire is left out on every node, so two
-  nodes whose clocks differ by less than the margin agree about it.
-- **XOR of per-record hashes** makes the digest independent of list order, so
-  two nodes holding the same set in a different order agree. It is recomputed
-  only when the list changes (`upsert`, `prune_expired`) and cached, so an OGM
-  pays a copy, not a hash. `ingest`'s dedup by MAC means no record appears
-  twice, so XOR cannot cancel a pair.
+- **Live** depends on the node's `Clocked` state (`libs/wayfinder-auth/src/clock.rs`):
+  - `At(t)`: `not_after > t + REV_DIGEST_EXPIRY_MARGIN_SECS` (propose 300 s);
+    `wall = t`.
+  - `AtLeast(f)`: the same test against the floor `f`; `wall = f`. A floor
+    under-reports time, so this node may count a record a clocked neighbour
+    already counts as expired. §3.2 makes that harmless.
+  - `Unknown`: every held record is live (nothing is pruned, exactly as
+    `prune_expired` behaves today); `wall = 0`.
+
+  The margin keeps a record that is about to expire from being re-offered just
+  before it dies.
+- **XOR of per-record hashes** makes the digest independent of list order. Each
+  record's 4-byte hash is computed once on `upsert` and cached beside it
+  (4 B × the `revoked` capacity: 16 B on the WL55, 128 B on the default
+  profile, 4 KB on `host`), and the node's own digest is recomputed only when
+  the list changes or its clock crosses a record's margin. `ingest`'s dedup by
+  MAC means no record appears twice, so XOR cannot cancel a pair.
 - **Blake2s** is already linked for `MembershipCert::fingerprint`. No new
   crate. The label is a fresh domain separator (`b"wf-rev-digest-v1"`).
 - **Absence means an empty set.** A node with no live revocation attaches
-  nothing. This is how goal 2 holds, and it is also how a node on an older
-  build looks (§6).
+  nothing. This is how goal 2 holds, how the jammed victim of #296 is spotted
+  (it sends no digest at all), and how a node on an older build looks (§6).
+- **`wall` is never fed into this node's own clock.** It is used only to judge
+  which of this node's records the sender would count (§3.2). Design 20's time
+  sources are unchanged.
 
 The digest is not covered by the OGM signature, like the `Revoke` records
 that already ride the tail. §5 says why that is acceptable.
+
+**Every OGM, not every Nth.** Absence has to mean "empty" on a recognisable
+OGM, because the victim's only signal is the digest it does not send. An "every
+Nth" rule has no such OGM: the seqno is one counter shared by all of a node's
+interfaces (`libs/batman/src/engine.rs:2672`), so `seqno % N` lands on
+different interfaces in turn and can put every designated OGM on one of them,
+and a per-interface counter is invisible to the receiver. A smaller record does
+not help either: the 4 B TVLV header alone exceeds 802.15.4's 2 B of headroom
+(below).
+
+**What the 14 B costs, per medium**, using design 27 §4.2's figures (an
+originated lazy-auth OGM is 112 B, a full-cert OGM 260 B):
+
+| Carrier | Originated lazy-auth, 112 → 126 B | Originated full-cert, 260 → 274 B |
+|---|---|---|
+| 802.15.4 (114 B per fragment) | **1 fragment → 2** | already 3 → 3 |
+| BLE extended (231 B per fragment, 270 B cap) | 1 → 1 | **over the cap: the digest is left off** (below) |
+| BLE legacy (18 B per fragment, 270 B cap) | at most one more fragment | over the cap, as extended |
+| Raw LoRa, WL55 (250 B) | 1 → 1 | 2 → 2 |
+| LoRa RYLR998 (178 B) | 1 → 1, +12.5% airtime | 2 → 2 |
+| UDP / `Tap` | nothing | nothing |
+
+The real cost is on 802.15.4: while any revocation is live, every originated
+lazy-auth OGM there is two fragments. That is one extra fragment per node per
+OGM interval (one per 32 s per interface at the default `i_max`), and it
+raises the loss of an originated OGM from `p` to `1 − (1 − p)²` for a
+per-fragment loss `p`, which the first hop's TQ sees. Forwarded OGMs are
+already two fragments there (design 27 §4.2), so multi-hop TQ is unchanged.
+§9.5 asks Ben to accept this; the alternative is no repair on 802.15.4.
+
+**When the digest does not fit.** `augment_ogm` builds an own OGM to its one
+interface's cap (design 45 Part 1). It writes the certificate or fingerprint
+and the signature first, since an OGM without them is not sent; then the
+digest; then `Revoke` records into what is left (design 45 already trims
+those). If the digest does not fit after the mandatory TVLVs, the OGM goes
+without it. The only such case in the tree is a full-cert OGM on BLE, which
+design 45 §3.6 already warns about at startup. The neighbours then read that
+node as empty and re-offer to it at its own backoff (§3.4): extra bytes,
+never a lost record.
+
+**Not part of `ogm_floor`.** Design 45's floor guards the engine's own
+unchecked write (OGM header plus multicast TVLV). The digest is written by
+`augment_ogm`, which checks every write against the cap and returns `None`
+or omits, so it belongs with the certificate and signature in design 45's
+"above the floor" case, not in the floor.
 
 ### 3.2 Who acts on a mismatch
 
@@ -117,16 +181,33 @@ A member compares a neighbour's digest only when all of these hold:
    30 s). While a normal flood is passing, every node's digest moves, and
    acting then would only duplicate what the flood is already sending.
 
-It then compares `(theirs.digest, theirs.count)` with its own, reading a
-missing TVLV as `(0, 0, full = false)`, and acts only if it may hold something
-the neighbour lacks:
+It then judges its own list **as the neighbour would**: with `T` the
+neighbour's `wall`, it takes `M_T`, the records it holds whose `not_after >
+T + margin` (every record it holds when `T = 0`), and computes `d(M_T)` and
+`|M_T|` from the cached per-record hashes (an O(`R`) XOR, no hashing). A
+missing TVLV reads as `(digest 0, count 0, full = false, wall = 0)`. It acts
+only if it may hold something the neighbour lacks:
 
-| neighbour vs. me | action |
+| neighbour vs. `M_T` | action |
 |---|---|
-| same digest | nothing |
-| different digest, `theirs.count > mine.count` | nothing: they are ahead, and they will act on my OGM |
-| different digest, `theirs.count < mine.count`, `theirs.full` | nothing: they cannot hold more |
-| different digest, otherwise | **re-offer** on the interface the OGM arrived on (§3.3) |
+| same digest | nothing; the neighbour **agrees** (§3.4) |
+| different digest, `theirs.count > |M_T|` | nothing: they are ahead, and they will act on my OGM |
+| different digest, `theirs.count < |M_T|`, `theirs.full` | nothing: they cannot hold more |
+| different digest, otherwise | **re-offer** the records of `M_T` on the interface the OGM arrived on (§3.3), subject to §3.4 |
+
+Judging in the neighbour's frame is what makes mixed clocks converge:
+
+- **Clocked host `H`, clockless or floor-clocked board `B`.** `B` still holds a
+  record `H` has pruned as expired. `B` filters by `H`'s `wall`, so that record
+  is outside `M_T`, and the two agree. `H` sees `B`'s count above its own and
+  does nothing. Neither re-offers the expired record.
+- **Two hosts whose clocks differ by more than the margin.** Each judges the
+  other's set at the other's time, so the comparison is exact.
+- **Two clockless boards.** Both have `wall = 0` and count every held record;
+  they agree once both hold the same set, and both prune nothing.
+- **A board at `AtLeast` next to one at `Unknown`.** The `Unknown` board judges
+  the `AtLeast` one at its floor, so it does not re-offer what the floor has
+  already proved expired.
 
 Equal counts with different digests means the sets differ both ways, so both
 sides re-offer and each learns the other's records. A neighbour with fewer
@@ -137,77 +218,140 @@ is bounded, so the exchange ends.
 ### 3.3 Re-offering
 
 To re-offer on interface `i`, a node clears bit `i` of the `crossed` mask
-(design 45 §3.2) on every live record it holds. Design 45's first pass then
+(design 45 §3.2) on every record of `M_T`. Design 45's first pass then
 attaches those records to the next OGMs this node sends on `i`, up to
 `MAX_REVOKE_PER_OGM` (4) per OGM, whatever their `floods_left`. Each record
 crosses `i` once and is not offered again until the next re-offer.
 
-So a re-offer costs `ceil(R / 4)` OGMs that were going out anyway, each about
-`96 B × min(R, 4)` longer (a 92 B record plus its 4 B header). No new frame.
-On a capped link, design 45's Part 1 and Part 2 already decide what fits.
+So a re-offer costs `ceil(|M_T| / 4)` OGMs that were going out anyway, each at
+most `4 × 96 B = 384 B` longer (a 92 B record plus its 4 B header). No new
+frame, and never more than 384 B on any one OGM, whatever the list's size. On
+a capped link, design 45's Part 1 and Part 2 already decide what fits.
 
 The records ride the existing `Revoke` TVLV, so the victim ingests them on the
 existing path (`ingest_revocations_from_tail`): root-signed, checked against
 the trust anchor, deduplicated. Nothing on the receiving side is new.
 
 **If this is built before design 45 §3.2:** set `floods_left = max(floods_left,
-1)` on every live record instead. That offers each record once on whichever
+1)` on every record of `M_T` instead. That offers each record once on whichever
 interface polls next rather than on `i`, so a multi-interface node may need
 more than one re-offer to reach the victim. Correct, but less targeted; §9.3
 asks whether to wait.
 
-### 3.4 Backoff
+### 3.4 Backoff, per neighbour
 
-One re-offer per interface is allowed per `rearm_interval`. State is one
-`u64` (next allowed instant) and one `u16` (current interval) per interface,
-held in `OgmAuth`: 10 B × `MAX_INTERFACES`, so 80 B on a host and 10 B on the
-WL55.
+The backoff is keyed by **(neighbour, interface)**, so one neighbour that
+never converges (a liar, an older build, a node whose digest does not fit)
+cannot slow the repair of another on the same interface.
 
-- The interval starts at `REV_DIGEST_REARM_MIN_SECS` (propose 60 s).
-- Each re-offer on `i` doubles it for `i`, up to `REV_DIGEST_REARM_MAX_SECS`
-  (propose 3,600 s).
-- It resets to the minimum when this node's own list changes.
+`OgmAuth` holds a table of `REV_DIGEST_PEERS` entries, a capacity-profile
+constant beside `revoked` (propose 4 on the WL55, 8 on the nRF and the default
+profile, 16 on `host`). An entry is 16 B: the neighbour's `Mac` (6), the
+interface (1), a backoff exponent (1), and two `u32` uptime seconds,
+`next_allowed` and `agree_since` (0 while mismatching). That is 64 B, 128 B
+and 256 B per profile.
 
-The backoff bounds two cases that would otherwise re-offer forever: a captured
-member that lies about its digest, and a neighbour that keeps evicting (a full
-list whose `full` bit it does not report, or a node on an older build). In
-both, the cost falls to `R` records once an hour per interface. The cap is not
-removed, so a member that was jammed again during a re-offer is retried, and a
-jammer has to come back every time.
+- **First mismatch** from a neighbour with no entry: insert one at exponent 0
+  and re-offer at once. The first re-offer is never delayed.
+- **Later mismatch:** re-offer only if `now ≥ next_allowed`. A re-offer sets
+  `next_allowed = now + min(REV_DIGEST_REARM_MIN_SECS × 2^exp,
+  REV_DIGEST_REARM_MAX_SECS)` (propose 60 s and 3,600 s) and increments the
+  exponent. A mismatch also sets `agree_since = 0`.
+- **Agreement** (the first three rows of §3.2's table) sets `agree_since =
+  now` if it is 0. The entry is removed once the neighbour has agreed
+  continuously for `REV_DIGEST_REARM_MAX_SECS`. Waiting that long is what
+  stops a liar from alternating agree and disagree to reset itself to the
+  minimum each time.
+- **This node's own list changes:** the table is cleared. A new revocation is
+  a new reason to repair everyone.
+- **The table is full** and a new neighbour mismatches: evict the entry that
+  has agreed longest; failing that, the one with the smallest exponent, oldest
+  `next_allowed` first. A neighbour evicted while mismatching restarts at the
+  minimum, so this costs extra re-offers only while more than
+  `REV_DIGEST_PEERS` verified direct neighbours mismatch at once. Each needs a
+  certificate of its own, so an outsider cannot fill the table.
 
-### 3.5 Strip on forward
+A re-offer on `i` is a broadcast, so it reaches every neighbour on `i`, but it
+advances only the backoff of the neighbour that triggered it.
+
+The bound for a neighbour that never converges is then `|M_T|` records at most
+once per `REV_DIGEST_REARM_MIN_SECS × 2^exp`: once at once, then after 60 s,
+120 s, … and once an hour from the seventh re-offer (about 1 h 3 min in). The
+cap is not removed, so a member that was jammed again during a re-offer is
+retried, and a jammer has to come back every time.
+
+### 3.5 Strip on forward, in the engine
 
 The digest describes its originator to that originator's 1-hop neighbours
-only (§3.2, rule 2). Carrying it further costs 10 B on every forwarded copy
-and is read by nobody. A relay removes `RevDigest` from the tail before it
-re-floods, in the same router-layer tail walk as design 45 Part 2's
-`trim_revocations`. That is safe because no signature covers it. A relay on an
-older build forwards it verbatim, which costs bytes and changes nothing,
-because a receiver ignores a digest that did not come directly from its
-originator.
+only (§3.2, rule 2), so it is a **hop-local** record like `PrevSender`, and a
+relay drops it. The engine already builds every re-flood in one walk over the
+tail, `stamped_len` then `stamp_prev_sender`
+(`libs/batman/src/engine.rs:1860-1880`, `libs/batman/src/wire.rs`), which
+copies every record except the previous hop's `PrevSender`. Both functions
+skip `RevDigest` by the same test. That costs no second pass and keeps
+`stamped_len` exact. The router never rewrites the engine's output, and design
+45's `trim_revocations` (which runs only for a deferred frame on a capped
+interface) is not involved.
+
+Why strip at all, with the numbers (design 27 §4.2: a forwarded lazy-auth OGM
+is 122 B, a forwarded full-cert one 270 B):
+
+| Carrier | Forwarded with the digest kept |
+|---|---|
+| 802.15.4 | 122 → 136 B, still 2 fragments |
+| LoRa RYLR998 | 122 → 136 B, 1 fragment, +11.5% airtime on every relayed copy |
+| BLE (270 B cap) | full-cert 270 → 284 B: **over the cap, never sent**, and design 45's trim only removes `Revoke` records |
+
+Every relay pays it on every copy, for a record no receiver reads. Stripping
+is safe because no signature covers it. A relay on an older build forwards it
+verbatim, which costs bytes and changes nothing, because a receiver ignores a
+digest that did not come directly from its originator.
+
+The strip is a `libs/batman` behaviour change and the routing-engineer's to
+build (they offered); it lands in the same PR as the `TvlvType` variant, with
+a `wire.rs` unit test and a bounded fuzz run of the new skip (§10).
 
 ## 4. Correctness and edge cases
 
-- **The jammed victim (#296).** The jam ends. The victim's next OGM reaches a
-  neighbour with no `RevDigest` (its set is empty) while that neighbour holds
-  the record. The neighbour's own list has been unchanged for longer than the
-  settle time, so it re-offers on that interface, and the record crosses on its
-  next OGM. Latency: one victim OGM interval plus one neighbour OGM interval,
-  after the settle time has passed since the flood.
+- **The jammed victim (#296), in seconds.** At the default Trickle
+  (`i_max` 32 s, `libs/wayfinder/src/config.rs:34`), Trickle fires within
+  `[I/2, I)` of each interval (`libs/batman/src/trickle.rs`), so in steady
+  state the gap between two of a node's OGMs on one interface is at most
+  `1.5 × i_max` = 48 s. A victim's own ingest does not reset its Trickle
+  (`libs/batman/CLAUDE.md`, "inconsistency"), and neither does a re-offer, so
+  steady state is the right worst case. After the jam ends:
+  1. the neighbour must be past its settle window: 30 s from its own last list
+     change, which was the flood itself, so this has normally passed;
+  2. it hears the victim's next direct OGM, which has no `RevDigest`: at most
+     48 s;
+  3. its first re-offer to the victim is immediate (§3.4), so the records ride
+     its next OGM on that interface: at most 48 s.
+
+  **Worst case: `max(settle remaining, 1.5 × i_max) + 1.5 × i_max` = 96 s
+  after the jam ends** on the default config, when the flood ended more than
+  30 s before that. With a longer `i_max` (a per-link LoRa schedule) it scales
+  as `3 × i_max`. If the victim's or the neighbour's Trickle has reset (a lost
+  route during the jam does that), it is shorter.
 - **Ordinary flood.** A node that has just ingested a record is inside its
   settle window and does not act. A neighbour that has not ingested it yet sees
-  `theirs.count > mine.count` and does not act either. The flood itself
-  delivers the record; nobody re-offers.
-- **Expiry.** A record near `not_after` leaves every node's digest at the same
-  margin, so it does not cause a mismatch unless two clocks differ by more
-  than 300 s. Then the mismatch lasts until both have pruned it, and the
-  backoff bounds what it costs.
+  `theirs.count > |M_T|` and does not act either. The flood itself delivers the
+  record; nobody re-offers.
+- **Expiry, and nodes without a wall clock.** §3.2 judges each comparison at
+  the neighbour's `wall`, so a record one side has pruned and the other still
+  holds never causes a re-offer from the side that holds it. The settled
+  states are listed there. A clockless board keeps an expired record until
+  its own clock can prove expiry, exactly as today; this doc does not change
+  what it accepts.
 - **Mixed capacities.** A WL55 with 4 records next to a host with 10 reports
   `full`, and the host does not act. A full node that cannot report it (an
-  older build) is the backoff's case.
+  older build) is the backoff's case, on its own entry.
+- **A neighbour that never converges** (a liar, an older build, a full-cert
+  BLE node whose digest does not fit) costs at most its own §3.4 bound and
+  does not delay anybody else's repair.
 - **Revocation of the neighbour itself.** If the record a member re-offers
   revokes the neighbour it is talking to, the neighbour discards it as usual
-  (design 16), and is cut off by every other member. Nothing changes.
+  (design 16), and is cut off by every other member. Its OGMs stop verifying,
+  so its backoff entry is never touched again and is evicted first.
 - **A node with no auth.** No `OgmAuth`, no digest, no comparison.
 
 ## 5. Security
@@ -218,36 +362,46 @@ certificate and key and can say anything in its own OGMs.
 
 **After this change:**
 - **The #296 attack no longer lasts.** A short jam delays the victim's
-  revocation by about two OGM intervals after the jam ends. To keep the victim
-  trusting the revoked node, the attacker has to defeat every re-offer, which
-  keeps coming every hour at the latest for as long as the mismatch lasts. That
-  is the sustained jamming design 09 §8.13 already treats as an availability
-  attack.
+  revocation by at most 96 s after the jam ends on the default Trickle
+  (`3 × i_max`, §4), whatever other neighbours on the interface do. To keep
+  the victim trusting the revoked node, the attacker has to defeat every
+  re-offer, which keeps coming every hour at the latest for as long as the
+  mismatch lasts. That is the sustained jamming design 09 §8.13 already treats
+  as an availability attack.
 - **An outsider cannot inject a digest.** It cannot originate an OGM that
   verifies, and a digest is read only from a verified OGM that came directly
   from its originator.
 - **An outsider rewriting a member's tail on air** could make neighbours
-  believe the victim's set matches theirs. That means overpowering every OGM
+  believe the victim's set matches theirs, or that its `wall` is far ahead so
+  that nothing of theirs counts as live to it. That means overpowering every OGM
   the victim sends to every neighbour, for as long as it wants the victim kept
   uninformed. The same capability can already deny the victim its links
   outright, so this adds nothing a jammer does not have. Signing the digest
   would close it, but would change the OGM's signed message, and every node on
   an older build would then reject every new OGM (§8, alternative F).
 - **A captured member** can lie to its neighbours. It can claim to be behind
-  and make each neighbour re-offer `R` records on one interface at backoff
-  cadence: at most `R × 96 B` per interface per interval (3 KB at `R` = 32),
-  starting once a minute and falling to once an hour, on OGMs those
-  neighbours send anyway. It can claim to be ahead, or
-  full, and so withhold its own repair, which only harms itself. It cannot
-  forge a record or stop a neighbour ingesting one.
+  (or a `wall` of 0) and make each neighbour re-offer its records on one
+  interface at that liar's own backoff: at most 384 B on any one OGM the
+  neighbour sends anyway (§3.3), once at once, then after 60 s, 120 s, … and
+  hourly after about an hour. Alternating agree and disagree does not reset
+  it, because an entry is dropped only after an hour of agreement (§3.4). It
+  can claim to be ahead, full, or a `wall` in the future, and so withhold its
+  own repair, which only harms itself. It cannot forge a record, stop a
+  neighbour ingesting one, slow another neighbour's repair, or move anyone's
+  clock: `wall` is never a time source.
 - **Disclosure.** A re-offer sends records to members that are entitled to
   every revocation already. The digest reveals the number of live revocations
   to anyone in radio range. That number is already visible during every flood.
 
-**Fail closed.** A `RevDigest` whose length is not 6, or whose version is not
-1, is ignored as though absent (`trace!`, never `warn!`): that reads as an
-empty set, which at worst makes a neighbour re-offer once more. It never
-removes a record. A malformed digest cannot make a node accept anything.
+**Fail closed.** A `RevDigest` whose value length is not 10, whose TVLV header
+`version` is not 1, or that appears more than once in a tail is ignored as
+though absent (`trace!` with `"drop: malformed rev digest"`, never `warn!`):
+that reads as an empty set, which at worst makes a neighbour re-offer once
+more at that neighbour's backoff. Non-zero reserved `flags` bits are ignored,
+not refused, so a later version can give them meaning without old nodes
+reading its digests as empty; a change that old nodes must not misread bumps
+the header `version` instead. Nothing here removes a record, and a malformed
+digest cannot make a node accept anything.
 
 **Logging.** Re-offers are `debug!` with the neighbour's MAC, the interface,
 the two counts and the new interval. No record bytes and no digest bytes.
@@ -256,8 +410,9 @@ the two counts and the new interval. No record bytes and no digest bytes.
 
 `RevDigest` is a new TVLV type, so a node on an older build skips it as
 unknown and sends none. A new node reads that as an empty set. If the old node
-does hold revocations, the new node re-offers to it at backoff cadence (one
-per hour per interface after a few minutes). The old node ingests what it
+does hold revocations, the new node re-offers to it at that old node's own
+backoff (§3.4: hourly after about an hour), and that entry does not slow
+anybody else's repair. The old node ingests what it
 lacks, which helps it, and drops the duplicates. The cost ends when the old
 node is upgraded.
 
@@ -308,8 +463,13 @@ verify each other as before.
    on a mesh with no live revocations, and reuses the existing flood path to
    deliver.
 2. **The constants**: 300 s expiry margin, 30 s settle, 60 s to 3,600 s
-   backoff. Recommendation: accept them; the red-team case and a unit test pin
-   each one, so they can be tuned with evidence later.
+   per-neighbour backoff with removal after 3,600 s of agreement, and
+   `REV_DIGEST_PEERS` of 4 / 8 / 16 (WL55 / nRF and default / host). The
+   true worst cases these give: repair 96 s after a jam ends on the default
+   Trickle (`3 × i_max`), independent of other neighbours; a neighbour that
+   never converges costs at most 384 B per OGM, hourly after about an hour.
+   Recommendation: accept them; the red-team case and a unit test pin each
+   one, so they can be tuned with evidence later.
 3. **Build after design 45 §3.2** (the `crossed` mask, Part 1 PR 3, which is
    the security-engineer's) or before it with the `floods_left` fallback in
    §3.3. Recommendation: after. The fallback re-offers on the wrong interface
@@ -318,6 +478,13 @@ verify each other as before.
    re-check). Recommendation: yes, but as part of design 03's CA-pull work, not
    this doc. This doc repairs a node from its neighbours. Only the CA can tell a
    node that its neighbours are missing something too.
+5. **The digest on 802.15.4.** Carried on every originated OGM, it takes an
+   originated lazy-auth OGM there from one fragment to two for as long as any
+   revocation is live (§3.1): one extra fragment per node per OGM interval,
+   and a higher loss rate for the first hop's TQ to see. The alternative is to
+   leave it off on 802.15.4 interfaces, and then a member reachable only over
+   802.15.4 is never repaired. Recommendation: carry it; revocation that holds
+   is worth one fragment per 32 s.
 
 ## 10. Tests (written first)
 
@@ -325,29 +492,57 @@ Unit, in `libs/wayfinder/src/auth/`:
 - the digest is the same for the same set in any order, differs when one
   record differs, and excludes records within the expiry margin;
 - an empty set attaches no `RevDigest`; a non-empty one attaches exactly one,
-  with `count` and `full` set;
+  with `count`, `full` and `wall` set;
+- the digest's liveness and `wall` under each `Clocked` state: `At` and
+  `AtLeast` exclude records inside the margin and send their reading;
+  `Unknown` counts every held record and sends `wall = 0`;
+- **a clockless (`Unknown`) board holding a record a clocked (`At`) host has
+  pruned**: judged at the host's `wall`, the board does not re-offer it, and
+  the host, seeing the board ahead, does not act; the same for `AtLeast`
+  against `Unknown`;
 - each row of the §3.2 table, plus the forwarded-copy rule and the settle
   window;
-- a re-offer clears `crossed` bit `i` only, and the next OGM on `i` carries the
-  records;
-- the backoff doubles, caps at the maximum, and resets on a list change;
-- a `RevDigest` of the wrong length or version reads as absent.
+- a re-offer clears `crossed` bit `i` only, on the records of `M_T` only, and
+  the next OGM on `i` carries them;
+- `augment_ogm` writes the digest after the signature and before `Revoke`
+  records, and leaves it off, sending the OGM anyway, when the cap leaves no
+  room for it;
+- the per-neighbour backoff: the first re-offer is immediate; it doubles and
+  caps for that neighbour only; a second neighbour's first re-offer on the
+  same interface is immediate while the first is backed off; alternating
+  agree/disagree does not reset it; an hour of agreement removes the entry; a
+  list change clears the table; a full table evicts as §3.4 says;
+- a `RevDigest` of the wrong length, the wrong header version, or present
+  twice reads as absent; one with reserved `flags` bits set is read normally.
 
-Router, in `libs/wayfinder/src/lib.rs` tests: a forwarded OGM leaves the relay
-without its `RevDigest`.
+Engine, in `libs/batman/src/wire.rs` (the routing-engineer's PR):
+`stamp_prev_sender` and `stamped_len` drop a `RevDigest` record from the
+re-flood, `stamped_len` stays exact for a tail carrying one, and every other
+record is copied unchanged and in order.
+
+Fuzz: `RevDigest` joins the type list of `libs/batman/fuzz`'s `find_tvlv`
+target in the PR that adds the variant, and that PR runs the target (which
+reaches `stamp_prev_sender`'s new skip) for a bounded few minutes. The 10-byte
+value parse in `auth/` is reached through the existing `verify_ogm` fuzz
+target, which gets a seed OGM carrying a digest, and is run the same way.
 
 Sim: `attack_jammed_through_the_revocation_flood` flips from `GAP` to `HELD`,
-and its finding states why: the victim holds the revocation within two OGM
-intervals of the jam's end, and its delivery from the revoked node is 0%. The
-control run is unchanged. A second case, a captured member that lies about its
-digest, measures what it makes its neighbours send and checks it against the
-§3.4 bound.
+and its finding states why: on the scenario's default Trickle (`i_max` 32 s),
+the victim holds the revocation **within 96 s of the jam's end**, and its
+delivery from the revoked node is 0%. The control run is unchanged. A second
+case, a captured member that lies about its digest on the victim's interface,
+checks two things against §3.4: what it makes its neighbours send stays within
+the bound, and the jammed victim's repair still lands within 96 s.
 
 ## 11. Key files
 
-- `libs/batman/src/wire.rs:300` — `TvlvType`, after `PrevSender = 0x84`.
+- `libs/batman/src/wire.rs:300` — `TvlvType`, after `PrevSender = 0x84`;
+  `stamped_len` and `stamp_prev_sender` below it, which drop the record.
+- `libs/batman/fuzz/fuzz_targets/find_tvlv.rs` — the type list.
 - `libs/wayfinder/src/auth/mod.rs:251` — `REVOKE_FLOOD_BUDGET` and the new
-  constants beside it; the backoff state in `OgmAuth`.
+  constants beside it; the per-neighbour backoff table in `OgmAuth`, and
+  `prune_expired`'s `Clocked` guard (`:1149`).
+- `libs/wayfinder-auth/src/clock.rs:61` — `Clocked`, which sets `wall`.
 - `libs/wayfinder/src/auth/revocation_list.rs` — the cached digest, updated in
   `upsert` and `prune_expired`; the re-offer.
 - `libs/wayfinder/src/auth/ogm.rs:53` — `augment_ogm*`: attach the digest;
