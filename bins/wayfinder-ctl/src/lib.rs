@@ -608,10 +608,15 @@ pub async fn run(mut cli: Cli) -> anyhow::Result<()> {
         // is the likeliest mistake, and an operator should not have to reach
         // the node (or unplug a serial console) to be told about it.
         Command::Firmware(firmware::FirmwareCommand::Push {
+            ref bundle,
             ref manifest,
             ref image,
         }) => {
-            preloaded_push = Some(firmware::load_job(manifest, image)?);
+            preloaded_push = Some(firmware::load_push(
+                bundle.as_deref(),
+                manifest.as_deref(),
+                image.as_deref(),
+            )?);
         }
         Command::Logout => return logout(),
         Command::Whoami => return whoami(),

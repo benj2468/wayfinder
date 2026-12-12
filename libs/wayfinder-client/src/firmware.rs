@@ -12,6 +12,7 @@
 use std::fmt;
 
 use anyhow::bail;
+use anyhow::ensure;
 use prost::Message;
 use sha2::Digest;
 use sha2::Sha512;
@@ -27,6 +28,41 @@ use crate::Client;
 /// was settled on for `GetLogs`, so a chunk never asks a board for more than a
 /// log page already does.
 pub const CHUNK_LEN: usize = 2048;
+
+/// The first four bytes of a bundle file.
+pub const BUNDLE_MAGIC: [u8; 4] = *b"WFFW";
+
+/// The bundle layout version this code reads and writes.
+pub const BUNDLE_VERSION: u8 = 1;
+
+/// Bytes before the manifest: magic, version, and the `u32` manifest length.
+const BUNDLE_HEADER_LEN: usize = 4 + 1 + 4;
+
+/// The longest manifest a bundle may claim. A signed manifest is a few
+/// hundred bytes at most; the bound stops a corrupt header from claiming
+/// gigabytes.
+pub const MAX_BUNDLE_MANIFEST_LEN: usize = 4096;
+
+/// Lay out a bundle file from an encoded manifest and the image it signs.
+///
+/// Nothing is checked here; [`PushJob::from_bundle`] makes every check on the
+/// way back in, so a mismatched pair is refused when it is used, not when it
+/// is written.
+pub fn encode_bundle(manifest_bytes: &[u8], image: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(BUNDLE_HEADER_LEN + manifest_bytes.len() + image.len());
+    out.extend_from_slice(&BUNDLE_MAGIC);
+    out.push(BUNDLE_VERSION);
+    // A manifest is bounded far below `u32::MAX`; saturating keeps this total
+    // and `from_bundle` refuses an over-long claim anyway.
+    out.extend_from_slice(
+        &u32::try_from(manifest_bytes.len())
+            .unwrap_or(u32::MAX)
+            .to_le_bytes(),
+    );
+    out.extend_from_slice(manifest_bytes);
+    out.extend_from_slice(image);
+    out
+}
 
 /// Decode the bytes of a manifest file `wayfinderctl firmware sign` wrote,
 /// refusing anything the signed format cannot represent.
@@ -153,6 +189,41 @@ impl PushJob {
     /// The image, already checked against [`manifest`](Self::manifest).
     pub fn image(&self) -> &[u8] {
         &self.image
+    }
+
+    /// Split a bundle file into its manifest and image, then make the same
+    /// checks [`PushJob::new`] does, so a bundle whose image is not the one
+    /// its manifest signed is refused before anything is sent.
+    ///
+    /// Takes the bytes by value: the image is the tail of the buffer and is
+    /// kept without a second copy.
+    pub fn from_bundle(mut bytes: Vec<u8>) -> anyhow::Result<Self> {
+        ensure!(
+            bytes.len() >= BUNDLE_HEADER_LEN && bytes[..4] == BUNDLE_MAGIC,
+            "not a firmware bundle (expected a .wffw file from `wayfinderctl firmware sign`)"
+        );
+        ensure!(
+            bytes[4] == BUNDLE_VERSION,
+            "unknown firmware bundle version {} (this tool reads version {BUNDLE_VERSION})",
+            bytes[4]
+        );
+        let claimed = u32::from_le_bytes([bytes[5], bytes[6], bytes[7], bytes[8]]) as usize;
+        ensure!(
+            claimed <= MAX_BUNDLE_MANIFEST_LEN,
+            "the bundle claims a {claimed}-byte manifest; a manifest is under \
+             {MAX_BUNDLE_MANIFEST_LEN} bytes, so the file is corrupt"
+        );
+        let manifest_end = BUNDLE_HEADER_LEN + claimed;
+        ensure!(
+            manifest_end <= bytes.len(),
+            "the bundle's manifest ({claimed} bytes) runs past the end of the file"
+        );
+        ensure!(
+            manifest_end < bytes.len(),
+            "the bundle holds a manifest but no image"
+        );
+        let image = bytes.split_off(manifest_end);
+        Self::new(&bytes[BUNDLE_HEADER_LEN..], image)
     }
 
     /// The image's length in bytes, as the manifest signs it.

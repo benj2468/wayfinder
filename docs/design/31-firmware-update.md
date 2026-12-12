@@ -137,6 +137,14 @@ FirmwareManifest {
 }
 ```
 
+- **The operator carries one file, a `.wffw` bundle**: `b"WFFW"`, a version
+  byte (`1`), the manifest's length as a little-endian `u32`, the manifest,
+  then the image. It is host-side only (`wayfinder_client::firmware`) and
+  exists so a manifest cannot be paired with the wrong image. The wire is
+  unchanged: tools split the bundle and send `Begin` with the manifest, then
+  chunks, then `Finish`, because the node verifies the small manifest before
+  erasing anything and cannot hold an image in RAM. `firmware sign
+  --manifest-only` and `push --manifest --image` keep the two-file form.
 - **`build` is a `BuildId`, not design 23's `BuildInfo`.** The only
   `BuildInfo` is the prost message, which allocates, so the crate carries a
   `heapless` twin: `version` (at most 64 bytes), `commit` (at most 40, a full
