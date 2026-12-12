@@ -50,6 +50,7 @@ import wayfinder_py as wf
 from wayfinder_sim import forge
 from wayfinder_sim.adversary import Adversary
 from wayfinder_sim.channel import FreeSpacePathLoss, PerfectWire
+from wayfinder_sim.insider import Insider
 from wayfinder_sim.medium import LoRaPhy, Medium
 from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
@@ -3843,6 +3844,130 @@ def _drain_contains(sim: Simulation, node: str, needle: bytes) -> bool:
     return any(needle in p for p in _drain(sim, node))
 
 
+# --- a captured member: genuine keys, misbehaving firmware ---------------
+
+INSIDER_ATTACK_AT_S = 40.0
+"""When the relay's firmware turns. The mesh has converged by then."""
+
+INSIDER_END_S = 100.0
+
+
+@dataclasses.dataclass(frozen=True)
+class InsiderRun:
+    """What `field`'s traffic to `hq` did once its relay misbehaved."""
+
+    honest_path: tuple[str, ...] | None
+    """The path just before the attack."""
+    honest_tq: int | None
+    path: tuple[str, ...] | None
+    """The path at the end of the run."""
+    tq: int | None
+    before: float
+    """Delivery of field->hq data before the attack."""
+    after: float
+    """Delivery from the attack to the end of the run."""
+    restored_after_s: float | None
+    """Seconds from the attack until delivery was sustained again, or `None`
+    if it never was."""
+    withheld: int
+    """Frames the relay's firmware kept off the air."""
+
+
+def _insider_run(insider: Insider) -> InsiderRun:
+    """An authenticated diamond on a perfect wire: `field` reaches `hq` in two
+    hops through `relay`, or in three through `d1` and `d2`. The shorter path
+    carries the stream until `relay` is captured at `INSIDER_ATTACK_AT_S`;
+    from then on its firmware applies `insider` while its router, certificate
+    and keys stay genuine. Nothing is forged and nobody is told."""
+    sim = Simulation(
+        _members("hq", "relay", "d1", "d2", "field"),
+        [
+            *topology_path(["hq", "relay", "field"], PerfectWire()),
+            *topology_path(["hq", "d1", "d2", "field"], PerfectWire()),
+        ],
+        mesh=mesh(),
+    )
+    flow = sim.stream(
+        "field", "hq", rate_hz=10.0, start_s=20.0, duration_s=INSIDER_END_S - 21.0
+    )
+    sim.misbehave("relay", insider, at_s=INSIDER_ATTACK_AT_S)
+    sim.run(until_s=INSIDER_ATTACK_AT_S - 0.5)
+    honest_path = sim.route_path("field", "hq")
+    honest_tq = sim.tq_to("field", "hq")
+    before = flow.delivery_ratio(20.0, INSIDER_ATTACK_AT_S - 0.5)
+    if honest_path != ("field", "relay", "hq") or not before or before < 0.9:
+        raise RuntimeError(
+            f"the mesh had not converged through the relay ({honest_path}, "
+            f"delivery {before})"
+        )
+    sim.run(until_s=INSIDER_END_S)
+    return InsiderRun(
+        honest_path=honest_path,
+        honest_tq=honest_tq,
+        path=sim.route_path("field", "hq"),
+        tq=sim.tq_to("field", "hq"),
+        before=before,
+        after=flow.delivery_ratio(INSIDER_ATTACK_AT_S, INSIDER_END_S - 1.0) or 0.0,
+        restored_after_s=flow.restored_after(INSIDER_ATTACK_AT_S),
+        withheld=sim.insider_drops("relay"),
+    )
+
+
+def _route(path: tuple[str, ...] | None) -> str:
+    return "->".join(path) if path else "none"
+
+
+def attack_insider_selective_forwarding() -> Finding:
+    """A member's radio is captured. Its firmware relays every advert,
+    challenge and response, and drops every data frame it is handed.
+
+    Its certificate, keys and router are genuine, so every signature it puts
+    on the air verifies and every next-hop proof it is asked for it answers:
+    it is, by every control-plane test, the best next hop. Membership says
+    who may route, not that they deliver. A three-hop honest path stands
+    beside it the whole time, and the mesh never moves to it. Design 36 sets
+    this case aside (its §2 non-goals) as an end-to-end problem for roadmap
+    2.1's data-plane signal; nothing in the mesh today sees it.
+    """
+    run = _insider_run(Insider.selective_forwarding())
+    captured = run.path == run.honest_path and run.after < 0.5
+    return Finding(
+        "A captured member relays adverts and drops data",
+        GAP if captured else HELD,
+        f"before: {_route(run.honest_path)}, TQ {run.honest_tq}, delivery "
+        f"{run.before:.0%}; after: {_route(run.path)}, TQ {run.tq}, delivery "
+        f"{run.after:.0%} ({run.withheld} frames withheld)",
+    )
+
+
+def attack_insider_goes_silent() -> Finding:
+    """A member's radio is captured and its firmware transmits nothing at
+    all: no adverts, no proofs, no data. It still hears everything.
+
+    The boundary of the case above. To its neighbours a member that sends
+    nothing is a member that died, and BATMAN routes around a dead relay
+    without knowing why: its OGMs stop, its path ages out, and the honest
+    three-hop path takes over. What the attacker gets is the outage until
+    then, which a power failure would cost as well.
+    """
+    run = _insider_run(Insider.blackhole())
+    routed_around = (
+        run.path is not None
+        and "relay" not in run.path
+        and run.restored_after_s is not None
+    )
+    restored = (
+        "never" if run.restored_after_s is None else f"{run.restored_after_s:.1f} s"
+    )
+    return Finding(
+        "A captured member goes silent",
+        HELD if routed_around else GAP,
+        f"before: {_route(run.honest_path)}, delivery {run.before:.0%}; after: "
+        f"{_route(run.path)}, delivery {run.after:.0%}, sustained again after "
+        f"{restored} ({run.withheld} frames withheld)",
+    )
+
+
 ATTACKS: list[Callable[[], Finding]] = [
     attack_unauthenticated_joiner,
     attack_foreign_mesh,
@@ -3900,6 +4025,9 @@ ATTACKS: list[Callable[[], Finding]] = [
     attack_outsider_from_range_names_fresh_originators,
     # --- an outsider who only jams ---
     attack_jammed_through_the_revocation_flood,
+    # --- a captured member: genuine keys, misbehaving firmware ---
+    attack_insider_selective_forwarding,
+    attack_insider_goes_silent,
 ]
 
 

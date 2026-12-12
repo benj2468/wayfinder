@@ -21,14 +21,16 @@ each says which.
 > did not predict; the fourth is the proof-starvation scare, which was a
 > mismeasurement rather than a gap.
 
-**Where the red team stands.** It runs 52 attacks and reports **45 held, 4 by
-design, 3 gaps**. The first gap is the wormhole (#121, §4's "Residual:
+**Where the red team stands.** It runs 54 attacks and reports **46 held, 4 by
+design, 4 gaps**. The first gap is the wormhole (#121, §4's "Residual:
 wormhole"): it is measured as a blackhole, and design 36 (#187, proposed)
 addresses it. The second is an outsider naming a fresh originator in every
 lazy-distribution OGM, which buys each member one certificate fetch per
 in-flight slot (#197, §8.13's "Residual"); its fix needs a decision. The third
 is an outsider jamming one member through a revocation's flood, which leaves it
-trusting the revoked node while it stays up (#296, §8.14). The same
+trusting the revoked node while it stays up (#296, §8.14). The fourth is a
+captured member that relays adverts and drops data (§8.15), which no
+control-plane check can see. The same
 outsider naming one originator whose fingerprint changes every frame (#194) is
 held since the fetch stopped restarting on a fingerprint change. The four "by
 design" verdicts are not gaps in waiting: they are properties this mesh
@@ -1835,6 +1837,52 @@ its `BASELINE` entry. The case raises rather than returning a verdict when its
 control run does not deliver the revocation to `victim`, or when the jammed
 run's flood never gets past `hq`. Either failure would otherwise credit the
 jammer with a flood that never reached the victim.
+
+## 8.15 A captured member: selective forwarding a gap, silence held
+
+Every other attacker in the battery holds no key, or holds a key the mesh
+should refuse. This one holds a genuine one. `Simulation.misbehave` applies an
+`Insider` (`sim/src/wayfinder_sim/insider.py`) to a member's egress: its
+router, certificate and keys are untouched, and its firmware decides which of
+the frames the router produced go on the air. Nothing is forged, so nothing
+fails a signature or a tag.
+
+The setup is an authenticated diamond on a perfect wire. `field` reaches `hq`
+in two hops through `relay`, or in three through `d1` and `d2`. `field`
+streams to `hq` at 10 Hz, and at 40 s `relay` is captured.
+
+**Selective forwarding: a gap.** The firmware relays every advert, challenge
+and response, and drops every data frame. The route stays
+`field->relay->hq` at TQ 235, the same as before the attack, and delivery
+falls from 100% to 0% for the remaining minute (590 frames withheld). The
+honest three-hop path is up the whole time and never chosen. Each check the
+mesh has passes honestly: the relay's OGMs are its own and signed, and the
+next-hop proof is answered by the node that holds the key. Membership says who
+may route, not that they deliver.
+
+This is not a flaw in any one check, and nothing in the credential plane can
+close it. Design 36 sets it aside as a non-goal (§2): a member that accepts
+directed frames and drops them onward passes a per-hop delivery count, so its
+tail is an end-to-end problem for the data-plane signal of roadmap 2.1 (ml
+lane). In the diamond, `relay` receives every frame `field` sends it, so a
+per-hop count kept at `field` passes it too, and this verdict should stay
+`GAP` when design 36 ships.
+
+**Silence: held.** The firmware transmits nothing, control included. To its
+neighbours that is a member that died. Its OGMs stop, its path ages out, and
+`field` moves to `field->d2->d1->hq`: delivery is sustained again 4.0 s after
+the attack, and 93% over the minute counting the outage. The attacker's gain
+is that outage, which a power failure would cost as well. The verdict turns to
+`GAP` if the route stays on the silent relay or delivery never recovers.
+
+### Reproduced by
+
+`red_team.py::attack_insider_selective_forwarding` (`GAP`) and
+`attack_insider_goes_silent` (`HELD`), with their `BASELINE` entries. Both read
+one run each from `_insider_run`, which refuses to report a verdict if the
+stream was not going through `relay` before the attack.
+`test_insider.py::test_selective_forwarding_drops_data_while_the_route_looks_perfect`
+pins the primitive's own behaviour on a three-node chain.
 
 ---
 
