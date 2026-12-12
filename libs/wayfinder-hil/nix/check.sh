@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Builds `archive.nix` and runs `archive-check.nix` against it, without going
-# through the flake: the flake wiring (`nix/default.nix`'s call to
-# `archive.nix`, and `flake.nix`'s package and check entries) is Ben's to add,
-# and this is how the HIL lane checks the derivation until it is wired, and
-# afterwards without a full `nix flake check`. Run from inside the repository:
+# through the flake. The flake has both (`packages.wayfinder-hil-archive` and
+# `checks.hil-archive-runs`); this checks them without a full
+# `nix flake check`, and adds the closure check the sandbox cannot do. Run
+# from inside the repository:
 #
 #     libs/wayfinder-hil/nix/check.sh [system]
 #
