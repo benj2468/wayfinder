@@ -221,7 +221,7 @@ fn directed_verify(c: &mut Criterion) {
 }
 
 /// Design 27's link-layer AEAD (`wayfinder_auth::aead`): ChaCha20-Poly1305
-/// sealing a frame in place, at both ICV lengths (SecTAG versions 0 and 1).
+/// sealing a frame in place with its 16-byte ICV.
 ///
 /// Read it in bytes per second, not per frame: the cost is a fixed ~two
 /// ChaCha20 blocks and one Poly1305 finalisation per frame, plus a per-byte
@@ -231,22 +231,18 @@ fn aead_seal(c: &mut Criterion) {
     let mut group = c.benchmark_group("auth/aead_seal");
     for len in PAYLOAD_SIZES {
         group.throughput(Throughput::Bytes(len as u64));
-        for icv_len in [16usize, 8] {
-            let mut buf = vec![0xA5u8; len];
-            let mut icv = [0u8; 16];
-            group.bench_function(BenchmarkId::new(format!("icv{icv_len}"), len), |b| {
-                b.iter(|| {
-                    wayfinder_auth::aead::seal_in_place(
-                        black_box(&[7; 32]),
-                        black_box(&[9; 12]),
-                        black_box(&[1; 22]),
-                        &mut buf,
-                        &mut icv[..icv_len],
-                    )
-                    .unwrap();
-                });
+        let mut buf = vec![0xA5u8; len];
+        group.bench_function(BenchmarkId::from_parameter(len), |b| {
+            b.iter(|| {
+                wayfinder_auth::aead::seal_in_place(
+                    black_box(&[7; 32]),
+                    black_box(&[9; 12]),
+                    black_box(&[1; 22]),
+                    &mut buf,
+                )
+                .unwrap()
             });
-        }
+        });
     }
     group.finish();
 }
@@ -258,34 +254,25 @@ fn aead_open(c: &mut Criterion) {
     let mut group = c.benchmark_group("auth/aead_open");
     for len in PAYLOAD_SIZES {
         group.throughput(Throughput::Bytes(len as u64));
-        for icv_len in [16usize, 8] {
-            let mut sealed = vec![0xA5u8; len];
-            let mut icv = [0u8; 16];
-            wayfinder_auth::aead::seal_in_place(
-                &[7; 32],
-                &[9; 12],
-                &[1; 22],
-                &mut sealed,
-                &mut icv[..icv_len],
-            )
-            .unwrap();
-            group.bench_function(BenchmarkId::new(format!("icv{icv_len}"), len), |b| {
-                b.iter_batched_ref(
-                    || sealed.clone(),
-                    |buf| {
-                        wayfinder_auth::aead::open_in_place(
-                            black_box(&[7; 32]),
-                            black_box(&[9; 12]),
-                            black_box(&[1; 22]),
-                            buf,
-                            &icv[..icv_len],
-                        )
-                        .unwrap();
-                    },
-                    BatchSize::SmallInput,
-                );
-            });
-        }
+        let mut sealed = vec![0xA5u8; len];
+        let icv =
+            wayfinder_auth::aead::seal_in_place(&[7; 32], &[9; 12], &[1; 22], &mut sealed).unwrap();
+        group.bench_function(BenchmarkId::from_parameter(len), |b| {
+            b.iter_batched_ref(
+                || sealed.clone(),
+                |buf| {
+                    wayfinder_auth::aead::open_in_place(
+                        black_box(&[7; 32]),
+                        black_box(&[9; 12]),
+                        black_box(&[1; 22]),
+                        buf,
+                        &icv,
+                    )
+                    .unwrap();
+                },
+                BatchSize::SmallInput,
+            );
+        });
     }
     group.finish();
 }

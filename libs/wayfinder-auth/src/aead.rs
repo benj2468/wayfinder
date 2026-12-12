@@ -1,55 +1,36 @@
-//! ChaCha20-Poly1305 (RFC 8439 §2.8) with a 16- or 8-byte ICV, for design 27's
-//! link-layer encryption (`docs/design/27-link-layer-encryption.md` §2.1, §4.2).
+//! ChaCha20-Poly1305 (RFC 8439 §2.8) for design 27's link-layer encryption
+//! (`docs/design/27-link-layer-encryption.md` §2.1, §4.2).
 //!
-//! This is the AEAD the SecY seals each frame with. It is RFC 8439's
-//! construction, assembled from RustCrypto's `chacha20` and `poly1305` rather
-//! than taken from `chacha20poly1305`, for one reason: that crate fixes the tag
-//! at 16 bytes, and design 27's SecTAG version 1 carries an **8-byte ICV**:
+//! This is the AEAD the SecY seals each frame with: RustCrypto's
+//! `chacha20poly1305`, used through its detached in-place API, with the RFC's
+//! 16-byte tag as the frame's ICV. Nothing here is our own construction. The
+//! module is a thin, fixed-shape front on that crate, so the link layer names
+//! one key, one nonce and one ICV size, and gets distinct errors for a frame
+//! that is too long and a frame that does not verify.
 //!
-//! - **Version 0** ([`IcvLen::Full`]): the RFC's 16-byte tag, unchanged.
-//! - **Version 1** ([`IcvLen::Short`]): the **first 8 bytes** of that same tag.
-//!   Nothing else differs: the same one-time Poly1305 key, the same MAC input
-//!   (with the AAD and ciphertext lengths), the same keystream. Truncation is
-//!   the only step without an RFC behind it, so it is pinned twice in the
-//!   tests: to the RFC's own vectors, and to `chacha20poly1305`'s full tag on
-//!   random inputs.
+//! **The ICV is always 16 bytes**, and the type says so (`[u8; ICV_LEN]`): a
+//! truncated tag cannot be passed in, so there is no length to refuse at run
+//! time. Design 27 §10.2 measured that an 8-byte ICV (SecTAG version 1)
+//! rescues no frame on any carrier, so it was dropped from this module.
 //!
-//! **What an 8-byte ICV costs a forger.** Two figures, and only the second is
-//! proven:
-//!
-//! - **2^-64 per attempt** is the blind-guess floor: no attempt does better
-//!   than guessing 64 bits.
-//! - **`⌈L/16⌉ × 2^-39` per attempt** is the ceiling Poly1305's own proof
-//!   gives, where `L` is the MAC input in bytes (AAD and ciphertext, each
-//!   padded to 16, plus the 16-byte length block). Bernstein bounds the chance
-//!   that two distinct messages' tags differ by any one chosen 128-bit value at
-//!   `8⌈L/16⌉ / 2^106`. An 8-byte ICV is the tag's low 64 bits, so a forgery
-//!   lands if the difference is any of 2^64 values, and the union bound
-//!   multiplies by 2^64. For a 270 B frame (BLE's cap, 18 blocks) that is about
-//!   2^-34.8; for a 512 B frame (34 blocks), about 2^-33.9.
-//!
-//! No known attack reaches the ceiling, so the true figure may be near the
-//! floor, but the ceiling is the number to design to. It is why version 1 is
-//! offered only on links configured for it (design 27 §4.6), and why §4.2
-//! limits it to carriers whose airtime bounds the attempt rate. The 8 bytes it
-//! saves decide BLE's fit (§4.2's table).
+//! **What a forger faces.** RFC 8439 §4 bounds a Poly1305 forgery at
+//! `8⌈L/16⌉ / 2^106` per attempt, where `L` is the MAC input in bytes (AAD and
+//! ciphertext, each padded to 16, plus the 16-byte length block). For a 512 B
+//! frame (34 blocks) that is about `2^-97.9`.
 //!
 //! **Fail closed, and nothing in the clear on failure.** [`open_in_place`]
-//! checks the ICV first, compares it in constant time, and decrypts only if
-//! it matched: a frame that fails leaves the buffer holding the ciphertext it
-//! was given, so no caller can act on a forgery's plaintext by mistake.
+//! checks the ICV first, compares it in constant time, and decrypts only if it
+//! matched (`chacha20poly1305`'s `decrypt_inout_detached` does both): a frame
+//! that fails leaves the buffer holding the ciphertext it was given, so no
+//! caller can act on a forgery's plaintext by mistake. A test pins that
+//! behaviour, so a change in the crate would show here.
 //!
 //! Heap-free and `no_std`: the same code runs on the WL55. Behind the `aead`
 //! feature, so a board that never secures a link links none of it.
 
-use chacha20::ChaCha20;
-use chacha20::cipher::KeyIvInit;
-use chacha20::cipher::StreamCipher;
-use chacha20::cipher::StreamCipherSeek;
-use poly1305::Poly1305;
-use poly1305::universal_hash::KeyInit;
-use poly1305::universal_hash::UniversalHash;
-use subtle::ConstantTimeEq;
+use chacha20poly1305::AeadInOut;
+use chacha20poly1305::ChaCha20Poly1305;
+use chacha20poly1305::KeyInit;
 
 /// The AEAD key length in bytes (ChaCha20's 256-bit key).
 pub const AEAD_KEY_LEN: usize = 32;
@@ -58,47 +39,12 @@ pub const AEAD_KEY_LEN: usize = 32;
 /// `0x00000000 ‖ PN`; a nonce must never repeat under one key.
 pub const AEAD_NONCE_LEN: usize = 12;
 
-/// The longest ICV this module produces: Poly1305's full 16-byte tag.
-pub const MAX_ICV_LEN: usize = 16;
-
-/// How many bytes of the Poly1305 tag a frame carries — design 27's SecTAG
-/// version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IcvLen {
-    /// The full 16-byte tag: RFC 8439 exactly (SecTAG version 0).
-    Full,
-    /// The first 8 bytes of the tag (SecTAG version 1), for links whose
-    /// fragment budget needs the 8 bytes back.
-    Short,
-}
-
-impl IcvLen {
-    /// The ICV's length in bytes: 16 or 8.
-    #[must_use]
-    pub const fn bytes(self) -> usize {
-        match self {
-            Self::Full => 16,
-            Self::Short => 8,
-        }
-    }
-
-    /// The variant whose length is `len`, or `None` if `len` is neither 16
-    /// nor 8.
-    #[must_use]
-    pub const fn from_bytes(len: usize) -> Option<Self> {
-        match len {
-            16 => Some(Self::Full),
-            8 => Some(Self::Short),
-            _ => None,
-        }
-    }
-}
+/// The ICV length in bytes: Poly1305's full tag (SecTAG version 0).
+pub const ICV_LEN: usize = 16;
 
 /// Why [`seal_in_place`] or [`open_in_place`] refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AeadError {
-    /// The ICV slice is neither 16 nor 8 bytes long.
-    IcvLength,
     /// The message is longer than one nonce's keystream (RFC 8439 caps it
     /// at 2^38 − 64 bytes). Unreachable for a frame; checked so it is a
     /// refusal rather than a panic in the cipher.
@@ -108,32 +54,28 @@ pub enum AeadError {
     NotValid,
 }
 
-/// Encrypt `buf` in place and write its ICV into `icv`.
+/// Encrypt `buf` in place and return its ICV.
 ///
-/// `icv`'s length picks the [`IcvLen`]: 16 bytes for the full tag, 8 for the
-/// truncated one. `aad` is authenticated but neither encrypted nor copied.
-/// On error `buf` is untouched.
+/// `aad` is authenticated but neither encrypted nor copied. On error `buf` is
+/// untouched.
 ///
 /// # Errors
 ///
-/// [`AeadError::IcvLength`] if `icv` is not 16 or 8 bytes;
 /// [`AeadError::TooLong`] if `buf` exceeds one nonce's keystream.
 pub fn seal_in_place(
     key: &[u8; AEAD_KEY_LEN],
     nonce: &[u8; AEAD_NONCE_LEN],
     aad: &[u8],
     buf: &mut [u8],
-    icv: &mut [u8],
-) -> Result<(), AeadError> {
-    let len = IcvLen::from_bytes(icv.len()).ok_or(AeadError::IcvLength)?;
+) -> Result<[u8; ICV_LEN], AeadError> {
     if !fits_keystream(buf.len()) {
         return Err(AeadError::TooLong);
     }
-    let (mut cipher, mac) = start(key, nonce);
-    cipher.apply_keystream(buf);
-    let tag = finish(mac, aad, buf);
-    icv.copy_from_slice(&tag[..len.bytes()]);
-    Ok(())
+    ChaCha20Poly1305::new(key.into())
+        .encrypt_inout_detached(nonce.into(), aad, buf.into())
+        .map(Into::into)
+        // The crate's only refusal is the length checked above.
+        .map_err(|_| AeadError::TooLong)
 }
 
 /// Verify `icv` over `aad` and the ciphertext in `buf`, then decrypt `buf` in
@@ -144,7 +86,6 @@ pub fn seal_in_place(
 ///
 /// # Errors
 ///
-/// [`AeadError::IcvLength`] if `icv` is not 16 or 8 bytes;
 /// [`AeadError::TooLong`] if `buf` exceeds one nonce's keystream;
 /// [`AeadError::NotValid`] if the ICV does not match.
 pub fn open_in_place(
@@ -152,52 +93,25 @@ pub fn open_in_place(
     nonce: &[u8; AEAD_NONCE_LEN],
     aad: &[u8],
     buf: &mut [u8],
-    icv: &[u8],
+    icv: &[u8; ICV_LEN],
 ) -> Result<(), AeadError> {
-    let len = IcvLen::from_bytes(icv.len()).ok_or(AeadError::IcvLength)?;
     if !fits_keystream(buf.len()) {
         return Err(AeadError::TooLong);
     }
-    let (mut cipher, mac) = start(key, nonce);
-    let tag = finish(mac, aad, buf);
-    if !bool::from(tag[..len.bytes()].ct_eq(icv)) {
-        return Err(AeadError::NotValid);
-    }
-    cipher.apply_keystream(buf);
-    Ok(())
-}
-
-/// RFC 8439 §2.6 and §2.8's setup: the Poly1305 one-time key is the first 32
-/// bytes of keystream block 0, and the message is enciphered from block 1.
-/// Returns the cipher positioned at block 1 and the keyed MAC.
-fn start(key: &[u8; AEAD_KEY_LEN], nonce: &[u8; AEAD_NONCE_LEN]) -> (ChaCha20, Poly1305) {
-    let mut cipher = ChaCha20::new(key.into(), nonce.into());
-    let mut otk = [0u8; 32];
-    cipher.apply_keystream(&mut otk);
-    let mac = Poly1305::new(&otk.into());
-    cipher.seek(64u64);
-    (cipher, mac)
-}
-
-/// RFC 8439 §2.8's MAC input: `aad ‖ pad16 ‖ ciphertext ‖ pad16 ‖
-/// le64(aad len) ‖ le64(ciphertext len)`, returning the full 16-byte tag.
-fn finish(mut mac: Poly1305, aad: &[u8], ciphertext: &[u8]) -> [u8; MAX_ICV_LEN] {
-    mac.update_padded(aad);
-    mac.update_padded(ciphertext);
-    let mut lens = [0u8; 16];
-    lens[..8].copy_from_slice(&(aad.len() as u64).to_le_bytes());
-    lens[8..].copy_from_slice(&(ciphertext.len() as u64).to_le_bytes());
-    mac.update_padded(&lens);
-    mac.finalize().into()
+    ChaCha20Poly1305::new(key.into())
+        .decrypt_inout_detached(nonce.into(), aad, buf.into(), icv.into())
+        .map_err(|_| AeadError::NotValid)
 }
 
 /// Whether a `len`-byte message fits one nonce's keystream: ChaCha20's 32-bit
-/// block counter starts at 1 for the message (block 0 is the Poly1305 key), so
-/// at most `(2^32 − 1) × 64` bytes.
+/// block counter starts at 1 for the message (block 0 is the Poly1305 key).
+/// This is `chacha20poly1305`'s own bound (`len / 64 < 2^32 − 1`), checked
+/// here first so an over-long frame is [`AeadError::TooLong`] on both sides
+/// rather than the crate's single opaque error.
 fn fits_keystream(len: usize) -> bool {
     // `u64` so the bound is exact on a 32-bit target, where it can never be
     // exceeded, and on a 64-bit one, where it can.
-    (len as u64) <= u64::from(u32::MAX) * 64
+    (len as u64) / 64 < u64::from(u32::MAX)
 }
 
 #[cfg(test)]
@@ -290,7 +204,7 @@ If I could offer you only one tip for the future, sunscreen would be it.";
         0x38,
     ];
 
-    /// A deterministic byte stream for the cross-check tests (xorshift64), so
+    /// A deterministic byte stream for the round-trip test (xorshift64), so
     /// a failure reproduces without a seed in the output.
     struct Bytes(u64);
     impl Bytes {
@@ -308,41 +222,15 @@ If I could offer you only one tip for the future, sunscreen would be it.";
     }
 
     #[test]
-    fn full_icv_seals_rfc_8439_section_2_8_2() {
+    fn seals_rfc_8439_section_2_8_2() {
         let mut buf = *RFC_282_PLAINTEXT;
-        let mut icv = [0u8; 16];
-        seal_in_place(
-            &RFC_282_KEY,
-            &RFC_282_NONCE,
-            &RFC_282_AAD,
-            &mut buf,
-            &mut icv,
-        )
-        .unwrap();
+        let icv = seal_in_place(&RFC_282_KEY, &RFC_282_NONCE, &RFC_282_AAD, &mut buf).unwrap();
         assert_eq!(buf, RFC_282_CIPHERTEXT);
         assert_eq!(icv, RFC_282_TAG);
     }
 
-    /// Version 1's ICV is the first 8 bytes of the RFC tag, and the ciphertext
-    /// is the RFC's: truncation changes nothing else.
     #[test]
-    fn short_icv_is_the_first_eight_bytes_of_the_rfc_tag() {
-        let mut buf = *RFC_282_PLAINTEXT;
-        let mut icv = [0u8; 8];
-        seal_in_place(
-            &RFC_282_KEY,
-            &RFC_282_NONCE,
-            &RFC_282_AAD,
-            &mut buf,
-            &mut icv,
-        )
-        .unwrap();
-        assert_eq!(buf, RFC_282_CIPHERTEXT);
-        assert_eq!(icv, RFC_282_TAG[..8]);
-    }
-
-    #[test]
-    fn full_icv_opens_rfc_8439_appendix_a_5() {
+    fn opens_rfc_8439_appendix_a_5() {
         let mut buf = RFC_A5_CIPHERTEXT;
         open_in_place(
             &RFC_A5_KEY,
@@ -355,52 +243,39 @@ If I could offer you only one tip for the future, sunscreen would be it.";
         assert_eq!(buf, RFC_A5_PLAINTEXT);
     }
 
-    #[test]
-    fn short_icv_opens_rfc_8439_appendix_a_5() {
-        let mut buf = RFC_A5_CIPHERTEXT;
-        open_in_place(
-            &RFC_A5_KEY,
-            &RFC_A5_NONCE,
-            &RFC_A5_AAD,
-            &mut buf,
-            &RFC_A5_TAG[..8],
-        )
-        .unwrap();
-        assert_eq!(buf, RFC_A5_PLAINTEXT);
-    }
-
     /// Flipping any bit of the AAD, the ciphertext or the ICV fails the frame,
     /// and the buffer is left holding exactly the ciphertext it was given.
     #[test]
     fn any_flipped_bit_is_not_valid_and_leaves_the_ciphertext() {
-        for len in [16usize, 8] {
-            let icv = &RFC_A5_TAG[..len];
-            for i in 0..RFC_A5_AAD.len() + RFC_A5_CIPHERTEXT.len() + len {
-                for bit in [0x01u8, 0x80] {
-                    let mut aad = RFC_A5_AAD;
-                    let mut ct = RFC_A5_CIPHERTEXT;
-                    let mut icv = [0u8; 16];
-                    icv[..len].copy_from_slice(&RFC_A5_TAG[..len]);
-                    if i < aad.len() {
-                        aad[i] ^= bit;
-                    } else if i < aad.len() + ct.len() {
-                        ct[i - aad.len()] ^= bit;
-                    } else {
-                        icv[i - aad.len() - ct.len()] ^= bit;
-                    }
-                    let given = ct;
-                    let got = open_in_place(&RFC_A5_KEY, &RFC_A5_NONCE, &aad, &mut ct, &icv[..len]);
-                    assert_eq!(
-                        got,
-                        Err(AeadError::NotValid),
-                        "icv {len} B, byte {i}, bit {bit:#x}"
-                    );
-                    assert_eq!(ct, given, "a failed open must not decrypt");
+        for i in 0..RFC_A5_AAD.len() + RFC_A5_CIPHERTEXT.len() + ICV_LEN {
+            for bit in [0x01u8, 0x80] {
+                let mut aad = RFC_A5_AAD;
+                let mut ct = RFC_A5_CIPHERTEXT;
+                let mut icv = RFC_A5_TAG;
+                if i < aad.len() {
+                    aad[i] ^= bit;
+                } else if i < aad.len() + ct.len() {
+                    ct[i - aad.len()] ^= bit;
+                } else {
+                    icv[i - aad.len() - ct.len()] ^= bit;
                 }
+                let given = ct;
+                let got = open_in_place(&RFC_A5_KEY, &RFC_A5_NONCE, &aad, &mut ct, &icv);
+                assert_eq!(got, Err(AeadError::NotValid), "byte {i}, bit {bit:#x}");
+                assert_eq!(ct, given, "a failed open must not decrypt");
             }
-            let mut ct = RFC_A5_CIPHERTEXT;
-            assert!(open_in_place(&RFC_A5_KEY, &RFC_A5_NONCE, &RFC_A5_AAD, &mut ct, icv).is_ok());
         }
+        let mut ct = RFC_A5_CIPHERTEXT;
+        assert!(
+            open_in_place(
+                &RFC_A5_KEY,
+                &RFC_A5_NONCE,
+                &RFC_A5_AAD,
+                &mut ct,
+                &RFC_A5_TAG
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -421,96 +296,38 @@ If I could offer you only one tip for the future, sunscreen would be it.";
         assert_eq!(ct, RFC_A5_CIPHERTEXT);
     }
 
-    /// Only 16 and 8 are ICV lengths. Anything else is refused before any work,
-    /// on both sides, and leaves the buffer untouched — an empty ICV in
-    /// particular must not "verify" by comparing zero bytes.
-    #[test]
-    fn other_icv_lengths_are_refused() {
-        for len in [0usize, 1, 4, 7, 9, 12, 15, 17, 32] {
-            let mut icv = [0u8; 32];
-            let mut buf = *RFC_282_PLAINTEXT;
-            assert_eq!(
-                seal_in_place(
-                    &RFC_282_KEY,
-                    &RFC_282_NONCE,
-                    &RFC_282_AAD,
-                    &mut buf,
-                    &mut icv[..len]
-                ),
-                Err(AeadError::IcvLength),
-                "seal, {len} B"
-            );
-            assert_eq!(&buf, RFC_282_PLAINTEXT);
-            assert_eq!(icv, [0u8; 32]);
-            let mut ct = RFC_A5_CIPHERTEXT;
-            assert_eq!(
-                open_in_place(
-                    &RFC_A5_KEY,
-                    &RFC_A5_NONCE,
-                    &RFC_A5_AAD,
-                    &mut ct,
-                    &icv[..len]
-                ),
-                Err(AeadError::IcvLength),
-                "open, {len} B"
-            );
-            assert_eq!(ct, RFC_A5_CIPHERTEXT);
-        }
-        assert_eq!(IcvLen::from_bytes(16), Some(IcvLen::Full));
-        assert_eq!(IcvLen::from_bytes(8), Some(IcvLen::Short));
-        assert_eq!(IcvLen::from_bytes(12), None);
-        assert_eq!(IcvLen::Full.bytes(), MAX_ICV_LEN);
-        assert_eq!(IcvLen::Short.bytes(), 8);
-    }
-
     /// An empty message and an empty AAD are both valid (integrity-only mode
-    /// seals an empty plaintext under a long AAD).
+    /// seals an empty plaintext under a long AAD), and the AAD's length is
+    /// authenticated.
     #[test]
     fn empty_message_and_aad_round_trip() {
-        for len in [16usize, 8] {
-            let mut icv = [0u8; 16];
-            seal_in_place(&RFC_282_KEY, &RFC_282_NONCE, &[], &mut [], &mut icv[..len]).unwrap();
-            open_in_place(&RFC_282_KEY, &RFC_282_NONCE, &[], &mut [], &icv[..len]).unwrap();
-            icv[0] ^= 1;
-            assert_eq!(
-                open_in_place(&RFC_282_KEY, &RFC_282_NONCE, &[], &mut [], &icv[..len]),
-                Err(AeadError::NotValid)
-            );
+        let mut icv = seal_in_place(&RFC_282_KEY, &RFC_282_NONCE, &[], &mut []).unwrap();
+        open_in_place(&RFC_282_KEY, &RFC_282_NONCE, &[], &mut [], &icv).unwrap();
+        icv[0] ^= 1;
+        assert_eq!(
+            open_in_place(&RFC_282_KEY, &RFC_282_NONCE, &[], &mut [], &icv),
+            Err(AeadError::NotValid)
+        );
 
-            let mut icv = [0u8; 16];
-            seal_in_place(
+        let icv = seal_in_place(&RFC_282_KEY, &RFC_282_NONCE, &RFC_282_AAD, &mut []).unwrap();
+        assert_eq!(
+            open_in_place(
                 &RFC_282_KEY,
                 &RFC_282_NONCE,
-                &RFC_282_AAD,
+                &RFC_282_AAD[..11],
                 &mut [],
-                &mut icv[..len],
-            )
-            .unwrap();
-            assert_eq!(
-                open_in_place(
-                    &RFC_282_KEY,
-                    &RFC_282_NONCE,
-                    &RFC_282_AAD[..11],
-                    &mut [],
-                    &icv[..len]
-                ),
-                Err(AeadError::NotValid),
-                "the AAD's length is authenticated"
-            );
-        }
+                &icv
+            ),
+            Err(AeadError::NotValid),
+            "the AAD's length is authenticated"
+        );
     }
 
-    /// The full ICV and ciphertext agree with RustCrypto's `chacha20poly1305`,
-    /// an independent assembly of the same RFC, over every message length to
-    /// 600 B (past every carrier's reassembly cap) and AAD lengths spanning
-    /// the 16-byte padding boundary; the short ICV is that tag's first 8
-    /// bytes, and each opens again.
+    /// Every message length to 600 B (past every carrier's reassembly cap),
+    /// with AAD lengths spanning the 16-byte padding boundary, seals and opens
+    /// back to the plaintext, and the ciphertext is not the plaintext.
     #[test]
-    fn agrees_with_chacha20poly1305_on_random_inputs() {
-        use chacha20poly1305::ChaCha20Poly1305;
-        use chacha20poly1305::aead::AeadInOut;
-        use chacha20poly1305::aead::KeyInit as _;
-
+    fn round_trips_every_frame_length() {
         let mut rng = Bytes(0x9e37_79b9_7f4a_7c15);
         for msg_len in 0..=600usize {
             let aad_len = msg_len % 41;
@@ -525,41 +342,15 @@ If I could offer you only one tip for the future, sunscreen would be it.";
             let aad = &aad[..aad_len];
             let msg = &msg[..msg_len];
 
-            let reference = ChaCha20Poly1305::new(&key.into());
-            let mut want = [0u8; 600];
-            want[..msg_len].copy_from_slice(msg);
-            let want_tag = reference
-                .encrypt_inout_detached(&nonce.into(), aad, (&mut want[..msg_len]).into())
-                .unwrap();
-
-            for len in [16usize, 8] {
-                let mut buf = [0u8; 600];
-                buf[..msg_len].copy_from_slice(msg);
-                let mut icv = [0u8; 16];
-                seal_in_place(&key, &nonce, aad, &mut buf[..msg_len], &mut icv[..len]).unwrap();
-                assert_eq!(buf[..msg_len], want[..msg_len], "ciphertext, {msg_len} B");
-                assert_eq!(icv[..len], want_tag[..len], "icv {len}, {msg_len} B");
-                open_in_place(&key, &nonce, aad, &mut buf[..msg_len], &icv[..len]).unwrap();
-                assert_eq!(&buf[..msg_len], msg);
+            let mut buf = [0u8; 600];
+            buf[..msg_len].copy_from_slice(msg);
+            let icv = seal_in_place(&key, &nonce, aad, &mut buf[..msg_len]).unwrap();
+            if msg_len >= 16 {
+                assert_ne!(&buf[..msg_len], msg, "{msg_len} B left in the clear");
             }
+            open_in_place(&key, &nonce, aad, &mut buf[..msg_len], &icv).unwrap();
+            assert_eq!(&buf[..msg_len], msg, "{msg_len} B");
         }
-    }
-
-    /// A full ICV's first 8 bytes open under the short length. That is the
-    /// construction, not a flaw in it: design 27 puts the SecTAG version —
-    /// which names the ICV length — in the AAD, so a frame cut from version 0
-    /// to version 1 fails on the version byte rather than here.
-    #[test]
-    fn a_full_icv_truncated_opens_as_short() {
-        let mut ct = RFC_A5_CIPHERTEXT;
-        open_in_place(
-            &RFC_A5_KEY,
-            &RFC_A5_NONCE,
-            &RFC_A5_AAD,
-            &mut ct,
-            &RFC_A5_TAG[..8],
-        )
-        .unwrap();
     }
 
     #[test]
@@ -569,9 +360,9 @@ If I could offer you only one tip for the future, sunscreen would be it.";
         assert!(fits_keystream(u32::MAX as usize));
         #[cfg(target_pointer_width = "64")]
         {
-            let max = (u32::MAX as usize) * 64;
-            assert!(fits_keystream(max));
-            assert!(!fits_keystream(max + 1));
+            let blocks = u32::MAX as usize;
+            assert!(fits_keystream(blocks * 64 - 1));
+            assert!(!fits_keystream(blocks * 64));
             assert!(!fits_keystream(usize::MAX));
         }
     }
