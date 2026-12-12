@@ -340,6 +340,11 @@ fn manifest_for(image: &[u8]) -> Vec<u8> {
     manifest.to_proto().encode_to_vec()
 }
 
+/// The `.wffw` bundle `firmware sign` would write for `image`.
+fn bundle_for(image: &[u8]) -> Vec<u8> {
+    wayfinder_client::firmware::encode_bundle(&manifest_for(image), image)
+}
+
 /// Drive `step` until the image is whole, returning how many steps it took.
 async fn step_to_the_end(conn: &NodeConnection, push: u64) -> usize {
     let mut steps = 0;
@@ -714,6 +719,52 @@ async fn a_push_stages_every_chunk_in_order_and_arms_the_image() {
     );
 }
 
+/// **A bundle pushes and arms exactly as the two-file form does**, sharing
+/// everything after the job is built.
+#[tokio::test]
+async fn a_bundle_stages_and_arms_the_image() {
+    let board = Arc::new(Mutex::new(Board::default()));
+    let conn = spawn_board(Arc::clone(&board)).await;
+    let image = image_of(3 * CHUNK_LEN + 17);
+
+    let summary = firmware::stage_bundle(&conn, bundle_for(&image))
+        .await
+        .unwrap();
+    assert_eq!(summary.image_len as usize, image.len());
+    assert_eq!(summary.version, "v1.1.0");
+    step_to_the_end(&conn).await;
+    firmware::finish(&conn).await.unwrap();
+
+    let board = board.lock().unwrap();
+    assert!(board.armed);
+    assert_eq!(board.staged, image);
+}
+
+/// **A bundle whose image is not the one its manifest signed sends nothing**,
+/// and nor does a file that is not a bundle.
+#[tokio::test]
+async fn a_mismatched_bundle_is_refused_before_anything_is_sent() {
+    let board = Arc::new(Mutex::new(Board::default()));
+    let conn = spawn_board(Arc::clone(&board)).await;
+    let image = image_of(2 * CHUNK_LEN);
+    let mut tampered = image.clone();
+    tampered[7] ^= 1;
+    let bundle = wayfinder_client::firmware::encode_bundle(&manifest_for(&image), &tampered);
+
+    let err = firmware::stage_bundle(&conn, bundle).await.unwrap_err();
+    assert!(format!("{err:#}").contains("SHA-512"), "{err:#}");
+    let err = firmware::stage_bundle(&conn, vec![1; 40])
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{err:#}").contains("not a firmware bundle"),
+        "{err:#}"
+    );
+
+    assert_eq!(board.lock().unwrap().requests, 0, "nothing was sent");
+    assert!(!conn.is_connected(), "nor was a connection opened");
+}
+
 /// **A single step sends at most the bounded number of chunks**, so the
 /// connection's lock is handed back to the dashboard's poll between steps
 /// rather than held for a whole image.
@@ -912,6 +963,29 @@ async fn a_megabyte_upload_reaches_the_node_through_the_router() {
     );
 }
 
+/// **A megabyte bundle gets through the router at its own endpoint**, past the
+/// same 2 MiB default the two-file upload needed lifted.
+#[tokio::test]
+async fn a_megabyte_bundle_reaches_the_node_through_the_router() {
+    let conn = common::serve_mock_node().await;
+    let app = wayfinder_web::server::build_router(
+        common::test_leptos_options(),
+        common::static_access(conn),
+        common::test_hosts(),
+    );
+    let image = image_of(1024 * 1024);
+    let body = serde_json::json!({ "bundle": bundle_for(&image) }).to_string();
+    assert!(body.len() > 2 * 1024 * 1024, "past a 2 MiB default limit");
+
+    let (status, text) = post(app, wayfinder_web::server::FIRMWARE_BUNDLE_PATH, body).await;
+
+    assert_ne!(status, StatusCode::PAYLOAD_TOO_LARGE, "{text}");
+    assert!(
+        text.contains("firmware updates are not served"),
+        "the node's own refusal came back: {status} {text}"
+    );
+}
+
 /// **The raised limit is the upload's alone.** The unauthenticated sign-in
 /// endpoint keeps axum's 2 MiB default, so lifting it for an image does not
 /// let anyone who can reach the port make the dashboard buffer sixteen
@@ -966,7 +1040,9 @@ async fn an_upload_with_no_session_keeps_the_default_limit() {
 /// POST `body` to `path` as the dashboard's own page would, returning the
 /// status and the body text.
 async fn post(app: axum::Router, path: &str, body: String) -> (StatusCode, String) {
-    let content_type = if path == wayfinder_web::server::FIRMWARE_UPLOAD_PATH {
+    let content_type = if path == wayfinder_web::server::FIRMWARE_UPLOAD_PATH
+        || path == wayfinder_web::server::FIRMWARE_BUNDLE_PATH
+    {
         "application/json"
     } else {
         "application/x-www-form-urlencoded"
