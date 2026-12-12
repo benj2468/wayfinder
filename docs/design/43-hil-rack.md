@@ -393,9 +393,16 @@ The job's steps, in order:
    and no test runs (goal 4). A rig fault is never reported as a test failure.
 2. **Substitute.** The archive arrives by `nix copy` (step 2 above); firmware
    images will arrive the same way, or from R2.
-3. **Flash** each board from the built images. Not built yet (#309). Until it
-   is, the default filter leaves out `every_board_runs_the_build_in_this_tree`,
-   which fails against any firmware but the exact commit's.
+3. **Flash** each board from the built images: `hil-flash`
+   (`libs/wayfinder-hil/src/flash.rs`), shipped in the archive, writes each
+   probed board's node images from `WAYFINDER_HIL_FIRMWARE` (a DK's bootloader,
+   then its application) and waits for it to answer. A board that could not be
+   flashed is a rig fault (exit 2); one flashed that never answers is the
+   firmware's (exit 1). The dongle is skipped with a reason until the rig has a
+   DFU path to it. The job runs it once the `.#firmware-*` images exist to hand
+   it (#309); until then the default filter leaves out
+   `every_board_runs_the_build_in_this_tree`, which fails against any firmware
+   but the exact commit's.
 4. **Run** the archive. Design 21's nextest group still serialises board access.
 5. **Recover once.** A test that fails because its board stopped answering
    power-cycles that board and reruns *that test* once, and the summary says it

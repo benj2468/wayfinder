@@ -78,7 +78,7 @@ fn build_example_in(
 
 /// The image for `example` in the prebuilt directory `dir`, checked against
 /// the build inputs `env` it must have been built with.
-fn prebuilt_example(
+pub(crate) fn prebuilt_example(
     dir: &OsStr,
     crate_dir: &str,
     example: &str,

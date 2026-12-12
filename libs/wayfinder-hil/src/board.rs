@@ -155,30 +155,21 @@ impl Board {
     ///
     /// [`BoardKind::boot_remap_register`]: crate::BoardKind::boot_remap_register
     pub fn flash(&self, elf: &Path) -> anyhow::Result<()> {
-        if !self.spec.kind.has_probe() {
-            anyhow::bail!(
-                "board {:?} is a {:?}, which has no probe and so cannot be flashed from the host",
-                self.spec.role,
-                self.spec.kind
-            );
-        }
-        let probe = self.probe()?;
-        let chip = self.spec.kind.chip();
-        run(Command::new("probe-rs")
-            .arg("download")
-            .args(["--chip", chip])
-            .args(["--probe", &probe])
-            .arg("--non-interactive")
-            .arg(elf))?;
-        self.reset()?;
+        self.flash_all(&[elf.to_path_buf()])
+    }
 
+    /// After a reset, confirm a part that can boot its ROM bootloader by
+    /// accident did not (see [`BoardKind::boot_remap_register`]).
+    ///
+    /// [`BoardKind::boot_remap_register`]: crate::BoardKind::boot_remap_register
+    fn check_booted_main_flash(&self) -> anyhow::Result<()> {
         let Some(register) = self.spec.kind.boot_remap_register() else {
             return Ok(());
         };
         let stdout = run(Command::new("probe-rs")
             .arg("read")
-            .args(["--chip", chip])
-            .args(["--probe", &probe])
+            .args(["--chip", self.spec.kind.chip()])
+            .args(["--probe", &self.probe()?])
             .arg("b32")
             .arg(format!("{register:#010x}"))
             .arg("1"))?;
@@ -205,16 +196,55 @@ impl Board {
     /// are in place. Each image lands in its own flash region, so writing one
     /// does not disturb the other.
     pub fn flash_all(&self, elves: &[PathBuf]) -> anyhow::Result<()> {
-        let _ = elves;
-        todo!()
+        let probe = self.probe_of_flashable(elves)?;
+        for mut command in self.download_commands(&probe, elves)? {
+            run(&mut command)?;
+        }
+        self.reset()?;
+        self.check_booted_main_flash()
     }
 
-    /// The `probe-rs download` invocations that write `elves`, in order, or
-    /// why there are none. Split out so the command lines are testable
-    /// without a probe.
-    fn download_commands(&self, elves: &[PathBuf]) -> anyhow::Result<Vec<Command>> {
-        let _ = elves;
-        todo!()
+    /// This board's resolved probe selector, once [`download_commands`]'s
+    /// checks pass, so a board that cannot be flashed fails before any probe
+    /// is enumerated.
+    ///
+    /// [`download_commands`]: Self::download_commands
+    fn probe_of_flashable(&self, elves: &[PathBuf]) -> anyhow::Result<String> {
+        self.download_commands("", elves)?;
+        self.probe()
+    }
+
+    /// The `probe-rs download` invocations that write `elves` through the
+    /// probe `probe` names, in order, or why there are none. Split out, with
+    /// the probe already resolved, so the command lines are testable without
+    /// enumerating a probe.
+    fn download_commands(&self, probe: &str, elves: &[PathBuf]) -> anyhow::Result<Vec<Command>> {
+        if !self.spec.kind.has_probe() {
+            anyhow::bail!(
+                "board {:?} is a {:?}, which has no probe and so cannot be flashed from the host",
+                self.spec.role,
+                self.spec.kind
+            );
+        }
+        anyhow::ensure!(
+            !elves.is_empty(),
+            "no images to flash onto board {:?}",
+            self.spec.role
+        );
+        let chip = self.spec.kind.chip();
+        Ok(elves
+            .iter()
+            .map(|elf| {
+                let mut command = Command::new("probe-rs");
+                command
+                    .arg("download")
+                    .args(["--chip", chip])
+                    .args(["--probe", probe])
+                    .arg("--non-interactive")
+                    .arg(elf);
+                command
+            })
+            .collect())
     }
 }
 
@@ -333,7 +363,9 @@ mod tests {
     fn several_images_are_downloaded_in_order() {
         let board = Board::new(spec(None));
         let elves = [PathBuf::from("/s/boot"), PathBuf::from("/s/app")];
-        let commands = board.download_commands(&elves).unwrap();
+        let commands = board
+            .download_commands("1366:1051:001050288335", &elves)
+            .unwrap();
         let lines: Vec<Vec<_>> = commands
             .iter()
             .map(|c| {
@@ -349,7 +381,7 @@ mod tests {
                     "--chip",
                     "nRF52840_xxAA",
                     "--probe",
-                    "001050288335",
+                    "1366:1051:001050288335",
                     "--non-interactive",
                     "/s/boot"
                 ],
@@ -358,7 +390,7 @@ mod tests {
                     "--chip",
                     "nRF52840_xxAA",
                     "--probe",
-                    "001050288335",
+                    "1366:1051:001050288335",
                     "--non-interactive",
                     "/s/app"
                 ],
@@ -371,13 +403,13 @@ mod tests {
     #[test]
     fn no_images_or_no_probe_downloads_nothing() {
         let board = Board::new(spec(None));
-        assert!(board.download_commands(&[]).is_err());
+        assert!(board.download_commands("p", &[]).is_err());
 
         let mut dongle = spec(None);
         dongle.kind = BoardKind::Nrf52840Dongle;
         dongle.probe = None;
         let err = Board::new(dongle)
-            .download_commands(&[PathBuf::from("/s/app")])
+            .download_commands("p", &[PathBuf::from("/s/app")])
             .unwrap_err()
             .to_string();
         assert!(err.contains("no probe"), "{err}");

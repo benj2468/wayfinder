@@ -77,3 +77,9 @@ path = "src/bin/hil-devices.rs"
 [[bin]]
 name = "hil-report"
 path = "src/bin/hil-report.rs"
+
+# Flash every board with the run's prebuilt firmware before the tests (design
+# 43 §4.7 step 3). See `flash.rs`.
+[[bin]]
+name = "hil-flash"
+path = "src/bin/hil-flash.rs"

@@ -27,6 +27,7 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 
 use crate::firmware::FIRMWARE_DIR_ENV;
+use crate::firmware::prebuilt_example;
 use crate::inventory::BoardKind;
 use crate::inventory::Inventory;
 
@@ -50,8 +51,26 @@ pub struct NodeImage {
 /// flash-nrf52840` writes them. Flashing the application alone onto a blank DK
 /// leaves nothing at `0` to boot it.
 pub fn node_images(kind: BoardKind) -> &'static [NodeImage] {
-    let _ = kind;
-    todo!()
+    match kind {
+        BoardKind::Nrf52840Dk => &[
+            NodeImage {
+                crate_dir: "bins/wayfinder-nrf52840-boot",
+                binary: "wayfinder-nrf52840-boot",
+            },
+            NodeImage {
+                crate_dir: "bins/wayfinder-nrf52840",
+                binary: "wayfinder-nrf52840",
+            },
+        ],
+        BoardKind::Nrf52840Dongle => &[NodeImage {
+            crate_dir: "bins/wayfinder-nrf52840-dongle",
+            binary: "wayfinder-nrf52840-dongle",
+        }],
+        BoardKind::Stm32wl55Nucleo => &[NodeImage {
+            crate_dir: "bins/wayfinder-wl55jc",
+            binary: "wayfinder-wl55jc",
+        }],
+    }
 }
 
 /// What the flash step does with one board.
@@ -90,8 +109,47 @@ pub enum Step {
 /// has no way to flash is a [`Step::Skip`] with the reason, whatever the
 /// directory holds.
 pub fn plan(inventory: &Inventory, dir: Option<&OsStr>) -> anyhow::Result<Vec<Step>> {
-    let _ = (inventory, dir);
-    todo!()
+    let dir = dir.ok_or_else(|| {
+        anyhow::anyhow!(
+            "{FIRMWARE_DIR_ENV} is not set, so there is nothing to flash the boards with"
+        )
+    })?;
+    // `prebuilt_example` refuses an empty value too, but only once it is asked
+    // for an image: an inventory of skipped boards would let it through.
+    anyhow::ensure!(
+        !dir.is_empty(),
+        "{FIRMWARE_DIR_ENV} is set but empty; it must name a directory of prebuilt images"
+    );
+
+    inventory
+        .boards()
+        .iter()
+        .map(|board| {
+            let role = board.role.clone();
+            let kind = board.kind;
+            if !kind.has_probe() {
+                return Ok(Step::Skip {
+                    role,
+                    kind,
+                    reason: format!(
+                        "a {} has no probe, and the rig has no DFU path to its bootloader \
+                         yet (#309), so it keeps the firmware it has",
+                        kind.name()
+                    ),
+                });
+            }
+            let images = node_images(kind)
+                .iter()
+                .map(|image| {
+                    let elf = prebuilt_example(dir, image.crate_dir, image.binary, &[])?;
+                    std::fs::canonicalize(&elf)
+                        .map_err(|e| anyhow::anyhow!("resolving {}: {e}", elf.display()))
+                })
+                .collect::<anyhow::Result<Vec<_>>>()
+                .map_err(|e| anyhow::anyhow!("board {role:?} ({}): {e:#}", kind.name()))?;
+            Ok(Step::Flash { role, kind, images })
+        })
+        .collect()
 }
 
 /// What happened to one board in the flash step.
@@ -151,7 +209,11 @@ impl Verdict {
     /// The process exit status: the same numbers `hil-report` uses, so the
     /// job's status means one thing whichever step set it (design 43 §4.7).
     pub fn exit_code(self) -> u8 {
-        todo!()
+        match self {
+            Verdict::Clean => 0,
+            Verdict::FirmwareFailed => 1,
+            Verdict::RigFault => 2,
+        }
     }
 }
 
@@ -166,13 +228,65 @@ impl Summary {
     /// The worst outcome's verdict: a rig fault outranks a firmware failure,
     /// since a board that could not be flashed says nothing about the code.
     pub fn verdict(&self) -> Verdict {
-        todo!()
+        let any = |f: fn(&Outcome) -> bool| self.outcomes.iter().any(f);
+        if any(|o| matches!(o, Outcome::FlashFailed { .. })) {
+            Verdict::RigFault
+        } else if any(|o| matches!(o, Outcome::NoAnswer { .. })) {
+            Verdict::FirmwareFailed
+        } else {
+            Verdict::Clean
+        }
     }
 
     /// The summary as markdown: every board, what was written to it (by
     /// store path) and what it then reported, and every skip with its reason.
     pub fn to_markdown(&self) -> String {
-        todo!()
+        let mut md = String::from(match self.verdict() {
+            Verdict::Clean => "### Flash: every board has the run's firmware, or says why not\n",
+            Verdict::FirmwareFailed => {
+                "### Flash: the run's firmware did not boot on every board\n"
+            }
+            Verdict::RigFault => "### Flash: rig fault, a board could not be flashed\n",
+        });
+        md.push('\n');
+        for outcome in &self.outcomes {
+            match outcome {
+                Outcome::Flashed {
+                    role,
+                    images,
+                    build,
+                } => {
+                    md.push_str(&format!("- `{role}`: flashed, reports {build}\n"));
+                    push_images(&mut md, images);
+                }
+                Outcome::Skipped { role, reason } => {
+                    md.push_str(&format!("- `{role}`: not flashed: {reason}\n"));
+                }
+                Outcome::NoAnswer {
+                    role,
+                    images,
+                    error,
+                } => {
+                    md.push_str(&format!(
+                        "- `{role}`: **flashed, then never answered**: {error}\n"
+                    ));
+                    push_images(&mut md, images);
+                }
+                Outcome::FlashFailed { role, error } => {
+                    md.push_str(&format!(
+                        "- `{role}`: **rig fault, not flashed**: {error}\n"
+                    ));
+                }
+            }
+        }
+        md
+    }
+}
+
+/// One indented line per image written, by path.
+fn push_images(md: &mut String, images: &[PathBuf]) {
+    for image in images {
+        md.push_str(&format!("  - `{}`\n", image.display()));
     }
 }
 
