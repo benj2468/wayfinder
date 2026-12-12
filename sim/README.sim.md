@@ -282,9 +282,20 @@ counts that time. The adversary cannot hear through its own noise.
 listen in rather than to radiate: the adversary fields a `ReactiveJammer`
 (below), keyed up by each frame it hears (its antenna gain helps it hear), and
 only the bursts count in `jam_s` and against the budget. A burst the budget
-cannot pay for whole is not fired. Jamming is continuous or reactive, never
-pulsed, so an adversary with a `duty_cycle` below 1 cannot jam; pulsed jamming
-is modelled only for a bare jammer.
+cannot pay for whole is not fired.
+
+`pulse=(period_s, on_s)` makes it radiate for the first `on_s` of every
+`period_s` from `start_s`, as a pulsed bare jammer does. Only the time on
+counts in `jam_s` and against the budget, so a budget lasts `period_s / on_s`
+times longer in wall time, and runs out mid-pulse if that is where it runs
+out. An adversary with a `duty_cycle` below 1 can jam only this way, and only
+with `on_s / period_s <= duty_cycle`: each burst is followed by the off-time a
+`Medium` would leave after a frame that long. A 1%-duty-cycle attacker that
+keeps to EU 868 MHz rules is `Adversary(..., duty_cycle=0.01)` jamming with
+`pulse=(1.0, 0.01)`. Pulses are not spaced against the frames it sends, nor
+combined with `reactive`. The duty cycle holds within one `jam` window, not
+between windows: each window phases its pulses from its own `start_s`, so two
+windows placed back to back can run two bursts together with no off-time.
 
 ### Red-teaming an authenticated mesh
 
@@ -585,7 +596,7 @@ Four primitives for the resilience and capacity scenarios:
 * **Interference.** `add_jammer(interference.Jammer(...))` adds a noise source
   every reception on its links must out-power by the capture margin.
   `jam(adversary, ...)` adds the same noise source with an adversary's
-  position and energy budget behind it. A bare `Jammer` is on continuously or
+  position and energy budget behind it. Either is on continuously or
   in pulses (`pulse=(period_s, on_s)`). On a contended `Medium` link, pulses
   closer than a frame's airtime deny every frame for `on_s / period_s` of the
   energy; an uncontended link has no airtime, so there it denies only the
@@ -605,7 +616,8 @@ Four primitives for the resilience and capacity scenarios:
   over the jammer's width. On one 125 kHz channel a jammer puts all its power
   in; spread over 902-928 MHz, 1/208 (-23 dB); off the channel, nothing, and
   a reactive jammer there hears nothing. No `band` on either side counts all
-  of it, as before. `jam(adversary, ...)` has no band yet: it stays wideband.
+  of it, as before. `jam(adversary, ..., band=...)` spreads an adversary's
+  noise the same way.
   A link can hop instead of sitting on one band: `Link(hopping=Hopping(...))`
   (or `Hopping.evenly_spaced(span, count=, width_hz=, dwell_s=, seed=)`)
   retunes every `dwell_s` along a seeded permutation of its channels, and a
