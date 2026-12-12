@@ -373,6 +373,14 @@ async fn push_resumes_after_a_dropped_connection() {
         expected += len as u32;
     }
     assert_eq!(expected as usize, image.len());
+    // And on the wire, not only in what the mock kept: two `Begin`s, each chunk
+    // once (the one whose reply was lost included), one `Finish`. A client
+    // that re-sent the lost chunk would add a request here.
+    assert_eq!(
+        board.requests as usize,
+        2 + image.len().div_ceil(CHUNK_LEN) + 1,
+        "a request was repeated"
+    );
 }
 
 /// **An image that does not match its manifest is refused before anything is

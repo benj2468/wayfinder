@@ -299,12 +299,15 @@ pub struct PushReport {
 /// `stream` prints progress lines as a push proceeds; it is ignored for JSON,
 /// which has one document to emit and cannot emit it incrementally.
 /// [`FirmwareCommand::Sign`] is offline and is refused here, for the same
-/// reason `dispatch_query` refuses `cert`.
+/// reason `dispatch_query` refuses `cert`. `preloaded` is a push job the
+/// caller already loaded and checked before connecting; without one, a push
+/// loads its own.
 pub async fn run(
     cmd: FirmwareCommand,
     client: &mut Client,
     output: OutputFormat,
     stream: bool,
+    preloaded: Option<PushJob>,
 ) -> anyhow::Result<String> {
     match cmd {
         FirmwareCommand::Sign(_) => {
@@ -314,7 +317,10 @@ pub async fn run(
             output::firmware_status(&client.firmware_status().await?, output)
         }
         FirmwareCommand::Push { manifest, image } => {
-            let job = PushJob::load(&manifest, &image)?;
+            let job = match preloaded {
+                Some(job) => job,
+                None => PushJob::load(&manifest, &image)?,
+            };
             let stream = stream && output == OutputFormat::Human;
             let report = push(client, &job, stream).await?;
             render_push(&report, output)

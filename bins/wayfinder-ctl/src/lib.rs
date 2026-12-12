@@ -597,6 +597,9 @@ pub async fn run(mut cli: Cli) -> anyhow::Result<()> {
     // Folded before anything inspects the command, so the offline check and the
     // `--follow` interception below each need to know only the grouped form.
     cli.command = cli.command.canonical();
+    // The push job, loaded (and checked) before connecting; handed to
+    // `firmware::run` so the image is read and hashed once.
+    let mut preloaded_push = None;
     // The offline tooling needs no node connection.
     match cli.command {
         Command::Cert(cmd) => return cert::run(cmd),
@@ -608,7 +611,7 @@ pub async fn run(mut cli: Cli) -> anyhow::Result<()> {
             ref manifest,
             ref image,
         }) => {
-            firmware::PushJob::load(manifest, image)?;
+            preloaded_push = Some(firmware::PushJob::load(manifest, image)?);
         }
         Command::Logout => return logout(),
         Command::Whoami => return whoami(),
@@ -686,7 +689,7 @@ pub async fn run(mut cli: Cli) -> anyhow::Result<()> {
     if let Command::Firmware(cmd) = cli.command {
         println!(
             "{}",
-            firmware::run(cmd, &mut client, cli.output, true).await?
+            firmware::run(cmd, &mut client, cli.output, true, preloaded_push).await?
         );
         return Ok(());
     }
@@ -799,7 +802,7 @@ async fn dispatch_query(
         Command::Csr(cmd) => csr::run(cmd, client).await?,
         Command::Provider(cmd) => provider::run(cmd, client, output).await?,
         // `firmware sign` is refused inside, for the reason `Cert` is below.
-        Command::Firmware(cmd) => firmware::run(cmd, client, output, false).await?,
+        Command::Firmware(cmd) => firmware::run(cmd, client, output, false, None).await?,
         // Every command that needs no node connection is dispatched by `run`
         // before a client is opened; listing them here rather than under a
         // wildcard keeps a newly added offline command from silently reaching
