@@ -1045,6 +1045,14 @@ impl<
     /// query; plan the winner; then dispatch any staged frames. A served query
     /// stages nothing, so its dispatch is a no-op.
     async fn run_once_with_mgmt(&mut self, mgmt: &EmbeddedQueryRx<'_>, store: &mut dyn NodeStore) {
+        // First, before anything else this pass could start: an image armed by
+        // an earlier pass's `FinishFirmwareUpdate`, whose reply has had
+        // `RESTART_DELAY` to leave, is booted now.
+        if let (Some(at), Some(firmware)) = (self.restart_at, self.firmware.as_deref_mut())
+            && self.clock.now() >= at
+        {
+            firmware.restart();
+        }
         // Here rather than on a deadline of its own: the interval is hours and
         // this loop wakes every few seconds, so a check costs nothing and
         // keeps the `select`'s `min` about the mesh.
@@ -1083,6 +1091,12 @@ impl<
                 self.router
                     .next_renewal_after(now)
                     .unwrap_or(core::time::Duration::MAX),
+            )
+            // A pending restart into an armed image, so the loop wakes for it
+            // rather than at the next OGM.
+            .min(
+                self.restart_at
+                    .map_or(core::time::Duration::MAX, |at| at.saturating_sub(now)),
             );
 
         let Driver {
@@ -1096,6 +1110,8 @@ impl<
             stage,
             identity_seed,
             revocations,
+            firmware,
+            restart_at,
             ..
         } = self;
         // Same reason as `run_once`: advanced before anything reads it, and
@@ -1149,6 +1165,28 @@ impl<
                 // `WayfinderService::handle` used to emit it and no longer runs
                 // on this path.
                 audit_request(&request);
+                // The firmware requests go to the board's handler, never to the
+                // router: they touch neither router state nor a CA (design 31
+                // §3.3), and a board with no handler has no slot to answer from.
+                if let Some(kind) = request.request.as_ref().filter(|kind| {
+                    wayfinder_protos::rpc::request_facet(kind)
+                        == wayfinder_protos::rpc::RequestFacet::Device
+                }) {
+                    let response = match firmware.as_deref_mut() {
+                        Some(firmware) => firmware.handle(kind),
+                        None => wayfinder_protos::service::firmware_unsupported_response(),
+                    };
+                    mgmt.reply(response).await;
+                    // Scheduled only now the reply is handed back, and only
+                    // once: a second `Finish` must not push the reset later.
+                    if restart_at.is_none()
+                        && firmware.as_deref().is_some_and(|f| f.restart_requested())
+                    {
+                        *restart_at = Some(clock.now() + RESTART_DELAY);
+                    }
+                    dispatch(links, router, *mac, now, stage).await;
+                    return;
+                }
                 // No `with_renewal_provider` slot, which is now only about
                 // *reporting*. A board does renew itself — over the mesh, since
                 // design 24 — and the `SetAuth` below does record where: it
