@@ -673,26 +673,31 @@ mod tests {
     /// dashboard does not know is not guessed at.
     #[test]
     fn firmware_state_shouts_probation_and_explains_it() {
-        assert_eq!(firmware_state(1), "Confirmed");
-        assert_eq!(firmware_state(2), "ON PROBATION");
-        assert_eq!(firmware_state(0), "Unknown");
+        use wayfinder_protos::wayfinder::v1alpha::FirmwareImageState as State;
+        assert_eq!(firmware_state(State::Confirmed as i32), "Confirmed");
+        assert_eq!(firmware_state(State::Probation as i32), "ON PROBATION");
+        assert_eq!(firmware_state(State::Unspecified as i32), "Unknown");
         assert_eq!(firmware_state(77), "Unknown");
-        assert!(firmware_state_note(2).contains("reverts to the previous image"));
-        assert!(firmware_state_note(1).is_empty());
+        assert!(
+            firmware_state_note(State::Probation as i32).contains("reverts to the previous image")
+        );
+        assert!(firmware_state_note(State::Confirmed as i32).is_empty());
     }
 
     /// Each way an attempt can end has its own plain sentence, and a rejection
     /// carries the node's own reason.
     #[test]
     fn firmware_attempt_says_how_the_last_update_ended() {
-        assert!(firmware_attempt(0, "").starts_with("None"));
-        assert!(firmware_attempt(1, "").starts_with("Activated"));
-        assert!(firmware_attempt(2, "").starts_with("REVERTED"));
+        use wayfinder_protos::wayfinder::v1alpha::FirmwareAttemptOutcome as Outcome;
+        let attempt = |outcome: Outcome, why: &str| firmware_attempt(outcome as i32, why);
+        assert!(attempt(Outcome::Unspecified, "").starts_with("None"));
+        assert!(attempt(Outcome::Activated, "").starts_with("Activated"));
+        assert!(attempt(Outcome::Reverted, "").starts_with("REVERTED"));
         assert_eq!(
-            firmware_attempt(3, "bad signature"),
+            attempt(Outcome::Rejected, "bad signature"),
             "Rejected: bad signature"
         );
-        assert_eq!(firmware_attempt(3, ""), "Rejected");
+        assert_eq!(attempt(Outcome::Rejected, ""), "Rejected");
     }
 
     /// Progress is a whole percent, never past 100 and never a divide by zero.
