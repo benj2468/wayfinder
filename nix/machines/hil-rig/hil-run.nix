@@ -25,9 +25,10 @@ let
   jobsDir = "/var/lib/hil-jobs";
 
   # Without flashing (design 43 §4.7 step 3, #309) a board runs whatever was
-  # last flashed by hand, so the build-identity test fails on every commit but
-  # that one.
-  defaultFilter = "not test(=every_board_runs_the_build_in_this_tree)";
+  # last flashed by hand, and without the deploy step (§4.6) a host runs
+  # whatever was last installed by hand, so each build-identity test fails on
+  # every commit but that one. Each joins the default run with its own step.
+  defaultFilter = "not (test(=every_board_runs_the_build_in_this_tree) | test(=every_host_runs_the_build_in_this_tree))";
 
   # Runs inside the unit, as `hil`. The archive carries the workspace skeleton
   # nextest remaps onto (`.config/nextest.toml` and the crate's directory);
