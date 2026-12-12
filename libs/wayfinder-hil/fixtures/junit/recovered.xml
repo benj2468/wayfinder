@@ -35,7 +35,7 @@ note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
             </flakyFailure>
             <system-out>
 running 1 test
-RECOVERED: board &quot;alpha&quot; stopped answering, so it was power-cycled (hub 1-1.2 port 3) before this retry
+RECOVERED: board &quot;alpha&quot; stopped answering, so it was power-cycled (hub 1-1.2 port 3) on this retry and answered again
 test reboots_cleanly ... ok
 
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
@@ -52,7 +52,7 @@ boom
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
                 <system-out>
 running 1 test
-RECOVERED: board &quot;beta&quot; stopped answering, so it was power-cycled (hub 1-1.2 port 4) before this retry
+RECOVERED: board &quot;beta&quot; stopped answering, so it was power-cycled (hub 1-1.2 port 4) on this retry and answered again
 test survives_a_burst ... FAILED
 
 failures:

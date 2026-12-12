@@ -116,15 +116,23 @@ impl Board {
     /// was never power-cycled, so nothing about the code under test was
     /// learned.
     pub async fn power_cycle(&self) -> anyhow::Result<Node> {
+        self.cycle_power()?;
+        Node::wait_for(self).await
+    }
+
+    /// Cut this board's power and restore it, without waiting for it to
+    /// answer: the `uhubctl` half of [`power_cycle`](Self::power_cycle).
+    /// Split out so a recovery can tell a rig fault (this failed, nothing was
+    /// cut) from a board that was cut and stayed silent.
+    pub(crate) fn cycle_power(&self) -> anyhow::Result<()> {
         let mut command = self.power_cycle_command()?;
-        run(&mut command).map_err(|e| {
+        run(&mut command).map(drop).map_err(|e| {
             e.context(format!(
                 "rig fault: could not power-cycle board {:?} (is its hub's port switchable? \
                  `uhubctl` lists it with `ppps` if so)",
                 self.spec.role
             ))
-        })?;
-        Node::wait_for(self).await
+        })
     }
 
     /// The `uhubctl` invocation that cycles this board's port, or why there is

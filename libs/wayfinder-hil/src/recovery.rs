@@ -16,9 +16,11 @@
 //!   retry can learn, never the verdict.
 //! - **Once.** One power-cycle per try. A board that stops answering again
 //!   after it was recovered is a failure.
-//! - **Said out loud.** A recovery prints a [`RECOVERED_PREFIX`] line, which
-//!   [`crate::report`] lifts into the summary next to the flake or failure, so
-//!   a reader knows a board was cut and restored mid-run.
+//! - **Said out loud.** A recovery prints a [`RECOVERED_PREFIX`] line once
+//!   it knows how the power-cycle went ([`CycleOutcome`]), which
+//!   [`crate::report`] lifts into the summary next to the flake or failure,
+//!   so a reader knows a board was cut mid-run, whether it came back, or that
+//!   the rig could not cut it at all.
 //!
 //! A board with no `power` table is never "recovered" by a reset instead
 //! (design 43 §4.5): its retry fails, and the error says why it was not
@@ -79,13 +81,43 @@ pub fn current_attempt() -> u32 {
     attempt_from(std::env::var(ATTEMPT_ENV).ok().as_deref())
 }
 
-/// The line a recovery prints for board `role` on `power`'s port.
-pub fn recovered_line(role: &str, power: &PowerSpec) -> String {
-    format!(
-        "{RECOVERED_PREFIX}board {role:?} stopped answering, so it was power-cycled \
-         (hub {} port {}) before this retry",
-        power.hub, power.port
-    )
+/// How a recovery's power-cycle went, which decides what its
+/// [`RECOVERED_PREFIX`] line may claim.
+///
+/// The line is printed only once this is known, so the summary never reports
+/// a power-cycle that did not happen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CycleOutcome {
+    /// The port was cycled and the board answered its management port again.
+    Answered,
+    /// The port was cycled, but the board still did not answer after it.
+    StillSilent,
+    /// `uhubctl` failed, so the board's power was never cut: a rig fault.
+    RigFault,
+}
+
+/// The line a recovery attempt on board `role`, on `power`'s port, prints
+/// once its `outcome` is known.
+///
+/// Every outcome prints one, under the same prefix, because each is something
+/// the summary's reader needs: that a board was cut mid-run, or that the rig
+/// tried and could not cut it.
+pub fn recovered_line(role: &str, power: &PowerSpec, outcome: CycleOutcome) -> String {
+    let port = format!("hub {} port {}", power.hub, power.port);
+    match outcome {
+        CycleOutcome::Answered => format!(
+            "{RECOVERED_PREFIX}board {role:?} stopped answering, so it was power-cycled \
+             ({port}) on this retry and answered again"
+        ),
+        CycleOutcome::StillSilent => format!(
+            "{RECOVERED_PREFIX}board {role:?} stopped answering, so it was power-cycled \
+             ({port}) on this retry, but did not answer after it"
+        ),
+        CycleOutcome::RigFault => format!(
+            "{RECOVERED_PREFIX}board {role:?} stopped answering, and the rig could not \
+             power-cycle it ({port}): a rig fault, so its power was never cut"
+        ),
+    }
 }
 
 /// Whether this process has power-cycled a board to recover it. One test runs
