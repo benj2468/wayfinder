@@ -311,4 +311,65 @@ mod tests {
         assert!(shown.contains("v1.2.3"), "the manifest is shown: {shown}");
         assert!(shown.len() < 1000, "not the bytes: {} chars", shown.len());
     }
+
+    /// **A bundle carries a manifest and its image through one file**: encoding
+    /// then splitting yields a job equal to the one built from the two parts.
+    #[test]
+    fn a_bundle_round_trips_into_the_same_job() {
+        let image = vec![3u8; 5000];
+        let manifest = encoded(&signed(&image));
+        let bundle = encode_bundle(&manifest, &image);
+        assert_eq!(&bundle[..4], b"WFFW");
+        assert_eq!(bundle[4], 1);
+        let job = PushJob::from_bundle(bundle).unwrap();
+        let direct = PushJob::new(&manifest, image.clone()).unwrap();
+        assert_eq!(job.wire, direct.wire);
+        assert_eq!(job.image, image);
+    }
+
+    /// **A bundle whose image is not the one its manifest signed is refused**,
+    /// with the same checks `PushJob::new` makes.
+    #[test]
+    fn a_bundle_refuses_an_image_that_does_not_match_its_manifest() {
+        let image = vec![3u8; 500];
+        let manifest = encoded(&signed(&image));
+        let mut tampered = image.clone();
+        tampered[10] ^= 1;
+        let err = PushJob::from_bundle(encode_bundle(&manifest, &tampered)).unwrap_err();
+        assert!(format!("{err:#}").contains("SHA-512"), "{err:#}");
+    }
+
+    /// Each way a file can fail to be a bundle names itself.
+    #[test]
+    fn a_malformed_bundle_says_what_is_wrong() {
+        let image = vec![3u8; 50];
+        let manifest = encoded(&signed(&image));
+        let good = encode_bundle(&manifest, &image);
+
+        let err = PushJob::from_bundle(b"hello world, not a bundle".to_vec()).unwrap_err();
+        assert!(err.to_string().contains("not a firmware bundle"), "{err}");
+        let err = PushJob::from_bundle(Vec::new()).unwrap_err();
+        assert!(err.to_string().contains("not a firmware bundle"), "{err}");
+
+        let mut versioned = good.clone();
+        versioned[4] = 2;
+        let err = PushJob::from_bundle(versioned).unwrap_err();
+        assert!(err.to_string().contains("version"), "{err}");
+
+        // A manifest length past the end of the file.
+        let mut long = good.clone();
+        long[5..9].copy_from_slice(&1000u32.to_le_bytes());
+        let err = PushJob::from_bundle(long).unwrap_err();
+        assert!(err.to_string().contains("past the end"), "{err}");
+
+        // A manifest length no manifest has.
+        let mut huge = good.clone();
+        huge[5..9].copy_from_slice(&u32::MAX.to_le_bytes());
+        let err = PushJob::from_bundle(huge).unwrap_err();
+        assert!(err.to_string().contains("manifest"), "{err}");
+
+        // No image after the manifest.
+        let err = PushJob::from_bundle(encode_bundle(&manifest, &[])).unwrap_err();
+        assert!(err.to_string().contains("no image"), "{err}");
+    }
 }
