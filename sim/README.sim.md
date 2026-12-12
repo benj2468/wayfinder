@@ -93,7 +93,12 @@ blame. `sim/scenarios/jammer_sweep.py` streams every radio of 20 static
 fields to one gateway and tries a jammer beside the gateway, beside the
 relay the most gateway-bound paths cross (`relay_load(towards=...)`), at stand-off distances from the gateway and on
 a grid, to find the worst placement and how far from the gateway it still
-works. `sim/scenarios/convergence_sweep.py` powers on 40 static fields
+works. `sim/scenarios/jam_detect_sweep.py` asks the defender's side of it:
+whether a radio can tell from its router's own neighbour timestamps that it
+is jammed rather than that one neighbour powered off, scoring a "most
+neighbours silent for a window" alarm against the geometry's truth on 40
+fields, each run quiet, with a radio powered off, and with a jammer beside
+it. `sim/scenarios/convergence_sweep.py` powers on 40 static fields
 under three Trickle schedules and times how long until every radio holds a
 route to every other, binned by the field's hop diameter at power-on
 (`FieldDraw.hop_diameter`), and how often a route is lost again before
