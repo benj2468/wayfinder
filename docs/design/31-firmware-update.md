@@ -420,9 +420,15 @@ There are three ways out:
   it is the only option left. That would be Ben's call, made with the HIL
   result in hand.
 
-**Recommendation: A, gated on the HIL step.** The step is cheap. If it shows a
-version-1 Open Bootloader, the dongle half of F.3 stops until Ben picks
-between C and keeping the dongle single-slot (updated over USB DFU only).
+**Recommendation: A, gated on the HIL step.** The step is cheap.
+
+**If the step shows a version-1 Open Bootloader, keep the dongle single-slot**
+(updated over USB DFU only, as today) rather than take C. C buys OTA on one
+board by removing that board's only probe-free recovery path, and §8 rejects
+it for that reason. A single-slot dongle loses OTA but keeps a recovery path
+that cannot brick, and it costs no new code: the dongle stays exactly as it
+is, and the DK and ESP32 halves of F.3 go ahead without it. Ben confirms this
+fallback; it is not an open question.
 
 The Nordic DFU path still writes at `0x1000`. It therefore becomes the way to
 write a merged bootloader+application image, which keeps it as the probe-free
@@ -637,17 +643,37 @@ rollback enabled (§9).
     `NO_VALIDATION` (§3.6)? Build the dongle application with a
     `fw-test-dirty-bank0` feature. On boot it rewrites one word in a page
     reserved at the end of its own image, so bank 0 no longer matches the CRC
-    taken at DFU time. Then DFU it twice and pin-reset it after each boot:
-    - **Control:** the default package (`VALIDATE_GENERATED_CRC`). The dongle
-      must stay in the Open Bootloader, enumerating as its DFU device and not
-      as the management port. If it does not, the bootloader checks no CRC
-      and the test proves nothing.
-    - **Test:** the same image packaged with
-      `--app-boot-validation NO_VALIDATION`. The management port must come
-      back.
+    taken at DFU time. Then, unless `RESETREAS` shows `SREQ` (so it does this
+    once per power-up and cannot loop), it waits 10 s and issues
+    `SCB::sys_reset()`, the `SYSRESETREQ` §3.7's activation issues.
 
-    Control parks and test boots: option A holds. Both park: the bootloader
-    is version 1, and the dongle stays single-slot until Ben decides.
+    **Never reset it by pin.** On the PCA10059 a pin reset is how DFU mode is
+    entered, whatever the CRC says, so a pin reset would park control and
+    test alike and read as a false "version 1". The two resets used are the
+    ones the field sees, and neither is a wake from System OFF, so the CRC
+    check runs on both:
+    - the image's own `SYSRESETREQ`, above;
+    - a power cycle of the dongle's hub port (`Board::power_cycle()`, design
+      43 §4.2).
+
+    Run two DFUs:
+    - **Control:** the default package (`VALIDATE_GENERATED_CRC`). Enter DFU
+      mode by hand for this one: hold the button until LD2 pulses red. After
+      the DFU the image boots once, enumerating as the management port, then
+      resets itself. It must come back as the Open Bootloader's DFU device,
+      not as the management port. Then power-cycle the port, and it must
+      still be the DFU device. If it boots at either reset, the bootloader
+      checks no CRC and the test proves nothing.
+    - **Test:** the same image packaged with
+      `--app-boot-validation NO_VALIDATION`. The control left the dongle
+      parked in DFU mode, so this DFU needs no button. After its
+      self-reset, and again after a power cycle, the management port must
+      come back.
+
+    Control parks and test boots, at both resets: option A holds. Both park:
+    the bootloader is version 1, and the dongle stays single-slot (§3.6).
+    Any other mix (one reset parks and the other does not) is not a result:
+    report it and stop, since neither option is then safe to build on.
 - **No board needed for layout bugs.** Following `just stack-budget`'s
   example, a check that reads each board's `memory.x` and bootloader ELF and
   fails if ACTIVE, DFU, STATE and the durable store overlap or violate
