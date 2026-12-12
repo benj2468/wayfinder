@@ -23,8 +23,15 @@ halves (§7); the sim reference ships with this doc
   (`libs/wayfinder/src/lib.rs`) and the tests that need rows set them (§3.2).
 - `libs/wayfinder/src/auth/pairwise.rs`: the data and report tags, both
   `wayfinder_auth::frame_tag` under the existing pairwise key (§3.1, §3.3).
-- `libs/wayfinder-driver-core`: `RequiredProof` for the two types, and the
-  oversize check in `plan_dispatch` (§3.7, §4.1).
+- `libs/wayfinder-driver-core`: `RequiredProof::Tag` arms for the two types,
+  which must land with the wire types (`required_proof` matches every
+  `BatmanPacketType` with no wildcard, so adding a variant without its arm
+  does not compile), and the oversize check in `plan_dispatch` (§3.7, §4.1).
+- The sites outside `libs/wayfinder` that spell out all of `CentralRouter`'s
+  const generics gain the two new ones: `libs/wayfinder-driver/src/driver.rs`
+  (4), `libs/wayfinder-server/src/adapter.rs` (4) and `router_handle.rs` (3),
+  and `libs/wayfinder-embedded-driver/src/lib.rs` (1). Mechanical: each impl
+  takes two more `const` parameters and passes them through (§3.2, §9.4).
 - `libs/wayfinder-alarm`: two `AlarmKind`s (§5).
 - `bins/wayfinder-tap`: a boot-counter file bound to the node's identity, read,
   advanced and written before the router is started (§3.1). No board takes a
@@ -191,8 +198,9 @@ the live one:
   (`None`), and the setter takes effect once: a second call is refused and
   logged at `error!`, because two epochs in one boot would break the
   ordering below. A setter rather than a constructor argument, so that no
-  shell that does not track (every board, the async test driver) changes at
-  all. It is used only after the write has completed: a crash between
+  shell that does not track (every board, the async test driver) has to
+  construct the router differently; those shells change only in the generic
+  lists of §3.2. It is used only after the write has completed: a crash between
   the write and its use skips a value, which is harmless, and nothing ever
   reuses one. A shell writes it only when `delivery_reports` is on, so a node
   that does not track pays nothing. With no epoch the node sends no tracked
@@ -284,7 +292,7 @@ the live one:
 as `UnicastTracked`. If only some frames were tracked, an insider could tell
 them apart by type and drop only the untracked ones. Tracking is one
 mesh-wide setting (`delivery_reports: bool` in the router config, default off
-until Phase 1 is measured), not a per-flow choice. A frame to a destination
+until the sim runs of §7 are measured), not a per-flow choice. A frame to a destination
 whose `K_SD` the source does not hold is still sent tracked, with a zero tag;
 the destination cannot verify it and does not count it, so it reads as lost
 (§4.4).
@@ -303,9 +311,18 @@ would not build. A `Vec<_, 0>` builds, holds nothing and every lookup misses.
 A linear scan over at most 32 six-byte keys per data frame is cheaper than
 the frame's own BLAKE2s pass. Neither capacity has to be a power of two. The
 two fields reach `CentralRouter` as two more const generics through
-`router_for!`, which already spells out every capacity, so no shell or board
-names them. Their `define_profile!` arm treats them as optional with a
-default of 0 (`tracked_dests`, `reporting_sources`).
+`router_for!`, and their `define_profile!` arm treats them as optional with
+a default of 0 (`tracked_dests`, `reporting_sources`), so no board's profile
+file changes. That does not keep the shells out: twelve generic impls in
+`wayfinder-driver`, `wayfinder-server` and `wayfinder-embedded-driver` spell
+out all eleven of today's const generics, and each must take the two new
+ones as parameters. Binding them to the struct's defaults instead would fix
+one value for both the host (16 and 32 rows) and the boards (0), which
+cannot be right for both. A Cargo feature choosing the capacity is ruled out
+for the reason the root `CLAUDE.md` gives for logging features: features are
+additive, so one shell naming it would turn the rows on in every board
+downstream. So the generics stay, and PR A carries the twelve mechanical
+edits (§9.4).
 
 One row:
 
@@ -461,7 +478,7 @@ slot's ratio, `ratio ← decayed/2 + window/2`, where `decayed` is the previous
 ratio moved toward "unknown" (1.0) with a 60 s half-life
 (`RATIO_HALF_LIFE_MS`) for the time since the last fold. That keeps an old
 verdict from following a neighbour forever once traffic stops flowing through
-it (§4.3). An unknown ratio reads as 1.0 everywhere it is used.
+it (test 6). An unknown ratio reads as 1.0 everywhere it is used.
 
 **How long detection takes.** About `timeout` + one group's span + one more
 window, because the EWMA needs a second bad window to fall from 1.0 below 0.5.
@@ -808,13 +825,18 @@ Each is a failing test before its code, per the `tdd` skill:
    47 bytes) are dropped through `handle_rx` with no panic, and
    `libs/batman/fuzz` reaches both types: every relay, every board included,
    parses them from the air.
-1b. **An old node** (the engine with 0x0f and 0x10 unknown, emulated by a
-   test-only switch that sends both to `route_by_dest`, the path an
-   un-upgraded `handle_rx` takes) receiving either type on a relayed hop
-   returns `DeliverLocal`, and `inner_offset` gives 0. The test pins that
+1b. **An old node**: the unmodified engine on `main`, given a frame whose
+   type byte it does not know, takes `route_by_dest`, which is exactly what
+   an un-upgraded `handle_rx` does with 0x0f and 0x10. Written against `main`
+   with an unassigned byte (no test-only switch in production code), the
+   frame on a relayed hop returns `DeliverLocal` and `inner_offset` gives 0. The test pins that
    behaviour, so §9.1 describes what a mixed mesh really does.
 2. With tracking on, `handle_local` emits only `UnicastTracked`, with the
-   router's `boot_epoch` and consecutive seqnos per destination. A row
+   router's `boot_epoch` and consecutive seqnos per destination. In PR A,
+   which has no `delivery_reports` setting yet, "on" means "an epoch has
+   been set": the test calls `set_boot_epoch`. A is inert in a real node
+   because no shell calls the setter until C, not because the router cannot
+   track. B adds the setting and runs this test with it on and off. A row
    re-created after eviction starts at `seqno_floor`, above every seqno its
    predecessor used. With no epoch set, it emits plain `Unicast`. A second
    `set_boot_epoch` is refused and leaves the first epoch in place.
@@ -944,7 +966,7 @@ None of this needs a Rust change from the ml lane:
    computes the §3.2–§3.4 ledger from `Flow` traces, and
    `scenarios/delivery_reports.py` gives §3.5's numbers. Once the binding
    exists, a parity test runs both on the same seeds.
-2. **Binding (Phase 1, out of lane, a few lines).** `PyDriver.delivery_ratios()
+2. **Binding (PR E of §9.4, out of lane, a few lines).** `PyDriver.delivery_ratios()
    -> list[(dest, neighbour, ratio, judged)]`.
 3. **Features (`ml/src/.../schema.py`, schema v3).** Two per-candidate columns,
    `delivery` (ratio, 1.0 if unknown) and `delivery_judged`
@@ -1104,14 +1126,36 @@ None of this needs a Rust change from the ml lane:
    `libs/wayfinder-alarm`, the management API (protos, server, client, TUI),
    `libs/wayfinder-py` or `libs/wayfinder-shark`. A PR carrying any of those
    leaves its author's lane and waits for Ben, and a protos change waits for
-   Ben whoever writes it. The design is cut so the in-lane part lands first
-   and inert:
+   Ben whoever writes it.
+
+   **No part of the Rust lands without Ben.** Even the smallest useful cut,
+   the wire types, cannot land in the routing lane alone, for two reasons in
+   the code on `main` at `3faa5b9`:
+   - `required_proof` in `libs/wayfinder-driver-core/src/lib.rs` matches
+     every `BatmanPacketType` variant with no wildcard. Adding 0x0f and 0x10
+     stops driver-core compiling until both have a `RequiredProof::Tag` arm.
+     The other uses outside the routing lane (`wayfinder-tick-driver`,
+     `wayfinder-server`, `wayfinder-bench`, `wayfinder-driver`,
+     `wayfinder-embedded-driver`) only construct or log a type, and need no
+     edit.
+   - Twelve impls spell out all eleven of `CentralRouter`'s const generics
+     (§3.2): `wayfinder-driver/src/driver.rs` (4), `wayfinder-server`'s
+     `adapter.rs` (4) and `router_handle.rs` (3), and
+     `wayfinder-embedded-driver/src/lib.rs:757` (1). Each takes the two new
+     ones as parameters. No sound way gives a host 16 and 32 rows and a
+     board 0 without them (§3.2).
+
+   Both are mechanical, and both are the small out-of-lane edits a task
+   strictly needs, so they go in A. That makes A leave the routing lane
+   (driver-core, `wayfinder-driver` and `wayfinder-server` have no owner;
+   `wayfinder-embedded-driver` is firmware's), so A waits for Ben, with a
+   firmware peer review.
 
    | PR | files | builder | lane |
    |---|---|---|---|
-   | **A.** wire, ledgers, gates | `libs/batman` (wire types, `handle_unicast` and `handle_rx` arms, fuzz), `libs/interfaces` (the two optional profile fields, default 0), `libs/wayfinder` (`delivery.rs`, `link_may_tx`, rx gate, `inner_offset`, `set_boot_epoch`, the host profile's rows, the metric accessor), tests 1, 1b, 2, 3, 4, 6, 9 | routing | in lane |
+   | **A.** wire, ledgers, gates | `libs/batman` (wire types, `handle_unicast` and `handle_rx` arms, fuzz), `libs/interfaces` (the two optional profile fields, default 0), `libs/wayfinder` (`delivery.rs`, `link_may_tx`, rx gate, `inner_offset`, `set_boot_epoch`, the host profile's rows, the metric accessor); **out of lane:** `libs/wayfinder-driver-core` (the two `RequiredProof::Tag` arms), the two extra const generics at the twelve impls in `wayfinder-driver`, `wayfinder-server` and `wayfinder-embedded-driver`; tests 1, 1b, 2, 3, 4, 6, 9 | routing | **leaves lane** (driver-core, driver, server; embedded-driver is firmware's): waits for Ben, firmware peer review |
    | **T.** tags | `libs/wayfinder/src/auth/pairwise.rs`, tests 5, 5b, 5c | security | in lane |
-   | **B.** turning it on | `libs/wayfinder-driver-core` (`RequiredProof::Tag`, the `plan_dispatch` size check), `libs/wayfinder-alarm` (two kinds), and in `libs/wayfinder` the `delivery_reports` setting and the alarm detectors; tests 2b, 7, 8 | routing | **leaves lane** (driver-core, alarm): waits for Ben |
+   | **B.** turning it on | `libs/wayfinder-driver-core` (the `plan_dispatch` size check), `libs/wayfinder-alarm` (two kinds), and in `libs/wayfinder` the `delivery_reports` setting and the alarm detectors; tests 2b, 7, 8 | routing | **leaves lane** (driver-core, alarm): waits for Ben |
    | **C.** host counter | `bins/wayfinder-tap` (the counter file over `FileStore`, `set_boot_epoch`), test 10 | routing | **leaves lane**: waits for Ben |
    | **D.** management read | protos, `wayfinder-server`, `wayfinder-client`, the TUI (the `add-metric` path) | filed by routing; builder Ben's call | **out of every lane**, and protos: waits for Ben |
    | **E.** sim plumbing | `wayfinder-tick-driver` (pass the epoch), `wayfinder-py` (`delivery_ratios()`), `wayfinder-shark` (dissect both types) | ml | **leaves lane**: waits for Ben |
@@ -1119,33 +1163,39 @@ None of this needs a Rust change from the ml lane:
    | **G.** red-team cases | `sim/scenarios/red_team.py` (§7.4) | security | in lane |
 
    **Order and what can land alone.** A and T are independent of each other
-   and can land in either order. **A lands without B–E** and is inert: it
-   adds no setting, so nothing outside its tests can call `set_boot_epoch`
-   or emit 0x0f, and an A-built relay already forwards both types, which
-   shortens the lockstep upgrade of §9.1. **B cannot land before A and T**:
-   it is the PR that makes tracking reachable, and on an authenticated mesh
-   without T every tracked frame would read as lost. Test 7 runs through the
-   tick driver's `plan_dispatch`, so it needs B's `RequiredProof::Tag` and
-   sits there. C, D and E each need only A (E passes the sim's own epoch
-   through the tick driver and does not use C's file). F needs E; G needs
-   F.
+   and can land in either order. **A lands without B–E** and is inert in a
+   real node: it adds no setting and no shell calls `set_boot_epoch`, so
+   nothing outside its tests emits 0x0f. Its out-of-lane edits change no
+   behaviour: the `Tag` arms are what an unknown type already gets today
+   (`None => RequiredProof::Tag`), and the generics only pass capacities
+   through. An A-built relay already forwards both types, which shortens the
+   lockstep upgrade of §9.1. **B cannot land before A and T**: it is the PR
+   that makes tracking reachable, and on an authenticated mesh without T
+   every tracked frame would read as lost. Test 7 asserts the alarm, which
+   B adds, so it sits in B. C, D and E each need only A (E passes the sim's
+   own epoch through the tick driver and does not use C's file). F needs E;
+   G needs F.
 
-   **Firmware's part.** No board file and no `wayfinder-embedded-driver`
-   file changes: the profile fields are optional, and a board never calls
-   `set_boot_epoch`. What A does change on a board is its linked code: the
-   relay arms, plus whatever the const-capacity branches fail to fold away
-   (§3.1). So A quotes `.text + .rodata` at `--release` before and after for
-   `wayfinder-wl55jc` and `wayfinder-stm32f411`, and asks the firmware
-   engineer for a peer review that checks those numbers and runs `just
-   build-esp32`, which CI does not.
+   **Firmware's part.** No board file changes: the profile fields are
+   optional, and a board never calls `set_boot_epoch`. One
+   `wayfinder-embedded-driver` file does change, in A: the `run_with_mgmt`
+   impl at `src/lib.rs:757` takes the two new const generics and passes them
+   through, with no behaviour change. What A also changes on a board is its
+   linked code: the relay arms, plus whatever the const-capacity branches
+   fail to fold away (§3.1). So A quotes `.text + .rodata` at `--release`
+   before and after for `wayfinder-wl55jc` and `wayfinder-stm32f411`, and
+   asks the firmware engineer for a peer review that checks the
+   `embedded-driver` edit and those numbers, and runs `just build-esp32`,
+   which CI does not.
 
    **Recommendation:** this split, with routing building A–C and ml building
-   E, each out-of-lane PR small and named as such. For D the routing role
-   file says to write the router half (the accessor, in A) and file the
-   rest, so routing files D as an issue and Ben picks its builder. The
-   alternative, leaving B and C unbuilt until a lane owns those crates,
-   leaves the design inert indefinitely, since nothing can turn tracking on
-   without B.
+   E, each named as out of lane in its description, and Ben signing off
+   every Rust PR but T. A's out-of-lane part is two match arms and twelve
+   generic lists, so its review is short. For D the routing role file says
+   to write the router half (the accessor, in A) and file the rest, so
+   routing files D as an issue and Ben picks its builder. The alternative,
+   leaving the out-of-lane crates unbuilt until a lane owns them, leaves the
+   design unbuildable: not even A compiles without driver-core.
 5. **Constants.** `REPORT_EVERY_FRAMES` 16; report period
    `clamp(4 × gap, 2 s, 120 s)`; `timeout = 2 × period + 1 s`; groups of 8,
    timed from their last send; ring 64; `MIN_JUDGED` 8; `RATIO_HALF_LIFE_MS`
@@ -1153,7 +1203,7 @@ None of this needs a Rust change from the ml lane:
    released after 120 s without an advance; data tag 8 bytes, report tag 16;
    rows 16 and 32 on a host, 0 on a board. **Recommendation:** accept them.
    They are configuration, not wire (except the two tag lengths), the sim
-   reference pins the timing ones, and the Phase 1 sim runs (§7) are where
+   reference pins the timing ones, and the sim runs of §7 are where
    they get tuned.
 
 ## 10. Key file map
@@ -1180,9 +1230,15 @@ Each entry names its PR from §9.4.
 - `libs/wayfinder/src/auth/pairwise.rs` (T): `tag_data`/`verify_data` and
   `tag_report`/`verify_report` over `frame_tag` and
   `NeighborKeys::pairwise_key`.
-- `libs/wayfinder-driver-core/src/lib.rs` (B): `RequiredProof::Tag` for both
-  types; `plan_dispatch` refuses a tracked frame over the egress link's
+- `libs/wayfinder-driver-core/src/lib.rs`: `required_proof` gains
+  `RequiredProof::Tag` arms for both types (A, since the match has no
+  wildcard); `plan_dispatch` (B) refuses a tracked frame over the egress link's
   `max_frame_len` and voids its seqno (§4.1).
+- `libs/wayfinder-driver/src/driver.rs` (4 impls),
+  `libs/wayfinder-server/src/adapter.rs` (4) and `router_handle.rs` (3),
+  `libs/wayfinder-embedded-driver/src/lib.rs` (1) (A): each generic impl
+  over `CentralRouter` takes the two new const capacities and passes them
+  through. No behaviour change (§3.2, §9.4).
 - `libs/wayfinder-alarm` (B): `AlarmKind::DataNotDelivered` and
   `AlarmKind::DeliveryEpochLost`; `libs/wayfinder`'s config gains
   `delivery_reports` (B).
@@ -1202,4 +1258,5 @@ Each entry names its PR from §9.4.
   §7.4.
 - `sim/src/wayfinder_sim/delivery.py`, `sim/scenarios/delivery_reports.py`
   (shipped with this doc): the reference ledger and §3.5's numbers.
-- No board file and no `wayfinder-embedded-driver` file (§9.4).
+- No board file (§9.4). `wayfinder-embedded-driver` changes only in the
+  generic list above.
