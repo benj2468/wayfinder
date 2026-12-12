@@ -8,10 +8,23 @@
 //! node's connection back between bounded steps so its poll is not starved.
 //! So this module owns the checks and the single-chunk primitive, and each
 //! front end owns its own loop.
+//!
+//! # The `.wffw` bundle
+//!
+//! What an operator carries is one file, so a manifest cannot be paired with
+//! the wrong image: [`BUNDLE_MAGIC`] (`WFFW`), a version byte
+//! ([`BUNDLE_VERSION`]), the manifest's length as a little-endian `u32`, the
+//! manifest, then the image to the end of the file. [`encode_bundle`] writes
+//! it and [`PushJob::from_bundle`] reads it back with every check
+//! [`PushJob::new`] makes. It is host-side only: the node never sees a bundle,
+//! only the `Begin`, chunks and `Finish` the tool cuts it into (design 31
+//! §3.2), because the node verifies the small manifest before erasing anything
+//! and cannot hold an image in RAM.
 
 use std::fmt;
 
 use anyhow::bail;
+use anyhow::ensure;
 use prost::Message;
 use sha2::Digest;
 use sha2::Sha512;
@@ -27,6 +40,45 @@ use crate::Client;
 /// was settled on for `GetLogs`, so a chunk never asks a board for more than a
 /// log page already does.
 pub const CHUNK_LEN: usize = 2048;
+
+/// The first four bytes of a bundle file.
+pub const BUNDLE_MAGIC: [u8; 4] = *b"WFFW";
+
+/// The bundle layout version this code reads and writes.
+pub const BUNDLE_VERSION: u8 = 1;
+
+/// Bytes before the manifest: magic, version, and the `u32` manifest length.
+const BUNDLE_HEADER_LEN: usize = 4 + 1 + 4;
+
+/// The longest manifest a bundle may claim. A signed manifest is a few
+/// hundred bytes at most.
+///
+/// Not a guard on memory: the claim only picks a split point inside bytes
+/// already read. It gives a corrupt header a clear error instead of a vaguer
+/// "runs past the end", and keeps `BUNDLE_HEADER_LEN + claimed` from
+/// overflowing `usize` on a 32-bit target, where `u32::MAX` would.
+pub const MAX_BUNDLE_MANIFEST_LEN: usize = 4096;
+
+/// Lay out a bundle file from an encoded manifest and the image it signs.
+///
+/// Nothing is checked here; [`PushJob::from_bundle`] makes every check on the
+/// way back in, so a mismatched pair is refused when it is used, not when it
+/// is written.
+pub fn encode_bundle(manifest_bytes: &[u8], image: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(BUNDLE_HEADER_LEN + manifest_bytes.len() + image.len());
+    out.extend_from_slice(&BUNDLE_MAGIC);
+    out.push(BUNDLE_VERSION);
+    // A manifest is bounded far below `u32::MAX`; saturating keeps this total
+    // and `from_bundle` refuses an over-long claim anyway.
+    out.extend_from_slice(
+        &u32::try_from(manifest_bytes.len())
+            .unwrap_or(u32::MAX)
+            .to_le_bytes(),
+    );
+    out.extend_from_slice(manifest_bytes);
+    out.extend_from_slice(image);
+    out
+}
 
 /// Decode the bytes of a manifest file `wayfinderctl firmware sign` wrote,
 /// refusing anything the signed format cannot represent.
@@ -153,6 +205,43 @@ impl PushJob {
     /// The image, already checked against [`manifest`](Self::manifest).
     pub fn image(&self) -> &[u8] {
         &self.image
+    }
+
+    /// Split a bundle file into its manifest and image, then make the same
+    /// checks [`PushJob::new`] does, so a bundle whose image is not the one
+    /// its manifest signed is refused before anything is sent.
+    ///
+    /// Takes the bytes by value: the manifest is copied out and the buffer's
+    /// own allocation, with the header and manifest drained from its front, is
+    /// kept as the image, so the image is not copied a second time.
+    pub fn from_bundle(mut bytes: Vec<u8>) -> anyhow::Result<Self> {
+        ensure!(
+            bytes.len() >= BUNDLE_HEADER_LEN && bytes[..4] == BUNDLE_MAGIC,
+            "not a firmware bundle (expected a .wffw file from `wayfinderctl firmware sign`)"
+        );
+        ensure!(
+            bytes[4] == BUNDLE_VERSION,
+            "unknown firmware bundle version {} (this tool reads version {BUNDLE_VERSION})",
+            bytes[4]
+        );
+        let claimed = u32::from_le_bytes([bytes[5], bytes[6], bytes[7], bytes[8]]) as usize;
+        ensure!(
+            claimed <= MAX_BUNDLE_MANIFEST_LEN,
+            "the bundle claims a {claimed}-byte manifest; a manifest is at most \
+             {MAX_BUNDLE_MANIFEST_LEN} bytes, so the file is corrupt"
+        );
+        let manifest_end = BUNDLE_HEADER_LEN + claimed;
+        ensure!(
+            manifest_end <= bytes.len(),
+            "the bundle's manifest ({claimed} bytes) runs past the end of the file"
+        );
+        ensure!(
+            manifest_end < bytes.len(),
+            "the bundle holds a manifest but no image"
+        );
+        let manifest = bytes[BUNDLE_HEADER_LEN..manifest_end].to_vec();
+        bytes.drain(..manifest_end);
+        Self::new(&manifest, bytes)
     }
 
     /// The image's length in bytes, as the manifest signs it.
@@ -310,5 +399,98 @@ mod tests {
         assert!(shown.contains("image_len: 5000"), "{shown}");
         assert!(shown.contains("v1.2.3"), "the manifest is shown: {shown}");
         assert!(shown.len() < 1000, "not the bytes: {} chars", shown.len());
+    }
+
+    /// **A bundle carries a manifest and its image through one file**: encoding
+    /// then splitting yields a job equal to the one built from the two parts.
+    #[test]
+    fn a_bundle_round_trips_into_the_same_job() {
+        let image = vec![3u8; 5000];
+        let manifest = encoded(&signed(&image));
+        let bundle = encode_bundle(&manifest, &image);
+        assert_eq!(&bundle[..4], b"WFFW");
+        assert_eq!(bundle[4], 1);
+        let job = PushJob::from_bundle(bundle).unwrap();
+        let direct = PushJob::new(&manifest, image.clone()).unwrap();
+        assert_eq!(job.wire, direct.wire);
+        assert_eq!(job.image, image);
+    }
+
+    /// **A bundle whose image is not the one its manifest signed is refused**,
+    /// with the same checks `PushJob::new` makes.
+    #[test]
+    fn a_bundle_refuses_an_image_that_does_not_match_its_manifest() {
+        let image = vec![3u8; 500];
+        let manifest = encoded(&signed(&image));
+        let mut tampered = image.clone();
+        tampered[10] ^= 1;
+        let err = PushJob::from_bundle(encode_bundle(&manifest, &tampered)).unwrap_err();
+        assert!(format!("{err:#}").contains("SHA-512"), "{err:#}");
+    }
+
+    /// Each way a file can fail to be a bundle names itself.
+    #[test]
+    fn a_malformed_bundle_says_what_is_wrong() {
+        let image = vec![3u8; 50];
+        let manifest = encoded(&signed(&image));
+        let good = encode_bundle(&manifest, &image);
+
+        let err = PushJob::from_bundle(b"hello world, not a bundle".to_vec()).unwrap_err();
+        assert!(err.to_string().contains("not a firmware bundle"), "{err}");
+        let err = PushJob::from_bundle(Vec::new()).unwrap_err();
+        assert!(err.to_string().contains("not a firmware bundle"), "{err}");
+
+        let mut versioned = good.clone();
+        versioned[4] = 2;
+        let err = PushJob::from_bundle(versioned).unwrap_err();
+        assert!(err.to_string().contains("version"), "{err}");
+
+        // A manifest length past the end of the file.
+        let mut long = good.clone();
+        long[5..9].copy_from_slice(&1000u32.to_le_bytes());
+        let err = PushJob::from_bundle(long).unwrap_err();
+        assert!(err.to_string().contains("past the end"), "{err}");
+
+        // A manifest length no manifest has.
+        let mut huge = good.clone();
+        huge[5..9].copy_from_slice(&u32::MAX.to_le_bytes());
+        let err = PushJob::from_bundle(huge).unwrap_err();
+        assert!(
+            err.to_string().contains(&format!(
+                "a manifest is at most {MAX_BUNDLE_MANIFEST_LEN} bytes"
+            )),
+            "{err}"
+        );
+
+        // No image after the manifest.
+        let err = PushJob::from_bundle(encode_bundle(&manifest, &[])).unwrap_err();
+        assert!(err.to_string().contains("no image"), "{err}");
+    }
+
+    /// **A claim of exactly the cap is not refused by the cap.** The limit is
+    /// "more than the cap", so a header claiming `MAX_BUNDLE_MANIFEST_LEN` gets
+    /// the next check's answer (the manifest runs past the end of a short
+    /// file), not the cap's.
+    #[test]
+    fn a_manifest_claim_of_exactly_the_cap_is_not_refused_by_the_cap() {
+        let mut at_cap = encode_bundle(&[0u8; 20], &[1u8; 20]);
+        at_cap[5..9].copy_from_slice(&(MAX_BUNDLE_MANIFEST_LEN as u32).to_le_bytes());
+
+        let err = PushJob::from_bundle(at_cap).unwrap_err();
+
+        assert!(err.to_string().contains("past the end"), "{err}");
+        assert!(!err.to_string().contains("at most"), "{err}");
+    }
+
+    /// A file with the right magic that stops inside the header is not a
+    /// bundle, and is refused without indexing past its end.
+    #[test]
+    fn a_file_shorter_than_the_header_is_refused() {
+        for len in 0..BUNDLE_HEADER_LEN {
+            let mut short = encode_bundle(&[1, 2, 3], &[4, 5, 6]);
+            short.truncate(len);
+            let err = PushJob::from_bundle(short).unwrap_err();
+            assert!(err.to_string().contains("not a firmware bundle"), "{err}");
+        }
     }
 }

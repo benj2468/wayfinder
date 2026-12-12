@@ -14,7 +14,8 @@
 //! `--serial` to an nRF board that is a minute or more. So the push is cut into
 //! bounded pieces the browser asks for in turn:
 //!
-//! * [`stage`] checks the image against its manifest and sends `Begin`;
+//! * [`stage`] checks the update file's image against its manifest and sends
+//!   `Begin`;
 //! * [`step`] sends at most [`STEP_CHUNKS`] chunks and hands the lock back;
 //! * [`finish`] sends `Finish`.
 //!
@@ -37,7 +38,7 @@
 //! # Failing is resuming
 //!
 //! A step that errors clears the pending push, and the browser's retry is
-//! [`stage`] again with the same files. `Begin` answers with how many bytes the
+//! [`stage`] again with the same update file. `Begin` answers with how many bytes the
 //! node holds, so nothing about progress is remembered on this side and nothing
 //! can disagree with the node.
 //!
@@ -138,6 +139,7 @@ pub use ssr::finish;
 #[cfg(feature = "ssr")]
 pub use ssr::stage;
 #[cfg(feature = "ssr")]
+#[cfg(feature = "ssr")]
 pub use ssr::status;
 #[cfg(feature = "ssr")]
 pub use ssr::step;
@@ -162,10 +164,10 @@ mod ssr {
     use crate::conn::PendingPush;
 
     /// What to tell somebody whose push is no longer pending.
-    const NO_PENDING: &str = "no update is in progress here; choose the manifest and image again";
+    const NO_PENDING: &str = "no update is in progress here; choose the update file again";
 
     /// What to tell somebody whose push was replaced by another install.
-    const REPLACED: &str = "another install replaced this one; choose the manifest and image again";
+    const REPLACED: &str = "another install replaced this one; choose the update file again";
 
     /// Take the pending push if it is the one `push_id` names.
     ///
@@ -184,27 +186,25 @@ mod ssr {
         Ok(pending)
     }
 
-    /// Check the files, then open (or resume) the node's staging session.
+    /// Check the update file, then open (or resume) the node's staging session.
     ///
-    /// Any push already pending is superseded *first*, before the local check
-    /// and before the node is asked: a restage that is then refused, by either,
-    /// leaves nothing pending rather than the push it was meant to replace.
+    /// `bundle` is a `.wffw` file `wayfinderctl firmware sign` wrote: the signed
+    /// manifest and the image it signs in one, so the two cannot be paired
+    /// wrongly. Any push already pending is superseded *first*, before the
+    /// local check and before the node is asked: a restage that is then
+    /// refused, by either, leaves nothing pending rather than the push it was
+    /// meant to replace.
     ///
-    /// The checks send nothing: a manifest that does not decode, or an image
-    /// that is not the one it signs, is refused here, so the wrong bytes never
-    /// reach the node. The node checks the signature, board and security
+    /// The checks send nothing: a file that is not a bundle, or whose image is
+    /// not the one its manifest signs, is refused here, so the wrong bytes
+    /// never reach the node. The node checks the signature, board and security
     /// version at `Begin`, before erasing anything; a refusal comes back as an
     /// error carrying its reason. On success the push is held on `conn` for
     /// [`step`] to continue, under the id returned in the summary.
-    pub async fn stage(
-        conn: &NodeConnection,
-        manifest: Vec<u8>,
-        image: Vec<u8>,
-    ) -> anyhow::Result<StageSummary> {
+    pub async fn stage(conn: &NodeConnection, bundle: Vec<u8>) -> anyhow::Result<StageSummary> {
         let _alone = conn.exclusive_firmware().await;
         drop(conn.take_push());
-        let job = PushJob::new(&manifest, image)?;
-
+        let job = PushJob::from_bundle(bundle)?;
         let resumed_from = conn
             .run(async |client| client.begin_firmware_update(job.wire().clone()).await)
             .await
@@ -286,7 +286,7 @@ mod ssr {
             return error.context(format!("the chunk at byte {offset} was answered wrongly"));
         }
         error.context(format!(
-            "lost the node at byte {offset} of {image_len}; choose the same files again \
+            "lost the node at byte {offset} of {image_len}; choose the update file again \
              to resume from what it has staged"
         ))
     }
@@ -324,7 +324,7 @@ mod ssr {
             .map_err(|error| {
                 if error.downcast_ref::<NotConnected>().is_some() {
                     error.context(
-                        "could not reach the node, so nothing was sent; choose the same files \
+                        "could not reach the node, so nothing was sent; choose the update file \
                          again to resume from what it has staged",
                     )
                 } else {
@@ -353,7 +353,7 @@ mod ssr {
         let image_len = pending.job.image_len();
         if pending.staged < image_len {
             bail!(
-                "the image is not fully staged ({} of {image_len} bytes); choose the same files \
+                "the image is not fully staged ({} of {image_len} bytes); choose the update file \
                  again to resume",
                 pending.staged
             );

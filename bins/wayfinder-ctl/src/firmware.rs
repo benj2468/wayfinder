@@ -52,8 +52,11 @@ const PROGRESS_STEPS: u64 = 10;
 /// Sign, push, and inspect board firmware.
 #[derive(Subcommand, Debug)]
 pub enum FirmwareCommand {
-    /// Sign a raw board image and write its manifest (offline; no node
-    /// connection).
+    /// Sign a raw board image and write a `.wffw` bundle of manifest and image
+    /// (offline; no node connection).
+    ///
+    /// With `--manifest-only`, writes just the manifest, for anyone who keeps
+    /// the raw `.bin` separately.
     ///
     /// The manifest says which board the image is for, its length and SHA-512,
     /// the build it is, and its anti-rollback level, all under one Ed25519
@@ -67,13 +70,23 @@ pub enum FirmwareCommand {
     /// mid-way is finished by running the same command again. On success the
     /// node resets into the new image about half a second later, and runs it
     /// on probation until it confirms itself.
+    ///
+    /// Name either one bundle (`push fw.wffw`) or a separate manifest and
+    /// image (`push --manifest M --image I`); the two forms cannot be mixed.
+    #[command(group(
+        clap::ArgGroup::new("source").required(true).multiple(true).args(["bundle", "manifest"])
+    ))]
     Push {
-        /// The manifest `firmware sign` wrote.
-        #[arg(long)]
-        manifest: PathBuf,
+        /// The `.wffw` bundle `firmware sign` wrote: manifest and image in one
+        /// file.
+        #[arg(conflicts_with_all = ["manifest", "image"])]
+        bundle: Option<PathBuf>,
+        /// The manifest `firmware sign --manifest-only` wrote.
+        #[arg(long, requires = "image")]
+        manifest: Option<PathBuf>,
         /// The raw image the manifest was signed over.
-        #[arg(long)]
-        image: PathBuf,
+        #[arg(long, requires = "manifest")]
+        image: Option<PathBuf>,
     },
     /// What the node runs, whether that build has confirmed itself, any update
     /// in progress, and how the last attempt ended.
@@ -116,10 +129,15 @@ pub struct SignArgs {
     /// The image was built from a tree with uncommitted changes.
     #[arg(long)]
     pub build_dirty: bool,
-    /// Where to write the manifest, as an encoded
-    /// `wayfinder.v1alpha.FirmwareManifest`.
+    /// Where to write the result: a `.wffw` bundle of manifest and image, or
+    /// with `--manifest-only` the bare manifest (an encoded
+    /// `wayfinder.v1alpha.FirmwareManifest`).
     #[arg(long)]
     pub out: PathBuf,
+    /// Write only the manifest, not a bundle, for keeping the raw `.bin`
+    /// separate. Push it with `--manifest` and `--image`.
+    #[arg(long)]
+    pub manifest_only: bool,
 }
 
 /// Build and sign the manifest for `image`.
@@ -189,9 +207,19 @@ pub fn sign(args: &SignArgs) -> anyhow::Result<()> {
         &args.build_commit,
         args.build_dirty,
     )?;
-    std::fs::write(&args.out, manifest.to_proto().encode_to_vec())
-        .with_context(|| format!("writing manifest to {}", args.out.display()))?;
-    println!("wrote firmware manifest to {}", args.out.display());
+    let manifest_bytes = manifest.to_proto().encode_to_vec();
+    if args.manifest_only {
+        std::fs::write(&args.out, &manifest_bytes)
+            .with_context(|| format!("writing manifest to {}", args.out.display()))?;
+        println!("wrote firmware manifest to {}", args.out.display());
+    } else {
+        std::fs::write(
+            &args.out,
+            wayfinder_client::firmware::encode_bundle(&manifest_bytes, &image),
+        )
+        .with_context(|| format!("writing bundle to {}", args.out.display()))?;
+        println!("wrote firmware bundle to {}", args.out.display());
+    }
     println!("  board:            {:#x}", manifest.board.get());
     println!("  image:            {} bytes", manifest.image_len);
     println!("  sha512:           {}", hex(&manifest.image_sha512));
@@ -231,6 +259,56 @@ pub fn load_job(manifest: &Path, image: &Path) -> anyhow::Result<PushJob> {
     })
 }
 
+/// What a `push` was told to send: one bundle, or a manifest and image kept
+/// apart.
+///
+/// The three optional paths `clap` parses are folded into this once, right
+/// after parsing, so everything after it matches on two cases and nothing else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PushSource {
+    /// A `.wffw` bundle holding both.
+    Bundle(PathBuf),
+    /// A manifest `firmware sign --manifest-only` wrote and the image it signs.
+    Parts {
+        /// The manifest file.
+        manifest: PathBuf,
+        /// The raw image file.
+        image: PathBuf,
+    },
+}
+
+impl PushSource {
+    /// Fold `push`'s three optional paths into the form they name.
+    ///
+    /// `clap` guarantees exactly one form is present, so this is the one place
+    /// that sees a combination it could not have produced (a hand-built
+    /// command) and refuses it.
+    pub fn from_args(
+        bundle: Option<PathBuf>,
+        manifest: Option<PathBuf>,
+        image: Option<PathBuf>,
+    ) -> anyhow::Result<Self> {
+        match (bundle, manifest, image) {
+            (Some(bundle), None, None) => Ok(Self::Bundle(bundle)),
+            (None, Some(manifest), Some(image)) => Ok(Self::Parts { manifest, image }),
+            _ => bail!("name either a bundle, or both --manifest and --image"),
+        }
+    }
+}
+
+/// Read what a `push` names and check it: a bundle, or a manifest and image
+/// that belong together.
+pub fn load_push(source: &PushSource) -> anyhow::Result<PushJob> {
+    match source {
+        PushSource::Bundle(bundle) => {
+            let bytes = std::fs::read(bundle)
+                .with_context(|| format!("reading bundle {}", bundle.display()))?;
+            PushJob::from_bundle(bytes).with_context(|| format!("bundle {}", bundle.display()))
+        }
+        PushSource::Parts { manifest, image } => load_job(manifest, image),
+    }
+}
+
 /// What a finished push did, for the JSON output and the human summary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PushReport {
@@ -252,15 +330,13 @@ pub struct PushReport {
 /// `stream` prints progress lines as a push proceeds; it is ignored for JSON,
 /// which has one document to emit and cannot emit it incrementally.
 /// [`FirmwareCommand::Sign`] is offline and is refused here, for the same
-/// reason `dispatch_query` refuses `cert`. `preloaded` is a push job the
-/// caller already loaded and checked before connecting; without one, a push
-/// loads its own.
+/// reason `dispatch_query` refuses `cert`. A push loads its own job; a caller
+/// that loaded and checked it before connecting uses [`run_push`] instead.
 pub async fn run(
     cmd: FirmwareCommand,
     client: &mut Client,
     output: OutputFormat,
     stream: bool,
-    preloaded: Option<PushJob>,
 ) -> anyhow::Result<String> {
     match cmd {
         FirmwareCommand::Sign(_) => {
@@ -269,16 +345,30 @@ pub async fn run(
         FirmwareCommand::Status => {
             output::firmware_status(&client.firmware_status().await?, output)
         }
-        FirmwareCommand::Push { manifest, image } => {
-            let job = match preloaded {
-                Some(job) => job,
-                None => load_job(&manifest, &image)?,
-            };
-            let stream = stream && output == OutputFormat::Human;
-            let report = push(client, &job, stream).await?;
-            render_push(&report, output)
+        FirmwareCommand::Push {
+            bundle,
+            manifest,
+            image,
+        } => {
+            let job = load_push(&PushSource::from_args(bundle, manifest, image)?)?;
+            run_push(client, &job, output, stream).await
         }
     }
+}
+
+/// Push an already loaded and checked `job`, and render the result.
+///
+/// Split from [`run`] so the CLI can read and hash the image *before* it
+/// connects, and not again after.
+pub async fn run_push(
+    client: &mut Client,
+    job: &PushJob,
+    output: OutputFormat,
+    stream: bool,
+) -> anyhow::Result<String> {
+    let stream = stream && output == OutputFormat::Human;
+    let report = push(client, job, stream).await?;
+    render_push(&report, output)
 }
 
 /// Send `job` to the node: `Begin`, the chunks it does not yet hold, then
@@ -484,6 +574,7 @@ mod tests {
             build_commit: "0123456789abcdef0123456789abcdef01234567".into(),
             build_dirty: false,
             out: out.clone(),
+            manifest_only: true,
         })
         .unwrap();
 

@@ -844,12 +844,13 @@ pub async fn firmware_status() -> Result<FirmwareStatusView, ServerFnError> {
         .map_err(|e| ServerFnError::new(format!("{e:#}")))
 }
 
-/// Check a firmware manifest and image against each other and open the node's
+/// Check an update file's image against its manifest and open the node's
 /// staging session, resuming one it already holds.
 ///
 /// The first of three calls a push is made of; see [`crate::firmware`] for why
-/// the browser drives it a step at a time. `manifest` is the encoded file
-/// `wayfinderctl firmware sign` wrote and `image` the raw `.bin` it signed.
+/// the browser drives it a step at a time. `bundle` is the `.wffw` file
+/// `wayfinderctl firmware sign` wrote: the signed manifest and the image it
+/// signs in one, so the two cannot be paired wrongly.
 ///
 /// Sent as JSON, not the default URL-form encoding, which has no workable
 /// spelling for a megabyte of bytes. axum caps a request body at 2 MiB unless
@@ -862,12 +863,9 @@ pub async fn firmware_status() -> Result<FirmwareStatusView, ServerFnError> {
     endpoint = "firmware_stage",
     input = leptos::server_fn::codec::Json
 )]
-pub async fn firmware_stage(
-    manifest: Vec<u8>,
-    image: Vec<u8>,
-) -> Result<StageSummary, ServerFnError> {
+pub async fn firmware_stage(bundle: Vec<u8>) -> Result<StageSummary, ServerFnError> {
     let conn = connection()?;
-    crate::firmware::stage(&conn, manifest, image)
+    crate::firmware::stage(&conn, bundle)
         .await
         .map_err(|e| ServerFnError::new(format!("{e:#}")))
 }
