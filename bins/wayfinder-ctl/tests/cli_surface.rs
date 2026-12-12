@@ -15,6 +15,7 @@ use wayfinderctl::Cli;
 use wayfinderctl::Command;
 use wayfinderctl::auth::AuthCommand;
 use wayfinderctl::csr::CsrCommand;
+use wayfinderctl::firmware::FirmwareCommand;
 use wayfinderctl::link::LinkCommand;
 use wayfinderctl::provider::ProviderCommand;
 use wayfinderctl::provider::RequestsCommand;
@@ -453,4 +454,70 @@ fn unmoved_reads_still_parse() {
         parse(&["resolve", "02:00:00:00:00:09"]),
         Command::Resolve { .. }
     ));
+}
+
+// ── firmware: sign offline, push and read over the node's connection ────────
+
+/// The three firmware verbs (design 31), with `sign` taking the build identity
+/// as `--build-*` flags: a bare `--version` would collide with the top-level
+/// `--version`, which reports this tool's own build, not the image's.
+#[test]
+fn firmware_commands_parse() {
+    match parse(&[
+        "firmware",
+        "sign",
+        "--signing-key",
+        "fw.seed",
+        "--image",
+        "fw.bin",
+        "--board",
+        "0x52840",
+        "--security-version",
+        "3",
+        "--build-version",
+        "v1.2.3",
+        "--build-commit",
+        "abc",
+        "--build-dirty",
+        "--out",
+        "fw.manifest",
+    ]) {
+        Command::Firmware(FirmwareCommand::Sign(args)) => {
+            assert_eq!(args.board, 0x52840);
+            assert_eq!(args.security_version, 3);
+            assert_eq!(args.build_version, "v1.2.3");
+            assert!(args.build_dirty);
+        }
+        other => panic!("parsed as {other:?}"),
+    }
+    assert!(matches!(
+        parse(&[
+            "firmware",
+            "push",
+            "--manifest",
+            "fw.manifest",
+            "--image",
+            "fw.bin"
+        ]),
+        Command::Firmware(FirmwareCommand::Push { .. })
+    ));
+    assert!(matches!(
+        parse(&["firmware", "status"]),
+        Command::Firmware(FirmwareCommand::Status)
+    ));
+    // The image's identity is the signer's to state, never defaulted.
+    assert!(!accepts(&[
+        "firmware",
+        "sign",
+        "--signing-key",
+        "fw.seed",
+        "--image",
+        "fw.bin",
+        "--board",
+        "1",
+        "--security-version",
+        "0",
+        "--out",
+        "fw.manifest",
+    ]));
 }
