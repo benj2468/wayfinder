@@ -1,0 +1,59 @@
+[package]
+name = "wayfinder-nrf52840-boot"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The nRF52840-DK's embassy-boot bootloader: swaps a staged image into place (design 31 §3.1)"
+
+# Its own workspace, and deliberately *not* a member of the DK's
+# (`bins/wayfinder-nrf52840`), although both share a target, linker and
+# profiles. Cargo unifies features across a workspace's build, so as a member a
+# plain `cargo build` there (what `just build-nrf52840` and CI run) would hand
+# this crate the application's `embassy-nrf` features (`time-driver-rtc1`,
+# `gpiote`, ...). `embassy_nrf::init` then starts the RTC1 time driver and
+# GPIOTE and enables their interrupts, and `embassy-boot-nrf`'s `load` does not
+# mask them before the jump: the application would start with RTC1 running
+# before its own time driver is set up. Measured as a member, the image grew
+# from 3,228 B to 4,196 B of `.text` and gained real RTC1/GPIOTE handlers, and
+# `cargo build -p` gave the smaller one, so the same source built two different
+# bootloaders. The bootloader is the one image no update can replace; its
+# contents must not change because the application gained a feature. The cost
+# is a second lockfile and its own `just` recipes and CI line (#257).
+[workspace]
+
+# `opt-level = "z"` and fat LTO in both profiles: the bootloader has 24 KiB
+# (design 31 §3.6), and it is the one piece of the node an update cannot
+# replace, so smaller is the only direction it should move.
+[profile.dev]
+opt-level = "z"
+panic = "abort"
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+opt-level = "z"
+panic = "abort"
+debug = true
+
+[[bin]]
+name = "wayfinder-nrf52840-boot"
+path = "src/main.rs"
+test = false
+doc = false
+bench = false
+
+[dependencies]
+# 0.11 is the embassy-boot-nrf release on the application's embassy line
+# (`embassy-nrf` 0.10, `embassy-sync` 0.8, `embassy-boot` 0.7); design 31 §9
+# asks for the match, so the application's `FirmwareUpdater` and this
+# bootloader agree on the STATE page's format.
+embassy-boot-nrf = "0.11"
+embassy-nrf = { version = "0.10.0", features = ["nrf52840"] }
+embassy-sync = "0.8"
+cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7"
+
+# Reads the board's `memory.x` and checks it in `build.rs`; host code, never
+# in the image.
+[build-dependencies]
+wayfinder-memory-layout = { path = "../../libs/wayfinder-memory-layout" }
