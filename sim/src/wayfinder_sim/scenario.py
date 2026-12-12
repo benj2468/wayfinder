@@ -921,9 +921,9 @@ class Simulation:
         With a `pulse` of `(period_s, on_s)` it radiates for the first `on_s`
         of every `period_s`, counted from `start_s`, as a pulsed `Jammer`
         does. Only its time on is spent: it is what `jam_s` counts and what
-        the budget pays for, so a budget runs out after `on_s / period_s` of
-        the wall time it would last jamming continuously, and the jammer goes
-        off the moment it does, mid-pulse if need be. A reactive jammer's time
+        the budget pays for, so a budget lasts `period_s / on_s` times the
+        wall time it would last jamming continuously, and the jammer goes off
+        the moment it runs out, mid-pulse if need be. A reactive jammer's time
         on follows the frames it hears, so `pulse` with `reactive` raises
         `ValueError`.
 
@@ -936,8 +936,9 @@ class Simulation:
         spaced against each other. The duty cycle is kept within a window, not
         between windows: each window's pulses are phased from its own
         `start_s`, so windows placed back to back can put two bursts together
-        with no off-time between them. One adversary has one jamming radio, so overlapping windows raise
-        `ValueError`, and an unknown link raises `KeyError`. A negative
+        with no off-time between them. One adversary has one jamming radio,
+        so overlapping windows raise `ValueError`, and an unknown link raises
+        `KeyError`. A negative
         `start_s` raises `ValueError`: the run starts at 0, and a window
         opening before it would count jamming time that never happened.
         """

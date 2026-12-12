@@ -157,7 +157,7 @@ def test_a_jammer_says_when_it_will_have_been_on_for_a_given_time():
     assert pulsed.when_on_for(2.0, 2.01) == float("inf")
 
     # A whole number of pulses whose length is not exact in binary still ends
-    # at the last pulse's end: `0.3 / 0.1` is `3.0000000000000004`.
+    # at the last pulse's end: `0.07 / 0.01` is `7.000000000000001`.
     tenth = Jammer("t", _at(0.0), 20.0, pulse=(1.0, 0.1))
     assert tenth.when_on_for(0.0, 0.3) == pytest.approx(2.1)
     hundredth = Jammer("h", _at(0.0), 20.0, pulse=(1.0, 0.01))
