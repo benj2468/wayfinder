@@ -188,9 +188,16 @@ Four request kinds, each one entry in `rpc_table!`:
   touch neither router state nor the CA. On a host there is no answer, so the
   host shell replies "unsupported". On a board, the management arm in
   `wayfinder-embedded-driver` hands them to a board-supplied
-  `&mut dyn FirmwareSlot` (§3.4), the same way it already hands
+  `&'static mut dyn FirmwareService` (`wayfinder-fwupdate`'s `proto`
+  feature, set with `Driver::set_firmware`), the way it already hands
   `NodeRecord` writes to the board's store. This keeps the routing core free
-  of flash.
+  of flash. *As built (#317):* the driver holds a `FirmwareService`, not a
+  `FirmwareSlot`, because `FirmwareSlot` has an associated `Error` type and
+  so is not object-safe, and because the wire half (manifest decoding,
+  outcome bookkeeping, the status reply) is then host-tested once in
+  `ManagedUpdater` instead of in every board. The service also reports
+  `restart_requested()`, which the driver turns into the reset 500 ms after
+  the `Finish` reply (§3.7 step 1).
 - **Chunks are 2 KiB of payload.** `MAX_FRAME_LEN` is 4 KiB, which leaves room
   for the envelope. That matches the batch budget the `GetLogs` OOM fix
   settled on for the dongle's 32 KiB heap. A 340 KB image is about 170 round
@@ -634,8 +641,9 @@ rollback enabled (§9).
   to the board's slot; host answers unsupported.
 - `libs/wayfinder-fwupdate/` (new): `FirmwareSlot`, `Updater`, manifest
   canonical bytes and verification, unit tests.
-- `libs/wayfinder-embedded-driver/src/lib.rs`: the mgmt arm takes a
-  `&mut dyn FirmwareSlot` beside the record store.
+- `libs/wayfinder-embedded-driver/src/lib.rs`: the mgmt arm routes Device
+  kinds to a `&'static mut dyn FirmwareService` (`set_firmware`), and resets
+  `RESTART_DELAY` after an armed `Finish` is answered.
 - `libs/wayfinder-nrf/src/node.rs`: probation, confirm, and watchdog feed;
   `fault.rs`: reset-not-halt on probation; new `fwslot.rs`:
   `EmbassyBootSlot`.

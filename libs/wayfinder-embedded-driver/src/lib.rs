@@ -1045,14 +1045,6 @@ impl<
     /// query; plan the winner; then dispatch any staged frames. A served query
     /// stages nothing, so its dispatch is a no-op.
     async fn run_once_with_mgmt(&mut self, mgmt: &EmbeddedQueryRx<'_>, store: &mut dyn NodeStore) {
-        // First, before anything else this pass could start: an image armed by
-        // an earlier pass's `FinishFirmwareUpdate`, whose reply has had
-        // `RESTART_DELAY` to leave, is booted now.
-        if let (Some(at), Some(firmware)) = (self.restart_at, self.firmware.as_deref_mut())
-            && self.clock.now() >= at
-        {
-            firmware.restart();
-        }
         // Here rather than on a deadline of its own: the interval is hours and
         // this loop wakes every few seconds, so a check costs nothing and
         // keeps the `select`'s `min` about the mesh.
@@ -1063,6 +1055,15 @@ impl<
         // the next reset if nothing writes it. It is the mgmt-arm loop rather
         // than `run_once` that does so because this is where the store is.
         self.persist_renewed_cert(store);
+        // After both writes, so a certificate renewed inside the window is
+        // durable before the reset, and before anything else this pass could
+        // start: an image armed by an earlier pass's `FinishFirmwareUpdate`,
+        // whose reply has had `RESTART_DELAY` to leave, is booted now.
+        if let (Some(at), Some(firmware)) = (self.restart_at, self.firmware.as_deref_mut())
+            && self.clock.now() >= at
+        {
+            firmware.restart();
+        }
 
         let now = self.clock.now();
         // Same five deadlines as `run_once`, and for the same reasons.
@@ -1168,60 +1169,59 @@ impl<
                 // The firmware requests go to the board's handler, never to the
                 // router: they touch neither router state nor a CA (design 31
                 // §3.3), and a board with no handler has no slot to answer from.
-                if let Some(kind) = request.request.as_ref().filter(|kind| {
+                let device = request.request.as_ref().filter(|kind| {
                     wayfinder_protos::rpc::request_facet(kind)
                         == wayfinder_protos::rpc::RequestFacet::Device
-                }) {
-                    let response = match firmware.as_deref_mut() {
+                });
+                let response = if let Some(kind) = device {
+                    match firmware.as_deref_mut() {
                         Some(firmware) => firmware.handle(kind),
                         None => wayfinder_protos::service::firmware_unsupported_response(),
-                    };
-                    mgmt.reply(response).await;
-                    // Scheduled only now the reply is handed back, and only
-                    // once: a second `Finish` must not push the reset later.
-                    if restart_at.is_none()
-                        && firmware.as_deref().is_some_and(|f| f.restart_requested())
-                    {
-                        *restart_at = Some(clock.now() + RESTART_DELAY);
                     }
-                    dispatch(links, router, *mac, now, stage).await;
-                    return;
-                }
-                // No `with_renewal_provider` slot, which is now only about
-                // *reporting*. A board does renew itself — over the mesh, since
-                // design 24 — and the `SetAuth` below does record where: it
-                // reaches `RecordSettings` through `with_settings`, which
-                // persists the provider's pinned key, and `set_auth` arms the
-                // router from it.
-                //
-                // What is missing is the adapter's live slot, which is what
-                // `GetSecurityStatus` reads its `renewal_provider` field from.
-                // So a board reports no provider while renewing perfectly well,
-                // and an operator sees a non-zero `renewal_requests_sent`
-                // beside an empty target. Wire the slot through to fix the
-                // report; nothing about the renewal itself depends on it.
-                let response = handle_router(
-                    &mut RouterAdapter::new(&mut *router, now)
-                        .with_wall_clock(wall)
-                        // The seed this node runs under, so `SetAuth` can
-                        // certify it in place. Also what earns a client the
-                        // self-key access tier, which a board could not offer
-                        // before it had a durable seed to compare against.
-                        .with_identity(identity_seed)
-                        // The board's durable record. Without it a `SetAuth`
-                        // over this port installed a credential that lived
-                        // until the next reset and no further, which is what
-                        // design 22 exists to fix.
-                        .with_settings(store),
-                    request,
-                )
-                // An embedded node runs no certificate authority, so an
-                // authority request gets the same "not a certificate-authority
-                // provider" a router-only host gives, which clients render as
-                // such. Anything else (a repeated `Authenticate`, an empty
-                // request) keeps its own protocol-error answer.
-                .unwrap_or_else(wayfinder_protos::service::handle_without_authority);
+                } else {
+                    // No `with_renewal_provider` slot, which is now only about
+                    // *reporting*. A board does renew itself — over the mesh, since
+                    // design 24 — and the `SetAuth` below does record where: it
+                    // reaches `RecordSettings` through `with_settings`, which
+                    // persists the provider's pinned key, and `set_auth` arms the
+                    // router from it.
+                    //
+                    // What is missing is the adapter's live slot, which is what
+                    // `GetSecurityStatus` reads its `renewal_provider` field from.
+                    // So a board reports no provider while renewing perfectly well,
+                    // and an operator sees a non-zero `renewal_requests_sent`
+                    // beside an empty target. Wire the slot through to fix the
+                    // report; nothing about the renewal itself depends on it.
+                    handle_router(
+                        &mut RouterAdapter::new(&mut *router, now)
+                            .with_wall_clock(wall)
+                            // The seed this node runs under, so `SetAuth` can
+                            // certify it in place. Also what earns a client the
+                            // self-key access tier, which a board could not offer
+                            // before it had a durable seed to compare against.
+                            .with_identity(identity_seed)
+                            // The board's durable record. Without it a `SetAuth`
+                            // over this port installed a credential that lived
+                            // until the next reset and no further, which is what
+                            // design 22 exists to fix.
+                            .with_settings(store),
+                        request,
+                    )
+                    // An embedded node runs no certificate authority, so an
+                    // authority request gets the same "not a certificate-authority
+                    // provider" a router-only host gives, which clients render as
+                    // such. Anything else (a repeated `Authenticate`, an empty
+                    // request) keeps its own protocol-error answer.
+                    .unwrap_or_else(wayfinder_protos::service::handle_without_authority)
+                };
                 mgmt.reply(response).await;
+                // Scheduled only now the reply is handed back, and only once: a
+                // second `Finish` must not push the reset later.
+                if restart_at.is_none()
+                    && firmware.as_deref().is_some_and(|f| f.restart_requested())
+                {
+                    *restart_at = Some(clock.now() + RESTART_DELAY);
+                }
             }
         }
 
@@ -1863,14 +1863,26 @@ mod tests {
         let mut driver = firmware_driver(&time);
         driver.set_firmware(Box::leak(Box::new(FakeFirmware::default())));
 
-        let finish = ReqKind::FinishFirmwareUpdate(FinishFirmwareUpdateRequest {});
+        let finish = || ReqKind::FinishFirmwareUpdate(FinishFirmwareUpdateRequest {});
+        let at = |t: Duration| *time.lock().expect("uncontended") = t;
         assert_eq!(
-            serve_firmware_request(&mut driver, finish).response,
+            serve_firmware_request(&mut driver, finish()).response,
             Some(RespKind::Empty(Empty {})),
             "the reply arrives; the reset has not happened yet"
         );
 
-        *time.lock().expect("uncontended") = Duration::from_secs(1) + RESTART_DELAY;
+        // Inside the window the node serves as usual, and a second `Finish`
+        // there does not push the reset later.
+        at(Duration::from_secs(1) + RESTART_DELAY / 2);
+        assert_eq!(
+            serve_firmware_request(&mut driver, finish()).response,
+            Some(RespKind::Empty(Empty {})),
+        );
+        at(Duration::from_secs(1) + RESTART_DELAY - Duration::from_millis(1));
+        serve_firmware_request(&mut driver, status_request());
+
+        // The deadline the first `Finish` set, not the second's.
+        at(Duration::from_secs(1) + RESTART_DELAY);
         let restarted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             serve_firmware_request(&mut driver, status_request())
         }))

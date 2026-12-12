@@ -1414,6 +1414,7 @@ dependencies = [
  "embedded-storage",
  "heapless",
  "sha2",
+ "tracing",
  "wayfinder-auth",
  "wayfinder-protos",
 ]

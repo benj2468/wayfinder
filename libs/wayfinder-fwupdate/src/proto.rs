@@ -194,12 +194,7 @@ where
     pub fn updater_mut(&mut self) -> &mut Updater<S> {
         &mut self.updater
     }
-}
 
-impl<S: FirmwareSlot> ManagedUpdater<S>
-where
-    S::Error: Debug,
-{
     fn begin(&mut self, req: &wire::BeginFirmwareUpdateRequest) -> Result<ResponseKind, String> {
         let manifest = match req.manifest.as_deref().map(FirmwareManifest::from_proto) {
             Some(Ok(manifest)) => manifest,
@@ -253,6 +248,7 @@ where
     }
 
     fn reject(&mut self, reason: String) -> String {
+        tracing::warn!(reason = %reason, "firmware update refused");
         self.last_attempt = wire::FirmwareAttemptOutcome::Rejected;
         self.last_rejection = Some(reason.clone());
         reason
