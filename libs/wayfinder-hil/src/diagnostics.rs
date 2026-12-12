@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use wayfinder_protos::wayfinder::v1alpha::AlarmKind;
 use wayfinder_protos::wayfinder::v1alpha::LogLevel;
+use wayfinder_protos::wayfinder::v1alpha::LogRecord;
 
 use crate::node::Node;
 
@@ -30,6 +31,30 @@ use crate::node::Node;
 ///
 /// So this is a readability bound on the dump, not a protection.
 pub const DUMP_LOG_RECORDS: u32 = 64;
+
+/// The phrase a board's report of a fault in its previous boot carries.
+///
+/// `wayfinder_nrf::fault` logs a retained HardFault record (with its CFSR,
+/// HFSR, MMFAR and BFAR) or panic message once, at `error!`, on the boot after
+/// it. The message, not the target, is matched: it is the stable half, and the
+/// one an operator greps a dump for. It is matched anywhere in the record
+/// rather than as a prefix, because where the structured fields land relative
+/// to the message is the formatter's choice, not this harness's.
+pub const FAULT_REPORT_PHRASE: &str = "previous boot ended in a";
+
+/// The records in which a board reports that its previous boot ended in a
+/// HardFault or a panic, oldest first.
+///
+/// A reset is detectable from uptime alone; *why* the board reset is only in
+/// these records, and only until the ring wraps past them. So a test that sees
+/// a reset reads the ring straight away and quotes these, rather than leaving
+/// the operator to find one line in a 64-record tail.
+pub fn fault_reports(records: &[LogRecord]) -> Vec<&LogRecord> {
+    records
+        .iter()
+        .filter(|r| r.message.contains(FAULT_REPORT_PHRASE))
+        .collect()
+}
 
 /// How long any one collection step may take before it is recorded as a
 /// non-answer.
@@ -283,5 +308,42 @@ mod tests {
             alarm_kind(AlarmKind::ClockUnsynchronized as i32),
             "ClockUnsynchronized"
         );
+    }
+
+    fn record(seq: u64, target: &str, message: &str) -> LogRecord {
+        LogRecord {
+            seq,
+            uptime_ms: seq * 10,
+            level: LogLevel::Error as i32,
+            target: target.to_string(),
+            message: message.to_string(),
+        }
+    }
+
+    /// A board reports a fault from its previous boot as one `error!` at the
+    /// next boot (`wayfinder_nrf::fault`). The fault test (#106) has to find
+    /// that record, because its CFSR is the whole point of the run, and must
+    /// not mistake any other error for it.
+    #[test]
+    fn fault_reports_finds_the_hardfault_and_panic_records_only() {
+        let records = vec![
+            record(0, "wayfinder_nrf::node", "booting"),
+            record(
+                1,
+                "wayfinder_nrf::fault",
+                "previous boot ended in a hardfault pc=0x00012345 cfsr=0x00000400",
+            ),
+            record(2, "wayfinder::router", "drop: no route"),
+            record(
+                3,
+                "wayfinder_nrf::fault",
+                "previous boot ended in a panic detail=out of memory",
+            ),
+        ];
+
+        let seqs: Vec<u64> = fault_reports(&records).iter().map(|r| r.seq).collect();
+        assert_eq!(seqs, [1, 3]);
+        assert!(fault_reports(&records[..1]).is_empty());
+        assert!(fault_reports(&[]).is_empty());
     }
 }

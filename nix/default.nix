@@ -17,12 +17,19 @@ let
   # `filterCargoSources` keeps only Rust/Cargo files — without this the web
   # package builds against a missing stylesheet.
   webAssetFilter = path: type: builtins.match ".*\\.(css|html|ico|svg|png|woff2)$" path != null;
+  # `wayfinder-hil`'s report tests `include_str!` their JUnit fixtures, so the
+  # HIL archive does not compile without them.
+  fixtureFilter = path: type: builtins.match ".*/libs/wayfinder-hil/fixtures/.*" path != null;
   commonArgs = {
     # We should add more filters here... we only need cargo files, protos, and rust files. No need for nix files.
     src = pkgs.lib.cleanSourceWith {
       inherit src;
       filter =
-        path: type: (filterCargoSources path type) || (protoFilter path type) || (webAssetFilter path type);
+        path: type:
+        (filterCargoSources path type)
+        || (protoFilter path type)
+        || (webAssetFilter path type)
+        || (fixtureFilter path type);
       name = "wayfinder-src"; # Be reproducible, regardless of the directory name
     };
     # This is just the name for the workspace pre-build. It will be overwritten by each package;
@@ -180,6 +187,17 @@ let
   wayfinder-tap-static = mkWayfinderStatic "wayfinder-tap";
   wayfinder-ctl-static = mkWayfinderStatic "wayfinder-ctl";
   wayfinder-tui-static = mkWayfinderStatic "wayfinder-tui";
+
+  # The HIL rig's tests as one prebuilt `cargo nextest archive` (design 43
+  # §4.4). See `libs/wayfinder-hil/nix/archive.nix`.
+  wayfinder-hil-archive = import ../libs/wayfinder-hil/nix/archive.nix {
+    inherit
+      pkgs
+      commonArgs
+      buildVersion
+      buildCommit
+      ;
+  };
 
   # The Wireshark/tshark Lua dissector (`libs/wayfinder-shark`), packaged as a
   # plugin *directory* rather than a bare file, so anything that scans one
@@ -352,6 +370,7 @@ in
     wayfinder-tap-static
     wayfinder-ctl-static
     wayfinder-tui-static
+    wayfinder-hil-archive
     wayfinder-web
     wayfinder-shark
     wayfinder-tshark

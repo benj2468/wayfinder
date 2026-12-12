@@ -21,13 +21,16 @@ each says which.
 > did not predict; the fourth is the proof-starvation scare, which was a
 > mismeasurement rather than a gap.
 
-**Where the red team stands.** It runs 53 attacks and reports **46 held, 4 by
-design, 3 gaps**. The first gap is the wormhole (#121, §4's "Residual:
+**Where the red team stands.** It runs 54 attacks and reports **46 held, 4 by
+design, 4 gaps**. The first gap is the wormhole (#121, §4's "Residual:
 wormhole"): it is measured as a blackhole, and design 36 (#187, proposed)
 addresses it. The second is an outsider naming a fresh originator in every
 lazy-distribution OGM, which buys each member one certificate fetch per
-in-flight slot (#197, §8.13's "Residual"); its fix needs a decision. The third is a captured member that relays
-adverts and drops data (§8.14), which no control-plane check can see. The same
+in-flight slot (#197, §8.13's "Residual"); its fix needs a decision. The third
+is an outsider jamming one member through a revocation's flood, which leaves it
+trusting the revoked node while it stays up (#296, §8.14). The fourth is a
+captured member that relays adverts and drops data (§8.15), which no
+control-plane check can see. The same
 outsider naming one originator whose fingerprint changes every frame (#194) is
 held since the fetch stopped restarting on a fingerprint change. The four "by
 design" verdicts are not gaps in waiting: they are properties this mesh
@@ -1796,7 +1799,46 @@ test_an_outsider_on_the_air_is_heard_and_only_an_open_mesh_believes_it` pins
 the forgery verdict's reason as a pair of runs that differ only in whether
 the mesh is authenticated.
 
-## 8.14 A captured member: selective forwarding a gap, silence held
+## 8.14 A member jammed through the revocation flood keeps trusting the revoked node — **gap** (#296)
+
+A revocation reaches the mesh as a burst. Each member that ingests it
+re-advertises it on its next `REVOKE_FLOOD_BUDGET` (6) OGMs, then keeps the
+record but stops offering it. If a member hears none of that burst, nothing
+re-offers it while the member stays up. Design 03 does not cover this case.
+Its §3.1 persistence keeps only what a node already held, and its peer
+catch-up (§3.7) and CA pull (§3.4) are triggered at boot. Whether a node also
+re-checks without rebooting is its open §10.5.
+
+An outsider with an `Adversary` radio (`Simulation.jam`) needs no key and no
+frame to exploit that. The scene has four members on a 2.4 GHz free-space
+radio with no fading: `hq` and `field` 200 m apart, `victim` 200 m past
+`field`, and a captured `rogue` (`Simulation.compromise`) in earshot of
+`field` and `victim`. The operator revokes `rogue` through `hq` alone, and
+the mesh floods the order on. A 1 mW jammer 5 m from `victim`, on the two
+links it hears the flood on, keys up when the order is issued and stays on
+for 10 s. Measured two minutes after the jam ends: `field` holds the
+revocation, while `victim` does not. `victim` still admits `rogue`, routes to
+it, and accepts 100% of its data. The control run without the jammer has
+`victim` holding the revocation and accepting 0%. Five seconds of jamming is
+also enough.
+
+This is not the availability loss §8.13 accepts. The victim is dark for
+seconds and fully back after that. What the jam buys is a revocation that
+never takes effect on one node until the revoked certificate expires, which
+is an integrity failure. #296 sets out three fixes and recommends one: a
+revocation-set digest carried in OGMs, which closes the hole at the first OGM
+the victim hears after the jam, with a periodic CA re-check (§10.5 answered
+"periodic") as the backstop. It is a revision of design 03 and waits for Ben.
+
+### Reproduced by
+
+`red_team.py::attack_jammed_through_the_revocation_flood` (`GAP`, #296), with
+its `BASELINE` entry. The case raises rather than returning a verdict when its
+control run does not deliver the revocation to `victim`, or when the jammed
+run's flood never gets past `hq`. Either failure would otherwise credit the
+jammer with a flood that never reached the victim.
+
+## 8.15 A captured member: selective forwarding a gap, silence held
 
 Every other attacker in the battery holds no key, or holds a key the mesh
 should refuse. This one holds a genuine one. `Simulation.misbehave` applies an

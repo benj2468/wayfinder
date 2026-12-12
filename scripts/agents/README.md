@@ -31,7 +31,8 @@ adds `needs-ben` alongside `agent::approved`) for any PR that:
 
 - touches keys, credentials or the wire (the `keys-credentials-wire` gate in
   `crew.yaml`), whoever wrote it, which means every security PR; or
-- changes files outside its author's lane.
+- the principal judges outside its author's lane (`lane=out` on its
+  approval). Lanes are prose in `crew.yaml`, not path lists.
 
 Such a PR is still reviewed through the full loop first, so it reaches Ben in
 its best state.
@@ -51,7 +52,8 @@ crew work <role>                     (hourly per role, staggered)
                               → approve, notes>0 ─author fixes─→ needs-review …
                               → approve, peers=… ─peers review─→ needs-review …
                               → changes ─────────author responds→ needs-review …
-       approved + (gate or out-of-lane files) → also needs-ben
+                              → reject (any round) ─→ PR closed, Ben told (reopen to overrule)
+       approved + (gate or lane=out) → also needs-ben
        round 3 still with changes → restart the cycle once, or hand to Ben
 crew sweep     the principal comments on whatever the loop missed (daily)
 crew poke      start a role's unit now for a new comment of Ben's (every 3 min)
@@ -91,8 +93,10 @@ never peer-reviews its own PR. `author.md` says when to ask.
 Every agent runs as the `crew-benj2468` GitHub App. GitHub does not let an
 account approve, or request changes on, its own PR, so the principal posts a
 comment review whose first line is
-`<!-- agent-review verdict=approve|changes sha=… notes=N -->`, and crew reads
-the verdict from that line.
+`<!-- agent-review verdict=approve|changes|reject sha=… notes=N [peers=…] [lane=out] -->`, and crew
+reads the verdict from that line. On `reject` (the PR should not exist), crew
+itself closes the PR and cc's Ben: the agents still cannot close anything, and
+Ben overrules a rejection by reopening it. crew never closes a PR Ben opened.
 
 Merging is gated twice:
 

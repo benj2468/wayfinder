@@ -894,6 +894,7 @@ class Simulation:
         freq_hz: float = 2.4e9,
         band: Band | None = None,
         reactive: Reaction | None = None,
+        pulse: tuple[float, float] | None = None,
     ) -> None:
         """Have `adversary` radiate noise at `power_dbm` (plus its
         `antenna_gain_db`) from `start_s` for `duration_s` (`None`: for the
@@ -917,11 +918,27 @@ class Simulation:
         whole is not fired, as a frame it cannot afford whole is not sent;
         what is left still pays for frames.
 
-        `jam()` keeps its jammer on continuously (an adversary's pulsed
-        jamming is not modelled, though a bare `Jammer` can pulse), so an
-        adversary with a `duty_cycle` below 1 raises `ValueError`. One
-        adversary has one jamming radio, so overlapping windows raise
-        `ValueError`, and an unknown link raises `KeyError`. A negative
+        With a `pulse` of `(period_s, on_s)` it radiates for the first `on_s`
+        of every `period_s`, counted from `start_s`, as a pulsed `Jammer`
+        does. Only its time on is spent: it is what `jam_s` counts and what
+        the budget pays for, so a budget lasts `period_s / on_s` times the
+        wall time it would last jamming continuously, and the jammer goes off
+        the moment it runs out, mid-pulse if need be. A reactive jammer's time
+        on follows the frames it hears, so `pulse` with `reactive` raises
+        `ValueError`.
+
+        An adversary with a `duty_cycle` below 1 may jam only in pulses that
+        keep within it, `on_s / period_s <= duty_cycle`: the same off-time
+        after each burst a `Medium` imposes after a frame (`on_s` on, then at
+        least `on_s * (1 / duty_cycle - 1)` off). Continuous or reactive
+        jamming, or a denser pulse, raises `ValueError`. Frames it sends
+        between pulses keep their own off-time; pulses and frames are not
+        spaced against each other. The duty cycle is kept within a window, not
+        between windows: each window's pulses are phased from its own
+        `start_s`, so windows placed back to back can put two bursts together
+        with no off-time between them. One adversary has one jamming radio,
+        so overlapping windows raise `ValueError`, and an unknown link raises
+        `KeyError`. A negative
         `start_s` raises `ValueError`: the run starts at 0, and a window
         opening before it would count jamming time that never happened.
         """
@@ -929,10 +946,24 @@ class Simulation:
             raise ValueError("start_s must not be negative")
         if duration_s is not None and not 0.0 < duration_s:
             raise ValueError("duration_s must be positive")
-        if adversary.duty_cycle < 1.0:
+        if pulse is not None and reactive is not None:
             raise ValueError(
-                f"adversary {adversary.name!r}: a duty-cycled jammer is not modelled"
+                f"adversary {adversary.name!r}: a reactive jammer cannot pulse"
             )
+        if adversary.duty_cycle < 1.0:
+            if pulse is None:
+                raise ValueError(
+                    f"adversary {adversary.name!r}: with a duty_cycle below 1 it "
+                    "can only jam in pulses"
+                )
+            period_s, on_s = pulse
+            # Relative slack, so a pulse exactly at the duty cycle is admitted
+            # though `duty_cycle * period_s` rounds below it in binary.
+            if on_s > adversary.duty_cycle * period_s * (1.0 + 1e-9):
+                raise ValueError(
+                    f"adversary {adversary.name!r}: pulse {pulse} is on for more "
+                    f"than its duty_cycle {adversary.duty_cycle}"
+                )
         end_s = math.inf if duration_s is None else start_s + duration_s
         windows = self._jams.get(adversary.name, [])
         for other_start, other_end, _ in windows:
@@ -948,6 +979,7 @@ class Simulation:
                 freq_hz=freq_hz,
                 links=None if links is None else tuple(links),
                 active=active,
+                pulse=pulse,
                 band=band,
             )
         else:
@@ -984,8 +1016,8 @@ class Simulation:
         for start_s, end_s, jammer in self._jams.get(adversary.name, []):
             if isinstance(jammer, ReactiveJammer):
                 total += jammer.on_time_s(0.0, math.inf if committed else now_s)
-            else:
-                total += max(0.0, min(now_s, end_s) - start_s)
+            elif now_s > start_s:
+                total += jammer.on_time_s(start_s, min(now_s, end_s))
         return total
 
     def _adversary_spent_s(self, adversary: Adversary) -> float:
@@ -1014,7 +1046,9 @@ class Simulation:
             spent = self._spent_events.get(adversary.name)
             if spent is None:
                 spent = self._spent_events[adversary.name] = self.env.event()
-            yield self.env.timeout(min(left_s, window[1] - now_s) * 1000.0) | spent
+            # `left_s` is time on; a pulsed jammer takes longer to spend it.
+            out_s = window[2].when_on_for(now_s, left_s)
+            yield self.env.timeout((min(out_s, window[1]) - now_s) * 1000.0) | spent
 
     def _cut_jam(self, window: list, end_s: float) -> None:
         """End `window` at `end_s`, switching its jammer off from then."""

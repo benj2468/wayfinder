@@ -52,7 +52,8 @@ Two related, unrelated-looking fixes shipped alongside this:
 - The AT-command line buffer (`LINE_BUF_LEN` in `lib.rs`) had to grow from 256
   to 300 bytes, since a maximal fragment's `+RCV=<addr>,<len>,<240-char
   base64>,<rssi>,<snr>` line can reach ~264 characters — a pre-existing latent
-  limit that a maximal fragment now actually reaches.
+  limit that a maximal fragment now actually reaches. (A `+RCV` data field
+  no longer passes through it at all: see below.)
 - `expect()` (in `lib.rs`) was silently discarding an unsolicited `+RCV` line
   that arrived while it was waiting on a command's response — a pre-existing
   bug, not introduced by fragmentation, but fragmentation multiplies
@@ -61,3 +62,34 @@ Two related, unrelated-looking fixes shipped alongside this:
   `rx_queue`/`next_line` classifier: unsolicited `+RCV` lines seen mid-command
   are parsed and buffered (bounded, oldest-evicted) rather than dropped, so
   `listen_for_packet` still observes them afterward.
+
+## A `+RCV` data field is read by its length
+
+`<Data>` is whatever bytes a peer put on the air: commas, CR/LF and non-UTF-8
+bytes included, since anything in range with a raw LoRa radio can transmit
+them. So a `+RCV=` line stops being a line just past the comma that closes its
+`<Length>`, and exactly that many bytes are taken as data before
+`,<RSSI>,<SNR>`. Splitting the line on commas or newlines instead let a peer
+fail the command `expect` was waiting on, raise a `LinkErrors` alarm through
+`recv`, or put a forged `+OK`/`+ERR` line in the stream. A peer's packet that
+does not fit `ReceivedPacket::data` (over 240 bytes, or not UTF-8) is consumed
+and dropped with a `trace!`; only a header or tail the module itself wrote
+badly is an error, and the rest of that line is discarded.
+
+## Reads are cancel-safe
+
+The embedded driver races `recv` against its OGM timer with `select` and drops
+the loser, so a read can stop at any byte, and the next reader is usually the
+`AT+SEND` the timer fired for. The framing state (the line so far, the
+`+RCV=` data still owed) therefore lives in the client, in `RcvFramer`, never
+on a read future's stack: each byte goes into the framer in the same poll that
+read it, so a dropped read loses nothing and the next one resumes mid-line.
+Keep it that way: an `await` between reading a byte and feeding it, or a
+local that carries framing across an `await`, brings back #292 (a peer's data
+read as the module's reply, and the packet lost). It rests on the stream's
+`read` consuming nothing when dropped before it completes, which embassy's
+`BufferedUart` does. The tests cut a read at every byte of a `+RCV=` line.
+
+Only reads are covered. A `send_data` dropped after writing its command would
+leave the module's `+OK` for the next command to take as its own; nothing
+cancels a send today.

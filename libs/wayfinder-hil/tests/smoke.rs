@@ -1,4 +1,4 @@
-//! The rig itself: does every board the inventory names actually answer?
+//! The rig itself: does every node the inventory names actually answer?
 //!
 //! Run this first when `just hil` reports something strange. It separates "the
 //! rig is misconfigured" from "the firmware is wrong", which are otherwise the
@@ -7,7 +7,14 @@
 use wayfinder_hil::Node;
 use wayfinder_hil::Rig;
 
-/// Every board in the inventory enumerates, opens, and answers `GetNodeInfo`.
+/// Every board in the inventory enumerates, opens, and answers `GetNodeInfo`,
+/// and every `[[host]]` accepts the rig's TLS attach and answers it too.
+///
+/// This is the workflow's rig-health step (design 43 §4.7 step 1), so it covers
+/// every node a test may attach, hosts included: a host left out here would
+/// pass the health step down and then fail as whichever test reached it first,
+/// a rig fault reported as a test failure. The name predates `[[host]]` and is
+/// kept because the workflow selects this test by it.
 ///
 /// Skips cleanly — and says so — on a machine with no inventory, which is the
 /// ordinary state of a developer laptop.
@@ -15,16 +22,17 @@ use wayfinder_hil::Rig;
 #[ignore = "needs hardware: whatever the inventory names"]
 async fn every_inventoried_board_answers() -> anyhow::Result<()> {
     let rig = Rig::load()?;
-    let boards = rig.boards();
-    if boards.is_empty() {
-        eprintln!("SKIP: the HIL inventory names no boards");
+    let roles = rig.node_roles();
+    if roles.is_empty() {
+        eprintln!("SKIP: the HIL inventory names no boards and no hosts");
         return Ok(());
     }
 
-    for board in boards {
-        Node::attach(&board)
+    for role in roles {
+        rig.attach(&role)
             .await
-            .map_err(|e| e.context(format!("board {:?}", board.role())))?
+            .map_err(|e| e.context(format!("node {role:?}")))?
+            .ok_or_else(|| anyhow::anyhow!("node {role:?} is inventoried but not attachable"))?
             .report()
             .await;
     }

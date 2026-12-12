@@ -59,6 +59,7 @@ pub mod node;
 pub mod power;
 pub mod probe;
 pub mod radio;
+pub mod report;
 pub mod rig;
 pub mod usb;
 
@@ -71,6 +72,7 @@ pub use inventory::HostSpec;
 pub use inventory::Inventory;
 pub use inventory::InventoryError;
 pub use inventory::Missing;
+pub use inventory::MissingKind;
 pub use inventory::PowerSpec;
 pub use inventory::RadioKind;
 pub use inventory::RadioSpec;

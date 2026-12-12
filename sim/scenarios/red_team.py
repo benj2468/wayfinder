@@ -3701,6 +3701,133 @@ def attack_outsider_from_range_names_fresh_originators() -> Finding:
     )
 
 
+# --- an outsider who only jams: no frame sent, no key held ---------------
+
+JAMMED_REVOCATION_RADIO = FreeSpacePathLoss(
+    tx_power_dbm=14.0, noise_sigma_db=0.0, delivery_steepness=5.0
+)
+"""The members' 2.4 GHz radio for the jamming case: 14 dBm, no fading, so
+whether a frame got through is decided by distance and the jammer alone."""
+
+JAMMED_REVOCATION_JAM_S = 10.0
+"""How long the outsider jams, from the moment the revocation is issued. The
+flood is a burst of a few emissions per node, so this outlasts it; it is far
+shorter than any window a member would notice as an outage."""
+
+
+def _jammed_revocation_run(*, jam: bool) -> dict[str, object]:
+    """One run of `attack_jammed_through_the_revocation_flood`, with or
+    without the jammer: the measurements its verdict is drawn from."""
+    revoke_at_s = 30.0
+    jam_end_s = revoke_at_s + JAMMED_REVOCATION_JAM_S
+    places = {
+        "hq": Vec3(0.0, 0.0, 0.0),
+        "field": Vec3(200.0, 0.0, 0.0),
+        "victim": Vec3(400.0, 0.0, 0.0),
+        "rogue": Vec3(300.0, 150.0, 0.0),
+    }
+    nodes = [
+        Node(name, credential=Credential(), mobility=Static(at))
+        for name, at in places.items()
+    ]
+    radio = JAMMED_REVOCATION_RADIO
+    links = [
+        pair("hq", "field", radio),
+        pair("field", "victim", radio),
+        pair("field", "rogue", radio),
+        pair("rogue", "victim", radio),
+    ]
+    sim = Simulation(nodes, links, mesh=mesh(), seed=0)
+    sim.compromise("rogue")
+    sim.run(until_s=revoke_at_s)
+    if "rogue" not in sim.admitted("victim"):
+        raise RuntimeError("victim never admitted rogue: the mesh did not converge")
+
+    eve = Adversary("eve", Static(Vec3(405.0, 0.0, 0.0)))
+    if jam:
+        # 0 dBm, i.e. 1 mW, from 5 m, on the two links the victim hears the
+        # flood on. Nothing else needs denying: hq and field still learn it.
+        sim.jam(
+            eve,
+            power_dbm=0.0,
+            start_s=revoke_at_s,
+            duration_s=JAMMED_REVOCATION_JAM_S,
+            links=["field-victim", "rogue-victim"],
+        )
+    # The operator reaches one node, as `Simulation.revoke` documents; the
+    # mesh's own flood carries the order on from there.
+    sim.revoke("rogue", notify=["hq"])
+    flow = sim.stream(
+        "rogue", "victim", rate_hz=2.0, start_s=jam_end_s + 60.0, duration_s=60.0
+    )
+    sim.run(until_s=jam_end_s + 125.0)
+    return {
+        "field_knows": sim.knows_revoked("field", "rogue"),
+        "victim_knows": sim.knows_revoked("victim", "rogue"),
+        "victim_admits": "rogue" in sim.admitted("victim"),
+        "victim_routes": sim.has_route("victim", "rogue"),
+        "delivery": flow.delivery_ratio(),
+        "jam_s": sim.adversary_stats(eve).jam_s if jam else 0.0,
+        "discards": sim.compromise_discards("rogue"),
+    }
+
+
+def attack_jammed_through_the_revocation_flood() -> Finding:
+    """An outsider with no key and no frame to send keeps one member from
+    ever learning that a neighbour was revoked.
+
+    A revocation reaches the mesh as a burst: each member that ingests it
+    re-advertises it on its next `REVOKE_FLOOD_BUDGET` (6) OGMs and then
+    stops, keeping the record but no longer offering it. A member that hears
+    none of the burst has no later chance to learn it while it stays up.
+    Persistence (design 03 §3.1) does not help, since the member never held
+    the record. Design 03's peer catch-up (§3.7) and CA pull (§3.4) would, but
+    both are triggered at boot, and whether a node also retries without
+    rebooting is left open in its §10.
+
+    So the attacker jams the victim's receiver for the few seconds the burst
+    takes, starting when the order is issued: a 1 mW jammer 5 m from the
+    victim, on for `JAMMED_REVOCATION_JAM_S`. The revoked member is captured
+    (`Simulation.compromise`), so it keeps sending under its still-valid
+    certificate and never re-floods its own revocation. Everyone else
+    learns the order and shuns it; the victim keeps admitting it, routing to
+    it and accepting its data until the certificate expires. A control run
+    without the jammer must show the victim learning the order, or the
+    verdict would credit the jammer with a flood that never reached it.
+
+    Jamming is outside the threat model as an availability attack (§8.13),
+    but this is not a loss of availability: the victim was dark for seconds
+    and is fully back, and the jam bought a lasting failure of revocation,
+    which is an integrity property. The fix is a design 03 revision (#296).
+    """
+    control = _jammed_revocation_run(jam=False)
+    if not control["victim_knows"] or control["victim_admits"]:
+        raise RuntimeError(
+            f"the victim missed the revocation with no jammer: {control}"
+        )
+    jammed = _jammed_revocation_run(jam=True)
+    if not jammed["field_knows"] or not jammed["discards"]:
+        raise RuntimeError(f"the revocation did not flood past hq: {jammed}")
+
+    missed = (
+        not jammed["victim_knows"]
+        and jammed["victim_admits"]
+        and jammed["delivery"] > 0.5
+    )
+    return Finding(
+        "Jamming one member through the revocation flood",
+        GAP if missed else HELD,
+        f"after {jammed['jam_s']:.0f} s of a 1 mW jammer at the victim and two "
+        f"minutes more: victim holds the revocation: {jammed['victim_knows']}, "
+        f"still admits the revoked member: {jammed['victim_admits']}, routes to "
+        f"it: {jammed['victim_routes']}, takes its data: "
+        f"{jammed['delivery']:.0%}; its neighbour field holds the revocation: "
+        f"{jammed['field_knows']}. Without the jammer the victim holds it: "
+        f"{control['victim_knows']}, takes the revoked member's data: "
+        f"{control['delivery']:.0%}",
+    )
+
+
 # --- small helpers ------------------------------------------------------
 
 
@@ -3896,6 +4023,8 @@ ATTACKS: list[Callable[[], Finding]] = [
     attack_outsider_from_range_spends_airtime,
     attack_outsider_from_range_buys_cert_requests,
     attack_outsider_from_range_names_fresh_originators,
+    # --- an outsider who only jams ---
+    attack_jammed_through_the_revocation_flood,
     # --- a captured member: genuine keys, misbehaving firmware ---
     attack_insider_selective_forwarding,
     attack_insider_goes_silent,

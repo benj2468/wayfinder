@@ -608,6 +608,88 @@ fn linker_symbols_are_offsets_from_the_parts_flash_origin() {
     }
 }
 
+#[test]
+fn bootloader_script_links_into_its_own_region_and_names_all_three_slots() {
+    let src = bootloader_script(&parse(&memory(DK_AB)), &NRF52840_DK, 16 * 1024).unwrap();
+    for line in [
+        "FLASH : ORIGIN = 0x00000000, LENGTH = 0x6000",
+        "RAM : ORIGIN = 0x20000000, LENGTH = 0x4000",
+        "__bootloader_state_start = 0x00006000;",
+        "__bootloader_state_end = 0x00007000;",
+        "__bootloader_active_start = 0x00007000;",
+        "__bootloader_active_end = 0x00081000;",
+        "__bootloader_dfu_start = 0x00081000;",
+        "__bootloader_dfu_end = 0x000fc000;",
+    ] {
+        assert!(src.contains(line), "{line} missing from:\n{src}");
+    }
+    // Its MEMORY block is the bootloader's whole layout: its own FLASH and RAM
+    // and nothing of the application's. (The parser reads only the block, so
+    // the symbol assignments after it are cut off first.)
+    let block = src.split("__bootloader").next().unwrap();
+    let parsed = MemoryMap::parse(block).expect("the generated MEMORY block parses");
+    assert_eq!(parsed.get(FLASH), Some(region(0, 24 * 1024)));
+    assert_eq!(parsed.get(RAM), Some(region(0x2000_0000, 16 * 1024)));
+    assert_eq!(parsed.regions().count(), 2, "{src}");
+}
+
+#[test]
+fn bootloader_script_offsets_are_from_the_parts_flash_origin() {
+    // `from_linkerfile_blocking` builds `BlockingPartition::new(flash, start,
+    // len)`: offsets, not addresses. The bootloader's own FLASH region is an
+    // address, because the linker places code there.
+    let src = bootloader_script(
+        &parse(&memory(&[
+            "BOOTLOADER : ORIGIN = 0x08000000, LENGTH = 24K",
+            "BOOTLOADER_STATE : ORIGIN = 0x08006000, LENGTH = 4K",
+            "FLASH : ORIGIN = 0x08007000, LENGTH = 100K",
+            "DFU : ORIGIN = 0x08020000, LENGTH = 104K",
+            "RAM : ORIGIN = 0x20000000, LENGTH = 64K",
+        ])),
+        &STM32WL55JC,
+        16 * 1024,
+    )
+    .unwrap();
+    for line in [
+        "FLASH : ORIGIN = 0x08000000, LENGTH = 0x6000",
+        "__bootloader_state_start = 0x00006000;",
+        "__bootloader_state_end = 0x00007000;",
+        "__bootloader_active_start = 0x00007000;",
+        "__bootloader_active_end = 0x00020000;",
+        "__bootloader_dfu_start = 0x00020000;",
+        "__bootloader_dfu_end = 0x0003a000;",
+    ] {
+        assert!(src.contains(line), "{line} missing from:\n{src}");
+    }
+}
+
+#[test]
+fn bootloader_script_refuses_ram_smaller_than_its_share() {
+    let src = with(DK_AB, RAM, Some("RAM : ORIGIN = 0x20000000, LENGTH = 8K"));
+    assert_eq!(
+        bootloader_script(&parse(&src), &NRF52840_DK, 16 * 1024),
+        Err(BootScriptError::RamTooSmall {
+            ram: 8 * 1024,
+            boot_ram: 16 * 1024
+        })
+    );
+}
+
+#[test]
+fn bootloader_script_needs_an_a_b_layout() {
+    assert_eq!(
+        bootloader_script(&parse(DK_MEMORY_X), &NRF52840_DK, 16 * 1024),
+        Err(BootScriptError::Missing(BOOTLOADER))
+    );
+    for name in [BOOTLOADER_STATE, DFU, RAM] {
+        assert_eq!(
+            bootloader_script(&parse(&with(DK_AB, name, None)), &NRF52840_DK, 16 * 1024),
+            Err(BootScriptError::Missing(name)),
+            "{name}"
+        );
+    }
+}
+
 // --- generated source ----------------------------------------------------
 
 #[test]

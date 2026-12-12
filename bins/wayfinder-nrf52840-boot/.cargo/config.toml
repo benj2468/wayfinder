@@ -1,0 +1,14 @@
+[build]
+target = "thumbv7em-none-eabihf"
+
+[target.thumbv7em-none-eabihf]
+# `flip-link`, as on the application: a stack overflow runs off the bottom of
+# the bootloader's RAM and faults, rather than descending silently into its
+# statics. `build.rs` keeps that RAM to the bottom 16 KiB of the part, clear of
+# the application's `.uninit`.
+linker = "flip-link"
+rustflags = ["-C", "link-arg=-Tlink.x"]
+# No `runner`, deliberately: the DK's application still links at 0, so a
+# `cargo run` here would write this over its first pages on whatever DK is
+# attached. The change that moves the DK onto the A/B layout adds the runner
+# with the flashing procedure (see `main.rs`).

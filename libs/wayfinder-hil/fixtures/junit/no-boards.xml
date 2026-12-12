@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="3" skipped="0" failures="0" errors="0" uuid="0db63b36-eea3-4885-adac-0cdc491edd48" timestamp="2026-12-11T09:12:09.858-08:00" time="1.001">
+    <testsuite name="wayfinder-hil" tests="3" skipped="0" errors="0" failures="0">
+        <testcase name="board::tests::only_main_flash_counts_as_booted" classname="wayfinder-hil" timestamp="2026-12-11T09:12:09.863-08:00" time="0.002">
+            <system-out>
+running 1 test
+test board::tests::only_main_flash_counts_as_booted ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 84 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err></system-err>
+        </testcase>
+        <testcase name="every_inventoried_board_answers" classname="wayfinder-hil::smoke" timestamp="2026-12-11T09:12:10.856-08:00" time="0.002">
+            <system-out>
+running 1 test
+test every_inventoried_board_answers ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>SKIP: the HIL inventory names no boards
+</system-err>
+        </testcase>
+        <testcase name="every_board_runs_the_build_in_this_tree" classname="wayfinder-hil::smoke" timestamp="2026-12-11T09:12:10.854-08:00" time="0.002">
+            <system-out>
+running 1 test
+test every_board_runs_the_build_in_this_tree ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>SKIP: the HIL inventory names no boards
+</system-err>
+        </testcase>
+    </testsuite>
+</testsuites>
