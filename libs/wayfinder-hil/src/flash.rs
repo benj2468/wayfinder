@@ -73,6 +73,57 @@ pub fn node_images(kind: BoardKind) -> &'static [NodeImage] {
     }
 }
 
+/// What a board kind's node firmware can show, once written, to prove it
+/// booted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootEvidence {
+    /// The node image serves the management port, so the board is attached
+    /// to and asked for its build: answering is the proof it booted.
+    ManagementPort,
+    /// The node image serves no management port, so the reset and
+    /// [`Board::flash_all`]'s boot check are all the evidence there is. The
+    /// board is not attached to: waiting for an answer it cannot give would
+    /// report firmware that booted fine as firmware that did not.
+    ///
+    /// [`Board::flash_all`]: crate::Board::flash_all
+    ProbeOnly,
+}
+
+/// What `kind`'s node firmware ([`node_images`]) can show to prove it booted.
+///
+/// The STM32WL55 relay (`bins/wayfinder-wl55jc`) serves no management port
+/// yet (#75): it ends in `driver.run()`, not `run_with_mgmt`. Every other
+/// node image answers `GetNodeInfo`.
+pub fn boot_evidence(kind: BoardKind) -> BootEvidence {
+    match kind {
+        BoardKind::Nrf52840Dk | BoardKind::Nrf52840Dongle => BootEvidence::ManagementPort,
+        BoardKind::Stm32wl55Nucleo => BootEvidence::ManagementPort,
+    }
+}
+
+/// What `hil-flash` does once a step's images were written and the board
+/// reset cleanly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AfterWrite {
+    /// Attach to the board and ask for its build: a [`Outcome::Flashed`] if
+    /// it answers, a [`Outcome::NoAnswer`] if not.
+    Attach {
+        /// The board's role.
+        role: String,
+        /// The images written.
+        images: Vec<PathBuf>,
+    },
+    /// Nothing more can be learned; this is the board's outcome.
+    Done(Outcome),
+}
+
+/// What to do with a board whose `images` were written and whose reset and
+/// boot check passed, given what its firmware can show ([`boot_evidence`]).
+pub fn after_write(role: String, images: Vec<PathBuf>, evidence: BootEvidence) -> AfterWrite {
+    let _ = evidence;
+    AfterWrite::Attach { role, images }
+}
+
 /// What the flash step does with one board.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
@@ -86,6 +137,8 @@ pub enum Step {
         /// directory built as a farm of links names the store path of what was
         /// flashed (design 43 §4.7 step 6).
         images: Vec<PathBuf>,
+        /// How the board shows it booted them ([`boot_evidence`]).
+        evidence: BootEvidence,
     },
     /// Leave the board as it is, for `reason`. The summary prints the reason,
     /// and the build-identity test still judges the board's firmware: a skip
@@ -147,7 +200,12 @@ pub fn plan(inventory: &Inventory, dir: Option<&OsStr>) -> anyhow::Result<Vec<St
                 })
                 .collect::<anyhow::Result<Vec<_>>>()
                 .map_err(|e| anyhow::anyhow!("board {role:?} ({}): {e:#}", kind.name()))?;
-            Ok(Step::Flash { role, kind, images })
+            Ok(Step::Flash {
+                role,
+                kind,
+                images,
+                evidence: boot_evidence(kind),
+            })
         })
         .collect()
 }
@@ -165,6 +223,16 @@ pub enum Outcome {
         /// The version the board reported after booting them, or a note that
         /// it reported none.
         build: String,
+    },
+    /// Flashed, reset, and past the boot check, on a board whose firmware
+    /// serves no management port ([`BootEvidence::ProbeOnly`]). The write is
+    /// all that is known: the board cannot report a build, so the summary
+    /// says so rather than claiming one.
+    FlashedNoPort {
+        /// The board's role.
+        role: String,
+        /// The images written.
+        images: Vec<PathBuf>,
     },
     /// Not flashed, for `reason` ([`Step::Skip`]).
     Skipped {
@@ -257,6 +325,13 @@ impl Summary {
                     build,
                 } => {
                     md.push_str(&format!("- `{role}`: flashed, reports {build}\n"));
+                    push_images(&mut md, images);
+                }
+                Outcome::FlashedNoPort { role, images } => {
+                    md.push_str(&format!(
+                        "- `{role}`: flashed and booted from main flash; its firmware \
+                         serves no management port, so it cannot report a build\n"
+                    ));
                     push_images(&mut md, images);
                 }
                 Outcome::Skipped { role, reason } => {
@@ -424,11 +499,13 @@ usb   = "S3"
                     role: "alpha".into(),
                     kind: BoardKind::Nrf52840Dk,
                     images: vec![canonical(dir.path(), &dk[0]), canonical(dir.path(), &dk[1])],
+                    evidence: BootEvidence::ManagementPort,
                 },
                 Step::Flash {
                     role: "lora".into(),
                     kind: BoardKind::Stm32wl55Nucleo,
                     images: vec![canonical(dir.path(), &wl[0])],
+                    evidence: BootEvidence::ProbeOnly,
                 },
             ]
         );
@@ -652,5 +729,75 @@ usb   = "S3"
         assert!(firmware.contains("firmware"), "{firmware}");
         assert_ne!(clean, firmware);
         assert_ne!(firmware, rig);
+    }
+
+    /// A kind whose node image serves no management port proves it booted
+    /// by the probe alone. Pinned against the image's source, so a WL55 that
+    /// gains a port (#75) fails here and is moved to attaching.
+    #[test]
+    fn a_node_image_without_a_management_port_is_checked_by_probe_only() {
+        assert_eq!(
+            boot_evidence(BoardKind::Nrf52840Dk),
+            BootEvidence::ManagementPort
+        );
+        assert_eq!(
+            boot_evidence(BoardKind::Nrf52840Dongle),
+            BootEvidence::ManagementPort
+        );
+        assert_eq!(
+            boot_evidence(BoardKind::Stm32wl55Nucleo),
+            BootEvidence::ProbeOnly
+        );
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let main = std::fs::read_to_string(root.join("bins/wayfinder-wl55jc/src/main.rs")).unwrap();
+        assert!(
+            !main.contains("run_with_mgmt"),
+            "wayfinder-wl55jc now serves a management port; attach to it"
+        );
+    }
+
+    /// A WL55 whose image was written and which reset cleanly is a clean
+    /// run: it is not attached to, and it is not a firmware failure.
+    #[test]
+    fn a_written_wl55_is_clean_and_says_it_cannot_report_a_build() {
+        let dir = full_dir();
+        let steps = plan(&inventory(WL55), Some(dir.path().as_os_str())).unwrap();
+        let [
+            Step::Flash {
+                role,
+                images,
+                evidence,
+                ..
+            },
+        ] = steps.as_slice()
+        else {
+            panic!("{steps:?}");
+        };
+        let AfterWrite::Done(outcome) = after_write(role.clone(), images.clone(), *evidence) else {
+            panic!("a WL55 must not be attached to");
+        };
+        let summary = Summary {
+            outcomes: vec![outcome],
+        };
+        assert_eq!(summary.verdict(), Verdict::Clean);
+        assert_eq!(summary.verdict().exit_code(), 0);
+        let md = summary.to_markdown();
+        assert!(md.contains("cannot report a build"), "{md}");
+        assert!(md.contains("wayfinder-wl55jc"), "{md}");
+    }
+
+    /// A board whose firmware serves the management port is still attached
+    /// to, so one that never answers is still caught.
+    #[test]
+    fn a_board_with_a_management_port_is_attached_to() {
+        let images = vec![PathBuf::from("/s/app")];
+        assert_eq!(
+            after_write("alpha".into(), images.clone(), BootEvidence::ManagementPort),
+            AfterWrite::Attach {
+                role: "alpha".into(),
+                images,
+            }
+        );
     }
 }
