@@ -60,6 +60,7 @@ pub mod power;
 pub mod probe;
 pub mod provenance;
 pub mod radio;
+pub mod recovery;
 pub mod report;
 pub mod rig;
 pub mod usb;
