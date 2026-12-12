@@ -161,12 +161,48 @@ mod tests {
         );
     }
 
+    const OUTCOMES: [CycleOutcome; 3] = [
+        CycleOutcome::Answered,
+        CycleOutcome::StillSilent,
+        CycleOutcome::RigFault,
+    ];
+
     #[test]
     fn the_recovered_line_names_the_board_and_its_port() {
-        let line = recovered_line("alpha", &power());
-        assert!(line.starts_with(RECOVERED_PREFIX), "{line}");
-        assert!(!line.contains('\n'), "{line}");
-        assert!(line.contains("\"alpha\""), "{line}");
-        assert!(line.contains("hub 1-1.2 port 3"), "{line}");
+        for outcome in OUTCOMES {
+            let line = recovered_line("alpha", &power(), outcome);
+            assert!(line.starts_with(RECOVERED_PREFIX), "{line}");
+            assert!(!line.contains('\n'), "{line}");
+            assert!(line.contains("\"alpha\""), "{line}");
+            assert!(line.contains("hub 1-1.2 port 3"), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_cycle_that_brought_the_board_back_says_so() {
+        let line = recovered_line("alpha", &power(), CycleOutcome::Answered);
+        assert!(line.contains("was power-cycled"), "{line}");
+        assert!(line.contains("answered again"), "{line}");
+    }
+
+    /// The board's power *was* cut, and a reader must still learn that: a
+    /// test that failed after it ran against a freshly booted board.
+    #[test]
+    fn a_cycle_that_did_not_bring_the_board_back_still_says_it_was_cut() {
+        let line = recovered_line("alpha", &power(), CycleOutcome::StillSilent);
+        assert!(line.contains("was power-cycled"), "{line}");
+        assert!(line.contains("did not answer after it"), "{line}");
+        assert!(!line.contains("answered again"), "{line}");
+    }
+
+    /// The principal's round-1 finding on #328: the line used to be printed
+    /// before `uhubctl` ran, so a rig fault still read as a power-cycle in
+    /// the summary.
+    #[test]
+    fn a_failed_cycle_never_claims_a_power_cycle() {
+        let line = recovered_line("alpha", &power(), CycleOutcome::RigFault);
+        assert!(!line.contains("was power-cycled"), "{line}");
+        assert!(line.contains("rig fault"), "{line}");
+        assert!(line.contains("never cut"), "{line}");
     }
 }
