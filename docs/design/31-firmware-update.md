@@ -330,6 +330,14 @@ first two:
   the watchdog later means a probe reflash of the bootloader, which no update
   can do for it.
 
+**The DK on the layout.** The DK's `memory.x` is the table above (less the
+revocation store, not yet accepted), and the bootloader's `build.rs` reads that
+file rather than a copy, so the two images cannot disagree on it. A DK is
+flashed with `just flash-nrf52840`, which writes the bootloader and then the
+application; after that the application reflashes alone. `just hil-fresh`
+erases the chip, so it writes both. An erased STATE page reads as "boot
+ACTIVE", so a freshly flashed DK needs no state written.
+
 **nRF52840 dongle.** The Nordic MBR (`0x0..0x1000`) and Open Bootloader (top
 128 KiB) both stay; §8 explains why. The Open Bootloader jumps to `0x1000`,
 so that is where `embassy-boot` goes:
@@ -445,6 +453,18 @@ rollback enabled (§9).
   logic to prove. HIL should still pull power during one swap (§7).
 - **Power loss between arm and reset.** The next boot, whenever it comes,
   tries the new image. Same outcome as the planned reset.
+- **Any reset during probation reverts.** The bootloader knows only that the
+  trial never confirmed, not why. A power cut, a brownout or an operator's
+  reboot inside `PROBATION_SECS` reverts a healthy image exactly as a hang
+  does. That fails safe (the node returns to the image it already trusted,
+  and the operator pushes again), but on a node with marginal power an update
+  can revert without having failed. So `Reverted{attempted}` also carries
+  the **reset reason** the reverted image reads at boot (nRF `RESETREAS`,
+  ESP32 `reset_reason()`): power-on or brownout says "retry", watchdog or
+  lockup says "the image is bad". An automatic retry is not offered:
+  neither embassy-boot nor ESP-IDF rollback counts attempts, and a retry
+  policy would have to live in the bootloader, the one image no update can
+  fix.
 - **`Finish` reply lost.** The client reconnects and calls
   `GetFirmwareStatus`. It then sees either the new `BuildInfo` on
   probation or the old one with `Activated` pending. It never needs to guess.

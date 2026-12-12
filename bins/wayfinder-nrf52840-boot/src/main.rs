@@ -5,8 +5,8 @@
 //! (`FirmwareUpdater::mark_updated`), it swaps ACTIVE and DFU page by page,
 //! power-fail-safely, before jumping; if the previous boot was a trial that
 //! never confirmed itself (`mark_booted`), it swaps them back. Otherwise it
-//! jumps straight to ACTIVE. The layout is design 31 §3.6's, from
-//! `dk-layout.x` through `build.rs`.
+//! jumps straight to ACTIVE. The layout is design 31 §3.6's, read from the DK
+//! application's `memory.x` by `build.rs`.
 //!
 //! This is the one piece of the node an update cannot replace, so it is kept to
 //! what the swap needs. Two things it deliberately does not do yet:
@@ -19,12 +19,15 @@
 //! - **No logging.** It would need a probe to read and a transport to link,
 //!   for code that runs for milliseconds per boot.
 //!
-//! **Not flashed on any board yet.** The DK's application still links at 0,
-//! where this would go; it moves to ACTIVE (`0x7000`) in a later change
-//! (`dk-layout.x` says how). From then on: `probe-rs download` this ELF once,
-//! then flash the application as usual. A download of the application erases
-//! only the pages its image covers, so the bootloader and the durable store
-//! both stay.
+//! **Flashing.** `just flash-nrf52840` writes this ELF and then the
+//! application. Each download erases only the pages its image covers, so after
+//! the first time the application can be reflashed alone (`cargo run --release`
+//! in its crate), and neither download touches the durable store. A chip erase
+//! (`just hil-fresh`) removes this too, so that recipe writes both again.
+//!
+//! **Bench only until probation lands** (design 31 §3.6): without the watchdog
+//! a hung trial image is never reverted, and adding the watchdog later is a
+//! probe reflash of this image.
 
 #![no_std]
 #![no_main]

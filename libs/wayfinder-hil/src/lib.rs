@@ -13,9 +13,9 @@
 //! just hil-list   # what probe-rs sees, and how the inventory resolves
 //! just hil        # every hardware test
 //!
-//! # flashing is `cargo run` in the board's own directory, which also
-//! # attaches RTT so the boot output is visible:
-//! cd bins/wayfinder-nrf52840 && cargo run --release
+//! # flashing a DK writes its bootloader and then the firmware, whose
+//! # `cargo run` attaches RTT so the boot output is visible:
+//! just flash-nrf52840
 //! ```
 //!
 //! Nothing here runs under an ordinary `cargo nextest run --workspace`: every

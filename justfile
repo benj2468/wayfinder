@@ -112,8 +112,9 @@ test-workspace:
 # running it on a machine with nothing plugged in is a no-op rather than a
 # failure. Copy `example.hil.toml` to get started.
 #
-# To flash a board, run `cargo run --release` in its own directory
-# (`bins/wayfinder-nrf52840`): the configured runner flashes it and attaches RTT.
+# To flash a DK, run `just flash-nrf52840`: it writes the bootloader, then runs
+# the application's `cargo run --release`, whose runner flashes it and attaches
+# RTT. Other boards: `cargo run --release` in the board's own directory.
 
 [doc("Run the hardware tests against the boards in hil.toml.")]
 hil *ARGS:
@@ -147,12 +148,18 @@ hil-list:
 # - `probe-rs download` rather than `cargo run`, which is otherwise the better
 #   way to flash this board: its runner is `probe-rs run`, which attaches RTT
 #   and does not return, so it cannot be chained ahead of a test.
+# - Both images go back. The erase takes the bootloader at 0 with everything
+#   else, and the application now links at 0x7000 (design 31 §3.6), so
+#   downloading it alone leaves a chip with nothing to boot.
 # - Single-board bench, so no `--probe` selector — the same assumption
 #   `hil-list` makes.
 [doc("Erase the DK, reflash it, and run the tests that need a blank board.")]
 hil-fresh:
+    cd bins/wayfinder-nrf52840-boot && cargo build --release --locked
     cd bins/wayfinder-nrf52840 && cargo build --release
     probe-rs erase --chip nRF52840_xxAA
+    probe-rs download --chip nRF52840_xxAA \
+        bins/wayfinder-nrf52840-boot/target/{{ bare_metal_target }}/release/wayfinder-nrf52840-boot
     probe-rs download --chip nRF52840_xxAA \
         bins/wayfinder-nrf52840/target/{{ bare_metal_target }}/release/wayfinder-nrf52840
     cargo nextest run -p wayfinder-hil --run-ignored all -E 'binary(fresh_board)'
@@ -579,9 +586,21 @@ build-nrf52840-release:
 clippy-nrf52840:
     cd bins/wayfinder-nrf52840 && cargo clippy --locked -- -D warnings
 
+# The bootloader first: the application links at 0x7000 and runs only behind
+# it. Its runner is `probe-rs download`, which returns; the application's is
+# `probe-rs run`, which resets the part (starting the bootloader, which jumps
+# to the application) and attaches RTT. Once a DK has the bootloader, a bare
+# `cargo run --release` in `bins/wayfinder-nrf52840` reflashes the
+# application alone; this recipe is for a blank DK or one still on the
+# pre-A/B layout.
+[doc("Flash the nRF52840-DK: its bootloader, then the firmware (attaches RTT).")]
+flash-nrf52840:
+    cd bins/wayfinder-nrf52840-boot && cargo run --release --locked
+    cd bins/wayfinder-nrf52840 && cargo run --release --locked
+
 # Its own workspace so the application's `embassy-nrf` features never unify into
-# it (design 31 §10). Its `build.rs` runs the A/B layout check on `dk-layout.x`,
-# so building it is that layout's gate too.
+# it (design 31 §10). Its `build.rs` reads the DK's `memory.x` for its linker
+# script, so the two images cannot disagree on the layout.
 [doc("Build the nRF52840-DK's embassy-boot bootloader.")]
 build-nrf52840-boot:
     cd bins/wayfinder-nrf52840-boot && cargo build --locked

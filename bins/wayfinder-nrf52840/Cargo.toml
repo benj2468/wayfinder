@@ -28,7 +28,12 @@ default-members = [".", "../../libs/wayfinder-nrf"]
 # ~1 MiB and no longer fits `FLASH` once the top two pages are reserved for the
 # durable identity store. Optimizing for size in dev too keeps debuginfo but
 # shrinks the image well under the limit, so `cargo build` links.
+#
+# Fat LTO too, since the image moved into design 31's 488 KiB ACTIVE slot:
+# without it the debug image overflows ACTIVE by ~70 KB (`codegen-units = 1`
+# and thin LTO both still overflow). With it, ~432 KB.
 [profile.dev]
+lto = "fat"
 opt-level = "z"
 panic = "abort"
 

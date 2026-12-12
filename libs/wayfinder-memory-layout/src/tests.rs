@@ -169,10 +169,10 @@ fn every_board_passes_and_its_store_offset_is_the_one_it_used_to_hard_code() {
 
 #[test]
 fn rejects_a_dk_image_grown_over_its_store() {
-    let src = replace_region(
-        DK_MEMORY_X,
+    let src = with(
+        DK_SINGLE,
         FLASH,
-        "FLASH : ORIGIN = 0x00000000, LENGTH = 1020K",
+        Some("FLASH : ORIGIN = 0x00000000, LENGTH = 1020K"),
     );
     assert_eq!(
         check(&parse(&src), &NRF52840_DK),
@@ -365,6 +365,15 @@ const DK_AB: &[&str] = &[
     "RAM : ORIGIN = 0x20000000, LENGTH = 256K",
 ];
 
+/// The DK's layout before design 31 moved it onto A/B: one image at 0, the
+/// durable store in the top two pages. The fixture for a part with no
+/// bootloader, where the image itself must sit at the reset vector.
+const DK_SINGLE: &[&str] = &[
+    "FLASH : ORIGIN = 0x00000000, LENGTH = 1016K",
+    "DURABLE_STORE : ORIGIN = 0x000FE000, LENGTH = 8K",
+    "RAM : ORIGIN = 0x20000000, LENGTH = 256K",
+];
+
 /// The dongle's layout under design 31 §3.6: `embassy-boot` where the Open
 /// Bootloader jumps (`0x1000`), above the MBR.
 const DONGLE_AB: &[&str] = &[
@@ -395,6 +404,14 @@ fn with(entries: &[&str], name: &str, entry: Option<&str>) -> String {
         })
         .collect();
     memory(&entries)
+}
+
+#[test]
+fn the_dk_ships_design_31s_layout() {
+    // The DK's `memory.x` is read by both its images (the application's
+    // `build.rs` and the bootloader's), so this pins the layout both link
+    // against, not only the one the application does.
+    assert_eq!(parse(DK_MEMORY_X), parse(&memory(DK_AB)));
 }
 
 #[test]
@@ -546,10 +563,10 @@ fn the_first_image_the_part_runs_starts_where_it_boots() {
     );
     // …and without one, the image is. The dongle's layout on a DK leaves the
     // reset vector in erased flash.
-    let src = replace_region(
-        DK_MEMORY_X,
+    let src = with(
+        DK_SINGLE,
         FLASH,
-        "FLASH : ORIGIN = 0x00001000, LENGTH = 1012K",
+        Some("FLASH : ORIGIN = 0x00001000, LENGTH = 1012K"),
     );
     assert_eq!(
         check(&parse(&src), &NRF52840_DK),
@@ -576,7 +593,7 @@ fn linker_symbols_name_state_and_dfu_for_embassy_boot() {
         assert!(src.contains(line), "{line} missing from:\n{src}");
     }
     assert_eq!(
-        linker_symbols(&parse(DK_MEMORY_X), &NRF52840_DK),
+        linker_symbols(&parse(&memory(DK_SINGLE)), &NRF52840_DK),
         "",
         "a board with no bootloader defines none"
     );
@@ -678,7 +695,7 @@ fn bootloader_script_refuses_ram_smaller_than_its_share() {
 #[test]
 fn bootloader_script_needs_an_a_b_layout() {
     assert_eq!(
-        bootloader_script(&parse(DK_MEMORY_X), &NRF52840_DK, 16 * 1024),
+        bootloader_script(&parse(&memory(DK_SINGLE)), &NRF52840_DK, 16 * 1024),
         Err(BootScriptError::Missing(BOOTLOADER))
     );
     for name in [BOOTLOADER_STATE, DFU, RAM] {

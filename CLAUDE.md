@@ -587,8 +587,10 @@ the root workspace" above)
 - **bins/wayfinder-nrf52840** — the DK (PCA10056).
 - **bins/wayfinder-nrf52840-boot** — the DK's `embassy-boot` bootloader
   (design 31 §3.1), in its own `[workspace]` so the application's
-  `embassy-nrf` features never unify into it. Not flashed on any board until
-  the DK's `memory.x` moves onto the A/B layout. Its `embassy_nrf::init` must
+  `embassy-nrf` features never unify into it. It boots the DK's A/B layout,
+  read from the DK's `memory.x`: the application links at `0x7000` and runs
+  only behind it, so flash a DK with `just flash-nrf52840` (both images), and
+  `just hil-fresh` writes both after its erase. Its `embassy_nrf::init` must
   agree with the application's on `embassy-nrf`'s UICR-affecting features and
   LFCLK source, or the handoff breaks silently.
 - **bins/wayfinder-nrf52840-dongle** — the dongle (PCA10059): no probe, no
