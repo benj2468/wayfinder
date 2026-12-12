@@ -156,15 +156,15 @@ pub const FIRMWARE_UPLOAD_PATH: &str = "/api/firmware_stage";
 /// The largest request body [`FIRMWARE_UPLOAD_PATH`] accepts, in bytes.
 ///
 /// An image travels as a JSON array of numbers, which is up to four characters
-/// a byte (`255,`), so 16 MiB admits images up to 4 MiB: past any flash slot a
-/// board here has, with room to spare.
+/// a byte (`255,`), so 16 MiB admits images up to 4 MiB. The largest slot of
+/// any board here is the ESP32's app partition, about 3.9 MiB.
 pub const FIRMWARE_UPLOAD_LIMIT: usize = 16 * 1024 * 1024;
 
 /// Lift axum's 2 MiB request-body default for the firmware upload, for a
 /// request that has a node to talk to, and for nothing else.
 ///
 /// `server_fn` reads a body through the limit axum attaches to every route, so
-/// a megabyte image — four megabytes of JSON — is refused as "length limit
+/// a megabyte image — up to four megabytes of JSON — is refused as "length limit
 /// exceeded" unless the route says otherwise. A router-wide
 /// `DefaultBodyLimit` would also let the unauthenticated login and
 /// registration endpoints buffer sixteen megabytes from anyone who can reach

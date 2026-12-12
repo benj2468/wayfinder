@@ -882,7 +882,7 @@ async fn a_host_node_is_unsupported_and_stays_connected() {
 }
 
 /// **A megabyte image gets through the real router.** axum caps a request body
-/// at 2 MiB unless told otherwise, and this one is four megabytes of JSON: the
+/// at 2 MiB unless told otherwise, and this one is up to four megabytes of JSON: the
 /// route has to lift the limit, or `server_fn` refuses it as "length limit
 /// exceeded" before the function runs. The host answers "unsupported", which
 /// is a refusal *from the node* — proof the body was decoded, the local check

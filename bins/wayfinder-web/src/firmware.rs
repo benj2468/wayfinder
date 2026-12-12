@@ -56,9 +56,9 @@ use wayfinder_protos::wayfinder::v1alpha::GetFirmwareStatusResponse;
 
 /// How many chunks one [`step`] sends.
 ///
-/// Eight 2 KiB chunks is 16 KiB: over a serial link that is a few seconds at
-/// worst, which is how long the dashboard's poll may be made to wait, and over
-/// TLS it is imperceptible.
+/// A step is `STEP_CHUNKS` × `CHUNK_LEN` bytes, 16 KiB at eight 2 KiB chunks:
+/// over a serial link that is a few seconds at worst, which is how long the
+/// dashboard's poll may be made to wait, and over TLS it is imperceptible.
 pub const STEP_CHUNKS: usize = 8;
 
 /// What [`stage`] learned: the image about to be sent, as its manifest signs

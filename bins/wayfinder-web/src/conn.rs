@@ -131,7 +131,7 @@ struct State {
 
 /// A firmware push the browser has begun and is driving a step at a time.
 ///
-/// Held on the connection rather than in the browser: the image is megabytes
+/// Held on the connection rather than in the browser: the image is up to megabytes
 /// and the browser only ever asks for "the next step", so the bytes stay where
 /// the chunks are cut from. See [`crate::firmware`] for why a push is driven in
 /// bounded steps at all.

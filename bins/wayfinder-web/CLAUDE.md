@@ -312,7 +312,7 @@ The Firmware tab installs a signed image the way `wayfinderctl firmware push`
 does, from two files: the manifest `firmware sign` wrote and the raw image it
 signed. The reusable parts — decoding, the image check, the single-chunk
 primitive — live in `wayfinder_client::firmware`, shared with the CLI; this
-crate owns only the pacing. Four things govern it:
+crate owns only the pacing. Six things govern it:
 
 - **A push is driven by the browser, a step at a time.** `NodeConnection::run`
   holds the connection's lock for its whole closure and the once-a-second poll
@@ -322,28 +322,53 @@ crate owns only the pacing. Four things govern it:
   three separate calls, and the poll gets the lock between them. The push in
   progress is held on the `NodeConnection`, so it is scoped to the credential
   that uploaded it.
+- **One firmware operation at a time per connection, and a push has an id.**
+  Handing the lock back between steps would let a `stage` for another image
+  send `Begin` between a step taking its push and sending its chunk, writing
+  the old image's bytes into the new session — a wrong prefix the node's
+  resume would then build on. So each operation holds the connection's
+  `firmware_op` mutex for its whole run (the poll never takes it), and
+  `stage` returns a push id that `step` and `finish` must give back; a stale
+  id is refused ("another install replaced this one") and never puts a push
+  back that is no longer current.
 - **The wrong image never leaves the server.** `stage` runs the length and
   SHA-512 check before any request: staged wrong bytes plus resume semantics
-  would wedge the node on a session it cannot finish.
+  would wedge the node on a session it cannot finish. It also clears any
+  pending push *first*, so a restage that is then refused leaves nothing
+  pending.
 - **Failing is resuming.** A step that errors clears the pending push; the
   retry stages the same files again and `Begin` answers with what the node
   holds. Nothing about progress is remembered here.
-- **A refusal is an answer, not a lost node.** Inside `run`, a `ServerError` is
-  returned as `Ok` and unwrapped outside it, because an `Err` drops the client
-  and logs "cannot reach the node's management API" for a node that is fine.
-  This matters most for `status`: a host answers every firmware request with
-  `FIRMWARE_UNSUPPORTED`, which the tab renders as an empty state saying updates
-  come through the package or Nix, not as a failure.
+- **A refusal is an answer, not a lost node.** `NodeConnection::run` keeps the
+  client, records no health failure and logs nothing when the error downcasts
+  to `ServerError` (a refusal) or `OutOfStep` (a chunk reply that disagrees
+  with the arithmetic) — it still returns the error. Dropping the client for
+  those would log "cannot reach the node's management API" for a node that is
+  fine. This matters most for `status`: a host answers every firmware request
+  with `FIRMWARE_UNSUPPORTED`, which the tab renders as an empty state saying
+  updates come through the package or Nix, not as a failure. A failure to
+  *connect* is wrapped in `NotConnected` so a caller can tell "nothing was
+  sent" from a request that went out.
+- **A lost reply to `Finish` is not a failure.** The node resets about half a
+  second after it arms, so the reply can lose that race. `finish` returns
+  `FinishOutcome::MaybeArmed` when the connection died after `Finish` went out,
+  and the tab then shows a restarting state with *no Try again*: it asks
+  `firmware_status` every two seconds for up to ninety and reports success only
+  if the node comes back running the pushed version. A `Finish` that never
+  connected is an ordinary retryable error ("nothing was armed").
 
 The upload is JSON (`input = Json`), because the default URL-form encoding has
-no workable spelling for a megabyte of bytes. **That makes a megabyte image four
-megabytes of body, past axum's 2 MiB default** — `server_fn` reads the body
+no workable spelling for a megabyte of bytes. **That makes a megabyte image up to
+four megabytes of body, past axum's 2 MiB default** — `server_fn` reads the body
 through that limit and refuses it as "length limit exceeded" before the function
 runs. `server.rs` lifts the limit for `/api/firmware_stage` alone, by wrapping
-the rest of the stack in `DefaultBodyLimit` for that path; a router-wide limit
-would let the unauthenticated login endpoint buffer the same. Both halves are
-pinned by `tests/firmware.rs`, which pushes a megabyte through the real router
-and checks `/api/login` still refuses three. Who may
+the rest of the stack in `DefaultBodyLimit` for that path, **and only for a
+request that resolves a node connection** (static mode, or login mode with a live
+session cookie): a router-wide limit, or one lifted before authentication, would
+let anyone who can reach the port make the server buffer sixteen megabytes.
+Pinned by `tests/firmware.rs` (a megabyte through the real router; `/api/login`
+and a session-less upload keep the default; a body past
+`FIRMWARE_UPLOAD_LIMIT` is refused) and `tests/session.rs`. Who may
 install is the node's call — the dashboard shows the form to administrators and
 shows the node's refusal to anyone else who gets past it.
 
@@ -359,11 +384,10 @@ like on a phone" is one place to read. There are two because the page's
 furniture and its contents give out at different widths:
 
 - **`<= 760px`, the chrome.** Where the tab bar stops fitting — eight router
-  tabs need about 720px of row (seven needed about 630; Firmware adds a ~52px
-  label, 32px of padding and a 4px gap, estimated from those figures rather than
-  measured in a browser, so the breakpoint keeps ~40px of slack and not the 2px
-  the old 720px would have left) — and where the header stops fitting once it
-  carries the scope switch and a signed-in name.
+  tabs need about 720px of row, estimated from the earlier seven-tab figure
+  rather than measured in a browser, so the breakpoint keeps ~40px of slack —
+  and where the header stops fitting once it carries the scope switch and a
+  signed-in name.
 - **`<= 600px`, the tables.** Where a four-column row of MACs and intervals
   genuinely stops fitting: about 520px of content plus the panel's and the
   page's padding. Between the two, `.wf-table-scroll` keeps its sideways

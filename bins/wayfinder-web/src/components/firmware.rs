@@ -24,6 +24,11 @@
 //! A failure is retryable as it stands: the same two files are still chosen,
 //! and staging them again resumes from whatever the node holds.
 //!
+//! The one failure that is not retried blindly is a lost reply to `Finish`: the
+//! node resets about half a second after it arms the image, so the connection
+//! dying then may be success. That state offers no Try again; the page asks the
+//! node, every couple of seconds for about ninety, which build it now runs.
+//!
 //! # The form survives the poll
 //!
 //! Every signal the install form holds is created in [`Firmware`] or
@@ -75,6 +80,12 @@ pub fn Firmware() -> impl IntoView {
     // the files somebody had chosen. `None` until the first answer, which
     // leaves the form drawn — the node refuses an unsupported push in words,
     // and a form that flashed away on load would be worse.
+    //
+    // Left as an `Effect` rather than a derived `Memo`: server rendering draws
+    // the form (there is no answer yet), and a memo read during hydration that
+    // already held `Some(false)` would disagree with that markup. An `Effect`
+    // first runs after hydration, when the two agree. Not testable without a
+    // browser, so the safe arrangement stays.
     let supported = RwSignal::new(None::<bool>);
     Effect::new(move |_| {
         if let Some(Ok(view)) = status.get() {
