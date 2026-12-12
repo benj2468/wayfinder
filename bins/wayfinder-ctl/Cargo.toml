@@ -32,9 +32,8 @@ serde_json = "1"
 rpassword.workspace = true
 # `firmware sign`/`push` (design 31): the signed manifest and its wire
 # conversion, the image digest it carries, and the protobuf encoding the
-# manifest file is written in. A path dependency rather than a workspace one
-# because nothing else on the host links the crate yet.
-wayfinder-fwupdate = { path = "../../libs/wayfinder-fwupdate", features = ["proto"] }
+# manifest file is written in.
+wayfinder-fwupdate = { workspace = true, features = ["proto"] }
 sha2 = "0.10"
 prost = { version = "0.13", features = ["std"] }
 
