@@ -622,11 +622,147 @@ rollback enabled (§9).
   `embassy-boot-nrf` 0.11 / `embassy-boot` 0.7, measured at 3,512 B; §3.6's
   24 KiB allowance is kept, for the reason given under "The DK's bootloader
   as built".
-- **The ESP32 rollback bootloader.** Rollback requires the second-stage
-  bootloader to be built with app rollback enabled. Check whether the
-  bootloader `espflash` bundles has it. If not, build and pin one, and pass it
-  with `espflash --bootloader`. Confirm `esp-bootloader-esp-idf` 0.5's OTA API
-  can set and read the pending-verify state; it may need a version bump.
+- **The ESP32 rollback bootloader.** Answered (2026-12-12). Ben picks the
+  option below.
+  - **The bootloader `espflash` bundles has no rollback.** espflash builds its
+    bootloaders from the `sdkconfig` fragments in
+    `espflash/resources/bootloaders/manifest.yaml`. The ESP32 entry sets nothing
+    beyond ESP-IDF's defaults, and `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`
+    defaults to `n`. esp-hal#6936 (closed 2026-11-26) reports the same thing
+    and says what follows from it: with the default setup, `New`,
+    `PendingVerify` and `Aborted` have no effect, and "an update that never
+    confirms is never rolled back". With that bootloader, §3.7 steps 2 to 6
+    would do nothing. The board would boot a bad image again on every reset.
+  - **The bundled bootloader also changes with the host's espflash.** The
+    devShell's espflash 4.5.0 writes a bootloader that reports ESP-IDF
+    `v5.5.1-838-gd66ebb86d2e`. espflash's `main` builds from ESP-IDF
+    `release/v6.1` (`9a97f6c5`). So today, a board's bootloader depends on
+    which espflash last flashed it. A pinned bootloader also ends that.
+  - **`esp-bootloader-esp-idf` 0.5 needs no bump.** `ota::Ota` reads and
+    writes an `otadata` entry's `ota_state` (`current_ota_state`,
+    `set_current_ota_state`) and selects a slot by name
+    (`set_current_app_partition`, public, `ota.rs:236`), and `PartitionTable::
+    booted_partition` reads the booted slot from the MMU. That is all
+    `EspOtaSlot` needs. It does **not** use `OtaUpdater::activate_next_partition`
+    or `next_partition`, because on a blank `otadata` their "next slot" is the
+    running image (below).
+    - **Staging slot:** `EspOtaSlot` picks it itself, as the OTA slot that is
+      not the booted one. With two slots that is `ota_1` when `ota_0` is
+      booted and `ota_0` when `ota_1` is. It never asks which slot `otadata`
+      *selects*, so the answer holds in every state `running_state` reports as
+      `Confirmed`: blank, confirmed, and after a revert.
+    - `arm`: select the staging slot with `set_current_app_partition`, then
+      set its state to `New`. The rollback bootloader turns `New` into
+      `PendingVerify` on the trial boot. On a blank `otadata`, `arm` first
+      selects the booted slot and only then the staging slot, so that no
+      sequence number 0 is ever written (below).
+    - `confirm`: set the selected slot's state to `Valid`.
+    - `running_state` returns one of the two `RunningState` values
+      (`libs/wayfinder-fwupdate/src/slot.rs`), and nothing else:
+      - the booted slot is the selected one and its state is `New` or
+        `PendingVerify`: `Probation`;
+      - otherwise: `Confirmed`. That includes a blank `otadata` and the state
+        after a revert, which the two requirements below explain.
+
+    Since #323, `Updater::begin` asks `running_state` before anything else. It
+    refuses `Probation` with `Rejection::OnProbation`, because the staging slot
+    then holds the previous image, the only one a rollback can boot. It fails
+    `Begin` as a slot error if `running_state` errors. The ESP32 has the same
+    hazard: during `PendingVerify`, the staging slot (the one not booted) is
+    the rollback image. So `running_state`'s answer gates every update, not
+    only `GetFirmwareStatus`, and `EspOtaSlot` must meet two requirements:
+
+    1. **`running_state` never returns `Err` in a normal state.** A blank
+       `otadata` (both sequence numbers `0xFFFFFFFF`) is the state every board
+       is in after the one-time `espflash` reflash to the OTA table. The API
+       does not read it as `Undefined`: `current_ota_state` and
+       `set_current_ota_state` both return `Err(Error::InvalidState)` because
+       no entry is selected (`ota.rs:327`, `:344` in 0.5.0). `running_state`
+       must map `InvalidState` to `Confirmed`, and `confirm` must treat it as
+       nothing to do. Under §3.1's layout there is no `factory` partition, so
+       the bootloader boots `ota_0` and that image is running, with nothing
+       on trial. If `running_state` errored instead, a freshly flashed board
+       could never take its first update.
+
+       Accepting `Begin` here is only safe because `EspOtaSlot` chooses the
+       staging slot itself. The library's own choice is wrong in exactly this
+       state. `next_ota_part` (`ota_updater.rs:89-113`) sees the selected
+       partition as `Factory`, proposes `Ota0`, finds `Ota0` booted, and
+       skips by computing `(Factory.ota_app_number() + 2) % 2`.
+       `ota_app_number` is `0x00 - 0x10` (`partitions.rs:431-433`): it wraps
+       to `0xF0` in `--release`, which sets no `overflow-checks`, so the
+       result is `Ota0` again, the running image. A dev build panics on the
+       subtraction instead. `activate_next_partition` would therefore stage
+       the first update on every freshly flashed board over the image that is
+       running it.
+
+       Selecting `ota_1` straight from blank has a second trap.
+       `set_current_app_partition` computes the new sequence number as
+       `(1 + 1 + 2) % 2 = 0` (`ota.rs:266-269`), and `current_app_partition`
+       then reads it back as `(0 - 1) % 2` (`ota.rs:206`), which is right only
+       because `u32` wraps, and panics in a dev build. So from blank, `arm`
+       selects `ota_0` first (sequence 1, the running image, its state left
+       `Undefined`, which the bootloader treats as valid) and then `ota_1`
+       (sequence 2).
+    2. **After a revert, `running_state` returns `Confirmed`, never
+       `Probation`.** After a revert the selected entry is the `Aborted` slot
+       and the booted slot is the other one. Both setters act on the
+       *selected* entry (the one with the higher sequence number), not on the
+       booted one, so `confirm` must write only when the two match, and it
+       therefore never clears this state. Reported as `Probation`, it would make
+       `Begin` refuse every later update, permanently. `Confirmed` is also
+       safe to stage over: the staging slot is the one that is not booted,
+       which after a revert is the `Aborted` slot, not the running image. The
+       revert reaches status the way it does on the nRF
+       (`libs/wayfinder-nrf/src/fwslot.rs`): the board reads `otadata` at boot
+       and passes `FirmwareAttemptOutcome::Reverted` as `last_attempt` to
+       `FirmwareService::new`, not through `RunningState`.
+
+    **Host tests that pin both**, against a fake `otadata`, land with
+    `EspOtaSlot`:
+    - blank `otadata`, booted `ota_0`: `running_state() == Confirmed`,
+      `Begin` is accepted, the slot it stages into is `ota_1` and not the
+      booted one, and after `arm` the fake's `otadata` holds sequence numbers
+      1 and 2, never 0. The fake has to model the booted slot separately from
+      `otadata` for this to mean anything;
+    - the booted slot selected, state `New` or `PendingVerify`: `Probation`,
+      and `Begin` is refused with `OnProbation`;
+    - after a revert (selected slot `Aborted`, booted slot the other one):
+      `Confirmed`, `Begin` is accepted, and the slot it stages into is the
+      `Aborted` one;
+    - after `confirm` on a `PendingVerify` image: `Confirmed`, `Begin` is
+      accepted, and the slot it stages into is not the booted one.
+  - **Options:**
+    - **A. Check in one pinned bootloader binary (recommended).** Build it once
+      with espflash's own recipe (`cargo build-bootloaders`, an alias for
+      `cargo run -p xtask -- build-bootloaders` that exists only inside an
+      espflash checkout; ESP-IDF at a named commit, the ESP32 fragment plus
+      `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`). Commit the `.bin` beside
+      `partitions.csv` (about 26 KB), with a note giving the IDF commit, the
+      fragment and the SHA-256. Then pass `--bootloader` in
+      `.cargo/config.toml`'s runner, which `just flash-esp32` also uses. This costs one
+      ESP-IDF install on one machine once, and the repo never builds it again.
+      It is the same trade `partitions.csv` already makes, with flash layout
+      fixed at flash time by a file in the tree. The cost is a binary in git
+      whose provenance is a written note, not a build.
+    - **B. Build it in Nix.** A derivation from ESP-IDF at a pinned commit
+      gives a reproducible bootloader, but it brings ESP-IDF's Python and
+      CMake toolchain into `flake.nix` for 26 KB of output. Worth it only if
+      the bootloader is expected to change often. It should not: it is the
+      one image no update can replace (§4).
+    - **C. Have the new image revert itself.** On a second unconfirmed boot,
+      the image would mark its own slot `Invalid`. Not recommended: this puts the
+      revert in the image under test, which is what §3.7 step 5 rules out. An
+      image that faults before it reaches the check loops on itself forever.
+  - **HIL confirmation, whichever is chosen.** Flash the pinned bootloader and
+    the OTA table. First, on that board fresh from `espflash`, a
+    `firmware push` must complete and the board must come back running
+    `ota_1` (the blank-`otadata` case of requirement 1). Then arm an image that never confirms, then reset twice. The
+    board must come back on the old slot with `otadata` reading `Aborted`, and
+    `firmware status` must report the last attempt as reverted. A
+    `firmware push` made after that must then be accepted (requirement 2).
+    Doing the same with the stock bootloader should show the bad image booting
+    both times. That run is the proof that the flag reached the binary.
 - **Who moves the dongle's IRQ forwarding address:** the bootloader before it
   jumps, or the application first thing. The bootloader is cleaner (the app
   stays layout-agnostic). The application is easier to iterate on, because
