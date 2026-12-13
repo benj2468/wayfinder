@@ -25,6 +25,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from wayfinder_sim.medium import LoRaPhy
 
 _SCENARIO = Path(__file__).resolve().parents[1] / "scenarios" / "red_team.py"
 
@@ -208,12 +209,32 @@ def test_the_page_says_plainly_when_nothing_got_through(tmp_path):
     assert "None of them got through" in out.read_text(encoding="utf-8")
 
 
-def test_a_reactive_jammer_denies_the_revocation_flood_for_a_tenth_of_the_window():
+@pytest.mark.parametrize("bw_hz", [125e3, 250e3, 500e3])
+def test_the_lora_revocation_scene_carries_the_order_with_no_jammer(monkeypatch, bw_hz):
+    """#340: the LoRa scene's control must hold at every SF7 bandwidth, not
+    only at the fastest. On the wired default schedule (200, 2000) ms, SF7 at
+    125 kHz keeps the hq-field link over 100% busy before any revocation, and
+    all six emissions of the flood die to half-duplex at `field`. That is a
+    saturated scene, not a flood fault, and a red-team case measured on it
+    credits the attacker with losses the scene made itself."""
+    monkeypatch.setattr(red_team, "JAMMED_REVOCATION_LORA_PHY", LoRaPhy(bw_hz=bw_hz))
+    control = red_team._jammed_revocation_run(jam=False, lora=True)
+    assert control["field_knows"], control
+    assert control["victim_knows"], control
+    assert not control["victim_admits"], control
+
+
+def test_a_reactive_jammer_denies_the_revocation_flood_for_a_small_share_of_the_window():
     """The reactive case's claim is about price: on a LoRa link, whose frames
     outlast a jammer's reaction, keying up only on frames denies the flood
     the continuous jammer denies, while radiating for a fraction of the
     window. Pinned here, with the reason (the victim's receptions were lost to
-    the jammer), so the verdict cannot pass on a flood that never ran."""
+    the jammer), so the verdict cannot pass on a flood that never ran.
+
+    Measured at the PHY's default bandwidth, the slowest SF7 LoRa, so the
+    price is not flattered by a fast link, and on a schedule that leaves that
+    link room (#340)."""
+    assert red_team.JAMMED_REVOCATION_LORA_PHY == LoRaPhy()
     control = red_team._jammed_revocation_run(jam=False, lora=True)
     assert control["victim_knows"], control
 
@@ -221,4 +242,5 @@ def test_a_reactive_jammer_denies_the_revocation_flood_for_a_tenth_of_the_window
     assert jammed["field_knows"], jammed
     assert not jammed["victim_knows"], jammed
     assert jammed["victim_jammed"] > 0, jammed
-    assert 0.0 < jammed["jam_s"] < 0.15 * red_team.JAMMED_REVOCATION_JAM_S, jammed
+    window_s = red_team.JAMMED_REVOCATION_LORA_JAM_S
+    assert 0.0 < jammed["jam_s"] < 0.05 * window_s, jammed
