@@ -294,6 +294,49 @@ identity = "/nonexistent/hil-rig/identity.seed"
         );
     }
 
+    fn with_wl55() -> Rig {
+        Rig::with_inventory(
+            Inventory::parse(
+                r#"
+[[board]]
+role = "dongle"
+kind = "nrf52840-dongle"
+usb  = "CD1F4A0099EE"
+
+[[board]]
+role  = "wl55"
+kind  = "stm32wl55-nucleo"
+probe = "003900314142500E20353451"
+usb   = "003900314142500E20353451"
+"#,
+                Path::new("hil.toml"),
+            )
+            .unwrap(),
+        )
+    }
+
+    /// A board whose firmware serves no management API is not a node rig
+    /// health can attach: naming it there fails every job that inventories
+    /// a WL55 relay, a rig fault reported against a board that is fine.
+    #[test]
+    fn node_roles_leave_out_a_board_with_no_management_port() {
+        assert_eq!(with_wl55().node_roles(), ["dongle"]);
+    }
+
+    /// ...but it is still checked for presence, so a WL55 that fell off the
+    /// hub is a rig fault at the health step, not a failure of the first
+    /// test that reaches for it.
+    #[test]
+    fn unmanaged_boards_name_only_the_boards_with_no_management_port() {
+        let roles: Vec<String> = with_wl55()
+            .unmanaged_boards()
+            .iter()
+            .map(|b| b.role().to_string())
+            .collect();
+        assert_eq!(roles, ["wl55"]);
+        assert!(with_host().unmanaged_boards().is_empty());
+    }
+
     /// A rig with only a host still has a node to check: an inventory naming
     /// no boards must not make the health step skip a host it names.
     #[test]

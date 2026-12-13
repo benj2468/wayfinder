@@ -1196,6 +1196,15 @@ usb   = "003900314142500E20353451"
         assert_eq!(board.kind.chip(), "STM32WL55JCIx");
     }
 
+    /// The WL55 relay links no management port (design 25 §9, #75), so the
+    /// harness must not try to attach one; every nRF kind serves it.
+    #[test]
+    fn only_the_wl55_relay_has_no_management_port() {
+        assert!(BoardKind::Nrf52840Dk.has_management_port());
+        assert!(BoardKind::Nrf52840Dongle.has_management_port());
+        assert!(!BoardKind::Stm32wl55Nucleo.has_management_port());
+    }
+
     /// **This board's probe and management port are the same USB device**, so
     /// its `probe` and `usb` serials are equal — the STLINK-V3E presents the
     /// debug interface and the VCP from one device.
