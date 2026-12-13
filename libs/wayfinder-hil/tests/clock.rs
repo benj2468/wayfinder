@@ -411,12 +411,12 @@ async fn assert_restored(
     // a reset. `auth_enabled` is the fact wanted.
     anyhow::ensure!(
         node.security_status().await?.auth_enabled,
-        "the credential is persisted, so a reset must bring it back; the board came \
+        "the credential is persisted, so a restart must bring it back; the board came \
          back unauthenticated",
     );
     anyhow::ensure!(
         info.clock_posture() == ClockPosture::AtLeast,
-        "the checkpoint is persisted alongside the credential, so a reset must bring \
+        "the checkpoint is persisted alongside the credential, so a restart must bring \
          the anchor back too; got {:?}",
         info.clock_posture(),
     );
