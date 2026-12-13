@@ -373,6 +373,35 @@ mod tests {
 
     use super::*;
 
+    // The board crates' sources these tests check the plan against, embedded
+    // at compile time rather than read at run time: the rig runs this binary
+    // from the HIL archive onto a skeleton workspace with no `bins/` in it
+    // (`nix/archive.nix`), where a runtime read finds nothing.
+
+    /// Each board crate's manifest, by the directory `node_images` names.
+    const BOARD_MANIFESTS: &[(&str, &str)] = &[
+        (
+            "bins/wayfinder-nrf52840-boot",
+            include_str!("../../../bins/wayfinder-nrf52840-boot/Cargo.toml"),
+        ),
+        (
+            "bins/wayfinder-nrf52840",
+            include_str!("../../../bins/wayfinder-nrf52840/Cargo.toml"),
+        ),
+        (
+            "bins/wayfinder-nrf52840-dongle",
+            include_str!("../../../bins/wayfinder-nrf52840-dongle/Cargo.toml"),
+        ),
+        (
+            "bins/wayfinder-wl55jc",
+            include_str!("../../../bins/wayfinder-wl55jc/Cargo.toml"),
+        ),
+    ];
+
+    /// The WL55 relay's entry point, which says whether it serves a
+    /// management port.
+    const WL55_MAIN: &str = include_str!("../../../bins/wayfinder-wl55jc/src/main.rs");
+
     const DK: &str = r#"
 [[board]]
 role  = "alpha"
@@ -464,15 +493,19 @@ usb   = "S3"
             }]
         );
 
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         for kind in [
             BoardKind::Nrf52840Dk,
             BoardKind::Nrf52840Dongle,
             BoardKind::Stm32wl55Nucleo,
         ] {
             for image in node_images(kind) {
-                let manifest =
-                    std::fs::read_to_string(root.join(image.crate_dir).join("Cargo.toml")).unwrap();
+                let manifest = BOARD_MANIFESTS
+                    .iter()
+                    .find(|(dir, _)| *dir == image.crate_dir)
+                    .map(|(_, manifest)| *manifest)
+                    .unwrap_or_else(|| {
+                        panic!("add {}'s Cargo.toml to BOARD_MANIFESTS", image.crate_dir)
+                    });
                 assert!(
                     manifest.contains(&format!("name = \"{}\"", image.binary)),
                     "{} has no binary {}",
@@ -751,10 +784,8 @@ usb   = "S3"
             BootEvidence::ProbeOnly
         );
 
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let main = std::fs::read_to_string(root.join("bins/wayfinder-wl55jc/src/main.rs")).unwrap();
         assert!(
-            !main.contains("run_with_mgmt"),
+            !WL55_MAIN.contains("run_with_mgmt"),
             "wayfinder-wl55jc now serves a management port; attach to it"
         );
     }
