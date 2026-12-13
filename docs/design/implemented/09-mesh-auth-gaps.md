@@ -1842,8 +1842,9 @@ hears. With the scene moved to SF7/500 kHz LoRa at 915 MHz and the same 1 mW
 jammer listening through the same 10 s window, keying 10 ms bursts on each
 frame on the victim's two links: it radiates for 0.98 s (10% of the window),
 costs the victim 53 receptions, and the victim again misses the revocation
-and still takes 62% of the revoked member's data (the rest is LoRa
-contention; the control run on the same links has the victim holding the
+and still takes 62% of the revoked member's data (the stream starts a
+minute after the jammer is off, so the rest is lost on the LoRa links, not to
+the jammer; the control run on the same links has the victim holding the
 order). Any fix whose price argument is "the attacker must jam through a
 window" should be priced per frame in that window instead: design 48 (#319)
 prices defeating its re-offers as up to `3 x i_max` of jamming each time.
