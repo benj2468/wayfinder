@@ -205,8 +205,10 @@ async fn a_reset_restores_the_credential_and_the_clock() -> anyhow::Result<()> {
 /// table, and it is never reset instead (design 43 §4.5). It needs no probe.
 ///
 /// Not covered: the A/B store surviving a cut *during* a write. The hub's
-/// switching latency is not controllable to within a flash write, so that
-/// half needs its own design for timing the cut.
+/// switching latency is not controllable to within a flash write, so a cut
+/// "around" one would mostly land between writes and pass vacuously. #336
+/// recommends leaving that half to `wayfinder-storage`'s `FlashStore` host
+/// tests, which can tear a write at any byte, rather than building it here.
 #[tokio::test]
 #[ignore = "needs hardware: a board playing the role \"alpha\" with a `power` table"]
 async fn a_power_cut_restores_the_credential_and_the_clock() -> anyhow::Result<()> {

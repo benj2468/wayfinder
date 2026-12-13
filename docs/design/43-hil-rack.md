@@ -454,7 +454,9 @@ Ordered by what they would catch. The first two need nothing but this design.
    cut before anything else (`PowerCycleOutcome::require_restart`), because a
    board that never lost power still holds its credential in RAM and would
    pass. The mid-write half is not written: `uhubctl` cannot time a cut to
-   within a flash write.
+   within a flash write, and #336 recommends leaving it to
+   `wayfinder-storage`'s `FlashStore` host tests, which can tear a write at
+   any byte, unless a rig run shows a failure they cannot reproduce.
 2. **Two-board mesh** — design 21 §5 test 4: DK and dongle over 802.15.4, a
    route appears in each's `GetRoutingTable`.
 3. **BLE interop** — NanoPi `StdBleLink` and DK `NrfBleLink` exchange OGMs.
