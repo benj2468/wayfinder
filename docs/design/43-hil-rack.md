@@ -19,6 +19,11 @@ were the only boundary around code that runs next to the boards and on the home
 network (§6.1). §4.7 and §6.1 describe the SSH path; the runner and `hil.yml`
 are gone.
 
+**Amended 2026-12-13: §5 test 5 cannot read a fault record after a power
+cut.** The record lives in RAM that a cut erases, so the test as first written
+would fail on every board or pass without reading anything. §5 test 5 now says
+what the rig can show about recovery, and phase 3 no longer waits on it.
+
 ## 1. Scope
 
 **In play:**
@@ -461,9 +466,61 @@ Ordered by what they would catch. The first two need nothing but this design.
    route appears in each's `GetRoutingTable`.
 3. **BLE interop** — NanoPi `StdBleLink` and DK `NrfBleLink` exchange OGMs.
 4. **Linux-to-LoRa** — NanoPi's RYLR998 and the WL55 relay.
-5. **Recovery** — wedge a board (the HardFault reproduction design 21 already
-   has), assert the harness power-cycles it and reads the fault record from
-   `GetLogs` on the next boot — design 21 §12's deferred "reset and re-read".
+5. **Recovery** — first written as: wedge a board (the HardFault reproduction
+   design 21 already has), assert the harness power-cycles it and reads the
+   fault record from `GetLogs` on the next boot (design 21 §12's deferred
+   "reset and re-read"). **That cannot pass, and is not written** (amended
+   2026-12-13):
+   - **A power cut erases the record.** `wayfinder_nrf::fault` keeps it in
+     `.uninit`, which survives `SYSRESETREQ` and holds garbage after a
+     power-on. The log ring that would carry the next boot's report is RAM
+     too. So a test that cuts power and then looks for a CFSR fails on every
+     board. Weakened to "a record if there is one", it passes without having
+     read anything.
+   - **A board that faults does not need the cut.** Both fault handlers
+     reboot through `SYSRESETREQ` and report at the next boot. The management
+     attach soak (`repeated_management_attach_does_not_fault_the_board`,
+     #106) already reads that report when uptime goes backwards. The handlers
+     halt only after three faults in a row before `mark_boot_healthy`, which
+     is a bring-up fault that recurs on every boot.
+   - **The boards that need the cut leave nothing to read.** A board needs
+     recovery's power cut (§4.7 step 5) when it halted after that third fault,
+     or hung without faulting, for example in a deadlock or a stuck USB stack.
+     The first kind's evidence is erased by the cut. The second kind never
+     had any.
+   - **Nothing can wedge a board on demand.** There is no fault-injection
+     request, and the #106 fault has no recorded reproduction since the
+     SoftDevice came out. A test that waits for a real wedge passes vacuously
+     on every run that does not get one.
+
+   The options:
+   1. **No rig test.** Recovery's decisions are host tests
+      (`libs/wayfinder-hil/src/recovery.rs`: first try, no `power` table, at
+      most once, the `RECOVERED:` line per outcome). The rig shows recovery
+      working when a real wedge happens, and its report says so beside the
+      flake or failure. Costs nothing. The gap it leaves is that a halted
+      board's CFSR is lost to the cut.
+   2. **Reset over the probe before cutting power**, on a board that has one:
+      RAM survives, so the next boot reports the fault, and the power cut is
+      kept for a board the reset does not bring back. This is a harness change
+      inside this lane. It does not break §4.5's rule against swapping a reset
+      for a cut, because it does not swap: the reset is tried first and the
+      cut still follows when the reset fails. It buys nothing on today's rack:
+      its one nRF52840 is a dongle, which has no probe, and the WL55 has a
+      probe but no management port to read the report from.
+   3. **Keep the fault record in flash**, so it survives a cut. That is a
+      firmware change and the firmware engineer's to design. It writes flash
+      from a fault handler and wears a page with every fault. Nothing yet has
+      shown a halted board whose CFSR was needed and lost.
+   4. **A fault-injection request** that wedges a board on demand, so the test
+      has a state to reach. It is a wire change, which is Ben's, and it gives
+      anyone with management access a way to halt a node.
+
+   **Recommendation: option 1 now, and option 2 once a probed nRF52840 with a
+   management port is on the rack.** Option 2 then needs its own failing host
+   test first: a probed board that does not answer is reset before it is cut,
+   and a board without a probe goes straight to the cut. Options 3 and 4 wait
+   for a halted board whose cause the rig could not find.
 6. **Static binary on its target** — `wayfinder-tap-static --version` and a
    `GetNodeInfo` on the NanoPi, so PR #240's artifact is exercised by a test
    rather than by hand. Written as `every_host_runs_the_build_in_this_tree`:
@@ -582,7 +639,8 @@ Each is one MR, and each leaves the rig more useful than before it.
 2. **Firmware from the cache.** The `.#firmware-<board>` derivations and
    `WAYFINDER_HIL_FIRMWARE`; step 2 copies images too, and step 3 joins the
    job.
-3. **Switched power.** §4.5 and §5 tests 1 and 5; step 5 joins the job.
+3. **Switched power.** §4.5 and §5 test 1; step 5 joins the job. (§5 test 5
+   is not a rig test; see its amendment.)
 4. **The NanoPi.** §4.6 and §5 tests 3, 4 and 6.
 5. **RF and timing.** Its own design, once the bench has numbers.
 
