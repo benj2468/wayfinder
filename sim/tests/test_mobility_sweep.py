@@ -313,17 +313,17 @@ def test_the_showcase_quotes_what_movement_costs_at_the_fastest_speed():
 
 STILL_LOOP_SEEDS = range(6)
 """Seeds the still-field loop ceiling is checked over: the first six, which
-run in about 12 s for both populations together."""
+take 12-35 s for both populations together, depending on the machine."""
 
 STILL_LOOP_CEILING = {"default": 0.0007, "deep": 0.0010}
 """Most of the reachable pair-samples a still field may spend in a loop,
 pooled over `STILL_LOOP_SEEDS`, per population.
 
-Design 47 accepts the loops left after #289 (three or more radios
-picking each other while nothing moves, #286) as transient and bounded by
-TTL, rather than adopting a loop-free rule that starves routes. This
-ceiling is what keeps that decision honest: a router change that brings
-the loops back fails here.
+#289 cut the loops of #286 (three or more radios picking each other while
+nothing moves) but did not remove them all. This ceiling pins that fix: a
+router change that brings the loops back fails here. Design 47 (proposed,
+#295) would accept the remaining loops as transient and bounded by TTL,
+and would rest on this number, but the pin holds whichever way that goes.
 
 Measured at `1a31ad26` (default schedule, judged every `SAMPLE_MS` from
 `WARMUP_S` to `END_S`, every run deterministic for its seed):
@@ -350,9 +350,7 @@ def test_a_still_field_loops_no_more_than_it_did_with_289(field):
             field=field,
         )
         for seed in STILL_LOOP_SEEDS
-        if _drawable(seed, field)
     ]
-    assert runs
     loops = sum(r.states["loop"] for r in runs)
     reachable = sum(r.reachable for r in runs)
     assert loops / reachable <= STILL_LOOP_CEILING[field], (
@@ -360,11 +358,3 @@ def test_a_still_field_loops_no_more_than_it_did_with_289(field):
         f"{STILL_LOOP_SEEDS.stop - 1}: {loops} of {reachable} reachable "
         f"pair-samples looped ({100 * loops / reachable:.3f}%)"
     )
-
-
-def _drawable(seed: int, field: str) -> bool:
-    try:
-        draw_at_speed(seed, 0.0, field=field)
-    except ValueError:
-        return False
-    return True
