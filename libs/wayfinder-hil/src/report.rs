@@ -579,6 +579,26 @@ mod tests {
         );
     }
 
+    /// A board with no management port is checked only for being on the
+    /// hub, and that check completing is health, not a skip: the line the
+    /// health test prints for it must leave the rig healthy.
+    #[test]
+    fn an_unmanaged_board_on_the_hub_leaves_the_rig_healthy() {
+        let line = unmanaged_board_on_hub("wl55", "stm32wl55-nucleo");
+        assert!(!line.starts_with(SKIP_PREFIX), "{line}");
+        assert!(line.contains("\"wl55\""), "{line}");
+        assert!(line.contains("stm32wl55-nucleo"), "{line}");
+
+        let junit = NO_BOARDS.replacen(
+            "<system-err>SKIP: the HIL inventory names no boards\n",
+            &format!("<system-err>{line}\n"),
+            1,
+        );
+        let report = Report::from_junit(&junit).unwrap();
+        assert_eq!(outcome(&report, HEALTH_TEST), &Outcome::Passed);
+        assert_eq!(report.health(), Health::Healthy);
+    }
+
     #[test]
     fn a_failed_health_test_is_unhealthy_with_its_message() {
         let report = Report {
