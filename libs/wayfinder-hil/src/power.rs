@@ -78,8 +78,25 @@ impl PowerCycleOutcome {
         elapsed: Duration,
         after_ms: u64,
     ) -> anyhow::Result<()> {
-        let _ = (role, before_ms, elapsed, after_ms);
-        todo!()
+        match self {
+            Self::Restarted => Ok(()),
+            Self::NeverRestarted => anyhow::bail!(
+                "board {role:?}'s uptime went {before_ms}ms -> {after_ms}ms over {elapsed:?} of \
+                 wall clock (a board that kept running reads about {}ms; a restart reads under \
+                 that by more than {UPTIME_MARGIN:?}): uhubctl reported success but the board \
+                 never lost power. The hub port is probably not switchable (uhubctl lists a \
+                 switchable hub with `ppps`), so this rig cannot run power-loss tests -- remove \
+                 the board's `power` table until it can",
+                u128::from(before_ms) + elapsed.as_millis(),
+            ),
+            Self::FaultReset(reports) => anyhow::bail!(
+                "board {role:?} restarted ({before_ms}ms -> {after_ms}ms) but through a fault \
+                 reset, not a power cut: its next boot reported\n  {}\nThe hub may have \
+                 dropped the port's data lines without cutting VBUS, and the board faulted on \
+                 the USB teardown (see #106). This does not show the hub can switch power.",
+                reports.join("\n  "),
+            ),
+        }
     }
 }
 
