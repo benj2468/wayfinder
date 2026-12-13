@@ -305,6 +305,16 @@ class RadioStats:
     """Time an adversary spent jamming (`Simulation.jam`), on any link.
     Always zero for a member."""
 
+    def __add__(self, other: RadioStats) -> RadioStats:
+        """Both sets of counters together, e.g. one node's radios on two
+        links."""
+        return RadioStats(
+            **{
+                f.name: getattr(self, f.name) + getattr(other, f.name)
+                for f in dataclasses.fields(RadioStats)
+            }
+        )
+
     def __sub__(self, earlier: RadioStats) -> RadioStats:
         """What happened between `earlier` and this snapshot."""
         return RadioStats(
