@@ -80,12 +80,13 @@ def test_a_fragmented_frame_repeats_the_layout_for_each_packet():
     assert syncs[1].start_s == pytest.approx(one[-1].end_s)
 
 
-def test_a_symbol_window_is_one_symbol_and_the_sync_block_ends_on_a_quarter():
+def test_the_sync_blocks_quarter_symbol_is_folded_into_its_last_window():
     sync = SF7.blocks(20)[0]
     windows = sync.windows(TS)
-    assert len(windows) == 13
+    assert len(windows) == 12
     assert all(e - s == pytest.approx(TS) for s, e in windows[:-1])
-    assert windows[-1][1] - windows[-1][0] == pytest.approx(0.25 * TS)
+    assert windows[-1][1] - windows[-1][0] == pytest.approx(1.25 * TS)
+    assert windows[-1][1] == pytest.approx(sync.end_s)
 
 
 # --- what survives ----------------------------------------------------------
@@ -121,7 +122,7 @@ def test_the_header_block_is_sent_at_cr_4_8_whatever_the_payload_rate():
 
 def test_a_lost_preamble_or_sync_symbol_is_fatal():
     assert not SF7.survives(20, _lost_at(0))
-    assert not SF7.survives(20, _lost_at(SYNC - 0.25))  # the quarter symbol
+    assert not SF7.survives(20, _lost_at(SYNC - 1.25))  # the last downchirp
 
 
 def test_symbol_reception_off_restores_any_lost_window_is_fatal():
@@ -194,3 +195,10 @@ def test_with_symbol_reception_off_any_overlap_is_still_fatal():
     phy = LoRaPhy(sf=7, bw_hz=125e3, symbol_reception=False)
     b = _hit(phy, (_payload(2.4), _payload(2.6)))
     assert (b.rx_frames, b.jammed) == (0, 1)
+
+
+def test_a_short_burst_on_the_sync_words_last_quarter_is_averaged_over_more():
+    # A fifth of a symbol at the very end of the delimiter: averaged over the
+    # last 1.25-symbol window it is +8 dB, short of nothing.
+    b = _hit(SF7, (SYNC - 0.2, SYNC))
+    assert (b.rx_frames, b.jammed) == (1, 0)
