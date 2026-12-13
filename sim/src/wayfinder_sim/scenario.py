@@ -38,7 +38,7 @@ from .interference import (
     sum_dbm,
 )
 from .link import Link
-from .medium import EnergyModel, RadioStats, off_time_s
+from .medium import EnergyModel, LoRaPhy, RadioStats, off_time_s
 from .mobility import Mobility, Static, Vec3
 from .node import Node
 from .recorder import Recorder
@@ -1942,7 +1942,24 @@ class Simulation:
             and other.end_ms > rec.start_ms
         )
         jam_mw = 0.0
-        if self._jammers and rec.has_rssi:
+        phy = link.medium.phy
+        if (
+            self._jammers
+            and rec.has_rssi
+            and isinstance(phy, LoRaPhy)
+            and phy.symbol_reception
+        ):
+            lost = self._lora_symbols_lost(
+                link, phy, rec, dst_state.node.mobility, overlap_mw
+            )
+            if lost is not None:
+                if lost:
+                    stats.jammed += 1
+                else:
+                    stats.collisions += 1
+                return
+            overlap_mw = 0.0  # judged symbol by symbol, and survived
+        elif self._jammers and rec.has_rssi:
             jam_mw = self._jamming_mw(
                 link,
                 dst_state.node.mobility.position(rec.start_ms / 1000.0),
@@ -1970,6 +1987,56 @@ class Simulation:
         # Counted only once the router actually has it.
         stats.rx_frames += 1
         self._push_rx(dst_state, rec.iface, rec.frame, rec.metrics)
+
+    def _lora_symbols_lost(
+        self,
+        link: Link,
+        phy: LoRaPhy,
+        rec: _Reception,
+        rx_mobility: Mobility,
+        overlap_mw: float,
+    ) -> bool | None:
+        """Judge `rec` on a LoRa link symbol by symbol (`LoRaPhy.survives`):
+        `None` if it decodes, else whether the jammers (`True`) or the
+        overlapping frames (`False`) did more of the damage.
+
+        Each symbol meets the overlapping frames' power whole (as the generic
+        rule does: they are judged per frame) plus each jammer's in-band
+        power times the share of the symbol it was on for. A demodulator
+        integrates the dechirped symbol over its duration, so a noise-like
+        burst over a fraction of it adds only that fraction of its energy.
+        A symbol is lost when its signal falls short of the capture margin
+        over that sum."""
+        assert link.medium is not None
+        start_s = rec.start_ms / 1000.0
+        end_s = rec.end_ms / 1000.0
+        rx = rx_mobility.position(start_s)
+        band = link.band_at(start_s)
+        jammers = [
+            (j, 10.0 ** (j.received_dbm(rx, start_s) / 10.0) * share)
+            for j in self._jammers
+            if j.reaches(link.name or "")
+            and j.overlaps(start_s, end_s)
+            and (share := j.in_band_fraction(band)) > 0.0
+        ]
+        signal_mw = 10.0 ** (rec.rssi_dbm / 10.0)
+        floor_mw = signal_mw / 10.0 ** (link.medium.capture_db / 10.0)
+        if not jammers:  # every symbol meets the same power: the frame rule
+            return None if overlap_mw <= floor_mw else False
+        worst_jam_mw = 0.0
+
+        def symbol_lost(off_start_s: float, off_end_s: float) -> bool:
+            nonlocal worst_jam_mw
+            a_s, b_s = start_s + off_start_s, start_s + off_end_s
+            jam_mw = sum(mw * j.on_time_s(a_s, b_s) / (b_s - a_s) for j, mw in jammers)
+            if overlap_mw + jam_mw > floor_mw:
+                worst_jam_mw = max(worst_jam_mw, jam_mw)
+                return True
+            return False
+
+        if phy.survives(len(rec.frame), symbol_lost):
+            return None
+        return worst_jam_mw >= overlap_mw
 
     def _inject_proc(
         self, src: str | Adversary, frame: bytes, at_s: float, link: str | None

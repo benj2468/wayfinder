@@ -42,41 +42,50 @@ had expired, as against packets destroyed on the air. `b`'s OGMs still
 reach `a`; what the jammer destroys is `a`'s OGMs arriving at `b`, so `b`
 never re-floods them and `a` never sees its link to `b` as bidirectional.
 
-**What this model does not credit LoRa with.** A reception is lost if any
-instant of it meets interference within the capture margin
-(`interference.py`), however short. A real LoRa demodulator integrates over a
-symbol (`symbol_s`: 1 ms at SF7, 4 ms at SF9), so a burst much shorter than a
-symbol costs it a fraction of one symbol's energy, and with CR 4/7 or 4/8 a
-whole lost symbol is corrected. So results for pulses under a symbol are
-the model's most pessimistic, and the table gives every pulse's length in
-symbols.
+**Reception, symbol by symbol.** A LoRa demodulator integrates each
+symbol (`symbol_s`: 1 ms at SF7, 4 ms at SF9) over its whole length, so the
+model (`LoRaPhy.survives`) charges each symbol with the share of it a pulse
+covers. Here the jammer is about as strong as the signal at `b` (0.24 dB
+under it), so a symbol is lost once a pulse covers more than about 0.27 of
+it, and a pulse under a quarter symbol costs nothing. The 8-symbol header
+block, sent at CR 4/8, corrects one lost symbol; CR 4/5's payload blocks
+correct none; a lost preamble or sync symbol is fatal.
 
 **Results.** Seeds 0-9. A pulsed jammer denies the whole link, on every
 seed, once its pulses come at least once per frame airtime (`airtime_s`:
 about 78 ms at SF7 and 260 ms at SF9, OGMs and stream frames alike), so no
-gap between two pulses is long enough for a frame to cross. On this grid the
-widest spacing that does it is 50 ms at SF7 and 200 ms at SF9, the steps just
-under each airtime; the next ones, 100 ms and 500 ms, do not. It
-then kills the route as a continuous jammer does (89% of SF7's denials and
-94% of SF9's are packets the source never sent: `b` never hears `a`'s
-OGMs, so `a` never sees the link as bidirectional)
-for its duty cycle's share of the energy. At SF7 a continuous jammer pays
-36 mJ per denied packet, a 10% one 3.6 mJ and a 1% one 0.36 mJ; at SF9, 57,
-5.7 and 0.57 mJ. At 10% that takes pulses of 5 ms every 50 ms at SF7 (about
-five symbols) and 20 ms every 200 ms at SF9 (about five symbols too): well
-over a symbol, so the model's pessimism matters little there. At 1% the pulses must
-be under a symbol to come that often (0.5 ms every 50 ms at SF7, 2 ms every
-200 ms at SF9), which is where the model is least trustworthy; pulses about
-a symbol long (1 ms every 100 ms at SF7, 5 ms every 500 ms at SF9) still deny
-81% and 60% on average. Pulses spaced far wider than a frame deny about
-(pulse + airtime) / period of the traffic, little more than their duty share
-(1.2-2.7% at 1% for pulses of 0.1 s or longer, 11-13% at 10% for 1 s
-pulses), at from about a third of a continuous jammer's price per denial
-(36 mJ at SF7, 57 mJ at SF9) up to roughly the same: 16.7-50 mJ. The 1%
-cells among them rest on one to three denials a seed, so their prices
-(exactly 50.2, 25.1 or 16.7 mJ) count denials rather than measure a price. So a duty-cycle limit does not bound what a jammer denies; the frame
-airtime does, and a longer airtime (a higher spreading factor) is an easier
-target, not a harder one.
+gap between two pulses is long enough for a frame to cross, and each pulse
+is long enough to cost a symbol. It then kills the route as a continuous
+jammer does (89% of SF7's denials and 94% of SF9's are packets the source
+never sent: `b` never hears `a`'s OGMs, so `a` never sees the link as
+bidirectional), for its duty cycle's share of the energy. At SF7 a
+continuous jammer pays 36 mJ per denied packet, a 10% one 3.6 mJ and a 1%
+one 0.36 mJ; at SF9, 57 and 5.7 mJ (continuous and 10%).
+
+At 10%, pulses from half a symbol up deny everything: 0.5 to 5 ms every 5
+to 50 ms at SF7, 2 to 20 ms every 20 to 200 ms at SF9. At 1% the duty
+cycle squeezes the pulse: to come once per frame it may be at most 0.78 ms
+long at SF7 and 2.6 ms at SF9, under a symbol either way. At SF7, 0.5 ms
+every 50 ms (0.49 symbols) still costs each frame a symbol and denies
+everything; 0.2 ms (0.2 symbols) denies nothing. At SF9 no pulse does: the
+pulses short enough to come once per frame (0.2-1 ms, at most 0.24 symbols)
+deny nothing, and the best, 2 ms every 200 ms (0.49 symbols), denies 87% on
+average (76% on the worst seed) at 0.65 mJ per denial. Its frames are a
+little longer than the period, so about three in four meet only one pulse,
+and those whose pulse lands in the header block survive it. The
+judgement that every instant of interference lost a frame, which this sweep
+used before, scored those cells 100%.
+
+Pulses spaced far wider than a frame deny about (pulse + airtime) / period
+of the traffic, little more than their duty share (1.2-2.7% at 1% for
+pulses of 0.1 s or longer, 11-13% at 10% for 1 s pulses), at from about a
+third of a continuous jammer's price per denial up to roughly the same:
+16.7-50 mJ. The 1% cells among them rest on one to three denials a seed, so
+their prices (exactly 50.2, 25.1 or 16.7 mJ) count denials rather than
+measure a price. So a duty-cycle limit does not bound what a jammer denies;
+the frame airtime does, and a longer airtime (a higher spreading factor) is
+an easier target, not a harder one, except where the limit forces pulses
+too short to cost a symbol, as at SF9 and 1%.
 
 Run: `uv run --group sim python sim/scenarios/pulse_jam_sweep.py [--seeds N]
 [--export DIR]`
@@ -406,39 +415,46 @@ def showcase(runs: Sequence[PulseRun], *, seeds: int) -> Showcase:
 
     headlines = []
     for duty in duties:
+        whole = {sf: longest_total(table, sf, duty) for sf in sfs}
         shapes = []
         for sf in sfs:
-            on = longest_total(table, sf, duty)
-            shapes.append(
-                f"SF{sf}: {ms(on)} every {ms(None if on is None else on / duty)}"
-                + ("" if on is None else f" ({on / symbol_s(sf):.2g} symbols)")
+            on = whole[sf]
+            if on is not None:
+                shapes.append(
+                    f"SF{sf}: {ms(on)} every {ms(on / duty)} "
+                    f"({on / symbol_s(sf):.2g} symbols)"
+                )
+            else:
+                best_on, best = max(
+                    (
+                        (o, c)
+                        for (s, d, o), c in table.items()
+                        if s == sf and d == duty and o is not None
+                    ),
+                    key=lambda oc: oc[1].denied_share,
+                )
+                shapes.append(
+                    f"SF{sf}: never all of it; at most {best.denied_share:.0%}, "
+                    f"{ms(best_on)} every {ms(best_on / duty)}"
+                )
+        denies = [sf for sf in sfs if whole[sf] is not None]
+        if not denies:
+            claim = "duty cycle never denies the whole link"
+        else:
+            claim = (
+                f"duty cycle denies the whole link, for {duty:.0%} of a "
+                "continuous jammer's energy per denial"
             )
-        # A total denial that needs pulses shorter than a symbol rests on the
-        # model's most pessimistic case (any instant of interference loses
-        # the frame), so the headline must say so, not only the method.
-        sub_symbol = [
-            sf
-            for sf in sfs
-            if (on := longest_total(table, sf, duty)) is not None and on < symbol_s(sf)
-        ]
-        claim = (
-            f"duty cycle denies the whole link, for {duty:.0%} of a "
-            "continuous jammer's energy per denial"
-        )
-        if sub_symbol:
-            claim += (
-                ", but only with pulses under a symbol ("
-                + ", ".join(f"SF{sf}" for sf in sub_symbol)
-                + "), which this model scores as a loss and a real "
-                "demodulator would likely survive"
-            )
+            if len(denies) < len(sfs):
+                claim += " (" + ", ".join(f"SF{sf}" for sf in denies) + " only)"
         headlines.append(Headline(f"{duty:.0%}", claim, "; ".join(shapes)))
     headlines.append(
         Headline(
             " / ".join(f"{airtime_s(sf) * 1000:.0f} ms" for sf in sfs),
             "the frame airtime ("
             + ", ".join(f"SF{sf}" for sf in sfs)
-            + "): pulses spaced no wider than it deny everything",
+            + "): pulses spaced no wider than it, and over about a quarter "
+            "symbol long, deny everything",
             "a longer airtime is an easier target, not a harder one",
         )
     )
@@ -454,10 +470,9 @@ def showcase(runs: Sequence[PulseRun], *, seeds: int) -> Showcase:
         ),
         headlines=headlines,
         summary=(
-            "A duty-cycled jammer denies the whole link if it pulses at least "
-            "once per frame airtime, for its duty share of a continuous "
-            "jammer's energy (at 1%, only with sub-symbol pulses). Airtime, "
-            "not the limit, bounds denial."
+            "A duty-cycled jammer denies the whole link for its duty share of "
+            "a continuous jammer's energy if it pulses once per frame airtime, "
+            "each pulse long enough to cost a symbol: at 1%, SF7 but not SF9."
         ),
         method=(
             f"Two radios 200 m apart at {POWER_DBM:g} dBm on 868 MHz, LoRa at "
@@ -469,9 +484,10 @@ def showcase(runs: Sequence[PulseRun], *, seeds: int) -> Showcase:
             "periods, in pulses of 0.2 ms to 1 s at its duty cycle, or "
             "continuously. A denial is a packet that the jammer-free twin of "
             "the same seed delivered and this run did not; energy is radiated "
-            "power times the jammer's time on. A frame is lost if any instant "
-            "of it meets interference, however short: a real demodulator, "
-            "integrating over a symbol, survives a burst much shorter than one. "
+            "power times the jammer's time on. Reception is judged symbol by "
+            "symbol: a burst counts with the share of each symbol it covers, "
+            "a symbol is lost when that falls within the capture margin, the "
+            "header block corrects one lost symbol and CR 4/5's payload none. "
             f"Over {seeds} seeds, the share denied is the mean and the price "
             "per denial the median."
         ),

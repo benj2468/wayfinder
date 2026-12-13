@@ -597,7 +597,13 @@ Four primitives for the resilience and capacity scenarios:
   per radio from a bounded queue, loses overlapping receptions that fail a
   capture margin (pure ALOHA), is half-duplex, and enforces a duty cycle as
   ETSI-style off-time. `radio_stats(name)` counts airtime and each kind of
-  loss; `energy_mj`/`average_power_mw` price it with an `EnergyModel`.
+  loss; `energy_mj`/`average_power_mw` price it with an `EnergyModel`. On a
+  `LoRaPhy` link a jammer is judged symbol by symbol (`LoRaPhy.survives`): a
+  burst counts with the share of each symbol it covers, as a demodulator
+  integrating the symbol sees it, and CR 4/7-4/8 (and the header block,
+  always 4/8) correct one lost symbol per interleaver block. Overlapping
+  frames are still judged over the whole frame. `symbol_reception=False`
+  restores the any-overlap rule.
 * **Interference.** `add_jammer(interference.Jammer(...))` adds a noise source
   every reception on its links must out-power by the capture margin.
   `jam(adversary, ...)` adds the same noise source with an adversary's
@@ -644,10 +650,11 @@ Four primitives for the resilience and capacity scenarios:
   `sim/scenarios/pulse_jam_sweep.py` asks what a duty-cycle limit leaves a
   jammer: an `Adversary` at the EU 868 MHz 1% or 10% duty cycle, pulsing
   0.2 ms to 1 s against a LoRa SF7 or SF9 link. Pulses spaced no wider than
-  a frame's airtime (78 ms at SF7, 260 ms at SF9) deny the whole link, mostly
+  a frame's airtime (78 ms at SF7, 260 ms at SF9), each long enough to cost
+  a symbol (over about a quarter of one here), deny the whole link, mostly
   by killing the route, for the duty share of a continuous jammer's energy.
-  At 1% that needs pulses under a LoRa symbol, which the model, judging any
-  overlap a loss, scores pessimistically for the link.
+  At 1% the limit squeezes such pulses under a symbol: half a symbol still
+  denies all of SF7, but no pulse denies all of SF9 (87% at best).
 
 Static nodes behind a channel with a hard `max_range_m` are pruned from each
 other's receiver sets once, which is what makes 150-node grids tractable.
