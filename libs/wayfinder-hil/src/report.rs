@@ -35,6 +35,19 @@ pub const SKIP_PREFIX: &str = "SKIP: ";
 /// The test whose result is the rig's health (design 43 §4.7 step 1).
 pub const HEALTH_TEST: &str = "every_inventoried_board_answers";
 
+/// The line [`HEALTH_TEST`] prints for a board whose firmware serves no
+/// management API, once it has found the board's serial on the hub.
+///
+/// Deliberately not a [`SKIP_PREFIX`] line. For such a board "is it on the
+/// hub" is the whole of what health can ask, so the check is complete, not
+/// skipped; and [`Report::health`] counts any skip of the health test as
+/// unhealthy, so a `SKIP:` here would fail every job whose inventory holds one.
+pub fn unmanaged_board_on_hub(role: &str, kind: &str) -> String {
+    format!(
+        "board {role:?} enumerates; a {kind} serves no management API, so being on the hub is all health checks of it"
+    )
+}
+
 /// How one test ended, as the rig reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -577,6 +590,26 @@ mod tests {
             reason.contains("the HIL inventory names no boards"),
             "{reason}"
         );
+    }
+
+    /// A board with no management port is checked only for being on the
+    /// hub, and that check completing is health, not a skip: the line the
+    /// health test prints for it must leave the rig healthy.
+    #[test]
+    fn an_unmanaged_board_on_the_hub_leaves_the_rig_healthy() {
+        let line = unmanaged_board_on_hub("wl55", "stm32wl55-nucleo");
+        assert!(!line.starts_with(SKIP_PREFIX), "{line}");
+        assert!(line.contains("\"wl55\""), "{line}");
+        assert!(line.contains("stm32wl55-nucleo"), "{line}");
+
+        let junit = NO_BOARDS.replacen(
+            "<system-err>SKIP: the HIL inventory names no boards\n",
+            &format!("<system-err>{line}\n"),
+            1,
+        );
+        let report = Report::from_junit(&junit).unwrap();
+        assert_eq!(outcome(&report, HEALTH_TEST), &Outcome::Passed);
+        assert_eq!(report.health(), Health::Healthy);
     }
 
     #[test]

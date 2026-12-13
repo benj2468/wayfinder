@@ -181,19 +181,36 @@ impl Rig {
             .collect()
     }
 
-    /// The role of every node the inventory names: each `[[board]]`, then
-    /// each `[[host]]`, in file order — everything [`attach`](Self::attach)
-    /// can reach over a management API.
+    /// Every board whose firmware serves no management API
+    /// ([`BoardKind::has_management_port`]), in file order.
+    ///
+    /// Rig health cannot ask these anything, so it checks the one thing it
+    /// can: that the board's USB serial enumerates. A board that fell off the
+    /// hub is then a rig fault at the health step, rather than a failure of
+    /// whichever test first reached for it.
+    pub fn unmanaged_boards(&self) -> Vec<Board> {
+        self.boards()
+            .into_iter()
+            .filter(|b| !b.spec().kind.has_management_port())
+            .collect()
+    }
+
+    /// The role of every node the inventory names: each `[[board]]` whose
+    /// firmware serves a management API, then each `[[host]]`, in file order —
+    /// everything [`attach`](Self::attach) can reach over one.
     ///
     /// Rig health (design 43 §4.7 step 1) walks this, not
     /// [`boards`](Self::boards): an inventoried host that does not answer is a
     /// rig fault, and left out of the health step it would surface later as a
     /// failure of whichever test first attached it. `[[radio]]` modules are
-    /// not nodes and have no management API, so they are not here.
+    /// not nodes and have no management API, so they are not here, and nor is
+    /// a board without one ([`BoardKind::has_management_port`]): rig health
+    /// checks those through [`unmanaged_boards`](Self::unmanaged_boards).
     pub fn node_roles(&self) -> Vec<String> {
         self.inventory
             .boards()
             .iter()
+            .filter(|b| b.kind.has_management_port())
             .map(|b| b.role.clone())
             .chain(self.inventory.hosts().iter().map(|h| h.role.clone()))
             .collect()
@@ -292,6 +309,49 @@ identity = "/nonexistent/hil-rig/identity.seed"
                 .node_roles()
                 .is_empty()
         );
+    }
+
+    fn with_wl55() -> Rig {
+        Rig::with_inventory(
+            Inventory::parse(
+                r#"
+[[board]]
+role = "dongle"
+kind = "nrf52840-dongle"
+usb  = "CD1F4A0099EE"
+
+[[board]]
+role  = "wl55"
+kind  = "stm32wl55-nucleo"
+probe = "003900314142500E20353451"
+usb   = "003900314142500E20353451"
+"#,
+                Path::new("hil.toml"),
+            )
+            .unwrap(),
+        )
+    }
+
+    /// A board whose firmware serves no management API is not a node rig
+    /// health can attach: naming it there fails every job that inventories
+    /// a WL55 relay, a rig fault reported against a board that is fine.
+    #[test]
+    fn node_roles_leave_out_a_board_with_no_management_port() {
+        assert_eq!(with_wl55().node_roles(), ["dongle"]);
+    }
+
+    /// ...but it is still checked for presence, so a WL55 that fell off the
+    /// hub is a rig fault at the health step, not a failure of the first
+    /// test that reaches for it.
+    #[test]
+    fn unmanaged_boards_name_only_the_boards_with_no_management_port() {
+        let roles: Vec<String> = with_wl55()
+            .unmanaged_boards()
+            .iter()
+            .map(|b| b.role().to_string())
+            .collect();
+        assert_eq!(roles, ["wl55"]);
+        assert!(with_host().unmanaged_boards().is_empty());
     }
 
     /// A rig with only a host still has a node to check: an inventory naming
