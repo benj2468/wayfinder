@@ -89,11 +89,11 @@ judgement that every instant of interference lost a frame, which this sweep
 used before, scored those cells 100%.
 
 Pulses spaced far wider than a frame deny about (pulse + airtime) / period
-of the traffic, little more than their duty share (0.8-3.9% at 1% for
+of the traffic, little more than their duty share (0.8-2.4% at 1% for
 pulses of 0.2 s or longer, 10-17% at 10% for 1 s pulses), at from about a
 third of a continuous jammer's price per denial up to roughly the same:
 16.7-50 mJ. The 1% cells among them rest on one to three denials a seed, so
-their prices (exactly 50.2, 25.1 or 16.7 mJ) count denials rather than
+their prices (16.7, 20.9 or 50.2 mJ) count denials rather than
 measure a price. So a duty-cycle limit does not bound what a jammer denies;
 the frame airtime does, and a longer airtime (a higher spreading factor) is
 an easier target, not a harder one, except where the limit forces pulses
