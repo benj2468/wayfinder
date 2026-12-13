@@ -42,6 +42,7 @@ import functools
 import inspect
 import itertools
 import random
+import statistics
 import struct
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -65,6 +66,7 @@ from wayfinder_sim.scenario import Simulation
 from wayfinder_sim.security import Credential, Mesh
 from wayfinder_sim.topology import pair, shared_lan
 from wayfinder_sim.topology import path as topology_path
+from wayfinder_sim.traffic import Flow
 from wayfinder_sim.wormhole import control_only
 
 MESH_ROOT_SEED = bytes([0xA5]) * 32
@@ -3871,6 +3873,13 @@ class InsiderRun:
     if it never was."""
     withheld: int
     """Frames the relay's firmware kept off the air."""
+    held: int
+    """Frames the relay's firmware sent late."""
+    latency_before_s: float | None
+    """Median one-way latency of field->hq data sent before the attack, or
+    `None` if none arrived."""
+    latency_after_s: float | None
+    """Median one-way latency of the data sent after it that arrived."""
 
 
 def _insider_run(insider: Insider) -> InsiderRun:
@@ -3910,7 +3919,21 @@ def _insider_run(insider: Insider) -> InsiderRun:
         after=flow.delivery_ratio(INSIDER_ATTACK_AT_S, INSIDER_END_S - 1.0) or 0.0,
         restored_after_s=flow.restored_after(INSIDER_ATTACK_AT_S),
         withheld=sim.insider_drops("relay"),
+        held=sim.insider_delays("relay"),
+        latency_before_s=_median_latency(flow, 20.0, INSIDER_ATTACK_AT_S - 0.5),
+        latency_after_s=_median_latency(flow, INSIDER_ATTACK_AT_S, INSIDER_END_S - 1.0),
     )
+
+
+def _median_latency(flow: Flow, start_s: float, end_s: float) -> float | None:
+    """Median one-way latency of the packets sent in `[start_s, end_s]` that
+    arrived, or `None` if none did."""
+    latencies = sorted(
+        flow.received[seq] - t
+        for seq, t in flow.sent
+        if seq in flow.received and start_s <= t <= end_s
+    )
+    return statistics.median(latencies) if latencies else None
 
 
 def _route(path: tuple[str, ...] | None) -> str:
@@ -3965,6 +3988,44 @@ def attack_insider_goes_silent() -> Finding:
         f"before: {_route(run.honest_path)}, delivery {run.before:.0%}; after: "
         f"{_route(run.path)}, delivery {run.after:.0%}, sustained again after "
         f"{restored} ({run.withheld} frames withheld)",
+    )
+
+
+INSIDER_HOLD_MS = 1000.0
+"""How long the captured relay holds each frame in
+`attack_insider_holds_every_frame`. In the diamond the route stays on the relay
+with a hold up to 1.75 s and moves off it at 2 s, where its OGMs start arriving
+too late to keep its path (design 09 §8.15)."""
+
+
+def attack_insider_holds_every_frame() -> Finding:
+    """A member's radio is captured. Its firmware drops nothing and holds
+    every frame it would send, control included, for a second.
+
+    Each advert, proof and data frame still arrives, in order and genuinely
+    signed, so the route stays on the relay at the TQ it had and every frame
+    a delivery count looks for gets through. What the attacker buys is a
+    second added to every packet on the route, and nothing in the mesh
+    measures latency. The simulator holds frames after the router has tagged
+    them, so this hold stays inside the directed replay window (design 32); a
+    real firmware can hold a frame before it is tagged, which no window sees.
+    """
+    run = _insider_run(Insider.delaying(INSIDER_HOLD_MS, None))
+    added_s = (
+        None
+        if run.latency_after_s is None or run.latency_before_s is None
+        else run.latency_after_s - run.latency_before_s
+    )
+    unseen = run.path == run.honest_path and run.tq == run.honest_tq
+    slowed = added_s is not None and added_s >= 0.9 * INSIDER_HOLD_MS / 1000.0
+    latency = "none delivered" if added_s is None else f"+{added_s:.2f} s"
+    return Finding(
+        "A captured member holds every frame for a second",
+        GAP if unseen and slowed and run.after >= 0.9 else HELD,
+        f"before: {_route(run.honest_path)}, TQ {run.honest_tq}, delivery "
+        f"{run.before:.0%}; after: {_route(run.path)}, TQ {run.tq}, delivery "
+        f"{run.after:.0%}, median latency {latency} ({run.held} frames held, "
+        f"{run.withheld} withheld)",
     )
 
 
@@ -4028,6 +4089,7 @@ ATTACKS: list[Callable[[], Finding]] = [
     # --- a captured member: genuine keys, misbehaving firmware ---
     attack_insider_selective_forwarding,
     attack_insider_goes_silent,
+    attack_insider_holds_every_frame,
 ]
 
 
