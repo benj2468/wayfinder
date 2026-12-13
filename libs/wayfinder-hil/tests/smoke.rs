@@ -8,6 +8,7 @@ use wayfinder_hil::Node;
 use wayfinder_hil::Rig;
 use wayfinder_hil::provenance;
 use wayfinder_hil::provenance::Identity;
+use wayfinder_hil::report;
 use wayfinder_hil::usb;
 
 /// Every board in the inventory enumerates, opens, and answers `GetNodeInfo`,
@@ -20,8 +21,10 @@ use wayfinder_hil::usb;
 /// kept because the workflow selects this test by it.
 ///
 /// A board whose firmware serves no management API (a WL55 relay, see
-/// `BoardKind::has_management_port`) is checked only for being on the hub,
-/// and the half it cannot answer is a `SKIP:` line naming it.
+/// `BoardKind::has_management_port`) is checked only for being on the hub.
+/// That is the whole of health's question for it, so it prints
+/// `report::unmanaged_board_on_hub` and passes: a `SKIP:` line would make
+/// `Report::health` call the rig unhealthy on every job with such a board.
 ///
 /// Skips cleanly — and says so — on a machine with no inventory, which is the
 /// ordinary state of a developer laptop.
@@ -36,18 +39,18 @@ async fn every_inventoried_board_answers() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    // A board with no management API cannot answer anything, so the most
-    // health can say of it is that it is on the hub. Said as a skip of the
-    // half it cannot check, never passed over in silence.
-    for board in unmanaged {
-        let role = board.role();
-        let kind = board.spec().kind.name();
+    // A board with no management API cannot answer anything, so health asks
+    // only whether it is on the hub, and says so by name rather than passing
+    // over it in silence.
+    if !unmanaged.is_empty() {
         let devices = usb::enumerate()?;
-        usb::match_device(&devices, &board.spec().usb)
-            .map_err(|e| anyhow::anyhow!("board {role:?} ({kind}) is not on the hub: {e}"))?;
-        eprintln!(
-            "SKIP: board {role:?} enumerates, but a {kind} serves no management API to answer GetNodeInfo"
-        );
+        for board in unmanaged {
+            let role = board.role();
+            let kind = board.spec().kind.name();
+            usb::match_device(&devices, &board.spec().usb)
+                .map_err(|e| anyhow::anyhow!("board {role:?} ({kind}) is not on the hub: {e}"))?;
+            eprintln!("{}", report::unmanaged_board_on_hub(role, kind));
+        }
     }
 
     for role in roles {
@@ -88,7 +91,11 @@ async fn every_inventoried_board_answers() -> anyhow::Result<()> {
 ///   both sides clean removes that ambiguity too.
 ///
 /// A board with no management API has no build to read, so it is a `SKIP:`
-/// line naming it rather than a silent pass.
+/// line naming it rather than a silent pass. That line makes the whole test
+/// report as *skipped* whenever the inventory holds such a board, on purpose:
+/// the claim "every board runs this build" was not verified for it. Every
+/// other board is still compared, and a mismatch on any of them still fails
+/// the test, so the skip hides no finding.
 #[tokio::test]
 #[ignore = "needs hardware: whatever the inventory names"]
 async fn every_board_runs_the_build_in_this_tree() -> anyhow::Result<()> {
