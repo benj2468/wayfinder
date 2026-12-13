@@ -21,14 +21,16 @@ each says which.
 > did not predict; the fourth is the proof-starvation scare, which was a
 > mismeasurement rather than a gap.
 
-**Where the red team stands.** It runs 55 attacks and reports **46 held, 4 by
-design, 5 gaps**. The first gap is the wormhole (#121, §4's "Residual:
+**Where the red team stands.** It runs 56 attacks and reports **46 held, 4 by
+design, 6 gaps**. The first gap is the wormhole (#121, §4's "Residual:
 wormhole"): it is measured as a blackhole, and design 36 (#187, proposed)
 addresses it. The second is an outsider naming a fresh originator in every
 lazy-distribution OGM, which buys each member one certificate fetch per
 in-flight slot (#197, §8.13's "Residual"); its fix needs a decision. The third
 is an outsider jamming one member through a revocation's flood, which leaves it
-trusting the revoked node while it stays up (#296, §8.14). The fourth is a
+trusting the revoked node while it stays up (#296, §8.14); a second case
+measures the same jam made by a reactive jammer on LoRa, for a tenth of the
+airtime. The fourth is a
 captured member that relays adverts and drops data (§8.15), which no
 control-plane check can see. The fifth is the same captured member holding
 every frame for a second instead (§8.15): nothing is lost, so a delivery count
@@ -1832,6 +1834,20 @@ revocation-set digest carried in OGMs, which closes the hole at the first OGM
 the victim hears after the jam, with a periodic CA re-check (§10.5 answered
 "periodic") as the backstop. It is a revision of design 03 and waits for Ben.
 
+**The same jam, paid for by the frame.** A jammer does not have to radiate
+for the whole window. On a LoRa link a frame's preamble outlasts a reactive
+jammer's 1 ms reaction, and a preamble has no coding to recover a lost
+symbol, so a jammer that keys up only on hearing a frame denies each frame it
+hears. With the scene moved to SF7/500 kHz LoRa at 915 MHz and the same 1 mW
+jammer listening through the same 10 s window, keying 10 ms bursts on each
+frame on the victim's two links: it radiates for 0.98 s (10% of the window),
+costs the victim 53 receptions, and the victim again misses the revocation
+and still takes 62% of the revoked member's data (the rest is LoRa
+contention; the control run on the same links has the victim holding the
+order). Any fix whose price argument is "the attacker must jam through a
+window" should be priced per frame in that window instead: design 48 (#319)
+prices defeating its re-offers as up to `3 x i_max` of jamming each time.
+
 ### Reproduced by
 
 `red_team.py::attack_jammed_through_the_revocation_flood` (`GAP`, #296), with
@@ -1839,6 +1855,13 @@ its `BASELINE` entry. The case raises rather than returning a verdict when its
 control run does not deliver the revocation to `victim`, or when the jammed
 run's flood never gets past `hq`. Either failure would otherwise credit the
 jammer with a flood that never reached the victim.
+
+`red_team.py::attack_reactively_jammed_revocation_flood_on_lora` (`GAP`,
+#296) is the reactive variant, with the same two checks on its LoRa control
+run plus one more: the victim must have lost receptions to the jammer.
+`test_a_reactive_jammer_denies_the_revocation_flood_for_a_tenth_of_the_window`
+pins its price, under 15% of the window. At 125 kHz this scene does not carry
+the revocation to `field` even without a jammer, so the case runs at 500 kHz.
 
 ## 8.15 A captured member: selective forwarding and holding gaps, silence held
 
