@@ -21,6 +21,9 @@ A `Medium`, attached to a `Link`, adds exactly those:
   by `capture_db`. Two equal frames kill each other; a much stronger one
   survives a weak one, as real FSK and LoRa receivers do. This is pure ALOHA:
   nobody listens before talking, which is what LoRa mesh radios typically do.
+  On a `LoRaPhy` link a jammer is judged finer, symbol by symbol
+  (`LoRaPhy.survives`), since a LoRa receiver integrates and error-corrects
+  per symbol; overlapping frames are still judged over the whole frame.
 - **Half-duplex.** A radio transmitting during any part of a reception
   misses it.
 - **Duty cycle.** After a transmission of `T`, the radio stays silent for
@@ -41,6 +44,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+from collections.abc import Callable
 from typing import Protocol, runtime_checkable
 
 __all__ = [
@@ -50,6 +54,7 @@ __all__ = [
     "Medium",
     "Phy",
     "RadioStats",
+    "SymbolBlock",
     "off_time_s",
 ]
 
@@ -75,6 +80,9 @@ class LoRaPhy:
     `max_payload` is the most one LoRa packet carries; a longer link frame is
     split into that many packets and pays each one's preamble and header —
     what `libs/lora-link`'s fragmentation does on the real radio.
+
+    A jammer is judged against it symbol by symbol (`survives`, `blocks`),
+    with the coding rate's error correction.
     """
 
     sf: int = 7
@@ -102,22 +110,108 @@ class LoRaPhy:
         """One symbol's duration."""
         return (2**self.sf) / self.bw_hz
 
-    def _packet_s(self, payload: int) -> float:
-        ts = self.symbol_s
-        de = 1 if ts > 0.016 else 0
+    def _payload_blocks(self, payload: int) -> int:
+        """Interleaver blocks of `4 + cr` symbols after the header block, for
+        one packet of `payload` bytes (Semtech AN1200.13's time-on-air
+        formula, read block by block)."""
+        de = 1 if self.symbol_s > 0.016 else 0
         ih = 0 if self.explicit_header else 1
         numerator = 8 * payload - 4 * self.sf + 28 + 16 * int(self.crc) - 20 * ih
-        symbols = 8 + max(
-            math.ceil(numerator / (4 * (self.sf - 2 * de))) * (self.cr + 4), 0
-        )
-        return (self.preamble + 4.25) * ts + symbols * ts
+        return max(math.ceil(numerator / (4 * (self.sf - 2 * de))), 0)
+
+    def _packet_s(self, payload: int) -> float:
+        symbols = 8 + self._payload_blocks(payload) * (self.cr + 4)
+        return (self.preamble + 4.25 + symbols) * self.symbol_s
+
+    def _payloads(self, frame_len: int) -> list[int]:
+        """The packets a link frame is sent as, by payload size."""
+        full, rest = divmod(frame_len, self.max_payload)
+        return [self.max_payload] * full + ([rest] if rest or not full else [])
 
     def airtime_s(self, frame_len: int) -> float:
-        full, rest = divmod(frame_len, self.max_payload)
-        total = full * self._packet_s(self.max_payload)
-        if rest or not full:
-            total += self._packet_s(rest)
-        return total
+        return sum(self._packet_s(p) for p in self._payloads(frame_len))
+
+    def blocks(self, frame_len: int) -> list[SymbolBlock]:
+        """`frame_len`'s airtime as the blocks a LoRa receiver decodes, back
+        to back from offset 0, one packet after another. Each packet is:
+
+        - the preamble, sync word and start-of-frame delimiter
+          (`preamble + 4.25` symbols), with nothing to correct an error;
+        - the header block, 8 symbols always sent at CR 4/8 (present with an
+          implicit header too: it then carries payload);
+        - the payload's interleaver blocks, `4 + cr` symbols each.
+
+        The diagonal interleaver puts one bit of every Hamming codeword of a
+        block in each of its symbols, so a symbol demodulated to the wrong
+        bin costs each codeword at most one bit, and a code that corrects
+        one error per codeword corrects one lost symbol per block: CR 4/7
+        and 4/8 (Hamming 7,4 and 8,4) do; 4/5 (parity) and 4/6 (shortened
+        Hamming, used for detection) do not. This is the receiver structure
+        of the reverse-engineered LoRa PHY (Robyns et al. 2018; Tapparel et
+        al. 2020, gr-lora_sdr), not a Semtech figure.
+        """
+        payload_correct = 1 if self.cr >= 3 else 0
+        ts = self.symbol_s
+        out: list[SymbolBlock] = []
+        t_s = 0.0
+
+        def add(symbols: float, correctable: int) -> None:
+            nonlocal t_s
+            end_s = t_s + symbols * ts
+            out.append(SymbolBlock(t_s, end_s, symbols, correctable))
+            t_s = end_s
+
+        for payload in self._payloads(frame_len):
+            add(self.preamble + 4.25, 0)
+            add(8, 1)
+            for _ in range(self._payload_blocks(payload)):
+                add(self.cr + 4, payload_correct)
+        return out
+
+    def survives(
+        self, frame_len: int, symbol_lost: Callable[[float, float], bool]
+    ) -> bool:
+        """Whether a `frame_len` frame decodes, given which of its symbols
+        were lost. `symbol_lost(start_s, end_s)` is asked about every symbol
+        window (`SymbolBlock.windows`), offsets from the frame's start; the
+        frame survives if no block loses more symbols than it corrects."""
+        ts = self.symbol_s
+        for block in self.blocks(frame_len):
+            lost = 0
+            for start_s, end_s in block.windows(ts):
+                if symbol_lost(start_s, end_s):
+                    lost += 1
+                    if lost > block.correctable:
+                        return False
+        return True
+
+
+@dataclasses.dataclass(frozen=True)
+class SymbolBlock:
+    """One stretch of a LoRa packet decoded as a unit (`LoRaPhy.blocks`):
+    `[start_s, end_s)` from the frame's start, `symbols` long (the sync block
+    ends on a quarter symbol), and how many lost symbols its coding corrects.
+    """
+
+    start_s: float
+    end_s: float
+    symbols: float
+    correctable: int
+
+    def windows(self, symbol_s: float) -> list[tuple[float, float]]:
+        """Its symbols' `[start_s, end_s)` windows. A fractional tail (the sync
+        block's quarter downchirp) is folded into the last window rather than
+        judged alone: it is the end of the start-of-frame delimiter, not a
+        symbol of its own, and averaging a burst over a quarter symbol would
+        count it four times over."""
+        count = max(1, math.floor(self.symbols + 1e-9))
+        return [
+            (
+                self.start_s + i * symbol_s,
+                self.end_s if i == count - 1 else self.start_s + (i + 1) * symbol_s,
+            )
+            for i in range(count)
+        ]
 
 
 @dataclasses.dataclass(frozen=True)

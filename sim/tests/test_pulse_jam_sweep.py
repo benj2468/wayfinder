@@ -131,3 +131,28 @@ def test_the_summary_and_export_hold_on_a_cut_down_grid():
     data = showcase_dict(showcase(runs, seeds=2))
     assert data["slug"] == "pulse-jam-sweep"
     assert data["table"][0][0] == "SF"
+
+
+def test_a_pulse_under_a_quarter_symbol_costs_no_symbol_enough_to_lose_it():
+    # 1 ms every 100 ms at SF9 is 0.24 of a 4.1 ms symbol: as strong as the
+    # signal while on, about 6.2 dB under it averaged over the symbol, which
+    # clears the 6 dB capture margin. The demodulator integrates it away.
+    assert run_case(9, 0.01, 0.001, seed=0).denied_share == 0.0
+
+
+def test_half_symbol_pulses_still_deny_all_of_sf7_at_one_percent():
+    # 0.5 ms every 50 ms: half an SF7 symbol, 3 dB short of capture, and
+    # spaced closer than a frame, so nearly every frame loses a symbol CR 4/5
+    # cannot correct (a few escape, the pulse straddling two symbols or
+    # landing in the header block); the 100% is the route dying with them.
+    assert run_case(7, 0.01, 0.0005, seed=0).denied_share == 1.0
+
+
+def test_the_headline_says_so_when_no_pulse_denies_the_whole_link():
+    runs = [
+        run_case(9, duty, on_s, seed=0)
+        for duty, on_s in ((1.0, None), (0.01, 0.001), (0.01, 0.005))
+    ]
+    data = showcase_dict(showcase(runs, seeds=1))
+    one_percent = next(h for h in data["headlines"] if h["value"] == "1%")
+    assert "never" in one_percent["label"]
