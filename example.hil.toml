@@ -59,6 +59,10 @@ usb  = "CD1F4A0099EE"
 # two CDC-ACM interfaces share a serial *with each other* and neither of them is
 # the management port, which is a different device entirely. Read each board's
 # own topology; neither is the rule.
+#
+# Its relay firmware serves no management API yet (design 25 §9, #75), so rig
+# health checks only that its serial enumerates and the build-identity test
+# skips it, saying so.
 # [[board]]
 # role  = "wl55"
 # kind  = "stm32wl55-nucleo"

@@ -181,19 +181,36 @@ impl Rig {
             .collect()
     }
 
-    /// The role of every node the inventory names: each `[[board]]`, then
-    /// each `[[host]]`, in file order — everything [`attach`](Self::attach)
-    /// can reach over a management API.
+    /// Every board whose firmware serves no management API
+    /// ([`BoardKind::has_management_port`]), in file order.
+    ///
+    /// Rig health cannot ask these anything, so it checks the one thing it
+    /// can: that the board's USB serial enumerates. A board that fell off the
+    /// hub is then a rig fault at the health step, rather than a failure of
+    /// whichever test first reached for it.
+    pub fn unmanaged_boards(&self) -> Vec<Board> {
+        self.boards()
+            .into_iter()
+            .filter(|b| !b.spec().kind.has_management_port())
+            .collect()
+    }
+
+    /// The role of every node the inventory names: each `[[board]]` whose
+    /// firmware serves a management API, then each `[[host]]`, in file order —
+    /// everything [`attach`](Self::attach) can reach over one.
     ///
     /// Rig health (design 43 §4.7 step 1) walks this, not
     /// [`boards`](Self::boards): an inventoried host that does not answer is a
     /// rig fault, and left out of the health step it would surface later as a
     /// failure of whichever test first attached it. `[[radio]]` modules are
-    /// not nodes and have no management API, so they are not here.
+    /// not nodes and have no management API, so they are not here, and nor is
+    /// a board without one ([`BoardKind::has_management_port`]): rig health
+    /// checks those through [`unmanaged_boards`](Self::unmanaged_boards).
     pub fn node_roles(&self) -> Vec<String> {
         self.inventory
             .boards()
             .iter()
+            .filter(|b| b.kind.has_management_port())
             .map(|b| b.role.clone())
             .chain(self.inventory.hosts().iter().map(|h| h.role.clone()))
             .collect()
