@@ -3718,12 +3718,27 @@ JAMMED_REVOCATION_LORA_RADIO = FreeSpacePathLoss(
 """The same radio moved to 915 MHz for the LoRa variant, so the members, the
 jammer's noise and its listening all sit on the band the PHY below uses."""
 
-JAMMED_REVOCATION_LORA_PHY = LoRaPhy(bw_hz=500e3)
-"""SF7 at 500 kHz, the LoRa the outsider cases use. Its frames take airtime,
-which is what lets a jammer that keys up on hearing one still catch it. At
-125 kHz and at 250 kHz this four-node scene does not carry the revocation to
-`field` even with no jammer, so the control would not hold there. The cause
-is not known yet; #340 tracks it."""
+JAMMED_REVOCATION_LORA_PHY = LoRaPhy()
+"""SF7 at 125 kHz, the PHY's default and the slowest SF7 LoRa, so the price
+the reactive case reports is not flattered by a fast link. Its frames take
+airtime, which is what lets a jammer that keys up on hearing one still catch
+it."""
+
+JAMMED_REVOCATION_LORA_TRICKLE = (1_000, 10_000)
+"""The LoRa links' OGM schedule, (i_min, i_max) in ms. The default is a wired
+one, (200, 2000): on SF7 at 125 kHz its signed OGMs and the next-hop
+challenges they draw keep `hq-field` over 100% busy before any revocation,
+and every emission of the flood dies to half-duplex at `field` with no
+jammer at all (#340). At 250 kHz the link is still 77% busy and the flood
+still does not arrive. This schedule leaves 125 kHz about 40% busy and the
+flood arrives at every SF7 bandwidth."""
+
+JAMMED_REVOCATION_LORA_JAM_S = 3 * JAMMED_REVOCATION_LORA_TRICKLE[1] / 1000
+"""The reactive jammer's listening window on LoRa: three `i_max`, 30 s,
+the window design 48 prices a re-offer at. The flood's burst stretches with
+the schedule, so the 10 s that covers it on a fast link does not here: at
+20 s the victim still catches one of `field`'s emissions, and from 25 s on
+it does not."""
 
 JAMMED_REVOCATION_JAM_S = 10.0
 """How long the outsider jams, from the moment the revocation is issued. The
@@ -3738,7 +3753,9 @@ def _jammed_revocation_run(
     without the jammer: the measurements its verdict is drawn from.
 
     With `lora` every link is a contended `JAMMED_REVOCATION_LORA_PHY` link at
-    915 MHz, and with `reactive` the jammer keys up only on the frames it
+    915 MHz on `JAMMED_REVOCATION_LORA_TRICKLE`, the jammer listens for
+    `JAMMED_REVOCATION_LORA_JAM_S` rather than `JAMMED_REVOCATION_JAM_S`,
+    and with `reactive` the jammer keys up only on the frames it
     hears in its window (`Reaction`'s defaults: 1 ms after a frame starts,
     for 10 ms), as `attack_reactively_jammed_revocation_flood_on_lora` runs
     it. A reactive jammer needs `lora`: on a link with no airtime it can only
@@ -3746,7 +3763,8 @@ def _jammed_revocation_run(
     if reactive and not lora:
         raise ValueError("a reactive jammer needs frames with airtime (lora)")
     revoke_at_s = 30.0
-    jam_end_s = revoke_at_s + JAMMED_REVOCATION_JAM_S
+    jam_s = JAMMED_REVOCATION_LORA_JAM_S if lora else JAMMED_REVOCATION_JAM_S
+    jam_end_s = revoke_at_s + jam_s
     places = {
         "hq": Vec3(0.0, 0.0, 0.0),
         "field": Vec3(200.0, 0.0, 0.0),
@@ -3759,7 +3777,13 @@ def _jammed_revocation_run(
     ]
     radio = JAMMED_REVOCATION_LORA_RADIO if lora else JAMMED_REVOCATION_RADIO
     links = [
-        pair(a, b, radio, medium=Medium(JAMMED_REVOCATION_LORA_PHY) if lora else None)
+        pair(
+            a,
+            b,
+            radio,
+            medium=Medium(JAMMED_REVOCATION_LORA_PHY) if lora else None,
+            trickle=JAMMED_REVOCATION_LORA_TRICKLE if lora else None,
+        )
         for a, b in [
             ("hq", "field"),
             ("field", "victim"),
@@ -3781,7 +3805,7 @@ def _jammed_revocation_run(
             eve,
             power_dbm=0.0,
             start_s=revoke_at_s,
-            duration_s=JAMMED_REVOCATION_JAM_S,
+            duration_s=jam_s,
             links=["field-victim", "rogue-victim"],
             freq_hz=radio.freq_hz,
             reactive=Reaction() if reactive else None,
@@ -3865,9 +3889,11 @@ def attack_reactively_jammed_revocation_flood_on_lora() -> Finding:
     """The jam of `attack_jammed_through_the_revocation_flood`, made cheap: on
     a LoRa link the outsider radiates only when it hears a frame.
 
-    The same four members, moved onto SF7/500 kHz LoRa at 915 MHz, and the
-    same jammer 5 m from the victim, listening in the same 10 s window from
-    the moment the order is issued. It keys up 1 ms after a frame starts on
+    The same four members, moved onto SF7/125 kHz LoRa at 915 MHz on a
+    schedule that link has room for (`JAMMED_REVOCATION_LORA_TRICKLE`), and
+    the same jammer 5 m from the victim, listening from the moment the order
+    is issued for `JAMMED_REVOCATION_LORA_JAM_S` (30 s, three `i_max`: the
+    slower schedule stretches the flood's burst). It keys up 1 ms after a frame starts on
     either link the victim hears the flood on and holds for 10 ms
     (`Reaction`'s defaults). A LoRa frame's preamble alone outlasts that
     reaction, and a preamble has no coding to recover a lost symbol, so each
@@ -3897,23 +3923,30 @@ def attack_reactively_jammed_revocation_flood_on_lora() -> Finding:
     if not jammed["victim_jammed"]:
         raise RuntimeError(f"the jammer cost the victim no receptions: {jammed}")
 
+    # The bar for "takes its data" is the control's, not the continuous
+    # case's 50%: on SF7/125 kHz the revoked member's 2 Hz stream shares a
+    # half-duplex radio with the OGMs, so even an accepted stream arrives at
+    # about half (44% here). What the order changes is all of it to none,
+    # which the control shows.
     missed = (
         not jammed["victim_knows"]
         and jammed["victim_admits"]
-        and jammed["delivery"] > 0.5
+        and control["delivery"] == 0.0
+        and jammed["delivery"] > 0.0
     )
     jam_s = float(jammed["jam_s"])
     return Finding(
         "Reactively jamming one member through the revocation flood on LoRa",
         GAP if missed else HELD,
         f"a 1 mW jammer keyed up by frames radiated for {jam_s:.2f} s of its "
-        f"{JAMMED_REVOCATION_JAM_S:.0f} s window "
-        f"({jam_s / JAMMED_REVOCATION_JAM_S:.0%}) and cost the victim "
+        f"{JAMMED_REVOCATION_LORA_JAM_S:.0f} s window "
+        f"({jam_s / JAMMED_REVOCATION_LORA_JAM_S:.1%}) and cost the victim "
         f"{jammed['victim_jammed']} receptions; two minutes after the window: "
         f"victim holds the revocation: {jammed['victim_knows']}, still admits "
         f"the revoked member: {jammed['victim_admits']}, takes its data: "
         f"{jammed['delivery']:.0%}; field holds it: {jammed['field_knows']}. "
-        f"Without the jammer the victim holds it: {control['victim_knows']}",
+        f"Without the jammer the victim holds it: {control['victim_knows']}, "
+        f"takes the revoked member's data: {control['delivery']:.0%}",
     )
 
 

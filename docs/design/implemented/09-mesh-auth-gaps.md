@@ -29,8 +29,8 @@ lazy-distribution OGM, which buys each member one certificate fetch per
 in-flight slot (#197, §8.13's "Residual"); its fix needs a decision. The third
 is an outsider jamming one member through a revocation's flood, which leaves it
 trusting the revoked node while it stays up (#296, §8.14); a second case
-measures the same jam made by a reactive jammer on LoRa, for a tenth of the
-airtime. The fourth is a
+measures the same jam made by a reactive jammer on LoRa, for under 3% of the
+airtime of the window it listens through. The fourth is a
 captured member that relays adverts and drops data (§8.15), which no
 control-plane check can see. The fifth is the same captured member holding
 every frame for a second instead (§8.15): nothing is lost, so a delivery count
@@ -1838,16 +1838,22 @@ the victim hears after the jam, with a periodic CA re-check (§10.5 answered
 for the whole window. On a LoRa link a frame's preamble outlasts a reactive
 jammer's 1 ms reaction, and a preamble has no coding to recover a lost
 symbol, so a jammer that keys up only on hearing a frame denies each frame it
-hears. With the scene moved to SF7/500 kHz LoRa at 915 MHz and the same 1 mW
-jammer listening through the same 10 s window, keying 10 ms bursts on each
-frame on the victim's two links: it radiates for 0.98 s (10% of the window),
-costs the victim 53 receptions, and the victim again misses the revocation
-and still takes 62% of the revoked member's data (the stream starts a
-minute after the jammer is off, so the rest is lost on the LoRa links, not to
-the jammer; the control run on the same links has the victim holding the
-order). Any fix whose price argument is "the attacker must jam through a
+hears. The scene moves to SF7/125 kHz LoRa at 915 MHz on an OGM schedule
+that link has room for, (1000, 10000) ms rather than the wired (200, 2000)
+(#340: on the wired schedule the link is saturated and the flood never reaches
+even `field`, jammer or not). The same 1 mW jammer listens from the moment the
+order is issued for 30 s, three `i_max`, since the slower schedule stretches
+the flood's burst; at 20 s the victim still catches one of `field`'s
+emissions, and from 25 s on it does not. Keying 10 ms bursts on each frame on
+the victim's two links, it radiates for 0.77 s (2.6% of the window), costs the
+victim 44 receptions, and the victim again misses the revocation and still
+takes 44% of the revoked member's data. The control run on the same links has
+the victim holding the order and taking none of it; the rest of the stream is
+lost on the LoRa links, not to the jammer, which is off a minute before the
+stream starts. Any fix whose price argument is "the attacker must jam through a
 window" should be priced per frame in that window instead: design 48 (#319)
-prices defeating its re-offers as up to `3 x i_max` of jamming each time.
+prices defeating its re-offers as up to `3 x i_max` of jamming each time, and
+a `3 x i_max` window is what this case listens through.
 
 ### Reproduced by
 
@@ -1859,11 +1865,15 @@ jammer with a flood that never reached the victim.
 
 `red_team.py::attack_reactively_jammed_revocation_flood_on_lora` (`GAP`,
 #296) is the reactive variant, with the same two checks on its LoRa control
-run plus one more: the victim must have lost receptions to the jammer.
-`test_a_reactive_jammer_denies_the_revocation_flood_for_a_tenth_of_the_window`
-pins its price, under 15% of the window. The case runs at 500 kHz because at
-125 kHz and at 250 kHz this scene does not carry the revocation to `field` even
-without a jammer. The cause is not known yet, and #340 tracks it.
+run plus one more: the victim must have lost receptions to the jammer. Its bar
+for "takes the revoked member's data" is the control's 0% rather than the
+continuous case's 50%, since on 125 kHz LoRa even an accepted stream arrives
+at about half.
+`test_a_reactive_jammer_denies_the_revocation_flood_for_a_small_share_of_the_window`
+pins its price, under 5% of the window, at the PHY's default bandwidth.
+`test_the_lora_revocation_scene_carries_the_order_with_no_jammer` pins the
+control at 125, 250 and 500 kHz, so the scene cannot drift back into
+saturation (#340).
 
 ## 8.15 A captured member: selective forwarding and holding gaps, silence held
 

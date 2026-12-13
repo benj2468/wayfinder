@@ -242,5 +242,7 @@ def test_a_reactive_jammer_denies_the_revocation_flood_for_a_small_share_of_the_
     assert jammed["field_knows"], jammed
     assert not jammed["victim_knows"], jammed
     assert jammed["victim_jammed"] > 0, jammed
+    assert control["delivery"] == 0.0, control
+    assert jammed["delivery"] > 0.0, jammed
     window_s = red_team.JAMMED_REVOCATION_LORA_JAM_S
     assert 0.0 < jammed["jam_s"] < 0.05 * window_s, jammed
