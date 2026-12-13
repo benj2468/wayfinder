@@ -52,6 +52,7 @@ from wayfinder_sim import forge
 from wayfinder_sim.adversary import Adversary
 from wayfinder_sim.channel import FreeSpacePathLoss, PerfectWire
 from wayfinder_sim.insider import Insider
+from wayfinder_sim.interference import Reaction
 from wayfinder_sim.medium import LoRaPhy, Medium
 from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
@@ -3711,15 +3712,39 @@ JAMMED_REVOCATION_RADIO = FreeSpacePathLoss(
 """The members' 2.4 GHz radio for the jamming case: 14 dBm, no fading, so
 whether a frame got through is decided by distance and the jammer alone."""
 
+JAMMED_REVOCATION_LORA_RADIO = FreeSpacePathLoss(
+    freq_hz=915e6, tx_power_dbm=14.0, noise_sigma_db=0.0, delivery_steepness=5.0
+)
+"""The same radio moved to 915 MHz for the LoRa variant, so the members, the
+jammer's noise and its listening all sit on the band the PHY below uses."""
+
+JAMMED_REVOCATION_LORA_PHY = LoRaPhy(bw_hz=500e3)
+"""SF7 at 500 kHz, the LoRa the outsider cases use. Its frames take airtime,
+which is what lets a jammer that keys up on hearing one still catch it. At
+125 kHz and at 250 kHz this four-node scene does not carry the revocation to
+`field` even with no jammer, so the control would not hold there. The cause
+is not known yet; #340 tracks it."""
+
 JAMMED_REVOCATION_JAM_S = 10.0
 """How long the outsider jams, from the moment the revocation is issued. The
 flood is a burst of a few emissions per node, so this outlasts it; it is far
 shorter than any window a member would notice as an outage."""
 
 
-def _jammed_revocation_run(*, jam: bool) -> dict[str, object]:
+def _jammed_revocation_run(
+    *, jam: bool, lora: bool = False, reactive: bool = False
+) -> dict[str, object]:
     """One run of `attack_jammed_through_the_revocation_flood`, with or
-    without the jammer: the measurements its verdict is drawn from."""
+    without the jammer: the measurements its verdict is drawn from.
+
+    With `lora` every link is a contended `JAMMED_REVOCATION_LORA_PHY` link at
+    915 MHz, and with `reactive` the jammer keys up only on the frames it
+    hears in its window (`Reaction`'s defaults: 1 ms after a frame starts,
+    for 10 ms), as `attack_reactively_jammed_revocation_flood_on_lora` runs
+    it. A reactive jammer needs `lora`: on a link with no airtime it can only
+    hit frames that arrive inside a burst an earlier frame set off."""
+    if reactive and not lora:
+        raise ValueError("a reactive jammer needs frames with airtime (lora)")
     revoke_at_s = 30.0
     jam_end_s = revoke_at_s + JAMMED_REVOCATION_JAM_S
     places = {
@@ -3732,12 +3757,15 @@ def _jammed_revocation_run(*, jam: bool) -> dict[str, object]:
         Node(name, credential=Credential(), mobility=Static(at))
         for name, at in places.items()
     ]
-    radio = JAMMED_REVOCATION_RADIO
+    radio = JAMMED_REVOCATION_LORA_RADIO if lora else JAMMED_REVOCATION_RADIO
     links = [
-        pair("hq", "field", radio),
-        pair("field", "victim", radio),
-        pair("field", "rogue", radio),
-        pair("rogue", "victim", radio),
+        pair(a, b, radio, medium=Medium(JAMMED_REVOCATION_LORA_PHY) if lora else None)
+        for a, b in [
+            ("hq", "field"),
+            ("field", "victim"),
+            ("field", "rogue"),
+            ("rogue", "victim"),
+        ]
     ]
     sim = Simulation(nodes, links, mesh=mesh(), seed=0)
     sim.compromise("rogue")
@@ -3755,6 +3783,8 @@ def _jammed_revocation_run(*, jam: bool) -> dict[str, object]:
             start_s=revoke_at_s,
             duration_s=JAMMED_REVOCATION_JAM_S,
             links=["field-victim", "rogue-victim"],
+            freq_hz=radio.freq_hz,
+            reactive=Reaction() if reactive else None,
         )
     # The operator reaches one node, as `Simulation.revoke` documents; the
     # mesh's own flood carries the order on from there.
@@ -3770,6 +3800,7 @@ def _jammed_revocation_run(*, jam: bool) -> dict[str, object]:
         "victim_routes": sim.has_route("victim", "rogue"),
         "delivery": flow.delivery_ratio(),
         "jam_s": sim.adversary_stats(eve).jam_s if jam else 0.0,
+        "victim_jammed": sim.radio_stats("victim").jammed,
         "discards": sim.compromise_discards("rogue"),
     }
 
@@ -3827,6 +3858,62 @@ def attack_jammed_through_the_revocation_flood() -> Finding:
         f"{jammed['field_knows']}. Without the jammer the victim holds it: "
         f"{control['victim_knows']}, takes the revoked member's data: "
         f"{control['delivery']:.0%}",
+    )
+
+
+def attack_reactively_jammed_revocation_flood_on_lora() -> Finding:
+    """The jam of `attack_jammed_through_the_revocation_flood`, made cheap: on
+    a LoRa link the outsider radiates only when it hears a frame.
+
+    The same four members, moved onto SF7/500 kHz LoRa at 915 MHz, and the
+    same jammer 5 m from the victim, listening in the same 10 s window from
+    the moment the order is issued. It keys up 1 ms after a frame starts on
+    either link the victim hears the flood on and holds for 10 ms
+    (`Reaction`'s defaults). A LoRa frame's preamble alone outlasts that
+    reaction, and a preamble has no coding to recover a lost symbol, so each
+    burst costs the victim the frame that set it off. The jammer pays for
+    its bursts and nothing else: `jam_s` is the time it actually radiated.
+
+    This is the same gap (#296), not a new one, and the fix is the same.
+    What it measures is the price. Design 48, the proposed fix, prices
+    defeating its re-offers as jamming the victim's receiver for a window of
+    up to `3 x i_max` each time; a jammer that keys up on frames pays only for
+    the frames in that window, which is the figure this case reports.
+
+    The control run on the same LoRa links, with no jammer, must show the
+    victim learning the order, and the victim must have lost receptions to
+    the jammer, or the verdict would credit the jammer with a flood that never
+    reached it.
+    """
+    control = _jammed_revocation_run(jam=False, lora=True)
+    if not control["victim_knows"] or control["victim_admits"]:
+        raise RuntimeError(
+            f"the victim missed the revocation with no jammer on lora: {control}"
+        )
+    jammed = _jammed_revocation_run(jam=True, lora=True, reactive=True)
+    if not jammed["field_knows"] or not jammed["discards"]:
+        raise RuntimeError(f"the revocation did not flood past hq: {jammed}")
+
+    if not jammed["victim_jammed"]:
+        raise RuntimeError(f"the jammer cost the victim no receptions: {jammed}")
+
+    missed = (
+        not jammed["victim_knows"]
+        and jammed["victim_admits"]
+        and jammed["delivery"] > 0.5
+    )
+    jam_s = float(jammed["jam_s"])
+    return Finding(
+        "Reactively jamming one member through the revocation flood on LoRa",
+        GAP if missed else HELD,
+        f"a 1 mW jammer keyed up by frames radiated for {jam_s:.2f} s of its "
+        f"{JAMMED_REVOCATION_JAM_S:.0f} s window "
+        f"({jam_s / JAMMED_REVOCATION_JAM_S:.0%}) and cost the victim "
+        f"{jammed['victim_jammed']} receptions; two minutes after the window: "
+        f"victim holds the revocation: {jammed['victim_knows']}, still admits "
+        f"the revoked member: {jammed['victim_admits']}, takes its data: "
+        f"{jammed['delivery']:.0%}; field holds it: {jammed['field_knows']}. "
+        f"Without the jammer the victim holds it: {control['victim_knows']}",
     )
 
 
@@ -4086,6 +4173,7 @@ ATTACKS: list[Callable[[], Finding]] = [
     attack_outsider_from_range_names_fresh_originators,
     # --- an outsider who only jams ---
     attack_jammed_through_the_revocation_flood,
+    attack_reactively_jammed_revocation_flood_on_lora,
     # --- a captured member: genuine keys, misbehaving firmware ---
     attack_insider_selective_forwarding,
     attack_insider_goes_silent,

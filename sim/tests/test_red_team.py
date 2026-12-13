@@ -109,6 +109,7 @@ BASELINE = {
     "attack_outsider_from_range_names_fresh_originators": red_team.GAP,  # #197
     # --- an outsider who only jams: no frame sent, no key held ---
     "attack_jammed_through_the_revocation_flood": red_team.GAP,  # #296
+    "attack_reactively_jammed_revocation_flood_on_lora": red_team.GAP,  # #296
     # --- a captured member: genuine keys, misbehaving firmware (§8.15) ---
     "attack_insider_selective_forwarding": red_team.GAP,
     "attack_insider_goes_silent": red_team.HELD,
@@ -205,3 +206,19 @@ def test_the_page_says_plainly_when_nothing_got_through(tmp_path):
         tmp_path / "red_team_report.html",
     )
     assert "None of them got through" in out.read_text(encoding="utf-8")
+
+
+def test_a_reactive_jammer_denies_the_revocation_flood_for_a_tenth_of_the_window():
+    """The reactive case's claim is about price: on a LoRa link, whose frames
+    outlast a jammer's reaction, keying up only on frames denies the flood
+    the continuous jammer denies, while radiating for a fraction of the
+    window. Pinned here, with the reason (the victim's receptions were lost to
+    the jammer), so the verdict cannot pass on a flood that never ran."""
+    control = red_team._jammed_revocation_run(jam=False, lora=True)
+    assert control["victim_knows"], control
+
+    jammed = red_team._jammed_revocation_run(jam=True, lora=True, reactive=True)
+    assert jammed["field_knows"], jammed
+    assert not jammed["victim_knows"], jammed
+    assert jammed["victim_jammed"] > 0, jammed
+    assert 0.0 < jammed["jam_s"] < 0.15 * red_team.JAMMED_REVOCATION_JAM_S, jammed
