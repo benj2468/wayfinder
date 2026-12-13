@@ -3721,8 +3721,9 @@ jammer's noise and its listening all sit on the band the PHY below uses."""
 JAMMED_REVOCATION_LORA_PHY = LoRaPhy(bw_hz=500e3)
 """SF7 at 500 kHz, the LoRa the outsider cases use. Its frames take airtime,
 which is what lets a jammer that keys up on hearing one still catch it. At
-125 kHz this four-node scene does not carry the revocation to `field` even
-with no jammer, so the control would not hold."""
+125 kHz and at 250 kHz this four-node scene does not carry the revocation to
+`field` even with no jammer, so the control would not hold there. The cause
+is not known yet; #340 tracks it."""
 
 JAMMED_REVOCATION_JAM_S = 10.0
 """How long the outsider jams, from the moment the revocation is issued. The
@@ -3893,10 +3894,12 @@ def attack_reactively_jammed_revocation_flood_on_lora() -> Finding:
     if not jammed["field_knows"] or not jammed["discards"]:
         raise RuntimeError(f"the revocation did not flood past hq: {jammed}")
 
+    if not jammed["victim_jammed"]:
+        raise RuntimeError(f"the jammer cost the victim no receptions: {jammed}")
+
     missed = (
         not jammed["victim_knows"]
         and jammed["victim_admits"]
-        and jammed["victim_jammed"] > 0
         and jammed["delivery"] > 0.5
     )
     jam_s = float(jammed["jam_s"])

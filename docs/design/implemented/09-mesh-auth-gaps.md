@@ -1861,8 +1861,9 @@ jammer with a flood that never reached the victim.
 #296) is the reactive variant, with the same two checks on its LoRa control
 run plus one more: the victim must have lost receptions to the jammer.
 `test_a_reactive_jammer_denies_the_revocation_flood_for_a_tenth_of_the_window`
-pins its price, under 15% of the window. At 125 kHz this scene does not carry
-the revocation to `field` even without a jammer, so the case runs at 500 kHz.
+pins its price, under 15% of the window. The case runs at 500 kHz because at
+125 kHz and at 250 kHz this scene does not carry the revocation to `field` even
+without a jammer. The cause is not known yet, and #340 tracks it.
 
 ## 8.15 A captured member: selective forwarding and holding gaps, silence held
 
