@@ -15,12 +15,22 @@
 //! never decreases — and design 20's `Unknown` claims are not testable from
 //! here at all. They live in `fresh_board.rs`, which says why.
 
+use std::time::Duration;
+use std::time::Instant;
+
 use wayfinder_auth::MIN_PLAUSIBLE_UNIX;
 use wayfinder_hil::Node;
 use wayfinder_hil::Rig;
+use wayfinder_hil::diagnostics::DUMP_LOG_RECORDS;
 use wayfinder_hil::mesh::TestMesh;
 use wayfinder_hil::mesh::host_unix;
+use wayfinder_hil::power::judge_power_cycle;
 use wayfinder_protos::wayfinder::v1alpha::ClockPosture;
+
+/// How long the board runs between the install and the power cut, so its
+/// uptime is clear of `wayfinder_hil::power::UPTIME_MARGIN` (see
+/// `tests/power.rs`, which waits the same).
+const SETTLE_BEFORE_CUT: Duration = Duration::from_secs(4);
 
 /// Design 21 §5's test 2, and design 20 §4.7's three rules for `SetTime`:
 /// a plausible time anchors the floor, an implausible one is refused, and a
@@ -172,52 +182,73 @@ async fn a_reset_restores_the_credential_and_the_clock() -> anyhow::Result<()> {
     board.reset()?;
 
     let mut node = Node::attach(&board).await?;
-    node.with_diagnostics(async |node: &mut Node| {
-        let info = node.node_info().await?;
-        // `auth_locked` is *not* this check, and using it made this half of the
-        // tripwire inert: it is `self_revoked || (require_auth && no cert)`, and
-        // no board sets `require_auth`, so it reads false both before and after
-        // a reset. `auth_enabled` is the fact wanted.
-        anyhow::ensure!(
-            node.security_status().await?.auth_enabled,
-            "the credential is persisted, so a reset must bring it back; the board came \
-             back unauthenticated",
-        );
-        anyhow::ensure!(
-            info.clock_posture() == ClockPosture::AtLeast,
-            "the checkpoint is persisted alongside the credential, so a reset must bring \
-             the anchor back too; got {:?}",
-            info.clock_posture(),
-        );
+    node.with_diagnostics(async |node: &mut Node| assert_restored(node, &mesh, installed_at).await)
+        .await
+}
 
-        // `SetTime` is the only way to read the floor back: it refuses anything
-        // at or below the current estimate, so a value the board accepts is one
-        // it had not already reached.
-        //
-        // Halfway between the certificate's start and the install stamp. A
-        // board restored from the checkpoint is already past this and refuses;
-        // one restored from `not_before` is behind it and accepts. Accepting is
-        // the failure.
-        let Some(not_before) = mesh.not_before() else {
-            anyhow::bail!("mint_now must produce a datable certificate");
-        };
-        let midpoint = not_before + (installed_at - not_before) / 2;
-        // Specifically the monotonicity refusal, not merely *a* refusal: a
-        // transport hiccup or an unimplemented request would otherwise read as
-        // proof the floor is where it should be, on the one property this
-        // whole design exists for.
-        let Err(err) = node.set_time(midpoint).await else {
-            anyhow::bail!(
-                "the board accepted a time between its certificate's start and the install \
-                 stamp, so its restored floor is behind the checkpoint -- it anchored from \
-                 the certificate's not_before, which design 20 §4.4 forbids"
-            );
-        };
+/// Design 43 §5's test 1: [`a_reset_restores_the_credential_and_the_clock`]
+/// across a **power cut** rather than a probe reset.
+///
+/// Design 21 §6.2 names the gap this closes. A reset keeps RAM powered, so a
+/// board that restored its credential or checkpoint from RAM, rather than from
+/// the durable record, passes the reset test and loses both when the cable is
+/// pulled. A power cut is the experiment the persistence claim is about; the
+/// reset test is the weaker one a rig without switched power can run.
+///
+/// **The cut is judged before anything else is asserted.** A board that never
+/// lost power (a hub port that reports switching and does not) still holds
+/// the credential in RAM, so every check below would pass with nothing
+/// persisted. `PowerCycleOutcome::require_restart` fails the test on that,
+/// and on a fault reset, which is not a power cut either.
+///
+/// It skips, naming `power`, while the inventory gives "alpha" no `power`
+/// table, and it is never reset instead (design 43 §4.5). It needs no probe.
+///
+/// Not covered: the A/B store surviving a cut *during* a write. The hub's
+/// switching latency is not controllable to within a flash write, so that
+/// half needs its own design for timing the cut.
+#[tokio::test]
+#[ignore = "needs hardware: a board playing the role \"alpha\" with a `power` table"]
+async fn a_power_cut_restores_the_credential_and_the_clock() -> anyhow::Result<()> {
+    let Some(board) = Rig::load()?.powered("alpha") else {
+        return Ok(());
+    };
+
+    let (mesh, installed_at, before, since_before) = {
+        let mut node = Node::attach(&board).await?;
+        // See the reset test: stamped well past the certificate's
+        // `not_before`, and anchored before the cut that should preserve it.
+        let installed_at = host_unix()?;
+        let mesh = TestMesh::mint_now()?;
+        mesh.install(&mut node, installed_at).await?;
         anyhow::ensure!(
-            format!("{err:#}").contains("no change"),
-            "the refusal must be the estimate-already-past one; got: {err:#}",
+            node.node_info().await?.clock_posture() == ClockPosture::AtLeast,
+            "the board should be anchored before the power cut that is supposed to \
+             preserve it",
         );
-        Ok(())
+        // One more pass of the driver loop, so the checkpoint is on the medium
+        // (see the reset test), and enough uptime for a restart to be told
+        // apart from a board that kept running (`UPTIME_MARGIN`).
+        node.security_status().await?;
+        tokio::time::sleep(SETTLE_BEFORE_CUT).await;
+        let before = node.alarms().await?.now_ms;
+        (mesh, installed_at, before, Instant::now())
+        // Dropped here: the port is about to disappear under it.
+    };
+
+    let mut node = board.power_cycle().await?;
+    node.with_diagnostics(async |node: &mut Node| {
+        let after = node.alarms().await?.now_ms;
+        let elapsed = since_before.elapsed();
+        // Read straight away: a fault report is logged once, early in the boot.
+        let records = node.logs(0, DUMP_LOG_RECORDS).await?.records;
+        judge_power_cycle(before, elapsed, after, &records).require_restart(
+            board.role(),
+            before,
+            elapsed,
+            after,
+        )?;
+        assert_restored(node, &mesh, installed_at).await
     })
     .await
 }
@@ -359,5 +390,63 @@ async fn a_second_reset_does_not_move_the_floor_backwards() -> anyhow::Result<()
         })
         .await?;
     }
+    Ok(())
+}
+
+/// What a restart must bring back from flash, after `mesh` was installed
+/// stamped `installed_at`: the credential, the anchor, and a floor at the
+/// checkpoint rather than at the certificate's `not_before`.
+///
+/// Shared by the reset and the power-cut tests, which differ only in how the
+/// board is restarted.
+async fn assert_restored(
+    node: &mut Node,
+    mesh: &TestMesh,
+    installed_at: u64,
+) -> anyhow::Result<()> {
+    let info = node.node_info().await?;
+    // `auth_locked` is *not* this check, and using it made this half of the
+    // tripwire inert: it is `self_revoked || (require_auth && no cert)`, and
+    // no board sets `require_auth`, so it reads false both before and after
+    // a reset. `auth_enabled` is the fact wanted.
+    anyhow::ensure!(
+        node.security_status().await?.auth_enabled,
+        "the credential is persisted, so a reset must bring it back; the board came \
+         back unauthenticated",
+    );
+    anyhow::ensure!(
+        info.clock_posture() == ClockPosture::AtLeast,
+        "the checkpoint is persisted alongside the credential, so a reset must bring \
+         the anchor back too; got {:?}",
+        info.clock_posture(),
+    );
+
+    // `SetTime` is the only way to read the floor back: it refuses anything
+    // at or below the current estimate, so a value the board accepts is one
+    // it had not already reached.
+    //
+    // Halfway between the certificate's start and the install stamp. A
+    // board restored from the checkpoint is already past this and refuses;
+    // one restored from `not_before` is behind it and accepts. Accepting is
+    // the failure.
+    let Some(not_before) = mesh.not_before() else {
+        anyhow::bail!("mint_now must produce a datable certificate");
+    };
+    let midpoint = not_before + (installed_at - not_before) / 2;
+    // Specifically the monotonicity refusal, not merely *a* refusal: a
+    // transport hiccup or an unimplemented request would otherwise read as
+    // proof the floor is where it should be, on the one property this
+    // whole design exists for.
+    let Err(err) = node.set_time(midpoint).await else {
+        anyhow::bail!(
+            "the board accepted a time between its certificate's start and the install \
+             stamp, so its restored floor is behind the checkpoint -- it anchored from \
+             the certificate's not_before, which design 20 §4.4 forbids"
+        );
+    };
+    anyhow::ensure!(
+        format!("{err:#}").contains("no change"),
+        "the refusal must be the estimate-already-past one; got: {err:#}",
+    );
     Ok(())
 }

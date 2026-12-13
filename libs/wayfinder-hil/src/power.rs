@@ -59,6 +59,30 @@ pub enum PowerCycleOutcome {
     FaultReset(Vec<String>),
 }
 
+impl PowerCycleOutcome {
+    /// `Ok` only for a clean [`Restarted`](Self::Restarted); otherwise an
+    /// error saying why the cycle does not count, for board `role`.
+    ///
+    /// A test that checks what survives a power cut must call this before
+    /// its own assertions. A board that never lost power still holds its
+    /// state in RAM, so every persistence check after it would pass without
+    /// anything having been persisted. A fault reset is not a power cut
+    /// either, and it is a bug of its own (#106).
+    ///
+    /// `before_ms`, `elapsed` and `after_ms` are what this outcome was
+    /// judged from ([`judge_power_cycle`]), quoted in the error.
+    pub fn require_restart(
+        &self,
+        role: &str,
+        before_ms: u64,
+        elapsed: Duration,
+        after_ms: u64,
+    ) -> anyhow::Result<()> {
+        let _ = (role, before_ms, elapsed, after_ms);
+        todo!()
+    }
+}
+
 /// Judge a power cycle from the board's uptime before and after it, the host's
 /// wall clock between those two readings, and the board's log ring as read
 /// after it.
@@ -193,6 +217,52 @@ mod tests {
             judge_power_cycle(4_000, ELAPSED, 16_000, &records),
             PowerCycleOutcome::NeverRestarted
         );
+    }
+
+    #[test]
+    fn a_clean_restart_is_required_and_met() {
+        assert!(
+            PowerCycleOutcome::Restarted
+                .require_restart("alpha", 4_000, ELAPSED, 1_200)
+                .is_ok()
+        );
+    }
+
+    /// The vacuous pass this exists for: a board that kept running still
+    /// holds everything in RAM. The error names the board, the numbers it was
+    /// judged from, and what to check on the hub.
+    #[test]
+    fn a_board_that_never_restarted_does_not_count() {
+        let err = PowerCycleOutcome::NeverRestarted
+            .require_restart("alpha", 4_000, ELAPSED, 16_000)
+            .unwrap_err()
+            .to_string();
+        for wanted in ["\"alpha\"", "4000ms -> 16000ms", "never lost power", "ppps"] {
+            assert!(err.contains(wanted), "{wanted:?} missing from: {err}");
+        }
+    }
+
+    /// A fault reset quotes every report the board gave, and says it is not
+    /// a power cut.
+    #[test]
+    fn a_fault_reset_does_not_count_and_is_quoted() {
+        let outcome = PowerCycleOutcome::FaultReset(vec![
+            "wayfinder_nrf::fault: previous boot ended in a hardfault pc=0x1".to_string(),
+            "wayfinder_nrf::fault: previous boot ended in a panic detail=x".to_string(),
+        ]);
+        let err = outcome
+            .require_restart("alpha", 4_000, ELAPSED, 1_200)
+            .unwrap_err()
+            .to_string();
+        for wanted in [
+            "\"alpha\"",
+            "fault reset",
+            "hardfault pc=0x1",
+            "panic detail=x",
+            "#106",
+        ] {
+            assert!(err.contains(wanted), "{wanted:?} missing from: {err}");
+        }
     }
 
     /// An uptime reading the board could not have produced without
