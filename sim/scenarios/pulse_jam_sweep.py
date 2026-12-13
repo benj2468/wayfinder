@@ -12,8 +12,10 @@ one should pick, and whether the limit protects the link at all.
 **The link.** Two radios 200 m apart at `POWER_DBM` on 868 MHz, on a
 contended LoRa `Medium` (`LoRaPhy` at each of `SFS`, 125 kHz, CR 4/5, 6 dB
 capture). `a` streams to `b` at `RATE_HZ`, an interval incommensurate with
-every pulse period, from a seed-drawn start, so where frames land against
-the pulses is the seed's draw rather than a phase lock. The two radios keep
+every pulse period, from a seed-drawn start. A frame leaves on its radio's
+next tick, every `TICK_MS`, a grid that shares no factor with any pulse
+period, so successive frames meet the pulses at every phase and no seed is
+locked to one. The two radios keep
 no duty cycle of their own: the limit studied is the jammer's. There is no
 carrier sense, so the stream loses the frames that land on `b`'s own adverts
 (and its re-flood of `a`'s) even with no jammer: about a fifth at SF7 and
@@ -60,37 +62,38 @@ processing gain (it demodulates down to about -7.5 dB SNR at SF7 and
 pulses: "half a symbol denies all of SF7" holds within this threshold, not
 for every jammer of that power.
 
-**Results.** Seeds 0-9. A pulsed jammer denies the whole link, on every
+**Results.** Seeds 0-9, with a 7 ms tick (`TICK_MS`). A pulsed jammer denies the whole link, on every
 seed, once its pulses come at least once per frame airtime (`airtime_s`:
 about 78 ms at SF7 and 260 ms at SF9, OGMs and stream frames alike), so no
 gap between two pulses is long enough for a frame to cross, and each pulse
 is long enough to cost a symbol. It then kills the route as a continuous
-jammer does (89% of SF7's denials and 94% of SF9's are packets the source
+jammer does (89% of SF7's denials and 92% of SF9's are packets the source
 never sent: `b` never hears `a`'s OGMs, so `a` never sees the link as
 bidirectional), for its duty cycle's share of the energy. At SF7 a
-continuous jammer pays 36 mJ per denied packet, a 10% one 3.6 mJ and a 1%
-one 0.36 mJ; at SF9, 57 and 5.7 mJ (continuous and 10%).
+continuous jammer pays 35 mJ per denied packet, a 10% one 3.5 mJ and a 1%
+one 0.35 mJ; at SF9, 57 and 5.7 mJ (continuous and 10%).
 
 At 10%, pulses from half a symbol up deny everything: 0.5 to 5 ms every 5
 to 50 ms at SF7, 2 to 20 ms every 20 to 200 ms at SF9. At 1% the duty
 cycle squeezes the pulse: to come once per frame it may be at most 0.78 ms
 long at SF7 and 2.6 ms at SF9, under a symbol either way. At SF7, 0.5 ms
-every 50 ms (0.49 symbols) still costs each frame a symbol and denies
-everything; 0.2 ms (0.2 symbols) denies nothing. At SF9 no pulse does: the
-pulses short enough to come once per frame (0.2-1 ms, at most 0.24 symbols)
-deny nothing, and the best, 2 ms every 200 ms (0.49 symbols), denies 87% on
-average (76% on the worst seed) at 0.65 mJ per denial. Its frames are a
-little longer than the period, so about three in four meet only one pulse,
-and those whose pulse lands in the header block survive it. The
+every 50 ms (0.49 symbols) still costs nearly every frame a symbol and
+denies 99.7% (98.6% on the worst seed); 0.2 ms (0.2 symbols) denies
+nothing. At SF9 no pulse denies it all: the pulses short enough to come
+once per frame (0.2-1 ms, at most 0.24 symbols) deny nothing, and the best,
+2 ms every 200 ms (0.49 symbols), denies 90% on average (88% on the worst
+seed) at 0.63 mJ per denial. Its frames are a little longer than the
+period, so about three in four meet only one pulse, and those whose pulse
+lands in the header block survive it. The
 judgement that every instant of interference lost a frame, which this sweep
 used before, scored those cells 100%.
 
 Pulses spaced far wider than a frame deny about (pulse + airtime) / period
-of the traffic, little more than their duty share (1.2-2.7% at 1% for
-pulses of 0.1 s or longer, 11-13% at 10% for 1 s pulses), at from about a
+of the traffic, little more than their duty share (0.8-2.4% at 1% for
+pulses of 0.2 s or longer, 10-17% at 10% for 1 s pulses), at from about a
 third of a continuous jammer's price per denial up to roughly the same:
 16.7-50 mJ. The 1% cells among them rest on one to three denials a seed, so
-their prices (exactly 50.2, 25.1 or 16.7 mJ) count denials rather than
+their prices (16.7, 20.9 or 50.2 mJ) count denials rather than
 measure a price. So a duty-cycle limit does not bound what a jammer denies;
 the frame airtime does, and a longer airtime (a higher spreading factor) is
 an easier target, not a harder one, except where the limit forces pulses
@@ -156,8 +159,8 @@ SEEDS = range(10)
 
 RATE_HZ = 1.0 / (1.0 + math.sqrt(2.0) / 10.0)
 """About 0.88 packets/s. The interval, 1.141... s, is irrational in every
-pulse period, so the stream's frames sweep every phase of the pulses rather
-than locking onto one."""
+pulse period. That alone does not sweep the pulses' phases, since a frame
+leaves on its radio's next tick: `TICK_MS` is what keeps it from locking."""
 STREAM_START_S = 3.0
 JAM_WINDOW = (10.0, 210.0)
 """When the jammer is on: 200 s, a whole number of periods of every cell's
@@ -166,6 +169,16 @@ COUNTED_WINDOW = (JAM_WINDOW[0], JAM_WINDOW[1] - 0.5)
 """Stream packets sent in here are counted: the jam window, less the end,
 where a frame still on the air when the jammer goes off is half-jammed."""
 TRICKLE = (200, 2000)
+TICK_MS = 7
+"""How often each radio's router is ticked. The sim sends a frame only on a
+tick, so frames leave on this grid (from a per-node phase). The tick derived
+from `TRICKLE` would be 50 ms, and every pulse period here (`on_s / duty`,
+all 2^a 5^b ms) is a multiple or divisor of it, so each seed's frames would
+meet the pulses at one fixed phase for the whole run, and the seed would
+measure that phase, not the pulse shape. 7 ms shares no factor with any
+period, so successive frames step through every phase. A real node sends a
+queued frame at once, with no grid at all; a short tick is also closer to
+that."""
 
 _RADIO = FreeSpacePathLoss(
     freq_hz=FREQ_HZ,
@@ -197,8 +210,8 @@ def airtime_s(sf: int) -> float:
     when all it sends is OGMs. A stream frame is about as long. This is the
     gap a pulse train must leave for a frame to cross."""
     nodes = [
-        Node("a", mobility=_A, trickle=TRICKLE),
-        Node("b", mobility=_B, trickle=TRICKLE),
+        Node("a", mobility=_A, trickle=TRICKLE, tick_interval_ms=TICK_MS),
+        Node("b", mobility=_B, trickle=TRICKLE, tick_interval_ms=TICK_MS),
     ]
     medium = Medium(phy=phy(sf), capture_db=6.0)
     sim = Simulation(nodes, shared_lan(["a", "b"], _RADIO, medium=medium), seed=0)
@@ -255,8 +268,8 @@ def _simulate(
     """Stream `a` to `b` at `sf` with the jammer `jam` (`(duty, on_s)`) on,
     if any; returns the flow and the jammer's time on."""
     nodes = [
-        Node("a", mobility=_A, trickle=TRICKLE),
-        Node("b", mobility=_B, trickle=TRICKLE),
+        Node("a", mobility=_A, trickle=TRICKLE, tick_interval_ms=TICK_MS),
+        Node("b", mobility=_B, trickle=TRICKLE, tick_interval_ms=TICK_MS),
     ]
     medium = Medium(phy=phy(sf), capture_db=6.0)
     sim = Simulation(nodes, shared_lan(["a", "b"], _RADIO, medium=medium), seed=seed)
@@ -487,8 +500,10 @@ def showcase(runs: Sequence[PulseRun], *, seeds: int) -> Showcase:
             f"Two radios 200 m apart at {POWER_DBM:g} dBm on 868 MHz, LoRa at "
             f"SF {', '.join(map(str, sfs))}, 125 kHz, CR 4/5 on a contended "
             f"medium with 6 dB capture, streaming at {RATE_HZ:.2f} packets/s "
-            "from a seed-drawn start. A jammer 200 m past the receiver at "
-            f"{POWER_DBM:g} dBm (its noise as strong as the signal there) is on "
+            "from a seed-drawn start, each frame leaving on its radio's next "
+            f"{TICK_MS} ms tick (a grid sharing no factor with any pulse "
+            "period, so frames meet the pulses at every phase). A jammer "
+            f"200 m past the receiver at {POWER_DBM:g} dBm (its noise as strong as the signal there) is on "
             f"for {JAM_WINDOW[1] - JAM_WINDOW[0]:g} s, a whole number of pulse "
             "periods, in pulses of 0.2 ms to 1 s at its duty cycle, or "
             "continuously. A denial is a packet that the jammer-free twin of "

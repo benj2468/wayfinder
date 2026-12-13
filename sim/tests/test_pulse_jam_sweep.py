@@ -28,6 +28,8 @@ from pulse_jam_sweep import (
     POWER_DBM,
     RATE_HZ,
     SFS,
+    TICK_MS,
+    TOTAL,
     airtime_s,
     run_case,
     showcase,
@@ -144,8 +146,8 @@ def test_half_symbol_pulses_still_deny_all_of_sf7_at_one_percent():
     # 0.5 ms every 50 ms: half an SF7 symbol, 3 dB short of capture, and
     # spaced closer than a frame, so nearly every frame loses a symbol CR 4/5
     # cannot correct (a few escape, the pulse straddling two symbols or
-    # landing in the header block); the 100% is the route dying with them.
-    assert run_case(7, 0.01, 0.0005, seed=0).denied_share == 1.0
+    # landing in the header block), and the route mostly dies with them.
+    assert run_case(7, 0.01, 0.0005, seed=0).denied_share >= TOTAL
 
 
 def test_the_headline_says_so_when_no_pulse_denies_the_whole_link():
@@ -156,3 +158,24 @@ def test_the_headline_says_so_when_no_pulse_denies_the_whole_link():
     data = showcase_dict(showcase(runs, seeds=1))
     one_percent = next(h for h in data["headlines"] if h["value"] == "1%")
     assert "never" in one_percent["label"]
+
+
+def test_the_tick_grid_never_divides_a_pulse_period():
+    # The sim sends a frame only when its node ticks, so frames leave on a
+    # grid of `TICK_MS`. A grid that shares a factor with a pulse period
+    # keeps each seed's frames at a few fixed phases against the pulses, and
+    # the seed then measures that phase, not the pulse shape: with the
+    # derived 50 ms tick every period in `ON_S` (all 2^a 5^b ms) locks on.
+    for duty in DUTIES:
+        for on_s in ON_S:
+            period_ms = round(on_s / duty * 1000)
+            assert math.isclose(period_ms, on_s / duty * 1000)
+            assert math.gcd(TICK_MS, period_ms) == 1
+
+
+def test_seeds_differ_by_draw_not_by_a_phase_lock():
+    # 1 ms every 100 ms at SF7 and 1%: with frames locked to a 50 ms tick,
+    # seeds 0-3 split into ~55% and ~99%, two phases rather than one pulse
+    # shape. Off the lock, every seed sees every phase and they agree.
+    shares = [run_case(7, 0.01, 0.001, seed=seed).denied_share for seed in range(4)]
+    assert max(shares) - min(shares) < 0.2

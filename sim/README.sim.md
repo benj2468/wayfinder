@@ -653,7 +653,7 @@ Four primitives for the resilience and capacity scenarios:
   a symbol (over about a quarter of one here), deny the whole link, mostly
   by killing the route, for the duty share of a continuous jammer's energy.
   At 1% the limit squeezes such pulses under a symbol: half a symbol still
-  denies all of SF7, but no pulse denies all of SF9 (87% at best). That
+  denies all of SF7, but no pulse denies all of SF9 (90% at best). That
   holds for a jammer that costs a symbol within the 6 dB co-channel capture
   margin; LoRa's processing gain against plain noise (about -7.5 dB SNR at
   SF7, -12.5 dB at SF9) would leave an equal-power noise source denying
