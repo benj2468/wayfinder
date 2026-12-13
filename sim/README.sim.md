@@ -602,8 +602,7 @@ Four primitives for the resilience and capacity scenarios:
   burst counts with the share of each symbol it covers, as a demodulator
   integrating the symbol sees it, and CR 4/7-4/8 (and the header block,
   always 4/8) correct one lost symbol per interleaver block. Overlapping
-  frames are still judged over the whole frame. `symbol_reception=False`
-  restores the any-overlap rule.
+  frames are still judged over the whole frame.
 * **Interference.** `add_jammer(interference.Jammer(...))` adds a noise source
   every reception on its links must out-power by the capture margin.
   `jam(adversary, ...)` adds the same noise source with an adversary's
@@ -654,7 +653,11 @@ Four primitives for the resilience and capacity scenarios:
   a symbol (over about a quarter of one here), deny the whole link, mostly
   by killing the route, for the duty share of a continuous jammer's energy.
   At 1% the limit squeezes such pulses under a symbol: half a symbol still
-  denies all of SF7, but no pulse denies all of SF9 (87% at best).
+  denies all of SF7, but no pulse denies all of SF9 (87% at best). That
+  holds for a jammer that costs a symbol within the 6 dB co-channel capture
+  margin; LoRa's processing gain against plain noise (about -7.5 dB SNR at
+  SF7, -12.5 dB at SF9) would leave an equal-power noise source denying
+  less.
 
 Static nodes behind a channel with a hard `max_range_m` are pruned from each
 other's receiver sets once, which is what makes 150-node grids tractable.

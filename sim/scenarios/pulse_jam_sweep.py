@@ -51,6 +51,15 @@ it, and a pulse under a quarter symbol costs nothing. The 8-symbol header
 block, sent at CR 4/8, corrects one lost symbol; CR 4/5's payload blocks
 correct none; a lost preamble or sync symbol is fatal.
 
+These results rest on one assumption: a symbol is lost when its integrated
+interference comes within the link's *frame* capture margin (6 dB) of the
+signal. That is the co-channel LoRa figure, and it fits a jammer that
+costs a symbol at about 0 dB. Against plain noise a LoRa demodulator has
+processing gain (it demodulates down to about -7.5 dB SNR at SF7 and
+-12.5 dB at SF9), so an equal-power *noise* source would need far longer
+pulses: "half a symbol denies all of SF7" holds within this threshold, not
+for every jammer of that power.
+
 **Results.** Seeds 0-9. A pulsed jammer denies the whole link, on every
 seed, once its pulses come at least once per frame airtime (`airtime_s`:
 about 78 ms at SF7 and 260 ms at SF9, OGMs and stream frames alike), so no
@@ -488,6 +497,10 @@ def showcase(runs: Sequence[PulseRun], *, seeds: int) -> Showcase:
             "symbol: a burst counts with the share of each symbol it covers, "
             "a symbol is lost when that falls within the capture margin, the "
             "header block corrects one lost symbol and CR 4/5's payload none. "
+            "This assumes a jammer that costs a symbol within the 6 dB "
+            "co-channel capture margin; against plain noise LoRa has "
+            "processing gain (about -7.5 dB SNR at SF7, -12.5 dB at SF9), so "
+            "a noise source of the same power would deny less. "
             f"Over {seeds} seeds, the share denied is the mean and the price "
             "per denial the median."
         ),

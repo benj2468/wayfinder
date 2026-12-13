@@ -1943,12 +1943,7 @@ class Simulation:
         )
         jam_mw = 0.0
         phy = link.medium.phy
-        if (
-            self._jammers
-            and rec.has_rssi
-            and isinstance(phy, LoRaPhy)
-            and phy.symbol_reception
-        ):
+        if self._jammers and rec.has_rssi and isinstance(phy, LoRaPhy):
             lost = self._lora_symbols_lost(
                 link, phy, rec, dst_state.node.mobility, overlap_mw
             )

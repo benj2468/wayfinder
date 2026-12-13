@@ -125,12 +125,6 @@ def test_a_lost_preamble_or_sync_symbol_is_fatal():
     assert not SF7.survives(20, _lost_at(SYNC - 1.25))  # the last downchirp
 
 
-def test_symbol_reception_off_restores_any_lost_window_is_fatal():
-    phy = LoRaPhy(sf=7, bw_hz=125e3, cr=4, symbol_reception=False)
-    assert not phy.survives(20, _lost_at(SYNC + 3))
-    assert phy.survives(20, lambda s, e: False)
-
-
 # --- against a jammer -------------------------------------------------------
 
 GARBAGE = bytes(wf.PyMac.BROADCAST.bytes) + bytes(6) + b"\xff\xff" + bytes(20)
@@ -188,12 +182,6 @@ def test_a_burst_over_a_whole_symbol_is_corrected_at_cr_4_8():
 
 def test_a_burst_over_two_symbols_of_one_block_is_not_corrected():
     b = _hit(LoRaPhy(sf=7, bw_hz=125e3, cr=4), (_payload(2.0), _payload(4.0)))
-    assert (b.rx_frames, b.jammed) == (0, 1)
-
-
-def test_with_symbol_reception_off_any_overlap_is_still_fatal():
-    phy = LoRaPhy(sf=7, bw_hz=125e3, symbol_reception=False)
-    b = _hit(phy, (_payload(2.4), _payload(2.6)))
     assert (b.rx_frames, b.jammed) == (0, 1)
 
 

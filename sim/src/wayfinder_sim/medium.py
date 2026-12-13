@@ -81,10 +81,8 @@ class LoRaPhy:
     split into that many packets and pays each one's preamble and header —
     what `libs/lora-link`'s fragmentation does on the real radio.
 
-    `symbol_reception` decides how interference is judged (`survives`,
-    `blocks`): symbol by symbol, with the coding rate's error correction, or
-    (`False`) the generic rule that any interference within the capture
-    margin, however short, loses the frame.
+    A jammer is judged against it symbol by symbol (`survives`, `blocks`),
+    with the coding rate's error correction.
     """
 
     sf: int = 7
@@ -94,7 +92,6 @@ class LoRaPhy:
     explicit_header: bool = True
     crc: bool = True
     max_payload: int = 255
-    symbol_reception: bool = True
 
     def __post_init__(self) -> None:
         if not 6 <= self.sf <= 12:
@@ -153,8 +150,7 @@ class LoRaPhy:
         of the reverse-engineered LoRa PHY (Robyns et al. 2018; Tapparel et
         al. 2020, gr-lora_sdr), not a Semtech figure.
         """
-        correct = 1 if self.symbol_reception else 0
-        payload_correct = correct if self.cr >= 3 else 0
+        payload_correct = 1 if self.cr >= 3 else 0
         ts = self.symbol_s
         out: list[SymbolBlock] = []
         t_s = 0.0
@@ -167,7 +163,7 @@ class LoRaPhy:
 
         for payload in self._payloads(frame_len):
             add(self.preamble + 4.25, 0)
-            add(8, correct)
+            add(8, 1)
             for _ in range(self._payload_blocks(payload)):
                 add(self.cr + 4, payload_correct)
         return out

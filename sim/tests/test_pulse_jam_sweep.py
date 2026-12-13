@@ -142,8 +142,9 @@ def test_a_pulse_under_a_quarter_symbol_costs_no_symbol_enough_to_lose_it():
 
 def test_half_symbol_pulses_still_deny_all_of_sf7_at_one_percent():
     # 0.5 ms every 50 ms: half an SF7 symbol, 3 dB short of capture, and
-    # spaced closer than a frame, so every frame loses one symbol, which
-    # CR 4/5 cannot correct.
+    # spaced closer than a frame, so nearly every frame loses a symbol CR 4/5
+    # cannot correct (a few escape, the pulse straddling two symbols or
+    # landing in the header block); the 100% is the route dying with them.
     assert run_case(7, 0.01, 0.0005, seed=0).denied_share == 1.0
 
 
