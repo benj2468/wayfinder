@@ -93,3 +93,12 @@ read as the module's reply, and the packet lost). It rests on the stream's
 Only reads are covered. A `send_data` dropped after writing its command would
 leave the module's `+OK` for the next command to take as its own; nothing
 cancels a send today.
+
+## Fuzzing (`fuzz/`)
+
+`recv_serial` feeds the fuzzer's bytes in as the whole serial stream, module
+lines and peer data alike, and drives `LinkT::recv` and `ping` over it: the
+framer, `rx_queue`, base64, the fragment header and reassembly. Run it after
+any change to `RcvFramer`, `decode_base64` or `recv`, and run it **with
+`seeds/recv_serial/`**: a random stream almost never reaches reassembly on its
+own (the target's module doc has the command).
