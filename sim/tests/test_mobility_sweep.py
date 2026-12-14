@@ -358,3 +358,49 @@ def test_a_still_field_loops_no_more_than_it_did_with_289(field):
         f"{STILL_LOOP_SEEDS.stop - 1}: {loops} of {reachable} reachable "
         f"pair-samples looped ({100 * loops / reachable:.3f}%)"
     )
+
+
+MOVING_LOOP_SPEED_M_S = 20.0
+"""The speed the moving-field loop ceiling is checked at: the sweep's fastest,
+where tables disagree most while a change propagates."""
+
+MOVING_LOOP_CEILING = {"default": 0.0003, "deep": 0.0010}
+"""Most of the reachable pair-samples a field whose movers drive at
+`MOVING_LOOP_SPEED_M_S` may spend in a loop, pooled over `STILL_LOOP_SEEDS`,
+default schedule, per population.
+
+Before #289, loops were most of what speed added on default fields (seeds
+0-39: 0.2% still, 1.4% at 20 m/s). With #289 a moving field loops about as
+rarely as a still one, so what movement costs is gone links, not loops. This
+ceiling pins that, as `STILL_LOOP_CEILING` pins the still half.
+
+Measured at `8154e188` (seeds 0-5) and before #289 (`libs/` at `95f43df5`):
+
+| population | with #289 | before #289 |
+|------------|-----------|-------------|
+| default    | 0.011%    | 1.130%      |
+| deep       | 0.058%    | 1.324%      |
+
+Seeds 0-39 with #289: 0.016% on default fields and 0.089% on deep ones.
+Each ceiling is 1.7-2.7 times the value with #289 and over ten times
+under the value before it."""
+
+
+@pytest.mark.parametrize("field", sorted(MOVING_LOOP_CEILING))
+def test_a_moving_field_loops_no_more_than_it_did_with_289(field):
+    runs = [
+        run_field(
+            draw_at_speed(seed, MOVING_LOOP_SPEED_M_S, field=field),
+            (200, 2000),
+            speed_m_s=MOVING_LOOP_SPEED_M_S,
+            field=field,
+        )
+        for seed in STILL_LOOP_SEEDS
+    ]
+    loops = sum(r.states["loop"] for r in runs)
+    reachable = sum(r.reachable for r in runs)
+    assert loops / reachable <= MOVING_LOOP_CEILING[field], (
+        f"{field} fields at {MOVING_LOOP_SPEED_M_S:.0f} m/s, seeds "
+        f"{STILL_LOOP_SEEDS.start}-{STILL_LOOP_SEEDS.stop - 1}: {loops} of "
+        f"{reachable} reachable pair-samples looped ({100 * loops / reachable:.3f}%)"
+    )
