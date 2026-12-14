@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scenarios"))
 
 from pulse_jam_sweep import (
     COUNTED_WINDOW,
+    CRS,
     DUTIES,
     JAM_WINDOW,
     ON_S,
@@ -31,10 +32,12 @@ from pulse_jam_sweep import (
     TICK_MS,
     TOTAL,
     airtime_s,
+    cells,
     run_case,
     showcase,
     summarise,
     symbol_s,
+    worst_delivered,
 )
 from wayfinder_sim.showcase import showcase_dict
 
@@ -128,8 +131,8 @@ def test_the_summary_and_export_hold_on_a_cut_down_grid():
         for duty, on_s in ((1.0, None), (0.1, 0.005), (0.1, 0.1))
     ]
     table = summarise(runs)
-    assert table[(7, 0.1, 0.005)].denied_share == 1.0
-    assert table[(7, 0.1, 0.1)].denied_share < 0.5
+    assert table[(7, 1, 0.1, 0.005)].denied_share == 1.0
+    assert table[(7, 1, 0.1, 0.1)].denied_share < 0.5
     data = showcase_dict(showcase(runs, seeds=2))
     assert data["slug"] == "pulse-jam-sweep"
     assert data["table"][0][0] == "SF"
@@ -179,3 +182,86 @@ def test_seeds_differ_by_draw_not_by_a_phase_lock():
     # shape. Off the lock, every seed sees every phase and they agree.
     shares = [run_case(7, 0.01, 0.001, seed=seed).denied_share for seed in range(4)]
     assert max(shares) - min(shares) < 0.2
+
+
+def test_the_grid_runs_every_coding_rate():
+    # 4/5 to 4/8, each against every pulse and a continuous jammer.
+    assert CRS == (1, 2, 3, 4)
+    grid = cells()
+    for cr in CRS:
+        assert (7, cr, 1.0, None) in grid
+        assert (9, cr, 0.01, 0.002) in grid
+
+
+def test_a_run_records_its_coding_rate_and_what_it_delivered():
+    run = run_case(7, 0.01, 0.0005, seed=0, cr=3)
+    assert run.cr == 3
+    # Delivered counts every packet in the window that arrived, the
+    # jammer-free twin's losses included in what it could not deliver.
+    assert run.delivered == run.sent - run.baseline_lost - run.denied
+    assert run.delivered_share == pytest.approx(run.delivered / run.sent)
+
+
+def test_cr_4_7_saves_most_of_sf7_from_a_half_symbol_one_percent_jammer():
+    # 0.5 ms every 50 ms costs nearly every SF7 frame one symbol: fatal in a
+    # CR 4/5 payload block, corrected in a CR 4/7 one. What it still denies
+    # is the frames that meet two pulses in one block, or lose the preamble.
+    assert run_case(7, 0.01, 0.0005, seed=0, cr=1).denied_share >= TOTAL
+    assert run_case(7, 0.01, 0.0005, seed=0, cr=3).denied_share < 0.4
+
+
+def test_no_coding_rate_saves_the_link_from_a_ten_percent_jammer():
+    # 0.5 ms every 5 ms puts several pulses in every block: one corrected
+    # symbol per block is not enough.
+    for cr in CRS:
+        assert run_case(7, 0.1, 0.0005, seed=0, cr=cr).denied_share == 1.0
+
+
+def test_a_longer_coding_rate_costs_the_jammer_free_link_delivery():
+    # With no carrier sense, a longer frame collides with more of the
+    # link's own adverts: CR 4/8 frames are ~45% longer than CR 4/5 ones.
+    def free(sf: int, cr: int) -> float:
+        run = run_case(sf, 1.0, None, seed=0, cr=cr)
+        return 1.0 - run.baseline_lost / run.sent
+
+    assert airtime_s(9, 4) > 1.3 * airtime_s(9, 1)
+    assert free(9, 4) < free(9, 1) - 0.05
+
+
+def test_cr_4_6_corrects_nothing_and_only_lengthens_sf9_frames():
+    # CR 4/6 detects a lost symbol but corrects none, so against the best
+    # 1% SF9 pulse (2 ms every 200 ms) it only stretches frames over more
+    # pulses: the jammer denies more of it than of CR 4/5.
+    def mean(cr: int) -> float:
+        runs = [run_case(9, 0.01, 0.002, seed=s, cr=cr) for s in range(3)]
+        return sum(r.denied_share for r in runs) / len(runs)
+
+    assert mean(2) > mean(1)
+
+
+def test_worst_delivered_is_the_least_any_pulse_shape_leaves():
+    runs = [
+        run_case(7, duty, on_s, seed=0, cr=cr)
+        for cr in (1, 3)
+        for duty, on_s in ((0.01, 0.0005), (0.01, 0.005))
+    ]
+    table = summarise(runs)
+    for cr in (1, 3):
+        shape, left = worst_delivered(table, 7, cr, 0.01)
+        assert shape in (0.0005, 0.005)
+        assert left == min(
+            table[(7, cr, 0.01, on)].delivered_share for on in (0.0005, 0.005)
+        )
+    assert worst_delivered(table, 7, 3, 0.01)[1] > worst_delivered(table, 7, 1, 0.01)[1]
+
+
+def test_the_showcase_reports_the_coding_rate_defence():
+    runs = [
+        run_case(7, duty, on_s, seed=0, cr=cr)
+        for cr in (1, 3)
+        for duty, on_s in ((1.0, None), (0.01, 0.0005), (0.01, 0.005))
+    ]
+    data = showcase_dict(showcase(runs, seeds=1))
+    assert any("CR 4/7" in h["label"] for h in data["headlines"])
+    assert data["table"][0][:2] == ["SF", "CR"]
+    assert any("coding rate" in c["title"] for c in data["charts"])
