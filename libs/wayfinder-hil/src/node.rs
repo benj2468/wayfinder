@@ -173,7 +173,25 @@ impl Node {
                 ))),
             ),
             Ok(()) => match Node::wait_for(board).await {
-                Ok(node) => (CycleOutcome::Answered, HostAttempt::Attached(node)),
+                // Answering is not the whole board back: the reset
+                // re-enumerated its probe too, which can trail the management
+                // port by seconds, and a test's next step is often a reset
+                // through it.
+                Ok(node) => {
+                    if Node::probe_settles(board).await {
+                        (CycleOutcome::Answered, HostAttempt::Attached(node))
+                    } else {
+                        (
+                            CycleOutcome::StillSilent,
+                            HostAttempt::Silent(anyhow::anyhow!(
+                                "board {role:?} answered after the rig reset its USB host, but \
+                                 its probe did not come back within {:?} (before the reset: \
+                                 {silent:#})",
+                                recovery::HOST_RESET_SETTLE
+                            )),
+                        )
+                    }
+                }
                 Err(e) => (
                     CycleOutcome::StillSilent,
                     HostAttempt::Silent(e.context(format!(
@@ -186,6 +204,25 @@ impl Node {
         // Printed only now, as a power-cycle's line is.
         eprintln!("{}", recovery::host_reset_line(role, outcome));
         attempt
+    }
+
+    /// Whether `board`'s probe, if it has one, is enumerated again within
+    /// [`recovery::HOST_RESET_SETTLE`] of a host reset. A board without a
+    /// probe has nothing more to wait for.
+    async fn probe_settles(board: &Board) -> bool {
+        if board.spec().probe.is_none() {
+            return true;
+        }
+        let board = board.clone();
+        tokio::task::spawn_blocking(move || {
+            recovery::wait_until(
+                recovery::HOST_RESET_SETTLE,
+                Duration::from_millis(500),
+                || board.probe().is_ok(),
+            )
+        })
+        .await
+        .unwrap_or(false)
     }
 
     /// Wait for `board`'s management port to answer, retrying until it does

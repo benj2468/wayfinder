@@ -237,6 +237,26 @@ pub fn request_host_reset(dir: &Path, timeout: Duration) -> anyhow::Result<()> {
     )
 }
 
+/// How long a board's other USB identities (its probe) get to come back after
+/// a host reset, once its management port has. Every device on the bus
+/// re-enumerates, and not in any order: the DK's J-Link trails its nRF USB.
+pub const HOST_RESET_SETTLE: Duration = Duration::from_secs(20);
+
+/// Call `ready` every `poll` until it says yes, for at most `timeout`. Whether
+/// it ever did.
+pub fn wait_until(timeout: Duration, poll: Duration, mut ready: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if ready() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(poll);
+    }
+}
+
 /// The line a host reset for board `role` prints once its `outcome` is known,
 /// under [`RECOVERED_PREFIX`] so [`crate::report`] puts it in the summary
 /// beside the test, pass or not.
