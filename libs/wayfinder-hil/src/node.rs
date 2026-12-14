@@ -6,6 +6,9 @@
 //! unauthenticated today (#59), and when it stops being so, this is the
 //! one place that changes.
 
+use std::path::Path;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -21,9 +24,9 @@ use crate::diagnostics::Diagnostics;
 use crate::inventory::HostSpec;
 use crate::recovery;
 use crate::recovery::HostReset;
+use crate::recovery::HostResetCase;
 use crate::recovery::Recovery;
 use crate::recovery::RecoveryOutcome;
-use crate::usb;
 
 /// The baud rate a board's CDC-ACM port is opened at.
 ///
@@ -51,11 +54,18 @@ pub struct Node {
     role: String,
 }
 
+/// How many [`Node`]s this process holds open. A USB host reset
+/// re-enumerates every device on the bus and drops the Pi's Ethernet, so it
+/// would cut each of them from under the test.
+static LIVE_CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
+
 /// How a USB host reset for a silent board went ([`Node::attach`]).
 enum HostAttempt {
-    /// The board answered after the reset.
+    /// The board answered after the reset, and its probe came back.
     Attached(Node),
-    /// The rig could not reset its host: a rig fault, returned as is.
+    /// The rig could not reset its host, a reset left part of the board
+    /// unenumerated, or another open connection forbade one: a rig fault,
+    /// returned as the attach's error without going on to a power-cycle.
     RigFault(anyhow::Error),
     /// No reset was taken, or the board stayed silent after it: the error to
     /// carry on recovering with.
@@ -82,7 +92,9 @@ impl Node {
     /// reset its USB host once** ([`HostReset`]), where the rig offers it.
     /// That repairs the host, not the board, so it needs no retry and a pass
     /// after it stays a pass; it prints its own `RECOVERED:` line all the
-    /// same. A board still silent after it goes on to the power-cycle above.
+    /// same. A board still silent after it goes on to the power-cycle above; a
+    /// rig that cannot reset its host fails the attach as a rig fault without
+    /// one.
     pub async fn attach(board: &Board) -> anyhow::Result<Node> {
         let silent = match Node::wait_for(board).await {
             Ok(node) => return Ok(node),
@@ -145,58 +157,98 @@ impl Node {
 
     /// Have the rig reset its USB host for `board`, which did not answer with
     /// `silent`, if [`recovery::host_reset_plan`] says to, and attach again.
+    ///
+    /// Whatever it decides, what it learned goes into the error: a board gone
+    /// from the bus with no reset to be had reads very differently from a
+    /// firmware that stopped answering.
     async fn reset_host(board: &Board, silent: anyhow::Error) -> HostAttempt {
-        let dir = recovery::host_reset_dir();
-        let wanted = &board.spec().usb;
-        // Unsure counts as on the bus: a reset is never taken on a guess.
-        let on_bus = usb::enumerate()
-            .map(|devices| devices.iter().any(|d| &d.usb_serial == wanted))
-            .unwrap_or(true);
-        let plan = recovery::host_reset_plan(on_bus, dir.is_some(), recovery::already_host_reset());
-        let (HostReset::Reset, Some(dir)) = (plan, dir) else {
-            return HostAttempt::Silent(silent);
-        };
-        recovery::mark_host_reset();
         let role = board.role();
+        let wanted = board.spec().usb.clone();
+        let dir = recovery::host_reset_dir();
+        let enumerated = tokio::task::spawn_blocking(|| {
+            crate::discover::enumerate_usb(Path::new(crate::discover::USB_DEVICES_DIR))
+        })
+        .await;
+        let on_bus = match enumerated {
+            Ok(Ok(devices)) => recovery::on_usb_bus(&devices, &wanted),
+            // Unsure counts as on the bus: a reset is never taken on a guess.
+            // The reason still goes on the error, since it is the rig's.
+            Ok(Err(e)) => {
+                return HostAttempt::Silent(silent.context(format!(
+                    "could not list the USB bus to see whether board {role:?} vanished: {e}"
+                )));
+            }
+            Err(e) => {
+                return HostAttempt::Silent(silent.context(format!(
+                    "listing the USB bus for board {role:?} failed: {e}"
+                )));
+            }
+        };
+        let open = LIVE_CONNECTIONS.load(Ordering::SeqCst);
+        let plan = recovery::host_reset_plan(HostResetCase {
+            on_bus,
+            available: dir.is_some(),
+            already: recovery::HOST_RESET_DONE.load(Ordering::SeqCst),
+            open_connections: open,
+        });
+        let gone =
+            format!("board {role:?} vanished from the USB bus (no device with serial {wanted:?})");
+        let dir = match (plan, dir) {
+            (HostReset::OnBus, _) => return HostAttempt::Silent(silent),
+            (HostReset::Unavailable, _) => {
+                return HostAttempt::Silent(silent.context(format!(
+                    "{gone}, and nothing here can reset the USB host (no {})",
+                    recovery::HOST_RESET_DIR_ENV
+                )));
+            }
+            (HostReset::AlreadyReset, _) => {
+                return HostAttempt::Silent(silent.context(format!(
+                    "{gone} again, after this try had already reset the USB host once"
+                )));
+            }
+            (HostReset::OthersOpen { open }, _) => {
+                return HostAttempt::RigFault(silent.context(format!(
+                    "{gone}, and the rig did not reset its USB host because this test holds \
+                     {open} other connection(s) open, which a reset would cut: a rig fault"
+                )));
+            }
+            (HostReset::Reset, Some(dir)) => dir,
+            (HostReset::Reset, None) => unreachable!("a reset is planned only where offered"),
+        };
+        if !recovery::take_once(&recovery::HOST_RESET_DONE) {
+            return HostAttempt::Silent(silent);
+        }
         let requested = tokio::task::spawn_blocking(move || {
             recovery::request_host_reset(&dir, recovery::HOST_RESET_TIMEOUT)
         })
         .await
-        .map_err(anyhow::Error::from)
-        .and_then(|r| r);
+        .unwrap_or_else(|e| Err(anyhow::anyhow!("the host-reset request task panicked: {e}")));
         let (outcome, attempt) = match requested {
             Err(e) => (
                 RecoveryOutcome::RigFault,
-                HostAttempt::RigFault(e.context(format!(
-                    "board {role:?} vanished from the USB bus, and the rig could not reset its \
-                     USB host (before the attempt: {silent:#})"
-                ))),
+                HostAttempt::RigFault(e.context(format!("{gone} (before the reset: {silent:#})"))),
             ),
             Ok(()) => match Node::wait_for(board).await {
                 // Answering is not the whole board back: the reset
                 // re-enumerated its probe too, which can trail the management
                 // port by seconds, and a test's next step is often a reset
                 // through it.
-                Ok(node) => {
-                    if Node::probe_settles(board).await {
-                        (RecoveryOutcome::Answered, HostAttempt::Attached(node))
-                    } else {
-                        (
-                            RecoveryOutcome::StillSilent,
-                            HostAttempt::Silent(anyhow::anyhow!(
-                                "board {role:?} answered after the rig reset its USB host, but \
-                                 its probe did not come back within {:?} (before the reset: \
-                                 {silent:#})",
-                                recovery::HOST_RESET_SETTLE
-                            )),
-                        )
-                    }
-                }
+                Ok(node) => match Node::probe_settles(board).await {
+                    Ok(()) => (RecoveryOutcome::Answered, HostAttempt::Attached(node)),
+                    Err(e) => (
+                        RecoveryOutcome::ProbeMissing,
+                        HostAttempt::RigFault(e.context(format!(
+                            "{gone}; the rig reset its USB host and the board answered again, \
+                             but its probe was not re-enumerated: a rig fault (before the \
+                             reset: {silent:#})"
+                        ))),
+                    ),
+                },
                 Err(e) => (
                     RecoveryOutcome::StillSilent,
                     HostAttempt::Silent(e.context(format!(
-                        "board {role:?} vanished from the USB bus and did not come back after \
-                         the rig reset its USB host (before the reset: {silent:#})"
+                        "{gone}, and did not come back after the rig reset its USB host (before \
+                         the reset: {silent:#})"
                     ))),
                 ),
             },
@@ -206,23 +258,42 @@ impl Node {
         attempt
     }
 
-    /// Whether `board`'s probe, if it has one, is enumerated again within
-    /// [`recovery::HOST_RESET_SETTLE`] of a host reset. A board without a
-    /// probe has nothing more to wait for.
-    async fn probe_settles(board: &Board) -> bool {
+    /// Wait for `board`'s probe, if it has one, to be enumerated again, for at
+    /// most [`recovery::HOST_RESET_SETTLE`] after its management port answered
+    /// again. A board without a probe has nothing more to wait for. The error
+    /// carries the last lookup's failure.
+    async fn probe_settles(board: &Board) -> anyhow::Result<()> {
         if board.spec().probe.is_none() {
-            return true;
+            return Ok(());
         }
         let board = board.clone();
         tokio::task::spawn_blocking(move || {
-            recovery::wait_until(
+            let mut last = None;
+            let back = recovery::wait_until(
                 recovery::HOST_RESET_SETTLE,
                 Duration::from_millis(500),
-                || board.probe().is_ok(),
-            )
+                || match board.probe() {
+                    Ok(_) => true,
+                    Err(e) => {
+                        last = Some(e);
+                        false
+                    }
+                },
+            );
+            match (back, last) {
+                (true, _) => Ok(()),
+                (false, Some(e)) => Err(e.context(format!(
+                    "probe not back within {:?}",
+                    recovery::HOST_RESET_SETTLE
+                ))),
+                (false, None) => Err(anyhow::anyhow!(
+                    "probe not back within {:?}",
+                    recovery::HOST_RESET_SETTLE
+                )),
+            }
         })
         .await
-        .unwrap_or(false)
+        .unwrap_or_else(|e| Err(anyhow::anyhow!("the probe wait task panicked: {e}")))
     }
 
     /// Wait for `board`'s management port to answer, retrying until it does
@@ -260,10 +331,7 @@ impl Node {
             .ok_or_else(|| anyhow::anyhow!("management port path is not UTF-8: {port:?}"))?;
         let mut client = Client::connect_serial(path, DEFAULT_BAUD).await?;
         client.node_info().await?;
-        Ok(Node {
-            client,
-            role: board.role().to_string(),
-        })
+        Ok(Node::new(client, board.role()))
     }
 
     /// Connect to `host`'s TLS management API and authenticate as the rig,
@@ -320,10 +388,17 @@ impl Node {
         let mut client =
             Client::connect_tls(&endpoint.addr, &endpoint.node_key, &endpoint.identity).await?;
         client.node_info().await?;
-        Ok(Node {
+        Ok(Node::new(client, role))
+    }
+
+    /// A connection to `role` over `client`, counted in [`LIVE_CONNECTIONS`]
+    /// until it is dropped.
+    fn new(client: Client, role: &str) -> Node {
+        LIVE_CONNECTIONS.fetch_add(1, Ordering::SeqCst);
+        Node {
             client,
             role: role.to_string(),
-        })
+        }
     }
 
     /// The role of the board behind this connection.
@@ -384,6 +459,12 @@ fn host_endpoint(host: &HostSpec) -> anyhow::Result<Endpoint> {
         host.cert.as_deref(),
         host.node_key.as_deref(),
     )
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        LIVE_CONNECTIONS.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Deref for Node {

@@ -209,9 +209,14 @@ in
   # The job runs as `hil` with NoNewPrivileges, so it cannot do this itself.
   # It creates `request` in the directory below; this path unit starts the root
   # service, which rebinds every controller `dwc2` drives and removes the
-  # request to say it is done. On failure the request stays, the start limit
-  # stops the unit retrying, and the harness withdraws it after its timeout as
-  # a rig fault.
+  # request to say it is done. The service always consumes the request, so
+  # `PathExists` never re-fires on one it already handled: on failure it first
+  # writes why into `error`, which the harness reports as a rig fault at once.
+  # It always tries to bind back what it unbound, since an unbound controller
+  # takes the Pi's Ethernet with it. There is no start limit: on a rig that
+  # wedges every few resets, a limit would fail the path unit and silently end
+  # every later recovery. The job's request is the only trigger, and the
+  # harness asks at most once per test.
   systemd.tmpfiles.settings."20-hil-usb-reset".${usbResetDir}.d = {
     mode = "0755";
     user = "hil";
@@ -225,28 +230,55 @@ in
 
   systemd.services.hil-usb-reset = {
     description = "Reset the HIL rig's USB host controller for a job";
-    startLimitIntervalSec = 60;
-    startLimitBurst = 3;
+    startLimitIntervalSec = 0;
     path = with pkgs; [
       coreutils
       util-linux
     ];
     serviceConfig.Type = "oneshot";
     script = ''
+      dir=${usbResetDir}
       driver=/sys/bus/platform/drivers/dwc2
+
+      # Withdrawn before this ran: the harness gave up on it, so a reset now
+      # would land under whichever test runs next.
+      if [ ! -e "$dir/request" ]; then exit 0; fi
+
+      # Bind back everything unbound, however this exits.
+      unbound=()
+      rebind() {
+        for c in "''${unbound[@]}"; do echo "$c" > "$driver/bind" 2>/dev/null || true; done
+      }
+      trap rebind EXIT
+
+      fail() {
+        logger -t hil-usb-reset "failed: $1"
+        echo "$1" > "$dir/error"
+        rm -f "$dir/request"
+        exit 1
+      }
+
       controllers=()
       for dev in "$driver"/*.usb; do
         if [ -e "$dev" ]; then controllers+=("$(basename "$dev")"); fi
       done
       if [ "''${#controllers[@]}" -eq 0 ]; then
-        logger -t hil-usb-reset "no USB controller bound to dwc2; nothing to reset"
-        exit 1
+        fail "no USB controller bound to dwc2"
       fi
+
       logger -t hil-usb-reset "resetting ''${controllers[*]}"
-      for c in "''${controllers[@]}"; do echo "$c" > "$driver/unbind"; done
+      for c in "''${controllers[@]}"; do
+        echo "$c" > "$driver/unbind" || fail "unbinding $c from dwc2 failed"
+        unbound+=("$c")
+      done
+      # Long enough for the hub and every device behind it to drop; proved
+      # on the rig, where the whole rebind took about 5 s.
       sleep 3
-      for c in "''${controllers[@]}"; do echo "$c" > "$driver/bind"; done
-      rm -f ${usbResetDir}/request
+      for c in "''${controllers[@]}"; do
+        echo "$c" > "$driver/bind" || fail "binding $c to dwc2 failed"
+      done
+      unbound=()
+      rm -f "$dir/request"
       logger -t hil-usb-reset "reset ''${controllers[*]}"
     '';
   };

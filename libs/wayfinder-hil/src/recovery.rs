@@ -1,11 +1,11 @@
 //! Recover once: design 43 §4.7 step 5.
 //!
 //! A board that stops answering mid-test (the HardFault this suite
-//! reproduces, a wedged USB stack) leaves every later test on it failing for a
-//! reason that has nothing to do with them. The rig's nextest profile retries
-//! a failed test once (`.config/nextest.toml`, `profile.hil`), and on that
-//! retry, and only then, [`Node::attach`](crate::Node::attach) power-cycles a
-//! board that does not answer instead of failing straight away.
+//! reproduces, a wedged USB stack on the board) leaves every later test on it
+//! failing for a reason that has nothing to do with them. The rig's nextest
+//! profile retries a failed test once (`.config/nextest.toml`, `profile.hil`),
+//! and on that retry, and only then, [`Node::attach`](crate::Node::attach)
+//! power-cycles a board that does not answer instead of failing straight away.
 //!
 //! Three rules keep this from hiding anything:
 //!
@@ -17,10 +17,10 @@
 //! - **Once.** One power-cycle per try. A board that stops answering again
 //!   after it was recovered is a failure.
 //! - **Said out loud.** A recovery prints a [`RECOVERED_PREFIX`] line once
-//!   it knows how the power-cycle went ([`RecoveryOutcome`]), which
-//!   [`crate::report`] lifts into the summary next to the flake or failure,
-//!   so a reader knows a board was cut mid-run, whether it came back, or that
-//!   the rig could not cut it at all.
+//!   it knows how it went ([`RecoveryOutcome`]), which [`crate::report`] lifts
+//!   into the summary next to the test's result, so a reader knows a board was
+//!   cut mid-run, whether it came back, or that the rig could not cut it at
+//!   all.
 //!
 //! A board with no `power` table is never "recovered" by a reset instead
 //! (design 43 §4.5): its retry fails, and the error says why it was not
@@ -30,8 +30,9 @@
 //! A board the host stopped enumerating is the rig failing, not the board, so
 //! resetting the host controller is allowed on any try and leaves a pass a
 //! pass. It is still once per try and still said out loud, and it is taken
-//! only for a board gone from the bus: one present but silent is the board's
-//! own problem, which a host reset would hide.
+//! only for a board whose USB device is gone from the bus: one still
+//! enumerated but silent is the board's own problem, which a host reset would
+//! hide. A try may both reset the host and, on a retry, power-cycle a board.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -42,6 +43,7 @@ use std::time::Instant;
 
 use anyhow::Context;
 
+use crate::discover::UsbDevice;
 use crate::inventory::PowerSpec;
 
 /// The environment variable nextest sets to the 1-based try number of the
@@ -94,18 +96,24 @@ pub fn current_attempt() -> u32 {
     attempt_from(std::env::var(ATTEMPT_ENV).ok().as_deref())
 }
 
-/// How a recovery's power-cycle went, which decides what its
-/// [`RECOVERED_PREFIX`] line may claim.
+/// How a recovery went (a power-cycle or a USB host reset), which decides
+/// what its [`RECOVERED_PREFIX`] line may claim.
 ///
 /// The line is printed only once this is known, so the summary never reports
-/// a power-cycle that did not happen.
+/// a recovery that did not happen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryOutcome {
-    /// The port was cycled and the board answered its management port again.
+    /// The recovery ran and the board answered its management port again.
     Answered,
-    /// The port was cycled, but the board still did not answer after it.
+    /// The recovery ran, but the board did not answer after it.
     StillSilent,
-    /// `uhubctl` failed, so the board's power was never cut: a rig fault.
+    /// The recovery ran and the board answered, but its debug probe did not
+    /// come back. Only a host reset can do this, since it re-enumerates every
+    /// device on the bus; it is the host failing, so a rig fault.
+    ProbeMissing,
+    /// The rig could not carry out the recovery (`uhubctl` failed, or the
+    /// host reset failed or was never taken), so the board was never touched:
+    /// a rig fault.
     RigFault,
 }
 
@@ -125,6 +133,10 @@ pub fn recovered_line(role: &str, power: &PowerSpec, outcome: RecoveryOutcome) -
         RecoveryOutcome::StillSilent => format!(
             "{RECOVERED_PREFIX}board {role:?} stopped answering, so it was power-cycled \
              ({port}) on this retry, but did not answer after it"
+        ),
+        RecoveryOutcome::ProbeMissing => format!(
+            "{RECOVERED_PREFIX}board {role:?} stopped answering, so it was power-cycled \
+             ({port}) on this retry and answered again, but its probe did not return"
         ),
         RecoveryOutcome::RigFault => format!(
             "{RECOVERED_PREFIX}board {role:?} stopped answering, and the rig could not \
@@ -153,12 +165,17 @@ pub(crate) fn mark_recovered() {
 pub const HOST_RESET_DIR_ENV: &str = "WAYFINDER_HIL_USB_RESET";
 
 /// The file in [`HOST_RESET_DIR_ENV`]'s directory whose appearance asks the
-/// rig for a host reset, and whose removal says the rig has done it.
+/// rig for a host reset, and whose removal says the rig is done with it. The
+/// rig's unit names the same file.
 pub const HOST_RESET_REQUEST: &str = "request";
 
+/// The file in [`HOST_RESET_DIR_ENV`]'s directory where the rig says why a
+/// host reset failed, written before it removes the request.
+pub const HOST_RESET_ERROR: &str = "error";
+
 /// How long the rig gets to take a host-reset request: its unit unbinds the
-/// controller, waits a few seconds, and binds it again.
-pub const HOST_RESET_TIMEOUT: Duration = Duration::from_secs(30);
+/// controller, waits 3 s, and binds it again, which took about 5 s on the rig.
+pub(crate) const HOST_RESET_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// What to do about a board that did not answer, as far as the rig's USB host
 /// is concerned.
@@ -167,34 +184,72 @@ pub const HOST_RESET_TIMEOUT: Duration = Duration::from_secs(30);
 /// Pi rig's `dwc2` controller wedges a full-speed device's port after it drops
 /// off the bus abruptly, which a probe reset does every time. Power-cycling
 /// the board never clears that; rebinding the host controller does. Unlike a
-/// power-cycle, that touches nothing on the board, so a hung firmware is just
-/// as silent afterwards. That is why it may run on any try and a pass after it
-/// stays a pass, where a power-cycle may not.
+/// power-cycle, that cuts no power and resets nothing but the board's USB
+/// link, so a hung firmware is just as silent afterwards. That is why it may
+/// run on any try and a pass after it stays a pass, where a power-cycle may
+/// not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostReset {
     /// The board's USB device is still on the bus, so the host is enumerating
     /// it and the silence is the board's own: no host reset.
     OnBus,
-    /// The board is gone from the bus and the rig offers a host reset: ask
-    /// for one and attach again.
-    Reset,
     /// The board is gone from the bus, but nothing here can reset the host
     /// (no [`HOST_RESET_DIR_ENV`]).
     Unavailable,
     /// This try reset the host once already: once, not until it works.
     AlreadyReset,
+    /// The test holds `open` other connections, which a host reset would cut
+    /// from under it: every device on the bus re-enumerates, and on the Pi so
+    /// does its Ethernet. Their next request would fail as if their node had.
+    OthersOpen {
+        /// How many other connections are open.
+        open: usize,
+    },
+    /// The board is gone from the bus and nothing stands in the way: ask the
+    /// rig for a reset and attach again.
+    Reset,
+}
+
+/// What [`host_reset_plan`] decides from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostResetCase {
+    /// Whether the board's USB device is enumerated ([`on_usb_bus`]).
+    pub on_bus: bool,
+    /// Whether the rig offers a host reset ([`HOST_RESET_DIR_ENV`] is set).
+    pub available: bool,
+    /// Whether this try has reset the host before.
+    pub already: bool,
+    /// How many other management connections this test holds open.
+    pub open_connections: usize,
 }
 
 /// Decide whether to reset the rig's USB host for a board that did not
-/// answer: `on_bus` whether its USB device is enumerated, `available` whether
-/// the rig offers a reset, `already` whether this try has reset it before.
-pub fn host_reset_plan(on_bus: bool, available: bool, already: bool) -> HostReset {
-    match (on_bus, available, already) {
-        (true, _, _) => HostReset::OnBus,
-        (false, false, _) => HostReset::Unavailable,
-        (false, true, true) => HostReset::AlreadyReset,
-        (false, true, false) => HostReset::Reset,
+/// answer. [`HostReset::Reset`] only for a board gone from the bus, where the
+/// rig offers a reset, this try has not used it, and no other connection is
+/// open.
+pub fn host_reset_plan(case: HostResetCase) -> HostReset {
+    if case.on_bus {
+        HostReset::OnBus
+    } else if !case.available {
+        HostReset::Unavailable
+    } else if case.already {
+        HostReset::AlreadyReset
+    } else if case.open_connections > 0 {
+        HostReset::OthersOpen {
+            open: case.open_connections,
+        }
+    } else {
+        HostReset::Reset
     }
+}
+
+/// Whether a USB device with serial `serial` is enumerated among `devices`
+/// (the sysfs USB device listing, [`crate::discover::enumerate_usb`]).
+///
+/// The device, not its tty: a board whose firmware dropped its CDC-ACM
+/// interface is still on the bus, and its silence is the firmware's.
+pub fn on_usb_bus(devices: &[UsbDevice], serial: &str) -> bool {
+    devices.iter().any(|d| d.serial == serial)
 }
 
 /// The host-reset directory in `value`, [`HOST_RESET_DIR_ENV`]'s value. Absent
@@ -209,41 +264,64 @@ pub fn host_reset_dir() -> Option<PathBuf> {
 }
 
 /// Ask the rig to reset its USB host by creating [`HOST_RESET_REQUEST`] in
-/// `dir`, and wait up to `timeout` for the rig to take it, which it shows by
-/// removing the file once the controller is bound again.
+/// `dir`, and wait up to `timeout` for the rig to be done with it, which it
+/// shows by removing the request: after writing [`HOST_RESET_ERROR`] if the
+/// reset failed, which is then this call's error.
 ///
-/// A request the rig never takes is a rig fault, and it is withdrawn before
-/// returning, so a rig that wakes late does not reset the host under whichever
-/// test runs next.
+/// An error left by an earlier request is cleared first, so it is never
+/// blamed on this one. A request the rig never takes is a rig fault, and it
+/// is withdrawn before returning, so a rig that has not yet taken it never
+/// will.
 pub fn request_host_reset(dir: &Path, timeout: Duration) -> anyhow::Result<()> {
     let request = dir.join(HOST_RESET_REQUEST);
+    let error = dir.join(HOST_RESET_ERROR);
+    let _ = std::fs::remove_file(&error);
     std::fs::write(&request, b"").with_context(|| {
         format!(
             "asking the rig for a USB host reset at {}",
             request.display()
         )
     })?;
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if !request.exists() {
-            return Ok(());
+    let taken = wait_until(timeout, Duration::from_millis(100), || !request.exists());
+    if !taken {
+        match std::fs::remove_file(&request) {
+            // Withdrawn before the rig took it.
+            Ok(()) => anyhow::bail!(
+                "the rig did not take the USB host reset requested at {} within {timeout:?}: \
+                 a rig fault (see `journalctl -t hil-usb-reset` and `systemctl status \
+                 hil-usb-reset.path` on the rig)",
+                request.display()
+            ),
+            // Taken at the deadline: judge it as taken.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => anyhow::bail!(
+                "the rig did not take the USB host reset requested at {} within {timeout:?}, \
+                 and the request could not be withdrawn ({e}), so the rig may still reset its \
+                 host under a later test: a rig fault",
+                request.display()
+            ),
         }
-        std::thread::sleep(Duration::from_millis(100));
     }
-    let _ = std::fs::remove_file(&request);
-    anyhow::bail!(
-        "the rig did not take the USB host reset requested at {} within {timeout:?}: a rig fault",
-        request.display()
-    )
+    match std::fs::read_to_string(&error) {
+        Ok(why) => {
+            let _ = std::fs::remove_file(&error);
+            anyhow::bail!(
+                "the rig could not reset its USB host: {}: a rig fault",
+                why.trim()
+            )
+        }
+        Err(_) => Ok(()),
+    }
 }
 
 /// How long a board's other USB identities (its probe) get to come back after
-/// a host reset, once its management port has. Every device on the bus
-/// re-enumerates, and not in any order: the DK's J-Link trails its nRF USB.
-pub const HOST_RESET_SETTLE: Duration = Duration::from_secs(20);
+/// a host reset, once its management port has answered again. Every device on
+/// the bus re-enumerates, and not in any order: the DK's J-Link trails its
+/// nRF USB.
+pub(crate) const HOST_RESET_SETTLE: Duration = Duration::from_secs(20);
 
 /// Call `ready` every `poll` until it says yes, for at most `timeout`. Whether
-/// it ever did.
+/// it ever did. `ready` is always called at least once.
 pub fn wait_until(timeout: Duration, poll: Duration, mut ready: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
@@ -259,7 +337,7 @@ pub fn wait_until(timeout: Duration, poll: Duration, mut ready: impl FnMut() -> 
 
 /// The line a host reset for board `role` prints once its `outcome` is known,
 /// under [`RECOVERED_PREFIX`] so [`crate::report`] puts it in the summary
-/// beside the test, pass or not.
+/// beside the test's result, the health step's included.
 pub fn host_reset_line(role: &str, outcome: RecoveryOutcome) -> String {
     match outcome {
         RecoveryOutcome::Answered => format!(
@@ -270,6 +348,11 @@ pub fn host_reset_line(role: &str, outcome: RecoveryOutcome) -> String {
             "{RECOVERED_PREFIX}board {role:?} vanished from the USB bus, so the rig reset its \
              USB host, but the board did not come back"
         ),
+        RecoveryOutcome::ProbeMissing => format!(
+            "{RECOVERED_PREFIX}board {role:?} vanished from the USB bus, so the rig reset its \
+             USB host; the board answered again, but its probe was not re-enumerated: a rig \
+             fault"
+        ),
         RecoveryOutcome::RigFault => format!(
             "{RECOVERED_PREFIX}board {role:?} vanished from the USB bus, and the rig could not \
              reset its USB host: a rig fault"
@@ -279,16 +362,12 @@ pub fn host_reset_line(role: &str, outcome: RecoveryOutcome) -> String {
 
 /// Whether this process has reset the rig's USB host. Per try, as
 /// [`RECOVERED`] is.
-static HOST_RESET_DONE: AtomicBool = AtomicBool::new(false);
+pub(crate) static HOST_RESET_DONE: AtomicBool = AtomicBool::new(false);
 
-/// Whether this try has reset the rig's USB host already.
-pub(crate) fn already_host_reset() -> bool {
-    HOST_RESET_DONE.load(Ordering::SeqCst)
-}
-
-/// Record that this try reset the rig's USB host.
-pub(crate) fn mark_host_reset() {
-    HOST_RESET_DONE.store(true, Ordering::SeqCst);
+/// Set `flag`, and say whether this call was the one that set it: check and
+/// set in one step, so "once" cannot be raced or forgotten.
+pub(crate) fn take_once(flag: &AtomicBool) -> bool {
+    !flag.swap(true, Ordering::SeqCst)
 }
 
 #[cfg(test)]

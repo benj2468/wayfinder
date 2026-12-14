@@ -103,8 +103,8 @@ impl TestResult {
         self.binary.contains("::")
     }
 
-    /// The summary's clause naming what was power-cycled before a retry, or
-    /// nothing if no board was.
+    /// The summary's clause naming every recovery the rig made for this test
+    /// (a power-cycle or a USB host reset), or nothing if there was none.
     fn recovery_note(&self) -> String {
         if self.recovered.is_empty() {
             return String::new();
@@ -135,7 +135,12 @@ pub enum Verdict {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Health {
     /// Every inventoried board answered.
-    Healthy,
+    Healthy {
+        /// Each recovery the rig made to get there (a USB host reset), as
+        /// [`TestResult::recovered`] lists them. Empty on a rig that needed
+        /// none, which is the only kind that reads as plainly healthy.
+        recovered: Vec<String>,
+    },
     /// The rig cannot be trusted to run tests, and why.
     Unhealthy {
         /// What the health test reported, or that it did not run.
@@ -203,7 +208,11 @@ impl Report {
             };
         };
         let reason = match &check.outcome {
-            Outcome::Passed => return Health::Healthy,
+            Outcome::Passed => {
+                return Health::Healthy {
+                    recovered: check.recovered.clone(),
+                };
+            }
             Outcome::Failed { message } => message.clone(),
             Outcome::Skipped { reason } => format!("it skipped: {reason}"),
             Outcome::Flaky {
@@ -304,7 +313,14 @@ impl Health {
     /// An unhealthy rig gets its own heading, never the test run's.
     pub fn to_markdown(&self) -> String {
         match self {
-            Health::Healthy => "## HIL: rig healthy\n\nEvery inventoried board answered.\n".into(),
+            Health::Healthy { recovered } if recovered.is_empty() => {
+                "## HIL: rig healthy\n\nEvery inventoried board answered.\n".into()
+            }
+            Health::Healthy { recovered } => format!(
+                "## HIL: rig healthy\n\nEvery inventoried board answered, after the rig \
+                 recovered: {}\n",
+                one_line(&recovered.join("; "))
+            ),
             Health::Unhealthy { reason } => format!(
                 "## HIL: rig unhealthy, no test ran\n\n\
                  `{HEALTH_TEST}` did not pass, so the rig was not trusted to run tests. \
@@ -359,7 +375,7 @@ fn test_result(case: roxmltree::Node<'_, '_>) -> Result<TestResult, ReportError>
     };
     // Every try's output, not only the case's own: a failed test's retry
     // prints inside its `<rerunFailure>`, a flake's first try inside its
-    // `<flakyFailure>`, and a recovery happens on a retry.
+    // `<flakyFailure>`, and a recovery can happen on any try.
     let recovered = case
         .descendants()
         .filter(|n| n.has_tag_name("system-out") || n.has_tag_name("system-err"))

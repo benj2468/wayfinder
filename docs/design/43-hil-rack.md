@@ -418,14 +418,19 @@ The job's steps, in order:
    resets the board, healthy, is no longer enumerated at all, and no
    power-cycle of the board clears it. Rebinding the controller does. So
    `Node::attach`, on any try and once per try, asks the rig for a host reset
-   when a silent board's USB device is *gone from the bus*, never when it is
-   present but not answering, which is the board's own fault. The job asks by
-   creating a file the rig's root-side `hil-usb-reset` path unit watches
+   when a silent board's USB device is *gone from the bus* (by the USB device
+   listing, not its tty), never when it is still enumerated but not
+   answering, which is the board's own fault. The job asks by creating a file
+   the rig's root-side `hil-usb-reset` path unit watches
    (`nix/machines/hil-rig/hil-run.nix`), since the job itself runs without
-   privilege. The reset touches nothing on the board, so a hung firmware is as
-   silent afterwards and still fails; a pass after it stays a pass, and its
-   `RECOVERED:` line still reaches the summary, beside the pass. A request the
-   rig never takes is a rig fault.
+   privilege. The reset cuts no power and resets nothing but the board's USB
+   link, so a hung firmware is as silent afterwards and still fails; a pass
+   after it stays a pass, and its `RECOVERED:` line still reaches the summary,
+   beside the pass or the health step's "healthy". Every device on the bus
+   re-enumerates, so the harness waits for the board's probe as well as its
+   management port, and refuses a reset while the test holds another
+   connection open, which the reset would cut. Each of these is a rig fault
+   when it fails, as is a reset the rig fails (it says why) or never takes.
 6. **Report.** The summary (pass, fail, skip with reasons, flakes), the
    diagnostic bundles from `Node::with_diagnostics`, and the store paths of
    everything flashed.

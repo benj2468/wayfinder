@@ -43,7 +43,7 @@ fn main() -> anyhow::Result<ExitCode> {
             };
             print!("{}", health.to_markdown());
             Ok(match health {
-                Health::Healthy => ExitCode::SUCCESS,
+                Health::Healthy { .. } => ExitCode::SUCCESS,
                 Health::Unhealthy { .. } => ExitCode::from(RIG_UNHEALTHY),
             })
         }
