@@ -20,6 +20,7 @@ The individual guarantees behind the verdicts stay in ``test_security.py`` and
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import sys
 from pathlib import Path
@@ -289,3 +290,25 @@ def test_a_pulsed_jammer_needs_lora():
     that means nothing."""
     with pytest.raises(ValueError):
         red_team._jammed_revocation_run(jam=True, pulse=(0.02, 0.0002))
+
+
+@pytest.mark.parametrize("cr", [3, 4], ids=["cr-4/7", "cr-4/8"])
+def test_a_higher_coding_rate_does_not_save_the_flood_from_the_pulse(cr):
+    """A higher coding rate corrects a lost payload symbol, but a preamble
+    has no correction and a 20 ms period lands in most 12.5 ms preambles,
+    so at CR 4/7 and 4/8 the victim still misses the revocation. The control
+    at the same rate must still deliver it, or the miss would be the slower
+    link's rather than the jammer's."""
+    phy = dataclasses.replace(red_team.JAMMED_REVOCATION_LORA_PHY, cr=cr)
+
+    control = red_team._jammed_revocation_run(jam=False, lora=True, phy=phy)
+    assert control["victim_knows"], control
+    assert control["delivery"] == 0.0, control
+
+    pulsed = red_team._jammed_revocation_run(
+        jam=True, lora=True, pulse=red_team.JAMMED_REVOCATION_LORA_PULSE, phy=phy
+    )
+    assert pulsed["field_knows"], pulsed
+    assert not pulsed["victim_knows"], pulsed
+    assert pulsed["victim_admits"], pulsed
+    assert pulsed["victim_jammed"] > 0, pulsed

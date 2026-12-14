@@ -1858,26 +1858,35 @@ a `3 x i_max` window is what this case listens through.
 
 **The same jam, with no receiver, at 1% duty.** The reactive jammer's
 receiver buys it nothing. A jammer that never listens and radiates 0.2 ms in
-every 20 ms keeps to EU 868 MHz's 1% duty-cycle limit, the one a compliant
-LoRa node follows. Its period is shorter than the shortest packet SF7/125 kHz
-can send (25.9 ms), so every packet the victim hears takes a pulse wherever it
-starts. Each pulse covers a fifth of a 1.024 ms symbol, and the demodulator
-weighs a burst by its share of the symbol's energy. But the jammer is about
+every 20 ms stays within EU 868 MHz's 1% duty-cycle limit. It is a
+purpose-built pulse transmitter, not a LoRa radio: a LoRa radio cannot
+radiate a 0.2 ms burst, since its shortest packet at SF7/125 kHz is 25.9 ms,
+and at 1% it could send at most one every 2.6 s. That is a different jammer,
+and this case does not run it. The pulse's period is shorter than that
+shortest packet, so every packet the victim hears takes a pulse wherever it
+starts. Each pulse covers a fifth of a 1.024 ms symbol, and the simulator
+weighs a burst by its share of the symbol's energy. The jammer is about
 32 dB closer to the victim than `field` is, against the members' 14 dB more
 power, so that share still comes within the 6 dB capture margin of the
 signal. One lost symbol in a preamble, or in a payload block at CR 4/5, loses
 the packet. Over the same 30 s window and the same scene, it radiates for
 0.30 s (1.0%), less than the reactive jammer's 0.77 s, costs the victim 45
 receptions, and the victim misses the revocation and takes 52% of the revoked
-member's data. A higher coding rate does not save the flood. Measured by hand
-and not pinned: at CR 4/7 and 4/8 the victim still misses it, because a
-preamble has no correction and a 20 ms period lands in most 12.5 ms
-preambles. Also measured by hand: the same jammer at 5 µs in every 100 ms
-(0.005% duty, 1.5 ms over the window) still denies the flood. For design 48,
-the attacker's price per `3 x i_max` re-offer window is therefore no more
-than 1% of it in airtime, with no receiver and no timing. A defence priced
-above that is one any LoRa radio can defeat within the duty cycle it already
-keeps.
+member's data. A higher coding rate does not save the flood: at CR 4/7 and
+4/8 the victim still misses it while the control at the same rate delivers
+it, because a preamble has no correction and a 20 ms period lands in most
+12.5 ms preambles.
+
+The result rests on the simulator's capture model, which
+`sim/scenarios/pulse_jam_sweep.py` states: a symbol is lost when the pulse's
+share of its energy comes within the 6 dB co-channel capture margin. That
+fits a LoRa-like interferer. Against a noise-like burst a real demodulator
+has processing gain (it demodulates down to about -7.5 dB SNR at SF7), so the
+pulse would need to be far longer, and how a real demodulator treats a burst
+a fifth of a chirp long has not been checked against this model. Under that
+assumption, the attacker's price per `3 x i_max` re-offer window in design
+48 is no more than 1% of the window in airtime, blind, with no receiver and
+no timing. The price is the model's, not a measured radio's.
 
 ### Reproduced by
 

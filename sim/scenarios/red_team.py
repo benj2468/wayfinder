@@ -3759,6 +3759,7 @@ def _jammed_revocation_run(
     lora: bool = False,
     reactive: bool = False,
     pulse: tuple[float, float] | None = None,
+    phy: LoRaPhy = JAMMED_REVOCATION_LORA_PHY,
 ) -> dict[str, object]:
     """One run of `attack_jammed_through_the_revocation_flood`, with or
     without the jammer: the measurements its verdict is drawn from.
@@ -3774,7 +3775,9 @@ def _jammed_revocation_run(
     `on_s / period_s` it may not exceed, as
     `attack_pulse_jammed_revocation_flood_on_lora` runs it. A reactive or
     pulsed jammer needs `lora`: on a link with no airtime it can only hit
-    frames that arrive inside a burst."""
+    frames that arrive inside a burst. `phy` replaces
+    `JAMMED_REVOCATION_LORA_PHY` on every link, so a case can vary the coding
+    rate."""
     if (reactive or pulse is not None) and not lora:
         raise ValueError("a reactive or pulsed jammer needs frames with airtime (lora)")
     revoke_at_s = 30.0
@@ -3796,7 +3799,7 @@ def _jammed_revocation_run(
             a,
             b,
             radio,
-            medium=Medium(JAMMED_REVOCATION_LORA_PHY) if lora else None,
+            medium=Medium(phy) if lora else None,
             trickle=JAMMED_REVOCATION_LORA_TRICKLE if lora else None,
         )
         for a, b in [
@@ -3977,13 +3980,14 @@ def attack_pulse_jammed_revocation_flood_on_lora() -> Finding:
     The same four members on the same SF7/125 kHz LoRa links, and the same
     1 mW jammer 5 m from the victim over the same 30 s window. It never
     listens: it radiates 0.2 ms in every 20 ms (`JAMMED_REVOCATION_LORA_PULSE`),
-    a duty cycle a compliant LoRa node may also use. The period is shorter
-    than the shortest LoRa packet, so every packet the victim hears takes a
-    pulse, and a fifth of one symbol is enough. The jammer is about 32 dB
-    closer than `field`, against the members' 14 dB more power, so the pulse's
-    share of the symbol's energy still comes within the capture margin of
-    the signal. One lost symbol in the preamble, or in a payload block at
-    CR 4/5, loses the packet.
+    within the 1% limit. It is a purpose-built pulse transmitter, not a LoRa
+    radio, which cannot send anything shorter than a 25.9 ms packet. The
+    period is shorter than the shortest LoRa packet, so every packet the
+    victim hears takes a pulse, and a fifth of one symbol is enough. The
+    jammer is about 32 dB closer than `field`, against the members' 14 dB
+    more power, so the pulse's share of the symbol's energy still comes
+    within the capture margin of the signal. One lost symbol in the
+    preamble, or in a payload block at CR 4/5, loses the packet.
 
     This is the same gap (#296), and the fix is the same. What it measures is
     the price, which matters to design 48: it prices defeating each re-offer
@@ -3991,9 +3995,14 @@ def attack_pulse_jammed_revocation_flood_on_lora() -> Finding:
     that costs only the frames in the window. This one shows the attacker
     does not even need to hear the frames: a blind pulse at 1% duty spends
     less airtime than the reactive jammer, and it carries no receiver whose
-    sensitivity or reaction time could be the limit. A defence that a 1%
-    duty-cycle jammer defeats is one any LoRa radio can defeat without
-    breaking the law it already follows.
+    sensitivity or reaction time could be the limit.
+
+    The verdict rests on the simulator's capture model
+    (`pulse_jam_sweep`'s module docstring states it): a symbol is lost when
+    the pulse's share of its energy comes within the 6 dB co-channel capture
+    margin. A real demodulator has processing gain against a noise-like
+    burst, and its handling of a pulse a fifth of a chirp long has not been
+    checked against this model, so the price is the model's.
 
     The control run with no jammer must show the victim learning the order,
     and the victim must lose receptions to the jammer, or the verdict would
