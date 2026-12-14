@@ -21,7 +21,9 @@ use crate::diagnostics::Diagnostics;
 use crate::inventory::HostSpec;
 use crate::recovery;
 use crate::recovery::CycleOutcome;
+use crate::recovery::HostReset;
 use crate::recovery::Recovery;
+use crate::usb;
 
 /// The baud rate a board's CDC-ACM port is opened at.
 ///
@@ -49,6 +51,17 @@ pub struct Node {
     role: String,
 }
 
+/// How a USB host reset for a silent board went ([`Node::attach`]).
+enum HostAttempt {
+    /// The board answered after the reset.
+    Attached(Node),
+    /// The rig could not reset its host: a rig fault, returned as is.
+    RigFault(anyhow::Error),
+    /// No reset was taken, or the board stayed silent after it: the error to
+    /// carry on recovering with.
+    Silent(anyhow::Error),
+}
+
 impl Node {
     /// Open `board`'s management port, retrying until it answers or
     /// [`ATTACH_TIMEOUT`] elapses.
@@ -64,10 +77,21 @@ impl Node {
     /// knows whether the cycle happened and the board came back, which the
     /// run's report carries into its summary. On a first try,
     /// or for a board without a `power` table, not answering is the error.
+    ///
+    /// **Before that, on any try, a board gone from the USB bus has the rig
+    /// reset its USB host once** ([`HostReset`]), where the rig offers it.
+    /// That repairs the host, not the board, so it needs no retry and a pass
+    /// after it stays a pass; it prints its own `RECOVERED:` line all the
+    /// same. A board still silent after it goes on to the power-cycle above.
     pub async fn attach(board: &Board) -> anyhow::Result<Node> {
         let silent = match Node::wait_for(board).await {
             Ok(node) => return Ok(node),
             Err(e) => e,
+        };
+        let silent = match Node::reset_host(board, silent).await {
+            HostAttempt::Attached(node) => return Ok(node),
+            HostAttempt::RigFault(e) => return Err(e),
+            HostAttempt::Silent(e) => e,
         };
         let power = board.spec().power.as_ref();
         match recovery::plan(
@@ -117,6 +141,51 @@ impl Node {
                 result
             }
         }
+    }
+
+    /// Have the rig reset its USB host for `board`, which did not answer with
+    /// `silent`, if [`recovery::host_reset_plan`] says to, and attach again.
+    async fn reset_host(board: &Board, silent: anyhow::Error) -> HostAttempt {
+        let dir = recovery::host_reset_dir();
+        let wanted = &board.spec().usb;
+        // Unsure counts as on the bus: a reset is never taken on a guess.
+        let on_bus = usb::enumerate()
+            .map(|devices| devices.iter().any(|d| &d.usb_serial == wanted))
+            .unwrap_or(true);
+        let plan = recovery::host_reset_plan(on_bus, dir.is_some(), recovery::already_host_reset());
+        let (HostReset::Reset, Some(dir)) = (plan, dir) else {
+            return HostAttempt::Silent(silent);
+        };
+        recovery::mark_host_reset();
+        let role = board.role();
+        let requested = tokio::task::spawn_blocking(move || {
+            recovery::request_host_reset(&dir, recovery::HOST_RESET_TIMEOUT)
+        })
+        .await
+        .map_err(anyhow::Error::from)
+        .and_then(|r| r);
+        let (outcome, attempt) = match requested {
+            Err(e) => (
+                CycleOutcome::RigFault,
+                HostAttempt::RigFault(e.context(format!(
+                    "board {role:?} vanished from the USB bus, and the rig could not reset its \
+                     USB host (before the attempt: {silent:#})"
+                ))),
+            ),
+            Ok(()) => match Node::wait_for(board).await {
+                Ok(node) => (CycleOutcome::Answered, HostAttempt::Attached(node)),
+                Err(e) => (
+                    CycleOutcome::StillSilent,
+                    HostAttempt::Silent(e.context(format!(
+                        "board {role:?} vanished from the USB bus and did not come back after \
+                         the rig reset its USB host (before the reset: {silent:#})"
+                    ))),
+                ),
+            },
+        };
+        // Printed only now, as a power-cycle's line is.
+        eprintln!("{}", recovery::host_reset_line(role, outcome));
+        attempt
     }
 
     /// Wait for `board`'s management port to answer, retrying until it does

@@ -86,9 +86,10 @@ pub struct TestResult {
     pub name: String,
     /// How it ended.
     pub outcome: Outcome,
-    /// Every board the rig power-cycled to recover this test before a retry
-    /// (design 43 §4.7 step 5): each [`RECOVERED_PREFIX`] line any of its
-    /// tries printed, prefix removed. Empty when nothing was recovered.
+    /// Every recovery the rig made for this test (design 43 §4.7 step 5): a
+    /// board power-cycled before a retry, or the rig's USB host reset on any
+    /// try. Each [`RECOVERED_PREFIX`] line any of its tries printed, prefix
+    /// removed. Empty when nothing was recovered.
     pub recovered: Vec<String>,
 }
 
@@ -287,8 +288,11 @@ impl Report {
         let on_hardware: Vec<_> = passed.iter().filter(|r| r.on_hardware()).collect();
         if !on_hardware.is_empty() {
             let _ = writeln!(md, "\n### Passed on hardware\n");
+            // A pass can carry a recovery too: a USB host reset repairs the
+            // rig, not the board, so it may run on a first try and leaves the
+            // test a pass (`crate::recovery::HostReset`). Say so anyway.
             for r in on_hardware {
-                let _ = writeln!(md, "- {}", r.label());
+                let _ = writeln!(md, "- {}{}", r.label(), r.recovery_note());
             }
         }
         md

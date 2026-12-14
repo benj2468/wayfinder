@@ -24,6 +24,12 @@ let
   operatorKeys = import ./operator-keys.nix;
   jobsDir = "/var/lib/hil-jobs";
 
+  # Where a job asks the rig to reset its USB host (`hil-usb-reset` below).
+  # The harness creates `request` here when a board has vanished from the
+  # bus, and waits for the rig to remove it
+  # (`libs/wayfinder-hil/src/recovery.rs`).
+  usbResetDir = "/run/hil-usb-reset";
+
   # Without flashing (design 43 §4.7 step 3, #309) a board runs whatever was
   # last flashed by hand, and without the deploy step (§4.6) a host runs
   # whatever was last installed by hand, so each build-identity test fails on
@@ -120,7 +126,8 @@ let
         -p NoNewPrivileges=yes -p RestrictSUIDSGID=yes \
         -p IPAddressDeny=any -p IPAddressAllow="127.0.0.0/8 ::1/128 10.77.0.0/24" \
         -p RuntimeMaxSec=1h \
-        -p Environment="HOME=/tmp WAYFINDER_HIL_CONFIG=/var/lib/hil-rig/hil.toml PATH=$archive/bin" \
+        -p ReadWritePaths=${usbResetDir} \
+        -p Environment="HOME=/tmp WAYFINDER_HIL_CONFIG=/var/lib/hil-rig/hil.toml WAYFINDER_HIL_USB_RESET=${usbResetDir} PATH=$archive/bin" \
         ${hil-job}/bin/hil-job "$archive" "$filter"
     '';
   };
@@ -189,5 +196,58 @@ in
     user = "root";
     group = "root";
     age = "14d";
+  };
+
+  # The rig's USB host reset. The Pi 3's mainline `dwc2` controller wedges a
+  # full-speed device's port after the device drops off the bus abruptly, which
+  # every `probe-rs reset` of a DK does: within a handful of resets the port
+  # answers every enumeration with -71 until the controller is reset.
+  # Power-cycling the board does not clear it; unbinding and rebinding the
+  # controller does, and takes the Pi's own Ethernet (USB too) down for a few
+  # seconds, which an operator's SSH session over the tailnet rides through.
+  #
+  # The job runs as `hil` with NoNewPrivileges, so it cannot do this itself.
+  # It creates `request` in the directory below; this path unit starts the root
+  # service, which rebinds every controller `dwc2` drives and removes the
+  # request to say it is done. On failure the request stays, the start limit
+  # stops the unit retrying, and the harness withdraws it after its timeout as
+  # a rig fault.
+  systemd.tmpfiles.settings."20-hil-usb-reset".${usbResetDir}.d = {
+    mode = "0755";
+    user = "hil";
+    group = "hil";
+  };
+
+  systemd.paths.hil-usb-reset = {
+    wantedBy = [ "paths.target" ];
+    pathConfig.PathExists = "${usbResetDir}/request";
+  };
+
+  systemd.services.hil-usb-reset = {
+    description = "Reset the HIL rig's USB host controller for a job";
+    startLimitIntervalSec = 60;
+    startLimitBurst = 3;
+    path = with pkgs; [
+      coreutils
+      util-linux
+    ];
+    serviceConfig.Type = "oneshot";
+    script = ''
+      driver=/sys/bus/platform/drivers/dwc2
+      controllers=()
+      for dev in "$driver"/*.usb; do
+        if [ -e "$dev" ]; then controllers+=("$(basename "$dev")"); fi
+      done
+      if [ "''${#controllers[@]}" -eq 0 ]; then
+        logger -t hil-usb-reset "no USB controller bound to dwc2; nothing to reset"
+        exit 1
+      fi
+      logger -t hil-usb-reset "resetting ''${controllers[*]}"
+      for c in "''${controllers[@]}"; do echo "$c" > "$driver/unbind"; done
+      sleep 3
+      for c in "''${controllers[@]}"; do echo "$c" > "$driver/bind"; done
+      rm -f ${usbResetDir}/request
+      logger -t hil-usb-reset "reset ''${controllers[*]}"
+    '';
   };
 }

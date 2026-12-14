@@ -410,6 +410,22 @@ The job's steps, in order:
    reason is retried as well, against a board that still answers. That costs
    one rerun and changes no verdict: a flake still fails the run. A board with
    no `power` table is never reset instead, so its retry fails and says why.
+
+   **The rig's USB host is recovered on any try**, under different rules,
+   because it is the rig failing, not the board. The Pi's `dwc2` controller
+   wedges a full-speed device's port after the device drops off the bus
+   abruptly, which every `probe-rs reset` of a DK does: within a handful of
+   resets the board, healthy, is no longer enumerated at all, and no
+   power-cycle of the board clears it. Rebinding the controller does. So
+   `Node::attach`, on any try and once per try, asks the rig for a host reset
+   when a silent board's USB device is *gone from the bus*, never when it is
+   present but not answering, which is the board's own fault. The job asks by
+   creating a file the rig's root-side `hil-usb-reset` path unit watches
+   (`nix/machines/hil-rig/hil-run.nix`), since the job itself runs without
+   privilege. The reset touches nothing on the board, so a hung firmware is as
+   silent afterwards and still fails; a pass after it stays a pass, and its
+   `RECOVERED:` line still reaches the summary, beside the pass. A request the
+   rig never takes is a rig fault.
 6. **Report.** The summary (pass, fail, skip with reasons, flakes), the
    diagnostic bundles from `Node::with_diagnostics`, and the store paths of
    everything flashed.
