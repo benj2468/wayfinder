@@ -444,6 +444,29 @@ mod tests {
         assert!(!dir.path().join(HOST_RESET_REQUEST).exists());
     }
 
+    // A host reset re-enumerates everything on the bus, and a board's probe
+    // can come back after its management port: the J-Link did, by seconds,
+    // and the test's next `probe-rs reset` found no probe at all.
+
+    #[test]
+    fn waiting_until_ready_stops_at_the_first_yes() {
+        let mut polls = 0;
+        let ready = wait_until(Duration::from_secs(5), Duration::from_millis(1), || {
+            polls += 1;
+            polls == 3
+        });
+        assert!(ready);
+        assert_eq!(polls, 3);
+    }
+
+    #[test]
+    fn waiting_until_ready_gives_up_at_the_deadline() {
+        let ready = wait_until(Duration::from_millis(50), Duration::from_millis(5), || {
+            false
+        });
+        assert!(!ready);
+    }
+
     #[test]
     fn a_host_reset_line_says_what_happened() {
         let answered = host_reset_line("alpha", CycleOutcome::Answered);
