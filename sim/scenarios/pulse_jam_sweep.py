@@ -64,8 +64,8 @@ pulses: "half a symbol denies all of SF7" holds within this threshold, not
 for every jammer of that power.
 
 **Results.** Seeds 0-9, with a 7 ms tick (`TICK_MS`). Everything up to
-the coding-rate paragraph is at CR 4/5, the link's own. A pulsed jammer denies the whole link, on every
-seed, once its pulses come at least once per frame airtime (`airtime_s`:
+the coding-rate paragraph is at CR 4/5, the sim's default. A pulsed jammer
+denies the whole link, on every seed, once its pulses come at least once per frame airtime (`airtime_s`:
 about 78 ms at SF7 and 260 ms at SF9, OGMs and stream frames alike), so no
 gap between two pulses is long enough for a frame to cross, and each pulse
 is long enough to cost a symbol. It then kills the route as a continuous
@@ -110,7 +110,10 @@ half-symbol pulse that denied 99.7% into one that denies 25%, and the
 jammer's best shape becomes 1-2 ms every 100-200 ms, which leaves 45% of
 all packets sent where CR 4/5 left 0.3%. At SF9 the best pulse leaves 24%
 (5 ms every 500 ms) where CR 4/5's left 11%. CR 4/8 corrects no more than
-4/7 in this model and is longer, so it leaves less: 39% and 22%. CR 4/6
+4/7 in this model and is longer, so it leaves less: 39% and 22%. That is
+the code the boards run: CR 4/5 is only the sim's default, and the WL55 and
+F411 relays are configured at 4/8, which by this model leaves 39% at SF7 and
+22% at SF9 under the best 1% pulse, against 45% and 24% at 4/7. CR 4/6
 corrects nothing and only lengthens the frame: at SF9 its best 1% pulse
 denies 98.6% to CR 4/5's 90%.
 
@@ -118,9 +121,13 @@ The price is paid with no jammer at all: the jammer-free link delivers 82%
 at SF7 CR 4/5 and 78% at 4/7, 50% at SF9 4/5 and 38% at 4/7. That loss is
 this model's: with no carrier sense, a longer frame lands on more of the
 link's own adverts, and a radio that listens before it talks would pay
-less. At SF9 a slower code also makes the route more fragile: at 4/7 and
-4/8, 1% pulses of 20 ms to 0.5 s deny up to 55% on the mean, a share of it
-by route loss, where CR 4/5 lost under 15% to them. A 10% jammer is
+less. The denied share overstates what a slower code loses to the
+jammer's longer pulses at SF9: the jammed run loses packets its twin
+delivered while delivering others its twin lost, which on a link that
+already loses most of its packets to its own adverts is most of the
+"denial". In delivered terms, 20 ms every 2 s at 1% takes SF9 at CR 4/5
+from 49.7% to 46.4% of packets sent (3.3 points) and at 4/8 from 34.8% to
+30.4% (4.4 points), though their denied shares are 15% and 55%. A 10% jammer is
 untouched by any code: its best pulse leaves 0% at every SF and coding
 rate, since it puts several pulses in each block.
 
@@ -163,7 +170,8 @@ SFS = (7, 9)
 """Spreading factors: SF9's frames take about four times SF7's airtime."""
 CRS = (1, 2, 3, 4)
 """Coding rates, `LoRaPhy.cr`: 4/5, 4/6, 4/7 and 4/8. The first is the
-link's own; the rest ask whether a slower code is a defence. In the model
+sim's default (the WL55 and F411 relays run 4/8); the rest ask whether a
+slower code is a defence. In the model
 4/7 and 4/8 correct one lost symbol per payload block, 4/5 and 4/6 none."""
 DUTIES = (0.1, 0.01)
 """The EU 868 MHz duty-cycle limits (ETSI EN 300 220): 10% on the
