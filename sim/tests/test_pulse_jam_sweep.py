@@ -196,9 +196,12 @@ def test_the_grid_runs_every_coding_rate():
 def test_a_run_records_its_coding_rate_and_what_it_delivered():
     run = run_case(7, 0.01, 0.0005, seed=0, cr=3)
     assert run.cr == 3
-    # Delivered counts every packet in the window that arrived, the
-    # jammer-free twin's losses included in what it could not deliver.
-    assert run.delivered == run.sent - run.baseline_lost - run.denied
+    # Delivered counts every packet in the window that arrived. That is at
+    # least what the twin delivered less the denials, and can be more: a
+    # jammed run's frames move, so a few the twin lost to its own adverts
+    # get through here.
+    assert run.delivered >= run.sent - run.baseline_lost - run.denied
+    assert run.delivered <= run.sent - run.denied
     assert run.delivered_share == pytest.approx(run.delivered / run.sent)
 
 
@@ -262,6 +265,6 @@ def test_the_showcase_reports_the_coding_rate_defence():
         for duty, on_s in ((1.0, None), (0.01, 0.0005), (0.01, 0.005))
     ]
     data = showcase_dict(showcase(runs, seeds=1))
-    assert any("CR 4/7" in h["label"] for h in data["headlines"])
+    assert any(h["value"] == "CR 4/7" for h in data["headlines"])
     assert data["table"][0][:2] == ["SF", "CR"]
     assert any("coding rate" in c["title"] for c in data["charts"])
