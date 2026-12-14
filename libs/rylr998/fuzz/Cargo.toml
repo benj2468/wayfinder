@@ -1,0 +1,36 @@
+[package]
+name = "rylr998-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+# `now_or_never`, to run the driver's futures without a runtime: the fuzzer's
+# serial port never pends, so every call completes in one poll.
+futures = "0.3"
+embedded-io = "0.7"
+embedded-io-async = "0.7"
+
+# With `link`, so the fuzzer reaches `LinkT::recv`: the `+RCV` framer, the
+# base64 decode, the fragment header, reassembly and the `LinkFrame` cast.
+[dependencies.rylr998]
+path = ".."
+
+[dependencies.wayfinder]
+path = "../../wayfinder"
+default-features = false
+
+# Use independent workspace for fuzzers
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "recv_serial"
+path = "fuzz_targets/recv_serial.rs"
+test = false
+doc = false
+bench = false

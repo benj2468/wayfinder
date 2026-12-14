@@ -135,7 +135,7 @@ invocation from its own directory:
   So `just clippy-nrf52840` lints it, and `build-embedded` covers it through
   both boards that consume it.
 - `libs/*/fuzz` (`wayfinder`, `batman`, `wayfinder-auth`, `ieee802154`,
-  `lora-link`, `blue`) —
+  `lora-link`, `blue`, `rylr998`) —
   `cargo-fuzz` targets, not unit tests; run explicitly with `cargo fuzz run`,
   not part of any `nextest` invocation.
 
