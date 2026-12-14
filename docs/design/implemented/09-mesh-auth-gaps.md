@@ -21,8 +21,8 @@ each says which.
 > did not predict; the fourth is the proof-starvation scare, which was a
 > mismeasurement rather than a gap.
 
-**Where the red team stands.** It runs 56 attacks and reports **46 held, 4 by
-design, 6 gaps**. The first gap is the wormhole (#121, §4's "Residual:
+**Where the red team stands.** It runs 57 attacks and reports **46 held, 4 by
+design, 7 gaps**. The first gap is the wormhole (#121, §4's "Residual:
 wormhole"): it is measured as a blackhole, and design 36 (#187, proposed)
 addresses it. The second is an outsider naming a fresh originator in every
 lazy-distribution OGM, which buys each member one certificate fetch per
@@ -30,7 +30,8 @@ in-flight slot (#197, §8.13's "Residual"); its fix needs a decision. The third
 is an outsider jamming one member through a revocation's flood, which leaves it
 trusting the revoked node while it stays up (#296, §8.14); a second case
 measures the same jam made by a reactive jammer on LoRa, for under 3% of the
-airtime of the window it listens through. The fourth is a
+airtime of the window it listens through, and a third makes it with a blind
+pulse jammer at a 1% duty cycle, for less airtime still. The fourth is a
 captured member that relays adverts and drops data (§8.15), which no
 control-plane check can see. The fifth is the same captured member holding
 every frame for a second instead (§8.15): nothing is lost, so a delivery count
@@ -1855,6 +1856,29 @@ window" should be priced per frame in that window instead: design 48 (#319)
 prices defeating its re-offers as up to `3 x i_max` of jamming each time, and
 a `3 x i_max` window is what this case listens through.
 
+**The same jam, with no receiver, at 1% duty.** The reactive jammer's
+receiver buys it nothing. A jammer that never listens and radiates 0.2 ms in
+every 20 ms keeps to EU 868 MHz's 1% duty-cycle limit, the one a compliant
+LoRa node follows. Its period is shorter than the shortest packet SF7/125 kHz
+can send (25.9 ms), so every packet the victim hears takes a pulse wherever it
+starts. Each pulse covers a fifth of a 1.024 ms symbol, and the demodulator
+weighs a burst by its share of the symbol's energy. But the jammer is about
+32 dB closer to the victim than `field` is, against the members' 14 dB more
+power, so that share still comes within the 6 dB capture margin of the
+signal. One lost symbol in a preamble, or in a payload block at CR 4/5, loses
+the packet. Over the same 30 s window and the same scene, it radiates for
+0.30 s (1.0%), less than the reactive jammer's 0.77 s, costs the victim 45
+receptions, and the victim misses the revocation and takes 52% of the revoked
+member's data. A higher coding rate does not save the flood. Measured by hand
+and not pinned: at CR 4/7 and 4/8 the victim still misses it, because a
+preamble has no correction and a 20 ms period lands in most 12.5 ms
+preambles. Also measured by hand: the same jammer at 5 µs in every 100 ms
+(0.005% duty, 1.5 ms over the window) still denies the flood. For design 48,
+the attacker's price per `3 x i_max` re-offer window is therefore no more
+than 1% of it in airtime, with no receiver and no timing. A defence priced
+above that is one any LoRa radio can defeat within the duty cycle it already
+keeps.
+
 ### Reproduced by
 
 `red_team.py::attack_jammed_through_the_revocation_flood` (`GAP`, #296), with
@@ -1871,6 +1895,12 @@ continuous case's 50%, since on 125 kHz LoRa even an accepted stream arrives
 at about half.
 `test_a_reactive_jammer_denies_the_revocation_flood_for_a_small_share_of_the_window`
 pins its price, under 5% of the window, at the PHY's default bandwidth.
+`red_team.py::attack_pulse_jammed_revocation_flood_on_lora` (`GAP`, #296) is
+the pulsed variant, with the reactive case's three checks.
+`test_a_one_percent_pulse_jammer_denies_the_revocation_flood_without_listening`
+pins its claim and its reason: the pulse is within 1% duty, its period is
+shorter than an empty packet's airtime, the victim's receptions are lost to
+the jammer, and it radiates for less than the reactive jammer does.
 `test_the_lora_revocation_scene_carries_the_order_with_no_jammer` pins the
 control at 125, 250 and 500 kHz, so the scene cannot drift back into
 saturation (#340).
