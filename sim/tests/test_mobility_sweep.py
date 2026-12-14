@@ -376,14 +376,15 @@ ceiling pins that, as `STILL_LOOP_CEILING` pins the still half.
 
 Measured at `8154e188` (seeds 0-5) and before #289 (`libs/` at `95f43df5`):
 
-| population | with #289 | before #289 |
-|------------|-----------|-------------|
-| default    | 0.011%    | 1.130%      |
-| deep       | 0.058%    | 1.324%      |
+| population | with #289           | before #289          |
+|------------|---------------------|----------------------|
+| default    | 0.011% (20/186400)  | 1.130% (2106/186400) |
+| deep       | 0.068% (119/174886) | 1.324% (2316/174886) |
 
-Seeds 0-39 with #289: 0.016% on default fields and 0.089% on deep ones.
-Each ceiling is 1.7-2.7 times the value with #289 and over ten times
-under the value before it."""
+Seeds 0-39 with #289: 0.016% on default fields and 0.090% on deep ones.
+Each ceiling is 1.5-2.7 times the value with #289, in line with
+`STILL_LOOP_CEILING`'s margins, and over ten times under the value before
+it."""
 
 
 @pytest.mark.parametrize("field", sorted(MOVING_LOOP_CEILING))
