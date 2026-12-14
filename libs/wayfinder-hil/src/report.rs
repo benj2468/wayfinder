@@ -398,6 +398,22 @@ mod tests {
     /// Two passing hardware tests, one of which needed the rig to reset its
     /// USB host first: the shape of a run on a rig whose host wedges a port.
     const HOST_RESET: &str = include_str!("../fixtures/junit/host-reset.xml");
+    /// A health step whose check passed only after the rig reset its USB host.
+    const HEALTH_HOST_RESET: &str = include_str!("../fixtures/junit/health-host-reset.xml");
+
+    #[test]
+    fn a_health_check_that_needed_a_host_reset_says_so() {
+        // Healthy, since every board answered, but a rig that had to reset its
+        // USB host to get there must not read as plain "healthy".
+        let health = Report::from_junit(HEALTH_HOST_RESET).unwrap().health();
+        let Health::Healthy { recovered } = &health else {
+            panic!("expected healthy, got {health:?}");
+        };
+        assert_eq!(recovered.len(), 1, "{recovered:?}");
+        let md = health.to_markdown();
+        assert!(md.contains("rig healthy"), "{md}");
+        assert!(md.contains("USB host"), "{md}");
+    }
 
     fn outcome<'a>(report: &'a Report, name: &str) -> &'a Outcome {
         &report
@@ -587,7 +603,7 @@ mod tests {
     #[test]
     fn the_rig_is_healthy_only_when_the_health_test_passed_without_skipping() {
         let healthy = Report::from_junit(&healthy_junit()).unwrap();
-        assert_eq!(healthy.health(), Health::Healthy);
+        assert_eq!(healthy.health(), Health::Healthy { recovered: vec![] });
 
         let skipped = Report::from_junit(NO_BOARDS).unwrap();
         let Health::Unhealthy { reason } = skipped.health() else {
@@ -616,7 +632,7 @@ mod tests {
         );
         let report = Report::from_junit(&junit).unwrap();
         assert_eq!(outcome(&report, HEALTH_TEST), &Outcome::Passed);
-        assert_eq!(report.health(), Health::Healthy);
+        assert_eq!(report.health(), Health::Healthy { recovered: vec![] });
     }
 
     #[test]

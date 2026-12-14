@@ -20,9 +20,9 @@ use crate::board::Board;
 use crate::diagnostics::Diagnostics;
 use crate::inventory::HostSpec;
 use crate::recovery;
-use crate::recovery::CycleOutcome;
 use crate::recovery::HostReset;
 use crate::recovery::Recovery;
+use crate::recovery::RecoveryOutcome;
 use crate::usb;
 
 /// The baud rate a board's CDC-ACM port is opened at.
@@ -114,7 +114,7 @@ impl Node {
                 recovery::mark_recovered();
                 let (outcome, result) = match board.cycle_power() {
                     Err(e) => (
-                        CycleOutcome::RigFault,
+                        RecoveryOutcome::RigFault,
                         Err(e.context(format!(
                             "board {:?} stopped answering on a retry, and the rig could not \
                              power-cycle it (before the attempt: {silent:#})",
@@ -122,9 +122,9 @@ impl Node {
                         ))),
                     ),
                     Ok(()) => match Node::wait_for(board).await {
-                        Ok(node) => (CycleOutcome::Answered, Ok(node)),
+                        Ok(node) => (RecoveryOutcome::Answered, Ok(node)),
                         Err(e) => (
-                            CycleOutcome::StillSilent,
+                            RecoveryOutcome::StillSilent,
                             Err(e.context(format!(
                                 "board {:?} stopped answering on a retry, and power-cycling it \
                                  did not bring it back (before the cycle: {silent:#})",
@@ -166,7 +166,7 @@ impl Node {
         .and_then(|r| r);
         let (outcome, attempt) = match requested {
             Err(e) => (
-                CycleOutcome::RigFault,
+                RecoveryOutcome::RigFault,
                 HostAttempt::RigFault(e.context(format!(
                     "board {role:?} vanished from the USB bus, and the rig could not reset its \
                      USB host (before the attempt: {silent:#})"
@@ -179,10 +179,10 @@ impl Node {
                 // through it.
                 Ok(node) => {
                     if Node::probe_settles(board).await {
-                        (CycleOutcome::Answered, HostAttempt::Attached(node))
+                        (RecoveryOutcome::Answered, HostAttempt::Attached(node))
                     } else {
                         (
-                            CycleOutcome::StillSilent,
+                            RecoveryOutcome::StillSilent,
                             HostAttempt::Silent(anyhow::anyhow!(
                                 "board {role:?} answered after the rig reset its USB host, but \
                                  its probe did not come back within {:?} (before the reset: \
@@ -193,7 +193,7 @@ impl Node {
                     }
                 }
                 Err(e) => (
-                    CycleOutcome::StillSilent,
+                    RecoveryOutcome::StillSilent,
                     HostAttempt::Silent(e.context(format!(
                         "board {role:?} vanished from the USB bus and did not come back after \
                          the rig reset its USB host (before the reset: {silent:#})"

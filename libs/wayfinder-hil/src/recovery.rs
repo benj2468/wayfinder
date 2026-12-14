@@ -17,7 +17,7 @@
 //! - **Once.** One power-cycle per try. A board that stops answering again
 //!   after it was recovered is a failure.
 //! - **Said out loud.** A recovery prints a [`RECOVERED_PREFIX`] line once
-//!   it knows how the power-cycle went ([`CycleOutcome`]), which
+//!   it knows how the power-cycle went ([`RecoveryOutcome`]), which
 //!   [`crate::report`] lifts into the summary next to the flake or failure,
 //!   so a reader knows a board was cut mid-run, whether it came back, or that
 //!   the rig could not cut it at all.
@@ -100,7 +100,7 @@ pub fn current_attempt() -> u32 {
 /// The line is printed only once this is known, so the summary never reports
 /// a power-cycle that did not happen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CycleOutcome {
+pub enum RecoveryOutcome {
     /// The port was cycled and the board answered its management port again.
     Answered,
     /// The port was cycled, but the board still did not answer after it.
@@ -115,18 +115,18 @@ pub enum CycleOutcome {
 /// Every outcome prints one, under the same prefix, because each is something
 /// the summary's reader needs: that a board was cut mid-run, or that the rig
 /// tried and could not cut it.
-pub fn recovered_line(role: &str, power: &PowerSpec, outcome: CycleOutcome) -> String {
+pub fn recovered_line(role: &str, power: &PowerSpec, outcome: RecoveryOutcome) -> String {
     let port = format!("hub {} port {}", power.hub, power.port);
     match outcome {
-        CycleOutcome::Answered => format!(
+        RecoveryOutcome::Answered => format!(
             "{RECOVERED_PREFIX}board {role:?} stopped answering, so it was power-cycled \
              ({port}) on this retry and answered again"
         ),
-        CycleOutcome::StillSilent => format!(
+        RecoveryOutcome::StillSilent => format!(
             "{RECOVERED_PREFIX}board {role:?} stopped answering, so it was power-cycled \
              ({port}) on this retry, but did not answer after it"
         ),
-        CycleOutcome::RigFault => format!(
+        RecoveryOutcome::RigFault => format!(
             "{RECOVERED_PREFIX}board {role:?} stopped answering, and the rig could not \
              power-cycle it ({port}): a rig fault, so its power was never cut"
         ),
@@ -260,17 +260,17 @@ pub fn wait_until(timeout: Duration, poll: Duration, mut ready: impl FnMut() -> 
 /// The line a host reset for board `role` prints once its `outcome` is known,
 /// under [`RECOVERED_PREFIX`] so [`crate::report`] puts it in the summary
 /// beside the test, pass or not.
-pub fn host_reset_line(role: &str, outcome: CycleOutcome) -> String {
+pub fn host_reset_line(role: &str, outcome: RecoveryOutcome) -> String {
     match outcome {
-        CycleOutcome::Answered => format!(
+        RecoveryOutcome::Answered => format!(
             "{RECOVERED_PREFIX}board {role:?} vanished from the USB bus, so the rig reset its \
              USB host and it answered again"
         ),
-        CycleOutcome::StillSilent => format!(
+        RecoveryOutcome::StillSilent => format!(
             "{RECOVERED_PREFIX}board {role:?} vanished from the USB bus, so the rig reset its \
              USB host, but the board did not come back"
         ),
-        CycleOutcome::RigFault => format!(
+        RecoveryOutcome::RigFault => format!(
             "{RECOVERED_PREFIX}board {role:?} vanished from the USB bus, and the rig could not \
              reset its USB host: a rig fault"
         ),
@@ -350,10 +350,11 @@ mod tests {
         );
     }
 
-    const OUTCOMES: [CycleOutcome; 3] = [
-        CycleOutcome::Answered,
-        CycleOutcome::StillSilent,
-        CycleOutcome::RigFault,
+    const OUTCOMES: [RecoveryOutcome; 4] = [
+        RecoveryOutcome::Answered,
+        RecoveryOutcome::StillSilent,
+        RecoveryOutcome::ProbeMissing,
+        RecoveryOutcome::RigFault,
     ];
 
     #[test]
@@ -369,7 +370,7 @@ mod tests {
 
     #[test]
     fn a_cycle_that_brought_the_board_back_says_so() {
-        let line = recovered_line("alpha", &power(), CycleOutcome::Answered);
+        let line = recovered_line("alpha", &power(), RecoveryOutcome::Answered);
         assert!(line.contains("was power-cycled"), "{line}");
         assert!(line.contains("answered again"), "{line}");
     }
@@ -378,7 +379,7 @@ mod tests {
     /// test that failed after it ran against a freshly booted board.
     #[test]
     fn a_cycle_that_did_not_bring_the_board_back_still_says_it_was_cut() {
-        let line = recovered_line("alpha", &power(), CycleOutcome::StillSilent);
+        let line = recovered_line("alpha", &power(), RecoveryOutcome::StillSilent);
         assert!(line.contains("was power-cycled"), "{line}");
         assert!(line.contains("did not answer after it"), "{line}");
         assert!(!line.contains("answered again"), "{line}");
@@ -389,7 +390,7 @@ mod tests {
     /// the summary.
     #[test]
     fn a_failed_cycle_never_claims_a_power_cycle() {
-        let line = recovered_line("alpha", &power(), CycleOutcome::RigFault);
+        let line = recovered_line("alpha", &power(), RecoveryOutcome::RigFault);
         assert!(!line.contains("was power-cycled"), "{line}");
         assert!(line.contains("rig fault"), "{line}");
         assert!(line.contains("never cut"), "{line}");
@@ -398,29 +399,114 @@ mod tests {
     // The rig's USB host reset: for a board the host stopped enumerating,
     // which no power-cycle of the board clears.
 
+    fn case(on_bus: bool, available: bool, already: bool, open: usize) -> HostResetCase {
+        HostResetCase {
+            on_bus,
+            available,
+            already,
+            open_connections: open,
+        }
+    }
+
     #[test]
     fn a_board_still_on_the_bus_is_not_the_hosts_fault() {
         // Present but silent is the board's own problem (a hung firmware):
         // resetting the host would only hide it.
-        assert_eq!(host_reset_plan(true, true, false), HostReset::OnBus);
+        assert_eq!(
+            host_reset_plan(case(true, true, false, 0)),
+            HostReset::OnBus
+        );
     }
 
     #[test]
     fn a_board_gone_from_the_bus_resets_the_host_on_any_try() {
         // No attempt number: unlike a power-cycle, this is the rig repairing
         // itself, so a first try may use it and a pass stays a pass.
-        assert_eq!(host_reset_plan(false, true, false), HostReset::Reset);
+        assert_eq!(
+            host_reset_plan(case(false, true, false, 0)),
+            HostReset::Reset
+        );
     }
 
     #[test]
     fn no_host_reset_where_the_rig_offers_none() {
         // A desk run has no `WAYFINDER_HIL_USB_RESET`.
-        assert_eq!(host_reset_plan(false, false, false), HostReset::Unavailable);
+        assert_eq!(
+            host_reset_plan(case(false, false, false, 0)),
+            HostReset::Unavailable
+        );
     }
 
     #[test]
     fn the_host_is_reset_once_per_try() {
-        assert_eq!(host_reset_plan(false, true, true), HostReset::AlreadyReset);
+        assert_eq!(
+            host_reset_plan(case(false, true, true, 0)),
+            HostReset::AlreadyReset
+        );
+    }
+
+    #[test]
+    fn no_host_reset_under_another_open_connection() {
+        // Every device on the bus re-enumerates, so a board this test already
+        // holds would lose its port and fail as if its firmware had.
+        assert_eq!(
+            host_reset_plan(case(false, true, false, 1)),
+            HostReset::OthersOpen { open: 1 }
+        );
+    }
+
+    #[test]
+    fn the_host_is_reset_only_for_a_vanished_board_with_nothing_else_open() {
+        // The safety property, over every input, however the arms are ordered.
+        for on_bus in [false, true] {
+            for available in [false, true] {
+                for already in [false, true] {
+                    for open in [0, 1, 2] {
+                        let plan = host_reset_plan(case(on_bus, available, already, open));
+                        let should = !on_bus && available && !already && open == 0;
+                        assert_eq!(
+                            plan == HostReset::Reset,
+                            should,
+                            "{on_bus} {available} {already} {open}: {plan:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_host_reset_is_taken_once() {
+        let flag = AtomicBool::new(false);
+        assert!(take_once(&flag));
+        assert!(!take_once(&flag));
+    }
+
+    fn usb(serial: &str, tty: Option<&str>) -> UsbDevice {
+        UsbDevice {
+            serial: serial.into(),
+            tty: tty.map(Into::into),
+            ..UsbDevice::default()
+        }
+    }
+
+    #[test]
+    fn a_board_is_on_the_bus_by_its_usb_device_not_its_tty() {
+        // A board whose firmware dropped its CDC interface is still enumerated:
+        // its fault, not the host's.
+        assert!(on_usb_bus(&[usb("DA182C334BC4", None)], "DA182C334BC4"));
+        assert!(on_usb_bus(
+            &[
+                usb("0001", Some("ttyUSB0")),
+                usb("DA182C334BC4", Some("ttyACM0"))
+            ],
+            "DA182C334BC4"
+        ));
+        assert!(!on_usb_bus(
+            &[usb("BE6473473CF1", Some("ttyACM1"))],
+            "DA182C334BC4"
+        ));
+        assert!(!on_usb_bus(&[], "DA182C334BC4"));
     }
 
     #[test]
@@ -429,39 +515,86 @@ mod tests {
         assert_eq!(host_reset_dir_from(Some("")), None);
         assert_eq!(
             host_reset_dir_from(Some("/run/hil-usb-reset")),
-            Some(std::path::PathBuf::from("/run/hil-usb-reset"))
+            Some(PathBuf::from("/run/hil-usb-reset"))
         );
+    }
+
+    /// Stands in for the rig's path unit: once the request appears, run
+    /// `serve` on the directory, then take the request. Panics rather than
+    /// hanging if the request never appears.
+    fn rig(dir: &Path, serve: impl FnOnce(&Path) + Send + 'static) -> std::thread::JoinHandle<()> {
+        let dir = dir.to_path_buf();
+        std::thread::spawn(move || {
+            let request = dir.join(HOST_RESET_REQUEST);
+            assert!(
+                wait_until(Duration::from_secs(5), Duration::from_millis(10), || {
+                    request.exists()
+                }),
+                "no request appeared"
+            );
+            serve(&dir);
+            std::fs::remove_file(&request).unwrap();
+        })
     }
 
     #[test]
     fn a_reset_request_waits_for_the_rig_to_take_it() {
         let dir = tempfile::tempdir().unwrap();
-        let request = dir.path().join(HOST_RESET_REQUEST);
-        // Stands in for the rig's path unit: take the request once it appears.
-        let rig = {
-            let request = request.clone();
-            std::thread::spawn(move || {
-                while !request.exists() {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                std::fs::remove_file(&request).unwrap();
-            })
-        };
-        request_host_reset(dir.path(), std::time::Duration::from_secs(5)).unwrap();
+        let rig = rig(dir.path(), |_| {});
+        request_host_reset(dir.path(), Duration::from_secs(5)).unwrap();
         rig.join().unwrap();
-        assert!(!request.exists());
+        assert!(!dir.path().join(HOST_RESET_REQUEST).exists());
+    }
+
+    #[test]
+    fn a_rig_that_fails_the_reset_says_why_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = rig(dir.path(), |dir| {
+            std::fs::write(
+                dir.join(HOST_RESET_ERROR),
+                "no USB controller bound to dwc2",
+            )
+            .unwrap();
+        });
+        let err = request_host_reset(dir.path(), Duration::from_secs(5))
+            .unwrap_err()
+            .to_string();
+        rig.join().unwrap();
+        assert!(err.contains("no USB controller bound to dwc2"), "{err}");
+        assert!(err.contains("rig fault"), "{err}");
+        // Consumed, so the next request is not blamed on this one.
+        assert!(!dir.path().join(HOST_RESET_ERROR).exists());
+    }
+
+    #[test]
+    fn an_error_left_by_an_earlier_reset_is_not_this_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(HOST_RESET_ERROR), "an old failure").unwrap();
+        let rig = rig(dir.path(), |_| {});
+        request_host_reset(dir.path(), Duration::from_secs(5)).unwrap();
+        rig.join().unwrap();
     }
 
     #[test]
     fn a_reset_request_the_rig_never_takes_is_a_rig_fault() {
         let dir = tempfile::tempdir().unwrap();
-        let err = request_host_reset(dir.path(), std::time::Duration::from_millis(200))
+        let err = request_host_reset(dir.path(), Duration::from_millis(200))
             .unwrap_err()
             .to_string();
         assert!(err.contains("did not take"), "{err}");
-        // Withdrawn, so a rig that wakes late does not reset the host under
-        // whichever test runs next.
+        assert!(err.contains("journalctl -t hil-usb-reset"), "{err}");
+        // Withdrawn, so a rig that has not yet taken it never will.
         assert!(!dir.path().join(HOST_RESET_REQUEST).exists());
+    }
+
+    #[test]
+    fn a_reset_request_that_cannot_be_written_names_where() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("not-there");
+        let err = request_host_reset(&missing, Duration::from_millis(200))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not-there"), "{err}");
     }
 
     // A host reset re-enumerates everything on the bus, and a board's probe
@@ -481,24 +614,35 @@ mod tests {
 
     #[test]
     fn waiting_until_ready_gives_up_at_the_deadline() {
+        let mut polls = 0;
         let ready = wait_until(Duration::from_millis(50), Duration::from_millis(5), || {
+            polls += 1;
             false
         });
         assert!(!ready);
+        assert!(polls >= 1);
     }
 
     #[test]
     fn a_host_reset_line_says_what_happened() {
-        let answered = host_reset_line("alpha", CycleOutcome::Answered);
-        assert!(answered.starts_with(RECOVERED_PREFIX), "{answered}");
-        assert!(answered.contains("board \"alpha\""), "{answered}");
-        assert!(answered.contains("USB host"), "{answered}");
+        for outcome in OUTCOMES {
+            let line = host_reset_line("alpha", outcome);
+            assert!(line.starts_with(RECOVERED_PREFIX), "{line}");
+            assert!(line.contains("board \"alpha\""), "{line}");
+            assert!(line.contains("USB host"), "{line}");
+        }
+        let answered = host_reset_line("alpha", RecoveryOutcome::Answered);
         assert!(answered.contains("answered again"), "{answered}");
 
-        let silent = host_reset_line("alpha", CycleOutcome::StillSilent);
+        let silent = host_reset_line("alpha", RecoveryOutcome::StillSilent);
         assert!(silent.contains("did not come back"), "{silent}");
 
-        let fault = host_reset_line("alpha", CycleOutcome::RigFault);
+        // It answered: the line must not say it did not come back.
+        let probe = host_reset_line("alpha", RecoveryOutcome::ProbeMissing);
+        assert!(probe.contains("probe"), "{probe}");
+        assert!(!probe.contains("did not come back"), "{probe}");
+
+        let fault = host_reset_line("alpha", RecoveryOutcome::RigFault);
         assert!(fault.contains("rig fault"), "{fault}");
         assert!(!fault.contains("answered again"), "{fault}");
     }

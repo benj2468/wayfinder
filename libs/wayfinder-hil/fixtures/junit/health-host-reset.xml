@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="1" skipped="0" failures="0" errors="0" uuid="9b2d7c1e-3f4a-4e8b-8c61-2a0f5d3e9b17" timestamp="2026-12-14T08:20:00.000-08:00" time="0.004">
+    <testsuite name="wayfinder-hil::smoke" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="every_inventoried_board_answers" classname="wayfinder-hil::smoke" timestamp="2026-12-14T08:20:00.000-08:00" time="0.004">
+            <system-out>
+running 1 test
+test every_inventoried_board_answers ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>RECOVERED: board &quot;alpha&quot; vanished from the USB bus, so the rig reset its USB host and it answered again
+</system-err>
+        </testcase>
+    </testsuite>
+</testsuites>
