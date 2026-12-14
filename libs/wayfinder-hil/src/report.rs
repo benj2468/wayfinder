@@ -391,6 +391,9 @@ mod tests {
     /// recovery prints: one flake recovered by a power-cycle, one failure
     /// recovered and still failing, one pass.
     const RECOVERED: &str = include_str!("../fixtures/junit/recovered.xml");
+    /// Two passing hardware tests, one of which needed the rig to reset its
+    /// USB host first: the shape of a run on a rig whose host wedges a port.
+    const HOST_RESET: &str = include_str!("../fixtures/junit/host-reset.xml");
 
     fn outcome<'a>(report: &'a Report, name: &str) -> &'a Outcome {
         &report
@@ -689,6 +692,27 @@ mod tests {
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].starts_with("board \"beta\""), "{lines:?}");
         assert!(recovered(&report, "answers_after_reset").is_empty());
+    }
+
+    #[test]
+    fn a_pass_names_the_host_reset_it_needed() {
+        // A host reset repairs the rig, not the board, so the test stays a
+        // pass and the run stays clean, but the summary must still say the
+        // rig had to reset its USB host to get there.
+        let report = Report::from_junit(HOST_RESET).unwrap();
+        assert_eq!(report.verdict(), Verdict::Clean);
+        let md = report.to_markdown();
+        let line = md
+            .lines()
+            .find(|l| l.contains("a_reset_restores_the_credential_and_the_clock"))
+            .unwrap_or_else(|| panic!("no line for the test in {md}"));
+        assert!(line.contains("recovered: board \"alpha\""), "{line}");
+        assert!(line.contains("USB host"), "{line}");
+        let other = md
+            .lines()
+            .find(|l| l.contains("set_time_anchors_forward_and_refuses_to_roll_back"))
+            .unwrap_or_else(|| panic!("no line for the test in {md}"));
+        assert!(!other.contains("recovered"), "{other}");
     }
 
     #[test]

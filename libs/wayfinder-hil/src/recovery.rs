@@ -237,4 +237,89 @@ mod tests {
         assert!(line.contains("rig fault"), "{line}");
         assert!(line.contains("never cut"), "{line}");
     }
+
+    // The rig's USB host reset: for a board the host stopped enumerating,
+    // which no power-cycle of the board clears.
+
+    #[test]
+    fn a_board_still_on_the_bus_is_not_the_hosts_fault() {
+        // Present but silent is the board's own problem (a hung firmware):
+        // resetting the host would only hide it.
+        assert_eq!(host_reset_plan(true, true, false), HostReset::OnBus);
+    }
+
+    #[test]
+    fn a_board_gone_from_the_bus_resets_the_host_on_any_try() {
+        // No attempt number: unlike a power-cycle, this is the rig repairing
+        // itself, so a first try may use it and a pass stays a pass.
+        assert_eq!(host_reset_plan(false, true, false), HostReset::Reset);
+    }
+
+    #[test]
+    fn no_host_reset_where_the_rig_offers_none() {
+        // A desk run has no `WAYFINDER_HIL_USB_RESET`.
+        assert_eq!(host_reset_plan(false, false, false), HostReset::Unavailable);
+    }
+
+    #[test]
+    fn the_host_is_reset_once_per_try() {
+        assert_eq!(host_reset_plan(false, true, true), HostReset::AlreadyReset);
+    }
+
+    #[test]
+    fn the_reset_directory_comes_from_the_rig() {
+        assert_eq!(host_reset_dir_from(None), None);
+        assert_eq!(host_reset_dir_from(Some("")), None);
+        assert_eq!(
+            host_reset_dir_from(Some("/run/hil-usb-reset")),
+            Some(std::path::PathBuf::from("/run/hil-usb-reset"))
+        );
+    }
+
+    #[test]
+    fn a_reset_request_waits_for_the_rig_to_take_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let request = dir.path().join(HOST_RESET_REQUEST);
+        // Stands in for the rig's path unit: take the request once it appears.
+        let rig = {
+            let request = request.clone();
+            std::thread::spawn(move || {
+                while !request.exists() {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                std::fs::remove_file(&request).unwrap();
+            })
+        };
+        request_host_reset(dir.path(), std::time::Duration::from_secs(5)).unwrap();
+        rig.join().unwrap();
+        assert!(!request.exists());
+    }
+
+    #[test]
+    fn a_reset_request_the_rig_never_takes_is_a_rig_fault() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = request_host_reset(dir.path(), std::time::Duration::from_millis(200))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("did not take"), "{err}");
+        // Withdrawn, so a rig that wakes late does not reset the host under
+        // whichever test runs next.
+        assert!(!dir.path().join(HOST_RESET_REQUEST).exists());
+    }
+
+    #[test]
+    fn a_host_reset_line_says_what_happened() {
+        let answered = host_reset_line("alpha", CycleOutcome::Answered);
+        assert!(answered.starts_with(RECOVERED_PREFIX), "{answered}");
+        assert!(answered.contains("board \"alpha\""), "{answered}");
+        assert!(answered.contains("USB host"), "{answered}");
+        assert!(answered.contains("answered again"), "{answered}");
+
+        let silent = host_reset_line("alpha", CycleOutcome::StillSilent);
+        assert!(silent.contains("did not come back"), "{silent}");
+
+        let fault = host_reset_line("alpha", CycleOutcome::RigFault);
+        assert!(fault.contains("rig fault"), "{fault}");
+        assert!(!fault.contains("answered again"), "{fault}");
+    }
 }

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="2" skipped="0" failures="0" errors="0" uuid="5c1f3e1a-6b0e-4a51-9a39-0c9d1f2a7e44" timestamp="2026-12-14T08:10:00.000-08:00" time="0.006">
+    <testsuite name="wayfinder-hil::clock" tests="2" skipped="0" errors="0" failures="0">
+        <testcase name="a_reset_restores_the_credential_and_the_clock" classname="wayfinder-hil::clock" timestamp="2026-12-14T08:10:00.000-08:00" time="0.003">
+            <system-out>
+running 1 test
+test a_reset_restores_the_credential_and_the_clock ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>RECOVERED: board &quot;alpha&quot; vanished from the USB bus, so the rig reset its USB host and it answered again
+</system-err>
+        </testcase>
+        <testcase name="set_time_anchors_forward_and_refuses_to_roll_back" classname="wayfinder-hil::clock" timestamp="2026-12-14T08:10:00.003-08:00" time="0.003">
+            <system-out>
+running 1 test
+test set_time_anchors_forward_and_refuses_to_roll_back ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err></system-err>
+        </testcase>
+    </testsuite>
+</testsuites>
