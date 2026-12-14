@@ -657,7 +657,14 @@ Four primitives for the resilience and capacity scenarios:
   holds for a jammer that costs a symbol within the 6 dB co-channel capture
   margin; LoRa's processing gain against plain noise (about -7.5 dB SNR at
   SF7, -12.5 dB at SF9) would leave an equal-power noise source denying
-  less.
+  less. The same sweep runs every coding rate from 4/5 to 4/8: at 1%, CR
+  4/7 (one lost symbol corrected per block) leaves the link 45% of its
+  packets at SF7 and 24% at SF9 under the jammer's best pulse, where CR 4/5
+  left 0.3% and 11%, at the cost of jammer-free delivery from its longer
+  frames (4 points at SF7, 12 at SF9). CR 4/5 is the sim's default; the
+  WL55 and F411 relays are configured at 4/8, which by this model leaves 39%
+  at SF7 and 22% at SF9 under the best 1% pulse, against 45% and 24% at 4/7.
+  No code helps against 10%.
 
 Static nodes behind a channel with a hard `max_range_m` are pruned from each
 other's receiver sets once, which is what makes 150-node grids tractable.

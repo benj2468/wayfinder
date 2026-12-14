@@ -10,8 +10,8 @@ continuous and a reactive jammer; this asks what pulse shape a duty-cycled
 one should pick, and whether the limit protects the link at all.
 
 **The link.** Two radios 200 m apart at `POWER_DBM` on 868 MHz, on a
-contended LoRa `Medium` (`LoRaPhy` at each of `SFS`, 125 kHz, CR 4/5, 6 dB
-capture). `a` streams to `b` at `RATE_HZ`, an interval incommensurate with
+contended LoRa `Medium` (`LoRaPhy` at each of `SFS`, 125 kHz, each coding
+rate in `CRS`, 6 dB capture). `a` streams to `b` at `RATE_HZ`, an interval incommensurate with
 every pulse period, from a seed-drawn start. A frame leaves on its radio's
 next tick, every `TICK_MS`, a grid that shares no factor with any pulse
 period, so successive frames meet the pulses at every phase and no seed is
@@ -50,8 +50,9 @@ model (`LoRaPhy.survives`) charges each symbol with the share of it a pulse
 covers. Here the jammer is about as strong as the signal at `b` (0.24 dB
 under it), so a symbol is lost once a pulse covers more than about 0.27 of
 it, and a pulse under a quarter symbol costs nothing. The 8-symbol header
-block, sent at CR 4/8, corrects one lost symbol; CR 4/5's payload blocks
-correct none; a lost preamble or sync symbol is fatal.
+block, sent at CR 4/8, corrects one lost symbol; so do CR 4/7 and 4/8
+payload blocks, while CR 4/5 and 4/6 blocks correct none; a lost preamble
+or sync symbol is fatal.
 
 These results rest on one assumption: a symbol is lost when its integrated
 interference comes within the link's *frame* capture margin (6 dB) of the
@@ -62,8 +63,9 @@ processing gain (it demodulates down to about -7.5 dB SNR at SF7 and
 pulses: "half a symbol denies all of SF7" holds within this threshold, not
 for every jammer of that power.
 
-**Results.** Seeds 0-9, with a 7 ms tick (`TICK_MS`). A pulsed jammer denies the whole link, on every
-seed, once its pulses come at least once per frame airtime (`airtime_s`:
+**Results.** Seeds 0-9, with a 7 ms tick (`TICK_MS`). Everything up to
+the coding-rate paragraph is at CR 4/5, the sim's default. A pulsed jammer
+denies the whole link, on every seed, once its pulses come at least once per frame airtime (`airtime_s`:
 about 78 ms at SF7 and 260 ms at SF9, OGMs and stream frames alike), so no
 gap between two pulses is long enough for a frame to cross, and each pulse
 is long enough to cost a symbol. It then kills the route as a continuous
@@ -98,6 +100,36 @@ measure a price. So a duty-cycle limit does not bound what a jammer denies;
 the frame airtime does, and a longer airtime (a higher spreading factor) is
 an easier target, not a harder one, except where the limit forces pulses
 too short to cost a symbol, as at SF9 and 1%.
+
+**The coding rate.** A slower code is judged by what the link keeps under
+the jammer's best pulse (`worst_delivered`): the share of all packets sent
+that arrive, which charges the code for its longer frames (SF7 78 to
+112 ms, SF9 260 to 360 ms from 4/5 to 4/8) as well as crediting what it
+corrects. At 1%, CR 4/7 is the best code at both SFs. At SF7 it turns the
+half-symbol pulse that denied 99.7% into one that denies 25%, and the
+jammer's best shape becomes 1-2 ms every 100-200 ms, which leaves 45% of
+all packets sent where CR 4/5 left 0.3%. At SF9 the best pulse leaves 24%
+(5 ms every 500 ms) where CR 4/5's left 11%. CR 4/8 corrects no more than
+4/7 in this model and is longer, so it leaves less: 39% and 22%. That is
+the code the boards run: CR 4/5 is only the sim's default, and the WL55 and
+F411 relays are configured at 4/8, which by this model leaves 39% at SF7 and
+22% at SF9 under the best 1% pulse, against 45% and 24% at 4/7. CR 4/6
+corrects nothing and only lengthens the frame: at SF9 its best 1% pulse
+denies 98.6% to CR 4/5's 90%.
+
+The price is paid with no jammer at all: the jammer-free link delivers 82%
+at SF7 CR 4/5 and 78% at 4/7, 50% at SF9 4/5 and 38% at 4/7. That loss is
+this model's: with no carrier sense, a longer frame lands on more of the
+link's own adverts, and a radio that listens before it talks would pay
+less. The denied share overstates what a slower code loses to the
+jammer's longer pulses at SF9: the jammed run loses packets its twin
+delivered while delivering others its twin lost, which on a link that
+already loses most of its packets to its own adverts is most of the
+"denial". In delivered terms, 20 ms every 2 s at 1% takes SF9 at CR 4/5
+from 49.7% to 46.4% of packets sent (3.3 points) and at 4/8 from 34.8% to
+30.4% (4.4 points), though their denied shares are 15% and 55%. A 10% jammer is
+untouched by any code: its best pulse leaves 0% at every SF and coding
+rate, since it puts several pulses in each block.
 
 Run: `uv run --group sim python sim/scenarios/pulse_jam_sweep.py [--seeds N]
 [--export DIR]`
@@ -136,6 +168,11 @@ POWER_DBM = 14.0
 """The link's radios, and the jammer: a like-for-like radio, 25 mW."""
 SFS = (7, 9)
 """Spreading factors: SF9's frames take about four times SF7's airtime."""
+CRS = (1, 2, 3, 4)
+"""Coding rates, `LoRaPhy.cr`: 4/5, 4/6, 4/7 and 4/8. The first is the
+sim's default (the WL55 and F411 relays run 4/8); the rest ask whether a
+slower code is a defence. In the model
+4/7 and 4/8 correct one lost symbol per payload block, 4/5 and 4/6 none."""
 DUTIES = (0.1, 0.01)
 """The EU 868 MHz duty-cycle limits (ETSI EN 300 220): 10% on the
 869.4-869.65 MHz sub-band, 1% on most of the rest."""
@@ -193,9 +230,14 @@ _JAMMER_AT = Static(Vec3(400.0, 0.0, 0.0))
 signal."""
 
 
-def phy(sf: int) -> LoRaPhy:
-    """The link's LoRa PHY at `sf`: 125 kHz, CR 4/5."""
-    return LoRaPhy(sf=sf, bw_hz=125e3)
+def phy(sf: int, cr: int = 1) -> LoRaPhy:
+    """The link's LoRa PHY at `sf`: 125 kHz, coding rate `cr` (1: 4/5)."""
+    return LoRaPhy(sf=sf, bw_hz=125e3, cr=cr)
+
+
+def cr_name(cr: int) -> str:
+    """`cr` as LoRa writes it: 1 is "4/5", 4 is "4/8"."""
+    return f"4/{cr + 4}"
 
 
 def symbol_s(sf: int) -> float:
@@ -204,8 +246,8 @@ def symbol_s(sf: int) -> float:
 
 
 @functools.cache
-def airtime_s(sf: int) -> float:
-    """How long `b`'s frames are on the air at `sf`, measured: its mean
+def airtime_s(sf: int, cr: int = 1) -> float:
+    """How long `b`'s frames are on the air at `sf` and `cr`, measured: its mean
     airtime over a minute of the jammer-free link, before the stream starts,
     when all it sends is OGMs. A stream frame is about as long. This is the
     gap a pulse train must leave for a frame to cross."""
@@ -213,7 +255,7 @@ def airtime_s(sf: int) -> float:
         Node("a", mobility=_A, trickle=TRICKLE, tick_interval_ms=TICK_MS),
         Node("b", mobility=_B, trickle=TRICKLE, tick_interval_ms=TICK_MS),
     ]
-    medium = Medium(phy=phy(sf), capture_db=6.0)
+    medium = Medium(phy=phy(sf, cr), capture_db=6.0)
     sim = Simulation(nodes, shared_lan(["a", "b"], _RADIO, medium=medium), seed=0)
     sim.run(until_s=60.0)
     stats = sim.radio_stats("b")
@@ -223,9 +265,10 @@ def airtime_s(sf: int) -> float:
 @dataclasses.dataclass(frozen=True)
 class PulseRun:
     """One run: a jammer at `duty` pulsing `on_s` (`None`: continuous)
-    against the link at `sf`."""
+    against the link at `sf` and coding rate `cr`."""
 
     sf: int
+    cr: int
     duty: float
     on_s: float | None
     seed: int
@@ -237,6 +280,8 @@ class PulseRun:
     """Of the denials, how many the source never sent, for want of a route."""
     baseline_lost: int
     """Of those sent, how many the twin lost too: not the jammer's."""
+    delivered: int
+    """Of those sent, how many arrived: what the link has left."""
     jam_s: float
     """The adversary's own time on over `JAM_WINDOW`."""
 
@@ -257,21 +302,33 @@ class PulseRun:
         return self.denied / deliverable if deliverable else 0.0
 
     @property
+    def delivered_share(self) -> float:
+        """Packets that arrived over those sent: the defender's measure,
+        which counts what a slower code costs the link with no jammer as
+        well as what it saves under one."""
+        return self.delivered / self.sent if self.sent else 0.0
+
+    @property
+    def free_share(self) -> float:
+        """What the jammer-free twin delivered of those sent."""
+        return 1.0 - self.baseline_lost / self.sent if self.sent else 0.0
+
+    @property
     def mj_per_denial(self) -> float | None:
         """Millijoules per denied packet; `None` if it denied none."""
         return self.energy_mj / self.denied if self.denied else None
 
 
 def _simulate(
-    sf: int, seed: int, jam: tuple[float, float | None] | None
+    sf: int, seed: int, jam: tuple[float, float | None] | None, cr: int = 1
 ) -> tuple[Flow, float]:
-    """Stream `a` to `b` at `sf` with the jammer `jam` (`(duty, on_s)`) on,
-    if any; returns the flow and the jammer's time on."""
+    """Stream `a` to `b` at `sf` and `cr` with the jammer `jam`
+    (`(duty, on_s)`) on, if any; returns the flow and the jammer's time on."""
     nodes = [
         Node("a", mobility=_A, trickle=TRICKLE, tick_interval_ms=TICK_MS),
         Node("b", mobility=_B, trickle=TRICKLE, tick_interval_ms=TICK_MS),
     ]
-    medium = Medium(phy=phy(sf), capture_db=6.0)
+    medium = Medium(phy=phy(sf, cr), capture_db=6.0)
     sim = Simulation(nodes, shared_lan(["a", "b"], _RADIO, medium=medium), seed=seed)
     start_s = STREAM_START_S + random.Random(seed).random() / RATE_HZ
     flow = sim.stream(
@@ -298,24 +355,27 @@ def _simulate(
 
 
 @functools.cache
-def _twin_delivered(sf: int, seed: int) -> frozenset[int]:
-    """What the jammer-free run of `sf` and `seed` delivered: the same for
-    every cell, so run once."""
-    flow, _ = _simulate(sf, seed, None)
+def _twin_delivered(sf: int, seed: int, cr: int = 1) -> frozenset[int]:
+    """What the jammer-free run of `sf`, `cr` and `seed` delivered: the same
+    for every cell, so run once."""
+    flow, _ = _simulate(sf, seed, None, cr)
     return frozenset(flow.received)
 
 
-def run_case(sf: int, duty: float, on_s: float | None, *, seed: int) -> PulseRun:
+def run_case(
+    sf: int, duty: float, on_s: float | None, *, seed: int, cr: int = 1
+) -> PulseRun:
     """Run a jammer at `duty` pulsing `on_s` (`None` and `duty` 1:
-    continuous) against the link at `sf`, and count it against the same
-    seed's jammer-free twin."""
-    flow, jam_s = _simulate(sf, seed, (duty, on_s))
-    twin = _twin_delivered(sf, seed)
+    continuous) against the link at `sf` and coding rate `cr`, and count it
+    against the same seed's jammer-free twin at that coding rate."""
+    flow, jam_s = _simulate(sf, seed, (duty, on_s), cr)
+    twin = _twin_delivered(sf, seed, cr)
     lo, hi = COUNTED_WINDOW
     counted = [seq for seq, t in flow.sent if lo <= t < hi]
     denied = [seq for seq in counted if seq in twin and seq not in flow.received]
     return PulseRun(
         sf=sf,
+        cr=cr,
         duty=duty,
         on_s=on_s,
         seed=seed,
@@ -323,32 +383,40 @@ def run_case(sf: int, duty: float, on_s: float | None, *, seed: int) -> PulseRun
         denied=len(denied),
         route_lost=sum(1 for seq in denied if flow.fate(seq) == "not_sent"),
         baseline_lost=sum(1 for seq in counted if seq not in twin),
+        delivered=sum(1 for seq in counted if seq in flow.received),
         jam_s=jam_s,
     )
 
 
+Key = tuple[int, int, float, float | None]
+"""`(sf, cr, duty, on_s)`: one cell of the grid."""
+
+
 def cells(
     sfs: Sequence[int] = SFS,
+    crs: Sequence[int] = CRS,
     duties: Sequence[float] = DUTIES,
     on_s: Sequence[float] = ON_S,
-) -> list[tuple[int, float, float | None]]:
-    """Every `(sf, duty, on_s)` the sweep runs: each SF's continuous jammer,
-    then every pulse at every duty."""
-    return [(sf, 1.0, None) for sf in sfs] + [
-        (sf, duty, on) for sf in sfs for duty in duties for on in on_s
+) -> list[Key]:
+    """Every `(sf, cr, duty, on_s)` the sweep runs: each link's continuous
+    jammer, then every pulse at every duty."""
+    return [(sf, cr, 1.0, None) for sf in sfs for cr in crs] + [
+        (sf, cr, duty, on) for sf in sfs for cr in crs for duty in duties for on in on_s
     ]
 
 
 def run_sweep(seeds: Iterable[int] = SEEDS) -> list[PulseRun]:
     """Every cell, on each seed."""
     return [
-        run_case(sf, duty, on, seed=seed) for seed in seeds for sf, duty, on in cells()
+        run_case(sf, duty, on, seed=seed, cr=cr)
+        for seed in seeds
+        for sf, cr, duty, on in cells()
     ]
 
 
 @dataclasses.dataclass(frozen=True)
 class Cell:
-    """One `(sf, duty, on_s)` over its seeds."""
+    """One `(sf, cr, duty, on_s)` over its seeds."""
 
     runs: int
     denied_share: float
@@ -359,16 +427,17 @@ class Cell:
     """Of all its denials, the share lost for want of a route."""
     mj_per_denial: float | None
     """Median over the seeds that denied anything; `None` if none did."""
-
-
-Key = tuple[int, float, float | None]
+    delivered_share: float
+    """Mean over the seeds of what arrived, of all sent."""
+    free_share: float
+    """Mean over the seeds of what the jammer-free twin delivered."""
 
 
 def summarise(runs: Sequence[PulseRun]) -> dict[Key, Cell]:
-    """`(sf, duty, on_s)` to its `Cell`."""
+    """`(sf, cr, duty, on_s)` to its `Cell`."""
     groups: dict[Key, list[PulseRun]] = {}
     for r in runs:
-        groups.setdefault((r.sf, r.duty, r.on_s), []).append(r)
+        groups.setdefault((r.sf, r.cr, r.duty, r.on_s), []).append(r)
     table = {}
     for key, rs in groups.items():
         prices = [r.mj_per_denial for r in rs if r.mj_per_denial is not None]
@@ -379,6 +448,8 @@ def summarise(runs: Sequence[PulseRun]) -> dict[Key, Cell]:
             worst=min(r.denied_share for r in rs),
             route_share=sum(r.route_lost for r in rs) / denied if denied else 0.0,
             mj_per_denial=statistics.median(prices) if prices else None,
+            delivered_share=statistics.fmean(r.delivered_share for r in rs),
+            free_share=statistics.fmean(r.free_share for r in rs),
         )
     return table
 
@@ -388,42 +459,111 @@ TOTAL = 0.95
 worst seed, not the mean, since a mean of 96% can hide a seed at 57%."""
 
 
-def longest_total(table: dict[Key, Cell], sf: int, duty: float) -> float | None:
-    """The longest pulse at `duty` that still denies the link at `sf`
-    on every seed (`TOTAL`), or `None` if no pulse does."""
+def longest_total(
+    table: dict[Key, Cell], sf: int, duty: float, cr: int = 1
+) -> float | None:
+    """The longest pulse at `duty` that still denies the link at `sf` and
+    `cr` on every seed (`TOTAL`), or `None` if no pulse does."""
     hits = [
         on
-        for (s, d, on), cell in table.items()
-        if s == sf and d == duty and on is not None and cell.worst >= TOTAL
+        for (s, c, d, on), cell in table.items()
+        if s == sf and c == cr and d == duty and on is not None and cell.worst >= TOTAL
     ]
     return max(hits, default=None)
+
+
+def worst_delivered(
+    table: dict[Key, Cell], sf: int, cr: int, duty: float
+) -> tuple[float, float]:
+    """The jammer's best pulse at `duty` against the link at `sf` and `cr`,
+    judged by what the link has left: `(on_s, delivered_share)` for the
+    pulse that leaves the least. This is the measure a coding rate is
+    chosen by, since it charges a slower code for its longer frames as well
+    as crediting what it corrects."""
+    on, cell = min(
+        (
+            (o, c)
+            for (s, r, d, o), c in table.items()
+            if s == sf and r == cr and d == duty and o is not None
+        ),
+        key=lambda oc: oc[1].delivered_share,
+    )
+    return on, cell.delivered_share
+
+
+def _order(kv: tuple[Key, Cell]) -> tuple[int, int, float, float]:
+    (sf, cr, duty, on), _ = kv
+    return (sf, cr, -duty, on or 0.0)
 
 
 def print_summary(runs: Sequence[PulseRun]) -> None:
     table = summarise(runs)
     print(
-        f"{'SF':>3}{'duty':>6}{'on ms':>8}{'period s':>10}{'symbols':>9}"
-        f"{'denied':>8}{'worst':>7}{'route':>7}{'mJ/denial':>11}"
+        f"{'SF':>3}{'CR':>5}{'duty':>6}{'on ms':>8}{'period s':>10}{'symbols':>9}"
+        f"{'denied':>8}{'worst':>7}{'route':>7}{'mJ/denial':>11}{'left':>7}"
     )
-    for (sf, duty, on), cell in sorted(
-        table.items(), key=lambda kv: (kv[0][0], -kv[0][1], kv[0][2] or 0.0)
-    ):
+    for (sf, cr, duty, on), cell in sorted(table.items(), key=_order):
         price = "-" if cell.mj_per_denial is None else f"{cell.mj_per_denial:.3g}"
         on_ms = "cont" if on is None else f"{on * 1000:g}"
         period = "-" if on is None else f"{on / duty:g}"
         symbols = "-" if on is None else f"{on / symbol_s(sf):.2g}"
         print(
-            f"{sf:>3}{duty:>6g}{on_ms:>8}{period:>10}{symbols:>9}"
+            f"{sf:>3}{cr_name(cr):>5}{duty:>6g}{on_ms:>8}{period:>10}{symbols:>9}"
             f"{cell.denied_share:>8.1%}{cell.worst:>7.1%}{cell.route_share:>7.0%}"
-            f"{price:>11}"
+            f"{price:>11}{cell.delivered_share:>7.1%}"
         )
+
+
+def _cr_headline(table: dict[Key, Cell], sfs: list[int], crs: list[int]) -> Headline:
+    """The coding-rate defence at the tightest duty cycle: the code that
+    leaves the link the most under the jammer's best pulse, on every SF."""
+    duties = sorted({d for (_, _, d, on) in table if on is not None})
+    duty = duties[0]
+    left = {
+        (sf, cr): worst_delivered(table, sf, cr, duty)[1] for sf in sfs for cr in crs
+    }
+    best = max(crs, key=lambda cr: (min(left[(sf, cr)] for sf in sfs), -cr))
+    base = crs[0]
+
+    def free(sf: int, cr: int) -> float:
+        return statistics.fmean(
+            c.free_share for (s, r, _, _), c in table.items() if s == sf and r == cr
+        )
+
+    label = (
+        f"at {duty:.0%} duty, the coding rate that leaves the link the most "
+        "under the jammer's best pulse: "
+        + "; ".join(
+            f"SF{sf} keeps {left[(sf, best)]:.0%} "
+            f"(CR {cr_name(base)}: {left[(sf, base)]:.0%})"
+            for sf in sfs
+        )
+    )
+    detail = (
+        "it costs the jammer-free link "
+        + ", ".join(
+            f"SF{sf} {free(sf, base):.0%} to {free(sf, best):.0%}" for sf in sfs
+        )
+        + ", its longer frames colliding with more of the link's own adverts"
+    )
+    if len(duties) > 1:
+        top = duties[-1]
+        most = max(worst_delivered(table, sf, cr, top)[1] for sf in sfs for cr in crs)
+        detail += f"; at {top:.0%} no coding rate leaves more than {most:.0%}"
+    return Headline(f"CR {cr_name(best)}", label, detail)
 
 
 def showcase(runs: Sequence[PulseRun], *, seeds: int) -> Showcase:
     """The results-page entry: a duty-cycle limit does not bound what a
-    jammer denies; the frame airtime does."""
-    table = summarise(runs)
+    jammer denies; the frame airtime does. A slower code takes back the
+    1% jammer's total denial, and nothing takes back a 10% one's."""
+    full = summarise(runs)
     sfs = sorted({r.sf for r in runs})
+    crs = sorted({r.cr for r in runs})
+    base_cr = crs[0]
+    table = {
+        (sf, duty, on): c for (sf, cr, duty, on), c in full.items() if cr == base_cr
+    }
     duties = sorted({r.duty for r in runs if r.duty < 1.0}, reverse=True)
 
     def periods(sf: int, duty: float) -> list[float]:
@@ -437,7 +577,7 @@ def showcase(runs: Sequence[PulseRun], *, seeds: int) -> Showcase:
 
     headlines = []
     for duty in duties:
-        whole = {sf: longest_total(table, sf, duty) for sf in sfs}
+        whole = {sf: longest_total(full, sf, duty, base_cr) for sf in sfs}
         shapes = []
         for sf in sfs:
             on = whole[sf]
@@ -469,10 +609,11 @@ def showcase(runs: Sequence[PulseRun], *, seeds: int) -> Showcase:
             )
             if len(denies) < len(sfs):
                 claim += " (" + ", ".join(f"SF{sf}" for sf in denies) + " only)"
+        claim += f" at CR {cr_name(base_cr)}"
         headlines.append(Headline(f"{duty:.0%}", claim, "; ".join(shapes)))
     headlines.append(
         Headline(
-            " / ".join(f"{airtime_s(sf) * 1000:.0f} ms" for sf in sfs),
+            " / ".join(f"{airtime_s(sf, base_cr) * 1000:.0f} ms" for sf in sfs),
             "the frame airtime ("
             + ", ".join(f"SF{sf}" for sf in sfs)
             + "): pulses spaced no wider than it, and over about a quarter "
@@ -480,6 +621,88 @@ def showcase(runs: Sequence[PulseRun], *, seeds: int) -> Showcase:
             "a longer airtime is an easier target, not a harder one",
         )
     )
+    if len(crs) > 1 and duties:
+        headlines.append(_cr_headline(full, sfs, crs))
+    charts = [
+        Chart(
+            title="Traffic denied vs. pulse period",
+            x_label="pulse period (s)",
+            y_label="share of packets denied",
+            series=[
+                Series(
+                    f"SF{sf}, {duty:.0%} duty",
+                    periods(sf, duty),
+                    [cell(sf, duty, p).denied_share for p in periods(sf, duty)],
+                )
+                for sf in sfs
+                for duty in duties
+            ],
+            x_log=True,
+            y_range=(0.0, 1.0),
+            caption=(
+                f"At CR {cr_name(base_cr)}. Each SF's curves fall where the "
+                "period passes its frame airtime, at either duty cycle."
+            ),
+        ),
+        Chart(
+            title="Jammer energy per denied packet vs. pulse period",
+            x_label="pulse period (s)",
+            y_label="energy per denied packet (mJ)",
+            series=[
+                Series(
+                    f"SF{sf}, {duty:.0%} duty",
+                    periods(sf, duty),
+                    [cell(sf, duty, p).mj_per_denial for p in periods(sf, duty)],
+                )
+                for sf in sfs
+                for duty in duties
+            ],
+            x_log=True,
+            caption=(
+                f"At CR {cr_name(base_cr)}. Where it denies everything, a "
+                "pulsed jammer pays its duty share of a continuous one's price."
+            ),
+        ),
+    ]
+    if len(crs) > 1 and duties:
+        xs = [float(cr + 4) for cr in crs]
+        charts.append(
+            Chart(
+                title="What the link keeps vs. coding rate",
+                x_label="coding rate (4/x)",
+                y_label="share of packets delivered",
+                series=[
+                    Series(
+                        f"SF{sf}, no jammer",
+                        xs,
+                        [
+                            statistics.fmean(
+                                c.free_share
+                                for (s, r, _, _), c in full.items()
+                                if s == sf and r == cr
+                            )
+                            for cr in crs
+                        ],
+                    )
+                    for sf in sfs
+                ]
+                + [
+                    Series(
+                        f"SF{sf}, {duty:.0%} jammer's best pulse",
+                        xs,
+                        [worst_delivered(full, sf, cr, duty)[1] for cr in crs],
+                    )
+                    for sf in sfs
+                    for duty in duties
+                ],
+                y_range=(0.0, 1.0),
+                caption=(
+                    "The least any pulse shape leaves. CR 4/7 and 4/8 correct "
+                    "a lost symbol per block; 4/6 corrects none and only "
+                    "lengthens the frame."
+                ),
+            )
+        )
     return Showcase(
         slug="pulse-jam-sweep",
         title="What a duty-cycle limit leaves a jammer",
@@ -488,17 +711,20 @@ def showcase(runs: Sequence[PulseRun], *, seeds: int) -> Showcase:
         question=(
             "If a jammer keeps to the 1% or 10% duty cycle a compliant "
             "868 MHz radio must, how much of a LoRa link can it still deny, "
-            "and how should it spend its time on?"
+            "how should it spend its time on, and does a slower coding rate "
+            "take any of it back?"
         ),
         headlines=headlines,
         summary=(
-            "A duty-cycled jammer denies the whole link for its duty share of "
-            "a continuous jammer's energy if it pulses once per frame airtime, "
-            "each pulse long enough to cost a symbol: at 1%, SF7 but not SF9."
+            "Pulsing once per frame airtime, a duty-cycled jammer denies the "
+            "whole link for its duty share of a continuous one's energy. CR "
+            "4/7 takes much of a 1% jammer's denial back; against 10% no code "
+            "helps."
         ),
         method=(
             f"Two radios 200 m apart at {POWER_DBM:g} dBm on 868 MHz, LoRa at "
-            f"SF {', '.join(map(str, sfs))}, 125 kHz, CR 4/5 on a contended "
+            f"SF {', '.join(map(str, sfs))}, 125 kHz, CR "
+            f"{', '.join(cr_name(cr) for cr in crs)} on a contended "
             f"medium with 6 dB capture, streaming at {RATE_HZ:.2f} packets/s "
             "from a seed-drawn start, each frame leaving on its radio's next "
             f"{TICK_MS} ms tick (a grid sharing no factor with any pulse "
@@ -507,11 +733,18 @@ def showcase(runs: Sequence[PulseRun], *, seeds: int) -> Showcase:
             f"for {JAM_WINDOW[1] - JAM_WINDOW[0]:g} s, a whole number of pulse "
             "periods, in pulses of 0.2 ms to 1 s at its duty cycle, or "
             "continuously. A denial is a packet that the jammer-free twin of "
-            "the same seed delivered and this run did not; energy is radiated "
+            "the same seed and coding rate delivered and this run did not; "
+            "energy is radiated "
             "power times the jammer's time on. Reception is judged symbol by "
             "symbol: a burst counts with the share of each symbol it covers, "
             "a symbol is lost when that falls within the capture margin, the "
-            "header block corrects one lost symbol and CR 4/5's payload none. "
+            "header block corrects one lost symbol, CR 4/7 and 4/8 payload "
+            "blocks one each, and CR 4/5 and 4/6 blocks none. "
+            "A coding rate is judged by the share of all packets sent that "
+            "arrive under the jammer's best pulse, since a slower code also "
+            "lengthens every frame; with no carrier sense, a longer frame "
+            "collides with more of the link's own adverts, so that cost is "
+            "this model's and would be smaller with listen-before-talk. "
             "This assumes a jammer that costs a symbol within the 6 dB "
             "co-channel capture margin; against plain noise LoRa has "
             "processing gain (about -7.5 dB SNR at SF7, -12.5 dB at SF9), so "
@@ -519,50 +752,11 @@ def showcase(runs: Sequence[PulseRun], *, seeds: int) -> Showcase:
             f"Over {seeds} seeds, the share denied is the mean and the price "
             "per denial the median."
         ),
-        charts=[
-            Chart(
-                title="Traffic denied vs. pulse period",
-                x_label="pulse period (s)",
-                y_label="share of packets denied",
-                series=[
-                    Series(
-                        f"SF{sf}, {duty:.0%} duty",
-                        periods(sf, duty),
-                        [cell(sf, duty, p).denied_share for p in periods(sf, duty)],
-                    )
-                    for sf in sfs
-                    for duty in duties
-                ],
-                x_log=True,
-                y_range=(0.0, 1.0),
-                caption=(
-                    "Each SF's curves fall where the period passes its frame "
-                    "airtime, at either duty cycle."
-                ),
-            ),
-            Chart(
-                title="Jammer energy per denied packet vs. pulse period",
-                x_label="pulse period (s)",
-                y_label="energy per denied packet (mJ)",
-                series=[
-                    Series(
-                        f"SF{sf}, {duty:.0%} duty",
-                        periods(sf, duty),
-                        [cell(sf, duty, p).mj_per_denial for p in periods(sf, duty)],
-                    )
-                    for sf in sfs
-                    for duty in duties
-                ],
-                x_log=True,
-                caption=(
-                    "Where it denies everything, a pulsed jammer pays its "
-                    "duty share of a continuous one's price."
-                ),
-            ),
-        ],
+        charts=charts,
         table=[
             [
                 "SF",
+                "CR",
                 "duty",
                 "pulse (ms)",
                 "period (s)",
@@ -571,11 +765,13 @@ def showcase(runs: Sequence[PulseRun], *, seeds: int) -> Showcase:
                 "least denied",
                 "by route loss",
                 "mJ per denial",
+                "delivered",
             ]
         ]
         + [
             [
                 sf,
+                cr_name(cr),
                 duty,
                 None if on is None else round(on * 1000, 4),
                 None if on is None else round(on / duty, 4),
@@ -584,14 +780,14 @@ def showcase(runs: Sequence[PulseRun], *, seeds: int) -> Showcase:
                 round(c.worst, 4),
                 round(c.route_share, 4),
                 None if c.mj_per_denial is None else round(c.mj_per_denial, 4),
+                round(c.delivered_share, 4),
             ]
-            for (sf, duty, on), c in sorted(
-                table.items(), key=lambda kv: (kv[0][0], -kv[0][1], kv[0][2] or 0.0)
-            )
+            for (sf, cr, duty, on), c in sorted(full.items(), key=_order)
         ],
         params={
             "seeds": seeds,
             "spreading_factors": sfs,
+            "coding_rates": [cr_name(cr) for cr in crs],
             "duties": duties,
             "on_s": sorted({r.on_s for r in runs if r.on_s is not None}),
             "power_dbm": POWER_DBM,
@@ -599,12 +795,21 @@ def showcase(runs: Sequence[PulseRun], *, seeds: int) -> Showcase:
             "stream_rate_hz": round(RATE_HZ, 6),
             "jam_window_s": list(JAM_WINDOW),
             "counted_window_s": list(COUNTED_WINDOW),
-            "airtime_s": {f"sf{sf}": round(airtime_s(sf), 4) for sf in sfs},
+            "airtime_s": {
+                f"sf{sf}_cr{cr_name(cr)}": round(airtime_s(sf, cr), 4)
+                for sf in sfs
+                for cr in crs
+            },
         },
     )
 
 
-def _on_for(table: dict[Key, Cell], sf: int, duty: float, period: float) -> float:
+def _on_for(
+    table: dict[tuple[int, float, float | None], Cell],
+    sf: int,
+    duty: float,
+    period: float,
+) -> float:
     return next(
         on
         for (s, d, on) in table
