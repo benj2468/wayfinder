@@ -64,18 +64,25 @@ they are relays whose tables disagree while a change propagates. A still
 field's loops are transient and recurring, neighbours picking each other
 for a few seconds at a time with nothing moving: that is a routing fault,
 #286, and it is the baseline the stale share at speed is measured against.
-Over seeds 0-39 loops, not gone links, were most of what speed added on the
-default fields (0.2% of reachable pairs still, 1.4% at 20 m/s, default
-schedule, before #289). #289 cut the still share to 0.013% on default
-fields and 0.10% on deep ones (seeds 0-29, from 0.21% and 0.87%), and
-`test_a_still_field_loops_no_more_than_it_did_with_289` keeps it there. A weak link is left out: it is the router's path choice, which a
-still field makes as often.
+
+Before #289, loops were most of what speed added on default fields (seeds
+0-39, default schedule: 0.2% of reachable pairs still, 1.4% at 20 m/s).
+With #289 a moving field loops about as rarely as a still one (seeds 0-39,
+default schedule: 0.010% still and 0.016% at 20 m/s on default fields,
+0.14% and 0.09% on deep ones), and
+`test_a_still_field_loops_no_more_than_it_did_with_289` and
+`test_a_moving_field_loops_no_more_than_it_did_with_289` keep it there. So on
+default fields movement now costs almost nothing (stale 0.010% still, 0.019%
+at 20 m/s), and on deep fields what it costs is gone links: stale 0.22% still
+and 1.21% at 20 m/s, 1.09% of it gone links, which the 4x-faster schedule
+cuts to 0.48% (0.31% gone). A weak link is left out: it is the router's path
+choice, which a still field makes as often.
 
 **What a schedule costs** is its steady advert traffic: frames per radio per
 second over the measured window (`Mobile.frames_per_radio_s`).
 
-Results (seeds 0-39) are in the PR that added this file and on the page it
-exports.
+Results (seeds 0-39) are in the PR that added this file (before #289), in
+the PR that re-ran it with #289, and on the page it exports.
 
 Run: `uv run --group sim python sim/scenarios/mobility_sweep.py [--seeds N]
 [--export DIR]`
