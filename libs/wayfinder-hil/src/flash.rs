@@ -262,6 +262,46 @@ pub enum Outcome {
         /// The attach error.
         error: String,
     },
+    /// The images were written, but attaching to the board then failed
+    /// because the rig did: a USB host reset it did not carry out, or a
+    /// probe that did not come back after one ([`RigFault`]). The
+    /// firmware was never given a fair chance to answer, so this is the
+    /// rig's fault (design 43 goal 4), not the firmware's.
+    ///
+    /// [`RigFault`]: crate::recovery::RigFault
+    RigFaultAfterWrite {
+        /// The board's role.
+        role: String,
+        /// The images written.
+        images: Vec<PathBuf>,
+        /// The attach error.
+        error: String,
+    },
+}
+
+/// The outcome of a board whose `images` were written and which was then
+/// attached to: [`Outcome::Flashed`] with the build it reported, or, if the
+/// attach failed, [`Outcome::RigFaultAfterWrite`] when the rig is to blame
+/// ([`is_rig_fault`]) and [`Outcome::NoAnswer`] otherwise.
+///
+/// [`is_rig_fault`]: crate::recovery::is_rig_fault
+pub fn attach_outcome(
+    role: String,
+    images: Vec<PathBuf>,
+    attached: anyhow::Result<String>,
+) -> Outcome {
+    match attached {
+        Ok(build) => Outcome::Flashed {
+            role,
+            images,
+            build,
+        },
+        Err(e) => Outcome::NoAnswer {
+            role,
+            images,
+            error: format!("{e:#}"),
+        },
+    }
 }
 
 /// The flash step's verdict, which is also `hil flash`'s exit status.
@@ -349,6 +389,7 @@ impl Summary {
                     ));
                     push_images(&mut md, images);
                 }
+                Outcome::RigFaultAfterWrite { .. } => {}
                 Outcome::FlashFailed { role, error } => {
                     md.push_str(&format!(
                         "- `{role}`: **rig fault, not flashed**: {error}\n"
@@ -832,5 +873,74 @@ usb   = "S3"
                 images,
             }
         );
+    }
+
+    fn host_reset_failed() -> Outcome {
+        Outcome::RigFaultAfterWrite {
+            role: "alpha".into(),
+            images: vec![PathBuf::from("/nix/store/cccc-firmware-alpha/alpha.elf")],
+            error: "the rig did not carry out the USB host reset".into(),
+        }
+    }
+
+    /// An attach that failed because the rig did is the rig's fault, and
+    /// one that failed for any other reason is the firmware's.
+    #[test]
+    fn an_attach_the_rig_failed_is_told_from_one_the_firmware_failed() {
+        let images = vec![PathBuf::from("/s/app")];
+        let fault = anyhow::anyhow!("never claimed").context(crate::recovery::RigFault(
+            "board \"alpha\" vanished from the USB bus, and the rig could not reset its host"
+                .into(),
+        ));
+        assert!(matches!(
+            attach_outcome("alpha".into(), images.clone(), Err(fault)),
+            Outcome::RigFaultAfterWrite { ref role, ref error, .. }
+                if role == "alpha" && error.contains("could not reset its host")
+        ));
+
+        let silent = anyhow::anyhow!("did not answer its management port within 10s");
+        assert!(matches!(
+            attach_outcome("alpha".into(), images.clone(), Err(silent)),
+            Outcome::NoAnswer { .. }
+        ));
+
+        assert_eq!(
+            attach_outcome("alpha".into(), images.clone(), Ok("`0.1.0`".into())),
+            Outcome::Flashed {
+                role: "alpha".into(),
+                images,
+                build: "`0.1.0`".into(),
+            }
+        );
+    }
+
+    /// A rig fault after the write exits 2 like a failed write, and
+    /// outranks a firmware failure beside it.
+    #[test]
+    fn a_rig_fault_after_the_write_is_a_rig_fault() {
+        let summary = Summary {
+            outcomes: vec![no_answer(), host_reset_failed(), flashed("beta")],
+        };
+        assert_eq!(summary.verdict(), Verdict::RigFault);
+        assert_eq!(summary.verdict().exit_code(), 2);
+    }
+
+    /// Its summary line says the rig failed, names what was written, and
+    /// carries the error.
+    #[test]
+    fn the_summary_says_a_rig_fault_after_the_write_and_lists_its_images() {
+        let md = Summary {
+            outcomes: vec![host_reset_failed()],
+        }
+        .to_markdown();
+        assert!(md.lines().next().unwrap().contains("rig"), "{md}");
+        for wanted in [
+            "`alpha`",
+            "rig fault",
+            "/nix/store/cccc-firmware-alpha/alpha.elf",
+            "did not carry out the USB host reset",
+        ] {
+            assert!(md.contains(wanted), "missing {wanted:?} in:\n{md}");
+        }
     }
 }
