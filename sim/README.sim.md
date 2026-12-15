@@ -597,7 +597,10 @@ Four primitives for the resilience and capacity scenarios:
   per radio from a bounded queue, loses overlapping receptions that fail a
   capture margin (pure ALOHA), is half-duplex, and enforces a duty cycle as
   ETSI-style off-time. `radio_stats(name)` counts airtime and each kind of
-  loss; `energy_mj`/`average_power_mw` price it with an `EnergyModel`. On a
+  loss, and `radio_stats(name, link=...)` one link's radio alone. A node has a
+  radio per link, so check a slow link's offered load per link (both ends'
+  `tx_airtime_s` over the time run): the default Trickle schedule offers more
+  than SF7/125 kHz LoRa carries (#340); `energy_mj`/`average_power_mw` price it with an `EnergyModel`. On a
   `LoRaPhy` link a jammer is judged symbol by symbol (`LoRaPhy.survives`): a
   burst counts with the share of each symbol it covers, as a demodulator
   integrating the symbol sees it, and CR 4/7-4/8 (and the header block,
