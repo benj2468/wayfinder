@@ -11,6 +11,10 @@
 # directory there and `.config/nextest.toml` (the `hil` test group) is read
 # from its root.
 #
+# It also runs the archive's own `hil flash --check` against the firmware the
+# archive carries, which fails unless every board kind the rig can flash has
+# its images there.
+#
 # This does not check the archive's closure: the sandbox already holds the
 # glibc and gcc-lib that `stdenv` and `cargo-nextest` bring, so a run here
 # passes whether or not the archive registers them. `check.sh` checks that
@@ -46,6 +50,14 @@ pkgs.runCommand "hil-archive-runs" { nativeBuildInputs = [ pkgs.zstd ]; } ''
   fi
   if ! grep -q 'SKIP: ' "$log"; then
     echo "no hardware test skipped with a reason: they passed vacuously" >&2
+    exit 1
+  fi
+
+  # The firmware the archive carries must hold every board kind the rig can
+  # flash, not only the kinds the rig's inventory holds today: otherwise the
+  # first job whose inventory adds a board fails as a rig fault (#309).
+  if ! WAYFINDER_HIL_FIRMWARE=${archive}/firmware ${archive}/bin/hil flash --check; then
+    echo "the archive's firmware lacks an image \`hil flash\` would write" >&2
     exit 1
   fi
 

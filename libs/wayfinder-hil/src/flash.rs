@@ -164,17 +164,7 @@ pub enum Step {
 /// has no way to flash is a [`Step::Skip`] with the reason, whatever the
 /// directory holds.
 pub fn plan(inventory: &Inventory, dir: Option<&OsStr>) -> anyhow::Result<Vec<Step>> {
-    let dir = dir.ok_or_else(|| {
-        anyhow::anyhow!(
-            "{FIRMWARE_DIR_ENV} is not set, so there is nothing to flash the boards with"
-        )
-    })?;
-    // `prebuilt_example` refuses an empty value too, but only once it is asked
-    // for an image: an inventory of skipped boards would let it through.
-    anyhow::ensure!(
-        !dir.is_empty(),
-        "{FIRMWARE_DIR_ENV} is set but empty; it must name a directory of prebuilt images"
-    );
+    let dir = firmware_dir(dir)?;
 
     inventory
         .boards()
@@ -195,11 +185,7 @@ pub fn plan(inventory: &Inventory, dir: Option<&OsStr>) -> anyhow::Result<Vec<St
             }
             let images = node_images(kind)
                 .iter()
-                .map(|image| {
-                    let elf = prebuilt_example(dir, image.crate_dir, image.binary, &[])?;
-                    std::fs::canonicalize(&elf)
-                        .map_err(|e| anyhow::anyhow!("resolving {}: {e}", elf.display()))
-                })
+                .map(|image| resolve(dir, image))
                 .collect::<anyhow::Result<Vec<_>>>()
                 .map_err(|e| anyhow::anyhow!("board {role:?} ({}): {e:#}", kind.name()))?;
             Ok(Step::Flash {
@@ -224,8 +210,47 @@ pub fn plan(inventory: &Inventory, dir: Option<&OsStr>) -> anyhow::Result<Vec<St
 ///
 /// Every missing image is named in the error, not only the first.
 pub fn check_images(dir: Option<&OsStr>) -> anyhow::Result<Vec<PathBuf>> {
-    let _ = dir;
-    Ok(Vec::new())
+    let dir = firmware_dir(dir)?;
+    let mut found = Vec::new();
+    let mut missing = Vec::new();
+    for kind in BoardKind::ALL.into_iter().filter(|kind| kind.has_probe()) {
+        for image in node_images(kind) {
+            match resolve(dir, image) {
+                Ok(path) => found.push(path),
+                Err(e) => missing.push(format!("- {}: {e:#}", kind.name())),
+            }
+        }
+    }
+    anyhow::ensure!(
+        missing.is_empty(),
+        "the firmware set lacks images the rig would flash:\n{}",
+        missing.join("\n")
+    );
+    Ok(found)
+}
+
+/// The firmware directory, refused when unset or empty.
+///
+/// `prebuilt_example` refuses an empty value too, but only once it is asked
+/// for an image: an inventory of skipped boards would let it through.
+fn firmware_dir(dir: Option<&OsStr>) -> anyhow::Result<&OsStr> {
+    let dir = dir.ok_or_else(|| {
+        anyhow::anyhow!(
+            "{FIRMWARE_DIR_ENV} is not set, so there is nothing to flash the boards with"
+        )
+    })?;
+    anyhow::ensure!(
+        !dir.is_empty(),
+        "{FIRMWARE_DIR_ENV} is set but empty; it must name a directory of prebuilt images"
+    );
+    Ok(dir)
+}
+
+/// `image`'s file in `dir`, with its build record checked, resolved through
+/// any links to the store path the summary reports.
+fn resolve(dir: &OsStr, image: &NodeImage) -> anyhow::Result<PathBuf> {
+    let elf = prebuilt_example(dir, image.crate_dir, image.binary, &[])?;
+    std::fs::canonicalize(&elf).map_err(|e| anyhow::anyhow!("resolving {}: {e}", elf.display()))
 }
 
 /// What happened to one board in the flash step.
