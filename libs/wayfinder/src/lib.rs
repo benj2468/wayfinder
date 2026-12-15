@@ -291,11 +291,25 @@ pub const ORIGINATOR_CAPACITY: usize = 128;
 /// seconds.
 const RATE_TAU_US: u64 = 5_000_000;
 
-/// Fractional bits of [`RateEstimator`]'s fixed-point rates.  Eight bits
-/// resolve 1/256 of a byte (or frame) per second, and leave the fold's
-/// `rate · τ` product room for ~14 GB/s before it saturates a `u64` — far
-/// beyond any link here.
-const RATE_FRAC_BITS: u32 = 8;
+/// Fractional bits of [`RateEstimator`]'s fixed-point *byte* rate.  Eight
+/// bits leave the fold's `rate · τ` product room for ~14 GB/s before it
+/// saturates a `u64` — far beyond any link here.
+///
+/// Precision: the round-to-nearest fold stops moving once its step drops below
+/// half an LSB, so the estimate can stall up to `(τ+dt)/(2·dt)` LSBs short of
+/// the true rate (low while rising, high while falling), on top of the 1/256
+/// B/s quantization.  At 10 B per 100 µs that is ~98 B/s of 100 kB/s (0.1%);
+/// a bucket holds many bytes, so the byte rate stays well inside 1%.
+const RATE_BPS_FRAC_BITS: u32 = 8;
+
+/// Fractional bits of [`RateEstimator`]'s fixed-point *frame* rate.  A frame
+/// bucket holds one or a few frames, so at [`RATE_BPS_FRAC_BITS`]'s Q8 the
+/// stall above is ~1% of the rate and the quantization is 6% at one frame per
+/// 30 s — the cadence of a LoRa board's OGMs and of the cert and
+/// untaggable-drop counters.  Q20 cuts both by 4096× (~0.02 fps at 10 kfps,
+/// <10⁻⁶ fps of quantization) and still leaves `rate · τ` room for ~3.5 M
+/// frames/s before saturating.
+const RATE_FPS_FRAC_BITS: u32 = 20;
 
 /// A time-decayed (EWMA) estimate of one interface/direction's throughput,
 /// rather than a cumulative counter: a node that runs for weeks reports a
@@ -320,9 +334,10 @@ const RATE_FRAC_BITS: u32 = 8;
 #[derive(Debug, Clone, Copy, Default)]
 struct RateEstimator {
     /// Smoothed rate in bytes/sec, as of `last`, fixed point with
-    /// [`RATE_FRAC_BITS`] fractional bits.
+    /// [`RATE_BPS_FRAC_BITS`] fractional bits.
     bps: u64,
-    /// Smoothed rate in frames/sec, as of `last`, same fixed point.
+    /// Smoothed rate in frames/sec, as of `last`, fixed point with
+    /// [`RATE_FPS_FRAC_BITS`] fractional bits.
     fps: u64,
     /// Bytes observed at the `last` instant but not yet folded into the EWMA
     /// (multiple frames can share one loop `now`); folded once time advances.
@@ -341,20 +356,20 @@ fn duration_us(d: Duration) -> u64 {
         .saturating_add(u64::from(d.subsec_micros()))
 }
 
-/// One integer EWMA fold: `(rate·τ + pending·10⁶·2^FRAC) / (τ + dt)`, rounded
-/// to nearest, with `rate` and the result in [`RATE_FRAC_BITS`] fixed point and
-/// `dt_us` positive.  Saturates rather than overflowing on absurd inputs.
-fn rate_fold(rate: u64, pending: u64, dt_us: u64) -> u64 {
+/// One integer EWMA fold: `(rate·τ + pending·10⁶·2^frac) / (τ + dt)`, rounded
+/// to nearest, with `rate` and the result in `frac`-bit fixed point and `dt_us`
+/// positive.  Saturates rather than overflowing on absurd inputs.
+fn rate_fold(rate: u64, pending: u64, dt_us: u64, frac: u32) -> u64 {
     let num = rate
         .saturating_mul(RATE_TAU_US)
-        .saturating_add(pending.saturating_mul(1_000_000 << RATE_FRAC_BITS));
+        .saturating_add(pending.saturating_mul(1_000_000u64 << frac));
     let den = RATE_TAU_US.saturating_add(dt_us);
     num.saturating_add(den / 2) / den
 }
 
-/// A [`RATE_FRAC_BITS`] fixed-point rate as an `f64`.
-fn rate_to_f64(rate: u64) -> f64 {
-    rate as f64 / f64::from(1u32 << RATE_FRAC_BITS)
+/// A `frac`-bit fixed-point rate as an `f64`.
+fn rate_to_f64(rate: u64, frac: u32) -> f64 {
+    rate as f64 / (1u64 << frac) as f64
 }
 
 impl RateEstimator {
@@ -384,8 +399,8 @@ impl RateEstimator {
                     self.pending_frames = self.pending_frames.saturating_add(1);
                     return;
                 }
-                self.bps = rate_fold(self.bps, self.pending_bytes, dt_us);
-                self.fps = rate_fold(self.fps, self.pending_frames, dt_us);
+                self.bps = rate_fold(self.bps, self.pending_bytes, dt_us, RATE_BPS_FRAC_BITS);
+                self.fps = rate_fold(self.fps, self.pending_frames, dt_us, RATE_FPS_FRAC_BITS);
                 self.last = Some(now);
                 self.pending_bytes = bytes as u64;
                 self.pending_frames = 1;
@@ -403,11 +418,20 @@ impl RateEstimator {
             Some(prev) => {
                 let dt_us = duration_us(now.saturating_sub(prev));
                 if dt_us == 0 {
-                    return (rate_to_f64(self.bps), rate_to_f64(self.fps));
+                    return (
+                        rate_to_f64(self.bps, RATE_BPS_FRAC_BITS),
+                        rate_to_f64(self.fps, RATE_FPS_FRAC_BITS),
+                    );
                 }
                 (
-                    rate_to_f64(rate_fold(self.bps, self.pending_bytes, dt_us)),
-                    rate_to_f64(rate_fold(self.fps, self.pending_frames, dt_us)),
+                    rate_to_f64(
+                        rate_fold(self.bps, self.pending_bytes, dt_us, RATE_BPS_FRAC_BITS),
+                        RATE_BPS_FRAC_BITS,
+                    ),
+                    rate_to_f64(
+                        rate_fold(self.fps, self.pending_frames, dt_us, RATE_FPS_FRAC_BITS),
+                        RATE_FPS_FRAC_BITS,
+                    ),
                 )
             }
         }
