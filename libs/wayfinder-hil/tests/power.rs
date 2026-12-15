@@ -9,12 +9,11 @@ use wayfinder_hil::Node;
 use wayfinder_hil::PowerCycleOutcome;
 use wayfinder_hil::Rig;
 use wayfinder_hil::diagnostics::DUMP_LOG_RECORDS;
-use wayfinder_hil::power::UPTIME_MARGIN;
 use wayfinder_hil::power::judge_power_cycle;
 
 /// How long the board runs before the cut.
 ///
-/// Only so its uptime is clear of [`UPTIME_MARGIN`]: a restarted board reads
+/// Only so its uptime is clear of `wayfinder_hil::power::UPTIME_MARGIN`: a restarted board reads
 /// at most the wall-clock time since the cut, so a board that had run for less
 /// than the margin could not be told apart from one that kept running. It no
 /// longer has to outlast the board's boot, because the check is against the
@@ -68,28 +67,16 @@ async fn a_power_cycle_restarts_the_board() -> anyhow::Result<()> {
     // rather than passing it, since a fault reset could not then be ruled out.
     let records = node.logs(0, DUMP_LOG_RECORDS).await?.records;
 
-    match judge_power_cycle(before, elapsed, after, &records) {
-        PowerCycleOutcome::Restarted => Ok(()),
-        PowerCycleOutcome::NeverRestarted => anyhow::bail!(
-            "board {:?}'s uptime went {before}ms -> {after}ms over {elapsed:?} of wall clock \
-             (a board that kept running reads about {}ms; a restart reads under that by more \
-             than {UPTIME_MARGIN:?}): uhubctl reported success but the board never lost power. \
-             The hub port is probably not switchable (uhubctl lists a switchable hub with \
-             `ppps`), so this rig cannot run power-loss tests -- remove the board's `power` \
-             table until it can",
-            board.role(),
-            u128::from(before) + elapsed.as_millis(),
-        ),
-        PowerCycleOutcome::FaultReset(reports) => {
-            let dump = Diagnostics::collect(&mut node).await;
-            anyhow::bail!(
-                "board {:?} restarted ({before}ms -> {after}ms) but through a fault reset, not a \
-                 power cut: its next boot reported\n  {}\nThe hub may have dropped the port's \
-                 data lines without cutting VBUS, and the board faulted on the USB teardown \
-                 (see #106). This does not show the hub can switch power.\n{dump}",
-                board.role(),
-                reports.join("\n  "),
-            )
+    let outcome = judge_power_cycle(before, elapsed, after, &records);
+    let fault_reset = matches!(outcome, PowerCycleOutcome::FaultReset(_));
+    if let Err(e) = outcome.require_restart(board.role(), before, elapsed, after) {
+        if !fault_reset {
+            return Err(e);
         }
+        // A fault reset is a board bug as much as a hub question, so it
+        // carries the board's own account of itself.
+        let dump = Diagnostics::collect(&mut node).await;
+        anyhow::bail!("{e}\n{dump}");
     }
+    Ok(())
 }

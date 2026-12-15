@@ -481,8 +481,10 @@ fn firmware_commands_parse() {
         "--build-dirty",
         "--out",
         "fw.manifest",
+        "--manifest-only",
     ]) {
         Command::Firmware(FirmwareCommand::Sign(args)) => {
+            assert!(args.manifest_only);
             assert_eq!(args.board, 0x52840);
             assert_eq!(args.security_version, 3);
             assert_eq!(args.build_version, "v1.2.3");
@@ -501,6 +503,31 @@ fn firmware_commands_parse() {
         ]),
         Command::Firmware(FirmwareCommand::Push { .. })
     ));
+    // A bundle is the other way to name what to push, and the two forms
+    // exclude one another.
+    assert!(matches!(
+        parse(&["firmware", "push", "fw.wffw"]),
+        Command::Firmware(FirmwareCommand::Push {
+            bundle: Some(_),
+            ..
+        })
+    ));
+    assert!(!accepts(&["firmware", "push"]));
+    assert!(!accepts(&[
+        "firmware", "push", "fw.wffw", "--image", "fw.bin"
+    ]));
+    assert!(!accepts(&[
+        "firmware",
+        "push",
+        "fw.wffw",
+        "--manifest",
+        "fw.manifest",
+        "--image",
+        "fw.bin"
+    ]));
+    assert!(!accepts(&["firmware", "push", "--manifest", "fw.manifest"]));
+    // Either half of the two-file form alone is as incomplete as the other.
+    assert!(!accepts(&["firmware", "push", "--image", "fw.bin"]));
     assert!(matches!(
         parse(&["firmware", "status"]),
         Command::Firmware(FirmwareCommand::Status)

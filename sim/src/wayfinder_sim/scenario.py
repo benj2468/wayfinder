@@ -38,7 +38,7 @@ from .interference import (
     sum_dbm,
 )
 from .link import Link
-from .medium import EnergyModel, RadioStats, off_time_s
+from .medium import EnergyModel, LoRaPhy, RadioStats, off_time_s
 from .mobility import Mobility, Static, Vec3
 from .node import Node
 from .recorder import Recorder
@@ -330,9 +330,9 @@ class Simulation:
         # watching that budget re-reads its deadline.
         self._spent_events: dict[str, simpy.Event] = {}
         self._receivers: dict[tuple[int, str], tuple[str, ...]] = {}
-        self._radio_stats: dict[str, RadioStats] = {
-            name: RadioStats() for name in names
-        }
+        # Keyed by `(node, link name)`: one radio per node per link, as
+        # `_radios` is. `radio_stats` sums a node's.
+        self._radio_stats: dict[tuple[str, str], RadioStats] = {}
         self._compromised: set[str] = set()
         self._compromise_discards: dict[str, int] = {}
         # Wire bytes of every revocation issued, keyed by the revoked node's
@@ -1140,11 +1140,41 @@ class Simulation:
             if j.reaches(link.name or "") and j.overlaps(start_s, end_s)
         )
 
-    def radio_stats(self, node: str) -> RadioStats:
+    def radio_stats(self, node: str, *, link: str | None = None) -> RadioStats:
         """What `node`'s radios have done on contended (`Link.medium`) links:
         airtime, frames, and every way a reception was lost (`jammed` counts
-        on any link). A snapshot: subtract two for what happened between."""
-        return dataclasses.replace(self._radio_stats[node])
+        on any link). A snapshot: subtract two for what happened between.
+
+        A node has one radio per link, so its total can hold more airtime
+        than the time simulated without any one link being busy. With `link`
+        it is that link's radio alone, and the endpoints' `tx_airtime_s` over
+        the elapsed time is the link's offered load: near or above 1, the
+        link is saturated, and a half-duplex radio loses most of what it is
+        sent (#340). `KeyError` for an unknown link, `ValueError` for one
+        `node` is not on."""
+        if link is not None:
+            if node not in self._link_named(link).endpoints:
+                raise ValueError(f"{node!r} is not on link {link!r}")
+            return dataclasses.replace(self._stats(node, link))
+        return self._node_stats(node)
+
+    def _stats(self, node: str, link: str) -> RadioStats:
+        """The live counters of `node`'s radio on the link named `link`."""
+        key = (node, link)
+        stats = self._radio_stats.get(key)
+        if stats is None:
+            stats = self._radio_stats[key] = RadioStats()
+        return stats
+
+    def _node_stats(self, node: str) -> RadioStats:
+        """`node`'s counters summed over its links: a fresh object."""
+        if node not in self._states:
+            raise KeyError(node)
+        total = RadioStats()
+        for (owner, _), stats in self._radio_stats.items():
+            if owner == node:
+                total = total + stats
+        return total
 
     def adversary_stats(self, adversary: Adversary) -> RadioStats:
         """What `adversary` has transmitted, over every link: `tx_frames`, and
@@ -1161,7 +1191,7 @@ class Simulation:
     def energy_mj(self, node: str, model: EnergyModel) -> float:
         """Energy `node`'s radios have used so far under `model`, from its
         transmit, receive and idle time on contended links."""
-        return model.energy_mj(self.env.now / 1000.0, self._radio_stats[node])
+        return model.energy_mj(self.env.now / 1000.0, self._node_stats(node))
 
     def average_power_mw(self, node: str, model: EnergyModel) -> float:
         """`energy_mj` averaged over the time simulated so far."""
@@ -1552,7 +1582,7 @@ class Simulation:
                     jam_mw > 0.0
                     and rssi - 10.0 * math.log10(jam_mw) < DEFAULT_CAPTURE_DB
                 ):
-                    self._radio_stats[dst_name].jammed += 1
+                    self._stats(dst_name, link.name or "").jammed += 1
                     continue
             if rng.random() < sample.delivery_probability:
                 dst_iface = self._link_iface[id(link)][dst_name]
@@ -1789,7 +1819,7 @@ class Simulation:
             self.env.process(self._radio_proc(link, src, radio, first))
             return
         if len(radio.queue) >= link.medium.queue_limit:
-            self._radio_stats[src].queue_drops += 1
+            self._stats(src, link.name or "").queue_drops += 1
             return
         radio.queue.append(entry)
 
@@ -1802,7 +1832,7 @@ class Simulation:
     ):
         assert link.medium is not None
         medium = link.medium
-        stats = self._radio_stats[src]
+        stats = self._stats(src, link.name or "")
         state = self._states[src]
         pending = first
         while True:
@@ -1916,7 +1946,9 @@ class Simulation:
             rx_radio.receptions.append(reception)
             busy_from = max(now, rx_radio.rx_busy_until_ms)
             if end > busy_from:
-                self._radio_stats[dst].rx_airtime_s += (end - busy_from) / 1000.0
+                self._stats(dst, link.name or "").rx_airtime_s += (
+                    end - busy_from
+                ) / 1000.0
                 rx_radio.rx_busy_until_ms = end
             self.env.process(self._reception_proc(link, dst, rx_radio, reception))
 
@@ -1924,7 +1956,7 @@ class Simulation:
         assert link.medium is not None
         yield self.env.timeout(rec.end_ms - self.env.now)
         dst_state = self._states[dst]
-        stats = self._radio_stats[dst]
+        stats = self._stats(dst, link.name or "")
         if not dst_state.up or dst_state.boot != rec.boot:
             stats.outage_losses += 1  # the receiver powered off mid-frame
             return
@@ -1942,7 +1974,19 @@ class Simulation:
             and other.end_ms > rec.start_ms
         )
         jam_mw = 0.0
-        if self._jammers and rec.has_rssi:
+        phy = link.medium.phy
+        if self._jammers and rec.has_rssi and isinstance(phy, LoRaPhy):
+            lost = self._lora_symbols_lost(
+                link, phy, rec, dst_state.node.mobility, overlap_mw
+            )
+            if lost is not None:
+                if lost:
+                    stats.jammed += 1
+                else:
+                    stats.collisions += 1
+                return
+            overlap_mw = 0.0  # judged symbol by symbol, and survived
+        elif self._jammers and rec.has_rssi:
             jam_mw = self._jamming_mw(
                 link,
                 dst_state.node.mobility.position(rec.start_ms / 1000.0),
@@ -1970,6 +2014,56 @@ class Simulation:
         # Counted only once the router actually has it.
         stats.rx_frames += 1
         self._push_rx(dst_state, rec.iface, rec.frame, rec.metrics)
+
+    def _lora_symbols_lost(
+        self,
+        link: Link,
+        phy: LoRaPhy,
+        rec: _Reception,
+        rx_mobility: Mobility,
+        overlap_mw: float,
+    ) -> bool | None:
+        """Judge `rec` on a LoRa link symbol by symbol (`LoRaPhy.survives`):
+        `None` if it decodes, else whether the jammers (`True`) or the
+        overlapping frames (`False`) did more of the damage.
+
+        Each symbol meets the overlapping frames' power whole (as the generic
+        rule does: they are judged per frame) plus each jammer's in-band
+        power times the share of the symbol it was on for. A demodulator
+        integrates the dechirped symbol over its duration, so a noise-like
+        burst over a fraction of it adds only that fraction of its energy.
+        A symbol is lost when its signal falls short of the capture margin
+        over that sum."""
+        assert link.medium is not None
+        start_s = rec.start_ms / 1000.0
+        end_s = rec.end_ms / 1000.0
+        rx = rx_mobility.position(start_s)
+        band = link.band_at(start_s)
+        jammers = [
+            (j, 10.0 ** (j.received_dbm(rx, start_s) / 10.0) * share)
+            for j in self._jammers
+            if j.reaches(link.name or "")
+            and j.overlaps(start_s, end_s)
+            and (share := j.in_band_fraction(band)) > 0.0
+        ]
+        signal_mw = 10.0 ** (rec.rssi_dbm / 10.0)
+        floor_mw = signal_mw / 10.0 ** (link.medium.capture_db / 10.0)
+        if not jammers:  # every symbol meets the same power: the frame rule
+            return None if overlap_mw <= floor_mw else False
+        worst_jam_mw = 0.0
+
+        def symbol_lost(off_start_s: float, off_end_s: float) -> bool:
+            nonlocal worst_jam_mw
+            a_s, b_s = start_s + off_start_s, start_s + off_end_s
+            jam_mw = sum(mw * j.on_time_s(a_s, b_s) / (b_s - a_s) for j, mw in jammers)
+            if overlap_mw + jam_mw > floor_mw:
+                worst_jam_mw = max(worst_jam_mw, jam_mw)
+                return True
+            return False
+
+        if phy.survives(len(rec.frame), symbol_lost):
+            return None
+        return worst_jam_mw >= overlap_mw
 
     def _inject_proc(
         self, src: str | Adversary, frame: bytes, at_s: float, link: str | None
@@ -2100,9 +2194,9 @@ class Simulation:
         # the dead router, or still queued on its radios, belongs to the old one.
         state.boot += 1
         state.inbox.clear()
-        for (owner, _), radio in self._radios.items():
+        for (owner, link_name), radio in self._radios.items():
             if owner == node:
-                self._radio_stats[node].outage_losses += len(radio.queue)
+                self._stats(node, link_name).outage_losses += len(radio.queue)
                 radio.queue.clear()
         if recover_s is None:
             return

@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! hil-report health <junit.xml>   # step 1: exit 0 healthy, 2 rig unhealthy
-//! hil-report run <junit.xml>      # step 6: exit 0 clean, 1 failed or vacuous
+//! hil-report run <junit.xml>      # step 6: exit 0 clean, 1 failed, vacuous or recovered
 //! ```
 //!
 //! Both print GitHub-flavoured markdown on stdout for the workflow to append to
@@ -19,7 +19,8 @@ use wayfinder_hil::report::Verdict;
 
 /// A rig fault: the health step did not pass, so no test ran.
 const RIG_UNHEALTHY: u8 = 2;
-/// A test failed or flaked, or no hardware test ran.
+/// A test failed or flaked, no hardware test ran, or a pass needed the rig
+/// to recover a board.
 const TESTS_FAILED: u8 = 1;
 
 fn main() -> anyhow::Result<ExitCode> {
@@ -43,7 +44,7 @@ fn main() -> anyhow::Result<ExitCode> {
             };
             print!("{}", health.to_markdown());
             Ok(match health {
-                Health::Healthy => ExitCode::SUCCESS,
+                Health::Healthy { .. } => ExitCode::SUCCESS,
                 Health::Unhealthy { .. } => ExitCode::from(RIG_UNHEALTHY),
             })
         }
@@ -52,7 +53,9 @@ fn main() -> anyhow::Result<ExitCode> {
             print!("{}", report.to_markdown());
             Ok(match report.verdict() {
                 Verdict::Clean => ExitCode::SUCCESS,
-                Verdict::Failed | Verdict::Vacuous => ExitCode::from(TESTS_FAILED),
+                Verdict::Failed | Verdict::Vacuous | Verdict::Recovered => {
+                    ExitCode::from(TESTS_FAILED)
+                }
             })
         }
         other => anyhow::bail!("unknown step {other:?}: expected `health` or `run`"),

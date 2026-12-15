@@ -146,7 +146,7 @@ pub fn build_router(options: LeptosOptions, access: Arc<Access>, hosts: HostPoli
         .with_state(options)
 }
 
-/// The path of the one server function that takes a firmware image.
+/// The path of the one server function that takes a firmware update file.
 ///
 /// Named here, beside the body limit that applies to it alone, and pinned to
 /// the `#[server]` declaration's `endpoint` by `tests/firmware.rs`, which

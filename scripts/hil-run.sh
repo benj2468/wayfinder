@@ -12,7 +12,7 @@
 #    streams the job's output.
 # 4. Fetches the job's JUnit and summary into <out>/<job id>.
 #
-# Exits with the job's status: 0 clean, 1 failed or vacuous (`hil-report run`),
+# Exits with the job's status: 0 clean, 1 failed, vacuous or recovered (`hil-report run`),
 # 2 rig unhealthy (`hil-report health`), 75 the rig is busy with another job.
 #
 #   --flake    What to build (default `.`, this checkout). Any flake reference,

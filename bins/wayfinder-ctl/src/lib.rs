@@ -598,7 +598,7 @@ pub async fn run(mut cli: Cli) -> anyhow::Result<()> {
     // `--follow` interception below each need to know only the grouped form.
     cli.command = cli.command.canonical();
     // The push job, loaded (and checked) before connecting; handed to
-    // `firmware::run` so the image is read and hashed once.
+    // `firmware::run_push` so the image is read and hashed once.
     let mut preloaded_push = None;
     // The offline tooling needs no node connection.
     match cli.command {
@@ -608,10 +608,13 @@ pub async fn run(mut cli: Cli) -> anyhow::Result<()> {
         // is the likeliest mistake, and an operator should not have to reach
         // the node (or unplug a serial console) to be told about it.
         Command::Firmware(firmware::FirmwareCommand::Push {
+            ref bundle,
             ref manifest,
             ref image,
         }) => {
-            preloaded_push = Some(firmware::load_job(manifest, image)?);
+            let source =
+                firmware::PushSource::from_args(bundle.clone(), manifest.clone(), image.clone())?;
+            preloaded_push = Some(firmware::load_push(&source)?);
         }
         Command::Logout => return logout(),
         Command::Whoami => return whoami(),
@@ -687,10 +690,11 @@ pub async fn run(mut cli: Cli) -> anyhow::Result<()> {
     // A push streams its progress for the same reason a ping streams its
     // probes: it is long, and an operator wants to see it moving.
     if let Command::Firmware(cmd) = cli.command {
-        println!(
-            "{}",
-            firmware::run(cmd, &mut client, cli.output, true, preloaded_push).await?
-        );
+        let rendered = match preloaded_push {
+            Some(job) => firmware::run_push(&mut client, &job, cli.output, true).await?,
+            None => firmware::run(cmd, &mut client, cli.output, true).await?,
+        };
+        println!("{rendered}");
         return Ok(());
     }
     println!(
@@ -802,7 +806,7 @@ async fn dispatch_query(
         Command::Csr(cmd) => csr::run(cmd, client).await?,
         Command::Provider(cmd) => provider::run(cmd, client, output).await?,
         // `firmware sign` is refused inside, for the reason `Cert` is below.
-        Command::Firmware(cmd) => firmware::run(cmd, client, output, false, None).await?,
+        Command::Firmware(cmd) => firmware::run(cmd, client, output, false).await?,
         // Every command that needs no node connection is dispatched by `run`
         // before a client is opened; listing them here rather than under a
         // wildcard keeps a newly added offline command from silently reaching

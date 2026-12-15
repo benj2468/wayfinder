@@ -112,6 +112,20 @@ loops together are what movement costs; on the default fields loops were
 most of it.
 Terrain and a contended medium are not drawn yet.
 
+### A browser-sandbox scenario file
+
+`wayfinder_sim.sandbox.load(path)` reads a scenario file in the format the
+browser sandbox uses (design 42 §3.3, `libs/wayfinder-sandbox`) and builds a
+`Simulation` from it, so a design exported from the sandbox can be re-run
+here. It returns a `SandboxRun`: `.simulation`, one `Flow` per stream in
+`.flows`, and `.run()` to the file's `duration_s`. The radio becomes one
+`FreeSpacePathLoss` channel on a `shared_lan` contended by a fixed-rate
+`Medium`, jammers are continuous and wideband, and kill/revive events become
+`fail_node` windows (a revive of a live node is a reboot, as in the sandbox).
+The loader refuses what the sandbox's `Scenario::validate` refuses: unknown
+fields, non-finite numbers and the same bounds. `loads(text)` and
+`parse(dict)` take the document directly.
+
 ### Terrain
 
 `wayfinder_sim.terrain` makes the ground a first-class part of the model, so
@@ -597,7 +611,15 @@ Four primitives for the resilience and capacity scenarios:
   per radio from a bounded queue, loses overlapping receptions that fail a
   capture margin (pure ALOHA), is half-duplex, and enforces a duty cycle as
   ETSI-style off-time. `radio_stats(name)` counts airtime and each kind of
-  loss; `energy_mj`/`average_power_mw` price it with an `EnergyModel`.
+  loss, and `radio_stats(name, link=...)` one link's radio alone. A node has a
+  radio per link, so check a slow link's offered load per link (both ends'
+  `tx_airtime_s` over the time run): the default Trickle schedule offers more
+  than SF7/125 kHz LoRa carries (#340); `energy_mj`/`average_power_mw` price it with an `EnergyModel`. On a
+  `LoRaPhy` link a jammer is judged symbol by symbol (`LoRaPhy.survives`): a
+  burst counts with the share of each symbol it covers, as a demodulator
+  integrating the symbol sees it, and CR 4/7-4/8 (and the header block,
+  always 4/8) correct one lost symbol per interleaver block. Overlapping
+  frames are still judged over the whole frame.
 * **Interference.** `add_jammer(interference.Jammer(...))` adds a noise source
   every reception on its links must out-power by the capture margin.
   `jam(adversary, ...)` adds the same noise source with an adversary's
@@ -641,6 +663,25 @@ Four primitives for the resilience and capacity scenarios:
   bounds it to 1/n of the traffic but does not raise its price. On a fixed
   channel it pays 0.11 mJ, less still, because the packets dropped for want
   of a route after jammed OGMs cost it nothing.
+  `sim/scenarios/pulse_jam_sweep.py` asks what a duty-cycle limit leaves a
+  jammer: an `Adversary` at the EU 868 MHz 1% or 10% duty cycle, pulsing
+  0.2 ms to 1 s against a LoRa SF7 or SF9 link. Pulses spaced no wider than
+  a frame's airtime (78 ms at SF7, 260 ms at SF9), each long enough to cost
+  a symbol (over about a quarter of one here), deny the whole link, mostly
+  by killing the route, for the duty share of a continuous jammer's energy.
+  At 1% the limit squeezes such pulses under a symbol: half a symbol still
+  denies all of SF7, but no pulse denies all of SF9 (90% at best). That
+  holds for a jammer that costs a symbol within the 6 dB co-channel capture
+  margin; LoRa's processing gain against plain noise (about -7.5 dB SNR at
+  SF7, -12.5 dB at SF9) would leave an equal-power noise source denying
+  less. The same sweep runs every coding rate from 4/5 to 4/8: at 1%, CR
+  4/7 (one lost symbol corrected per block) leaves the link 45% of its
+  packets at SF7 and 24% at SF9 under the jammer's best pulse, where CR 4/5
+  left 0.3% and 11%, at the cost of jammer-free delivery from its longer
+  frames (4 points at SF7, 12 at SF9). CR 4/5 is the sim's default; the
+  WL55 and F411 relays are configured at 4/8, which by this model leaves 39%
+  at SF7 and 22% at SF9 under the best 1% pulse, against 45% and 24% at 4/7.
+  No code helps against 10%.
 
 Static nodes behind a channel with a hard `max_range_m` are pruned from each
 other's receiver sets once, which is what makes 150-node grids tractable.

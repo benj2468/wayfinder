@@ -85,6 +85,25 @@ impl BoardKind {
         matches!(self, BoardKind::Nrf52840Dk | BoardKind::Stm32wl55Nucleo)
     }
 
+    /// Whether the firmware this harness runs on a part of this kind serves
+    /// the management API, so a test can attach it and ask what it is.
+    ///
+    /// False for the WL55: its relay firmware does not link the management
+    /// port, which does not fit in its flash yet (design 25 §9, #75). Its
+    /// `usb` serial still finds the STLINK's VCP, but nothing answers there,
+    /// so attaching it is a rig fault manufactured by the harness. A test that
+    /// needs to ask a board over the management API **skips** a board of this
+    /// kind, saying so, rather than passing over it.
+    ///
+    /// Per kind rather than per inventory entry because it follows the board's
+    /// binary, not its wiring. When the WL55's port fits, this flips with it.
+    pub fn has_management_port(self) -> bool {
+        match self {
+            BoardKind::Nrf52840Dk | BoardKind::Nrf52840Dongle => true,
+            BoardKind::Stm32wl55Nucleo => false,
+        }
+    }
+
     /// The `probe-rs --chip` argument for this part.
     ///
     /// Matched exhaustively rather than with a fallback, so adding a part
@@ -1194,6 +1213,15 @@ usb   = "003900314142500E20353451"
         assert_eq!(board.kind, BoardKind::Stm32wl55Nucleo);
         assert!(board.kind.has_probe());
         assert_eq!(board.kind.chip(), "STM32WL55JCIx");
+    }
+
+    /// The WL55 relay links no management port (design 25 §9, #75), so the
+    /// harness must not try to attach one; every nRF kind serves it.
+    #[test]
+    fn only_the_wl55_relay_has_no_management_port() {
+        assert!(BoardKind::Nrf52840Dk.has_management_port());
+        assert!(BoardKind::Nrf52840Dongle.has_management_port());
+        assert!(!BoardKind::Stm32wl55Nucleo.has_management_port());
     }
 
     /// **This board's probe and management port are the same USB device**, so

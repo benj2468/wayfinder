@@ -20,11 +20,13 @@ The individual guarantees behind the verdicts stay in ``test_security.py`` and
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import sys
 from pathlib import Path
 
 import pytest
+from wayfinder_sim.medium import LoRaPhy
 
 _SCENARIO = Path(__file__).resolve().parents[1] / "scenarios" / "red_team.py"
 
@@ -109,6 +111,13 @@ BASELINE = {
     "attack_outsider_from_range_names_fresh_originators": red_team.GAP,  # #197
     # --- an outsider who only jams: no frame sent, no key held ---
     "attack_jammed_through_the_revocation_flood": red_team.GAP,  # #296
+    "attack_reactively_jammed_revocation_flood_on_lora": red_team.GAP,  # #296
+    "attack_pulse_jammed_revocation_flood_on_lora": red_team.GAP,  # #296
+    "attack_spread_jammed_revocation_flood_on_hopping_lora": red_team.GAP,  # #296
+    # --- a captured member: genuine keys, misbehaving firmware (§8.15) ---
+    "attack_insider_selective_forwarding": red_team.GAP,
+    "attack_insider_goes_silent": red_team.HELD,
+    "attack_insider_holds_every_frame": red_team.GAP,
 }
 """Expected verdict per attack — the baseline the ``09-mesh-auth-gaps.md`` design
 doc records. A newly-succeeding attack (or a fix that closes a gap) must flip the
@@ -201,3 +210,159 @@ def test_the_page_says_plainly_when_nothing_got_through(tmp_path):
         tmp_path / "red_team_report.html",
     )
     assert "None of them got through" in out.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("bw_hz", [125e3, 250e3, 500e3])
+def test_the_lora_revocation_scene_carries_the_order_with_no_jammer(monkeypatch, bw_hz):
+    """#340: the LoRa scene's control must hold at every SF7 bandwidth, not
+    only at the fastest. On the wired default schedule (200, 2000) ms, SF7 at
+    125 kHz keeps the hq-field link over 100% busy before any revocation, and
+    all six emissions of the flood die to half-duplex at `field`. That is a
+    saturated scene, not a flood fault, and a red-team case measured on it
+    credits the attacker with losses the scene made itself."""
+    monkeypatch.setattr(red_team, "JAMMED_REVOCATION_LORA_PHY", LoRaPhy(bw_hz=bw_hz))
+    control = red_team._jammed_revocation_run(jam=False, lora=True)
+    assert control["field_knows"], control
+    assert control["victim_knows"], control
+    assert not control["victim_admits"], control
+
+
+def test_a_reactive_jammer_denies_the_revocation_flood_for_a_small_share_of_the_window():
+    """The reactive case's claim is about price: on a LoRa link, whose frames
+    outlast a jammer's reaction, keying up only on frames denies the flood
+    the continuous jammer denies, while radiating for a fraction of the
+    window. Pinned here, with the reason (the victim's receptions were lost to
+    the jammer), so the verdict cannot pass on a flood that never ran.
+
+    Measured at the PHY's default bandwidth, the slowest SF7 LoRa, so the
+    price is not flattered by a fast link, and on a schedule that leaves that
+    link room (#340)."""
+    assert red_team.JAMMED_REVOCATION_LORA_PHY == LoRaPhy()
+    control = red_team._jammed_revocation_run(jam=False, lora=True)
+    assert control["victim_knows"], control
+
+    jammed = red_team._jammed_revocation_run(jam=True, lora=True, reactive=True)
+    assert jammed["field_knows"], jammed
+    assert not jammed["victim_knows"], jammed
+    assert jammed["victim_jammed"] > 0, jammed
+    assert control["delivery"] == 0.0, control
+    assert jammed["delivery"] > 0.0, jammed
+    window_s = red_team.JAMMED_REVOCATION_LORA_JAM_S
+    assert 0.0 < jammed["jam_s"] < 0.05 * window_s, jammed
+
+
+def test_a_one_percent_pulse_jammer_denies_the_revocation_flood_without_listening():
+    """The pulsed case's claim is that the reactive jammer's receiver buys it
+    nothing: a jammer that keeps to EU 868 MHz's 1% duty cycle and never
+    listens denies the same flood for less airtime than the reactive one.
+
+    The reason is pinned with the claim. Its period is shorter than the
+    shortest packet the PHY can send, so every packet on the victim's links
+    takes a pulse wherever it starts, and the victim's receptions are lost to
+    the jammer rather than to a flood that never ran."""
+    phy = red_team.JAMMED_REVOCATION_LORA_PHY
+    assert phy == LoRaPhy()
+    period_s, on_s = red_team.JAMMED_REVOCATION_LORA_PULSE
+    assert on_s / period_s <= 0.01
+    assert period_s < phy.airtime_s(0)
+
+    control = red_team._jammed_revocation_run(jam=False, lora=True)
+    assert control["victim_knows"], control
+    assert control["delivery"] == 0.0, control
+
+    pulsed = red_team._jammed_revocation_run(
+        jam=True, lora=True, pulse=red_team.JAMMED_REVOCATION_LORA_PULSE
+    )
+    assert pulsed["field_knows"], pulsed
+    assert not pulsed["victim_knows"], pulsed
+    assert pulsed["victim_admits"], pulsed
+    assert pulsed["victim_jammed"] > 0, pulsed
+    assert pulsed["delivery"] > 0.0, pulsed
+    window_s = red_team.JAMMED_REVOCATION_LORA_JAM_S
+    assert 0.0 < pulsed["jam_s"] <= 0.01 * window_s * (1 + 1e-9), pulsed
+
+    reactive = red_team._jammed_revocation_run(jam=True, lora=True, reactive=True)
+    assert pulsed["jam_s"] < reactive["jam_s"], (pulsed, reactive)
+
+
+def test_hopping_keeps_the_revocation_flood_from_a_jammer_parked_on_one_channel():
+    """What hopping buys: over 64 channels a jammer parked on one of them,
+    continuous or reactive, no longer denies the flood. The victim hears
+    the order from emissions on the other 63 channels, so the spread case's
+    gap is the jammer's choice of band and not a flood that hopping broke."""
+    hops = red_team.JAMMED_REVOCATION_LORA_HOPPING
+    assert len(hops.channels) == 64
+    control = red_team._jammed_revocation_run(jam=False, lora=True, hopping="parked")
+    assert control["victim_knows"], control
+    assert not control["victim_admits"], control
+
+    for reactive in (False, True):
+        parked = red_team._jammed_revocation_run(
+            jam=True, lora=True, hopping="parked", reactive=reactive
+        )
+        assert parked["field_knows"], parked
+        assert parked["victim_knows"], (reactive, parked)
+        assert not parked["victim_admits"], (reactive, parked)
+
+
+def test_a_reactive_jammer_spread_over_the_hop_span_still_denies_the_flood():
+    """The spread case's claim: a reactive jammer that listens across the
+    whole hop span hears every frame whatever channel it is on, and denies
+    the flood for the same small share of the window as on a fixed channel.
+    Its power is boosted by the span over a channel's width (23.2 dB), so it
+    lands on each channel as hard as the parked one does; the reason is
+    pinned too (receptions lost to the jammer)."""
+    assert abs(red_team.JAMMED_REVOCATION_LORA_SPREAD_BOOST_DB - 23.2) < 0.05
+    spread = red_team._jammed_revocation_run(
+        jam=True, lora=True, hopping="spread", reactive=True
+    )
+    assert spread["field_knows"], spread
+    assert not spread["victim_knows"], spread
+    assert spread["victim_admits"], spread
+    assert spread["victim_jammed"] > 0, spread
+    assert spread["delivery"] > 0.0, spread
+    window_s = red_team.JAMMED_REVOCATION_LORA_JAM_S
+    assert 0.0 < spread["jam_s"] < 0.05 * window_s, spread
+
+
+@pytest.mark.parametrize("hopping", ["parked", "spread"])
+def test_the_hopping_variant_needs_lora(hopping):
+    """The hop set is LoRa channels at 915 MHz; the 2.4 GHz scene has no
+    channel plan to hop over."""
+    with pytest.raises(ValueError):
+        red_team._jammed_revocation_run(jam=True, hopping=hopping)
+
+
+def test_the_hopping_variant_names_a_known_jammer_band():
+    with pytest.raises(ValueError):
+        red_team._jammed_revocation_run(jam=True, lora=True, hopping="everywhere")
+
+
+def test_a_pulsed_jammer_needs_lora():
+    """On a link with no airtime a pulse meets a frame only by landing on its
+    instant, so the run refuses the combination rather than report a price
+    that means nothing."""
+    with pytest.raises(ValueError):
+        red_team._jammed_revocation_run(jam=True, pulse=(0.02, 0.0002))
+
+
+@pytest.mark.parametrize("cr", [3, 4], ids=["cr-4/7", "cr-4/8"])
+def test_a_higher_coding_rate_does_not_save_the_flood_from_the_pulse(cr):
+    """A higher coding rate corrects a lost payload symbol, but a preamble
+    has no correction and a 20 ms period lands in most 12.5 ms preambles,
+    so at CR 4/7 and 4/8 the victim still misses the revocation. The control
+    at the same rate must still deliver it, or the miss would be the slower
+    link's rather than the jammer's."""
+    phy = dataclasses.replace(red_team.JAMMED_REVOCATION_LORA_PHY, cr=cr)
+
+    control = red_team._jammed_revocation_run(jam=False, lora=True, phy=phy)
+    assert control["victim_knows"], control
+    assert control["delivery"] == 0.0, control
+
+    pulsed = red_team._jammed_revocation_run(
+        jam=True, lora=True, pulse=red_team.JAMMED_REVOCATION_LORA_PULSE, phy=phy
+    )
+    assert pulsed["field_knows"], pulsed
+    assert not pulsed["victim_knows"], pulsed
+    assert pulsed["victim_admits"], pulsed
+    assert pulsed["victim_jammed"] > 0, pulsed

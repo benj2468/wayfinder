@@ -21,14 +21,23 @@ each says which.
 > did not predict; the fourth is the proof-starvation scare, which was a
 > mismeasurement rather than a gap.
 
-**Where the red team stands.** It runs 52 attacks and reports **45 held, 4 by
-design, 3 gaps**. The first gap is the wormhole (#121, §4's "Residual:
+**Where the red team stands.** It runs 58 attacks and reports **46 held, 4 by
+design, 8 gaps**. The first gap is the wormhole (#121, §4's "Residual:
 wormhole"): it is measured as a blackhole, and design 36 (#187, proposed)
 addresses it. The second is an outsider naming a fresh originator in every
 lazy-distribution OGM, which buys each member one certificate fetch per
 in-flight slot (#197, §8.13's "Residual"); its fix needs a decision. The third
 is an outsider jamming one member through a revocation's flood, which leaves it
-trusting the revoked node while it stays up (#296, §8.14). The same
+trusting the revoked node while it stays up (#296, §8.14); a second case
+measures the same jam made by a reactive jammer on LoRa, for under 3% of the
+airtime of the window it listens through, and a third makes it with a blind
+pulse jammer at a 1% duty cycle, for less airtime still; a fourth repeats the
+reactive jam on links that hop 64 channels, which hopping does not stop once
+the jammer spreads over the span. The fourth is a
+captured member that relays adverts and drops data (§8.15), which no
+control-plane check can see. The fifth is the same captured member holding
+every frame for a second instead (§8.15): nothing is lost, so a delivery count
+passes it too, and nothing in the mesh measures latency. The same
 outsider naming one originator whose fingerprint changes every frame (#194) is
 held since the fetch stopped restarting on a fingerprint change. The four "by
 design" verdicts are not gaps in waiting: they are properties this mesh
@@ -1828,6 +1837,87 @@ revocation-set digest carried in OGMs, which closes the hole at the first OGM
 the victim hears after the jam, with a periodic CA re-check (§10.5 answered
 "periodic") as the backstop. It is a revision of design 03 and waits for Ben.
 
+**The same jam, paid for by the frame.** A jammer does not have to radiate
+for the whole window. On a LoRa link a frame's preamble outlasts a reactive
+jammer's 1 ms reaction, and a preamble has no coding to recover a lost
+symbol, so a jammer that keys up only on hearing a frame denies each frame it
+hears. The scene moves to SF7/125 kHz LoRa at 915 MHz on an OGM schedule
+that link has room for, (1000, 10000) ms rather than the wired (200, 2000)
+(#340: on the wired schedule the link is saturated and the flood never reaches
+even `field`, jammer or not). The same 1 mW jammer listens from the moment the
+order is issued for 30 s, three `i_max`, since the slower schedule stretches
+the flood's burst; at 20 s the victim still catches one of `field`'s
+emissions, and from 25 s on it does not. Keying 10 ms bursts on each frame on
+the victim's two links, it radiates for 0.77 s (2.6% of the window), costs the
+victim 44 receptions, and the victim again misses the revocation and still
+takes 44% of the revoked member's data. The control run on the same links has
+the victim holding the order and taking none of it; the rest of the stream is
+lost on the LoRa links, not to the jammer, which is off a minute before the
+stream starts. Any fix whose price argument is "the attacker must jam through a
+window" should be priced per frame in that window instead: design 48 (#319)
+prices defeating its re-offers as up to `3 x i_max` of jamming each time, and
+a `3 x i_max` window is what this case listens through.
+
+**The same jam, with no receiver, at 1% duty.** The reactive jammer's
+receiver buys it nothing. A jammer that never listens and radiates 0.2 ms in
+every 20 ms stays within EU 868 MHz's 1% duty-cycle limit. It is a
+purpose-built pulse transmitter, not a LoRa radio: a LoRa radio cannot
+radiate a 0.2 ms burst, since its shortest packet at SF7/125 kHz is 25.9 ms,
+and at 1% it could send at most one every 2.6 s. That is a different jammer,
+and this case does not run it. The pulse's period is shorter than that
+shortest packet, so every packet the victim hears takes a pulse wherever it
+starts. Each pulse covers a fifth of a 1.024 ms symbol, and the simulator
+weighs a burst by its share of the symbol's energy. The jammer is about
+32 dB closer to the victim than `field` is, against the members' 14 dB more
+power, so that share still comes within the 6 dB capture margin of the
+signal. One lost symbol in a preamble, or in a payload block at CR 4/5, loses
+the packet. Over the same 30 s window and the same scene, it radiates for
+0.30 s (1.0%), less than the reactive jammer's 0.77 s, costs the victim 45
+receptions, and the victim misses the revocation and takes 52% of the revoked
+member's data. A higher coding rate does not save the flood: at CR 4/7 and
+4/8 the victim still misses it while the control at the same rate delivers
+it, because a preamble has no correction and a 20 ms period lands in most
+12.5 ms preambles.
+
+The result rests on the simulator's capture model, which
+`sim/scenarios/pulse_jam_sweep.py` states: a symbol is lost when the pulse's
+share of its energy comes within the 6 dB co-channel capture margin. That
+fits a LoRa-like interferer. Against a noise-like burst a real demodulator
+has processing gain (it demodulates down to about -7.5 dB SNR at SF7), so the
+pulse would need to be far longer, and how a real demodulator treats a burst
+a fifth of a chirp long has not been checked against this model. Under that
+assumption, the attacker's price per `3 x i_max` re-offer window in design
+48 is no more than 1% of the window in airtime, blind, with no receiver and
+no timing. The price is the model's, not a measured radio's.
+
+**The same jam, against a hopping link.** Frequency hopping is the radio's
+own answer to a jammer (#264), so it is worth asking whether it closes #296
+without a protocol change. It does not. The case moves every link of the
+LoRa scene onto 64 channels of 125 kHz across 902-928 MHz, 0.4 s on each,
+every member hopping in perfect step (rendezvous is not modelled, so this is
+the most hopping could do). A 1 mW jammer parked on one channel, continuous
+or reactive, no longer denies the flood: the victim hears the order from the
+emissions on the other 63 channels. The reactive one was measured on every
+hop order and parked channel tried (hop seeds 0-4, every fourth channel: 80
+runs) and the victim held the order in all of them. The attacker's
+better play is the partial-band jammer (#263, #266) spread over the whole
+26 MHz span. Listening across the span, a reactive jammer hears every frame
+whatever channel it starts on, so hopping hides nothing from its receiver.
+Its noise is spread over the span as well, and it buys back the 23.2 dB that
+costs (span over channel width) with about 200 mW instead of 1 mW, well
+inside a 1 W ISM limit. Since it radiates only on the frames it hears, the
+boost costs power, not airtime: it radiates for 0.77 s of the 30 s window
+(2.6%), costs the victim 44 receptions, and the victim misses the revocation
+and takes 44% of the revoked member's data, the fixed-channel reactive
+jammer's figures exactly. In this scene the boost is not even needed: the
+jammer is about 32 dB closer to the victim than `field` is, so 1 mW spread
+over the span still denies the flood, with 1 to 2 dB to spare (at 1 dB below
+1 mW it still does, at 2 dB below it does not). Hopping
+moves the price of a continuous jammer (`sim/scenarios/hopping_sweep.py`);
+against one that listens before it transmits it buys only the 1/n bound on a
+jammer parked on one channel. It is not a fix for #296, and design 48's
+pricing does not change on a hopping link.
+
 ### Reproduced by
 
 `red_team.py::attack_jammed_through_the_revocation_flood` (`GAP`, #296), with
@@ -1835,6 +1925,115 @@ its `BASELINE` entry. The case raises rather than returning a verdict when its
 control run does not deliver the revocation to `victim`, or when the jammed
 run's flood never gets past `hq`. Either failure would otherwise credit the
 jammer with a flood that never reached the victim.
+
+`red_team.py::attack_reactively_jammed_revocation_flood_on_lora` (`GAP`,
+#296) is the reactive variant, with the same two checks on its LoRa control
+run plus one more: the victim must have lost receptions to the jammer. Its bar
+for "takes the revoked member's data" is the control's 0% rather than the
+continuous case's 50%, since on 125 kHz LoRa even an accepted stream arrives
+at about half.
+`test_a_reactive_jammer_denies_the_revocation_flood_for_a_small_share_of_the_window`
+pins its price, under 5% of the window, at the PHY's default bandwidth.
+`red_team.py::attack_pulse_jammed_revocation_flood_on_lora` (`GAP`, #296) is
+the pulsed variant, with the reactive case's three checks.
+`test_a_one_percent_pulse_jammer_denies_the_revocation_flood_without_listening`
+pins its claim and its reason: the pulse is within 1% duty, its period is
+shorter than an empty packet's airtime, the victim's receptions are lost to
+the jammer, and it radiates for less than the reactive jammer does.
+`red_team.py::attack_spread_jammed_revocation_flood_on_hopping_lora` (`GAP`,
+#296) is the hopping variant, with the reactive case's three checks run on
+the hopping control.
+`test_hopping_keeps_the_revocation_flood_from_a_jammer_parked_on_one_channel`
+pins what hopping does buy, against a continuous and a reactive jammer on one
+channel, and
+`test_a_reactive_jammer_spread_over_the_hop_span_still_denies_the_flood` pins
+the gap with its reason and its price, under 5% of the window.
+`test_the_lora_revocation_scene_carries_the_order_with_no_jammer` pins the
+control at 125, 250 and 500 kHz, so the scene cannot drift back into
+saturation (#340).
+
+## 8.15 A captured member: selective forwarding and holding gaps, silence held
+
+Every other attacker in the battery holds no key, or holds a key the mesh
+should refuse. This one holds a genuine one. `Simulation.misbehave` applies an
+`Insider` (`sim/src/wayfinder_sim/insider.py`) to a member's egress: its
+router, certificate and keys are untouched, and its firmware decides which of
+the frames the router produced go on the air. Nothing is forged, so nothing
+fails a signature or a tag.
+
+The setup is an authenticated diamond on a perfect wire. `field` reaches `hq`
+in two hops through `relay`, or in three through `d1` and `d2`. `field`
+streams to `hq` at 10 Hz, and at 40 s `relay` is captured.
+
+**Selective forwarding: a gap.** The firmware relays every advert, challenge
+and response, and drops every data frame. The route stays
+`field->relay->hq` at TQ 235, the same as before the attack, and delivery
+falls from 100% to 0% for the remaining minute (590 frames withheld). The
+honest three-hop path is up the whole time and never chosen. Each check the
+mesh has passes honestly: the relay's OGMs are its own and signed, and the
+next-hop proof is answered by the node that holds the key. Membership says who
+may route, not that they deliver.
+
+This is not a flaw in any one check, and nothing in the credential plane can
+close it. Design 36 sets it aside as a non-goal (§2): a member that accepts
+directed frames and drops them onward passes a per-hop delivery count, so its
+tail is an end-to-end problem for the data-plane signal of roadmap 2.1 (ml
+lane). In the diamond, `relay` receives every frame `field` sends it, so a
+per-hop count kept at `field` passes it too, and this verdict should stay
+`GAP` when design 36 ships.
+
+**Silence: held.** The firmware transmits nothing, control included. To its
+neighbours that is a member that died. Its OGMs stop, its path ages out, and
+`field` moves to `field->d2->d1->hq`: delivery is sustained again 4.0 s after
+the attack, and 93% over the minute counting the outage. The attacker's gain
+is that outage, which a power failure would cost as well. The verdict turns to
+`GAP` if the route stays on the silent relay or delivery never recovers.
+
+**Holding every frame: a gap.** The firmware drops nothing and holds every
+frame it would send for 1 s, control included (`Insider.delaying(1000, None)`,
+#126). Order is kept, so every advert, proof and data frame arrives, late and
+genuinely signed. The route stays `field->relay->hq` at TQ 235, delivery stays
+100%, and every packet arrives 1.00 s later than before the attack (median,
+1,471 frames held). Nothing in the mesh measures latency, so nothing sees it.
+
+Two limits on what the attacker can do, both measured in the same diamond
+(not in the battery):
+
+- *Holding past about 2 s costs it the route.* With a hold of 1.25, 1.5 and
+  1.75 s the route stays on `relay` at TQ 235 and no frame is lost. (The
+  measured delivery, 99.5%, 99.2% and 98.6%, falls short only because the
+  run ends 1 s after the last counted send: frames sent in the window's last
+  *h* − 1 s are still in the relay's queue when it stops.)
+  At 2 s the relay's OGMs arrive too late to keep its path, and `field` moves
+  to the three-hop path, whose latency is a hop's, not the hold's. In this
+  topology 1.75 s per packet is roughly what a captured relay can add without
+  being routed around.
+- *The replay window is not a limit on it.* Holding data alone, while the
+  relay's own control traffic overtakes it, loses held frames to design 32's
+  time bound past T = 1 s (32.5% lost at 2 s). That is an artefact of where
+  the simulator holds a frame: after the router has tagged it. A captured
+  firmware can hold the plaintext and have the router tag it on release, which
+  no replay window can tell from a fresh frame. So the case holds everything,
+  which keeps the order and stays inside the window, the same as a pre-tag
+  hold would.
+
+The fix is in the same place as selective forwarding's: an end-to-end signal.
+A delivery count alone would not catch this one. Design 46 (#293, proposed)
+counts frames delivered, and every frame here is delivered, so the signal
+would need a latency component as well as a count. The verdict turns to `HELD`
+if the route moves off `relay`, its TQ changes, delivery falls below 90% or
+the added latency falls below 0.9 s.
+
+### Reproduced by
+
+`red_team.py::attack_insider_selective_forwarding` (`GAP`),
+`attack_insider_goes_silent` (`HELD`) and `attack_insider_holds_every_frame`
+(`GAP`), with their `BASELINE` entries. All three read one run each from
+`_insider_run`, which refuses to report a verdict if the stream was not going
+through `relay` before the attack.
+`test_insider.py::test_selective_forwarding_drops_data_while_the_route_looks_perfect`
+and `test_a_delaying_relay_delivers_late_while_the_route_looks_perfect` pin the
+primitive's own behaviour on a three-node chain.
 
 ---
 

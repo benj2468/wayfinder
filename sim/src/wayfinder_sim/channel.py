@@ -114,6 +114,9 @@ class PerfectWire:
         )
 
 
+# Ported to the browser sandbox's engine (`libs/wayfinder-sandbox/src/radio.rs`, `path_loss_db` and `Medium`,
+# design 42 §5): a change to this model is a change to the pair, and the
+# sandbox's scenario files are read here by `wayfinder_sim.sandbox`.
 @dataclasses.dataclass(frozen=True)
 class FreeSpacePathLoss:
     """A free-space-path-loss radio model mapping distance to RSSI, then RSSI

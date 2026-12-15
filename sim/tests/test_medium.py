@@ -14,7 +14,7 @@ from wayfinder_sim.medium import EnergyModel, FixedRate, LoRaPhy, Medium
 from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
 from wayfinder_sim.scenario import Simulation
-from wayfinder_sim.topology import shared_lan
+from wayfinder_sim.topology import pair, shared_lan
 
 FAST = (50, 500)
 
@@ -204,6 +204,75 @@ def test_nodes_on_slow_schedules_do_not_transmit_in_lockstep():
     assert sim.radio_stats("a").rx_frames > 0
     assert sim.radio_stats("b").rx_frames > 0
     assert sim.has_route("a", "b")
+
+
+# --- per-link stats -----------------------------------------------------------
+
+
+def _hub(medium: Medium) -> Simulation:
+    """b between a and c on two separate contended links, a-b and b-c: one
+    node with two radios, which is what `pair` gives every hub in a scene."""
+    nodes = [
+        Node("a", mobility=Static(Vec3(-100.0, 0.0, 0.0)), trickle=(60_000, 60_000)),
+        Node("b", mobility=Static(Vec3(0.0, 0.0, 0.0)), trickle=(60_000, 60_000)),
+        Node("c", mobility=Static(Vec3(100.0, 0.0, 0.0)), trickle=(60_000, 60_000)),
+    ]
+    radio = FreeSpacePathLoss(
+        tx_power_dbm=14.0, noise_sigma_db=0.0, delivery_steepness=5.0
+    )
+    links = [pair("a", "b", radio, medium=medium), pair("b", "c", radio, medium=medium)]
+    return Simulation(nodes, links, seed=0)
+
+
+def test_radio_stats_splits_a_hubs_airtime_by_link():
+    # #340: a hub's summed airtime can exceed the time simulated (one radio
+    # per link), which hides that any single link is saturated. Per link it
+    # is the share of that link the hub kept busy.
+    medium = Medium(phy=FixedRate(bitrate_bps=10_000))
+    sim = _hub(medium)
+    one = medium.phy.airtime_s(len(_garbage()))
+    sim.inject("b", _garbage(), at_s=5.0, link="a-b")
+    sim.inject("b", _garbage(), at_s=5.5, link="a-b")
+    sim.inject("b", _garbage(), at_s=5.0, link="b-c")
+    sim.run(until_s=6.0)
+    ab = sim.radio_stats("b", link="a-b")
+    bc = sim.radio_stats("b", link="b-c")
+    assert (ab.tx_frames, bc.tx_frames) == (2, 1)
+    assert ab.tx_airtime_s == pytest.approx(2 * one)
+    assert bc.tx_airtime_s == pytest.approx(one)
+    assert sim.radio_stats("a", link="a-b").rx_frames == 2
+    assert sim.radio_stats("c", link="b-c").rx_frames == 1
+
+
+def test_a_nodes_per_link_stats_sum_to_its_total():
+    medium = Medium(phy=FixedRate(bitrate_bps=10_000))
+    sim = _hub(medium)
+    sim.inject("a", _garbage(), at_s=5.0)
+    # b talks over a on a-b (half-duplex there) but still hears c on b-c.
+    sim.inject("b", _garbage(), at_s=5.001, link="a-b")
+    sim.inject("c", _garbage(), at_s=5.0)
+    sim.run(until_s=6.0)
+    total = sim.radio_stats("b")
+    summed = sim.radio_stats("b", link="a-b") + sim.radio_stats("b", link="b-c")
+    assert summed == total
+    assert total.half_duplex_losses == 1
+
+
+def test_per_link_stats_for_a_link_the_node_is_not_on_are_refused():
+    sim = _hub(Medium(phy=FixedRate(bitrate_bps=10_000)))
+    with pytest.raises(KeyError):
+        sim.radio_stats("a", link="nope")
+    with pytest.raises(ValueError):
+        sim.radio_stats("a", link="b-c")
+
+
+def test_per_link_stats_are_a_snapshot():
+    sim = _hub(Medium(phy=FixedRate(bitrate_bps=10_000)))
+    before = sim.radio_stats("b", link="a-b")
+    sim.inject("b", _garbage(), at_s=5.0, link="a-b")
+    sim.run(until_s=6.0)
+    assert before.tx_frames == 0
+    assert (sim.radio_stats("b", link="a-b") - before).tx_frames == 1
 
 
 # --- review fixes -------------------------------------------------------------

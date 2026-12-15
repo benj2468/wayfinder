@@ -265,12 +265,23 @@ fn image_of(len: usize) -> Vec<u8> {
 /// Run `firmware sign` through the real argv, as an operator would, and
 /// return the manifest path.
 async fn sign(dir: &Path, image: &[u8]) -> (PathBuf, PathBuf) {
+    let (out, image_path) = sign_with(dir, image, true).await;
+    (out, image_path)
+}
+
+/// `firmware sign` writing the default bundle; returns the bundle path.
+async fn sign_bundle(dir: &Path, image: &[u8]) -> PathBuf {
+    sign_with(dir, image, false).await.0
+}
+
+/// `firmware sign`, optionally with `--manifest-only`.
+async fn sign_with(dir: &Path, image: &[u8], manifest_only: bool) -> (PathBuf, PathBuf) {
     let key = dir.join("firmware.seed");
     let image_path = dir.join("firmware.bin");
     let manifest = dir.join("firmware.manifest");
     std::fs::write(&key, SIGNING_SEED).unwrap();
     std::fs::write(&image_path, image).unwrap();
-    wayfinderctl::run(Cli::parse_from([
+    let mut argv = vec![
         "wayfinderctl",
         "firmware",
         "sign",
@@ -288,17 +299,29 @@ async fn sign(dir: &Path, image: &[u8]) -> (PathBuf, PathBuf) {
         "0123456789abcdef0123456789abcdef01234567",
         "--out",
         manifest.to_str().unwrap(),
-    ]))
-    .await
-    .unwrap();
+    ];
+    if manifest_only {
+        argv.push("--manifest-only");
+    }
+    wayfinderctl::run(Cli::parse_from(argv)).await.unwrap();
     (manifest, image_path)
 }
 
 /// `firmware push` for these files.
 fn push(manifest: &Path, image: &Path) -> Command {
     Command::Firmware(FirmwareCommand::Push {
-        manifest: manifest.to_path_buf(),
-        image: image.to_path_buf(),
+        bundle: None,
+        manifest: Some(manifest.to_path_buf()),
+        image: Some(image.to_path_buf()),
+    })
+}
+
+/// `firmware push <bundle>`.
+fn push_bundle(bundle: &Path) -> Command {
+    Command::Firmware(FirmwareCommand::Push {
+        bundle: Some(bundle.to_path_buf()),
+        manifest: None,
+        image: None,
     })
 }
 
@@ -537,4 +560,54 @@ async fn status_reports_the_running_build_and_the_staged_session() {
     let json: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(json["staged_len"], CHUNK_LEN);
     assert_eq!(json["armed"], false);
+}
+
+/// **`sign` writes one bundle by default, and pushing it stages and arms the
+/// image** exactly as the two-file form does.
+#[tokio::test]
+async fn a_signed_bundle_pushes_and_arms() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = image_of(3 * CHUNK_LEN + 5);
+    let bundle = sign_bundle(dir.path(), &image).await;
+    assert!(std::fs::read(&bundle).unwrap().starts_with(b"WFFW"));
+    let board = Arc::new(Mutex::new(Board::default()));
+    let endpoint = spawn_board(Arc::clone(&board)).await;
+
+    let rendered = run_query(push_bundle(&bundle), &endpoint, OutputFormat::Human)
+        .await
+        .unwrap();
+    assert!(rendered.contains("armed v1.1.0"), "{rendered}");
+    let board = board.lock().unwrap();
+    assert_eq!(board.staged, image);
+    assert!(board.armed);
+}
+
+/// **A bundle whose image was altered is refused with nothing sent.**
+#[tokio::test]
+async fn a_tampered_bundle_is_refused_before_anything_is_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = image_of(2 * CHUNK_LEN);
+    let bundle = sign_bundle(dir.path(), &image).await;
+    let mut bytes = std::fs::read(&bundle).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0x80;
+    std::fs::write(&bundle, bytes).unwrap();
+    let board = Arc::new(Mutex::new(Board::default()));
+    let endpoint = spawn_board(Arc::clone(&board)).await;
+
+    let err = run_query(push_bundle(&bundle), &endpoint, OutputFormat::Human)
+        .await
+        .expect_err("a tampered bundle must be refused");
+    assert!(format!("{err:#}").contains("SHA-512"), "{err:#}");
+    assert_eq!(board.lock().unwrap().requests, 0);
+}
+
+/// `--manifest-only` keeps writing the bare manifest, which still decodes.
+#[tokio::test]
+async fn manifest_only_writes_the_bare_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let (manifest, _) = sign(dir.path(), &image_of(100)).await;
+    let bytes = std::fs::read(manifest).unwrap();
+    assert!(!bytes.starts_with(b"WFFW"));
+    wayfinder_client::firmware::decode_manifest(&bytes).unwrap();
 }

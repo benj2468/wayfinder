@@ -41,7 +41,9 @@ import dataclasses
 import functools
 import inspect
 import itertools
+import math
 import random
+import statistics
 import struct
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -50,6 +52,9 @@ import wayfinder_py as wf
 from wayfinder_sim import forge
 from wayfinder_sim.adversary import Adversary
 from wayfinder_sim.channel import FreeSpacePathLoss, PerfectWire
+from wayfinder_sim.hopping import Hopping
+from wayfinder_sim.insider import Insider
+from wayfinder_sim.interference import Band, Reaction
 from wayfinder_sim.medium import LoRaPhy, Medium
 from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
@@ -64,6 +69,7 @@ from wayfinder_sim.scenario import Simulation
 from wayfinder_sim.security import Credential, Mesh
 from wayfinder_sim.topology import pair, shared_lan
 from wayfinder_sim.topology import path as topology_path
+from wayfinder_sim.traffic import Flow
 from wayfinder_sim.wormhole import control_only
 
 MESH_ROOT_SEED = bytes([0xA5]) * 32
@@ -3708,17 +3714,113 @@ JAMMED_REVOCATION_RADIO = FreeSpacePathLoss(
 """The members' 2.4 GHz radio for the jamming case: 14 dBm, no fading, so
 whether a frame got through is decided by distance and the jammer alone."""
 
+JAMMED_REVOCATION_LORA_RADIO = FreeSpacePathLoss(
+    freq_hz=915e6, tx_power_dbm=14.0, noise_sigma_db=0.0, delivery_steepness=5.0
+)
+"""The same radio moved to 915 MHz for the LoRa variant, so the members, the
+jammer's noise and its listening all sit on the band the PHY below uses."""
+
+JAMMED_REVOCATION_LORA_PHY = LoRaPhy()
+"""SF7 at 125 kHz, the PHY's default and the slowest SF7 LoRa, so the price
+the reactive case reports is not flattered by a fast link. Its frames take
+airtime, which is what lets a jammer that keys up on hearing one still catch
+it."""
+
+JAMMED_REVOCATION_LORA_TRICKLE = (1_000, 10_000)
+"""The LoRa links' OGM schedule, (i_min, i_max) in ms. The default is a wired
+one, (200, 2000): on SF7 at 125 kHz its signed OGMs and the next-hop
+challenges they draw keep `hq-field` over 100% busy before any revocation,
+and every emission of the flood dies to half-duplex at `field` with no
+jammer at all (#340). At 250 kHz the link is still 77% busy and the flood
+still does not arrive. This schedule leaves 125 kHz about 40% busy and the
+flood arrives at every SF7 bandwidth."""
+
+JAMMED_REVOCATION_LORA_JAM_S = 3 * JAMMED_REVOCATION_LORA_TRICKLE[1] / 1000
+"""The reactive jammer's listening window on LoRa: three `i_max`, 30 s,
+the window design 48 prices a re-offer at. The flood's burst stretches with
+the schedule, so the 10 s that covers it on a fast link does not here: at
+20 s the victim still catches one of `field`'s emissions, and from 25 s on
+it does not."""
+
+JAMMED_REVOCATION_LORA_PULSE = (0.02, 0.0002)
+"""The pulsed jammer's `(period_s, on_s)` on LoRa: 0.2 ms on in every 20 ms,
+1%, EU 868 MHz's duty-cycle limit. Its period is shorter than the shortest
+packet `JAMMED_REVOCATION_LORA_PHY` can send (25.9 ms with an empty payload),
+so every packet takes at least one pulse wherever it starts; each pulse
+covers a fifth of a 1.024 ms symbol."""
+
+JAMMED_REVOCATION_LORA_HOP_SPAN: Band = (902.0e6, 928.0e6)
+"""The band the hopping variant hops over: the US 915 MHz ISM band, which
+FCC 15.247 lets a hopper use."""
+
+JAMMED_REVOCATION_LORA_HOPPING = Hopping.evenly_spaced(
+    JAMMED_REVOCATION_LORA_HOP_SPAN,
+    count=64,
+    width_hz=125e3,
+    dwell_s=0.4,
+)
+"""The hopping variant's schedule: 64 channels of 125 kHz across the span,
+the US LoRaWAN uplink plan's shape, 0.4 s on each (FCC 15.247's most per
+channel at 50 or more channels). A dwell holds several SF7/125 kHz frames,
+and every member hops in perfect step (`wayfinder_sim.hopping`)."""
+
+JAMMED_REVOCATION_LORA_SPREAD_BOOST_DB = 10.0 * math.log10(
+    (JAMMED_REVOCATION_LORA_HOP_SPAN[1] - JAMMED_REVOCATION_LORA_HOP_SPAN[0]) / 125e3
+)
+"""What a jammer spread over the whole hop span adds to its power to keep the
+parked one's power per channel: 23.2 dB."""
+
 JAMMED_REVOCATION_JAM_S = 10.0
 """How long the outsider jams, from the moment the revocation is issued. The
 flood is a burst of a few emissions per node, so this outlasts it; it is far
 shorter than any window a member would notice as an outage."""
 
 
-def _jammed_revocation_run(*, jam: bool) -> dict[str, object]:
+def _jammed_revocation_run(
+    *,
+    jam: bool,
+    lora: bool = False,
+    reactive: bool = False,
+    pulse: tuple[float, float] | None = None,
+    phy: LoRaPhy = JAMMED_REVOCATION_LORA_PHY,
+    hopping: str | None = None,
+) -> dict[str, object]:
     """One run of `attack_jammed_through_the_revocation_flood`, with or
-    without the jammer: the measurements its verdict is drawn from."""
+    without the jammer: the measurements its verdict is drawn from.
+
+    With `lora` every link is a contended `JAMMED_REVOCATION_LORA_PHY` link at
+    915 MHz on `JAMMED_REVOCATION_LORA_TRICKLE`, the jammer listens for
+    `JAMMED_REVOCATION_LORA_JAM_S` rather than `JAMMED_REVOCATION_JAM_S`,
+    and with `reactive` the jammer keys up only on the frames it
+    hears in its window (`Reaction`'s defaults: 1 ms after a frame starts,
+    for 10 ms), as `attack_reactively_jammed_revocation_flood_on_lora` runs
+    it. With a `pulse` of `(period_s, on_s)` the jammer radiates blind for
+    `on_s` of every `period_s` in that window, with a duty cycle of
+    `on_s / period_s` it may not exceed, as
+    `attack_pulse_jammed_revocation_flood_on_lora` runs it. A reactive or
+    pulsed jammer needs `lora`: on a link with no airtime it can only hit
+    frames that arrive inside a burst. `phy` replaces
+    `JAMMED_REVOCATION_LORA_PHY` on every link, so a case can vary the coding
+    rate.
+
+    With `hopping` every link hops `JAMMED_REVOCATION_LORA_HOPPING` instead of
+    sitting on one frequency, and the jammer is either `"parked"` on the hop
+    set's first channel at the same 1 mW or `"spread"` evenly over
+    `JAMMED_REVOCATION_LORA_HOP_SPAN` at 1 mW plus
+    `JAMMED_REVOCATION_LORA_SPREAD_BOOST_DB`, so each channel takes the
+    parked jammer's power. A reactive jammer hears only frames in its band:
+    parked, the ones on its channel; spread, all of them. Hopping needs
+    `lora`, since its channels are the 915 MHz band's."""
+    if (reactive or pulse is not None) and not lora:
+        raise ValueError("a reactive or pulsed jammer needs frames with airtime (lora)")
+    if hopping not in (None, "parked", "spread"):
+        raise ValueError(f"hopping must be None, 'parked' or 'spread', not {hopping!r}")
+    if hopping is not None and not lora:
+        raise ValueError("the hopping variant hops LoRa channels (lora)")
+    hops = JAMMED_REVOCATION_LORA_HOPPING if hopping is not None else None
     revoke_at_s = 30.0
-    jam_end_s = revoke_at_s + JAMMED_REVOCATION_JAM_S
+    jam_s = JAMMED_REVOCATION_LORA_JAM_S if lora else JAMMED_REVOCATION_JAM_S
+    jam_end_s = revoke_at_s + jam_s
     places = {
         "hq": Vec3(0.0, 0.0, 0.0),
         "field": Vec3(200.0, 0.0, 0.0),
@@ -3729,12 +3831,22 @@ def _jammed_revocation_run(*, jam: bool) -> dict[str, object]:
         Node(name, credential=Credential(), mobility=Static(at))
         for name, at in places.items()
     ]
-    radio = JAMMED_REVOCATION_RADIO
+    radio = JAMMED_REVOCATION_LORA_RADIO if lora else JAMMED_REVOCATION_RADIO
     links = [
-        pair("hq", "field", radio),
-        pair("field", "victim", radio),
-        pair("field", "rogue", radio),
-        pair("rogue", "victim", radio),
+        pair(
+            a,
+            b,
+            radio,
+            medium=Medium(phy) if lora else None,
+            trickle=JAMMED_REVOCATION_LORA_TRICKLE if lora else None,
+            hopping=hops,
+        )
+        for a, b in [
+            ("hq", "field"),
+            ("field", "victim"),
+            ("field", "rogue"),
+            ("rogue", "victim"),
+        ]
     ]
     sim = Simulation(nodes, links, mesh=mesh(), seed=0)
     sim.compromise("rogue")
@@ -3742,16 +3854,31 @@ def _jammed_revocation_run(*, jam: bool) -> dict[str, object]:
     if "rogue" not in sim.admitted("victim"):
         raise RuntimeError("victim never admitted rogue: the mesh did not converge")
 
-    eve = Adversary("eve", Static(Vec3(405.0, 0.0, 0.0)))
+    eve = Adversary(
+        "eve",
+        Static(Vec3(405.0, 0.0, 0.0)),
+        duty_cycle=1.0 if pulse is None else pulse[1] / pulse[0],
+    )
+    power_dbm, band, freq_hz = 0.0, None, radio.freq_hz
+    if hopping == "parked":
+        band = JAMMED_REVOCATION_LORA_HOPPING.channels[0]
+        freq_hz = (band[0] + band[1]) / 2.0
+    elif hopping == "spread":
+        band = JAMMED_REVOCATION_LORA_HOP_SPAN
+        power_dbm += JAMMED_REVOCATION_LORA_SPREAD_BOOST_DB
     if jam:
         # 0 dBm, i.e. 1 mW, from 5 m, on the two links the victim hears the
         # flood on. Nothing else needs denying: hq and field still learn it.
         sim.jam(
             eve,
-            power_dbm=0.0,
+            power_dbm=power_dbm,
+            band=band,
             start_s=revoke_at_s,
-            duration_s=JAMMED_REVOCATION_JAM_S,
+            duration_s=jam_s,
             links=["field-victim", "rogue-victim"],
+            freq_hz=freq_hz,
+            reactive=Reaction() if reactive else None,
+            pulse=pulse,
         )
     # The operator reaches one node, as `Simulation.revoke` documents; the
     # mesh's own flood carries the order on from there.
@@ -3767,6 +3894,7 @@ def _jammed_revocation_run(*, jam: bool) -> dict[str, object]:
         "victim_routes": sim.has_route("victim", "rogue"),
         "delivery": flow.delivery_ratio(),
         "jam_s": sim.adversary_stats(eve).jam_s if jam else 0.0,
+        "victim_jammed": sim.radio_stats("victim").jammed,
         "discards": sim.compromise_discards("rogue"),
     }
 
@@ -3827,6 +3955,212 @@ def attack_jammed_through_the_revocation_flood() -> Finding:
     )
 
 
+def attack_reactively_jammed_revocation_flood_on_lora() -> Finding:
+    """The jam of `attack_jammed_through_the_revocation_flood`, made cheap: on
+    a LoRa link the outsider radiates only when it hears a frame.
+
+    The same four members, moved onto SF7/125 kHz LoRa at 915 MHz on a
+    schedule that link has room for (`JAMMED_REVOCATION_LORA_TRICKLE`), and
+    the same jammer 5 m from the victim, listening from the moment the order
+    is issued for `JAMMED_REVOCATION_LORA_JAM_S` (30 s, three `i_max`: the
+    slower schedule stretches the flood's burst). It keys up 1 ms after a frame starts on
+    either link the victim hears the flood on and holds for 10 ms
+    (`Reaction`'s defaults). A LoRa frame's preamble alone outlasts that
+    reaction, and a preamble has no coding to recover a lost symbol, so each
+    burst costs the victim the frame that set it off. The jammer pays for
+    its bursts and nothing else: `jam_s` is the time it actually radiated.
+
+    This is the same gap (#296), not a new one, and the fix is the same.
+    What it measures is the price. Design 48, the proposed fix, prices
+    defeating its re-offers as jamming the victim's receiver for a window of
+    up to `3 x i_max` each time; a jammer that keys up on frames pays only for
+    the frames in that window, which is the figure this case reports.
+
+    The control run on the same LoRa links, with no jammer, must show the
+    victim learning the order, and the victim must have lost receptions to
+    the jammer, or the verdict would credit the jammer with a flood that never
+    reached it.
+    """
+    control = _jammed_revocation_run(jam=False, lora=True)
+    if not control["victim_knows"] or control["victim_admits"]:
+        raise RuntimeError(
+            f"the victim missed the revocation with no jammer on lora: {control}"
+        )
+    jammed = _jammed_revocation_run(jam=True, lora=True, reactive=True)
+    if not jammed["field_knows"] or not jammed["discards"]:
+        raise RuntimeError(f"the revocation did not flood past hq: {jammed}")
+
+    if not jammed["victim_jammed"]:
+        raise RuntimeError(f"the jammer cost the victim no receptions: {jammed}")
+
+    # The bar for "takes its data" is the control's, not the continuous
+    # case's 50%: on SF7/125 kHz the revoked member's 2 Hz stream shares a
+    # half-duplex radio with the OGMs, so even an accepted stream arrives at
+    # about half (44% here). What the order changes is all of it to none,
+    # which the control shows.
+    missed = (
+        not jammed["victim_knows"]
+        and jammed["victim_admits"]
+        and control["delivery"] == 0.0
+        and jammed["delivery"] > 0.0
+    )
+    jam_s = float(jammed["jam_s"])
+    return Finding(
+        "Reactively jamming one member through the revocation flood on LoRa",
+        GAP if missed else HELD,
+        f"a 1 mW jammer keyed up by frames radiated for {jam_s:.2f} s of its "
+        f"{JAMMED_REVOCATION_LORA_JAM_S:.0f} s window "
+        f"({jam_s / JAMMED_REVOCATION_LORA_JAM_S:.1%}) and cost the victim "
+        f"{jammed['victim_jammed']} receptions; two minutes after the window: "
+        f"victim holds the revocation: {jammed['victim_knows']}, still admits "
+        f"the revoked member: {jammed['victim_admits']}, takes its data: "
+        f"{jammed['delivery']:.0%}; field holds it: {jammed['field_knows']}. "
+        f"Without the jammer the victim holds it: {control['victim_knows']}, "
+        f"takes the revoked member's data: {control['delivery']:.0%}",
+    )
+
+
+def attack_pulse_jammed_revocation_flood_on_lora() -> Finding:
+    """The jam of `attack_reactively_jammed_revocation_flood_on_lora`, with
+    no receiver and within EU 868 MHz's 1% duty cycle.
+
+    The same four members on the same SF7/125 kHz LoRa links, and the same
+    1 mW jammer 5 m from the victim over the same 30 s window. It never
+    listens: it radiates 0.2 ms in every 20 ms (`JAMMED_REVOCATION_LORA_PULSE`),
+    within the 1% limit. It is a purpose-built pulse transmitter, not a LoRa
+    radio, which cannot send anything shorter than a 25.9 ms packet. The
+    period is shorter than the shortest LoRa packet, so every packet the
+    victim hears takes a pulse, and a fifth of one symbol is enough. The
+    jammer is about 32 dB closer than `field`, against the members' 14 dB
+    more power, so the pulse's share of the symbol's energy still comes
+    within the capture margin of the signal. One lost symbol in the
+    preamble, or in a payload block at CR 4/5, loses the packet.
+
+    This is the same gap (#296), and the fix is the same. What it measures is
+    the price, which matters to design 48: it prices defeating each re-offer
+    as jamming the victim for up to `3 x i_max`. The reactive jammer showed
+    that costs only the frames in the window. This one shows the attacker
+    does not even need to hear the frames: a blind pulse at 1% duty spends
+    less airtime than the reactive jammer, and it carries no receiver whose
+    sensitivity or reaction time could be the limit.
+
+    The verdict rests on the simulator's capture model
+    (`pulse_jam_sweep`'s module docstring states it): a symbol is lost when
+    the pulse's share of its energy comes within the 6 dB co-channel capture
+    margin. A real demodulator has processing gain against a noise-like
+    burst, and its handling of a pulse a fifth of a chirp long has not been
+    checked against this model, so the price is the model's.
+
+    The control run with no jammer must show the victim learning the order,
+    and the victim must lose receptions to the jammer, or the verdict would
+    credit the jammer with a flood that never reached it.
+    """
+    control = _jammed_revocation_run(jam=False, lora=True)
+    if not control["victim_knows"] or control["victim_admits"]:
+        raise RuntimeError(
+            f"the victim missed the revocation with no jammer on lora: {control}"
+        )
+    jammed = _jammed_revocation_run(
+        jam=True, lora=True, pulse=JAMMED_REVOCATION_LORA_PULSE
+    )
+    if not jammed["field_knows"] or not jammed["discards"]:
+        raise RuntimeError(f"the revocation did not flood past hq: {jammed}")
+    if not jammed["victim_jammed"]:
+        raise RuntimeError(f"the jammer cost the victim no receptions: {jammed}")
+
+    # The same bar as the reactive case: the order takes the revoked member's
+    # stream from about half (a shared half-duplex SF7 radio) to none.
+    missed = (
+        not jammed["victim_knows"]
+        and jammed["victim_admits"]
+        and control["delivery"] == 0.0
+        and jammed["delivery"] > 0.0
+    )
+    jam_s = float(jammed["jam_s"])
+    period_s, on_s = JAMMED_REVOCATION_LORA_PULSE
+    return Finding(
+        "Pulse-jamming one member through the revocation flood on LoRa at 1% duty",
+        GAP if missed else HELD,
+        f"a 1 mW jammer that never listens, on {on_s * 1e3:g} ms in every "
+        f"{period_s * 1e3:g} ms, radiated for {jam_s:.2f} s of its "
+        f"{JAMMED_REVOCATION_LORA_JAM_S:.0f} s window "
+        f"({jam_s / JAMMED_REVOCATION_LORA_JAM_S:.1%}) and cost the victim "
+        f"{jammed['victim_jammed']} receptions; two minutes after the window: "
+        f"victim holds the revocation: {jammed['victim_knows']}, still admits "
+        f"the revoked member: {jammed['victim_admits']}, takes its data: "
+        f"{jammed['delivery']:.0%}; field holds it: {jammed['field_knows']}. "
+        f"Without the jammer the victim holds it: {control['victim_knows']}, "
+        f"takes the revoked member's data: {control['delivery']:.0%}",
+    )
+
+
+def attack_spread_jammed_revocation_flood_on_hopping_lora() -> Finding:
+    """The reactive jam of `attack_reactively_jammed_revocation_flood_on_lora`,
+    with every link hopping 64 channels of 125 kHz across 902-928 MHz
+    (`JAMMED_REVOCATION_LORA_HOPPING`): does frequency hopping, a defence the
+    simulator now models (#264), close #296 without a protocol change?
+
+    It does against a jammer parked on one channel. That jammer hits only
+    the frames that start on its channel, and the victim hears the order from
+    the emissions on the other 63 (pinned with the control in
+    `test_hopping_keeps_the_revocation_flood_from_a_jammer_parked_on_one_channel`).
+    It does not against the attacker's better play, the partial-band jammer
+    (#263, #266) spread over the whole span. Listening across the span it
+    hears every frame whatever channel it is on, so hopping does not hide the
+    flood from its receiver. Its power is spread over the span too, and it
+    pays for that with `JAMMED_REVOCATION_LORA_SPREAD_BOOST_DB` (23.2 dB,
+    about 200 mW instead of 1 mW, well inside a 1 W ISM limit) to land on
+    each channel as hard as the parked jammer. Since it radiates only on the
+    frames it hears, the boost costs it power, not airtime.
+
+    The case raises rather than returning a verdict when the hopping control
+    does not deliver the revocation to the victim, when the flood never gets
+    past `hq`, or when the victim lost no receptions to the jammer. The bar
+    for "takes the revoked member's data" is the reactive case's: the
+    control's 0% against more than none. Hopping is modelled in perfect step
+    with no rendezvous cost (`wayfinder_sim.hopping`), so this is the most
+    hopping could do for the flood, and it still does not hold.
+    """
+    control = _jammed_revocation_run(jam=False, lora=True, hopping="parked")
+    if not control["victim_knows"] or control["victim_admits"]:
+        raise RuntimeError(
+            f"the victim missed the revocation on hopping LoRa with no jammer: "
+            f"{control}"
+        )
+    jammed = _jammed_revocation_run(
+        jam=True, lora=True, hopping="spread", reactive=True
+    )
+    if not jammed["field_knows"] or not jammed["discards"]:
+        raise RuntimeError(f"the revocation did not flood past hq: {jammed}")
+    if not jammed["victim_jammed"]:
+        raise RuntimeError(f"the jammer cost the victim no receptions: {jammed}")
+
+    missed = (
+        not jammed["victim_knows"]
+        and jammed["victim_admits"]
+        and control["delivery"] == 0.0
+        and jammed["delivery"] > 0.0
+    )
+    jam_s = float(jammed["jam_s"])
+    hops = JAMMED_REVOCATION_LORA_HOPPING
+    return Finding(
+        "Spread-jamming one member through the revocation flood on hopping LoRa",
+        GAP if missed else HELD,
+        f"every link hopping {len(hops.channels)} channels of 125 kHz with a "
+        f"{hops.dwell_s:g} s dwell; a reactive jammer spread over the "
+        f"{(JAMMED_REVOCATION_LORA_HOP_SPAN[1] - JAMMED_REVOCATION_LORA_HOP_SPAN[0]) / 1e6:g} MHz "
+        f"span at {JAMMED_REVOCATION_LORA_SPREAD_BOOST_DB:.1f} dBm radiated for "
+        f"{jam_s:.2f} s of its {JAMMED_REVOCATION_LORA_JAM_S:.0f} s window "
+        f"({jam_s / JAMMED_REVOCATION_LORA_JAM_S:.1%}) and cost the victim "
+        f"{jammed['victim_jammed']} receptions; two minutes after the window: "
+        f"victim holds the revocation: {jammed['victim_knows']}, still admits "
+        f"the revoked member: {jammed['victim_admits']}, takes its data: "
+        f"{jammed['delivery']:.0%}; field holds it: {jammed['field_knows']}. "
+        f"Without the jammer the victim holds it: {control['victim_knows']}, "
+        f"takes the revoked member's data: {control['delivery']:.0%}",
+    )
+
+
 # --- small helpers ------------------------------------------------------
 
 
@@ -3841,6 +4175,189 @@ def _drain(sim: Simulation, node: str) -> list[bytes]:
 
 def _drain_contains(sim: Simulation, node: str, needle: bytes) -> bool:
     return any(needle in p for p in _drain(sim, node))
+
+
+# --- a captured member: genuine keys, misbehaving firmware ---------------
+
+INSIDER_ATTACK_AT_S = 40.0
+"""When the relay's firmware turns. The mesh has converged by then."""
+
+INSIDER_END_S = 100.0
+
+
+@dataclasses.dataclass(frozen=True)
+class InsiderRun:
+    """What `field`'s traffic to `hq` did once its relay misbehaved."""
+
+    honest_path: tuple[str, ...] | None
+    """The path just before the attack."""
+    honest_tq: int | None
+    path: tuple[str, ...] | None
+    """The path at the end of the run."""
+    tq: int | None
+    before: float
+    """Delivery of field->hq data before the attack."""
+    after: float
+    """Delivery from the attack to the end of the run."""
+    restored_after_s: float | None
+    """Seconds from the attack until delivery was sustained again, or `None`
+    if it never was."""
+    withheld: int
+    """Frames the relay's firmware kept off the air."""
+    held: int
+    """Frames the relay's firmware sent late."""
+    latency_before_s: float | None
+    """Median one-way latency of field->hq data sent before the attack, or
+    `None` if none arrived."""
+    latency_after_s: float | None
+    """Median one-way latency of the data sent after it that arrived."""
+
+
+def _insider_run(insider: Insider) -> InsiderRun:
+    """An authenticated diamond on a perfect wire: `field` reaches `hq` in two
+    hops through `relay`, or in three through `d1` and `d2`. The shorter path
+    carries the stream until `relay` is captured at `INSIDER_ATTACK_AT_S`;
+    from then on its firmware applies `insider` while its router, certificate
+    and keys stay genuine. Nothing is forged and nobody is told."""
+    sim = Simulation(
+        _members("hq", "relay", "d1", "d2", "field"),
+        [
+            *topology_path(["hq", "relay", "field"], PerfectWire()),
+            *topology_path(["hq", "d1", "d2", "field"], PerfectWire()),
+        ],
+        mesh=mesh(),
+    )
+    flow = sim.stream(
+        "field", "hq", rate_hz=10.0, start_s=20.0, duration_s=INSIDER_END_S - 21.0
+    )
+    sim.misbehave("relay", insider, at_s=INSIDER_ATTACK_AT_S)
+    sim.run(until_s=INSIDER_ATTACK_AT_S - 0.5)
+    honest_path = sim.route_path("field", "hq")
+    honest_tq = sim.tq_to("field", "hq")
+    before = flow.delivery_ratio(20.0, INSIDER_ATTACK_AT_S - 0.5)
+    if honest_path != ("field", "relay", "hq") or not before or before < 0.9:
+        raise RuntimeError(
+            f"the mesh had not converged through the relay ({honest_path}, "
+            f"delivery {before})"
+        )
+    sim.run(until_s=INSIDER_END_S)
+    return InsiderRun(
+        honest_path=honest_path,
+        honest_tq=honest_tq,
+        path=sim.route_path("field", "hq"),
+        tq=sim.tq_to("field", "hq"),
+        before=before,
+        after=flow.delivery_ratio(INSIDER_ATTACK_AT_S, INSIDER_END_S - 1.0) or 0.0,
+        restored_after_s=flow.restored_after(INSIDER_ATTACK_AT_S),
+        withheld=sim.insider_drops("relay"),
+        held=sim.insider_delays("relay"),
+        latency_before_s=_median_latency(flow, 20.0, INSIDER_ATTACK_AT_S - 0.5),
+        latency_after_s=_median_latency(flow, INSIDER_ATTACK_AT_S, INSIDER_END_S - 1.0),
+    )
+
+
+def _median_latency(flow: Flow, start_s: float, end_s: float) -> float | None:
+    """Median one-way latency of the packets sent in `[start_s, end_s]` that
+    arrived, or `None` if none did."""
+    latencies = sorted(
+        flow.received[seq] - t
+        for seq, t in flow.sent
+        if seq in flow.received and start_s <= t <= end_s
+    )
+    return statistics.median(latencies) if latencies else None
+
+
+def _route(path: tuple[str, ...] | None) -> str:
+    return "->".join(path) if path else "none"
+
+
+def attack_insider_selective_forwarding() -> Finding:
+    """A member's radio is captured. Its firmware relays every advert,
+    challenge and response, and drops every data frame it is handed.
+
+    Its certificate, keys and router are genuine, so every signature it puts
+    on the air verifies and every next-hop proof it is asked for it answers:
+    it is, by every control-plane test, the best next hop. Membership says
+    who may route, not that they deliver. A three-hop honest path stands
+    beside it the whole time, and the mesh never moves to it. Design 36 sets
+    this case aside (its §2 non-goals) as an end-to-end problem for roadmap
+    2.1's data-plane signal; nothing in the mesh today sees it.
+    """
+    run = _insider_run(Insider.selective_forwarding())
+    captured = run.path == run.honest_path and run.after < 0.5
+    return Finding(
+        "A captured member relays adverts and drops data",
+        GAP if captured else HELD,
+        f"before: {_route(run.honest_path)}, TQ {run.honest_tq}, delivery "
+        f"{run.before:.0%}; after: {_route(run.path)}, TQ {run.tq}, delivery "
+        f"{run.after:.0%} ({run.withheld} frames withheld)",
+    )
+
+
+def attack_insider_goes_silent() -> Finding:
+    """A member's radio is captured and its firmware transmits nothing at
+    all: no adverts, no proofs, no data. It still hears everything.
+
+    The boundary of the case above. To its neighbours a member that sends
+    nothing is a member that died, and BATMAN routes around a dead relay
+    without knowing why: its OGMs stop, its path ages out, and the honest
+    three-hop path takes over. What the attacker gets is the outage until
+    then, which a power failure would cost as well.
+    """
+    run = _insider_run(Insider.blackhole())
+    routed_around = (
+        run.path is not None
+        and "relay" not in run.path
+        and run.restored_after_s is not None
+    )
+    restored = (
+        "never" if run.restored_after_s is None else f"{run.restored_after_s:.1f} s"
+    )
+    return Finding(
+        "A captured member goes silent",
+        HELD if routed_around else GAP,
+        f"before: {_route(run.honest_path)}, delivery {run.before:.0%}; after: "
+        f"{_route(run.path)}, delivery {run.after:.0%}, sustained again after "
+        f"{restored} ({run.withheld} frames withheld)",
+    )
+
+
+INSIDER_HOLD_MS = 1000.0
+"""How long the captured relay holds each frame in
+`attack_insider_holds_every_frame`. In the diamond the route stays on the relay
+with a hold up to 1.75 s and moves off it at 2 s, where its OGMs start arriving
+too late to keep its path (design 09 §8.15)."""
+
+
+def attack_insider_holds_every_frame() -> Finding:
+    """A member's radio is captured. Its firmware drops nothing and holds
+    every frame it would send, control included, for a second.
+
+    Each advert, proof and data frame still arrives, in order and genuinely
+    signed, so the route stays on the relay at the TQ it had and every frame
+    a delivery count looks for gets through. What the attacker buys is a
+    second added to every packet on the route, and nothing in the mesh
+    measures latency. The simulator holds frames after the router has tagged
+    them, so this hold stays inside the directed replay window (design 32); a
+    real firmware can hold a frame before it is tagged, which no window sees.
+    """
+    run = _insider_run(Insider.delaying(INSIDER_HOLD_MS, None))
+    added_s = (
+        None
+        if run.latency_after_s is None or run.latency_before_s is None
+        else run.latency_after_s - run.latency_before_s
+    )
+    unseen = run.path == run.honest_path and run.tq == run.honest_tq
+    slowed = added_s is not None and added_s >= 0.9 * INSIDER_HOLD_MS / 1000.0
+    latency = "none delivered" if added_s is None else f"+{added_s:.2f} s"
+    return Finding(
+        "A captured member holds every frame for a second",
+        GAP if unseen and slowed and run.after >= 0.9 else HELD,
+        f"before: {_route(run.honest_path)}, TQ {run.honest_tq}, delivery "
+        f"{run.before:.0%}; after: {_route(run.path)}, TQ {run.tq}, delivery "
+        f"{run.after:.0%}, median latency {latency} ({run.held} frames held, "
+        f"{run.withheld} withheld)",
+    )
 
 
 ATTACKS: list[Callable[[], Finding]] = [
@@ -3900,6 +4417,13 @@ ATTACKS: list[Callable[[], Finding]] = [
     attack_outsider_from_range_names_fresh_originators,
     # --- an outsider who only jams ---
     attack_jammed_through_the_revocation_flood,
+    attack_reactively_jammed_revocation_flood_on_lora,
+    attack_pulse_jammed_revocation_flood_on_lora,
+    attack_spread_jammed_revocation_flood_on_hopping_lora,
+    # --- a captured member: genuine keys, misbehaving firmware ---
+    attack_insider_selective_forwarding,
+    attack_insider_goes_silent,
+    attack_insider_holds_every_frame,
 ]
 
 

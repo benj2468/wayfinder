@@ -135,7 +135,7 @@ invocation from its own directory:
   So `just clippy-nrf52840` lints it, and `build-embedded` covers it through
   both boards that consume it.
 - `libs/*/fuzz` (`wayfinder`, `batman`, `wayfinder-auth`, `ieee802154`,
-  `lora-link`, `blue`) —
+  `lora-link`, `blue`, `rylr998`) —
   `cargo-fuzz` targets, not unit tests; run explicitly with `cargo fuzz run`,
   not part of any `nextest` invocation.
 
@@ -572,7 +572,8 @@ look at if a duty-cycle-limited radio segment gets crowded.
   the only offline half that touches authority state, and it operates on the
   mesh root seed, never on a provider's `ca-state.json`. `firmware sign` is
   the other offline command: it signs an image's manifest with the firmware
-  signing key (design 31 §3.5), a different seed from the mesh root. `user`, `vpn` and
+  signing key (design 31 §3.5), a different seed from the mesh root, and writes
+  one `.wffw` bundle (manifest + image; `--manifest-only` for the bare manifest). `user`, `vpn` and
   `enroll` survive as hidden top-level aliases and `security` as a visible one,
   all folded into their grouped form by `Command::canonical`.
 - **bins/rylr998-cli** — a small host CLI for driving a RYLR998/498 module over

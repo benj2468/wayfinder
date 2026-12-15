@@ -19,6 +19,11 @@ were the only boundary around code that runs next to the boards and on the home
 network (§6.1). §4.7 and §6.1 describe the SSH path; the runner and `hil.yml`
 are gone.
 
+**Amended 2026-12-13: §5 test 5 cannot read a fault record after a power
+cut.** The record lives in RAM that a cut erases, so the test as first written
+would fail on every board or pass without reading anything. §5 test 5 now says
+what the rig can show about recovery, and phase 3 no longer waits on it.
+
 ## 1. Scope
 
 **In play:**
@@ -420,6 +425,56 @@ The job's steps, in order:
    power-cycles that board and reruns *that test* once, and the summary says it
    did. A pass on retry is reported as a flake, not a pass: design 21 §6.4's
    re-run culture is exactly what an automatic retry could hide.
+   Built as nextest's retry plus a check on it, because nextest cannot see
+   *why* a test failed. The `hil` profile retries every failed test once
+   (`retries = 1`). On the retry, and only there, `Node::attach` power-cycles a
+   board that does not answer, at most once per try, and prints a `RECOVERED:`
+   line that `hil-report` puts beside the flake or failure
+   (`libs/wayfinder-hil/src/recovery.rs`). A test that failed for any other
+   reason is retried as well, against a board that still answers. That costs
+   one rerun and changes no verdict: a flake still fails the run. A board with
+   no `power` table is never reset instead, so its retry fails and says why.
+
+   **The rig's USB host is recovered on any try**, under different rules,
+   because it is most likely the rig failing, not the board. The Pi's `dwc2`
+   controller wedges a full-speed device's port after the device drops off the
+   bus abruptly, which every `probe-rs reset` of a DK does: within a handful of
+   resets the board, healthy, is no longer enumerated at all, and no
+   power-cycle of the board clears it. Rebinding the controller does. So
+   `Node::attach`, on any try and once per try, asks the rig for a host reset
+   when a silent board's USB device is known to be *gone from the bus* (by the
+   USB device listing, not its tty), never when it is still enumerated but not
+   answering, which is the board's own fault, and never when the listing, or
+   some device's serial in it, could not be read.
+
+   The job asks by creating `ask/request` in a directory the rig's root-side
+   `hil-usb-reset` path unit watches (`nix/machines/hil-rig/hil-run.nix`),
+   since the job itself runs without privilege. The directory is root's and
+   only `ask/` in it is the job's, so the root service never writes where the
+   job could plant a symlink. The service claims the request by renaming it to
+   `taken` in one step, so a request the harness withdrew at its deadline is
+   never carried out, and a claimed one is waited on until the service removes
+   `taken`, after writing `error` if it failed. Anything the harness cannot
+   read along the way is a rig fault, never a success.
+
+   The reset cuts no board's power and touches a board only through its USB
+   links, though every device on the bus re-enumerates, and the Pi's Ethernet
+   with them. A hung firmware is as silent afterwards. But a firmware that
+   wedges its *own* USB stack also drops off the bus, and the reset revives
+   that too, so a pass after a host reset is not clean: `hil-report` gives the
+   run its own **recovered** verdict, with the `RECOVERED:` line beside the
+   pass, the skip, or the health step's "healthy".
+
+   Because every device re-enumerates, the harness waits for the board's probe
+   as well as its management port, and after a reset every probed board
+   attached later in that try waits for its probe too. A probe that does not
+   return is a rig fault, as is a reset the rig fails (it says why), never
+   takes, or does not finish. A board still silent after the reset is the
+   board's own silence and goes on to the power-cycle rules above. While the
+   test holds another connection open, which the reset would cut, the reset is
+   withheld, said so in a `RECOVERED:` line, and the board likewise goes on to
+   the power-cycle rules: a test that attaches several boards gets the host
+   reset only for a board that vanishes before it holds any other.
 6. **Report.** The summary (pass, fail, skip with reasons, flakes), the
    diagnostic bundles from `Node::with_diagnostics`, and the store paths of
    everything flashed.
@@ -439,7 +494,8 @@ test into passed, failed, skipped (with the reason it printed) or flaky:
   **vacuous** run: one where no hardware test (a test in an integration test
   binary, not one of the library's unit tests) passed without skipping. A
   renamed role in `hil.toml` produces exactly that run, and it must not be
-  green.
+  green. It exits 1 on a **recovered** run as well, one where nothing failed
+  but a test needed a USB host reset to get there.
 
 Both print the summary as markdown. `hil-report` reaches the Pi with the
 archive (goal 3): it is an output of the archive derivation, which also
@@ -459,13 +515,91 @@ Ordered by what they would catch. The first two need nothing but this design.
 
 1. **Power-cut persistence** — design 21 §5 test 3 under `power_cycle()`, plus
    the A/B flash store surviving a cut mid-write (cut timing from the host).
+   The first half is `a_power_cut_restores_the_credential_and_the_clock`
+   (`tests/clock.rs`), on `alpha` once it has a `power` table. It judges the
+   cut before anything else (`PowerCycleOutcome::require_restart`), because a
+   board that never lost power still holds its credential in RAM and would
+   pass. The mid-write half is not written: `uhubctl` cannot time a cut to
+   within a flash write, and #336 recommends leaving it to
+   `wayfinder-storage`'s `FlashStore` host tests, which can tear a write at
+   any byte, unless a rig run shows a failure they cannot reproduce.
 2. **Two-board mesh** — design 21 §5 test 4: DK and dongle over 802.15.4, a
    route appears in each's `GetRoutingTable`.
 3. **BLE interop** — NanoPi `StdBleLink` and DK `NrfBleLink` exchange OGMs.
 4. **Linux-to-LoRa** — NanoPi's RYLR998 and the WL55 relay.
-5. **Recovery** — wedge a board (the HardFault reproduction design 21 already
-   has), assert the harness power-cycles it and reads the fault record from
-   `GetLogs` on the next boot — design 21 §12's deferred "reset and re-read".
+5. **Recovery** — first written as: wedge a board (the HardFault reproduction
+   design 21 already has), assert the harness power-cycles it and reads the
+   fault record from `GetLogs` on the next boot (design 21 §12's deferred
+   "reset and re-read"). **That cannot pass, and is not written** (amended
+   2026-12-13):
+   - **A power cut erases the record.** `wayfinder_nrf::fault` keeps it in
+     `.uninit`, which survives `SYSRESETREQ` and holds garbage after a
+     power-on. The log ring that would carry the next boot's report is RAM
+     too. So a test that cuts power and then looks for a CFSR fails on every
+     board. Weakened to "a record if there is one", it passes without having
+     read anything.
+   - **A board that faults does not need the cut.** Both fault handlers
+     reboot through `SYSRESETREQ` and report at the next boot. The management
+     attach soak (`repeated_management_attach_does_not_fault_the_board`,
+     #106) already reads that report when uptime goes backwards. The handlers
+     halt only after three faults in a row before `mark_boot_healthy`, which
+     is a bring-up fault that recurs on every boot.
+   - **The boards that need the cut leave nothing to read.** A board needs
+     recovery's power cut (§4.7 step 5) when it halted after that third fault,
+     or hung without faulting, for example in a deadlock or a stuck USB stack,
+     or stopped in `node::run`'s own `halt()` on an 802.15.4 bring-up failure
+     (`libs/wayfinder-nrf/src/node.rs:189-195`), which skips the fault
+     handlers. The first kind's evidence is erased by the cut. The other two
+     never had any.
+   - **Nothing can wedge a board on demand.** There is no fault-injection
+     request, and the #106 fault has no recorded reproduction since the
+     SoftDevice came out. A test that waits for a real wedge passes vacuously
+     on every run that does not get one.
+
+   The options:
+   1. **No rig test.** Recovery's decisions are host tests
+      (`libs/wayfinder-hil/src/recovery.rs`: first try, no `power` table, at
+      most once, the `RECOVERED:` line per outcome). The rig shows recovery
+      working when a real wedge happens, and its report says so beside the
+      flake or failure. Costs nothing. The gap it leaves is that a halted
+      board's CFSR is lost to the cut.
+   2. **Reset over the probe before cutting power**, on a board that has one:
+      RAM survives, so the next boot reports the fault, and the power cut is
+      kept for a board the reset does not bring back. This is a harness change
+      inside this lane. It does not break §4.5's rule against swapping a reset
+      for a cut, because it does not swap: the reset is tried first and the
+      cut still follows when the reset fails. RAM survives the reset on the
+      DK only because its bootloader keeps its stack clear of `.uninit`
+      (`bins/wayfinder-nrf52840/memory.x:30-33`); a bootloader RAM change
+      breaks this option. The rack has a board it applies to, the DK
+      (`alpha`), which has a probe and a management port (§4.1). The WL55 has
+      a probe but no management port to read the report from.
+
+      On the DK it still reads nothing for the board that needs it. A board
+      halts only on its third fault before `mark_boot_healthy`
+      (`node.rs:306`), and the management port is served only after that
+      call. So a reset boots the same image into the same bring-up fault,
+      which halts it again (the count survives the reset too) before
+      `GetLogs` can be answered. `report_retained` does log the record into
+      the ring at boot, but the ring is unreadable until the node is up. The
+      option helps only a bring-up fault that happened three times in a row
+      and then does not recur, and no such board has been seen.
+   3. **Keep the fault record in flash**, so it survives a cut. That is a
+      firmware change and the firmware engineer's to design. It writes flash
+      from a fault handler and wears a page with every fault. Nothing yet has
+      shown a halted board whose CFSR was needed and lost.
+   4. **A fault-injection request** that wedges a board on demand, so the test
+      has a state to reach. It is a wire change, which is Ben's, and it gives
+      anyone with management access a way to halt a node.
+
+   **Recommendation: option 1 now. Options 2, 3 and 4 wait for a halted
+   board whose cause the rig could not find.** That is one bar for all
+   three, and none has met it: no halted board has yet lost a CFSR that was
+   needed. Option 2 is not deferred for want of a board (the DK is on the
+   rack) but because, on the board it applies to, it reads nothing in the
+   one case it is for. If it is ever built, it needs its own failing host
+   test first: a probed board that does not answer is reset before it is
+   cut, and a board without a probe goes straight to the cut.
 6. **Static binary on its target** — `wayfinder-tap-static --version` and a
    `GetNodeInfo` on the NanoPi, so PR #240's artifact is exercised by a test
    rather than by hand. Written as `every_host_runs_the_build_in_this_tree`:
@@ -584,7 +718,8 @@ Each is one MR, and each leaves the rig more useful than before it.
 2. **Firmware from the cache.** The `.#firmware-<board>` derivations and
    `WAYFINDER_HIL_FIRMWARE`; step 2 copies images too, and step 3 joins the
    job.
-3. **Switched power.** §4.5 and §5 tests 1 and 5; step 5 joins the job.
+3. **Switched power.** §4.5 and §5 test 1; step 5 joins the job. (§5 test 5
+   is not a rig test; see its amendment.)
 4. **The NanoPi.** §4.6 and §5 tests 3, 4 and 6.
 5. **RF and timing.** Its own design, once the bench has numbers.
 

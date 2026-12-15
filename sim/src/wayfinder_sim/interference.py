@@ -108,6 +108,9 @@ def _check_band(name: str, freq_hz: float, band: Band | None) -> Band | None:
     return band
 
 
+# Ported to the browser sandbox's engine (`libs/wayfinder-sandbox/src/radio.rs`'s `Jam`,
+# design 42 §5): a change to this model is a change to the pair, and the
+# sandbox's scenario files are read here by `wayfinder_sim.sandbox`.
 @dataclasses.dataclass(frozen=True)
 class Jammer:
     """A noise source. `links` names the links it reaches (`None`: all of

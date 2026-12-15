@@ -47,7 +47,7 @@ characterisation or modelling that the sim lacks, for example:
 Propose such work as a new roadmap item in the PR description, because this
 file is Ben's to edit.
 
-- [ ] **1.1 Insider misbehaviour** on captured nodes: blackhole, grayhole
+- [x] **1.1 Insider misbehaviour** on captured nodes: blackhole, grayhole
   (drop %), **selective forwarding** (relay OGMs, drop data — TQ stays
   perfect, so BATMAN routes *into* the attacker), delay, **wormhole** (two
   colluding radios tunnel authenticated OGMs). Implement in Python by filtering
@@ -56,15 +56,33 @@ file is Ben's to edit.
   existing field topology measuring delivery ratio and TQ over time; add
   wormhole/blackhole cases to the red-team battery. Expected verdicts: GAP —
   that is the point.
-- [ ] **1.2 `Adversary` actor**: position, mobility, radio, power/duty budget,
+- [x] **1.2 `Adversary` actor**: position, mobility, radio, power/duty budget,
   a policy hook on each frame/tick. Subsumes wiretap/inject/jammer into one
   physical model.
-- [ ] **1.3 Reactive and partial-band jammers** plus a **frequency-hopping
+- [x] **1.3 Reactive and partial-band jammers** plus a **frequency-hopping
   channel model**; metric = attacker energy per denied packet, hopping vs not.
-- [ ] **1.4 Scenario randomisation** from a seed (node count, mobility, channel
+- [x] **1.4 Scenario randomisation** from a seed (node count, mobility, channel
   parameters, attacker placement). Also closes `ml/README.md` gap #1.
-- [ ] **1.5 Sweeps** (`sweep.py`): delivery vs number compromised,
+- [x] **1.5 Sweeps** (`sweep.py`): delivery vs number compromised,
   time-to-reroute, worst-case jammer placement. Charts for wayfndr.dev/sim.
+
+## Sandbox in the browser (lane: ml-engineer)
+
+Design 42 (`docs/design/42-browser-simulation-sandbox.md`) is accepted, and
+its engine (phase 1, `libs/wayfinder-sandbox`) merged in #254. Nothing on
+wayfndr.dev uses it yet: getting it onto the site is the point, so this
+section outranks Phase 2 below. Each remaining phase has an issue labelled
+`agent::ml`. Take them in this order, which differs from the doc's §4 so that
+the page ships first:
+
+- [ ] **SB.1 Read-only page** (#250, design 42 phase 3): wasm bindings, the
+  worker, `/sim/sandbox/` with presets, play controls, live view and charts,
+  and the CSP change. Settle §9's bindings question in the PR.
+- [ ] **SB.2 Parity** (#249, phase 2): `wayfinder_sim.sandbox.load` and the CI
+  test that runs one scenario file through both engines (§5).
+- [ ] **SB.3 Editor and sharing** (#251, phase 4).
+- [ ] **SB.4 Lab integration** (#252, phase 5): "Open in sandbox" from the lab
+  scenarios that fit.
 
 ## Phase 2 — models (lane: ml-engineer)
 
@@ -133,7 +151,7 @@ Routing bugs come first (`rules.md`): today that is #117 (the reported
 repeat makes a persistent two-node loop), both found and measured by the
 ml-engineer's sim scenarios.
 
-- [ ] **R.1 Land the `handle_frame_with_metrics` split** (#25): the refactor
+- [x] **R.1 Land the `handle_frame_with_metrics` split** (#25): the refactor
   in ebd60ce that never got a review. Rebase it onto `main`, keep it
   behaviour-preserving, and show that with the existing tests and
   `just bench-against main` on the packet path.
@@ -141,7 +159,7 @@ ml-engineer's sim scenarios.
   doc is accepted and needs router state (for example 2.1's data-plane
   signal), build the `CentralRouter` part and its accessor. Ask the owning
   role for the rest in an issue.
-- [ ] **R.3 Design doc: the routing core's footprint** (#72): where
+- [x] **R.3 Design doc: the routing core's footprint** (#72): where
   `CentralRouter`'s RAM and flash go per capacity profile, measured, and
   which levers are left. A design doc, not code.
 
@@ -163,7 +181,7 @@ this lane's work.
   accepts the design (#151). The manifest, the `FirmwareSlot` trait and the
   `Updater` state machine, test-first against an in-memory slot. No board
   wiring in the same PR.
-- [ ] **F.2b The firmware RPCs and `wayfinderctl firmware`** (design 31 §3.3,
+- [x] **F.2b The firmware RPCs and `wayfinderctl firmware`** (design 31 §3.3,
   §10): the four request kinds, `RequestFacet::Device`, the embedded
   management arm handing them to a board's `FirmwareSlot`, and `wayfinderctl
   firmware sign|push|status`. **Ben is doing this one himself; do not take
@@ -173,7 +191,7 @@ this lane's work.
   (DK, ESP32, dongle), after F.2. Each needs Ben's HIL run before merge.
 - [ ] **F.4 The WL55 footprint** (#75, #74): the levers design 28 measured,
   one per PR, each quoting flash and statics before and after.
-- [ ] **F.5 `stack-budget` for the ESP32**: the Xtensa half of
+- [x] **F.5 `stack-budget` for the ESP32**: the Xtensa half of
   `scripts/stack-budget.py`'s frame parser (root `CLAUDE.md` says why it is
   absent). Needs the esp toolchain on the box. If it is missing, write the
   design and stop.
@@ -189,7 +207,7 @@ its hub and a NanoPi on its DUT segment. There is no hardware on the agents'
 box (`rules.md`), so every item ships host tests, and the HIL run Ben should
 start for what only the rack can show.
 
-- [ ] **H.1 The prebuilt test archive** (design 43 §4.4, phase 1):
+- [x] **H.1 The prebuilt test archive** (design 43 §4.4, phase 1):
   `.#wayfinder-hil-archive`, a crane derivation running `cargo nextest
   archive -p wayfinder-hil`. Settle §9.1 first: whether nextest runs an
   archive without `cargo` on the box. `nix/default.nix` and `flake.nix` are
@@ -198,15 +216,15 @@ start for what only the rack can show.
   the rig's `hil-run.nix`, with steps 1, 2 (archive only), 4 and 6 and rig
   health reported apart from test failures. It replaced the first version, a
   GitHub runner and `hil.yml` (design 43 §6.1).
-- [ ] **H.3 Firmware from the cache** (design 43 §4.4, phase 2):
+- [x] **H.3 Firmware from the cache** (design 43 §4.4, phase 2):
   `WAYFINDER_HIL_FIRMWARE` in `firmware.rs`, test-first (the §10 test that it
   returns the prebuilt image and never invokes `cargo`). The `.#firmware-*`
   derivations wait for Ben.
-- [ ] **H.4 Switched power** (design 43 §4.5, phase 3): the `power` table in
+- [x] **H.4 Switched power** (design 43 §4.5, phase 3): the `power` table in
   `inventory.rs` and `Board::power_cycle()`, with §10's failing tests first.
   The rack's hubs are generic Realtek RTS5411s: whether they switch per port
   (`uhubctl` reports `ppps`) is a HIL question for Ben, asked in the PR.
-- [ ] **H.5 `[[host]]`** (#260, design 43 §4.6, phase 4): parse it, attach
+- [x] **H.5 `[[host]]`** (#260, design 43 §4.6, phase 4): parse it, attach
   over TLS. The NanoPi is at `10.77.0.10` on the rig's DUT segment, and its
   entry waits commented out in golda's `hil.toml`.
 - [ ] **H.6 A `hil` binary** in `libs/wayfinder-hil`: `discover`, `list`,
