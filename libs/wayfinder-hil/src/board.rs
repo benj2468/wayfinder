@@ -63,7 +63,7 @@ impl Board {
     /// [`BoardKind::has_probe`] entry without one at load time
     /// ([`InventoryError::ProbeRequired`](crate::InventoryError::ProbeRequired)),
     /// so a missing probe here is unreachable rather than merely unlikely.
-    fn probe(&self) -> anyhow::Result<String> {
+    pub(crate) fn probe(&self) -> anyhow::Result<String> {
         let wanted = self.spec.probe.as_deref().ok_or_else(|| {
             anyhow::anyhow!(
                 "board {:?} ({:?}) has no probe serial",
