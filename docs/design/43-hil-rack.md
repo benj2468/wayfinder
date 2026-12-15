@@ -412,25 +412,45 @@ The job's steps, in order:
    no `power` table is never reset instead, so its retry fails and says why.
 
    **The rig's USB host is recovered on any try**, under different rules,
-   because it is the rig failing, not the board. The Pi's `dwc2` controller
-   wedges a full-speed device's port after the device drops off the bus
-   abruptly, which every `probe-rs reset` of a DK does: within a handful of
+   because it is most likely the rig failing, not the board. The Pi's `dwc2`
+   controller wedges a full-speed device's port after the device drops off the
+   bus abruptly, which every `probe-rs reset` of a DK does: within a handful of
    resets the board, healthy, is no longer enumerated at all, and no
    power-cycle of the board clears it. Rebinding the controller does. So
    `Node::attach`, on any try and once per try, asks the rig for a host reset
-   when a silent board's USB device is *gone from the bus* (by the USB device
-   listing, not its tty), never when it is still enumerated but not
-   answering, which is the board's own fault. The job asks by creating a file
-   the rig's root-side `hil-usb-reset` path unit watches
-   (`nix/machines/hil-rig/hil-run.nix`), since the job itself runs without
-   privilege. The reset cuts no power and resets nothing but the board's USB
-   link, so a hung firmware is as silent afterwards and still fails; a pass
-   after it stays a pass, and its `RECOVERED:` line still reaches the summary,
-   beside the pass or the health step's "healthy". Every device on the bus
-   re-enumerates, so the harness waits for the board's probe as well as its
-   management port, and refuses a reset while the test holds another
-   connection open, which the reset would cut. Each of these is a rig fault
-   when it fails, as is a reset the rig fails (it says why) or never takes.
+   when a silent board's USB device is known to be *gone from the bus* (by the
+   USB device listing, not its tty), never when it is still enumerated but not
+   answering, which is the board's own fault, and never when the listing, or
+   some device's serial in it, could not be read.
+
+   The job asks by creating `ask/request` in a directory the rig's root-side
+   `hil-usb-reset` path unit watches (`nix/machines/hil-rig/hil-run.nix`),
+   since the job itself runs without privilege. The directory is root's and
+   only `ask/` in it is the job's, so the root service never writes where the
+   job could plant a symlink. The service claims the request by renaming it to
+   `taken` in one step, so a request the harness withdrew at its deadline is
+   never carried out, and a claimed one is waited on until the service removes
+   `taken`, after writing `error` if it failed. Anything the harness cannot
+   read along the way is a rig fault, never a success.
+
+   The reset cuts no board's power and touches a board only through its USB
+   links, though every device on the bus re-enumerates, and the Pi's Ethernet
+   with them. A hung firmware is as silent afterwards. But a firmware that
+   wedges its *own* USB stack also drops off the bus, and the reset revives
+   that too, so a pass after a host reset is not clean: `hil-report` gives the
+   run its own **recovered** verdict, with the `RECOVERED:` line beside the
+   pass, the skip, or the health step's "healthy".
+
+   Because every device re-enumerates, the harness waits for the board's probe
+   as well as its management port, and after a reset every probed board
+   attached later in that try waits for its probe too. A probe that does not
+   return is a rig fault, as is a reset the rig fails (it says why), never
+   takes, or does not finish. A board still silent after the reset is the
+   board's own silence and goes on to the power-cycle rules above. While the
+   test holds another connection open, which the reset would cut, the reset is
+   withheld, said so in a `RECOVERED:` line, and the board likewise goes on to
+   the power-cycle rules: a test that attaches several boards gets the host
+   reset only for a board that vanishes before it holds any other.
 6. **Report.** The summary (pass, fail, skip with reasons, flakes), the
    diagnostic bundles from `Node::with_diagnostics`, and the store paths of
    everything flashed.
@@ -450,7 +470,8 @@ test into passed, failed, skipped (with the reason it printed) or flaky:
   **vacuous** run: one where no hardware test (a test in an integration test
   binary, not one of the library's unit tests) passed without skipping. A
   renamed role in `hil.toml` produces exactly that run, and it must not be
-  green.
+  green. It exits 1 on a **recovered** run as well, one where nothing failed
+  but a test needed a USB host reset to get there.
 
 Both print the summary as markdown. `hil-report` reaches the Pi with the
 archive (goal 3): it is an output of the archive derivation, which also

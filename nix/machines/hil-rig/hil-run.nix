@@ -25,9 +25,9 @@ let
   jobsDir = "/var/lib/hil-jobs";
 
   # Where a job asks the rig to reset its USB host (`hil-usb-reset` below).
-  # The harness creates `request` here when a board has vanished from the
-  # bus, and waits for the rig to remove it
-  # (`libs/wayfinder-hil/src/recovery.rs`).
+  # Root's: the job may write only `ask/` inside it, where the harness
+  # creates `request` when a board has vanished from the bus. The rig answers
+  # here, with `taken` and `error` (`libs/wayfinder-hil/src/recovery.rs`).
   usbResetDir = "/run/hil-usb-reset";
 
   # Without flashing (design 43 §4.7 step 3, #309) a board runs whatever was
@@ -126,7 +126,7 @@ let
         -p NoNewPrivileges=yes -p RestrictSUIDSGID=yes \
         -p IPAddressDeny=any -p IPAddressAllow="127.0.0.0/8 ::1/128 10.77.0.0/24" \
         -p RuntimeMaxSec=1h \
-        -p ReadWritePaths=${usbResetDir} \
+        -p ReadWritePaths=${usbResetDir}/ask \
         -p Environment="HOME=/tmp WAYFINDER_HIL_CONFIG=/var/lib/hil-rig/hil.toml WAYFINDER_HIL_USB_RESET=${usbResetDir} PATH=$archive/bin" \
         ${hil-job}/bin/hil-job "$archive" "$filter"
     '';
@@ -207,25 +207,41 @@ in
   # seconds, which an operator's SSH session over the tailnet rides through.
   #
   # The job runs as `hil` with NoNewPrivileges, so it cannot do this itself.
-  # It creates `request` in the directory below; this path unit starts the root
-  # service, which rebinds every controller `dwc2` drives and removes the
-  # request to say it is done. The service always consumes the request, so
-  # `PathExists` never re-fires on one it already handled: on failure it first
-  # writes why into `error`, which the harness reports as a rig fault at once.
+  # It creates `ask/request`; this path unit starts the root service, which
+  # claims the request by renaming it to `taken`, rebinds every controller
+  # `dwc2` drives, and removes `taken` to say it is done. The rename is one
+  # step, so a request the harness withdrew at its deadline is never carried
+  # out, and one already claimed is never mistaken for withdrawn. On failure
+  # the service writes why into `error` before removing `taken`, and so does
+  # an unexpected exit, so a crash never reads as a reset done.
+  #
+  # The service writes only into its own root-owned directory, never into
+  # `ask/`, which the job owns: a job that could plant a symlink where root
+  # writes could aim that write at any file on the rig.
+  #
   # It always tries to bind back what it unbound, since an unbound controller
-  # takes the Pi's Ethernet with it. There is no start limit: on a rig that
-  # wedges every few resets, a limit would fail the path unit and silently end
-  # every later recovery. The job's request is the only trigger, and the
-  # harness asks at most once per test.
-  systemd.tmpfiles.settings."20-hil-usb-reset".${usbResetDir}.d = {
-    mode = "0755";
-    user = "hil";
-    group = "hil";
+  # takes the Pi's Ethernet with it, and logs a rebind that fails, the one
+  # failure that leaves the rig unreachable. There is no start limit: on a rig
+  # that wedges every few resets, a limit would fail the path unit and
+  # silently end every later recovery. A claimed request is gone, so
+  # `PathExists` never re-fires on one already handled. The job's request is
+  # the only trigger, and the harness asks at most once per try.
+  systemd.tmpfiles.settings."20-hil-usb-reset" = {
+    ${usbResetDir}.d = {
+      mode = "0755";
+      user = "root";
+      group = "root";
+    };
+    "${usbResetDir}/ask".d = {
+      mode = "0755";
+      user = "hil";
+      group = "hil";
+    };
   };
 
   systemd.paths.hil-usb-reset = {
     wantedBy = [ "paths.target" ];
-    pathConfig.PathExists = "${usbResetDir}/request";
+    pathConfig.PathExists = "${usbResetDir}/ask/request";
   };
 
   systemd.services.hil-usb-reset = {
@@ -238,23 +254,49 @@ in
     serviceConfig.Type = "oneshot";
     script = ''
       dir=${usbResetDir}
+      request="$dir/ask/request"
+      taken="$dir/taken"
       driver=/sys/bus/platform/drivers/dwc2
 
-      # Withdrawn before this ran: the harness gave up on it, so a reset now
-      # would land under whichever test runs next.
-      if [ ! -e "$dir/request" ]; then exit 0; fi
+      # Logging must never decide the outcome.
+      log() { logger -t hil-usb-reset "$1" || true; }
 
-      # Bind back everything unbound, however this exits.
+      # Claim the request, or find it withdrawn. A failure is only ever this
+      # request's, so clear one left by an earlier request first.
+      rm -rf "$taken" "$dir/error"
+      if ! mv -T "$request" "$taken" 2>/dev/null; then
+        if [ -e "$request" ] || [ -L "$request" ]; then
+          # There but unclaimable: consume it anyway, so it cannot re-fire,
+          # and say why, so the harness does not read its removal as done.
+          echo "could not claim the request" > "$dir/error"
+          rm -rf "$request"
+          log "failed: could not claim the request"
+          exit 1
+        fi
+        # Withdrawn: the harness gave up on it, so a reset now would land
+        # under whichever test runs next.
+        exit 0
+      fi
+
       unbound=()
-      rebind() {
-        for c in "''${unbound[@]}"; do echo "$c" > "$driver/bind" 2>/dev/null || true; done
+      finish() {
+        status=$?
+        for c in "''${unbound[@]}"; do
+          if ! echo "$c" > "$driver/bind"; then
+            log "rebinding $c failed: it is left unbound, and the rig's Ethernet with it"
+            status=1
+          fi
+        done
+        if [ "$status" -ne 0 ] && [ ! -e "$dir/error" ]; then
+          echo "the reset service exited $status without saying why (see journalctl -u hil-usb-reset)" > "$dir/error" || true
+        fi
+        rm -rf "$taken"
       }
-      trap rebind EXIT
+      trap finish EXIT
 
       fail() {
-        logger -t hil-usb-reset "failed: $1"
+        log "failed: $1"
         echo "$1" > "$dir/error"
-        rm -f "$dir/request"
         exit 1
       }
 
@@ -266,7 +308,7 @@ in
         fail "no USB controller bound to dwc2"
       fi
 
-      logger -t hil-usb-reset "resetting ''${controllers[*]}"
+      log "resetting ''${controllers[*]}"
       for c in "''${controllers[@]}"; do
         echo "$c" > "$driver/unbind" || fail "unbinding $c from dwc2 failed"
         unbound+=("$c")
@@ -278,8 +320,7 @@ in
         echo "$c" > "$driver/bind" || fail "binding $c to dwc2 failed"
       done
       unbound=()
-      rm -f "$dir/request"
-      logger -t hil-usb-reset "reset ''${controllers[*]}"
+      log "reset ''${controllers[*]}"
     '';
   };
 }

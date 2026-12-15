@@ -129,6 +129,13 @@ pub enum Verdict {
     /// Nothing failed, but no hardware test passed without skipping: the run
     /// exercised no board, which must not read as green.
     Vacuous,
+    /// Nothing failed, but a test got where it did only after the rig
+    /// recovered a board: a USB host reset, which may run on any try. Not
+    /// clean, because a firmware that wedges its own USB stack drops off the
+    /// bus as the rig's wedged host makes a board do, and the reset revives
+    /// both. Not a failure either: the summary names each recovery, for a
+    /// reader to judge.
+    Recovered,
 }
 
 /// The rig's health, read from a run of [`HEALTH_TEST`] alone.
@@ -188,10 +195,13 @@ impl Report {
             .results
             .iter()
             .any(|r| r.on_hardware() && r.outcome == Outcome::Passed);
-        match (failed, exercised) {
-            (true, _) => Verdict::Failed,
-            (false, false) => Verdict::Vacuous,
-            (false, true) => Verdict::Clean,
+        // A failure or a flake already carries any recovery its retry made.
+        let recovered = self.results.iter().any(|r| !r.recovered.is_empty());
+        match (failed, recovered, exercised) {
+            (true, _, _) => Verdict::Failed,
+            (false, true, _) => Verdict::Recovered,
+            (false, false, false) => Verdict::Vacuous,
+            (false, false, true) => Verdict::Clean,
         }
     }
 
@@ -250,6 +260,7 @@ impl Report {
             Verdict::Clean => "passed",
             Verdict::Failed => "failed",
             Verdict::Vacuous => "no hardware test ran",
+            Verdict::Recovered => "passed only after the rig recovered a board",
         };
         // Writing to a `String` cannot fail.
         let _ = writeln!(md, "## HIL: {headline}\n\n{counts}");
@@ -290,16 +301,22 @@ impl Report {
             let _ = writeln!(md, "\n### Skipped\n");
             for r in &skipped {
                 if let Outcome::Skipped { reason } = &r.outcome {
-                    let _ = writeln!(md, "- {}: {}", r.label(), one_line(reason));
+                    let _ = writeln!(
+                        md,
+                        "- {}: {}{}",
+                        r.label(),
+                        one_line(reason),
+                        r.recovery_note()
+                    );
                 }
             }
         }
         let on_hardware: Vec<_> = passed.iter().filter(|r| r.on_hardware()).collect();
         if !on_hardware.is_empty() {
             let _ = writeln!(md, "\n### Passed on hardware\n");
-            // A pass can carry a recovery too: a USB host reset repairs the
-            // rig, not the board, so it may run on a first try and leaves the
-            // test a pass (`crate::recovery::HostReset`). Say so anyway.
+            // A pass can carry a recovery too: a USB host reset may run on a
+            // first try (`crate::recovery::HostReset`), and leaves the run
+            // `Verdict::Recovered`, so say which test needed it.
             for r in on_hardware {
                 let _ = writeln!(md, "- {}{}", r.label(), r.recovery_note());
             }
