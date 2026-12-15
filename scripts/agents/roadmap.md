@@ -66,6 +66,24 @@ file is Ben's to edit.
 - [x] **1.5 Sweeps** (`sweep.py`): delivery vs number compromised,
   time-to-reroute, worst-case jammer placement. Charts for wayfndr.dev/sim.
 
+## Sandbox in the browser (lane: ml-engineer)
+
+Design 42 (`docs/design/42-browser-simulation-sandbox.md`) is accepted, and
+its engine (phase 1, `libs/wayfinder-sandbox`) merged in #254. Nothing on
+wayfndr.dev uses it yet: getting it onto the site is the point, so this
+section outranks Phase 2 below. Each remaining phase has an issue labelled
+`agent::ml`. Take them in this order, which differs from the doc's §4 so that
+the page ships first:
+
+- [ ] **SB.1 Read-only page** (#250, design 42 phase 3): wasm bindings, the
+  worker, `/sim/sandbox/` with presets, play controls, live view and charts,
+  and the CSP change. Settle §9's bindings question in the PR.
+- [ ] **SB.2 Parity** (#249, phase 2): `wayfinder_sim.sandbox.load` and the CI
+  test that runs one scenario file through both engines (§5).
+- [ ] **SB.3 Editor and sharing** (#251, phase 4).
+- [ ] **SB.4 Lab integration** (#252, phase 5): "Open in sandbox" from the lab
+  scenarios that fit.
+
 ## Phase 2 — models (lane: ml-engineer)
 
 - [ ] **2.1 Design doc: a data-plane signal** for the router (e.g. per-neighbour
