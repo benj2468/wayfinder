@@ -486,6 +486,22 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    /// The count a host reset is withheld on: a live connection is counted
+    /// for exactly as long as it lives, however many there are, so a reset
+    /// is neither refused for a connection long gone nor taken under one
+    /// still held.
+    #[test]
+    fn a_live_connection_is_counted_until_dropped() {
+        let before = LiveConnection::count();
+        let a = LiveConnection::open();
+        let b = LiveConnection::open();
+        assert_eq!(LiveConnection::count(), before + 2);
+        drop(a);
+        assert_eq!(LiveConnection::count(), before + 1);
+        drop(b);
+        assert_eq!(LiveConnection::count(), before);
+    }
+
     fn host(identity: PathBuf) -> HostSpec {
         // Nothing listens here; the attach must not get that far.
         host_at(identity, "127.0.0.1:9".to_string())

@@ -732,11 +732,9 @@ mod tests {
 
     #[test]
     fn a_pass_names_the_host_reset_it_needed() {
-        // A host reset repairs the rig, not the board, so the test stays a
-        // pass and the run stays clean, but the summary must still say the
-        // rig had to reset its USB host to get there.
+        // The summary must say the rig had to reset its USB host to get the
+        // test to pass, on the test's own line.
         let report = Report::from_junit(HOST_RESET).unwrap();
-        assert_eq!(report.verdict(), Verdict::Clean);
         let md = report.to_markdown();
         let line = md
             .lines()
@@ -749,6 +747,115 @@ mod tests {
             .find(|l| l.contains("set_time_anchors_forward_and_refuses_to_roll_back"))
             .unwrap_or_else(|| panic!("no line for the test in {md}"));
         assert!(!other.contains("recovered"), "{other}");
+    }
+
+    /// A pass that needed a host reset is not clean. The reset revives a
+    /// board that dropped off the bus, which is what the dwc2 wedge does, but
+    /// also what a firmware that wedges its own USB stack does: a clean
+    /// verdict would hide exactly that firmware bug. Nor is it a failure:
+    /// nothing failed, and the summary says what was recovered.
+    #[test]
+    fn a_pass_that_needed_a_host_reset_is_recovered_not_clean() {
+        let report = Report::from_junit(HOST_RESET).unwrap();
+        assert_eq!(report.verdict(), Verdict::Recovered);
+        let heading = report.to_markdown().lines().next().unwrap().to_owned();
+        assert!(heading.starts_with("## HIL: "), "{heading}");
+        assert!(heading.contains("recover"), "{heading}");
+        assert!(!heading.ends_with("passed"), "{heading}");
+    }
+
+    #[test]
+    fn a_failure_outranks_a_recovery() {
+        let mut report = Report::from_junit(HOST_RESET).unwrap();
+        report
+            .results
+            .extend(Report::from_junit(RETRIES).unwrap().results);
+        assert_eq!(report.verdict(), Verdict::Failed);
+    }
+
+    #[test]
+    fn a_skip_names_the_host_reset_it_needed() {
+        // A test can reset the host attaching one board and then skip for
+        // want of another: the reset must not vanish with the pass.
+        let report = Report {
+            results: vec![TestResult {
+                recovered: vec![
+                    "board \"alpha\" vanished from the USB bus, so the rig reset \
+                                 its USB host and it answered again"
+                        .into(),
+                ],
+                binary: "wayfinder-hil::smoke".into(),
+                name: "s".into(),
+                outcome: Outcome::Skipped {
+                    reason: "no board for role \"beta\"".into(),
+                },
+            }],
+        };
+        let md = report.to_markdown();
+        let line = md
+            .lines()
+            .find(|l| l.contains("`s`"))
+            .unwrap_or_else(|| panic!("{md}"));
+        assert!(line.contains("no board for role"), "{line}");
+        assert!(line.contains("recovered: board \"alpha\""), "{line}");
+        assert_eq!(report.verdict(), Verdict::Recovered);
+    }
+
+    #[test]
+    fn an_unhealthy_rig_names_the_host_reset_that_failed() {
+        // Before host resets, a health check's first try could carry no
+        // recovery line; now it can, and the failed reset is the reason.
+        let report = Report {
+            results: vec![TestResult {
+                recovered: vec![
+                    "board \"alpha\" vanished from the USB bus, and the rig could \
+                                 not reset its USB host: a rig fault"
+                        .into(),
+                ],
+                binary: "wayfinder-hil::smoke".into(),
+                name: HEALTH_TEST.into(),
+                outcome: Outcome::Failed {
+                    message: "board alpha did not answer".into(),
+                },
+            }],
+        };
+        let health = report.health();
+        let Health::Unhealthy { reason } = &health else {
+            panic!("{health:?}")
+        };
+        assert!(reason.contains("could not reset its USB host"), "{reason}");
+        assert!(
+            health
+                .to_markdown()
+                .contains("could not reset its USB host"),
+            "{health:?}"
+        );
+    }
+
+    #[test]
+    fn one_try_can_name_a_host_reset_and_a_power_cycle_in_order() {
+        // A retry whose host reset left the board silent goes on to
+        // power-cycle it: two lines from one try, both of which the reader
+        // needs, in the order they happened.
+        let xml = RECOVERED.replace(
+            "RECOVERED: board &quot;beta&quot; stopped answering",
+            "RECOVERED: board &quot;beta&quot; vanished from the USB bus, so the rig reset its \
+             USB host, but the board did not come back\nRECOVERED: board &quot;beta&quot; \
+             stopped answering",
+        );
+        let report = Report::from_junit(&xml).unwrap();
+        let lines = recovered(&report, "survives_a_burst");
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains("USB host"), "{lines:?}");
+        assert!(lines[1].contains("power-cycled"), "{lines:?}");
+        let md = report.to_markdown();
+        let failure = md
+            .lines()
+            .find(|l| l.contains("`survives_a_burst`"))
+            .unwrap_or_else(|| panic!("{md}"));
+        let host = failure.find("USB host").unwrap();
+        let cycle = failure.find("power-cycled").unwrap();
+        assert!(host < cycle, "{failure}");
     }
 
     #[test]
