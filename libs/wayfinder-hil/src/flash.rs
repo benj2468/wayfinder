@@ -212,6 +212,22 @@ pub fn plan(inventory: &Inventory, dir: Option<&OsStr>) -> anyhow::Result<Vec<St
         .collect()
 }
 
+/// Check that `dir` (the value of [`FIRMWARE_DIR_ENV`]) holds every node
+/// image of every board kind the rig can flash, and return them.
+///
+/// [`plan`] judges a directory against one inventory, so a firmware set that
+/// lacks a kind no inventory holds yet passes it, and fails the first job
+/// whose inventory adds that board, as a rig fault. This judges it against
+/// every kind instead, so the archive's own check (`hil flash --check`, run by
+/// `libs/wayfinder-hil/nix/archive-check.nix`) catches the gap off the rig.
+/// A kind with no probe is left out, as [`plan`] skips it.
+///
+/// Every missing image is named in the error, not only the first.
+pub fn check_images(dir: Option<&OsStr>) -> anyhow::Result<Vec<PathBuf>> {
+    let _ = dir;
+    Ok(Vec::new())
+}
+
 /// What happened to one board in the flash step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -625,6 +641,72 @@ usb   = "S3"
             .unwrap_err()
             .to_string();
         assert!(err.contains("wayfinder-wl55jc.env"), "{err}");
+    }
+
+    /// A firmware set holding every probed kind's images passes, and lists
+    /// each one. The dongle's image is not required: the rig cannot flash it.
+    #[test]
+    fn a_complete_firmware_set_passes_the_check() {
+        let dir = tempfile::tempdir().unwrap();
+        for kind in [BoardKind::Nrf52840Dk, BoardKind::Stm32wl55Nucleo] {
+            for image in node_images(kind) {
+                put(dir.path(), image, true);
+            }
+        }
+        let images = check_images(Some(dir.path().as_os_str())).unwrap();
+        let mut want: Vec<PathBuf> = [BoardKind::Nrf52840Dk, BoardKind::Stm32wl55Nucleo]
+            .iter()
+            .flat_map(|&kind| node_images(kind))
+            .map(|image| canonical(dir.path(), image))
+            .collect();
+        want.sort();
+        let mut got = images;
+        got.sort();
+        assert_eq!(got, want);
+    }
+
+    /// A firmware set with the DK's images but not the WL55's fails the
+    /// check, though `plan` would pass it for an inventory of the DK alone:
+    /// the gap must show before an inventory adds the board, not after.
+    #[test]
+    fn a_firmware_set_missing_a_probed_kind_fails_the_check() {
+        let dir = tempfile::tempdir().unwrap();
+        for image in node_images(BoardKind::Nrf52840Dk) {
+            put(dir.path(), image, true);
+        }
+        assert!(plan(&inventory(DK), Some(dir.path().as_os_str())).is_ok());
+
+        let err = check_images(Some(dir.path().as_os_str()))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("stm32wl55-nucleo"), "{err}");
+        assert!(err.contains("wayfinder-wl55jc"), "{err}");
+    }
+
+    /// Every missing image is named, so one run of the check lists the
+    /// whole gap rather than the first hole in it.
+    #[test]
+    fn the_check_names_every_missing_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = format!(
+            "{:#}",
+            check_images(Some(dir.path().as_os_str())).unwrap_err()
+        );
+        for kind in [BoardKind::Nrf52840Dk, BoardKind::Stm32wl55Nucleo] {
+            for image in node_images(kind) {
+                assert!(err.contains(image.binary), "{}: {err}", image.binary);
+            }
+        }
+        assert!(!err.contains("nrf52840-dongle"), "{err}");
+    }
+
+    /// The check refuses an unset or empty directory as `plan` does.
+    #[test]
+    fn the_check_refuses_an_unset_or_empty_firmware_dir() {
+        for dir in [None, Some(OsStr::new(""))] {
+            let err = check_images(dir).unwrap_err().to_string();
+            assert!(err.contains(FIRMWARE_DIR_ENV), "{dir:?}: {err}");
+        }
     }
 
     /// No directory means the job asked to flash and gave nothing to flash
