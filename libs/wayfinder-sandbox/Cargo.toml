@@ -12,8 +12,9 @@ workspace = true
 # jammers, constant-rate streams and kill/revive events, all on a virtual clock.
 #
 # `std` on purpose: wasm32-unknown-unknown has `std`, and nothing here runs on a
-# board. Host-testable with plain `#[test]`s; the wasm bindings and the page are
-# later phases of design 42.
+# board. Host-testable with plain `#[test]`s, the wasm bindings (`src/web.rs`)
+# included: their attributes apply only on wasm32. `just sandbox-wasm` builds the
+# module the page loads.
 
 [dependencies]
 wayfinder-tick-driver = { path = "../wayfinder-tick-driver" }
@@ -27,3 +28,9 @@ serde_json.workspace = true
 # run must reproduce bit-for-bit everywhere (design 42 §3.2), so every
 # transcendental the engine evaluates goes through this one implementation.
 libm = "0.2"
+
+# The JS bindings, for the page only: the host build never sees them. Exact, not
+# caret, for the same reason as `bins/wayfinder-web`'s: the devShell's
+# `wasm-bindgen-cli_0_2_126` refuses a module built against any other version.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.126"

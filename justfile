@@ -416,6 +416,30 @@ sim-export:
     rm -f www/sim/data/*.json www/sim/data/inputs.sha256
     mv "$scratch"/* www/sim/data/
 
+# The browser sandbox (design 42): the real router compiled to wasm, plus the JS
+# glue the page imports. `cargo rustc --crate-type cdylib` rather than a
+# `cdylib` in the crate's manifest, so a host build of the workspace does not
+# link a shared library nobody loads. wasm-opt's -Oz is the size pass; the
+# 600 KB gzipped budget is §3.6's, and the smoke run loads the optimised module
+# the way the page will, which the host tests cannot.
+[doc("Build the browser sandbox's wasm module and JS glue into dist/sandbox.")]
+sandbox-wasm out="dist/sandbox":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo rustc -p wayfinder-sandbox --lib --release --target {{ wasm_target }} --crate-type cdylib
+    rm -rf "{{ out }}"
+    wasm-bindgen --target web --no-typescript --out-dir "{{ out }}" \
+        target/{{ wasm_target }}/release/wayfinder_sandbox.wasm
+    wasm-opt -Oz "{{ out }}/wayfinder_sandbox_bg.wasm" -o "{{ out }}/wayfinder_sandbox_bg.wasm"
+    gz=$(gzip -9c "{{ out }}/wayfinder_sandbox_bg.wasm" | wc -c)
+    budget=$((600 * 1024))
+    echo "sandbox-wasm: module is $((gz / 1024)) KiB gzipped (budget $((budget / 1024)) KiB)"
+    if [ "$gz" -gt "$budget" ]; then
+        echo "sandbox-wasm: over design 42 §3.6's size budget" >&2
+        exit 1
+    fi
+    node libs/wayfinder-sandbox/web/smoke.mjs "{{ out }}"
+
 [doc("Deploy the landing page to Cloudflare Pages (needs CLOUDFLARE_API_TOKEN).")]
 site-deploy branch="main": site-build
     npx --yes wrangler@4 pages deploy dist/site \

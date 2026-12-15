@@ -27,7 +27,8 @@
 //!
 //! [`trace`] runs a scenario file on the host and prints its state over time
 //! (the `sandbox-trace` binary), for the parity test against the Python
-//! simulator (design 42 §5).
+//! simulator (design 42 §5). [`web`] is the handle the browser page drives
+//! it through, exported to JS by `wasm-bindgen` on `wasm32` (§3.4).
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
@@ -36,6 +37,7 @@ mod radio;
 mod rng;
 pub mod scenario;
 pub mod trace;
+pub mod web;
 
 pub use engine::Engine;
 pub use engine::LinkView;
