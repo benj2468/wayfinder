@@ -112,6 +112,20 @@ loops together are what movement costs; on the default fields loops were
 most of it.
 Terrain and a contended medium are not drawn yet.
 
+### A browser-sandbox scenario file
+
+`wayfinder_sim.sandbox.load(path)` reads a scenario file in the format the
+browser sandbox uses (design 42 §3.3, `libs/wayfinder-sandbox`) and builds a
+`Simulation` from it, so a design exported from the sandbox can be re-run
+here. It returns a `SandboxRun`: `.simulation`, one `Flow` per stream in
+`.flows`, and `.run()` to the file's `duration_s`. The radio becomes one
+`FreeSpacePathLoss` channel on a `shared_lan` contended by a fixed-rate
+`Medium`, jammers are continuous and wideband, and kill/revive events become
+`fail_node` windows (a revive of a live node is a reboot, as in the sandbox).
+The loader refuses what the sandbox's `Scenario::validate` refuses: unknown
+fields, non-finite numbers and the same bounds. `loads(text)` and
+`parse(dict)` take the document directly.
+
 ### Terrain
 
 `wayfinder_sim.terrain` makes the ground a first-class part of the model, so

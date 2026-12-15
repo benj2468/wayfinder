@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+from typing import Any
 
 import pytest
 
@@ -23,13 +24,14 @@ from wayfinder_sim.channel import FreeSpacePathLoss
 from wayfinder_sim.medium import FixedRate, Medium
 from wayfinder_sim.mobility import Vec3
 from wayfinder_sim.sandbox import load, loads, parse
+from wayfinder_sim.traffic import Flow
 
 SPACING_M = 450.0
 """Adjacent nodes hear each other well; two apart (900 m) is past the range
 cut-off, so a line is a real multi-hop path."""
 
 
-def doc(**overrides) -> dict:
+def doc(**overrides: Any) -> dict[str, Any]:
     """A small valid scenario: a line of three with one stream end to end."""
     base = {
         "schema": 1,
@@ -55,6 +57,13 @@ def doc(**overrides) -> dict:
     }
     base.update(overrides)
     return base
+
+
+def ratio(flow: Flow, start_s: float, end_s: float) -> float:
+    """`flow`'s delivery ratio over a window that must have seen traffic."""
+    r = flow.delivery_ratio(start_s, end_s)
+    assert r is not None, f"nothing was sent in [{start_s}, {end_s}]"
+    return r
 
 
 # --- mapping -------------------------------------------------------------
@@ -100,7 +109,7 @@ def test_a_stream_delivers_across_the_line():
     run.run()
     (flow,) = run.flows
     assert (flow.src, flow.dest) == ("a", "c")
-    assert flow.delivery_ratio(15, 30) >= 0.9
+    assert ratio(flow, 15, 30) >= 0.9
 
 
 def test_a_stream_runs_until_the_end_of_the_scenario():
@@ -116,10 +125,10 @@ def test_a_killed_relay_cuts_the_line_and_its_revival_heals_it():
     run = parse(doc(events=events))
     run.run()
     (flow,) = run.flows
-    assert flow.delivery_ratio(10, 19) >= 0.9
+    assert ratio(flow, 10, 19) >= 0.9
     # The only path is through b, so nothing crosses while it is off.
-    assert flow.delivery_ratio(21, 39) == 0.0
-    assert flow.delivery_ratio(55, 69) >= 0.9
+    assert ratio(flow, 21, 39) == 0.0
+    assert ratio(flow, 55, 69) >= 0.9
 
 
 def test_reviving_a_node_that_is_up_reboots_it():
@@ -186,9 +195,9 @@ def test_a_jammer_on_a_receiver_silences_it_only_inside_its_window():
     run = parse(doc(duration_s=45, jammers=jammers, streams=streams))
     run.run()
     (flow,) = run.flows
-    assert flow.delivery_ratio(10, 19) >= 0.9
-    assert flow.delivery_ratio(21, 29) <= 0.05
-    assert flow.delivery_ratio(35, 44) >= 0.9
+    assert ratio(flow, 10, 19) >= 0.9
+    assert ratio(flow, 21, 29) <= 0.05
+    assert ratio(flow, 35, 44) >= 0.9
     assert run.simulation.radio_stats("b").jammed > 0
     assert run.simulation.radio_stats("a").jammed == 0
 
@@ -198,7 +207,7 @@ def test_a_jammer_without_off_stays_on():
     streams = [{"src": "a", "dst": "b", "rate_hz": 10, "start_s": 5}]
     run = parse(doc(duration_s=45, jammers=jammers, streams=streams))
     run.run()
-    assert run.flows[0].delivery_ratio(35, 44) <= 0.05
+    assert ratio(run.flows[0], 35, 44) <= 0.05
 
 
 def test_keepalives_are_passed_to_every_node():
@@ -276,12 +285,12 @@ def test_the_design_docs_example_parses():
 # --- validation: what `Scenario::validate` refuses ------------------------
 
 
-def _set(path: str, value):
+def _set(path: str, value: Any):
     """A mutation of `doc()` that sets the field at dotted `path`."""
 
-    def mutate(d: dict) -> None:
+    def mutate(d: dict[str, Any]) -> None:
         *parents, last = path.split(".")
-        target = d
+        target: Any = d
         for key in parents:
             target = target[int(key)] if isinstance(target, list) else target[key]
         if isinstance(target, list):
@@ -293,9 +302,9 @@ def _set(path: str, value):
 
 
 def _del(path: str):
-    def mutate(d: dict) -> None:
+    def mutate(d: dict[str, Any]) -> None:
         *parents, last = path.split(".")
-        target = d
+        target: Any = d
         for key in parents:
             target = target[int(key)] if isinstance(target, list) else target[key]
         del target[last]
