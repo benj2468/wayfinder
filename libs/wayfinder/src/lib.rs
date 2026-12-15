@@ -5107,6 +5107,77 @@ mod throughput {
         );
     }
 
+    /// One fold has a closed form: blending a bucket of `b` bytes held over `dt`
+    /// seconds into a prior rate `r` gives `(r·τ + b) / (τ + dt)`. Pins the
+    /// estimator's arithmetic, not just its convergence, so a change of number
+    /// representation cannot quietly change what it reports.
+    #[test]
+    fn one_fold_matches_closed_form() {
+        let mut e = RateEstimator::default();
+        e.observe(Duration::ZERO, 1000);
+        // Folds the 1000-byte bucket over 1 s: (0·5 + 1000) / (5 + 1).
+        e.observe(Duration::from_secs(1), 600);
+        // Read 2 s later: folds the 600-byte bucket over 2 s.
+        let (bps, fps) = e.rate(Duration::from_secs(3));
+        let r1 = 1000.0 / 6.0;
+        let want_bps = (r1 * 5.0 + 600.0) / 7.0;
+        let want_fps = ((1.0 / 6.0) * 5.0 + 1.0) / 7.0;
+        assert!((bps - want_bps).abs() < 0.01, "bps={bps} want {want_bps}");
+        assert!((fps - want_fps).abs() < 0.01, "fps={fps} want {want_fps}");
+    }
+
+    /// Frames tens of microseconds apart (the tick driver's virtual clock, a
+    /// fast host link) still measure: the interval is not rounded to zero.
+    #[test]
+    fn sub_millisecond_cadence_converges() {
+        let mut e = RateEstimator::default();
+        // 10 bytes every 100 µs == 100 kB/s and 10 000 frames/s.
+        let mut t = Duration::ZERO;
+        for _ in 0..400_000 {
+            e.observe(t, 10);
+            t += Duration::from_micros(100);
+        }
+        let (bps, fps) = e.rate(t);
+        assert!((bps - 100_000.0).abs() < 1_000.0, "bps={bps}");
+        assert!((fps - 10_000.0).abs() < 100.0, "fps={fps}");
+    }
+
+    /// A gigabyte-per-second host link converges rather than saturating.
+    #[test]
+    fn high_rate_does_not_saturate() {
+        let mut e = RateEstimator::default();
+        // 64 KiB every 64 µs ≈ 1.02 GB/s.
+        let mut t = Duration::ZERO;
+        // 1.6 M frames == 102 s, about 20 τ: converged well inside 1%.
+        for _ in 0..1_600_000 {
+            e.observe(t, 65_536);
+            t += Duration::from_micros(64);
+        }
+        let (bps, _) = e.rate(t);
+        assert!((bps - 1.024e9).abs() < 1.024e7, "bps={bps}");
+    }
+
+    /// Extreme inputs (a huge bucket, a day-long gap) neither panic nor read
+    /// as anything but a finite, non-negative rate.
+    #[test]
+    fn extreme_inputs_stay_finite() {
+        let mut e = RateEstimator::default();
+        for _ in 0..1000 {
+            e.observe(Duration::ZERO, usize::MAX);
+        }
+        e.observe(Duration::from_micros(1), 1);
+        let (bps, fps) = e.rate(Duration::from_micros(1));
+        assert!(bps.is_finite() && bps >= 0.0, "bps={bps}");
+        assert!(fps.is_finite() && fps >= 0.0, "fps={fps}");
+
+        // A day-long silence: the spike decays (by τ/(τ+dt), not to zero).
+        let day = Duration::from_secs(86_400);
+        e.observe(day, 1);
+        let (later_bps, later_fps) = e.rate(day * 2);
+        assert!(later_bps.is_finite() && (0.0..bps).contains(&later_bps));
+        assert!(later_fps.is_finite() && (0.0..fps).contains(&later_fps));
+    }
+
     /// Receiving a frame through the normal path advances the interface's
     /// receive rate; the transmit rate stays zero until something is sent.
     #[test]
