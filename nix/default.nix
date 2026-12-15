@@ -192,8 +192,23 @@ let
   wayfinder-ctl-static = mkWayfinderStatic "wayfinder-ctl";
   wayfinder-tui-static = mkWayfinderStatic "wayfinder-tui";
 
+  # The node firmware the rig flashes before its tests (design 43 §4.7 step
+  # 3), stamped with the same identity as the archive. See `./firmware.nix`.
+  inherit
+    (import ./firmware.nix {
+      inherit
+        pkgs
+        src
+        buildVersion
+        buildCommit
+        ;
+    })
+    firmware-nrf52840-dk
+    ;
+
   # The HIL rig's tests as one prebuilt `cargo nextest archive` (design 43
-  # §4.4). See `libs/wayfinder-hil/nix/archive.nix`.
+  # §4.4), carrying the firmware its flash step writes. See
+  # `libs/wayfinder-hil/nix/archive.nix`.
   wayfinder-hil-archive = import ../libs/wayfinder-hil/nix/archive.nix {
     inherit
       pkgs
@@ -201,6 +216,7 @@ let
       buildVersion
       buildCommit
       ;
+    firmware = firmware-nrf52840-dk;
   };
 
   # The Wireshark/tshark Lua dissector (`libs/wayfinder-shark`), packaged as a
@@ -376,6 +392,7 @@ in
     wayfinder-ctl-static
     wayfinder-tui-static
     wayfinder-hil-archive
+    firmware-nrf52840-dk
     wayfinder-web
     wayfinder-shark
     wayfinder-tshark

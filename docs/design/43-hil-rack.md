@@ -398,9 +398,28 @@ The job's steps, in order:
    and no test runs (goal 4). A rig fault is never reported as a test failure.
 2. **Substitute.** The archive arrives by `nix copy` (step 2 above); firmware
    images will arrive the same way, or from R2.
-3. **Flash** each board from the built images. Not built yet (#309). Until it
-   is, the default filter leaves out `every_board_runs_the_build_in_this_tree`,
-   which fails against any firmware but the exact commit's.
+3. **Flash** each board from the built images: `hil flash`
+   (`libs/wayfinder-hil/src/flash.rs`), run as the archive's own `bin/hil`
+   rather than the rig's `hil` so it is the run's commit, writes each
+   probed board's node images from `WAYFINDER_HIL_FIRMWARE` (a DK's bootloader,
+   then its application), resets it, and waits for it to answer its
+   management port. A board whose node image serves no management port (the
+   WL55 relay, until #75) cannot answer, so its reset and boot-remap check are
+   the only evidence it booted, and the summary says it cannot report a build.
+   A board that could not be flashed is a rig fault (exit 2); one flashed that
+   never answers is the firmware's (exit 1). The dongle is skipped with a reason until the rig has a
+   DFU path to it, so it stays out of the rig's inventory until then: the
+   build-identity test would fail on its hand-flashed firmware. The WL55
+   stays out of the rig's inventory as a `[[board]]` too, for now: the
+   archive carries no image for it yet, so `hil flash` could not plan it
+   (exit 2, every job), and the build-identity test attaches to every board,
+   which a relay with no management port cannot answer. It goes back in once
+   the archive carries its image and that test skips boards with no
+   management port; #309 tracks both. The images
+   are `nix/firmware.nix`'s, stamped with the archive's own identity and
+   carried in it as `$archive/firmware`, so the job flashes every run and
+   the default filter includes `every_board_runs_the_build_in_this_tree`.
+   A flash that is not clean stops the job before the run.
 4. **Run** the archive. Design 21's nextest group still serialises board access.
 5. **Recover once.** A test that fails because its board stopped answering
    power-cycles that board and reruns *that test* once, and the summary says it

@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! hil discover [--inventory <hil.toml>] [--sys <dir>] [--leases <file>]
+//! WAYFINDER_HIL_FIRMWARE=<dir> hil flash
 //! ```
 //!
 //! `discover` prints a draft `hil.toml` for whatever is attached (see
@@ -15,16 +16,40 @@
 //! The current inventory is `--inventory`, else `WAYFINDER_HIL_CONFIG`, else
 //! the rig's `/var/lib/hil-rig/hil.toml`; its roles are kept. An absent one
 //! reserves nothing.
+//!
+//! `flash` puts the run's firmware on every inventoried board before the tests
+//! (design 43 §4.7 step 3). The decisions live in [`wayfinder_hil::flash`];
+//! this runs the plan against the probes and reports. It reads the inventory
+//! as the tests do (`WAYFINDER_HIL_CONFIG`), writes each probed board's images
+//! from `<dir>`, and waits for the board to answer its management port if its
+//! firmware serves one ([`flash::boot_evidence`]; the WL55's does not, so its
+//! reset and boot check are the only evidence). It prints the job summary's
+//! flash section as markdown on stdout and exits with `hil-report`'s codes:
+//! 0 clean, 1 a flashed board never answered (the firmware's fault), 2 a board
+//! could not be flashed or the plan could not be made (the rig's or the
+//! job's). The job runs the `hil` its archive carries (`$archive/bin/hil`),
+//! so the flash logic is always the run's own commit, not the rig's.
 
 use std::net::SocketAddr;
 use std::net::TcpStream;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::time::Duration;
 use std::time::SystemTime;
 
 use anyhow::Context;
 use anyhow::bail;
+use wayfinder_hil::Board;
+use wayfinder_hil::Inventory;
+use wayfinder_hil::Node;
 use wayfinder_hil::discover;
+use wayfinder_hil::firmware::FIRMWARE_DIR_ENV;
+use wayfinder_hil::flash;
+use wayfinder_hil::flash::AfterWrite;
+use wayfinder_hil::flash::Outcome;
+use wayfinder_hil::flash::Step;
+use wayfinder_hil::flash::Summary;
+use wayfinder_hil::flash::Verdict;
 use wayfinder_hil::inventory::INVENTORY_PATH_ENV;
 
 /// The rig's inventory (`nix/machines/hil-rig`'s state directory).
@@ -33,18 +58,138 @@ const RIG_INVENTORY: &str = "/var/lib/hil-rig/hil.toml";
 /// How long a DUT host gets to accept a connection on its management port.
 const MGMT_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
-const USAGE: &str = "usage: hil discover [--inventory <hil.toml>] [--sys <dir>] [--leases <file>]";
+const USAGE: &str = "usage: hil discover [--inventory <hil.toml>] [--sys <dir>] [--leases <file>]
+       WAYFINDER_HIL_FIRMWARE=<dir> hil flash";
 
-fn main() -> anyhow::Result<()> {
+/// Each subcommand owns its exit status: `discover` fails with 1, and `flash`
+/// keeps `hil-report`'s 0/1/2, where 1 blames the firmware and 2 the rig, so
+/// an error of its own must not collapse into a generic 1.
+fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
-        Some("discover") => discover_cmd(args),
+        Some("discover") => exit_with(discover_cmd(args)),
+        Some("flash") => flash_cmd(args),
         Some("-h" | "--help") => {
             println!("{USAGE}");
-            Ok(())
+            ExitCode::SUCCESS
         }
-        _ => bail!("{USAGE}"),
+        _ => {
+            eprintln!("{USAGE}");
+            ExitCode::FAILURE
+        }
     }
+}
+
+/// A plain command's result as an exit status: 0, or 1 with the error.
+fn exit_with(result: anyhow::Result<()>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("hil: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn flash_cmd(mut args: impl Iterator<Item = String>) -> ExitCode {
+    if let Some(extra) = args.next() {
+        // Not the firmware's fault: the job called it wrongly.
+        println!("### Flash: rig fault, no plan\n\nunknown argument {extra:?}\n{USAGE}");
+        return ExitCode::from(Verdict::RigFault.exit_code());
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            println!("### Flash: rig fault, no plan\n\nstarting the runtime: {e}");
+            return ExitCode::from(Verdict::RigFault.exit_code());
+        }
+    };
+    runtime.block_on(flash_all())
+}
+
+async fn flash_all() -> ExitCode {
+    let plan = Inventory::load()
+        .map_err(anyhow::Error::from)
+        .and_then(|inventory| {
+            let steps = flash::plan(&inventory, std::env::var_os(FIRMWARE_DIR_ENV).as_deref())?;
+            Ok((inventory, steps))
+        });
+    let (inventory, steps) = match plan {
+        Ok(planned) => planned,
+        Err(e) => {
+            // Nothing was flashed, so nothing about the firmware was learned.
+            println!("### Flash: rig fault, no plan\n\n{e:#}");
+            return ExitCode::from(Verdict::RigFault.exit_code());
+        }
+    };
+
+    let mut outcomes = Vec::with_capacity(steps.len());
+    for step in steps {
+        outcomes.push(match step {
+            Step::Skip { role, reason, .. } => Outcome::Skipped { role, reason },
+            Step::Flash {
+                role,
+                images,
+                evidence,
+                ..
+            } => {
+                // The plan names only inventoried boards, so this cannot miss;
+                // were it to, the board was not flashed, which is the rig's
+                // fault rather than the firmware's.
+                let board = match inventory.board(&role) {
+                    Ok(spec) => Board::new(spec.clone()),
+                    Err(missing) => {
+                        outcomes.push(Outcome::FlashFailed {
+                            role,
+                            error: missing.to_string(),
+                        });
+                        continue;
+                    }
+                };
+                eprintln!("hil flash: {role}: writing {} image(s)", images.len());
+                match board.flash_all(&images) {
+                    Err(e) => Outcome::FlashFailed {
+                        role,
+                        error: format!("{e:#}"),
+                    },
+                    Ok(()) => match flash::after_write(role, images, evidence) {
+                        AfterWrite::Done(outcome) => outcome,
+                        AfterWrite::Attach { role, images } => match reported_build(&board).await {
+                            Ok(build) => Outcome::Flashed {
+                                role,
+                                images,
+                                build,
+                            },
+                            Err(e) => Outcome::NoAnswer {
+                                role,
+                                images,
+                                error: format!("{e:#}"),
+                            },
+                        },
+                    },
+                }
+            }
+        });
+    }
+
+    let summary = Summary { outcomes };
+    print!("{}", summary.to_markdown());
+    ExitCode::from(summary.verdict().exit_code())
+}
+
+/// Attach to a freshly flashed board and say what build it reports. Answering
+/// at all is the proof it booted; whether the build is the run's own is the
+/// build-identity test's to judge, against the archive's version.
+async fn reported_build(board: &Board) -> anyhow::Result<String> {
+    let mut node = Node::attach(board).await?;
+    let info = node.node_info().await?;
+    Ok(match info.build_info {
+        Some(build) => format!("`{}` ({})", build.version, build.commit),
+        None => "no build at all".to_owned(),
+    })
 }
 
 fn discover_cmd(mut args: impl Iterator<Item = String>) -> anyhow::Result<()> {

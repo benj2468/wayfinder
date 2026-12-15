@@ -110,6 +110,7 @@
             wayfinder-ctl-static
             wayfinder-tui-static
             wayfinder-hil-archive
+            firmware-nrf52840-dk
             wayfinder-web
             wayfinder-shark
             wayfinder-tshark
@@ -704,6 +705,11 @@
             # The HIL rig's tests, prebuilt for the rig to substitute (design
             # 43 §4.4). Linux only: its binaries name a glibc loader.
             inherit (nixpkgs) wayfinder-hil-archive;
+          }
+          # The firmware the archive's flash step writes, built on its own to
+          # check it or to flash a board by hand from the same images.
+          // {
+            inherit (nixpkgs) firmware-nrf52840-dk;
           };
 
           # Run the HIL tests on the rig from an operator's machine (design 43

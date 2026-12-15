@@ -43,10 +43,13 @@
 #    archive arrives without the glibc loader its binaries name as their
 #    interpreter. `check.sh` checks that Nix registered each of them.
 #
-# `bin/hil-report` rides in the same output (design 43 §4.7): the rig turns
-# its JUnit into a verdict with it, and substitutes it with the archive rather
-# than building it. `cargo nextest archive` already compiled it, as a binary
-# target of the archived package.
+# `bin/hil-report` and `bin/hil` ride in the same output (design 43 §4.7):
+# the rig turns its JUnit into a verdict with the first and puts the run's
+# firmware on its boards with the second's `hil flash`. The job runs this
+# `bin/hil` by its archive path, not the rig's own `hil` on `PATH`, so the
+# flash step is always the run's commit, and substitutes both with the
+# archive rather than building them. `cargo nextest archive` already compiled
+# them, as binary targets of the archived package.
 {
   pkgs,
   # `nix/default.nix`'s crane arguments: the filtered source and the build
@@ -55,6 +58,11 @@
   # The build identity to compile in, from flake metadata; `null` for none.
   buildVersion ? null,
   buildCommit ? null,
+  # The node firmware `hil flash` writes (`nix/firmware.nix`), in the layout
+  # `WAYFINDER_HIL_FIRMWARE` names. Linked in as `$out/firmware`, so it is in
+  # the closure `nix copy` sends and every job flashes the images built with
+  # the same identity as its tests.
+  firmware,
 }:
 let
   profileArgs = {
@@ -101,6 +109,8 @@ pkgs.craneLib.mkCargoDerivation (
       mkdir -p $out/nix-support
       cp wayfinder-hil.tar.zst $out/
       install -Dm755 target/release/hil-report $out/bin/hil-report
+      install -Dm755 target/release/hil $out/bin/hil
+      ln -s ${firmware} $out/firmware
 
       # What `--workspace-remap` needs and nothing else (design 43 §9.1): each
       # test runs in its crate's directory, nextest reads its profiles and the

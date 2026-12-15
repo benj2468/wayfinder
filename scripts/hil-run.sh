@@ -18,8 +18,9 @@
 #   --flake    What to build (default `.`, this checkout). Any flake reference,
 #              e.g. `github:benj2468/wayfinder/<sha>` for a commit.
 #   --filter   A nextest filter expression for the run step. The default, on
-#              the rig, leaves out the build-identity tests until boards are
-#              flashed (#309) and hosts deployed (design 43 §4.6).
+#              the rig, leaves out only the host build-identity test until
+#              hosts are deployed (design 43 §4.6); boards are flashed with the
+#              archive's own firmware before every run.
 #   --out      Where results go (default ./hil-results).
 #
 # Environment:
