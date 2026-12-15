@@ -17,7 +17,11 @@ module maps each field onto the model the sandbox's engine ports:
 - `nodes` sit at `(x, y, 0)`: the format is a flat plane.
 - `jammers` are continuous wideband `Jammer`s at the radio's frequency,
   active over `[on_s, off_s)` (`off_s` null: to the end of the run).
-- `streams` are `Simulation.stream`s that run from `start_s` to the end.
+- `streams` are `Simulation.stream`s that run from `start_s` to the end,
+  sending as many packets as the engine does: one at every `start_s + k /
+  rate_hz` (rounded to the engine's microsecond clock) strictly before
+  `duration_s`, which is the ceiling of the product rather than
+  `Simulation.stream`'s rounding of it.
 - `events` are walked per node in time order (file order breaking ties, as
   the engine's event queue does) and become `Simulation.fail_node` windows.
   A kill of a node that is already off, or a revive of one that is on, does
@@ -28,7 +32,8 @@ module maps each field onto the model the sandbox's engine ports:
 
 Validation mirrors `Scenario::validate` (`libs/wayfinder-sandbox/src/
 scenario.rs`): the same bounds, the same refusal of unknown fields and
-non-finite numbers, the same rules on names. A file the sandbox would refuse
+non-finite numbers, repeated keys and numbers too large for an `f64`, the
+same rules on names. A file the sandbox would refuse
 is refused here, so a typo never runs silently in one engine and fails in the
 other. A change to either side's bounds is a change to the pair.
 """
@@ -145,13 +150,24 @@ def load(path: str | PathLike[str]) -> SandboxRun:
 def loads(text: str) -> SandboxRun:
     """Parse and build a scenario document. Refuses `NaN` and `Infinity`
     tokens, which Python's `json` accepts and JSON (and `serde_json`) does
-    not."""
+    not, and a key repeated within one object, which Python's `json` resolves
+    to its last value and `serde_json` refuses as a duplicate field."""
 
     def refuse_constant(token: str) -> Any:
         raise ValueError(f"not a valid scenario: {token} is not a JSON number")
 
+    def refuse_repeats(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in out:
+                raise ValueError(f"not a valid scenario: duplicate field {key!r}")
+            out[key] = value
+        return out
+
     try:
-        doc = json.loads(text, parse_constant=refuse_constant)
+        doc = json.loads(
+            text, parse_constant=refuse_constant, object_pairs_hook=refuse_repeats
+        )
     except json.JSONDecodeError as e:
         raise ValueError(f"not a valid scenario: {e}") from e
     return parse(doc)
@@ -212,7 +228,8 @@ def parse(doc: Any) -> SandboxRun:
             s["dst"],
             rate_hz=s["rate_hz"],
             start_s=s["start_s"],
-            duration_s=max(0.0, duration_s - s["start_s"]),
+            duration_s=_stream_sends(s["start_s"], s["rate_hz"], duration_s)
+            / s["rate_hz"],
         )
         for s in scenario["streams"]
     )
@@ -228,6 +245,31 @@ def parse(doc: Any) -> SandboxRun:
         channel=channel,
         medium=medium,
     )
+
+
+def _round_us(seconds: float) -> int:
+    """The engine's `secs_to_us`: `libm::round`, which rounds a half away
+    from zero where Python's `round` rounds it to even."""
+    return math.floor(seconds * 1e6 + 0.5)
+
+
+def _stream_sends(start_s: float, rate_hz: float, duration_s: float) -> int:
+    """How many packets the engine's stream sends: one at every `start_us +
+    round_us(k / rate_hz)` strictly before `round_us(duration_s)`.
+
+    Handed to `Simulation.stream` as `count / rate_hz` seconds, whose own
+    `round(duration × rate)` gives back exactly `count`."""
+    start_us, end_us = _round_us(start_s), _round_us(duration_s)
+    if start_us >= end_us:
+        return 0
+    # Start from the real-number answer, then settle the microsecond
+    # rounding at the edge against the engine's own test.
+    count = math.ceil((end_us - start_us) * rate_hz / 1e6)
+    while count > 0 and start_us + _round_us((count - 1) / rate_hz) >= end_us:
+        count -= 1
+    while start_us + _round_us(count / rate_hz) < end_us:
+        count += 1
+    return count
 
 
 def _failure_windows(
@@ -305,7 +347,12 @@ def _number(value: Any, field: str) -> float:
     """A JSON number as `f64` would take it: no booleans, no strings."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise _fail(f"not a valid scenario: {field} must be a number")
-    return float(value)
+    try:
+        return float(value)
+    except OverflowError:
+        # A JSON integer past `f64`'s range: `serde_json` refuses it as out
+        # of range, rather than reading it as infinity.
+        raise _fail(f"not a valid scenario: {field} is out of range") from None
 
 
 def _integer(value: Any, field: str, lo: int, hi: int) -> int:
