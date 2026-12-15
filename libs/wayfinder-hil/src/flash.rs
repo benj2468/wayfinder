@@ -106,7 +106,9 @@ pub fn boot_evidence(kind: BoardKind) -> BootEvidence {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AfterWrite {
     /// Attach to the board and ask for its build: a [`Outcome::Flashed`] if
-    /// it answers, a [`Outcome::NoAnswer`] if not.
+    /// it answers, a [`Outcome::NoAnswer`] if not, or a
+    /// [`Outcome::RigFaultAfterWrite`] if the rig failed meanwhile
+    /// ([`attach_outcome`]).
     Attach {
         /// The board's role.
         role: String,
@@ -296,6 +298,11 @@ pub fn attach_outcome(
             images,
             build,
         },
+        Err(e) if crate::recovery::is_rig_fault(&e) => Outcome::RigFaultAfterWrite {
+            role,
+            images,
+            error: format!("{e:#}"),
+        },
         Err(e) => Outcome::NoAnswer {
             role,
             images,
@@ -311,7 +318,8 @@ pub enum Verdict {
     Clean,
     /// A flashed board never answered: the run's firmware does not boot.
     FirmwareFailed,
-    /// A board could not be flashed at all, or the plan could not be made.
+    /// A board could not be flashed at all, the rig failed while attaching
+    /// to one it had flashed, or the plan could not be made.
     RigFault,
 }
 
@@ -339,7 +347,12 @@ impl Summary {
     /// since a board that could not be flashed says nothing about the code.
     pub fn verdict(&self) -> Verdict {
         let any = |f: fn(&Outcome) -> bool| self.outcomes.iter().any(f);
-        if any(|o| matches!(o, Outcome::FlashFailed { .. })) {
+        if any(|o| {
+            matches!(
+                o,
+                Outcome::FlashFailed { .. } | Outcome::RigFaultAfterWrite { .. }
+            )
+        }) {
             Verdict::RigFault
         } else if any(|o| matches!(o, Outcome::NoAnswer { .. })) {
             Verdict::FirmwareFailed
@@ -356,7 +369,7 @@ impl Summary {
             Verdict::FirmwareFailed => {
                 "### Flash: the run's firmware did not boot on every board\n"
             }
-            Verdict::RigFault => "### Flash: rig fault, a board could not be flashed\n",
+            Verdict::RigFault => "### Flash: rig fault, a board could not be flashed or reached\n",
         });
         md.push('\n');
         for outcome in &self.outcomes {
@@ -389,7 +402,16 @@ impl Summary {
                     ));
                     push_images(&mut md, images);
                 }
-                Outcome::RigFaultAfterWrite { .. } => {}
+                Outcome::RigFaultAfterWrite {
+                    role,
+                    images,
+                    error,
+                } => {
+                    md.push_str(&format!(
+                        "- `{role}`: flashed, then **rig fault while attaching**: {error}\n"
+                    ));
+                    push_images(&mut md, images);
+                }
                 Outcome::FlashFailed { role, error } => {
                     md.push_str(&format!(
                         "- `{role}`: **rig fault, not flashed**: {error}\n"

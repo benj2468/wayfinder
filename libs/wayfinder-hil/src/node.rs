@@ -29,6 +29,7 @@ use crate::recovery::HostReset;
 use crate::recovery::HostResetCase;
 use crate::recovery::HostResetOutcome;
 use crate::recovery::Recovery;
+use crate::recovery::RigFault;
 
 /// The baud rate a board's CDC-ACM port is opened at.
 ///
@@ -122,7 +123,9 @@ impl Node {
     /// or one whose reset was withheld because the test holds another
     /// connection, goes on to the power-cycle above. A rig that fails the
     /// reset, or a reset that leaves the board's probe unenumerated, fails
-    /// the attach as a rig fault without one.
+    /// the attach as a rig fault without one. Every rig fault is marked
+    /// [`RigFault`], so a caller can tell it from a silent board with
+    /// [`recovery::is_rig_fault`] rather than by its message.
     ///
     /// After a host reset in this try, every probed board attached waits for
     /// its probe too, since the reset re-enumerated all of them.
@@ -131,11 +134,11 @@ impl Node {
             Ok(node) => {
                 if recovery::HOST_WAS_RESET.load(SeqCst) {
                     Node::probe_settles(board).await.with_context(|| {
-                        format!(
+                        RigFault(format!(
                             "board {:?} answered after this try's USB host reset, but its \
                              probe was not re-enumerated: a rig fault",
                             board.role()
-                        )
+                        ))
                     })?;
                 }
                 return Ok(node);
@@ -169,11 +172,11 @@ impl Node {
                 let (outcome, result) = match board.cycle_power() {
                     Err(e) => (
                         CycleOutcome::RigFault,
-                        Err(e.context(format!(
+                        Err(e.context(RigFault(format!(
                             "board {:?} stopped answering on a retry, and the rig could not \
                              power-cycle it (before the attempt: {silent:#})",
                             board.role()
-                        ))),
+                        )))),
                     ),
                     Ok(()) => match Node::wait_for(board).await {
                         Ok(node) => (CycleOutcome::Answered, Ok(node)),
@@ -253,7 +256,7 @@ impl Node {
         let (outcome, result) = match requested {
             Err(e) => (
                 recovery::host_reset_outcome(false, false, false),
-                Err(e.context(format!("{gone} {before}"))),
+                Err(e.context(RigFault(format!("{gone} {before}")))),
             ),
             Ok(()) => {
                 // Carried out: every device on the bus re-enumerated, whatever
@@ -275,11 +278,11 @@ impl Node {
                         Ok(()) => (recovery::host_reset_outcome(true, true, true), Ok(node)),
                         Err(e) => (
                             recovery::host_reset_outcome(true, true, false),
-                            Err(e.context(format!(
+                            Err(e.context(RigFault(format!(
                                 "{gone}; the rig reset its USB host and the board answered \
                                  again, but its probe was not re-enumerated: a rig fault \
                                  {before}"
-                            ))),
+                            )))),
                         ),
                     },
                 }

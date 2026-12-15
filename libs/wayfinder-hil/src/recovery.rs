@@ -476,8 +476,7 @@ impl std::error::Error for RigFault {}
 
 /// Whether `error` was marked a [`RigFault`] at any layer of its context.
 pub fn is_rig_fault(error: &anyhow::Error) -> bool {
-    let _ = error;
-    false
+    error.downcast_ref::<RigFault>().is_some()
 }
 
 /// What an attach does after a host reset ([`HostResetOutcome::after`]).
