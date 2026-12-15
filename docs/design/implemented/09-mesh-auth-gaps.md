@@ -21,8 +21,8 @@ each says which.
 > did not predict; the fourth is the proof-starvation scare, which was a
 > mismeasurement rather than a gap.
 
-**Where the red team stands.** It runs 57 attacks and reports **46 held, 4 by
-design, 7 gaps**. The first gap is the wormhole (#121, §4's "Residual:
+**Where the red team stands.** It runs 58 attacks and reports **46 held, 4 by
+design, 8 gaps**. The first gap is the wormhole (#121, §4's "Residual:
 wormhole"): it is measured as a blackhole, and design 36 (#187, proposed)
 addresses it. The second is an outsider naming a fresh originator in every
 lazy-distribution OGM, which buys each member one certificate fetch per
@@ -31,7 +31,9 @@ is an outsider jamming one member through a revocation's flood, which leaves it
 trusting the revoked node while it stays up (#296, §8.14); a second case
 measures the same jam made by a reactive jammer on LoRa, for under 3% of the
 airtime of the window it listens through, and a third makes it with a blind
-pulse jammer at a 1% duty cycle, for less airtime still. The fourth is a
+pulse jammer at a 1% duty cycle, for less airtime still; a fourth repeats the
+reactive jam on links that hop 64 channels, which hopping does not stop once
+the jammer spreads over the span. The fourth is a
 captured member that relays adverts and drops data (§8.15), which no
 control-plane check can see. The fifth is the same captured member holding
 every frame for a second instead (§8.15): nothing is lost, so a delivery count
@@ -1888,6 +1890,34 @@ assumption, the attacker's price per `3 x i_max` re-offer window in design
 48 is no more than 1% of the window in airtime, blind, with no receiver and
 no timing. The price is the model's, not a measured radio's.
 
+**The same jam, against a hopping link.** Frequency hopping is the radio's
+own answer to a jammer (#264), so it is worth asking whether it closes #296
+without a protocol change. It does not. The case moves every link of the
+LoRa scene onto 64 channels of 125 kHz across 902-928 MHz, 0.4 s on each,
+every member hopping in perfect step (rendezvous is not modelled, so this is
+the most hopping could do). A 1 mW jammer parked on one channel, continuous
+or reactive, no longer denies the flood: the victim hears the order from the
+emissions on the other 63 channels. The reactive one was measured on every
+hop order and parked channel tried (hop seeds 0-4, every fourth channel: 80
+runs) and the victim held the order in all of them. The attacker's
+better play is the partial-band jammer (#263, #266) spread over the whole
+26 MHz span. Listening across the span, a reactive jammer hears every frame
+whatever channel it starts on, so hopping hides nothing from its receiver.
+Its noise is spread over the span as well, and it buys back the 23.2 dB that
+costs (span over channel width) with about 200 mW instead of 1 mW, well
+inside a 1 W ISM limit. Since it radiates only on the frames it hears, the
+boost costs power, not airtime: it radiates for 0.77 s of the 30 s window
+(2.6%), costs the victim 44 receptions, and the victim misses the revocation
+and takes 44% of the revoked member's data, the fixed-channel reactive
+jammer's figures exactly. In this scene the boost is not even needed: the
+jammer is about 32 dB closer to the victim than `field` is, so 1 mW spread
+over the span still denies the flood, with 1 to 2 dB to spare (at 1 dB below
+1 mW it still does, at 2 dB below it does not). Hopping
+moves the price of a continuous jammer (`sim/scenarios/hopping_sweep.py`);
+against one that listens before it transmits it buys only the 1/n bound on a
+jammer parked on one channel. It is not a fix for #296, and design 48's
+pricing does not change on a hopping link.
+
 ### Reproduced by
 
 `red_team.py::attack_jammed_through_the_revocation_flood` (`GAP`, #296), with
@@ -1910,6 +1940,14 @@ the pulsed variant, with the reactive case's three checks.
 pins its claim and its reason: the pulse is within 1% duty, its period is
 shorter than an empty packet's airtime, the victim's receptions are lost to
 the jammer, and it radiates for less than the reactive jammer does.
+`red_team.py::attack_spread_jammed_revocation_flood_on_hopping_lora` (`GAP`,
+#296) is the hopping variant, with the reactive case's three checks run on
+the hopping control.
+`test_hopping_keeps_the_revocation_flood_from_a_jammer_parked_on_one_channel`
+pins what hopping does buy, against a continuous and a reactive jammer on one
+channel, and
+`test_a_reactive_jammer_spread_over_the_hop_span_still_denies_the_flood` pins
+the gap with its reason and its price, under 5% of the window.
 `test_the_lora_revocation_scene_carries_the_order_with_no_jammer` pins the
 control at 125, 250 and 500 kHz, so the scene cannot drift back into
 saturation (#340).
