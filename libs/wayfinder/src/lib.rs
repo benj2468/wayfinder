@@ -284,12 +284,18 @@ pub const MIN_KEEPALIVE_INTERVAL: core::time::Duration = core::time::Duration::f
 /// API can report how close the table is to saturation.
 pub const ORIGINATOR_CAPACITY: usize = 128;
 
-/// Time constant of the throughput EWMA, in seconds.  An idle interface's
+/// Time constant of the throughput EWMA, in microseconds.  An idle interface's
 /// estimated rate decays to ~37% of its prior value over this window, so it is
 /// the rough "memory" of the smoothed rate: long enough to ride out the gaps
 /// between bursty mesh frames, short enough to track real changes within a few
 /// seconds.
-const RATE_TAU_SECS: f64 = 5.0;
+const RATE_TAU_US: u64 = 5_000_000;
+
+/// Fractional bits of [`RateEstimator`]'s fixed-point rates.  Eight bits
+/// resolve 1/256 of a byte (or frame) per second, and leave the fold's
+/// `rate · τ` product room for ~14 GB/s before it saturates a `u64` — far
+/// beyond any link here.
+const RATE_FRAC_BITS: u32 = 8;
 
 /// A time-decayed (EWMA) estimate of one interface/direction's throughput,
 /// rather than a cumulative counter: a node that runs for weeks reports a
@@ -302,12 +308,22 @@ const RATE_TAU_SECS: f64 = 5.0;
 /// lives in the `no_std` routing core so an embedded node that drives the
 /// [`CentralRouter`] directly produces the same statistics with no host-side
 /// tally to keep.
+///
+/// **Integer on the packet path.**  Blending a bucket of `b` units held over
+/// `dt` into a rate `r` with the time-aware weight `α = dt / (τ + dt)` is
+/// `r·(1−α) + (b/dt)·α`, which simplifies to `(r·τ + b) / (τ + dt)`: no divide
+/// by `dt`, so the fold is one multiply, one add and one divide in integers.
+/// [`observe`](Self::observe) runs once per frame, and on a board without a
+/// double-precision FPU (all of them; the STM32WL55 has no FPU at all) an `f64`
+/// fold costs ~3 KiB of soft-float builtins and a dozen library calls per
+/// frame.  Only [`rate`](Self::rate), on the management read path, uses `f64`.
 #[derive(Debug, Clone, Copy, Default)]
 struct RateEstimator {
-    /// Smoothed rate in bytes/sec, as of `last`.
-    bps: f64,
-    /// Smoothed rate in frames/sec, as of `last`.
-    fps: f64,
+    /// Smoothed rate in bytes/sec, as of `last`, fixed point with
+    /// [`RATE_FRAC_BITS`] fractional bits.
+    bps: u64,
+    /// Smoothed rate in frames/sec, as of `last`, same fixed point.
+    fps: u64,
     /// Bytes observed at the `last` instant but not yet folded into the EWMA
     /// (multiple frames can share one loop `now`); folded once time advances.
     pending_bytes: u64,
@@ -315,6 +331,30 @@ struct RateEstimator {
     pending_frames: u64,
     /// Instant of the current pending bucket, or `None` before the first frame.
     last: Option<Duration>,
+}
+
+/// `d` in whole microseconds, saturating (a `u64` of microseconds is ~585,000
+/// years, so the saturation is unreachable from a real clock).
+fn duration_us(d: Duration) -> u64 {
+    d.as_secs()
+        .saturating_mul(1_000_000)
+        .saturating_add(u64::from(d.subsec_micros()))
+}
+
+/// One integer EWMA fold: `(rate·τ + pending·10⁶·2^FRAC) / (τ + dt)`, rounded
+/// to nearest, with `rate` and the result in [`RATE_FRAC_BITS`] fixed point and
+/// `dt_us` positive.  Saturates rather than overflowing on absurd inputs.
+fn rate_fold(rate: u64, pending: u64, dt_us: u64) -> u64 {
+    let num = rate
+        .saturating_mul(RATE_TAU_US)
+        .saturating_add(pending.saturating_mul(1_000_000 << RATE_FRAC_BITS));
+    let den = RATE_TAU_US.saturating_add(dt_us);
+    num.saturating_add(den / 2) / den
+}
+
+/// A [`RATE_FRAC_BITS`] fixed-point rate as an `f64`.
+fn rate_to_f64(rate: u64) -> f64 {
+    rate as f64 / f64::from(1u32 << RATE_FRAC_BITS)
 }
 
 impl RateEstimator {
@@ -337,26 +377,20 @@ impl RateEstimator {
                 self.pending_frames = self.pending_frames.saturating_add(1);
             }
             Some(prev) => {
-                let dt = (now - prev).as_secs_f64();
-                self.blend(dt);
+                let dt_us = duration_us(now - prev);
+                // A sub-microsecond advance stays in the same bucket.
+                if dt_us == 0 {
+                    self.pending_bytes = self.pending_bytes.saturating_add(bytes as u64);
+                    self.pending_frames = self.pending_frames.saturating_add(1);
+                    return;
+                }
+                self.bps = rate_fold(self.bps, self.pending_bytes, dt_us);
+                self.fps = rate_fold(self.fps, self.pending_frames, dt_us);
                 self.last = Some(now);
                 self.pending_bytes = bytes as u64;
                 self.pending_frames = 1;
             }
         }
-    }
-
-    /// Blend the pending bucket, spread over a `dt`-second interval, into the
-    /// EWMA using the time-aware weight `alpha = dt / (tau + dt)`.
-    fn blend(&mut self, dt: f64) {
-        if dt <= 0.0 {
-            return;
-        }
-        let alpha = dt / (RATE_TAU_SECS + dt);
-        let inst_bps = self.pending_bytes as f64 / dt;
-        let inst_fps = self.pending_frames as f64 / dt;
-        self.bps = self.bps * (1.0 - alpha) + inst_bps * alpha;
-        self.fps = self.fps * (1.0 - alpha) + inst_fps * alpha;
     }
 
     /// The smoothed `(bytes/sec, frames/sec)` as of `now`, without mutating the
@@ -367,16 +401,13 @@ impl RateEstimator {
         match self.last {
             None => (0.0, 0.0),
             Some(prev) => {
-                let dt = now.saturating_sub(prev).as_secs_f64();
-                if dt <= 0.0 {
-                    return (self.bps, self.fps);
+                let dt_us = duration_us(now.saturating_sub(prev));
+                if dt_us == 0 {
+                    return (rate_to_f64(self.bps), rate_to_f64(self.fps));
                 }
-                let alpha = dt / (RATE_TAU_SECS + dt);
-                let inst_bps = self.pending_bytes as f64 / dt;
-                let inst_fps = self.pending_frames as f64 / dt;
                 (
-                    self.bps * (1.0 - alpha) + inst_bps * alpha,
-                    self.fps * (1.0 - alpha) + inst_fps * alpha,
+                    rate_to_f64(rate_fold(self.bps, self.pending_bytes, dt_us)),
+                    rate_to_f64(rate_fold(self.fps, self.pending_frames, dt_us)),
                 )
             }
         }
