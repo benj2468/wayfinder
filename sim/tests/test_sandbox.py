@@ -240,6 +240,27 @@ def test_a_field_too_small_for_a_link_still_runs(nodes):
     assert run.simulation.node_names == tuple(n["name"] for n in nodes)
 
 
+@pytest.mark.parametrize(
+    ("duration_s", "rate_hz", "start_s", "sent"),
+    [
+        # The engine sends at every `start + k / rate` strictly before the
+        # end: the ceiling of the product, not its rounding.
+        (10.04, 10, 0, 101),
+        (10, 3, 0.25, 30),
+        # A whole product sends exactly that many.
+        (10, 10, 0, 100),
+        (1, 3, 0, 3),
+    ],
+)
+def test_a_stream_sends_as_many_packets_as_the_engine(
+    duration_s, rate_hz, start_s, sent
+):
+    streams = [{"src": "a", "dst": "c", "rate_hz": rate_hz, "start_s": start_s}]
+    run = parse(doc(duration_s=duration_s, streams=streams))
+    run.run()
+    assert len(run.flows[0].sent) == sent
+
+
 def test_a_stream_that_starts_after_the_end_sends_nothing():
     streams = [{"src": "a", "dst": "c", "rate_hz": 10, "start_s": 100}]
     run = parse(doc(duration_s=30, streams=streams))
@@ -398,4 +419,24 @@ def test_loads_refuses_nan_spelled_in_the_text():
     # does not, and neither may this loader.
     text = json.dumps(doc()).replace('"duration_s": 70', '"duration_s": NaN')
     with pytest.raises(ValueError):
+        loads(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"schema": 1, "seed": 7, "seed": 8}',
+        '{"schema": 1, "radio": {"freq_hz": 1, "freq_hz": 2}}',
+    ],
+)
+def test_loads_refuses_a_repeated_key(text):
+    # `serde_json` refuses a duplicate field; Python's json keeps the last.
+    with pytest.raises(ValueError, match="duplicate field"):
+        loads(text)
+
+
+def test_loads_refuses_an_integer_too_large_for_a_float():
+    huge = "1" + "0" * 400
+    text = json.dumps(doc()).replace('"duration_s": 70', f'"duration_s": {huge}')
+    with pytest.raises(ValueError, match="duration_s"):
         loads(text)
