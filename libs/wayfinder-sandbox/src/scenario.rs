@@ -5,6 +5,10 @@
 //! [`Scenario::validate`] bounds it by the §3.4 limits and rejects every
 //! non-finite number *before* [`Engine::new`](crate::Engine::new) allocates
 //! anything for it.
+//!
+//! The Python simulator's loader (`sim/src/wayfinder_sim/sandbox.py`) reads the
+//! same format and mirrors these bounds, so a file refused here is refused
+//! there: a change to one is a change to the pair (design 42 §5).
 
 use core::fmt;
 

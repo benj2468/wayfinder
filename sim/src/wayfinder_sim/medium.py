@@ -233,6 +233,9 @@ class FixedRate:
         return (frame_len + self.overhead_bytes) * 8 / self.bitrate_bps
 
 
+# Ported to the browser sandbox's engine (`libs/wayfinder-sandbox/src/radio.rs`'s `Medium`,
+# design 42 §5): a change to this model is a change to the pair, and the
+# sandbox's scenario files are read here by `wayfinder_sim.sandbox`.
 @dataclasses.dataclass(frozen=True)
 class Medium:
     """The contention rules of one shared segment (see the module docs)."""
