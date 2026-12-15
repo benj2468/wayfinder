@@ -24,6 +24,10 @@
 //! Every random draw comes from one seeded, portable generator and every
 //! transcendental from `libm`, so a seed reproduces bit-for-bit on any
 //! machine. [`Engine::new`] validates its scenario; nothing after it panics.
+//!
+//! [`trace`] runs a scenario file on the host and prints its state over time
+//! (the `sandbox-trace` binary), for the parity test against the Python
+//! simulator (design 42 §5).
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
@@ -31,6 +35,7 @@ mod engine;
 mod radio;
 mod rng;
 pub mod scenario;
+pub mod trace;
 
 pub use engine::Engine;
 pub use engine::LinkView;

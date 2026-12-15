@@ -269,6 +269,12 @@ impl Engine {
         self.now_us / 1000
     }
 
+    /// When the run ends (the scenario's `duration_s`), in milliseconds,
+    /// rounded up so `run_until(end_ms())` always reaches the end.
+    pub fn end_ms(&self) -> u64 {
+        self.end_us.div_ceil(1000)
+    }
+
     /// Advance the virtual clock to `t_ms` (at most the scenario's
     /// `duration_s`), processing every event strictly before it. A `t_ms` at
     /// or before the current time does nothing.
