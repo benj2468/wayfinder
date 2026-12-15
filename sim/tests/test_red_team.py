@@ -113,6 +113,7 @@ BASELINE = {
     "attack_jammed_through_the_revocation_flood": red_team.GAP,  # #296
     "attack_reactively_jammed_revocation_flood_on_lora": red_team.GAP,  # #296
     "attack_pulse_jammed_revocation_flood_on_lora": red_team.GAP,  # #296
+    "attack_spread_jammed_revocation_flood_on_hopping_lora": red_team.GAP,  # #296
     # --- a captured member: genuine keys, misbehaving firmware (§8.15) ---
     "attack_insider_selective_forwarding": red_team.GAP,
     "attack_insider_goes_silent": red_team.HELD,
@@ -282,6 +283,59 @@ def test_a_one_percent_pulse_jammer_denies_the_revocation_flood_without_listenin
 
     reactive = red_team._jammed_revocation_run(jam=True, lora=True, reactive=True)
     assert pulsed["jam_s"] < reactive["jam_s"], (pulsed, reactive)
+
+
+def test_hopping_keeps_the_revocation_flood_from_a_jammer_parked_on_one_channel():
+    """What hopping buys: over 64 channels a jammer parked on one of them,
+    continuous or reactive, no longer denies the flood. The victim hears
+    the order from emissions on the other 63 channels, so the spread case's
+    gap is the jammer's choice of band and not a flood that hopping broke."""
+    hops = red_team.JAMMED_REVOCATION_LORA_HOPPING
+    assert len(hops.channels) == 64
+    control = red_team._jammed_revocation_run(jam=False, lora=True, hopping="parked")
+    assert control["victim_knows"], control
+    assert not control["victim_admits"], control
+
+    for reactive in (False, True):
+        parked = red_team._jammed_revocation_run(
+            jam=True, lora=True, hopping="parked", reactive=reactive
+        )
+        assert parked["field_knows"], parked
+        assert parked["victim_knows"], (reactive, parked)
+        assert not parked["victim_admits"], (reactive, parked)
+
+
+def test_a_reactive_jammer_spread_over_the_hop_span_still_denies_the_flood():
+    """The spread case's claim: a reactive jammer that listens across the
+    whole hop span hears every frame whatever channel it is on, and denies
+    the flood for the same small share of the window as on a fixed channel.
+    Its power is boosted by the span over a channel's width (23.2 dB), so it
+    lands on each channel as hard as the parked one does; the reason is
+    pinned too (receptions lost to the jammer)."""
+    assert abs(red_team.JAMMED_REVOCATION_LORA_SPREAD_BOOST_DB - 23.2) < 0.05
+    spread = red_team._jammed_revocation_run(
+        jam=True, lora=True, hopping="spread", reactive=True
+    )
+    assert spread["field_knows"], spread
+    assert not spread["victim_knows"], spread
+    assert spread["victim_admits"], spread
+    assert spread["victim_jammed"] > 0, spread
+    assert spread["delivery"] > 0.0, spread
+    window_s = red_team.JAMMED_REVOCATION_LORA_JAM_S
+    assert 0.0 < spread["jam_s"] < 0.05 * window_s, spread
+
+
+@pytest.mark.parametrize("hopping", ["parked", "spread"])
+def test_the_hopping_variant_needs_lora(hopping):
+    """The hop set is LoRa channels at 915 MHz; the 2.4 GHz scene has no
+    channel plan to hop over."""
+    with pytest.raises(ValueError):
+        red_team._jammed_revocation_run(jam=True, hopping=hopping)
+
+
+def test_the_hopping_variant_names_a_known_jammer_band():
+    with pytest.raises(ValueError):
+        red_team._jammed_revocation_run(jam=True, lora=True, hopping="everywhere")
 
 
 def test_a_pulsed_jammer_needs_lora():
