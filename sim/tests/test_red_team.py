@@ -20,6 +20,7 @@ The individual guarantees behind the verdicts stay in ``test_security.py`` and
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import sys
 from pathlib import Path
@@ -111,6 +112,7 @@ BASELINE = {
     # --- an outsider who only jams: no frame sent, no key held ---
     "attack_jammed_through_the_revocation_flood": red_team.GAP,  # #296
     "attack_reactively_jammed_revocation_flood_on_lora": red_team.GAP,  # #296
+    "attack_pulse_jammed_revocation_flood_on_lora": red_team.GAP,  # #296
     # --- a captured member: genuine keys, misbehaving firmware (§8.15) ---
     "attack_insider_selective_forwarding": red_team.GAP,
     "attack_insider_goes_silent": red_team.HELD,
@@ -246,3 +248,67 @@ def test_a_reactive_jammer_denies_the_revocation_flood_for_a_small_share_of_the_
     assert jammed["delivery"] > 0.0, jammed
     window_s = red_team.JAMMED_REVOCATION_LORA_JAM_S
     assert 0.0 < jammed["jam_s"] < 0.05 * window_s, jammed
+
+
+def test_a_one_percent_pulse_jammer_denies_the_revocation_flood_without_listening():
+    """The pulsed case's claim is that the reactive jammer's receiver buys it
+    nothing: a jammer that keeps to EU 868 MHz's 1% duty cycle and never
+    listens denies the same flood for less airtime than the reactive one.
+
+    The reason is pinned with the claim. Its period is shorter than the
+    shortest packet the PHY can send, so every packet on the victim's links
+    takes a pulse wherever it starts, and the victim's receptions are lost to
+    the jammer rather than to a flood that never ran."""
+    phy = red_team.JAMMED_REVOCATION_LORA_PHY
+    assert phy == LoRaPhy()
+    period_s, on_s = red_team.JAMMED_REVOCATION_LORA_PULSE
+    assert on_s / period_s <= 0.01
+    assert period_s < phy.airtime_s(0)
+
+    control = red_team._jammed_revocation_run(jam=False, lora=True)
+    assert control["victim_knows"], control
+    assert control["delivery"] == 0.0, control
+
+    pulsed = red_team._jammed_revocation_run(
+        jam=True, lora=True, pulse=red_team.JAMMED_REVOCATION_LORA_PULSE
+    )
+    assert pulsed["field_knows"], pulsed
+    assert not pulsed["victim_knows"], pulsed
+    assert pulsed["victim_admits"], pulsed
+    assert pulsed["victim_jammed"] > 0, pulsed
+    assert pulsed["delivery"] > 0.0, pulsed
+    window_s = red_team.JAMMED_REVOCATION_LORA_JAM_S
+    assert 0.0 < pulsed["jam_s"] <= 0.01 * window_s * (1 + 1e-9), pulsed
+
+    reactive = red_team._jammed_revocation_run(jam=True, lora=True, reactive=True)
+    assert pulsed["jam_s"] < reactive["jam_s"], (pulsed, reactive)
+
+
+def test_a_pulsed_jammer_needs_lora():
+    """On a link with no airtime a pulse meets a frame only by landing on its
+    instant, so the run refuses the combination rather than report a price
+    that means nothing."""
+    with pytest.raises(ValueError):
+        red_team._jammed_revocation_run(jam=True, pulse=(0.02, 0.0002))
+
+
+@pytest.mark.parametrize("cr", [3, 4], ids=["cr-4/7", "cr-4/8"])
+def test_a_higher_coding_rate_does_not_save_the_flood_from_the_pulse(cr):
+    """A higher coding rate corrects a lost payload symbol, but a preamble
+    has no correction and a 20 ms period lands in most 12.5 ms preambles,
+    so at CR 4/7 and 4/8 the victim still misses the revocation. The control
+    at the same rate must still deliver it, or the miss would be the slower
+    link's rather than the jammer's."""
+    phy = dataclasses.replace(red_team.JAMMED_REVOCATION_LORA_PHY, cr=cr)
+
+    control = red_team._jammed_revocation_run(jam=False, lora=True, phy=phy)
+    assert control["victim_knows"], control
+    assert control["delivery"] == 0.0, control
+
+    pulsed = red_team._jammed_revocation_run(
+        jam=True, lora=True, pulse=red_team.JAMMED_REVOCATION_LORA_PULSE, phy=phy
+    )
+    assert pulsed["field_knows"], pulsed
+    assert not pulsed["victim_knows"], pulsed
+    assert pulsed["victim_admits"], pulsed
+    assert pulsed["victim_jammed"] > 0, pulsed
