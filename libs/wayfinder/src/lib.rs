@@ -284,12 +284,32 @@ pub const MIN_KEEPALIVE_INTERVAL: core::time::Duration = core::time::Duration::f
 /// API can report how close the table is to saturation.
 pub const ORIGINATOR_CAPACITY: usize = 128;
 
-/// Time constant of the throughput EWMA, in seconds.  An idle interface's
+/// Time constant of the throughput EWMA, in microseconds.  An idle interface's
 /// estimated rate decays to ~37% of its prior value over this window, so it is
 /// the rough "memory" of the smoothed rate: long enough to ride out the gaps
 /// between bursty mesh frames, short enough to track real changes within a few
 /// seconds.
-const RATE_TAU_SECS: f64 = 5.0;
+const RATE_TAU_US: u64 = 5_000_000;
+
+/// Fractional bits of [`RateEstimator`]'s fixed-point *byte* rate.  Eight
+/// bits leave the fold's `rate · τ` product room for ~14 GB/s before it
+/// saturates a `u64` — far beyond any link here.
+///
+/// Precision: the round-to-nearest fold stops moving once its step drops below
+/// half an LSB, so the estimate can stall up to `(τ+dt)/(2·dt)` LSBs short of
+/// the true rate (low while rising, high while falling), on top of the 1/256
+/// B/s quantization.  At 10 B per 100 µs that is ~98 B/s of 100 kB/s (0.1%);
+/// a bucket holds many bytes, so the byte rate stays well inside 1%.
+const RATE_BPS_FRAC_BITS: u32 = 8;
+
+/// Fractional bits of [`RateEstimator`]'s fixed-point *frame* rate.  A frame
+/// bucket holds one or a few frames, so at [`RATE_BPS_FRAC_BITS`]'s Q8 the
+/// stall above is ~1% of the rate and the quantization is 6% at one frame per
+/// 30 s — the cadence of a LoRa board's OGMs and of the cert and
+/// untaggable-drop counters.  Q20 cuts both by 4096× (~0.02 fps at 10 kfps,
+/// <10⁻⁶ fps of quantization) and still leaves `rate · τ` room for ~3.5 M
+/// frames/s before saturating.
+const RATE_FPS_FRAC_BITS: u32 = 20;
 
 /// A time-decayed (EWMA) estimate of one interface/direction's throughput,
 /// rather than a cumulative counter: a node that runs for weeks reports a
@@ -302,12 +322,23 @@ const RATE_TAU_SECS: f64 = 5.0;
 /// lives in the `no_std` routing core so an embedded node that drives the
 /// [`CentralRouter`] directly produces the same statistics with no host-side
 /// tally to keep.
+///
+/// **Integer on the packet path.**  Blending a bucket of `b` units held over
+/// `dt` into a rate `r` with the time-aware weight `α = dt / (τ + dt)` is
+/// `r·(1−α) + (b/dt)·α`, which simplifies to `(r·τ + b) / (τ + dt)`: no divide
+/// by `dt`, so the fold is one multiply, one add and one divide in integers.
+/// [`observe`](Self::observe) runs once per frame, and on a board without a
+/// double-precision FPU (all of them; the STM32WL55 has no FPU at all) an `f64`
+/// fold costs ~3 KiB of soft-float builtins and a dozen library calls per
+/// frame.  Only [`rate`](Self::rate), on the management read path, uses `f64`.
 #[derive(Debug, Clone, Copy, Default)]
 struct RateEstimator {
-    /// Smoothed rate in bytes/sec, as of `last`.
-    bps: f64,
-    /// Smoothed rate in frames/sec, as of `last`.
-    fps: f64,
+    /// Smoothed rate in bytes/sec, as of `last`, fixed point with
+    /// [`RATE_BPS_FRAC_BITS`] fractional bits.
+    bps: u64,
+    /// Smoothed rate in frames/sec, as of `last`, fixed point with
+    /// [`RATE_FPS_FRAC_BITS`] fractional bits.
+    fps: u64,
     /// Bytes observed at the `last` instant but not yet folded into the EWMA
     /// (multiple frames can share one loop `now`); folded once time advances.
     pending_bytes: u64,
@@ -315,6 +346,30 @@ struct RateEstimator {
     pending_frames: u64,
     /// Instant of the current pending bucket, or `None` before the first frame.
     last: Option<Duration>,
+}
+
+/// `d` in whole microseconds, saturating (a `u64` of microseconds is ~585,000
+/// years, so the saturation is unreachable from a real clock).
+fn duration_us(d: Duration) -> u64 {
+    d.as_secs()
+        .saturating_mul(1_000_000)
+        .saturating_add(u64::from(d.subsec_micros()))
+}
+
+/// One integer EWMA fold: `(rate·τ + pending·10⁶·2^frac) / (τ + dt)`, rounded
+/// to nearest, with `rate` and the result in `frac`-bit fixed point and `dt_us`
+/// positive.  Saturates rather than overflowing on absurd inputs.
+fn rate_fold(rate: u64, pending: u64, dt_us: u64, frac: u32) -> u64 {
+    let num = rate
+        .saturating_mul(RATE_TAU_US)
+        .saturating_add(pending.saturating_mul(1_000_000u64 << frac));
+    let den = RATE_TAU_US.saturating_add(dt_us);
+    num.saturating_add(den / 2) / den
+}
+
+/// A `frac`-bit fixed-point rate as an `f64`.
+fn rate_to_f64(rate: u64, frac: u32) -> f64 {
+    rate as f64 / (1u64 << frac) as f64
 }
 
 impl RateEstimator {
@@ -337,26 +392,20 @@ impl RateEstimator {
                 self.pending_frames = self.pending_frames.saturating_add(1);
             }
             Some(prev) => {
-                let dt = (now - prev).as_secs_f64();
-                self.blend(dt);
+                let dt_us = duration_us(now - prev);
+                // A sub-microsecond advance stays in the same bucket.
+                if dt_us == 0 {
+                    self.pending_bytes = self.pending_bytes.saturating_add(bytes as u64);
+                    self.pending_frames = self.pending_frames.saturating_add(1);
+                    return;
+                }
+                self.bps = rate_fold(self.bps, self.pending_bytes, dt_us, RATE_BPS_FRAC_BITS);
+                self.fps = rate_fold(self.fps, self.pending_frames, dt_us, RATE_FPS_FRAC_BITS);
                 self.last = Some(now);
                 self.pending_bytes = bytes as u64;
                 self.pending_frames = 1;
             }
         }
-    }
-
-    /// Blend the pending bucket, spread over a `dt`-second interval, into the
-    /// EWMA using the time-aware weight `alpha = dt / (tau + dt)`.
-    fn blend(&mut self, dt: f64) {
-        if dt <= 0.0 {
-            return;
-        }
-        let alpha = dt / (RATE_TAU_SECS + dt);
-        let inst_bps = self.pending_bytes as f64 / dt;
-        let inst_fps = self.pending_frames as f64 / dt;
-        self.bps = self.bps * (1.0 - alpha) + inst_bps * alpha;
-        self.fps = self.fps * (1.0 - alpha) + inst_fps * alpha;
     }
 
     /// The smoothed `(bytes/sec, frames/sec)` as of `now`, without mutating the
@@ -367,16 +416,22 @@ impl RateEstimator {
         match self.last {
             None => (0.0, 0.0),
             Some(prev) => {
-                let dt = now.saturating_sub(prev).as_secs_f64();
-                if dt <= 0.0 {
-                    return (self.bps, self.fps);
+                let dt_us = duration_us(now.saturating_sub(prev));
+                if dt_us == 0 {
+                    return (
+                        rate_to_f64(self.bps, RATE_BPS_FRAC_BITS),
+                        rate_to_f64(self.fps, RATE_FPS_FRAC_BITS),
+                    );
                 }
-                let alpha = dt / (RATE_TAU_SECS + dt);
-                let inst_bps = self.pending_bytes as f64 / dt;
-                let inst_fps = self.pending_frames as f64 / dt;
                 (
-                    self.bps * (1.0 - alpha) + inst_bps * alpha,
-                    self.fps * (1.0 - alpha) + inst_fps * alpha,
+                    rate_to_f64(
+                        rate_fold(self.bps, self.pending_bytes, dt_us, RATE_BPS_FRAC_BITS),
+                        RATE_BPS_FRAC_BITS,
+                    ),
+                    rate_to_f64(
+                        rate_fold(self.fps, self.pending_frames, dt_us, RATE_FPS_FRAC_BITS),
+                        RATE_FPS_FRAC_BITS,
+                    ),
                 )
             }
         }
@@ -5105,6 +5160,117 @@ mod throughput {
             idle < busy / 10.0,
             "idle rate {idle} should be far below {busy}"
         );
+    }
+
+    /// One fold has a closed form: blending a bucket of `b` bytes held over `dt`
+    /// seconds into a prior rate `r` gives `(r·τ + b) / (τ + dt)`. Pins the
+    /// estimator's arithmetic, not just its convergence, so a change of number
+    /// representation cannot quietly change what it reports.
+    #[test]
+    fn one_fold_matches_closed_form() {
+        let mut e = RateEstimator::default();
+        e.observe(Duration::ZERO, 1000);
+        // Folds the 1000-byte bucket over 1 s: (0·5 + 1000) / (5 + 1).
+        e.observe(Duration::from_secs(1), 600);
+        // Read 2 s later: folds the 600-byte bucket over 2 s.
+        let (bps, fps) = e.rate(Duration::from_secs(3));
+        let r1 = 1000.0 / 6.0;
+        let want_bps = (r1 * 5.0 + 600.0) / 7.0;
+        let want_fps = ((1.0 / 6.0) * 5.0 + 1.0) / 7.0;
+        assert!((bps - want_bps).abs() < 0.01, "bps={bps} want {want_bps}");
+        assert!((fps - want_fps).abs() < 0.01, "fps={fps} want {want_fps}");
+    }
+
+    /// Frames tens of microseconds apart (the tick driver's virtual clock, a
+    /// fast host link) still measure: the interval is not rounded to zero.
+    #[test]
+    fn sub_millisecond_cadence_converges() {
+        let mut e = RateEstimator::default();
+        // 10 bytes every 100 µs == 100 kB/s and 10 000 frames/s.
+        let mut t = Duration::ZERO;
+        // 160 s, ~32 τ: the EWMA's own approach from zero is below 10⁻⁹ fps,
+        // so what remains is the fold's stall.
+        for _ in 0..1_600_000 {
+            e.observe(t, 10);
+            t += Duration::from_micros(100);
+        }
+        let (bps, fps) = e.rate(t);
+        assert!((bps - 100_000.0).abs() < 1_000.0, "bps={bps}");
+        // A one-frame bucket's fold stalls up to (τ+dt)/(2·dt) LSBs short of
+        // the true rate; the frame rate's format keeps that far below 1 fps.
+        assert!((fps - 10_000.0).abs() < 1.0, "fps={fps}");
+    }
+
+    /// A frame every 30 s (a LoRa OGM cadence, and the scale of the cert and
+    /// untaggable-drop counters) reads as one frame per 30 s, not a value
+    /// quantized or stalled several percent away from it.
+    #[test]
+    fn slow_frame_rate_is_resolved() {
+        let mut e = RateEstimator::default();
+        let mut t = Duration::ZERO;
+        for _ in 0..60 {
+            e.observe(t, 50);
+            t += Duration::from_secs(30);
+        }
+        let (_, fps) = e.rate(t - Duration::from_secs(30));
+        let want = 1.0 / 30.0;
+        assert!((fps - want).abs() < want * 1e-3, "fps={fps} want {want}");
+    }
+
+    /// A frame rate falling from 10 kfps to 10 fps settles on 10 fps rather
+    /// than stalling above it.
+    #[test]
+    fn falling_frame_rate_settles() {
+        let mut e = RateEstimator::default();
+        let mut t = Duration::ZERO;
+        for _ in 0..100_000 {
+            e.observe(t, 10);
+            t += Duration::from_micros(100);
+        }
+        // 120 s, ~24 τ: the EWMA's own decay of the old rate is below 10⁻⁶ fps,
+        // so what remains is the fold's stall.
+        for _ in 0..1_200 {
+            e.observe(t, 10);
+            t += Duration::from_millis(100);
+        }
+        let (_, fps) = e.rate(t - Duration::from_millis(100));
+        assert!((fps - 10.0).abs() < 0.01, "fps={fps}");
+    }
+
+    /// A gigabyte-per-second host link converges rather than saturating.
+    #[test]
+    fn high_rate_does_not_saturate() {
+        let mut e = RateEstimator::default();
+        // 64 KiB every 64 µs ≈ 1.02 GB/s.
+        let mut t = Duration::ZERO;
+        // 1.6 M frames == 102 s, about 20 τ: converged well inside 1%.
+        for _ in 0..1_600_000 {
+            e.observe(t, 65_536);
+            t += Duration::from_micros(64);
+        }
+        let (bps, _) = e.rate(t);
+        assert!((bps - 1.024e9).abs() < 1.024e7, "bps={bps}");
+    }
+
+    /// Extreme inputs (a huge bucket, a day-long gap) neither panic nor read
+    /// as anything but a finite, non-negative rate.
+    #[test]
+    fn extreme_inputs_stay_finite() {
+        let mut e = RateEstimator::default();
+        for _ in 0..1000 {
+            e.observe(Duration::ZERO, usize::MAX);
+        }
+        e.observe(Duration::from_micros(1), 1);
+        let (bps, fps) = e.rate(Duration::from_micros(1));
+        assert!(bps.is_finite() && bps >= 0.0, "bps={bps}");
+        assert!(fps.is_finite() && fps >= 0.0, "fps={fps}");
+
+        // A day-long silence: the spike decays (by τ/(τ+dt), not to zero).
+        let day = Duration::from_secs(86_400);
+        e.observe(day, 1);
+        let (later_bps, later_fps) = e.rate(day * 2);
+        assert!(later_bps.is_finite() && (0.0..bps).contains(&later_bps));
+        assert!(later_fps.is_finite() && (0.0..fps).contains(&later_fps));
     }
 
     /// Receiving a frame through the normal path advances the interface's
