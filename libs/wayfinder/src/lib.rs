@@ -5164,13 +5164,53 @@ mod throughput {
         let mut e = RateEstimator::default();
         // 10 bytes every 100 µs == 100 kB/s and 10 000 frames/s.
         let mut t = Duration::ZERO;
-        for _ in 0..400_000 {
+        // 160 s, ~32 τ: the EWMA's own approach from zero is below 10⁻⁹ fps,
+        // so what remains is the fold's stall.
+        for _ in 0..1_600_000 {
             e.observe(t, 10);
             t += Duration::from_micros(100);
         }
         let (bps, fps) = e.rate(t);
         assert!((bps - 100_000.0).abs() < 1_000.0, "bps={bps}");
-        assert!((fps - 10_000.0).abs() < 100.0, "fps={fps}");
+        // A one-frame bucket's fold stalls up to (τ+dt)/(2·dt) LSBs short of
+        // the true rate; the frame rate's format keeps that far below 1 fps.
+        assert!((fps - 10_000.0).abs() < 1.0, "fps={fps}");
+    }
+
+    /// A frame every 30 s (a LoRa OGM cadence, and the scale of the cert and
+    /// untaggable-drop counters) reads as one frame per 30 s, not a value
+    /// quantized or stalled several percent away from it.
+    #[test]
+    fn slow_frame_rate_is_resolved() {
+        let mut e = RateEstimator::default();
+        let mut t = Duration::ZERO;
+        for _ in 0..60 {
+            e.observe(t, 50);
+            t += Duration::from_secs(30);
+        }
+        let (_, fps) = e.rate(t - Duration::from_secs(30));
+        let want = 1.0 / 30.0;
+        assert!((fps - want).abs() < want * 1e-3, "fps={fps} want {want}");
+    }
+
+    /// A frame rate falling from 10 kfps to 10 fps settles on 10 fps rather
+    /// than stalling above it.
+    #[test]
+    fn falling_frame_rate_settles() {
+        let mut e = RateEstimator::default();
+        let mut t = Duration::ZERO;
+        for _ in 0..100_000 {
+            e.observe(t, 10);
+            t += Duration::from_micros(100);
+        }
+        // 120 s, ~24 τ: the EWMA's own decay of the old rate is below 10⁻⁶ fps,
+        // so what remains is the fold's stall.
+        for _ in 0..1_200 {
+            e.observe(t, 10);
+            t += Duration::from_millis(100);
+        }
+        let (_, fps) = e.rate(t - Duration::from_millis(100));
+        assert!((fps - 10.0).abs() < 0.01, "fps={fps}");
     }
 
     /// A gigabyte-per-second host link converges rather than saturating.
