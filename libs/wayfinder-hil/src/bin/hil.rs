@@ -26,8 +26,9 @@
 //! reset and boot check are the only evidence). It prints the job summary's
 //! flash section as markdown on stdout and exits with `hil-report`'s codes:
 //! 0 clean, 1 a flashed board never answered (the firmware's fault), 2 a board
-//! could not be flashed or the plan could not be made (the rig's or the
-//! job's). The job runs the `hil` its archive carries (`$archive/bin/hil`),
+//! could not be flashed, the rig failed while attaching to one it had flashed
+//! (a USB host reset it did not carry out, a probe that did not come back), or
+//! the plan could not be made (the rig's or the job's). The job runs the `hil` its archive carries (`$archive/bin/hil`),
 //! so the flash logic is always the run's own commit, not the rig's.
 
 use std::net::SocketAddr;
@@ -157,18 +158,9 @@ async fn flash_all() -> ExitCode {
                     },
                     Ok(()) => match flash::after_write(role, images, evidence) {
                         AfterWrite::Done(outcome) => outcome,
-                        AfterWrite::Attach { role, images } => match reported_build(&board).await {
-                            Ok(build) => Outcome::Flashed {
-                                role,
-                                images,
-                                build,
-                            },
-                            Err(e) => Outcome::NoAnswer {
-                                role,
-                                images,
-                                error: format!("{e:#}"),
-                            },
-                        },
+                        AfterWrite::Attach { role, images } => {
+                            flash::attach_outcome(role, images, reported_build(&board).await)
+                        }
                     },
                 }
             }

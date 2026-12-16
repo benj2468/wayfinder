@@ -455,6 +455,30 @@ pub enum HostResetOutcome {
     },
 }
 
+/// An error that says the rig failed, not the code under test (design 43
+/// goal 4): a USB host reset the rig did not carry out, a probe that did not
+/// come back after one, a power cut that never happened.
+///
+/// It is attached as the outermost context of the error it explains, so the
+/// error reads as before, and a caller that has to tell the two apart (`hil
+/// flash`'s exit status) asks [`is_rig_fault`] rather than matching message
+/// text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RigFault(pub String);
+
+impl std::fmt::Display for RigFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RigFault {}
+
+/// Whether `error` was marked a [`RigFault`] at any layer of its context.
+pub fn is_rig_fault(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<RigFault>().is_some()
+}
+
 /// What an attach does after a host reset ([`HostResetOutcome::after`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AfterReset {
@@ -1041,5 +1065,22 @@ mod tests {
         assert!(withheld.contains("did not reset"), "{withheld}");
         assert!(withheld.contains("2 other connection"), "{withheld}");
         assert!(!withheld.contains("answered again"), "{withheld}");
+    }
+
+    /// A rig fault is told from any other attach error by its type, at
+    /// whatever depth of context it sits, and reads as its message.
+    #[test]
+    fn a_rig_fault_is_recognised_through_later_context() {
+        let fault = anyhow::anyhow!("the request was never claimed")
+            .context(RigFault("the rig did not reset its USB host".into()));
+        assert!(is_rig_fault(&fault));
+        assert_eq!(fault.to_string(), "the rig did not reset its USB host");
+
+        let wrapped = fault.context("attaching to \"alpha\" after the flash");
+        assert!(is_rig_fault(&wrapped), "{wrapped:#}");
+
+        let silent = anyhow::anyhow!("did not answer within 10s")
+            .context("board \"alpha\" vanished from the USB bus, and did not come back");
+        assert!(!is_rig_fault(&silent), "{silent:#}");
     }
 }
