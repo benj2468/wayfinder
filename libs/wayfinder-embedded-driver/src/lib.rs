@@ -79,6 +79,8 @@ extern crate alloc;
 pub mod settings;
 
 pub mod revocations;
+
+pub mod mgmt_port;
 pub use revocations::BoardRevocations;
 pub use revocations::RevocationStore;
 
