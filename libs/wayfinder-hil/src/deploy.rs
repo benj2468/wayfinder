@@ -4,9 +4,9 @@
 //! `hil-deploy-gate` (`nix/machines/hil-rig/dut/hil-deploy-gate`). The gate is
 //! the contract: two verbs, a binary on stdin, and the exit statuses in
 //! [`gate_exit`], which `hil deploy` turns into a verdict (design 49 §3.5).
-//! The gate is a POSIX `sh` script that runs on the host, not on the rig, so
-//! it is embedded here as [`GATE`] for its tests to run, and for an operator
-//! to install from the same commit the rig's harness is built from.
+//! The gate is a POSIX `sh` script that runs on the host, not on the rig; its
+//! tests embed it and run it under `/bin/sh` against a host in a temporary
+//! directory.
 //!
 //! What the gate guarantees, and what [`tests`] holds it to (design 49 §3.8):
 //!
@@ -17,15 +17,6 @@
 //!   [`gate_exit::DID_NOT_START`]) known-good is the binary running, and the
 //!   active binary is never a torn file, because it is only ever replaced by a
 //!   rename.
-
-/// The gate, as the host runs it. Its first argument is the init system
-/// (`openrc`), written in the host's root-owned key line; the verb arrives in
-/// `SSH_ORIGINAL_COMMAND`.
-pub const GATE: &str = include_str!("../../../nix/machines/hil-rig/dut/hil-deploy-gate");
-
-/// The init systems the gate has an arm for (design 49 §3.8). Every gate test
-/// runs once per arm, so a new arm is held to the same tests.
-pub const INIT_ARMS: &[&str] = &["openrc"];
 
 /// The most `install` reads from stdin: 64 MiB. More is refused as
 /// [`gate_exit::NOT_A_BINARY`], since no binary the archive carries is that
@@ -69,6 +60,15 @@ mod tests {
     use std::process::Stdio;
 
     use super::*;
+
+    /// The gate, as the host runs it. Its first argument is the init system
+    /// (`openrc`), written in the host's root-owned key line; the verb arrives in
+    /// `SSH_ORIGINAL_COMMAND`.
+    const GATE: &str = include_str!("../../../nix/machines/hil-rig/dut/hil-deploy-gate");
+
+    /// The init systems the gate has an arm for (design 49 §3.8). Every gate test
+    /// runs once per arm, so a new arm is held to the same tests.
+    const INIT_ARMS: &[&str] = &["openrc"];
 
     /// What the active binary holds before a verb runs.
     const PREVIOUS: &[u8] = b"the binary the service ran before\n";
@@ -311,6 +311,22 @@ mod tests {
             );
             assert_eq!(host.active(), PREVIOUS, "{init}");
             assert_eq!(host.restarts(), 0, "{init}");
+        }
+    }
+
+    /// A `uname -m` the gate has no ELF machine number for is the rig's
+    /// fault (the host is one the gate was never written for), not the
+    /// commit's, so it is a usage error rather than [`gate_exit::NOT_A_BINARY`],
+    /// and nothing is installed.
+    #[test]
+    fn install_on_a_machine_the_gate_does_not_know_is_a_usage_error() {
+        for init in INIT_ARMS {
+            let mut host = Host::new();
+            host.machine = Some("mips".to_owned());
+            assert_eq!(host.install(init, &elf("true")), gate_exit::USAGE, "{init}");
+            assert_eq!(host.active(), PREVIOUS, "{init}");
+            assert_eq!(host.restarts(), 0, "{init}");
+            assert!(host.staging_is_empty(), "{init}");
         }
     }
 
