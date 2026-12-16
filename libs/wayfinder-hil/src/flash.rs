@@ -70,6 +70,42 @@ pub fn node_images(kind: BoardKind) -> &'static [NodeImage] {
             crate_dir: "bins/wayfinder-wl55jc",
             binary: "wayfinder-wl55jc",
         }],
+        BoardKind::Esp32s3 => &[NodeImage {
+            crate_dir: "bins/wayfinder-esp32s3",
+            binary: "wayfinder-esp32s3",
+        }],
+    }
+}
+
+/// Why the rig cannot write `kind`'s node firmware, or `None` if it can.
+///
+/// The one place that decides which kinds [`plan`] writes, [`check_images`]
+/// requires, and [`Board::flash_all`] accepts, so the three cannot disagree.
+/// Matched exhaustively, so a new kind forces the question.
+///
+/// - The **dongle** has no probe, and its DFU path is not built (#309).
+/// - The **ESP32-S3** has a probe, but `probe-rs download` lays out an ESP
+///   image with its own default partition table unless told otherwise, and our
+///   firmware's durable identity lives in a partition `partitions.csv` names.
+///   Whether `probe-rs` can be made to keep that table, or the rig needs an
+///   `espflash` path instead, is something only the rig can show (wf-360).
+///   Until it has, the board keeps the firmware it has, and the build-identity
+///   test still judges it.
+///
+/// [`Board::flash_all`]: crate::Board::flash_all
+pub fn unwritable(kind: BoardKind) -> Option<String> {
+    match kind {
+        BoardKind::Nrf52840Dk | BoardKind::Stm32wl55Nucleo => None,
+        BoardKind::Nrf52840Dongle => Some(format!(
+            "a {} has no probe, and the rig has no DFU path to its bootloader \
+             yet (#309), so it keeps the firmware it has",
+            kind.name()
+        )),
+        BoardKind::Esp32s3 => Some(format!(
+            "the rig has no write path for an {} shown to keep its partitions.csv, \
+             where its identity lives (wf-360), so it keeps the firmware it has",
+            kind.name()
+        )),
     }
 }
 
@@ -96,7 +132,9 @@ pub enum BootEvidence {
 /// node image answers `GetNodeInfo`.
 pub fn boot_evidence(kind: BoardKind) -> BootEvidence {
     match kind {
-        BoardKind::Nrf52840Dk | BoardKind::Nrf52840Dongle => BootEvidence::ManagementPort,
+        BoardKind::Nrf52840Dk | BoardKind::Nrf52840Dongle | BoardKind::Esp32s3 => {
+            BootEvidence::ManagementPort
+        }
         BoardKind::Stm32wl55Nucleo => BootEvidence::ProbeOnly,
     }
 }
@@ -163,8 +201,8 @@ pub enum Step {
 /// Errors when `dir` is unset or empty, or when a board the rig can flash has
 /// no image (or no build record) there: the job asked for a flash and cannot
 /// have one, which is a fault in how the job was assembled. A board the rig
-/// has no way to flash is a [`Step::Skip`] with the reason, whatever the
-/// directory holds.
+/// has no way to flash ([`unwritable`]) is a [`Step::Skip`] with the reason,
+/// whatever the directory holds.
 pub fn plan(inventory: &Inventory, dir: Option<&OsStr>) -> anyhow::Result<Vec<Step>> {
     let dir = firmware_dir(dir)?;
 
@@ -174,16 +212,8 @@ pub fn plan(inventory: &Inventory, dir: Option<&OsStr>) -> anyhow::Result<Vec<St
         .map(|board| {
             let role = board.role.clone();
             let kind = board.kind;
-            if !kind.has_probe() {
-                return Ok(Step::Skip {
-                    role,
-                    kind,
-                    reason: format!(
-                        "a {} has no probe, and the rig has no DFU path to its bootloader \
-                         yet (#309), so it keeps the firmware it has",
-                        kind.name()
-                    ),
-                });
+            if let Some(reason) = unwritable(kind) {
+                return Ok(Step::Skip { role, kind, reason });
             }
             let images = node_images(kind)
                 .iter()
@@ -208,14 +238,18 @@ pub fn plan(inventory: &Inventory, dir: Option<&OsStr>) -> anyhow::Result<Vec<St
 /// whose inventory adds that board, as a rig fault. This judges it against
 /// every kind instead, so the archive's own check (`hil flash --check`, run by
 /// `libs/wayfinder-hil/nix/archive-check.nix`) catches the gap off the rig.
-/// A kind with no probe is left out, as [`plan`] skips it.
+/// A kind the rig cannot write ([`unwritable`]) is left out, as [`plan`]
+/// skips it.
 ///
 /// Every missing image is named in the error, not only the first.
 pub fn check_images(dir: Option<&OsStr>) -> anyhow::Result<Vec<PathBuf>> {
     let dir = firmware_dir(dir)?;
     let mut found = Vec::new();
     let mut missing = Vec::new();
-    for kind in BoardKind::ALL.into_iter().filter(|kind| kind.has_probe()) {
+    for kind in BoardKind::ALL
+        .into_iter()
+        .filter(|&kind| unwritable(kind).is_none())
+    {
         for image in node_images(kind) {
             match resolve(dir, image) {
                 Ok(path) => found.push(path),

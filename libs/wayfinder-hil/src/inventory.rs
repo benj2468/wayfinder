@@ -61,15 +61,30 @@ pub enum BoardKind {
     /// (design 25 §4.8).
     #[serde(rename = "stm32wl55-nucleo")]
     Stm32wl55Nucleo,
+    /// An ESP32-S3 cabled by its **native USB port** (`303a:1001`), whose
+    /// on-die USB-Serial-JTAG is both the probe `probe-rs` drives and the
+    /// management port. Like the WL55's STLINK, one USB device carries both,
+    /// so `probe` and `usb` are the same serial: the chip's MAC, colons and
+    /// all (`C4:9E:7E:12:B8:08`).
+    ///
+    /// Not the dev board's other USB socket, which is a USB-UART bridge to
+    /// UART0 and carries only `esp-backtrace`: the management API is not
+    /// there.
+    ///
+    /// The harness resets it through the probe, but does not write it yet:
+    /// see [`flash::unwritable`](crate::flash::unwritable) and wf-360.
+    #[serde(rename = "esp32s3")]
+    Esp32s3,
 }
 
 impl BoardKind {
     /// Every kind, so a check over "each board the rig could hold" cannot
     /// miss one. `every_kind_is_in_all` keeps it in step with the enum.
-    pub const ALL: [BoardKind; 3] = [
+    pub const ALL: [BoardKind; 4] = [
         BoardKind::Nrf52840Dk,
         BoardKind::Nrf52840Dongle,
         BoardKind::Stm32wl55Nucleo,
+        BoardKind::Esp32s3,
     ];
 
     /// The name `hil.toml` spells this kind with (its `kind = "…"` value).
@@ -81,6 +96,7 @@ impl BoardKind {
             BoardKind::Nrf52840Dk => "nrf52840-dk",
             BoardKind::Nrf52840Dongle => "nrf52840-dongle",
             BoardKind::Stm32wl55Nucleo => "stm32wl55-nucleo",
+            BoardKind::Esp32s3 => "esp32s3",
         }
     }
 
@@ -89,8 +105,15 @@ impl BoardKind {
     /// Governs both halves of what a harness can do with it: only a probed
     /// board can be flashed by `probe-rs`, reset on demand, or run the
     /// on-target tests of design 21's Tier A.
+    ///
+    /// Having a probe is not the same as the rig being able to write the
+    /// part: the ESP32-S3 has one and is not written yet
+    /// ([`flash::unwritable`](crate::flash::unwritable)).
     pub fn has_probe(self) -> bool {
-        matches!(self, BoardKind::Nrf52840Dk | BoardKind::Stm32wl55Nucleo)
+        match self {
+            BoardKind::Nrf52840Dk | BoardKind::Stm32wl55Nucleo | BoardKind::Esp32s3 => true,
+            BoardKind::Nrf52840Dongle => false,
+        }
     }
 
     /// Whether the firmware this harness runs on a part of this kind serves
@@ -107,7 +130,7 @@ impl BoardKind {
     /// binary, not its wiring. When the WL55's port fits, this flips with it.
     pub fn has_management_port(self) -> bool {
         match self {
-            BoardKind::Nrf52840Dk | BoardKind::Nrf52840Dongle => true,
+            BoardKind::Nrf52840Dk | BoardKind::Nrf52840Dongle | BoardKind::Esp32s3 => true,
             BoardKind::Stm32wl55Nucleo => false,
         }
     }
@@ -124,6 +147,7 @@ impl BoardKind {
             // this way; the `Ix` suffix is the package, which the flash
             // algorithm needs.
             BoardKind::Stm32wl55Nucleo => "STM32WL55JCIx",
+            BoardKind::Esp32s3 => "esp32s3",
         }
     }
 
@@ -138,7 +162,7 @@ impl BoardKind {
     /// after reset, where `VTOR` is written by the bootloader some time later.
     pub fn boot_remap_register(self) -> Option<u32> {
         match self {
-            BoardKind::Nrf52840Dk | BoardKind::Nrf52840Dongle => None,
+            BoardKind::Nrf52840Dk | BoardKind::Nrf52840Dongle | BoardKind::Esp32s3 => None,
             BoardKind::Stm32wl55Nucleo => Some(0x4001_0000),
         }
     }

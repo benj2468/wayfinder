@@ -241,6 +241,9 @@ impl Board {
                 self.spec.kind
             );
         }
+        if let Some(reason) = crate::flash::unwritable(self.spec.kind) {
+            anyhow::bail!("board {:?} cannot be flashed: {reason}", self.spec.role);
+        }
         anyhow::ensure!(
             !elves.is_empty(),
             "no images to flash onto board {:?}",

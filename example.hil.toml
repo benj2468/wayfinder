@@ -69,6 +69,20 @@ usb  = "CD1F4A0099EE"
 # probe = "003900314142500E20353451"
 # usb   = "003900314142500E20353451"
 
+# An ESP32-S3, cabled by its *native* USB port (303a:1001), not the dev board's
+# USB-UART socket: the on-die USB-Serial-JTAG is both its probe and its
+# management port, so `probe` and `usb` are one serial, as on the WL55. That
+# serial is the chip's MAC, colons included -- copy it whole from `probe-rs
+# list` (`ESP JTAG -- 303a:1001:<serial>`), not its last field.
+#
+# The harness resets it through the probe and asks it its build, but `hil
+# flash` does not write it yet (wf-360): it keeps the firmware it has.
+# [[board]]
+# role  = "esp32s3"
+# kind  = "esp32s3"
+# probe = "C4:9E:7E:12:B8:08"
+# usb   = "C4:9E:7E:12:B8:08"
+
 # A REYAX RYLR998 LoRa module, for the WL55 interop tests
 # (`tests/reyax_interop.rs`). Not a board: no probe, no management API, our
 # firmware does not run on it. `usb` is its USB-to-UART adapter's serial

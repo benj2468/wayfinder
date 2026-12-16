@@ -28,7 +28,7 @@
 //!   and the node's public key, and neither is on the wire to discover.
 //!
 //! Roles are the ones the tests ask for (`alpha`, `beta`, `dongle`, `wl55`,
-//! `lora`, `gateway`). A device the current inventory already names keeps its
+//! `esp32s3`, `lora`, `gateway`). A device the current inventory already names keeps its
 //! role, matched by serial (or, for a host, by address), and every role that
 //! inventory uses stays reserved: numbering by bus order alone would hand
 //! `dongle` to whichever dongle was plugged in last, and a test asking for
@@ -234,6 +234,9 @@ enum Class {
     JLink,
     /// An STLINK-V2-1/V3: a NUCLEO-WL55JC's probe and VCP in one.
     StLink,
+    /// An ESP32-S3's on-die USB-Serial-JTAG: its probe and management port
+    /// in one.
+    EspJtag,
     /// A board running our firmware: its management port.
     Node,
     /// An nRF52840 dongle in its DFU bootloader.
@@ -251,6 +254,7 @@ fn classify(d: &UsbDevice) -> Option<Class> {
             Some(Class::StLink)
         }
         ("1209", "0001") => Some(Class::Node),
+        ("303a", "1001") => Some(Class::EspJtag),
         ("1915", "521f") => Some(Class::Dfu),
         ("10c4", "ea60") | ("0403" | "1a86", _) => Some(Class::Uart),
         // Not the Pi's own Microchip hub, which also carries its Ethernet:
@@ -317,9 +321,10 @@ pub fn draft(usb: &[UsbDevice], hosts: &[DutHost], known: &Known, header: &str) 
     let of = |class: Class| -> Vec<&UsbDevice> {
         usb.iter().filter(|d| classify(d) == Some(class)).collect()
     };
-    let (jlinks, stlinks, nodes, dfu, uarts, hubs) = (
+    let (jlinks, stlinks, esps, nodes, dfu, uarts, hubs) = (
         of(Class::JLink),
         of(Class::StLink),
+        of(Class::EspJtag),
         of(Class::Node),
         of(Class::Dfu),
         of(Class::Uart),
@@ -483,6 +488,23 @@ pub fn draft(usb: &[UsbDevice], hosts: &[DutHost], known: &Known, header: &str) 
         line!("usb   = \"{}\"", s.serial);
     }
 
+    // ESP32-S3 on its native USB: the USB-Serial-JTAG carries probe and
+    // management port under one serial, the chip's MAC.
+    for e in &esps {
+        line!();
+        line!(
+            "# ESP32-S3 USB-Serial-JTAG on {}, /dev/{}.",
+            location(&e.name),
+            tty(e)
+        );
+        line!("# Its probe and usb share a serial (the chip's MAC): see example.hil.toml.");
+        line!("[[board]]");
+        line!("role  = \"{}\"", roles.role_for(&e.serial, "esp32s3"));
+        line!("kind  = \"{}\"", BoardKind::Esp32s3.name());
+        line!("probe = \"{}\"", e.serial);
+        line!("usb   = \"{}\"", e.serial);
+    }
+
     // USB-UART adapters: RYLR998 candidates.
     for u in &uarts {
         line!();
@@ -530,7 +552,15 @@ pub fn draft(usb: &[UsbDevice], hosts: &[DutHost], known: &Known, header: &str) 
         line!("# node_key = \"FILL-IN\"");
     }
 
-    if jlinks.len() + stlinks.len() + nodes.len() + uarts.len() + dfu.len() + hosts.len() == 0 {
+    if jlinks.len()
+        + stlinks.len()
+        + esps.len()
+        + nodes.len()
+        + uarts.len()
+        + dfu.len()
+        + hosts.len()
+        == 0
+    {
         line!();
         line!("# Nothing recognised is attached. `lsusb` shows what the kernel sees.");
     }

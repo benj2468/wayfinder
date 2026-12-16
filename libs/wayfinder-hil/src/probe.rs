@@ -19,9 +19,9 @@ use std::process::Command;
 pub struct AttachedProbe {
     /// The full `VID:PID<-Interface>:Serial` selector to pass to `--probe`.
     ///
-    /// Private, and the only stored field of the two: the serial is the last
-    /// colon-separated field of this string, so storing both would let them
-    /// disagree — and `resolve` matches on *either*, which turns a disagreement
+    /// Private, and the only stored field of the two: the serial is
+    /// everything after the `VID:PID<-Interface>` ([`serial_of`]), so storing
+    /// both would let them disagree — and `resolve` matches on *either*, which turns a disagreement
     /// into the selector of a different probe.
     selector: String,
     /// The human-readable kind, e.g. `J-Link`.
@@ -37,9 +37,9 @@ impl AttachedProbe {
     /// The serial number alone, which is what an inventory names.
     ///
     /// Total by construction: [`parse_list`] admits only selectors with a
-    /// non-empty tail after a colon.
+    /// non-empty serial.
     pub fn serial(&self) -> &str {
-        self.selector.rsplit_once(':').map_or("", |(_, s)| s)
+        serial_of(&self.selector).unwrap_or("")
     }
 
     /// The human-readable kind, e.g. `J-Link`.
@@ -85,12 +85,7 @@ pub fn parse_list(text: &str) -> Vec<AttachedProbe> {
         };
         // Trim the trailing ` (J-Link)` kind annotation, if present.
         let selector = tail.split(" (").next().unwrap_or(tail).trim();
-        // The serial is everything after the VID:PID (and optional
-        // `-Interface`), i.e. the last colon-separated field.
-        let Some((_, serial)) = selector.rsplit_once(':') else {
-            continue;
-        };
-        if serial.is_empty() {
+        if serial_of(selector).is_none_or(str::is_empty) {
             continue;
         }
         probes.push(AttachedProbe {
@@ -99,6 +94,16 @@ pub fn parse_list(text: &str) -> Vec<AttachedProbe> {
         });
     }
     probes
+}
+
+/// The serial in a `VID:PID<-Interface>:Serial` selector: **everything after
+/// the second colon**, not the last colon-separated field.
+///
+/// A VID and a PID are hex and colon-free, but a serial need not be: an
+/// ESP32-S3's built-in USB-JTAG serials itself with its MAC
+/// (`303a:1001:C4:9E:7E:12:B8:08`), and the last field of that is one octet.
+fn serial_of(selector: &str) -> Option<&str> {
+    selector.splitn(3, ':').nth(2)
 }
 
 /// The selector for the probe whose serial is `wanted`.
