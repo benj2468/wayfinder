@@ -34,3 +34,16 @@ _Migrated from GitHub issue #360 (deleted after the move to beans, 2026-12-15), 
 Gap 1 is closed by option (a). `nix/esp-toolchain` packages the fork and GCC as fixed-output derivations, and `firmware-hil` now carries `wayfinder-esp32/` and `wayfinder-esp32s3/` (ELF, `.env` and `partitions.csv`) built from the run's own commit. The rig now also holds an **ESP32-S3**, whose management port is its on-die USB-Serial-JTAG. That device is also its JTAG probe, so the S3 may be flashable with `probe-rs` like the DK, rather than needing a new `espflash` write path. Check that before building one.
 
 Still open: gaps 2 and 3. `BoardKind` has no ESP kind, `hil flash` cannot write these images, and `hil flash --check` does not yet require them.
+
+## Update 2026-12-16: the S3 on the rig, measured
+
+The S3 is now cabled by its **native USB port** (`303a:1001`, `/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_C4:9E:7E:12:B8:08-if00`), and `espflash` is on the rig (system-17). PR #367's Nix-built image runs there:
+
+- `node-info` answers over that port with the commit that built it.
+- The identity minted on first boot is loaded again after a power cycle and after a reset.
+- The log ring holds only the three bring-up records.
+
+What this means for the harness:
+
+- **`probe-rs` sees the S3's built-in JTAG as a probe** (`probe-rs list`: `ESP JTAG -- 303a:1001:C4:9E:7E:12:B8:08`), and `probe-rs reset --chip esp32s3` reboots it. So the S3 can probably be a `probe-rs` kind like the DK and WL55, with the probe and management port sharing one USB serial as the WL55's do. Try `probe-rs download` of the ELF before writing an `espflash` path. One caveat: `probe-rs` writes the app without our `partitions.csv`, and the durable store's partition must survive that.
+- **Do not reset it with `espflash reset`.** After one, the *first* management request fails with `frame size too big` every time (3 of 3), and later requests are fine. After a power-on or a `probe-rs reset` the first request succeeds (3 of 3). The cause is `espflash reset` taking the chip through ROM download mode first, not the firmware.
