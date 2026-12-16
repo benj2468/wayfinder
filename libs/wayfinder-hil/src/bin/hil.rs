@@ -47,6 +47,9 @@ use std::time::SystemTime;
 
 use anyhow::Context;
 use anyhow::bail;
+use clap::Parser;
+use clap::Subcommand;
+use clap::error::ErrorKind;
 use wayfinder_hil::Board;
 use wayfinder_hil::Inventory;
 use wayfinder_hil::Node;
@@ -68,6 +71,89 @@ const MGMT_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
 const USAGE: &str = "usage: hil discover [--inventory <hil.toml>] [--sys <dir>] [--leases <file>]
        WAYFINDER_HIL_FIRMWARE=<dir> hil flash [--check]";
+
+/// The command line. Parsed with [`parse`], never `Cli::parse`: clap's own
+/// usage-error exit is 2, which `flash` reserves for the rig's fault.
+#[derive(Debug, Parser)]
+#[command(
+    name = "hil",
+    about = "The HIL rig's operator commands, built from the harness itself.",
+    subcommand_required = true,
+    arg_required_else_help = true
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+enum Command {
+    /// Print a draft hil.toml for whatever is attached.
+    Discover {
+        /// The current inventory, whose roles are kept [default:
+        /// $WAYFINDER_HIL_CONFIG, else /var/lib/hil-rig/hil.toml].
+        #[arg(long, value_name = "HIL.TOML")]
+        inventory: Option<PathBuf>,
+        /// The USB device tree to read.
+        #[arg(long, value_name = "DIR", default_value = discover::USB_DEVICES_DIR)]
+        sys: PathBuf,
+        /// The DUT segment's DHCP leases.
+        #[arg(long, value_name = "FILE", default_value = discover::DUT_LEASES_PATH)]
+        leases: PathBuf,
+    },
+    /// Write $WAYFINDER_HIL_FIRMWARE's images to every inventoried board.
+    Flash {
+        /// Touch no board: check the directory holds every image the rig can
+        /// flash.
+        #[arg(long)]
+        check: bool,
+    },
+}
+
+/// What a command line that names no command to run does instead.
+#[derive(Debug, PartialEq, Eq)]
+enum Refusal {
+    /// `--help`: the text on stdout, exit 0.
+    Help(String),
+    /// A usage error outside `flash`'s job path: on stderr, exit 1, as any
+    /// other `discover` or `flash --check` error.
+    Usage(String),
+    /// A usage error in `hil flash` as the job calls it: a rig-fault flash
+    /// section on stdout, which the job summary is built from, and exit 2.
+    /// The job called it wrongly, so nothing about the firmware was learned.
+    FlashRigFault(String),
+}
+
+impl Refusal {
+    /// Print it where it belongs, and return its exit status.
+    fn emit(self) -> ExitCode {
+        match self {
+            Refusal::Help(text) => {
+                print!("{text}");
+                ExitCode::SUCCESS
+            }
+            Refusal::Usage(text) => {
+                eprint!("{text}");
+                ExitCode::FAILURE
+            }
+            Refusal::FlashRigFault(text) => {
+                print!("{text}");
+                ExitCode::from(Verdict::RigFault.exit_code())
+            }
+        }
+    }
+}
+
+/// Parse `argv` (program name first) into the command to run, or the
+/// [`Refusal`] that replaces it.
+fn parse<I, T>(argv: I) -> Result<Command, Refusal>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    let _ = (argv.into_iter().count(), ErrorKind::DisplayHelp);
+    todo!()
+}
 
 /// Each subcommand owns its exit status: `discover` fails with 1, and `flash`
 /// keeps `hil-report`'s 0/1/2, where 1 blames the firmware and 2 the rig, so
@@ -284,4 +370,127 @@ fn utc_now() -> String {
         rem % 3600 / 60,
         rem % 60
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hil(args: &[&str]) -> Result<Command, Refusal> {
+        parse(std::iter::once("hil").chain(args.iter().copied()))
+    }
+
+    fn usage(args: &[&str]) -> String {
+        match hil(args) {
+            Err(Refusal::Usage(text)) => text,
+            other => panic!("{args:?}: expected a usage error, got {other:?}"),
+        }
+    }
+
+    fn help(args: &[&str]) -> String {
+        match hil(args) {
+            Err(Refusal::Help(text)) => text,
+            other => panic!("{args:?}: expected help, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_command_line_is_well_formed() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn discover_takes_its_three_paths() {
+        assert_eq!(
+            hil(&[
+                "discover",
+                "--inventory",
+                "/tmp/hil.toml",
+                "--sys",
+                "/tmp/sys",
+                "--leases",
+                "/tmp/leases",
+            ]),
+            Ok(Command::Discover {
+                inventory: Some("/tmp/hil.toml".into()),
+                sys: "/tmp/sys".into(),
+                leases: "/tmp/leases".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn discover_defaults_to_the_rigs_paths() {
+        assert_eq!(
+            hil(&["discover"]),
+            Ok(Command::Discover {
+                inventory: None,
+                sys: discover::USB_DEVICES_DIR.into(),
+                leases: discover::DUT_LEASES_PATH.into(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_bad_discover_flag_is_a_usage_error() {
+        assert!(usage(&["discover", "--bogus"]).contains("--bogus"));
+        assert!(usage(&["discover", "--sys"]).contains("--sys"));
+    }
+
+    #[test]
+    fn flash_with_and_without_check() {
+        assert_eq!(hil(&["flash"]), Ok(Command::Flash { check: false }));
+        assert_eq!(
+            hil(&["flash", "--check"]),
+            Ok(Command::Flash { check: true })
+        );
+    }
+
+    #[test]
+    fn a_bad_flash_argument_is_a_rig_fault_in_the_job_summary() {
+        for args in [&["flash", "--bogus"][..], &["flash", "extra"]] {
+            match hil(args) {
+                Err(Refusal::FlashRigFault(text)) => {
+                    assert!(
+                        text.starts_with("### Flash: rig fault, no plan\n"),
+                        "{args:?}: {text}"
+                    );
+                    assert!(text.contains(args[1]), "{args:?}: {text}");
+                }
+                other => panic!("{args:?}: expected a rig fault, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_bad_flash_check_argument_is_a_usage_error() {
+        // `--check` is the archive's build check, not the job: no summary.
+        assert!(usage(&["flash", "--check", "extra"]).contains("extra"));
+        assert!(usage(&["flash", "extra", "--check"]).contains("extra"));
+    }
+
+    #[test]
+    fn no_command_is_a_usage_error() {
+        assert!(usage(&[]).contains("discover"));
+        assert!(usage(&["bogus"]).contains("bogus"));
+    }
+
+    #[test]
+    fn help_exits_clean() {
+        let top = help(&["--help"]);
+        assert!(top.contains("discover") && top.contains("flash"), "{top}");
+        assert!(help(&["flash", "--help"]).contains("--check"));
+        assert!(help(&["discover", "--help"]).contains("--leases"));
+    }
+
+    #[test]
+    fn refusals_keep_their_exit_codes() {
+        assert_eq!(Refusal::Help(String::new()).emit(), ExitCode::SUCCESS);
+        assert_eq!(Refusal::Usage(String::new()).emit(), ExitCode::FAILURE);
+        assert_eq!(
+            Refusal::FlashRigFault(String::new()).emit(),
+            ExitCode::from(2)
+        );
+    }
 }
