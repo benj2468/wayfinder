@@ -1623,6 +1623,8 @@ dependencies = [
  "bitflags 2.13.2",
  "embassy-futures",
  "embassy-sync",
+ "embedded-hal-async",
+ "embedded-io-async 0.7.0",
  "heapless",
  "interfaces",
  "tracing",

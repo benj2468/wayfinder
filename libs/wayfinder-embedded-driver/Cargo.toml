@@ -61,6 +61,11 @@ wayfinder-protos.workspace = true
 # the Device-facet kinds to it.
 wayfinder-fwupdate = { workspace = true, features = ["proto"] }
 embassy-sync.workspace = true
+# The management port's stream traits and the delay its read deadline races
+# against (`mgmt_port.rs`). Traits only: a board passes its own HAL's stream and
+# its time driver's `Delay`, so this crate still names no HAL and no executor.
+embedded-io-async.workspace = true
+embedded-hal-async.workspace = true
 
 [dev-dependencies]
 # Test-only, and `std` on purpose: `Authority` is the host-side CA, so it is
@@ -79,3 +84,6 @@ futures.workspace = true
 # Test-only: build/parse raw link frames (`as_bytes`/`ref_from_bytes`) to feed a
 # received OGM into the loop.
 zerocopy.workspace = true
+# Test-only: encode a request and decode a reply on the management port's
+# wire in `mgmt_port.rs`'s tests.
+prost = { version = "0.13", default-features = false }
