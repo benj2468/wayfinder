@@ -64,6 +64,14 @@ pub enum BoardKind {
 }
 
 impl BoardKind {
+    /// Every kind, so a check over "each board the rig could hold" cannot
+    /// miss one. `every_kind_is_in_all` keeps it in step with the enum.
+    pub const ALL: [BoardKind; 3] = [
+        BoardKind::Nrf52840Dk,
+        BoardKind::Nrf52840Dongle,
+        BoardKind::Stm32wl55Nucleo,
+    ];
+
     /// The name `hil.toml` spells this kind with (its `kind = "…"` value).
     ///
     /// For skip lines, so what an operator reads can be pasted back into the
@@ -1521,5 +1529,23 @@ usb  = "CD1F4A0099EE"
 
         let missing = inv.powered_board("beta").unwrap_err();
         assert_eq!(missing.lacks, None, "an absent role is the ordinary skip");
+    }
+
+    /// `BoardKind::ALL` names every variant once. The match has no wildcard,
+    /// so a new kind does not compile until it is placed here, and then the
+    /// assertion fails until it is in `ALL`.
+    #[test]
+    fn every_kind_is_in_all() {
+        let position = |kind: BoardKind| match kind {
+            BoardKind::Nrf52840Dk => 0,
+            BoardKind::Nrf52840Dongle => 1,
+            BoardKind::Stm32wl55Nucleo => 2,
+        };
+        let mut seen = [false; BoardKind::ALL.len()];
+        for kind in BoardKind::ALL {
+            assert!(!seen[position(kind)], "{kind:?} is in ALL twice");
+            seen[position(kind)] = true;
+        }
+        assert!(seen.iter().all(|&s| s), "ALL misses a kind: {seen:?}");
     }
 }

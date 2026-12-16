@@ -23,7 +23,10 @@
   buildCommit ? null,
 }:
 let
-  target = "thumbv7em-none-eabihf";
+  # Each board's target, as its `.cargo/config.toml` names it. The WL55's
+  # Cortex-M4 has no FPU, so it alone is soft-float (`eabi`, not `eabihf`).
+  hardFloat = "thumbv7em-none-eabihf";
+  softFloat = "thumbv7em-none-eabi";
   # The devShell's toolchain (`flake.nix`'s `rustToolchain`): the firmware is
   # developed and flashed by hand on nightly, so it is built here on nightly too.
   toolchain = pkgs.fenix.combine [
@@ -31,7 +34,8 @@ let
       "cargo"
       "rustc"
     ])
-    pkgs.fenix.targets.${target}.latest.rust-std
+    pkgs.fenix.targets.${hardFloat}.latest.rust-std
+    pkgs.fenix.targets.${softFloat}.latest.rust-std
   ];
   craneLib = pkgs.craneLib.overrideToolchain toolchain;
 
@@ -49,9 +53,10 @@ let
   };
 
   # One binary of the board crate at `crateDir`, built in that crate's own
-  # workspace and installed at `<crate dir name>/<binary>`.
+  # workspace for `target` (where its `.cargo/config.toml` puts it) and
+  # installed at `<crate dir name>/<binary>`.
   buildImage =
-    crateDir: binary:
+    target: crateDir: binary:
     let
       board = baseNameOf crateDir;
     in
@@ -100,14 +105,30 @@ let
       }
     );
 in
-{
+rec {
   # The DK's two images (`wayfinder_hil::flash::node_images`): the
   # `embassy-boot` bootloader and the application behind it (design 31 §3.1).
   firmware-nrf52840-dk = pkgs.symlinkJoin {
     name = "wayfinder-firmware-nrf52840-dk";
     paths = [
-      (buildImage "bins/wayfinder-nrf52840-boot" "wayfinder-nrf52840-boot")
-      (buildImage "bins/wayfinder-nrf52840" "wayfinder-nrf52840")
+      (buildImage hardFloat "bins/wayfinder-nrf52840-boot" "wayfinder-nrf52840-boot")
+      (buildImage hardFloat "bins/wayfinder-nrf52840" "wayfinder-nrf52840")
+    ];
+  };
+
+  # The NUCLEO-WL55JC's one image, the LoRa relay. It serves no management
+  # port, so `hil flash` checks its boot through the probe alone
+  # (`wayfinder_hil::flash::boot_evidence`) and the build-identity test skips
+  # it; the identity is still compiled in, like every other image here.
+  firmware-stm32wl55-nucleo = buildImage softFloat "bins/wayfinder-wl55jc" "wayfinder-wl55jc";
+
+  # Every board kind's images in one directory, the set the archive carries
+  # and `hil flash --check` holds to every kind the rig can flash.
+  firmware-hil = pkgs.symlinkJoin {
+    name = "wayfinder-firmware-hil";
+    paths = [
+      firmware-nrf52840-dk
+      firmware-stm32wl55-nucleo
     ];
   };
 }

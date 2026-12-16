@@ -204,6 +204,8 @@ let
         ;
     })
     firmware-nrf52840-dk
+    firmware-stm32wl55-nucleo
+    firmware-hil
     ;
 
   # The HIL rig's tests as one prebuilt `cargo nextest archive` (design 43
@@ -216,7 +218,7 @@ let
       buildVersion
       buildCommit
       ;
-    firmware = firmware-nrf52840-dk;
+    firmware = firmware-hil;
   };
 
   # The Wireshark/tshark Lua dissector (`libs/wayfinder-shark`), packaged as a
@@ -393,6 +395,8 @@ in
     wayfinder-tui-static
     wayfinder-hil-archive
     firmware-nrf52840-dk
+    firmware-stm32wl55-nucleo
+    firmware-hil
     wayfinder-web
     wayfinder-shark
     wayfinder-tshark

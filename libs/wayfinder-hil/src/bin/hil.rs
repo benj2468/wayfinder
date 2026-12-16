@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! hil discover [--inventory <hil.toml>] [--sys <dir>] [--leases <file>]
-//! WAYFINDER_HIL_FIRMWARE=<dir> hil flash
+//! WAYFINDER_HIL_FIRMWARE=<dir> hil flash [--check]
 //! ```
 //!
 //! `discover` prints a draft `hil.toml` for whatever is attached (see
@@ -30,6 +30,13 @@
 //! (a USB host reset it did not carry out, a probe that did not come back), or
 //! the plan could not be made (the rig's or the job's). The job runs the `hil` its archive carries (`$archive/bin/hil`),
 //! so the flash logic is always the run's own commit, not the rig's.
+//!
+//! `flash --check` touches no board and reads no inventory: it checks that
+//! `<dir>` holds every image of every board kind the rig can flash
+//! ([`flash::check_images`]), lists them, and exits 0, or names each missing
+//! one and exits 1. The archive's build check runs it against the firmware the
+//! archive carries, so a board kind missing from the archive is caught before
+//! a job's inventory holds one.
 
 use std::net::SocketAddr;
 use std::net::TcpStream;
@@ -60,7 +67,7 @@ const RIG_INVENTORY: &str = "/var/lib/hil-rig/hil.toml";
 const MGMT_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
 const USAGE: &str = "usage: hil discover [--inventory <hil.toml>] [--sys <dir>] [--leases <file>]
-       WAYFINDER_HIL_FIRMWARE=<dir> hil flash";
+       WAYFINDER_HIL_FIRMWARE=<dir> hil flash [--check]";
 
 /// Each subcommand owns its exit status: `discover` fails with 1, and `flash`
 /// keeps `hil-report`'s 0/1/2, where 1 blames the firmware and 2 the rig, so
@@ -93,7 +100,15 @@ fn exit_with(result: anyhow::Result<()>) -> ExitCode {
 }
 
 fn flash_cmd(mut args: impl Iterator<Item = String>) -> ExitCode {
-    if let Some(extra) = args.next() {
+    let first = args.next();
+    if first.as_deref() == Some("--check") {
+        if let Some(extra) = args.next() {
+            eprintln!("hil: unknown argument {extra:?}\n{USAGE}");
+            return ExitCode::FAILURE;
+        }
+        return exit_with(check_images());
+    }
+    if let Some(extra) = first {
         // Not the firmware's fault: the job called it wrongly.
         println!("### Flash: rig fault, no plan\n\nunknown argument {extra:?}\n{USAGE}");
         return ExitCode::from(Verdict::RigFault.exit_code());
@@ -109,6 +124,16 @@ fn flash_cmd(mut args: impl Iterator<Item = String>) -> ExitCode {
         }
     };
     runtime.block_on(flash_all())
+}
+
+/// `hil flash --check`: every image the rig could flash is in the firmware
+/// directory.
+fn check_images() -> anyhow::Result<()> {
+    let images = flash::check_images(std::env::var_os(FIRMWARE_DIR_ENV).as_deref())?;
+    for image in images {
+        println!("{}", image.display());
+    }
+    Ok(())
 }
 
 async fn flash_all() -> ExitCode {
