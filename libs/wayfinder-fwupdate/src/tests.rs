@@ -16,6 +16,7 @@ use crate::RunningState;
 use crate::UpdateError;
 use crate::Updater;
 use crate::manifest::SIGNED_BYTES_MAX;
+use crate::signing_key_from_hex;
 
 const PAGE: u32 = 64;
 const CAPACITY: u32 = 16 * PAGE;
@@ -810,4 +811,23 @@ fn begin_fails_when_the_running_state_cannot_be_read() {
     );
     assert!(u.staged().is_none());
     assert_eq!(u.slot().erased_pages(), 0);
+}
+
+#[test]
+fn a_signing_key_parses_from_64_hex_digits_in_either_case() {
+    let lower = "00ff10ab".repeat(8);
+    let key = signing_key_from_hex(&lower).unwrap();
+    assert_eq!(key[..4], [0x00, 0xFF, 0x10, 0xAB]);
+    assert_eq!(signing_key_from_hex(&lower.to_uppercase()), Some(key));
+}
+
+#[test]
+fn a_signing_key_of_the_wrong_length_or_alphabet_is_refused() {
+    assert_eq!(signing_key_from_hex(&"ab".repeat(31)), None);
+    assert_eq!(signing_key_from_hex(&"ab".repeat(33)), None);
+    assert_eq!(
+        signing_key_from_hex(&format!("{}zz", "ab".repeat(31))),
+        None
+    );
+    assert_eq!(signing_key_from_hex(""), None);
 }

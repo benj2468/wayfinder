@@ -28,6 +28,8 @@
 #![no_std]
 #![no_main]
 
+mod flash;
+mod fwslot;
 mod identity;
 mod link;
 mod mgmt;
@@ -47,6 +49,8 @@ use wayfinder_embedded_driver::Clock;
 use wayfinder_embedded_driver::Driver;
 use wayfinder_embedded_driver::Restored;
 use wayfinder_embedded_driver::TrickleParams;
+use wayfinder_fwupdate::BoardId;
+use wayfinder_fwupdate::RunningImage;
 use wayfinder_server::EmbeddedQueryChannel;
 
 use crate::identity::Identity;
@@ -105,6 +109,20 @@ wayfinder::define_profile! {
 /// 115200 8N1, matching what `wayfinderctl --serial` opens by default.
 const MGMT_BAUD: u32 = 115_200;
 
+/// This board's id in a firmware manifest (design 31 §3.2): "WF", then 2,
+/// the second board design 31 brings up (the DK is 1). A manifest for any
+/// other board is refused before a byte is staged.
+const BOARD: BoardId = BoardId::new(0x5746_0002);
+
+/// The anti-rollback floor this image runs at. Raised only when a release
+/// fixes something an older image must not be allowed back to.
+const SECURITY_VERSION: u32 = 0;
+
+/// The firmware signing key's public half, as 64 hex digits, from the build
+/// environment. Absent, the board serves no firmware updates: there is no
+/// default key, so no image is accepted that nobody chose to trust.
+const FIRMWARE_KEY: Option<&str> = option_env!("WAYFINDER_FIRMWARE_KEY");
+
 /// This board's driver, at the [`esp32`] capacities: one (absent) link driven
 /// by the `embassy-time` clock.
 type BoardDriver = wayfinder_embedded_driver::driver_for!(MeshLink, EspClock, 1, esp32);
@@ -154,7 +172,7 @@ impl Clock for EspClock {
 }
 
 #[esp_rtos::main]
-async fn main(_spawner: Spawner) {
+async fn main(spawner: Spawner) {
     let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
 
     // Before the scheduler: `esp-rtos` allocates, and so does the `tracing`
@@ -236,8 +254,30 @@ async fn main(_spawner: Spawner) {
     // The seed this node routes under, loaded from flash or minted on a part
     // that has never held one. Before the driver, because the mesh address is
     // derived from it.
-    let mut identity: Identity =
-        identity::resolve(peripherals.FLASH, peripherals.RNG, peripherals.ADC1);
+    let flash = flash::share(peripherals.FLASH);
+    let mut identity: Identity = identity::resolve(flash, peripherals.RNG, peripherals.ADC1);
+
+    // The update path: the OTA slot not running, staged into over the same
+    // flash the identity store writes through.
+    let firmware = match FIRMWARE_KEY.map(wayfinder_fwupdate::signing_key_from_hex) {
+        Some(Some(signing_key)) => fwslot::install(
+            flash,
+            signing_key,
+            RunningImage {
+                board: BOARD,
+                security_version: SECURITY_VERSION,
+            },
+            spawner,
+        ),
+        Some(None) => {
+            error!("WAYFINDER_FIRMWARE_KEY is not 64 hex digits; firmware updates are off");
+            None
+        }
+        None => {
+            info!("built without WAYFINDER_FIRMWARE_KEY; firmware updates are off");
+            None
+        }
+    };
     let node_mac = identity.mac();
     // Built into `slot`, which this task's coroutine owns, rather than
     // returned by value: see `Driver::init_with_capacities`.
@@ -272,6 +312,13 @@ async fn main(_spawner: Spawner) {
         }
     }
 
+    // A board that can update itself serves the firmware requests from its
+    // slot; without one they are answered "no firmware slot" (design 31 §3.3).
+    let updates = firmware.is_some();
+    if let Some(firmware) = firmware {
+        driver.set_firmware(firmware);
+    }
+
     // Which links came up, not just that the node did — the same line the nRF
     // emits, and for the reason its comment gives: a node routing over nothing
     // is otherwise indistinguishable from a healthy one, and the record saying
@@ -280,6 +327,7 @@ async fn main(_spawner: Spawner) {
         mac = ?node_mac,
         espnow = false,
         durable = identity.record().is_some(),
+        updates,
         "wayfinder started"
     );
 

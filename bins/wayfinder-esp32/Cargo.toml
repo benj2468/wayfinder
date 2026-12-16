@@ -114,6 +114,22 @@ esp-storage = { version = "0.10.0", features = [
     "embedded-storage",
     "bytewise-read",
 ] }
+# Firmware updates over the management port (design 31): the `Updater`, the
+# generic NOR-flash slot, the wire half (`ManagedUpdater`), and `esp-ota`'s
+# handshake through `otadata`. `esp-ota` needs `esp-bootloader-esp-idf`'s chip
+# feature, which this crate's own dependency on it supplies (cargo unifies the
+# two to one copy).
+wayfinder-fwupdate = { path = "../../libs/wayfinder-fwupdate", features = [
+    "proto",
+    "esp-ota",
+] }
+# The wire types `fwslot` reports through (`build_info`, the attempt outcome).
+wayfinder-protos = { path = "../../libs/wayfinder-protos" }
+# The flash traits `flash::BoardFlash` implements for its two users.
+embedded-storage = "0.3.1"
+# The `'static` homes of the shared flash, the partition table the update
+# handshake borrows from, and the update service.
+static_cell = "2"
 # The A/B two-page durable store itself. `flash` rather than `std`: the same
 # abstraction the nRF boards persist through, over a different medium.
 wayfinder-storage = { path = "../../libs/wayfinder-storage", default-features = false, features = [

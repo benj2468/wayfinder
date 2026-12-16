@@ -46,6 +46,7 @@ pub use manifest::BoardId;
 pub use manifest::BuildId;
 pub use manifest::FirmwareManifest;
 pub use manifest::MANIFEST_FORMAT;
+pub use manifest::signing_key_from_hex;
 pub use slot::FirmwareSlot;
 pub use slot::RunningState;
 pub use updater::Rejection;

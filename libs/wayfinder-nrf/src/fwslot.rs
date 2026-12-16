@@ -63,20 +63,8 @@ pub struct FirmwareConfig {
     pub security_version: u32,
 }
 
-/// Parse a firmware public key from 64 hex digits, as a board takes it from
-/// its build environment. `None` for anything else.
-pub fn signing_key_from_hex(hex: &str) -> Option<[u8; 32]> {
-    let hex = hex.as_bytes();
-    if hex.len() != 64 {
-        return None;
-    }
-    let mut key = [0u8; 32];
-    for (byte, pair) in key.iter_mut().zip(hex.chunks(2)) {
-        let digit = |c: u8| (c as char).to_digit(16);
-        *byte = (digit(pair[0])? * 16 + digit(pair[1])?) as u8;
-    }
-    Some(key)
-}
+/// Parse a firmware public key from 64 hex digits; shared with the ESP32.
+pub use wayfinder_fwupdate::signing_key_from_hex;
 
 /// The handshake with `embassy-boot`, through its STATE page: arming writes
 /// the swap magic, confirming the boot magic, and a STATE left at "swap" after
