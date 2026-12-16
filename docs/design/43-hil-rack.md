@@ -412,15 +412,17 @@ The job's steps, in order:
    WL55 relay, until #75) cannot answer, so its reset and boot-remap check are
    the only evidence it booted, and the summary says it cannot report a build.
    A board that could not be flashed is a rig fault (exit 2); one flashed that
-   never answers is the firmware's (exit 1). The dongle is skipped with a reason until the rig has a
-   DFU path to it, so it stays out of the rig's inventory until then: the
-   build-identity test would fail on its hand-flashed firmware. The WL55
-   stays out of the rig's inventory as a `[[board]]` too, for now: the
-   archive carries no image for it yet, so `hil flash` could not plan it
-   (exit 2, every job), and the build-identity test attaches to every board,
-   which a relay with no management port cannot answer. It goes back in once
-   the archive carries its image and that test skips boards with no
-   management port; #309 tracks both. The images
+   never answers is the firmware's (exit 1). So the rig's inventory holds
+   the boards the archive has images for, the DK and the WL55
+   (`libs/wayfinder-hil/nix/archive-check.nix` runs `hil flash --check` to keep the archive holding
+   an image for every kind `hil flash` can write). The build-identity test
+   skips the WL55 with a reason, since a relay with no management port cannot
+   report a build. The dongle has no probe, and the rig has no way to flash
+   it without a hand on its button, so `hil flash` skips it with a reason and
+   it stays out of the rig's inventory: there, the build-identity test would
+   fail on its hand-flashed firmware every job. Which path it gets (Nordic
+   USB DFU, or design 31's management-API firmware push once the dongle runs
+   an A/B image) is wf-309's to settle. The images
    are `nix/firmware.nix`'s, stamped with the archive's own identity and
    carried in it as `$archive/firmware`, so the job flashes every run and
    the default filter includes `every_board_runs_the_build_in_this_tree`.
