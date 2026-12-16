@@ -31,13 +31,14 @@ LoRa) and 6 (the static binary on its target). A test of `StdBleLink` against
 binary. Today such a test passes or fails on stale code and does not say so.
 
 Design 43 §4.6 gives the step one line: "`scp` of `.#wayfinder-tap-static`
-plus an OpenRC restart". It leaves five questions open:
+plus an OpenRC restart". It leaves six questions open:
 
 - how the binary reaches the rig;
 - who holds the SSH key;
 - what the key may do on the NanoPi;
 - whose fault a failure is;
-- what the NanoPi runs after the job.
+- what the NanoPi runs after the job;
+- what changes for a host that does not run OpenRC (§3.8).
 
 This doc answers them.
 
@@ -62,6 +63,10 @@ This doc answers them.
    shell, no path arguments and no way to write node state by mistake. This
    is a narrow, reviewed surface, not a sandbox: the binary it installs runs
    as root (§5), so holding the key is running code as root on the NanoPi.
+7. **The harness does not know a host's init system.** What `hil deploy`
+   depends on is the gate's protocol (§3.8), which is the same on every host.
+   Only the gate a host runs names an init system or a privilege tool, so a
+   systemd host (Ubuntu, Fedora) is a new arm in the gate, not a redesign.
 
 **Non-goals**
 
@@ -70,7 +75,10 @@ This doc answers them.
   configuration. That is an operator's one-off job, done by hand and
   described in the gate's header.
 - More than one host architecture. The NanoPi is aarch64, and so is the
-  archive.
+  archive. §3.8 says what an x86-64 host would add.
+- A gate for any init system but OpenRC. No systemd host is on the rig. §3.8
+  shows where its gate goes and what it must meet, and it is written with the
+  first such host.
 
 ## 3. Design
 
@@ -124,8 +132,11 @@ health check and the tests (§3.4).
 
 ### 3.3 What the key may do on the NanoPi
 
+This section describes the NanoPi's gate. What every host's gate must do, and
+which parts below belong to the NanoPi alone, is in §3.8.
+
 The NanoPi (Alpine, OpenRC) has a user `hil-deploy`. Its one key line is
-`restrict,command="/usr/local/sbin/hil-deploy-gate" <rig key>`, in a
+`restrict,command="/usr/local/sbin/hil-deploy-gate openrc" <rig key>`, in a
 root-owned `/etc/ssh/authorized_keys/hil-deploy` (`AuthorizedKeysFile
 /etc/ssh/authorized_keys/%u`), so nothing running as `hil-deploy` can widen
 its own key. `hil-deploy-gate` is a POSIX `sh` script, kept in this
@@ -142,7 +153,8 @@ no torn file. The verbs:
 
 - **`install`**: reads the binary from stdin into the staging file, refusing
   more than 64 MiB. It then:
-  1. checks the file is an aarch64 ELF;
+  1. checks the file is an ELF for this host's machine (`uname -m`, which
+     is aarch64 on the NanoPi);
   2. runs `--version` on it, as `hil-deploy`;
   3. renames it into place and restarts the service.
 
@@ -150,17 +162,20 @@ no torn file. The verbs:
   If the restart fails, the gate **rolls back by itself**: it runs `restore`'s
   steps and restarts known-good. Known-good coming up proves the rename and
   restart path works, so the failure was the branch binary's: exit 70. If
-  known-good does not come up either, the path itself is broken (a bad `doas`
-  rule, a broken init script): exit 75. Either way, after `install` the
+  known-good does not come up either, the path itself is broken (a bad
+  privilege rule, a broken service definition): exit 75. Either way, after `install` the
   service is never left down on the branch binary.
 - **`restore`**: copies `/usr/local/lib/wayfinder/known-good` (root-owned,
   installed by an operator) into the staging file, then renames it into place
   and restarts the service. It never writes `known-good` itself.
 
 The gate has exactly two privileged commands, both fixed argv: `mv` of the
-staging file onto `/usr/local/bin/wayfinder-tap`, and `rc-service
-wayfinder-tap restart`. One `doas` rule names each, so the gate otherwise
-runs as `hil-deploy`. Its paths and its restart command can be overridden
+staging file onto `/usr/local/bin/wayfinder-tap`, and the service restart.
+On the NanoPi (the `openrc` arm) the restart is `rc-service wayfinder-tap
+restart`, and one `doas` rule names each command, so the gate otherwise runs
+as `hil-deploy`. The rename keeps the staging file's owner, so the active
+binary ends up owned by `hil-deploy`. §5 explains why that changes no
+boundary. Its paths and its restart command can be overridden
 from the environment, so a host test can run it in a temporary directory with
 a stub restart (§10).
 
@@ -206,10 +221,10 @@ The exit status follows `hil flash`'s convention and `hil-report`'s codes:
 | no `[[host]]` in the inventory | nothing to do, says so | 0 |
 | `ssh` exits 255: cannot connect, host key mismatch, authentication | rig fault | 2 |
 | gate exits 64: usage | rig fault | 2 |
-| gate exits 74: the staging file cannot be written, or the rename fails (disk full, `doas` refuses `mv`) | rig fault | 2 |
+| gate exits 74: the staging file cannot be written, or the rename fails (disk full, the privilege tool refuses `mv`) | rig fault | 2 |
 | gate exits 75: the restart failed, and known-good would not restart either | rig fault | 2 |
 | gate exits with any status not in this table | rig fault | 2 |
-| gate exits 65: not an aarch64 ELF, or `--version` fails | the commit's | 1 |
+| gate exits 65: not an ELF for the host's machine, or `--version` fails | the commit's | 1 |
 | gate exits 70: the branch binary did not start; known-good is back | the commit's | 1 |
 | installed, no `GetNodeInfo` within `ATTACH_TIMEOUT`; `restore` then succeeds | the commit's | 1 |
 | installed, no `GetNodeInfo`, and `restore` fails | rig fault | 2 |
@@ -222,7 +237,7 @@ misbehaved.
 
 Exit 70 versus 75 is how a broken `restart` path is kept off the commit. A
 restart that fails for a branch binary and succeeds for known-good, through the
-same `doas` rule and init script a moment later, can only be the binary's
+same privilege rule and service definition a moment later, can only be the binary's
 fault. A restart that fails for both is the rig's. The residual error is a
 known-good that has itself stopped starting (a config change on the NanoPi
 it cannot parse): that reads as exit 75, a rig fault, which is right.
@@ -287,15 +302,86 @@ Once step 4 runs in the job, `defaultFilter` drops
 `every_host_runs_the_build_in_this_tree`. That change goes in the same PR as
 the step, so the test never runs against an undeployed host.
 
+### 3.8 Other hosts: one protocol, a gate per host
+
+Ben asked whether this works only on OpenRC, and whether that should be
+configurable so that a later host can run Ubuntu or Fedora. **Decision: the
+contract between the rig and a host is the gate's protocol. The init system
+appears only in the gate, and no setting is added to `hil.toml` or the
+harness.**
+
+**The protocol** is what `hil deploy` depends on, and every host's gate must
+meet it:
+
+- an SSH forced command for a dedicated user, with a root-owned key line;
+- two verbs in `SSH_ORIGINAL_COMMAND`, `install` and `restore`, which take no
+  arguments; `install` reads the binary on stdin, up to 64 MiB;
+- `install` refuses a file that is not an ELF for the host's own machine, or
+  whose `--version` fails, before it touches the active binary;
+- §3.5's exit codes 0, 64, 65, 70, 74 and 75, and no other code on purpose;
+- after every commit fault (65 or 70) known-good is running, and the active
+  binary is never a torn file;
+- the gate takes no path, config or seed from the caller.
+
+**The gate** is per host and installed by the operator. It is the only place
+that names:
+
+- the init system and its restart command (`rc-service` on OpenRC,
+  `systemctl restart` on systemd);
+- the privilege tool and its rules (`doas` on Alpine, a `sudoers` line on
+  Ubuntu or Fedora);
+- the paths: the active binary (`/usr/local/bin/wayfinder-tap`), known-good
+  and the staging directory. The caller never sends a path, so these are the
+  gate's defaults and not part of the protocol. A host whose service runs the
+  binary from somewhere else sets the paths in its gate.
+
+**Why the harness has no setting for this.** `hil deploy` sends a verb and a
+byte stream, then reads an exit status. Nothing in that differs between
+OpenRC and systemd, so a `[[host]]` field naming the init system would be a
+setting the harness reads and then ignores. The one fact about a host that
+the harness does need, the SSH target, is already `deploy`. Keeping the init
+system on the host also keeps it next to the service definition it must agree
+with, which the operator writes on that host anyway.
+
+**One script with an init switch, not one script per init system.** Most of
+the gate is the protocol: verb parsing, the size limit, staging, the ELF and
+`--version` checks, the rollback and the exit codes. A copy of all that for
+each init system could drift from the others, and the protocol is exactly what
+must not drift. So `hil-deploy-gate` stays one script, and its first argument
+names the init system. That argument is written in the root-owned key line
+(`command="/usr/local/sbin/hil-deploy-gate openrc"`), so it comes from the
+operator's file and never from the caller. The caller's words arrive in
+`SSH_ORIGINAL_COMMAND`, which still takes no argument. A `case` on the init
+argument picks the two privileged commands, and an init system the script does
+not know exits 64, a rig fault. §10's gate tests run once for each arm, so a
+new arm is held to the same tests.
+
+Phase 1 writes only the `openrc` arm. A `systemd` arm (`systemctl restart
+wayfinder-tap` and the same fixed `mv`, each allowed by a `sudoers` line)
+comes with the first systemd host, in that PR and with its tests. This doc
+does not design it further.
+
+**Two other host assumptions:**
+
+- **The architecture check is protocol, and the architecture belongs to the
+  host.** The gate compares the upload's ELF machine with `uname -m` instead
+  of a fixed aarch64, so an x86-64 host's gate needs no change. An x86-64
+  host *would* need a change on the rig side. The archive carries one aarch64
+  binary (§3.1), and sending that to an x86-64 host gets exit 65, which is
+  blamed on the commit. Supporting such a host means an x86-64
+  `wayfinder-tap-static` in the archive and a harness that picks the binary
+  by host. That is a setting (or a probe) and the non-goal in §2, so it gets
+  its own change when such a host exists.
+- **`/usr/local/bin/wayfinder-tap` belongs to the gate**, as above. It is not
+  part of the protocol.
+
 ## 4. Correctness and edge cases
 
 - **The host is down at the start.** The restore in step 1 fails with
-  `ssh` 255, so the job ends as rig unhealthy (exit 2) before the health
-  check. That is the same verdict the health check would have given, one step
-  earlier. It does lose one thing: today the health check would still report
-  every *board's* state in that run, and now the job stops before it. So step
-  1's failure does not end the job at once; the job still runs the health
-  check for the boards, records it, and then ends as rig unhealthy.
+  `ssh` 255, a rig fault. The job records it and still runs the health check
+  (step 2), so every board's state is reported in that run, as it is today.
+  The job then ends as rig unhealthy (exit 2) without flashing or running
+  tests.
 - **A half-written binary.** `install` and `restore` both write a staging
   file on the same filesystem and rename it, so the service never starts a
   torn file.
@@ -321,11 +407,13 @@ the step, so the test never runs against an undeployed host.
 - **The real boundary.** The service runs as root: the NanoPi's config has a
   `Tap` egress and drives BlueZ, and `nix/modules/wayfinder.nix`'s
   capability split does not exist on Alpine. `install` puts an arbitrary
-  aarch64 ELF in the service's place and starts it, so **holding the key is
+  ELF in the service's place and starts it, so **holding the key is
   running code as root on the NanoPi**. A hostile binary could rewrite
   `known-good`, the gate or anything else there. The `--version` check runs
-  the same binary earlier as `hil-deploy`, which owns only the staging
-  directory; the key line it would most want to change is root-owned (§3.3),
+  the same binary earlier as `hil-deploy`. That user owns the staging
+  directory and, after a rename, the active binary, so it could replace the
+  active binary in place. The next restart would then run that binary as
+  root, which the key already allows. The key line it would most want to change is root-owned (§3.3),
   and the gate empties the staging directory before every verb.
 - **Why that is acceptable.** The NanoPi is a device under test on a segment
   the Pi does not route, it holds no secret worth more than the rig, and the
@@ -424,7 +512,11 @@ Each phase is one PR.
   - an unwritable staging directory, or a failing `mv`, exits 74;
   - `restore` stages a copy and renames it; it never writes `known-good`;
   - an unknown verb exits 64;
-  - a verb with an argument (`install /etc/passwd`) exits 64.
+  - a verb with an argument (`install /etc/passwd`) exits 64;
+  - an init-system argument the gate does not know exits 64;
+  - an ELF for a machine other than the stub `uname -m` exits 65.
+
+  Each case runs once for every init arm the gate has (phase 1: `openrc`).
 
 **Phase 2, only the rack can show these**
 
@@ -433,7 +525,8 @@ checks:
 
 - the summary's deploy section names the archive's `dut/wayfinder-tap`;
 - `every_host_runs_the_build_in_this_tree` passes;
-- with the NanoPi unplugged, the job ends as rig unhealthy at step 1.
+- with the NanoPi unplugged, step 1's restore fails, the boards' health is
+  still reported, and the job ends as rig unhealthy.
 
 ## 11. File map
 
@@ -444,7 +537,7 @@ checks:
 | `libs/wayfinder-hil/nix/archive.nix` | `dutBinary` input, `dut/wayfinder-tap` link |
 | `nix/default.nix` | pass `wayfinder-tap-static` (Ben's) |
 | `nix/machines/hil-rig/hil-run.nix` | steps 1, 4 and 6, launcher check, `defaultFilter` |
-| `nix/machines/hil-rig/dut/hil-deploy-gate` | new: the NanoPi's forced command |
+| `nix/machines/hil-rig/dut/hil-deploy-gate` | new: every host's forced command, `openrc` arm only (§3.8) |
 | `scripts/hil-rig-secrets.sh` | `--dut-key`, the pinned host key |
 | `example.hil.toml` | the `[[host]]` comment names the gate user |
 | `libs/wayfinder-hil/src/discover.rs` | the emitted `[[host]]` stub says `deploy = "hil-deploy@{ip}"`, not `root@` |
