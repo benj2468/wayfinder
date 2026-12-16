@@ -97,11 +97,26 @@ esp-bootloader-esp-idf = { version = "0.5.0", features = ["esp32"] }
 # the way down.
 esp-println = { version = "0.17.0", features = ["esp32"] }
 
-# Board support shared with the S3: the durable identity, the link enum, the
-# clock and the management serve loop. The chip feature forwards to the
-# Espressif crates it builds against (`esp-hal`, `esp-storage`,
-# `esp-bootloader-esp-idf`); see that crate's `Cargo.toml`.
+# Board support shared with the S3: the durable identity, the shared flash
+# handle (`flash::BoardFlash`), the link enum, the clock and the management
+# serve loop. The chip feature forwards to the Espressif crates it builds
+# against (`esp-hal`, `esp-storage`, `esp-bootloader-esp-idf`); see that
+# crate's `Cargo.toml`.
 wayfinder-esp = { path = "../../libs/wayfinder-esp", features = ["esp32"] }
+# Firmware updates over the management port (design 31): the `Updater`, the
+# generic NOR-flash slot, the wire half (`ManagedUpdater`), and `esp-ota`'s
+# handshake through `otadata`. `esp-ota` needs `esp-bootloader-esp-idf`'s chip
+# feature, which this crate's own dependency on it supplies (cargo unifies the
+# two to one copy).
+wayfinder-fwupdate = { path = "../../libs/wayfinder-fwupdate", features = [
+    "proto",
+    "esp-ota",
+] }
+# The wire types `fwslot` reports through (`build_info`, the attempt outcome).
+wayfinder-protos = { path = "../../libs/wayfinder-protos" }
+# The `'static` homes of the partition table the update handshake borrows
+# from and of the update service.
+static_cell = "2"
 
 # The embassy time driver and executor for this chip. The nRF and STM32 boards
 # run `embassy-executor` over their vendor HAL's time driver, and this is the
@@ -115,6 +130,8 @@ esp-rtos = { version = "0.4.0", features = ["esp32", "embassy", "esp-alloc"] }
 # any line a reader would look at. Deliberately no `arch-*` feature: `esp-rtos`
 # provides the executor, and the crate docs say not to.
 embassy-executor = "0.10"
+# `fwslot`'s probation timer; the clock itself is `wayfinder_esp::EspClock`.
+embassy-time = "0.5.1"
 # `join`, to run the router loop and the management port concurrently on one
 # task -- the same primitive `libs/wayfinder-nrf`'s `node::run` uses.
 embassy-futures = "0.1.2"

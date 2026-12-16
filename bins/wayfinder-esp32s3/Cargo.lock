@@ -2308,9 +2308,11 @@ version = "0.1.0"
 dependencies = [
  "embassy-time",
  "embedded-io-async 0.7.0",
+ "embedded-storage",
  "esp-bootloader-esp-idf",
  "esp-hal",
  "esp-storage",
+ "static_cell",
  "tracing",
  "wayfinder",
  "wayfinder-embedded-driver",

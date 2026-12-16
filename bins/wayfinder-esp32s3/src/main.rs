@@ -37,6 +37,7 @@ use wayfinder_embedded_driver::Driver;
 use wayfinder_embedded_driver::Restored;
 use wayfinder_embedded_driver::TrickleParams;
 use wayfinder_esp::EspClock;
+use wayfinder_esp::flash;
 use wayfinder_esp::identity;
 use wayfinder_esp::identity::Identity;
 use wayfinder_esp::link::MeshLink;
@@ -151,8 +152,10 @@ async fn main(_spawner: Spawner) {
     // The seed this node routes under, loaded from flash or minted on a part
     // that has never held one. Before the driver, because the mesh address is
     // derived from it.
-    let mut identity: Identity =
-        identity::resolve(peripherals.FLASH, peripherals.RNG, peripherals.ADC1);
+    // Behind the shared handle, as on the ESP32, though this board has only
+    // the one writer until it takes firmware updates.
+    let flash = flash::share(peripherals.FLASH);
+    let mut identity: Identity = identity::resolve(flash, peripherals.RNG, peripherals.ADC1);
     let node_mac = identity.mac();
     // Built into `slot`, which this task's coroutine owns, rather than
     // returned by value: see `Driver::init_with_capacities`.

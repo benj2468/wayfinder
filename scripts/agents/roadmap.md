@@ -232,3 +232,35 @@ start for what only the rack can show.
   shell half and `nix/machines/hil-rig/hil-discover.sh`. `discover` uses the
   harness's own `usb.rs` matching, so the draft and the harness cannot
   disagree, and can ask a management port what board it is.
+
+## Footprint (lane: footprint-engineer)
+
+This lane measures and files; it never builds (`footprint-engineer.md`). Each
+item ends in a ledger update and the beans its findings justify, never in a
+code change. Regressions against the ledger come before every item here.
+
+- [ ] **P.1 The baseline ledger.** `docs/footprint/ledger.md` for every board
+  at `--release`: flash, statics, stack headroom (`just stack-budget`), the ten
+  biggest symbols, and the heap each board reserves. The WL55 first, then the
+  STM32F411, the DK and the dongle; the ESP32 only if its toolchain is on the
+  box. One board per PR is fine.
+- [ ] **P.2 Re-check designs 28 and 37.** Their levers were measured at an older
+  commit. Re-measure each still-open one against `HEAD`, update its bean's
+  numbers, and mark the ones that no longer hold.
+- [ ] **P.3 An idle node's wake-ups.** For each board's default config, every
+  timer the node arms with no traffic (Trickle, keepalives, table ageing,
+  polling loops), and the wake-ups per minute they add up to. The question is
+  what keeps the core out of sleep, and which of it is necessary.
+- [ ] **P.4 Airtime per Trickle round on LoRa.** Bytes and frames on air per OGM
+  round for a shared segment of N nodes (the N² flood cost in the root
+  `CLAUDE.md`), at the RYLR998's and the WL55's settings, against the band's
+  duty-cycle limit. At what N does a segment run out?
+- [ ] **P.5 CPU on the packet path.** What `wayfinder-bench` can and cannot say
+  about a Cortex-M: whether a deterministic instruction count (in the way
+  `bench-alloc` counts allocations) is feasible as a gate, and what a HIL
+  cycle measurement (DWT `CYCCNT`) would need from the rack. Beans for the
+  owners, not a harness.
+- [ ] **P.6 A footprint budget per board** (design doc, `Status: Proposed`):
+  the flash, statics and stack each board should stay under, and how a gate
+  would hold it, as `stack-budget` holds the stack today. Ben accepts it; the
+  gate is the firmware-engineer's to build.

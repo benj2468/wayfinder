@@ -141,9 +141,9 @@ async fn every_board_runs_the_build_in_this_tree() -> anyhow::Result<()> {
 /// build at all, rather than `unknown`, is the flake's `static-identity`
 /// check; this test is what shows the binary on the host is that one.
 ///
-/// Kept apart from the board test so each can join the rig's default run when
-/// its own install step exists: boards when `hil flash` runs in the job
-/// (#309), hosts when the deploy step of design 43 §4.6 does.
+/// Kept apart from the board test so each joins the rig's default run when
+/// its own install step exists: the board test already has, since `hil flash`
+/// runs in the job; this one waits for the deploy step of design 43 §4.6.
 ///
 /// Skips, saying so, when the inventory names no host.
 #[tokio::test]

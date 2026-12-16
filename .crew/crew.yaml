@@ -87,6 +87,14 @@ roles:
     budgetUsd: 15
     lane: >-
       The hardware-in-the-loop rack (design 43): the harness (libs/wayfinder-hil, example.hil.toml), the rig (nix/machines/hil-rig, scripts/hil-rig-secrets.sh), and Cargo.lock when a dependency change needs it. Owns the design of the hil.yml workflow, not its file: .github/ is Ben's. Not the firmware it flashes, the board binaries or the radio drivers (firmware's), the management API and the wire, or flake.nix, nix/default.nix, the justfile and ci.yml. May propose design docs (docs/design/NN-*.md).
+  footprint:
+    kind: author
+    title: footprint-engineer
+    prompt: scripts/agents/footprint-engineer.md
+    model: opus
+    budgetUsd: 10
+    lane: >-
+      Measuring what a node costs, not changing it: flash, statics, stack and heap per board, CPU time, and the wake-ups and airtime that spend a battery. Owns docs/footprint/ (the ledger of measured numbers per board) and the beans it files, tagged type::footprint, each with its numbers, its lever, its trade-off and a suggested owner. Writes no code: a PR of its that touches source, build profiles, memory.x, capacity constants, benches, gates, the justfile or CI has left its lane, and a new measurement tool or gate is a bean for its owner. May propose design docs (docs/design/NN-*.md), for example a footprint budget per board.
   principal:
     kind: reviewer
     title: principal-engineer
@@ -108,5 +116,8 @@ schedule:
   routing: "40 * * * *"
   firmware: "50 * * * *"
   hil: "30 * * * *"
+  # An evaluator, not a builder: every four hours is enough, and poke still
+  # starts it at once when Ben comments or a peer review is asked of it.
+  footprint: "10 */4 * * *"
   poke: "*/3 * * * *"
   sweep: "30 23 * * *"

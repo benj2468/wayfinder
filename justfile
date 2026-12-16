@@ -421,7 +421,8 @@ sim-export:
 # `cdylib` in the crate's manifest, so a host build of the workspace does not
 # link a shared library nobody loads. wasm-opt's -Oz is the size pass; the
 # 600 KB gzipped budget is §3.6's, and the smoke run loads the optimised module
-# the way the page will, which the host tests cannot.
+# the way the page will, which the host tests cannot. The page's own tests
+# (its model, and its worker's protocol against this module) run last.
 [doc("Build the browser sandbox's wasm module and JS glue into dist/sandbox.")]
 sandbox-wasm out="dist/sandbox":
     #!/usr/bin/env bash
@@ -439,6 +440,7 @@ sandbox-wasm out="dist/sandbox":
         exit 1
     fi
     node libs/wayfinder-sandbox/web/smoke.mjs "{{ out }}"
+    SANDBOX_DIR="{{ out }}" node --test libs/wayfinder-sandbox/web/*.test.mjs
 
 [doc("Deploy the landing page to Cloudflare Pages (needs CLOUDFLARE_API_TOKEN).")]
 site-deploy branch="main": site-build

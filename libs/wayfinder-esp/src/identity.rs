@@ -45,11 +45,9 @@
 
 use esp_hal::efuse;
 use esp_hal::peripherals::ADC1;
-use esp_hal::peripherals::FLASH;
 use esp_hal::peripherals::RNG;
 use esp_hal::rng::Trng;
 use esp_hal::rng::TrngSource;
-use esp_storage::FlashStorage;
 use tracing::error;
 use tracing::info;
 use tracing::warn;
@@ -65,6 +63,8 @@ use wayfinder_embedded_driver::identity::load_or_init_record;
 use wayfinder_embedded_driver::settings::RecordSettings;
 use wayfinder_storage::FlashStore;
 
+use crate::flash::BoardFlash;
+
 /// The partition `partitions.csv` declares for the durable store, by label.
 ///
 /// Matched by **name** rather than by type or subtype: `undefined` is a
@@ -73,7 +73,7 @@ use wayfinder_storage::FlashStore;
 const STORE_PARTITION: &str = "wayfinder";
 
 /// The board's durable store, once its flash geometry has been accepted.
-type BoardStore = RecordSettings<FlashStore<FlashStorage<'static>>>;
+type BoardStore = RecordSettings<FlashStore<BoardFlash>>;
 
 /// Derive this **board's** identifier from the factory MAC burned into eFuse.
 ///
@@ -169,7 +169,7 @@ impl Identity {
 /// with `partitions.csv` — see the module docs. The buffer is the table's
 /// maximum size and lives only for this call; it is 3 KiB of a stack of 100 KiB
 /// or more on every ESP board, during bring-up, before the router exists.
-fn store_partition(flash: &mut FlashStorage<'static>) -> Option<(u32, u32)> {
+fn store_partition(flash: &mut BoardFlash) -> Option<(u32, u32)> {
     let mut buf = [0u8; esp_bootloader_esp_idf::partitions::PARTITION_TABLE_MAX_LEN];
     let table = match esp_bootloader_esp_idf::partitions::read_partition_table(flash, &mut buf) {
         Ok(table) => table,
@@ -222,8 +222,7 @@ fn store_partition(flash: &mut FlashStorage<'static>) -> Option<(u32, u32)> {
 /// ESP32's poll frame went from 22,480 bytes to 896 (`just
 /// stack-budget-esp32`).
 #[inline(never)]
-pub fn resolve(flash: FLASH<'static>, rng: RNG<'static>, adc1: ADC1<'static>) -> Identity {
-    let mut flash = FlashStorage::new(flash);
+pub fn resolve(mut flash: BoardFlash, rng: RNG<'static>, adc1: ADC1<'static>) -> Identity {
     let Some((offset, len)) = store_partition(&mut flash) else {
         return ephemeral();
     };
@@ -232,7 +231,7 @@ pub fn resolve(flash: FLASH<'static>, rng: RNG<'static>, adc1: ADC1<'static>) ->
     // not the question — the store must fit the partition *declared for it*, or
     // it would happily write past the end into whatever follows. Checked here
     // because only this function knows which partition was asked for.
-    let needed = 2 * FlashStorage::SECTOR_SIZE;
+    let needed = 2 * BoardFlash::SECTOR_SIZE;
     if len < needed {
         error!(
             partition = STORE_PARTITION,

@@ -2270,9 +2270,11 @@ version = "0.1.0"
 dependencies = [
  "embassy-time",
  "embedded-io-async 0.7.0",
+ "embedded-storage",
  "esp-bootloader-esp-idf",
  "esp-hal",
  "esp-storage",
+ "static_cell",
  "tracing",
  "wayfinder",
  "wayfinder-embedded-driver",
@@ -2286,18 +2288,22 @@ version = "0.1.0"
 dependencies = [
  "embassy-executor",
  "embassy-futures",
+ "embassy-time",
  "esp-alloc",
  "esp-backtrace",
  "esp-bootloader-esp-idf",
  "esp-hal",
  "esp-println",
  "esp-rtos",
+ "static_cell",
  "tracing",
  "wayfinder",
  "wayfinder-auth",
  "wayfinder-embedded-driver",
  "wayfinder-esp",
+ "wayfinder-fwupdate",
  "wayfinder-log",
+ "wayfinder-protos",
  "wayfinder-server",
  "wayfinder-version",
 ]
@@ -2307,6 +2313,7 @@ name = "wayfinder-fwupdate"
 version = "0.1.0"
 dependencies = [
  "embedded-storage",
+ "esp-bootloader-esp-idf",
  "heapless 0.9.3",
  "sha2 0.10.9",
  "tracing",

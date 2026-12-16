@@ -156,3 +156,20 @@ impl Writer<'_> {
         self.put(bytes);
     }
 }
+
+/// Parse a firmware signing key's public half from 64 hex digits, as a board
+/// takes it from its build environment (`WAYFINDER_FIRMWARE_KEY`). `None` for
+/// anything else, so a malformed key turns updates off rather than trusting
+/// a key nobody chose.
+pub fn signing_key_from_hex(hex: &str) -> Option<[u8; 32]> {
+    let hex = hex.as_bytes();
+    if hex.len() != 64 {
+        return None;
+    }
+    let mut key = [0u8; 32];
+    for (byte, pair) in key.iter_mut().zip(hex.chunks(2)) {
+        let digit = |c: u8| (c as char).to_digit(16);
+        *byte = (digit(pair[0])? * 16 + digit(pair[1])?) as u8;
+    }
+    Some(key)
+}

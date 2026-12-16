@@ -25,4 +25,12 @@ build-std = ["core", "alloc"]
 # `--partition-table` is not optional: without it espflash generates its own
 # default table, which has no free space after `factory` and so no home for the
 # durable store. `partitions.csv` is this board's `memory.x` — see its header.
-runner = "espflash flash --monitor --chip esp32 --partition-table partitions.csv"
+#
+# `--target-app-partition ota_0 --erase-parts otadata`: a flash from here
+# always runs the image it wrote. Under design 31's OTA table the bootloader
+# boots whichever slot `otadata` selects, so on a board that has taken an
+# update into `ota_1`, writing `ota_0` alone would leave it booting the older
+# update. A blank `otadata` boots `ota_0`, the state `src/fwslot.rs` expects
+# after a reflash. The durable store is untouched, so the node keeps its
+# identity.
+runner = "espflash flash --monitor --chip esp32 --partition-table partitions.csv --target-app-partition ota_0 --erase-parts otadata"
