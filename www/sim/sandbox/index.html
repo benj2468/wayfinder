@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Sandbox — Wayfinder simulation lab</title>
+    <meta
+      name="description"
+      content="Run the real Wayfinder router in your browser: kill a relay, jam the gateway, and watch the mesh reroute live."
+    />
+    <link rel="canonical" href="https://wayfndr.dev/sim/sandbox/" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Wayfinder" />
+    <meta property="og:url" content="https://wayfndr.dev/sim/sandbox/" />
+    <meta property="og:title" content="Wayfinder sandbox" />
+    <meta
+      property="og:description"
+      content="The real router, compiled to WebAssembly, rerouting live in your browser."
+    />
+    <meta property="og:image" content="https://wayfndr.dev/og.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#E9E7E2" />
+
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=swap"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/sim/lab.css" />
+    <link rel="stylesheet" href="/sim/sandbox/sandbox.css" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="nav" id="nav">
+      <div class="wrap nav__inner">
+        <a class="nav__brand" href="/" aria-label="Wayfinder home">
+          <img
+            src="/wayfinder-mark.svg"
+            alt=""
+            width="66"
+            height="45"
+            class="nav__mark"
+          />
+          <span class="nav__word">Wayfinder</span>
+        </a>
+        <nav class="nav__links" aria-label="Primary">
+          <a href="/sim/">Simulation lab</a>
+        </nav>
+        <a
+          class="btn btn--sm btn--primary nav__cta"
+          href="https://github.com/benj2468/wayfinder/tree/main/sim"
+          >Source</a
+        >
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="lab-hero sb-hero">
+        <div class="wrap">
+          <p class="eyebrow">Simulation lab &middot; Sandbox</p>
+          <h1 class="lab-hero__title">Break a mesh. Watch it heal.</h1>
+          <p class="lede sb-label">
+            Sandbox &mdash; the real router over a simplified radio model. For
+            measured results, see <a href="/sim/">the lab</a>.
+          </p>
+        </div>
+      </section>
+
+      <section class="section sb">
+        <div class="wrap">
+          <noscript>
+            <p class="sb-status sb-status--error">
+              The sandbox runs the router in your browser, so it needs
+              JavaScript and WebAssembly.
+            </p>
+          </noscript>
+          <div class="sb-controls" role="group" aria-label="Run controls">
+            <label class="sb-field"
+              ><span>Preset</span
+              ><select id="sb-preset"></select
+            ></label>
+            <button
+              class="btn btn--sm btn--primary"
+              id="sb-play"
+              type="button"
+              aria-pressed="false"
+            >
+              Run
+            </button>
+            <button class="btn btn--sm" id="sb-restart" type="button">
+              Restart
+            </button>
+            <label class="sb-field"
+              ><span>Speed</span
+              ><select id="sb-speed"></select
+            ></label>
+            <label class="sb-field"
+              ><span>Seed</span
+              ><input
+                id="sb-seed"
+                type="number"
+                min="0"
+                max="4294967295"
+                step="1"
+                inputmode="numeric"
+            /></label>
+            <span class="sb-clock" id="sb-clock" aria-live="off"></span>
+          </div>
+          <p class="sb-blurb" id="sb-blurb"></p>
+          <p class="sb-status" id="sb-status" role="status"></p>
+
+          <div class="sb-grid">
+            <figure class="lab-chart sb-chart--view">
+              <h3 class="lab-chart__title">The mesh, live</h3>
+              <ul class="lab-legend">
+                <li>
+                  <span class="lab-key lab-key--route lab-route--after"></span
+                  >stream&rsquo;s path now
+                </li>
+                <li>
+                  <span class="lab-key sb-key--link"></span>link (darker: better
+                  quality, as the router rates it)
+                </li>
+                <li>
+                  <span class="lab-key lab-key--dot sb-key--dead"></span>powered
+                  off
+                </li>
+                <li>
+                  <span class="lab-key lab-key--dot sb-key--jammed"></span
+                  >losing receptions to a jammer
+                </li>
+              </ul>
+              <div id="sb-view"></div>
+            </figure>
+            <figure class="lab-chart">
+              <h3 class="lab-chart__title">Delivery ratio, last 2 s</h3>
+              <div id="sb-delivery"></div>
+              <p class="lab-chart__cap">
+                Dashed lines mark the preset&rsquo;s events.
+              </p>
+            </figure>
+            <figure class="lab-chart">
+              <h3 class="lab-chart__title">Frames sent per second</h3>
+              <div id="sb-frames"></div>
+              <p class="lab-chart__cap">
+                Every frame a radio puts on the air: routing adverts and the
+                stream&rsquo;s packets it relays.
+              </p>
+            </figure>
+          </div>
+
+          <p class="sb-limits">
+            Limits: up to 64 nodes, 8 jammers, 8 streams and 600 simulated
+            seconds. They bound how much work a scenario can make your browser
+            do; the sandbox says which one a scenario broke rather than slowing
+            to a crawl.
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <div class="wrap foot__inner">
+        <div class="foot__brand">
+          <span class="foot__mark" role="img" aria-label="Wayfinder"></span>
+          <p class="foot__tag">Mesh routing for the edge of the network.</p>
+        </div>
+        <nav class="foot__links" aria-label="Footer">
+          <a href="/">Home</a>
+          <a href="/sim/">Simulation lab</a>
+          <a href="https://github.com/benj2468/wayfinder">GitHub</a>
+          <a href="mailto:info@wayfndr.dev">Contact</a>
+        </nav>
+      </div>
+    </footer>
+
+    <script type="module" src="/sim/sandbox/sandbox.js"></script>
+  </body>
+</html>

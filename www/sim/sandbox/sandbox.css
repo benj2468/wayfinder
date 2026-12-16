@@ -1,0 +1,213 @@
+/* Wayfinder — simulation sandbox (/sim/sandbox/, design 42 §3.4).
+ *
+ * Layered on /styles.css and /sim/lab.css: the lab's tokens, chart cards,
+ * legend keys and setup-diagram marks, plus the controls and the live states
+ * (dead, jammed, jammer on) the lab's static diagrams never needed.
+ */
+
+.sb-hero {
+  padding-block-end: 1.5rem;
+}
+
+.sb-label a {
+  color: inherit;
+}
+
+.sb {
+  padding-block-start: 0;
+}
+
+/* -------------------------------------------------------------- controls -- */
+
+.sb-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.75rem 1rem;
+}
+
+.sb-field {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.sb-field select,
+.sb-field input {
+  font: inherit;
+  font-size: 0.9rem;
+  color: var(--text);
+  background: var(--paper-2);
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  padding: 0.35rem 0.5rem;
+}
+
+.sb-field input {
+  width: 9rem;
+}
+
+.sb-clock {
+  font-family: var(--f-mono);
+  font-size: 0.85rem;
+  color: var(--muted);
+  margin-inline-start: auto;
+}
+
+.sb-blurb {
+  max-width: 70ch;
+  margin: 1rem 0 0.25rem;
+}
+
+.sb-status {
+  min-height: 1.4em;
+  margin: 0 0 1rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.sb-status--error {
+  color: var(--red);
+}
+
+.sb-limits {
+  margin-top: 1.25rem;
+  font-size: 0.8rem;
+  color: var(--faint);
+  max-width: 70ch;
+}
+
+/* ---------------------------------------------------------------- layout -- */
+
+.sb-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 1.25rem;
+}
+
+.sb-chart--view {
+  grid-row: span 2;
+}
+
+@media (max-width: 860px) {
+  .sb-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sb-chart--view {
+    grid-row: auto;
+  }
+}
+
+/* ------------------------------------------------------------- live view -- */
+
+.sb-view {
+  width: 100%;
+  height: auto;
+}
+
+.sb-link {
+  stroke: var(--muted);
+  stroke-width: 2;
+}
+
+.sb-node--end .lab-node {
+  fill: var(--text);
+  stroke: var(--text);
+}
+
+.sb-node__x {
+  display: none;
+  stroke: var(--paper-2);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.sb-node--dead .lab-node {
+  fill: var(--red);
+  stroke: var(--red);
+}
+
+.sb-node--dead .sb-node__x {
+  display: inline;
+}
+
+.sb-node--jammed .lab-node {
+  stroke: var(--red);
+  stroke-width: 3;
+  stroke-dasharray: 3 2;
+}
+
+.sb-jammer__ring {
+  fill: none;
+  stroke: var(--axis);
+  stroke-width: 1.5;
+  stroke-dasharray: 2 3;
+}
+
+.sb-jammer__mark {
+  fill: var(--axis);
+}
+
+.sb-jammer--on .sb-jammer__ring {
+  stroke: var(--red);
+  fill: var(--red-wash);
+}
+
+.sb-jammer--on .sb-jammer__mark {
+  fill: var(--red);
+}
+
+/* ---------------------------------------------------------------- charts -- */
+
+.sb-grid .lab-svg text {
+  font-family: var(--f-ui);
+}
+
+.sb-gridline {
+  stroke: var(--grid);
+  stroke-width: 1;
+}
+
+.sb-tick {
+  fill: var(--muted);
+  font-size: 11px;
+}
+
+.sb-event {
+  stroke: var(--axis);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.sb-series {
+  fill: none;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.sb-series--node {
+  stroke: var(--axis);
+  stroke-width: 1;
+}
+
+.sb-key--link {
+  background: var(--muted);
+}
+
+.sb-key--node {
+  background: var(--axis);
+  height: 1px;
+}
+
+.sb-key--dead {
+  background: var(--red);
+}
+
+.sb-key--jammed {
+  border: 2px dashed var(--red);
+  box-sizing: border-box;
+}
