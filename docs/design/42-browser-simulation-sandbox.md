@@ -229,12 +229,12 @@ Hand-authored like the rest of `www/` — no framework, no bundler:
   calls `run_until(now × speed)` in the worker and redraws from the snapshot:
   links shaded by the router-reported quality, each stream's live path
   highlighted (the setup diagram's blue), dead nodes crossed out (its red),
-  jammer footprints.
-- **Live charts.** Delivery ratio per stream and control frames/s per node
+  jammer footprints (§9.9).
+- **Live charts.** Delivery ratio per stream and frames/s per node (§9.7)
   over time, drawn with the lab's chart code. Two charts, not more; the lab
   just learned that lesson.
 - **Presets.** "Kill a relay" (the failover grid), "Jam the gateway", "Line of
-  relays", "Blank". The default preset is the failover grid, so a first-time
+  relays", and "Blank" with the editor in phase 4 (§9.8). The default preset is the failover grid, so a first-time
   visitor presses Run and sees the headline behaviour without designing
   anything.
 - **Limits, stated on the page:** up to 64 nodes, 8 jammers, 8 streams,
@@ -426,6 +426,27 @@ Decided in phase 1 (#254):
    format and the Python loader would both grow), so it belongs with the
    "crowded LoRa" preset that needs it, not ahead of it, where it would widen
    the format phase 2's parity test has to cover without a scenario using it.
+
+Decided in phase 3 (wf-250), where the page departs from §3.4:
+
+7. **The second chart is all frames/s per node, not control frames/s.** The
+   snapshot's only per-node transmit counter is `NodeView.tx_frames`, which
+   counts every frame the node put on the air. Splitting out control frames
+   needs a per-kind counter in the engine (and, by §7's rule, one the router
+   exposes), which is more than a read-only page should carry. In the presets
+   the streams are a few packets a second against a mesh's OGM flood, so the
+   chart still reads as control load; it is labelled "frames sent per
+   second" so it claims no more than it measures.
+8. **Three presets, no "Blank".** A blank field with no editor is an empty
+   page with a Run button. "Blank" ships with the editor in phase 4, where it
+   is the starting point for designing a scenario.
+9. **The jammer footprint is the nodes losing receptions, not a drawn
+   circle.** The radio model has no range circle for a jammer: whether it
+   costs a reception depends on the wanted signal and the capture margin. A
+   node is marked jammed while its `jammed` counter rose within the charts'
+   trailing 2 s of virtual time (`createJamWatch` in `www/sim/sandbox/
+   model.js`), so the footprint is a property of the run and not of the
+   playback speed or the frame rate.
 
 For the implementing session:
 
