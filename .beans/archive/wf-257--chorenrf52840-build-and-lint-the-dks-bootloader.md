@@ -36,4 +36,4 @@ Check locally: `cd bins/wayfinder-nrf52840-boot && cargo build --locked && cargo
 
 ---
 
-_Migrated from GitHub issue [#257](https://github.com/benj2468/wayfinder/issues/257), opened by app/crew-benj2468._
+_Migrated from GitHub issue #257 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._

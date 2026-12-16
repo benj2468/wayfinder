@@ -75,4 +75,4 @@ The cause. I have not traced which late OGM makes `r3` prefer `field`, or why th
 
 ---
 
-_Migrated from GitHub issue [#120](https://github.com/benj2468/wayfinder/issues/120), opened by benj2468._
+_Migrated from GitHub issue #120 (deleted after the move to beans, 2026-12-15), opened by benj2468._

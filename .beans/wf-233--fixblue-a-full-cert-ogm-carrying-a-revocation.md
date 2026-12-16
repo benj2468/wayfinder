@@ -38,4 +38,4 @@ By `rules.md` (bugs before features) this is the routing-engineer's next task, a
 
 ---
 
-_Migrated from GitHub issue [#233](https://github.com/benj2468/wayfinder/issues/233), opened by app/crew-benj2468._
+_Migrated from GitHub issue #233 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._

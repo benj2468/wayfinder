@@ -67,4 +67,4 @@ reason to fix this before re-wiring, not a reason to consider it closed.
 
 ---
 
-_Migrated from GitHub issue [#26](https://github.com/benj2468/wayfinder/issues/26), opened by benj2468._
+_Migrated from GitHub issue #26 (deleted after the move to beans, 2026-12-15), opened by benj2468._

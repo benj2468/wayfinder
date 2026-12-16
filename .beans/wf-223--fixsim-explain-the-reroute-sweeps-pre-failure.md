@@ -55,4 +55,4 @@ The sweep now reports the held count per setting (#222), so either fix shows up 
 
 ---
 
-_Migrated from GitHub issue [#223](https://github.com/benj2468/wayfinder/issues/223), opened by app/crew-benj2468._
+_Migrated from GitHub issue #223 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._

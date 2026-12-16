@@ -383,8 +383,9 @@ carries the beans it files and finishes, and review sees both together.
   `## Summary of Changes`, in the same PR; say `Completes <id>` in the
   description. A partial PR says `Part of <id>`.
 - **Old numbers:** every GitHub issue up to the migration (2026-12-15) kept its
-  number, so issue #105 is `wf-105`; new beans get random `wf-xxxx` IDs. A
-  `#N` in older commits and docs may also be a PR — PRs stay on GitHub.
+  number, so issue #105 is `wf-105`; new beans get random `wf-xxxx` IDs. The
+  issues themselves were deleted from GitHub, so for an issue number in an older
+  commit or doc, read the bean. A `#N` may also be a PR, and PRs stay on GitHub.
 
 GitHub Issues is no longer where work is tracked; don't file new issues there.
 

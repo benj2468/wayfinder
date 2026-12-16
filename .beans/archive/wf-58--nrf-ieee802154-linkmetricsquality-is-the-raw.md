@@ -63,4 +63,4 @@ the driver's own docs.
 
 ---
 
-_Migrated from GitHub issue [#58](https://github.com/benj2468/wayfinder/issues/58), opened by benj2468._
+_Migrated from GitHub issue #58 (deleted after the move to beans, 2026-12-15), opened by benj2468._

@@ -68,4 +68,4 @@ Nothing is left to build: host half `ac3b9a89` (#159), board half `9fed978d` (#1
 
 ---
 
-_Migrated from GitHub issue [#105](https://github.com/benj2468/wayfinder/issues/105), opened by benj2468._
+_Migrated from GitHub issue #105 (deleted after the move to beans, 2026-12-15), opened by benj2468._

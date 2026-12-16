@@ -47,4 +47,4 @@ console.
 
 ---
 
-_Migrated from GitHub issue [#68](https://github.com/benj2468/wayfinder/issues/68), opened by benj2468._
+_Migrated from GitHub issue #68 (deleted after the move to beans, 2026-12-15), opened by benj2468._

@@ -26,4 +26,4 @@ Retitled: `UdpMultiLink` exists now (`libs/wayfinder-driver/src/net.rs:150`), so
 
 ---
 
-_Migrated from GitHub issue [#13](https://github.com/benj2468/wayfinder/issues/13), opened by benj2468._
+_Migrated from GitHub issue #13 (deleted after the move to beans, 2026-12-15), opened by benj2468._

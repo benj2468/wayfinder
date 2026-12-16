@@ -78,4 +78,4 @@ Consequence worth recording for wf-52: **wf-55's enrolment path has a live trans
 
 ---
 
-_Migrated from GitHub issue [#23](https://github.com/benj2468/wayfinder/issues/23), opened by benj2468._
+_Migrated from GitHub issue #23 (deleted after the move to beans, 2026-12-15), opened by benj2468._

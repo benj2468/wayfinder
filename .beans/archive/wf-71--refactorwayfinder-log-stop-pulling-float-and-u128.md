@@ -87,4 +87,4 @@ Part of wf-75 — the measured budget and the two routes to closing the 28.8 KiB
 
 ---
 
-_Migrated from GitHub issue [#71](https://github.com/benj2468/wayfinder/issues/71), opened by benj2468._
+_Migrated from GitHub issue #71 (deleted after the move to beans, 2026-12-15), opened by benj2468._

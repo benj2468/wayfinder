@@ -84,4 +84,4 @@ When this is fixed, both attacks flip GAP→HELD and the baseline in `test_red_t
 
 ---
 
-_Migrated from GitHub issue [#31](https://github.com/benj2468/wayfinder/issues/31), opened by benj2468._
+_Migrated from GitHub issue #31 (deleted after the move to beans, 2026-12-15), opened by benj2468._

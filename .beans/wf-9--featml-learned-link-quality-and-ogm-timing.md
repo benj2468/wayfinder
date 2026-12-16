@@ -55,4 +55,4 @@ Blocker update, 2026-10-18: wf-8 (projecting router state into Python for featur
 
 ---
 
-_Migrated from GitHub issue [#9](https://github.com/benj2468/wayfinder/issues/9), opened by benj2468._
+_Migrated from GitHub issue #9 (deleted after the move to beans, 2026-12-15), opened by benj2468._

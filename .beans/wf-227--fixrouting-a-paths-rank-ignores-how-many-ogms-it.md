@@ -48,4 +48,4 @@ Across the four settings, 30 of the 39 reroutes that did not hold settled on a l
 
 ---
 
-_Migrated from GitHub issue [#227](https://github.com/benj2468/wayfinder/issues/227), opened by app/crew-benj2468._
+_Migrated from GitHub issue #227 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._

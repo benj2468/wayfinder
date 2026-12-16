@@ -59,4 +59,4 @@ Today's logs name this blocker again: the routing-engineer at 16:33Z (wf-166, wf
 
 ---
 
-_Migrated from GitHub issue [#208](https://github.com/benj2468/wayfinder/issues/208), opened by app/crew-benj2468._
+_Migrated from GitHub issue #208 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._

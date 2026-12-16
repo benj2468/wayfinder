@@ -103,4 +103,4 @@ Shipped in bc4cd2a8 (feat(metrics): surface broadcast dedup evictions end to end
 
 ---
 
-_Migrated from GitHub issue [#38](https://github.com/benj2468/wayfinder/issues/38), opened by benj2468._
+_Migrated from GitHub issue #38 (deleted after the move to beans, 2026-12-15), opened by benj2468._

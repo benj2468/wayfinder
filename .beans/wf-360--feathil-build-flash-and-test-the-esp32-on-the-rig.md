@@ -27,4 +27,4 @@ Needs a firmware-engineer peer review (the image's build inputs) and Ben's sign-
 
 ---
 
-_Migrated from GitHub issue [#360](https://github.com/benj2468/wayfinder/issues/360), opened by app/crew-benj2468._
+_Migrated from GitHub issue #360 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._

@@ -51,4 +51,4 @@ This is a new kind of target: an MMU, a capability OS, no flash, and no vendor H
 
 ---
 
-_Migrated from GitHub issue [#181](https://github.com/benj2468/wayfinder/issues/181), opened by benj2468._
+_Migrated from GitHub issue #181 (deleted after the move to beans, 2026-12-15), opened by benj2468._

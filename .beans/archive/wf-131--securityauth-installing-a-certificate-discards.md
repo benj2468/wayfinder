@@ -25,4 +25,4 @@ The embedded mesh renewal swaps the certificate in place (`auth/renewal.rs`) and
 
 ---
 
-_Migrated from GitHub issue [#131](https://github.com/benj2468/wayfinder/issues/131), opened by benj2468._
+_Migrated from GitHub issue #131 (deleted after the move to beans, 2026-12-15), opened by benj2468._

@@ -20,4 +20,4 @@ Nothing of A has been measured. Every number in design 41 §4 is open-mesh. Befo
 
 ---
 
-_Migrated from GitHub issue [#231](https://github.com/benj2468/wayfinder/issues/231), opened by app/crew-benj2468._
+_Migrated from GitHub issue #231 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._

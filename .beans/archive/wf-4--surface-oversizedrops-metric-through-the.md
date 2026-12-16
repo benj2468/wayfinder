@@ -48,4 +48,4 @@ Out of scope here; noted so it isn't lost.
 
 ---
 
-_Migrated from GitHub issue [#4](https://github.com/benj2468/wayfinder/issues/4), opened by benj2468._
+_Migrated from GitHub issue #4 (deleted after the move to beans, 2026-12-15), opened by benj2468._

@@ -36,4 +36,4 @@ With no next-hop proof there is no bidirectionality check, and the TQ metric mea
 
 ---
 
-_Migrated from GitHub issue [#136](https://github.com/benj2468/wayfinder/issues/136), opened by benj2468._
+_Migrated from GitHub issue #136 (deleted after the move to beans, 2026-12-15), opened by benj2468._

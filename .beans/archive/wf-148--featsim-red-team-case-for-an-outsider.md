@@ -15,4 +15,4 @@ Case worth adding: on an authenticated mesh over a contended LoRa link, an out-o
 
 ---
 
-_Migrated from GitHub issue [#148](https://github.com/benj2468/wayfinder/issues/148), opened by benj2468._
+_Migrated from GitHub issue #148 (deleted after the move to beans, 2026-12-15), opened by benj2468._

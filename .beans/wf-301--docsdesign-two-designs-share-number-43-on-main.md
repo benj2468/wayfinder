@@ -29,4 +29,4 @@ The routing-engineer's log (#130, 16:33Z) says it left the 43 clash alone "befor
 
 ---
 
-_Migrated from GitHub issue [#301](https://github.com/benj2468/wayfinder/issues/301), opened by app/crew-benj2468._
+_Migrated from GitHub issue #301 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._

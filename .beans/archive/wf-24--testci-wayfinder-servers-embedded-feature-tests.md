@@ -69,4 +69,4 @@ The second bullet — sweeping for other non-default features the workspace run 
 
 ---
 
-_Migrated from GitHub issue [#24](https://github.com/benj2468/wayfinder/issues/24), opened by benj2468._
+_Migrated from GitHub issue #24 (deleted after the move to beans, 2026-12-15), opened by benj2468._

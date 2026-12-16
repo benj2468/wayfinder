@@ -23,4 +23,4 @@ Found while fixing wf-127.
 
 ---
 
-_Migrated from GitHub issue [#155](https://github.com/benj2468/wayfinder/issues/155), opened by benj2468._
+_Migrated from GitHub issue #155 (deleted after the move to beans, 2026-12-15), opened by benj2468._

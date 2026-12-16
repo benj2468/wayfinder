@@ -23,4 +23,4 @@ Phase 1 of the browser sandbox: the engine, host-only. No wasm bindings or page 
 
 ---
 
-_Migrated from GitHub issue [#248](https://github.com/benj2468/wayfinder/issues/248), opened by benj2468._
+_Migrated from GitHub issue #248 (deleted after the move to beans, 2026-12-15), opened by benj2468._

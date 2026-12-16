@@ -38,4 +38,4 @@ Relay attacks are a known limit of challenge-response; closing this needs someth
 
 ---
 
-_Migrated from GitHub issue [#121](https://github.com/benj2468/wayfinder/issues/121), opened by benj2468._
+_Migrated from GitHub issue #121 (deleted after the move to beans, 2026-12-15), opened by benj2468._

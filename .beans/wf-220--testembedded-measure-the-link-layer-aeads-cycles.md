@@ -19,4 +19,4 @@ The cycle count does not block the gate's other half, the fragment-count tests (
 
 ---
 
-_Migrated from GitHub issue [#220](https://github.com/benj2468/wayfinder/issues/220), opened by app/crew-benj2468._
+_Migrated from GitHub issue #220 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._

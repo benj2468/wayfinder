@@ -15,4 +15,4 @@ Until this lands, attacked-episode labels are good for measuring how BATMAN dive
 
 ---
 
-_Migrated from GitHub issue [#205](https://github.com/benj2468/wayfinder/issues/205), opened by app/crew-benj2468._
+_Migrated from GitHub issue #205 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._

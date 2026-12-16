@@ -66,4 +66,4 @@ One honest gap against the letter of the done-when: the interop test is **boardâ
 
 ---
 
-_Migrated from GitHub issue [#55](https://github.com/benj2468/wayfinder/issues/55), opened by benj2468._
+_Migrated from GitHub issue #55 (deleted after the move to beans, 2026-12-15), opened by benj2468._

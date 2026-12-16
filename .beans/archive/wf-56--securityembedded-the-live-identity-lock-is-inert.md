@@ -95,4 +95,4 @@ The residual `Unknown` case is no longer the latent hole it was, because the two
 
 ---
 
-_Migrated from GitHub issue [#56](https://github.com/benj2468/wayfinder/issues/56), opened by benj2468._
+_Migrated from GitHub issue #56 (deleted after the move to beans, 2026-12-15), opened by benj2468._

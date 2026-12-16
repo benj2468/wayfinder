@@ -42,4 +42,4 @@ PR #98's Trickle fixes (a reset no longer postpones a fire already due, and repe
 
 ---
 
-_Migrated from GitHub issue [#104](https://github.com/benj2468/wayfinder/issues/104), opened by benj2468._
+_Migrated from GitHub issue #104 (deleted after the move to beans, 2026-12-15), opened by benj2468._

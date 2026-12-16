@@ -48,4 +48,4 @@ Percent-encode `issuer` and `username` in `totp_enrolment_uri` per the Key URI F
 
 ---
 
-_Migrated from GitHub issue [#43](https://github.com/benj2468/wayfinder/issues/43), opened by benj2468._
+_Migrated from GitHub issue #43 (deleted after the move to beans, 2026-12-15), opened by benj2468._

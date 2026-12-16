@@ -31,4 +31,4 @@ I cannot edit `scripts/agents/`, so this needs a lane or rules change from you.
 
 ---
 
-_Migrated from GitHub issue [#128](https://github.com/benj2468/wayfinder/issues/128), opened by benj2468._
+_Migrated from GitHub issue #128 (deleted after the move to beans, 2026-12-15), opened by benj2468._

@@ -101,4 +101,4 @@ while fixing this, since it also decides whether the fix needs the board's
 
 ---
 
-_Migrated from GitHub issue [#62](https://github.com/benj2468/wayfinder/issues/62), opened by benj2468._
+_Migrated from GitHub issue #62 (deleted after the move to beans, 2026-12-15), opened by benj2468._

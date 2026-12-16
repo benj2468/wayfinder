@@ -38,4 +38,4 @@ Server: a client that completes a request and drops the stream without `close_no
 
 ---
 
-_Migrated from GitHub issue [#271](https://github.com/benj2468/wayfinder/issues/271), opened by benj2468._
+_Migrated from GitHub issue #271 (deleted after the move to beans, 2026-12-15), opened by benj2468._

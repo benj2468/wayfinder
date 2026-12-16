@@ -21,4 +21,4 @@ Affected: the STM32F411 relay (the board that runs this driver under that `selec
 
 ---
 
-_Migrated from GitHub issue [#292](https://github.com/benj2468/wayfinder/issues/292), opened by app/crew-benj2468._
+_Migrated from GitHub issue #292 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._

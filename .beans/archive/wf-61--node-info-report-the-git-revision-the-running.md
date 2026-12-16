@@ -76,4 +76,4 @@ Done in `85dd963` (design 23, MR merged as `209dcda`).
 
 ---
 
-_Migrated from GitHub issue [#61](https://github.com/benj2468/wayfinder/issues/61), opened by benj2468._
+_Migrated from GitHub issue #61 (deleted after the move to beans, 2026-12-15), opened by benj2468._

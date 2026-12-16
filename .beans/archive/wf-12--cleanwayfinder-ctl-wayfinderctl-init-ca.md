@@ -19,4 +19,4 @@ Is the wayfinderctl init-ca command necessary? Shouldn’t a CA just auto-genera
 
 ---
 
-_Migrated from GitHub issue [#12](https://github.com/benj2468/wayfinder/issues/12), opened by benj2468._
+_Migrated from GitHub issue #12 (deleted after the move to beans, 2026-12-15), opened by benj2468._

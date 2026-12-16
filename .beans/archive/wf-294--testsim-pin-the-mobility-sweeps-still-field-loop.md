@@ -19,4 +19,4 @@ Lands after #289 merges, since `main` alone loops more (deep about 1.1 %).
 
 ---
 
-_Migrated from GitHub issue [#294](https://github.com/benj2468/wayfinder/issues/294), opened by app/crew-benj2468._
+_Migrated from GitHub issue #294 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._

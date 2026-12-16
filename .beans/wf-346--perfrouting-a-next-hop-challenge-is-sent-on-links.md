@@ -21,4 +21,4 @@ My recommendation: make no change until a deployment runs a LoRa hub near its du
 
 ---
 
-_Migrated from GitHub issue [#346](https://github.com/benj2468/wayfinder/issues/346), opened by app/crew-benj2468._
+_Migrated from GitHub issue #346 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._

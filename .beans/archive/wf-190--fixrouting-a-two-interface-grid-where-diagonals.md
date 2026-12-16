@@ -34,4 +34,4 @@ It matters for #179 because the two-interface case is where design 34's "behind"
 
 ---
 
-_Migrated from GitHub issue [#190](https://github.com/benj2468/wayfinder/issues/190), opened by app/crew-benj2468._
+_Migrated from GitHub issue #190 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._

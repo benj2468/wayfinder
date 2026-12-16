@@ -13,4 +13,4 @@ Red Team attacks should be unified into an HTML report similar to what we do for
 
 ---
 
-_Migrated from GitHub issue [#16](https://github.com/benj2468/wayfinder/issues/16), opened by benj2468._
+_Migrated from GitHub issue #16 (deleted after the move to beans, 2026-12-15), opened by benj2468._

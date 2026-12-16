@@ -32,4 +32,4 @@ Standalone Rust tests were written (in the session scratchpad, not committed): `
 
 ---
 
-_Migrated from GitHub issue [#33](https://github.com/benj2468/wayfinder/issues/33), opened by benj2468._
+_Migrated from GitHub issue #33 (deleted after the move to beans, 2026-12-15), opened by benj2468._

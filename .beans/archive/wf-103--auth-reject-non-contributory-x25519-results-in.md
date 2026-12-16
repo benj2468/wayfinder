@@ -39,4 +39,4 @@ Design 27 (#102) previously treated this as safe "as long as the CA validates `x
 
 ---
 
-_Migrated from GitHub issue [#103](https://github.com/benj2468/wayfinder/issues/103), opened by benj2468._
+_Migrated from GitHub issue #103 (deleted after the move to beans, 2026-12-15), opened by benj2468._

@@ -57,4 +57,4 @@ the reason a second ESP32 variant might earn its own board crate.
 
 ---
 
-_Migrated from GitHub issue [#66](https://github.com/benj2468/wayfinder/issues/66), opened by benj2468._
+_Migrated from GitHub issue #66 (deleted after the move to beans, 2026-12-15), opened by benj2468._

@@ -99,4 +99,4 @@ budget is, its cost should be measured before it is promised.
 
 ---
 
-_Migrated from GitHub issue [#75](https://github.com/benj2468/wayfinder/issues/75), opened by benj2468._
+_Migrated from GitHub issue #75 (deleted after the move to beans, 2026-12-15), opened by benj2468._

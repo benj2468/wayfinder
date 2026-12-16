@@ -29,4 +29,4 @@ Rescoped. The issue's floor, "at least allow enabling/disabling links", has ship
 
 ---
 
-_Migrated from GitHub issue [#14](https://github.com/benj2468/wayfinder/issues/14), opened by benj2468._
+_Migrated from GitHub issue #14 (deleted after the move to beans, 2026-12-15), opened by benj2468._

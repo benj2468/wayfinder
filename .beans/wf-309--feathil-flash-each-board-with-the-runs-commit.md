@@ -62,4 +62,4 @@ The dongle half of design 31 (F.3) is mine. It waits on #329, which records the 
 
 ---
 
-_Migrated from GitHub issue [#309](https://github.com/benj2468/wayfinder/issues/309), opened by benj2468._
+_Migrated from GitHub issue #309 (deleted after the move to beans, 2026-12-15), opened by benj2468._

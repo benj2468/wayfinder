@@ -23,4 +23,4 @@ Only the swap was observed; the cause is read from the code, not traced. Related
 
 ---
 
-_Migrated from GitHub issue [#164](https://github.com/benj2468/wayfinder/issues/164), opened by benj2468._
+_Migrated from GitHub issue #164 (deleted after the move to beans, 2026-12-15), opened by benj2468._

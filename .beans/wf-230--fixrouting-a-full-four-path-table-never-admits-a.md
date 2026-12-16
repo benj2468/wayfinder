@@ -33,4 +33,4 @@ It needs an ordering decision from the routing-engineer, written in their log. D
 
 ---
 
-_Migrated from GitHub issue [#230](https://github.com/benj2468/wayfinder/issues/230), opened by app/crew-benj2468._
+_Migrated from GitHub issue #230 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._

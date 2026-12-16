@@ -56,4 +56,4 @@ read them over the management API once wf-66 lands).
 
 ---
 
-_Migrated from GitHub issue [#64](https://github.com/benj2468/wayfinder/issues/64), opened by benj2468._
+_Migrated from GitHub issue #64 (deleted after the move to beans, 2026-12-15), opened by benj2468._

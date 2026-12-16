@@ -35,4 +35,4 @@ Design 06's §7.4 (a provider replica of the user store) is a separate question 
 
 ---
 
-_Migrated from GitHub issue [#107](https://github.com/benj2468/wayfinder/issues/107), opened by benj2468._
+_Migrated from GitHub issue #107 (deleted after the move to beans, 2026-12-15), opened by benj2468._

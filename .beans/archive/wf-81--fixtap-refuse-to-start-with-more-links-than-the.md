@@ -26,4 +26,4 @@ Found in the second-opinion review of #80.
 
 ---
 
-_Migrated from GitHub issue [#81](https://github.com/benj2468/wayfinder/issues/81), opened by benj2468._
+_Migrated from GitHub issue #81 (deleted after the move to beans, 2026-12-15), opened by benj2468._

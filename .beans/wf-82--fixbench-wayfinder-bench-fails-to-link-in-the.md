@@ -37,4 +37,4 @@ ld.bfd: .../liballoca-*.rlib: error adding symbols: file format not recognized
 
 ---
 
-_Migrated from GitHub issue [#82](https://github.com/benj2468/wayfinder/issues/82), opened by benj2468._
+_Migrated from GitHub issue #82 (deleted after the move to beans, 2026-12-15), opened by benj2468._

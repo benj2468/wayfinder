@@ -27,4 +27,4 @@ Deferred from the wf-103 PR to keep that security fix to one reviewable change.
 
 ---
 
-_Migrated from GitHub issue [#109](https://github.com/benj2468/wayfinder/issues/109), opened by benj2468._
+_Migrated from GitHub issue #109 (deleted after the move to beans, 2026-12-15), opened by benj2468._

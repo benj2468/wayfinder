@@ -108,4 +108,4 @@ Findings so far (GitLab !198 implements the first):
 
 ---
 
-_Migrated from GitHub issue [#73](https://github.com/benj2468/wayfinder/issues/73), opened by benj2468._
+_Migrated from GitHub issue #73 (deleted after the move to beans, 2026-12-15), opened by benj2468._

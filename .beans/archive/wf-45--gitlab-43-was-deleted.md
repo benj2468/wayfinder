@@ -11,4 +11,4 @@ updated_at: 2026-09-28T04:42:32Z
 
 ---
 
-_Migrated from GitHub issue [#45](https://github.com/benj2468/wayfinder/issues/45), opened by benj2468._
+_Migrated from GitHub issue #45 (deleted after the move to beans, 2026-12-15), opened by benj2468._

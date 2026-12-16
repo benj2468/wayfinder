@@ -48,4 +48,4 @@ Reopened: the NanoPi stays on the static binary (#279 closed), so the static out
 
 ---
 
-_Migrated from GitHub issue [#272](https://github.com/benj2468/wayfinder/issues/272), opened by benj2468._
+_Migrated from GitHub issue #272 (deleted after the move to beans, 2026-12-15), opened by benj2468._

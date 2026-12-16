@@ -23,4 +23,4 @@ Setting `CARGO_PROFILE_DEV_DEBUG=0` keeps the same build and clippy coverage and
 
 ---
 
-_Migrated from GitHub issue [#83](https://github.com/benj2468/wayfinder/issues/83), opened by benj2468._
+_Migrated from GitHub issue #83 (deleted after the move to beans, 2026-12-15), opened by benj2468._

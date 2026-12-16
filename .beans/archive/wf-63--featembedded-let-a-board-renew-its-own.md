@@ -59,4 +59,4 @@ Shipped in c9237fa (`feat(auth): renew a board's membership certificate over the
 
 ---
 
-_Migrated from GitHub issue [#63](https://github.com/benj2468/wayfinder/issues/63), opened by benj2468._
+_Migrated from GitHub issue #63 (deleted after the move to beans, 2026-12-15), opened by benj2468._

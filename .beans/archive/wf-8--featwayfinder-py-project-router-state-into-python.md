@@ -46,4 +46,4 @@ features have to describe the same run the labels are drawn from.
 
 ---
 
-_Migrated from GitHub issue [#8](https://github.com/benj2468/wayfinder/issues/8), opened by benj2468._
+_Migrated from GitHub issue #8 (deleted after the move to beans, 2026-12-15), opened by benj2468._

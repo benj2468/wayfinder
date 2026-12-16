@@ -42,4 +42,4 @@ So this P2 bug is the hil-engineer's to carry, ahead of its roadmap (`rules.md`,
 
 ---
 
-_Migrated from GitHub issue [#106](https://github.com/benj2468/wayfinder/issues/106), opened by benj2468._
+_Migrated from GitHub issue #106 (deleted after the move to beans, 2026-12-15), opened by benj2468._

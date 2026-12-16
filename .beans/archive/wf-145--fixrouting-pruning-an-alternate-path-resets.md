@@ -25,4 +25,4 @@ Under the design 29 prototype (#133) the same counts are 96, 87, 90 and 97, 102,
 
 ---
 
-_Migrated from GitHub issue [#145](https://github.com/benj2468/wayfinder/issues/145), opened by benj2468._
+_Migrated from GitHub issue #145 (deleted after the move to beans, 2026-12-15), opened by benj2468._

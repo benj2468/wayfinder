@@ -27,4 +27,4 @@ Two things to consider:
 
 ---
 
-_Migrated from GitHub issue [#178](https://github.com/benj2468/wayfinder/issues/178), opened by benj2468._
+_Migrated from GitHub issue #178 (deleted after the move to beans, 2026-12-15), opened by benj2468._

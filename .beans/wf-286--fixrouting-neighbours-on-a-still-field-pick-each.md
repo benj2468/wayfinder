@@ -97,4 +97,4 @@ So nothing here is waiting on an agent.
 
 ---
 
-_Migrated from GitHub issue [#286](https://github.com/benj2468/wayfinder/issues/286), opened by app/crew-benj2468._
+_Migrated from GitHub issue #286 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._

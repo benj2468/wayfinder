@@ -17,4 +17,4 @@ Blocked on design 38 being accepted and its PR 1 (`libs/espnow-link`) landing.
 
 ---
 
-_Migrated from GitHub issue [#213](https://github.com/benj2468/wayfinder/issues/213), opened by app/crew-benj2468._
+_Migrated from GitHub issue #213 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._

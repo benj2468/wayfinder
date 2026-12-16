@@ -22,4 +22,4 @@ Depends on wf-248.
 
 ---
 
-_Migrated from GitHub issue [#250](https://github.com/benj2468/wayfinder/issues/250), opened by benj2468._
+_Migrated from GitHub issue #250 (deleted after the move to beans, 2026-12-15), opened by benj2468._

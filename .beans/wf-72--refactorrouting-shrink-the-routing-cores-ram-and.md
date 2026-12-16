@@ -126,4 +126,4 @@ A possible shape, for routing to judge: keep the EWMA in fixed point (for exampl
 
 ---
 
-_Migrated from GitHub issue [#72](https://github.com/benj2468/wayfinder/issues/72), opened by benj2468._
+_Migrated from GitHub issue #72 (deleted after the move to beans, 2026-12-15), opened by benj2468._
