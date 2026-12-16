@@ -96,6 +96,11 @@ in
   };
 
   environment.systemPackages = with pkgs; [
+    # The ESP boards are flashed over their ROM serial bootloader, not a probe
+    # (`espflash flash --chip <part> --partition-table partitions.csv`, with
+    # the `partitions.csv` `firmware-hil` carries beside each ESP image).
+    # On PATH for hand flashing until `hil flash` has an ESP kind (wf-360).
+    espflash
     probe-rs-tools
     uhubctl
     usbutils
