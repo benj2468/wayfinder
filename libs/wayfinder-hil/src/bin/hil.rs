@@ -38,6 +38,7 @@
 //! archive carries, so a board kind missing from the archive is caught before
 //! a job's inventory holds one.
 
+use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::net::TcpStream;
 use std::path::PathBuf;
@@ -46,7 +47,6 @@ use std::time::Duration;
 use std::time::SystemTime;
 
 use anyhow::Context;
-use anyhow::bail;
 use clap::Parser;
 use clap::Subcommand;
 use clap::error::ErrorKind;
@@ -68,9 +68,6 @@ const RIG_INVENTORY: &str = "/var/lib/hil-rig/hil.toml";
 
 /// How long a DUT host gets to accept a connection on its management port.
 const MGMT_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
-
-const USAGE: &str = "usage: hil discover [--inventory <hil.toml>] [--sys <dir>] [--leases <file>]
-       WAYFINDER_HIL_FIRMWARE=<dir> hil flash [--check]";
 
 /// The command line. Parsed with [`parse`], never `Cli::parse`: clap's own
 /// usage-error exit is 2, which `flash` reserves for the rig's fault.
@@ -149,28 +146,44 @@ impl Refusal {
 fn parse<I, T>(argv: I) -> Result<Command, Refusal>
 where
     I: IntoIterator<Item = T>,
-    T: Into<std::ffi::OsString> + Clone,
+    T: Into<OsString>,
 {
-    let _ = (argv.into_iter().count(), ErrorKind::DisplayHelp);
-    todo!()
+    let argv: Vec<OsString> = argv.into_iter().map(Into::into).collect();
+    let e = match Cli::try_parse_from(&argv) {
+        Ok(cli) => return Ok(cli.command),
+        Err(e) => e,
+    };
+    let text = e.render().to_string();
+    Err(match e.kind() {
+        ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => Refusal::Help(text),
+        _ if is_flash_job(&argv) => Refusal::FlashRigFault(format!(
+            "### Flash: rig fault, no plan\n\n```\n{}\n```\n",
+            text.trim_end()
+        )),
+        _ => Refusal::Usage(text),
+    })
+}
+
+/// Whether `argv` is `hil flash` as the job runs it, rather than the
+/// archive's `--check`.
+fn is_flash_job(argv: &[OsString]) -> bool {
+    argv.get(1).is_some_and(|a| a == "flash") && !argv.iter().skip(2).any(|a| a == "--check")
 }
 
 /// Each subcommand owns its exit status: `discover` fails with 1, and `flash`
 /// keeps `hil-report`'s 0/1/2, where 1 blames the firmware and 2 the rig, so
-/// an error of its own must not collapse into a generic 1.
+/// an error of its own (a bad command line included) must not collapse into a
+/// generic 1, nor a usage error into clap's 2.
 fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
-    match args.next().as_deref() {
-        Some("discover") => exit_with(discover_cmd(args)),
-        Some("flash") => flash_cmd(args),
-        Some("-h" | "--help") => {
-            println!("{USAGE}");
-            ExitCode::SUCCESS
-        }
-        _ => {
-            eprintln!("{USAGE}");
-            ExitCode::FAILURE
-        }
+    match parse(std::env::args_os()) {
+        Ok(Command::Discover {
+            inventory,
+            sys,
+            leases,
+        }) => exit_with(discover_cmd(inventory, sys, leases)),
+        Ok(Command::Flash { check: true }) => exit_with(check_images()),
+        Ok(Command::Flash { check: false }) => flash_cmd(),
+        Err(refusal) => refusal.emit(),
     }
 }
 
@@ -185,20 +198,7 @@ fn exit_with(result: anyhow::Result<()>) -> ExitCode {
     }
 }
 
-fn flash_cmd(mut args: impl Iterator<Item = String>) -> ExitCode {
-    let first = args.next();
-    if first.as_deref() == Some("--check") {
-        if let Some(extra) = args.next() {
-            eprintln!("hil: unknown argument {extra:?}\n{USAGE}");
-            return ExitCode::FAILURE;
-        }
-        return exit_with(check_images());
-    }
-    if let Some(extra) = first {
-        // Not the firmware's fault: the job called it wrongly.
-        println!("### Flash: rig fault, no plan\n\nunknown argument {extra:?}\n{USAGE}");
-        return ExitCode::from(Verdict::RigFault.exit_code());
-    }
+fn flash_cmd() -> ExitCode {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -295,25 +295,12 @@ async fn reported_build(board: &Board) -> anyhow::Result<String> {
     })
 }
 
-fn discover_cmd(mut args: impl Iterator<Item = String>) -> anyhow::Result<()> {
-    let mut inventory = std::env::var_os(INVENTORY_PATH_ENV)
-        .filter(|p| !p.is_empty())
-        .map_or_else(|| PathBuf::from(RIG_INVENTORY), PathBuf::from);
-    let mut sys = PathBuf::from(discover::USB_DEVICES_DIR);
-    let mut leases = PathBuf::from(discover::DUT_LEASES_PATH);
-    while let Some(flag) = args.next() {
-        let target = match flag.as_str() {
-            "--inventory" => &mut inventory,
-            "--sys" => &mut sys,
-            "--leases" => &mut leases,
-            _ => bail!("unknown argument {flag:?}\n{USAGE}"),
-        };
-        *target = args
-            .next()
-            .with_context(|| format!("{flag} needs a value\n{USAGE}"))?
-            .into();
-    }
-
+fn discover_cmd(inventory: Option<PathBuf>, sys: PathBuf, leases: PathBuf) -> anyhow::Result<()> {
+    let inventory = inventory.unwrap_or_else(|| {
+        std::env::var_os(INVENTORY_PATH_ENV)
+            .filter(|p| !p.is_empty())
+            .map_or_else(|| PathBuf::from(RIG_INVENTORY), PathBuf::from)
+    });
     let known = match std::fs::read_to_string(&inventory) {
         Ok(text) => discover::Known::from_inventory(&text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => discover::Known::default(),

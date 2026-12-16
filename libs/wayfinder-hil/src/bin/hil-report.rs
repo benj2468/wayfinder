@@ -89,18 +89,26 @@ where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
-    let _ = (argv.into_iter().count(), ErrorKind::DisplayHelp);
-    todo!()
+    match Cli::try_parse_from(argv) {
+        Ok(cli) => Ok(cli.step),
+        Err(e) => {
+            let text = e.render().to_string();
+            Err(match e.kind() {
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => Refusal::Help(text),
+                _ => Refusal::Usage(text),
+            })
+        }
+    }
 }
 
 fn main() -> anyhow::Result<ExitCode> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let [step, path] = args.as_slice() else {
-        anyhow::bail!("usage: hil-report <health|run> <junit.xml>");
+    let step = match parse(std::env::args_os()) {
+        Ok(step) => step,
+        Err(refusal) => return Ok(refusal.emit()),
     };
-    let junit = std::fs::read_to_string(path);
-    match step.as_str() {
-        "health" => {
+    match step {
+        Step::Health { junit: path } => {
+            let junit = std::fs::read_to_string(&path);
             // A health step that left no readable report proved nothing about
             // the boards, and is still the rig's fault rather than a test's.
             let health = match junit
@@ -109,7 +117,7 @@ fn main() -> anyhow::Result<ExitCode> {
             {
                 Ok(report) => report.health(),
                 Err(e) => Health::Unhealthy {
-                    reason: format!("no readable report at {path}: {e:#}"),
+                    reason: format!("no readable report at {}: {e:#}", path.display()),
                 },
             };
             print!("{}", health.to_markdown());
@@ -118,8 +126,8 @@ fn main() -> anyhow::Result<ExitCode> {
                 Health::Unhealthy { .. } => ExitCode::from(RIG_UNHEALTHY),
             })
         }
-        "run" => {
-            let report = Report::from_junit(&junit?)?;
+        Step::Run { junit: path } => {
+            let report = Report::from_junit(&std::fs::read_to_string(path)?)?;
             print!("{}", report.to_markdown());
             Ok(match report.verdict() {
                 Verdict::Clean => ExitCode::SUCCESS,
@@ -128,7 +136,6 @@ fn main() -> anyhow::Result<ExitCode> {
                 }
             })
         }
-        other => anyhow::bail!("unknown step {other:?}: expected `health` or `run`"),
     }
 }
 
