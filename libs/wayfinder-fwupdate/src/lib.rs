@@ -13,6 +13,9 @@
 //! - [`FlashSlot`], the flash half of a [`FirmwareSlot`] whose staging slot
 //!   is a range of the board's own NOR flash, which both of those are. A
 //!   board adds only its bootloader [`Handshake`];
+//! - `esp_ota::EspOtaHandshake` (feature `esp-ota`), the ESP32's
+//!   [`Handshake`] over ESP-IDF's `otadata`, host-tested against
+//!   `esp-bootloader-esp-idf`'s own code;
 //! - [`Updater`], the state machine that owns every check: the signature, the
 //!   board, the anti-rollback floor, the slot's capacity, the strict in-order
 //!   offsets, the lazy erase and the digest at the end.
@@ -26,6 +29,8 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+#[cfg(any(test, feature = "esp-ota"))]
+pub mod esp_ota;
 pub mod flash;
 pub mod manifest;
 #[cfg(feature = "proto")]
@@ -48,6 +53,8 @@ pub use updater::RunningImage;
 pub use updater::UpdateError;
 pub use updater::Updater;
 
+#[cfg(test)]
+mod esp_ota_tests;
 #[cfg(test)]
 mod flash_tests;
 #[cfg(all(test, feature = "proto"))]

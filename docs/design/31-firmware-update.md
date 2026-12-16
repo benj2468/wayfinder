@@ -651,9 +651,19 @@ rollback enabled (§9).
       booted and `ota_0` when `ota_1` is. It never asks which slot `otadata`
       *selects*, so the answer holds in every state `running_state` reports as
       `Confirmed`: blank, confirmed, and after a revert.
-    - `arm`: select the staging slot with `set_current_app_partition`, then
-      set its state to `New`. The rollback bootloader turns `New` into
-      `PendingVerify` on the trial boot. On a blank `otadata`, `arm` first
+    - `arm`: select the staging slot with `set_current_app_partition`, with
+      its state already `New`. The rollback bootloader turns `New` into
+      `PendingVerify` on the trial boot. The state goes into the `otadata`
+      entry *before* the write that selects it, because
+      `set_current_app_partition` keeps whatever state the reused entry last
+      held (`ota.rs:286-290`), often a previous image's `Valid`. Selecting
+      first and setting `New` after would leave one sector write in which a
+      power loss boots the new image as confirmed, so it never reverts. The
+      library cannot write both at once, so `arm` writes only the `ota_state`
+      field of the entry the library will write next, and leaves the sequence
+      arithmetic to the library. ESP-IDF's `esp_ota_set_boot_partition`
+      writes sequence and state together for the same reason. Re-arming the
+      slot already selected (after a revert) is a single state write. On a blank `otadata`, `arm` first
       selects the booted slot and only then the staging slot, so that no
       sequence number 0 is ever written (below).
     - `confirm`: set the selected slot's state to `Valid`.
