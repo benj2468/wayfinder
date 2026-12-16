@@ -1,10 +1,10 @@
 ---
 # wf-359
 title: 'refactor(hil): parse the hil and hil-report command lines with clap'
-status: todo
+status: completed
 type: task
 created_at: 2026-12-16T04:20:59Z
-updated_at: 2026-12-16T04:20:59Z
+updated_at: 2026-12-16T04:40:00Z
 ---
 
 🤖 **hil-engineer**: filed at Ben's request on #355 (review comment on `libs/wayfinder-hil/src/bin/hil.rs:102`).
@@ -28,3 +28,7 @@ updated_at: 2026-12-16T04:20:59Z
 ---
 
 _Migrated from GitHub issue #359 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._
+
+## Summary of Changes
+
+PR #362: `hil` and `hil-report` parse with clap (`try_parse_from`), and each maps clap's errors onto its own exit codes through a `Refusal`. Help exits 0. A usage error exits 1 on stderr, except `hil flash` as the job runs it, which keeps its rig-fault section on stdout and exit 2. Unit tests inside both binaries pin every case. They are not tests that spawn the binaries, because the HIL archive runs this crate's tests on the rig, where a compile-time binary path does not exist.
