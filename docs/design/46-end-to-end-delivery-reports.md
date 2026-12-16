@@ -399,13 +399,30 @@ frame built tracked would leave on an untracked link, or the reverse. So
 `handle_local` returns the interface it resolved with the frame, for every
 unicast it builds on a node with an epoch set, tracked or not, and the shell
 dispatches that frame as `Egress::Iface(i)` instead of `Egress::Auto`. That
-moves the existing lookup earlier; it adds none. If the transmit gate then
-refuses `i` (`link_may_tx`, a `tx_data`-off link), the frame is not sent and
-a tracked frame's seqno is void, exactly as for an oversize frame (§4.1). The
-next frame resolves afresh, so a route that moved takes effect one frame
-later, as it does today. A node with no epoch keeps `Egress::Auto`, so a
-shell that never tracks (every board) is unchanged. Test 2c pins both the
-choice and the pinning.
+moves the existing lookup earlier; it adds none. The next frame resolves
+afresh, so a route that moved takes effect one frame later, as it does today.
+A node with no epoch keeps `Egress::Auto`, so a shell that never tracks
+(every board) is unchanged.
+
+**`handle_local` consults the transmit gate itself.** `Egress::Iface`
+bypasses the per-link transmit gate on purpose: its contract
+(`libs/wayfinder-driver-core/src/lib.rs`, the `Iface` variant) is that the
+emitter has already consulted the gate, which is how per-link OGM emission
+uses it, and `plan_dispatch`'s `Iface` arm calls no `link_may_tx`. Only the
+`Auto` arm gates. So a frame pinned to `i` would leave on a `tx_data`-off
+link that today's `Auto` path refuses. The pinned path keeps that contract
+rather than changing it: right after resolving `i`, and **before** it takes a
+seqno or builds a header, `handle_local` asks `link_may_tx(i, Unicast)` and,
+if the link does not carry data, refuses the frame with a new
+`LocalSendError::TxGated`, tracked type or not. That is the same outcome as
+today, where `Auto`'s gate drops it in `plan_dispatch`, only decided one call
+earlier and reported to the shell instead of logged as a trace drop. Two
+things follow: no seqno is ever void because of the gate, so the gate never
+shows up as a gap the ledger must explain; and `Egress::Iface` keeps the one
+meaning per-link OGM emission depends on. The alternative, a gate inside the
+`Iface` arm or a gated `Iface` variant, changes a documented driver-core
+contract for every caller to serve one, and would re-gate OGMs their
+emitter already gated. Test 2c pins the choice, the pinning and the gate.
 
 That is what keeps §3.1's reason for refusing per-flow choice intact. If a
 source tracked some frames of a flow and not others, an insider could tell
@@ -1104,8 +1121,11 @@ Each is a failing test before its code, per the `tdd` skill:
    the keep-alive miss of `handle_local_switches_to_live_alternate_after_keepalive_miss`
    falling between `handle_local` and dispatch, a tracked frame still leaves
    on the tracked interface and an untracked one on the untracked interface.
-   A tracked frame whose pinned interface's transmit gate refuses it is not
-   sent and its seqno is void. With no link evidence, the `ident_table`
+   A frame whose pinned interface refuses data (`tx_data` off) is refused
+   by `handle_local` with `LocalSendError::TxGated` before any seqno is
+   taken, tracked or not: the source ledger is untouched and nothing reaches
+   `plan_dispatch`. A per-link OGM sent as `Egress::Iface` is still not
+   re-gated in `plan_dispatch` (the existing contract). With no link evidence, the `ident_table`
    interface decides; with no interface at all, the frame is plain `Unicast`
    with no seqno. Turning `track_data` on at runtime starts tracking the next
    frame under the boot's epoch, with no restart.
@@ -1452,7 +1472,11 @@ None of this needs a Rust change from the ml lane:
      The other uses outside the routing lane (`wayfinder-tick-driver`,
      `wayfinder-server`, `wayfinder-bench`, `wayfinder-driver`,
      `wayfinder-embedded-driver`) only construct or log a type, and need no
-     edit.
+     edit for A. B does edit two of them, `wayfinder-driver` and
+     `wayfinder-tick-driver`, for the egress pinning (§3.1); that is a
+     dispatch change, so it is in B's row and not here. No shell matches
+     `LocalSendError` exhaustively on `main`, so the new `TxGated` variant
+     needs no arm outside `libs/wayfinder`.
    - Twelve impls spell out all eleven of `CentralRouter`'s const generics
      (§3.2): `wayfinder-driver/src/driver.rs` (4), `wayfinder-server`'s
      `adapter.rs` (4) and `router_handle.rs` (3), and
@@ -1470,7 +1494,7 @@ None of this needs a Rust change from the ml lane:
    |---|---|---|---|
    | **A.** wire, ledgers, gates | `libs/batman` (wire types, `handle_unicast` and `handle_rx` arms, fuzz), `libs/interfaces` (the two optional profile fields, default 0), `libs/wayfinder` (`delivery.rs`, `link_may_tx`, rx gate, `inner_offset`, `set_boot_epoch`, the host profile's rows, the metric accessor); **out of lane:** `libs/wayfinder-driver-core` (the two `RequiredProof::Tag` arms), the two extra const generics at the twelve impls in `wayfinder-driver`, `wayfinder-server` and `wayfinder-embedded-driver`; tests 1, 1b, 2, 3, 4, 6, 9 | routing | **leaves lane** (driver-core, driver, server; embedded-driver is firmware's): waits for Ben, firmware peer review |
    | **T.** tags | `libs/wayfinder/src/auth/pairwise.rs`, tests 5, 5b, 5c | security | in lane |
-   | **B.** turning it on | `libs/wayfinder-driver-core` (the `plan_dispatch` size check), `libs/wayfinder-alarm` (two kinds), and in `libs/wayfinder` the per-link `track_data` bit in `LinkFeatures` (startup config) and the alarm detectors; tests 2b, 2c, 7, 8 | routing | **leaves lane** (driver-core, alarm): waits for Ben |
+   | **B.** turning it on | `libs/wayfinder-driver-core` (the `plan_dispatch` size check), `libs/wayfinder-alarm` (two kinds), and in `libs/wayfinder` the per-link `track_data` bit in `LinkFeatures` (startup config), the alarm detectors, and the **egress pinning**: `handle_local` returns the interface it resolved and refuses a gated one (`LocalSendError::TxGated`), with `RouterWrites::handle_local` (`router_ops.rs`) following; **out of lane:** the two shells that call it, `wayfinder-driver/src/driver.rs` and `wayfinder-tick-driver/src/lib.rs`, dispatch a pinned frame as `Egress::Iface(i)`; tests 2b, 2c, 7, 8 | routing | **leaves lane** (driver-core, alarm, driver, tick-driver; the shells' dispatch is a behaviour change): waits for Ben |
    | **C.** host counter | `bins/wayfinder-tap` (the counter file over `FileStore`, `set_boot_epoch`), test 10 | routing | **leaves lane**: waits for Ben |
    | **D.** management read and runtime toggle | protos, `wayfinder-server`, `wayfinder-client`, the TUI (the `add-metric` path, and `track_data` in `LinkFeaturesData` for `SetConfig`) | filed by routing; builder Ben's call | **out of every lane**, and protos: waits for Ben |
    | **E.** sim plumbing | `wayfinder-tick-driver` (pass the epoch), `wayfinder-py` (`delivery_ratios()`), `wayfinder-shark` (dissect the four types) | ml | **leaves lane**: waits for Ben |
@@ -1487,7 +1511,10 @@ None of this needs a Rust change from the ml lane:
    lockstep upgrade of §9.1. **B cannot land before A and T**: it is the PR
    that makes tracking reachable, and on an authenticated mesh without T
    every tracked frame would read as lost. Test 7 asserts the alarm, which
-   B adds, so it sits in B. C, D and E each need only A (E passes the sim's
+   B adds, so it sits in B. The pinning sits in B, not A, for the same
+reason: it changes `handle_local`'s return shape and the dispatch of two
+shells nobody owns, which is behaviour, and only a node that tracks needs it.
+Keeping it out of A is what keeps A's out-of-lane edits behaviour-free. C, D and E each need only A (E passes the sim's
    own epoch through the tick driver and does not use C's file). F needs E;
    G needs F.
 
@@ -1580,7 +1607,10 @@ Each entry names its PR from §9.4.
   and `reporting_sources`, optional, 0 when omitted.
 - `libs/wayfinder/src/lib.rs` (A): `router_for!` passes the two capacities;
   `handle_local` picks the header from the egress interface's `track_data`
-  (B) and the mesh mode, and feeds the source ledger; the
+  (B) and the mesh mode, and feeds the source ledger; it returns the
+  interface it resolved and refuses one whose transmit gate is off
+  (`LocalSendError::TxGated`, B, §3.1), and `router_ops.rs`'s
+  `RouterWrites::handle_local` follows (B); the
   local-delivery path feeds the receiver ledger; `poll` emits due reports and
   judges timeouts. `link_may_tx`, the rx data gate and `inner_offset` gain
   explicit arms (§3.7). `set_boot_epoch`. The host profile sets 16 and 32
@@ -1599,6 +1629,10 @@ Each entry names its PR from §9.4.
   `libs/wayfinder-embedded-driver/src/lib.rs` (1) (A): each generic impl
   over `CentralRouter` takes the two new const capacities and passes them
   through. No behaviour change (§3.2, §9.4).
+- `libs/wayfinder-driver/src/driver.rs` and
+  `libs/wayfinder-tick-driver/src/lib.rs` (B): dispatch the frame
+  `handle_local` returns as `Egress::Iface(i)` when it names an interface,
+  `Egress::Auto` otherwise (§3.1).
 - `libs/wayfinder-alarm` (B): `AlarmKind::DataNotDelivered` and
   `AlarmKind::DeliveryEpochLost`; `libs/wayfinder/src/features.rs`'s
   `LinkFeatures` gains `track_data`, default off (B).
