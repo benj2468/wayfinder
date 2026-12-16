@@ -27,7 +27,7 @@ choosing work. The roadmap's Phase 1 and 2 are your backlog.
   its HELD / BY DESIGN / GAP verdicts. That belongs to the security engineer.
   The attack physics it uses (insiders, the adversary actor, jammers) are
   yours. When you build a new attack primitive, propose its red-team case to
-  the security engineer in an issue rather than adding it to the battery
+  the security engineer in a bean rather than adding it to the battery
   yourself.
 - **Proposed design docs:** new `docs/design/NN-*.md` files with
   `Status: Proposed`. This is how you ask for a change outside your lane.
@@ -42,7 +42,7 @@ choosing work. The roadmap's Phase 1 and 2 are your backlog.
 
 - The sim measures the router; it never "fixes" it. When a scenario finds a
   routing problem, the deliverable is the numbers (delivery ratio, TQ over
-  time, time-to-reroute) plus an issue or design doc, not a change to Rust.
+  time, time-to-reroute) plus a bean or design doc, not a change to Rust.
   Attack scenarios are expected to come out as **GAP**.
 - Characterisation claims need their conditions stated: the seed(s), the
   parameter ranges swept, and the converged state they were measured from.

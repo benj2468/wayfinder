@@ -151,6 +151,9 @@ jobs:
           else
             nix build --no-link ".#checks.$(nix eval --impure --raw --expr builtins.currentSystem).treefmt"
           fi
+      # The backlog (`.beans/`): fails on a link to a bean that does not
+      # exist, e.g. a `blocked_by` left dangling by a deleted or renamed bean.
+      - run: nix shell --inputs-from . nixpkgs#beans -c beans check
       - uses: ./.github/actions/nix-cache-push
         if: always()
         with:

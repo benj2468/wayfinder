@@ -366,6 +366,28 @@ template filled in. Reach for the fuller template (key design decisions,
 deferred/follow-ups, detailed testing notes) only when the change is complex
 or risky enough that a reviewer would actually need it.
 
+### Work tracking: beans, not GitHub issues
+
+The backlog lives in the repo as [beans](https://github.com/hmans/beans): one
+Markdown file per item in `.beans/` (finished ones in `.beans/archive/`),
+configured by `.beans.yml`, driven by the `beans` CLI in the devShell
+(`beans prime` prints its full usage guide). It moves with the code: a branch
+carries the beans it files and finishes, and review sees both together.
+
+- **Find work:** `beans list --ready` (unblocked, not started); `beans show <id>`.
+- **File work:** `beans create "<conventional-commit title>" -t <bug|feature|task|epic>
+  -p <critical|high|normal|low> --tag area::<area> -d "…"`. Tags keep the old
+  label vocabulary (`area::*`, `effort::*`, `type::security`, `agent::<role>`);
+  a `needs-design` item is status `draft`.
+- **Finish work:** the PR that completes a bean sets it `completed` and appends a
+  `## Summary of Changes`, in the same PR; say `Completes <id>` in the
+  description. A partial PR says `Part of <id>`.
+- **Old numbers:** every GitHub issue up to the migration (2026-12-15) kept its
+  number, so issue #105 is `wf-105`; new beans get random `wf-xxxx` IDs. A
+  `#N` in older commits and docs may also be a PR — PRs stay on GitHub.
+
+GitHub Issues is no longer where work is tracked; don't file new issues there.
+
 ## Architecture map
 
 The workspace splits into the `no_std` routing core, radio drivers, host-side

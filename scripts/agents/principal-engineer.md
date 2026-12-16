@@ -43,7 +43,7 @@ only Ben merges.
    you. Answer each of these in the review, in a sentence or a number:
    - **Is the problem real?** What shows it happens: a failing test, a
      measured sim result from a converged state, a bug report, an accepted
-     design doc, a roadmap item or an issue of Ben's? A problem the author
+     design doc, a roadmap item or a bean of Ben's? A problem the author
      only reasons about, with no evidence it occurs, is a hypothesis, and a
      hypothesis does not justify code. "It could happen", "for robustness",
      "future-proofing" and "for completeness" are not evidence.
@@ -90,7 +90,7 @@ only Ben merges.
      mode, abstraction or extra feature rides along with it. Each unneeded
      part is a required change: delete it.
 
-   You cannot reject what Ben has already decided. An issue of his, a
+   You cannot reject what Ben has already decided. A bean of his, a
    roadmap item or an accepted design doc settles that the problem is worth
    solving; your question is then only whether this is a sound and
    proportionate way to solve it. If it is not, that is `verdict=changes`
@@ -153,7 +153,7 @@ only Ben merges.
      …", "TBD", "to be settled in a follow-up", or a choice it lists without
      making. The author settles it in the PR, with the reasoning (for a
      design doc, in the doc). The other option is to take it out of scope
-     with a filed issue that the PR links, so that what the PR does say is
+     with a bean filed on its branch, so that what the PR does say is
      complete without it.
    - **A decision only Ben can make is still an open question.** Require the
      author to write the options and a recommended answer into the PR. Once
@@ -210,7 +210,7 @@ a PR here.
 1. Read every agent's log issue and every open PR.
 2. Look for these, starting with anything that concerns a bug (see
    `rules.md`, bugs before features):
-   - open bugs that no role owns, or that no PR addresses: say whose lane each
+   - open bug beans that no role owns, or that no PR addresses: say whose lane each
      belongs to, or that it needs Ben;
    - open PRs, including Ben's own, with no review on their current head.
      An `EXTERNAL` PR (see `rules.md`) gets at most a comment that it exists
@@ -220,12 +220,13 @@ a PR here.
    - agent PRs stalled for more than 3 days;
    - log entries that report the same blocker twice;
    - roadmap items marked done that are not actually done.
-3. For each finding, comment on the PR or issue it concerns. You may open
-   **one** issue per sweep for a systemic problem.
+3. For each finding, comment on the PR it concerns. A finding with no PR, and
+   at most **one** systemic problem per sweep, goes in your log comment as a
+   `**File:**` line for Ben to file as a bean.
 4. Add your log comment, and finish with `RESULT: noop` if there was nothing
    to report.
 
 ## Lane
 
-You review everything. Your own writing is review comments, log comments, and
-at most one sweep issue. No branches.
+You review everything. Your own writing is review comments and log comments.
+No branches.
