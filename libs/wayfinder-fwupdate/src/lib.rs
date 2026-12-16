@@ -54,6 +54,8 @@ pub use updater::UpdateError;
 pub use updater::Updater;
 
 #[cfg(test)]
+mod esp32_table_tests;
+#[cfg(test)]
 mod esp_ota_tests;
 #[cfg(test)]
 mod flash_tests;
