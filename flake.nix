@@ -111,6 +111,8 @@
             wayfinder-tui-static
             wayfinder-hil-archive
             firmware-nrf52840-dk
+            firmware-esp32
+            firmware-esp32s3
             wayfinder-web
             wayfinder-shark
             wayfinder-tshark
@@ -401,15 +403,22 @@
             '';
           };
 
-          # The ESP32 is the one board target Nix cannot hand us a compiler
-          # for. Xtensa has no upstream LLVM backend, so there is no
-          # `xtensa-esp32-none-elf` in `rustc --print target-list` and no
-          # `fenix.targets.<...>.rust-std` to combine into `rustToolchain`
-          # above — the compiler is Espressif's own rustc fork, published as a
-          # prebuilt tarball and installed by `espup`. (The RISC-V ESP32s —
-          # C3/C6/H2 — need none of this; `riscv32imc-unknown-none-elf` is an
-          # upstream target fenix serves like any other. This whole section
-          # exists for the Xtensa parts: the original ESP32, the S2 and S3.)
+          # The Xtensa ESP32s are the one board family fenix cannot hand us a
+          # compiler for. Stock nightly lists `xtensa-esp32s3-none-elf` and
+          # friends and, as of LLVM 23, has a partial Xtensa backend — but no
+          # `esp32s3` CPU and no float-constant lowering, so it fails in
+          # `compiler_builtins` and there is no `fenix.targets.<...>.rust-std`
+          # to combine into `rustToolchain` above. The compiler is Espressif's
+          # own rustc fork, published as a prebuilt tarball and installed by
+          # `espup`. (`nix/esp-toolchain` packages the same release for the
+          # firmware *builds* — `firmware-esp32`, `firmware-esp32s3` and the
+          # HIL archive. The devShell keeps espup because a developer also
+          # wants clippy, rustfmt and `esp-env`'s ad-hoc tool calls, and this
+          # has been the working setup; unifying the two is a separate step.)
+          # The RISC-V ESP32s — C3/C6/H2 — need none of this;
+          # `riscv32imc-unknown-none-elf` is an upstream target fenix serves
+          # like any other. This whole section exists for the Xtensa parts: the
+          # original ESP32, the S2 and S3.
           #
           # So this is a deliberately *impure* corner of an otherwise hermetic
           # shell: the shell provides `espup` and the plumbing it needs, and
@@ -434,9 +443,9 @@
           #    above, so a build against the fork calls that toolchain's own
           #    `cargo` directly — `esp-env`/`esp-cargo` below are that call.
           #
-          # If this ever needs to run in CI, the replacement is a derivation
-          # fetching the same `esp-rs/rust-build` release through
-          # `autoPatchelfHook` — pure, cacheable, and a pinned hash to bump.
+          # That derivation now exists — `nix/esp-toolchain`, fetching the same
+          # `esp-rs/rust-build` release through `autoPatchelfHook` — and is
+          # what anything needing a pure, cacheable build should use.
           espupWrapped = pkgs.writeShellApplication {
             name = "espup";
             runtimeInputs = [ pkgs.rustup ];
@@ -712,6 +721,11 @@
           # check it or to flash a board by hand from the same images.
           // {
             inherit (nixpkgs) firmware-nrf52840-dk;
+          }
+          # The Espressif Xtensa images, on the fork `nix/esp-toolchain`
+          # packages. Linux only: that is all the fork's tarballs are pinned for.
+          // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            inherit (nixpkgs) firmware-esp32 firmware-esp32s3;
           };
 
           # Run the HIL tests on the rig from an operator's machine (design 43

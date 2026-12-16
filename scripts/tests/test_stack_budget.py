@@ -416,3 +416,24 @@ def test_esp32_stack_top_is_checked_against_its_dram():
 def test_esp32_is_xtensa_and_the_cortex_m_parts_are_arm():
     assert stack_budget.arch_of("esp32") == "xtensa"
     assert stack_budget.arch_of("nrf52840") == "arm"
+
+
+def test_esp32s3_is_xtensa_too():
+    """LX7, still windowed-ABI: read by `parse_xtensa`, or every frame is zero."""
+    assert stack_budget.arch_of("esp32s3") == "xtensa"
+
+
+def test_esp32s3_stack_top_is_checked_against_its_dram():
+    """SRAM1 + SRAM2 on the data bus, 0x3fc88000..0x3fd00000 (S3 TRM)."""
+    ram = stack_budget.CHIPS["esp32s3"]["RAM"]
+    assert ram == (0x3FC8_8000, 480 * 1024)
+    assert stack_budget.stack_top_errors(0x3FCE_B000, ram) == []
+    # The original ESP32's stack top, which is what a copied entry would pass.
+    assert stack_budget.stack_top_errors(0x3FFE_0000, ram)
+
+
+def test_each_xtensa_part_is_read_with_its_own_binutils():
+    """The S3's image through the ESP32's objdump decodes the shared ops but
+    is the wrong core configuration; ask for the part's own."""
+    assert stack_budget.xtensa_tool("objdump", "esp32") == "xtensa-esp32-elf-objdump"
+    assert stack_budget.xtensa_tool("nm", "esp32s3") == "xtensa-esp32s3-elf-nm"

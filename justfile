@@ -694,9 +694,13 @@ clippy-loose-drivers:
 # ---------------------------------------------------------------------------
 #
 # The one board family whose compiler the devShell cannot provide: Xtensa has
-# no upstream LLVM backend, so `xtensa-esp32-none-elf` exists only in
-# Espressif's rustc fork, which `espup` installs into `$HOME` as a prebuilt
-# tarball. flake.nix's `espupWrapped` comment carries the full reasoning,
+# no *usable* upstream LLVM backend. Stock nightly lists the Xtensa targets and,
+# as of rustc 1.99 / LLVM 23, carries a partial backend — but it knows no
+# `esp32s3` CPU and cannot lower a float constant, so it fails inside
+# `compiler_builtins`. The compiler is Espressif's rustc fork, which `espup`
+# installs into `$HOME` as a prebuilt tarball. (Nix builds the same release for
+# the HIL archive from `nix/esp-toolchain`; this section is the devShell's
+# copy.) flake.nix's `espupWrapped` comment carries the full reasoning,
 # including why `rustup` is deliberately absent from PATH and why a build runs
 # through `esp-cargo` instead of `cargo +esp`.
 #
@@ -705,13 +709,12 @@ clippy-loose-drivers:
 # once per machine; `esp-check` afterwards to confirm the fork can actually
 # execute here (on NixOS that is a question about nix-ld, not about Rust).
 #
-# `esp32` alone rather than espup's `all` default: each extra Xtensa target is
-# another multi-hundred-MB unpack, and the RISC-V ESP32s (C3/C6/H2) need none
-# of this — their target ships with the ordinary fenix toolchain.
+# The two Xtensa parts there are boards for, rather than espup's `all`
+# default: the RISC-V ESP32s (C3/C6/H2) need none of this — their target ships
+# with the ordinary fenix toolchain.
 
-# Xtensa targets to install the fork for. `esp32,esp32s3` if an S3 joins the
-# bench; the RISC-V parts do not belong here.
-esp_targets := "esp32"
+# Xtensa targets to install the fork for. The RISC-V parts do not belong here.
+esp_targets := "esp32,esp32s3"
 
 # Bare-metal target triple for the original ESP32 (Xtensa LX6). `no_std`; the
 # `std` counterpart would be `xtensa-esp32-espidf`, which additionally needs
@@ -814,6 +817,50 @@ flash-esp32:
 [doc("Remove the ESP32 firmware's target directory.")]
 clean-esp32:
     cd bins/wayfinder-esp32 && esp-cargo clean
+
+# ---------------------------------------------------------------------------
+# ESP32-S3 firmware
+# ---------------------------------------------------------------------------
+#
+# The same fork and the same posture as the ESP32 above — outside `just ci`,
+# `esp-cargo` throughout — for the second Xtensa part. Its workspace also owns
+# `libs/wayfinder-esp`, the board support both ESP boards share, so
+# `clippy-esp32s3` is what lints that crate.
+
+[doc("Build the ESP32-S3 (Xtensa LX7) firmware.")]
+build-esp32s3:
+    cd bins/wayfinder-esp32s3 && esp-cargo build --locked
+
+[doc("Lint the ESP32-S3 firmware and the shared ESP board support.")]
+clippy-esp32s3:
+    cd bins/wayfinder-esp32s3 && esp-cargo clippy --locked --all-targets -- -D warnings
+
+# The ESP32's gate and defaults, on the S3's image. It has well over twice the
+# stack, so the same chain is a far smaller share. Measured off the release
+# image (no mesh medium yet):
+#
+#     main task poll frame                864    0.4% of a 246,656-byte region
+#     deepest chain under it             36,352   15% (default --chain-pct 60)
+#
+# Same chain as the ESP32 (34% there), as it should be: one driver, one
+# management handler. The headroom is what a bigger capacity profile would
+# spend; re-derive this before raising either percentage.
+[doc("Check the ESP32-S3 image's stack budget (needs just esp-toolchain).")]
+stack-budget-esp32s3:
+    cd bins/wayfinder-esp32s3 && esp-cargo build --locked --release
+    cd bins/wayfinder-esp32s3 && esp-env python3 ../../scripts/stack-budget.py \
+        target/xtensa-esp32s3-none-elf/release/wayfinder-esp32s3 --chip esp32s3
+
+# Over the on-die USB-Serial-JTAG: one cable for flashing and, afterwards, the
+# management API. `--monitor` shows that API's binary framing, not logs; read
+# those with `wayfinderctl --serial <port> logs`.
+[doc("Flash the ESP32-S3 over its native USB port.")]
+flash-esp32s3:
+    cd bins/wayfinder-esp32s3 && esp-cargo run --locked --release
+
+[doc("Remove the ESP32-S3 firmware's target directory.")]
+clean-esp32s3:
+    cd bins/wayfinder-esp32s3 && esp-cargo clean
 
 # ---------------------------------------------------------------------------
 # Python test suite

@@ -1,0 +1,94 @@
+[package]
+name = "wayfinder-esp"
+version = "0.1.0"
+edition = "2024"
+publish = false
+# A member of the ESP32-S3 firmware's workspace, which is what makes that
+# board's `cargo clippy` lint this crate — the same arrangement
+# `libs/wayfinder-nrf` has with the DK, and for the same reason: clippy lints
+# only workspace members, so as a bare path dependency this crate's
+# `[lints.clippy]` would never be evaluated. One workspace owns it; the other
+# ESP boards consume it by path. The S3's rather than the original ESP32's
+# because nothing here is chip-specific (see the features below), so which
+# chip lints it is a coin toss, and the S3 is the board with a future.
+workspace = "../../bins/wayfinder-esp32s3"
+
+# Excluded from the root workspace (see its `exclude`) because `esp-hal` needs
+# exactly one chip feature and a bare-metal ESP target to build at all, and for
+# the Xtensa parts that target exists only in Espressif's rustc fork. Consumed
+# by path from the `bins/wayfinder-esp32*` firmware crates; profiles and the
+# target triple come from whichever of those is building.
+
+[lints.rust]
+missing_docs = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+all = "deny"
+
+[lib]
+test = false
+doc = false
+bench = false
+
+# **Exactly one chip feature**, chosen by the board binary. Each only forwards
+# to the Espressif crates that need to know the part; no line of this crate's
+# own code is `cfg`'d on a chip, and keeping it that way is what lets one board
+# lint it for all of them. A chip whose peripheral API differs from the others
+# here should have that difference pushed into the board binary instead.
+#
+# `esp32c3` is the RISC-V part: it builds on the upstream toolchain
+# (`riscv32imc-unknown-none-elf`), not on the Xtensa fork the other two need.
+[features]
+esp32 = ["esp-hal/esp32", "esp-storage/esp32", "esp-bootloader-esp-idf/esp32"]
+esp32s3 = [
+    "esp-hal/esp32s3",
+    "esp-storage/esp32s3",
+    "esp-bootloader-esp-idf/esp32s3",
+]
+esp32c3 = [
+    "esp-hal/esp32c3",
+    "esp-storage/esp32c3",
+    "esp-bootloader-esp-idf/esp32c3",
+]
+
+[dependencies]
+wayfinder = { path = "../wayfinder", default-features = false }
+wayfinder-embedded-driver = { path = "../wayfinder-embedded-driver" }
+wayfinder-server = { path = "../wayfinder-server", default-features = false, features = [
+    "embedded",
+] }
+# The A/B two-page durable store, over the SPI flash `esp-storage` exposes.
+wayfinder-storage = { path = "../wayfinder-storage", default-features = false, features = [
+    "flash",
+] }
+tracing = { version = "0.1.44", default-features = false }
+embassy-time = "0.5.1"
+# The byte-stream traits the management port is generic over, so one serve
+# loop runs over a UART (the original ESP32) and USB-Serial-JTAG (the S3, C3).
+# The major `wayfinder-server::serve` is written against.
+embedded-io-async = "0.7.0"
+# `unstable` for the same reason the boards need it: `esp-rtos`, which every
+# board links, drives the scheduler through esp-hal APIs behind it, and
+# esp-hal's build script refuses a graph that asks for them without it.
+esp-hal = { version = "~1.2.1", features = ["unstable"] }
+# For reading the partition table the durable store's offset comes from.
+esp-bootloader-esp-idf = "0.5.0"
+# Raw SPI-flash access for the durable identity store, through the partition
+# the board's `partitions.csv` declares for it. `NorFlash` with a 4096-byte
+# erase size, which is what `wayfinder-storage`'s `FlashStore` wants for its
+# A/B pages.
+#
+# **`bytewise-read` is required, not a nicety.** Without it this backend's
+# `READ_SIZE` is a 4-byte word and `read_nor` rejects any read whose *offset or
+# length* is not a multiple of four. `FlashStore` streams a stored blob through
+# CRC in bounded chunks, so its last chunk is `len % CRC_CHUNK` and almost never
+# word-aligned: every load of a real record failed with
+# `Store(Flash(NotAligned))` and the board fell back to no identity at all. The
+# feature drops `READ_SIZE` to 1 and has the backend reassemble unaligned reads
+# through a word buffer of its own.
+esp-storage = { version = "0.10.0", features = [
+    "embedded-storage",
+    "bytewise-read",
+] }

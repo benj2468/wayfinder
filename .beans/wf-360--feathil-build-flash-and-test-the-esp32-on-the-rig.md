@@ -28,3 +28,9 @@ Needs a firmware-engineer peer review (the image's build inputs) and Ben's sign-
 ---
 
 _Migrated from GitHub issue #360 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._
+
+## Update 2026-12-15 (wf-qcga)
+
+Gap 1 is closed by option (a). `nix/esp-toolchain` packages the fork and GCC as fixed-output derivations, and `firmware-hil` now carries `wayfinder-esp32/` and `wayfinder-esp32s3/` (ELF, `.env` and `partitions.csv`) built from the run's own commit. The rig now also holds an **ESP32-S3**, whose management port is its on-die USB-Serial-JTAG. That device is also its JTAG probe, so the S3 may be flashable with `probe-rs` like the DK, rather than needing a new `espflash` write path. Check that before building one.
+
+Still open: gaps 2 and 3. `BoardKind` has no ESP kind, `hil flash` cannot write these images, and `hil flash --check` does not yet require them.

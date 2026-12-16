@@ -2265,26 +2265,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "wayfinder-esp"
+version = "0.1.0"
+dependencies = [
+ "embassy-time",
+ "embedded-io-async 0.7.0",
+ "esp-bootloader-esp-idf",
+ "esp-hal",
+ "esp-storage",
+ "tracing",
+ "wayfinder",
+ "wayfinder-embedded-driver",
+ "wayfinder-server",
+ "wayfinder-storage",
+]
+
+[[package]]
 name = "wayfinder-esp32"
 version = "0.1.0"
 dependencies = [
  "embassy-executor",
  "embassy-futures",
- "embassy-time",
  "esp-alloc",
  "esp-backtrace",
  "esp-bootloader-esp-idf",
  "esp-hal",
  "esp-println",
  "esp-rtos",
- "esp-storage",
  "tracing",
  "wayfinder",
  "wayfinder-auth",
  "wayfinder-embedded-driver",
+ "wayfinder-esp",
  "wayfinder-log",
  "wayfinder-server",
- "wayfinder-storage",
  "wayfinder-version",
 ]
 

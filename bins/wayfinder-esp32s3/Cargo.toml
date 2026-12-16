@@ -1,0 +1,121 @@
+[package]
+name = "wayfinder-esp32s3"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Independent workspace, for the same reason every board binary is one: a
+# bare-metal target triple, linker script and panic handler must not leak into
+# the host workspace. Like the original ESP32 this part is Xtensa (LX7), so its
+# target (`xtensa-esp32s3-none-elf`) builds only on Espressif's rustc fork —
+# see `.cargo/config.toml` for why upstream rustc does not do yet, despite
+# listing the target.
+[workspace]
+# `libs/wayfinder-esp` is a member here (it names this workspace back with
+# `package.workspace`) so that this board's plain `cargo clippy` lints it —
+# clippy runs only on workspace members, the reason `libs/wayfinder-nrf` sits in
+# the DK's workspace. It sits in `default-members` too, since a workspace with a
+# root package otherwise acts on that package alone. The original ESP32 still
+# consumes it by path.
+members = [".", "../../libs/wayfinder-esp"]
+default-members = [".", "../../libs/wayfinder-esp"]
+
+# The ESP32's profiles, and for its reasons: `panic = "abort"` because a
+# bare-metal image has no use for unwinding, `opt-level = "z"` because Xtensa
+# (no carry flag, no shifted-operand ALU ops, no machine outliner) pays far
+# more bytes for expanded code than Thumb-2 does — see
+# `bins/wayfinder-esp32/Cargo.toml` for the measurement.
+[profile.dev]
+opt-level = "z"
+panic = "abort"
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+opt-level = "z"
+panic = "abort"
+
+# `#[no_std]`/`#[no_main]` can't build the host `test` harness.
+[[bin]]
+name = "wayfinder-esp32s3"
+path = "src/main.rs"
+test = false
+doc = false
+bench = false
+
+[dependencies]
+# Board support shared with the original ESP32: the durable identity, the link
+# enum, the clock and the management serve loop. The chip feature forwards to
+# the Espressif crates it builds against.
+wayfinder-esp = { path = "../../libs/wayfinder-esp", features = ["esp32s3"] }
+# Named only to choose `compact-sha512`, as on the ESP32: a size choice the leaf
+# binary makes. `default-features = false` because the default is the host's
+# `std`.
+wayfinder-auth = { path = "../../libs/wayfinder-auth", default-features = false, features = [
+    "compact-sha512",
+] }
+# The build identity this firmware logs at bring-up and reports over
+# `GetNodeInfo`, so a flashed image can be tied back to a commit.
+wayfinder-version = { path = "../../libs/wayfinder-version" }
+# The routing core, at this board's capacity profile.
+wayfinder = { path = "../../libs/wayfinder", default-features = false }
+# The same HAL-agnostic event loop every other board runs.
+wayfinder-embedded-driver = { path = "../../libs/wayfinder-embedded-driver" }
+# **The `GetLogs` ring, and no text sink**, for now. Unlike the original
+# ESP32 this board *could* have a console — the management API is on
+# USB-Serial-JTAG, so UART0 is free — but `esp-println`'s UART path is a
+# blocking ROM call, and at 115200 baud a `SetLogLevel trace` would spend the
+# router loop's time shifting bits out of a pin nothing may be listening on.
+# Turning `sink-esp-println` on is one feature here once that is weighed
+# against a real need.
+wayfinder-log = { path = "../../libs/wayfinder-log", default-features = false, features = [
+    "ring",
+] }
+# The embedded framing and the query channel bridging the management port to the
+# router loop. `default-features = false` drops the tokio/TLS host transport.
+wayfinder-server = { path = "../../libs/wayfinder-server", default-features = false, features = [
+    "embedded",
+] }
+tracing = { version = "0.1.44", default-features = false }
+# Espressif's HAL. `esp32s3` selects the Xtensa LX7 part. `unstable` is
+# required, not optional: `esp-rtos` drives the scheduler through APIs behind
+# it, and esp-hal's build script fails outright without it. It is also where
+# `UsbSerialJtag` lives.
+esp-hal = { version = "~1.2.1", features = ["esp32s3", "unstable"] }
+# The app descriptor the ESP-IDF second-stage bootloader looks for in the image
+# header; without it the bootloader refuses what we flash, which looks like a
+# dead board rather than a rejected image.
+esp-bootloader-esp-idf = { version = "0.5.0", features = ["esp32s3"] }
+# Only for `esp-backtrace`'s panic output. **`uart`, pinned, never the default
+# `auto`**: on this part `auto` switches to USB-Serial-JTAG the moment a host
+# has enumerated it, which is exactly when the management API is using it, so a
+# panic would be written into the middle of a frame by choice. On `uart` it
+# goes to UART0 — though the ROM routine underneath also mirrors to USB when the
+# ROM console was USB, so a panic is not guaranteed to stay off the management
+# port. A panic ends the session either way; the backtrace is worth more.
+esp-println = { version = "0.17.0", default-features = false, features = [
+    "esp32s3",
+    "uart",
+    "critical-section",
+    "colors",
+] }
+# The embassy time driver and executor for this chip — what every other board's
+# `Driver::run` loop also runs on.
+esp-rtos = { version = "0.4.0", features = ["esp32s3", "embassy", "esp-alloc"] }
+# Pinned to the major `esp-rtos` depends on: `#[esp_rtos::main]` hands the body
+# a `Spawner` from *its* copy, and a second major is a `mismatched types` error
+# on the macro. No `arch-*` feature; `esp-rtos` provides the executor.
+embassy-executor = "0.10"
+# `join`, to run the router loop and the management port on one task.
+embassy-futures = "0.1.2"
+# `tracing-core` does an unconditional `extern crate alloc`, so a real
+# allocator is needed regardless — and the management API's framing buffers
+# live in it.
+esp-alloc = "0.11.0"
+# The panic handler, printing a decodable backtrace. A `loop {}` handler would
+# turn every panic into a silent hang.
+esp-backtrace = { version = "0.19.0", features = [
+    "esp32s3",
+    "panic-handler",
+    "println",
+] }

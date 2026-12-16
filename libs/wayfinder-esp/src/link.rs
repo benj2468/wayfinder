@@ -6,11 +6,14 @@
 //! dispatches across them with an `enum`.
 //!
 //! **There is only one variant today, and that is the point of this file
-//! existing anyway.** The ESP32's mesh medium is ESP-NOW, which is its own
-//! ticket; until that lands the board routes over nothing, and the router still
-//! has to have somewhere to send. Declaring the seam now means adding the radio
-//! is one variant here plus one array slot in `main`, rather than a change to
-//! the shape of the bring-up.
+//! existing anyway.** Every ESP part's mesh medium is ESP-NOW, which is its
+//! own ticket (wf-65); until that lands each board routes over nothing, and the
+//! router still has to have somewhere to send. Declaring the seam now means
+//! adding the radio is one variant here plus one array slot in each board's
+//! `main`, rather than a change to the shape of the bring-up.
+//!
+//! Shared rather than per board because ESP-NOW is the same protocol on every
+//! part `esp-radio` supports, the Xtensa and the RISC-V ones alike.
 
 use wayfinder::interfaces::frame::LinkFrameData;
 use wayfinder::interfaces::frame::Mac;

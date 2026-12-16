@@ -43,7 +43,12 @@ members = [
 # on `cortex-m/critical-section-single-core` and `cortex-m-rt`, which only
 # needs a real embedded target, so `cargo build --workspace` could not build it.
 # The `bins/wayfinder-nrf52840*` workspaces pull it in by path.
-exclude = ["libs/wayfinder-nrf"]
+#
+# `libs/wayfinder-esp` likewise, for the Espressif boards: `esp-hal` builds
+# only with a chip feature, for a bare-metal ESP target, and for the Xtensa
+# parts that target exists only in Espressif's rustc fork. The
+# `bins/wayfinder-esp32*` workspaces pull it in by path.
+exclude = ["libs/wayfinder-nrf", "libs/wayfinder-esp"]
 
 # `bins/wayfinder-web` is driven by `cargo leptos`, which needs to know how to
 # build the crate's two halves. Paths are relative to this workspace root.

@@ -87,8 +87,8 @@ so 60% leaves room to grow and still fails the shape that was there. It is a
 lower bound (no calls through a register, no interrupt frames), which is why
 the budget is well short of 100%.
 
-**The ESP32 (`--chip esp32`) is read differently, and the difference is not
-cosmetic.** It is a windowed-ABI Xtensa: a frame is `entry a1, N` rather than
+**The Espressif Xtensa parts (`--chip esp32`, `--chip esp32s3`) are read
+differently, and the difference is not cosmetic.** Both are windowed-ABI Xtensa: a frame is `entry a1, N` rather than
 `sub sp`, and nearly every call is `callx8` through a register an `l32r` loaded
 from the literal pool rather than a `bl <symbol>`. The ARM parser run on that
 listing finds no frames and no calls, so it passes any image. `parse_xtensa`
@@ -151,11 +151,15 @@ CHIPS = {
     # (`esp-hal` generates `linkall.x`), and flash is an external SPI part
     # behind the MMU, not a range on the die.
     "esp32": {"RAM": (0x3FFA_E000, 328 * 1024)},
+    # ESP32-S3 (Xtensa LX7): internal SRAM1 + SRAM2 as the data bus sees them,
+    # 0x3fc88000..0x3fd00000, 480 KiB (ESP32-S3 TRM, "System and Memory").
+    # SRAM0, below it, is instruction-bus only. RAM only, as for the ESP32.
+    "esp32s3": {"RAM": (0x3FC8_8000, 480 * 1024)},
 }
 
 # The instruction set each part's image is disassembled as. Everything not
 # named here is a Cortex-M (Thumb-2) part.
-ARCHES = {"esp32": "xtensa"}
+ARCHES = {"esp32": "xtensa", "esp32s3": "xtensa"}
 
 
 def arch_of(chip):
@@ -247,7 +251,17 @@ def ram_origin(memory_x):
     return regions["RAM"][0]
 
 
-def find_tool(name, arch="arm"):
+def xtensa_tool(name, chip):
+    """Espressif's GNU binutil `name` for `chip`, by the name `espup` installs.
+
+    Per part rather than always the ESP32's: each is built for its own core
+    configuration, and while the S3's windowed `entry`/`callx8` decode the same
+    under either, the right one is no harder to ask for.
+    """
+    return f"xtensa-{chip}-elf-{name}"
+
+
+def find_tool(name, arch="arm", chip="esp32"):
     """Locate `llvm-<name>`, preferring the one shipped with this toolchain.
 
     `llvm-tools-preview` puts them under the rustc sysroot, which is what the
@@ -259,7 +273,7 @@ def find_tool(name, arch="arm"):
     `esp-env` (the `justfile`'s wrapper) puts them on `PATH`.
     """
     if arch == "xtensa":
-        tool = f"xtensa-esp32-elf-{name}"
+        tool = xtensa_tool(name, chip)
         if shutil.which(tool):
             return tool
         sys.exit(f"no {tool} on PATH: run this under `esp-env` (just esp-toolchain)")
@@ -549,8 +563,8 @@ def main():
     # not the caller's cwd.
     args.elf = os.path.abspath(args.elf)
     arch = arch_of(args.chip)
-    objdump = args.objdump or find_tool("objdump", arch)
-    nm = args.nm or find_tool("nm", arch)
+    objdump = args.objdump or find_tool("objdump", arch, args.chip)
+    nm = args.nm or find_tool("nm", arch, args.chip)
 
     # Before anything is measured: every number below is a share of the region
     # memory.x declares, so a memory.x that does not describe this part makes
