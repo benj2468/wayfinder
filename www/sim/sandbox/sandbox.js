@@ -1,8 +1,9 @@
 /*
- * The sandbox page (design 42 §3.4, phase 3: read-only). Loads a preset into
- * the worker, steps it one animation frame at a time, and draws each snapshot
- * as a live view and two live charts. What is drawn is computed by model.js;
- * this file is the DOM half.
+ * The sandbox page (design 42 §3.4). Loads a preset, or a scenario from a
+ * share link (`#s=…`, share.js), into the worker, steps it one animation frame
+ * at a time, and draws each snapshot as a live view and two live charts. The
+ * scenario on screen can be shared as a link or exported as a file. What is
+ * drawn is computed by model.js; this file is the DOM half.
  *
  * Marks follow the lab's (lab.js): 2px series lines on hairline gridlines,
  * the setup diagram's blue for a live path and red for a dead node, text in
@@ -19,6 +20,7 @@ import {
   pathEdges,
   project,
 } from "./model.js";
+import { decodeShare, encodeShare, exportFile } from "./share.js";
 
 const NS = "http://www.w3.org/2000/svg";
 const SERIES = ["#2a78d6", "#1baf7a", "#eda100", "#4a3aa7"];
@@ -35,6 +37,8 @@ const ui = {
   seed: $("sb-seed"),
   clock: $("sb-clock"),
   status: $("sb-status"),
+  share: $("sb-share"),
+  export: $("sb-export"),
   view: $("sb-view"),
   delivery: $("sb-delivery"),
   frames: $("sb-frames"),
@@ -54,8 +58,11 @@ const worker = new Worker(new URL("./worker.js", import.meta.url), {
 });
 
 const state = {
-  scenario: null, // the parsed preset
+  scenario: null, // the parsed preset or shared scenario
   json: null, // its text, as sent to the worker
+  slug: null, // the preset's id, or "shared" for a scenario from a link
+  inflight: null, // the type of the message with the worker
+  note: null, // why a shared link was not opened, shown once the fallback loads
   endMs: 0,
   nowMs: 0,
   playing: false,
@@ -86,6 +93,7 @@ function setPlaying(on) {
 
 function send(msg) {
   state.pending = true;
+  state.inflight = msg.type;
   worker.postMessage(msg);
 }
 
@@ -112,8 +120,31 @@ function load() {
   send({ type: "load", json: state.json, seed });
 }
 
+/** The seed the visitor chose, the file's when the box is empty, or
+ * `undefined` when what is typed is not a seed. */
+function chosenSeed() {
+  const text = ui.seed.value.trim();
+  if (text === "") return state.scenario.seed;
+  const seed = Number(text);
+  return Number.isInteger(seed) && seed >= 0 && seed <= 0xffffffff
+    ? seed
+    : undefined;
+}
+
+/** Drop a share link from the address bar once the page shows something
+ * else, so the URL never names a scenario that is not on screen. */
+function clearShareHash() {
+  if (location.hash)
+    history.replaceState(null, "", location.pathname + location.search);
+}
+
+const SHARED_OPTION = new Option("Shared link", "shared");
+
 async function choosePreset(id) {
   const preset = PRESETS.find((p) => p.id === id) ?? PRESETS[0];
+  SHARED_OPTION.remove();
+  ui.preset.value = preset.id;
+  state.slug = preset.id;
   ui.blurb.textContent = preset.blurb;
   setPlaying(false);
   setStatus("Loading…");
@@ -130,8 +161,72 @@ async function choosePreset(id) {
   load();
 }
 
+/** Open the scenario a share link carries, or the default preset (with a
+ * note saying why) when it carries one this page cannot open. */
+async function openFromHash() {
+  const shared = await decodeShare(location.hash);
+  if (shared === null) return choosePreset(PRESETS[0].id);
+  if (!shared.ok) return fallBack(shared.reason);
+  setPlaying(false);
+  ui.preset.append(SHARED_OPTION);
+  ui.preset.value = "shared";
+  state.slug = "shared";
+  // The shared names and numbers are drawn with textContent only (§6).
+  ui.blurb.textContent =
+    "A scenario from a shared link. Press Run to play it, or pick a preset to leave it.";
+  state.json = shared.json;
+  state.scenario = shared.scenario;
+  ui.seed.value = "";
+  ui.seed.placeholder = String(state.scenario.seed);
+  load();
+}
+
+function fallBack(reason) {
+  clearShareHash();
+  state.note = `${reason} Showing the default preset instead.`;
+  return choosePreset(PRESETS[0].id);
+}
+
+async function share() {
+  if (!state.scenario) return;
+  const seed = chosenSeed();
+  if (seed === undefined) {
+    setStatus("The seed must be a whole number from 0 to 4294967295.", true);
+    return;
+  }
+  const hash = await encodeShare({ ...state.scenario, seed });
+  history.replaceState(null, "", hash);
+  try {
+    await navigator.clipboard.writeText(location.href);
+    setStatus("Link copied. It holds the whole scenario and its seed.");
+  } catch {
+    setStatus("The link is in the address bar: copy it from there.");
+  }
+}
+
+function exportScenario() {
+  if (!state.scenario) return;
+  const seed = chosenSeed();
+  if (seed === undefined) {
+    setStatus("The seed must be a whole number from 0 to 4294967295.", true);
+    return;
+  }
+  const file = exportFile({ ...state.scenario, seed }, state.slug);
+  const url = URL.createObjectURL(new Blob([file.text], { type: file.type }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = file.name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+  setStatus(
+    `Saved ${file.name}. wayfinder_sim.sandbox.load runs it in the full simulator.`,
+  );
+}
+
 worker.onmessage = ({ data }) => {
   state.pending = false;
+  const answered = state.inflight;
+  state.inflight = null;
   if (state.reload) {
     // Superseded: whatever this answers is about the run being replaced.
     state.reload = false;
@@ -139,6 +234,12 @@ worker.onmessage = ({ data }) => {
     return;
   }
   if (data.type === "error") {
+    if (answered === "load" && state.slug === "shared") {
+      // The engine refused the shared scenario (a §3.4 limit, an unknown
+      // field): say why, and show the default rather than an empty page.
+      fallBack(`The shared link could not be opened: ${data.reason}.`);
+      return;
+    }
     state.playAfterLoad = false;
     setPlaying(false);
     setStatus(data.reason, true);
@@ -152,7 +253,8 @@ worker.onmessage = ({ data }) => {
     // The clock is back at zero: relabel, or a finished run's "Replay" stays.
     state.nowMs = data.snapshot.t_ms;
     setPlaying(false);
-    setStatus("Ready. Press Run.");
+    setStatus(state.note ?? "Ready. Press Run.", state.note !== null);
+    state.note = null;
     if (state.playAfterLoad) {
       state.playAfterLoad = false;
       setPlaying(true);
@@ -456,7 +558,14 @@ for (const p of PRESETS) ui.preset.append(new Option(p.label, p.id));
 for (const s of SPEEDS)
   ui.speed.append(new Option(`${s}×`, String(s), s === 10, s === 10));
 
-ui.preset.addEventListener("change", () => choosePreset(ui.preset.value));
+ui.preset.addEventListener("change", () => {
+  clearShareHash();
+  choosePreset(ui.preset.value);
+});
+ui.share.addEventListener("click", share);
+ui.export.addEventListener("click", exportScenario);
+// A share link pasted into the address bar of an open sandbox.
+addEventListener("hashchange", openFromHash);
 ui.seed.addEventListener("change", load);
 ui.restart.addEventListener("click", load);
 ui.play.addEventListener("click", () => {
@@ -471,5 +580,5 @@ ui.play.addEventListener("click", () => {
 });
 addEventListener("resize", () => state.history && drawCharts());
 
-choosePreset(PRESETS[0].id);
+openFromHash();
 requestAnimationFrame(frame);

@@ -66,7 +66,8 @@
           <h1 class="lab-hero__title">Break a mesh. Watch it heal.</h1>
           <p class="lede sb-label">
             Sandbox &mdash; the real router over a simplified radio model. For
-            measured results, see <a href="/sim/">the lab</a>.
+            measured results, see <a href="/sim/">the lab</a>; to run this
+            design at full fidelity, export it.
           </p>
         </div>
       </section>
@@ -109,6 +110,12 @@
                 step="1"
                 inputmode="numeric"
             /></label>
+            <button class="btn btn--sm" id="sb-share" type="button">
+              Share link
+            </button>
+            <button class="btn btn--sm" id="sb-export" type="button">
+              Export JSON
+            </button>
             <span class="sb-clock" id="sb-clock" aria-live="off"></span>
           </div>
           <p class="sb-blurb" id="sb-blurb"></p>

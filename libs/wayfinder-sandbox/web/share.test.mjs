@@ -131,7 +131,7 @@ test("invalid UTF-8 inside the deflate stream is refused, not replaced", async (
 test("export is the scenario as readable JSON, named for the Python loader", () => {
   const file = exportFile({ ...GRID, seed: 42 });
   assert.equal(file.type, "application/json");
-  // `wayfinder_sim.sandbox.load` takes a `*.scenario.json` (§3.3).
+  // §3.3's `<slug>.scenario.json`, the name the lab's exports use too.
   assert.match(file.name, /^[a-z0-9-]+\.scenario\.json$/);
   assert.match(file.name, /seed-42/);
   assert.deepEqual(JSON.parse(file.text), { ...GRID, seed: 42 });
