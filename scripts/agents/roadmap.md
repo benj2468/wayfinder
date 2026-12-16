@@ -6,10 +6,10 @@ by an open PR**, breaks it down if it is bigger than one PR, and ticks it off
 in the PR that finishes it. Reorder or edit this file to redirect the team; it
 is read from `origin/main` on every run, so a change takes effect once merged.
 
-For a single piece of work, such as one phase of an accepted design doc, an
-issue is the quicker lever: an open issue of Ben's labelled `agent::<role>`
-outranks this file for that role (`author.md`, `work` step 4), and takes
-effect without a merge.
+For a single piece of work, such as one phase of an accepted design doc, a
+bean is the finer lever: an open bean tagged `agent::<role>` outranks this
+file for that role (`author.md`, `work` step 4). Like this file, it takes
+effect once merged.
 
 Direction (chosen 2026-11-26): software-only work first, focused on
 **adversarial modelling in the sim** and **AI on the Orin**. They are one plan:
@@ -71,17 +71,17 @@ file is Ben's to edit.
 Design 42 (`docs/design/42-browser-simulation-sandbox.md`) is accepted, and
 its engine (phase 1, `libs/wayfinder-sandbox`) merged in #254. Nothing on
 wayfndr.dev uses it yet: getting it onto the site is the point, so this
-section outranks Phase 2 below. Each remaining phase has an issue labelled
+section outranks Phase 2 below. Each remaining phase has a bean tagged
 `agent::ml`. Take them in this order, which differs from the doc's §4 so that
 the page ships first:
 
-- [ ] **SB.1 Read-only page** (#250, design 42 phase 3): wasm bindings, the
+- [ ] **SB.1 Read-only page** (wf-250, design 42 phase 3): wasm bindings, the
   worker, `/sim/sandbox/` with presets, play controls, live view and charts,
   and the CSP change. Settle §9's bindings question in the PR.
-- [ ] **SB.2 Parity** (#249, phase 2): `wayfinder_sim.sandbox.load` and the CI
+- [ ] **SB.2 Parity** (wf-249, phase 2): `wayfinder_sim.sandbox.load` and the CI
   test that runs one scenario file through both engines (§5).
-- [ ] **SB.3 Editor and sharing** (#251, phase 4).
-- [ ] **SB.4 Lab integration** (#252, phase 5): "Open in sandbox" from the lab
+- [ ] **SB.3 Editor and sharing** (wf-251, phase 4).
+- [ ] **SB.4 Lab integration** (wf-252, phase 5): "Open in sandbox" from the lab
   scenarios that fit.
 
 ## Phase 2 — models (lane: ml-engineer)
@@ -119,10 +119,10 @@ the page ships first:
 
 ## Security (lane: security-engineer)
 
-`type::security` and bug issues in the lane come first (`rules.md`): #105,
+`type::security` and bug beans in the lane come first (`rules.md`): wf-105,
 persisting the revocation list, outranks everything below. The router's
-credential plane (`libs/wayfinder/src/auth/`) is in this lane, so #127 (the
-pairwise replay check has no reorder window) and #121 (the next-hop proof
+credential plane (`libs/wayfinder/src/auth/`) is in this lane, so wf-127 (the
+pairwise replay check has no reorder window) and wf-121 (the next-hop proof
 passes through a wormhole) are too.
 
 - [ ] **S.1 Design 27 §10 gate spike, part 1: the AEAD.**
@@ -146,20 +146,20 @@ passes through a wormhole) are too.
 
 ## Routing core (lane: routing-engineer)
 
-Routing bugs come first (`rules.md`): today that is #117 (the reported
-`best_next_hop` is not the hop frames go to) and #120 (a keyless delayed OGM
+Routing bugs come first (`rules.md`): today that is wf-117 (the reported
+`best_next_hop` is not the hop frames go to) and wf-120 (a keyless delayed OGM
 repeat makes a persistent two-node loop), both found and measured by the
 ml-engineer's sim scenarios.
 
-- [x] **R.1 Land the `handle_frame_with_metrics` split** (#25): the refactor
+- [x] **R.1 Land the `handle_frame_with_metrics` split** (wf-25): the refactor
   in ebd60ce that never got a review. Rebase it onto `main`, keep it
   behaviour-preserving, and show that with the existing tests and
   `just bench-against main` on the packet path.
 - [ ] **R.2 Router halves of accepted designs.** When another lane's design
   doc is accepted and needs router state (for example 2.1's data-plane
   signal), build the `CentralRouter` part and its accessor. Ask the owning
-  role for the rest in an issue.
-- [x] **R.3 Design doc: the routing core's footprint** (#72): where
+  role for the rest in a bean.
+- [x] **R.3 Design doc: the routing core's footprint** (wf-72): where
   `CentralRouter`'s RAM and flash go per capacity profile, measured, and
   which levers are left. A design doc, not code.
 
@@ -167,7 +167,7 @@ ml-engineer's sim scenarios.
 
 There is no hardware on the agents' box (`rules.md`), so every item here ships
 with board-free evidence (cross-compile, clippy, `stack-budget`, ELF numbers),
-and with the HIL steps Ben should run when the real proof is on a board. #106
+and with the HIL steps Ben should run when the real proof is on a board. wf-106
 (the nRF HardFault on management attach) is a HIL run, so it is Ben's, not
 this lane's work.
 
@@ -189,13 +189,13 @@ this lane's work.
   reach a board.
 - [ ] **F.3 Board halves of design 31**, one board per PR, in the doc's order
   (DK, ESP32, dongle), after F.2. Each needs Ben's HIL run before merge.
-- [ ] **F.4 The WL55 footprint** (#75, #74): the levers design 28 measured,
+- [ ] **F.4 The WL55 footprint** (wf-75, wf-74): the levers design 28 measured,
   one per PR, each quoting flash and statics before and after.
 - [x] **F.5 `stack-budget` for the ESP32**: the Xtensa half of
   `scripts/stack-budget.py`'s frame parser (root `CLAUDE.md` says why it is
   absent). Needs the esp toolchain on the box. If it is missing, write the
   design and stop.
-- [ ] **F.6 ESP32 mesh medium** (#65, #69, #70): design doc first. The board
+- [ ] **F.6 ESP32 mesh medium** (wf-65, wf-69, wf-70): design doc first. The board
   routes over nothing today.
 
 ## HIL (lane: hil-engineer)
@@ -224,7 +224,7 @@ start for what only the rack can show.
   `inventory.rs` and `Board::power_cycle()`, with §10's failing tests first.
   The rack's hubs are generic Realtek RTS5411s: whether they switch per port
   (`uhubctl` reports `ppps`) is a HIL question for Ben, asked in the PR.
-- [x] **H.5 `[[host]]`** (#260, design 43 §4.6, phase 4): parse it, attach
+- [x] **H.5 `[[host]]`** (wf-260, design 43 §4.6, phase 4): parse it, attach
   over TLS. The NanoPi is at `10.77.0.10` on the rig's DUT segment, and its
   entry waits commented out in golda's `hil.toml`.
 - [ ] **H.6 A `hil` binary** in `libs/wayfinder-hil`: `discover`, `list`,

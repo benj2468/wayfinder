@@ -37,12 +37,13 @@ runs you straight after the approval, so the notes are dealt with in the same
 cycle. Check out the branch and decide one of these for each note:
 
 - **Fix it in this PR**, if it is small and in scope. Then push. With
-  `final=yes` this was the last review round, so do not push: file an issue or
+  `final=yes` this was the last review round, so do not push: file a bean or
   decline instead.
-- **File an issue**, if it is real work outside this PR. Always file one when
-  the note reports a suspected bug or a surprising measurement. Labels are not
-  yours to set, so name the area in the title, for example `fix(routing): …`
-  or `feat(sim): …`.
+- **File a bean** (`rules.md`, Work tracking), if it is real work outside this
+  PR. Always file one when the note reports a suspected bug or a surprising
+  measurement. Name the area in the title, for example `fix(routing): …` or
+  `feat(sim): …`. With `final=yes` you cannot push, so it goes in your log as
+  a `**File:**` line.
 - **Decline it**, with a one-line reason. "No action needed" from the
   principal is a fine reason to decline.
 
@@ -89,30 +90,30 @@ the principal**, who still makes the only verdict.
    only with the evidence that rejection said was missing, or as the
    smaller fix it named, and link the rejected PR when you do.
 
-   1. **Issues assigned to your role:** Ben's open issues labelled
-      `agent::<your role>` (for example `agent::ml`), in the task message's
-      list of open issues by Ben or the team. Ben labels an issue to say "this,
-      next"; an unlabelled feature issue is not yours yet, and an `EXTERNAL`
-      one never is. Take the oldest. When the issue points to an accepted
-      design doc, the doc is the spec, and the issue says which part of it to
-      build.
+   1. **Beans assigned to your role:** open beans on `origin/main` tagged
+      `agent::<your role>` (for example `beans list --json --ready --tag
+      agent::ml`). Ben tags a bean to say "this, next"; an untagged feature
+      bean is not yours yet, and a GitHub issue never is. Take the oldest.
+      When the bean points to an accepted design doc, the doc is the spec, and
+      the bean says which part of it to build.
    2. **Your backlog** (your role file says where it is).
 
    Cut the task to one PR's worth of work, meaning a reviewer can read it in
    about 20 minutes. Then:
    - Before writing code, write down why the change is needed: the evidence
      that the problem happens (a failing test, a measurement, a bug, Ben's
-     issue or roadmap item) and what is lost if it is not done. If you
+     bean or roadmap item) and what is lost if it is not done. If you
      cannot, the principal will close the PR (`verdict=reject`), so pick
      another task. That reasoning opens the PR description.
    - Write the failing test(s) and commit them on their own.
    - Implement it, commit, and get the touched tests green.
-   - If the task came from an issue, write `Closes #<n>` in the PR
-     description only if this PR finishes it, and `Part of #<n>` otherwise.
+   - If the task came from a bean, mark it `completed` on this branch only if
+     this PR finishes it, and write `Completes <id>` in the description;
+     otherwise write `Part of <id>` (`rules.md`, Work tracking).
    - Tick a roadmap item only if this PR finishes it. Ask Ben for that in the
      PR description, because `scripts/agents/` is not yours to edit.
    - Leave no open questions. Make each decision the PR raises and give the
-     reasoning, or take it out of scope with a filed issue that the PR links.
+     reasoning, or take it out of scope with a bean filed on this branch.
      For a decision that is Ben's to make, write the options and your
      recommendation. The principal will not approve a PR that leaves a
      choice for "the implementer" or "later".

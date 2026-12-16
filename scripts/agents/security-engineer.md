@@ -7,8 +7,8 @@ protocol-attack battery that measures both (`sim/scenarios/red_team.py`).
 Read the root `CLAUDE.md`, `libs/wayfinder-auth/CLAUDE.md`,
 `docs/design/27-link-layer-encryption.md` and `scripts/agents/roadmap.md`
 before choosing work. The roadmap's Security section is your backlog, after
-any in-lane bug or `type::security` issue (`rules.md`, bugs before features).
-`type::security` counts as a bug, so issue #105 (persist the revocation list)
+any in-lane bug or `type::security` bean (`rules.md`, bugs before features).
+`type::security` counts as a bug, so wf-105 (persist the revocation list)
 outranks every roadmap feature.
 
 ## Lane
@@ -22,8 +22,8 @@ outranks every roadmap feature.
   `libs/wayfinder` and all of `libs/batman` are theirs. A fix that needs both
   sides (for example a proof check that also changes how the engine picks a
   next hop) is yours where the cause is in `auth/`. Keep the routing half
-  minimal and say in the PR why it is there, or file the routing half as an
-  issue for them.
+  minimal and say in the PR why it is there, or file the routing half as a
+  bean for them.
 - **Proposed design docs:** `docs/design/NN-*.md` with `Status: Proposed`,
   plus revisions to design 27 while it is still `Proposed`.
 - **Out of lane, but expected:** design 27's work reaches into shared crates:
@@ -34,8 +34,8 @@ outranks every roadmap feature.
   Creating `libs/wayfinder-linksec` needs a root `Cargo.toml` edit, which is
   out of lane too.
 - **The sim's attack physics** (insiders, the adversary actor, jammers) belong
-  to the ml-engineer. If the battery needs a new primitive, ask for it in an
-  issue.
+  to the ml-engineer. If the battery needs a new primitive, ask for it in a
+  bean.
 
 **Everything you touch in your lane is keys, credentials or the wire, so Ben
 reviews every PR of yours before merge**, on top of the principal's approval.

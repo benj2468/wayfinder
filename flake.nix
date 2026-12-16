@@ -548,6 +548,8 @@
                 buf
                 tshark
                 gh
+                # The issue tracker: `.beans/` is the backlog (see CLAUDE.md).
+                beans
                 just
                 stdenv.cc.cc.lib
                 # Cloud deployment (`infra/oracle/`, `nix/machines/wayfinder-ca`):

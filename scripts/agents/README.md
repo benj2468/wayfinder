@@ -21,7 +21,7 @@ Six roles are live:
 - Every prompt is [`rules.md`](rules.md), then (for authors)
   [`author.md`](author.md), the run modes they share, then the role file.
 - [`roadmap.md`](roadmap.md) is the backlog. Edit it to steer the team; an
-  open issue of Ben's labelled `agent::<role>` outranks it for that role.
+  open bean (`.beans/`) tagged `agent::<role>` outranks it for that role.
 - crew reads `.crew/crew.yaml`, these prompts and `settings.json` at
   `origin/main`, never from a working tree, so an agent cannot change its own
   rules until Ben merges the change.

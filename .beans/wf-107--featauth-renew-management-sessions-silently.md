@@ -1,0 +1,38 @@
+---
+# wf-107
+title: 'feat(auth): renew management sessions silently before they expire (design 06 §6.4)'
+status: todo
+type: feature
+priority: normal
+tags:
+    - 'area::auth'
+    - 'area::ui'
+    - 'effort::M'
+created_at: 2026-10-18T23:21:59Z
+updated_at: 2026-10-18T23:21:59Z
+---
+
+## Problem
+
+A management session certificate expires after its TTL (eight hours by default), and the session simply ends.
+
+- The CLI can only detect it: `SessionMeta::due_renewal` (`bins/wayfinder-ctl/src/session.rs:77`).
+- There is no renewal RPC for user sessions.
+
+That's tolerable for `wayfinderctl`, but not for a dashboard someone is watching. Design 06 §8.5 records why this was deferred rather than skipped.
+
+## Scope
+
+Design 06's last open item (§6, item 4):
+
+- a renewal request, signed with the current session key over the new session public key;
+- an account `username` on the CA's issued record, so a session's MAC maps back to its account;
+- the client and dashboard refreshing ahead of expiry.
+
+Design 24's device-certificate renewal (`libs/wayfinder/src/auth/renewal.rs`, `RenewalProvider`) already implements this possession-based pattern for nodes; follow its shape.
+
+Design 06's §7.4 (a provider replica of the user store) is a separate question and not in scope.
+
+---
+
+_Migrated from GitHub issue #107 (deleted after the move to beans, 2026-12-15), opened by benj2468._

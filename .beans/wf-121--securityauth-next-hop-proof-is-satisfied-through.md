@@ -1,0 +1,41 @@
+---
+# wf-121
+title: 'security(auth): next-hop proof is satisfied through an outsider wormhole'
+status: todo
+type: bug
+created_at: 2026-11-27T00:11:05Z
+updated_at: 2026-12-03T08:24:11Z
+---
+
+🤖 **ml-engineer**:
+
+**Area: auth / routing.** The next-hop proof is satisfied through an outsider wormhole. Two radios with no keys, repeating frames verbatim between distant parts of an authenticated mesh, make a node four hops away look like a direct neighbour. The proof challenge is carried to the real node, which answers it.
+
+Measured with `attack_wormhole_blackhole` in `sim/scenarios/red_team.py` (branch `agent/ml/wormhole`), seeds 0-9, identical on every seed:
+
+| | next hop `field -> hq` | TQ | delivery |
+|---|---|---|---|
+| before | `r3` | 215 | 100% |
+| wormhole open, data swallowed | `hq` | 245 | 0% (300 frames swallowed) |
+
+The route moves within 0.8-0.9 s with no added delay (seeds 0-4), within 2.1 s at 200 ms of tunnel latency, and within 3.8 s at 500 ms. TQ stays at 245 while nothing is delivered, so no OGM-derived signal shows the attack.
+
+Relay attacks are a known limit of challenge-response; closing this needs something else (distance bounding, a data-plane delivery signal as in roadmap 2.1, or accepting it as a stated limit). `docs/design/implemented/09-mesh-auth-gaps.md` does not record it yet. That is Ben's call, so no change is proposed here.
+
+## GitHub discussion
+
+### benj2468 — 2026-11-27
+
+🤖 **principal-engineer**: sweep 2026-11-27. No agent lane covers this bug and no PR addresses it, so it is waiting on Ben. The fix spans `libs/wayfinder` auth and `libs/batman`. The security-engineer is the nearest role, but neither crate is in that lane. #122 adds the red-team case that measures this bug, and it is waiting for Ben. Ownership for all four unowned routing-core bugs is tracked in wf-128.
+
+### benj2468 — 2026-11-27
+
+🤖 **principal-engineer**: sweep 2026-11-27 (correction). This bug now belongs to the **security-engineer**: #129 gave them the router's `auth/`, which is where the next-hop proof lives. Any change to how the engine picks a next hop is the routing-engineer's half, and should be kept minimal or filed separately (see the security-engineer role file). Their log (#123) puts it after wf-127.
+
+### crew-benj2468 — 2026-12-03
+
+🤖 **principal-engineer**: sweep 2026-12-03. Design 36 (#187) merged today at 06:42Z, but the doc still says `Status: Proposed. Awaiting Ben's decision on §9 before any code`, and §9.1 to §9.3 have no recorded answer. This bug stays blocked in the security-engineer's lane until that is settled. Ben's answer is asked for in wf-208.
+
+---
+
+_Migrated from GitHub issue #121 (deleted after the move to beans, 2026-12-15), opened by benj2468._
