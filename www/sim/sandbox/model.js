@@ -118,6 +118,35 @@ export function createHistory(
   };
 }
 
+/**
+ * Which nodes a jammer is costing receptions, judged over virtual time.
+ *
+ * A node is flagged while its cumulative `jammed` counter rose within the
+ * trailing `windowMs` (the charts' 2 s window by default). A rise is dated
+ * at the snapshot that first shows it, so a node clears one window after the
+ * last rise the page saw. Comparing only consecutive snapshots instead would
+ * make the footprint a property of the frame rate: at 1x a frame is 16 ms of
+ * virtual time, too short to hold a reception most of the time, and the
+ * flag strobes; at 100x every frame holds one.
+ */
+export function createJamWatch({ windowMs = 2000 } = {}) {
+  const last = new Map(); // name -> { jammed, roseAt }
+  return {
+    /** Fold in a snapshot; returns the names of the nodes flagged jammed. */
+    update(snapshot) {
+      const out = new Set();
+      for (const n of snapshot.nodes) {
+        const seen = last.get(n.name);
+        let roseAt = seen?.roseAt ?? -Infinity;
+        if (seen && n.jammed > seen.jammed) roseAt = snapshot.t_ms;
+        last.set(n.name, { jammed: n.jammed, roseAt });
+        if (n.up && snapshot.t_ms - roseAt < windowMs) out.add(n.name);
+      }
+      return out;
+    },
+  };
+}
+
 /** Each pair of neighbours once, at the better of the two routers' link
  * quality estimates scaled to 0..1 (`null` if neither has measured it). The
  * better one, because a link either side still rates is one the mesh can

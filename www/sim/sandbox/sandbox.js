@@ -13,6 +13,7 @@ import {
   PRESETS,
   SPEEDS,
   createHistory,
+  createJamWatch,
   linkView,
   nextTarget,
   pathEdges,
@@ -62,7 +63,7 @@ const state = {
   lastWall: null,
   history: null,
   view: null, // the static parts of the live view, built once per load
-  prevSnap: null,
+  jam: null, // which nodes a jammer is costing receptions (model.js)
   reload: false, // a load asked for while the worker was busy
   playAfterLoad: false, // Replay: start as soon as the reload answers
 };
@@ -102,6 +103,8 @@ function load() {
     seed !== null &&
     !(Number.isInteger(seed) && seed >= 0 && seed <= 0xffffffff)
   ) {
+    // Refused: a Replay that asked for this load must not start the next one.
+    state.playAfterLoad = false;
     setStatus("The seed must be a whole number from 0 to 4294967295.", true);
     return;
   }
@@ -136,6 +139,7 @@ worker.onmessage = ({ data }) => {
     return;
   }
   if (data.type === "error") {
+    state.playAfterLoad = false;
     setPlaying(false);
     setStatus(data.reason, true);
     return;
@@ -144,7 +148,10 @@ worker.onmessage = ({ data }) => {
     state.endMs = data.endMs;
     state.history = createHistory(state.scenario);
     state.view = buildView(state.scenario);
-    state.prevSnap = null;
+    state.jam = createJamWatch();
+    // The clock is back at zero: relabel, or a finished run's "Replay" stays.
+    state.nowMs = data.snapshot.t_ms;
+    setPlaying(false);
     setStatus("Ready. Press Run.");
     if (state.playAfterLoad) {
       state.playAfterLoad = false;
@@ -280,24 +287,20 @@ function drawView(snap) {
       .filter(Boolean),
   );
 
-  // A node is "jammed" while its jammed-reception counter is rising: the
-  // footprint is where the jammer is actually costing receptions, not a
-  // circle the radio model does not have.
-  const prev = new Map((state.prevSnap?.nodes ?? []).map((n) => [n.name, n]));
+  // A node is "jammed" while its jammed-reception counter has risen within
+  // the charts' 2 s window: the footprint is where the jammer is actually
+  // costing receptions, not a circle the radio model does not have.
+  const jammed = state.jam.update(snap);
   for (const n of snap.nodes) {
     const g = v.nodes.get(n.name);
     g.classList.toggle("sb-node--dead", !n.up);
-    g.classList.toggle(
-      "sb-node--jammed",
-      n.up && n.jammed > (prev.get(n.name)?.jammed ?? n.jammed),
-    );
+    g.classList.toggle("sb-node--jammed", jammed.has(n.name));
   }
   for (const j of v.jammers)
     j.g.classList.toggle(
       "sb-jammer--on",
       snap.t_ms >= j.on && snap.t_ms < j.off,
     );
-  state.prevSnap = snap;
 }
 
 /* ------------------------------------------------------------ charts -- */
