@@ -1,0 +1,84 @@
+//! The page's handle on the engine (design 42 §3.4): [`Sandbox`] is the one
+//! type `wasm-bindgen` exports to the browser.
+//!
+//! Everything crosses the JS boundary as a string or a JS number (`f64`), so
+//! the page needs no generated TypeScript types and no serde bridge: a
+//! scenario goes in as the same JSON file `sandbox-trace` reads, and a
+//! snapshot comes out as the same JSON it prints. A `u64` would arrive in JS
+//! as a `BigInt`, which the page's arithmetic cannot mix with its numbers,
+//! hence the `f64` clock; every time it carries is at most 600 000 ms, far
+//! inside an `f64`'s exact integers.
+//!
+//! The binding attributes apply only on `wasm32`, so on the host this is a
+//! plain Rust type the tests drive directly, and the host build carries no
+//! `wasm-bindgen`.
+
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::prelude::wasm_bindgen;
+
+use crate::Engine;
+use crate::Scenario;
+use crate::ScenarioError;
+
+/// A running sandbox, as the page's worker holds it.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub struct Sandbox {
+    engine: Engine,
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+impl Sandbox {
+    /// Build a sandbox from a scenario document (schema 1). `seed`, if given,
+    /// replaces the file's, exactly as editing the file would: the page's seed
+    /// box reruns one preset without rewriting it. A `u32` because a JS number
+    /// holds one exactly, where a `u64` seed would not.
+    ///
+    /// Fails with the engine's reason (which names the offending field),
+    /// thrown in JS as a string the page shows as-is.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
+    pub fn new(json: &str, seed: Option<u32>) -> Result<Sandbox, String> {
+        let mut scenario: Scenario = serde_json::from_str(json)
+            .map_err(|e| ScenarioError(format!("not a valid scenario: {e}")).0)?;
+        if let Some(seed) = seed {
+            scenario.seed = u64::from(seed);
+        }
+        let engine = Engine::new(&scenario).map_err(|e| e.0)?;
+        Ok(Self { engine })
+    }
+
+    /// Advance the virtual clock to `t_ms`, truncated to a whole millisecond
+    /// and capped at the run's end. Any JS number is safe: `NaN`, a negative
+    /// or `-Infinity` is a target in the past and does nothing, and
+    /// `Infinity` runs to the end. (Rust's float-to-int cast saturates, so
+    /// none of them can wrap.)
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = runUntil))]
+    pub fn run_until(&mut self, t_ms: f64) {
+        self.engine.run_until(t_ms as u64);
+    }
+
+    /// The virtual clock, in milliseconds.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = nowMs))]
+    pub fn now_ms(&self) -> f64 {
+        self.engine.now_ms() as f64
+    }
+
+    /// When the run ends (the scenario's `duration_s`), in milliseconds.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = endMs))]
+    pub fn end_ms(&self) -> f64 {
+        self.engine.end_ms() as f64
+    }
+
+    /// Whether the clock has reached the end, so the page stops its loop.
+    pub fn finished(&self) -> bool {
+        self.engine.now_ms() >= self.engine.end_ms()
+    }
+
+    /// The engine's [`Snapshot`](crate::Snapshot) now, as JSON: the same
+    /// object `sandbox-trace` prints one of per line.
+    pub fn snapshot(&self) -> String {
+        // A `Snapshot` is strings, integers, options and vectors, with no
+        // map keys and no floats, so serialising it cannot fail; "null"
+        // would be a page that draws nothing rather than a trapped worker.
+        serde_json::to_string(&self.engine.snapshot()).unwrap_or_else(|_| "null".into())
+    }
+}

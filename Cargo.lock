@@ -5624,6 +5624,7 @@ dependencies = [
  "libm",
  "serde",
  "serde_json",
+ "wasm-bindgen",
  "wayfinder",
  "wayfinder-tick-driver",
 ]

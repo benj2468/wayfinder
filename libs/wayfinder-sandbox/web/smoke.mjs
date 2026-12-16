@@ -1,0 +1,54 @@
+// Load the built sandbox module the way the page will and run one scenario
+// through it (design 42 §3.6). The host tests drive `web::Sandbox` as Rust;
+// only this proves the wasm-bindgen glue, wasm-opt's output and the exported
+// names the page calls actually work together.
+//
+// Usage: node smoke.mjs <dir holding wayfinder_sandbox.js and _bg.wasm>
+
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const dir = resolve(process.argv[2] ?? "dist/sandbox");
+const glue = await import(pathToFileURL(join(dir, "wayfinder_sandbox.js")).href);
+glue.initSync({ module: readFileSync(join(dir, "wayfinder_sandbox_bg.wasm")) });
+
+const fail = (why) => {
+  console.error(`sandbox smoke: ${why}`);
+  process.exit(1);
+};
+
+// Three nodes on a line, a stream end to end, the middle one killed at 6 s.
+const scenario = JSON.stringify({
+  schema: 1, seed: 1, duration_s: 10,
+  radio: { tx_power_dbm: 20, max_range_m: 300, freq_hz: 2.4e9, bitrate_bps: 250000, capture_db: 6 },
+  router: { trickle_ms: [200, 2000], keepalive_ms: null },
+  nodes: [{ name: "a", x: 0, y: 0 }, { name: "b", x: 200, y: 0 }, { name: "c", x: 400, y: 0 }],
+  streams: [{ src: "a", dst: "c", rate_hz: 10, start_s: 2 }],
+  events: [{ at_s: 6, kill: "b" }],
+});
+
+const sandbox = new glue.Sandbox(scenario, 3);
+if (sandbox.endMs() !== 10000) fail(`endMs() is ${sandbox.endMs()}, not 10000`);
+sandbox.runUntil(5000);
+const before = JSON.parse(sandbox.snapshot());
+if (before.t_ms !== 5000) fail(`snapshot at 5 s says t_ms ${before.t_ms}`);
+if (before.streams[0].delivered === 0) fail("nothing delivered over a live relay");
+sandbox.runUntil(Infinity);
+const after = JSON.parse(sandbox.snapshot());
+if (!sandbox.finished()) fail("runUntil(Infinity) did not finish the run");
+if (after.nodes[1].up) fail("the relay is still up after its kill");
+sandbox.free();
+
+let refused = null;
+try {
+  new glue.Sandbox("{ not json", undefined);
+} catch (e) {
+  refused = e;
+}
+if (typeof refused !== "string" || !refused.startsWith("not a valid scenario")) {
+  fail(`a bad scenario threw ${JSON.stringify(refused)}, not the engine's reason`);
+}
+
+const s = before.streams[0];
+console.log(`sandbox smoke: ok (${s.delivered}/${s.sent} delivered by 5 s)`);
