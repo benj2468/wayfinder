@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "seed": 1,
+  "duration_s": 90.0,
+  "radio": {
+    "tx_power_dbm": 24.0,
+    "max_range_m": 700.0,
+    "freq_hz": 2400000000.0,
+    "bitrate_bps": 10000000.0,
+    "capture_db": 6.0,
+    "noise_sigma_db": 1.5,
+    "delivery_steepness": 1.0
+  },
+  "router": {
+    "trickle_ms": [
+      200,
+      2000
+    ],
+    "keepalive_ms": null
+  },
+  "nodes": [
+    {
+      "name": "base",
+      "x": 0.0,
+      "y": 0.0
+    },
+    {
+      "name": "r1",
+      "x": 450.0,
+      "y": 0.0
+    },
+    {
+      "name": "r2",
+      "x": 900.0,
+      "y": 0.0
+    },
+    {
+      "name": "r3",
+      "x": 1350.0,
+      "y": 0.0
+    },
+    {
+      "name": "r4",
+      "x": 1800.0,
+      "y": 0.0
+    },
+    {
+      "name": "far",
+      "x": 2250.0,
+      "y": 0.0
+    }
+  ],
+  "jammers": [],
+  "streams": [
+    {
+      "src": "far",
+      "dst": "base",
+      "rate_hz": 10.0,
+      "start_s": 5.0
+    }
+  ],
+  "events": [
+    {
+      "at_s": 30.0,
+      "kill": "r2"
+    },
+    {
+      "at_s": 60.0,
+      "revive": "r2"
+    }
+  ]
+}
