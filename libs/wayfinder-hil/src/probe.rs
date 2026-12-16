@@ -194,6 +194,39 @@ The following debug probes were found:
         assert_eq!(probes[0].serial(), "ABCD1234");
     }
 
+    /// An ESP32-S3's built-in USB-JTAG serials itself with its MAC, colons and
+    /// all, so the serial is everything after `VID:PID`, not the last
+    /// colon-separated field. Verbatim from the rig's `probe-rs list` (wf-360).
+    #[test]
+    fn an_esp_jtag_serial_keeps_its_colons() {
+        for line in [
+            "[0]: ESP JTAG -- 303a:1001:C4:9E:7E:12:B8:08\n",
+            "[0]: ESP JTAG -- 303a:1001:C4:9E:7E:12:B8:08 (EspJtag)\n",
+            "[0]: ESP JTAG -- 303a:1001-0:C4:9E:7E:12:B8:08 (EspJtag)\n",
+        ] {
+            let probes = parse_list(line);
+            assert_eq!(probes.len(), 1, "{line}: {probes:?}");
+            assert_eq!(probes[0].serial(), "C4:9E:7E:12:B8:08", "{line}");
+            assert_eq!(probes[0].identifier(), "ESP JTAG", "{line}");
+            assert_eq!(
+                resolve(&probes, "C4:9E:7E:12:B8:08").unwrap(),
+                probes[0].selector(),
+                "{line}"
+            );
+        }
+    }
+
+    /// A MAC's last octet is not the serial: an inventory naming only `08`
+    /// must not resolve to the S3's probe.
+    #[test]
+    fn a_tail_of_a_colon_serial_does_not_match() {
+        let probes = parse_list("[0]: ESP JTAG -- 303a:1001:C4:9E:7E:12:B8:08\n");
+        assert!(matches!(
+            resolve(&probes, "08"),
+            Err(ProbeError::NotFound { .. })
+        ));
+    }
+
     /// A selector with no serial at all is skipped rather than admitted with an
     /// empty one, which would match an inventory entry that forgot a serial.
     #[test]

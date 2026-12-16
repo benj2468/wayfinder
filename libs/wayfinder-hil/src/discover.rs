@@ -702,6 +702,63 @@ mod tests {
         assert!(inventory.hosts().is_empty());
     }
 
+    /// An ESP32-S3 on its native USB port (`303a:1001`) is one device carrying
+    /// the JTAG probe and the management port under one serial, its MAC, and
+    /// is drafted as a probed board (wf-360). It is not silently passed over.
+    #[test]
+    fn an_esp32s3_on_its_native_usb_is_drafted_as_a_probed_board() {
+        let usb = [dev(
+            "1-1.3.2",
+            "303a",
+            "1001",
+            "C4:9E:7E:12:B8:08",
+            Some("ttyACM3"),
+        )];
+        let out = run(&usb, &[], "");
+        assert_eq!(
+            entries(&out, false),
+            vec![pairs(&[
+                ("table", "board"),
+                ("role", "esp32s3"),
+                ("kind", "esp32s3"),
+                ("probe", "C4:9E:7E:12:B8:08"),
+                ("usb", "C4:9E:7E:12:B8:08"),
+            ])],
+            "{out}"
+        );
+        assert!(!out.contains("Nothing recognised"), "{out}");
+        let inventory = Inventory::parse(&out, Path::new("draft.toml"))
+            .unwrap_or_else(|e| panic!("{e}\n{out}"));
+        assert_eq!(
+            inventory.board("esp32s3").unwrap().kind,
+            crate::BoardKind::Esp32s3
+        );
+    }
+
+    /// A known S3 keeps its role, matched by serial.
+    #[test]
+    fn a_known_esp32s3_keeps_its_role() {
+        let usb = [dev(
+            "1-1.3.2",
+            "303a",
+            "1001",
+            "C4:9E:7E:12:B8:08",
+            Some("ttyACM3"),
+        )];
+        let out = run(
+            &usb,
+            &[],
+            r#"
+[[board]]
+role  = "s3"
+kind  = "esp32s3"
+probe = "C4:9E:7E:12:B8:08"
+usb   = "C4:9E:7E:12:B8:08"
+"#,
+        );
+        assert_eq!(roles(&out), ["s3"], "{out}");
+    }
+
     /// The harness rejects an inventory that names a role twice.
     #[test]
     fn two_new_dongles_get_distinct_roles() {

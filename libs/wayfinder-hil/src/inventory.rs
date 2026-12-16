@@ -1223,13 +1223,57 @@ usb   = "003900314142500E20353451"
         assert_eq!(board.kind.chip(), "STM32WL55JCIx");
     }
 
+    /// The ESP32-S3 is a probed board: its on-die USB-Serial-JTAG is both the
+    /// probe `probe-rs` drives and the management port, one USB device under
+    /// one serial (its MAC), as the WL55's STLINK is (wf-360).
+    #[test]
+    fn an_esp32s3_resolves_with_its_chip() {
+        let inv = parse(
+            r#"
+[[board]]
+role  = "esp32s3"
+kind  = "esp32s3"
+probe = "C4:9E:7E:12:B8:08"
+usb   = "C4:9E:7E:12:B8:08"
+"#,
+        )
+        .unwrap();
+
+        let board = inv.board("esp32s3").unwrap();
+        assert_eq!(board.kind, BoardKind::Esp32s3);
+        assert_eq!(board.kind.name(), "esp32s3");
+        assert!(board.kind.has_probe());
+        assert_eq!(board.kind.chip(), "esp32s3");
+        assert_eq!(board.kind.boot_remap_register(), None);
+    }
+
+    /// An ESP32-S3 entry is a probed one, so it must name its probe.
+    #[test]
+    fn an_esp32s3_without_a_probe_is_refused() {
+        let err = parse(
+            r#"
+[[board]]
+role = "esp32s3"
+kind = "esp32s3"
+usb  = "C4:9E:7E:12:B8:08"
+"#,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, InventoryError::ProbeRequired { .. }),
+            "{err:?}"
+        );
+    }
+
     /// The WL55 relay links no management port (design 25 §9, #75), so the
-    /// harness must not try to attach one; every nRF kind serves it.
+    /// harness must not try to attach one; every nRF kind serves it, and so
+    /// does the ESP32-S3, over its USB-Serial-JTAG.
     #[test]
     fn only_the_wl55_relay_has_no_management_port() {
         assert!(BoardKind::Nrf52840Dk.has_management_port());
         assert!(BoardKind::Nrf52840Dongle.has_management_port());
         assert!(!BoardKind::Stm32wl55Nucleo.has_management_port());
+        assert!(BoardKind::Esp32s3.has_management_port());
     }
 
     /// **This board's probe and management port are the same USB device**, so
@@ -1540,6 +1584,7 @@ usb  = "CD1F4A0099EE"
             BoardKind::Nrf52840Dk => 0,
             BoardKind::Nrf52840Dongle => 1,
             BoardKind::Stm32wl55Nucleo => 2,
+            BoardKind::Esp32s3 => 3,
         };
         let mut seen = [false; BoardKind::ALL.len()];
         for kind in BoardKind::ALL {

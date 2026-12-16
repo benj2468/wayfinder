@@ -497,6 +497,10 @@ mod tests {
             include_str!("../../../bins/wayfinder-nrf52840-dongle/Cargo.toml"),
         ),
         (
+            "bins/wayfinder-esp32s3",
+            include_str!("../../../bins/wayfinder-esp32s3/Cargo.toml"),
+        ),
+        (
             "bins/wayfinder-wl55jc",
             include_str!("../../../bins/wayfinder-wl55jc/Cargo.toml"),
         ),
@@ -526,6 +530,13 @@ kind  = "stm32wl55-nucleo"
 probe = "S3"
 usb   = "S3"
 "#;
+    const ESP32S3: &str = r#"
+[[board]]
+role  = "esp32s3"
+kind  = "esp32s3"
+probe = "C4:9E:7E:12:B8:08"
+usb   = "C4:9E:7E:12:B8:08"
+"#;
 
     fn inventory(text: &str) -> Inventory {
         Inventory::parse(text, Path::new("hil.toml")).unwrap()
@@ -546,11 +557,7 @@ usb   = "S3"
     /// Every image every kind needs, with its record.
     fn full_dir() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        for kind in [
-            BoardKind::Nrf52840Dk,
-            BoardKind::Nrf52840Dongle,
-            BoardKind::Stm32wl55Nucleo,
-        ] {
+        for kind in BoardKind::ALL {
             for image in node_images(kind) {
                 put(dir.path(), image, true);
             }
@@ -596,12 +603,15 @@ usb   = "S3"
                 binary: "wayfinder-wl55jc",
             }]
         );
+        assert_eq!(
+            node_images(BoardKind::Esp32s3),
+            [NodeImage {
+                crate_dir: "bins/wayfinder-esp32s3",
+                binary: "wayfinder-esp32s3",
+            }]
+        );
 
-        for kind in [
-            BoardKind::Nrf52840Dk,
-            BoardKind::Nrf52840Dongle,
-            BoardKind::Stm32wl55Nucleo,
-        ] {
+        for kind in BoardKind::ALL {
             for image in node_images(kind) {
                 let manifest = BOARD_MANIFESTS
                     .iter()
@@ -695,6 +705,39 @@ usb   = "S3"
         assert!(reason.contains("#309"), "{reason}");
     }
 
+    /// The ESP32-S3 has a probe, but no write path the rig has shown keeps
+    /// its `partitions.csv` (and the identity partition it names), so it is
+    /// skipped with a reason naming wf-360, even when its image is there. It
+    /// is never written with `probe-rs download`'s default layout instead.
+    #[test]
+    fn an_esp32s3_is_skipped_until_the_rig_has_a_write_path_for_it() {
+        let dir = full_dir();
+        let steps = plan(&inventory(ESP32S3), Some(dir.path().as_os_str())).unwrap();
+        let [
+            Step::Skip {
+                role,
+                kind: BoardKind::Esp32s3,
+                reason,
+            },
+        ] = steps.as_slice()
+        else {
+            panic!("{steps:?}");
+        };
+        assert_eq!(role, "esp32s3");
+        assert!(reason.contains("partitions.csv"), "{reason}");
+        assert!(reason.contains("wf-360"), "{reason}");
+    }
+
+    /// Exactly the kinds `plan` would write are the ones it can write: the DK
+    /// and the WL55 today.
+    #[test]
+    fn only_the_dk_and_the_wl55_have_a_write_path() {
+        for kind in BoardKind::ALL {
+            let writable = matches!(kind, BoardKind::Nrf52840Dk | BoardKind::Stm32wl55Nucleo);
+            assert_eq!(unwritable(kind).is_none(), writable, "{kind:?}");
+        }
+    }
+
     /// A board the rig can flash, with no image for it, fails the plan with
     /// the path it looked for. Skipping would leave the board on stale
     /// firmware, and building is what the directory exists to prevent.
@@ -786,6 +829,7 @@ usb   = "S3"
             }
         }
         assert!(!err.contains("nrf52840-dongle"), "{err}");
+        assert!(!err.contains("esp32s3"), "{err}");
     }
 
     /// The check refuses an unset or empty directory as `plan` does.
@@ -952,6 +996,10 @@ usb   = "S3"
         assert_eq!(
             boot_evidence(BoardKind::Stm32wl55Nucleo),
             BootEvidence::ProbeOnly
+        );
+        assert_eq!(
+            boot_evidence(BoardKind::Esp32s3),
+            BootEvidence::ManagementPort
         );
 
         assert!(
