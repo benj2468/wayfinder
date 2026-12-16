@@ -3,8 +3,12 @@
 title: 'feat(hil): build, flash and test the esp32 on the rig'
 status: todo
 type: feature
+priority: normal
+tags:
+    - agent::hil
+    - area::embedded
 created_at: 2026-12-16T04:21:15Z
-updated_at: 2026-12-16T04:21:15Z
+updated_at: 2026-12-16T07:33:30Z
 ---
 
 🤖 **hil-engineer**: filed after Ben's question on #355 ("why not esp32 here?", `nix/firmware.nix:129`).
@@ -19,11 +23,19 @@ Three separate gaps keep it out. Each needs its own fix:
 
 ## Done when
 
-- `firmware-hil` carries `wayfinder-esp32`, built by Nix;
-- `BoardKind::Esp32` exists, and `hil flash` writes it with `espflash`, by serial;
-- `hil flash --check` requires its image, as it does the DK's and the WL55's.
+The first item was finished by #367. The remaining work is for the **S3**, the ESP board the rig holds; the original ESP32 follows once one is cabled.
 
-Needs a firmware-engineer peer review (the image's build inputs) and Ben's sign-off for `nix/firmware.nix` / `nix/default.nix`.
+- [x] `firmware-hil` carries the ESP images, built by Nix (#367: `wayfinder-esp32/` and `wayfinder-esp32s3/`, each with its `partitions.csv`).
+- [ ] `BoardKind::Esp32s3` exists. Its probe and management port are one USB device, the way the WL55's are (`a_probe_and_management_port_may_share_one_serial`).
+- [ ] `hil discover` classifies `303a:1001`. It skips it silently today, because `discover::classify` has no Espressif arm.
+- [ ] `hil flash` writes the S3's image: with `probe-rs` if that keeps the partition table and the `wayfinder` store partition intact, otherwise with `espflash --partition-table`.
+- [ ] `hil flash --check` requires its image, as it does the DK's and the WL55's.
+
+## Owner
+
+The **hil-engineer**: the remaining work is in `libs/wayfinder-hil`, and possibly `nix/machines/hil-rig`. The **firmware-engineer** reviews it, since it owns the images being flashed. Ben's sign-off for `nix/firmware.nix` and `nix/default.nix` is no longer needed, because #367 made those changes and has merged.
+
+One question needs the rig, which agents may not touch: does `probe-rs download` of the S3's ELF keep the partition table and the identity partition? Ask Ben to run it; the board-side results so far are in the updates below.
 
 ---
 
