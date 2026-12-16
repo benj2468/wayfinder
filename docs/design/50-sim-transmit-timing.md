@@ -1,7 +1,7 @@
 # 50 — When a simulated node puts a frame on the air
 
 **Status:** Proposed. A change to the timing model of both simulation engines.
-No code until Ben accepts it. §9 has three decisions for him.
+No code until Ben accepts it. §9 has four decisions for him.
 
 **Scope:**
 - `sim/src/wayfinder_sim/scenario.py` (`_tick_proc`, the reception path) and
@@ -124,36 +124,93 @@ A tick with nothing due is a no-op in the router, so the extra ticks cost one
 
 ### 3.2 A transmit delay per radio
 
-A frame the router stages waits `U(0, tx_delay_max)` before it joins the
-radio's queue, drawn per frame from the engine's delivery stream. Then the
-existing medium takes over (one frame at a time, bounded queue, collisions
-with capture, half-duplex). This is the one MAC parameter the sim models:
+**Where it sits: at the head of the radio's queue.** A frame the router stages
+joins the radio's queue at once, in the order the router staged it. When the
+frame reaches the head of the queue (at once if the radio was idle, otherwise
+when the frame ahead of it finishes), the radio waits `U(0, tx_delay_max)`,
+drawn per transmission from the engine's delivery stream, and then sends it.
+The radio counts as busy while it waits, so nothing overtakes the frame. This
+is where both cited mechanisms sit on real hardware: `advDelay` is drawn per
+advertising event and a CSMA backoff per attempt, both at the head of the
+queue, and no radio here reorders its own queue. Two frames a node stages in
+one tick (an OGM forward and a data forward) therefore leave in the order the
+router staged them, as on a board. After the delay the existing medium takes
+over unchanged (one frame at a time, bounded queue, collisions with capture,
+half-duplex).
 
-| Radio | `tx_delay_max` | Source |
-|---|---|---|
-| LoRa via RYLR998 (`libs/rylr998`) | 0 | `AT+SEND` transmits at once; the module exposes no listen-before-talk |
-| LoRa via raw SX126x (`libs/lora-link`, WL55) | 0 | Our driver does no channel-activity detection before a send |
-| BLE advertising (`libs/blue`) | 10 ms | Bluetooth Core spec: `advDelay`, a pseudo-random 0–10 ms added to every advertising event |
-| 2.4 GHz scenarios with no named radio (the field grid, the presets) | 10 ms | Taken as BLE-like until a scenario names its radio (§9, decision 2) |
+This is the one MAC parameter the sim models. The table says, per radio in
+the repo, what the driver does between "staged" and "on the air", and what
+the sim takes from it:
 
-Schema: the scenario file's `radio` object gains `tx_delay_ms` (number,
-`0..=100`). It is optional, and a file that omits it gets 0, which keeps
-schema 1 valid. The presets set it explicitly. Python's `Medium` gains the
-same field, `tx_delay_s`, and links with no `Medium` (no contention modelled)
-apply it too, since it changes when a forward leaves even where nothing can
-collide.
+| Radio | What the driver does | `tx_delay_max` | Status |
+|---|---|---|---|
+| LoRa via RYLR998 (`libs/rylr998`) | `AT+SEND` transmits at once; the module exposes no listen-before-talk | 0 | Modelled |
+| LoRa via raw SX126x (`libs/lora-link`, WL55) | Sends at once; our driver does no channel-activity detection | 0 | Modelled |
+| BLE advertising (`libs/blue`) | Each fragment goes out on 4 advertising events at a 20 ms interval (`nrf_link.rs:51,57`, `std_link.rs:110`); every event carries the spec's `advDelay`, a pseudo-random 0–10 ms | 10 ms | **Not a model of `libs/blue`.** Only `advDelay` is taken. The repeats, the 20 ms interval and BLE's bitrate and fragment count are not modelled, and no scenario runs at them. 10 ms is a de-synchronising value borrowed from `advDelay` |
+| 802.15.4, nRF52840 radio (`libs/nrf-ieee802154`) | One clear-channel assessment, `Cca::CarrierSense`; the frame is abandoned if the channel is busy (`lib.rs:270`, `:462-476`) | — | Not modelled. No scenario names this radio |
+| 802.15.4, AT86RF233 (`libs/at86rf233`) | Sends at once, no CSMA-CA (`lib.rs:15`) | 0 if a scenario names it | Not modelled. No scenario names this radio |
+| Anything else: a scenario that names no radio (the field grid, the presets, any hand-written file) | — | 10 ms | The default (§9, decision 2) |
+
+**One default, in both engines.** A link or scenario that does not set the
+delay gets 10 ms. 10 ms is chosen because it is the default that does not
+collapse a mesh (§3.3: 0 gives 0.00 delivery on every seed of the preset), so
+a hand-written file cannot fall into the collapse by omission. A scenario that
+models LoRa sets 0 explicitly and says so in its docstring.
+
+- **Sandbox:** the scenario file's `radio` object gains `tx_delay_ms`
+  (number, `0..=100`), optional, default 10. Schema 1 stays valid; a schema-1
+  file that omits it changes timing, which is the point of the doc. The
+  presets set it explicitly.
+- **Python:** the delay is a property of the `Link`, not of the `Medium`:
+  `Link.tx_delay_s`, default `0.010`. Putting it on the link is what answers
+  the no-`Medium` case: a link with `medium=None` has no queue and no
+  airtime, but a forward still leaves `U(0, tx_delay_s)` after the router
+  staged it, since that changes forward order even where nothing can collide.
+  On such a link frames still leave in staging order (each waits for the one
+  before it, as if a zero-airtime queue held them). `sandbox.py` maps
+  `radio.tx_delay_ms` onto the one link it builds.
+
+**An attacker's delay is the attacker's, not the radio's.** `advDelay` binds
+a stock controller, not someone who wants to win a race. An attacker that
+sends with no delay while honest relays wait up to 10 ms gets its copy out
+first every time, and forward order decides results (§1, §7). So the radio's
+`tx_delay_max` never applies to an adversary's transmissions:
+
+- `Adversary` transmissions (`inject`, `flood`, an `on_hear` policy) go out
+  when the attacker sends them, after its own `latency_ms`, as today. They do
+  not draw a radio delay.
+- `Insider` gains `tx_delay_ms: float = 0.0`, the delay the captured node
+  draws from instead of its link's `tx_delay_s`. The default 0 is the worst
+  case: a captured node that forwards with no delay. A scenario that wants a
+  polite insider sets it.
+
+PR 1 builds both, since the attack physics are the ML lane's. The red-team
+battery then runs against the worst case by default, and PR 3 can add a
+"rushing" variant where honest and attacker delays are compared.
 
 ### 3.3 Measured in the sandbox engine
 
-Prototyped in the sandbox engine (not committed): §3.1 plus §3.2, against
-`main`. Same grid and preset as §1.
+Prototyped in the sandbox engine (not committed): §3.1 plus §3.2, with the
+delay at the head of the queue, against `main`. Same grid and preset as §1.
+The prototype's `tick` timing reproduces §1's row exactly (1656, 56, 8, 4, …),
+so the grid is the same one.
 
 | Timing | Grid collisions/min, seeds 0–9 | Kill-a-relay delivery, seeds 0–4 | Its collisions / 180 s |
 |---|---|---|---|
 | `main` (tick grid) | 4 – 1656 | 0.94 – 0.98 | 0 – 467 |
-| On arrival, `tx_delay_max` = 0 | 3498 – 4155 | 0.00 on every seed | ≈ 17,000 |
-| On arrival, 0–2 ms | 3518 – 3853 | 0.82 – 0.96 | ≈ 10,000 |
-| On arrival, 0–10 ms | 1378 – 1572 | 0.94 – 0.98 | 2943 – 3337 |
+| On arrival, `tx_delay_max` = 0 | 3499 – 4292 | 0.00 on every seed | 16,967 – 17,531 |
+| On arrival, 0–2 ms | 3402 – 3609 | 0.89 – 0.94 | 6440 – 6796 |
+| On arrival, 0–10 ms | 1085 – 1252 | 0.93 – 0.98 | 1508 – 1694 |
+
+For comparison I also ran the other placement, a per-frame delay before the
+frame joins the queue (which can reorder two frames one node staged
+together). At 0–10 ms it gives 1188–1315 grid collisions a minute,
+0.91–0.98 delivery and 1784–1917 preset collisions. At 0 ms it collapses
+the same way (0.00 delivery, about 17,000 collisions); at 2 ms it has about
+10% more collisions (3407–3726 grid, 7201–7690 preset) and the same delivery
+(0.90–0.97). So the conclusions below do
+not depend on the placement, and the doc proposes head-of-queue for the
+reason in §3.2, not for its numbers.
 
 Two things follow. With 0–10 ms, the counts no longer depend on the seed
 (spread ±7% where `main`'s was 400×) and delivery is where it was. And with no
@@ -161,7 +218,7 @@ delay at all the mesh collapses: every neighbour of a sender finishes
 receiving at the same microsecond and forwards at once, so they collide at
 every receiver they share. That is what a real radio with no
 listen-before-talk does, which is why §3.2's 0 for LoRa is a claim to check
-on the LoRa scenarios before anything is published from them (§7).
+on the LoRa scenarios before anything is published from them (§4, PR 2).
 
 ## 4. Phasing
 
@@ -175,13 +232,30 @@ Three PRs, so each lane re-pins only its own numbers:
    seed-independence test from §5, plus the existing suite unchanged, since
    the default is the old timing.
 2. **ML-lane scenarios move (ML lane).** Each scenario in `sim/scenarios/`
-   except `red_team.py` switches to `"arrival"`. Every test pinned to one seed
-   is re-pinned to a statement over a seed sweep (median, or a count of
-   seeds), and the showcase data is regenerated. The PR states each showcase's
-   headline before and after.
+   except `red_team.py` switches to `"arrival"`, at its radio's delay from
+   §3.2's table. Every test pinned to one seed is re-pinned to a statement
+   over a seed sweep (median, or a count of seeds), and the showcase data is
+   regenerated. The PR states each showcase's headline before and after.
+
+   **A scenario that collapses at its radio's cited delay is held back, not
+   published.** "Collapses" means its delivery under arrival timing falls
+   below half of its delivery under tick timing, as the median over the seeds
+   it sweeps. This is the case for a LoRa scenario at 0 (§3.3). Such a
+   scenario stays on `timing="tick"`, its showcase data is not regenerated,
+   and PR 2 lists it with both numbers. The collapse goes to the routing lane
+   as a bean with those numbers, since its likely answer is a forward jitter
+   in the router (§7). It is not published as the finding, because the 0 it
+   rests on is itself an unverified claim about our drivers (§3.2's table
+   says what each driver does, not what a deployed node's serial and MCU
+   latency add). Ben can choose otherwise (§9, decision 4).
 3. **The red-team battery moves (security lane).** `red_team.py` switches,
-   and the security engineer re-verifies every verdict that changes. Then the
-   switch and the tick timing's forward path are deleted.
+   and the security engineer re-verifies every verdict that changes, under
+   §3.2's attacker delay (0 by default). **A verdict over a seed sweep holds
+   on every seed or on none:** HELD means the attack failed on every seed
+   swept, and GAP that it succeeded on at least one. The median rule of PR 2
+   is for measurements, not verdicts. Then the switch and the tick timing's
+   forward path are deleted, once no scenario held back by PR 2 still needs
+   it (decision 4).
 
 ## 5. Correctness argument
 
@@ -204,7 +278,16 @@ Three PRs, so each lane re-pins only its own numbers:
 Every result that depends on collisions or on forward order moves, and that
 is the point. The 10 tests in §1 are the ones known to flip under one other
 timing; PR 2 and PR 3 re-measure each under arrival timing rather than assume
-the jittered numbers. The showcases most exposed are `failover` and
+the jittered numbers.
+
+One of them is a finding about `main`, not only about the new timing. The
+red-team case "outsider buys cert requests" decides its verdict on a 1.25×
+airtime threshold, and a change that only moved when forwards leave flipped
+it from HELD to GAP. So today's HELD sits near that margin or on a phase
+draw. The security lane is re-verifying it over a seed sweep under the
+current timing, independently of PR 3 and of whether this doc is accepted.
+The same applies, more weakly, to the "CR 4/8 against the pulse" check,
+which guards design 48's LoRa numbers. The showcases most exposed are `failover` and
 `crowded_lora` (both published by `just sim-export`), and `selective_forwarding`,
 `reroute_sweep` and `pulse_jam_sweep`.
 
@@ -216,9 +299,10 @@ selective forwarding or failover still swing between seeds once that is
 true, the swing belongs to the router's selection among near-equal paths, and
 it goes to the routing lane as a bean with the numbers (with wf-166 and
 wf-227, which are about the same choice). If LoRa scenarios collapse at
-`tx_delay_max` = 0 as §3.3's 10 Mb/s grid did, a random forward delay for OGMs
-in the router (batman-adv's kernel module jitters its forwards) would be the
-routing lane's answer, through a design doc. Neither is claimed here.
+`tx_delay_max` = 0 as §3.3's 10 Mb/s grid did, PR 2 holds them back (§4) and
+files the numbers; a random forward delay for OGMs in the router
+(batman-adv's kernel module jitters its forwards) would be the routing lane's
+answer, through a design doc. Neither is claimed here.
 
 ## 8. Alternatives considered
 
@@ -244,21 +328,37 @@ routing lane's answer, through a design doc. Neither is claimed here.
 1. **Accept that measured results move**, published ones (`failover`,
    `crowded_lora`) included, and `selective_forwarding`'s finding first.
    Recommendation: yes. The current numbers rest on a phase draw.
-2. **The transmit delay for scenarios that name no radio** (the field grid,
-   the presets). Options: 10 ms (BLE-like), 0 (LoRa-like, which §3.3 shows
-   collapses a dense 2.4 GHz grid), or require every scenario to name one.
-   Recommendation: 10 ms by default, with each scenario's docstring naming the
-   radio it stands for in PR 2.
-3. **CSMA-CA for 802.15.4.** Recommendation: not now. No scenario models an
-   802.15.4 radio by name today; add it with the first one that does.
+2. **The transmit delay a scenario gets when it names none** (the field
+   grid, the presets, a hand-written sandbox file), in both engines and on
+   links with or without a `Medium`. Options: 10 ms, 0 (LoRa-like, which §3.3
+   shows collapses a dense 2.4 GHz grid), or require every scenario to set
+   one. Recommendation: 10 ms. Know what it is: a de-synchronising value
+   taken from BLE's `advDelay`, **not** a model of `libs/blue` (which repeats
+   each fragment on 4 events at 20 ms, none of which is modelled) nor of
+   either 802.15.4 driver (§3.2's table). It is chosen because it is the
+   default that cannot collapse a mesh by omission. PR 2 names, in each
+   scenario's docstring, the radio it stands for.
+3. **CSMA-CA for 802.15.4.** Recommendation: not now. The nRF52840 driver
+   does one CCA and abandons the frame on a busy channel, the AT86RF233 driver
+   does no CSMA-CA at all (§3.2's table), and no scenario names either radio.
+   Add the nRF52840's single-CCA behaviour with the first scenario that does.
+4. **A scenario that collapses at its radio's cited delay** (§4, PR 2).
+   Options: keep it on tick timing, its data not regenerated, until the routing
+   lane answers, or publish the collapse as the finding. Recommendation:
+   hold. The collapse rests on a 0 delay that is a reading of our drivers,
+   not a measurement of a deployed node. The cost is that the tick timing's
+   forward path lives until the routing lane answers, and that the currently
+   published `crowded_lora` data, if it is one of them, stays on the old
+   timing meanwhile, with a note on the page saying so.
 
 ## 10. Key file map
 
 - `sim/src/wayfinder_sim/scenario.py`: `_tick_proc` (around line 1522),
   `_push_rx` (around line 1727), and `Simulation.__init__` for the
   `timing` switch.
-- `sim/src/wayfinder_sim/medium.py`: `Medium` gains `tx_delay_s`.
-- `sim/src/wayfinder_sim/sandbox.py`: maps `radio.tx_delay_ms` onto it.
+- `sim/src/wayfinder_sim/link.py`: `Link` gains `tx_delay_s`.
+- `sim/src/wayfinder_sim/insider.py`: `Insider` gains `tx_delay_ms`.
+- `sim/src/wayfinder_sim/sandbox.py`: maps `radio.tx_delay_ms` onto the link.
 - `libs/wayfinder-sandbox/src/engine.rs`: `rx_end`, `tick`, `enqueue`.
 - `libs/wayfinder-sandbox/src/scenario.rs`: the `tx_delay_ms` field and its
   bound.
