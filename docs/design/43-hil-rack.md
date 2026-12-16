@@ -121,7 +121,6 @@ flowchart LR
     HUB --> WL55[NUCLEO-WL55JC<br/>STLINK + VCP]
     HUB --> RYLR[RYLR998<br/>via 3.3 V UART]
     PI -- "Ethernet / LAN" --> NANO[NanoPi NEO3 Plus<br/>wayfinder-tap, static]
-    NANO -- USB --> RYLR2[RYLR998 #2]
     NANO -- USB --> BT[BT adapter]
   end
 ```
@@ -352,7 +351,7 @@ deploy   = "hil@nanopi"          # ssh target for installing the binary
   waits on §4.2's measurement.
 
 What this unlocks: BLE interop between `StdBleLink` (NanoPi, USB adapter,
-BlueZ) and `NrfBleLink` (DK); a LoRa path from a Linux node to the WL55; the
+BlueZ) and `NrfBleLink` (DK); the
 static musl binary running on the board it was built for; and `adjtimex`
 answering on a real NTP-disciplined kernel, which PR #240 could only reason
 about.
@@ -555,8 +554,13 @@ Ordered by what they would catch. The first two need nothing but this design.
      `lora-link` `LinkT` for Linux over a raw SX126x radio, a transport
      `wayfinder-tap` does not have. That is a driver and a new
      `LinkTransport`, outside this rack's design, and nothing on the roadmap
-     asks for one. Until something does, the NanoPi's LoRa tests stop at the
-     RYLR998.
+     asks for one.
+   - **So the NanoPi carries no LoRa module.** The second RYLR998 first drawn
+     on it served only this test, and no other test here uses it: the rack's
+     one RYLR998 is the hub's, driven by the harness in
+     `tests/reyax_interop.rs`. §4's diagram no longer shows it. A carrier
+     that could reach the WL55 would come with its own radio and its own
+     design.
 5. **Recovery** — first written as: wedge a board (the HardFault reproduction
    design 21 already has), assert the harness power-cycles it and reads the
    fault record from `GetLogs` on the next boot (design 21 §12's deferred
@@ -730,7 +734,7 @@ keys, and nothing else:
    test group) is read from its root. The archive carries that skeleton in its
    output (`workspace/`), so the rig needs no checkout.
    `libs/wayfinder-hil/nix/archive-check.nix` keeps this checked.
-2. **The NanoPi on a switched port** — measure its draw under BLE + LoRa load
+2. **The NanoPi on a switched port** — measure its draw under BLE load
    before deciding (§4.2).
 3. **Nightly time** — 03:17 UTC is a placeholder.
 
