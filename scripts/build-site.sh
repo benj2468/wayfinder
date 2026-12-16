@@ -84,6 +84,19 @@ PY
   } > "$out/sim/data.js"
 fi
 
+# The sandbox page (design 42 §3.4) runs the router as a wasm module that
+# `just sandbox-wasm` builds into dist/sandbox (or $SANDBOX_DIR); it is a build
+# output, not a checked-in file. Without it the page cannot run, so it is left
+# out of the site rather than published broken: until the site workflow builds
+# the module, /sim/sandbox/ is simply not deployed.
+sandbox="${SANDBOX_DIR:-$root/dist/sandbox}"
+if [ -f "$sandbox/wayfinder_sandbox_bg.wasm" ] && [ -f "$sandbox/wayfinder_sandbox.js" ]; then
+  cp "$sandbox/wayfinder_sandbox.js" "$sandbox/wayfinder_sandbox_bg.wasm" "$out/sim/sandbox/"
+else
+  echo "build-site: no sandbox module in $sandbox ('just sandbox-wasm'); leaving /sim/sandbox/ out" >&2
+  rm -rf "$out/sim/sandbox"
+fi
+
 # og.html is the 1200x630 source for the social preview image, rendered to
 # og.png out of band (see www/README.md). It must not be published as a page.
 rm -f "$out/og.html"
