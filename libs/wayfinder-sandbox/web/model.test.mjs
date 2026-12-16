@@ -14,6 +14,7 @@ import {
   PRESETS,
   SPEEDS,
   createHistory,
+  createJamWatch,
   linkView,
   nextTarget,
   pathEdges,
@@ -163,4 +164,57 @@ test("the view fits the field to the width and puts north up", () => {
 test("a single node still projects to a finite point", () => {
   const p = project([{ name: "only", x: 7, y: 7 }], 400, 40);
   assert.ok(Number.isFinite(p.x({ x: 7 })) && Number.isFinite(p.y({ y: 7 })));
+});
+
+// A snapshot carrying only the nodes' jammed-reception counters.
+function jamSnap(t_ms, jammed, up = jammed.map(() => true)) {
+  return {
+    t_ms,
+    nodes: jammed.map((j, i) => ({ name: `n${i}`, up: up[i], jammed: j })),
+  };
+}
+
+// The trace both step-size tests replay: n0's counter rises once a second
+// from 1 s to 10 s and then stops; n1's never moves.
+function jamTrace(stepMs) {
+  const out = [];
+  for (let t = 0; t <= 20_000; t += stepMs) {
+    const rises = Math.min(Math.max(Math.floor(t / 1000), 0), 10);
+    out.push(jamSnap(t, [rises, 0]));
+  }
+  return out;
+}
+
+for (const stepMs of [16, 160, 1600]) {
+  test(`a counter that rose within the window flags its node at every step (${stepMs} ms steps)`, () => {
+    const w = createJamWatch({ windowMs: 2000 });
+    for (const s of jamTrace(stepMs)) {
+      const jammed = w.update(s);
+      // Mid-attack, between rises: the frame-to-frame view would flicker
+      // off here, the window does not.
+      if (s.t_ms >= 2000 && s.t_ms <= 10_000) assert.ok(jammed.has("n0"), `n0 at ${s.t_ms} ms`);
+      assert.ok(!jammed.has("n1"), `n1 at ${s.t_ms} ms`);
+    }
+  });
+
+  test(`a counter that has not risen for a full window does not flag its node (${stepMs} ms steps)`, () => {
+    const w = createJamWatch({ windowMs: 2000 });
+    for (const s of jamTrace(stepMs)) {
+      const jammed = w.update(s);
+      // The last rise is at 10 s, but a snapshot only learns of it at the
+      // first step past it: a window plus one step later, n0 is clear.
+      if (s.t_ms >= 12_000 + stepMs) assert.ok(!jammed.has("n0"), `n0 at ${s.t_ms} ms`);
+    }
+  });
+}
+
+test("the first snapshot is a baseline, not a rise", () => {
+  const w = createJamWatch();
+  assert.equal(w.update(jamSnap(0, [50, 0])).size, 0);
+});
+
+test("a dead node is never flagged jammed", () => {
+  const w = createJamWatch();
+  w.update(jamSnap(0, [0]));
+  assert.equal(w.update(jamSnap(100, [5], [false])).size, 0);
 });
