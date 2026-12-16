@@ -1,5 +1,208 @@
 //! The management port's serve loop, for a byte stream that cannot report a
 //! host going away.
+//!
+//! [`wayfinder_server::serve`] resets its framing only when the stream returns
+//! an error. The ESP boards' streams never do when a host leaves: a UART has no
+//! EOF, and `esp-hal`'s USB-Serial-JTAG `read` waits until it has a byte and
+//! never returns `Ok(0)` or an error. So a client that died partway through a
+//! request left `read_frame` holding the prefix, and the *next* client's
+//! request was spliced onto it: answered as malformed, or read as an oversized
+//! length, or left waiting for bytes only a later request would supply
+//! (wf-7px7). Reconnecting did not resynchronise the board.
+//!
+//! [`serve_forever`] puts a deadline on every read instead. When the port has
+//! been quiet for [`READ_DEADLINE_MS`], the read fails with a timeout, `serve`
+//! returns, and the next `serve` starts a fresh frame. That costs an idle port
+//! nothing, because between frames `serve` holds only buffers.
+//!
+//! Cancelling the read is safe when the stream's `read` is cancel-safe, which
+//! `embedded-io-async` does not promise in general. It holds for both ESP
+//! streams in `esp-hal` 1.2.1: the UART's `read_async` is documented
+//! "Cancellation safe", and the USB-Serial-JTAG read copies what its FIFO
+//! holds and returns before it ever awaits, so a cancelled read has taken no
+//! bytes. Check that before serving another stream through this loop.
+//!
+//! Only `read` is safe. The UART overrides `read_exact` with
+//! `read_exact_async`, which esp-hal documents as **not** cancellation safe,
+//! because it drops the bytes it has already read. So the wrapper forwards
+//! `read` alone and leaves `read_exact` to the trait's default loop over it.
+//!
+//! It lives here rather than in `libs/wayfinder-esp` so that it can be tested
+//! on a host, and it is generic over [`DelayNs`] so that this crate still names
+//! no time driver. A board passes its stream and `embassy_time::Delay`.
+//!
+//! The nRF does not use this. Its CDC-ACM class reports a disconnect, which
+//! already ends a session cleanly.
+
+use embassy_futures::select::Either;
+use embassy_futures::select::select;
+use embedded_hal_async::delay::DelayNs;
+use embedded_io_async::ErrorKind;
+use embedded_io_async::ErrorType;
+use embedded_io_async::Read;
+use embedded_io_async::Write;
+use tracing::debug;
+use tracing::trace;
+use tracing::warn;
+use wayfinder_server::EmbeddedQueryTx;
+use wayfinder_server::FrameError;
+use wayfinder_server::serve;
+
+/// How long the port may stay quiet before a partly read frame is dropped.
+///
+/// Long enough that a host which is merely slow (a USB bulk packet delayed by
+/// a busy hub, a UART bridge buffering a few milliseconds) is never cut off
+/// mid-request. Short enough that the next client, which waits up to
+/// `wayfinder-client`'s 10 s response deadline, finds the board resynchronised
+/// well within it.
+pub const READ_DEADLINE_MS: u32 = 1_000;
+
+/// How long to wait after an error before reading again.
+///
+/// **This is not politeness. It is the only suspend point on the error path.**
+/// `esp-hal`'s UART read drains its receive buffer synchronously and returns
+/// a pending RX error *before its first await*, so a line with a
+/// standing error (a floating U0RXD, or a host that opened the port at the
+/// wrong baud) resolves `Ready(Err)` every time. Without a yield here this
+/// loop never returns `Pending`, and since a board `join`s it with the router
+/// on one task, the executor never polls the router again: the node keeps
+/// power and keeps its port configured, but silently stops routing and
+/// answering.
+///
+/// A read that hit [`READ_DEADLINE_MS`] skips it: that read already waited out
+/// the deadline, and backing off on top would leave an idle port unread for a
+/// tenth of every second, long enough to overrun a UART FIFO with a request
+/// arriving at the time.
+pub const RESET_BACKOFF_MS: u32 = 100;
+
+/// The error a [`ReadDeadline`] read returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeadlineError<E> {
+    /// The stream itself failed.
+    Stream(E),
+    /// Nothing arrived for [`READ_DEADLINE_MS`].
+    TimedOut,
+}
+
+impl<E: core::fmt::Debug> core::fmt::Display for DeadlineError<E> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Stream(e) => write!(f, "management port stream error: {e:?}"),
+            Self::TimedOut => f.write_str("management port read deadline passed"),
+        }
+    }
+}
+
+impl<E: core::fmt::Debug> core::error::Error for DeadlineError<E> {}
+
+impl<E: embedded_io_async::Error> embedded_io_async::Error for DeadlineError<E> {
+    fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Stream(e) => e.kind(),
+            Self::TimedOut => ErrorKind::TimedOut,
+        }
+    }
+}
+
+/// A stream whose every `read` fails with [`DeadlineError::TimedOut`] after
+/// `timeout_ms` with no byte. Writes pass straight through.
+///
+/// **Do not forward `read_exact`.** The default one loops over this `read`,
+/// so a deadline only ever cancels the inner stream's `read`. Forwarding it
+/// would cancel the ESP32 UART's `read_exact_async`, which loses the bytes it
+/// has already taken (see the module docs).
+struct ReadDeadline<'s, S, D> {
+    stream: &'s mut S,
+    delay: D,
+    timeout_ms: u32,
+}
+
+impl<S: ErrorType, D> ErrorType for ReadDeadline<'_, S, D> {
+    type Error = DeadlineError<S::Error>;
+}
+
+impl<S: Read, D: DelayNs> Read for ReadDeadline<'_, S, D> {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+        // The stream is polled first, so bytes that are already waiting win
+        // over a deadline that expires in the same poll.
+        match select(self.stream.read(buf), self.delay.delay_ms(self.timeout_ms)).await {
+            Either::First(result) => result.map_err(DeadlineError::Stream),
+            Either::Second(()) => Err(DeadlineError::TimedOut),
+        }
+    }
+}
+
+impl<S: Write, D> Write for ReadDeadline<'_, S, D> {
+    async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
+        self.stream.write(buf).await.map_err(DeadlineError::Stream)
+    }
+
+    async fn flush(&mut self) -> Result<(), Self::Error> {
+        self.stream.flush().await.map_err(DeadlineError::Stream)
+    }
+}
+
+/// Serve management requests off `stream` forever, dropping any partly read
+/// frame once the port has been quiet for [`READ_DEADLINE_MS`].
+///
+/// [`serve`] returns only on an error, and every error it can return concerns
+/// the stream rather than this node: a deadline, a stream fault, or a length
+/// prefix that desynchronised the framing. Each is recovered by starting the
+/// next frame afresh, which is what the loop does. The alternative is a board
+/// that answers once and then stays quiet until it is power-cycled.
+///
+/// `stream` must have a cancel-safe `read`. See the module docs.
+pub async fn serve_forever<S, D>(stream: &mut S, delay: D, query_tx: &EmbeddedQueryTx<'_>) -> !
+where
+    S: Read + Write,
+    D: DelayNs,
+{
+    let mut port = ReadDeadline {
+        stream,
+        delay,
+        timeout_ms: READ_DEADLINE_MS,
+    };
+    loop {
+        match serve(&mut port, query_tx).await {
+            // The normal end of a session on a stream with no disconnect, and
+            // what an idle port does once a second. Silent above `trace!`, and
+            // no backoff: see [`RESET_BACKOFF_MS`].
+            Err(FrameError::Io(DeadlineError::TimedOut)) => {
+                trace!("management port idle past the read deadline: reset framing");
+                continue;
+            }
+            // A stream error mid-frame (the ESP32's UART). Normal on a cable
+            // that comes and goes, so it stays at `debug!`.
+            Err(FrameError::UnexpectedEof | FrameError::Io(DeadlineError::Stream(_))) => {
+                debug!("management port stream reset");
+            }
+            // A peer-supplied length prefix desynchronised the stream. Whatever
+            // is on the other end of the cable can cause it, so it is not a
+            // node-local fault and stays below `error!`.
+            Err(FrameError::Oversized(len)) => {
+                warn!(len, "management link reset: oversized frame");
+            }
+            // A zero-length prefix: the stream is carrying something that is
+            // not framing (a break, or an idle line read as zero bytes), and
+            // there is no marker to resynchronise on.
+            //
+            // **`trace!` and a backoff, not `debug!` and a retry.** The failure
+            // that motivated the check delivers zero bytes *continuously*, so
+            // re-entering at once spins at line rate, about 2,800 times a second
+            // on the ESP32's UART at 115200. Without the backoff the flood moves
+            // into the `GetLogs` ring, the only log sink these boards have, and
+            // fills it while an operator is reading it to find out what is
+            // wrong.
+            Err(FrameError::Empty) => {
+                trace!("management link reset: zero-length frame");
+            }
+            Ok(()) => unreachable!("serve only returns via an error"),
+        }
+        // See [`RESET_BACKOFF_MS`]: without this, a stream that fails without
+        // awaiting would keep this loop from ever suspending.
+        port.delay.delay_ms(RESET_BACKOFF_MS).await;
+    }
+}
 
 #[cfg(test)]
 mod tests {
