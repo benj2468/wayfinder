@@ -56,9 +56,10 @@ impl Clock for EspClock {
 /// leave nothing useful to run.
 pub fn halt() -> ! {
     loop {
-        // A bare spin rather than a wait-for-interrupt: Xtensa's `waiti` is
-        // not safe to issue here without the scheduler's cooperation, and this
-        // path runs before anything worth powering down.
+        // A bare spin rather than a wait-for-interrupt (`waiti` on Xtensa,
+        // `wfi` on RISC-V): neither is safe to issue here without the
+        // scheduler's cooperation, and this path runs before anything worth
+        // powering down.
         core::hint::spin_loop();
     }
 }

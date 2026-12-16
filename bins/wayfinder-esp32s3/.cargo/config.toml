@@ -10,8 +10,8 @@ target = "xtensa-esp32s3-none-elf"
 #
 # `--no-warn-rwx-segments` for one segment, and only because it is an artifact:
 # `esp-hal`'s S3 `linkall.x` puts a `.rotext_dummy` placeholder in front of
-# `.text` to keep the flash-mapped instruction bus (0x4200_0000) aligned with
-# the data bus's view of the same flash, and that placeholder's flags make the
+# `.text`, reserving `.rodata`'s span of the flash the instruction and data
+# buses share so the two do not overlap, and that placeholder's flags make the
 # whole `.text` LOAD segment `RWE`. The region is flash behind the ICache and
 # cannot be written through it, so the warning describes the ELF, not the
 # part. The original ESP32's script has no such placeholder and no warning.

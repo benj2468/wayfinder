@@ -6,11 +6,11 @@
 //! the silicon changes:
 //!
 //! - **The management API rides the on-die USB-Serial-JTAG**, not UART0. It
-//!   enumerates as a CDC-ACM port with no bridge chip, and the JTAG side of the
-//!   same controller is what `espflash` and `probe-rs` reach the part through.
-//!   So one cable flashes, debugs and manages the node, which is the WL55
-//!   Nucleo's posture on the HIL rig rather than the original ESP32's, and UART0
-//!   no longer has to carry framing and boot noise at once.
+//!   enumerates as a CDC-ACM port with no bridge chip. `espflash` flashes
+//!   through that same port (resetting the part into its ROM download mode),
+//!   and the controller's JTAG half is what `probe-rs` attaches through. So one
+//!   cable flashes, debugs and manages the node, and UART0 no longer has to
+//!   carry framing and boot noise at once.
 //! - **Still Xtensa, so still the fork.** See `.cargo/config.toml`.
 //!
 //! **It has no mesh medium yet**, like the ESP32: ESP-NOW is wf-65, and every

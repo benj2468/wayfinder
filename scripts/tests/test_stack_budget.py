@@ -423,11 +423,22 @@ def test_esp32s3_is_xtensa_too():
     assert stack_budget.arch_of("esp32s3") == "xtensa"
 
 
+def test_esp32s3_stack_region_is_cpu0s_stack():
+    """The release image's own `linkall.x` symbols."""
+    addrs = {"_stack_start_cpu0": 0x3FCDB700, "_stack_end_cpu0": 0x3FC9F380}
+    assert stack_budget.esp32_stack_region(addrs) == (
+        0x3FCDB700,
+        246_656,
+        "esp-hal linkall.x",
+    )
+
+
 def test_esp32s3_stack_top_is_checked_against_its_dram():
     """SRAM1 + SRAM2 on the data bus, 0x3fc88000..0x3fd00000 (S3 TRM)."""
     ram = stack_budget.CHIPS["esp32s3"]["RAM"]
     assert ram == (0x3FC8_8000, 480 * 1024)
-    assert stack_budget.stack_top_errors(0x3FCE_B000, ram) == []
+    # The release image's `_stack_start_cpu0`.
+    assert stack_budget.stack_top_errors(0x3FCD_B700, ram) == []
     # The original ESP32's stack top, which is what a copied entry would pass.
     assert stack_budget.stack_top_errors(0x3FFE_0000, ram)
 

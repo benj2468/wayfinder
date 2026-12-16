@@ -60,7 +60,7 @@ wayfinder = { path = "../../libs/wayfinder", default-features = false }
 # supplies only a `Clock` and its links.
 wayfinder-embedded-driver = { path = "../../libs/wayfinder-embedded-driver" }
 # **No text sink at all**, and the ring on. UART0 carries the management API
-# (`src/mgmt.rs`), and a console sharing it would desynchronise the framing;
+# (`libs/wayfinder-esp/src/mgmt.rs`), and a console sharing it would desynchronise the framing;
 # RTT is not an option either, since this board has no debug probe. So records
 # go to the `GetLogs` ring and are read back over that same port with
 # `wayfinderctl logs` -- the nRF dongle's posture. See

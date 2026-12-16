@@ -24,7 +24,7 @@ roadmap item F.6 (#65), built as the two PRs in §11.
 
 The ESP32 runs the same router as every other board and serves the
 management API, but it has no mesh medium. Its one interface is
-`MeshLink::Absent` (`bins/wayfinder-esp32/src/link.rs`). #70 lists ESP-NOW as
+`MeshLink::Absent` (`libs/wayfinder-esp/src/link.rs`). #70 lists ESP-NOW as
 the last item between this board and a working node.
 
 ESP-NOW suits `LinkT` well (#65). It needs no connection or association. It
@@ -655,7 +655,7 @@ The crate name `espnow-link`, alongside `lora-link`, is taken as written.
 
 ## 13. Key file map
 
-- `bins/wayfinder-esp32/src/link.rs`: the `MeshLink::EspNow` variant and the
+- `libs/wayfinder-esp/src/link.rs`: the `MeshLink::EspNow` variant and the
   `EspNowRadio` impl over `esp_radio::esp_now`, including the 1 s send
   timeout.
 - `bins/wayfinder-esp32/src/main.rs`: the heap (line 162, moved to `dram2`),

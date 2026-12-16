@@ -9,7 +9,7 @@
 # float constant, so it fails inside `compiler_builtins`. The compiler is the
 # esp-rs fork, published as prebuilt tarballs — which is the input here.
 #
-# Three derivations, matching what `espup` lays down:
+# Two derivations matching what `espup` lays down, plus one checked-in file:
 #
 # - `rust`: the fork's `rustc` + `cargo` + the host's `rust-std` (for build
 #   scripts and proc macros), plus `rust-src`, which `-Zbuild-std` compiles the
@@ -29,9 +29,9 @@
 # GitHub's release metadata (`gh api repos/esp-rs/rust-build/releases/tags/v<version>
 # --jq '.assets[] | [.name, .digest]'`, and likewise for
 # `espressif/crosstool-NG`), and refresh `library-Cargo.lock` from the new
-# `rust-src`. Keep `version` in step with what `espup` installs for the
-# devShell, or a board built by hand and the same board built here are
-# compiled by different compilers.
+# `rust-src`. Bump the justfile's `esp_toolchain_version` with it — that is
+# what `just esp-toolchain` installs for the devShell — or a board built by
+# hand and the same board built here are compiled by different compilers.
 #
 # Linux only (aarch64 and x86_64): those are the hosts that build the HIL
 # archive, and the only ones the tarballs below are pinned for.

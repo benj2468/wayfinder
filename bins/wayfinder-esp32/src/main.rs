@@ -142,7 +142,8 @@ const TRICKLE: [TrickleParams; 1] = [TrickleParams {
 /// interface called `espnow` with zero neighbours is byte-for-byte what two
 /// working boards out of range look like — every metric plausible, every timer
 /// pacing, nothing wrong anywhere. Whoever is bringing this up would check
-/// antennas, channel and power before finding the `Absent` in `link.rs`. Drop
+/// antennas, channel and power before finding the `Absent` in
+/// `libs/wayfinder-esp/src/link.rs`. Drop
 /// the suffix in the same change that gives the slot a radio.
 const NAMES: [&str; 1] = ["espnow(absent)"];
 

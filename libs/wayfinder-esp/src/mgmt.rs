@@ -16,7 +16,7 @@
 //!   `esp_hal::uart::Uart`.
 //! - **The S3 and C3 have an on-die USB-Serial-JTAG controller**, which
 //!   enumerates as a CDC-ACM port with no bridge and no UART spent, and carries
-//!   the JTAG the probe flashes through on the same cable. Their stream is
+//!   the JTAG `probe-rs` attaches through on the same cable. Their stream is
 //!   `esp_hal::usb::usb_serial_jtag::UsbSerialJtag`.
 //!
 //! The host sees a serial port either way. What neither gives the board is a
@@ -80,10 +80,15 @@ where
 {
     loop {
         match serve(stream, query_tx).await {
-            // The host closed the port, or the cable came out mid-frame. With
-            // no session boundary this is indistinguishable from an idle line
-            // and is the normal state of a deployed node, so it stays at
-            // `debug!`.
+            // A UART error mid-frame (the ESP32). Normal on a cable that comes
+            // and goes, so it stays at `debug!`.
+            //
+            // **Neither stream reports a host that went away.** A UART has no
+            // EOF, and esp-hal's USB-Serial-JTAG `read` never returns `Ok(0)`
+            // or an error — so on the S3 this arm is unreachable, and a client
+            // that dies *mid-request* leaves `read_frame` holding a partial
+            // frame that the next client's bytes are spliced onto. Nothing here
+            // times that out yet: wf-vd9r.
             Err(FrameError::UnexpectedEof | FrameError::Io(_)) => {
                 debug!("management port stream reset");
             }
@@ -102,7 +107,7 @@ where
             // reached by whatever is on the other end of the cable, and the
             // failure mode that motivated the check delivers zero bytes
             // *continuously* — so re-entering immediately spins at line rate,
-            // ~2,800 times a second at 115200 baud. Refusing the frame already
+            // ~2,800 times a second on the ESP32's UART at 115200. Refusing the frame already
             // stops the flood on the wire; without the backoff the flood just
             // moves into the `GetLogs` ring, which on these boards is the only
             // log sink there is, filling it with this line exactly when an

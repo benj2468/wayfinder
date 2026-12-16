@@ -225,7 +225,7 @@ boards differ only in the base they pass in.
 driver by value: `FlashStore<Nvmc<'static>>` in
 `libs/wayfinder-nrf/src/identity.rs`, `Flash::new_blocking` in
 `bins/wayfinder-wl55jc/src/identity.rs`, and `FlashStorage<'static>` in
-`bins/wayfinder-esp32/src/identity.rs`. Two stores cannot both own it.
+`libs/wayfinder-esp/src/identity.rs`. Two stores cannot both own it.
 
 **Decision: `embassy_embedded_hal::flash::partition::BlockingPartition`, the
 same on all three boards.** The board puts its flash driver in a

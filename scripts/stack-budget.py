@@ -261,7 +261,7 @@ def xtensa_tool(name, chip):
     return f"xtensa-{chip}-elf-{name}"
 
 
-def find_tool(name, arch="arm", chip="esp32"):
+def find_tool(name, arch="arm", chip=None):
     """Locate `llvm-<name>`, preferring the one shipped with this toolchain.
 
     `llvm-tools-preview` puts them under the rustc sysroot, which is what the
@@ -334,7 +334,7 @@ def stack_region(nm, elf, memory_x):
 
 
 def esp32_stack_region(addrs):
-    """The ESP32 main task's stack, from `esp-hal`'s `linkall.x` symbols.
+    """An Xtensa ESP main task's stack, from `esp-hal`'s `linkall.x` symbols.
 
     `esp_rtos::start` hands cpu0's stack, `_stack_end_cpu0` up to
     `_stack_start_cpu0`, to its main task, and that is where
@@ -535,7 +535,7 @@ def main():
     ap.add_argument("elf")
     ap.add_argument(
         "--memory-x",
-        help="the board's linker memory map; required for every part but the ESP32",
+        help="the board's linker memory map; required for every part but the Xtensa ESPs",
     )
     ap.add_argument("--objdump", help="defaults to the toolchain's llvm-objdump")
     ap.add_argument("--nm", help="defaults to the toolchain's llvm-nm")

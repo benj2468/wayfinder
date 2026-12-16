@@ -716,18 +716,23 @@ clippy-loose-drivers:
 # Xtensa targets to install the fork for. The RISC-V parts do not belong here.
 esp_targets := "esp32,esp32s3"
 
+# The fork release, pinned to the one `nix/esp-toolchain` builds the HIL
+# archive's images with, so a board built by hand and the same board built by
+# Nix come from one compiler. Bump the two together.
+esp_toolchain_version := "1.97.0.0"
+
 # Bare-metal target triple for the original ESP32 (Xtensa LX6). `no_std`; the
 # `std` counterpart would be `xtensa-esp32-espidf`, which additionally needs
 # ESP-IDF and the `ldproxy`/`esp-idf-sys` machinery the devShell also carries.
 esp_target := "xtensa-esp32-none-elf"
 
-[doc("Install the Xtensa Rust toolchain for the ESP32 (~2 GB, writes to $HOME).")]
+[doc("Install the Xtensa Rust toolchain for the ESP32s (~2 GB, writes to $HOME).")]
 esp-toolchain:
-    espup install --targets {{ esp_targets }}
+    espup install --targets {{ esp_targets }} --toolchain-version {{ esp_toolchain_version }}
 
 [doc("Update the installed Xtensa Rust toolchain in place.")]
 esp-toolchain-update:
-    espup update --targets {{ esp_targets }}
+    espup update --targets {{ esp_targets }} --toolchain-version {{ esp_toolchain_version }}
 
 [doc("Remove the Xtensa Rust toolchain and Espressif tools from $HOME.")]
 esp-toolchain-clean:
@@ -785,15 +790,15 @@ clippy-esp32:
 # of line the poll frame is overhead again, which is what the default share
 # models. Measured off the release image:
 #
-#     main task poll frame                896    1% of a 106,104-byte region
-#     deepest chain under it             36,288   34% (default --chain-pct 60)
+#     main task poll frame                896    1% of a 105,616-byte region
+#     deepest chain under it             36,384   34% (default --chain-pct 60)
 #       poll                                896
-#       run_once_with_mgmt closure        4,576
+#       run_once_with_mgmt closure        4,672
 #       handle_router                    22,240
 #       verify_signature                  5,376
 #     Driver::restore                    20,384   bring-up only, not on the chain
 #     Driver::init_with_capacities        9,696   bring-up only
-#     identity::resolve                   9,216   bring-up only
+#     identity::resolve                   8,944   bring-up only
 #
 # It was 22,480 and 57,872 (55%) while `restore` and `resolve` inlined into the
 # poll. A poll frame back over 8% most likely means a bring-up call inlined
@@ -842,8 +847,8 @@ clippy-esp32s3:
 #     main task poll frame                864    0.4% of a 246,656-byte region
 #     deepest chain under it             36,352   15% (default --chain-pct 60)
 #
-# Same chain as the ESP32 (34% there), as it should be: one driver, one
-# management handler. The headroom is what a bigger capacity profile would
+# The same call chain as the ESP32's, within a few dozen bytes (34% there), as
+# it should be: one driver, one management handler. The headroom is what a bigger capacity profile would
 # spend; re-derive this before raising either percentage.
 [doc("Check the ESP32-S3 image's stack budget (needs just esp-toolchain).")]
 stack-budget-esp32s3:

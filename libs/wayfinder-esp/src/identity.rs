@@ -256,15 +256,23 @@ pub fn resolve(flash: FLASH<'static>, rng: RNG<'static>, adc1: ADC1<'static>) ->
     // it costs nothing on a boot that loads an existing record; `mint` is only
     // called when there is no seed to load.
     let _trng_source = TrngSource::new(rng, adc1);
+    // Taken *before* the store is consulted, because `load_or_init_record`'s
+    // mint cannot fail: a closure that logged and returned its zeroed buffer
+    // would have persisted the all-zero seed — one keypair, one MAC, shared by
+    // every board it happened to — as this node's permanent identity.
+    // Unreachable while `_trng_source` is alive, and a seed is not something to
+    // guess at: a board that cannot prove its randomness is good comes up with
+    // no identity rather than a weak one, even if it holds a stored record.
+    let trng = match Trng::try_new() {
+        Ok(trng) => trng,
+        Err(e) => {
+            error!(?e, "no true random source; refusing to mint a seed");
+            return ephemeral();
+        }
+    };
     let mint = || {
         let mut seed = [0u8; Keypair::SEED_LEN];
-        match Trng::try_new() {
-            Ok(trng) => trng.read(&mut seed),
-            // Unreachable while `_trng_source` is alive, and a seed is not
-            // something to guess at: a board that cannot prove its randomness
-            // is good comes up with no identity rather than a weak one.
-            Err(e) => error!(?e, "no true random source; refusing to mint a seed"),
-        }
+        trng.read(&mut seed);
         seed
     };
     let mut buf = [0u8; RECORD_READ_BUF_LEN];

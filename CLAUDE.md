@@ -119,7 +119,10 @@ invocation from its own directory:
   touches them, or `libs/wayfinder-esp`, is checked by running those for
   *both* boards. Nix does build them (`nix/esp-toolchain` packages the same
   fork release; `.#firmware-esp32`, `.#firmware-esp32s3`, and the HIL
-  archive's `firmware-hil`), but no CI job asks it to.
+  archive's `firmware-hil`) — and so `main`'s `nix flake check` builds both
+  images on x86_64 through `checks.hil-archive-runs`. A PR's CI does not, so
+  a change to `nix/esp-toolchain` is checked by building `firmware-esp32s3`
+  for both `aarch64-linux` and `x86_64-linux` before merge.
 
   But not every board-only property needs a board. Anything
   decidable from the linked image is gatable without a board, and
@@ -676,8 +679,8 @@ the root workspace" above)
   and stack share it, so a `.stack` of ~190 KB in a near-empty image is the
   linker handing out the remainder rather than a cost (194,684 bytes, i.e.
   ~190 KiB — every other DRAM figure here is bytes or KiB, so read it that
-  way). The image uses 88,168 bytes of statics in `--release` and leaves
-  108,440 for stack — 32 KiB of those statics is the heap the management API's
+  way). The image uses 90,992 bytes of statics in `--release` and leaves
+  105,616 for stack — 32 KiB of those statics is the heap the management API's
   framing buffers need.
 
   Its stack gate is **`just stack-budget-esp32`**, separate from `just
@@ -691,9 +694,10 @@ the root workspace" above)
 - **bins/wayfinder-esp32s3** — the ESP32-S3 (Xtensa LX7, so **still the
   fork**), the same node as the ESP32 with one structural difference: its
   management API rides the **on-die USB-Serial-JTAG**, a CDC-ACM port with no
-  bridge chip, whose JTAG half is what `espflash` and `probe-rs` reach the part
-  through. One cable flashes, debugs and manages it — the WL55 Nucleo's posture
-  on the HIL rig — and UART0 is free (it carries only `esp-backtrace`, pinned
+  bridge chip. `espflash` flashes through that same CDC-ACM port (resetting
+  the part into its ROM download mode), and the controller's JTAG half is what
+  `probe-rs` attaches through, so one cable flashes, debugs and manages it,
+  and UART0 is free (it carries only `esp-backtrace`, pinned
   to `esp-println`'s `uart` feature so a panic is not written into a
   management frame by choice). Two things that are easy to get wrong: an
   async write to that port **blocks until the host reads**, so a client that
@@ -702,7 +706,7 @@ the root workspace" above)
   the flash `.text` segment `RWE`, which is a link-script artifact silenced by
   `--no-warn-rwx-segments` in `.cargo/config.toml`, not a fault. Same capacity
   profile as the ESP32 on purpose, with 241 KiB of stack against the ESP32's
-  103 KiB (`just stack-budget-esp32s3`: deepest chain 15%). No mesh medium yet
+  ~103 KiB (246,656 and 105,616 bytes in today's release images) (`just stack-budget-esp32s3`: deepest chain 15%). No mesh medium yet
   either.
 - **bins/wayfinder-wl55jc** — NUCLEO-WL55JC1 (STM32WL55JC), a LoRa relay on
   the **on-die sub-GHz radio**: `lora-phy` over the `SUBGHZSPI` peripheral,
