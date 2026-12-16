@@ -24,6 +24,12 @@ cut.** The record lives in RAM that a cut erases, so the test as first written
 would fail on every board or pass without reading anything. §5 test 5 now says
 what the rig can show about recovery, and phase 3 no longer waits on it.
 
+**Amended 2026-12-16: §5 test 4 cannot be built as written.** A Linux node's
+only LoRa carrier is the RYLR998, the WL55 relay speaks `lora-link`'s raw-PHY
+format, and the two are not interoperable by design (`libs/lora-link/CLAUDE.md`).
+§5 test 4 now says what the rack does test about the pair, and what a
+Linux-to-WL55 mesh test would need first.
+
 ## 1. Scope
 
 **In play:**
@@ -115,7 +121,6 @@ flowchart LR
     HUB --> WL55[NUCLEO-WL55JC<br/>STLINK + VCP]
     HUB --> RYLR[RYLR998<br/>via 3.3 V UART]
     PI -- "Ethernet / LAN" --> NANO[NanoPi NEO3 Plus<br/>wayfinder-tap, static]
-    NANO -- USB --> RYLR2[RYLR998 #2]
     NANO -- USB --> BT[BT adapter]
   end
 ```
@@ -346,7 +351,7 @@ deploy   = "hil@nanopi"          # ssh target for installing the binary
   waits on §4.2's measurement.
 
 What this unlocks: BLE interop between `StdBleLink` (NanoPi, USB adapter,
-BlueZ) and `NrfBleLink` (DK); a LoRa path from a Linux node to the WL55; the
+BlueZ) and `NrfBleLink` (DK); the
 static musl binary running on the board it was built for; and `adjtimex`
 answering on a real NTP-disciplined kernel, which PR #240 could only reason
 about.
@@ -526,7 +531,36 @@ Ordered by what they would catch. The first two need nothing but this design.
 2. **Two-board mesh** — design 21 §5 test 4: DK and dongle over 802.15.4, a
    route appears in each's `GetRoutingTable`.
 3. **BLE interop** — NanoPi `StdBleLink` and DK `NrfBleLink` exchange OGMs.
-4. **Linux-to-LoRa** — NanoPi's RYLR998 and the WL55 relay.
+4. **Linux-to-LoRa** — first written as: the NanoPi's RYLR998 and the WL55
+   relay exchange mesh traffic. **That cannot pass, and is not written**
+   (amended 2026-12-16):
+   - **The two speak different formats on purpose.** A Linux node's only LoRa
+     carrier is `wayfinder-tap`'s `Rylr998` link, which goes on air behind
+     the module's five-byte header. The WL55 relay drives its SX126x raw, with
+     `libs/lora-link`'s three-byte header and no module header. The two are
+     not interoperable and must not be unified (`libs/lora-link/CLAUDE.md`).
+   - **The module drops what the relay sends.** The RYLR998's firmware
+     silently discards a packet without its header, with no `+RCV` and no
+     `+ERR`. The bench measured it on 2026-10-03, and
+     `a_rylr998_silently_drops_a_packet_without_its_header`
+     (`tests/reyax_interop.rs`) pins it. So the NanoPi would never hear the
+     relay, and a test that waits for the relay in the NanoPi's routing table
+     would fail on every run, whatever either side's firmware does.
+   - **What the rack does test about the pair** is that rule from both sides, a framed packet crossing and an unframed one dropped:
+     `tests/reyax_interop.rs` drives the WL55 (under its echo firmware) and a
+     RYLR998 over real RF, so a module firmware update that changes the rule
+     shows up as a red test.
+   - **What a mesh test would need first** is a carrier both ends share: a
+     `lora-link` `LinkT` for Linux over a raw SX126x radio, a transport
+     `wayfinder-tap` does not have. That is a driver and a new
+     `LinkTransport`, outside this rack's design, and nothing on the roadmap
+     asks for one.
+   - **So the NanoPi carries no LoRa module.** The second RYLR998 first drawn
+     on it served only this test, and no other test here uses it: the rack's
+     one RYLR998 is the hub's, driven by the harness in
+     `tests/reyax_interop.rs`. §4's diagram no longer shows it. A carrier
+     that could reach the WL55 would come with its own radio and its own
+     design.
 5. **Recovery** — first written as: wedge a board (the HardFault reproduction
    design 21 already has), assert the harness power-cycles it and reads the
    fault record from `GetLogs` on the next boot (design 21 §12's deferred
@@ -700,7 +734,7 @@ keys, and nothing else:
    test group) is read from its root. The archive carries that skeleton in its
    output (`workspace/`), so the rig needs no checkout.
    `libs/wayfinder-hil/nix/archive-check.nix` keeps this checked.
-2. **The NanoPi on a switched port** — measure its draw under BLE + LoRa load
+2. **The NanoPi on a switched port** — measure its draw under BLE load
    before deciding (§4.2).
 3. **Nightly time** — 03:17 UTC is a placeholder.
 
@@ -720,7 +754,8 @@ Each is one MR, and each leaves the rig more useful than before it.
    job.
 3. **Switched power.** §4.5 and §5 test 1; step 5 joins the job. (§5 test 5
    is not a rig test; see its amendment.)
-4. **The NanoPi.** §4.6 and §5 tests 3, 4 and 6.
+4. **The NanoPi.** §4.6 and §5 tests 3 and 6 (test 4 is not buildable; see
+   its amendment).
 5. **RF and timing.** Its own design, once the bench has numbers.
 
 ### Failing tests to write first
