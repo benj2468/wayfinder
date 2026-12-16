@@ -22,6 +22,7 @@ import {
   decodeShare,
   encodeShare,
   exportFile,
+  opensOnHashChange,
 } from "../../../www/sim/sandbox/share.js";
 import { createHandler } from "../../../www/sim/sandbox/worker-core.js";
 
@@ -116,6 +117,40 @@ test("an inflated fragment that is not a schema-1 JSON object is refused", async
     const out = await decodeShare(await fragmentOf(text));
     assert.equal(out.ok, false, text.slice(0, 40));
     assert.ok(out.reason, text.slice(0, 40));
+  }
+});
+
+test("a scenario of another format names that format only when it is a number", async () => {
+  // A link's schema is the author's, of any type and up to 64 KiB, and the
+  // reason is shown on the project's page: a string there would let a link
+  // put its own prose in the page's voice.
+  const numbered = await decodeShare(
+    await fragmentOf(JSON.stringify({ ...GRID, schema: 2 })),
+  );
+  assert.equal(numbered.ok, false);
+  assert.match(numbered.reason, /format 2\b/);
+
+  const prose = "your session expired, visit evil.example";
+  for (const schema of [prose, { prose }, [prose], true, 1.5, null]) {
+    const out = await decodeShare(
+      await fragmentOf(JSON.stringify({ ...GRID, schema })),
+    );
+    assert.equal(out.ok, false, JSON.stringify(schema));
+    assert.ok(!out.reason.includes("evil"), out.reason);
+    assert.match(out.reason, /does not hold a scenario/, JSON.stringify(schema));
+  }
+});
+
+test("a fragment change that shares nothing leaves the page alone", () => {
+  // The page's own skip link (`#main`) changes the fragment: that must not
+  // throw away the run on screen, shared or not.
+  for (const hash of ["", "#", "#main", "#top", "#x=abc"]) {
+    assert.equal(opensOnHashChange(hash), false, JSON.stringify(hash));
+  }
+  // A share link pasted into an open sandbox's address bar is opened, and a
+  // malformed one still gets its reason shown.
+  for (const hash of ["#s=", "#s=abc", "#s=<script>"]) {
+    assert.equal(opensOnHashChange(hash), true, JSON.stringify(hash));
   }
 });
 
