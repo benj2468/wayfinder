@@ -8,7 +8,7 @@
 # written by `espflash` at flash time.
 #
 # Getting it wrong writes over the application. The node does *not* hardcode
-# the offset: `identity.rs` reads this table back at runtime and asks for the
+# the offset: `libs/wayfinder-esp/src/identity.rs` reads this table back at runtime and asks for the
 # partition by name, so the two cannot drift apart — this file is the single
 # source of truth and the firmware follows it.
 #

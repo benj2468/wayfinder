@@ -1,9 +1,9 @@
 //! The one SPI flash, shared.
 //!
-//! Two things write this part's flash: the durable identity store
-//! ([`identity`](crate::identity)) and the firmware-update slot
-//! ([`fwslot`](crate::fwslot)), which stages an image into the OTA slot not
-//! running and selects it through `otadata`. `esp-storage`'s `FlashStorage`
+//! Two things can write an ESP board's flash: the durable identity store
+//! ([`identity`](crate::identity)) and, on a board that takes firmware
+//! updates, its update slot (`bins/wayfinder-esp32`'s `fwslot`, which stages
+//! an image into the OTA slot not running and selects it through `otadata`). `esp-storage`'s `FlashStorage`
 //! is built from the one `FLASH` peripheral, so it lives in a `RefCell` and
 //! each user holds a [`BoardFlash`] handle to it. Every operation borrows the
 //! cell for itself and returns it, so no two users' operations interleave.

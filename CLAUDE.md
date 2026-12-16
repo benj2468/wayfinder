@@ -98,7 +98,7 @@ invocation from its own directory:
   && cargo nextest run`. Wired into CI's `test-python` job, alongside pytest.
 - `bins/wayfinder-nrf52840`, `bins/wayfinder-nrf52840-boot`,
   `bins/wayfinder-nrf52840-dongle`, `bins/wayfinder-stm32f411`,
-  `bins/wayfinder-wl55jc`, `bins/wayfinder-esp32`
+  `bins/wayfinder-wl55jc`, `bins/wayfinder-esp32`, `bins/wayfinder-esp32s3`
   — separate `[workspace]`s, `no_std`/`no_main` firmware binaries with `test =
   false`; a host test harness can't link against them at all.
   `wayfinder-wl55jc` has a second reason to stay out: it carries the repo's only
@@ -110,12 +110,19 @@ invocation from its own directory:
   hardware-in-the-loop: `libs/wayfinder-hil` (`just hil`) drives a real board
   over its management API, `#[ignore]`d so it compiles everywhere and runs only
   where boards are attached — see `docs/design/21-hardware-in-the-loop-tests.md`.
-  `bins/wayfinder-esp32` is the one exception to "CI cross-compiles it": its
-  target lives only in Espressif's rustc fork, which `just esp-toolchain`
-  installs out of band into `$HOME` (~2 GB) because no Nix package can supply
-  it. So it is absent from `build-embedded`, from `just ci` and from CI, and has
-  its own `build-esp32`/`clippy-esp32` recipes — a change that touches it is
-  checked by running those, and nothing else will catch a break.
+  The two Xtensa boards, `bins/wayfinder-esp32` and `bins/wayfinder-esp32s3`,
+  are the exception to "CI cross-compiles it": their targets build only on
+  Espressif's rustc fork, which the devShell gets from `just esp-toolchain`
+  (out of band, into `$HOME`, ~2 GB). So they are absent from
+  `build-embedded`, from `just ci` and from CI, and have their own
+  `build-esp32*`/`clippy-esp32*`/`stack-budget-esp32*` recipes — a change that
+  touches them, or `libs/wayfinder-esp`, is checked by running those for
+  *both* boards. Nix does build them (`nix/esp-toolchain` packages the same
+  fork release; `.#firmware-esp32`, `.#firmware-esp32s3`, and the HIL
+  archive's `firmware-hil`) — and so `main`'s `nix flake check` builds both
+  images on x86_64 through `checks.hil-archive-runs`. A PR's CI does not, so
+  a change to `nix/esp-toolchain` is checked by building `firmware-esp32s3`
+  for both `aarch64-linux` and `x86_64-linux` before merge.
 
   But not every board-only property needs a board. Anything
   decidable from the linked image is gatable without a board, and
@@ -134,6 +141,10 @@ invocation from its own directory:
   members: as a bare path dependency its `[lints.clippy]` was never evaluated.
   So `just clippy-nrf52840` lints it, and `build-embedded` covers it through
   both boards that consume it.
+- `libs/wayfinder-esp` — the same arrangement for the Espressif boards: a
+  root-level `exclude` (`esp-hal` builds only with a chip feature, for an ESP
+  target), a member of `bins/wayfinder-esp32s3`'s workspace so
+  `just clippy-esp32s3` lints it, and pulled in by path from the ESP32.
 - `libs/*/fuzz` (`wayfinder`, `batman`, `wayfinder-auth`, `ieee802154`,
   `lora-link`, `blue`, `rylr998`) —
   `cargo-fuzz` targets, not unit tests; run explicitly with `cargo fuzz run`,
@@ -624,6 +635,13 @@ the root workspace" above)
   LFXO, less flash. Logs are readable only over the USB management port.
 - **bins/wayfinder-stm32f411** — NUCLEO-F411RE, a LoRa-only relay on a
   non-Nordic Cortex-M: the proof the driver is HAL-portable.
+- **libs/wayfinder-esp** — Espressif board support both ESP boards share: the
+  durable identity, the `MeshLink` enum, the `embassy-time` clock and the
+  management serve loop (generic over the byte stream, since the boards differ
+  there). One feature per chip (`esp32`, `esp32s3`, `esp32c3`), each only
+  forwarded to the Espressif crates — **no chip `cfg` in its own code**, which
+  is what lets one board's clippy stand for all of them. Push a peripheral
+  difference into the board binary rather than `cfg` it in here.
 - **bins/wayfinder-esp32** — the original ESP32 (Xtensa LX6). Runs the same
   `wayfinder_embedded_driver::Driver` the other boards do, on `esp-rtos`'s
   embassy executor, at its own capacity profile — but **has no mesh medium
@@ -646,11 +664,14 @@ the root workspace" above)
   — the only statement of where anything lives, since there is no linker script
   to carve a store out of. `identity.rs` reads that table back at runtime and
   asks for its partition by label rather than repeating an offset, so the two
-  cannot drift apart.
-  Xtensa has no upstream LLVM backend, so this is the one board whose
-  compiler the devShell cannot supply — see the `esp-toolchain` section of the
-  justfile and `espupWrapped` in `flake.nix`. Flashed over its ROM serial
-  bootloader with `espflash` (`just flash-esp32`), not a debug probe.
+  cannot drift apart. (That code, like the link and the serve loop, lives in
+  `libs/wayfinder-esp`.)
+  Xtensa has no usable upstream LLVM backend (stock nightly lists the target
+  but cannot compile `compiler_builtins` for it), so the Xtensa boards are the
+  ones whose compiler fenix cannot supply — see the `esp-toolchain` section of
+  the justfile, `espupWrapped` in `flake.nix` and `nix/esp-toolchain`. Flashed
+  over its ROM serial bootloader with `espflash` (`just flash-esp32`), not a
+  debug probe.
 
   Two numbers worth knowing before sizing anything here. `esp-hal` gives the
   application `0x3ffb0000..0x3ffe0000` — **192 KB of DRAM**, not the part's
@@ -658,8 +679,8 @@ the root workspace" above)
   and stack share it, so a `.stack` of ~190 KB in a near-empty image is the
   linker handing out the remainder rather than a cost (194,684 bytes, i.e.
   ~190 KiB — every other DRAM figure here is bytes or KiB, so read it that
-  way). The image uses 88,168 bytes of statics in `--release` and leaves
-  108,440 for stack — 32 KiB of those statics is the heap the management API's
+  way). The image uses 90,992 bytes of statics in `--release` and leaves
+  105,616 for stack — 32 KiB of those statics is the heap the management API's
   framing buffers need.
 
   Its stack gate is **`just stack-budget-esp32`**, separate from `just
@@ -669,7 +690,24 @@ the root workspace" above)
   Xtensa image with Espressif's GNU objdump: a frame is `entry a1, N` (plus a
   `movsp` past 32,760 bytes), and a call is almost always `callx8` through a
   register loaded by `l32r`, so the chain follows the literal. The deepest
-  chain sits at 55% of a 60% limit, the tightest of any board.
+  chain sits at 34% of a 60% limit.
+- **bins/wayfinder-esp32s3** — the ESP32-S3 (Xtensa LX7, so **still the
+  fork**), the same node as the ESP32 with one structural difference: its
+  management API rides the **on-die USB-Serial-JTAG**, a CDC-ACM port with no
+  bridge chip. `espflash` flashes through that same CDC-ACM port (resetting
+  the part into its ROM download mode), and the controller's JTAG half is what
+  `probe-rs` attaches through, so one cable flashes, debugs and manages it,
+  and UART0 is free (it carries only `esp-backtrace`, pinned
+  to `esp-println`'s `uart` feature so a panic is not written into a
+  management frame by choice). Two things that are easy to get wrong: an
+  async write to that port **blocks until the host reads**, so a client that
+  vanishes mid-reply parks the serve loop (not the router — they are
+  `join`ed) until the next one drains the leftover; and its `linkall.x` makes
+  the flash `.text` segment `RWE`, which is a link-script artifact silenced by
+  `--no-warn-rwx-segments` in `.cargo/config.toml`, not a fault. Same capacity
+  profile as the ESP32 on purpose, with 241 KiB of stack against the ESP32's
+  ~103 KiB (246,656 and 105,616 bytes in today's release images) (`just stack-budget-esp32s3`: deepest chain 15%). No mesh medium yet
+  either.
 - **bins/wayfinder-wl55jc** — NUCLEO-WL55JC1 (STM32WL55JC), a LoRa relay on
   the **on-die sub-GHz radio**: `lora-phy` over the `SUBGHZSPI` peripheral,
   with `libs/lora-link`'s wire format and no external module. Two things about

@@ -205,6 +205,8 @@ let
     })
     firmware-nrf52840-dk
     firmware-stm32wl55-nucleo
+    firmware-esp32
+    firmware-esp32s3
     firmware-hil
     ;
 
@@ -396,6 +398,8 @@ in
     wayfinder-hil-archive
     firmware-nrf52840-dk
     firmware-stm32wl55-nucleo
+    firmware-esp32
+    firmware-esp32s3
     firmware-hil
     wayfinder-web
     wayfinder-shark

@@ -44,7 +44,7 @@ use wayfinder_fwupdate::proto::FirmwareService;
 use wayfinder_fwupdate::proto::ManagedUpdater;
 use wayfinder_protos::wayfinder::v1alpha::FirmwareAttemptOutcome;
 
-use crate::flash::BoardFlash;
+use wayfinder_esp::flash::BoardFlash;
 
 /// How long a newly activated image runs before it confirms itself.
 pub const PROBATION: Duration = Duration::from_secs(60);

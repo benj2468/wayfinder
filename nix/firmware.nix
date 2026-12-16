@@ -11,6 +11,13 @@
 # `.cargo/config.toml` (target, `flip-link`, `-Tlink.x`), so each image is built
 # from inside its crate's directory exactly as `just flash-nrf52840` builds it.
 #
+# The Espressif Xtensa boards (the original ESP32, the S3) are built the same
+# way on a different compiler: Espressif's rustc fork and GCC, packaged by
+# `./esp-toolchain` from the same release `espup` installs for the devShell.
+# Their directories also carry the board's `partitions.csv` beside the ELF: an
+# ESP image is flashed together with its partition table (`espflash
+# --partition-table`), and the durable store lives in a partition it declares.
+#
 # The build identity is compiled in, not wrapped on: a board has no launcher to
 # set a variable in. It is the same `WAYFINDER_BUILD_VERSION`/`_COMMIT` the HIL
 # archive is compiled with, so `smoke::every_board_runs_the_build_in_this_tree`
@@ -39,28 +46,67 @@ let
   ];
   craneLib = pkgs.craneLib.overrideToolchain toolchain;
 
+  # The Xtensa boards' compiler and linker. See `./esp-toolchain`.
+  espToolchain = import ./esp-toolchain { inherit pkgs; };
+  craneLibEsp = pkgs.craneLib.overrideToolchain espToolchain.rust;
+
   # Cargo sources, plus each board's `memory.x` (the application links against
-  # it, and the bootloader's `build.rs` derives its own script from the DK's)
-  # and the management API's protos, which `wayfinder-protos` compiles.
+  # it, and the bootloader's `build.rs` derives its own script from the DK's),
+  # each ESP board's `partitions.csv` (installed beside its image), and the
+  # management API's protos, which `wayfinder-protos` compiles.
   firmwareSrc = pkgs.lib.cleanSourceWith {
     inherit src;
     filter =
       path: type:
       (craneLib.filterCargoSources path type)
       || (builtins.match ".*/memory\\.x$" path != null)
+      || (builtins.match ".*/partitions\\.csv$" path != null)
       || (builtins.match ".*proto$" path != null);
     name = "wayfinder-firmware-src";
   };
 
+  # How each compiler family builds a board crate at `crateDir`: the crane
+  # instance, the vendored dependencies, the tools on PATH and what is
+  # installed beside the ELF.
+  cortexM = crateDir: {
+    inherit craneLib;
+    cargoVendorDir = craneLib.vendorCargoDeps {
+      cargoLock = src + "/${crateDir}/Cargo.lock";
+    };
+    tools = [ pkgs.flip-link ];
+    installExtra = _board: "";
+  };
+  xtensa = crateDir: {
+    craneLib = craneLibEsp;
+    # The board's own dependencies *and* the standard library's: the fork
+    # ships no prebuilt `core` for these targets, so `-Zbuild-std` compiles
+    # the sysroot from `rust-src`, resolving its dependencies against
+    # `library/Cargo.lock` — which has to be vendored like any other, or the
+    # offline build fails on the first of them.
+    cargoVendorDir = craneLibEsp.vendorMultipleCargoDeps {
+      cargoLockList = [
+        (src + "/${crateDir}/Cargo.lock")
+        espToolchain.libraryCargoLock
+      ];
+    };
+    # `xtensa-esp32*-elf-gcc`, the linker the fork's target specs name.
+    tools = [ espToolchain.gcc ];
+    installExtra = board: ''
+      install -Dm644 partitions.csv $out/${board}/partitions.csv
+    '';
+  };
+
   # One binary of the board crate at `crateDir`, built in that crate's own
-  # workspace for `target` (where its `.cargo/config.toml` puts it) and
-  # installed at `<crate dir name>/<binary>`.
+  # workspace for `target` (where its `.cargo/config.toml` puts it) by the
+  # compiler `family` (`cortexM` or `xtensa`, above), and installed at
+  # `<crate dir name>/<binary>`.
   buildImage =
-    target: crateDir: binary:
+    family: target: crateDir: binary:
     let
       board = baseNameOf crateDir;
+      f = family crateDir;
     in
-    craneLib.mkCargoDerivation (
+    f.craneLib.mkCargoDerivation (
       {
         pname = binary;
         version = "0.1.0";
@@ -69,23 +115,20 @@ let
         # do not build for a bare-metal target. A board image compiles in about
         # a minute, so caching its dependencies separately buys little.
         cargoArtifacts = null;
-        cargoVendorDir = craneLib.vendorCargoDeps {
-          cargoLock = src + "/${crateDir}/Cargo.lock";
-        };
+        inherit (f) cargoVendorDir;
         # Build from inside the board crate, so its `.cargo/config.toml` (the
-        # target, the `flip-link` linker and `-Tlink.x`) applies.
+        # target, the linker and its scripts, `build-std`) applies.
         postUnpack = ''
           cd "$sourceRoot/${crateDir}"
           sourceRoot=.
         '';
-        nativeBuildInputs = [
-          pkgs.flip-link
+        nativeBuildInputs = f.tools ++ [
           pkgs.protobuf
           # The release profile keeps debuginfo, whose paths would otherwise
           # keep the vendored sources and the toolchain in the closure the rig
           # substitutes.
-          craneLib.removeReferencesToVendoredSourcesHook
-          craneLib.removeReferencesToRustToolchainHook
+          f.craneLib.removeReferencesToVendoredSourcesHook
+          f.craneLib.removeReferencesToRustToolchainHook
         ];
         doCheck = false;
         doInstallCargoArtifacts = false;
@@ -95,6 +138,7 @@ let
         installPhaseCommand = ''
           install -Dm644 target/${target}/release/${binary} $out/${board}/${binary}
           : > $out/${board}/${binary}.env
+          ${f.installExtra board}
         '';
       }
       // pkgs.lib.optionalAttrs (buildVersion != null) {
@@ -111,8 +155,8 @@ rec {
   firmware-nrf52840-dk = pkgs.symlinkJoin {
     name = "wayfinder-firmware-nrf52840-dk";
     paths = [
-      (buildImage hardFloat "bins/wayfinder-nrf52840-boot" "wayfinder-nrf52840-boot")
-      (buildImage hardFloat "bins/wayfinder-nrf52840" "wayfinder-nrf52840")
+      (buildImage cortexM hardFloat "bins/wayfinder-nrf52840-boot" "wayfinder-nrf52840-boot")
+      (buildImage cortexM hardFloat "bins/wayfinder-nrf52840" "wayfinder-nrf52840")
     ];
   };
 
@@ -120,7 +164,20 @@ rec {
   # port, so `hil flash` checks its boot through the probe alone
   # (`wayfinder_hil::flash::boot_evidence`) and the build-identity test skips
   # it; the identity is still compiled in, like every other image here.
-  firmware-stm32wl55-nucleo = buildImage softFloat "bins/wayfinder-wl55jc" "wayfinder-wl55jc";
+  firmware-stm32wl55-nucleo = buildImage cortexM softFloat "bins/wayfinder-wl55jc" "wayfinder-wl55jc";
+
+  # The Espressif Xtensa boards, on the fork (`./esp-toolchain`). Each serves
+  # its management API over serial: UART0 behind a USB bridge on the ESP32,
+  # the on-die USB-Serial-JTAG on the S3.
+  #
+  # Carried in the archive ahead of the harness being able to flash them
+  # (wf-360): `hil flash` has no ESP board kind and no `espflash` write path
+  # yet, so for now these are images the rig *holds*, built from the run's own
+  # commit, rather than images it writes.
+  firmware-esp32 = buildImage xtensa "xtensa-esp32-none-elf" "bins/wayfinder-esp32" "wayfinder-esp32";
+  firmware-esp32s3 =
+    buildImage xtensa "xtensa-esp32s3-none-elf" "bins/wayfinder-esp32s3"
+      "wayfinder-esp32s3";
 
   # Every board kind's images in one directory, the set the archive carries
   # and `hil flash --check` holds to every kind the rig can flash.
@@ -129,6 +186,8 @@ rec {
     paths = [
       firmware-nrf52840-dk
       firmware-stm32wl55-nucleo
+      firmware-esp32
+      firmware-esp32s3
     ];
   };
 }

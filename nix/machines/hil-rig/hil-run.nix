@@ -36,9 +36,12 @@ let
   # hand, so its build-identity test fails on every commit but that one, and
   # stays out until that step exists.
   #
-  # So the rig's inventory holds only boards the archive has images for: the
-  # DK and the WL55 (`nix/firmware.nix`'s `firmware-hil`, which the archive's
-  # check holds to every kind `hil flash` can write). The WL55 serves no
+  # So the rig's inventory holds only boards `hil flash` can write and the
+  # archive has images for: the DK and the WL55 (`nix/firmware.nix`'s
+  # `firmware-hil`, which the archive's check holds to every kind `hil flash`
+  # can write). `firmware-hil` also carries the ESP32 and ESP32-S3 images, but
+  # no `hil flash` kind writes them yet (wf-360), so those boards stay out of
+  # the inventory for the dongle's reason below. The WL55 serves no
   # management port, so `hil flash` checks its boot through the probe and the
   # build-identity test skips it with a reason. The dongle stays out until it
   # has a DFU path (#309): inventoried as a `[[board]]`, it keeps whatever

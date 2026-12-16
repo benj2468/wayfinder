@@ -23,16 +23,28 @@
 //! out*, against 1,924 bytes of actual statics. Statics and stack share the 192 KB, so the router's
 //! footprint comes out of the stack rather than out of some separate budget.
 //!
-//! [`MeshLink::Absent`]: link::MeshLink::Absent
+//! # The management port is UART0
+//!
+//! **This part has no USB peripheral at all** — no USB-OTG (that is the
+//! S2/S3), no USB-Serial-JTAG (C3/C6/H2/S3). What a dev board exposes at its
+//! USB socket is an external CP2102 or CH340 bridge wired to UART0, so the
+//! management API rides that UART, and UART0 is also where the ROM bootloader
+//! and `esp-println` write. The management API wins: this board selects **no
+//! `wayfinder-log` text sink**, and its records are read back over the same port
+//! with `wayfinderctl logs`. What it costs is the window before the port is up —
+//! a panic during bring-up prints a backtrace onto the management port, and
+//! nothing else is visible at all. `bins/wayfinder-esp32s3` is the variant
+//! without that compromise.
+//!
+//! Everything chip-agnostic — identity, link, clock, the serve loop — lives in
+//! `libs/wayfinder-esp`, shared with the S3.
+//!
+//! [`MeshLink::Absent`]: wayfinder_esp::link::MeshLink::Absent
 
 #![no_std]
 #![no_main]
 
-mod flash;
 mod fwslot;
-mod identity;
-mod link;
-mod mgmt;
 
 use embassy_executor::Spawner;
 use embassy_futures::join::join;
@@ -45,16 +57,19 @@ use tracing::debug;
 use tracing::error;
 use tracing::info;
 use tracing::warn;
-use wayfinder_embedded_driver::Clock;
 use wayfinder_embedded_driver::Driver;
 use wayfinder_embedded_driver::Restored;
 use wayfinder_embedded_driver::TrickleParams;
+use wayfinder_esp::EspClock;
+use wayfinder_esp::flash;
+use wayfinder_esp::halt;
+use wayfinder_esp::identity;
+use wayfinder_esp::identity::Identity;
+use wayfinder_esp::link::MeshLink;
+use wayfinder_esp::mgmt;
 use wayfinder_fwupdate::BoardId;
 use wayfinder_fwupdate::RunningImage;
 use wayfinder_server::EmbeddedQueryChannel;
-
-use crate::identity::Identity;
-use crate::link::MeshLink;
 
 // The descriptor the ESP-IDF second-stage bootloader reads out of the image
 // before starting it; see this crate's `Cargo.toml`.
@@ -104,7 +119,7 @@ wayfinder::define_profile! {
 }
 
 /// The UART the management port speaks over. **UART0**, which is the one wired
-/// to a dev board's USB-serial bridge; see [`mgmt`].
+/// to a dev board's USB-serial bridge; see the module docs.
 ///
 /// 115200 8N1, matching what `wayfinderctl --serial` opens by default.
 const MGMT_BAUD: u32 = 115_200;
@@ -146,30 +161,10 @@ const TRICKLE: [TrickleParams; 1] = [TrickleParams {
 /// interface called `espnow` with zero neighbours is byte-for-byte what two
 /// working boards out of range look like — every metric plausible, every timer
 /// pacing, nothing wrong anywhere. Whoever is bringing this up would check
-/// antennas, channel and power before finding the `Absent` in `link.rs`. Drop
+/// antennas, channel and power before finding the `Absent` in
+/// `libs/wayfinder-esp/src/link.rs`. Drop
 /// the suffix in the same change that gives the slot a radio.
 const NAMES: [&str; 1] = ["espnow(absent)"];
-
-/// An `embassy-time`-backed [`Clock`] for the embedded driver.
-///
-/// Identical in shape to the nRF and STM32 boards': `embassy-time` is the one
-/// timebase all three share, so the driver's `select!` between a link `recv`
-/// and the OGM deadline behaves the same on every board. `esp-rtos` supplies
-/// the time driver and the executor behind it.
-struct EspClock;
-
-impl Clock for EspClock {
-    fn now(&self) -> core::time::Duration {
-        core::time::Duration::from_micros(embassy_time::Instant::now().as_micros())
-    }
-
-    async fn sleep(&self, duration: core::time::Duration) {
-        embassy_time::Timer::after(embassy_time::Duration::from_micros(
-            duration.as_micros() as u64
-        ))
-        .await;
-    }
-}
 
 #[esp_rtos::main]
 async fn main(spawner: Spawner) {
@@ -351,15 +346,4 @@ async fn main(spawner: Spawner) {
     )
     .await;
     never
-}
-
-/// Stop the node. For bring-up failures that no reboot would clear and that
-/// leave nothing useful to run.
-fn halt() -> ! {
-    loop {
-        // `wfi` has no Xtensa equivalent that is safe to call here without the
-        // scheduler's cooperation, and this path runs before anything worth
-        // powering down, so a bare spin is the honest implementation.
-        core::hint::spin_loop();
-    }
 }

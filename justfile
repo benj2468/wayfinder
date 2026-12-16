@@ -696,9 +696,13 @@ clippy-loose-drivers:
 # ---------------------------------------------------------------------------
 #
 # The one board family whose compiler the devShell cannot provide: Xtensa has
-# no upstream LLVM backend, so `xtensa-esp32-none-elf` exists only in
-# Espressif's rustc fork, which `espup` installs into `$HOME` as a prebuilt
-# tarball. flake.nix's `espupWrapped` comment carries the full reasoning,
+# no *usable* upstream LLVM backend. Stock nightly lists the Xtensa targets and,
+# as of rustc 1.99 / LLVM 23, carries a partial backend — but it knows no
+# `esp32s3` CPU and cannot lower a float constant, so it fails inside
+# `compiler_builtins`. The compiler is Espressif's rustc fork, which `espup`
+# installs into `$HOME` as a prebuilt tarball. (Nix builds the same release for
+# the HIL archive from `nix/esp-toolchain`; this section is the devShell's
+# copy.) flake.nix's `espupWrapped` comment carries the full reasoning,
 # including why `rustup` is deliberately absent from PATH and why a build runs
 # through `esp-cargo` instead of `cargo +esp`.
 #
@@ -707,26 +711,30 @@ clippy-loose-drivers:
 # once per machine; `esp-check` afterwards to confirm the fork can actually
 # execute here (on NixOS that is a question about nix-ld, not about Rust).
 #
-# `esp32` alone rather than espup's `all` default: each extra Xtensa target is
-# another multi-hundred-MB unpack, and the RISC-V ESP32s (C3/C6/H2) need none
-# of this — their target ships with the ordinary fenix toolchain.
+# The two Xtensa parts there are boards for, rather than espup's `all`
+# default: the RISC-V ESP32s (C3/C6/H2) need none of this — their target ships
+# with the ordinary fenix toolchain.
 
-# Xtensa targets to install the fork for. `esp32,esp32s3` if an S3 joins the
-# bench; the RISC-V parts do not belong here.
-esp_targets := "esp32"
+# Xtensa targets to install the fork for. The RISC-V parts do not belong here.
+esp_targets := "esp32,esp32s3"
+
+# The fork release, pinned to the one `nix/esp-toolchain` builds the HIL
+# archive's images with, so a board built by hand and the same board built by
+# Nix come from one compiler. Bump the two together.
+esp_toolchain_version := "1.97.0.0"
 
 # Bare-metal target triple for the original ESP32 (Xtensa LX6). `no_std`; the
 # `std` counterpart would be `xtensa-esp32-espidf`, which additionally needs
 # ESP-IDF and the `ldproxy`/`esp-idf-sys` machinery the devShell also carries.
 esp_target := "xtensa-esp32-none-elf"
 
-[doc("Install the Xtensa Rust toolchain for the ESP32 (~2 GB, writes to $HOME).")]
+[doc("Install the Xtensa Rust toolchain for the ESP32s (~2 GB, writes to $HOME).")]
 esp-toolchain:
-    espup install --targets {{ esp_targets }}
+    espup install --targets {{ esp_targets }} --toolchain-version {{ esp_toolchain_version }}
 
 [doc("Update the installed Xtensa Rust toolchain in place.")]
 esp-toolchain-update:
-    espup update --targets {{ esp_targets }}
+    espup update --targets {{ esp_targets }} --toolchain-version {{ esp_toolchain_version }}
 
 [doc("Remove the Xtensa Rust toolchain and Espressif tools from $HOME.")]
 esp-toolchain-clean:
@@ -784,15 +792,15 @@ clippy-esp32:
 # of line the poll frame is overhead again, which is what the default share
 # models. Measured off the release image:
 #
-#     main task poll frame                896    1% of a 106,104-byte region
-#     deepest chain under it             36,288   34% (default --chain-pct 60)
+#     main task poll frame                896    1% of a 105,616-byte region
+#     deepest chain under it             36,384   34% (default --chain-pct 60)
 #       poll                                896
-#       run_once_with_mgmt closure        4,576
+#       run_once_with_mgmt closure        4,672
 #       handle_router                    22,240
 #       verify_signature                  5,376
 #     Driver::restore                    20,384   bring-up only, not on the chain
 #     Driver::init_with_capacities        9,696   bring-up only
-#     identity::resolve                   9,216   bring-up only
+#     identity::resolve                   8,944   bring-up only
 #
 # It was 22,480 and 57,872 (55%) while `restore` and `resolve` inlined into the
 # poll. A poll frame back over 8% most likely means a bring-up call inlined
@@ -816,6 +824,50 @@ flash-esp32:
 [doc("Remove the ESP32 firmware's target directory.")]
 clean-esp32:
     cd bins/wayfinder-esp32 && esp-cargo clean
+
+# ---------------------------------------------------------------------------
+# ESP32-S3 firmware
+# ---------------------------------------------------------------------------
+#
+# The same fork and the same posture as the ESP32 above — outside `just ci`,
+# `esp-cargo` throughout — for the second Xtensa part. Its workspace also owns
+# `libs/wayfinder-esp`, the board support both ESP boards share, so
+# `clippy-esp32s3` is what lints that crate.
+
+[doc("Build the ESP32-S3 (Xtensa LX7) firmware.")]
+build-esp32s3:
+    cd bins/wayfinder-esp32s3 && esp-cargo build --locked
+
+[doc("Lint the ESP32-S3 firmware and the shared ESP board support.")]
+clippy-esp32s3:
+    cd bins/wayfinder-esp32s3 && esp-cargo clippy --locked --all-targets -- -D warnings
+
+# The ESP32's gate and defaults, on the S3's image. It has well over twice the
+# stack, so the same chain is a far smaller share. Measured off the release
+# image (no mesh medium yet):
+#
+#     main task poll frame                864    0.4% of a 246,656-byte region
+#     deepest chain under it             36,352   15% (default --chain-pct 60)
+#
+# The same call chain as the ESP32's, within a few dozen bytes (34% there), as
+# it should be: one driver, one management handler. The headroom is what a bigger capacity profile would
+# spend; re-derive this before raising either percentage.
+[doc("Check the ESP32-S3 image's stack budget (needs just esp-toolchain).")]
+stack-budget-esp32s3:
+    cd bins/wayfinder-esp32s3 && esp-cargo build --locked --release
+    cd bins/wayfinder-esp32s3 && esp-env python3 ../../scripts/stack-budget.py \
+        target/xtensa-esp32s3-none-elf/release/wayfinder-esp32s3 --chip esp32s3
+
+# Over the on-die USB-Serial-JTAG: one cable for flashing and, afterwards, the
+# management API. `--monitor` shows that API's binary framing, not logs; read
+# those with `wayfinderctl --serial <port> logs`.
+[doc("Flash the ESP32-S3 over its native USB port.")]
+flash-esp32s3:
+    cd bins/wayfinder-esp32s3 && esp-cargo run --locked --release
+
+[doc("Remove the ESP32-S3 firmware's target directory.")]
+clean-esp32s3:
+    cd bins/wayfinder-esp32s3 && esp-cargo clean
 
 # ---------------------------------------------------------------------------
 # Python test suite

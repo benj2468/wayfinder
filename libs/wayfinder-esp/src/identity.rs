@@ -3,8 +3,9 @@
 //! from it.
 //!
 //! Design 22, and the same two-identity split `libs/wayfinder-nrf`'s
-//! `identity.rs` makes — read that one first; this is its ESP32 counterpart and
-//! differs only where the hardware forces it.
+//! `identity.rs` makes — read that one first; this is its Espressif
+//! counterpart, shared by every ESP board, and differs only where the hardware
+//! forces it.
 //!
 //! - The **mesh address** is `Keypair::from_seed(&seed).derived_mac()`. A
 //!   certificate's MAC *is* the address its identity key derives (design 09
@@ -15,7 +16,7 @@
 //!   node's identity does, and it is the address a board with no usable store
 //!   falls back to.
 //!
-//! # Three things this board does differently
+//! # Three things these boards do differently
 //!
 //! **The store's address comes from the partition table, not from a constant.**
 //! The Cortex-M boards reserve their two pages as a `DURABLE_STORE` region in
@@ -27,11 +28,12 @@
 //! into whatever happens to be at a hardcoded address.
 //!
 //! **The seed is minted from the SAR ADC entropy source, not the bare RNG.**
-//! On this part `Rng` is *pseudo*-random unless the RF subsystem is on or an
-//! ADC is feeding it noise — the ESP32 TRM says so and `esp-hal`'s `rng` module
-//! repeats it. A node's identity seed is its private key, so minting one from a
-//! pseudo-random source would be a real weakness rather than a quality
-//! question, and this board has no radio running to supply the other condition.
+//! On every Espressif part `Rng` is *pseudo*-random unless the RF subsystem is
+//! on or an ADC is feeding it noise — each part's TRM says so and `esp-hal`'s
+//! `rng` module repeats it. A node's identity seed is its private key, so
+//! minting one from a pseudo-random source would be a real weakness rather than
+//! a quality question, and these boards have no radio running to supply the
+//! other condition.
 //! [`TrngSource`] enables the ADC path for exactly as long as the mint takes.
 //!
 //! **A write stalls execution, because the flash being written is the flash the
@@ -165,8 +167,8 @@ impl Identity {
 ///
 /// Reading the table rather than trusting a constant is what keeps this in step
 /// with `partitions.csv` — see the module docs. The buffer is the table's
-/// maximum size and lives only for this call; it is 3 KiB of a 114 KiB stack,
-/// during bring-up, before the router exists.
+/// maximum size and lives only for this call; it is 3 KiB of a stack of 100 KiB
+/// or more on every ESP board, during bring-up, before the router exists.
 fn store_partition(flash: &mut BoardFlash) -> Option<(u32, u32)> {
     let mut buf = [0u8; esp_bootloader_esp_idf::partitions::PARTITION_TABLE_MAX_LEN];
     let table = match esp_bootloader_esp_idf::partitions::read_partition_table(flash, &mut buf) {
@@ -215,9 +217,10 @@ fn store_partition(flash: &mut BoardFlash) -> Option<(u32, u32)> {
 /// `#[inline(never)]` keeps this function's 9 KB frame (the partition-table
 /// buffer, the record read buffer, the `FlashStore` and the `Identity` it
 /// builds) a bring-up frame that returns before the run loop starts. Inlined
-/// into `main`, whose body is the main task's poll, it sat in the poll frame
-/// for the node's life. With `Driver::restore` also out of line, the poll
-/// frame went from 22,480 bytes to 896 (`just stack-budget-esp32`).
+/// into a board's `main`, whose body is the main task's poll, it sat in the
+/// poll frame for the node's life. With `Driver::restore` also out of line, the
+/// ESP32's poll frame went from 22,480 bytes to 896 (`just
+/// stack-budget-esp32`).
 #[inline(never)]
 pub fn resolve(mut flash: BoardFlash, rng: RNG<'static>, adc1: ADC1<'static>) -> Identity {
     let Some((offset, len)) = store_partition(&mut flash) else {
@@ -252,15 +255,23 @@ pub fn resolve(mut flash: BoardFlash, rng: RNG<'static>, adc1: ADC1<'static>) ->
     // it costs nothing on a boot that loads an existing record; `mint` is only
     // called when there is no seed to load.
     let _trng_source = TrngSource::new(rng, adc1);
+    // Taken *before* the store is consulted, because `load_or_init_record`'s
+    // mint cannot fail: a closure that logged and returned its zeroed buffer
+    // would have persisted the all-zero seed — one keypair, one MAC, shared by
+    // every board it happened to — as this node's permanent identity.
+    // Unreachable while `_trng_source` is alive, and a seed is not something to
+    // guess at: a board that cannot prove its randomness is good comes up with
+    // no identity rather than a weak one, even if it holds a stored record.
+    let trng = match Trng::try_new() {
+        Ok(trng) => trng,
+        Err(e) => {
+            error!(?e, "no true random source; refusing to mint a seed");
+            return ephemeral();
+        }
+    };
     let mint = || {
         let mut seed = [0u8; Keypair::SEED_LEN];
-        match Trng::try_new() {
-            Ok(trng) => trng.read(&mut seed),
-            // Unreachable while `_trng_source` is alive, and a seed is not
-            // something to guess at: a board that cannot prove its randomness
-            // is good comes up with no identity rather than a weak one.
-            Err(e) => error!(?e, "no true random source; refusing to mint a seed"),
-        }
+        trng.read(&mut seed);
         seed
     };
     let mut buf = [0u8; RECORD_READ_BUF_LEN];
