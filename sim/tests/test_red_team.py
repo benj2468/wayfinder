@@ -366,3 +366,24 @@ def test_a_higher_coding_rate_does_not_save_the_flood_from_the_pulse(cr):
     assert not pulsed["victim_knows"], pulsed
     assert pulsed["victim_admits"], pulsed
     assert pulsed["victim_jammed"] > 0, pulsed
+
+
+# --- the outsider's certificate requests, judged over seeds -----------------
+
+
+def test_the_one_originator_certificate_request_verdict_is_not_one_seeds_draw():
+    """`attack_outsider_from_range_buys_cert_requests` was judged on seed 0
+    alone, and its HELD was that seed's draw. Seeds 1 to 5 change only the
+    nodes' tick phases and the junk's bytes, not the attack or the code under
+    it, so a verdict that is a property of the code holds on them too."""
+    finding = red_team.attack_outsider_from_range_buys_cert_requests(seeds=range(1, 6))
+    assert finding.verdict == red_team.HELD, finding.detail
+
+
+def test_the_certificate_request_bound_still_catches_fresh_originators():
+    """The control for the bound the case judges by: an outsider naming a
+    fresh originator per frame (#197) takes one fetch slot each, so the
+    members' requests in the flooded minute exceed what one fetch's backoff
+    schedule allows. A bound this run passed would not be measuring #194."""
+    run = red_team._outsider_run(1500.0, 5.0, fresh_originators=True)
+    assert run.member_cert_requests > red_team.CERT_REQUEST_BOUND

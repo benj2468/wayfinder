@@ -45,7 +45,7 @@ import math
 import random
 import statistics
 import struct
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 
 import wayfinder_py as wf
@@ -3401,6 +3401,7 @@ def _outsider_run(
     authenticated: bool = True,
     lazy: bool = False,
     fresh_originators: bool = False,
+    seed: int = 0,
 ) -> OutsiderRun:
     """Two members 500 m apart on one contended LoRa link (SF7, 500 kHz,
     pure ALOHA, half duplex). An outsider at `distance_m` from `hq` floods
@@ -3415,7 +3416,10 @@ def _outsider_run(
 
     With `fresh_originators` (implies `lazy`), each lazy-distribution OGM
     names a new random originator instead of `OUTSIDER_LAZY_GHOST`, so every
-    frame can take its own certificate-fetch slot (#197)."""
+    frame can take its own certificate-fetch slot (#197).
+
+    `seed` drives both the simulation (each node's tick phase, the channel's
+    draws) and the junk itself."""
     lazy = lazy or fresh_originators
     named: list[wf.PyMac] = [OUTSIDER_LAZY_GHOST]
     radio = FreeSpacePathLoss(
@@ -3439,10 +3443,10 @@ def _outsider_run(
         ),
     ]
     link = pair("hq", "field", radio, medium=Medium(LoRaPhy(bw_hz=500e3)))
-    sim = Simulation(nodes, [link], mesh=mesh() if authenticated else None)
+    sim = Simulation(nodes, [link], seed=seed, mesh=mesh() if authenticated else None)
     eve = Adversary("eve", Static(Vec3(distance_m, 0.0, 2.0)))
 
-    rng = random.Random(0)
+    rng = random.Random(seed)
     seqnos = itertools.count(1)
     sources = itertools.cycle([sim.mac("hq"), sim.mac("field")])
 
@@ -3624,7 +3628,9 @@ def attack_outsider_from_range_spends_airtime() -> Finding:
     )
 
 
-def attack_outsider_from_range_buys_cert_requests() -> Finding:
+def attack_outsider_from_range_buys_cert_requests(
+    seeds: Iterable[int] = (0,),
+) -> Finding:
     """The same outsider, now sending lazy-distribution OGMs: an unsigned
     OGM whose certificate TVLV is an 8-byte fingerprint (`CertFp`) with a
     random signature, for an originator no member holds a certificate for.
@@ -3647,7 +3653,8 @@ def attack_outsider_from_range_buys_cert_requests() -> Finding:
     per frame multiplies that by the in-flight table, which is #197.
     """
     runs = [
-        _outsider_run(d, r, lazy=True)
+        _outsider_run(d, r, lazy=True, seed=s)
+        for s in seeds
         for d, r in itertools.product(OUTSIDER_DISTANCES_M, OUTSIDER_RATES_HZ)
     ]
     believed = [r for r in runs if r.believed]
