@@ -78,23 +78,6 @@ pub async fn serve_forever<S>(stream: &mut S, query_tx: &EmbeddedQueryTx<'_>) ->
 where
     S: Read + Write,
 {
-    // Commit whatever the boot ROM left in the stream's transmit path, before
-    // the first frame rather than inside it.
-    //
-    // On USB-Serial-JTAG the ROM prints its boot banner into the IN endpoint,
-    // and the last partial packet of it is only sent when something sets
-    // `WR_DONE` — which, left alone, is this loop's first reply. Those bytes
-    // then arrive *in front of* the first response, after the client's
-    // connect-time drain has finished, and the client reads banner text as a
-    // length prefix: every first request after a reset failed with `frame size
-    // too big`, measured on the rig's S3. Flushed here, they go out with no
-    // request pending, and the next client's drain discards them like the
-    // rest of the banner. This waits until a host reads, which is harmless: it
-    // only delays the management port, which has no client until then anyway,
-    // and the router runs beside it. On a UART the flush is immediate.
-    if stream.flush().await.is_err() {
-        debug!("management port: flushing boot output failed");
-    }
     loop {
         match serve(stream, query_tx).await {
             // A UART error mid-frame (the ESP32). Normal on a cable that comes
