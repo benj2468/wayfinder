@@ -1776,9 +1776,24 @@ certificate it holds now, so the fetch in flight answers a rotation as well.
 And retries of one fetch back off exponentially (5, 10, 20, 40, 80 s), so a
 fetch that is never answered costs six requests over 155 s, about 2.3 a minute,
 however fast its `NeedCert`s arrive. The first retry is as prompt as before,
-which is what recovers one lost request or reply. Measured since: at most 51
-member frames in the flooded minute against 45 (250 m, 1 Hz), under the
-quarter-over bound in all 12 runs, and no forged originator learned.
+which is what recovers one lost request or reply.
+
+That figure was first judged on seed 0 alone, against a quarter over a quiet
+minute's member frames: 51 against 45, held in all 12 runs. It was one draw.
+Seed 0's quiet minute happens to carry 45 frames where most seeds carry 38 to
+41, and the four requests a member makes in the flooded minute are close to a
+fifth of a quiet minute on this LoRa schedule, so over seeds 1 to 5 the same
+code read GAP in 40 of 60 runs. The case now runs 20 seeds and counts the
+requests on the wire. It holds them to one fetch's schedule (attempts at 0, 5,
+15 and 35 s, so 8 for both members in the minute) and holds every other
+member frame to the quarter-over bound. Measured over the 17 seeds whose
+quiet minute delivers: exactly 8 requests in every in-range run at 1, 5 and
+20 Hz alike, other frames at most 45 against 38 (the extra are next-hop
+challenges and responses the junk collided with), and no forged originator
+learned. That price, 8 requests a minute for each made-up originator, is the
+one #194 chose, and it is the one the case pins. The fresh-originator outsider
+below sends 32 requests in the same minute, which is the control that the
+bound still sees amplification.
 
 **Residual: fresh originators, a gap (#197).** The bound is per originator.
 An outsider naming a fresh originator MAC per frame takes one in-flight slot

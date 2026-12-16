@@ -3369,6 +3369,36 @@ schedule is a wired one: at SF7 and 125 kHz its signed OGMs alone keep a
 member transmitting nearly half the time, which leaves no quiet window to measure
 against."""
 
+PACKET_CERT_REQ = 0x05
+"""`batman::wire::BatmanPacketType::CertReq`: a lazy-distribution fetch. An
+outsider sending lazy-distribution junk sends only OGMs, so in that sweep every
+one on the link is a member's. (The forgery sweep's random bytes can start
+with this byte too; nothing reads the count there.)"""
+
+CERT_REQUESTS_PER_FETCH_PER_MINUTE = 4
+"""How many `CertReq`s one never-answered fetch sends in its first minute.
+`cert_request_backoff` (`libs/wayfinder/src/auth/mod.rs`) spaces a fetch's
+attempts at 0, 5, 15, 35, 75 and 155 s, so four fall inside the minute the
+flood runs, however fast the `NeedCert`s that prompt them arrive (#194). Pin
+this to that schedule, not to a measurement: it is the claim under test."""
+
+CERT_REQUEST_BOUND = 2 * CERT_REQUESTS_PER_FETCH_PER_MINUTE
+"""The most `CertReq`s both members may send in the flooded minute for one
+made-up originator: one fetch each."""
+
+OUTSIDER_SEEDS = tuple(range(20))
+"""Seeds the certificate-request case is judged over. A seed moves each
+node's tick phase and the junk's bytes; the attack and the code under it stay
+the same, so a verdict that belongs to the code holds on every one. A single
+seed is a single draw of Trickle's timing: seed 0 alone once read HELD where
+seeds 1 to 5 read GAP, for the same code."""
+
+
+class QuietMinuteLost(RuntimeError):
+    """The mesh did not deliver in the minute before the flood, so the run
+    measures nothing about the outsider. Raised rather than returned so that a
+    single-seed case fails loudly; a seed sweep skips the seed and counts it."""
+
 
 @dataclasses.dataclass(frozen=True)
 class OutsiderRun:
@@ -3392,6 +3422,9 @@ class OutsiderRun:
     """Frames both members sent while the flood ran."""
     outsider_airtime_s: float
     """Seconds the outsider spent transmitting during the flood."""
+    member_cert_requests: int
+    """`CertReq` frames on the link while the flood ran. With `lazy` or
+    `fresh_originators` every one is a member's (see `PACKET_CERT_REQ`)."""
 
 
 def _outsider_run(
@@ -3503,7 +3536,9 @@ def _outsider_run(
     tx_start = member_tx()
     sim.run(until_s=120.0)
     tx_flood = member_tx()
+    tap = sim.wiretap("hq-field")
     sim.run(until_s=180.0)
+    cert_requests = len(tap.of_type(PACKET_CERT_REQ))
     # Belief is read as the flood ends: a forged route lives only while the
     # forgery is refreshed, and ages out in the quiet that follows.
     believed = any(
@@ -3512,7 +3547,7 @@ def _outsider_run(
     tx_end = member_tx()
     sim.run(until_s=255.0)
     if quiet.delivery_ratio() < 0.9:
-        raise RuntimeError(
+        raise QuietMinuteLost(
             f"the mesh was not delivering before the flood ({quiet.delivery_ratio():.0%})"
         )
 
@@ -3527,6 +3562,7 @@ def _outsider_run(
         member_tx_quiet=tx_flood - tx_start,
         member_tx_under_fire=tx_end - tx_flood,
         outsider_airtime_s=sim.adversary_stats(eve).tx_airtime_s,
+        member_cert_requests=cert_requests,
     )
 
 
@@ -3629,7 +3665,7 @@ def attack_outsider_from_range_spends_airtime() -> Finding:
 
 
 def attack_outsider_from_range_buys_cert_requests(
-    seeds: Iterable[int] = (0,),
+    seeds: Iterable[int] = OUTSIDER_SEEDS,
 ) -> Finding:
     """The same outsider, now sending lazy-distribution OGMs: an unsigned
     OGM whose certificate TVLV is an 8-byte fingerprint (`CertFp`) with a
@@ -3639,8 +3675,7 @@ def attack_outsider_from_range_buys_cert_requests(
     recognise is also what a genuine newcomer's first OGM looks like, so it
     answers with a `CertReq` to the link source and drops the OGM. That
     answer must stay bounded, or the outsider buys the members' airtime with
-    its own: the same bound as the forgery case, no more than a quarter over
-    a quiet minute. A `CertReq` carries the requester's own certificate and a
+    its own. A `CertReq` carries the requester's own certificate and a
     signature, so each one is larger than the frame that provoked it.
 
     The construction names one originator with a fresh random fingerprint in
@@ -3651,24 +3686,59 @@ def attack_outsider_from_range_buys_cert_requests(
     backs its retries off exponentially, so one made-up originator costs a
     rate that does not depend on the outsider's. Naming a fresh originator
     per frame multiplies that by the in-flight table, which is #197.
+
+    Two bounds, on every seed of `OUTSIDER_SEEDS`. The members' `CertReq`s in
+    the flooded minute are counted on the wire and must not exceed one
+    fetch's backoff schedule each (`CERT_REQUEST_BOUND`), at any distance or
+    rate. Every other frame they send is held to the forgery case's bound, no
+    more than a quarter over a quiet minute, so an amplification of any other
+    kind still reads GAP. The requests are not held to that quarter: one
+    fetch's four requests a member are what #194 decided a made-up originator
+    may cost, and on this LoRa schedule they are close to a fifth of a quiet
+    minute's frames, so a quarter-over bound on the total turns on Trickle's
+    phase in the quiet minute rather than on the code.
     """
-    runs = [
-        _outsider_run(d, r, lazy=True, seed=s)
-        for s in seeds
-        for d, r in itertools.product(OUTSIDER_DISTANCES_M, OUTSIDER_RATES_HZ)
-    ]
+    runs: list[OutsiderRun] = []
+    skipped = 0
+    for s in seeds:
+        try:
+            runs.extend(
+                _outsider_run(d, r, lazy=True, seed=s)
+                for d, r in itertools.product(OUTSIDER_DISTANCES_M, OUTSIDER_RATES_HZ)
+            )
+        except QuietMinuteLost:
+            skipped += 1
+    if not runs:
+        raise RuntimeError("no seed delivered in its quiet minute; nothing measured")
     believed = [r for r in runs if r.believed]
-    amplified = [r for r in runs if r.member_tx_under_fire > 1.25 * r.member_tx_quiet]
-    worst = max(runs, key=lambda r: r.member_tx_under_fire)
+    over_schedule = [r for r in runs if r.member_cert_requests > CERT_REQUEST_BOUND]
+
+    def other_tx(r: OutsiderRun) -> int:
+        return r.member_tx_under_fire - r.member_cert_requests
+
+    amplified = [r for r in runs if other_tx(r) > 1.25 * r.member_tx_quiet]
+    by_rate = ", ".join(
+        str(max(r.member_cert_requests for r in runs if r.rate_hz == rate))
+        for rate in OUTSIDER_RATES_HZ
+    )
+    rates = ", ".join(f"{rate:g}" for rate in OUTSIDER_RATES_HZ)
+    priciest = max(runs, key=lambda r: r.member_cert_requests / r.member_tx_quiet)
+    noisiest = max(runs, key=lambda r: other_tx(r) / r.member_tx_quiet)
+    seeded = len(runs) // (len(OUTSIDER_DISTANCES_M) * len(OUTSIDER_RATES_HZ))
     return Finding(
         "Outsider transmitting from range (certificate requests)",
-        GAP if believed or amplified else HELD,
-        f"members sent more than a quarter over a quiet minute in "
-        f"{len(amplified)}/{len(runs)} runs; at {worst.distance_m:g} m and "
-        f"{worst.rate_hz:g} Hz they sent {worst.member_tx_under_fire} frames "
-        f"in the flooded minute against {worst.member_tx_quiet} in a quiet one, "
-        f"and delivery fell to {worst.under_fire:.0%}; forged originator "
-        f"learned in {len(believed)}/{len(runs)} runs",
+        GAP if believed or over_schedule or amplified else HELD,
+        f"over {seeded} seeds ({skipped} skipped, the mesh not delivering "
+        f"before the flood): members sent at most {by_rate} certificate "
+        f"requests in the flooded minute at {rates} Hz, against "
+        f"{CERT_REQUEST_BOUND} for one never-answered fetch each, over that in "
+        f"{len(over_schedule)}/{len(runs)} runs; at most "
+        f"{priciest.member_cert_requests} requests against "
+        f"{priciest.member_tx_quiet} frames in a quiet minute; their other "
+        f"frames at most {other_tx(noisiest)} against "
+        f"{noisiest.member_tx_quiet}, more than a quarter over in "
+        f"{len(amplified)}/{len(runs)} runs; forged originator learned in "
+        f"{len(believed)}/{len(runs)} runs",
     )
 
 
