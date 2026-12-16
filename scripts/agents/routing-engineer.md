@@ -43,7 +43,7 @@ bug fix: test, fix, PR. Anything else is a design doc before code:
 - **A change to routing semantics.** A new metric term, a different TQ
   formula, a changed Trickle or ageing constant, a new loop guard.
 - **A capacity or footprint change** that moves `CentralRouter`'s size on a
-  board (issues #72 and #75 are this). Measure before and after, per
+  board (beans wf-72 and wf-75 are this). Measure before and after, per
   `CLAUDE.md`'s embedded notes.
 
 ## Routing rules
