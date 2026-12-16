@@ -35,6 +35,9 @@ rand.workspace = true
 # `MembershipCert` is a wire struct; `as_bytes` is zerocopy's.
 zerocopy.workspace = true
 anyhow.workspace = true
+# The `hil` and `hil-report` command lines. Each maps clap's errors onto its
+# own exit codes rather than clap's 2, which here means "the rig's fault".
+clap.workspace = true
 thiserror.workspace = true
 serde = { workspace = true }
 # The board inventory (`hil.toml`). TOML rather than the YAML a *node* config
