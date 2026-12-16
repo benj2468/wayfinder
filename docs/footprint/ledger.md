@@ -20,6 +20,18 @@ either builds at a path of the same length or corrects by 220 bytes per
 character (more if callsites were added). Statics and stack do not depend on
 the path.
 
+A path of the same length is not enough for nightly's flash to the byte. The
+principal rebuilt the nightly row at a4de2b99 in another 38-character checkout
+and got 214,176 against this ledger's 214,360: every section identical but
+`.text`, 184 bytes smaller, in both the plain and the path-remapped build.
+`.text` has moved with the build location three times now (16 bytes for a
+warm `target/`, 200 for the series' scratch checkout, 184 here), and only on
+nightly; the CI row matched across both checkouts. The cause is not traced
+(a guess: the path feeds cargo's per-crate metadata hash, which renames
+symbols and reorders fat LTO's layout). **So the nightly flash figure is good
+to about ±200 bytes between checkouts, and a flash delta under that is noise**,
+in the Boards table as much as in the series below.
+
 **The toolchain is part of the measurement.** `just stack-budget-*` builds on
 CI's Rust 1.96.1 (`_ci-rust` in the `justfile`, wf-178). Every image that is
 actually flashed is built on the devShell's fenix nightly: `just build-*`, and
@@ -180,7 +192,8 @@ chain still sits at 53% of its region against the 60% limit on CI's compiler.
 **The toolchain gap, at a4de2b99.** CI's 1.96.1 builds the radio task's future
 576 bytes larger than nightly does (1,680 against 1,104), and the deepest stack
 chain 3,480 bytes deeper (`Driver::run_once`'s frame is 9,856 bytes against
-6,448). Flash is nearly a wash: nightly's image is 404 bytes bigger at the same
-build path (214,360 against 213,956). The stack gate is therefore
+6,448). Flash is nearly a wash: nightly's image is 220 to 404 bytes bigger at
+the same path length (214,176 or 214,360 against 213,956, depending on the
+checkout; see the method). The stack gate is therefore
 stricter than the image that ships today, but nothing holds it to that
 direction: wf-178 recorded the same pair at 49% and 67%. Filed as wf-pbkg.

@@ -25,9 +25,9 @@ The two compilers produce measurably different WL55 relay images at a4de2b99 (`-
 | `Driver::run_once` frame | 9,856 B | 6,448 B |
 | radio task future (`radio_task::POOL`) | 1,680 B | 1,104 B |
 | statics (`.data + .bss`) | 30,024 B | 29,452 B |
-| flash (same 38-character build path) | 213,956 B | 214,360 B |
+| flash (38-character build path) | 213,956 B | 214,176 to 214,360 B (±200 B between checkouts) |
 
-Today the gate is the stricter of the two for stack, so it errs on the safe side. Nothing keeps it that way. The difference comes from which copies each compiler elides, and wf-178 recorded the same pair at 49% (nightly) against 67% (1.96). Flash differs by only 404 bytes on this tree (nightly bigger), so the stack half is what carries this bean; a flash budget gate (roadmap P.6) built like `stack-budget` would still read the wrong compiler's image. (Flash must be compared at one build path: the image embeds the checkout's absolute path about 220 times, see wf-v848.)
+Today the gate is the stricter of the two for stack, so it errs on the safe side. Nothing keeps it that way. The difference comes from which copies each compiler elides, and wf-178 recorded the same pair at 49% (nightly) against 67% (1.96). Flash differs by only 220 to 404 bytes on this tree, depending on the checkout (nightly bigger), so the stack half is what carries this bean; a flash budget gate (roadmap P.6) built like `stack-budget` would still read the wrong compiler's image. (Flash must be compared at one build path: the image embeds the checkout's absolute path about 220 times, see wf-v848.)
 
 ## Measured how
 
@@ -52,7 +52,7 @@ There is no byte saving. The gain is that the gate's number is the shipped image
 
 ## The trade-off
 
-- Option 1: firmware loses any nightly-only feature. None was found: the Cortex-M boards build with `cargo build --release --locked` on 1.96.1 today, because that is what the gate does. On this tree it costs the WL55 3,480 B of deepest-chain stack headroom and 572 B of statics (576 B of it the radio task's future), and saves it 404 B of flash. A second toolchain also lands in the HIL archive's closure.
+- Option 1: firmware loses any nightly-only feature. None was found: the Cortex-M boards build with `cargo build --release --locked` on 1.96.1 today, because that is what the gate does. On this tree it costs the WL55 3,480 B of deepest-chain stack headroom and 572 B of statics (576 B of it the radio task's future), and saves it 220 to 404 B of flash. A second toolchain also lands in the HIL archive's closure.
 - Option 2: CI must build the firmware on a nightly pinned through `flake.lock`, and a fenix bump moves the gate without any code change.
 - The Xtensa boards are out of scope here: they build only on Espressif's fork, which is a single toolchain already.
 
