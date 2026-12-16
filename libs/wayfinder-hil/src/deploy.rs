@@ -195,17 +195,57 @@ mod tests {
         }
     }
 
-    /// An executable ELF for this machine, found on `PATH`, whose `--version`
-    /// exits 0 (`true`) or not (`false`). Coreutils's, not the shell's
-    /// builtin: the gate executes the file it was sent.
-    fn elf(name: &str) -> Vec<u8> {
-        let path = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-            .map(|dir| dir.join(name))
-            .find(|p| p.is_file())
-            .unwrap_or_else(|| panic!("no {name} on PATH"));
-        let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(&bytes[..4], b"\x7fELF", "{} is not an ELF", path.display());
-        bytes
+    /// An executable ELF for this machine whose `--version` exits 0
+    /// (`elf("true")`) or fails (`elf("false")`) when run under the name the
+    /// gate stages it as.
+    ///
+    /// Each candidate is tried rather than assumed, because what a machine has
+    /// differs: a multicall coreutils (NixOS) dispatches on `argv[0]`, so its
+    /// `true` copied to `wayfinder-tap.new` fails on every argument, while a
+    /// separate coreutils `true` (Debian, CI's image) prints its version.
+    /// `bash` answers `--version` under any name, and `/bin/sh` is bash on
+    /// NixOS (the rig) but dash on Debian, which refuses it.
+    fn elf(outcome: &str) -> Vec<u8> {
+        let want_ok = match outcome {
+            "true" => true,
+            "false" => false,
+            other => panic!("elf({other:?}): ask for \"true\" or \"false\""),
+        };
+        let names: &[&str] = if want_ok {
+            &["true", "bash", "sh"]
+        } else {
+            &["false", "true"]
+        };
+        let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).collect())
+            .unwrap_or_default();
+        dirs.extend(["/bin", "/usr/bin", "/run/current-system/sw/bin"].map(PathBuf::from));
+
+        let scratch = tempfile::tempdir().unwrap();
+        let staged = scratch.path().join("wayfinder-tap.new");
+        for path in names
+            .iter()
+            .flat_map(|name| dirs.iter().map(move |dir| dir.join(name)))
+        {
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            if !bytes.starts_with(b"\x7fELF") {
+                continue;
+            }
+            std::fs::write(&staged, &bytes).unwrap();
+            std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let ran = Command::new(&staged)
+                .arg("--version")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            if ran.is_ok_and(|s| s.success() == want_ok) {
+                return bytes;
+            }
+        }
+        panic!("no ELF on this machine whose --version under another name gives {outcome}");
     }
 
     /// The machine name of a host this ELF was not built for.

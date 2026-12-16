@@ -1,3 +1,230 @@
 #!/bin/sh
-# hil-deploy-gate: not written yet (design 49 phase 1).
-exit 1
+# hil-deploy-gate: the only thing the HIL rig's deploy key may run on a
+# `[[host]]` (design 49 §3.3, §3.8). It installs the build under test, or puts
+# the operator's known-good binary back, and restarts the service. Nothing
+# else: it takes no path, config or seed from the caller, so it cannot be used
+# to write node state (root `CLAUDE.md`: nodes are reached over RPC).
+#
+# Usage, from a root-owned key line, never from the caller:
+#
+#   restrict,command="/usr/local/sbin/hil-deploy-gate openrc" <the rig's key>
+#
+# The argument names the host's init system; the caller's verb arrives in
+# SSH_ORIGINAL_COMMAND and is split, never evaluated:
+#
+#   install   the binary on stdin (at most 64 MiB) becomes the active binary
+#   restore   known-good becomes the active binary
+#
+# Exit statuses are the protocol `hil deploy` reads (design 49 §3.5;
+# `libs/wayfinder-hil/src/deploy.rs`'s `gate_exit` holds the same numbers):
+#
+#   0   done: the service restarted on the binary the verb names
+#   64  usage: no verb, an unknown one, an argument, an unknown init system
+#   65  install refused the upload (not an ELF for this machine, too large,
+#       or its --version failed); the active binary was not touched
+#   70  the new binary did not start; known-good is back and running
+#   74  staging, known-good or the rename failed
+#   75  the service would not restart on known-good either
+#
+# 65 and 70 are the commit's fault, the rest the rig's. After either commit
+# fault known-good is running, and the active binary is only ever replaced by
+# a rename on one filesystem, so it is never a torn file and never ETXTBSY.
+#
+# Provisioning, once per host, by an operator (the `openrc` arm, the NanoPi):
+#
+# - a user `hil-deploy`, whose only key is the line above, in a root-owned
+#   /etc/ssh/authorized_keys/hil-deploy (`AuthorizedKeysFile
+#   /etc/ssh/authorized_keys/%u`), so it cannot widen its own key;
+# - this script at /usr/local/sbin/hil-deploy-gate, root-owned;
+# - /usr/local/lib/wayfinder/staging, owned by `hil-deploy`, on the same
+#   filesystem as /usr/local/bin;
+# - /usr/local/lib/wayfinder/known-good, root-owned: the binary the host runs
+#   between jobs. The gate only ever reads it;
+# - two doas rules, one per privileged command, each a fixed argv:
+#     permit nopass hil-deploy as root cmd /bin/mv args -f -- \
+#       /usr/local/lib/wayfinder/staging/wayfinder-tap.new /usr/local/bin/wayfinder-tap
+#     permit nopass hil-deploy as root cmd /sbin/rc-service args wayfinder-tap restart
+# - the node's config carries no `runtime_state_path` (design 49 §3.6), so a
+#   restart brings it back to exactly its operator-written config;
+# - sshd neither accepts the caller's environment for HIL_DEPLOY_* (no
+#   `AcceptEnv` naming them) nor reads ~/.ssh/environment
+#   (`PermitUserEnvironment no`, the default). The HIL_DEPLOY_* variables below
+#   exist for this script's host tests, which run it in a temporary directory
+#   with stub commands. A changed path only makes a doas rule refuse, but a
+#   changed command would run as `hil-deploy` with no gate in front of it.
+#
+# POSIX sh plus `head -c`, `od` and `timeout`, which busybox and coreutils both
+# have. Explicit exits throughout, never `set -e`, so each failure reports its
+# own status rather than whatever the shell returned.
+
+set -u
+
+EX_USAGE=64
+EX_NOT_A_BINARY=65
+EX_DID_NOT_START=70
+EX_IO=74
+EX_RESTART_BROKEN=75
+
+# design 49 §3.3: nothing the archive carries is near this.
+max_bytes=67108864
+
+active=${HIL_DEPLOY_ACTIVE:-/usr/local/bin/wayfinder-tap}
+known_good=${HIL_DEPLOY_KNOWN_GOOD:-/usr/local/lib/wayfinder/known-good}
+staging=${HIL_DEPLOY_STAGING:-/usr/local/lib/wayfinder/staging}
+staged=$staging/wayfinder-tap.new
+
+say() {
+	printf 'hil-deploy-gate: %s\n' "$*" >&2
+}
+
+# Say why, drop whatever was staged, and exit with $1.
+fail() {
+	status=$1
+	shift
+	say "$*"
+	rm -f -- "$staged" 2>/dev/null
+	exit "$status"
+}
+
+if [ $# -ne 1 ]; then
+	say "usage: hil-deploy-gate <init system>, from the key line"
+	exit "$EX_USAGE"
+fi
+
+# The host's two privileged commands: the only lines that differ by init
+# system (design 49 §3.8). A new arm comes with its tests in deploy.rs.
+case $1 in
+openrc)
+	privileged_mv() {
+		doas /bin/mv -f -- "$staged" "$active"
+	}
+	restart_service() {
+		doas /sbin/rc-service wayfinder-tap restart
+	}
+	;;
+*)
+	say "no arm for init system '$1'"
+	exit "$EX_USAGE"
+	;;
+esac
+
+if [ -n "${HIL_DEPLOY_MV:-}" ]; then
+	privileged_mv() {
+		"$HIL_DEPLOY_MV" "$staged" "$active"
+	}
+fi
+if [ -n "${HIL_DEPLOY_RESTART:-}" ]; then
+	restart_service() {
+		"$HIL_DEPLOY_RESTART"
+	}
+fi
+
+# The caller's words: split on whitespace with globbing off, never evaluated.
+set -f
+# shellcheck disable=SC2086 # the split is the point
+set -- ${SSH_ORIGINAL_COMMAND-}
+set +f
+if [ $# -ne 1 ]; then
+	say "expected one verb, install or restore, and nothing else"
+	exit "$EX_USAGE"
+fi
+verb=$1
+
+# Remove everything in the staging directory, including what an earlier,
+# killed verb left there.
+empty_staging() {
+	[ -d "$staging" ] || return 1
+	for f in "$staging"/* "$staging"/.[!.]* "$staging"/..?*; do
+		if [ -e "$f" ] || [ -L "$f" ]; then
+			rm -rf -- "$f" || return 1
+		fi
+	done
+}
+
+# The ELF `e_machine` number for a `uname -m` name.
+machine_number() {
+	case $1 in
+	x86_64) echo 62 ;;
+	aarch64 | arm64) echo 183 ;;
+	arm*) echo 40 ;;
+	riscv64) echo 243 ;;
+	i?86) echo 3 ;;
+	*) return 1 ;;
+	esac
+}
+
+# The `e_machine` of the ELF file $1, or a failure if it is not an ELF.
+elf_machine() {
+	# shellcheck disable=SC2046 # one word per byte
+	set -- $(od -An -v -tu1 -N20 -- "$1" 2>/dev/null)
+	[ $# -eq 20 ] || return 1
+	[ "$1 $2 $3 $4" = "127 69 76 70" ] || return 1
+	# EI_DATA: 1 little-endian, 2 big-endian.
+	case $6 in
+	1) echo $((${19} + 256 * ${20})) ;;
+	2) echo $((${19} * 256 + ${20})) ;;
+	*) return 1 ;;
+	esac
+}
+
+# Stage a copy of known-good and rename it into place.
+put_known_good() {
+	empty_staging || fail "$EX_IO" "cannot empty $staging"
+	cp -- "$known_good" "$staged" || fail "$EX_IO" "cannot copy known-good $known_good"
+	chmod 0755 -- "$staged" || fail "$EX_IO" "cannot make the staged known-good executable"
+	privileged_mv || fail "$EX_IO" "cannot rename known-good onto $active"
+}
+
+install_upload() {
+	empty_staging || fail "$EX_IO" "cannot empty $staging"
+	# One byte past the limit, so an oversized upload is seen rather than cut.
+	head -c $((max_bytes + 1)) >"$staged" || fail "$EX_IO" "cannot write $staged"
+	size=$(wc -c <"$staged") || fail "$EX_IO" "cannot read back $staged"
+	if [ "$size" -gt "$max_bytes" ]; then
+		fail "$EX_NOT_A_BINARY" "the upload is larger than $max_bytes bytes"
+	fi
+
+	machine=${HIL_DEPLOY_MACHINE:-$(uname -m)}
+	want=$(machine_number "$machine") ||
+		fail "$EX_USAGE" "this gate knows no ELF machine number for '$machine'"
+	got=$(elf_machine "$staged") || fail "$EX_NOT_A_BINARY" "the upload is not an ELF"
+	if [ "$got" != "$want" ]; then
+		fail "$EX_NOT_A_BINARY" "the upload is an ELF for machine $got; this host ($machine) is $want"
+	fi
+	chmod 0755 -- "$staged" || fail "$EX_IO" "cannot make $staged executable"
+	if ! version=$(timeout 30 "$staged" --version 2>&1 </dev/null); then
+		fail "$EX_NOT_A_BINARY" "the upload's --version failed: $version"
+	fi
+	say "installing: $(printf '%s\n' "$version" | head -n 1)"
+
+	privileged_mv || fail "$EX_IO" "cannot rename $staged onto $active"
+	if restart_service; then
+		exit 0
+	fi
+
+	say "the new binary did not start; rolling back to known-good"
+	put_known_good
+	if ! restart_service; then
+		say "known-good did not start either: the restart path is broken"
+		exit "$EX_RESTART_BROKEN"
+	fi
+	exit "$EX_DID_NOT_START"
+}
+
+restore_known_good() {
+	put_known_good
+	if ! restart_service; then
+		say "known-good did not start"
+		exit "$EX_RESTART_BROKEN"
+	fi
+	exit 0
+}
+
+case $verb in
+install) install_upload ;;
+restore) restore_known_good ;;
+*)
+	say "unknown verb '$verb': expected install or restore"
+	exit "$EX_USAGE"
+	;;
+esac
