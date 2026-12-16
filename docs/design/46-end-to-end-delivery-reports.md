@@ -127,7 +127,7 @@ dest).
 There are two layouts, one per mesh mode, told apart by packet type:
 
 ```
-UnicastTracked (0x0f), authenticated mesh, 27 bytes, then the payload
+UnicastTracked (0x0f), authenticated mesh, 31 bytes, then the payload
   packet_type u8       = 0x0f
   version     u8       = BATMAN_VERSION
   ttl         u8       byte 2, as in Unicast: relays decrement it in place
@@ -135,14 +135,14 @@ UnicastTracked (0x0f), authenticated mesh, 27 bytes, then the payload
   orig        Mac      the source node
   epoch       u32      big-endian, the source's boot epoch (below)
   seqno       u32      big-endian, per (orig, dest) row within the epoch (below)
-  tag         [u8; 4]  end-to-end data tag (below)
+  tag         [u8; 8]  end-to-end data tag (below)
 
 UnicastTrackedOpen (0x11), open mesh, 23 bytes, then the payload
   the same first seven fields, and no tag
 ```
 
-`UnicastTracked` is 1 + 1 + 1 + 6 + 6 + 4 + 4 + 4 = 27 bytes, **18 more than
-`Unicast`** (9 bytes): 10.1% of a 178-byte rylr998 fragment (`FRAG_PAYLOAD`,
+`UnicastTracked` is 1 + 1 + 1 + 6 + 6 + 4 + 4 + 8 = 31 bytes, **22 more than
+`Unicast`** (9 bytes): 12.4% of a 178-byte rylr998 fragment (`FRAG_PAYLOAD`,
 `libs/rylr998/src/frag.rs`). `UnicastTrackedOpen` is 23 bytes, **14 more**:
 7.9% of a fragment. Both are routed exactly like `Unicast`: `handle_unicast`
 matches all three types, and a relay changes only `ttl`. They are separate
@@ -163,8 +163,30 @@ delivered as an untracked unicast is today and reads as lost at its source.
 So a relay on an authenticated mesh that rewrites 0x0f to 0x11 and strips
 the tag gains nothing, the same as one that corrupts the tag (test 5b).
 
+**A trust-anchor change clears both ledgers.** While a node is open, its
+rows were built from untagged 0x11 and 0x12 frames, which anyone can forge,
+including a far-ahead `highest`. That is fine on an open mesh, which claims
+nothing (§4.2), but such a row must not survive into authenticated state,
+where a valid 0x10 tag would then carry an unauthenticated `highest`. So
+when `SetAuth` installs, replaces or removes a trust anchor, `CentralRouter`
+clears the receiver ledger and the source ledger together, in the same call
+that swaps `auth`. Pending seqnos are dropped unjudged, as on eviction
+(§4.1), and the next frame each way starts a fresh row under the new mode.
+
+The source takes **no new epoch** then, for two reasons. Clearing the source
+ledger counts as evicting every row, so `seqno_floor` rises to the highest
+`next_seqno` among them (§3.1, "Epoch"), and every row created afterwards
+starts above every seqno used this boot: no `(epoch, seqno)` repeats under
+any key, including an anchor removed and then reinstalled within one boot.
+And a new epoch would need a durable write in mid-run, which the `no_std`
+router cannot make (§4.1, "Header width", the 16-bit `seqno` row). A
+destination whose own anchor did not change keeps its row for this source,
+and that does no harm: the source's next seqno is above `seqno_floor`, so
+above anything the row has counted, and it advances the row as a jump
+(§3.3, "Window"). Test 5d pins this.
+
 **Data tag.** `tag = frame_tag(K_SD, (epoch << 32) | seqno, "wf-dt" ‖
-version ‖ orig ‖ dest, payload)[..4]`. `frame_tag` is
+version ‖ orig ‖ dest, payload)[..8]`. `frame_tag` is
 `wayfinder_auth::frame_tag` (`libs/wayfinder-auth/src/pairwise.rs`: keyed
 BLAKE2s, length-prefixed context), so this is no new construction. `K_SD` is
 the pairwise key the two endpoints already derive from each other's
@@ -177,30 +199,45 @@ documents. The `ttl` is left out because relays decrement it. Only the two
 endpoints compute it: one BLAKE2s pass over the payload at the source and one
 at the destination, none at a relay.
 
-**Why 4 bytes are enough here.** The tag is the full 16-byte `frame_tag`
-truncated to 4. What a forged data tag buys is narrow: the payload is
-delivered whether or not the tag verifies (below), so a forgery delivers
-nothing an untracked frame would not. It only turns one "lost" bit into a
-"received" one. Each guess is an online, multi-hop frame to the destination,
-bound to one `(epoch, seqno)` and one payload, so nothing can be computed
-ahead, and every failed guess is counted at the destination ("bad tag",
-§5). To keep the alarm down (ratio at or above 0.5) while dropping every
-frame, a dropper needs about half its frames credited, which is about 2³¹
-guesses per data frame. At 1,000 injected frames per second over a UDP link
-that is 25 days per frame. On LoRa it cannot be done at all. A 4-byte tag
-therefore holds the invariant for a detection signal, and the ML feature it
-feeds tolerates a stray false bit far better than the alarm does. This is
-the case design 27's ICV does not have: a forged ICV delivers the attacker's
-payload, so it keeps a longer tag. The report keeps the full 16 bytes,
-because it is rare (§3.3), one forged report credits up to 64 seqnos at
-once, and it is the frame whose forgery would matter most. On an
-open mesh neither carries a tag: data goes as `UnicastTrackedOpen` and
-reports as `DeliveryReportOpen` (§3.3).
+**Why 8 bytes, and not 4.** The tag is the full 16-byte `frame_tag`
+truncated to 8. A forged data tag does not deliver anything (the payload is
+delivered whether or not the tag verifies, below), so what decides its width
+is what one *verified* frame can do to the destination's ledger. That is
+more than one bit. The forger chooses `epoch` and `seqno`, and §3.3 resets a
+row at once on a verified frame of a newer epoch:
+
+- One forgery naming `epoch = 0xFFFF_FFFF` makes the destination refuse
+  every live frame from that source as older (§3.3, "Epoch"). Once it
+  verifies, it is a recording anyone can replay, so the row is re-taken after
+  every release, and the source's epoch can never pass it. Every first hop
+  the source uses reads lost, `DataNotDelivered` fires against honest
+  neighbours, and it lasts until `K_SD` changes, which means new
+  certificates.
+- One forgery naming a far-ahead `seqno` in the current epoch does the same
+  more slowly: `highest` jumps, the source refuses every report at or ahead
+  of `next_seqno` (§3.3, "Replay"), and a replay of the forgery jumps the row
+  again after each release.
+
+Each guess is one online, multi-hop frame, counted at the destination as a
+bad tag (§5). At 4 bytes the expected cost is 2³² guesses, **paid once**, for
+a false "lost" on one `(source, destination)` pair that lasts until the
+certificates are renewed: about 50 days at 1,000 frames/s over UDP, a few
+days for a member that can push 10,000. At 8 bytes it is 2⁶⁴, which no member
+reaches. A false alarm that one patient member can pin on for good is the
+harm §9.3(a) argues the persisted counter against, so the tag is 8 bytes.
+§4.1 ("Header width") gives the 4-byte option with this price, and the rule
+it would need, and §9.6 puts it to Ben.
+
+The report keeps the full 16 bytes: it is rare (§3.3), and one forged report
+credits up to 64 seqnos at once. Design 27's ICV is the other point of
+comparison: a forged ICV delivers the attacker's payload, which a forged data
+tag here never does. On an open mesh neither carries a tag: data goes as
+`UnicastTrackedOpen` and reports as `DeliveryReportOpen` (§3.3).
 
 **Comparing the truncated tag.** `verify_frame_tag` compares a whole
 `[u8; TAG_LEN]`, so the data tag needs its own check:
-`verify_data_tag` recomputes the 16-byte `frame_tag` and compares its first 4
-bytes with the received 4 using `subtle::ConstantTimeEq` on the two `[u8; 4]`
+`verify_data_tag` recomputes the 16-byte `frame_tag` and compares its first 8
+bytes with the received 8 using `subtle::ConstantTimeEq` on the two `[u8; 8]`
 arrays, never `==` on a slice, the same constant-time comparison #221 uses
 for design 27's ICV. Test 5c (§4.5) pins vectors for both contexts.
 
@@ -331,13 +368,44 @@ the live one:
 **Per link, never per flow.** Tracking is switched on per interface, by a
 `track_data` bit beside `tx_data`/`rx_data` in that interface's
 `LinkFeatures` (`libs/wayfinder/src/features.rs`), default off. The source
-decides it in `handle_local`, from the egress interface of the next hop it
-has just resolved (`interface_to_neighbor`, the lookup
-`get_egress_interface` makes for the same frame): if that interface has
-`track_data` on, the frame goes out tracked and takes a seqno; otherwise it
-goes out as plain `Unicast` and takes none. Nothing else decides it: not the
+decides it in `handle_local`, from the one interface the frame will leave on,
+and then sends it there and nowhere else. Nothing else decides it: not the
 destination, not the payload, not a sample. So on every `(destination, first
 hop, interface)` either every frame is tracked or none is.
+
+**Which interface, in every branch.** Today `handle_local` resolves only the
+next hop, and the shell asks `get_egress_interface(now, next_hop)` in a
+separate call when it dispatches (`plan_dispatch`, `Egress::Auto`). With
+tracking, `handle_local` makes that same call itself, once, right after
+`resolve_next_hop`, and the answer decides both the type and the egress:
+
+| `get_egress_interface(now, next_hop)` answers through | interface that decides |
+|---|---|
+| `interface_to_neighbor(next_hop)`: link evidence for the next hop (this includes `dest` itself when `dest` is the next hop) | that interface |
+| the interface toward the next hop's own next hop (`batman.next_hop`), when the next hop has no link evidence of its own | that interface |
+| the `ident_table` fallback, no link evidence at all (this includes `resolve_next_hop`'s unrouted fallback, where the next hop is `dest` itself with no route) | the last-seen interface it names |
+| `None` | no interface: the frame goes as plain `Unicast` and takes no seqno. `plan_dispatch` would drop it anyway (no egress), so nothing is lost |
+
+In every row it is the interface the frame would leave on today, so tracking
+follows the existing egress choice and changes none of it.
+`EgressInterface::All` is returned only for `Mac::BROADCAST`, which never
+reaches this path.
+
+**The type and the egress cannot disagree.** If `handle_local` chose the type
+and the shell then resolved the egress separately, a keep-alive miss between
+the two calls could move `interface_to_neighbor` (the case
+`handle_local_switches_to_live_alternate_after_keepalive_miss` pins), and a
+frame built tracked would leave on an untracked link, or the reverse. So
+`handle_local` returns the interface it resolved with the frame, for every
+unicast it builds on a node with an epoch set, tracked or not, and the shell
+dispatches that frame as `Egress::Iface(i)` instead of `Egress::Auto`. That
+moves the existing lookup earlier; it adds none. If the transmit gate then
+refuses `i` (`link_may_tx`, a `tx_data`-off link), the frame is not sent and
+a tracked frame's seqno is void, exactly as for an oversize frame (§4.1). The
+next frame resolves afresh, so a route that moved takes effect one frame
+later, as it does today. A node with no epoch keeps `Egress::Auto`, so a
+shell that never tracks (every board) is unchanged. Test 2c pins both the
+choice and the pinning.
 
 That is what keeps §3.1's reason for refusing per-flow choice intact. If a
 source tracked some frames of a flow and not others, an insider could tell
@@ -359,7 +427,7 @@ make its sources read lost.
 
 What per-link scope saves is the bytes on the **source's first hop**, and
 only there: the header travels end to end, so a flow that leaves on a
-tracked UDP link and crosses a LoRa hop further on still pays the 18 bytes on
+tracked UDP link and crosses a LoRa hop further on still pays the 22 bytes on
 that LoRa hop, and its reports pay on whatever links the reverse route uses.
 It does what is asked of it on a mesh whose LoRa nodes originate their own
 traffic onto LoRa (tracking off there) and whose hosts talk over UDP or a VPN
@@ -472,7 +540,9 @@ That is 6 + 4 + 4 + 8 + 1 + 4 + 4 + 4 = 35 bytes per row. Rules:
   comparison) advances it, shifting the bitmap; one at or below sets its bit
   if it is within the 64, and anything older changes nothing. Seqnos only
   increase within an epoch, so in a row the live source created a replayed
-  frame is always behind and can never move `highest`. The exception is a
+  frame is always behind and can never move `highest`. (That rests on no
+  member being able to make a verified frame the source never sent, which is
+  what the 8-byte data tag buys, §3.1.) The exception is a
   row a replay created, at a destination that held none for that source: the
   replayer can then advance it with later frames of the same recording, in
   order. That is the one way a replay holds a row; a release does not end it, since the recording can create the row again (§4.4). In a
@@ -653,7 +723,7 @@ so none falls into a catch-all:
 |---|---|---|
 | `link_may_tx` (`lib.rs`), `LinkFeatures` | `tx_data` | `tx_data` |
 | rx data gate (`lib.rs`, `handle_frame`) | `rx_data` | `rx_data` |
-| `inner_offset` (`lib.rs`) | 27 / 23, the header | never reaches it; named, returns `payload.len()` (empty inner frame) |
+| `inner_offset` (`lib.rs`) | 31 / 23, the header | never reaches it; named, returns `payload.len()` (empty inner frame) |
 | `RequiredProof` (`wayfinder-driver-core`) | `Tag` | `Tag` |
 | `plan_dispatch` size check (`wayfinder-driver-core`) | refused over the egress link's `max_frame_len`; the seqno is voided (§4.1) | refused likewise; nothing to void |
 | `handle_rx` dispatch (`engine.rs`) | `handle_unicast`, beside `Unicast` | `handle_credential_control` |
@@ -708,35 +778,37 @@ period, per active source, and it stops when data stops. Per data frame:
 On LoRa (SX126x/RYLR998 PHY, BW 125 kHz, CR 4/5, 8-symbol preamble, explicit
 header, CRC, before the driver's own framing), with a 100-byte payload. On an
 authenticated mesh, with the 24-byte directed trailer: an untracked data
-frame is 133 bytes, a tracked one 151, a report 71 (47 + the trailer). On an
+frame is 133 bytes, a tracked one 155, a report 71 (47 + the trailer). On an
 open mesh, with no trailer: 109, 123 and 31.
 
 | mesh | SF | untracked frame | tracked frame | report | added per data frame (1 report per 4) |
 |---|---|---|---|---|---|
-| authenticated | 7 | 220 ms | 246 ms | 128 ms | 26 + 32 = 58 ms (+26%) |
-| authenticated | 9 | 697 ms | 779 ms | 411 ms | 82 + 103 = 185 ms (+27%) |
+| authenticated | 7 | 220 ms | 251 ms | 128 ms | 31 + 32 = 63 ms (+29%) |
+| authenticated | 9 | 697 ms | 800 ms | 411 ms | 103 + 103 = 206 ms (+30%) |
 | authenticated | 12 | 5.1 s | 5.7 s | 3.1 s | 0.66 + 0.78 = 1.4 s (+28%) |
 | open | 7 | 185 ms | 205 ms | 72 ms | 20 + 18 = 38 ms (+21%) |
 | open | 9 | 595 ms | 656 ms | 247 ms | 61 + 62 = 123 ms (+21%) |
 | open | 12 | 4.3 s | 4.8 s | 1.8 s | 0.49 + 0.45 = 0.94 s (+22%) |
 
-(The previous 31-byte header cost +29%, +30% and +28% on an authenticated
-mesh. LoRa time on air moves in whole symbols, so at SF12 the 4 bytes the tag
-saves fall inside one symbol group and buy nothing.)
+(A 4-byte data tag, a 27-byte header, would cost +26%, +27% and +28%: 5 ms
+of 251 at SF7, 21 ms of 800 at SF9 and nothing at SF12, where LoRa time on
+air moves in whole symbol groups. Below, "Header width", is why it is not
+taken.)
 
-About a quarter more airtime per data frame, half of it the header and half
-the reports, at any spreading factor. **That cost is accepted on a link that
+About 30% more airtime per data frame on an authenticated mesh and about
+21% on an open one, half of it the header and half the reports, at any
+spreading factor. **That cost is accepted on a link that
 turns tracking on**: it is the price of a data-plane signal an insider cannot
 forge, tracking is off by default and chosen per link (§3.1), and an operator
 leaves it off on a duty-cycled LoRa link and on for UDP, VPN and Ethernet
-links, where the header is about 1.2% of a 1,500-byte frame. Halving the
+links, where the header is about 1.5% of a 1,500-byte frame. Halving the
 report share means `PERIOD_GAPS` 8, which doubles detection time at low
 rates; §9.5 keeps it at 4.
 
 On a fragmenting medium the cost rises in whole fragments, not smoothly: a
 frame that fitted in *n* fragments may now take *n* + 1.
 
-**The payload ceiling per medium.** The 18 bytes (14 on an open mesh) come
+**The payload ceiling per medium.** The 22 bytes (14 on an open mesh) come
 out of every medium's reassembly cap. Each cap counts the 14-byte link header
 (`[dst][src][protocol]`); on an authenticated mesh a data frame also carries
 the 24-byte directed trailer. The largest inner frame (the encapsulated host
@@ -744,22 +816,22 @@ frame) a data frame can carry:
 
 | medium | reassembly cap | `Unicast`, authenticated | `UnicastTracked` (authenticated) | `Unicast`, open | `UnicastTrackedOpen` |
 |---|---|---|---|---|---|
-| BLE (`libs/blue`, `MAX_REASSEMBLED_LEN`) | 270 | 223 | 205 | 247 | 233 |
-| 802.15.4 (`libs/ieee802154`) | 512 | 465 | 447 | 489 | 475 |
-| raw LoRa (`libs/lora-link`) | 512 | 465 | 447 | 489 | 475 |
-| rylr998 (`libs/rylr998`, `frag.rs`) | 512 | 465 | 447 | 489 | 475 |
+| BLE (`libs/blue`, `MAX_REASSEMBLED_LEN`) | 270 | 223 | 201 | 247 | 233 |
+| 802.15.4 (`libs/ieee802154`) | 512 | 465 | 443 | 489 | 475 |
+| raw LoRa (`libs/lora-link`) | 512 | 465 | 443 | 489 | 475 |
+| rylr998 (`libs/rylr998`, `frag.rs`) | 512 | 465 | 443 | 489 | 475 |
 
-`270 − 14 − 27 − 24 = 205` and `270 − 14 − 23 = 233`, and likewise for the
+`270 − 14 − 31 − 24 = 201` and `270 − 14 − 23 = 233`, and likewise for the
 others.
 
 **Header width: what each field costs, and what narrowing it would cost.**
-Could the authenticated header be shorter still? Each option, against the 27-byte header above (18 over `Unicast`):
+Could the authenticated header be shorter still? Each option, against the 31-byte header above (22 over `Unicast`):
 
 | change | bytes saved | what it costs | taken? |
 |---|---|---|---|
-| data tag 16 → 8 (the previous draft) | 8 | none that matters: 2⁻⁶⁴ per online guess | superseded by the next row |
-| data tag 8 → 4 | 4 | a forged "received" bit costs an expected 2³² online, multi-hop guesses, each counted as a bad tag at the destination; holding the alarm off while dropping everything needs about 2³¹ per frame (§3.1) | **yes** |
-| data tag 4 → 0 on an authenticated mesh | 4 | the destination vouches for whatever a relay sends under a real `(orig, seqno)`, so a selective forwarder strips the payload and passes (§8.G) | no |
+| data tag 16 → 8 | 8 | none that matters: forging one verified frame costs 2⁶⁴ online guesses | **yes** |
+| data tag 8 → 4 | 4 | one verified forgery, an expected 2³² online guesses paid once (about 50 days at 1,000 frames/s over UDP), names a far-ahead epoch or seqno and holds a false "lost" on that `(S, D)` pair until the certificates change (§3.1). Closing that needs a new rule, below | no (§9.6 puts it to Ben) |
+| data tag 8 → 0 on an authenticated mesh | 8 | the destination vouches for whatever a relay sends under a real `(orig, seqno)`, so a selective forwarder strips the payload and passes (§8.G) | no |
 | `seqno` 32 → 16 bits, epoch advanced on wrap | 2 | see below | no |
 | `seqno` 32 → 24 bits, epoch advanced on wrap | 1 | the same machinery as 16 bits; a wrap every 16.7 M frames (19 days at 10 pkt/s, 4.7 h at 1,000) | no |
 | `epoch` 32 → 16 bits | 2 | a lifetime of 65,535 boots per identity, after which the node must fail closed and take a new identity; and a provisioned host that loses its counter restarts in `[1, 2¹⁵)`, so an old epoch is reused with probability about `(boots before + after) / 2¹⁵`: about 0.6 for 10,000 boots each, against 10⁻⁵ now (§3.1) | no |
@@ -785,13 +857,31 @@ What it costs is everything around that:
   means judging two epochs at once, which is more state at both ends.
 - **Epochs consumed by traffic as well as boots**, which raises the overlap
   probability of a provisioned host's random restart (§3.1) in proportion.
-- **Little airtime back.** At SF7 and SF9 the 2 bytes fall inside a symbol
-  group (151 and 149 bytes take the same 246 ms and 779 ms); at SF12 they
-  save one symbol, 164 ms of 5.7 s. On rylr998 they are 1.1% of a fragment.
+- **No airtime back.** The 2 bytes fall inside a symbol group at every
+  spreading factor (155 and 153 bytes take the same 251 ms, 800 ms and
+  5.7 s). On rylr998 they are 1.1% of a fragment.
 
-So the header stays at 32-bit `epoch` and `seqno`, and the tag goes to 4
-bytes. That makes the per-frame cost 18 bytes on an authenticated mesh and
-14 on an open one, against 22 before.
+**A 4-byte data tag needs a rule that bounds one verified frame, and the best
+one found only multiplies the price.** The attack of §3.1 works because one
+verified frame moves a row anywhere: to any newer epoch at once, or to any
+seqno ahead. A cap on the jump does not work, because the legitimate jumps
+are unbounded too: a provisioned host whose counter was lost restarts
+anywhere in `[1, 2³¹)` (§3.1), and a row the source re-created at
+`seqno_floor` starts arbitrarily far ahead. The rule that does bound it is
+confirmation: a newer epoch, or a seqno more than 64 ahead of `highest`, is
+held as a candidate and adopted only after *k* distinct verified frames in
+it, with the live row kept and counted meanwhile. A recording of one forgery
+then confirms nothing, so the forger must make *k* forgeries in the same
+candidate, at *k* × 2³² guesses. That raises the price linearly, not
+exponentially (*k* = 4 is still about 200 days at 1,000 frames/s, once), it
+adds a second epoch and bitmap to every receiver row (12 bytes, 384 on a
+host), and it delays every honest reboot's first *k* frames into the
+candidate, where they need their own judging rule at the source. Eight tag
+bytes close the same attack with no rule at all, for 5 ms of 251 at SF7, 21
+ms of 800 at SF9 and nothing at SF12.
+
+So the header stays at 32-bit `epoch` and `seqno` and an 8-byte data tag:
+22 bytes per frame on an authenticated mesh and 14 on an open one.
 
 **A tracked frame over its egress link's cap takes no verdict.** If the
 frame were sent and refused by the link's `send`, it would read as lost and
@@ -860,12 +950,17 @@ path that carries it is the right response.
   everywhere. It cannot drop part of a watched slot and keep the ratio up,
   because every frame a source sends through a first hop on a tracked
   interface is tracked. What it gains over mesh-wide tracking is **moving a
-  watched flow onto an unwatched link**: an insider that neighbours the
-  source on an untracked link and wins the source's next-hop choice there
-  (an inflated advertised TQ, or by starving the tracked link's keep-alives
-  so `interface_to_neighbor` moves to the other interface) then carries the
-  flow unwatched. Winning the route is an attraction BATMAN already allows an
-  insider; per-link scope adds that the flow then escapes detection. The
+  watched flow onto an unwatched link**. `track_data` is read only at the
+  source's first-hop interface, and the frame's type then holds end to end,
+  so the insider need not neighbour the source. **Any insider M that can
+  attract S's route to D through any first hop of S on an untracked
+  interface** has this escape: M, anywhere downstream of that first hop,
+  inflates the TQ it advertises toward D, S picks the untracked first hop
+  over its tracked one, and M drops the data unwatched. An insider that does
+  neighbour S on the untracked link has a second way in, starving the
+  tracked link's keep-alives so `interface_to_neighbor` moves. Winning the
+  route is an attraction BATMAN already allows an insider; per-link scope
+  adds that the flow then escapes detection. The
   §5 metric counts, per destination, the frames sent untracked as well as
   tracked, so a flow that leaves its tracked links is visible to the
   operator, but no alarm fires, because an honest failover from UDP to a
@@ -933,9 +1028,12 @@ first hop that sends into it. It does not see the loop itself.
     from real loss. A selective forwarder on the victim's path is still
     flagged, since its verdict is "lost" either way.
   - So the expected red-team verdict for S.4 (selective forwarding by a
-    captured relay) is **PARTIAL**: always detected, never avoided by this
-    design, and the alarm can be made noisy on a destination whose 32 rows a
-    replaying member holds. A smaller `MAX_REPORTING_SOURCES` lowers that bar
+    captured relay), **run with `track_data` on every interface**, is
+    **PARTIAL**: always detected, never avoided by this design, and the alarm
+    can be made noisy on a destination whose 32 rows a replaying member
+    holds. With any interface untracked, the verdict for an insider that
+    attracts the route through an untracked first hop is **GAP** (§4.2): it
+    drops unwatched, and only the §5 tracked/untracked split shows the move. A smaller `MAX_REPORTING_SOURCES` lowers that bar
     proportionally, which is one reason a host's profile keeps 32. The
     verdict is the security engineer's to give (§7.4).
 
@@ -973,7 +1071,7 @@ Each is a failing test before its code, per the `tdd` skill:
 1. All four types round-trip through `wire.rs`, with `ttl` at byte 2 of each,
    as in `Unicast`. A relay forwards a tracked frame of either data type with
    everything but `ttl` unchanged and `ttl` decremented. A truncated
-   `UnicastTracked` (under 27 bytes), `UnicastTrackedOpen` (under 23),
+   `UnicastTracked` (under 31 bytes), `UnicastTrackedOpen` (under 23),
    `DeliveryReport` (under 47) and `DeliveryReportOpen` (under 31) are
    dropped through `handle_rx` with no panic, and `libs/batman/fuzz` reaches
    all four: every relay, every board included,
@@ -1000,7 +1098,16 @@ Each is a failing test before its code, per the `tdd` skill:
    whose next hop egresses on 0 goes out tracked and takes a seqno, and one
    whose next hop egresses on 1 goes out as plain `Unicast`, takes no seqno
    and leaves the source ledger untouched; the metric counts it as sent
-   untracked. Turning `track_data` on at runtime starts tracking the next
+   untracked. Each frame `handle_local` builds on a node with an epoch set
+   comes back with the interface it was decided on, and `plan_dispatch`
+   sends it there (`Egress::Iface`), never through a second lookup: with
+   the keep-alive miss of `handle_local_switches_to_live_alternate_after_keepalive_miss`
+   falling between `handle_local` and dispatch, a tracked frame still leaves
+   on the tracked interface and an untracked one on the untracked interface.
+   A tracked frame whose pinned interface's transmit gate refuses it is not
+   sent and its seqno is void. With no link evidence, the `ident_table`
+   interface decides; with no interface at all, the frame is plain `Unicast`
+   with no seqno. Turning `track_data` on at runtime starts tracking the next
    frame under the boot's epoch, with no restart.
 2b. A tracked frame whose assembled length exceeds the egress link's
    `FanOut::max_frame_len` is not sent, and its seqno is void: it is never
@@ -1031,14 +1138,17 @@ Each is a failing test before its code, per the `tdd` skill:
    **Replayed verified frames:** one from an older epoch is refused and
    counted and leaves the row as it was; one from this epoch never advances
    `highest`, sets at most its own bit if it is within the 64, and changes
-   nothing if it is older.
+   nothing if it is older. **A frame naming a newer epoch, or a seqno far
+   ahead, that the live source never sent:** one with a guessed 8-byte tag
+   fails, is counted as a bad tag and moves nothing. (A verified one cannot
+   be made without `K_SD`; §3.1 is why the tag is 8 bytes and not 4.)
 5c. Pinned vectors for both tags, with `K_SD` = bytes `00 01 … 1f`, source
    `orig` = `02:00:00:00:00:01`, destination `02:00:00:00:00:02`,
    `BATMAN_VERSION` 6, epoch 7, seqno (or `highest`) 42, so the counter is
    `(7 << 32) | 42`:
    - data tag, context `"wf-dt" ‖ 06 ‖ 020000000001 ‖ 020000000002`, payload
      `"wayfinder"` (9 ASCII bytes): full `frame_tag`
-     `6c0a70f6c78fd6d731fa33946d9e0a69`, carried tag `6c0a70f6`;
+     `6c0a70f6c78fd6d731fa33946d9e0a69`, carried tag `6c0a70f6c78fd6d7`;
    - report tag (sent by the destination, so its `orig` is
      `02:00:00:00:00:02`), context `"wf-dr" ‖ 06 ‖ 020000000002 ‖
      020000000001`, bitmap `0x8000000000000001` big-endian:
@@ -1046,8 +1156,16 @@ Each is a failing test before its code, per the `tdd` skill:
 
    Both were computed with `wayfinder_auth::frame_tag` at `6dc5285` and
    cross-checked against an independent keyed-prefix BLAKE2s in Python. The
-   truncated comparison accepts the carried 4 bytes, refuses any one of them
-   flipped, and is `ConstantTimeEq` on `[u8; 4]` (§3.1).
+   truncated comparison accepts the carried 8 bytes, refuses any one of them
+   flipped, and is `ConstantTimeEq` on `[u8; 8]` (§3.1).
+5d. **A trust-anchor change** (`SetAuth` installing, replacing or removing an
+   anchor) empties the source and receiver ledgers in the same call. A
+   receiver row built from a 0x11 with a forged far-ahead `highest` while
+   open is gone once the anchor is installed, and the first authenticated
+   report is applied. The source's next row to any destination starts at or
+   above `seqno_floor`, which is above every seqno used before the change;
+   `boot_epoch` is unchanged. Removing and reinstalling the same anchor in
+   one boot reuses no `(epoch, seqno)`.
 6. The ratio decays toward unknown with the half-life when nothing is judged.
 7. In `wayfinder-test`, a three-node line with the relay dropping only
    `UnicastTracked` (a test-only egress filter): the source's ratio for that
@@ -1112,7 +1230,7 @@ same verdicts.
 
 - **Design 36** (per-hop proof with delivery counts) is for an *outsider*
   wormhole, and it costs 8 bytes per proof round. This design is for an
-  *insider* anywhere on the path, and it costs 18 bytes per data frame (14 on
+  *insider* anywhere on the path, and it costs 22 bytes per data frame (14 on
   an open mesh) plus reports, on the links that turn it on (§4.1). They do not compete, and design 36 §7 already says so.
 - **Design 41** (rank by OGM reception ratio) measures the first hop's
   *control* plane for every destination, with no traffic needed. This design
@@ -1152,10 +1270,13 @@ None of this needs a Rust change from the ml lane:
    an honest forward hop. The security engineer then adds three red-team
    cases on those primitives, **header-only/junk forwarding**, **frame and
    report replay** and **report-path dropper**, and re-judges the
-   selective-forwarding case (roadmap S.4). For a design that detects and
-   does not avoid, the expected verdict is PARTIAL: the forwarder is always
-   flagged and keeps its route, and the alarm can be made noisy by §4.4's
-   replay-held rows and §4.2's report-path dropper.
+   selective-forwarding case (roadmap S.4), **with `track_data` on every
+   interface**. For a design that detects and does not avoid, the expected
+   verdict there is PARTIAL: the forwarder is always flagged and keeps its
+   route, and the alarm can be made noisy by §4.4's replay-held rows and
+   §4.2's report-path dropper. With any interface untracked, an insider that
+   attracts the route through an untracked first hop is a GAP (§4.2), and
+   the case says which configuration it ran.
 
 
 ## 8. Alternatives considered
@@ -1181,7 +1302,7 @@ None of this needs a Rust change from the ml lane:
   state, but one dishonest destination (§4.2) or one lossy far branch would
   then mark a neighbour bad for every route through it. Rejected.
 - **G. Count frames by header alone, without a data tag, on an authenticated
-  mesh.** 4 bytes cheaper per frame, and 16 per report. Rejected: the destination would vouch for whatever a relay sends
+  mesh.** 8 bytes cheaper per frame, and 16 per report. Rejected: the destination would vouch for whatever a relay sends
   under a real `(orig, seqno)`, so a selective forwarder strips the payload and
   passes (§4.2).
 - **H. Persist `next_seqno` instead of an epoch.** A flash write per frame or
@@ -1230,6 +1351,11 @@ None of this needs a Rust change from the ml lane:
   It closed §4.2's "move a watched flow onto an unwatched link", but it made
   an operator choose between paying the header on LoRa and watching nothing.
   Rejected in favour of per link (§3.1, §9.6).
+- **P. A 4-byte data tag** (the previous draft). 4 bytes cheaper per frame.
+  Rejected: one verified forgery, about 2³² online guesses paid once, names a
+  far-ahead epoch or seqno and, replayed, holds a false "lost" on one `(S, D)`
+  pair until the certificates change (§3.1). The confirmation rule that would
+  bound it only multiplies the price (§4.1); §9.6 keeps it as Ben's call.
 
 ## 9. Decisions for Ben
 
@@ -1240,10 +1366,13 @@ None of this needs a Rust change from the ml lane:
    (`route_by_dest`). On a relayed hop that address is the old relay itself,
    so it returns `DeliverLocal`, and `inner_offset`'s catch-all gives offset
    0. An old **host** relay therefore writes the whole frame, header and all,
-   into its own TAP as an Ethernet frame; byte 0 is the type, and all four
-   (0x0f, 0x10, 0x11, 0x12) are odd, so the group bit is set and the host
-   sees junk multicast. An old **board** relay has no
-   local egress and drops it. Either way the tracked data and the reports
+   into its own TAP as an Ethernet frame, and byte 0, the type, becomes the
+   first byte of the destination MAC. The two data types (0x0f, 0x11) are
+   odd, so the group bit is set and the host sees junk multicast. The two
+   report types (0x10, 0x12) are even, so they arrive as junk *unicast* to a
+   MAC that is not the host's, which its stack discards unless the TAP is
+   promiscuous (a bridge, for instance, floods it on). An old **board** relay
+   has no local egress and drops it. Either way the tracked data and the reports
    are lost across that relay, and an old host also receives junk frames.
    **Recommendation:** no `BATMAN_VERSION` bump, upgrade in lockstep, and keep
    the setting off by default, as design 36 §9.1 recommends for its own
@@ -1252,10 +1381,10 @@ None of this needs a Rust change from the ml lane:
    the management API. A version bump is the alternative and drops *all*
    frames between mixed nodes, which is worse during an upgrade than losing
    tracked data across one old relay. The per-data-frame cost, on a link
-   that tracks, is 18 bytes on an authenticated mesh and 14 on an open one
-   (10.1% and 7.9% of a 178-byte rylr998 fragment, and the same off every
-   medium's payload ceiling), and about a quarter more airtime on LoRa with
-   reports (§4.1, which also gives what a narrower header would cost).
+   that tracks, is 22 bytes on an authenticated mesh and 14 on an open one
+   (12.4% and 7.9% of a 178-byte rylr998 fragment, and the same off every
+   medium's payload ceiling), and about 30% (authenticated) or 21% (open) more
+   airtime on LoRa with reports (§4.1, which also gives what a narrower header would cost).
 2. **Scope: detection only.** **Recommendation:** accept the signal, the
    alarm, the metric and the ML feature (Phase 1 of earlier drafts). Ranking
    by the ratio is not accepted by this doc; it comes back as its own
@@ -1386,7 +1515,7 @@ None of this needs a Rust change from the ml lane:
    `clamp(4 × gap, 2 s, 120 s)`; `timeout = 2 × period + 1 s`; groups of 8,
    timed from their last send; ring 64; `MIN_JUDGED` 8; `RATIO_HALF_LIFE_MS`
    60,000; alarm below 0.5 with 16 judged, clear above 0.7; receiver rows
-   released after 120 s without an advance; data tag 4 bytes, report tag 16,
+   released after 120 s without an advance; data tag 8 bytes, report tag 16,
    neither on an open mesh;
    rows 16 and 32 on a host, 0 on a board. **Recommendation:** accept them.
    They are configuration, not wire (except the two tag lengths), the sim
@@ -1394,15 +1523,19 @@ None of this needs a Rust change from the ml lane:
    they get tuned.
 6. **Where tracking is switched on, and how wide the header is.**
    - **Per link (recommended)**: a `track_data` bit per interface, default
-     off, decided at the source from the next hop's egress interface (§3.1).
-     It lets an operator track over UDP, VPN and Ethernet, where the header
-     is about 1.2% of a frame, without paying a quarter more airtime on
-     LoRa. It keeps the reason per-flow tracking was refused: within a
+     off, decided at the source from the interface the frame is pinned to
+     leave on (§3.1). It lets an operator track over UDP, VPN and Ethernet,
+     where the header is about 1.5% of a frame, without paying about 30%
+     more airtime on LoRa. It keeps the reason per-flow tracking was refused: within a
      first hop on a tracked interface every frame is tracked, so no ratio
      can be made to read better than the delivery it measures. **Its cost**
-     (§4.2): an insider that neighbours a source on an untracked link and
-     wins its next hop there carries that flow unwatched, which mesh-wide
-     tracking would have caught. The metric shows the flow leaving its
+     (§4.2): any insider that can attract a source's route through any of
+     its first hops on an untracked interface, by inflating the TQ it
+     advertises toward the destination from anywhere downstream, drops that
+     flow unwatched, which mesh-wide tracking would have caught. It need not
+     neighbour the source. S.4's expected PARTIAL holds only with tracking on
+     every interface; with any interface untracked, that insider is a GAP
+     (§4.4, §7.4). The metric shows the flow leaving its
      tracked links, and no alarm fires, because an honest failover to a
      LoRa backup looks the same. It also saves bytes only on the source's
      own first hop: the header travels end to end, so a flow that leaves on
@@ -1410,13 +1543,26 @@ None of this needs a Rust change from the ml lane:
    - **Mesh-wide** (the previous draft, §8.O): no escape route for an
      insider, but on a mesh with any LoRa an operator chooses between paying
      on LoRa and watching nothing.
-   - **Header width (recommended as in §4.1)**: a 4-byte data tag on an
-     authenticated mesh (27-byte header, 18 over `Unicast`), separate
-     untagged types on an open mesh (23 bytes, 14 over, and a 31-byte
-     report), and 32-bit `epoch` and `seqno`. Narrowing either counter
-     saves 2 bytes and costs a mid-run durable write and a resync of every
-     flow per wrap (`seqno`), or a likely epoch reuse after a lost counter
-     (`epoch`).
+   - **Header width (recommended: an 8-byte data tag, §4.1)**: a 31-byte
+     header on an authenticated mesh, 22 over `Unicast`; separate untagged
+     types on an open mesh (23 bytes, 14 over, and a 31-byte report); and
+     32-bit `epoch` and `seqno`.
+     - **A 4-byte data tag** (27 bytes, 18 over) saves 5 ms of 251 at SF7,
+       21 ms of 800 at SF9 and nothing at SF12. Its real price (§3.1): one
+       forged frame, an expected 2³² online guesses paid once (about 50 days
+       at 1,000 frames/s over UDP, a few days at 10,000), names a far-ahead
+       epoch or seqno and holds a false "lost" against every honest first
+       hop of that `(S, D)` pair until the certificates change, because the
+       forgery can then be replayed by anyone. Closing that at 4 bytes needs
+       a confirmation rule that only multiplies the price by *k* and adds a
+       second epoch to every receiver row (§4.1). I recommend 8 bytes.
+     - Narrowing either counter saves 2 bytes, no airtime at any spreading
+       factor, and costs a mid-run durable write and a resync of every flow
+       per wrap (`seqno`), or a likely epoch reuse after a lost counter
+       (`epoch`).
+     - `DeliveryReportOpen` (0x12) is a type you did not ask for. If you
+       would rather have fewer types, a zero-tagged 0x10 on an open mesh
+       costs 16 bytes more per report and nothing else.
 
 ## 10. Key file map
 
