@@ -20,7 +20,12 @@ import {
   pathEdges,
   project,
 } from "./model.js";
-import { decodeShare, encodeShare, exportFile } from "./share.js";
+import {
+  decodeShare,
+  encodeShare,
+  exportFile,
+  opensOnHashChange,
+} from "./share.js";
 
 const NS = "http://www.w3.org/2000/svg";
 const SERIES = ["#2a78d6", "#1baf7a", "#eda100", "#4a3aa7"];
@@ -564,8 +569,11 @@ ui.preset.addEventListener("change", () => {
 });
 ui.share.addEventListener("click", share);
 ui.export.addEventListener("click", exportScenario);
-// A share link pasted into the address bar of an open sandbox.
-addEventListener("hashchange", openFromHash);
+// A share link pasted into the address bar of an open sandbox. Any other
+// fragment (the skip link's `#main`) leaves the page alone.
+addEventListener("hashchange", () => {
+  if (opensOnHashChange(location.hash)) openFromHash();
+});
 ui.seed.addEventListener("change", load);
 ui.restart.addEventListener("click", load);
 ui.play.addEventListener("click", () => {

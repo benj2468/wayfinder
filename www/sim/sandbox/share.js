@@ -85,6 +85,17 @@ export async function encodeShare(scenario) {
 }
 
 /**
+ * Whether a `hashchange` to `hash` should open what it carries. Only a share
+ * fragment (even a malformed one, whose reason is then shown) does: any other
+ * fragment, such as the page's own `#main` skip link, leaves the scenario on
+ * screen alone. The page's first load is different, and opens the default
+ * preset when the fragment shares nothing.
+ */
+export function opensOnHashChange(hash) {
+  return typeof hash === "string" && hash.startsWith(SHARE_PREFIX);
+}
+
+/**
  * Read a shared scenario out of a URL fragment (`location.hash`).
  *
  * Returns `null` when the fragment shares nothing (no `#s=`), so the page
@@ -129,10 +140,13 @@ export async function decodeShare(hash) {
     Array.isArray(scenario)
   )
     return refuse("it does not hold a scenario");
-  if (scenario.schema !== SCHEMA)
+  // The schema is the link author's, of any type: name it only when it is a
+  // format number, so a link cannot put its own prose on the page.
+  if (Number.isInteger(scenario.schema) && scenario.schema !== SCHEMA)
     return refuse(
-      `it is for scenario format ${JSON.stringify(scenario.schema ?? null)}, and this page reads format ${SCHEMA}`,
+      `it is for scenario format ${scenario.schema}, and this page reads format ${SCHEMA}`,
     );
+  if (scenario.schema !== SCHEMA) return refuse("it does not hold a scenario");
   return { ok: true, scenario, json };
 }
 
