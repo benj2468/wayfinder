@@ -1,14 +1,14 @@
 ---
 # wf-7px7
 title: 'fix(esp): abandon a partial management frame when the client goes quiet'
-status: todo
+status: completed
 type: bug
 priority: normal
 tags:
     - area::embedded
     - effort::S
 created_at: 2026-12-16T05:50:11Z
-updated_at: 2026-12-16T05:50:11Z
+updated_at: 2026-12-16T08:55:32Z
 ---
 
 `libs/wayfinder-esp`'s `serve_forever` resets the framing only when `serve` returns an error, and on the ESP boards' streams that never happens because a host went away:
@@ -28,3 +28,17 @@ Wrap the stream in a read deadline: each `read` times out after about 1 s, retur
 
 - a host test feeds a partial frame, waits past the deadline, then sends a whole request, and gets a correct reply;
 - both ESP boards serve through the wrapper.
+
+## Summary of Changes
+
+The ESP serve loop moved into `libs/wayfinder-embedded-driver` as
+`mgmt_port::serve_forever`, generic over `embedded_hal_async::delay::DelayNs`.
+It wraps the board's stream in a read deadline (`READ_DEADLINE_MS`, 1 s). When
+the port has been quiet that long, `serve` returns a timeout and the next one
+starts a fresh frame, with no backoff and no log above `trace!`.
+`libs/wayfinder-esp`'s `serve_forever` now passes its stream and
+`embassy_time::Delay` to it, so both ESP boards serve through the wrapper.
+Host tests cover a partial frame abandoned past the deadline (red without the
+deadline), a pause shorter than the deadline, and a request after a long idle
+spell. The wrapper forwards only `read`: esp-hal's UART `read_exact` override is
+not cancel-safe, and its `read` is.
