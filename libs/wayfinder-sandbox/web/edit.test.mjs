@@ -23,7 +23,10 @@ import {
   addNode,
   blankScenario,
   deleteItem,
+  editGate,
   moveItem,
+  parseSeed,
+  SEED_ERROR,
 } from "../../../www/sim/sandbox/edit.js";
 import { PRESETS } from "../../../www/sim/sandbox/model.js";
 import { createHandler } from "../../../www/sim/sandbox/worker-core.js";
@@ -194,4 +197,42 @@ test("every edit leaves a scenario the engine loads", { skip }, async () => {
   g2 = deleteItem(g2, { kind: "node", name: "n12" }).scenario;
   g2 = moveItem(g2, { kind: "node", name: "n01" }, { x: -MAX_COORD_M * 3, y: 0 });
   loads(g2, "grid, edited");
+});
+
+test("a seed box parses to a seed, to the file's (null), or to not-a-seed (undefined)", () => {
+  assert.equal(parseSeed(""), null);
+  assert.equal(parseSeed("   "), null);
+  assert.equal(parseSeed("0"), 0);
+  assert.equal(parseSeed(" 42 "), 42);
+  assert.equal(parseSeed("4294967295"), 0xffffffff);
+  assert.equal(parseSeed("4294967296"), undefined);
+  assert.equal(parseSeed("-1"), undefined);
+  assert.equal(parseSeed("1.5"), undefined);
+  assert.equal(parseSeed("abc"), undefined);
+});
+
+// An edit reads marks off the view and positions off the scenario, so it may
+// only act while the view on screen draws the scenario it would edit, and
+// only when the load that shows the result can go out (PR #382 review: with
+// `abc` in the seed box, deleting n3 left it drawn, and dragging it threw).
+test("an edit is refused unless the view draws the scenario and the seed is valid", () => {
+  const view = { scenario: GRID };
+  assert.deepEqual(editGate({ view, scenario: GRID, seedText: "" }), { ok: true });
+  assert.deepEqual(editGate({ view, scenario: GRID, seedText: "7" }), { ok: true });
+
+  // A bad seed: the edit would not be loaded, so it is not made.
+  const bad = editGate({ view, scenario: GRID, seedText: "abc" });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.reason, SEED_ERROR);
+
+  // No view yet, or a view of another scenario (a load in flight, a preset
+  // being fetched): marks on screen do not name what is in the scenario.
+  const deleted = deleteItem(GRID, { kind: "node", name: GRID.nodes[0].name }).scenario;
+  for (const v of [null, undefined, view]) {
+    const out = editGate({ view: v, scenario: deleted, seedText: "" });
+    assert.equal(out.ok, false);
+    assert.ok(out.reason);
+  }
+  assert.equal(editGate({ view: { scenario: deleted }, scenario: deleted, seedText: "" }).ok, true);
+  assert.equal(editGate({ view, scenario: null, seedText: "" }).ok, false);
 });
