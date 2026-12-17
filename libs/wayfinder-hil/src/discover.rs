@@ -559,6 +559,21 @@ pub fn draft(usb: &[UsbDevice], hosts: &[DutHost], known: &Known, header: &str) 
             );
             line!("# it identifies this one only while it is the only one attached.");
         }
+        // The inventory may already say which: a bridge it names as a board
+        // (an original ESP32) stays that board, its kind kept, no probe.
+        let known_board = roles
+            .known
+            .kind_by_key
+            .get(&u.serial)
+            .and_then(|k| BoardKind::ALL.into_iter().find(|b| b.name() == k));
+        if let Some(kind) = known_board {
+            line!("# The current inventory names it as a board.");
+            line!("[[board]]");
+            line!("role = \"{}\"", roles.role_for(&u.serial, "esp32"));
+            line!("kind = \"{}\"", kind.name());
+            line!("usb  = \"{}\"", u.serial);
+            continue;
+        }
         line!("# frequency_hz: the licence-free band where the rig is (902-928 MHz US).");
         line!("[[radio]]");
         line!("role         = \"{}\"", roles.role_for(&u.serial, "lora"));
