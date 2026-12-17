@@ -448,6 +448,27 @@ Decided in phase 3 (wf-250), where the page departs from §3.4:
    model.js`), so the footprint is a property of the run and not of the
    playback speed or the frame rate.
 
+Decided in phase 4's first PR (wf-251: sharing and export, before the editor):
+
+10. **A share link is checked in two places.** The page (`www/sim/sandbox/
+    share.js`) refuses a fragment longer than 16 384 characters before
+    decoding it, stops inflating past 64 KiB (a short link can otherwise
+    inflate to anything), decodes UTF-8 strictly, and requires a JSON object
+    with `schema: 1`. Everything else is `Scenario::validate`, unchanged. A
+    scenario at every §3.4 limit (64 nodes, 8 jammers, 8 streams, 256 events,
+    random coordinates) is about 14 KB of JSON and a 3.5 KB link, so neither
+    cap refuses a valid scenario. The 12-node grid's link is 431 characters.
+11. **A link the page cannot open falls back, with the reason.** Either
+    check's refusal opens the default preset and shows why ("duration_s 6000
+    must be between 0 and 600"); the address bar is cleared so the URL never
+    names a scenario that is not on screen. Picking a preset clears it too.
+12. **Share and Export carry the seed on screen.** Both write the chosen seed
+    into the scenario's `seed`, so a link replays the run its sender saw. The
+    export is named `<slug>-seed-<n>.scenario.json` (`shared` for a scenario
+    from a link, since its names are not the page's to put in a file name).
+    Clipboard access can fail (an unfocused tab); the link is then left in the
+    address bar and the page says so.
+
 For the implementing session:
 
 4. `wasm-bindgen` glue vs. a hand-written `extern "C"` ABI over linear

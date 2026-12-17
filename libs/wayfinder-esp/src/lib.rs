@@ -6,7 +6,7 @@
 //! binary is then its pins, its partition table, its capacity profile and the
 //! one or two peripherals that genuinely differ between parts — chiefly which
 //! byte stream carries the management API (UART0 behind a USB bridge on the
-//! original ESP32, the on-die USB-Serial-JTAG on the S3 and C3).
+//! original ESP32, the on-die USB-Serial-JTAG on the S3 and C6).
 //!
 //! What lives here:
 //!

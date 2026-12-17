@@ -10,15 +10,9 @@ publish = false
 # target (`xtensa-esp32s3-none-elf`) builds only on Espressif's rustc fork —
 # see `.cargo/config.toml` for why upstream rustc does not do yet, despite
 # listing the target.
+# `libs/wayfinder-esp` is consumed by path, not as a member: it belongs to the
+# ESP32-C6's workspace, the one ESP board CI can build, so CI lints it there.
 [workspace]
-# `libs/wayfinder-esp` is a member here (it names this workspace back with
-# `package.workspace`) so that this board's plain `cargo clippy` lints it —
-# clippy runs only on workspace members, the reason `libs/wayfinder-nrf` sits in
-# the DK's workspace. It sits in `default-members` too, since a workspace with a
-# root package otherwise acts on that package alone. The original ESP32 still
-# consumes it by path.
-members = [".", "../../libs/wayfinder-esp"]
-default-members = [".", "../../libs/wayfinder-esp"]
 
 # The ESP32's profiles, and for its reasons: `panic = "abort"` because a
 # bare-metal image has no use for unwinding, `opt-level = "z"` because Xtensa
