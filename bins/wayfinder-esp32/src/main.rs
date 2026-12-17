@@ -68,6 +68,7 @@ use wayfinder_esp::identity::Identity;
 use wayfinder_esp::link::MeshLink;
 use wayfinder_esp::mgmt;
 use wayfinder_fwupdate::BoardId;
+use wayfinder_fwupdate::FatalAction;
 use wayfinder_fwupdate::RunningImage;
 use wayfinder_server::EmbeddedQueryChannel;
 
@@ -166,6 +167,28 @@ const TRICKLE: [TrickleParams; 1] = [TrickleParams {
 /// the suffix in the same change that gives the slot a radio.
 const NAMES: [&str; 1] = ["espnow(absent)"];
 
+/// Stop the node after a fatal error: reset if this image is on probation,
+/// so the bootloader reverts it, and halt otherwise, so a confirmed image's
+/// deterministic fault does not reboot-loop (design 31 §3.7 step 5).
+///
+/// Both of this board's last-resort paths end here: the panic handler, through
+/// [`custom_halt`], and the bring-up failures that would otherwise call
+/// `halt()` directly.
+fn fatal() -> ! {
+    match fwslot::PROBATION_LATCH.on_fatal() {
+        FatalAction::Reset => esp_hal::system::software_reset(),
+        FatalAction::Halt => halt(),
+    }
+}
+
+/// The end of a panic, after `esp-backtrace` has printed the backtrace. Linked
+/// by name: its `custom-halt` feature calls this instead of its own `loop {}`,
+/// which would hang an image on probation forever.
+#[unsafe(no_mangle)]
+fn custom_halt() -> ! {
+    fatal()
+}
+
 #[esp_rtos::main]
 async fn main(spawner: Spawner) {
     let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
@@ -207,6 +230,40 @@ async fn main(spawner: Spawner) {
         "build",
     );
 
+    let flash = flash::share(peripherals.FLASH);
+
+    // The update path: the OTA slot not running, staged into over the same
+    // flash the identity store writes through.
+    //
+    // **First after the log**, ahead of the identity and the UART: it is what
+    // reads whether this image is on probation and sets `PROBATION_LATCH`, and
+    // until it has, a fatal error halts where it should reset (`fatal`). Every
+    // step moved below it is one a bad image could fail in.
+    let firmware = match FIRMWARE_KEY.map(wayfinder_fwupdate::signing_key_from_hex) {
+        Some(Some(signing_key)) => fwslot::install(
+            flash,
+            signing_key,
+            RunningImage {
+                board: BOARD,
+                security_version: SECURITY_VERSION,
+            },
+            spawner,
+        ),
+        Some(None) => {
+            error!("WAYFINDER_FIRMWARE_KEY is not 64 hex digits; firmware updates are off");
+            None
+        }
+        None => {
+            info!("built without WAYFINDER_FIRMWARE_KEY; firmware updates are off");
+            None
+        }
+    };
+
+    // The seed this node routes under, loaded from flash or minted on a part
+    // that has never held one. Before the driver, because the mesh address is
+    // derived from it.
+    let mut identity: Identity = identity::resolve(flash, peripherals.RNG, peripherals.ADC1);
+
     // UART0 on GPIO1/GPIO3: the ESP32's U0TXD/U0RXD, which is what a dev board's
     // CP2102/CH340 bridge is wired to, so this is the port that appears on the
     // host when the USB cable goes in. `into_async` is what gives it the
@@ -240,39 +297,12 @@ async fn main(spawner: Spawner) {
             // nothing else would make this indistinguishable, from the host,
             // from a bad flash or a wrong `--baud`. `esp-println` is already
             // linked for `esp-backtrace`.
-            esp_println::println!("wayfinder-esp32: FATAL: UART0 config failed: {e:?}; halting");
-            error!(?e, "UART0 configuration failed; halting");
-            halt();
+            esp_println::println!("wayfinder-esp32: FATAL: UART0 config failed: {e:?}");
+            error!(?e, "UART0 configuration failed");
+            fatal();
         }
     };
 
-    // The seed this node routes under, loaded from flash or minted on a part
-    // that has never held one. Before the driver, because the mesh address is
-    // derived from it.
-    let flash = flash::share(peripherals.FLASH);
-    let mut identity: Identity = identity::resolve(flash, peripherals.RNG, peripherals.ADC1);
-
-    // The update path: the OTA slot not running, staged into over the same
-    // flash the identity store writes through.
-    let firmware = match FIRMWARE_KEY.map(wayfinder_fwupdate::signing_key_from_hex) {
-        Some(Some(signing_key)) => fwslot::install(
-            flash,
-            signing_key,
-            RunningImage {
-                board: BOARD,
-                security_version: SECURITY_VERSION,
-            },
-            spawner,
-        ),
-        Some(None) => {
-            error!("WAYFINDER_FIRMWARE_KEY is not 64 hex digits; firmware updates are off");
-            None
-        }
-        None => {
-            info!("built without WAYFINDER_FIRMWARE_KEY; firmware updates are off");
-            None
-        }
-    };
     let node_mac = identity.mac();
     // Built into `slot`, which this task's coroutine owns, rather than
     // returned by value: see `Driver::init_with_capacities`.

@@ -12,9 +12,10 @@
 //!
 //! **Probation here is the same minimum the nRF DK ships**
 //! (`libs/wayfinder-nrf/src/fwslot.rs`): a new image confirms itself after
-//! [`PROBATION`] of running. The rest of design 31 §3.7 (the health
-//! predicate, the RTC watchdog, a panic that resets rather than halts while on
-//! probation) is not here yet.
+//! [`PROBATION`] of running. While it is on trial, [`PROBATION_LATCH`] is set,
+//! so a panic or a bring-up halt resets instead of halting and the bootloader
+//! gets to revert it (design 31 §3.7 step 5, `main.rs`'s `fatal`). The rest
+//! of §3.7 (the health predicate, the RTC watchdog) is not here yet.
 //!
 //! **A revert also needs a rollback-enabled bootloader**, which is not yet in
 //! the tree (design 31 §9, option A). With the bootloader `espflash` bundles,
@@ -35,6 +36,7 @@ use tracing::info;
 use tracing::warn;
 use wayfinder_fwupdate::FlashSlot;
 use wayfinder_fwupdate::Handshake;
+use wayfinder_fwupdate::ProbationLatch;
 use wayfinder_fwupdate::RunningImage;
 use wayfinder_fwupdate::Updater;
 use wayfinder_fwupdate::esp_ota::BootOutcome;
@@ -48,6 +50,13 @@ use wayfinder_esp::flash::BoardFlash;
 
 /// How long a newly activated image runs before it confirms itself.
 pub const PROBATION: Duration = Duration::from_secs(60);
+
+/// Set while this image is on probation, so `main.rs`'s `fatal` resets
+/// rather than halts: a halt would leave the board on an image the
+/// bootloader would otherwise revert. Set by [`install`] once it has read
+/// that the bootloader is running this image on trial, cleared once the
+/// confirm reaches flash.
+pub static PROBATION_LATCH: ProbationLatch = ProbationLatch::new();
 
 /// How many 32-byte table rows are read: the partitions, then the MD5 row
 /// that `esp-bootloader-esp-idf` validates the table against. `partitions.csv`
@@ -107,6 +116,8 @@ pub fn install(
                 probation_secs = PROBATION.as_secs(),
                 "boot: the bootloader activated a new image; running it on probation"
             );
+            // Before anything else can fail: from here a fatal error resets.
+            PROBATION_LATCH.enter();
             match probation(flash, handshake) {
                 Ok(task) => spawner.spawn(task),
                 Err(e) => {
@@ -231,7 +242,10 @@ fn layout(
 async fn probation(mut flash: BoardFlash, mut handshake: EspOtaHandshake<'static>) {
     Timer::after(PROBATION).await;
     match handshake.confirm(&mut flash) {
-        Ok(()) => info!("probation passed; this image is confirmed"),
+        Ok(()) => {
+            PROBATION_LATCH.confirmed();
+            info!("probation passed; this image is confirmed");
+        }
         // A rollback bootloader reverts it on the next reset, the safe failure.
         Err(e) => error!(
             ?e,

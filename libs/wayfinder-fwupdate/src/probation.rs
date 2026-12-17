@@ -13,6 +13,9 @@
 //! board sets it as soon as it has read that the bootloader is running this
 //! image on trial, and clears it only once the confirm has reached flash.
 
+use core::sync::atomic::AtomicBool;
+use core::sync::atomic::Ordering::Relaxed;
+
 /// What a board's last-resort handler does after reporting a fatal error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FatalAction {
@@ -24,24 +27,40 @@ pub enum FatalAction {
 }
 
 /// Whether the running image is on probation, as last told by the board.
-pub struct ProbationLatch;
+///
+/// Meant to live in a `static` that the board's handlers read. A load and a
+/// store only, no compare-and-swap, so it builds on every board target
+/// (the ESP32's Xtensa core and the Cortex-M0+ have no CAS). `Relaxed`
+/// throughout: the reader is a handler on the same core, after the store,
+/// and nothing else is published through it.
+pub struct ProbationLatch(AtomicBool);
 
 impl ProbationLatch {
     /// A latch for a confirmed image, the state before the board has read
     /// its bootloader's.
     pub const fn new() -> Self {
-        Self
+        Self(AtomicBool::new(false))
     }
 
     /// Record that the bootloader is running this image on trial.
-    pub fn enter(&self) {}
+    pub fn enter(&self) {
+        self.0.store(true, Relaxed);
+    }
 
-    /// Record that this image's confirm reached flash.
-    pub fn confirmed(&self) {}
+    /// Record that this image's confirm reached flash. Call it only after
+    /// the confirm succeeded: an image whose confirm failed is still on
+    /// trial, and the next reset still reverts it.
+    pub fn confirmed(&self) {
+        self.0.store(false, Relaxed);
+    }
 
     /// What a fatal error should do now.
     pub fn on_fatal(&self) -> FatalAction {
-        FatalAction::Halt
+        if self.0.load(Relaxed) {
+            FatalAction::Reset
+        } else {
+            FatalAction::Halt
+        }
     }
 }
 
