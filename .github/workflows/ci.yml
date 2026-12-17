@@ -447,6 +447,9 @@ jobs:
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     env:
       CI_JOB_NAME: build-sandbox-wasm
+      # The workflow-wide sccache wrapper lives in the CI image, not the
+      # devShell; empty means no wrapper (cargo, and maturin in the shell hook).
+      RUSTC_WRAPPER: ""
     steps:
       - uses: actions/checkout@v5
       - uses: actions/cache/restore@v4
