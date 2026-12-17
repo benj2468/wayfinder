@@ -860,6 +860,42 @@ usb   = "AC:EB:E6:0B:AA:2C"
         assert!(out.contains("original ESP32"), "{out}");
     }
 
+    /// A USB-UART adapter the inventory already names as an original ESP32
+    /// stays that board. The bus cannot tell its bridge from a RYLR998's, but
+    /// the inventory can: redrafting it as a `[[radio]]` would have the harness
+    /// send AT commands to a management port.
+    #[test]
+    fn a_known_esp32_keeps_its_role_and_kind() {
+        let usb = [dev("1-1.3.2", "10c4", "ea60", "02A5F1E3", Some("ttyUSB0"))];
+        let out = run(
+            &usb,
+            &[],
+            r#"
+[[board]]
+role = "esp32"
+kind = "esp32"
+usb  = "02A5F1E3"
+"#,
+        );
+        assert_eq!(
+            entries(&out, false),
+            vec![pairs(&[
+                ("table", "board"),
+                ("role", "esp32"),
+                ("kind", "esp32"),
+                ("usb", "02A5F1E3"),
+            ])],
+            "{out}"
+        );
+        let inventory = Inventory::parse(&out, Path::new("draft.toml"))
+            .unwrap_or_else(|e| panic!("{e}\n{out}"));
+        assert_eq!(
+            inventory.board("esp32").unwrap().kind,
+            crate::BoardKind::Esp32
+        );
+        assert!(inventory.radio("esp32").is_err(), "{out}");
+    }
+
     /// A known S3 keeps its role, matched by serial.
     #[test]
     fn a_known_esp32s3_keeps_its_role() {
