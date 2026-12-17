@@ -20,9 +20,10 @@ Part of wf-250.
 
 ## Summary of Changes
 
-- site.yml now always enters the devShell and runs `just sandbox-wasm` before `scripts/build-site.sh`, with `SANDBOX_REQUIRED=1`. build-site.sh now fails instead of quietly leaving /sim/sandbox/ out when the module is missing: the lab links to it, so dropping the page would publish a dead link.
-- ci.yml has a new `build-sandbox-wasm` job, run in the devShell because the CI image has neither wasm-opt nor node. It is skipped when the crate graph, the page and the justfile are unchanged, and it is required by `ci-ok`.
-- www/_headers: `script-src 'self' 'wasm-unsafe-eval'` and `connect-src 'self'`, site-wide (Pages merges a path rule's headers onto /*'s, so it can't be scoped).
+- site.yml now always enters the devShell and runs `just sandbox-wasm` before `scripts/build-site.sh`. It also triggers on `Cargo.lock`, `.cargo/config.toml` and the flake, so a dependency or toolchain bump redeploys the sandbox.
+- build-site.sh now fails when the module is missing, rather than quietly leaving /sim/sandbox/ out. The lab and the sitemap link to it, so dropping the page would publish a dead link. `SANDBOX_OPTIONAL=1` opts out for a throwaway preview. `just site-build` (and so `site-deploy`) and `wayfinder-ca.sh site` build the module first, so every deploy route has it.
+- ci.yml has a new `build-sandbox-wasm` job, run in the devShell because the CI image has neither wasm-opt nor node. Its recipe step is skipped when the crate graph, the page, the justfile and the flake (the toolchain comes from the devShell) are unchanged, and it is required by `ci-ok`.
+- www/_headers: `script-src 'self' 'wasm-unsafe-eval'` and `connect-src 'self'`, site-wide by choice: a sandbox-only policy would have to detach /*'s with `! Content-Security-Policy`, which isn't worth a second policy for two first-party relaxations. Browsers without `'wasm-unsafe-eval'` (Safari < 16, Chrome < 97, Firefox < 102) can't run the page, and it says so in its status line.
 - The lab hero has the "Try it" button; the sitemap lists /sim/sandbox/.
 
 Verified in headless Chromium with the built site served under the new CSP: the page loads, the worker compiles the module, and the failover preset runs (59.7 s simulated in 6 s) with no CSP violations. Served under main's CSP, the preset fetch and the wasm fetch are both blocked.

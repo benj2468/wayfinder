@@ -86,19 +86,19 @@ fi
 
 # The sandbox page (design 42 §3.4) runs the router as a wasm module that
 # `just sandbox-wasm` builds into dist/sandbox (or $SANDBOX_DIR); it is a build
-# output, not a checked-in file. Without it the page cannot run, so it is left
-# out of the site rather than published broken. That is right for a local
-# preview, but a deploy sets SANDBOX_REQUIRED: the lab's "Try it" button links
-# here, so publishing without the page would ship a dead link.
+# output, not a checked-in file. The lab's "Try it" button and the sitemap link
+# to the page, so a site without it ships a dead link: the build fails instead,
+# whichever route deploys it. SANDBOX_OPTIONAL=1 drops the page for a throwaway
+# preview, as SIM_ALLOW_STALE does for the results.
 sandbox="${SANDBOX_DIR:-$root/dist/sandbox}"
 if [ -f "$sandbox/wayfinder_sandbox_bg.wasm" ] && [ -f "$sandbox/wayfinder_sandbox.js" ]; then
   cp "$sandbox/wayfinder_sandbox.js" "$sandbox/wayfinder_sandbox_bg.wasm" "$out/sim/sandbox/"
-elif [ -n "${SANDBOX_REQUIRED:-}" ]; then
-  echo "build-site: SANDBOX_REQUIRED is set but there is no sandbox module in $sandbox ('just sandbox-wasm')" >&2
-  exit 1
-else
-  echo "build-site: no sandbox module in $sandbox ('just sandbox-wasm'); leaving /sim/sandbox/ out" >&2
+elif [ "${SANDBOX_OPTIONAL:-}" = 1 ]; then
+  echo "build-site: WARNING: no sandbox module in $sandbox; leaving /sim/sandbox/ out because SANDBOX_OPTIONAL=1 (its links will 404)" >&2
   rm -rf "$out/sim/sandbox"
+else
+  echo "build-site: no sandbox module in $sandbox: run 'just sandbox-wasm' (or SANDBOX_OPTIONAL=1 for a throwaway preview)" >&2
+  exit 1
 fi
 
 # og.html is the 1200x630 source for the social preview image, rendered to

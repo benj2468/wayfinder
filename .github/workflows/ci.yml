@@ -440,8 +440,9 @@ jobs:
   # workflow publishes it: `just sandbox-wasm` compiles it, holds it to its
   # gzipped size budget, and runs the smoke test and the page's node tests
   # against it. In the devShell rather than the CI image, which carries neither
-  # `wasm-opt` nor `node`; skipped when neither the crate graph nor the page it
-  # serves has changed since a passing run.
+  # `wasm-opt` nor `node`. The recipe is skipped when its inputs match a passing
+  # run: the crate graph, the page, the justfile, and the flake, since the
+  # toolchain comes from the devShell and not the hashed CI image.
   build-sandbox-wasm:
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     env:
@@ -461,7 +462,7 @@ jobs:
           aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       - run: >-
-          nix develop --command scripts/ci-cached.sh sandbox --package wayfinder-sandbox --extra www/sim/sandbox --extra justfile -- just sandbox-wasm
+          nix develop --command scripts/ci-cached.sh sandbox --package wayfinder-sandbox --extra www/sim/sandbox --extra justfile --extra flake.nix --extra flake.lock -- just sandbox-wasm
       - uses: actions/cache/save@v4
         with:
           path: .ci-passed

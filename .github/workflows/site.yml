@@ -23,9 +23,9 @@
 # workflow therefore also runs when the router, the simulator or a scenario
 # changes on `main`, and when the tree no longer matches the stamp it
 # regenerates every result in the devShell (`just sim-export`, ~15-25 minutes)
-# before building. A run with nothing stale also builds the browser sandbox's
-# wasm module (`just sandbox-wasm`, a few minutes), so `/sim/sandbox/` always
-# runs the router on `main`.
+# before building. Every run also builds the browser sandbox's wasm module
+# (`just sandbox-wasm`), so `/sim/sandbox/` runs the router on `main`; the
+# lockfiles and the toolchain are in the trigger list for the same reason.
 # Regenerated results are published, not committed: commit a local
 # `just sim-export` to bring the repository's copy up to date (the run's
 # notice says when it had to).
@@ -48,6 +48,10 @@ on:
       - "libs/**"
       - "sim/**"
       - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/config.toml"
+      - "flake.nix"
+      - "flake.lock"
       - "uv.lock"
       - "pyproject.toml"
       - "scripts/sim-inputs-hash.py"
@@ -80,7 +84,8 @@ jobs:
             echo "stale=true" >> "$GITHUB_OUTPUT"
           fi
       # Every run needs the devShell: the sandbox page's wasm module is a build
-      # output, and building it takes the wasm toolchain, `wasm-opt` and `node`.
+      # output, built with the wasm toolchain and `wasm-opt` and checked with
+      # `node`.
       - uses: ./.github/actions/nix
         with:
           cache-url: ${{ vars.NIX_CACHE_URL }}
@@ -92,18 +97,14 @@ jobs:
         run: |
           nix develop --command just sim-export
           echo "::warning title=Simulation results regenerated::www/sim/data in the repository was computed from an older router; this run published freshly regenerated results instead. Commit a local 'just sim-export' to bring the repository's copy in step (until then every deploy regenerates)."
-      # The sandbox (/sim/sandbox/, design 42) runs the router as a wasm module.
-      # build-site.sh leaves the page out when the module is missing, so build
-      # it first; this also holds it to its size budget and runs its tests.
+      # The sandbox (/sim/sandbox/, design 42) runs the router as a wasm module
+      # that build-site.sh needs in dist/sandbox. The recipe also holds it to
+      # its size budget and runs its tests.
       - name: Build the sandbox's wasm module
         run: nix develop --command just sandbox-wasm
-      # build-site.sh refuses stale results itself, so a regeneration that
-      # silently failed to stamp fails here rather than publishing old numbers.
-      # It also refuses a missing sandbox module once SANDBOX_REQUIRED is set,
-      # so a deploy can never drop the page without saying so.
+      # build-site.sh refuses stale results and a missing sandbox module
+      # itself, so neither can be published without the run going red.
       - run: ./scripts/build-site.sh dist/site
-        env:
-          SANDBOX_REQUIRED: "1"
       - name: Publish to Cloudflare Pages
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

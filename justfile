@@ -382,7 +382,7 @@ ca-dashboard:
 # because a `just` recipe has no business parsing tfvars; rename in both places.
 
 [doc("Assemble the wayfndr.dev landing page into dist/site.")]
-site-build:
+site-build: sandbox-wasm
     ./scripts/build-site.sh
 
 [doc("Serve the built landing page at http://127.0.0.1:8899.")]
@@ -427,7 +427,7 @@ sim-export:
 sandbox-wasm out="dist/sandbox":
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo rustc -p wayfinder-sandbox --lib --release --target {{ wasm_target }} --crate-type cdylib
+    cargo rustc --locked -p wayfinder-sandbox --lib --release --target {{ wasm_target }} --crate-type cdylib
     rm -rf "{{ out }}"
     wasm-bindgen --target web --no-typescript --out-dir "{{ out }}" \
         target/{{ wasm_target }}/release/wayfinder_sandbox.wasm

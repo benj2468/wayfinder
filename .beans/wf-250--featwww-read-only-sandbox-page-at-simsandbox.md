@@ -26,4 +26,4 @@ _Migrated from GitHub issue #250 (deleted after the move to beans, 2026-12-15), 
 
 ## Summary of Changes
 
-The page, worker, bindings and presets shipped in #358 and #368. The deploy half (site workflow, CI job, CSP, "Try it" button, sitemap) shipped with wf-zrqj, which completes the phase.
+The bindings shipped in #356, the presets in #358, and the page and its worker in #368. The deploy half (site workflow, CI job, CSP, "Try it" button, sitemap) shipped with wf-zrqj, which completes the phase.
