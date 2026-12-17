@@ -328,6 +328,9 @@ jobs:
       # this is what proves `libs/lora-link` and the `lora-phy` glue still
       # compile for a real target.
       - run: scripts/ci-cached.sh wl55jc --package wayfinder-wl55jc --manifest-path bins/wayfinder-wl55jc/Cargo.toml -- sh -c 'cd bins/wayfinder-wl55jc && cargo clippy --locked -- -D warnings'
+      # The ESP32-C6, the one Espressif board CI can build: RISC-V on an
+      # upstream target, where the ESP32/S3 need Espressif's Xtensa fork.
+      - run: scripts/ci-cached.sh esp32c6 --package wayfinder-esp32c6 --manifest-path bins/wayfinder-esp32c6/Cargo.toml -- sh -c 'cd bins/wayfinder-esp32c6 && cargo clippy --locked -- -D warnings'
       - run: scripts/ci-cached.sh blue --package blue -- cargo clippy --locked -p blue --no-default-features --features hardware,softdevice-log --target "$BARE_METAL_TARGET" -- -D warnings
       - run: sccache --show-stats
       - uses: actions/cache/save@v4
@@ -387,6 +390,8 @@ jobs:
       - run: scripts/ci-cached.sh stm32f411 --package wayfinder-stm32f411 --manifest-path bins/wayfinder-stm32f411/Cargo.toml --extra scripts/stack-budget.py -- sh -c 'cd bins/wayfinder-stm32f411 && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-stm32f411 --memory-x memory.x --chip stm32f411re'
       # `--task-poll-pct 12`: see the `stack-budget-wl55jc` justfile recipe.
       - run: scripts/ci-cached.sh wl55jc --package wayfinder-wl55jc --manifest-path bins/wayfinder-wl55jc/Cargo.toml --extra scripts/stack-budget.py -- sh -c 'cd bins/wayfinder-wl55jc && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabi/release/wayfinder-wl55jc --memory-x memory.x --chip stm32wl55jc --task-poll-pct 12'
+      # No `--memory-x`: an esp-hal image's stack is `linkall.x`'s cpu0 range.
+      - run: scripts/ci-cached.sh esp32c6 --package wayfinder-esp32c6 --manifest-path bins/wayfinder-esp32c6/Cargo.toml --extra scripts/stack-budget.py -- sh -c 'cd bins/wayfinder-esp32c6 && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/riscv32imac-unknown-none-elf/release/wayfinder-esp32c6 --chip esp32c6'
       - run: sccache --show-stats
       - uses: actions/cache/save@v4
         with:

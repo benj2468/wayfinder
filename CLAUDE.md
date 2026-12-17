@@ -98,8 +98,8 @@ invocation from its own directory:
   && cargo nextest run`. Wired into CI's `test-python` job, alongside pytest.
 - `bins/wayfinder-nrf52840`, `bins/wayfinder-nrf52840-boot`,
   `bins/wayfinder-nrf52840-dongle`, `bins/wayfinder-stm32f411`,
-  `bins/wayfinder-wl55jc`, `bins/wayfinder-esp32`, `bins/wayfinder-esp32s3`
-  — separate `[workspace]`s, `no_std`/`no_main` firmware binaries with `test =
+  `bins/wayfinder-wl55jc`, `bins/wayfinder-esp32`, `bins/wayfinder-esp32s3`,
+  `bins/wayfinder-esp32c6` — separate `[workspace]`s, `no_std`/`no_main` firmware binaries with `test =
   false`; a host test harness can't link against them at all.
   `wayfinder-wl55jc` has a second reason to stay out: it carries the repo's only
   `defmt` dependency (non-optional in `lora-phy`, answered with a no-op
@@ -122,7 +122,10 @@ invocation from its own directory:
   archive's `firmware-hil`) — and so `main`'s `nix flake check` builds both
   images on x86_64 through `checks.hil-archive-runs`. A PR's CI does not, so
   a change to `nix/esp-toolchain` is checked by building `firmware-esp32s3`
-  for both `aarch64-linux` and `x86_64-linux` before merge.
+  for both `aarch64-linux` and `x86_64-linux` before merge. The RISC-V
+  `bins/wayfinder-esp32c6` is *not* an exception: its target is upstream, so it
+  sits in `build-embedded`, `build-stack-budget` and `just ci` like a Cortex-M
+  board.
 
   But not every board-only property needs a board. Anything
   decidable from the linked image is gatable without a board, and
@@ -143,8 +146,10 @@ invocation from its own directory:
   both boards that consume it.
 - `libs/wayfinder-esp` — the same arrangement for the Espressif boards: a
   root-level `exclude` (`esp-hal` builds only with a chip feature, for an ESP
-  target), a member of `bins/wayfinder-esp32s3`'s workspace so
-  `just clippy-esp32s3` lints it, and pulled in by path from the ESP32.
+  target), a member of `bins/wayfinder-esp32c6`'s workspace so
+  `just clippy-esp32c6` — and so CI's `build-embedded` — lints it, and pulled
+  in by path from the Xtensa boards. The C6 owns it because it is the one ESP
+  CI can build; under the S3 it was linted only by hand.
 - `libs/*/fuzz` (`wayfinder`, `batman`, `wayfinder-auth`, `ieee802154`,
   `lora-link`, `blue`, `rylr998`) —
   `cargo-fuzz` targets, not unit tests; run explicitly with `cargo fuzz run`,
@@ -635,10 +640,10 @@ the root workspace" above)
   LFXO, less flash. Logs are readable only over the USB management port.
 - **bins/wayfinder-stm32f411** — NUCLEO-F411RE, a LoRa-only relay on a
   non-Nordic Cortex-M: the proof the driver is HAL-portable.
-- **libs/wayfinder-esp** — Espressif board support both ESP boards share: the
+- **libs/wayfinder-esp** — Espressif board support every ESP board shares: the
   durable identity, the `MeshLink` enum, the `embassy-time` clock and the
   management serve loop (generic over the byte stream, since the boards differ
-  there). One feature per chip (`esp32`, `esp32s3`, `esp32c3`), each only
+  there). One feature per chip (`esp32`, `esp32s3`, `esp32c3`, `esp32c6`), each only
   forwarded to the Espressif crates — **no chip `cfg` in its own code**, which
   is what lets one board's clippy stand for all of them. Push a peripheral
   difference into the board binary rather than `cfg` it in here.
@@ -708,6 +713,20 @@ the root workspace" above)
   profile as the ESP32 on purpose, with 241 KiB of stack against the ESP32's
   ~103 KiB (246,656 and 105,616 bytes in today's release images) (`just stack-budget-esp32s3`: deepest chain 15%). No mesh medium yet
   either.
+- **bins/wayfinder-esp32c6** — the ESP32-C6, the S3's node (management API on
+  the on-die USB-Serial-JTAG, ring-only logs, the same capacity profile and
+  `partitions.csv`) on a **RISC-V** core, and so the first Espressif part on an
+  **upstream target**: `riscv32imac-unknown-none-elf` comes from fenix with a
+  prebuilt `core`, no fork and no `build-std`, so it builds, lints and is
+  stack-gated in CI with the Cortex-M boards. **The `A` in `imac` is what makes
+  it buildable**: `tracing-core` needs atomic compare-and-swap, which the C3's
+  `riscv32imc` lacks (wf-dq4i), so do not copy this board to a C3 and expect it
+  to link. `scripts/stack-budget.py --chip esp32c6` reads it with its RISC-V
+  parser — `addi sp, sp, -N`, plus a `lui`/`addi`-built constant subtracted
+  from `sp` past the 12-bit immediate (`handle_router` is one), and calls by
+  the `<sym>` objdump names on `jalr`/`jr` — over the same `linkall.x` stack
+  symbols as the Xtensa parts: deepest chain 7% of 363,372 bytes. Flashed with
+  `just flash-esp32c6` (`espflash` over that USB port). No mesh medium yet.
 - **bins/wayfinder-wl55jc** — NUCLEO-WL55JC1 (STM32WL55JC), a LoRa relay on
   the **on-die sub-GHz radio**: `lora-phy` over the `SUBGHZSPI` peripheral,
   with `libs/lora-link`'s wire format and no external module. Two things about

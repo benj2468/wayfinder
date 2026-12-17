@@ -34,3 +34,12 @@ esp-hal 1.x has no atomic-emulation trap handler. Options, roughly in order of p
 - the stack gate covers it: `stack-budget.py` needs a RISC-V frame parser (`addi sp, sp, -N`) and a `CHIPS` entry, because neither the ARM nor the Xtensa parser reads it;
 - `nix/firmware.nix` builds it with fenix's `rust-std` (or `rust-src` for build-std), and `firmware-hil` carries it;
 - it boots on the rig's C3 and answers `GetNodeInfo` over USB-Serial-JTAG.
+
+## Update 2026-12-16 (wf-5tp5): the C6 went first
+
+The ESP32-C6 (`bins/wayfinder-esp32c6`) is RISC-V with the `A` extension, so it builds on the upstream path this bean describes without the atomics fix. Most of the "done when" list now exists, and a C3 can reuse it:
+- `stack-budget.py` has a RISC-V parser (`arch_of` maps a chip to `"riscv"`). A C3 needs only a `CHIPS`/`ARCHES` entry.
+- `nix/firmware.nix` has an `espRiscvFamily` builder. A C3 differs only by needing `build-std` for a custom target spec (option 1 above).
+- `libs/wayfinder-esp` is now owned and linted by the C6's workspace.
+
+What is left for the C3 is exactly the blocker above, and nothing else.

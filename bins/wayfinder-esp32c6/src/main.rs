@@ -1,0 +1,206 @@
+//! ESP32-C6 (RISC-V) firmware: the wayfinder mesh router on the first
+//! Espressif part that builds on the upstream toolchain.
+//!
+//! The same node as `bins/wayfinder-esp32s3` — the same [`Driver`], identity,
+//! link enum and serve loop, all from `libs/wayfinder-esp` — and the same
+//! management port, the on-die USB-Serial-JTAG. What differs is the core:
+//!
+//! - **RISC-V (RV32IMAC), not Xtensa**, so the compiler is the devShell's own
+//!   fenix toolchain with a prebuilt `core`, and this board builds and lints
+//!   in CI beside the Cortex-M ones. See `.cargo/config.toml`.
+//! - **It has the `A` extension**, which the C3 lacks: `tracing-core` needs
+//!   atomic compare-and-swap, so this is the RISC-V ESP that links today
+//!   (the C3 is wf-dq4i).
+//!
+//! **It has no mesh medium yet**, like the other ESP boards: ESP-NOW is wf-65,
+//! and every interface is [`MeshLink::Absent`]. The node still paces its
+//! Trickle timers, ages its tables and serves the management API, which is
+//! what a HIL run can check today.
+//!
+//! [`MeshLink::Absent`]: wayfinder_esp::link::MeshLink::Absent
+
+#![no_std]
+#![no_main]
+
+use embassy_executor::Spawner;
+use embassy_futures::join::join;
+// The panic handler, linked for its side effect.
+use esp_backtrace as _;
+use esp_hal::clock::CpuClock;
+use esp_hal::timer::timg::TimerGroup;
+use esp_hal::usb::usb_serial_jtag::UsbSerialJtag;
+use tracing::debug;
+use tracing::info;
+use tracing::warn;
+use wayfinder_embedded_driver::Driver;
+use wayfinder_embedded_driver::Restored;
+use wayfinder_embedded_driver::TrickleParams;
+use wayfinder_esp::EspClock;
+use wayfinder_esp::flash;
+use wayfinder_esp::identity;
+use wayfinder_esp::identity::Identity;
+use wayfinder_esp::link::MeshLink;
+use wayfinder_esp::mgmt;
+use wayfinder_server::EmbeddedQueryChannel;
+
+// The descriptor the ESP-IDF second-stage bootloader reads out of the image
+// before starting it; see this crate's `Cargo.toml`.
+esp_bootloader_esp_idf::esp_app_desc!();
+
+/// Bytes reserved for `alloc`.
+///
+/// The ESP32's and the nRF's figure, for their reason: one management session
+/// pins 8 KiB in framing buffers alone (`wayfinder_server::framing`'s 4 KiB
+/// limit, one buffer per direction), on top of a response's own `Vec`s and
+/// `tracing-core`'s dispatcher bookkeeping. Exceeding it is a
+/// `handle_alloc_error` panic, which on a board is a reset.
+const HEAP_SIZE_BYTES: usize = 32 * 1024;
+
+wayfinder::define_profile! {
+    /// The capacity profile this board is built at.
+    ///
+    /// **The ESP32's and S3's numbers, deliberately**: with no mesh medium
+    /// there is nothing yet to measure a bigger table against, and Espressif
+    /// boards at one profile are nodes whose management answers can be
+    /// compared line for line. Raise `originators` first once ESP-NOW lands;
+    /// `just stack-budget-esp32c6` says how much room there is.
+    ///
+    /// `max_frame_len: 512` anticipates ESP-NOW's 250-byte payload cap, with
+    /// frames reassembled by `wayfinder-link-utils` as on the LoRa and 802.15.4
+    /// links. `originators` and `ident_table` must stay powers of two.
+    pub esp32c6 {
+        originators: 32,
+        interfaces: 1,
+        mcast_members: 16,
+        local_mcast: 4,
+        ident_table: 32,
+        ident_live: 24,
+        link_quality: 32,
+        neighbor_keys: 16,
+        revoked: 8,
+        in_flight_cert_requests: 4,
+        pending_replies: 4,
+        max_frame_len: 512,
+    }
+}
+
+/// This board's driver, at the [`esp32c6`] capacities: one (absent) link
+/// driven by the `embassy-time` clock.
+type BoardDriver = wayfinder_embedded_driver::driver_for!(MeshLink, EspClock, 1, esp32c6);
+
+/// Per-link Trickle schedule: the ESP32's, for the medium both will share.
+/// ESP-NOW rides the Wi-Fi PHY at megabits, so the 802.15.4 link's numbers
+/// rather than LoRa's. Retune once there is hardware to measure.
+const TRICKLE: [TrickleParams; 1] = [TrickleParams {
+    i_min: core::time::Duration::from_secs(1),
+    i_max: core::time::Duration::from_secs(20),
+}];
+
+/// Per-link display name. **`(absent)` is in the name deliberately** — see the
+/// ESP32's `NAMES`: an `espnow` interface with zero neighbours is exactly what
+/// two working boards out of range look like. Drop the suffix in the change
+/// that gives the slot a radio.
+const NAMES: [&str; 1] = ["espnow(absent)"];
+
+#[esp_rtos::main]
+async fn main(_spawner: Spawner) {
+    let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
+
+    // Before the scheduler: `esp-rtos` allocates, and so does the `tracing`
+    // dispatcher installed below.
+    esp_alloc::heap_allocator!(size: HEAP_SIZE_BYTES);
+
+    // The scheduler, and with it the `embassy-time` driver. TIMG0 rather than
+    // this part's SYSTIMER, which would also do: TIMG0 exists on every
+    // Espressif part, so every ESP board starts its scheduler the same way. `esp-rtos` rather than
+    // `esp-hal-embassy` for the reason `bins/wayfinder-esp32` gives.
+    esp_rtos::start(
+        TimerGroup::new(peripherals.TIMG0).timer0,
+        peripherals.FROM_CPU_INTR0,
+    );
+    // After the allocator and before the first event.
+    wayfinder_log::init();
+
+    // Which firmware is running: on a part reached only over a serial port,
+    // the record that distinguishes "this image booted" from "an older image is
+    // still on the part".
+    info!(
+        version = wayfinder_version::VERSION,
+        commit = wayfinder_version::COMMIT,
+        dirty = wayfinder_version::DIRTY,
+        source = ?wayfinder_version::SOURCE,
+        "build",
+    );
+
+    // The management port: the on-die USB-Serial-JTAG's CDC-ACM half. No pins
+    // to name and no baud rate — it is USB, and the host's chosen baud is
+    // ignored — and no configuration step that can fail. The S3's port, and
+    // the S3's caveat with it:
+    //
+    // **A write blocks until the host reads.** esp-hal's async write waits for
+    // the IN endpoint to drain, so a client that disappears mid-response
+    // leaves this future parked until the next one opens the port and reads
+    // the rest of the stale reply first. `join` keeps the router running
+    // meanwhile, and `wayfinder-client`'s `connect_serial` drains before its
+    // first frame, which absorbs the leftover the same way it absorbs the ROM
+    // bootloader's banner.
+    let mut usb = UsbSerialJtag::new(peripherals.USB_DEVICE).into_async();
+
+    // The seed this node routes under, loaded from flash or minted on a part
+    // that has never held one. Before the driver, because the mesh address is
+    // derived from it.
+    // Behind the shared handle, as on the other ESP boards, though this one
+    // has only the one writer until it takes firmware updates.
+    let flash = flash::share(peripherals.FLASH);
+    let mut identity: Identity = identity::resolve(flash, peripherals.RNG, peripherals.ADC1);
+    let node_mac = identity.mac();
+    // Built into `slot`, which this task's coroutine owns, rather than
+    // returned by value: see `Driver::init_with_capacities`.
+    let mut slot: Option<BoardDriver> = None;
+    let driver = Driver::init_with_capacities(
+        &mut slot,
+        node_mac,
+        [MeshLink::Absent],
+        EspClock,
+        &TRICKLE,
+        &[],
+        &NAMES,
+    );
+
+    // Come back from what the last run wrote down, before anything is emitted,
+    // so this node's first OGM already carries its authentication.
+    if let Some(record) = identity.record() {
+        match driver.restore(record) {
+            Restored::Authenticated => info!("restored membership credential from flash"),
+            Restored::Unauthenticated => debug!("no stored credential; routing unauthenticated"),
+            Restored::Refused(reason) => {
+                warn!(
+                    ?reason,
+                    "stored credential refused; routing unauthenticated"
+                );
+            }
+        }
+    }
+
+    // Which links came up, not just that the node did: a node routing over
+    // nothing is otherwise indistinguishable from a healthy one.
+    info!(
+        mac = ?node_mac,
+        espnow = false,
+        durable = identity.record().is_some(),
+        "wayfinder started"
+    );
+
+    // The router loop and the management port, concurrently on one task —
+    // `run_with_mgmt`'s shape, as on every board: a management read is
+    // answered by the driver's own loop between frames.
+    let query_channel = EmbeddedQueryChannel::new();
+    let (query_tx, query_rx) = query_channel.split();
+
+    let (never, _) = join(
+        driver.run_with_mgmt(&query_rx, identity.store_mut()),
+        mgmt::serve_forever(&mut usb, &query_tx),
+    )
+    .await;
+    never
+}

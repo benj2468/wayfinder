@@ -113,6 +113,7 @@
             firmware-nrf52840-dk
             firmware-esp32
             firmware-esp32s3
+            firmware-esp32c6
             wayfinder-web
             wayfinder-shark
             wayfinder-tshark
@@ -351,6 +352,14 @@
           # reason the bare-metal one is.
           wasmTarget = "wasm32-unknown-unknown";
 
+          # The ESP32-C6's RISC-V core, for `bins/wayfinder-esp32c6`: the first
+          # Espressif part on an upstream target, so its `rust-std` comes from
+          # fenix like the Cortex-M ones and it needs none of the Xtensa fork
+          # below. **`imac`, with the `A` extension**, which is the whole reason
+          # the C6 is buildable and the C3 is not yet: `tracing-core` needs
+          # atomic CAS, and `riscv32imc` (the C3) has none (wf-dq4i).
+          espRiscvTarget = "riscv32imac-unknown-none-elf";
+
           rustToolchain = pkgs.fenix.combine [
             (pkgs.fenix.complete.withComponents [
               "cargo"
@@ -363,6 +372,7 @@
             pkgs.fenix.targets.${bareMetalTarget}.latest.rust-std
             pkgs.fenix.targets.${bareMetalSoftFloatTarget}.latest.rust-std
             pkgs.fenix.targets.${wasmTarget}.latest.rust-std
+            pkgs.fenix.targets.${espRiscvTarget}.latest.rust-std
           ];
 
           # Python interpreter with the integration-test deps (pytest). Used by
@@ -720,7 +730,8 @@
           # The firmware the archive's flash step writes, built on its own to
           # check it or to flash a board by hand from the same images.
           // {
-            inherit (nixpkgs) firmware-nrf52840-dk;
+            # The C6 with the DK: both build on fenix, which every system has.
+            inherit (nixpkgs) firmware-nrf52840-dk firmware-esp32c6;
           }
           # The Espressif Xtensa images, on the fork `nix/esp-toolchain`
           # packages. Linux only: that is all the fork's tarballs are pinned for.

@@ -155,16 +155,29 @@ CHIPS = {
     # 0x3fc88000..0x3fd00000, 480 KiB (ESP32-S3 TRM, "System and Memory").
     # SRAM0, below it, is instruction-bus only. RAM only, as for the ESP32.
     "esp32s3": {"RAM": (0x3FC8_8000, 480 * 1024)},
+    # ESP32-C6 (RISC-V, RV32IMAC): HP SRAM, 512 KiB at 0x40800000, one range on
+    # both buses (ESP32-C6 TRM, "System and Memory"). The LP SRAM at 0x50000000
+    # is the low-power core's and holds no stack of ours. RAM only, as for the
+    # Xtensa parts: `esp-hal` generates `linkall.x` here too.
+    "esp32c6": {"RAM": (0x4080_0000, 512 * 1024)},
 }
 
 # The instruction set each part's image is disassembled as. Everything not
 # named here is a Cortex-M (Thumb-2) part.
-ARCHES = {"esp32": "xtensa", "esp32s3": "xtensa"}
+ARCHES = {"esp32": "xtensa", "esp32s3": "xtensa", "esp32c6": "riscv"}
 
 
 def arch_of(chip):
-    """`"xtensa"` or `"arm"`: which frame and call parser reads `chip`'s image."""
+    """`"xtensa"`, `"riscv"` or `"arm"`: which frame and call parser reads
+    `chip`'s image."""
     return ARCHES.get(chip, "arm")
+
+
+def is_espressif(arch):
+    """Whether an image of this arch is an `esp-hal` one: no `memory.x`, and a
+    stack bounded by `linkall.x`'s cpu0 symbols instead. Every non-ARM part
+    here is an ESP."""
+    return arch != "arm"
 
 
 # One `NAME : ORIGIN = <expr>, LENGTH = <expr>` line of a `MEMORY` block.
@@ -356,11 +369,10 @@ def parse_frames(disassembly, arch="arm"):
     is therefore counted too, which over-states rather than under-states — the
     safe direction for a gate.
     """
-    if arch == "xtensa":
+    if arch in ("xtensa", "riscv"):
+        parse = parse_xtensa if arch == "xtensa" else parse_riscv
         found = {
-            name: frame
-            for name, (frame, _) in parse_xtensa(disassembly).items()
-            if frame
+            name: frame for name, (frame, _) in parse(disassembly).items() if frame
         }
         return sorted(found.items(), key=lambda kv: -kv[1])
     found, symbol = {}, "<unknown>"
@@ -402,6 +414,8 @@ def parse_calls(disassembly, arch="arm"):
     """Every function in a listing as `{symbol: (frame bytes, callees)}`."""
     if arch == "xtensa":
         return parse_xtensa(disassembly)
+    if arch == "riscv":
+        return parse_riscv(disassembly)
     frames, callees, symbol = {}, {}, None
     for line in disassembly.splitlines():
         if sym := SYMBOL_RE.match(line):
@@ -502,6 +516,83 @@ def parse_xtensa(disassembly):
     return {name: (frame, callees) for name, (frame, callees) in functions.items()}
 
 
+# RISC-V as `llvm-objdump -d --no-show-raw-insn` prints it, compressed
+# instructions uncompressed: `4203e98e:      \taddi\tsp, sp, -0x40`.
+RV_INSN_RE = re.compile(r"^\s*[0-9a-f]+:\s+([a-z][\w.]*)\s*(.*)$")
+# The jumps that leave a function: `jalr 0x456(ra) <sym>` after an `auipc ra`
+# (the usual call), `jal <sym>`, and the tail forms `jr Y(t1) <sym>` and
+# `j <sym>`. A `j` to `<sym+0x..>` is a jump within a function, dropped below.
+RV_JUMPS = {"jal", "jalr", "j", "jr", "call", "tail"}
+# Instructions whose first operand is read, not written: stores, branches,
+# jumps, and the forms with no destination. Anything else naming a register
+# first is taken to overwrite it.
+RV_NO_DEST_RE = re.compile(
+    r"^(?:sb|sh|sw|fsw|fsd|b[a-z]*|j|jr|ret|fence(?:\.i)?|ecall|ebreak|nop|wfi|"
+    r"mret|unimp)$"
+)
+
+
+def signed32(value):
+    """`value` as the two's-complement 32-bit integer RV32 holds it as."""
+    value &= 0xFFFF_FFFF
+    return value - (1 << 32) if value & 0x8000_0000 else value
+
+
+def parse_riscv(disassembly):
+    """Every function in a RISC-V listing as `{symbol: (frame bytes, callees)}`.
+
+    **The frame** is every `addi sp, sp, -N`, plus every `sub sp, sp, rX` (or
+    `add sp, sp, rX` with a negative `rX`) where `rX` holds a constant this
+    function built with `lui`/`li`/`addi`: the form a prologue takes past the
+    12-bit immediate's +/-2 KiB, which `handle_router` is. A positive `addi`
+    or the matching `add` gives the frame back and is not counted, nor is `sp`
+    set from another register (`addi sp, s0, -N` from the frame pointer, or
+    the startup code's `auipc sp`), which reserves nothing.
+
+    **The callees** are the targets objdump names on `jalr`/`jal`/`jr`/`j`.
+    `auipc ra` + `jalr <off>(ra)` is resolved by objdump itself, so unlike on
+    Xtensa there is no register to follow; a bare `jalr a0` is a function
+    pointer and is not followed, as on the other parsers.
+    """
+    functions, symbol, regs = {}, None, {}
+    for line in disassembly.splitlines():
+        if sym := SYMBOL_RE.match(line):
+            symbol = sym.group(1)
+            functions[symbol] = [0, set()]
+            regs = {}
+            continue
+        if symbol is None or not (insn := RV_INSN_RE.match(line)):
+            continue
+        mnemonic, operands = insn.group(1), insn.group(2).strip()
+        ops = [op.strip() for op in operands.split(",")]
+        entry = functions[symbol]
+
+        if mnemonic == "addi" and ops[:2] == ["sp", "sp"]:
+            entry[0] += max(0, -int(ops[2], 0))
+            continue
+        if mnemonic in ("sub", "add") and ops[:2] == ["sp", "sp"] and ops[2] in regs:
+            amount = regs[ops[2]] if mnemonic == "sub" else -regs[ops[2]]
+            entry[0] += max(0, amount)
+            continue
+        if mnemonic in RV_JUMPS and (hit := XT_TARGET_RE.search(operands)):
+            target = hit.group(1)
+            if target != symbol and not OFFSET_RE.search(target):
+                entry[1].add(target)
+
+        if RV_NO_DEST_RE.match(mnemonic) or not ops[0].isidentifier():
+            continue
+        dest = ops[0]
+        if mnemonic == "lui":
+            regs[dest] = signed32(int(ops[1], 0) << 12)
+        elif mnemonic == "li":
+            regs[dest] = signed32(int(ops[1], 0))
+        elif mnemonic == "addi" and ops[1] == dest and dest in regs:
+            regs[dest] = signed32(regs[dest] + int(ops[2], 0))
+        else:
+            regs.pop(dest, None)
+    return {name: (frame, callees) for name, (frame, callees) in functions.items()}
+
+
 def deepest_chain(functions, root):
     """The deepest direct-call path from `root`, as `(bytes, [(symbol, frame)])`.
 
@@ -535,7 +626,7 @@ def main():
     ap.add_argument("elf")
     ap.add_argument(
         "--memory-x",
-        help="the board's linker memory map; required for every part but the Xtensa ESPs",
+        help="the board's linker memory map; required for every part but the ESPs",
     )
     ap.add_argument("--objdump", help="defaults to the toolchain's llvm-objdump")
     ap.add_argument("--nm", help="defaults to the toolchain's llvm-nm")
@@ -571,7 +662,7 @@ def main():
     # them all wrong while still printing OK.
     chip = CHIPS[args.chip]
     errors = []
-    if arch == "xtensa":
+    if is_espressif(arch):
         # No memory.x: the linked image's own stack bounds, checked against
         # the die below like any other stack top.
         wanted = {"_stack_start_cpu0", "_stack_end_cpu0"}

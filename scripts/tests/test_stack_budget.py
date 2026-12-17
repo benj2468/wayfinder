@@ -448,3 +448,166 @@ def test_each_xtensa_part_is_read_with_its_own_binutils():
     is the wrong core configuration; ask for the part's own."""
     assert stack_budget.xtensa_tool("objdump", "esp32") == "xtensa-esp32-elf-objdump"
     assert stack_budget.xtensa_tool("nm", "esp32s3") == "xtensa-esp32s3-elf-nm"
+
+
+# --- RISC-V (the ESP32-C6) ---------------------------------------------------
+#
+# The C6 is RV32IMAC, and neither parser above reads it. Its frame is `addi sp,
+# sp, -N`, or past the 12-bit immediate's reach a constant built in a register
+# and subtracted (`lui a3, 0x3; addi a3, a3, 0x1f0; sub sp, sp, a3`), and a
+# call is `auipc ra, X; jalr Y(ra) <sym>`, a tail call `jr Y(t1) <sym>`. The
+# ARM parser reads none of that: every frame zero, every chain one deep, and a
+# pass. The listing is `llvm-objdump -d --no-show-raw-insn` from the fenix
+# toolchain (compressed instructions print uncompressed); every form below is
+# copied from the `--release` image of `bins/wayfinder-esp32c6`.
+
+
+def riscv(symbol, *instructions):
+    """An `llvm-objdump -d --no-show-raw-insn` listing of one RISC-V function."""
+    lines = [f"4203e98e <{symbol}>:"]
+    lines += [f"4203e98e:      \t{insn}" for insn in instructions]
+    return "\n".join(lines)
+
+
+def test_riscv_addi_is_a_frame():
+    text = riscv("leaf", "addi\tsp, sp, -0x40", "sw\tra, 0x3c(sp)")
+    assert stack_budget.parse_frames(text, "riscv") == [("leaf", 0x40)]
+
+
+def test_riscv_epilogue_is_not_a_frame():
+    """`addi sp, sp, +N` gives the frame back; counting it would double it."""
+    text = riscv("leaf", "addi\tsp, sp, -0x40", "addi\tsp, sp, 0x40", "ret")
+    assert stack_budget.parse_frames(text, "riscv") == [("leaf", 0x40)]
+
+
+def test_riscv_frame_past_the_immediate_is_counted():
+    """`handle_router`'s prologue: a 12-bit `addi`, then the rest built in a
+    register, 0x100 + 0x31f0 bytes in all."""
+    text = riscv(
+        "handle_router",
+        "addi\tsp, sp, -0x100",
+        "sw\ts11, 0xcc(sp)",
+        "addi\ts0, sp, 0x100",
+        "lui\ta3, 0x3",
+        "addi\ta3, a3, 0x1f0",
+        "sub\tsp, sp, a3",
+    )
+    assert stack_budget.parse_frames(text, "riscv") == [
+        ("handle_router", 0x100 + 0x31F0)
+    ]
+
+
+def test_riscv_li_built_frame_is_counted():
+    text = riscv("f", "li\tt0, 0x4", "sub\tsp, sp, t0")
+    assert stack_budget.parse_frames(text, "riscv") == [("f", 4)]
+
+
+def test_riscv_large_epilogue_is_not_a_frame():
+    """The same constant added back on the way out."""
+    text = riscv(
+        "f",
+        "lui\ta3, 0x2",
+        "addi\ta3, a3, 0x710",
+        "sub\tsp, sp, a3",
+        "lui\ta1, 0x2",
+        "addi\ta1, a1, 0x710",
+        "add\tsp, sp, a1",
+    )
+    assert stack_budget.parse_frames(text, "riscv") == [("f", 0x2710)]
+
+
+def test_riscv_sp_from_frame_pointer_is_not_a_frame():
+    """`addi sp, s0, -N` restores `sp` from the frame pointer
+    (`force-frame-pointers`), and the startup code's `auipc sp` sets it: neither
+    reserves anything."""
+    text = riscv(
+        "f",
+        "addi\tsp, sp, -0x20",
+        "addi\tsp, s0, -0x20",
+        "auipc\tsp, 0x6e",
+        "addi\tsp, sp, 0x484",
+    )
+    assert stack_budget.parse_frames(text, "riscv") == [("f", 0x20)]
+
+
+def test_riscv_register_overwritten_before_the_sub_is_not_a_frame():
+    text = riscv("f", "lui\ta3, 0x3", "lw\ta3, 0x0(a0)", "sub\tsp, sp, a3")
+    assert stack_budget.parse_frames(text, "riscv") == []
+
+
+def test_arm_parser_does_not_read_riscv_frames():
+    assert stack_budget.parse_frames(riscv("poll", "addi\tsp, sp, -0x40")) == []
+
+
+def test_riscv_chain_follows_an_auipc_jalr_call():
+    text = "\n".join(
+        [
+            riscv(
+                "poll",
+                "addi\tsp, sp, -0x40",
+                "auipc\tra, 0x1",
+                "jalr\t0x456(ra) <callee>",
+            ),
+            riscv("callee", "addi\tsp, sp, -0x100"),
+        ]
+    )
+    functions = stack_budget.parse_calls(text, "riscv")
+    assert stack_budget.deepest_chain(functions, "poll") == (
+        0x140,
+        [("poll", 0x40), ("callee", 0x100)],
+    )
+
+
+def test_riscv_chain_follows_a_tail_jump():
+    text = "\n".join(
+        [
+            riscv("poll", "addi\tsp, sp, -0x10", "jr\t-0x46a(t1) <tail>"),
+            riscv("tail", "addi\tsp, sp, -0x20"),
+            riscv("jumped", "addi\tsp, sp, -0x30"),
+        ]
+    )
+    text += "\n" + riscv("j_caller", "j\t0x42022f60 <jumped>")
+    functions = stack_budget.parse_calls(text, "riscv")
+    assert stack_budget.deepest_chain(functions, "poll")[0] == 0x30
+    assert stack_budget.deepest_chain(functions, "j_caller")[0] == 0x30
+
+
+def test_riscv_chain_ignores_branches_inside_a_function():
+    text = riscv(
+        "poll",
+        "addi\tsp, sp, -0x10",
+        "beqz\ta0, 0x4203ea0c <poll+0x7e>",
+        "j\t0x4203f724 <poll+0xd96>",
+    )
+    functions = stack_budget.parse_calls(text, "riscv")
+    assert functions["poll"] == (0x10, set())
+
+
+def test_riscv_chain_does_not_follow_a_register_call():
+    """`jalr a0` is a function pointer, unfollowed as on the other parsers."""
+    text = riscv("poll", "addi\tsp, sp, -0x10", "jalr\ta0")
+    assert stack_budget.parse_calls(text, "riscv")["poll"] == (0x10, set())
+
+
+def test_esp32c6_is_riscv():
+    assert stack_budget.arch_of("esp32c6") == "riscv"
+
+
+def test_esp32c6_stack_region_is_cpu0s_stack():
+    """The release image's own `linkall.x` symbols: the same names the Xtensa
+    parts use, so the same region code reads them."""
+    addrs = {"_stack_start_cpu0": 0x4086E610, "_stack_end_cpu0": 0x40815FAC}
+    assert stack_budget.esp32_stack_region(addrs) == (
+        0x4086E610,
+        362_084,
+        "esp-hal linkall.x",
+    )
+
+
+def test_esp32c6_stack_top_is_checked_against_its_sram():
+    """HP SRAM, 512 KiB at 0x40800000 (ESP32-C6 TRM, "System and Memory")."""
+    ram = stack_budget.CHIPS["esp32c6"]["RAM"]
+    assert ram == (0x4080_0000, 512 * 1024)
+    assert stack_budget.stack_top_errors(0x4086_E610, ram) == []
+    # The S3's stack top, which is what a copied entry would pass.
+    assert stack_budget.stack_top_errors(0x3FCD_B700, ram)
