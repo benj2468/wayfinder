@@ -732,37 +732,95 @@ mod tests {
         assert!(inventory.hosts().is_empty());
     }
 
-    /// An ESP32-S3 on its native USB port (`303a:1001`) is one device carrying
-    /// the JTAG probe and the management port under one serial, its MAC, and
-    /// is drafted as a probed board (wf-360). It is not silently passed over.
+    /// `303a:1001` is Espressif's USB-Serial-JTAG on *every* part that has
+    /// one (S3, C3, C6, H2), under one product string, so the bus does not
+    /// say which chip it is. A new one is drafted commented out, with its
+    /// probe and usb filled in and the command that asks the chip, rather than
+    /// guessed: a C6 drafted as an S3 would be driven with the S3's flash
+    /// algorithm. It is not silently passed over either (wf-360).
     #[test]
-    fn an_esp32s3_on_its_native_usb_is_drafted_as_a_probed_board() {
+    fn an_espressif_usb_jtag_is_drafted_without_guessing_its_chip() {
         let usb = [dev(
             "1-1.3.2",
             "303a",
             "1001",
-            "C4:9E:7E:12:B8:08",
-            Some("ttyACM3"),
+            "AC:EB:E6:0B:AA:2C",
+            Some("ttyACM5"),
         )];
         let out = run(&usb, &[], "");
         assert_eq!(
             entries(&out, false),
+            Vec::<Vec<(String, String)>>::new(),
+            "{out}"
+        );
+        assert_eq!(
+            entries(&out, true),
             vec![pairs(&[
                 ("table", "board"),
-                ("role", "esp32s3"),
-                ("kind", "esp32s3"),
-                ("probe", "C4:9E:7E:12:B8:08"),
-                ("usb", "C4:9E:7E:12:B8:08"),
+                ("role", "esp"),
+                ("kind", "<esp32s3|esp32c6>"),
+                ("probe", "AC:EB:E6:0B:AA:2C"),
+                ("usb", "AC:EB:E6:0B:AA:2C"),
             ])],
             "{out}"
         );
+        assert!(
+            out.contains("espflash board-info --port /dev/ttyACM5"),
+            "{out}"
+        );
         assert!(!out.contains("Nothing recognised"), "{out}");
+        Inventory::parse(&out, Path::new("draft.toml")).unwrap_or_else(|e| panic!("{e}\n{out}"));
+    }
+
+    /// Once the inventory names the chip, the draft keeps it: the kind comes
+    /// from the operator's entry, matched by serial, as the role does.
+    #[test]
+    fn a_known_esp32c6_keeps_its_role_and_kind() {
+        let usb = [dev(
+            "1-1.3.2",
+            "303a",
+            "1001",
+            "AC:EB:E6:0B:AA:2C",
+            Some("ttyACM5"),
+        )];
+        let out = run(
+            &usb,
+            &[],
+            r#"
+[[board]]
+role  = "c6"
+kind  = "esp32c6"
+probe = "AC:EB:E6:0B:AA:2C"
+usb   = "AC:EB:E6:0B:AA:2C"
+"#,
+        );
+        assert_eq!(
+            entries(&out, false),
+            vec![pairs(&[
+                ("table", "board"),
+                ("role", "c6"),
+                ("kind", "esp32c6"),
+                ("probe", "AC:EB:E6:0B:AA:2C"),
+                ("usb", "AC:EB:E6:0B:AA:2C"),
+            ])],
+            "{out}"
+        );
         let inventory = Inventory::parse(&out, Path::new("draft.toml"))
             .unwrap_or_else(|e| panic!("{e}\n{out}"));
         assert_eq!(
-            inventory.board("esp32s3").unwrap().kind,
-            crate::BoardKind::Esp32s3
+            inventory.board("c6").unwrap().kind,
+            crate::BoardKind::Esp32c6
         );
+    }
+
+    /// The original ESP32 reaches the host through the same CP2102/CH340
+    /// bridges a RYLR998 does, so a USB-UART adapter's draft says it may be
+    /// either: the bus cannot tell them apart.
+    #[test]
+    fn a_usb_uart_adapter_may_be_an_original_esp32() {
+        let usb = [dev("1-1.3.2", "10c4", "ea60", "A1B2", Some("ttyUSB0"))];
+        let out = run(&usb, &[], "");
+        assert!(out.contains("original ESP32"), "{out}");
     }
 
     /// A known S3 keeps its role, matched by serial.
@@ -787,6 +845,11 @@ usb   = "C4:9E:7E:12:B8:08"
 "#,
         );
         assert_eq!(roles(&out), ["s3"], "{out}");
+        assert_eq!(
+            field(&entries(&out, false)[0], "kind"),
+            Some("esp32s3"),
+            "{out}"
+        );
     }
 
     /// The harness rejects an inventory that names a role twice.

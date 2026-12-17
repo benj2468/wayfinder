@@ -1289,15 +1289,87 @@ usb  = "C4:9E:7E:12:B8:08"
         );
     }
 
+    /// The ESP32-C6 is the S3's shape on a RISC-V core: the same on-die
+    /// USB-Serial-JTAG, so one serial (its MAC) names both the probe and the
+    /// management port. Its chip is its own, never the S3's: `probe-rs` picks
+    /// a flash algorithm and a core by it.
+    #[test]
+    fn an_esp32c6_resolves_with_its_chip() {
+        let inv = parse(
+            r#"
+[[board]]
+role  = "esp32c6"
+kind  = "esp32c6"
+probe = "AC:EB:E6:0B:AA:2C"
+usb   = "AC:EB:E6:0B:AA:2C"
+"#,
+        )
+        .unwrap();
+
+        let board = inv.board("esp32c6").unwrap();
+        assert_eq!(board.kind, BoardKind::Esp32c6);
+        assert_eq!(board.kind.name(), "esp32c6");
+        assert!(board.kind.has_probe());
+        assert_eq!(board.kind.chip(), "esp32c6");
+        assert_eq!(board.kind.boot_remap_register(), None);
+    }
+
+    /// A C6 entry is a probed one, so it must name its probe, as the S3's must.
+    #[test]
+    fn an_esp32c6_without_a_probe_is_refused() {
+        let err = parse(
+            r#"
+[[board]]
+role = "esp32c6"
+kind = "esp32c6"
+usb  = "AC:EB:E6:0B:AA:2C"
+"#,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, InventoryError::ProbeRequired { .. }),
+            "{err:?}"
+        );
+    }
+
+    /// The original ESP32 has no USB of its own: a dev board's socket is a
+    /// CP2102/CH340 bridge to UART0, which carries the management API, and
+    /// there is no on-die JTAG behind it. So it is the dongle's shape, a board
+    /// with a management port and no probe, whose `usb` is the bridge's
+    /// serial.
+    #[test]
+    fn an_original_esp32_resolves_without_a_probe() {
+        let inv = parse(
+            r#"
+[[board]]
+role = "esp32"
+kind = "esp32"
+usb  = "02A5F1E3"
+"#,
+        )
+        .unwrap();
+
+        let board = inv.board("esp32").unwrap();
+        assert_eq!(board.kind, BoardKind::Esp32);
+        assert_eq!(board.kind.name(), "esp32");
+        assert!(!board.kind.has_probe());
+        assert!(board.kind.has_management_port());
+        assert_eq!(board.kind.chip(), "esp32");
+        assert_eq!(board.kind.boot_remap_register(), None);
+    }
+
     /// The WL55 relay links no management port (design 25 §9, #75), so the
     /// harness must not try to attach one; every nRF kind serves it, and so
-    /// does the ESP32-S3, over its USB-Serial-JTAG.
+    /// does every ESP: over USB-Serial-JTAG on the S3 and C6, over UART0 on
+    /// the original ESP32.
     #[test]
     fn only_the_wl55_relay_has_no_management_port() {
         assert!(BoardKind::Nrf52840Dk.has_management_port());
         assert!(BoardKind::Nrf52840Dongle.has_management_port());
         assert!(!BoardKind::Stm32wl55Nucleo.has_management_port());
         assert!(BoardKind::Esp32s3.has_management_port());
+        assert!(BoardKind::Esp32c6.has_management_port());
+        assert!(BoardKind::Esp32.has_management_port());
     }
 
     /// **This board's probe and management port are the same USB device**, so
@@ -1609,6 +1681,8 @@ usb  = "CD1F4A0099EE"
             BoardKind::Nrf52840Dongle => 1,
             BoardKind::Stm32wl55Nucleo => 2,
             BoardKind::Esp32s3 => 3,
+            BoardKind::Esp32c6 => 4,
+            BoardKind::Esp32 => 5,
         };
         let mut seen = [false; BoardKind::ALL.len()];
         for kind in BoardKind::ALL {

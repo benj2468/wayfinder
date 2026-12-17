@@ -535,6 +535,14 @@ mod tests {
             include_str!("../../../bins/wayfinder-esp32s3/Cargo.toml"),
         ),
         (
+            "bins/wayfinder-esp32c6",
+            include_str!("../../../bins/wayfinder-esp32c6/Cargo.toml"),
+        ),
+        (
+            "bins/wayfinder-esp32",
+            include_str!("../../../bins/wayfinder-esp32/Cargo.toml"),
+        ),
+        (
             "bins/wayfinder-wl55jc",
             include_str!("../../../bins/wayfinder-wl55jc/Cargo.toml"),
         ),
@@ -642,6 +650,20 @@ usb   = "C4:9E:7E:12:B8:08"
             [NodeImage {
                 crate_dir: "bins/wayfinder-esp32s3",
                 binary: "wayfinder-esp32s3",
+            }]
+        );
+        assert_eq!(
+            node_images(BoardKind::Esp32c6),
+            [NodeImage {
+                crate_dir: "bins/wayfinder-esp32c6",
+                binary: "wayfinder-esp32c6",
+            }]
+        );
+        assert_eq!(
+            node_images(BoardKind::Esp32),
+            [NodeImage {
+                crate_dir: "bins/wayfinder-esp32",
+                binary: "wayfinder-esp32",
             }]
         );
 
@@ -760,6 +782,20 @@ usb   = "C4:9E:7E:12:B8:08"
         assert_eq!(role, "esp32s3");
         assert!(reason.contains("partitions.csv"), "{reason}");
         assert!(reason.contains("wf-360"), "{reason}");
+    }
+
+    /// The C6 and the original ESP32 are skipped for the S3's reason: no write
+    /// path the rig has shown keeps the `partitions.csv` their identity lives
+    /// in. The ESP32 has no probe at all, so only `espflash` over its bridge
+    /// could write it.
+    #[test]
+    fn every_esp_is_skipped_until_the_rig_has_a_write_path_for_it() {
+        for kind in [BoardKind::Esp32s3, BoardKind::Esp32c6, BoardKind::Esp32] {
+            let reason = unwritable(kind).unwrap_or_else(|| panic!("{kind:?} is writable"));
+            assert!(reason.contains(kind.name()), "{reason}");
+            assert!(reason.contains("partitions.csv"), "{reason}");
+            assert!(reason.contains("wf-360"), "{reason}");
+        }
     }
 
     /// Exactly the kinds `plan` would write are the ones it can write: the DK
@@ -1033,6 +1069,14 @@ usb   = "C4:9E:7E:12:B8:08"
         );
         assert_eq!(
             boot_evidence(BoardKind::Esp32s3),
+            BootEvidence::ManagementPort
+        );
+        assert_eq!(
+            boot_evidence(BoardKind::Esp32c6),
+            BootEvidence::ManagementPort
+        );
+        assert_eq!(
+            boot_evidence(BoardKind::Esp32),
             BootEvidence::ManagementPort
         );
 
