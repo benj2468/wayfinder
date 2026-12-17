@@ -554,9 +554,16 @@ Ordered by what they would catch. The first two need nothing but this design.
      always.** Waiting for the NanoPi to see the DK in its originator table
      fails on every run, whatever `blue` does. Weakened to "the NanoPi's
      BLE link came up", it passes without the two backends ever exchanging
-     a frame, and their exchange is the point: they frame advertising data differently (the nRF wraps it in `build_fragment_ad`,
-     BlueZ builds the structure itself), and a mistake there is invisible
-     to either side's host tests.
+     a frame, and their exchange is the point. The two frame advertising
+     data differently (the nRF wraps it in `build_fragment_ad`, BlueZ
+     builds the structure itself), and the bytes this crate produces are
+     pinned on the host: `libs/blue/src/frame.rs`'s
+     `build_fragment_and_build_fragment_ad_agree_on_the_wire` checks that
+     both paths yield byte-identical fragments. What no host test can see
+     is what BlueZ and the SoftDevice do with those bytes: the AD
+     structure BlueZ builds and puts on the air, which reports its scanner
+     filters out, and what the SoftDevice accepts and emits within its
+     limits. Only the two stacks talking over the air show that.
    - **A second Linux node is not a stand-in.** Two `StdBleLink`s talking
      to each other test one backend against itself, which is a weaker
      capability swapped in silently (§4.5's rule, applied to a link). It
