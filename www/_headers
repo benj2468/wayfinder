@@ -5,8 +5,16 @@
 # The only third party is Google Fonts (stylesheet from fonts.googleapis.com,
 # font files from fonts.gstatic.com); if the fonts are ever self-hosted, drop
 # both hosts from the CSP rather than leaving them in "just in case".
+#
+# Two relaxations, both for the simulation sandbox (/sim/sandbox/, design 42
+# §9.1), and both still first-party only: 'wasm-unsafe-eval' lets the page's
+# worker compile the router's wasm module (it permits WebAssembly compilation,
+# not JS eval), and connect-src 'self' lets it fetch that module and its preset
+# scenarios from this origin. They are site-wide rather than scoped to
+# /sim/sandbox/* because Cloudflare Pages merges a matching path's headers onto
+# /*'s, so a second Content-Security-Policy would be sent alongside, not instead.
 /*
-  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: geolocation=(), microphone=(), camera=(), interest-cohort=()

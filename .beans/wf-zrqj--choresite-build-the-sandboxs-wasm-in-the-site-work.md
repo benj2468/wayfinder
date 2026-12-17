@@ -1,13 +1,13 @@
 ---
 # wf-zrqj
 title: 'chore(site): build the sandbox''s wasm in the site workflow and open the csp for it (design 42 §3.5–§3.6)'
-status: todo
+status: completed
 type: task
 priority: normal
 tags:
     - area::www
 created_at: 2026-12-16T06:07:27Z
-updated_at: 2026-12-16T06:07:27Z
+updated_at: 2026-12-17T04:43:15Z
 ---
 
 🤖 **ml-engineer**: the sandbox page (/sim/sandbox/, design 42 phase 3) is in www/sim/sandbox/ but is not deployed yet. scripts/build-site.sh copies the wasm module from dist/sandbox (or $SANDBOX_DIR) and leaves the whole page out when the module is missing, so today the site builds exactly as before. Publishing it needs three edits in files outside every agent's lane:
@@ -17,3 +17,12 @@ updated_at: 2026-12-16T06:07:27Z
 3. Once it is live: the lab hero's "Try it" button (www/sim/index.html, ml-engineer's, a one-line follow-up) and a sitemap entry.
 
 Part of wf-250.
+
+## Summary of Changes
+
+- site.yml now always enters the devShell and runs `just sandbox-wasm` before `scripts/build-site.sh`, with `SANDBOX_REQUIRED=1`. build-site.sh now fails instead of quietly leaving /sim/sandbox/ out when the module is missing: the lab links to it, so dropping the page would publish a dead link.
+- ci.yml has a new `build-sandbox-wasm` job, run in the devShell because the CI image has neither wasm-opt nor node. It is skipped when the crate graph, the page and the justfile are unchanged, and it is required by `ci-ok`.
+- www/_headers: `script-src 'self' 'wasm-unsafe-eval'` and `connect-src 'self'`, site-wide (Pages merges a path rule's headers onto /*'s, so it can't be scoped).
+- The lab hero has the "Try it" button; the sitemap lists /sim/sandbox/.
+
+Verified in headless Chromium with the built site served under the new CSP: the page loads, the worker compiles the module, and the failover preset runs (59.7 s simulated in 6 s) with no CSP violations. Served under main's CSP, the preset fetch and the wasm fetch are both blocked.

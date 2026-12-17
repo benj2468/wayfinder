@@ -436,6 +436,43 @@ jobs:
         with:
           path: .ci-passed
           key: ci-passed-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+  # The browser sandbox's wasm module (design 42 §3.6), built the way the site
+  # workflow publishes it: `just sandbox-wasm` compiles it, holds it to its
+  # gzipped size budget, and runs the smoke test and the page's node tests
+  # against it. In the devShell rather than the CI image, which carries neither
+  # `wasm-opt` nor `node`; skipped when neither the crate graph nor the page it
+  # serves has changed since a passing run.
+  build-sandbox-wasm:
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    env:
+      CI_JOB_NAME: build-sandbox-wasm
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache/restore@v4
+        with:
+          path: .ci-passed
+          key: ci-passed-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ci-passed-${{ github.job }}-
+      - run: echo "CI_PASS_DIR=$PWD/.ci-passed" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/nix
+        with:
+          cache-url: ${{ vars.NIX_CACHE_URL }}
+          public-key: ${{ vars.NIX_CACHE_PUBLIC_KEY }}
+          aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      - run: >-
+          nix develop --command scripts/ci-cached.sh sandbox --package wayfinder-sandbox --extra www/sim/sandbox --extra justfile -- just sandbox-wasm
+      - uses: actions/cache/save@v4
+        with:
+          path: .ci-passed
+          key: ci-passed-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: ./.github/actions/nix-cache-push
+        if: always()
+        with:
+          cache-url: ${{ vars.NIX_CACHE_URL }}
+          signing-key: ${{ secrets.NIX_CACHE_SIGNING_KEY }}
+          aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
   # Three suites. The workspace; `wayfinder-server`'s `embedded` feature, off
   # by default because a host build must not pull `embedded-io-async`/
   # `embassy-sync`, so `--workspace` compiles neither the module nor its tests
@@ -686,6 +723,7 @@ jobs:
       - build-embedded
       - build-stack-budget
       - build-web
+      - build-sandbox-wasm
       - test-rust
       - test-alloc-gate
       - test-python

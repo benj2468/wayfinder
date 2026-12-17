@@ -87,11 +87,15 @@ fi
 # The sandbox page (design 42 §3.4) runs the router as a wasm module that
 # `just sandbox-wasm` builds into dist/sandbox (or $SANDBOX_DIR); it is a build
 # output, not a checked-in file. Without it the page cannot run, so it is left
-# out of the site rather than published broken: until the site workflow builds
-# the module, /sim/sandbox/ is simply not deployed.
+# out of the site rather than published broken. That is right for a local
+# preview, but a deploy sets SANDBOX_REQUIRED: the lab's "Try it" button links
+# here, so publishing without the page would ship a dead link.
 sandbox="${SANDBOX_DIR:-$root/dist/sandbox}"
 if [ -f "$sandbox/wayfinder_sandbox_bg.wasm" ] && [ -f "$sandbox/wayfinder_sandbox.js" ]; then
   cp "$sandbox/wayfinder_sandbox.js" "$sandbox/wayfinder_sandbox_bg.wasm" "$out/sim/sandbox/"
+elif [ -n "${SANDBOX_REQUIRED:-}" ]; then
+  echo "build-site: SANDBOX_REQUIRED is set but there is no sandbox module in $sandbox ('just sandbox-wasm')" >&2
+  exit 1
 else
   echo "build-site: no sandbox module in $sandbox ('just sandbox-wasm'); leaving /sim/sandbox/ out" >&2
   rm -rf "$out/sim/sandbox"
