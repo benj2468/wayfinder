@@ -74,6 +74,14 @@ pub fn node_images(kind: BoardKind) -> &'static [NodeImage] {
             crate_dir: "bins/wayfinder-esp32s3",
             binary: "wayfinder-esp32s3",
         }],
+        BoardKind::Esp32c6 => &[NodeImage {
+            crate_dir: "bins/wayfinder-esp32c6",
+            binary: "wayfinder-esp32c6",
+        }],
+        BoardKind::Esp32 => &[NodeImage {
+            crate_dir: "bins/wayfinder-esp32",
+            binary: "wayfinder-esp32",
+        }],
     }
 }
 
@@ -84,13 +92,14 @@ pub fn node_images(kind: BoardKind) -> &'static [NodeImage] {
 /// Matched exhaustively, so a new kind forces the question.
 ///
 /// - The **dongle** has no probe, and its DFU path is not built (#309).
-/// - The **ESP32-S3** has a probe, but `probe-rs download` lays out an ESP
-///   image with its own default partition table unless told otherwise, and our
-///   firmware's durable identity lives in a partition `partitions.csv` names.
-///   Whether `probe-rs` can be made to keep that table, or the rig needs an
-///   `espflash` path instead, is something only the rig can show (wf-360).
-///   Until it has, the board keeps the firmware it has, and the build-identity
-///   test still judges it.
+/// - The **ESPs** keep their durable identity in a partition their
+///   `partitions.csv` names, and no write path the rig has shown keeps that
+///   table. On the S3 and C6, `probe-rs download` lays out an image with its
+///   own default table unless told otherwise; whether it can be made to keep
+///   ours, or the rig needs an `espflash` path instead, is something only the
+///   rig can show (wf-360). The original ESP32 has no probe, so `espflash`
+///   over its bridge is its only path. Until one is shown, each keeps the
+///   firmware it has, and the build-identity test still judges it.
 ///
 /// [`Board::flash_all`]: crate::Board::flash_all
 pub fn unwritable(kind: BoardKind) -> Option<String> {
@@ -101,7 +110,7 @@ pub fn unwritable(kind: BoardKind) -> Option<String> {
              yet (#309), so it keeps the firmware it has",
             kind.name()
         )),
-        BoardKind::Esp32s3 => Some(format!(
+        BoardKind::Esp32s3 | BoardKind::Esp32c6 | BoardKind::Esp32 => Some(format!(
             "the rig has no write path for an {} shown to keep its partitions.csv, \
              where its identity lives (wf-360), so it keeps the firmware it has",
             kind.name()
@@ -132,9 +141,11 @@ pub enum BootEvidence {
 /// node image answers `GetNodeInfo`.
 pub fn boot_evidence(kind: BoardKind) -> BootEvidence {
     match kind {
-        BoardKind::Nrf52840Dk | BoardKind::Nrf52840Dongle | BoardKind::Esp32s3 => {
-            BootEvidence::ManagementPort
-        }
+        BoardKind::Nrf52840Dk
+        | BoardKind::Nrf52840Dongle
+        | BoardKind::Esp32s3
+        | BoardKind::Esp32c6
+        | BoardKind::Esp32 => BootEvidence::ManagementPort,
         BoardKind::Stm32wl55Nucleo => BootEvidence::ProbeOnly,
     }
 }
