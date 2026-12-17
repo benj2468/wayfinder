@@ -699,12 +699,14 @@ clippy-esp32c6:
 #       run_once_with_mgmt                1,920
 #       handle_router                    13,184
 #       verify_signature                  5,264
+#       curve25519 below it               3,440
 #     Driver::restore                    10,256   bring-up only, not on the chain
 #     Driver::init_with_capacities        9,792   bring-up only
 #     identity::resolve                   9,696   bring-up only
 #
-# The Xtensa boards' chain, a third smaller: RV32 frames carry no windowed-ABI
-# register save area. Re-derive this before raising either percentage.
+# About a third smaller than the Xtensa boards' chain (36,384 on the ESP32),
+# mostly `handle_router` (22,240 there); the cause is codegen and has not been
+# established. Re-derive this before raising either percentage.
 [doc("Check the ESP32-C6 image's stack budget.")]
 stack-budget-esp32c6: (_ci-rust "bins/wayfinder-esp32c6" "cargo build --release --locked && python3 ../../scripts/stack-budget.py target/riscv32imac-unknown-none-elf/release/wayfinder-esp32c6 --chip esp32c6")
 
@@ -753,8 +755,9 @@ clippy-loose-drivers:
 # execute here (on NixOS that is a question about nix-ld, not about Rust).
 #
 # The two Xtensa parts there are boards for, rather than espup's `all`
-# default: the RISC-V ESP32s (C3/C6/H2) need none of this — their target ships
-# with the ordinary fenix toolchain.
+# default: the RISC-V ESP32s need none of this. The C6's target ships with the
+# ordinary fenix toolchain (`build-esp32c6`); the C3's would need a custom
+# target spec instead (wf-dq4i).
 
 # Xtensa targets to install the fork for. The RISC-V parts do not belong here.
 esp_targets := "esp32,esp32s3"
@@ -822,7 +825,7 @@ clippy-esp32:
     cd bins/wayfinder-esp32 && esp-cargo clippy --locked --all-targets -- -D warnings
 
 # The same gate as `stack-budget` above, for the Xtensa image, and outside that
-# aggregate for the reason this section is: CI and `just ci` have no esp
+# aggregate for the reason this section is: CI and `just ci` have no Xtensa
 # toolchain. `--release`, the profile `flash-esp32` flashes. There is no
 # `memory.x`; the stack is cpu0's, from `linkall.x`'s symbols, which is where
 # `esp-rtos` runs its main task and so every embassy task poll.

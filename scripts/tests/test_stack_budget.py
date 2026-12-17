@@ -481,8 +481,9 @@ def test_riscv_epilogue_is_not_a_frame():
 
 
 def test_riscv_frame_past_the_immediate_is_counted():
-    """`handle_router`'s prologue: a 12-bit `addi`, then the rest built in a
-    register, 0x100 + 0x31f0 bytes in all."""
+    """`handle_router`'s prologue as the devShell's nightly builds it (stable's
+    constant is 0x280): a 12-bit `addi`, then the rest built in a register,
+    0x100 + 0x31f0 bytes in all."""
     text = riscv(
         "handle_router",
         "addi\tsp, sp, -0x100",
@@ -611,3 +612,141 @@ def test_esp32c6_stack_top_is_checked_against_its_sram():
     assert stack_budget.stack_top_errors(0x4086_E610, ram) == []
     # The S3's stack top, which is what a copied entry would pass.
     assert stack_budget.stack_top_errors(0x3FCD_B700, ram)
+
+
+def test_riscv_split_prologue_is_summed():
+    """`verify_signature`, on the deepest chain: three `addi`s, 5,264 bytes.
+    A parser that kept only the first would lose 3.2 KB and still pass."""
+    text = riscv(
+        "verify_signature",
+        "addi\tsp, sp, -0x7f0",
+        "sw\tra, 0x7ec(sp)",
+        "addi\tsp, sp, -0x800",
+        "addi\tsp, sp, -0x4a0",
+    )
+    assert stack_budget.parse_frames(text, "riscv") == [("verify_signature", 5264)]
+
+
+def test_riscv_lui_with_a_negative_addi_is_counted():
+    """A low half of 0x800 or more is emitted as a negative `addi` under a
+    rounded-up `lui`: 0x3000 - 0x7fc."""
+    text = riscv("f", "lui\ta3, 0x3", "addi\ta3, a3, -0x7fc", "sub\tsp, sp, a3")
+    assert stack_budget.parse_frames(text, "riscv") == [("f", 0x2804)]
+
+
+def test_riscv_add_of_a_negative_constant_is_a_frame():
+    text = "\n".join(
+        [
+            riscv("small", "li\tt0, -0x20", "add\tsp, sp, t0"),
+            # 0xffffd000 - 0x10: a high-bit `lui`, sign-extended.
+            riscv("big", "lui\ta0, 0xffffd", "addi\ta0, a0, -0x10", "add\tsp, sp, a0"),
+        ]
+    )
+    assert dict(stack_budget.parse_frames(text, "riscv")) == {"small": 32, "big": 12304}
+
+
+def test_riscv_register_state_does_not_cross_a_symbol():
+    text = "\n".join([riscv("f", "lui\ta3, 0x3"), riscv("g", "sub\tsp, sp, a3")])
+    assert stack_budget.parse_frames(text, "riscv") == []
+    assert stack_budget.riscv_listing_errors(text)
+
+
+def test_riscv_constant_does_not_survive_a_call():
+    """The ABI clobbers `a3` across the call, so the `sub` after it is
+    unmeasured, not a 0x3000-byte frame."""
+    text = riscv(
+        "f",
+        "lui\ta3, 0x3",
+        "auipc\tra, 0x1",
+        "jalr\t0x456(ra) <callee>",
+        "sub\tsp, sp, a3",
+    )
+    assert stack_budget.parse_frames(text, "riscv") == []
+    assert stack_budget.riscv_listing_errors(text)
+
+
+def test_riscv_unmeasured_sub_is_an_error():
+    """`addi` into a different register drops the constant, and a `sub sp`
+    by an unknown amount must fail the gate rather than read as zero bytes."""
+    text = riscv("f", "lui\tt0, 0x1", "addi\tt1, t0, 0x5", "sub\tsp, sp, t1")
+    errors = stack_budget.riscv_listing_errors(text)
+    assert len(errors) == 1 and "f" in errors[0]
+
+
+def test_riscv_measured_listing_has_no_errors():
+    text = "\n".join(
+        [
+            riscv(
+                "poll",
+                "addi\tsp, sp, -0x100",
+                "lui\ta3, 0x3",
+                "addi\ta3, a3, 0x280",
+                "sub\tsp, sp, a3",
+                "auipc\tra, 0x1",
+                "jalr\t0x456(ra) <callee>",
+                "lui\ta0, 0x3",
+                "addi\ta0, a0, 0x280",
+                "add\tsp, sp, a0",
+            ),
+            riscv("callee", "addi\tsp, sp, -0x10"),
+        ]
+    )
+    assert stack_budget.riscv_listing_errors(text) == []
+
+
+def test_riscv_unnamed_calls_are_an_error():
+    """An objdump that does not resolve `auipc ra` + `jalr` leaves every chain
+    one function deep, which passes the chain gate at 0%. The real image names
+    all but one of 4,673 such jumps."""
+    named = [f"jalr\t0x{i:x}(ra) <callee>" for i in range(20)]
+    unnamed = [f"jalr\t0x{i:x}(ra)" for i in range(5)]
+    assert stack_budget.riscv_listing_errors(riscv("f", *named, "jr\t0x7a(ra)")) == []
+    assert stack_budget.riscv_listing_errors(riscv("f", *unnamed))
+
+
+def test_riscv_outlined_call_is_followed():
+    """The machine outliner's `jalr t0, off(t0) <OUTLINED_FUNCTION_N>`."""
+    text = "\n".join(
+        [
+            riscv(
+                "f",
+                "addi\tsp, sp, -0x10",
+                "jalr\tt0, 0x4c6(t0) <OUTLINED_FUNCTION_147>",
+            ),
+            riscv("OUTLINED_FUNCTION_147", "addi\tsp, sp, -0x20"),
+        ]
+    )
+    functions = stack_budget.parse_calls(text, "riscv")
+    assert stack_budget.deepest_chain(functions, "f")[0] == 0x30
+
+
+def test_riscv_local_label_does_not_split_a_function():
+    """`<.Lpcrel_hiN>:` marks an `auipc` inside a function; what follows it
+    is still that function's."""
+    text = "\n".join(
+        [
+            riscv("start", "addi\tsp, sp, -0x10"),
+            "4080018c <.Lpcrel_hi5>:",
+            "4080018c:      \taddi\tsp, sp, -0x20",
+            "40800190:      \tjal\t0x408005de <callee>",
+        ]
+    )
+    functions = stack_budget.parse_calls(text, "riscv")
+    assert ".Lpcrel_hi5" not in functions
+    assert functions["start"] == (0x30, {"callee"})
+
+
+def test_esp_stack_bottom_is_checked_against_the_chip():
+    """The top alone is not enough: a `_stack_end_cpu0` below RAM (or above
+    the top) inflates the region, loosening both percentage gates."""
+    ram = stack_budget.CHIPS["esp32c6"]["RAM"]
+    assert stack_budget.esp_stack_errors(0x4086_E610, 0x4081_5FAC, ram) == []
+    assert stack_budget.esp_stack_errors(0x4086_E610, 0x4070_0000, ram)
+    assert stack_budget.esp_stack_errors(0x4086_E610, 0x4086_E610, ram)
+
+
+def test_every_esp_chip_has_a_parser_arch():
+    """The ESPs are exactly the chips with no `memory.x` to check, and that
+    is decided by `ARCHES`, not by "anything that is not ARM"."""
+    assert set(stack_budget.ARCHES) == {"esp32", "esp32s3", "esp32c6"}
+    assert all("FLASH" not in stack_budget.CHIPS[chip] for chip in stack_budget.ARCHES)

@@ -13,7 +13,8 @@ target = "riscv32imac-unknown-none-elf"
 [target.riscv32imac-unknown-none-elf]
 # `force-frame-pointers` because `esp-backtrace` walks a RISC-V stack by its
 # frame-pointer chain: without it a panic prints the faulting PC and nothing
-# about how it got there. It costs one saved register per frame, which the
+# about how it got there. It costs one or two saved registers per frame (`s0`,
+# and `ra` in a leaf that would otherwise save neither), which the
 # stack gate measures like any other byte.
 #
 # No `-nostartfiles` here, unlike the Xtensa boards: those link through

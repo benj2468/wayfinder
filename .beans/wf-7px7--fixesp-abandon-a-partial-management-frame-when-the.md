@@ -27,4 +27,4 @@ Wrap the stream in a read deadline: each `read` times out after about 1 s, retur
 ## Done when
 
 - a host test feeds a partial frame, waits past the deadline, then sends a whole request, and gets a correct reply;
-- both ESP boards serve through the wrapper.
+- every ESP board serves through the wrapper.

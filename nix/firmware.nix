@@ -84,8 +84,8 @@ let
     installExtra = _board: "";
   };
   # The RISC-V ESP: the Cortex-M boards' compiler (a prebuilt `core`, no
-  # `build-std`, `rust-lld` as the linker, so no tools), with the ESP
-  # partition table installed beside the image.
+  # `build-std`) linked by `rust-lld` and, unlike those boards, without
+  # `flip-link`, so no tools; with the ESP partition table beside the image.
   espRiscvFamily = crateDir: {
     inherit craneLib;
     cargoVendorDir = craneLib.vendorCargoDeps {

@@ -97,6 +97,14 @@ reads both forms, from Espressif's GNU objdump (the esp toolchain has no
 `linkall.x`'s `_stack_end_cpu0`/`_stack_start_cpu0`, which `esp-rtos` gives its
 main task, and the top is checked against the die's DRAM.
 
+**The ESP32-C6 (`--chip esp32c6`) is RISC-V**, read by `parse_riscv` from the
+toolchain's own `llvm-objdump`: a frame is `addi sp, sp, -N`, or past the
+12-bit immediate a `lui`/`addi`-built constant subtracted from `sp`, and a call
+is `auipc ra` + `jalr off(ra) <sym>`, which objdump names. It shares the Xtensa
+parts' `linkall.x` stack symbols. Because both of its forms depend on resolving
+something, it fails outright when it cannot (`riscv_listing_errors`) rather
+than reading an unresolved frame or call as nothing.
+
 What this does not replace: a worst-case call-graph sum (`cargo-call-stack`),
 which needs nightly and resolves the executor's indirect task dispatch badly,
 and the board's own `stack::report()` high-water, which is the ground truth but
@@ -163,7 +171,9 @@ CHIPS = {
 }
 
 # The instruction set each part's image is disassembled as. Everything not
-# named here is a Cortex-M (Thumb-2) part.
+# named here is a Cortex-M (Thumb-2) part, and everything named here is an
+# `esp-hal` image: no `memory.x`, and a stack bounded by `linkall.x`'s cpu0
+# symbols instead.
 ARCHES = {"esp32": "xtensa", "esp32s3": "xtensa", "esp32c6": "riscv"}
 
 
@@ -171,13 +181,6 @@ def arch_of(chip):
     """`"xtensa"`, `"riscv"` or `"arm"`: which frame and call parser reads
     `chip`'s image."""
     return ARCHES.get(chip, "arm")
-
-
-def is_espressif(arch):
-    """Whether an image of this arch is an `esp-hal` one: no `memory.x`, and a
-    stack bounded by `linkall.x`'s cpu0 symbols instead. Every non-ARM part
-    here is an ESP."""
-    return arch != "arm"
 
 
 # One `NAME : ORIGIN = <expr>, LENGTH = <expr>` line of a `MEMORY` block.
@@ -347,7 +350,7 @@ def stack_region(nm, elf, memory_x):
 
 
 def esp32_stack_region(addrs):
-    """An Xtensa ESP main task's stack, from `esp-hal`'s `linkall.x` symbols.
+    """An ESP main task's stack, from `esp-hal`'s `linkall.x` symbols.
 
     `esp_rtos::start` hands cpu0's stack, `_stack_end_cpu0` up to
     `_stack_start_cpu0`, to its main task, and that is where
@@ -357,6 +360,25 @@ def esp32_stack_region(addrs):
     """
     top = addrs["_stack_start_cpu0"]
     return top, top - addrs["_stack_end_cpu0"], "esp-hal linkall.x"
+
+
+def esp_stack_errors(top, bottom, chip_ram):
+    """Why an ESP image's cpu0 stack, `bottom..top`, is not a range inside
+    the chip's RAM, if it is not.
+
+    Both ends, not just the top: a `_stack_end_cpu0` below RAM, or at or above
+    the top, makes the region larger (or nonsense) and so loosens both
+    percentage gates, which are shares of it.
+    """
+    chip_origin, chip_length = chip_ram
+    if not chip_origin <= bottom < top <= chip_origin + chip_length:
+        return [
+            (
+                f"stack 0x{bottom:08x}..0x{top:08x} is not a range inside the chip's "
+                f"RAM 0x{chip_origin:08x}..0x{chip_origin + chip_length:08x}"
+            )
+        ]
+    return []
 
 
 def parse_frames(disassembly, arch="arm"):
@@ -369,10 +391,11 @@ def parse_frames(disassembly, arch="arm"):
     is therefore counted too, which over-states rather than under-states — the
     safe direction for a gate.
     """
-    if arch in ("xtensa", "riscv"):
-        parse = parse_xtensa if arch == "xtensa" else parse_riscv
+    if arch in PARSERS:
         found = {
-            name: frame for name, (frame, _) in parse(disassembly).items() if frame
+            name: frame
+            for name, (frame, _) in PARSERS[arch](disassembly).items()
+            if frame
         }
         return sorted(found.items(), key=lambda kv: -kv[1])
     found, symbol = {}, "<unknown>"
@@ -412,10 +435,8 @@ def register_count(listing):
 
 def parse_calls(disassembly, arch="arm"):
     """Every function in a listing as `{symbol: (frame bytes, callees)}`."""
-    if arch == "xtensa":
-        return parse_xtensa(disassembly)
-    if arch == "riscv":
-        return parse_riscv(disassembly)
+    if arch in PARSERS:
+        return PARSERS[arch](disassembly)
     frames, callees, symbol = {}, {}, None
     for line in disassembly.splitlines():
         if sym := SYMBOL_RE.match(line):
@@ -438,11 +459,11 @@ def parse_calls(disassembly, arch="arm"):
 
 # Xtensa, windowed ABI, as GNU `objdump -d --no-show-raw-insn` prints it:
 # `400f3f6c:\tentry\ta1, 0x57d0`.
-XT_INSN_RE = re.compile(r"^\s*[0-9a-f]+:\s+([a-z][\w.]*)\s*(.*)$")
+INSN_RE = re.compile(r"^\s*[0-9a-f]+:\s+([a-z][\w.]*)\s*(.*)$")
 # `l32r a8, <literal address> [<sym>] (<value> [<sym>])`: the value loaded, and
 # the symbol objdump names it by when it is an address.
 XT_L32R_RE = re.compile(r"\((?P<value>[0-9a-f]+)(?: <(?P<sym>[^>]+)>)?\)\s*$")
-XT_TARGET_RE = re.compile(r"<([^>]+)>\s*$")
+TARGET_RE = re.compile(r"<([^>]+)>\s*$")
 # Instructions whose first operand is read, not written: stores, branches,
 # calls, and the few special-register and barrier forms. Anything else that
 # names a register first is taken to overwrite it.
@@ -476,7 +497,7 @@ def parse_xtensa(disassembly):
             functions[symbol] = [0, set()]
             regs, subs = {}, {}
             continue
-        if symbol is None or not (insn := XT_INSN_RE.match(line)):
+        if symbol is None or not (insn := INSN_RE.match(line)):
             continue
         mnemonic, operands = insn.group(1), insn.group(2).strip()
         ops = [op.strip() for op in operands.split(",")]
@@ -490,7 +511,7 @@ def parse_xtensa(disassembly):
         elif mnemonic.startswith("callx"):
             target = regs.get(ops[0], (None, None))[1]
         elif (mnemonic.startswith("call") or mnemonic == "j") and (
-            hit := XT_TARGET_RE.search(operands)
+            hit := TARGET_RE.search(operands)
         ):
             target = hit.group(1)
         if target and target != symbol and not OFFSET_RE.search(target):
@@ -516,13 +537,16 @@ def parse_xtensa(disassembly):
     return {name: (frame, callees) for name, (frame, callees) in functions.items()}
 
 
-# RISC-V as `llvm-objdump -d --no-show-raw-insn` prints it, compressed
-# instructions uncompressed: `4203e98e:      \taddi\tsp, sp, -0x40`.
-RV_INSN_RE = re.compile(r"^\s*[0-9a-f]+:\s+([a-z][\w.]*)\s*(.*)$")
+# RISC-V is read with `INSN_RE` and `TARGET_RE` above: `llvm-objdump -d
+# --no-show-raw-insn` prints `4203e98e:      \taddi\tsp, sp, -0x40`, compressed
+# instructions uncompressed, in the same shape as the Xtensa listing.
 # The jumps that leave a function: `jalr 0x456(ra) <sym>` after an `auipc ra`
 # (the usual call), `jal <sym>`, and the tail forms `jr Y(t1) <sym>` and
 # `j <sym>`. A `j` to `<sym+0x..>` is a jump within a function, dropped below.
 RV_JUMPS = {"jal", "jalr", "j", "jr", "call", "tail"}
+# A jump through a register plus an offset, `0x456(ra)`: the call form objdump
+# names only by resolving the `auipc` before it.
+RV_OFFSET_JUMP_RE = re.compile(r"-?0x[0-9a-f]+\(\w+\)")
 # Instructions whose first operand is read, not written: stores, branches,
 # jumps, and the forms with no destination. Anything else naming a register
 # first is taken to overwrite it.
@@ -538,30 +562,27 @@ def signed32(value):
     return value - (1 << 32) if value & 0x8000_0000 else value
 
 
-def parse_riscv(disassembly):
-    """Every function in a RISC-V listing as `{symbol: (frame bytes, callees)}`.
+def scan_riscv(disassembly):
+    """`parse_riscv`'s walk, plus what it could not measure: the functions with
+    a `sub sp, sp, rX` whose `rX` it did not know, and how many
+    `jalr`/`jr off(reg)` jumps objdump did and did not name.
 
-    **The frame** is every `addi sp, sp, -N`, plus every `sub sp, sp, rX` (or
-    `add sp, sp, rX` with a negative `rX`) where `rX` holds a constant this
-    function built with `lui`/`li`/`addi`: the form a prologue takes past the
-    12-bit immediate's +/-2 KiB, which `handle_router` is. A positive `addi`
-    or the matching `add` gives the frame back and is not counted, nor is `sp`
-    set from another register (`addi sp, s0, -N` from the frame pointer, or
-    the startup code's `auipc sp`), which reserves nothing.
-
-    **The callees** are the targets objdump names on `jalr`/`jal`/`jr`/`j`.
-    `auipc ra` + `jalr <off>(ra)` is resolved by objdump itself, so unlike on
-    Xtensa there is no register to follow; a bare `jalr a0` is a function
-    pointer and is not followed, as on the other parsers.
+    Both are reasons to distrust the result rather than details of it, so
+    `riscv_listing_errors` turns them into failures.
     """
     functions, symbol, regs = {}, None, {}
+    unmeasured, named, unnamed = [], 0, 0
     for line in disassembly.splitlines():
         if sym := SYMBOL_RE.match(line):
+            # `<.Lpcrel_hiN>:` labels an `auipc` inside a function; what
+            # follows it is still that function's.
+            if sym.group(1).startswith(".L") and symbol is not None:
+                continue
             symbol = sym.group(1)
             functions[symbol] = [0, set()]
             regs = {}
             continue
-        if symbol is None or not (insn := RV_INSN_RE.match(line)):
+        if symbol is None or not (insn := INSN_RE.match(line)):
             continue
         mnemonic, operands = insn.group(1), insn.group(2).strip()
         ops = [op.strip() for op in operands.split(",")]
@@ -570,14 +591,25 @@ def parse_riscv(disassembly):
         if mnemonic == "addi" and ops[:2] == ["sp", "sp"]:
             entry[0] += max(0, -int(ops[2], 0))
             continue
-        if mnemonic in ("sub", "add") and ops[:2] == ["sp", "sp"] and ops[2] in regs:
-            amount = regs[ops[2]] if mnemonic == "sub" else -regs[ops[2]]
-            entry[0] += max(0, amount)
+        if mnemonic in ("sub", "add") and ops[:2] == ["sp", "sp"]:
+            if ops[2] in regs:
+                amount = regs[ops[2]] if mnemonic == "sub" else -regs[ops[2]]
+                entry[0] += max(0, amount)
+            elif mnemonic == "sub":
+                unmeasured.append(symbol)
             continue
-        if mnemonic in RV_JUMPS and (hit := XT_TARGET_RE.search(operands)):
-            target = hit.group(1)
-            if target != symbol and not OFFSET_RE.search(target):
-                entry[1].add(target)
+        if mnemonic in RV_JUMPS:
+            hit = TARGET_RE.search(operands)
+            if RV_OFFSET_JUMP_RE.search(operands):
+                named, unnamed = (named + 1, unnamed) if hit else (named, unnamed + 1)
+            if hit:
+                target = hit.group(1)
+                if target != symbol and not OFFSET_RE.search(target):
+                    entry[1].add(target)
+            # The callee may clobber any caller-saved register, so no constant
+            # this function built survives the jump.
+            regs = {}
+            continue
 
         if RV_NO_DEST_RE.match(mnemonic) or not ops[0].isidentifier():
             continue
@@ -590,7 +622,56 @@ def parse_riscv(disassembly):
             regs[dest] = signed32(regs[dest] + int(ops[2], 0))
         else:
             regs.pop(dest, None)
-    return {name: (frame, callees) for name, (frame, callees) in functions.items()}
+    functions = {name: (frame, callees) for name, (frame, callees) in functions.items()}
+    return functions, unmeasured, named, unnamed
+
+
+def parse_riscv(disassembly):
+    """Every function in a RISC-V listing as `{symbol: (frame bytes, callees)}`.
+
+    **The frame** is every `addi sp, sp, -N`, plus every `sub sp, sp, rX` (or
+    `add sp, sp, rX` with a negative `rX`) where `rX` holds a constant this
+    function built with `lui`/`li`/`addi`: the form a prologue takes past the
+    12-bit immediate's +/-2 KiB, which `handle_router` is. A positive `addi`
+    or the matching `add` gives the frame back and is not counted, nor is `sp`
+    set from another register (`addi sp, s0, -N` from the frame pointer, or
+    the startup code's `auipc sp`), which reserves nothing. A `sub sp` by a
+    register it cannot resolve is not guessed at: `riscv_listing_errors`
+    fails on it.
+
+    **The callees** are the targets objdump names on `jalr`/`jal`/`jr`/`j`.
+    `auipc ra` + `jalr <off>(ra)` is resolved by objdump itself, so unlike on
+    Xtensa there is no register to follow; a bare `jalr a0` is a function
+    pointer and is not followed, as on the other parsers.
+    """
+    return scan_riscv(disassembly)[0]
+
+
+def riscv_listing_errors(disassembly):
+    """Why a RISC-V listing cannot be trusted to measure this image, if so.
+
+    Each is a way for the gate to pass on a number that is too small: a frame
+    reserved by a register `parse_riscv` could not resolve would read as zero
+    bytes, and an objdump that does not name the targets of `auipc` + `jalr`
+    leaves every chain one function deep. The real image names all but one of
+    its 4,673 such jumps (a computed jump in the startup code), so more than a
+    tenth unnamed means the tool, not the image.
+    """
+    _, unmeasured, named, unnamed = scan_riscv(disassembly)
+    errors = [
+        f"{symbol[:88]}: `sub sp, sp, rX` by a register whose value is unknown"
+        for symbol in unmeasured
+    ]
+    if unnamed * 10 > named + unnamed:
+        errors.append(
+            f"objdump named {named} of {named + unnamed} `jalr`/`jr off(reg)` targets: "
+            f"calls cannot be followed, so the chain would read one function deep"
+        )
+    return errors
+
+
+# The parsers for each non-ARM arch, which return `{symbol: (frame, callees)}`.
+PARSERS = {"xtensa": parse_xtensa, "riscv": parse_riscv}
 
 
 def deepest_chain(functions, root):
@@ -662,11 +743,13 @@ def main():
     # them all wrong while still printing OK.
     chip = CHIPS[args.chip]
     errors = []
-    if is_espressif(arch):
-        # No memory.x: the linked image's own stack bounds, checked against
-        # the die below like any other stack top.
+    esp = args.chip in ARCHES
+    if esp:
+        # No memory.x: the linked image's own stack bounds, both ends checked
+        # against the die.
         wanted = {"_stack_start_cpu0", "_stack_end_cpu0"}
         top, region, layout = esp32_stack_region(symbols(nm, args.elf, wanted))
+        errors += esp_stack_errors(top, top - region, chip["RAM"])
     else:
         if not args.memory_x:
             ap.error(f"--memory-x is required for --chip {args.chip}")
@@ -680,13 +763,19 @@ def main():
         top, region, layout = stack_region(nm, args.elf, args.memory_x)
     errors += stack_top_errors(top, chip["RAM"])
     if errors:
-        print("FAIL: memory.x does not describe this chip:")
+        what = "the image's stack" if esp else "memory.x"
+        print(f"FAIL: {what} does not describe this chip:")
         for error in errors:
             print(f"  {error}")
         return 1
 
     budget = int(region * args.task_poll_pct / 100)
     listing = run_tool(objdump, "-d", "--no-show-raw-insn", args.elf)
+    if arch == "riscv" and (listing_errors := riscv_listing_errors(listing)):
+        print("FAIL: this listing cannot be measured:")
+        for error in listing_errors:
+            print(f"  {error}")
+        return 1
     ranked = parse_frames(listing, arch)
     task_polls = [(sym, n) for sym, n in ranked if TASK_POLL_RE.search(sym)]
 

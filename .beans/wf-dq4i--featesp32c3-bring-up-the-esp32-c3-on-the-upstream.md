@@ -39,7 +39,7 @@ esp-hal 1.x has no atomic-emulation trap handler. Options, roughly in order of p
 
 The ESP32-C6 (`bins/wayfinder-esp32c6`) is RISC-V with the `A` extension, so it builds on the upstream path this bean describes without the atomics fix. Most of the "done when" list now exists, and a C3 can reuse it:
 - `stack-budget.py` has a RISC-V parser (`arch_of` maps a chip to `"riscv"`). A C3 needs only a `CHIPS`/`ARCHES` entry.
-- `nix/firmware.nix` has an `espRiscvFamily` builder. A C3 differs only by needing `build-std` for a custom target spec (option 1 above).
+- `nix/firmware.nix` has an `espRiscvFamily` builder, though without `build-std`, which a custom target spec (option 1 above) needs.
 - `libs/wayfinder-esp` is now owned and linted by the C6's workspace.
 
-What is left for the C3 is exactly the blocker above, and nothing else.
+What is left for the C3 is the blocker above plus what it implies: a board crate, and a `build-std` builder in `nix/firmware.nix` (`espRiscvFamily` has no `rust-src` or vendored `library/Cargo.lock`, unlike `xtensa`). Since `build-std` is nightly-only, the C3 would also not build on CI's stable toolchain the way the C6 does.

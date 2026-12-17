@@ -115,17 +115,17 @@ invocation from its own directory:
   Espressif's rustc fork, which the devShell gets from `just esp-toolchain`
   (out of band, into `$HOME`, ~2 GB). So they are absent from
   `build-embedded`, from `just ci` and from CI, and have their own
-  `build-esp32*`/`clippy-esp32*`/`stack-budget-esp32*` recipes — a change that
-  touches them, or `libs/wayfinder-esp`, is checked by running those for
-  *both* boards. Nix does build them (`nix/esp-toolchain` packages the same
+  `build-esp32`/`-esp32s3` (and `clippy-`, `stack-budget-`) recipes — a change
+  that touches them, or `libs/wayfinder-esp`, is checked by running those for
+  *both* Xtensa boards. Nix does build them (`nix/esp-toolchain` packages the same
   fork release; `.#firmware-esp32`, `.#firmware-esp32s3`, and the HIL
   archive's `firmware-hil`) — and so `main`'s `nix flake check` builds both
   images on x86_64 through `checks.hil-archive-runs`. A PR's CI does not, so
   a change to `nix/esp-toolchain` is checked by building `firmware-esp32s3`
   for both `aarch64-linux` and `x86_64-linux` before merge. The RISC-V
   `bins/wayfinder-esp32c6` is *not* an exception: its target is upstream, so it
-  sits in `build-embedded`, `build-stack-budget` and `just ci` like a Cortex-M
-  board.
+  sits in CI's `build-embedded` and `build-stack-budget`, and in `just ci`'s
+  build and clippy, like a Cortex-M board.
 
   But not every board-only property needs a board. Anything
   decidable from the linked image is gatable without a board, and
@@ -713,20 +713,16 @@ the root workspace" above)
   profile as the ESP32 on purpose, with 241 KiB of stack against the ESP32's
   ~103 KiB (246,656 and 105,616 bytes in today's release images) (`just stack-budget-esp32s3`: deepest chain 15%). No mesh medium yet
   either.
-- **bins/wayfinder-esp32c6** — the ESP32-C6, the S3's node (management API on
-  the on-die USB-Serial-JTAG, ring-only logs, the same capacity profile and
-  `partitions.csv`) on a **RISC-V** core, and so the first Espressif part on an
-  **upstream target**: `riscv32imac-unknown-none-elf` comes from fenix with a
-  prebuilt `core`, no fork and no `build-std`, so it builds, lints and is
-  stack-gated in CI with the Cortex-M boards. **The `A` in `imac` is what makes
-  it buildable**: `tracing-core` needs atomic compare-and-swap, which the C3's
-  `riscv32imc` lacks (wf-dq4i), so do not copy this board to a C3 and expect it
-  to link. `scripts/stack-budget.py --chip esp32c6` reads it with its RISC-V
-  parser — `addi sp, sp, -N`, plus a `lui`/`addi`-built constant subtracted
-  from `sp` past the 12-bit immediate (`handle_router` is one), and calls by
-  the `<sym>` objdump names on `jalr`/`jr` — over the same `linkall.x` stack
-  symbols as the Xtensa parts: deepest chain 7% of 363,372 bytes. Flashed with
-  `just flash-esp32c6` (`espflash` over that USB port). No mesh medium yet.
+- **bins/wayfinder-esp32c6** — the ESP32-C6: the S3's node (management API on
+  the on-die USB-Serial-JTAG, ring-only logs, the same profile and
+  `partitions.csv`) on a **RISC-V** core, the one Espressif part on an
+  **upstream target** (`riscv32imac-unknown-none-elf`, from fenix), so it is
+  built, linted and stack-gated in CI like a Cortex-M board, and its workspace
+  owns `libs/wayfinder-esp`. **Do not copy it to a C3 and expect it to link**:
+  the `A` in `imac` is what supplies the atomic CAS `tracing-core` needs, and
+  the C3 has none (see `.cargo/config.toml`, wf-dq4i). `stack-budget.py` reads
+  it with a RISC-V parser that fails rather than guesses when it cannot
+  resolve a frame or a call. No mesh medium yet.
 - **bins/wayfinder-wl55jc** — NUCLEO-WL55JC1 (STM32WL55JC), a LoRa relay on
   the **on-die sub-GHz radio**: `lora-phy` over the `SUBGHZSPI` peripheral,
   with `libs/lora-link`'s wire format and no external module. Two things about

@@ -16,7 +16,7 @@
 # that flag espflash generates its own default table, which has no free space
 # after `factory` and so no home for the store.
 #
-# **Laid out for 4 MB of flash**, the same table as `bins/wayfinder-esp32`'s,
+# **Laid out for 4 MB of flash**, the same table as `bins/wayfinder-esp32s3`'s,
 # although the rig's C6 DevKitC carries 8 MB: a table that fits the smallest
 # part boots on all of them, and an image this size has no use for the rest
 # yet. The space past 4 MB is simply unused.

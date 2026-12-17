@@ -88,7 +88,7 @@ wayfinder::define_profile! {
 /// driven by the `embassy-time` clock.
 type BoardDriver = wayfinder_embedded_driver::driver_for!(MeshLink, EspClock, 1, esp32c6);
 
-/// Per-link Trickle schedule: the ESP32's, for the medium both will share.
+/// Per-link Trickle schedule: the ESP32's, for the medium every ESP board will share.
 /// ESP-NOW rides the Wi-Fi PHY at megabits, so the 802.15.4 link's numbers
 /// rather than LoRa's. Retune once there is hardware to measure.
 const TRICKLE: [TrickleParams; 1] = [TrickleParams {
@@ -112,8 +112,9 @@ async fn main(_spawner: Spawner) {
 
     // The scheduler, and with it the `embassy-time` driver. TIMG0 rather than
     // this part's SYSTIMER, which would also do: TIMG0 exists on every
-    // Espressif part, so every ESP board starts its scheduler the same way. `esp-rtos` rather than
-    // `esp-hal-embassy` for the reason `bins/wayfinder-esp32` gives.
+    // Espressif part, so every ESP board starts its scheduler the same way.
+    // `esp-rtos` rather than `esp-hal-embassy` for the reason
+    // `bins/wayfinder-esp32` gives.
     esp_rtos::start(
         TimerGroup::new(peripherals.TIMG0).timer0,
         peripherals.FROM_CPU_INTR0,
@@ -149,8 +150,9 @@ async fn main(_spawner: Spawner) {
     // The seed this node routes under, loaded from flash or minted on a part
     // that has never held one. Before the driver, because the mesh address is
     // derived from it.
-    // Behind the shared handle, as on the other ESP boards, though this one
-    // has only the one writer until it takes firmware updates.
+    //
+    // The flash goes behind the shared handle, as on the other ESP boards,
+    // though this one has only the one writer until it takes firmware updates.
     let flash = flash::share(peripherals.FLASH);
     let mut identity: Identity = identity::resolve(flash, peripherals.RNG, peripherals.ADC1);
     let node_mac = identity.mac();
