@@ -83,7 +83,8 @@ esp_bootloader_esp_idf::esp_app_desc!();
 /// can pin 8 KiB in framing buffers alone (`serve` holds one in-flight buffer
 /// per direction), on top of a response's own `Vec`s and `tracing-core`'s
 /// dispatcher bookkeeping. Exceeding it is a `handle_alloc_error` panic, which
-/// on a board is a reset.
+/// resets an image still on probation (so the bootloader reverts it) and halts
+/// a confirmed one; see [`fatal`].
 ///
 /// This was 1 KiB — the STM32's figure — while the dispatcher was the only
 /// user. Serving the management API is what made it the nRF's.
@@ -176,8 +177,46 @@ const NAMES: [&str; 1] = ["espnow(absent)"];
 /// `halt()` directly.
 fn fatal() -> ! {
     match fwslot::PROBATION_LATCH.on_fatal() {
-        FatalAction::Reset => esp_hal::system::software_reset(),
+        FatalAction::Reset => {
+            drain_uart0_tx();
+            esp_hal::system::software_reset()
+        }
         FatalAction::Halt => halt(),
+    }
+}
+
+/// The longest [`drain_uart0_tx`] waits, in microseconds.
+///
+/// UART0's TX FIFO holds 128 bytes; at the 115,200 baud the ROM leaves it at,
+/// that is about 11.1 ms of line time. 20 ms covers it with margin, and the
+/// bound exists so that a UART that never reports idle (a misconfigured port,
+/// the very failure `fatal` is reached from at bring-up) cannot turn a reset
+/// into the hang this path exists to prevent.
+const UART0_DRAIN_MAX_US: u32 = 20_000;
+
+/// The poll step of [`drain_uart0_tx`], in microseconds.
+const UART0_DRAIN_STEP_US: u32 = 10;
+
+/// Wait, bounded, for UART0 to finish sending what is already queued.
+///
+/// `esp-println` writes a panic's backtrace (and the bring-up `FATAL` line)
+/// through the ROM's `uart_tx_one_char`, which only queues into the TX FIFO,
+/// and its `flush` on this chip is a no-op. A `software_reset` straight after
+/// the last byte would cut off up to a FIFO's worth of the report, which is the
+/// only record of why a trial image failed. ESP-IDF's restart path waits for TX
+/// idle for the same reason. Idle is ESP-IDF's `uart_ll_is_tx_idle` for this
+/// chip: the FIFO is empty and the transmitter's state machine is back at 0.
+fn drain_uart0_tx() {
+    let delay = esp_hal::delay::Delay::new();
+    let uart0 = esp_hal::peripherals::UART0::regs();
+    let mut waited_us = 0;
+    while waited_us < UART0_DRAIN_MAX_US {
+        let status = uart0.status().read();
+        if status.txfifo_cnt().bits() == 0 && status.st_utx_out().bits() == 0 {
+            return;
+        }
+        delay.delay_micros(UART0_DRAIN_STEP_US);
+        waited_us += UART0_DRAIN_STEP_US;
     }
 }
 
