@@ -14,7 +14,7 @@
 //! - **The original ESP32 has no USB peripheral at all.** A dev board's USB
 //!   socket is an external CP2102/CH340 bridge wired to UART0, so its stream is
 //!   `esp_hal::uart::Uart`.
-//! - **The S3 and C3 have an on-die USB-Serial-JTAG controller**, which
+//! - **The S3 and C6 have an on-die USB-Serial-JTAG controller**, which
 //!   enumerates as a CDC-ACM port with no bridge and no UART spent, and carries
 //!   the JTAG `probe-rs` attaches through on the same cable. Their stream is
 //!   `esp_hal::usb::usb_serial_jtag::UsbSerialJtag`.
@@ -85,7 +85,7 @@ where
             //
             // **Neither stream reports a host that went away.** A UART has no
             // EOF, and esp-hal's USB-Serial-JTAG `read` never returns `Ok(0)`
-            // or an error — so on the S3 this arm is unreachable, and a client
+            // or an error — so on the S3 and C6 this arm is unreachable, and a client
             // that dies *mid-request* leaves `read_frame` holding a partial
             // frame that the next client's bytes are spliced onto. Nothing here
             // times that out yet: wf-vd9r.
