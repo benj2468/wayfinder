@@ -34,6 +34,12 @@ RUN rustup target add thumbv7em-none-eabihf
 # `bareMetalSoftFloatTarget` in flake.nix.
 RUN rustup target add thumbv7em-none-eabi
 
+# The ESP32-C6's RISC-V core, for bins/wayfinder-esp32c6: the one Espressif part
+# on an upstream target, so it builds here like the Cortex-M boards (the Xtensa
+# ESP32/S3 need Espressif's rustc fork and are not in this image). Kept in step
+# with `espRiscvTarget` in flake.nix.
+RUN rustup target add riscv32imac-unknown-none-elf
+
 # Browser target for `bins/wayfinder-web`: cargo-leptos builds that crate twice,
 # once for the host (the axum server) and once for wasm (the hydration bundle).
 RUN rustup target add wasm32-unknown-unknown

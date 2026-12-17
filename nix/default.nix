@@ -207,6 +207,7 @@ let
     firmware-stm32wl55-nucleo
     firmware-esp32
     firmware-esp32s3
+    firmware-esp32c6
     firmware-hil
     ;
 
@@ -400,6 +401,7 @@ in
     firmware-stm32wl55-nucleo
     firmware-esp32
     firmware-esp32s3
+    firmware-esp32c6
     firmware-hil
     wayfinder-web
     wayfinder-shark

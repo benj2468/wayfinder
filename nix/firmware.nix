@@ -18,6 +18,10 @@
 # ESP image is flashed together with its partition table (`espflash
 # --partition-table`), and the durable store lives in a partition it declares.
 #
+# The ESP32-C6 is the exception among the ESPs: RISC-V on an upstream target,
+# so it builds on the same fenix toolchain as the Cortex-M boards and links
+# with `rust-lld`, but carries its `partitions.csv` like the Xtensa ones.
+#
 # The build identity is compiled in, not wrapped on: a board has no launcher to
 # set a variable in. It is the same `WAYFINDER_BUILD_VERSION`/`_COMMIT` the HIL
 # archive is compiled with, so `smoke::every_board_runs_the_build_in_this_tree`
@@ -34,6 +38,8 @@ let
   # Cortex-M4 has no FPU, so it alone is soft-float (`eabi`, not `eabihf`).
   hardFloat = "thumbv7em-none-eabihf";
   softFloat = "thumbv7em-none-eabi";
+  # The ESP32-C6 (RV32IMAC). Kept in step with `espRiscvTarget` in flake.nix.
+  espRiscv = "riscv32imac-unknown-none-elf";
   # The devShell's toolchain (`flake.nix`'s `rustToolchain`): the firmware is
   # developed and flashed by hand on nightly, so it is built here on nightly too.
   toolchain = pkgs.fenix.combine [
@@ -43,6 +49,7 @@ let
     ])
     pkgs.fenix.targets.${hardFloat}.latest.rust-std
     pkgs.fenix.targets.${softFloat}.latest.rust-std
+    pkgs.fenix.targets.${espRiscv}.latest.rust-std
   ];
   craneLib = pkgs.craneLib.overrideToolchain toolchain;
 
@@ -76,6 +83,19 @@ let
     tools = [ pkgs.flip-link ];
     installExtra = _board: "";
   };
+  # The RISC-V ESP: the Cortex-M boards' compiler (a prebuilt `core`, no
+  # `build-std`) linked by `rust-lld` and, unlike those boards, without
+  # `flip-link`, so no tools; with the ESP partition table beside the image.
+  espRiscvFamily = crateDir: {
+    inherit craneLib;
+    cargoVendorDir = craneLib.vendorCargoDeps {
+      cargoLock = src + "/${crateDir}/Cargo.lock";
+    };
+    tools = [ ];
+    installExtra = board: ''
+      install -Dm644 partitions.csv $out/${board}/partitions.csv
+    '';
+  };
   xtensa = crateDir: {
     craneLib = craneLibEsp;
     # The board's own dependencies *and* the standard library's: the fork
@@ -98,7 +118,7 @@ let
 
   # One binary of the board crate at `crateDir`, built in that crate's own
   # workspace for `target` (where its `.cargo/config.toml` puts it) by the
-  # compiler `family` (`cortexM` or `xtensa`, above), and installed at
+  # compiler `family` (`cortexM`, `espRiscvFamily` or `xtensa`, above), and installed at
   # `<crate dir name>/<binary>`.
   buildImage =
     family: target: crateDir: binary:
@@ -179,6 +199,11 @@ rec {
     buildImage xtensa "xtensa-esp32s3-none-elf" "bins/wayfinder-esp32s3"
       "wayfinder-esp32s3";
 
+  # The ESP32-C6, RISC-V on the fenix toolchain rather than the fork: the same
+  # node as the S3, its management API on the on-die USB-Serial-JTAG. Carried
+  # ahead of an ESP board kind for the same reason as the two above (wf-360).
+  firmware-esp32c6 = buildImage espRiscvFamily espRiscv "bins/wayfinder-esp32c6" "wayfinder-esp32c6";
+
   # Every board kind's images in one directory, the set the archive carries
   # and `hil flash --check` holds to every kind the rig can flash.
   firmware-hil = pkgs.symlinkJoin {
@@ -188,6 +213,7 @@ rec {
       firmware-stm32wl55-nucleo
       firmware-esp32
       firmware-esp32s3
+      firmware-esp32c6
     ];
   };
 }

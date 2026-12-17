@@ -478,10 +478,10 @@ clean-py:
 # dependency — e.g. one pulled in by a workspace default feature.
 
 [doc("Build every board, plus the drivers no board links.")]
-build-embedded: build-nrf52840 build-nrf52840-boot build-nrf52840-dongle build-stm32f411 build-wl55jc build-loose-drivers
+build-embedded: build-nrf52840 build-nrf52840-boot build-nrf52840-dongle build-stm32f411 build-wl55jc build-esp32c6 build-loose-drivers
 
 [doc("Lint every board, plus the drivers no board links.")]
-clippy-embedded: clippy-nrf52840 clippy-nrf52840-boot clippy-nrf52840-dongle clippy-stm32f411 clippy-wl55jc clippy-loose-drivers
+clippy-embedded: clippy-nrf52840 clippy-nrf52840-boot clippy-nrf52840-dongle clippy-stm32f411 clippy-wl55jc clippy-esp32c6 clippy-loose-drivers
 
 # Reads the linked ELF, so it depends on the build rather than on clippy (which
 # never links). Mirrors CI's `build-stack-budget`; see `scripts/stack-budget.py`
@@ -509,11 +509,11 @@ clippy-embedded: clippy-nrf52840 clippy-nrf52840-boot clippy-nrf52840-dongle cli
 # `build-stack-budget` commands rather than depending on the devShell's
 # `build-*` ones.
 [doc("Check every board image fits the stack the linker left it.")]
-stack-budget: stack-budget-nrf52840 stack-budget-nrf52840-dongle stack-budget-stm32f411 stack-budget-wl55jc
+stack-budget: stack-budget-nrf52840 stack-budget-nrf52840-dongle stack-budget-stm32f411 stack-budget-wl55jc stack-budget-esp32c6
 
 # Runs `cmd` in `dir` with CI's stable Rust first on `PATH`: the same channel as
-# `containers/testenv.Dockerfile`'s `FROM rust:1.96-slim`, with the two
-# Cortex-M targets and `llvm-tools-preview` it adds (`scripts/stack-budget.py`
+# `containers/testenv.Dockerfile`'s `FROM rust:1.96-slim`, with the
+# bare-metal targets and `llvm-tools-preview` it adds (`scripts/stack-budget.py`
 # finds `llvm-objdump` through `rustc --print sysroot`). Built from the flake's
 # locked `fenix` input on first use and cached in the store after, rather than
 # put in the devShell, so a shell does not download a second toolchain it may
@@ -536,6 +536,7 @@ _ci-rust dir cmd:
         ((fenix.toolchainOf channel).withComponents [ "cargo" "rustc" "llvm-tools-preview" ])
         (fenix.targets.thumbv7em-none-eabihf.toolchainOf channel).rust-std
         (fenix.targets.thumbv7em-none-eabi.toolchainOf channel).rust-std
+        (fenix.targets.riscv32imac-unknown-none-elf.toolchainOf channel).rust-std
       ]')"
     cd "$1"
     PATH="$toolchain/bin:$PATH" sh -c "$2"
@@ -595,6 +596,7 @@ clean-embedded:
     cd bins/wayfinder-nrf52840-dongle && cargo clean
     cd bins/wayfinder-stm32f411 && cargo clean
     cd bins/wayfinder-wl55jc && cargo clean
+    cd bins/wayfinder-esp32c6 && cargo clean
 
 [doc("Build the nRF52840-DK (PCA10056) firmware.")]
 build-nrf52840:
@@ -674,6 +676,47 @@ build-wl55jc:
 clippy-wl55jc:
     cd bins/wayfinder-wl55jc && cargo clippy --release --locked --lib --bins --examples -- -D warnings
 
+# The ESP32-C6: the one Espressif board in these aggregates, because it is the
+# one on an upstream target (`riscv32imac-unknown-none-elf`, from fenix) rather
+# than the Xtensa fork the ESP32 and S3 recipes further down need. Plain
+# `cargo`, not `esp-cargo`.
+[doc("Build the ESP32-C6 (RISC-V) firmware.")]
+build-esp32c6:
+    cd bins/wayfinder-esp32c6 && cargo build --locked
+
+[doc("Lint the ESP32-C6 firmware and the shared ESP board support.")]
+clippy-esp32c6:
+    cd bins/wayfinder-esp32c6 && cargo clippy --locked --all-targets -- -D warnings
+
+# The 8% and 60% defaults. No `memory.x`: the stack is cpu0's from `linkall.x`,
+# as on the Xtensa ESPs, and `--chip esp32c6` selects the RISC-V parser.
+# Measured off the release image this recipe builds, on CI's stable rustc (no
+# mesh medium yet; the devShell's nightly lands within ~2 KB of these):
+#
+#     main task poll frame                736    0.2% of a 363,372-byte region
+#     deepest chain under it             24,544    7% (default --chain-pct 60)
+#       poll                                736
+#       run_once_with_mgmt                1,920
+#       handle_router                    13,184
+#       verify_signature                  5,264
+#       curve25519 below it               3,440
+#     Driver::restore                    10,256   bring-up only, not on the chain
+#     Driver::init_with_capacities        9,792   bring-up only
+#     identity::resolve                   9,696   bring-up only
+#
+# About a third smaller than the Xtensa boards' chain (36,384 on the ESP32),
+# mostly `handle_router` (22,240 there); the cause is codegen and has not been
+# established. Re-derive this before raising either percentage.
+[doc("Check the ESP32-C6 image's stack budget.")]
+stack-budget-esp32c6: (_ci-rust "bins/wayfinder-esp32c6" "cargo build --release --locked && python3 ../../scripts/stack-budget.py target/riscv32imac-unknown-none-elf/release/wayfinder-esp32c6 --chip esp32c6")
+
+# Over the on-die USB-Serial-JTAG, as on the S3: one cable for flashing and,
+# afterwards, the management API. `--monitor` shows that API's binary framing,
+# not logs; read those with `wayfinderctl --serial <port> logs`.
+[doc("Flash the ESP32-C6 over its native USB port.")]
+flash-esp32c6:
+    cd bins/wayfinder-esp32c6 && cargo run --locked --release
+
 # `blue`'s nRF backend is unwired: both nRF boards moved to 802.15.4, which
 # contends with BLE for the same RADIO peripheral, so nothing links
 # `NrfBleLink` or the SoftDevice any more. Building it here keeps it from
@@ -712,8 +755,9 @@ clippy-loose-drivers:
 # execute here (on NixOS that is a question about nix-ld, not about Rust).
 #
 # The two Xtensa parts there are boards for, rather than espup's `all`
-# default: the RISC-V ESP32s (C3/C6/H2) need none of this — their target ships
-# with the ordinary fenix toolchain.
+# default: the RISC-V ESP32s need none of this. The C6's target ships with the
+# ordinary fenix toolchain (`build-esp32c6`); the C3's would need a custom
+# target spec instead (wf-dq4i).
 
 # Xtensa targets to install the fork for. The RISC-V parts do not belong here.
 esp_targets := "esp32,esp32s3"
@@ -781,7 +825,7 @@ clippy-esp32:
     cd bins/wayfinder-esp32 && esp-cargo clippy --locked --all-targets -- -D warnings
 
 # The same gate as `stack-budget` above, for the Xtensa image, and outside that
-# aggregate for the reason this section is: CI and `just ci` have no esp
+# aggregate for the reason this section is: CI and `just ci` have no Xtensa
 # toolchain. `--release`, the profile `flash-esp32` flashes. There is no
 # `memory.x`; the stack is cpu0's, from `linkall.x`'s symbols, which is where
 # `esp-rtos` runs its main task and so every embassy task poll.
@@ -830,15 +874,15 @@ clean-esp32:
 # ---------------------------------------------------------------------------
 #
 # The same fork and the same posture as the ESP32 above — outside `just ci`,
-# `esp-cargo` throughout — for the second Xtensa part. Its workspace also owns
-# `libs/wayfinder-esp`, the board support both ESP boards share, so
-# `clippy-esp32s3` is what lints that crate.
+# `esp-cargo` throughout — for the second Xtensa part. `libs/wayfinder-esp`,
+# the board support every ESP board shares, is linted by `clippy-esp32c6`
+# (whose workspace owns it, so CI covers it), not here.
 
 [doc("Build the ESP32-S3 (Xtensa LX7) firmware.")]
 build-esp32s3:
     cd bins/wayfinder-esp32s3 && esp-cargo build --locked
 
-[doc("Lint the ESP32-S3 firmware and the shared ESP board support.")]
+[doc("Lint the ESP32-S3 firmware.")]
 clippy-esp32s3:
     cd bins/wayfinder-esp32s3 && esp-cargo clippy --locked --all-targets -- -D warnings
 
