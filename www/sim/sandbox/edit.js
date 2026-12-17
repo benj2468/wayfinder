@@ -46,6 +46,37 @@ export function blankScenario(base) {
   };
 }
 
+/** What the page says when the seed box holds something that is not a seed. */
+export const SEED_ERROR =
+  "The seed must be a whole number from 0 to 4294967295.";
+
+/** The seed box's text as a seed: a number, `null` for an empty box (the
+ * file's own seed), or `undefined` when what is typed is not a seed. */
+export function parseSeed(text) {
+  const t = String(text).trim();
+  if (t === "") return null;
+  const seed = Number(t);
+  return Number.isInteger(seed) && seed >= 0 && seed <= 0xffffffff
+    ? seed
+    : undefined;
+}
+
+/** Whether an edit may act now. An edit reads its marks off `view` (what
+ * `buildView` drew, which records the `scenario` it drew) and its positions
+ * off `scenario`, so the two must be the same object; between an edit and
+ * the reply to its load, or while a preset is fetched, they are not, and a
+ * mark on screen can name a node or a jammer index that is no longer there.
+ * An edit whose load cannot go out (a bad seed) is refused too, or it would
+ * change a scenario the view never shows. Returns `{ ok: true }` or `{ ok:
+ * false, reason }`. */
+export function editGate({ view, scenario, seedText }) {
+  if (!scenario || !view || view.scenario !== scenario)
+    return { ok: false, reason: "Wait for the run to load, then edit it." };
+  if (parseSeed(seedText) === undefined)
+    return { ok: false, reason: SEED_ERROR };
+  return { ok: true };
+}
+
 /** Whole metres, inside the format's bound; `null` if not a position. */
 function place(at) {
   if (!Number.isFinite(at?.x) || !Number.isFinite(at?.y)) return null;

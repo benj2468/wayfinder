@@ -35,7 +35,10 @@ import {
   addNode,
   blankScenario,
   deleteItem,
+  editGate,
   moveItem,
+  parseSeed,
+  SEED_ERROR,
 } from "./edit.js";
 
 const NS = "http://www.w3.org/2000/svg";
@@ -125,14 +128,11 @@ function load() {
     state.reload = true;
     return;
   }
-  const seed = ui.seed.value.trim() === "" ? null : Number(ui.seed.value);
-  if (
-    seed !== null &&
-    !(Number.isInteger(seed) && seed >= 0 && seed <= 0xffffffff)
-  ) {
+  const seed = parseSeed(ui.seed.value);
+  if (seed === undefined) {
     // Refused: a Replay that asked for this load must not start the next one.
     state.playAfterLoad = false;
-    setStatus("The seed must be a whole number from 0 to 4294967295.", true);
+    setStatus(SEED_ERROR, true);
     return;
   }
   setStatus("Loading…");
@@ -142,12 +142,8 @@ function load() {
 /** The seed the visitor chose, the file's when the box is empty, or
  * `undefined` when what is typed is not a seed. */
 function chosenSeed() {
-  const text = ui.seed.value.trim();
-  if (text === "") return state.scenario.seed;
-  const seed = Number(text);
-  return Number.isInteger(seed) && seed >= 0 && seed <= 0xffffffff
-    ? seed
-    : undefined;
+  const seed = parseSeed(ui.seed.value);
+  return seed === null ? state.scenario.seed : seed;
 }
 
 /** Drop a share link from the address bar once the page shows something
@@ -168,6 +164,7 @@ async function choosePreset(id) {
   ui.preset.value = preset.id;
   state.slug = preset.id;
   ui.blurb.textContent = preset.blurb;
+  state.keepFrame = false; // a preset gets its own frame, not an edit's
   setPlaying(false);
   setStatus("Loading…");
   try {
@@ -222,6 +219,7 @@ async function openFromHash() {
     "A scenario from a shared link. Press Run to play it, or pick a preset to leave it.";
   state.json = shared.json;
   state.scenario = shared.scenario;
+  state.keepFrame = false;
   ui.seed.value = "";
   ui.seed.placeholder = String(state.scenario.seed);
   load();
@@ -240,7 +238,7 @@ async function share() {
   if (!state.scenario) return;
   const seed = chosenSeed();
   if (seed === undefined) {
-    setStatus("The seed must be a whole number from 0 to 4294967295.", true);
+    setStatus(SEED_ERROR, true);
     return;
   }
   const hash = await encodeShare({ ...state.scenario, seed });
@@ -257,7 +255,7 @@ function exportScenario() {
   if (!state.scenario) return;
   const seed = chosenSeed();
   if (seed === undefined) {
-    setStatus("The seed must be a whole number from 0 to 4294967295.", true);
+    setStatus(SEED_ERROR, true);
     return;
   }
   const file = exportFile({ ...state.scenario, seed }, state.slug);
@@ -451,7 +449,9 @@ function buildView(scenario, frame = null) {
   }
 
   ui.view.replaceChildren(root);
-  return { root, proj: p, pos, links, paths, nodes, jammers };
+  // `scenario` is what these marks draw: editGate compares it with
+  // state.scenario before an edit reads a mark off this view.
+  return { scenario, root, proj: p, pos, links, paths, nodes, jammers };
 }
 
 function drawView(snap) {
@@ -509,6 +509,17 @@ function viewPoint(e) {
   return { x: pt.x, y: pt.y };
 }
 
+/** Whether an edit may act now; says why on the status line if not. */
+function mayEdit() {
+  const gate = editGate({
+    view: state.view,
+    scenario: state.scenario,
+    seedText: ui.seed.value,
+  });
+  if (!gate.ok) setStatus(gate.reason, true);
+  return gate.ok;
+}
+
 /** The node or jammer a pointer event landed on, as an edit.js ref. */
 function itemAt(e) {
   const g = e.target.closest?.("[data-node],[data-jammer]");
@@ -518,10 +529,13 @@ function itemAt(e) {
     : { kind: "jammer", index: Number(g.dataset.jammer), g };
 }
 
-let drag = null; // { ref, from, pointerId } while a mark is being dragged
+let drag = null; // { ref, from, pointerId, view } while a mark is being dragged
 
 function onPointerDown(e) {
   if (!state.view || !state.scenario || e.button > 0) return;
+  // The select tool's plain click changes nothing, so only a press that would
+  // edit (any press with another tool, or on a mark) is gated.
+  if ((state.tool !== "select" || itemAt(e)) && !mayEdit()) return;
   const at = viewPoint(e);
   if (!at) return;
   const item = itemAt(e);
@@ -565,7 +579,7 @@ function onPointerDown(e) {
   if (!item) return;
   e.preventDefault();
   state.view.root.setPointerCapture(e.pointerId);
-  drag = { ref: item, from: at, pointerId: e.pointerId };
+  drag = { ref: item, from: at, pointerId: e.pointerId, view: state.view };
 }
 
 function onPointerMove(e) {
@@ -580,11 +594,17 @@ function onPointerMove(e) {
 
 function onPointerUp(e) {
   if (!drag || e.pointerId !== drag.pointerId) return;
-  const { ref, from } = drag;
+  const { ref, from, view } = drag;
   drag = null;
+  // The view was rebuilt under the drag (a run reloaded): the mark being
+  // dragged is gone from the screen, and its ref may name something else.
+  if (view !== state.view) {
+    ref.g.removeAttribute("transform");
+    return;
+  }
   const at = viewPoint(e);
   // A press without a move is a click, not a drag: leave the scenario alone.
-  if (!at || Math.hypot(at.x - from.x, at.y - from.y) < 3) {
+  if (!at || Math.hypot(at.x - from.x, at.y - from.y) < 3 || !mayEdit()) {
     ref.g.removeAttribute("transform");
     return;
   }
