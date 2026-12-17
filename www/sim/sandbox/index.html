@@ -118,6 +118,26 @@
             </button>
             <span class="sb-clock" id="sb-clock" aria-live="off"></span>
           </div>
+          <fieldset class="sb-tools">
+            <legend>Edit the field</legend>
+            <label
+              ><input type="radio" name="sb-tool" value="select" checked />
+              Move</label
+            >
+            <label
+              ><input type="radio" name="sb-tool" value="node" /> Add
+              node</label
+            >
+            <label
+              ><input type="radio" name="sb-tool" value="jammer" /> Add
+              jammer</label
+            >
+            <label
+              ><input type="radio" name="sb-tool" value="delete" />
+              Delete</label
+            >
+            <span class="sb-tools__note">Every edit restarts the run.</span>
+          </fieldset>
           <p class="sb-blurb" id="sb-blurb"></p>
           <p class="sb-status" id="sb-status" role="status"></p>
 
