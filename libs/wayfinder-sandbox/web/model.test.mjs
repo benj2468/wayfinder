@@ -19,6 +19,7 @@ import {
   nextTarget,
   pathEdges,
   project,
+  withinView,
 } from "../../../www/sim/sandbox/model.js";
 
 const PRESET_DIR = fileURLToPath(new URL("../../../www/sim/sandbox/presets/", import.meta.url));
@@ -195,6 +196,17 @@ test("minSpan widens a small field around its centre and leaves a large one alon
   assert.equal(wide.height, plain.height);
   assert.equal(wide.x({ x: 450 }), plain.x({ x: 450 }));
   assert.equal(wide.y({ y: 450 }), plain.y({ y: 450 }));
+});
+
+test("an edit keeps the frame while every mark still fits in it", () => {
+  // Re-fitting after each placement would slide the field under the
+  // pointer; the editor keeps the frame until something leaves it.
+  const p = project([{ x: 0, y: 0 }], 640, 40, { minSpan: 700 });
+  assert.equal(withinView(p, [{ x: 0, y: 0 }, { x: 300, y: -300 }]), true);
+  assert.equal(withinView(p, [{ x: 0, y: 0 }, { x: 380, y: 0 }]), true, "the pad is still the view");
+  assert.equal(withinView(p, [{ x: 0, y: 0 }, { x: 500, y: 0 }]), false);
+  assert.equal(withinView(p, [{ x: 0, y: -500 }]), false);
+  assert.equal(withinView(p, []), true);
 });
 
 // A snapshot carrying only the nodes' jammed-reception counters.
