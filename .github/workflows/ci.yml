@@ -360,22 +360,11 @@ jobs:
   # task polls and not frame size in general (a blanket cap fails the healthy
   # image).
   #
-  # The same images are measured for their footprint (`scripts/footprint.py`):
-  # flash, statics and heap per board, held to `scripts/footprint-budget.toml`
-  # and uploaded as the `footprint` artifact. That artifact is the record one
-  # commit's footprint is compared against another's: on a PR, the job summary
-  # carries the change against `main`'s run of the commit the PR was merged
-  # onto. Like the stack gate and unlike a wall-clock benchmark, it is
-  # deterministic, so a budget here does not flake.
+  # The same images are measured for their footprint (`scripts/footprint.py`)
+  # and uploaded as the `footprint` artifact, which the `footprint` job checks.
   build-stack-budget:
     needs: image
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
-    # `actions: read` lets the job find `main`'s footprint artifact. A job's
-    # `permissions` replace the workflow's, so those are repeated.
-    permissions:
-      contents: read
-      packages: read
-      actions: read
     container:
       image: ${{ needs.image.outputs.tag }}
       credentials:
@@ -384,11 +373,7 @@ jobs:
     env:
       CI_JOB_NAME: build-stack-budget
     steps:
-      # Depth 2 for `HEAD^1`: a PR's run checks out the PR merged onto
-      # `main`'s tip, and that tip's run is the footprint baseline.
       - uses: actions/checkout@v5
-        with:
-          fetch-depth: 2
       - uses: ./.github/actions/sccache
         with:
           bucket: ${{ vars.SCCACHE_BUCKET }}
@@ -416,12 +401,46 @@ jobs:
           path: .ci-passed
           key: ci-passed-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
       # The footprint report, from the measurements above (a skipped board's
-      # is restored by `--keep`). The comparison runs before the upload so
-      # that on `main` it cannot pick this run's own artifact as its baseline,
-      # and before the check so that an over-budget PR still shows what
-      # moved. It is informational: no baseline (a first run, an expired
-      # artifact) is not a failure.
+      # is restored by `--keep`), for the `footprint` job to check.
       - run: python3 scripts/footprint.py report target/footprint --out target/footprint.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: footprint
+          path: target/footprint.json
+          retention-days: 90
+  # The footprint gate, on the report `build-stack-budget` measured from the
+  # images it linked: flash, statics and heap per board, held to
+  # `scripts/footprint-budget.toml`. Like the stack gate and unlike a
+  # wall-clock benchmark it is deterministic, so a budget here does not
+  # flake. Its own job so that an over-budget board fails as `footprint`
+  # rather than inside a build log; it needs no build, so it takes seconds
+  # and no container.
+  #
+  # The `footprint` artifact is also the record one commit is compared
+  # against another with (`just footprint-diff`). Here a PR's summary gets
+  # its change against `main`'s run of the commit the PR was merged onto,
+  # and a `main` run gets its change against its parent's. The comparison
+  # comes before the check so an over-budget PR still shows what moved, and
+  # it is informational: no baseline (a first run, an expired artifact) is
+  # not a failure.
+  footprint:
+    needs: build-stack-budget
+    runs-on: ubuntu-latest
+    # `actions: read` finds `main`'s artifact. A job's `permissions` replace
+    # the workflow's, so `contents: read` is repeated.
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      # Depth 2 for `HEAD^1`: a PR's run checks out the PR merged onto
+      # `main`'s tip, and that tip's run is the baseline.
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+      - uses: actions/download-artifact@v4
+        with:
+          name: footprint
+          path: target
       - name: Compare with main
         continue-on-error: true
         env:
@@ -431,11 +450,6 @@ jobs:
           if [ -f target/footprint-base.json ]; then
             { echo "## Footprint against main"; echo; python3 scripts/footprint.py diff target/footprint-base.json target/footprint.json; } >> "$GITHUB_STEP_SUMMARY"
           fi
-      - uses: actions/upload-artifact@v4
-        with:
-          name: footprint
-          path: target/footprint.json
-          retention-days: 90
       - run: python3 scripts/footprint.py check target/footprint.json
   # `bins/wayfinder-web` needs its own job: its `default` feature set is empty
   # on purpose (so `build`'s workspace clippy compiles a stub that proves
@@ -730,6 +744,7 @@ jobs:
       - build-static
       - build-embedded
       - build-stack-budget
+      - footprint
       - build-web
       - test-rust
       - test-alloc-gate

@@ -357,11 +357,12 @@ def test_budget_may_omit_a_dimension():
 # --- finding the baseline a PR is compared against ----------------------------
 
 
-def artifact(sha, branch="main", expired=False, id=1, fork=False):
+def artifact(sha, branch="main", expired=False, id=1, fork=False, run=None):
     return {
         "id": id,
         "expired": expired,
         "workflow_run": {
+            "id": run if run is not None else 100 + id,
             "head_sha": sha,
             "head_branch": branch,
             "repository_id": 1,
@@ -406,3 +407,10 @@ def test_baseline_ignores_a_forks_main():
     """A PR from a fork's own `main` runs with `head_branch: main` too."""
     arts = [artifact("tip", fork=True, id=1), artifact("a", id=2)]
     assert footprint.pick_baseline(arts, "tip")["id"] == 2
+
+
+def test_baseline_never_picks_the_current_runs_own_artifact():
+    """The `footprint` job runs after its own run uploaded, so on `main` the
+    newest artifact is the one it is about to compare against itself."""
+    arts = [artifact("this", run=7, id=1), artifact("older", id=2)]
+    assert footprint.pick_baseline(arts, "missing", exclude_run=7)["id"] == 2

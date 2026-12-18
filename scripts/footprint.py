@@ -377,20 +377,25 @@ def check(report, budgets):
 # --- the baseline a PR is compared against -----------------------------------
 
 
-def pick_baseline(artifacts, parent_sha, branch="main"):
+def pick_baseline(artifacts, parent_sha, branch="main", exclude_run=None):
     """From the Actions API's artifact list (newest first), `branch`'s
     artifact for `parent_sha` if there is one, else `branch`'s newest.
 
     A PR's run builds `refs/pull/N/merge`, the PR merged onto `branch`'s tip,
     and that merge's first parent is the tip. `branch`'s run of that commit is
     therefore exactly the image before the PR. The newest one is the fallback
-    for when that run never finished or uploaded nothing."""
+    for when that run never finished or uploaded nothing.
+
+    `exclude_run` is the calling run's id: the `footprint` job runs after its
+    own run uploaded, so on `branch` the newest artifact is its own."""
 
     def ours(run):
         # A fork's PR from its own `main` also reports `head_branch: main`.
-        return run.get("head_branch") == branch and run.get(
-            "head_repository_id"
-        ) == run.get("repository_id")
+        return (
+            run.get("head_branch") == branch
+            and run.get("head_repository_id") == run.get("repository_id")
+            and (exclude_run is None or run.get("id") != exclude_run)
+        )
 
     live = [
         a for a in artifacts if not a.get("expired") and ours(a.get("workflow_run", {}))
@@ -410,14 +415,16 @@ def _api(url, token):
         return resp.read()
 
 
-def fetch_baseline(repo, parent_sha, out, token, name="footprint"):
+def fetch_baseline(repo, parent_sha, out, token, exclude_run=None, name="footprint"):
     listing = json.loads(
         _api(
             f"https://api.github.com/repos/{repo}/actions/artifacts?name={name}&per_page=100",
             token,
         )
     )
-    chosen = pick_baseline(listing.get("artifacts", []), parent_sha)
+    chosen = pick_baseline(
+        listing.get("artifacts", []), parent_sha, exclude_run=exclude_run
+    )
     if chosen is None:
         return None
     archive = zipfile.ZipFile(BytesIO(_api(chosen["archive_download_url"], token)))
@@ -463,6 +470,14 @@ def main(argv=None):
     p = sub.add_parser("baseline", help="fetch main's report from GitHub Actions")
     p.add_argument("--repo", required=True)
     p.add_argument("--parent", required=True, help="the sha to prefer")
+    p.add_argument(
+        "--exclude-run",
+        type=int,
+        default=int(os.environ["GITHUB_RUN_ID"])
+        if os.environ.get("GITHUB_RUN_ID")
+        else None,
+        help="a workflow run whose artifact is never the baseline (default: this run)",
+    )
     p.add_argument("--out", required=True)
 
     args = ap.parse_args(argv)
@@ -504,7 +519,7 @@ def main(argv=None):
         token = os.environ.get("GITHUB_TOKEN")
         if not token:
             sys.exit("baseline: GITHUB_TOKEN is not set")
-        sha = fetch_baseline(args.repo, args.parent, args.out, token)
+        sha = fetch_baseline(args.repo, args.parent, args.out, token, args.exclude_run)
         if sha is None:
             print("no footprint artifact from main to compare against")
         else:

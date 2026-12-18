@@ -138,9 +138,9 @@ invocation from its own directory:
   hardware.
 
   The same job measures each image's footprint (`scripts/footprint.py`:
-  flash, statics, heap) and fails a board over its budget in
-  `scripts/footprint-budget.toml`. The report is uploaded as the `footprint`
-  artifact on every run, which is the record a commit is compared against:
+  flash, statics, heap), and the `footprint` job after it fails a board over
+  its budget in `scripts/footprint-budget.toml`. The report is uploaded as the
+  `footprint` artifact on every run, which is the record a commit is compared against:
   a PR's job summary shows its change against `main`, and `just
   footprint-diff` compares any two reports. Compare CI's numbers only with
   CI's: panic locations embed the checkout path, which is worth kilobytes of
