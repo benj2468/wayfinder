@@ -3697,7 +3697,14 @@ def attack_outsider_from_range_buys_cert_requests(
     may cost, and on this LoRa schedule they are close to a fifth of a quiet
     minute's frames, so a quarter-over bound on the total turns on Trickle's
     phase in the quiet minute rather than on the code.
+
+    At least half the seeds must measure, or the case raises rather than
+    return a verdict. A seed whose mesh does not deliver before the flood is
+    skipped, and a timing change (design 50 moves tick phase) could skip all
+    but one and leave a verdict that is one seed's draw again, the failure
+    this sweep exists to remove.
     """
+    seeds = list(seeds)
     runs: list[OutsiderRun] = []
     skipped = 0
     for s in seeds:
@@ -3708,8 +3715,11 @@ def attack_outsider_from_range_buys_cert_requests(
             )
         except QuietMinuteLost:
             skipped += 1
-    if not runs:
-        raise RuntimeError("no seed delivered in its quiet minute; nothing measured")
+    if not runs or 2 * (len(seeds) - skipped) < len(seeds):
+        raise RuntimeError(
+            f"only {len(seeds) - skipped} of {len(seeds)} seeds delivered in "
+            "their quiet minute; too few seeds measured for a verdict"
+        )
     believed = [r for r in runs if r.believed]
     over_schedule = [r for r in runs if r.member_cert_requests > CERT_REQUEST_BOUND]
 
