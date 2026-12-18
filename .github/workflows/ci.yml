@@ -359,9 +359,23 @@ jobs:
   # clippy never produces. See `scripts/stack-budget.py` for why the gate is on
   # task polls and not frame size in general (a blanket cap fails the healthy
   # image).
+  #
+  # The same images are measured for their footprint (`scripts/footprint.py`):
+  # flash, statics and heap per board, held to `scripts/footprint-budget.toml`
+  # and uploaded as the `footprint` artifact. That artifact is the record one
+  # commit's footprint is compared against another's: on a PR, the job summary
+  # carries the change against `main`'s run of the commit the PR was merged
+  # onto. Like the stack gate and unlike a wall-clock benchmark, it is
+  # deterministic, so a budget here does not flake.
   build-stack-budget:
     needs: image
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    # `actions: read` lets the job find `main`'s footprint artifact. A job's
+    # `permissions` replace the workflow's, so those are repeated.
+    permissions:
+      contents: read
+      packages: read
+      actions: read
     container:
       image: ${{ needs.image.outputs.tag }}
       credentials:
@@ -370,7 +384,11 @@ jobs:
     env:
       CI_JOB_NAME: build-stack-budget
     steps:
+      # Depth 2 for `HEAD^1`: a PR's run checks out the PR merged onto
+      # `main`'s tip, and that tip's run is the footprint baseline.
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
       - uses: ./.github/actions/sccache
         with:
           bucket: ${{ vars.SCCACHE_BUCKET }}
@@ -385,18 +403,40 @@ jobs:
       - run: echo "CI_PASS_DIR=$PWD/.ci-passed" >> "$GITHUB_ENV"
       # The nRF boards' 18% share is argued in the `justfile` next to
       # `stack-budget-nrf52840`; keep the two in step.
-      - run: scripts/ci-cached.sh nrf52840 --package wayfinder-nrf52840 --manifest-path bins/wayfinder-nrf52840/Cargo.toml --extra scripts/stack-budget.py -- sh -c 'cd bins/wayfinder-nrf52840 && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-nrf52840 --memory-x memory.x --chip nrf52840 --task-poll-pct 18'
-      - run: scripts/ci-cached.sh nrf52840-dongle --package wayfinder-nrf52840-dongle --manifest-path bins/wayfinder-nrf52840-dongle/Cargo.toml --extra scripts/stack-budget.py -- sh -c 'cd bins/wayfinder-nrf52840-dongle && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-nrf52840-dongle --memory-x memory.x --chip nrf52840 --task-poll-pct 18'
-      - run: scripts/ci-cached.sh stm32f411 --package wayfinder-stm32f411 --manifest-path bins/wayfinder-stm32f411/Cargo.toml --extra scripts/stack-budget.py -- sh -c 'cd bins/wayfinder-stm32f411 && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-stm32f411 --memory-x memory.x --chip stm32f411re'
+      - run: scripts/ci-cached.sh nrf52840 --keep target/footprint/nrf52840.json --package wayfinder-nrf52840 --manifest-path bins/wayfinder-nrf52840/Cargo.toml --extra scripts/stack-budget.py --extra scripts/footprint.py -- sh -c 'cd bins/wayfinder-nrf52840 && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-nrf52840 --memory-x memory.x --chip nrf52840 --task-poll-pct 18 && python3 ../../scripts/footprint.py measure target/thumbv7em-none-eabihf/release/wayfinder-nrf52840 --board nrf52840 --out ../../target/footprint/nrf52840.json'
+      - run: scripts/ci-cached.sh nrf52840-dongle --keep target/footprint/nrf52840-dongle.json --package wayfinder-nrf52840-dongle --manifest-path bins/wayfinder-nrf52840-dongle/Cargo.toml --extra scripts/stack-budget.py --extra scripts/footprint.py -- sh -c 'cd bins/wayfinder-nrf52840-dongle && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-nrf52840-dongle --memory-x memory.x --chip nrf52840 --task-poll-pct 18 && python3 ../../scripts/footprint.py measure target/thumbv7em-none-eabihf/release/wayfinder-nrf52840-dongle --board nrf52840-dongle --out ../../target/footprint/nrf52840-dongle.json'
+      - run: scripts/ci-cached.sh stm32f411 --keep target/footprint/stm32f411.json --package wayfinder-stm32f411 --manifest-path bins/wayfinder-stm32f411/Cargo.toml --extra scripts/stack-budget.py --extra scripts/footprint.py -- sh -c 'cd bins/wayfinder-stm32f411 && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-stm32f411 --memory-x memory.x --chip stm32f411re && python3 ../../scripts/footprint.py measure target/thumbv7em-none-eabihf/release/wayfinder-stm32f411 --board stm32f411 --out ../../target/footprint/stm32f411.json'
       # `--task-poll-pct 12`: see the `stack-budget-wl55jc` justfile recipe.
-      - run: scripts/ci-cached.sh wl55jc --package wayfinder-wl55jc --manifest-path bins/wayfinder-wl55jc/Cargo.toml --extra scripts/stack-budget.py -- sh -c 'cd bins/wayfinder-wl55jc && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabi/release/wayfinder-wl55jc --memory-x memory.x --chip stm32wl55jc --task-poll-pct 12'
+      - run: scripts/ci-cached.sh wl55jc --keep target/footprint/wl55jc.json --package wayfinder-wl55jc --manifest-path bins/wayfinder-wl55jc/Cargo.toml --extra scripts/stack-budget.py --extra scripts/footprint.py -- sh -c 'cd bins/wayfinder-wl55jc && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabi/release/wayfinder-wl55jc --memory-x memory.x --chip stm32wl55jc --task-poll-pct 12 && python3 ../../scripts/footprint.py measure target/thumbv7em-none-eabi/release/wayfinder-wl55jc --board wl55jc --out ../../target/footprint/wl55jc.json'
       # No `--memory-x`: an esp-hal image's stack is `linkall.x`'s cpu0 range.
-      - run: scripts/ci-cached.sh esp32c6 --package wayfinder-esp32c6 --manifest-path bins/wayfinder-esp32c6/Cargo.toml --extra scripts/stack-budget.py -- sh -c 'cd bins/wayfinder-esp32c6 && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/riscv32imac-unknown-none-elf/release/wayfinder-esp32c6 --chip esp32c6'
+      - run: scripts/ci-cached.sh esp32c6 --keep target/footprint/esp32c6.json --package wayfinder-esp32c6 --manifest-path bins/wayfinder-esp32c6/Cargo.toml --extra scripts/stack-budget.py --extra scripts/footprint.py -- sh -c 'cd bins/wayfinder-esp32c6 && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/riscv32imac-unknown-none-elf/release/wayfinder-esp32c6 --chip esp32c6 && python3 ../../scripts/footprint.py measure target/riscv32imac-unknown-none-elf/release/wayfinder-esp32c6 --board esp32c6 --out ../../target/footprint/esp32c6.json'
       - run: sccache --show-stats
       - uses: actions/cache/save@v4
         with:
           path: .ci-passed
           key: ci-passed-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+      # The footprint report, from the measurements above (a skipped board's
+      # is restored by `--keep`). The comparison runs before the upload so
+      # that on `main` it cannot pick this run's own artifact as its baseline,
+      # and before the check so that an over-budget PR still shows what
+      # moved. It is informational: no baseline (a first run, an expired
+      # artifact) is not a failure.
+      - run: python3 scripts/footprint.py report target/footprint --out target/footprint.json
+      - name: Compare with main
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/footprint.py baseline --repo "$GITHUB_REPOSITORY" --parent "$(git rev-parse HEAD^1)" --out target/footprint-base.json
+          if [ -f target/footprint-base.json ]; then
+            { echo "## Footprint against main"; echo; python3 scripts/footprint.py diff target/footprint-base.json target/footprint.json; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: footprint
+          path: target/footprint.json
+          retention-days: 90
+      - run: python3 scripts/footprint.py check target/footprint.json
   # `bins/wayfinder-web` needs its own job: its `default` feature set is empty
   # on purpose (so `build`'s workspace clippy compiles a stub that proves
   # nothing), and its tests sit behind `mock-node`, so the workspace test run

@@ -94,7 +94,7 @@ roles:
     model: opus
     budgetUsd: 10
     lane: >-
-      Measuring what a node costs, not changing it: flash, statics, stack and heap per board, CPU time, and the wake-ups and airtime that spend a battery. Owns docs/footprint/ (the ledger of measured numbers per board) and the beans it files, tagged type::footprint, each with its numbers, its lever, its trade-off and a suggested owner. Writes no code: a PR of its that touches source, build profiles, memory.x, capacity constants, benches, gates, the justfile or CI has left its lane, and a new measurement tool or gate is a bean for its owner. May propose design docs (docs/design/NN-*.md), for example a footprint budget per board.
+      Measuring what a node costs, not changing it: flash, statics, stack and heap per board, CPU time, and the wake-ups and airtime that spend a battery. Owns the beans it files (the measured numbers per board are CI's footprint artifact, from scripts/footprint.py; it keeps no copy of them in the repo), tagged type::footprint, each with its numbers, its lever, its trade-off and a suggested owner. Writes no code: a PR of its that touches source, build profiles, memory.x, capacity constants, benches, gates, the justfile or CI has left its lane, and a new measurement tool or gate is a bean for its owner. May propose design docs (docs/design/NN-*.md), for example a footprint budget per board.
   marketing:
     kind: author
     title: marketing-lead

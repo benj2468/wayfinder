@@ -260,14 +260,14 @@ start for what only the rack can show.
 ## Footprint (lane: footprint-engineer)
 
 This lane measures and files; it never builds (`footprint-engineer.md`). Each
-item ends in a ledger update and the beans its findings justify, never in a
-code change. Regressions against the ledger come before every item here.
+item ends in the beans its findings justify, never in a code change.
+Regressions in CI's `footprint` artifact come before every item here.
 
-- [ ] **P.1 The baseline ledger.** `docs/footprint/ledger.md` for every board
-  at `--release`: flash, statics, stack headroom (`just stack-budget`), the ten
-  biggest symbols, and the heap each board reserves. The WL55 first, then the
-  STM32F411, the DK and the dongle; the ESP32 only if its toolchain is on the
-  box. One board per PR is fine.
+- [x] **P.1 The baseline ledger.** Replaced by a measurement instead of a
+  document: CI measures every board it builds on every run
+  (`scripts/footprint.py`), uploads the `footprint` artifact, and shows a
+  PR's change against `main` in the job summary. The ESP32 and ESP32-S3 are
+  not in it because CI cannot build them.
 - [ ] **P.2 Re-check designs 28 and 37.** Their levers were measured at an older
   commit. Re-measure each still-open one against `HEAD`, update its bean's
   numbers, and mark the ones that no longer hold.
@@ -285,9 +285,10 @@ code change. Regressions against the ledger come before every item here.
   cycle measurement (DWT `CYCCNT`) would need from the rack. Beans for the
   owners, not a harness.
 - [ ] **P.6 A footprint budget per board** (design doc, `Status: Proposed`):
-  the flash, statics and stack each board should stay under, and how a gate
-  would hold it, as `stack-budget` holds the stack today. Ben accepts it; the
-  gate is the firmware-engineer's to build.
+  the flash, statics and stack each board should stay under. The gate exists
+  (`scripts/footprint-budget.toml`, checked in CI), but its budgets are a
+  tripwire set at each board's size plus about 10%, not a decision. The doc
+  says what each should be and why; Ben accepts it, then the budgets move.
 
 ## Marketing (lane: marketing-lead)
 
