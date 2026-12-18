@@ -118,8 +118,8 @@ only Ben merges.
      doc, except by the role whose lane they are (the routing-engineer owns
      the routing core, the firmware-engineer the boards and radio drivers,
      the hil-engineer the HIL harness and rig). The footprint-engineer writes
-     no code at all: its PRs are the ledger in `docs/footprint/` and beans,
-     and it is the peer to ask when a PR moves a board's flash, RAM or stack.
+     no code at all: its PRs are beans (the measurements themselves are CI's
+     `footprint` artifact), and it is the peer to ask when a PR moves a board's flash, RAM or stack.
    - **Scope:** one logical change. Add the `mr-review` skeptic's YAGNI and
      over-engineering pass.
    - **Honesty:** the PR claims only what its numbers show. In particular, a
