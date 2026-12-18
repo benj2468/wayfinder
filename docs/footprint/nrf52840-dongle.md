@@ -90,12 +90,13 @@ one fewer than the DK's 310. The remapped build was not repeated: the DK's
   has no debug probe, so `GetLogs` is the only way to read a record.
 - **An A/B layout fits.** Design 31 §3.6 puts the dongle's A/B layout last;
   #329 records the Open Bootloader's CRC check as the blocker. Flash is not.
-  The DK's layout costs 28 KiB (24 KiB `embassy-boot` plus its 4 KiB state
-  page). Split the rest of the 884 KiB region into two equal slots, and each is
-  428 KiB, or 438,272 bytes. Today's image would leave 99,064 bytes free in
-  its slot on CI's compiler. The DK's single 488 KiB slot leaves 160,340. This
-  is arithmetic on `memory.x`, not a built layout: the real slot sizes are the
-  firmware-engineer's to choose.
+  Design 31 §3.6 already fixes the dongle's slots: ACTIVE is 420 KiB
+  (`0x08000..0x71000`, 430,080 bytes), DFU is 428 KiB, and design 40's 8 KiB
+  revocation store sits at `0xDC000`. Today's 339,208-byte image leaves
+  **90,872 bytes** free in ACTIVE on CI's compiler. §3.6's "about 93 KiB of
+  headroom" was written against a 334,692-byte image (95,388 bytes free); it
+  is now about 88.7 KiB, 4,516 bytes less. The DK's 488 KiB ACTIVE slot
+  leaves 160,340. This is arithmetic on §3.6's table, not a built layout.
 - **Not filed: the RTT sink on a board without a probe.** `wayfinder-nrf`
   takes `wayfinder-log`'s default features, so the dongle links the RTT text
   sink. CLAUDE.md says to choose this per binary, but on this board no
