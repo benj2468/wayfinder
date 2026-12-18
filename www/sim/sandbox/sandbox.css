@@ -106,6 +106,8 @@
 .sb-view {
   width: 100%;
   height: auto;
+  /* A hovered node's range ring can be wider than the field: keep it in. */
+  overflow: hidden;
 }
 
 .sb-link {
@@ -158,6 +160,70 @@
 
 .sb-jammer--on .sb-jammer__mark {
   fill: var(--red);
+}
+
+/* ---------------------------------------------------------------- editor -- */
+
+.sb-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin: 1rem 0 0;
+  padding: 0;
+  border: 0;
+  font-size: 0.85rem;
+}
+
+.sb-tools legend {
+  float: left;
+  margin-inline-end: 0.25rem;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.sb-tools label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  cursor: pointer;
+}
+
+.sb-tools__note {
+  font-size: 0.75rem;
+  color: var(--faint);
+}
+
+/* The pointer says what a press on the field will do. */
+.sb-view[data-tool="select"] [data-node],
+.sb-view[data-tool="select"] [data-jammer] {
+  cursor: grab;
+  touch-action: none;
+}
+
+.sb-view[data-tool="node"],
+.sb-view[data-tool="jammer"] {
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.sb-view[data-tool="delete"] [data-node],
+.sb-view[data-tool="delete"] [data-jammer] {
+  cursor: not-allowed;
+}
+
+.sb-range {
+  fill: none;
+  stroke: var(--axis);
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+  pointer-events: none;
+}
+
+.sb-hint {
+  fill: var(--muted);
+  font-size: 14px;
+  pointer-events: none;
 }
 
 /* ---------------------------------------------------------------- charts -- */

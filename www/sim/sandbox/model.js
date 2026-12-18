@@ -182,16 +182,23 @@ export function pathEdges(snapshot) {
 }
 
 /** Fit the field into `width` pixels with `pad` around it, north up: the
- * lab's setup diagram's projection. */
-export function project(points, width, pad) {
-  const xs = points.map((p) => p.x);
-  const ys = points.map((p) => p.y);
-  const [x0, x1, y0, y1] = [
-    Math.min(...xs),
-    Math.max(...xs),
-    Math.min(...ys),
-    Math.max(...ys),
-  ];
+ * lab's setup diagram's projection.
+ *
+ * `minSpan` (metres) is the smallest field the view shows. An axis narrower
+ * than it is widened around its centre, so the editor has room to place a
+ * node beside a lone one, and an empty field (the blank preset) is a
+ * `minSpan` square around the origin. A field wider than `minSpan` on both
+ * axes is drawn exactly as without it. `toWorld` inverts the projection:
+ * the metres under a point of the view. */
+export function project(points, width, pad, { minSpan = 0 } = {}) {
+  const xs = points.length ? points.map((p) => p.x) : [0];
+  const ys = points.length ? points.map((p) => p.y) : [0];
+  const widen = (lo, hi) => {
+    const grow = Math.max(minSpan - (hi - lo), 0) / 2;
+    return [lo - grow, hi + grow];
+  };
+  const [x0, x1] = widen(Math.min(...xs), Math.max(...xs));
+  const [y0, y1] = widen(Math.min(...ys), Math.max(...ys));
   const span = Math.max(x1 - x0, y1 - y0, 1);
   const k = (width - 2 * pad) / span;
   return {
@@ -200,5 +207,17 @@ export function project(points, width, pad) {
     scale: k,
     x: (p) => pad + (p.x - x0) * k,
     y: (p) => pad + (y1 - p.y) * k,
+    toWorld: (px, py) => ({ x: x0 + (px - pad) / k, y: y1 - (py - pad) / k }),
   };
+}
+
+/** Whether every point lands inside projection `p`'s view, padding
+ * included. The editor keeps a frame across edits while this holds, so the
+ * field does not slide under the pointer after each placement, and re-fits
+ * only once a mark is dragged out of it. */
+export function withinView(p, points) {
+  return points.every((q) => {
+    const [x, y] = [p.x(q), p.y(q)];
+    return x >= 0 && x <= p.width && y >= 0 && y <= p.height;
+  });
 }

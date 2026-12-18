@@ -469,6 +469,34 @@ Decided in phase 4's first PR (wf-251: sharing and export, before the editor):
     Clipboard access can fail (an unfocused tab); the link is then left in the
     address bar and the page says so.
 
+Decided in phase 4's second PR (wf-251: placing, moving and deleting nodes
+and jammers; streams and the kill/revive popover are the next one):
+
+13. **Every edit restarts the run.** The engine has no edit-in-place, and a
+    run is a function of its scenario and seed, so the run on screen after an
+    edit is the one Share or Export would replay. The page says so beside the
+    tools. The edit logic is DOM-free (`www/sim/sandbox/edit.js`, tested under
+    node in `edit.test.mjs`): every edit returns a new scenario inside
+    `Scenario::validate`'s bounds, or a refusal the page shows.
+14. **Blank is a menu entry, not a preset file.** It is the default preset's
+    radio, router, length and seed with nothing on the field. The files under
+    `presets/` are each a story the Rust and Python preset tests check; an
+    empty field tells none, so it is built in the page.
+15. **A placed jammer is 20 dBm and on for the whole run.** That is the
+    jam-the-gateway preset's power against the presets' 24 dBm radios. Its
+    on/off times come with the popover in the next PR.
+16. **Deleting a node deletes the streams and events that name it,** since
+    the engine refuses a scenario naming a node it does not have; the page
+    says what else went ("Deleted n12, and the 2 events that named it.").
+17. **The view keeps its frame across edits** while every mark still fits in
+    it, so the field does not slide under the pointer after each placement;
+    dragging a mark out of the view re-fits it. A field is at least one radio
+    range (`max_range_m`) across on each axis, so a lone node leaves room to
+    place the next one within reach. That widens only the line-of-relays
+    preset's view (it was 80 px tall, a line with no room above or below it);
+    the grids are wider than one range already. An empty field is 2.5 ranges
+    across, so the first node's hover range ring fits in the view.
+
 For the implementing session:
 
 4. `wasm-bindgen` glue vs. a hand-written `extern "C"` ABI over linear
@@ -498,6 +526,9 @@ For the implementing session:
   lab → sandbox presets.
 - `www/_headers`: the CSP change (§3.5).
 - `www/sim/lab.js`, `www/sim/lab.css`: chart code and tokens to reuse.
+- `www/sim/sandbox/`: the page. `model.js` (what is drawn), `share.js` (links
+  and export), `edit.js` (what an edit does) are DOM-free and tested under
+  node from `libs/wayfinder-sandbox/web/`; `sandbox.js` is the DOM half.
 - `scripts/build-site.sh`, `.github/workflows/site.yml`, `justfile`: the
   wasm build step and the site job's triggers (§3.6).
 - `flake.nix` (~`:500`): the pinned `wasm-bindgen-cli` and `binaryen`.

@@ -2,8 +2,10 @@
  * The sandbox page (design 42 §3.4). Loads a preset, or a scenario from a
  * share link (`#s=…`, share.js), into the worker, steps it one animation frame
  * at a time, and draws each snapshot as a live view and two live charts. The
- * scenario on screen can be shared as a link or exported as a file. What is
- * drawn is computed by model.js; this file is the DOM half.
+ * scenario on screen can be shared as a link or exported as a file, and
+ * edited on the field: nodes and jammers placed, dragged and deleted
+ * (edit.js decides what each edit does). What is drawn is computed by
+ * model.js; this file is the DOM half.
  *
  * Marks follow the lab's (lab.js): 2px series lines on hairline gridlines,
  * the setup diagram's blue for a live path and red for a dead node, text in
@@ -19,6 +21,7 @@ import {
   nextTarget,
   pathEdges,
   project,
+  withinView,
 } from "./model.js";
 import {
   decodeShare,
@@ -26,6 +29,17 @@ import {
   exportFile,
   opensOnHashChange,
 } from "./share.js";
+import {
+  BLANK,
+  addJammer,
+  addNode,
+  blankScenario,
+  deleteItem,
+  editGate,
+  moveItem,
+  parseSeed,
+  SEED_ERROR,
+} from "./edit.js";
 
 const NS = "http://www.w3.org/2000/svg";
 const SERIES = ["#2a78d6", "#1baf7a", "#eda100", "#4a3aa7"];
@@ -45,6 +59,7 @@ const ui = {
   share: $("sb-share"),
   export: $("sb-export"),
   view: $("sb-view"),
+  tools: document.querySelectorAll('input[name="sb-tool"]'),
   delivery: $("sb-delivery"),
   frames: $("sb-frames"),
 };
@@ -65,9 +80,11 @@ const worker = new Worker(new URL("./worker.js", import.meta.url), {
 const state = {
   scenario: null, // the parsed preset or shared scenario
   json: null, // its text, as sent to the worker
-  slug: null, // the preset's id, or "shared" for a scenario from a link
+  slug: null, // the preset's id, "shared" for a scenario from a link, "custom" once edited
   inflight: null, // the type of the message with the worker
-  note: null, // why a shared link was not opened, shown once the fallback loads
+  note: null, // { text, error } to show once the next load answers
+  tool: "select", // the editor's tool: select (drag), node, jammer, delete
+  keepFrame: false, // the next load is an edit: keep the view's frame if it fits
   endMs: 0,
   nowMs: 0,
   playing: false,
@@ -111,14 +128,11 @@ function load() {
     state.reload = true;
     return;
   }
-  const seed = ui.seed.value.trim() === "" ? null : Number(ui.seed.value);
-  if (
-    seed !== null &&
-    !(Number.isInteger(seed) && seed >= 0 && seed <= 0xffffffff)
-  ) {
+  const seed = parseSeed(ui.seed.value);
+  if (seed === undefined) {
     // Refused: a Replay that asked for this load must not start the next one.
     state.playAfterLoad = false;
-    setStatus("The seed must be a whole number from 0 to 4294967295.", true);
+    setStatus(SEED_ERROR, true);
     return;
   }
   setStatus("Loading…");
@@ -128,12 +142,8 @@ function load() {
 /** The seed the visitor chose, the file's when the box is empty, or
  * `undefined` when what is typed is not a seed. */
 function chosenSeed() {
-  const text = ui.seed.value.trim();
-  if (text === "") return state.scenario.seed;
-  const seed = Number(text);
-  return Number.isInteger(seed) && seed >= 0 && seed <= 0xffffffff
-    ? seed
-    : undefined;
+  const seed = parseSeed(ui.seed.value);
+  return seed === null ? state.scenario.seed : seed;
 }
 
 /** Drop a share link from the address bar once the page shows something
@@ -144,25 +154,52 @@ function clearShareHash() {
 }
 
 const SHARED_OPTION = new Option("Shared link", "shared");
+const EDITED_OPTION = new Option("Your design", "custom");
 
 async function choosePreset(id) {
-  const preset = PRESETS.find((p) => p.id === id) ?? PRESETS[0];
+  const preset =
+    id === BLANK.id ? BLANK : (PRESETS.find((p) => p.id === id) ?? PRESETS[0]);
   SHARED_OPTION.remove();
+  EDITED_OPTION.remove();
   ui.preset.value = preset.id;
   state.slug = preset.id;
   ui.blurb.textContent = preset.blurb;
+  state.keepFrame = false; // a preset gets its own frame, not an edit's
   setPlaying(false);
   setStatus("Loading…");
   try {
-    const res = await fetch(`presets/${preset.id}.json`);
+    // Blank is the default preset's radio and router with nothing on it.
+    const file = preset === BLANK ? PRESETS[0].id : preset.id;
+    const res = await fetch(`presets/${file}.json`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    state.json = await res.text();
-    state.scenario = JSON.parse(state.json);
+    const text = await res.text();
+    state.scenario =
+      preset === BLANK ? blankScenario(JSON.parse(text)) : JSON.parse(text);
+    state.json = preset === BLANK ? JSON.stringify(state.scenario) : text;
   } catch (e) {
     setStatus(`Could not load the preset (${e.message}).`, true);
     return;
   }
   ui.seed.placeholder = String(state.scenario.seed);
+  load();
+}
+
+/** Put an edited scenario on screen: it becomes "Your design", any share
+ * link in the address bar no longer describes it, and the run restarts. */
+function commit(scenario, message) {
+  state.scenario = scenario;
+  state.json = JSON.stringify(scenario);
+  if (state.slug !== "custom") {
+    state.slug = "custom";
+    SHARED_OPTION.remove();
+    ui.preset.append(EDITED_OPTION);
+    ui.preset.value = "custom";
+    ui.blurb.textContent =
+      "Your design. Every edit restarts the run; Share link or Export JSON keeps it.";
+  }
+  clearShareHash();
+  state.note = { text: message, error: false };
+  state.keepFrame = true;
   load();
 }
 
@@ -173,6 +210,7 @@ async function openFromHash() {
   if (shared === null) return choosePreset(PRESETS[0].id);
   if (!shared.ok) return fallBack(shared.reason);
   setPlaying(false);
+  EDITED_OPTION.remove();
   ui.preset.append(SHARED_OPTION);
   ui.preset.value = "shared";
   state.slug = "shared";
@@ -181,6 +219,7 @@ async function openFromHash() {
     "A scenario from a shared link. Press Run to play it, or pick a preset to leave it.";
   state.json = shared.json;
   state.scenario = shared.scenario;
+  state.keepFrame = false;
   ui.seed.value = "";
   ui.seed.placeholder = String(state.scenario.seed);
   load();
@@ -188,7 +227,10 @@ async function openFromHash() {
 
 function fallBack(reason) {
   clearShareHash();
-  state.note = `${reason} Showing the default preset instead.`;
+  state.note = {
+    text: `${reason} Showing the default preset instead.`,
+    error: true,
+  };
   return choosePreset(PRESETS[0].id);
 }
 
@@ -196,7 +238,7 @@ async function share() {
   if (!state.scenario) return;
   const seed = chosenSeed();
   if (seed === undefined) {
-    setStatus("The seed must be a whole number from 0 to 4294967295.", true);
+    setStatus(SEED_ERROR, true);
     return;
   }
   const hash = await encodeShare({ ...state.scenario, seed });
@@ -213,7 +255,7 @@ function exportScenario() {
   if (!state.scenario) return;
   const seed = chosenSeed();
   if (seed === undefined) {
-    setStatus("The seed must be a whole number from 0 to 4294967295.", true);
+    setStatus(SEED_ERROR, true);
     return;
   }
   const file = exportFile({ ...state.scenario, seed }, state.slug);
@@ -246,6 +288,7 @@ worker.onmessage = ({ data }) => {
       return;
     }
     state.playAfterLoad = false;
+    state.note = null;
     setPlaying(false);
     setStatus(data.reason, true);
     return;
@@ -253,12 +296,16 @@ worker.onmessage = ({ data }) => {
   if (data.type === "loaded") {
     state.endMs = data.endMs;
     state.history = createHistory(state.scenario);
-    state.view = buildView(state.scenario);
+    state.view = buildView(
+      state.scenario,
+      state.keepFrame ? state.view?.proj : null,
+    );
+    state.keepFrame = false;
     state.jam = createJamWatch();
     // The clock is back at zero: relabel, or a finished run's "Replay" stays.
     state.nowMs = data.snapshot.t_ms;
     setPlaying(false);
-    setStatus(state.note ?? "Ready. Press Run.", state.note !== null);
+    setStatus(state.note?.text ?? "Ready. Press Run.", !!state.note?.error);
     state.note = null;
     if (state.playAfterLoad) {
       state.playAfterLoad = false;
@@ -300,9 +347,21 @@ function frame(wall) {
 
 /* --------------------------------------------------------- live view -- */
 
-function buildView(scenario) {
+/** The live view's static parts. `frame` is the projection to keep (after
+ * an edit), used only while every mark still fits in it. */
+function buildView(scenario, frame = null) {
   const all = scenario.nodes.concat(scenario.jammers ?? []);
-  const p = project(all, VIEW_W, VIEW_PAD);
+  // At least one radio range across, so a lone node leaves room to place
+  // the next one within reach of it. An empty field (Blank) is 2.5 ranges
+  // across, so the range ring of the first node placed fits in the view;
+  // the frame then stays put while the design grows inside it.
+  const range = scenario.radio.max_range_m;
+  const p =
+    frame && withinView(frame, all)
+      ? frame
+      : project(all, VIEW_W, VIEW_PAD, {
+          minSpan: all.length ? range : 2.5 * range,
+        });
   const pos = new Map(
     scenario.nodes.map((n) => [n.name, { x: p.x(n), y: p.y(n) }]),
   );
@@ -311,14 +370,30 @@ function buildView(scenario) {
     class: "lab-svg sb-view",
     role: "img",
     "aria-label": `${scenario.nodes.length} radios`,
+    "data-tool": state.tool,
   });
+  const rings = svg("g");
   const links = svg("g");
   const paths = svg("g");
   const marks = svg("g");
-  root.append(links, paths, marks);
+  root.append(rings, links, paths, marks);
+  if (scenario.nodes.length === 0) {
+    root.append(
+      svg(
+        "text",
+        {
+          class: "sb-hint",
+          x: p.width / 2,
+          y: p.height / 2,
+          "text-anchor": "middle",
+        },
+        "Pick Add node, then click here to place a radio.",
+      ),
+    );
+  }
 
-  const jammers = (scenario.jammers ?? []).map((j) => {
-    const g = svg("g", { class: "sb-jammer" });
+  const jammers = (scenario.jammers ?? []).map((j, i) => {
+    const g = svg("g", { class: "sb-jammer", "data-jammer": i });
     const [cx, cy] = [p.x(j), p.y(j)];
     g.append(
       svg("circle", { class: "sb-jammer__ring", cx, cy, r: 16 }),
@@ -338,7 +413,19 @@ function buildView(scenario) {
   const nodes = new Map();
   for (const n of scenario.nodes) {
     const { x, y } = pos.get(n.name);
-    const g = svg("g", { class: "sb-node" });
+    const g = svg("g", { class: "sb-node", "data-node": n.name });
+    // A node's radio range on hover, to place the next one within reach.
+    g.addEventListener("pointerenter", () =>
+      rings.replaceChildren(
+        svg("circle", {
+          class: "sb-range",
+          cx: x,
+          cy: y,
+          r: scenario.radio.max_range_m * p.scale,
+        }),
+      ),
+    );
+    g.addEventListener("pointerleave", () => rings.replaceChildren());
     g.append(
       svg("circle", { class: "lab-node", cx: x, cy: y, r: 7 }),
       svg("path", {
@@ -362,7 +449,9 @@ function buildView(scenario) {
   }
 
   ui.view.replaceChildren(root);
-  return { pos, links, paths, nodes, jammers };
+  // `scenario` is what these marks draw: editGate compares it with
+  // state.scenario before an edit reads a mark off this view.
+  return { scenario, root, proj: p, pos, links, paths, nodes, jammers };
 }
 
 function drawView(snap) {
@@ -408,6 +497,141 @@ function drawView(snap) {
       "sb-jammer--on",
       snap.t_ms >= j.on && snap.t_ms < j.off,
     );
+}
+
+/* ------------------------------------------------------------ editor -- */
+
+/** The view's own coordinates (its viewBox) under a pointer event. */
+function viewPoint(e) {
+  const m = state.view.root.getScreenCTM();
+  if (!m) return null;
+  const pt = new DOMPoint(e.clientX, e.clientY).matrixTransform(m.inverse());
+  return { x: pt.x, y: pt.y };
+}
+
+/** Whether an edit may act now; says why on the status line if not. */
+function mayEdit() {
+  const gate = editGate({
+    view: state.view,
+    scenario: state.scenario,
+    seedText: ui.seed.value,
+  });
+  if (!gate.ok) setStatus(gate.reason, true);
+  return gate.ok;
+}
+
+/** The node or jammer a pointer event landed on, as an edit.js ref. */
+function itemAt(e) {
+  const g = e.target.closest?.("[data-node],[data-jammer]");
+  if (!g) return null;
+  return g.dataset.node !== undefined
+    ? { kind: "node", name: g.dataset.node, g }
+    : { kind: "jammer", index: Number(g.dataset.jammer), g };
+}
+
+let drag = null; // { ref, from, pointerId, view } while a mark is being dragged
+
+function onPointerDown(e) {
+  if (!state.view || !state.scenario || e.button > 0) return;
+  // The select tool's plain click changes nothing, so only a press that would
+  // edit (any press with another tool, or on a mark) is gated.
+  if ((state.tool !== "select" || itemAt(e)) && !mayEdit()) return;
+  const at = viewPoint(e);
+  if (!at) return;
+  const item = itemAt(e);
+  const world = state.view.proj.toWorld(at.x, at.y);
+
+  if (state.tool === "delete") {
+    if (!item) return;
+    const out = deleteItem(state.scenario, item);
+    const what = item.kind === "node" ? item.name : "the jammer";
+    const count = (k, word) => `${k} ${word}${k === 1 ? "" : "s"}`;
+    const also = [
+      out.dropped.streams && count(out.dropped.streams, "stream"),
+      out.dropped.events && count(out.dropped.events, "event"),
+    ].filter(Boolean);
+    commit(
+      out.scenario,
+      also.length
+        ? `Deleted ${what}, and the ${also.join(" and ")} that named it.`
+        : `Deleted ${what}.`,
+    );
+    return;
+  }
+  if (state.tool === "node" || state.tool === "jammer") {
+    if (item) return; // a click on a mark is not a place on the field
+    const out =
+      state.tool === "node"
+        ? addNode(state.scenario, world)
+        : addJammer(state.scenario, world);
+    if (!out.ok) {
+      setStatus(out.reason, true);
+      return;
+    }
+    commit(
+      out.scenario,
+      state.tool === "node"
+        ? `Placed ${out.name}. Press Run to see it join the mesh.`
+        : "Placed a jammer, on for the whole run.",
+    );
+    return;
+  }
+  if (!item) return;
+  e.preventDefault();
+  state.view.root.setPointerCapture(e.pointerId);
+  drag = { ref: item, from: at, pointerId: e.pointerId, view: state.view };
+}
+
+function onPointerMove(e) {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  const at = viewPoint(e);
+  if (!at) return;
+  drag.ref.g.setAttribute(
+    "transform",
+    `translate(${at.x - drag.from.x} ${at.y - drag.from.y})`,
+  );
+}
+
+function onPointerUp(e) {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  const { ref, from, view } = drag;
+  drag = null;
+  // The view was rebuilt under the drag (a run reloaded): the mark being
+  // dragged is gone from the screen, and its ref may name something else.
+  if (view !== state.view) {
+    ref.g.removeAttribute("transform");
+    return;
+  }
+  const at = viewPoint(e);
+  // A press without a move is a click, not a drag: leave the scenario alone.
+  if (!at || Math.hypot(at.x - from.x, at.y - from.y) < 3 || !mayEdit()) {
+    ref.g.removeAttribute("transform");
+    return;
+  }
+  // Where the mark was in metres, plus how far the pointer went in metres:
+  // grabbing a mark off its centre does not make it jump.
+  const p = state.view.proj;
+  const was =
+    ref.kind === "node"
+      ? state.scenario.nodes.find((n) => n.name === ref.name)
+      : state.scenario.jammers[ref.index];
+  const to = {
+    x: was.x + (at.x - from.x) / p.scale,
+    y: was.y - (at.y - from.y) / p.scale,
+  };
+  const ref2 =
+    ref.kind === "node"
+      ? { kind: "node", name: ref.name }
+      : { kind: "jammer", index: ref.index };
+  commit(
+    moveItem(state.scenario, ref2, to),
+    ref.kind === "node" ? `Moved ${ref.name}.` : "Moved the jammer.",
+  );
+}
+
+function setTool(tool) {
+  state.tool = tool;
+  if (state.view) state.view.root.dataset.tool = tool;
 }
 
 /* ------------------------------------------------------------ charts -- */
@@ -560,6 +784,7 @@ function drawCharts() {
 /* -------------------------------------------------------------- wire -- */
 
 for (const p of PRESETS) ui.preset.append(new Option(p.label, p.id));
+ui.preset.append(new Option(BLANK.label, BLANK.id));
 for (const s of SPEEDS)
   ui.speed.append(new Option(`${s}×`, String(s), s === 10, s === 10));
 
@@ -568,6 +793,19 @@ ui.preset.addEventListener("change", () => {
   choosePreset(ui.preset.value);
 });
 ui.share.addEventListener("click", share);
+for (const t of ui.tools)
+  t.addEventListener("change", () => t.checked && setTool(t.value));
+// The view is rebuilt on every load, so its pointer handlers live on the
+// container and find the current svg through state.view.
+ui.view.addEventListener("pointerdown", onPointerDown);
+ui.view.addEventListener("pointermove", onPointerMove);
+ui.view.addEventListener("pointerup", onPointerUp);
+ui.view.addEventListener("pointercancel", (e) => {
+  if (drag && e.pointerId === drag.pointerId) {
+    drag.ref.g.removeAttribute("transform");
+    drag = null;
+  }
+});
 ui.export.addEventListener("click", exportScenario);
 // A share link pasted into the address bar of an open sandbox. Any other
 // fragment (the skip link's `#main`) leaves the page alone.

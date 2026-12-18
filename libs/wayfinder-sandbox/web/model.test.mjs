@@ -19,6 +19,7 @@ import {
   nextTarget,
   pathEdges,
   project,
+  withinView,
 } from "../../../www/sim/sandbox/model.js";
 
 const PRESET_DIR = fileURLToPath(new URL("../../../www/sim/sandbox/presets/", import.meta.url));
@@ -164,6 +165,48 @@ test("the view fits the field to the width and puts north up", () => {
 test("a single node still projects to a finite point", () => {
   const p = project([{ name: "only", x: 7, y: 7 }], 400, 40);
   assert.ok(Number.isFinite(p.x({ x: 7 })) && Number.isFinite(p.y({ y: 7 })));
+});
+
+test("a point on the view maps back to the metres it came from", () => {
+  // The editor places a node where the pointer is: the inverse of the view.
+  const p = project([{ x: -200, y: 30 }, { x: 900, y: 450 }], 640, 40);
+  for (const q of [{ x: -200, y: 30 }, { x: 0, y: 0 }, { x: 812.5, y: 401 }]) {
+    const back = p.toWorld(p.x(q), p.y(q));
+    assert.ok(Math.abs(back.x - q.x) < 1e-9 && Math.abs(back.y - q.y) < 1e-9, JSON.stringify(q));
+  }
+});
+
+test("an empty field projects to a square of minSpan around the origin", () => {
+  // The blank preset: nothing to fit, but somewhere to place the first node.
+  const p = project([], 640, 40, { minSpan: 700 });
+  assert.equal(p.height, 640);
+  assert.equal(p.x({ x: 0 }), 320);
+  assert.equal(p.y({ y: 0 }), 320);
+  assert.equal(p.scale, (640 - 80) / 700);
+});
+
+test("minSpan widens a small field around its centre and leaves a large one alone", () => {
+  const one = project([{ x: 100, y: 100 }], 640, 40, { minSpan: 700 });
+  assert.equal(one.x({ x: 100 }), 320);
+  assert.equal(one.y({ y: 100 }), 320);
+
+  const pts = [{ x: 0, y: 0 }, { x: 1800, y: 900 }];
+  const wide = project(pts, 640, 40, { minSpan: 700 });
+  const plain = project(pts, 640, 40);
+  assert.equal(wide.height, plain.height);
+  assert.equal(wide.x({ x: 450 }), plain.x({ x: 450 }));
+  assert.equal(wide.y({ y: 450 }), plain.y({ y: 450 }));
+});
+
+test("an edit keeps the frame while every mark still fits in it", () => {
+  // Re-fitting after each placement would slide the field under the
+  // pointer; the editor keeps the frame until something leaves it.
+  const p = project([{ x: 0, y: 0 }], 640, 40, { minSpan: 700 });
+  assert.equal(withinView(p, [{ x: 0, y: 0 }, { x: 300, y: -300 }]), true);
+  assert.equal(withinView(p, [{ x: 0, y: 0 }, { x: 380, y: 0 }]), true, "the pad is still the view");
+  assert.equal(withinView(p, [{ x: 0, y: 0 }, { x: 500, y: 0 }]), false);
+  assert.equal(withinView(p, [{ x: 0, y: -500 }]), false);
+  assert.equal(withinView(p, []), true);
 });
 
 // A snapshot carrying only the nodes' jammed-reception counters.
