@@ -3,8 +3,10 @@
  * share link (`#s=…`, share.js), into the worker, steps it one animation frame
  * at a time, and draws each snapshot as a live view and two live charts. The
  * scenario on screen can be shared as a link or exported as a file, and
- * edited on the field: nodes and jammers placed, dragged and deleted
- * (edit.js decides what each edit does). What is drawn is computed by
+ * edited on the field: nodes and jammers placed, dragged and deleted,
+ * streams drawn between two nodes, and a node's kill/revive events or a
+ * jammer's on/off times set in the inspector (edit.js decides what each edit
+ * does). What is drawn is computed by
  * model.js; this file is the DOM half.
  *
  * Marks follow the lab's (lab.js): 2px series lines on hairline gridlines,
@@ -31,14 +33,21 @@ import {
 } from "./share.js";
 import {
   BLANK,
+  addEvent,
   addJammer,
   addNode,
+  addStream,
   blankScenario,
   deleteItem,
   editGate,
   moveItem,
+  nodeDetails,
   parseSeed,
+  parseTime,
+  removeEvent,
+  removeStream,
   SEED_ERROR,
+  setJammerTimes,
 } from "./edit.js";
 
 const NS = "http://www.w3.org/2000/svg";
@@ -60,6 +69,7 @@ const ui = {
   export: $("sb-export"),
   view: $("sb-view"),
   tools: document.querySelectorAll('input[name="sb-tool"]'),
+  inspect: $("sb-inspect"),
   delivery: $("sb-delivery"),
   frames: $("sb-frames"),
 };
@@ -83,7 +93,9 @@ const state = {
   slug: null, // the preset's id, "shared" for a scenario from a link, "custom" once edited
   inflight: null, // the type of the message with the worker
   note: null, // { text, error } to show once the next load answers
-  tool: "select", // the editor's tool: select (drag), node, jammer, delete
+  tool: "select", // the editor's tool: select (drag), node, jammer, stream, delete
+  streamFrom: null, // the Add stream tool's first node, until the second is clicked
+  inspect: null, // the mark the inspector is open on: { kind: "node", name } or { kind: "jammer", index }
   keepFrame: false, // the next load is an edit: keep the view's frame if it fits
   endMs: 0,
   nowMs: 0,
@@ -165,6 +177,8 @@ async function choosePreset(id) {
   state.slug = preset.id;
   ui.blurb.textContent = preset.blurb;
   state.keepFrame = false; // a preset gets its own frame, not an edit's
+  state.inspect = null;
+  state.streamFrom = null;
   setPlaying(false);
   setStatus("Loading…");
   try {
@@ -302,6 +316,10 @@ worker.onmessage = ({ data }) => {
     );
     state.keepFrame = false;
     state.jam = createJamWatch();
+    // The view was rebuilt, so a half-drawn stream's highlight is gone; and
+    // the inspector shows the scenario now loaded, or closes if its mark went.
+    state.streamFrom = null;
+    renderInspector();
     // The clock is back at zero: relabel, or a finished run's "Replay" stays.
     state.nowMs = data.snapshot.t_ms;
     setPlaying(false);
@@ -544,6 +562,9 @@ function onPointerDown(e) {
   if (state.tool === "delete") {
     if (!item) return;
     const out = deleteItem(state.scenario, item);
+    // A jammer's index is its place in the list, which a delete shifts.
+    if (item.kind === "jammer" && state.inspect?.kind === "jammer")
+      state.inspect = null;
     const what = item.kind === "node" ? item.name : "the jammer";
     const count = (k, word) => `${k} ${word}${k === 1 ? "" : "s"}`;
     const also = [
@@ -556,6 +577,10 @@ function onPointerDown(e) {
         ? `Deleted ${what}, and the ${also.join(" and ")} that named it.`
         : `Deleted ${what}.`,
     );
+    return;
+  }
+  if (state.tool === "stream") {
+    pickStreamEnd(item?.kind === "node" ? item : null);
     return;
   }
   if (state.tool === "node" || state.tool === "jammer") {
@@ -603,8 +628,18 @@ function onPointerUp(e) {
     return;
   }
   const at = viewPoint(e);
-  // A press without a move is a click, not a drag: leave the scenario alone.
-  if (!at || Math.hypot(at.x - from.x, at.y - from.y) < 3 || !mayEdit()) {
+  // A press without a move is a click, not a drag: leave the scenario alone
+  // and open the inspector on the mark.
+  if (at && Math.hypot(at.x - from.x, at.y - from.y) < 3) {
+    ref.g.removeAttribute("transform");
+    state.inspect =
+      ref.kind === "node"
+        ? { kind: "node", name: ref.name }
+        : { kind: "jammer", index: ref.index };
+    renderInspector();
+    return;
+  }
+  if (!at || !mayEdit()) {
     ref.g.removeAttribute("transform");
     return;
   }
@@ -631,7 +666,244 @@ function onPointerUp(e) {
 
 function setTool(tool) {
   state.tool = tool;
+  pickStreamEnd(null);
   if (state.view) state.view.root.dataset.tool = tool;
+}
+
+/** The Add stream tool's click: the first node is the source, the second
+ * the destination. A click on the source again, or off a node, starts over. */
+function pickStreamEnd(item) {
+  const from = state.streamFrom;
+  state.view?.nodes.get(from)?.classList.remove("sb-node--picked");
+  state.streamFrom = null;
+  if (!item || item.name === from) {
+    if (from && state.tool === "stream") setStatus("Stream cancelled.");
+    return;
+  }
+  if (!from) {
+    state.streamFrom = item.name;
+    item.g.classList.add("sb-node--picked");
+    setStatus(`Stream from ${item.name}: click the node it sends to.`);
+    return;
+  }
+  const out = addStream(state.scenario, from, item.name);
+  if (!out.ok) {
+    setStatus(out.reason, true);
+    return;
+  }
+  const s = out.scenario.streams.at(-1);
+  commit(
+    out.scenario,
+    `${from} now sends ${s.rate_hz} packets a second to ${item.name} from ${s.start_s} s.`,
+  );
+}
+
+/* --------------------------------------------------------- inspector -- */
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "onclick") node.addEventListener("click", v);
+    else node.setAttribute(k, String(v));
+  }
+  node.append(...children);
+  return node;
+}
+
+/** Apply an inspector edit: refused edits say why and change nothing. */
+function inspectorEdit(out, message) {
+  if (!mayEdit()) return;
+  if (!out.ok) {
+    setStatus(out.reason, true);
+    return;
+  }
+  commit(out.scenario, message);
+}
+
+const fmtS = (t) => `${Number(t.toFixed(3))} s`;
+
+/** A seconds box with its label. */
+function timeBox(label, value, placeholder) {
+  const input = el("input", {
+    type: "number",
+    min: 0,
+    max: state.scenario.duration_s,
+    step: "any",
+    inputmode: "decimal",
+    placeholder,
+  });
+  if (value !== null && value !== undefined) input.value = String(value);
+  return [
+    el("label", { class: "sb-field" }, el("span", {}, label), input),
+    input,
+  ];
+}
+
+/** Draw the inspector for `state.inspect`, or close it when there is none or
+ * its mark has gone from the scenario. */
+function renderInspector() {
+  const ref = state.inspect;
+  const sc = state.scenario;
+  const jammer = ref?.kind === "jammer" ? sc?.jammers?.[ref.index] : null;
+  const node =
+    ref?.kind === "node" ? sc?.nodes.find((n) => n.name === ref.name) : null;
+  if (!node && !jammer) {
+    state.inspect = null;
+    ui.inspect.hidden = true;
+    ui.inspect.replaceChildren();
+    return;
+  }
+  const close = el(
+    "button",
+    {
+      type: "button",
+      class: "btn btn--sm sb-inspect__close",
+      "aria-label": "Close the inspector",
+      onclick: () => {
+        state.inspect = null;
+        renderInspector();
+      },
+    },
+    "Close",
+  );
+  const dur = sc.duration_s;
+  const bad = () =>
+    setStatus(
+      `A time must be a number of seconds from 0 to ${dur}, the run's length.`,
+      true,
+    );
+  const body = [];
+
+  if (jammer) {
+    body.push(
+      el("h3", { class: "sb-inspect__title" }, `Jammer ${ref.index + 1}`),
+    );
+    const [onL, onBox] = timeBox("On at (s)", jammer.on_s, "0");
+    const [offL, offBox] = timeBox("Off at (s)", jammer.off_s, "never");
+    const apply = el(
+      "button",
+      {
+        type: "button",
+        class: "btn btn--sm",
+        onclick: () => {
+          const on = parseTime(onBox.value, dur);
+          const off = parseTime(offBox.value, dur);
+          if (on === undefined || off === undefined) return bad();
+          inspectorEdit(
+            setJammerTimes(sc, ref.index, on ?? 0, off),
+            off === null
+              ? `The jammer is on from ${fmtS(on ?? 0)} to the end of the run.`
+              : `The jammer is on from ${fmtS(on ?? 0)} to ${fmtS(off)}.`,
+          );
+        },
+      },
+      "Apply",
+    );
+    body.push(
+      el(
+        "p",
+        { class: "sb-inspect__note" },
+        `${jammer.power_dbm} dBm. Leave Off blank to keep it on to the end.`,
+      ),
+      el("div", { class: "sb-inspect__row" }, onL, offL, apply),
+    );
+  } else {
+    const d = nodeDetails(sc, node.name);
+    body.push(el("h3", { class: "sb-inspect__title" }, node.name));
+
+    const events = el("ul", { class: "sb-inspect__list" });
+    for (const e of d.events)
+      events.append(
+        el(
+          "li",
+          {},
+          `${e.kind === "kill" ? "Powered off" : "Powered on"} at ${fmtS(e.at_s)} `,
+          el(
+            "button",
+            {
+              type: "button",
+              class: "btn btn--sm",
+              onclick: () =>
+                inspectorEdit(
+                  { ok: true, scenario: removeEvent(sc, e.index) },
+                  `Removed ${node.name}'s ${e.kind} at ${fmtS(e.at_s)}.`,
+                ),
+            },
+            "Remove",
+          ),
+        ),
+      );
+    if (!d.events.length)
+      events.append(
+        el(
+          "li",
+          { class: "sb-inspect__none" },
+          "No events: on for the whole run.",
+        ),
+      );
+    const kind = el(
+      "select",
+      { "aria-label": "Event" },
+      new Option("Power off", "kill"),
+      new Option("Power on", "revive"),
+    );
+    const [atL, atBox] = timeBox("at (s)", null, "60");
+    const add = el(
+      "button",
+      {
+        type: "button",
+        class: "btn btn--sm",
+        onclick: () => {
+          const at = parseTime(atBox.value, dur);
+          if (at === undefined || at === null) return bad();
+          inspectorEdit(
+            addEvent(sc, node.name, kind.value, at),
+            `${node.name} ${kind.value === "kill" ? "powers off" : "powers on"} at ${fmtS(at)}.`,
+          );
+        },
+      },
+      "Add",
+    );
+    body.push(
+      el("h4", { class: "sb-inspect__head" }, "Events"),
+      events,
+      el("div", { class: "sb-inspect__row" }, kind, atL, add),
+    );
+
+    const streams = el("ul", { class: "sb-inspect__list" });
+    for (const s of d.streams)
+      streams.append(
+        el(
+          "li",
+          {},
+          `${s.src} → ${s.dst}, ${s.rate_hz}/s from ${fmtS(s.start_s)} `,
+          el(
+            "button",
+            {
+              type: "button",
+              class: "btn btn--sm",
+              onclick: () =>
+                inspectorEdit(
+                  { ok: true, scenario: removeStream(sc, s.index) },
+                  `Removed the stream ${s.src} → ${s.dst}.`,
+                ),
+            },
+            "Remove",
+          ),
+        ),
+      );
+    if (!d.streams.length)
+      streams.append(
+        el(
+          "li",
+          { class: "sb-inspect__none" },
+          "None. Draw one with Add stream.",
+        ),
+      );
+    body.push(el("h4", { class: "sb-inspect__head" }, "Streams"), streams);
+  }
+  ui.inspect.replaceChildren(close, ...body);
+  ui.inspect.hidden = false;
 }
 
 /* ------------------------------------------------------------ charts -- */
@@ -825,6 +1097,14 @@ ui.play.addEventListener("click", () => {
   setStatus(state.playing ? "Running." : "Paused.");
 });
 addEventListener("resize", () => state.history && drawCharts());
+addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (state.streamFrom) pickStreamEnd(null);
+  else if (state.inspect) {
+    state.inspect = null;
+    renderInspector();
+  }
+});
 
 openFromHash();
 requestAnimationFrame(frame);
