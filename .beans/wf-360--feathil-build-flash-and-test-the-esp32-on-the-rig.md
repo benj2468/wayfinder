@@ -3,8 +3,12 @@
 title: 'feat(hil): build, flash and test the esp32 on the rig'
 status: todo
 type: feature
+priority: normal
+tags:
+    - agent::hil
+    - area::embedded
 created_at: 2026-12-16T04:21:15Z
-updated_at: 2026-12-16T04:21:15Z
+updated_at: 2026-12-16T07:33:30Z
 ---
 
 🤖 **hil-engineer**: filed after Ben's question on #355 ("why not esp32 here?", `nix/firmware.nix:129`).
@@ -19,11 +23,26 @@ Three separate gaps keep it out. Each needs its own fix:
 
 ## Done when
 
-- `firmware-hil` carries `wayfinder-esp32`, built by Nix;
-- `BoardKind::Esp32` exists, and `hil flash` writes it with `espflash`, by serial;
-- `hil flash --check` requires its image, as it does the DK's and the WL55's.
+The first item was finished by #367 and #380. The rest covers **every ESP board**: the C6 the rig holds now (`AC:EB:E6:0B:AA:2C`, on its native USB since 2026-12-16), the S3 when it is cabled again, and the original ESP32 once one is.
 
-Needs a firmware-engineer peer review (the image's build inputs) and Ben's sign-off for `nix/firmware.nix` / `nix/default.nix`.
+- [x] `firmware-hil` carries the ESP images, built by Nix (#367: `wayfinder-esp32/` and `wayfinder-esp32s3/`; #380: `wayfinder-esp32c6/`; each with its `partitions.csv`).
+- [ ] `BoardKind::Esp32s3`, `Esp32c6` and `Esp32` exist (#373).
+  - The S3 and C6 have one USB device as both probe and management port, the way the WL55 does (`a_probe_and_management_port_may_share_one_serial`).
+  - The original ESP32 has no probe. Its management port is its CP2102/CH340 bridge.
+- [ ] `hil discover` handles `303a:1001` (#373) **without guessing the chip**. Every Espressif USB-Serial-JTAG (S3, C3, C6, H2) has that id and the same product string, so a new device is drafted commented out, with `espflash board-info` as the way to ask the chip.
+- [ ] `hil flash` writes each ESP's image without losing its `partitions.csv` and the `wayfinder` store partition, which holds its identity:
+  - the S3 and C6 with `probe-rs` if that keeps them, otherwise with `espflash --partition-table`;
+  - the ESP32 with `espflash` over its bridge, since it has no probe.
+- [ ] `hil flash --check` requires their images, as it does the DK's and the WL55's.
+
+## Owner
+
+The **hil-engineer**: the remaining work is in `libs/wayfinder-hil`, and possibly `nix/machines/hil-rig`. The **firmware-engineer** reviews it, since it owns the images being flashed. Ben's sign-off for `nix/firmware.nix` and `nix/default.nix` is no longer needed, because #367 made those changes and has merged.
+
+Two questions need the rig, which agents may not touch. Ask Ben to run them; the board-side results so far are in the updates below.
+
+1. Does `probe-rs download` of an ESP's ELF keep the partition table and the identity partition? Compare `node-info`'s MAC and public key before and after.
+2. Can `probe-rs` reset the C6 at all? `probe-rs reset --chip esp32c6` (0.32.0, without `--probe`) failed with `cannot parse integer from empty string`.
 
 ---
 
