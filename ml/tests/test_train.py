@@ -13,7 +13,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from wayfinder_ml import schema
-from wayfinder_ml.train import NextHopScorer, evaluate, train
+from wayfinder_ml.train import NextHopScorer, choose, evaluate, train
 
 
 def _learnable_batch(rows: int = 512) -> schema.FeatureBatch:
@@ -112,3 +112,21 @@ def test_evaluate_on_unlabelled_dataset_reports_no_rows() -> None:
     batch.label[:] = schema.NO_LABEL
     result = evaluate(NextHopScorer(), batch, device=torch.device("cpu"))
     assert result.rows == 0
+
+
+def test_choose_returns_the_slot_evaluate_scores() -> None:
+    """`choose` is the per-row pick behind `evaluate`'s agreement, so the two
+    must agree, and a row with no candidates must come back unlabelled."""
+    batch = _learnable_batch(rows=64)
+    model = train(batch, epochs=5, device=torch.device("cpu"))
+
+    chosen = choose(model, batch, device=torch.device("cpu"))
+    result = evaluate(model, batch, device=torch.device("cpu"))
+
+    assert chosen.shape == (64,)
+    assert float((chosen == batch.label).mean()) == pytest.approx(
+        result.model_agreement
+    )
+
+    batch.mask[0] = False
+    assert choose(model, batch, device=torch.device("cpu"))[0] == schema.NO_LABEL
