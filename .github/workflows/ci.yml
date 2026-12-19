@@ -6,6 +6,11 @@
 # `main` only (a `main` failure is fixed forward). The long jobs skip
 # themselves when their exact inputs already passed (`scripts/ci-cached.sh`).
 #
+# **A change to the backlog alone builds nothing.** When every file a run
+# changes is under `.beans/` (the `changes` job), only the checks that can
+# see a bean run: `lint-beans`, `secret-scan` and `lint-pr-title`. Every other
+# job is skipped, which `ci-ok` counts as a pass.
+#
 # **Everything builds debug except what ships or what measures a shipped
 # image.** A release build is minutes per job that shares nothing with the
 # debug clippy and test builds beside it, and release is already covered on
@@ -84,6 +89,56 @@ env:
   # Which store it uses is `.github/actions/sccache`'s choice, per job.
   RUSTC_WRAPPER: sccache
 jobs:
+  # Whether this run changes anything but the backlog: `code=false` when every
+  # changed file is under `.beans/` (or is `.beans.yml`). The rust-ci `image`
+  # and every job without a container need `changes` and skip on `code=false`;
+  # a job that needs `image` is skipped with it. Not a workflow-level
+  # `paths-ignore`, which would start no run at all, so `ci-ok`, the required
+  # check, would never report and a backlog-only PR could never merge.
+  #
+  # A PR's run checks out the PR merged onto `main`'s tip, so `HEAD^1` is that
+  # tip and the diff is exactly what merging would change. A push to `main`
+  # diffs against the push's `before`. Anything else (a tag, a dispatch, a
+  # `before` that cannot be fetched) counts as code: when in doubt, build.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          base=""
+          if [ "$EVENT" = pull_request ]; then
+            base=$(git rev-parse HEAD^1)
+          elif [ "$EVENT" = push ] && [ "$GITHUB_REF" = refs/heads/main ] &&
+            [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] &&
+            git fetch --no-tags --depth=1 origin "$BEFORE"; then
+            base=$BEFORE
+          fi
+          if [ -z "$base" ]; then
+            echo "no base to diff against; building everything"
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only "$base" HEAD)
+          printf 'changed since %s:\n%s\n' "$base" "$changed"
+          # Not `printf | grep -q` in the `if`: grep exits at its first match,
+          # which can kill printf with SIGPIPE, and under `pipefail` that reads
+          # as "only the backlog". Here grep's real error (status 2) fails the
+          # step, and so `ci-ok`. An empty diff counts as code.
+          code=$(grep -vE '^(\.beans/|\.beans\.yml$)' <<< "$changed" || [ $? -eq 1 ])
+          if [ -z "$changed" ] || [ -n "$code" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "only the backlog changed; skipping the builds and tests"
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
   # The tag every container job resolves the rust-ci image by: a hash of
   # containers/testenv.Dockerfile's own content, not a shared mutable
   # "latest". Two branches editing the Dockerfile differently get two tags, so
@@ -98,7 +153,12 @@ jobs:
   # is the real, self-healing gate. `rust-ci:cache` is a floating pointer used
   # only as a `--cache-from` source, never resolved by a job, so branches
   # racing to update it only race for each other's cache hit rate.
+  #
+  # The one thing that does skip it is a backlog-only run (`changes`), and
+  # then every job that would pull the image is skipped along with it.
   image:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       contents: read
@@ -136,6 +196,8 @@ jobs:
   # builds only that check; `main` runs the full `flake check`, which also
   # evaluates every NixOS configuration.
   lint-nix:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v5
@@ -151,9 +213,6 @@ jobs:
           else
             nix build --no-link ".#checks.$(nix eval --impure --raw --expr builtins.currentSystem).treefmt"
           fi
-      # The backlog (`.beans/`): fails on a link to a bean that does not
-      # exist, e.g. a `blocked_by` left dangling by a deleted or renamed bean.
-      - run: nix shell --inputs-from . nixpkgs#beans -c beans check
       - uses: ./.github/actions/nix-cache-push
         if: always()
         with:
@@ -161,6 +220,22 @@ jobs:
           signing-key: ${{ secrets.NIX_CACHE_SIGNING_KEY }}
           aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+  # The backlog (`.beans/`): fails on a link to a bean that does not exist,
+  # e.g. a `blocked_by` left dangling by a deleted or renamed bean. Its own job
+  # rather than a step of `lint-nix` so that it runs on every change, the
+  # backlog-only ones included, where `lint-nix` is skipped. `beans` comes
+  # from nixpkgs's cache, so it builds nothing and pushes nothing.
+  lint-beans:
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/nix
+        with:
+          cache-url: ${{ vars.NIX_CACHE_URL }}
+          public-key: ${{ vars.NIX_CACHE_PUBLIC_KEY }}
+          aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      - run: nix shell --inputs-from . nixpkgs#beans -c beans check
   # The PR title becomes the squash-merge commit, so it is the one that must
   # follow Conventional Commits (commitlint.config.ts), not each commit.
   lint-pr-title:
@@ -229,6 +304,8 @@ jobs:
   # (`--version`) and names its build (the identity is compiled in). Nix's own caching skips the build when the inputs are
   # unchanged, so this needs no `ci-cached.sh`.
   build-static:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -503,6 +580,8 @@ jobs:
   # run: the crate graph, the page, the justfile, and the flake, since the
   # toolchain comes from the devShell and not the hashed CI image.
   build-sandbox-wasm:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     env:
       CI_JOB_NAME: build-sandbox-wasm
@@ -675,8 +754,9 @@ jobs:
   # test jobs below then substitute their driver instead of each compiling the
   # same workspace in parallel (about 30 minutes each, before this job).
   build-nixos-tests:
+    needs: changes
     if: >-
-      (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.nixos)
+      needs.changes.outputs.code == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.nixos))
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v5
@@ -773,12 +853,16 @@ jobs:
           path: target/criterion/
           retention-days: 30
   # The one check to mark required in branch protection: it fails if any job
-  # it depends on failed or was cancelled, and passes over skipped ones (a PR
-  # skips nothing here, but `lint-pr-title` is skipped off a PR).
+  # it depends on failed or was cancelled, and passes over skipped ones:
+  # `lint-pr-title` off a PR, and every build and test on a backlog-only run
+  # (`changes`). So on such a run on `main` it says only that the backlog
+  # checks passed; a red run of the code before it stays red.
   ci-ok:
     if: always()
     needs:
+      - changes
       - lint-nix
+      - lint-beans
       - lint-pr-title
       - secret-scan
       - build
