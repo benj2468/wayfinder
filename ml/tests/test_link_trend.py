@@ -218,3 +218,8 @@ def test_evaluate_scores_every_forecaster_and_the_present_truth() -> None:
     rows = len(windows(test[0], horizon_s=2, history_s=3).target)
     assert all(s.rows == rows for s in result.values())
     assert result["present truth"].mae == pytest.approx(0.02)
+
+
+def test_windows_read_no_row_before_the_warmup() -> None:
+    w = windows(_series([0.5] * 10), horizon_s=1, history_s=2, warmup_s=5)
+    assert w.t_s.tolist() == [5, 6, 7, 8]

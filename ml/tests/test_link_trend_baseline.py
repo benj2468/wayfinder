@@ -56,3 +56,9 @@ def test_report_prints_one_line_per_forecaster_and_horizon() -> None:
     for h in (2, 5):
         for name in ("present truth", *link_trend_baseline.link_trend.FORECASTERS):
             assert f"| {h} | {name} |" in text
+
+
+def test_main_refuses_train_and_test_seeds_that_overlap() -> None:
+    """A shared episode would score memory, not forecasting."""
+    with pytest.raises(SystemExit):
+        link_trend_baseline.main(["--train-seeds", "0:2", "--test-seeds", "1:3"])
