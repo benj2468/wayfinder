@@ -136,6 +136,15 @@ invocation from its own directory:
   types involved are board-only, so nothing in the host suite can even name
   them. Reach for the same trick before concluding a firmware property needs
   hardware.
+
+  The same job measures each image's footprint (`scripts/footprint.py`:
+  flash, statics, heap), and the `footprint` job after it fails a board over
+  its budget in `scripts/footprint-budget.toml`. The report is uploaded as the
+  `footprint` artifact on every run, which is the record a commit is compared against:
+  a PR's job summary shows its change against `main`, and `just
+  footprint-diff` compares any two reports. Compare CI's numbers only with
+  CI's: panic locations embed the checkout path, which is worth kilobytes of
+  flash, so a local build of the same commit measures differently.
 - `libs/wayfinder-nrf` — the nRF board-support crate the two nRF firmwares
   share. Not a root-workspace member (it depends on `nrf-softdevice`, which
   only links for a real embedded target) — a root-level `exclude`, pulled in by

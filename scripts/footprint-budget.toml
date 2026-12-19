@@ -1,0 +1,66 @@
+# The footprint each board's `--release` image must stay within, held by
+# `scripts/footprint.py check` in CI's `footprint` job (and `just
+# footprint`). Bytes, measured as `footprint.py measure` defines them:
+#
+# - `flash`: every allocated section with bytes in the image, `.data`
+#   included (its initial values are stored in flash).
+# - `statics`: every allocated, writable section (`.data`, `.bss`, `.uninit`),
+#   not counting a linker-made `.stack` reservation.
+# - `heap`: the allocator's backing array (`HEAP_MEM`, or `HEAP` on the ESP
+#   boards). It is part of `statics` as well.
+#
+# **These are CI's numbers, on CI's toolchain and checkout path.** Panic
+# locations embed source paths, so the same commit built elsewhere differs by
+# kilobytes (7,840 B of the F411's flash was a 38-character checkout path).
+# Compare a local build only with another local build.
+#
+# The gate covers the five images `build-stack-budget` links. The ESP32 and
+# ESP32-S3 need Espressif's Xtensa compiler, which CI does not have, and CI
+# only lints the DK's bootloader, so it links no image of it to measure.
+#
+# Each budget was set at the size CI measured on 2026-12-18 (PR #386's first
+# run) plus about 10%, rounded up to a KiB. That is a tripwire, not a
+# design: what each board *should* stay under is roadmap P.6's question. The
+# heap budgets are exact, because a heap only changes when someone changes
+# `HEAP_SIZE_BYTES`, and that change should come with its budget. Raising a
+# budget is fine; do it in the PR that needs it, and say why there, so review
+# sees the cost.
+#
+# A board CI measures with no entry here fails the check, and so does an
+# entry for a board CI no longer measures: both are boards nothing gates.
+
+# nRF52840 DK. CI measured flash 335,200, statics 101,836. The application
+# links into the 488 KiB ACTIVE slot in `memory.x` (499,712 B).
+[boards.nrf52840]
+flash = 369_664
+statics = 112_640
+heap = 32_768
+
+# nRF52840 dongle. CI measured flash 335,028, statics 101,824. Design 31
+# §3.6's A/B layout would give it a 420 KiB (430,080 B) ACTIVE slot, which
+# this budget stays inside.
+[boards.nrf52840-dongle]
+flash = 368_640
+statics = 112_640
+heap = 32_768
+
+# NUCLEO-F411RE LoRa relay. CI measured flash 182,324, statics 34,564, of
+# 512 KiB and 128 KiB.
+[boards.stm32f411]
+flash = 200_704
+statics = 38_912
+heap = 1_024
+
+# NUCLEO-WL55JC relay, the tightest part. CI measured flash 211,112 of
+# 258,048, statics 30,024 of 65,536. Its stack (`just stack-budget-wl55jc`)
+# runs out before its statics budget would.
+[boards.wl55jc]
+flash = 232_448
+statics = 33_792
+heap = 2_048
+
+# ESP32-C6. CI measured flash 334,366, statics 82,708.
+[boards.esp32c6]
+flash = 368_640
+statics = 91_136
+heap = 32_768

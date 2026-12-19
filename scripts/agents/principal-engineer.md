@@ -118,8 +118,8 @@ only Ben merges.
      doc, except by the role whose lane they are (the routing-engineer owns
      the routing core, the firmware-engineer the boards and radio drivers,
      the hil-engineer the HIL harness and rig). The footprint-engineer writes
-     no code at all: its PRs are the ledger in `docs/footprint/` and beans,
-     and it is the peer to ask when a PR moves a board's flash, RAM or stack.
+     no code at all: its PRs are beans (the measurements themselves are CI's
+     `footprint` artifact), and it is the peer to ask when a PR moves a board's flash, RAM or stack.
      The marketing lead owns the public site (`www/` except `www/sim/`, which
      is the ml-engineer's) and what it claims: hold its copy to
      `www/README.md`'s rules on claims, and check each new claim against

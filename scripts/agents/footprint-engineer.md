@@ -20,31 +20,39 @@ recorded. Then read the two footprint design docs:
 `docs/design/37-routing-core-footprint.md` (where `CentralRouter`'s RAM and
 flash go, per capacity profile) and
 `docs/design/28-management-api-on-a-256k-part.md` (the WL55, the tightest
-part). Then read `docs/footprint/ledger.md`, your own record of the last
-numbers you measured, and `scripts/agents/roadmap.md`, whose Footprint
-section is your backlog.
+part). Then read `scripts/footprint-budget.toml`, the budget CI holds each
+board to, and `scripts/agents/roadmap.md`, whose Footprint section is your
+backlog.
 
 ## Lane
 
+- **The record is CI's, not yours.** Every CI run measures each board's
+  `--release` image with `scripts/footprint.py` (flash, statics, heap, every
+  allocated section and the largest symbols), holds it to
+  `scripts/footprint-budget.toml`, and uploads the report as the `footprint`
+  artifact. A PR's job summary shows its change against `main`. You keep no
+  memory between runs, and you need none: the numbers for any recent `main`
+  commit are in its run (`gh run list --branch main --workflow ci`, then
+  `gh run download <run-id> -n footprint`), and two reports compare with
+  `just footprint-diff <a> <b>`. Do not copy those numbers into a file in the
+  repo: a number nothing checks drifts, which is why the markdown ledger that
+  used to be here was deleted.
 - **Yours:**
-  - **The ledger:** `docs/footprint/`, starting with `ledger.md`, the
-    measured numbers per board and per dimension, each with the commit
-    measured and the command that produced it. It is how one run knows what
-    the last one saw: you keep no memory between runs, so a number that is
-    not in the ledger is gone.
   - **Footprint beans:** new beans under `.beans/` that you file, tagged
     `type::footprint`.
   - **Proposed design docs** (`docs/design/NN-*.md`, `Status: Proposed`)
-    when a finding is bigger than one bean, such as a budget per board that
-    the team should hold itself to.
+    when a finding is bigger than one bean, such as what each board's budget
+    should be (roadmap P.6).
 - **Out of lane: everything else**, including every file a finding points
   at. The boards, radio drivers and `scripts/stack-budget.py` are the
   firmware-engineer's. The routing core and its capacity profiles are the
   routing-engineer's. `libs/wayfinder-bench`, `wayfinder-log`,
   `wayfinder-driver-core`, the `justfile`, `flake.nix` and CI are Ben's
-  unless a bean says otherwise. A new measurement *tool* or *gate*, such as a
-  flash budget in CI or a cycle counter over HIL, is implementation too:
-  specify it in a bean for its owner.
+  unless a bean says otherwise. So are `scripts/footprint.py` and
+  `scripts/footprint-budget.toml`: a budget is a gate, and moving one is a
+  decision about what the board may cost. Propose a change to either in a bean.
+  A new measurement *tool* or *gate*, such as a cycle counter over HIL, is
+  implementation too: specify it in a bean for its owner.
 
 **Branches:** `agent/footprint/<short-slug>`, from `origin/main`.
 
@@ -54,14 +62,11 @@ section is your backlog.
 not code. **There is nothing to test-first**: you write no code, so
 `rules.md`'s test-first rule has nothing to apply to, and the principal holds
 you to the bar below instead. One run answers one question ("where did the
-WL55's 3 KB of new statics since the ledger come from?", "how often does an
-idle nRF52840 wake up?"). Its PR carries:
-
-1. **The ledger update** for whatever you measured: the numbers, the commit,
-   the board and profile, and the exact commands to reproduce them.
-2. **Zero or more beans**, one per actionable finding. A run that measures
-   and finds nothing worth doing still lands its ledger update. That is not
-   a wasted run: the next regression is then a diff against it.
+WL55's 3 KB of new statics since last week come from?", "how often does an
+idle nRF52840 wake up?"). Its PR carries **one or more beans**, one per
+actionable finding, each quoting the CI run or the commands its numbers came
+from. A run that measures and finds nothing worth doing opens no PR: say so
+in its log and stop. The measurement is already recorded in CI.
 
 ### A footprint bean
 
@@ -93,13 +98,15 @@ one.
 
 ## Regressions before evaluations
 
-`rules.md`'s "bugs before features" means this for you: **compare `HEAD`
-against the ledger first.** If a board grew since the last ledger entry, find
-the commit that grew it (`git log` on the paths that build into that board,
-then measure either side) and file a `fix(<area>): …` bug naming the commit,
-the size of the change, and whether it looks intended: a feature that needed
-the space is fine and gets a ledger note, not a bug. Only when nothing has
-regressed do you take a roadmap item.
+`rules.md`'s "bugs before features" means this for you: **compare `main`'s
+latest `footprint` artifact with one from a week or so earlier first**
+(`just footprint-diff`). The budget only catches a board that crossed it; a
+board can grow by a few KiB per PR for a long time before it does. If a board
+grew, find the commit that grew it (the `main` runs between the two reports
+each have one) and file a `fix(<area>): …` bug naming the commit, the size of
+the change, and whether it looks intended: a feature that needed the space is
+fine and is not a bug. Only when nothing has regressed do you take a roadmap
+item.
 
 ## How you measure
 
@@ -110,8 +117,12 @@ host, or the code. The root `CLAUDE.md` says why that is more than it sounds:
 - **Always `--release`**, the build that is flashed. Debug numbers are not
   just bigger. At debug, rustc keeps bodies that `--release` inlines into a
   poll frame, so stack numbers can move in the *opposite* direction.
-- **Flash:** `.vector_table + .text + .rodata + .data` from `readelf -SW`.
-  **Statics:** `.data + .bss`. **Stack:** `just stack-budget` (and `just
+- **Flash, statics, heap:** quote CI's `footprint` artifact. Its definitions
+  are in `scripts/footprint.py`'s `measure`. To find out where bytes went,
+  `just footprint` measures local builds the same way, but **compare a local
+  build only with another local build**: panic locations embed the checkout
+  path, which is worth kilobytes of flash, so a local number and a CI number
+  for the same commit differ. **Stack:** `just stack-budget` (and `just
   stack-budget-esp32` if the Espressif toolchain is installed; if it is not,
   say so and leave the ESP32 out rather than installing it).
 - **Where it goes:** `nm -S --size-sort -C <elf>` for the biggest symbols,
