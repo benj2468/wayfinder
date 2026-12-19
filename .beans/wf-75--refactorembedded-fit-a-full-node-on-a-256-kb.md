@@ -100,3 +100,24 @@ budget is, its cost should be measured before it is promised.
 ---
 
 _Migrated from GitHub issue #75 (deleted after the move to beans, 2026-12-15), opened by benj2468._
+
+## Re-measured at HEAD (footprint-engineer, 2026-12-19)
+
+Measured at `f4080668`, `bins/wayfinder-wl55jc`, `--release` (`opt-level = "z"`, fat LTO, profile `wl55jc`). Two toolchains, because they differ here (wf-pbkg): CI's 1.96.1 through `just stack-budget-wl55jc`, and the devShell's nightly 1.99.0 (2026-08-13) through `cargo build --release`. Flash is `.vector_table + .text + .rodata + .data` and statics `.data + .bss`, from `readelf -SW`; per crate is `cargo bloat --release --crates`; per symbol `nm -S --size-sort -C`. Flash figures include the checkout's path in panic locations (wf-v848), so compare them only with a build from the same path.
+
+**The relay, today:**
+
+| | CI 1.96.1 | nightly | this bean (Sept) | design 28 §2 (#94) |
+|---|---|---|---|---|
+| flash, of 258,048 | **213,956** (44,092 spare) | 214,180 | 215,412 | 219,348 |
+| statics, of 65,536 | 30,024 | 29,452 | 34,744 | 28,008 |
+| stack region | 35,512 | 36,084 | 30,792 | |
+| deepest chain under a poll | 18,932 (53%, limit 60%) | 15,452 (43%) | | |
+
+No regression: the relay is about 5.4 KB smaller than when design 28 measured it, from #211 (rolled SHA-512), #203 (design 37 §5.1) and #354 (no soft-float). The 3,480 B gap between the two toolchains' deepest chains is wf-pbkg, not new code: the nightly chain is byte-identical to the firmware-engineer's 2026-12-08 reading on wf-74.
+
+**The port gap, re-estimated, not re-measured.** Design 28 measured the management port at +81,792 B of flash over the relay. That branch (`measure-wl55-mgmt`) is not on `origin`, so I could not rebuild it. If the port's delta is unchanged, the port image is about 213,956 + 81,792 = **295,748 B, ~37.7 KB over** (was 42.1 KB).
+
+**The lever that now closes it on its own is design 37 §6**, the static log ceiling, re-measured below on wf-72: `release_max_level_debug` takes 57,632 B off the relay and `release_max_level_info` 64,076 B. Even if the port's own `trace!` sites save nothing, a `debug` ceiling leaves ~20 KB of flash spare under the port (295,748 − 57,632 = 238,116). That is design 37 §8.2 option B, and it costs `SetLogLevel trace` on this board; it is Ben's decision (still unrecorded, wf-208). The §5.2 codec spike would then be a second ~20 KB rather than the only way in.
+
+What changed for the children: wf-73's SHA-512 lever is spent and its last open question is answered (no); wf-74's poll-frame prize was won by #174. wf-72 holds the one large lever left.
