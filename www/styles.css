@@ -613,6 +613,10 @@ code {
   margin-top: 3.25rem;
 }
 
+.cols--2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .cols--3 {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
@@ -871,6 +875,10 @@ code {
   font-size: 0.89rem;
   color: var(--muted);
   margin: 0;
+}
+
+.deploy__card .deploy__note {
+  margin-top: 0.6rem;
 }
 
 .deploy__meta {
@@ -1179,6 +1187,7 @@ code {
     display: none;
   }
 
+  .cols--2,
   .cols--3,
   .feat,
   .uses {

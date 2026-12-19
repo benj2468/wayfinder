@@ -249,11 +249,13 @@ link there. A few things should be changed deliberately, not left to rot:
   medium at all, so the page would not date every time a driver landed; that
   was reversed, because "any medium that can carry a frame" reads to a buyer as
   a tautology rather than a capability, and because nobody searches for "frame
-  carrier" — they search for the radio they own. So LoRa, Bluetooth LE, raw
-  Ethernet, raw IP and UDP are named, as an illustration of the seam.
+  carrier" — they search for the radio they own. So LoRa, IEEE 802.15.4, Bluetooth LE,
+  raw Ethernet, raw IP and UDP are named, as an illustration of the seam.
 
-  Two things that follow. **Only name a leg that actually ships**: the
-  `ieee802154` / `at86rf233` / `nrf-ieee802154` crates exist and are tested, but
-  no board or config instantiates them, so 802.15.4 stays off the page until one
-  does. And **keep the naming in one place** — the proof strip — so a new driver
-  is a one-line edit rather than a hunt.
+  Two things that follow. **Only name a leg that actually ships**, meaning a
+  board or a config in `main` uses it, not merely that a driver crate exists
+  and is tested. 802.15.4 stayed off the page on that rule until the nRF52840
+  boards started meshing over it (`libs/wayfinder-nrf/src/node.rs`). The same
+  rule keeps the ESP32 boards off the relay list until they have a medium. And
+  **keep the naming in one place**, the "Any link, all at once" diagram in How
+  it works, so a new driver is a one-line edit rather than a hunt.
