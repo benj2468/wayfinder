@@ -1,8 +1,8 @@
 # Design: a simulation sandbox in the browser
 
 **Status:** Accepted (approved on #238). §9 records the decisions. Phase 1
-(the engine, `libs/wayfinder-sandbox`) is implemented by #254; phases 2–5
-(#249–#252) are next.
+(the engine, `libs/wayfinder-sandbox`) is implemented by #254, and phases 2–5
+by wf-249–wf-252.
 
 **Scope:** a new `libs/wayfinder-sandbox` crate (a simulation engine around
 `wayfinder-tick-driver`), its wasm build, a page at `/sim/sandbox/`, a scenario
@@ -206,9 +206,9 @@ gives the two-way bridge:
   page hands the viewer a blob — no network). A design the visitor cares about
   can be re-run in the full simulator, with every model it has.
 - **Lab → sandbox:** a lab scenario whose topology fits the format (failover
-  does today) also exports `<slug>.scenario.json`, and its section gets an
-  "Open in sandbox" link. The lab's setup diagrams (`showcase.Setup`, #224) are
-  already most of this: they hold the real node positions.
+  does today) also publishes the scenario, in its result's `sandbox` field
+  (§9 item 22), and its section gets an "Open in sandbox" link to
+  `/sim/sandbox/?lab=<slug>` (item 23).
 
 **Sharing** is the scenario, compressed (`CompressionStream('deflate-raw')`)
 and base64url-encoded into the URL **fragment** (`#s=…`), which never reaches
@@ -521,6 +521,68 @@ Decided in phase 4's third PR (wf-251: streams, events and jammer times):
     saying so.
 21. **The landing page's nav links the sandbox** now that the editor has
     shipped (decision 3).
+
+Decided in phase 5 (wf-252: lab scenarios in the sandbox):
+
+22. **The lab's scenario rides in its result, not in a `<slug>.scenario.json`
+    beside it.** §3.3 said a second file. But `scripts/build-site.sh` bundles
+    every `www/sim/data/*.json` into the lab's `data.js` and checks only that
+    each has `schema: 1`, which a scenario file also has, so a second file
+    would be drawn as a broken result. `Showcase.sandbox` holds the scenario
+    instead, and `Showcase` refuses one `wayfinder_sim.sandbox.parse` refuses,
+    so a published link never opens a refusal. The result's raw JSON is
+    already published, so the scenario is downloadable as it is.
+23. **The link is `/sim/sandbox/?lab=<slug>`, and the page fetches
+    `/sim/data/<slug>.json`.** A share fragment (`#s=…`) would have needed no
+    page change, but it would open as "a shared link" with no title and
+    export as `shared-…`. The query is anyone's to write, so the page reads
+    only a slug in the lab's own form (≤ 64 characters, no path, nothing
+    percent-decoded into one) and fetches only from `/sim/data/`
+    (`labSource` in `share.js`). The result is then checked as far as a share
+    link is, and `Scenario::validate` does the rest. A share link in the same
+    address wins, being the newer of the two.
+24. **Only failover publishes one.** It is the one lab scenario on a flat,
+    static field with one radio and no authentication. The others need
+    terrain, mobility, LoRa airtime or a trust anchor, and a lookalike without
+    them would show a different experiment under the lab's name. The
+    scenario is the lab's grid, radio, schedule and stream, with the relay
+    the lab killed. Two fields differ, because the engines differ. The lab's
+    link has no airtime, so the sandbox gets the 10 Mb/s medium. And the
+    sandbox draws its own random numbers, so the lab's seed would name a
+    different run: on seed 0 the sandbox's stream goes team–n22–n11–n10–hq,
+    and the kill of n12 has no visible effect. The scenario therefore runs on
+    `failover.SANDBOX_SEED` (1). That is the seed
+    `libs/wayfinder-sandbox/tests/presets.rs` pins the story to. The page
+    says the run differs in detail from the lab's.
+25. **The published scenario is the "Kill a relay" preset, so one is pinned
+    to the other.** With the seed settled as in item 24, `failover.json`'s
+    `sandbox` and `presets/kill-a-relay.json` are the same document.
+    `test_sandbox_presets.py` asserts the preset equals the published
+    scenario, and the published scenario equals `sandbox_scenario`. Neither
+    copy can drift without a red test.
+
+    That also means the export mechanism (items 22–23) carries nothing the
+    page's default preset does not already show. **This one is Ben's
+    decision** (wf-252 asks for the export), so here are both options:
+
+    - **A. Link the preset.** The failover section's button opens
+      `/sim/sandbox/`, whose default is "Kill a relay". `Showcase.sandbox`,
+      `sandbox_scenario`, `labSource`/`labScenario` and the `?lab=` fetch
+      all go: about 280 lines, and the one path where a URL parameter
+      drives a fetch. What is lost is the "From the lab" title and a
+      scenario that would follow the lab's victim if a router change moved
+      it. Item 24 shows that second property buys nothing, because the
+      lab's victim says nothing about the sandbox's path.
+    - **B. Keep the export (this PR).** It is the general mechanism, ready
+      for a second lab scenario that fits the format. By item 24 there is
+      no second one in sight: each of the others needs terrain, mobility,
+      LoRa airtime or a trust anchor first.
+
+    **Recommendation: A.** The mechanism has one user, and that user's
+    scenario is already shipped as the preset. If a second scenario ever
+    fits, B is a small rebuild from this PR's history. This PR builds B
+    because the bean asks for it. If Ben picks A, the follow-up removes the
+    mechanism and keeps the button.
 
 For the implementing session:
 

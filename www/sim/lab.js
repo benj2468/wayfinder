@@ -1022,6 +1022,20 @@
         el("p", { class: "lab-scn__q", text: s.question }),
         stats,
         el("p", { class: "lab-scn__summary", text: s.summary }),
+        // A scenario that fits the sandbox's format publishes it with its
+        // results (design 42 §3.3); the sandbox opens it from `?lab=`.
+        s.sandbox
+          ? el("p", { class: "lab-scn__try" }, [
+              el("a", {
+                class: "btn btn--ghost",
+                href: `/sim/sandbox/?lab=${encodeURIComponent(s.slug)}`,
+                text: "Open in sandbox",
+              }),
+              el("span", {
+                text: "Run this experiment in your browser, and change it.",
+              }),
+            ])
+          : null,
         el("div", { class: "lab-charts" }, lead),
         more,
       ]),

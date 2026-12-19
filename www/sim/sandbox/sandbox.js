@@ -29,6 +29,8 @@ import {
   decodeShare,
   encodeShare,
   exportFile,
+  labScenario,
+  labSource,
   opensOnHashChange,
 } from "./share.js";
 import {
@@ -90,7 +92,8 @@ const worker = new Worker(new URL("./worker.js", import.meta.url), {
 const state = {
   scenario: null, // the parsed preset or shared scenario
   json: null, // its text, as sent to the worker
-  slug: null, // the preset's id, "shared" for a scenario from a link, "custom" once edited
+  slug: null, // the preset's id, "shared" for a scenario from a link, the lab's slug for a lab result, "custom" once edited
+  link: null, // "The shared link" or "The lab link" while the scenario on screen came from one
   inflight: null, // the type of the message with the worker
   note: null, // { text, error } to show once the next load answers
   tool: "select", // the editor's tool: select (drag), node, jammer, stream, delete
@@ -158,23 +161,34 @@ function chosenSeed() {
   return seed === null ? state.scenario.seed : seed;
 }
 
-/** Drop a share link from the address bar once the page shows something
- * else, so the URL never names a scenario that is not on screen. */
+/** Drop a share link or a lab link from the address bar once the page
+ * shows something else, so the URL never names a scenario that is not on
+ * screen. */
 function clearShareHash() {
-  if (location.hash)
-    history.replaceState(null, "", location.pathname + location.search);
+  const params = new URLSearchParams(location.search);
+  if (!location.hash && !params.has("lab")) return;
+  params.delete("lab");
+  const search = params.toString();
+  history.replaceState(
+    null,
+    "",
+    location.pathname + (search ? `?${search}` : ""),
+  );
 }
 
 const SHARED_OPTION = new Option("Shared link", "shared");
+const LAB_OPTION = new Option("From the lab", "lab");
 const EDITED_OPTION = new Option("Your design", "custom");
 
 async function choosePreset(id) {
   const preset =
     id === BLANK.id ? BLANK : (PRESETS.find((p) => p.id === id) ?? PRESETS[0]);
   SHARED_OPTION.remove();
+  LAB_OPTION.remove();
   EDITED_OPTION.remove();
   ui.preset.value = preset.id;
   state.slug = preset.id;
+  state.link = null;
   ui.blurb.textContent = preset.blurb;
   state.keepFrame = false; // a preset gets its own frame, not an edit's
   state.inspect = null;
@@ -205,7 +219,9 @@ function commit(scenario, message) {
   state.json = JSON.stringify(scenario);
   if (state.slug !== "custom") {
     state.slug = "custom";
+    state.link = null;
     SHARED_OPTION.remove();
+    LAB_OPTION.remove();
     ui.preset.append(EDITED_OPTION);
     ui.preset.value = "custom";
     ui.blurb.textContent =
@@ -217,22 +233,63 @@ function commit(scenario, message) {
   load();
 }
 
-/** Open the scenario a share link carries, or the default preset (with a
- * note saying why) when it carries one this page cannot open. */
+/** Open the scenario a share link carries, else the lab result a `?lab=`
+ * link names, else the default preset; with a note saying why when the
+ * link names one this page cannot open. A share link wins over a lab link:
+ * it is the newer of the two in the address bar. */
 async function openFromHash() {
   const shared = await decodeShare(location.hash);
-  if (shared === null) return choosePreset(PRESETS[0].id);
+  if (shared === null) return openFromLab();
   if (!shared.ok) return fallBack(shared.reason);
+  // The shared names and numbers are drawn with textContent only (§6).
+  openLinked({
+    option: SHARED_OPTION,
+    slug: "shared",
+    link: "The shared link",
+    blurb:
+      "A scenario from a shared link. Press Run to play it, or pick a preset to leave it.",
+    ...shared,
+  });
+}
+
+/** Open the scenario a lab result published (design 42 §3.3, lab →
+ * sandbox), fetched from this origin's `/sim/data/` only (`labSource`). */
+async function openFromLab() {
+  const source = labSource(location.search);
+  if (source === null) return choosePreset(PRESETS[0].id);
+  if (!source.ok) return fallBack(source.reason);
+  setStatus("Loading…");
+  let lab;
+  try {
+    const res = await fetch(source.url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    lab = labScenario(await res.json());
+  } catch (e) {
+    return fallBack(`The lab link could not be opened (${e.message}).`);
+  }
+  if (!lab.ok) return fallBack(lab.reason);
+  openLinked({
+    option: LAB_OPTION,
+    slug: source.slug,
+    link: "The lab link",
+    blurb: `From the lab: ${lab.title}. The real router over the sandbox's simpler radio, so the run differs in detail from the lab's. Press Run to play it, or pick a preset to leave it.`,
+    ...lab,
+  });
+}
+
+/** Put a scenario from a link on screen, under its own menu entry. */
+function openLinked({ option, slug, link, blurb, json, scenario }) {
   setPlaying(false);
   EDITED_OPTION.remove();
-  ui.preset.append(SHARED_OPTION);
-  ui.preset.value = "shared";
-  state.slug = "shared";
-  // The shared names and numbers are drawn with textContent only (§6).
-  ui.blurb.textContent =
-    "A scenario from a shared link. Press Run to play it, or pick a preset to leave it.";
-  state.json = shared.json;
-  state.scenario = shared.scenario;
+  SHARED_OPTION.remove();
+  LAB_OPTION.remove();
+  ui.preset.append(option);
+  ui.preset.value = option.value;
+  state.slug = slug;
+  state.link = link;
+  ui.blurb.textContent = blurb;
+  state.json = json;
+  state.scenario = scenario;
   state.keepFrame = false;
   ui.seed.value = "";
   ui.seed.placeholder = String(state.scenario.seed);
@@ -295,10 +352,10 @@ worker.onmessage = ({ data }) => {
     return;
   }
   if (data.type === "error") {
-    if (answered === "load" && state.slug === "shared") {
-      // The engine refused the shared scenario (a §3.4 limit, an unknown
+    if (answered === "load" && state.link) {
+      // The engine refused the linked scenario (a §3.4 limit, an unknown
       // field): say why, and show the default rather than an empty page.
-      fallBack(`The shared link could not be opened: ${data.reason}.`);
+      fallBack(`${state.link} could not be opened: ${data.reason}.`);
       return;
     }
     state.playAfterLoad = false;
