@@ -1013,7 +1013,7 @@ pub fn poll_due_ogms<R: RouterOps>(
         // still advances the timer unconditionally, so the due-set shrinks and
         // the loop terminates.
         if router.link_features(idx).tx_ogm
-            && let Some(f) = router.poll(now, tx_buffer)
+            && let Some(f) = router.poll(now, idx, tx_buffer)
         {
             // Fire-and-forget: a refusal here is the shell's own staging
             // limit, which the shell logs. Only multicast has a fallback to
@@ -1594,7 +1594,9 @@ mod tests {
         let mut buf = bare_ogm_bytes(orig, seqno, 50);
         let hdr = buf.len();
         buf.resize(512, 0);
-        let len = orig_auth.augment_ogm(&mut buf, hdr).expect("augment OGM");
+        let len = orig_auth
+            .augment_ogm(0, &mut buf, hdr)
+            .expect("augment OGM");
         buf.truncate(len);
         buf
     }

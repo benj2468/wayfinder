@@ -162,11 +162,11 @@ pub(in crate::auth) fn member_issued_at(
 /// precondition for any pairwise operation between them.
 pub(in crate::auth) fn admit_each_other(x: &mut OgmAuth, x_mac: Mac, y: &mut OgmAuth, y_mac: Mac) {
     let (mut buf, len) = bare_ogm(x_mac, 7);
-    let len = x.augment_ogm(&mut buf, len).expect("augment");
+    let len = x.augment_ogm(0, &mut buf, len).expect("augment");
     assert_eq!(y.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
     let (mut buf, len) = bare_ogm(y_mac, 7);
-    let len = y.augment_ogm(&mut buf, len).expect("augment");
+    let len = y.augment_ogm(0, &mut buf, len).expect("augment");
     assert_eq!(x.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 }
 
@@ -178,9 +178,9 @@ pub(in crate::auth) type DefaultAuth =
 /// pairwise key (a precondition for tagging/verifying directed frames).
 pub(in crate::auth) fn mutual_verify(a: &mut OgmAuth, a_mac: Mac, b: &mut OgmAuth, b_mac: Mac) {
     let (mut buf, len) = bare_ogm(a_mac, 1);
-    let len = a.augment_ogm(&mut buf, len).unwrap();
+    let len = a.augment_ogm(0, &mut buf, len).unwrap();
     assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
     let (mut buf, len) = bare_ogm(b_mac, 1);
-    let len = b.augment_ogm(&mut buf, len).unwrap();
+    let len = b.augment_ogm(0, &mut buf, len).unwrap();
     assert_eq!(a.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 }

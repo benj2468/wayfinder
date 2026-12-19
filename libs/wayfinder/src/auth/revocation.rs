@@ -433,7 +433,7 @@ mod tests {
         );
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(
             b.verify_ogm(&buf[..len]),
             OgmVerdict::Verified,
@@ -444,7 +444,7 @@ mod tests {
         // The fast path: a fresh seqno from a neighbour whose certificate is
         // already cached, so the window is re-checked without re-verifying.
         let (mut buf, len) = bare_ogm(mac(2), 8);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(
             b.verify_ogm(&buf[..len]),
             OgmVerdict::Verified,
@@ -496,7 +496,7 @@ mod tests {
         // record evicts the neighbour once, which looks like it worked. The
         // next OGM is where a broken gate re-admits them.
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(
             b.verify_ogm(&buf[..len]),
             OgmVerdict::Rejected,
@@ -544,7 +544,7 @@ mod tests {
             Clocked::At(ISSUED_AT + 20),
         );
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(
             b.verify_ogm(&buf[..len]),
             OgmVerdict::Verified,
@@ -561,7 +561,7 @@ mod tests {
         let record = authority.revoke(mac(2), 50, 1000);
         assert!(b.ingest_revocation(&record));
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).unwrap();
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Rejected);
     }
 
@@ -580,7 +580,7 @@ mod tests {
         let record = authority.revoke(mac(2), 500, 1000); // instant 500 > 100
         assert!(b.ingest_revocation(&record));
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).unwrap();
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Rejected);
     }
 
@@ -601,7 +601,7 @@ mod tests {
         assert!(b.ingest_revocation(&record));
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).unwrap();
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(
             b.verify_ogm(&buf[..len]),
             OgmVerdict::Verified,
@@ -623,7 +623,7 @@ mod tests {
         assert!(b.ingest_revocation(&record));
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).unwrap();
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(
             b.verify_ogm(&buf[..len]),
             OgmVerdict::Rejected,
@@ -649,14 +649,14 @@ mod tests {
 
         // Trusted to begin with, which also caches its certificate on `b`.
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = old.augment_ogm(&mut buf, len).unwrap();
+        let len = old.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         // Revoked at 500, which cancels the certificate issued at 0.
         let record = authority.revoke(mac(2), 500, 100_000);
         assert!(b.ingest_revocation(&record));
         let (mut buf, len) = bare_ogm(mac(2), 8);
-        let len = old.augment_ogm(&mut buf, len).unwrap();
+        let len = old.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Rejected);
 
         // Re-approved: the same key and the same MAC, a certificate issued
@@ -664,7 +664,7 @@ mod tests {
         let mut readmitted =
             member_issued_at(&authority, 2, mac(2), 600, 100_000, Clocked::At(700));
         let (mut buf, len) = bare_ogm(mac(2), 9);
-        let len = readmitted.augment_ogm(&mut buf, len).unwrap();
+        let len = readmitted.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(
             b.verify_ogm(&buf[..len]),
             OgmVerdict::Verified,
@@ -696,7 +696,7 @@ mod tests {
         let mut readmitted =
             member_issued_at(&authority, 2, mac(2), 600, 100_000, Clocked::At(700));
         let (mut buf, len) = bare_ogm(mac(2), 9);
-        let len = readmitted.augment_ogm(&mut buf, len).unwrap();
+        let len = readmitted.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         // Revoked again at 650, which does cancel the certificate issued at 600.
@@ -707,7 +707,7 @@ mod tests {
         );
 
         let (mut buf, len) = bare_ogm(mac(2), 10);
-        let len = readmitted.augment_ogm(&mut buf, len).unwrap();
+        let len = readmitted.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(
             b.verify_ogm(&buf[..len]),
             OgmVerdict::Rejected,
@@ -733,7 +733,7 @@ mod tests {
         let mut readmitted =
             member_issued_at(&authority, 2, mac(2), 600, 100_000, Clocked::At(700));
         let (mut buf, len) = bare_ogm(mac(2), 9);
-        let len = readmitted.augment_ogm(&mut buf, len).unwrap();
+        let len = readmitted.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         assert!(
@@ -762,7 +762,7 @@ mod tests {
         assert!(b.ingest_revocation(&record));
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).unwrap();
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Rejected);
     }
 
@@ -777,7 +777,7 @@ mod tests {
         let forged = attacker.revoke(mac(2), 50, 1000);
         assert!(!b.ingest_revocation(&forged));
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).unwrap();
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
     }
 
@@ -806,7 +806,7 @@ mod tests {
         assert!(a.ingest_revocation(&record));
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).unwrap();
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
         // The OGM now carries the revocation TVLV; verifying it on `b` ingests it.
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         assert!(b.revoked_macs().any(|m| m == mac(9)));
@@ -824,7 +824,7 @@ mod tests {
         // Drain the budget; each emission should carry the revoke TVLV.
         for seqno in 0..REVOKE_FLOOD_BUDGET as u32 {
             let (mut buf, len) = bare_ogm(mac(2), seqno);
-            let len = a.augment_ogm(&mut buf, len).unwrap();
+            let len = a.augment_ogm(0, &mut buf, len).unwrap();
             assert!(
                 find_tvlv(&buf[OGM_HDR..len], TvlvType::Revoke).is_some(),
                 "emission {seqno} should still carry the revocation"
@@ -832,7 +832,7 @@ mod tests {
         }
         // Budget spent: the next OGM no longer carries it.
         let (mut buf, len) = bare_ogm(mac(2), 99);
-        let len = a.augment_ogm(&mut buf, len).unwrap();
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
         assert!(find_tvlv(&buf[OGM_HDR..len], TvlvType::Revoke).is_none());
         // But the node is still locally revoked.
         assert!(a.revoked_macs().any(|m| m == mac(9)));
@@ -1176,7 +1176,7 @@ mod carried_across_set_auth {
         let own = mac(2);
         let (mut buf, len) = bare_ogm(own, seqno);
         let auth = router.auth_mut().expect("auth is installed");
-        let len = auth.augment_ogm(&mut buf, len).expect("augment");
+        let len = auth.augment_ogm(0, &mut buf, len).expect("augment");
         find_tvlv(&buf[OGM_HDR..len], TvlvType::Revoke).is_some()
     }
 
@@ -1202,7 +1202,7 @@ mod carried_across_set_auth {
         assert_eq!(auth.revocations().count(), 1);
         let mut peer = member(&authority, 3, mac(3), 1000);
         let (mut buf, len) = bare_ogm(mac(3), 7);
-        let len = peer.augment_ogm(&mut buf, len).expect("augment");
+        let len = peer.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(auth.verify_ogm(&buf[..len]), OgmVerdict::Rejected);
     }
 
@@ -1261,7 +1261,7 @@ mod carried_across_set_auth {
 
         router.set_auth_time(Duration::from_secs(500), Clocked::At(500));
         let mut tx = [0u8; 1500];
-        router.poll(Duration::from_secs(500), &mut tx);
+        router.poll(Duration::from_secs(500), 0, &mut tx);
         assert!(router.take_self_revocation().is_some());
     }
 
@@ -1324,7 +1324,7 @@ mod carried_across_set_auth {
 
         router.set_auth_time(Duration::from_secs(700), Clocked::At(700));
         let mut tx = [0u8; 1500];
-        router.poll(Duration::from_secs(700), &mut tx);
+        router.poll(Duration::from_secs(700), 0, &mut tx);
         assert!(router.take_self_revocation().is_none());
         assert!(router.auth().is_some());
     }
@@ -1367,7 +1367,7 @@ mod durability {
     fn signed_ogm(authority: &Authority, n: u8) -> ([u8; 512], usize) {
         let mut peer = member(authority, n, mac(n), 100_000);
         let (mut buf, len) = bare_ogm(mac(n), 7);
-        let len = peer.augment_ogm(&mut buf, len).expect("augment");
+        let len = peer.augment_ogm(0, &mut buf, len).expect("augment");
         (buf, len)
     }
 
@@ -1383,7 +1383,7 @@ mod durability {
         let mut count = 0;
         for seqno in 0..u32::from(REVOKE_FLOOD_BUDGET) * 2 {
             let (mut buf, len) = bare_ogm(mac(2), seqno);
-            let len = auth.augment_ogm(&mut buf, len).expect("augment");
+            let len = auth.augment_ogm(0, &mut buf, len).expect("augment");
             if find_tvlv(&buf[OGM_HDR..len], TvlvType::Revoke).is_some() {
                 count += 1;
             }
