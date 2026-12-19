@@ -710,6 +710,32 @@ clippy-esp32c6:
 [doc("Check the ESP32-C6 image's stack budget.")]
 stack-budget-esp32c6: (_ci-rust "bins/wayfinder-esp32c6" "cargo build --release --locked && python3 ../../scripts/stack-budget.py target/riscv32imac-unknown-none-elf/release/wayfinder-esp32c6 --chip esp32c6")
 
+# Every board CI builds, measured from the images `stack-budget` just linked
+# and held to `scripts/footprint-budget.toml`, as CI's `build-stack-budget`
+# does. The report lands in `target/footprint.json`.
+#
+# Local numbers are for finding out where bytes went, by comparing two local
+# builds (`just footprint-diff`). They are not comparable with CI's: panic
+# locations embed the checkout path, which is worth kilobytes of flash. For
+# CI's numbers at a commit, download that run's `footprint` artifact
+# (`gh run download <run-id> -n footprint`).
+[doc("Measure every board image's footprint and check it against its budget.")]
+footprint: stack-budget
+    #!/usr/bin/env bash
+    set -euo pipefail
+    rm -rf target/footprint
+    for spec in nrf52840:thumbv7em-none-eabihf nrf52840-dongle:thumbv7em-none-eabihf stm32f411:thumbv7em-none-eabihf wl55jc:thumbv7em-none-eabi esp32c6:riscv32imac-unknown-none-elf; do
+      board="${spec%%:*}"
+      triple="${spec#*:}"
+      python3 scripts/footprint.py measure "bins/wayfinder-$board/target/$triple/release/wayfinder-$board" --board "$board" --out "target/footprint/$board.json"
+    done
+    python3 scripts/footprint.py report target/footprint --out target/footprint.json --commit "$(git rev-parse HEAD)"
+    python3 scripts/footprint.py check target/footprint.json
+
+[doc("Compare two footprint reports (from `just footprint` or CI's artifact).")]
+footprint-diff base head:
+    python3 scripts/footprint.py diff {{ base }} {{ head }}
+
 # Over the on-die USB-Serial-JTAG, as on the S3: one cable for flashing and,
 # afterwards, the management API. `--monitor` shows that API's binary framing,
 # not logs; read those with `wayfinderctl --serial <port> logs`.
