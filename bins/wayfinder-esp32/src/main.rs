@@ -68,6 +68,7 @@ use wayfinder_esp::identity::Identity;
 use wayfinder_esp::link::MeshLink;
 use wayfinder_esp::mgmt;
 use wayfinder_fwupdate::BoardId;
+use wayfinder_fwupdate::FatalAction;
 use wayfinder_fwupdate::RunningImage;
 use wayfinder_server::EmbeddedQueryChannel;
 
@@ -82,7 +83,8 @@ esp_bootloader_esp_idf::esp_app_desc!();
 /// can pin 8 KiB in framing buffers alone (`serve` holds one in-flight buffer
 /// per direction), on top of a response's own `Vec`s and `tracing-core`'s
 /// dispatcher bookkeeping. Exceeding it is a `handle_alloc_error` panic, which
-/// on a board is a reset.
+/// resets an image still on probation (so the bootloader reverts it) and halts
+/// a confirmed one; see [`fatal`].
 ///
 /// This was 1 KiB — the STM32's figure — while the dispatcher was the only
 /// user. Serving the management API is what made it the nRF's.
@@ -166,6 +168,66 @@ const TRICKLE: [TrickleParams; 1] = [TrickleParams {
 /// the suffix in the same change that gives the slot a radio.
 const NAMES: [&str; 1] = ["espnow(absent)"];
 
+/// Stop the node after a fatal error: reset if this image is on probation,
+/// so the bootloader reverts it, and halt otherwise, so a confirmed image's
+/// deterministic fault does not reboot-loop (design 31 §3.7 step 5).
+///
+/// Both of this board's last-resort paths end here: the panic handler, through
+/// [`custom_halt`], and the bring-up failures that would otherwise call
+/// `halt()` directly.
+fn fatal() -> ! {
+    match fwslot::PROBATION_LATCH.on_fatal() {
+        FatalAction::Reset => {
+            drain_uart0_tx();
+            esp_hal::system::software_reset()
+        }
+        FatalAction::Halt => halt(),
+    }
+}
+
+/// The longest [`drain_uart0_tx`] waits, in microseconds.
+///
+/// UART0's TX FIFO holds 128 bytes; at the 115,200 baud the ROM leaves it at,
+/// that is about 11.1 ms of line time. 20 ms covers it with margin, and the
+/// bound exists so that a UART that never reports idle (a misconfigured port,
+/// the very failure `fatal` is reached from at bring-up) cannot turn a reset
+/// into the hang this path exists to prevent.
+const UART0_DRAIN_MAX_US: u32 = 20_000;
+
+/// The poll step of [`drain_uart0_tx`], in microseconds.
+const UART0_DRAIN_STEP_US: u32 = 10;
+
+/// Wait, bounded, for UART0 to finish sending what is already queued.
+///
+/// `esp-println` writes a panic's backtrace (and the bring-up `FATAL` line)
+/// through the ROM's `uart_tx_one_char`, which only queues into the TX FIFO,
+/// and its `flush` on this chip is a no-op. A `software_reset` straight after
+/// the last byte would cut off up to a FIFO's worth of the report, which is the
+/// only record of why a trial image failed. ESP-IDF's restart path waits for TX
+/// idle for the same reason. Idle is ESP-IDF's `uart_ll_is_tx_idle` for this
+/// chip: the FIFO is empty and the transmitter's state machine is back at 0.
+fn drain_uart0_tx() {
+    let delay = esp_hal::delay::Delay::new();
+    let uart0 = esp_hal::peripherals::UART0::regs();
+    let mut waited_us = 0;
+    while waited_us < UART0_DRAIN_MAX_US {
+        let status = uart0.status().read();
+        if status.txfifo_cnt().bits() == 0 && status.st_utx_out().bits() == 0 {
+            return;
+        }
+        delay.delay_micros(UART0_DRAIN_STEP_US);
+        waited_us += UART0_DRAIN_STEP_US;
+    }
+}
+
+/// The end of a panic, after `esp-backtrace` has printed the backtrace. Linked
+/// by name: its `custom-halt` feature calls this instead of its own `loop {}`,
+/// which would hang an image on probation forever.
+#[unsafe(no_mangle)]
+fn custom_halt() -> ! {
+    fatal()
+}
+
 #[esp_rtos::main]
 async fn main(spawner: Spawner) {
     let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
@@ -207,6 +269,40 @@ async fn main(spawner: Spawner) {
         "build",
     );
 
+    let flash = flash::share(peripherals.FLASH);
+
+    // The update path: the OTA slot not running, staged into over the same
+    // flash the identity store writes through.
+    //
+    // **First after the log**, ahead of the identity and the UART: it is what
+    // reads whether this image is on probation and sets `PROBATION_LATCH`, and
+    // until it has, a fatal error halts where it should reset (`fatal`). Every
+    // step moved below it is one a bad image could fail in.
+    let firmware = match FIRMWARE_KEY.map(wayfinder_fwupdate::signing_key_from_hex) {
+        Some(Some(signing_key)) => fwslot::install(
+            flash,
+            signing_key,
+            RunningImage {
+                board: BOARD,
+                security_version: SECURITY_VERSION,
+            },
+            spawner,
+        ),
+        Some(None) => {
+            error!("WAYFINDER_FIRMWARE_KEY is not 64 hex digits; firmware updates are off");
+            None
+        }
+        None => {
+            info!("built without WAYFINDER_FIRMWARE_KEY; firmware updates are off");
+            None
+        }
+    };
+
+    // The seed this node routes under, loaded from flash or minted on a part
+    // that has never held one. Before the driver, because the mesh address is
+    // derived from it.
+    let mut identity: Identity = identity::resolve(flash, peripherals.RNG, peripherals.ADC1);
+
     // UART0 on GPIO1/GPIO3: the ESP32's U0TXD/U0RXD, which is what a dev board's
     // CP2102/CH340 bridge is wired to, so this is the port that appears on the
     // host when the USB cable goes in. `into_async` is what gives it the
@@ -240,39 +336,12 @@ async fn main(spawner: Spawner) {
             // nothing else would make this indistinguishable, from the host,
             // from a bad flash or a wrong `--baud`. `esp-println` is already
             // linked for `esp-backtrace`.
-            esp_println::println!("wayfinder-esp32: FATAL: UART0 config failed: {e:?}; halting");
-            error!(?e, "UART0 configuration failed; halting");
-            halt();
+            esp_println::println!("wayfinder-esp32: FATAL: UART0 config failed: {e:?}");
+            error!(?e, "UART0 configuration failed");
+            fatal();
         }
     };
 
-    // The seed this node routes under, loaded from flash or minted on a part
-    // that has never held one. Before the driver, because the mesh address is
-    // derived from it.
-    let flash = flash::share(peripherals.FLASH);
-    let mut identity: Identity = identity::resolve(flash, peripherals.RNG, peripherals.ADC1);
-
-    // The update path: the OTA slot not running, staged into over the same
-    // flash the identity store writes through.
-    let firmware = match FIRMWARE_KEY.map(wayfinder_fwupdate::signing_key_from_hex) {
-        Some(Some(signing_key)) => fwslot::install(
-            flash,
-            signing_key,
-            RunningImage {
-                board: BOARD,
-                security_version: SECURITY_VERSION,
-            },
-            spawner,
-        ),
-        Some(None) => {
-            error!("WAYFINDER_FIRMWARE_KEY is not 64 hex digits; firmware updates are off");
-            None
-        }
-        None => {
-            info!("built without WAYFINDER_FIRMWARE_KEY; firmware updates are off");
-            None
-        }
-    };
     let node_mac = identity.mac();
     // Built into `slot`, which this task's coroutine owns, rather than
     // returned by value: see `Driver::init_with_capacities`.
