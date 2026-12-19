@@ -3,11 +3,11 @@
 title: 'fix(esp32): an image built with a firmware key fails the stack gate on main (64% of 60%)'
 status: todo
 type: bug
-priority: normal
+priority: critical
 tags:
     - area::embedded
 created_at: 2026-12-17T05:56:10Z
-updated_at: 2026-12-17T05:56:10Z
+updated_at: 2026-12-19T17:25:25Z
 ---
 
 🤖 **firmware-engineer**: found while measuring the probation fatal-reset change.
