@@ -1850,7 +1850,7 @@
      "y": [
       0.7846,
       0.672,
-      0.7714,
+      0.762,
       0.5036
      ],
      "kind": "bar"
@@ -5069,10 +5069,10 @@
   ],
   [
    "mixed",
-   0.771,
-   6,
+   0.762,
+   7,
    67.2,
-   82.8
+   86.2
   ],
   [
    "single summit",
@@ -5084,5 +5084,6 @@
  ],
  "category": "range",
  "scenario": "sim/scenarios/mountain_relay.py",
- "setup": null
+ "setup": null,
+ "sandbox": null
 }
