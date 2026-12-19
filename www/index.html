@@ -323,28 +323,32 @@
               <h3 class="feat__title">Any link, all at once</h3>
               <svg
                 class="dia"
-                viewBox="0 0 400 148"
+                viewBox="0 0 400 172"
                 role="img"
-                aria-label="One node carrying LoRa, Bluetooth LE, Ethernet and a UDP tunnel at the same time."
+                aria-label="One node carrying LoRa, IEEE 802.15.4, Bluetooth LE, Ethernet, raw IP and a UDP tunnel at the same time."
               >
                 <g class="dia__box">
-                  <rect x="1" y="17" width="100" height="28" rx="14" />
-                  <rect x="299" y="17" width="100" height="28" rx="14" />
-                  <rect x="1" y="103" width="100" height="28" rx="14" />
-                  <rect x="299" y="103" width="100" height="28" rx="14" />
+                  <rect x="1" y="13" width="100" height="28" rx="14" />
+                  <rect x="1" y="72" width="100" height="28" rx="14" />
+                  <rect x="1" y="131" width="100" height="28" rx="14" />
+                  <rect x="299" y="13" width="100" height="28" rx="14" />
+                  <rect x="299" y="72" width="100" height="28" rx="14" />
+                  <rect x="299" y="131" width="100" height="28" rx="14" />
                 </g>
                 <path
                   class="dia__link"
-                  d="M101 31 170.6 61.2M299 31 229.4 61.2M101 117 170.6 86.8M299 117 229.4 86.8"
+                  d="M101 27 172.5 69.6M101 86h67M101 145 172.5 102.4M299 27 227.5 69.6M299 86h-67M299 145 227.5 102.4"
                 />
-                <circle class="dia__node" cx="200" cy="74" r="32" />
+                <circle class="dia__node" cx="200" cy="86" r="32" />
                 <g class="dia__t">
-                  <text x="51" y="35">LoRa</text>
-                  <text x="349" y="35">Ethernet</text>
-                  <text x="51" y="121">Bluetooth LE</text>
-                  <text x="349" y="121">UDP tunnel</text>
+                  <text x="51" y="31">LoRa</text>
+                  <text x="51" y="90">802.15.4</text>
+                  <text x="51" y="149">Bluetooth LE</text>
+                  <text x="349" y="31">Ethernet</text>
+                  <text x="349" y="90">Raw IP</text>
+                  <text x="349" y="149">UDP tunnel</text>
                 </g>
-                <text class="dia__node-t" x="200" y="78">ONE NODE</text>
+                <text class="dia__node-t" x="200" y="90">ONE NODE</text>
               </svg>
               <p>
                 The router does not care which link a frame came in on, so a new
@@ -422,8 +426,12 @@
                 &mdash; a board with a radio becomes a repeater. Range and
                 battery life are the radio&rsquo;s, not ours.
               </p>
+              <p class="deploy__note">
+                The ESP32, ESP32&#8209;S3 and ESP32&#8209;C6 run the same node,
+                with no radio driver yet.
+              </p>
               <p class="deploy__meta">
-                nRF52840 &middot; STM32F411 &middot; Cortex&#8209;M4F
+                nRF52840 &middot; STM32F411 &middot; STM32WL55
               </p>
             </article>
 
@@ -478,7 +486,7 @@
             board in a field.
           </p>
 
-          <div class="cols cols--3">
+          <div class="cols cols--2">
             <article class="col">
               <h3 class="col__title">It tells you what is wrong</h3>
               <p>
@@ -498,6 +506,15 @@
               <p>
                 A browser dashboard, a terminal one and a CLI &mdash; because
                 whoever depends on the mesh rarely built it.
+              </p>
+            </article>
+            <article class="col">
+              <h3 class="col__title">Updates without a probe</h3>
+              <p>
+                Push a signed image over the board's USB management port. It
+                checks the signature before it erases anything, and swaps back a
+                new image that resets in its first minute. Bench-stage, on the
+                nRF52840&nbsp;DK today.
               </p>
             </article>
           </div>
