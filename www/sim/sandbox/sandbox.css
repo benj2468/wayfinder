@@ -220,6 +220,84 @@
   touch-action: none;
 }
 
+.sb-view[data-tool="stream"] [data-node] {
+  cursor: pointer;
+}
+
+/* The Add stream tool's chosen source, until its destination is clicked. */
+.sb-node--picked .lab-node {
+  stroke: var(--s1);
+  stroke-width: 3;
+}
+
+.sb-inspect {
+  position: relative;
+  margin: 0.75rem 0 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--rule);
+  border-radius: var(--r);
+  font-size: 0.85rem;
+}
+
+.sb-inspect__title {
+  margin: 0 0 0.25rem;
+  font-size: 1rem;
+}
+
+.sb-inspect__head {
+  margin: 0.75rem 0 0.25rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.sb-inspect__close {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+}
+
+.sb-inspect__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sb-inspect__list li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.2rem 0;
+}
+
+.sb-inspect__none,
+.sb-inspect__note {
+  margin: 0;
+  color: var(--faint);
+}
+
+.sb-inspect__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem;
+  margin-top: 0.4rem;
+}
+
+.sb-inspect select,
+.sb-inspect input[type="number"] {
+  font: inherit;
+  font-size: 0.9rem;
+  color: var(--text);
+  background: var(--paper-2);
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  padding: 0.35rem 0.5rem;
+}
+
+.sb-inspect input[type="number"] {
+  width: 6rem;
+}
+
 .sb-view[data-tool="delete"] [data-node],
 .sb-view[data-tool="delete"] [data-jammer] {
   cursor: not-allowed;

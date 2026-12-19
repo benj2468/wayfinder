@@ -497,6 +497,31 @@ and jammers; streams and the kill/revive popover are the next one):
     the grids are wider than one range already. An empty field is 2.5 ranges
     across, so the first node's hover range ring fits in the view.
 
+Decided in phase 4's third PR (wf-251: streams, events and jammer times):
+
+18. **The popover is an inspector panel under the field, not a floating
+    box.** A click (a press without a move) on a node or a jammer with the
+    Move tool opens it; Close or Escape shuts it. A panel in the page flow
+    keeps its form controls reachable by keyboard and screen reader, and
+    below the field it neither covers the marks it describes nor, opening,
+    slides the field under the pointer. It stays open across the edits made
+    in it (each still restarts the run) and closes when its mark is deleted.
+19. **A stream is drawn by clicking its source, then its destination,** with
+    the Add stream tool, at the presets' 10 packets a second from 20 s (half
+    the run, on a field shorter than 40 s). A stream to itself, or a second
+    one with the same source and destination, is refused. Its rate and start
+    are not editable on the page; Export the JSON to change them. Streams are
+    removed from either end's inspector.
+20. **A node takes up to 4 events in the editor.** `MAX_EVENTS` is
+    `4 * MAX_NODES`; holding each node to its share keeps any field under the
+    engine's total and names the node that is full. Events are kept in time
+    order, a new one after any at the same instant, which is the engine's own
+    tie-break. An event or a jammer time must fall inside the run
+    (`[0, duration_s]`), since the engine ignores one after the end without
+    saying so.
+21. **The landing page's nav links the sandbox** now that the editor has
+    shipped (decision 3).
+
 For the implementing session:
 
 4. `wasm-bindgen` glue vs. a hand-written `extern "C"` ABI over linear
