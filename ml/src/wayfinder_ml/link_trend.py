@@ -276,6 +276,10 @@ def evaluate(
     """Fit each of `FORECASTERS` on `train`'s rows and score it on `test`'s,
     next to `"present truth"`: the link's own noiseless delivery at `t`.
 
+    `"present truth"` is unfitted persistence from a perfect reading of the
+    present, not a ceiling: a fitted forecaster regresses towards the mean
+    and can beat it where delivery moves over the horizon.
+
     Split by series, never by row: neighbouring seconds of one link are
     nearly the same row, so a row split would score memory, not forecasting.
     """

@@ -217,8 +217,10 @@ is the link's noiseless delivery probability 5, 15 or 30 s later
 some of those columns, fitted on the training seeds. They are
 nonparametric, so a missing gain means no signal in the columns rather
 than the wrong architecture. `quality` (present only) is the reactive
-baseline. `present truth` forecasts with the link's true delivery *now*:
-the best any estimate of the present could do. Fields are `MOBILE` (every
+baseline. `present truth` is persistence from a perfect reading of the
+present: it forecasts the link's true delivery *now*, unfitted. It is not
+a ceiling: on moving rows the fitted forecasters, which regress towards the
+mean, beat it at 15 and 30 s. Fields are `MOBILE` (every
 radio moving at 10 to 25 m/s, otherwise `FieldRanges`' defaults), 120 s
 each, read from 10 s. Training and held-out seeds never share an episode.
 
