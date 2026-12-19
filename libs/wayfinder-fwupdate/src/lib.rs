@@ -16,6 +16,8 @@
 //! - `esp_ota::EspOtaHandshake` (feature `esp-ota`), the ESP32's
 //!   [`Handshake`] over ESP-IDF's `otadata`, host-tested against
 //!   `esp-bootloader-esp-idf`'s own code;
+//! - [`ProbationLatch`], what a board's panic handler consults to reset
+//!   rather than halt an image that is still on probation;
 //! - [`Updater`], the state machine that owns every check: the signature, the
 //!   board, the anti-rollback floor, the slot's capacity, the strict in-order
 //!   offsets, the lazy erase and the digest at the end.
@@ -33,6 +35,7 @@
 pub mod esp_ota;
 pub mod flash;
 pub mod manifest;
+pub mod probation;
 #[cfg(feature = "proto")]
 pub mod proto;
 pub mod slot;
@@ -47,6 +50,8 @@ pub use manifest::BuildId;
 pub use manifest::FirmwareManifest;
 pub use manifest::MANIFEST_FORMAT;
 pub use manifest::signing_key_from_hex;
+pub use probation::FatalAction;
+pub use probation::ProbationLatch;
 pub use slot::FirmwareSlot;
 pub use slot::RunningState;
 pub use updater::Rejection;
@@ -60,6 +65,8 @@ mod esp32_table_tests;
 mod esp_ota_tests;
 #[cfg(test)]
 mod flash_tests;
+#[cfg(test)]
+mod probation_tests;
 #[cfg(all(test, feature = "proto"))]
 mod proto_tests;
 #[cfg(test)]
