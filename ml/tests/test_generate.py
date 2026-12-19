@@ -342,3 +342,34 @@ def test_labelling_graph_withholds_only_what_each_insider_drops() -> None:
     assert graph[("c", "a")] == pytest.approx(0.25)
     assert graph[("a", "c")] == pytest.approx(0.5)
     assert graph[("b", "d")] == 1.0
+
+
+def test_sample_attacked_pairs_each_row_with_its_honest_field_label() -> None:
+    """b drops everything: the label moves to c, and the honest label is
+    what a channel-only oracle names, b — the route the attack poisoned."""
+    rows = generate.sample_attacked(_DiamondSim({"b": _Captured(1.0)}))
+
+    assert rows.batch.rows == 1
+    assert rows.batch.label[0] == SLOT_C
+    assert rows.honest_label.tolist() == [SLOT_B]
+
+
+def test_sample_attacked_matches_sample_instant_on_an_honest_field() -> None:
+    sim = _DiamondSim({})
+    rows = generate.sample_attacked(sim)
+    plain = generate.sample_instant(sim)
+
+    assert rows.batch.label.tolist() == plain.label.tolist()
+    assert rows.honest_label.tolist() == plain.label.tolist()
+    assert rows.batch.cost.tolist() == plain.cost.tolist()
+
+
+def test_attacked_episode_rows_samples_the_same_instants_as_episode_rows() -> None:
+    paired = generate.attacked_episode_rows(
+        FakeSim(), duration_s=4, interval_s=1, warmup_s=1
+    )
+    plain = generate.episode_rows(FakeSim(), duration_s=4, interval_s=1, warmup_s=1)
+
+    assert paired.batch.rows == plain.rows == 4 * ROWS_PER_INSTANT
+    assert paired.honest_label.shape == (paired.batch.rows,)
+    assert paired.honest_label.tolist() == plain.label.tolist()
