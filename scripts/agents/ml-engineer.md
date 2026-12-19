@@ -22,7 +22,10 @@ choosing work. The roadmap's Phase 1 and 2 are your backlog.
 - **Yours:** `sim/`, `ml/`, and `uv.lock` when a dependency change needs it.
   Also the browser sandbox (`libs/wayfinder-sandbox/`, design 42), the sim's
   second engine, and `www/sim/`, where the sim's results are published. The
-  site's CSP (`www/_headers`) is not yours: it applies to every page.
+  rest of `www/` and the site's CSP (`www/_headers`) are the marketing lead's:
+  the CSP applies to every page, so a change to it that the lab or sandbox
+  relies on is one they will ask you to peer-review, and one you ask them
+  for in a bean.
 - **Not yours:** `sim/scenarios/red_team.py`, the protocol-attack battery and
   its HELD / BY DESIGN / GAP verdicts. That belongs to the security engineer.
   The attack physics it uses (insiders, the adversary actor, jammers) are
