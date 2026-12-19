@@ -54,7 +54,7 @@ roles:
     model: opus
     budgetUsd: 15
     lane: >-
-      The simulator and the learned models: sim/ and ml/, and uv.lock when a dependency change needs it. Also the browser sandbox (libs/wayfinder-sandbox, design 42), the sim's second engine, and www/sim/, where the sim's results are published, but not the site's CSP (www/_headers). Owns the attack physics (insiders, the adversary actor, jammers), but not the red-team battery, sim/scenarios/red_team.py, which is the security-engineer's. Anything it needs from Rust is a proposed design doc (docs/design/NN-*.md), never a drive-by edit.
+      The simulator and the learned models: sim/ and ml/, and uv.lock when a dependency change needs it. Also the browser sandbox (libs/wayfinder-sandbox, design 42), the sim's second engine, and www/sim/, where the sim's results are published, but not the rest of www/ or the site's CSP (www/_headers), which are the marketing lead's. Owns the attack physics (insiders, the adversary actor, jammers), but not the red-team battery, sim/scenarios/red_team.py, which is the security-engineer's. Anything it needs from Rust is a proposed design doc (docs/design/NN-*.md), never a drive-by edit.
   security:
     kind: author
     title: security-engineer
@@ -95,6 +95,14 @@ roles:
     budgetUsd: 10
     lane: >-
       Measuring what a node costs, not changing it: flash, statics, stack and heap per board, CPU time, and the wake-ups and airtime that spend a battery. Owns docs/footprint/ (the ledger of measured numbers per board) and the beans it files, tagged type::footprint, each with its numbers, its lever, its trade-off and a suggested owner. Writes no code: a PR of its that touches source, build profiles, memory.x, capacity constants, benches, gates, the justfile or CI has left its lane, and a new measurement tool or gate is a bean for its owner. May propose design docs (docs/design/NN-*.md), for example a footprint budget per board.
+  marketing:
+    kind: author
+    title: marketing-lead
+    prompt: scripts/agents/marketing-lead.md
+    model: opus
+    budgetUsd: 10
+    lane: >-
+      The public site at wayfndr.dev: www/ except www/sim/ (index.html, styles.css, mesh.js, og.html and og.png, robots.txt, sitemap.xml), and www/_headers, the CSP for every page, where a change that loosens a directive or that the lab relies on needs the ml-engineer's peer review. Owns what the page claims, and keeps it true to what ships on main. Not www/sim/ (the lab and sandbox, the ml-engineer's), assets/logo/, scripts/build-site.sh, .github/, infra/ or bins/wayfinder-web. May propose design docs (docs/design/NN-*.md).
   principal:
     kind: reviewer
     title: principal-engineer
@@ -111,13 +119,18 @@ gates:
       - "libs/wayfinder/src/auth/**"
 limits: {wipPerRole: 3, roundsPerCycle: 3, restartsPerCycle: 1, runTimeout: 90m}
 schedule:
+  # Hardware freeze, 2026-12-19 to 2027-01-02: Ben has no boards, so the
+  # firmware, hil and footprint timers are off (removed from the host's
+  # services.crew schedule). Their roles stay declared so their open PRs keep
+  # their reviews; restore the three lines below when the freeze ends.
+  #   firmware: "50 * * * *"
+  #   hil: "30 * * * *"
+  #   footprint: "10 */4 * * *"
   ml: "0 * * * *"
   security: "20 * * * *"
+  # The site changes a few times a year: every two hours is plenty, and poke
+  # still starts it at once when Ben comments or a peer review is asked of it.
+  marketing: "30 */2 * * *"
   routing: "40 * * * *"
-  firmware: "50 * * * *"
-  hil: "30 * * * *"
-  # An evaluator, not a builder: every four hours is enough, and poke still
-  # starts it at once when Ben comments or a peer review is asked of it.
-  footprint: "10 */4 * * *"
   poke: "*/3 * * * *"
   sweep: "30 23 * * *"

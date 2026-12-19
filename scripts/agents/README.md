@@ -7,7 +7,7 @@ permission deny list. The team itself (roles, lanes, models, budgets, labels,
 limits) is declared in [`.crew/crew.yaml`](../../.crew/crew.yaml), and crew's
 own docs describe the loop in depth.
 
-Seven roles are live:
+Eight roles are declared; during the hardware freeze (see Scheduling) five of them run:
 
 | Role | Prompt | Lane | Model |
 |---|---|---|---|
@@ -17,6 +17,7 @@ Seven roles are live:
 | Firmware engineer (what runs on the boards; no hardware access) | [`firmware-engineer.md`](firmware-engineer.md) | the board binaries, `libs/wayfinder-nrf`, `libs/wayfinder-embedded-driver`, the radio drivers | Opus |
 | HIL engineer (the test rack; no hardware access) | [`hil-engineer.md`](hil-engineer.md) | `libs/wayfinder-hil`, `nix/machines/hil-rig`, `example.hil.toml`, `scripts/hil-rig-secrets.sh` | Opus |
 | Footprint engineer (evaluates flash, RAM, CPU and power; files beans, writes no code) | [`footprint-engineer.md`](footprint-engineer.md) | `docs/footprint/`, the `type::footprint` beans it files | Opus |
+| Marketing lead (the public site and what it claims) | [`marketing-lead.md`](marketing-lead.md) | `www/` except `www/sim/`, and `www/_headers` | Opus |
 | Principal engineer | [`principal-engineer.md`](principal-engineer.md) | reviews everything; writes no code | Fable |
 
 - Every prompt is [`rules.md`](rules.md), then (for authors)
@@ -160,7 +161,17 @@ The schedule and the author list live in the host's NixOS configuration
 from its flake. Each author role runs hourly, staggered so they rarely meet:
 `ml` at :00, `security` at :20, `hil` at :30, `routing` at :40 and `firmware`
 at :50. `footprint` runs every four hours at :10: it evaluates rather than
-builds, and `poke` still starts it when it is asked for a peer review. `sweep` runs daily at 23:30, and `poke` every 3 minutes.
+builds, and `poke` still starts it when it is asked for a peer review.
+`marketing` runs every two hours at :30. `sweep` runs daily at 23:30, and
+`poke` every 3 minutes.
+
+**Hardware freeze, 2026-12-19 to 2027-01-02.** Ben has no boards, so the
+`firmware`, `hil` and `footprint` timers are removed from the host's
+schedule, and `marketing` takes `hil`'s :30 slot. The three roles stay in
+`.crew/crew.yaml`, so their open PRs keep their place in the loop; `poke`
+logs that it could not start their units if Ben comments on one. To end the
+freeze, put the three back in the host's `schedule` and uncomment them in
+`crew.yaml`'s.
 
 ```bash
 systemctl --user list-timers 'wayfinder-agents-*'

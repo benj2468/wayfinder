@@ -16,6 +16,27 @@ Direction (chosen 2026-11-26): software-only work first, focused on
 attacks produce exactly the scenarios where classical TQ is wrong, which is
 what `ml/README.md` says the learned next-hop model is missing.
 
+## Hardware freeze (2026-12-19 to 2027-01-02)
+
+Ben has no boards for these two weeks, so nobody can run a HIL job or flash
+anything, and he cannot answer a request for one. The `firmware`, `hil` and
+`footprint` timers are off. The team's focus is **routing, the public site,
+simulation and training models**, in that spirit:
+
+- **No work whose proof is a board.** Do not open a PR that waits on a HIL run,
+  and do not ask Ben for one. If a task needs hardware to finish, file or
+  update its bean with what you found and pick something else.
+- **routing:** the open routing bugs first (wf-166, wf-230, wf-227, wf-286),
+  then R.2. Designs 45 and 47 (#304, #295) wait for Ben; do not build on them
+  until they merge.
+- **ml:** Phase 2. Since 2.1 (design 46, #293) waits for Ben, 2.2
+  may start now as an **OGM-features-only baseline** on the attack scenarios:
+  retrain, and report where it fails and why, which is the measurement that
+  says what 2.1's signal must add. State it as a baseline, not the fix. Then
+  the learned-model epics (wf-9, wf-10) and the sim bug wf-223.
+- **marketing:** the Marketing section below. New this freeze.
+- **security:** unchanged: wf-105 first, then wf-197, wf-121 and its section.
+
 ## Where the sim stands
 
 `sim/scenarios/red_team.py` (~47 protocol attacks, HELD / BY DESIGN / GAP
@@ -75,14 +96,17 @@ section outranks Phase 2 below. Each remaining phase has a bean tagged
 `agent::ml`. Take them in this order, which differs from the doc's §4 so that
 the page ships first:
 
-- [ ] **SB.1 Read-only page** (wf-250, design 42 phase 3): wasm bindings, the
+- [x] **SB.1 Read-only page** (wf-250, design 42 phase 3): wasm bindings, the
   worker, `/sim/sandbox/` with presets, play controls, live view and charts,
   and the CSP change. Settle §9's bindings question in the PR.
-- [ ] **SB.2 Parity** (wf-249, phase 2): `wayfinder_sim.sandbox.load` and the CI
+- [x] **SB.2 Parity** (wf-249, phase 2): `wayfinder_sim.sandbox.load` and the CI
   test that runs one scenario file through both engines (§5).
-- [ ] **SB.3 Editor and sharing** (wf-251, phase 4).
-- [ ] **SB.4 Lab integration** (wf-252, phase 5): "Open in sandbox" from the lab
+- [x] **SB.3 Editor and sharing** (wf-251, phase 4).
+- [x] **SB.4 Lab integration** (wf-252, phase 5): "Open in sandbox" from the lab
   scenarios that fit.
+
+All four shipped (#351, #368, #375, #382, #387, #388): the sandbox is live
+and linked from the landing page's nav and from the lab.
 
 ## Phase 2 — models (lane: ml-engineer)
 
@@ -264,3 +288,27 @@ code change. Regressions against the ledger come before every item here.
   the flash, statics and stack each board should stay under, and how a gate
   would hold it, as `stack-budget` holds the stack today. Ben accepts it; the
   gate is the firmware-engineer's to build.
+
+## Marketing (lane: marketing-lead)
+
+The public site at wayfndr.dev, except the lab and sandbox under `/sim/`
+(the ml-engineer's). Every merge publishes it, so each item is one finished,
+previewed PR. `www/README.md`'s rules on claims apply to every one.
+
+- [ ] **M.1 Audit the page against `main`.** Read what the landing page says,
+  then `git log` since it last changed: boards added (the ESP32, ESP32-S3 and
+  ESP32-C6), signed firmware updates (design 31), the browser sandbox. Fix
+  what is stale or missing, and remove what no longer ships. Each claim in
+  the PR cites the code that makes it true.
+- [ ] **M.2 Bring visitors to the sandbox and the lab.** The sandbox is the
+  one thing a visitor can try in a minute, with no install. Give it a place
+  on the landing page beyond the nav link, with the lab beside it. The pages
+  themselves stay the ml-engineer's; ask them for a peer review.
+- [ ] **M.3 The getting-started path.** From the page's start section to
+  something running: the sandbox, the docker sim, a node from `cargo run`.
+  Check that every command the page gives works on a clean checkout, and say
+  in the PR how you checked.
+- [ ] **M.4 Accessibility, weight and search.** A Lighthouse and a11y pass
+  over the landing page; meta descriptions, the `sitemap.xml` entries for
+  `/sim/` and `/sim/sandbox/`, and a current `og.png`. Report the scores
+  before and after.

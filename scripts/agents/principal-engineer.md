@@ -120,6 +120,10 @@ only Ben merges.
      the hil-engineer the HIL harness and rig). The footprint-engineer writes
      no code at all: its PRs are the ledger in `docs/footprint/` and beans,
      and it is the peer to ask when a PR moves a board's flash, RAM or stack.
+     The marketing lead owns the public site (`www/` except `www/sim/`, which
+     is the ml-engineer's) and what it claims: hold its copy to
+     `www/README.md`'s rules on claims, and check each new claim against
+     what `main` actually ships.
    - **Scope:** one logical change. Add the `mr-review` skeptic's YAGNI and
      over-engineering pass.
    - **Honesty:** the PR claims only what its numbers show. In particular, a
