@@ -389,9 +389,36 @@ def test_the_certificate_request_bound_still_catches_fresh_originators():
     assert run.member_cert_requests > red_team.CERT_REQUEST_BOUND
 
 
-def test_the_certificate_request_sweep_refuses_a_verdict_most_seeds_skipped(
-    monkeypatch,
-):
+OUTSIDER_CASES = [
+    red_team.attack_outsider_from_range_forges_nothing,
+    red_team.attack_outsider_from_range_spends_airtime,
+    red_team.attack_outsider_from_range_buys_cert_requests,
+    red_team.attack_outsider_from_range_names_fresh_originators,
+]
+"""Every case judged on the outsider sweep. Each one's verdict is read over
+seeds, and each one refuses a verdict when too few of them measured."""
+
+
+@pytest.mark.parametrize(
+    "attack",
+    [
+        red_team.attack_outsider_from_range_forges_nothing,
+        red_team.attack_outsider_from_range_spends_airtime,
+        red_team.attack_outsider_from_range_names_fresh_originators,
+    ],
+    ids=lambda a: a.__name__,
+)
+def test_each_outsider_verdict_is_not_one_seeds_draw(attack):
+    """The certificate-request case read HELD on seed 0 and GAP on seeds 1
+    to 5 (#372). The other three outsider cases were judged on seed 0 alone
+    too, through the same run, so each must reach its recorded verdict on
+    other seeds as well, or that verdict was a draw of Trickle's timing."""
+    finding = attack(seeds=range(1, 6))
+    assert finding.verdict == BASELINE[attack.__name__], finding.detail
+
+
+@pytest.mark.parametrize("attack", OUTSIDER_CASES, ids=lambda a: a.__name__)
+def test_an_outsider_sweep_refuses_a_verdict_most_seeds_skipped(monkeypatch, attack):
     """A sweep that skipped most of its seeds is back to judging on a seed or
     two, which is the single-seed verdict the sweep exists to replace. A
     timing change (design 50) could skip 19 of 20 and still read HELD, so
@@ -400,9 +427,27 @@ def test_the_certificate_request_sweep_refuses_a_verdict_most_seeds_skipped(
 
     def only_seed_zero_delivers(*args, seed: int = 0, **kwargs):
         if seed != 0:
-            raise red_team.QuietMinuteLost(f"seed {seed}")
+            raise red_team.QuietMinuteLost(f"seed {seed}", lost=1, overlapped=1)
         return real_run(*args, seed=seed, **kwargs)
 
     monkeypatch.setattr(red_team, "_outsider_run", only_seed_zero_delivers)
-    with pytest.raises(RuntimeError, match="seeds"):
-        red_team.attack_outsider_from_range_buys_cert_requests(seeds=range(4))
+    red_team._outsider_sweep.cache_clear()
+    try:
+        with pytest.raises(RuntimeError, match="seeds"):
+            attack(seeds=range(4))
+    finally:
+        red_team._outsider_sweep.cache_clear()
+
+
+@pytest.mark.parametrize("seed", [6, 16, 19])
+def test_a_skipped_seed_lost_its_quiet_minute_to_lockstep(seed):
+    """Seeds 6, 16 and 19 skip: their quiet minute delivers about 80%, in
+    every run. A skip is only safe if the cause is not the code under test.
+    On these seeds the two members' tick grids start 2 to 9 ms apart, so
+    when both have a frame queued in the same tick, `hq` keys up inside
+    `field`'s data frame and, being half duplex, cannot hear it. Every lost
+    frame must be one of those, or the seed is not skippable."""
+    with pytest.raises(red_team.QuietMinuteLost) as lost:
+        red_team._outsider_run(1500.0, 5.0, seed=seed)
+    assert lost.value.lost > 0
+    assert lost.value.overlapped == lost.value.lost, str(lost.value)
