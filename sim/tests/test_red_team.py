@@ -366,3 +366,43 @@ def test_a_higher_coding_rate_does_not_save_the_flood_from_the_pulse(cr):
     assert not pulsed["victim_knows"], pulsed
     assert pulsed["victim_admits"], pulsed
     assert pulsed["victim_jammed"] > 0, pulsed
+
+
+# --- the outsider's certificate requests, judged over seeds -----------------
+
+
+def test_the_one_originator_certificate_request_verdict_is_not_one_seeds_draw():
+    """`attack_outsider_from_range_buys_cert_requests` was judged on seed 0
+    alone, and its HELD was that seed's draw. Seeds 1 to 5 change only the
+    nodes' tick phases and the junk's bytes, not the attack or the code under
+    it, so a verdict that is a property of the code holds on them too."""
+    finding = red_team.attack_outsider_from_range_buys_cert_requests(seeds=range(1, 6))
+    assert finding.verdict == red_team.HELD, finding.detail
+
+
+def test_the_certificate_request_bound_still_catches_fresh_originators():
+    """The control for the bound the case judges by: an outsider naming a
+    fresh originator per frame (#197) takes one fetch slot each, so the
+    members' requests in the flooded minute exceed what one fetch's backoff
+    schedule allows. A bound this run passed would not be measuring #194."""
+    run = red_team._outsider_run(1500.0, 5.0, fresh_originators=True)
+    assert run.member_cert_requests > red_team.CERT_REQUEST_BOUND
+
+
+def test_the_certificate_request_sweep_refuses_a_verdict_most_seeds_skipped(
+    monkeypatch,
+):
+    """A sweep that skipped most of its seeds is back to judging on a seed or
+    two, which is the single-seed verdict the sweep exists to replace. A
+    timing change (design 50) could skip 19 of 20 and still read HELD, so
+    fewer than half the seeds measuring must fail loudly, not return."""
+    real_run = red_team._outsider_run
+
+    def only_seed_zero_delivers(*args, seed: int = 0, **kwargs):
+        if seed != 0:
+            raise red_team.QuietMinuteLost(f"seed {seed}")
+        return real_run(*args, seed=seed, **kwargs)
+
+    monkeypatch.setattr(red_team, "_outsider_run", only_seed_zero_delivers)
+    with pytest.raises(RuntimeError, match="seeds"):
+        red_team.attack_outsider_from_range_buys_cert_requests(seeds=range(4))
