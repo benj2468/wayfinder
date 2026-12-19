@@ -127,3 +127,30 @@ A possible shape, for routing to judge: keep the EWMA in fixed point (for exampl
 ---
 
 _Migrated from GitHub issue #72 (deleted after the move to beans, 2026-12-15), opened by benj2468._
+
+## Re-measured at HEAD (footprint-engineer, 2026-12-19)
+
+Measured at `f4080668`, `bins/wayfinder-wl55jc`, `--release` (`opt-level = "z"`, fat LTO, profile `wl55jc`). Two toolchains, because they differ here (wf-pbkg): CI's 1.96.1 through `just stack-budget-wl55jc`, and the devShell's nightly 1.99.0 (2026-08-13) through `cargo build --release`. Flash is `.vector_table + .text + .rodata + .data` and statics `.data + .bss`, from `readelf -SW`; per crate is `cargo bloat --release --crates`; per symbol `nm -S --size-sort -C`. Flash figures include the checkout's path in panic locations (wf-v848), so compare them only with a build from the same path.
+
+Design 37 measured at `f3df8dc0`. Its levers, against today's image:
+
+| | design 37 | now (nightly) |
+|---|---|---|
+| image flash | 229,616 | 214,376 |
+| `Driver::run_once` | 22,356 | 22,304 |
+| `CentralRouter::handle_batman_frame` | 14,008 | 13,944 |
+| `BatmanEngine::handle_rx` | 10,024 | 10,344 |
+
+- **§5.1 (no whole-struct `Debug` in a per-frame `trace!`): landed** (#203). The three `trace!(?ogm …)`-style sites are gone from `libs/batman/src`.
+- **§5.2 (one cold `trace_drop` per module): not done**, and not re-measured; it waits on design 37 §8.1, which is Ben's (wf-208).
+- **§6 (a static ceiling on an image that cannot change its filter): still holds, and is still the largest lever on this board.** Rebuilt with `features = ["release_max_level_<lvl>"]` added to the board's `tracing` line (scratch, reverted; the board already names `tracing`, so `Cargo.lock` is unchanged), same scratch target dir and `RUSTFLAGS` as the baseline:
+
+| build | `.text` | `.rodata` | flash | Δ flash | statics | Δ statics | deepest chain |
+|---|---|---|---|---|---|---|---|
+| today | 154,004 | 56,124 | 214,376 | | 29,452 | | 15,452 (43%) |
+| `release_max_level_debug` | 133,736 | 20,824 | 156,744 | **−57,632** (−26.9%) | 27,388 | −2,064 | 15,444 (40%) |
+| `release_max_level_info` | 131,784 | 16,560 | 150,300 | **−64,076** (−29.9%) | 27,160 | −2,292 | 15,436 (40%) |
+
+Design 37 had −60,920 and −67,252 from a larger image; §5.1 (measured there at −3,180 B, all of it logging) accounts for most of the difference. The relay still has no runtime filter control (no management port, nothing in `bins/wayfinder-wl55jc/src` touches the filter, release `DEFAULT_LEVEL` is `Info`), so §8.2 option A still loses nothing it can emit. The stack does not move (the deepest chain runs through `verify_signature`).
+
+RAM levers (§5.4) were not re-measured: RAM is still not this board's constraint (30,024 B statics on CI, 53% deepest chain).
