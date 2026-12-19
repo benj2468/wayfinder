@@ -6,7 +6,9 @@ agreement, linked by embedded nodes); the `std` feature adds the `Authority`
 
 **Scope, and the thing to internalise first: payloads are never encrypted.**
 This crate buys *authenticity* and *mesh segregation*, never confidentiality —
-that is L3's job. Reviewing a change here means asking "could an outsider forge
+that is L3's job. (The one exception in waiting is `aead.rs`, the
+ChaCha20-Poly1305 primitive design 27's link-layer encryption will seal frames
+with. Nothing calls it yet, and no mechanism described below encrypts.) Reviewing a change here means asking "could an outsider forge
 or replay this?", not "could an outsider read this?".
 
 ## The identity chain

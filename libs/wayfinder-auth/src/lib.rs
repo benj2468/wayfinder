@@ -23,8 +23,10 @@
 //!   symmetric tag ([`pairwise_tag`]) keyed by an X25519 shared secret derived
 //!   from the neighbor's cert pubkey ([`Keypair::pairwise_key`]).
 //!
-//! Payloads are never encrypted — wayfinder provides authenticity and
-//! segregation only; confidentiality is left to L3.
+//! Payloads are never encrypted by either mechanism — they provide
+//! authenticity and segregation only. The [`aead`] module (feature `aead`) is
+//! the primitive design 27's link-layer encryption will seal frames with; it
+//! is not yet wired to any link.
 
 mod cert;
 mod clock;
@@ -37,6 +39,9 @@ mod revoke;
 
 #[cfg(feature = "std")]
 mod authority;
+
+#[cfg(feature = "aead")]
+pub mod aead;
 
 pub use cert::CERT_FLAG_ADMIN;
 pub use cert::CERT_FLAG_MEMBER;
