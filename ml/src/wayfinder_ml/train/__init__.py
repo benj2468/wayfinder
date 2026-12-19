@@ -6,12 +6,13 @@ runtime or an Orin with nothing but a directory of shards copied across.
 """
 
 from .export import export_onnx, metadata
-from .loop import Evaluation, evaluate, pick_device, train
+from .loop import Evaluation, choose, evaluate, pick_device, train
 from .model import NextHopScorer
 
 __all__ = [
     "Evaluation",
     "NextHopScorer",
+    "choose",
     "evaluate",
     "export_onnx",
     "metadata",
