@@ -69,6 +69,43 @@ usb  = "CD1F4A0099EE"
 # probe = "003900314142500E20353451"
 # usb   = "003900314142500E20353451"
 
+# An ESP32-S3, cabled by its *native* USB port (303a:1001), not the dev board's
+# USB-UART socket: the on-die USB-Serial-JTAG is both its probe and its
+# management port, so `probe` and `usb` are one serial, as on the WL55. That
+# serial is the chip's MAC, colons included -- copy it whole from `probe-rs
+# list` (`ESP JTAG -- 303a:1001:<serial>`), not its last field.
+#
+# The harness resets it through the probe and asks it its build, but `hil
+# flash` does not write it yet (wf-360): it keeps the firmware it has.
+#
+# The bus cannot say which Espressif part it is: the S3, C3, C6 and H2 all
+# enumerate as 303a:1001 under one product string. Ask the chip with
+# `espflash board-info --port <tty>` (it resets the board) before choosing
+# `kind`; a C6 entered as an S3 is driven with the S3's flash algorithm.
+# [[board]]
+# role  = "esp32s3"
+# kind  = "esp32s3"
+# probe = "C4:9E:7E:12:B8:08"
+# usb   = "C4:9E:7E:12:B8:08"
+
+# An ESP32-C6: the S3's wiring on a RISC-V core, so the same rules (native
+# USB port, probe = usb = the MAC, chip identified by asking it).
+# [[board]]
+# role  = "esp32c6"
+# kind  = "esp32c6"
+# probe = "AC:EB:E6:0B:AA:2C"
+# usb   = "AC:EB:E6:0B:AA:2C"
+
+# An original ESP32, which has no USB of its own: `usb` is the serial of the
+# dev board's CP2102/CH340 bridge, which carries the management API over
+# UART0, and there is no `probe`. A CP2102 ships as `0001`, shared by every
+# such bridge (a RYLR998's included), so it names this board only while it is
+# the only one attached; reprogram the bridge's serial if it is not.
+# [[board]]
+# role = "esp32"
+# kind = "esp32"
+# usb  = "02A5F1E3"
+
 # A REYAX RYLR998 LoRa module, for the WL55 interop tests
 # (`tests/reyax_interop.rs`). Not a board: no probe, no management API, our
 # firmware does not run on it. `usb` is its USB-to-UART adapter's serial
