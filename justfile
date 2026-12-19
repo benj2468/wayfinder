@@ -69,12 +69,9 @@ test: test-workspace test-web test-pytest
 # `cargo clean` only ever empties the target directory of the workspace it is
 # run from, so reclaiming the disk takes one invocation per workspace — the same
 # split the build recipes work around. `bins/wayfinder-web` shares the root
-# target directory (it is a member), so it needs no separate clean. The Xtensa
-# boards are included even though nothing else aggregate builds them: their
-# targets are the largest in the repo (~2 GB each), and their clean recipes
-# need no fork toolchain.
+# target directory (it is a member), so it needs no separate clean.
 [doc("Remove every build/download cache: each workspace's target, plus infra's providers.")]
-clean: clean-workspace clean-py clean-embedded clean-esp32 clean-esp32s3 clean-fuzz clean-infra
+clean: clean-workspace clean-py clean-embedded clean-fuzz clean-infra
 
 # Only the provider plugins `tofu init` downloads (~450 MB), re-fetched at the
 # versions `.terraform.lock.hcl` pins. Never the `terraform.tfstate` beside it:
@@ -599,8 +596,12 @@ stack-budget-wl55jc: (_ci-rust "bins/wayfinder-wl55jc" "cargo build --release --
 
 # The loose drivers build into the root target directory, so `clean-workspace`
 # already covers them.
+#
+# Unlike `build-embedded`, this includes the Xtensa boards: building them needs
+# the fork, but their clean recipes do not, and their targets are the largest in
+# the repo (~2 GB each).
 [doc("Remove every board workspace's target directory.")]
-clean-embedded:
+clean-embedded: clean-esp32 clean-esp32s3
     cd bins/wayfinder-nrf52840 && cargo clean
     cd bins/wayfinder-nrf52840-boot && cargo clean
     cd bins/wayfinder-nrf52840-dongle && cargo clean
