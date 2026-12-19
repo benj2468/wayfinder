@@ -98,9 +98,12 @@ Goals:
   the pair), and the parity test keeps passing.
 
 Non-goals:
-- Carrier sense with clear-channel assessment and exponential backoff
-  (802.15.4's CSMA-CA). §3.2's random delay is the first model; CSMA-CA is a
-  later one if a scenario needs it (§9).
+- CSMA-CA (carrier-sense multiple access with collision avoidance), 802.15.4's
+  listen-before-talk rule: before sending, a radio waits a random backoff,
+  checks the channel is clear (a CCA, clear-channel assessment), and on a busy
+  channel backs off for longer and retries a few times before giving up.
+  §3.2's random delay is the first model; CSMA-CA is a later one if a scenario
+  needs it (§9).
 - Any change to the router. If the new timing shows a routing problem (§7),
   the deliverable is numbers and a bean for the routing lane.
 - Event-driven timers. Each node still ticks on a fixed cadence for its
@@ -325,31 +328,70 @@ answer, through a design doc. Neither is claimed here.
 
 ## 9. Decisions for Ben
 
+Ben accepted the recommendations on decisions 1, 2 and 3 on 2026-12-19 (PR
+#370). Decision 4 is open.
+
 1. **Accept that measured results move**, published ones (`failover`,
    `crowded_lora`) included, and `selective_forwarding`'s finding first.
-   Recommendation: yes. The current numbers rest on a phase draw.
+   **Accepted: yes.** The current numbers rest on a phase draw.
 2. **The transmit delay a scenario gets when it names none** (the field
    grid, the presets, a hand-written sandbox file), in both engines and on
    links with or without a `Medium`. Options: 10 ms, 0 (LoRa-like, which §3.3
    shows collapses a dense 2.4 GHz grid), or require every scenario to set
-   one. Recommendation: 10 ms. Know what it is: a de-synchronising value
+   one. **Accepted: 10 ms.** Know what it is: a de-synchronising value
    taken from BLE's `advDelay`, **not** a model of `libs/blue` (which repeats
    each fragment on 4 events at 20 ms, none of which is modelled) nor of
    either 802.15.4 driver (§3.2's table). It is chosen because it is the
    default that cannot collapse a mesh by omission. PR 2 names, in each
    scenario's docstring, the radio it stands for.
-3. **CSMA-CA for 802.15.4.** Recommendation: not now. The nRF52840 driver
-   does one CCA and abandons the frame on a busy channel, the AT86RF233 driver
-   does no CSMA-CA at all (§3.2's table), and no scenario names either radio.
-   Add the nRF52840's single-CCA behaviour with the first scenario that does.
-4. **A scenario that collapses at its radio's cited delay** (§4, PR 2).
-   Options: keep it on tick timing, its data not regenerated, until the routing
-   lane answers, or publish the collapse as the finding. Recommendation:
-   hold. The collapse rests on a 0 delay that is a reading of our drivers,
-   not a measurement of a deployed node. The cost is that the tick timing's
-   forward path lives until the routing lane answers, and that the currently
-   published `crowded_lora` data, if it is one of them, stays on the old
-   timing meanwhile, with a note on the page saying so.
+3. **CSMA-CA for 802.15.4** (listen-before-talk with random backoff and
+   retries; §2's non-goals define it). **Accepted: not now.** The nRF52840
+   driver does one CCA and abandons the frame on a busy channel, the AT86RF233
+   driver does no CSMA-CA at all (§3.2's table), and no scenario names either
+   radio. Add the nRF52840's single-CCA behaviour with the first scenario that
+   does. Modelling full CSMA-CA would model a radio we do not ship.
+4. **What to do with a scenario that collapses under the new timing** (§4,
+   PR 2). **Open.**
+
+   *Where it comes from.* Under this design a node forwards a frame the
+   moment it finishes receiving it, plus its radio's random transmit delay.
+   On 2.4 GHz that delay is 0–10 ms and spreads the forwards out. For LoRa
+   §3.2 sets it to 0, because neither LoRa driver waits before sending. With
+   0, every neighbour that heard a frame forwards it at the same instant, and
+   the copies collide at every receiver they share. §3.3 shows what that does
+   on a dense 2.4 GHz grid: delivery falls from 0.94–0.98 to 0.00 on every
+   seed. The LoRa scenarios have not been run this way yet, so whether they
+   collapse too is unknown until PR 2.
+
+   *The question.* If PR 2 moves a LoRa scenario (say the published
+   `crowded_lora`) to the new timing and its median delivery falls below half
+   of today's, what is published?
+
+   - **A, hold (recommended).** The scenario stays on tick timing and its
+     published data is not regenerated. PR 2 lists it with both numbers and
+     files a bean for the routing lane; the page notes that this showcase is
+     still on the old timing.
+   - **B, publish.** It moves like the others, and the site shows the
+     collapse as the result ("a crowded LoRa mesh delivers almost nothing").
+
+   *Why A.* The collapse would rest on the 0 ms delay, and that 0 is a
+   reading of the driver source, not a measurement of a board. A real node
+   adds serial and MCU latency between receiving and sending (the RYLR998 is
+   driven over a UART with AT commands), which may or may not be enough to
+   spread the forwards. B would claim something about the real mesh that
+   nobody has measured, and if the collapse is an artefact of the 0 it is a
+   wrong negative result to retract later.
+
+   *What A costs.* The tick timing's forward path and the `timing` switch
+   stay in both engines until the routing lane answers (likely with a small
+   random delay on OGM forwards, as batman-adv's kernel module has: a design
+   doc of its own), and a held showcase keeps numbers that rest on a
+   boot-phase draw meanwhile.
+
+   *A cheaper third route*, if the hardware is free: measure a RYLR998 node's
+   receive-to-transmit latency on the HIL rig and use it as LoRa's delay in
+   place of 0. That is a HIL run, not part of this design; it would make the
+   question moot for that radio.
 
 ## 10. Key file map
 
