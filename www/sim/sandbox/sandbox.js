@@ -23,6 +23,7 @@ import {
   nextTarget,
   pathEdges,
   project,
+  rateAxisMax,
   withinView,
 } from "./model.js";
 import {
@@ -1091,11 +1092,9 @@ function drawCharts() {
         ];
       }) ?? [],
   };
-  const peak = Math.max(
-    1,
-    ...nodes.flatMap((n) => n.points.map(([, v]) => v ?? 0)),
+  const yMax = rateAxisMax(
+    Math.max(0, ...nodes.flatMap((n) => n.points.map(([, v]) => v ?? 0))),
   );
-  const yMax = Math.ceil(peak / 5) * 5;
   lineChart(ui.frames, {
     series: nodes
       .map((n) => ({ ...n, cls: "sb-series sb-series--node" }))
