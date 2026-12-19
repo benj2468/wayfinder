@@ -482,8 +482,9 @@
           <p class="eyebrow">Operating it</p>
           <h2 class="section__title">It fails in a field at 2am. Now what?</h2>
           <p class="section__lede">
-            Every node answers the same API, whether it is a server or a sealed
-            board in a field.
+            Servers and boards answer the same API: a server over TLS, a board
+            over its USB or serial port. The two STM32 LoRa relays are the
+            exception; they have no management port yet.
           </p>
 
           <div class="cols cols--2">
@@ -498,7 +499,7 @@
               <h3 class="col__title">Logs without a probe</h3>
               <p>
                 Read them over the API and turn the detail up at runtime. No
-                cable, no reflash, no reboot.
+                debug probe, no reflash, no reboot.
               </p>
             </article>
             <article class="col">
