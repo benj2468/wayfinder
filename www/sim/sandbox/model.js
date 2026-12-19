@@ -51,6 +51,23 @@ export function nextTarget(nowMs, wallDtMs, speed) {
 }
 
 /**
+ * The top of the frames/s chart's axis for a series that peaks at `peak`.
+ *
+ * The chart draws four equal steps from 0 and labels each with a whole
+ * number, so the top is four times a step of 1, 2 or 5 times a power of
+ * ten: the smallest such step whose four steps reach the peak (and at least
+ * 1). Every gridline then sits on the number it is labelled with.
+ */
+export function rateAxisMax(peak) {
+  const need = Math.max(Number.isFinite(peak) ? peak : 0, 1) / 4;
+  for (let decade = 1; ; decade *= 10) {
+    for (const m of [1, 2, 5]) {
+      if (m * decade >= need) return 4 * m * decade;
+    }
+  }
+}
+
+/**
  * The two live charts' series, built up from snapshots as they arrive.
  *
  * Snapshots come at whatever virtual times the animation reaches (1.6 s
