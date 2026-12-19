@@ -119,10 +119,19 @@ def test_the_published_failover_result_opens_its_own_run_in_the_sandbox() -> Non
     published = json.loads((DATA / "failover.json").read_text())
     killed = [n["name"] for n in published["setup"]["nodes"] if n["role"] == "target"]
     assert len(killed) == 1
-    assert published["sandbox"] == failover.sandbox_scenario(
-        victim=killed[0], seed=failover.SHOWCASE_SEED
-    )
+    assert published["sandbox"] == failover.sandbox_scenario(victim=killed[0])
     parse(published["sandbox"])
+
+
+def test_the_published_scenario_runs_on_the_sandboxs_seed_not_the_labs() -> None:
+    # The sandbox draws its own random numbers, so the lab's seed carries
+    # nothing across. On the lab's seed 0 the sandbox's stream goes
+    # team-n22-n11-n10-hq and the kill of n12 is a bystander; the sandbox's
+    # seed is the one its own engine tests pin the story to
+    # (libs/wayfinder-sandbox/tests/presets.rs, kill_a_relay).
+    assert failover.sandbox_scenario(victim="n12")["seed"] == failover.SANDBOX_SEED
+    published = json.loads((DATA / "failover.json").read_text())
+    assert published["sandbox"]["seed"] == failover.SANDBOX_SEED
 
 
 def test_only_scenarios_that_fit_the_format_publish_one() -> None:
