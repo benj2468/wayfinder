@@ -106,7 +106,7 @@
       1800
      ],
      "y": [
-      20.458,
+      20.457,
       21.5998,
       21.9012,
       21.9776
@@ -243,5 +243,6 @@
  ],
  "category": "planning",
  "scenario": "sim/scenarios/battery_life.py",
- "setup": null
+ "setup": null,
+ "sandbox": null
 }
