@@ -59,6 +59,7 @@ import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import wayfinder_py as wf
 from wayfinder_sim.channel import FreeSpacePathLoss
@@ -103,6 +104,15 @@ DURATION_S = 180.0
 SWEEP_I_MAX_MS = (500, 1000, 2000, 4000, 8000)
 SWEEP_KEEPALIVE_MS = (2000, 1000, 500, 250)
 SWEEP_SEEDS = tuple(range(10))
+SHOWCASE_SEED = 0
+"""The seed of the single run the results page draws (`run_failover`'s)."""
+
+SANDBOX_BITRATE_BPS = 10e6
+"""The sandbox always contends a medium, where the lab's link has no airtime;
+10 Mb/s keeps collisions from swamping the grid (`sandbox_scenario`)."""
+SANDBOX_CAPTURE_DB = 6.0
+"""How much stronger a frame must be to survive a collision in the sandbox's
+medium: the `Medium`'s own default, which the lab never reaches."""
 
 
 def node_name(row: int, col: int) -> str:
@@ -131,12 +141,63 @@ def build_simulation(
         for r in range(ROWS)
         for c in range(COLS)
     ]
-    radio = FreeSpacePathLoss(
+    return Simulation(
+        nodes, shared_lan([n.name for n in nodes], build_radio()), seed=seed
+    )
+
+
+def build_radio() -> FreeSpacePathLoss:
+    """The one channel every pair of grid nodes shares."""
+    return FreeSpacePathLoss(
         tx_power_dbm=TX_POWER_DBM,
         max_range_m=MAX_RANGE_M,
         delivery_steepness=DELIVERY_STEEPNESS,
     )
-    return Simulation(nodes, shared_lan([n.name for n in nodes], radio), seed=seed)
+
+
+def sandbox_scenario(victim: str, seed: int = SHOWCASE_SEED) -> dict[str, Any]:
+    """The lab's failover run as a browser-sandbox scenario (design 42 §3.3):
+    the same grid, radio, schedule and stream, with `victim` powered off at
+    `FAIL_AT_S` and rebooted at `RECOVER_AT_S`.
+
+    One difference, because the formats differ: the lab's link has no
+    airtime, and the sandbox always contends a medium. It gets
+    `SANDBOX_BITRATE_BPS`, fast enough that collisions do not swamp the
+    story, as the sandbox's own "Kill a relay" preset does. The sandbox draws
+    its own random numbers, so the same seed is the same experiment, not the
+    same packet-for-packet run."""
+    radio = build_radio()
+    assert radio.max_range_m is not None
+    return {
+        "schema": 1,
+        "seed": seed,
+        "duration_s": DURATION_S,
+        "radio": {
+            "tx_power_dbm": radio.tx_power_dbm,
+            "max_range_m": radio.max_range_m,
+            "freq_hz": radio.freq_hz,
+            "bitrate_bps": SANDBOX_BITRATE_BPS,
+            "capture_db": SANDBOX_CAPTURE_DB,
+            "noise_sigma_db": radio.noise_sigma_db,
+            "delivery_steepness": radio.delivery_steepness,
+        },
+        "router": {"trickle_ms": list(DEFAULT_TRICKLE), "keepalive_ms": None},
+        # Row 0 at y = 0 and rows growing downward: the sandbox's plane is
+        # drawn as the page draws it, HQ top-left as in the module docstring.
+        "nodes": [
+            {"name": node_name(r, c), "x": c * SPACING_M, "y": r * SPACING_M}
+            for r in range(ROWS)
+            for c in range(COLS)
+        ],
+        "jammers": [],
+        "streams": [
+            {"src": TEAM, "dst": HQ, "rate_hz": RATE_HZ, "start_s": STREAM_START_S}
+        ],
+        "events": [
+            {"at_s": FAIL_AT_S, "kill": victim},
+            {"at_s": RECOVER_AT_S, "revive": victim},
+        ],
+    }
 
 
 @dataclass(frozen=True)
@@ -162,7 +223,7 @@ class FailoverRun:
 
 
 def run_failover(
-    seed: int = 0,
+    seed: int = SHOWCASE_SEED,
     trickle: tuple[int, int] = DEFAULT_TRICKLE,
     *,
     keepalive_ms: int | None = None,
@@ -566,6 +627,7 @@ def showcase(run: FailoverRun, sweep: Sequence[SweepPoint]) -> Showcase:
             ]
             for p in sweep
         ],
+        sandbox=sandbox_scenario(run.victim, run.seed),
         params={
             "nodes": ROWS * COLS,
             "grid_spacing_m": SPACING_M,

@@ -170,3 +170,58 @@ export function exportFile(scenario, slug = "sandbox") {
     text: `${JSON.stringify(scenario, null, 2)}\n`,
   };
 }
+
+/** The longest lab slug `labSource` reads; the lab's are a word or three. */
+export const MAX_LAB_SLUG = 64;
+const LAB_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/**
+ * Which published lab result a `?lab=<slug>` query asks to open (design 42
+ * §3.3, lab → sandbox). The lab links a scenario that fits the sandbox's
+ * format there, and the page fetches that result's `sandbox` scenario.
+ *
+ * The query is anyone's to write, so only a slug in the lab's own form
+ * (`showcase.py`'s `_SLUG`) names a file, and only under `/sim/data/`: no
+ * path, no host, nothing percent-decoded into one.
+ *
+ * Returns `null` when the query names no lab result, `{ ok: true, slug, url }`
+ * for one to fetch, or `{ ok: false, reason }` with a reason fit to show.
+ */
+export function labSource(search) {
+  const slug = new URLSearchParams(search).get("lab");
+  if (slug === null) return null;
+  if (slug.length > MAX_LAB_SLUG || !LAB_SLUG.test(slug))
+    return {
+      ok: false,
+      reason:
+        "The lab link could not be opened: it does not name a lab result.",
+    };
+  return { ok: true, slug, url: `/sim/data/${slug}.json` };
+}
+
+/**
+ * The sandbox scenario a published lab result carries (`Showcase.sandbox`),
+ * checked as far as a share link is (a schema-1 object); everything past
+ * that is the engine's `Scenario::validate`.
+ *
+ * Returns `{ ok: true, scenario, json, title }`, where `title` is the
+ * result's, for the page to show as text, or `{ ok: false, reason }`.
+ */
+export function labScenario(doc) {
+  const refuse = (why) => ({
+    ok: false,
+    reason: `The lab link could not be opened: ${why}.`,
+  });
+  const isObject = (v) =>
+    v !== null && typeof v === "object" && !Array.isArray(v);
+  if (!isObject(doc) || doc.schema !== 1)
+    return refuse("its result is not one this page reads");
+  const scenario = doc.sandbox;
+  if (!isObject(scenario) || scenario.schema !== SCHEMA)
+    return refuse("its result has no sandbox scenario");
+  const title =
+    typeof doc.title === "string" && doc.title.trim()
+      ? doc.title
+      : "a lab scenario";
+  return { ok: true, scenario, json: JSON.stringify(scenario), title };
+}

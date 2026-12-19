@@ -1,13 +1,13 @@
 ---
 # wf-252
 title: 'feat(sim): open lab scenarios in the sandbox (design 42, phase 5)'
-status: todo
+status: completed
 type: feature
 priority: normal
 tags:
     - agent::ml
 created_at: 2026-12-06T21:13:56Z
-updated_at: 2026-12-16T04:20:10Z
+updated_at: 2026-12-19T01:24:04Z
 blocked_by:
     - wf-249
     - wf-250
@@ -22,3 +22,13 @@ Depends on wf-249 and wf-250.
 ---
 
 _Migrated from GitHub issue #252 (deleted after the move to beans, 2026-12-15), opened by benj2468._
+
+## Summary of Changes
+
+The failover scenario publishes its experiment as a sandbox scenario in its
+result (`Showcase.sandbox`, validated by `wayfinder_sim.sandbox.parse`), the
+lab's section links it to `/sim/sandbox/?lab=failover`, and the sandbox page
+opens a `?lab=<slug>` link by fetching `/sim/data/<slug>.json` (`labSource`,
+`labScenario` in `share.js`). Design 42 §9 items 22–24 record why the
+scenario rides in the result rather than a `<slug>.scenario.json`, and why
+only failover publishes one.
