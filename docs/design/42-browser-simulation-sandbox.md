@@ -545,12 +545,44 @@ Decided in phase 5 (wf-252: lab scenarios in the sandbox):
     static field with one radio and no authentication. The others need
     terrain, mobility, LoRa airtime or a trust anchor, and a lookalike without
     them would show a different experiment under the lab's name. The
-    scenario is the lab's run as it was measured: its grid, radio, schedule
-    and stream, with the relay the lab killed and the lab's seed. One field
-    differs, because the formats differ: the lab's link has no airtime, so the
-    sandbox gets the 10 Mb/s medium the "Kill a relay" preset uses. The
-    sandbox draws its own random numbers, so the page says the run differs in
-    detail from the lab's.
+    scenario is the lab's grid, radio, schedule and stream, with the relay
+    the lab killed. Two fields differ, because the engines differ. The lab's
+    link has no airtime, so the sandbox gets the 10 Mb/s medium. And the
+    sandbox draws its own random numbers, so the lab's seed would name a
+    different run: on seed 0 the sandbox's stream goes team–n22–n11–n10–hq,
+    and the kill of n12 has no visible effect. The scenario therefore runs on
+    `failover.SANDBOX_SEED` (1). That is the seed
+    `libs/wayfinder-sandbox/tests/presets.rs` pins the story to. The page
+    says the run differs in detail from the lab's.
+25. **The published scenario is the "Kill a relay" preset, so one is pinned
+    to the other.** With the seed settled as in item 24, `failover.json`'s
+    `sandbox` and `presets/kill-a-relay.json` are the same document.
+    `test_sandbox_presets.py` asserts the preset equals the published
+    scenario, and the published scenario equals `sandbox_scenario`. Neither
+    copy can drift without a red test.
+
+    That also means the export mechanism (items 22–23) carries nothing the
+    page's default preset does not already show. **This one is Ben's
+    decision** (wf-252 asks for the export), so here are both options:
+
+    - **A. Link the preset.** The failover section's button opens
+      `/sim/sandbox/`, whose default is "Kill a relay". `Showcase.sandbox`,
+      `sandbox_scenario`, `labSource`/`labScenario` and the `?lab=` fetch
+      all go: about 280 lines, and the one path where a URL parameter
+      drives a fetch. What is lost is the "From the lab" title and a
+      scenario that would follow the lab's victim if a router change moved
+      it. Item 24 shows that second property buys nothing, because the
+      lab's victim says nothing about the sandbox's path.
+    - **B. Keep the export (this PR).** It is the general mechanism, ready
+      for a second lab scenario that fits the format. By item 24 there is
+      no second one in sight: each of the others needs terrain, mobility,
+      LoRa airtime or a trust anchor first.
+
+    **Recommendation: A.** The mechanism has one user, and that user's
+    scenario is already shipped as the preset. If a second scenario ever
+    fits, B is a small rebuild from this PR's history. This PR builds B
+    because the bean asks for it. If Ben picks A, the follow-up removes the
+    mechanism and keeps the button.
 
 For the implementing session:
 

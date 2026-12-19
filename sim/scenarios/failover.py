@@ -107,6 +107,13 @@ SWEEP_SEEDS = tuple(range(10))
 SHOWCASE_SEED = 0
 """The seed of the single run the results page draws (`run_failover`'s)."""
 
+SANDBOX_SEED = 1
+"""The seed the published sandbox scenario runs on, which is not the lab's.
+The sandbox draws its own random numbers, so the lab's seed carries nothing
+across: on seed 0 the sandbox's stream never uses n12 and the kill is a
+bystander. Seed 1 is the one the sandbox's own engine tests pin the story to
+(`libs/wayfinder-sandbox/tests/presets.rs`, `kill_a_relay`), and the page's
+"Kill a relay" preset is this same scenario (`test_sandbox_presets.py`)."""
 SANDBOX_BITRATE_BPS = 10e6
 """The sandbox always contends a medium, where the lab's link has no airtime;
 10 Mb/s keeps collisions from swamping the grid (`sandbox_scenario`)."""
@@ -155,7 +162,7 @@ def build_radio() -> FreeSpacePathLoss:
     )
 
 
-def sandbox_scenario(victim: str, seed: int = SHOWCASE_SEED) -> dict[str, Any]:
+def sandbox_scenario(victim: str, seed: int = SANDBOX_SEED) -> dict[str, Any]:
     """The lab's failover run as a browser-sandbox scenario (design 42 §3.3):
     the same grid, radio, schedule and stream, with `victim` powered off at
     `FAIL_AT_S` and rebooted at `RECOVER_AT_S`.
@@ -163,9 +170,9 @@ def sandbox_scenario(victim: str, seed: int = SHOWCASE_SEED) -> dict[str, Any]:
     One difference, because the formats differ: the lab's link has no
     airtime, and the sandbox always contends a medium. It gets
     `SANDBOX_BITRATE_BPS`, fast enough that collisions do not swamp the
-    story, as the sandbox's own "Kill a relay" preset does. The sandbox draws
-    its own random numbers, so the same seed is the same experiment, not the
-    same packet-for-packet run."""
+    story. And it runs on `SANDBOX_SEED`, not the lab's seed: the sandbox draws
+    its own random numbers, so the lab's seed would name a different run, one
+    where the stream may not cross `victim` at all."""
     radio = build_radio()
     assert radio.max_range_m is not None
     return {
@@ -627,7 +634,7 @@ def showcase(run: FailoverRun, sweep: Sequence[SweepPoint]) -> Showcase:
             ]
             for p in sweep
         ],
-        sandbox=sandbox_scenario(run.victim, run.seed),
+        sandbox=sandbox_scenario(run.victim),
         params={
             "nodes": ROWS * COLS,
             "grid_spacing_m": SPACING_M,
