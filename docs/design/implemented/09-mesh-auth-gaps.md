@@ -1732,6 +1732,19 @@ It floods junk at 1, 5 and 20 Hz for a minute while `field` streams data to
 `hq`. Two sweeps, because they test different things: one sends random bytes
 and unsigned forged OGMs, the other only lazy-distribution OGMs.
 
+Every case below is judged over 20 seeds. A seed moves each node's tick phase
+and the junk's bytes, so a verdict that belongs to the code holds on all of
+them; the certificate-request case once read `HELD` on seed 0 and `GAP` on
+seeds 1 to 5. Seeds 6, 16 and 19 are skipped in every case, because the mesh
+delivers about 80% in the quiet minute before the flood. That is not slow
+convergence: routes are up from 20 s. On those seeds the two members' tick
+grids start 2 to 9 ms apart, so whenever both have a frame queued in the same
+tick, `hq` keys up inside `field`'s data frame and, half duplex with no
+listen-before-talk, never hears it. A real pair of radios drifts out of that
+alignment; the simulator's clocks do not (design 50). A seed is skipped only
+when every lost quiet-minute frame was overlapped by `hq`'s own transmission,
+and a case refuses a verdict if fewer than half its seeds measure.
+
 Every forged OGM claims to be relayed by a member: its link source alternates
 between `hq` and `field`. Since #165 an open mesh routes only over a neighbour
 it has seen work both ways, and an outsider that only transmits never echoes,
@@ -1741,18 +1754,21 @@ work both ways, so the spoofed frame reaches route selection. It is also the
 frame a real outsider would send to get past #165.
 
 **Forgery: held.** No member held a route to the forged originator at the end
-of the flood in any of the 12 runs. An open mesh in the same places does, at
-every in-range distance, which is the control: the frames reach the routers,
-and the signature check refuses them. Refusing them is also free on the air.
-The members sent at most 43 frames in the flooded minute against 45 in a
-quiet one, so unsigned OGMs and garbage do not buy the members' airtime.
+of the flood in any of the 204 runs (12 points on each of 17 seeds). An open
+mesh in the same places does, at every in-range distance on every seed, which
+is the control: the frames reach the routers, and the signature check refuses
+them. Refusing them is also free on the air. The members sent at most 45
+frames in the flooded minute, never more than 6 over the same seed's quiet
+minute (38 to 45), so unsigned OGMs and garbage do not buy the members'
+airtime.
 
 **Airtime: by design.** Authentication cannot keep a frame off the air.
 Between the members at 20 Hz the outsider holds 66% of the air, and delivery
-falls to 0 (83% at 5 Hz). From 1500 m on, a member's own frame out-powers
-the junk by the capture margin, and delivery stays at 100% at every rate.
-After the flood stops, delivery is 100% everywhere, because nothing the
-outsider sent left state behind. That is the cost a jammer with the same
+falls to 0 on every seed. At 5 Hz it depends on the seed's timing, from 0 to
+100% (83% on seed 0). From 1500 m on, a member's own frame out-powers the
+junk by the capture margin, and delivery stays at 97% or more at every rate
+on every seed. After the flood stops, delivery is 97% or more everywhere,
+because nothing the outsider sent left state behind. That is the cost a jammer with the same
 duty would impose, which §4 already counts as the floor ("which jamming
 already achieves"). The verdict turns to `GAP` if delivery fails to recover,
 or if an outsider that capture or range should defeat still costs delivery.
@@ -1799,14 +1815,17 @@ bound still sees amplification.
 An outsider naming a fresh originator MAC per frame takes one in-flight slot
 for each, up to `MAX_IN_FLIGHT_CERT_REQUESTS` (16 on a host), and a full table
 refuses a genuine newcomer's fetch until a slot is reclaimed. Measured with
-the same sweep, each frame now naming a new random originator: the members
-sent 71 to 76 frames in the flooded minute against 45 in a quiet one, over the
+the same sweep, each frame now naming a new random originator, on seed 0: the
+members sent 71 to 76 frames in the flooded minute against 45 in a quiet one, over the
 quarter-over bound in all 9 runs in range (none at 5000 m). The excess hardly
 moves with the outsider's rate (75 at 1 Hz, 76 at 20 Hz, 1500 m), because the
 table, not the frame rate, sets it. It costs delivery where the junk alone
 does not: from 1500 m on, capture keeps the outsider's frames from costing any
 delivery in the single-originator case (97%), and here delivery falls to 73%
-at 1 Hz and 90 to 93% at 5 and 20 Hz. That loss is the members' own requests
+at 1 Hz and 90 to 93% at 5 and 20 Hz. Over 17 seeds the excess is over the
+bound in every in-range run on every seed (153 of 153), and the delivery
+loss is a seed's draw: at 1500 m and 1 Hz it is 100% on 12 seeds and 60% on
+the worst. That loss is the members' own requests
 colliding with their data. No forged originator was learned. A global bound
 trades against join latency and is a decision of its own.
 
