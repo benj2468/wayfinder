@@ -19,6 +19,7 @@ import {
   nextTarget,
   pathEdges,
   project,
+  rateAxisMax,
   withinView,
 } from "../../../www/sim/sandbox/model.js";
 
@@ -260,4 +261,33 @@ test("a dead node is never flagged jammed", () => {
   const w = createJamWatch();
   w.update(jamSnap(0, [0]));
   assert.equal(w.update(jamSnap(100, [5], [false])).size, 0);
+});
+
+// The frames/s chart draws four equal steps from 0 to its top and labels each
+// with a whole number. With a top of 5 the steps fell on 1.25, 2.5 and 3.75,
+// which read as "1", "3" and "4": a gridline labelled with a value it is not
+// at, and the axis 5, 4, 3, 1, 0 that skips 2.
+test("every frames/s gridline sits on the whole number it is labelled", () => {
+  for (const peak of [0, 0.2, 1, 1.5, 3, 4, 4.01, 5, 7, 9.9, 12, 17, 33, 48, 99, 140, 1234]) {
+    const top = rateAxisMax(peak);
+    assert.ok(top >= Math.max(peak, 1), `peak ${peak}: top ${top} is below it`);
+    for (let i = 0; i <= 4; i++) {
+      const v = (top * i) / 4;
+      assert.ok(Number.isInteger(v), `peak ${peak}: gridline ${i} at ${v}`);
+    }
+  }
+});
+
+test("the frames/s axis is no taller than one step size up", () => {
+  // A step of 1, 2 or 5 times a power of ten, so a near-empty field keeps a
+  // low axis rather than one drawn for a busy field.
+  assert.equal(rateAxisMax(0), 4);
+  assert.equal(rateAxisMax(1), 4);
+  assert.equal(rateAxisMax(4), 4);
+  assert.equal(rateAxisMax(4.01), 8);
+  assert.equal(rateAxisMax(5), 8);
+  assert.equal(rateAxisMax(9), 20);
+  assert.equal(rateAxisMax(20), 20);
+  assert.equal(rateAxisMax(21), 40);
+  assert.equal(rateAxisMax(140), 200);
 });
