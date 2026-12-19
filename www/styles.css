@@ -806,6 +806,62 @@ code {
   margin-top: 0.85rem;
 }
 
+/* ------------------------------------------------------------------ try -- */
+
+/* The one thing a visitor can do in a minute, so the sandbox card leads and
+ * is wider; the lab sits beside it as the measured counterpart. Each card ends
+ * on its link, pushed to the bottom so the two buttons line up whatever the
+ * copy's length. */
+.try {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 1.25rem;
+  margin-top: 3.25rem;
+}
+
+.try__card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.6rem;
+  background: var(--paper-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-lg);
+  padding: clamp(1.5rem, 2.5vw, 2.1rem);
+}
+
+.try__card--lead {
+  border-color: var(--ink);
+}
+
+.try__k {
+  margin: 0;
+  font-family: var(--f-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--red);
+}
+
+.try__title {
+  font-family: var(--f-display);
+  font-size: 1.28rem;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.018em;
+  margin: 0;
+}
+
+.try__card p:not(.try__k) {
+  margin: 0 0 0.9rem;
+  color: var(--muted);
+  font-size: 0.94rem;
+}
+
+.try__card .btn {
+  margin-top: auto;
+}
+
 /* ------------------------------------------------------------ ink section -- */
 
 .section--ink {
@@ -1190,6 +1246,7 @@ code {
   .cols--2,
   .cols--3,
   .feat,
+  .try,
   .uses {
     grid-template-columns: minmax(0, 1fr);
   }
