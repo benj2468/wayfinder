@@ -179,7 +179,7 @@ fn signed_ogm<const K: usize, const R: usize, const F: usize, const P: usize>(
     let mut buf = ogm_payload(orig, seqno, 50, 255);
     let hdr = buf.len();
     buf.resize(1024, 0);
-    let len = auth.augment_ogm(&mut buf, hdr).expect("sign OGM");
+    let len = auth.augment_ogm(0, &mut buf, hdr).expect("sign OGM");
     buf.truncate(len);
     buf
 }

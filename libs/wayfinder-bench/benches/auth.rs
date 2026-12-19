@@ -99,7 +99,7 @@ fn signed_ogm(auth: &mut OgmAuth, id: Mac, seqno: u32) -> Vec<u8> {
     let mut buf = ogm_payload(id, seqno, 50, 255);
     let hdr = buf.len();
     buf.resize(1024, 0);
-    let len = auth.augment_ogm(&mut buf, hdr).expect("sign OGM");
+    let len = auth.augment_ogm(0, &mut buf, hdr).expect("sign OGM");
     buf.truncate(len);
     buf
 }
@@ -117,7 +117,7 @@ fn ogm_sign(c: &mut Criterion) {
             let hdr = buf.len();
             buf.resize(1024, 0);
             seqno = seqno.wrapping_add(1);
-            black_box(p.a.augment_ogm(&mut buf, hdr))
+            black_box(p.a.augment_ogm(0, &mut buf, hdr))
         });
     });
     group.finish();

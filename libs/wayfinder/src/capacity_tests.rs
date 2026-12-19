@@ -307,7 +307,7 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// the number is a proxy rather than a board's own — but every byte a table
 /// adds shows up here too. Design 26 widened the identity table's slot index to
 /// `u16` for every profile, which a board pays for (§3.1); anything more should
-/// be a decision someone makes, not a drift. Pinned at 13,624 B: 12,240 after
+/// be a decision someone makes, not a drift. Pinned at 13,632 B: 12,240 after
 /// the `u16` widening, plus 8 for `BatmanEngine`'s out-of-band broadcast seqno
 /// refusal counter (3ee184e), plus 472 for its eviction memory
 /// (`batman::EVICTED_SEQNO_MEMORY`, #104) — 16 entries, sized to what a
@@ -321,13 +321,15 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// rewind the replay guard (#155): 8 B per challenge slot, 16 on every profile.
 /// Plus 576 for the open-mesh link-symmetry check (design 30): one evidence
 /// entry per originator slot, a window of sixteen sequence numbers per
-/// interface, and each record's last echoed number.
+/// interface, and each record's last echoed number. Plus 8 of padding for the
+/// one `bool` that latches `poll`'s augmentation-failure warning (design 45
+/// §3.4).
 #[test]
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();
     assert!(
-        size <= 13_624,
-        "a board-sized router is {size} B, up from 13,624 B; if that growth is \
+        size <= 13_632,
+        "a board-sized router is {size} B, up from 13,632 B; if that growth is \
          intended, raise this bound and say why in the commit"
     );
 }

@@ -1314,7 +1314,7 @@ mod tests {
         for n in 1..=8u8 {
             let mut a = member(&authority, n, mac(n), 1_000_000);
             let (mut buf, len) = bare_ogm(mac(n), 1);
-            let len = a.augment_ogm(&mut buf, len).unwrap();
+            let len = a.augment_ogm(0, &mut buf, len).unwrap();
             assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         }
         assert_eq!(
@@ -1327,7 +1327,7 @@ mod tests {
         // A ninth distinct originator evicts rather than overflowing.
         let mut over = member(&authority, 200, mac(200), 1_000_000);
         let (mut buf, len) = bare_ogm(mac(200), 1);
-        let len = over.augment_ogm(&mut buf, len).unwrap();
+        let len = over.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         assert_eq!(b.neighbors().len(), 8);
     }
@@ -1342,11 +1342,11 @@ mod tests {
         let mut tiny = tiny_member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = host.augment_ogm(&mut buf, len).expect("augment");
+        let len = host.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(tiny.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         let (mut buf, len) = bare_ogm(mac(3), 7);
-        let len = tiny.augment_ogm(&mut buf, len).expect("augment");
+        let len = tiny.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(host.verify_ogm(&buf[..len]), OgmVerdict::Verified);
     }
 }

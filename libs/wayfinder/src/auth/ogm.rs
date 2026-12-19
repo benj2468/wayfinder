@@ -50,7 +50,12 @@ impl<
     /// `lazy_cert_distribution` is enabled, to emit an 8-byte fingerprint
     /// instead — see that method for details; the two are otherwise
     /// identical (same signed message, same revocation attachment).
-    pub fn augment_ogm(&mut self, buf: &mut [u8], len: usize) -> Option<usize> {
+    ///
+    /// `iface_idx` is the interface the OGM is built for. It is unused for
+    /// now: design 45 §3.2 uses it to make every pending revocation record
+    /// cross every link, a capped one included.
+    pub fn augment_ogm(&mut self, iface_idx: usize, buf: &mut [u8], len: usize) -> Option<usize> {
+        let _ = iface_idx;
         self.augment_ogm_with_cert_record(buf, len, false)
     }
 
@@ -64,8 +69,15 @@ impl<
     /// representation of the cert differs, not what is signed — so a
     /// verifier reconstructs the same signed message from whichever cert its
     /// cache holds for the fingerprint. Otherwise identical: same TVLV/
-    /// signature failure modes, same revocation attachment.
-    pub fn augment_ogm_lazy(&mut self, buf: &mut [u8], len: usize) -> Option<usize> {
+    /// signature failure modes, same revocation attachment, and the same
+    /// (for now unused) `iface_idx`.
+    pub fn augment_ogm_lazy(
+        &mut self,
+        iface_idx: usize,
+        buf: &mut [u8],
+        len: usize,
+    ) -> Option<usize> {
+        let _ = iface_idx;
         self.augment_ogm_with_cert_record(buf, len, true)
     }
 
@@ -550,7 +562,7 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
 
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         assert_eq!(b.neighbors().len(), 1);
@@ -576,7 +588,7 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         let after_first = b.ogm_crypto_ops;
 
@@ -601,12 +613,12 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         let after_first = b.ogm_crypto_ops;
 
         let (mut buf, len) = bare_ogm(mac(2), 8);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         assert_eq!(
             b.ogm_crypto_ops - after_first,
@@ -627,7 +639,7 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         let after_first = b.ogm_crypto_ops;
 
@@ -650,7 +662,7 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         b.set_time(Duration::from_secs(2000), Clocked::At(2000));
@@ -666,7 +678,7 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         let record = authority.revoke(mac(2), 50, 1000);
@@ -683,7 +695,7 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
 
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         let n = b.neighbors().first().expect("one neighbor");
@@ -707,7 +719,7 @@ mod tests {
         let mut a = member(&authority, 2, mac(2), 1000);
         let mut b = member(&authority, 3, mac(3), 1000);
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).unwrap();
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
         buf[len - 1] ^= 0xff; // flip a signature byte
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Rejected);
     }
@@ -721,7 +733,7 @@ mod tests {
         let mut a = member(&authority, 2, mac(2), 1000);
         let mut b = member(&authority, 3, mac(3), 1000);
         let (mut buf, len) = bare_ogm(mac(9), 7);
-        let len = a.augment_ogm(&mut buf, len).unwrap();
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Rejected);
     }
 
@@ -737,7 +749,7 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
 
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Rejected);
         assert_eq!(b.neighbors().len(), 0, "no neighbor is cached for it");
@@ -752,7 +764,7 @@ mod tests {
         let mut foreign = member(&theirs, 2, mac(2), 1000);
         let mut b = member(&ours, 3, mac(3), 1000);
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = foreign.augment_ogm(&mut buf, len).unwrap();
+        let len = foreign.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Rejected);
     }
 
@@ -764,7 +776,7 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
         b.set_time(Duration::from_secs(2000), Clocked::At(2000)); // past a's not_after = 1000
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).unwrap();
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Rejected);
     }
 
@@ -782,7 +794,7 @@ mod tests {
         let mcast_record = TVLV_HDR + 4;
         buf[TVLV_LEN_OFF..TVLV_LEN_OFF + 2].copy_from_slice(&(mcast_record as u16).to_be_bytes());
 
-        let len = a.augment_ogm(&mut buf, len).unwrap();
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         // The mcast TVLV is still findable after the appended records.
         assert_eq!(
@@ -802,7 +814,7 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm_lazy(&mut buf, len).unwrap();
+        let len = a.augment_ogm_lazy(0, &mut buf, len).unwrap();
 
         // No Cert TVLV at all — only the 8-byte fingerprint.
         assert!(find_tvlv(&buf[OGM_HDR..len], TvlvType::Cert).is_none());
@@ -831,12 +843,12 @@ mod tests {
 
         // Prime the cache with one legacy-format OGM.
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).unwrap();
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         // Every subsequent OGM can be lazy.
         let (mut buf, len) = bare_ogm(mac(2), 8);
-        let len = a.augment_ogm_lazy(&mut buf, len).unwrap();
+        let len = a.augment_ogm_lazy(0, &mut buf, len).unwrap();
         assert!(find_tvlv(&buf[OGM_HDR..len], TvlvType::Cert).is_none());
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
     }
@@ -852,7 +864,7 @@ mod tests {
         assert!(a.ingest_revocation(&record));
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm_lazy(&mut buf, len).unwrap();
+        let len = a.augment_ogm_lazy(0, &mut buf, len).unwrap();
         assert!(find_tvlv(&buf[OGM_HDR..len], TvlvType::Revoke).is_some());
     }
 
@@ -1177,7 +1189,7 @@ mod tests {
             Clocked::At(ISSUED_AT + 60),
         );
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(clocked.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         assert_eq!(
             clocked.unjudged_admissions(),
@@ -1282,7 +1294,7 @@ mod tests {
 
         // Prime the cache with a full-cert OGM first.
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).unwrap();
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         // A subsequent fingerprint-only OGM verifies from the cache.
@@ -1302,7 +1314,7 @@ mod tests {
 
         let mut a1 = member(&authority, 2, mac(2), 1000);
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a1.augment_ogm(&mut buf, len).unwrap();
+        let len = a1.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         // Rotation: same MAC, freshly issued cert with different keys.
@@ -1330,7 +1342,7 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).unwrap();
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         let (mut buf, len) = bare_ogm(mac(2), 8);
@@ -1349,7 +1361,7 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).unwrap();
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         b.set_time(Duration::from_secs(2000), Clocked::At(2000)); // past a's not_after = 1000
