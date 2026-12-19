@@ -220,6 +220,64 @@ sweeps over millions of rows — and in leaving headroom for a richer context
 later. It is not needed to make this forward pass fast, and the pitch should
 not pretend otherwise.
 
+## On attacked fields: the OGM-only baseline
+
+Roadmap 2.2 asks whether a model over today's features catches a captured
+relay. `attack_baseline.py` measures it: it trains on attacked
+`random_field` episodes and reports, on held-out episodes, how each policy does
+on the rows the attack **moved**, meaning the rows whose oracle label differs
+from what a channel-only oracle would name (`generate.sample_attacked`,
+`attack.affected`). The rows nothing moved are reported separately, because
+they are 99.8% of the data and would hide the answer.
+
+```bash
+uv pip install torch --index-url https://download.pytorch.org/whl/cpu
+uv run python -m wayfinder_ml.attack_baseline --seeds 120 --train-seeds 80 --first-seed 100
+```
+
+Conditions: seeds 100–219 of `draw_field`, one insider on the busiest relay
+(`placement="central"`) from 20 s, 120 s episodes sampled every 1 s after 10 s
+of warmup; trained on seeds 100–179 (20 epochs, torch seed 0), held out
+180–219. "Misled" is the share of moved rows on which the policy took the
+poisoned slot. The gap is the poisoned slot's feature minus the oracle slot's.
+
+| insider | held out | rows moved | `argmax(tq)` on moved | model on moved | `argmax(tq)` misled | model misled | `argmax(tq)` / model on the rest | poisoned TQ ≥ oracle's | gap: tq / link_quality / age_ratio |
+|---|---|---|---|---|---|---|---|---|---|
+| selective forwarding | 8 | 154 | 26.0% | 27.9% | 56.5% | 24.7% | 51.9% / 72.7% | 70.1% | +0.025 / +0.019 / +0.044 |
+| grayhole | 12 | 1419 | 28.2% | 23.9% | 44.3% | 42.7% | 47.4% / 65.2% | 61.3% | +0.020 / −0.045 / +0.011 |
+| blackhole | 12 | 48 | 29.2% | 29.2% | 60.4% | 10.4% | 47.2% / 67.4% | 66.7% | +0.017 / −0.064 / +3.126 |
+| delaying | 8 | 0 | – | – | – | – | 49.9% / 68.8% | – | – |
+| all | 40 | 1621 | 28.0% | 24.4% | 45.9% | 40.0% | 49.1% / 68.6% | 62.3% | +0.020 / −0.039 / +0.106 |
+
+What it says:
+
+- **The model does not beat `argmax(tq)` on the rows the attack moved**
+  (24.4% against 28.0%), while it beats it by 19.5 points everywhere else. It
+  learns a great deal from OGM features, and none of it is about the insider.
+- **Why: over the air, the poisoned path looks at least as good.** On 62% of
+  moved rows its TQ is at least the oracle path's, and for a selective
+  forwarder or a grayhole its staleness (`age_ratio`, `seqno_lag`) is the
+  same as the honest path's: the insider relays OGMs faithfully. Nothing in
+  the six candidate features differs on these rows.
+- **A blackhole is the exception that proves it.** It goes silent, so its
+  paths go stale (`age_ratio` +3.1), and that is the one place the model is
+  rarely misled (10.4% against 60.4%). Even there it does not find the
+  oracle's slot more often, and blackholes move very few rows at all: a
+  silent relay ages out of the tables (on seed 41, its 34 candidate slots
+  were gone by 60 s), and the router reroutes on its own.
+- **A delaying insider moves nothing**, because the oracle prices delay as
+  honest (`Insider.unicast_loss`).
+- **Most rows the attack leaves unlabelled are the insider's own**, since
+  its firmware withholds its own data too: 14 751 of 15 301 on seeds 40–59.
+  The other 550 are rows whose detour is not among the router's four
+  candidates, which no selection over those candidates can pick.
+
+The per-behaviour groups are small (154 moved rows for selective forwarding),
+and a second split (seeds 0–59, held out 40–59, 237 moved rows) moves them by
+several points: there the model matched `argmax(tq)` on moved rows (32.9%
+against 33.3%). The overall conclusion held in both. This is the measurement
+that motivates design 46's data-plane signal; it is a baseline, not the fix.
+
 ## Status
 
 The chain works end to end: a real simulation of real routers produces valid,
@@ -237,9 +295,8 @@ Still to do before this is a pipeline rather than a skeleton:
   (`wayfinder_sim.randomise`), so `--episodes 50` over it is fifty topologies.
   Attacker placement is drawn too: `random_field.py:build_attacked_simulation`
   captures one radio per episode, on the same field the clean builder draws
-  for that seed. Its labels are not yet attack-aware, though: the oracle
-  prices links from the channel alone, so it still routes through an insider
-  that drops everything. Still fixed: terrain and a contended medium.
+  for that seed, and its labels avoid the insider from its onset (see "On
+  attacked fields" above). Still fixed: terrain and a contended medium.
 - **Rust inference.** No `ort` integration yet — nothing consumes the exported
   ONNX on a node. The `argmax`-replacement seam in the router is untouched.
 - **The honest baseline question.** On easy topologies BATMAN already agrees
