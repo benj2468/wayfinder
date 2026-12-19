@@ -220,11 +220,11 @@ The exit status follows `hil flash`'s convention and `hil-report`'s codes:
 |---|---|---|
 | no `[[host]]` in the inventory | nothing to do, says so | 0 |
 | `ssh` exits 255: cannot connect, host key mismatch, authentication | rig fault | 2 |
-| gate exits 64: usage | rig fault | 2 |
-| gate exits 74: the staging file cannot be written, or the rename fails (disk full, the privilege tool refuses `mv`) | rig fault | 2 |
+| gate exits 64: usage, or a host machine (`uname -m`) the gate has no ELF number for | rig fault | 2 |
+| gate exits 74: the staging file cannot be written, known-good cannot be read, or the rename fails (disk full, the privilege tool refuses `mv`) | rig fault | 2 |
 | gate exits 75: the restart failed, and known-good would not restart either | rig fault | 2 |
 | gate exits with any status not in this table | rig fault | 2 |
-| gate exits 65: not an ELF for the host's machine, or `--version` fails | the commit's | 1 |
+| gate exits 65: not an ELF for the host's machine, larger than 64 MiB, or `--version` fails | the commit's | 1 |
 | gate exits 70: the branch binary did not start; known-good is back | the commit's | 1 |
 | installed, no `GetNodeInfo` within `ATTACH_TIMEOUT`; `restore` then succeeds | the commit's | 1 |
 | installed, no `GetNodeInfo`, and `restore` fails | rig fault | 2 |
