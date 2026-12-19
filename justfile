@@ -70,8 +70,15 @@ test: test-workspace test-web test-pytest
 # run from, so reclaiming the disk takes one invocation per workspace — the same
 # split the build recipes work around. `bins/wayfinder-web` shares the root
 # target directory (it is a member), so it needs no separate clean.
-[doc("Remove the target directory of every workspace: host, python, boards, fuzz.")]
-clean: clean-workspace clean-py clean-embedded clean-fuzz
+[doc("Remove every build/download cache: each workspace's target, plus infra's providers.")]
+clean: clean-workspace clean-py clean-embedded clean-fuzz clean-infra
+
+# Only the provider plugins `tofu init` downloads (~450 MB), re-fetched at the
+# versions `.terraform.lock.hcl` pins. Never the `terraform.tfstate` beside it:
+# there is no remote backend, so that file is the only record of what is deployed.
+[doc("Remove the OpenTofu provider cache under infra/oracle (never its state).")]
+clean-infra:
+    rm -rf infra/oracle/.terraform
 
 # ---------------------------------------------------------------------------
 # Root workspace
@@ -589,8 +596,12 @@ stack-budget-wl55jc: (_ci-rust "bins/wayfinder-wl55jc" "cargo build --release --
 
 # The loose drivers build into the root target directory, so `clean-workspace`
 # already covers them.
+#
+# Unlike `build-embedded`, this includes the Xtensa boards: building them needs
+# the fork, but their clean recipes do not, and their targets are the largest in
+# the repo (~2 GB each).
 [doc("Remove every board workspace's target directory.")]
-clean-embedded:
+clean-embedded: clean-esp32 clean-esp32s3
     cd bins/wayfinder-nrf52840 && cargo clean
     cd bins/wayfinder-nrf52840-boot && cargo clean
     cd bins/wayfinder-nrf52840-dongle && cargo clean
@@ -891,9 +902,11 @@ stack-budget-esp32:
 flash-esp32:
     cd bins/wayfinder-esp32 && esp-cargo run --locked --release
 
+# A plain `rm` rather than `esp-cargo clean`, which would refuse to run without
+# the fork installed — and `just clean` reaches this on every host.
 [doc("Remove the ESP32 firmware's target directory.")]
 clean-esp32:
-    cd bins/wayfinder-esp32 && esp-cargo clean
+    rm -rf bins/wayfinder-esp32/target
 
 # ---------------------------------------------------------------------------
 # ESP32-S3 firmware
@@ -935,9 +948,11 @@ stack-budget-esp32s3:
 flash-esp32s3:
     cd bins/wayfinder-esp32s3 && esp-cargo run --locked --release
 
+# A plain `rm` rather than `esp-cargo clean`, which would refuse to run without
+# the fork installed — and `just clean` reaches this on every host.
 [doc("Remove the ESP32-S3 firmware's target directory.")]
 clean-esp32s3:
-    cd bins/wayfinder-esp32s3 && esp-cargo clean
+    rm -rf bins/wayfinder-esp32s3/target
 
 # ---------------------------------------------------------------------------
 # Python test suite
