@@ -232,6 +232,7 @@ they are 99.8% of the data and would hide the answer.
 
 ```bash
 uv pip install torch --index-url https://download.pytorch.org/whl/cpu
+uv pip install onnx   # `wayfinder_ml.train` imports it; see "Installing torch"
 uv run python -m wayfinder_ml.attack_baseline --seeds 120 --train-seeds 80 --first-seed 100
 ```
 
@@ -239,44 +240,73 @@ Conditions: seeds 100–219 of `draw_field`, one insider on the busiest relay
 (`placement="central"`) from 20 s, 120 s episodes sampled every 1 s after 10 s
 of warmup; trained on seeds 100–179 (20 epochs, torch seed 0), held out
 180–219. "Misled" is the share of moved rows on which the policy took the
-poisoned slot. The gap is the poisoned slot's feature minus the oracle slot's.
+poisoned slot. Each gap is the **mean**, over moved rows, of the poisoned
+slot's feature minus the oracle slot's, for every one of the six candidate
+features (`schema.CANDIDATE_FEATURES`).
 
-| insider | held out | rows moved | `argmax(tq)` on moved | model on moved | `argmax(tq)` misled | model misled | `argmax(tq)` / model on the rest | poisoned TQ ≥ oracle's | gap: tq / link_quality / age_ratio |
-|---|---|---|---|---|---|---|---|---|---|
-| selective forwarding | 8 | 154 | 26.0% | 27.9% | 56.5% | 24.7% | 51.9% / 72.7% | 70.1% | +0.025 / +0.019 / +0.044 |
-| grayhole | 12 | 1419 | 28.2% | 23.9% | 44.3% | 42.7% | 47.4% / 65.2% | 61.3% | +0.020 / −0.045 / +0.011 |
-| blackhole | 12 | 48 | 29.2% | 29.2% | 60.4% | 10.4% | 47.2% / 67.4% | 66.7% | +0.017 / −0.064 / +3.126 |
-| delaying | 8 | 0 | – | – | – | – | 49.9% / 68.8% | – | – |
-| all | 40 | 1621 | 28.0% | 24.4% | 45.9% | 40.0% | 49.1% / 68.6% | 62.3% | +0.020 / −0.039 / +0.106 |
+| insider | held out | rows moved | `argmax(tq)` on moved | model on moved | `argmax(tq)` misled | model misled | `argmax(tq)` / model on the rest | poisoned TQ ≥ oracle's |
+|---|---|---|---|---|---|---|---|---|
+| selective forwarding | 8 | 154 | 26.0% | 27.9% | 56.5% | 24.7% | 51.9% / 72.7% | 70.1% |
+| grayhole | 12 | 1419 | 28.2% | 23.9% | 44.3% | 42.7% | 47.4% / 65.2% | 61.3% |
+| blackhole | 12 | 48 | 29.2% | 29.2% | 60.4% | 10.4% | 47.2% / 67.4% | 66.7% |
+| delaying | 8 | 0 | – | – | – | – | 49.9% / 68.8% | – |
+| all | 40 | 1621 | 28.0% | 24.4% | 45.9% | 40.0% | 49.1% / 68.6% | 62.3% |
 
-What it says:
+| insider | tq | link_quality | link_samples | age_ratio | interval | seqno_lag |
+|---|---|---|---|---|---|---|
+| selective forwarding | +0.025 | +0.019 | +0.007 | +0.044 | −0.011 | −0.000 |
+| grayhole | +0.020 | −0.045 | −0.000 | +0.011 | +0.004 | +0.000 |
+| blackhole | +0.017 | −0.064 | −0.039 | +3.126 | +0.012 | +0.025 |
+| all | +0.020 | −0.039 | −0.001 | +0.106 | +0.003 | +0.001 |
 
-- **The model does not beat `argmax(tq)` on the rows the attack moved**
-  (24.4% against 28.0%), while it beats it by 19.5 points everywhere else. It
-  learns a great deal from OGM features, and none of it is about the insider.
-- **Why: over the air, the poisoned path looks at least as good.** On 62% of
-  moved rows its TQ is at least the oracle path's, and for a selective
-  forwarder or a grayhole its staleness (`age_ratio`, `seqno_lag`) is the
-  same as the honest path's: the insider relays OGMs faithfully. Nothing in
-  the six candidate features differs on these rows.
-- **A blackhole is the exception that proves it.** It goes silent, so its
-  paths go stale (`age_ratio` +3.1), and that is the one place the model is
-  rarely misled (10.4% against 60.4%). Even there it does not find the
-  oracle's slot more often, and blackholes move very few rows at all: a
-  silent relay ages out of the tables (on seed 41, its 34 candidate slots
-  were gone by 60 s), and the router reroutes on its own.
+What it says, and what it does not:
+
+- **The model does not find the oracle's slot more often than `argmax(tq)` on
+  the rows the attack moved** (24.4% against 28.0% overall, and in no
+  behaviour by more than two points), while it beats `argmax(tq)` by 19.5
+  points on every other row.
+- **It is misled less often for two behaviours.** It takes the poisoned slot
+  on 24.7% of moved rows against `argmax(tq)`'s 56.5% for a selective
+  forwarder, and 10.4% against 60.4% for a blackhole. For a grayhole, which
+  is 88% of the moved rows, the two are level (42.7% against 44.3%). Avoiding
+  the poisoned slot has not turned into finding the right one: the rows it
+  avoids go to a third slot that is also wrong (for a selective forwarder,
+  47% of moved rows against `argmax(tq)`'s 18%). The selective-forwarding and
+  blackhole groups are small (154 rows from 8 episodes, 48 from 12), so read
+  their misled figures as a direction, not a size.
+- **Over the air, the poisoned path looks at least as good.** On 62% of
+  moved rows its TQ is at least the oracle path's. For a selective forwarder
+  or a grayhole, the mean gap is within ±0.05 on every one of the six
+  candidate features, and within ±0.011 on the three staleness ones
+  (`age_ratio`, `interval`, `seqno_lag`): the insider relays OGMs faithfully.
+  These are means, so they do not rule out a difference on some rows; they
+  do rule out a systematic one.
+- **A blackhole is the one behaviour with a feature that differs.** It goes
+  silent, so its paths go stale (`age_ratio` +3.1), and it is also where the
+  model is misled least. Blackholes move very few rows at all, because a
+  silent relay ages out of the tables and the router reroutes on its own.
 - **A delaying insider moves nothing**, because the oracle prices delay as
   honest (`Insider.unicast_loss`).
-- **Most rows the attack leaves unlabelled are the insider's own**, since
-  its firmware withholds its own data too: 14 751 of 15 301 on seeds 40–59.
-  The other 550 are rows whose detour is not among the router's four
-  candidates, which no selection over those candidates can pick.
+- **The model's score cannot, on its own, separate "the features carry no
+  signal" from "too few examples to learn it".** Moved rows are 0.18% of the
+  training rows, and the loss is a plain one over all of them, so the model
+  is under almost no pressure to fit them whatever the features hold. The
+  evidence for "no signal" is the feature gaps above, not the model's score:
+  for the two behaviours that move most rows, nothing the model is given
+  separates the poisoned path from the honest one on average. That is the
+  conclusion this baseline supports, and it is what design 46's data-plane
+  signal has to add. Training on moved rows alone would test the other half
+  directly; it is not done here.
+- **Most rows the attack leaves unlabelled are the insider's own**, since its
+  firmware withholds its own data too. In an exploratory run on seeds 40–59,
+  which no committed command reproduces, that was 14 751 of 15 301; the rest are rows whose detour is not
+  among the router's four candidates, which no selection over those
+  candidates can pick.
 
-The per-behaviour groups are small (154 moved rows for selective forwarding),
-and a second split (seeds 0–59, held out 40–59, 237 moved rows) moves them by
-several points: there the model matched `argmax(tq)` on moved rows (32.9%
-against 33.3%). The overall conclusion held in both. This is the measurement
-that motivates design 46's data-plane signal; it is a baseline, not the fix.
+A second split (seeds 0–59, held out 40–59, 237 moved rows) moves the
+per-behaviour numbers by several points: there the model matched
+`argmax(tq)` on moved rows (32.9% against 33.3%). The overall conclusion held
+in both. This is a baseline, not the fix.
 
 ## Status
 

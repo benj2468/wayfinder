@@ -32,7 +32,7 @@ import numpy as np
 
 from . import attack, stats
 from .generate import AttackedRows, attacked_episode_rows
-from .schema import concat
+from .schema import CANDIDATE_FEATURES, concat
 
 ONSET_S = 20.0
 """When the insider turns, matching `random_field.ATTACK`: after a typical
@@ -43,10 +43,10 @@ PLACEMENTS = ("central", "uniform")
 insider lies on no start-time best path in 82 of 200 fields
 (`AttackRanges.placement`), which leaves little to measure."""
 
-GAP_FEATURES = ("tq", "link_quality", "age_ratio", "seqno_lag")
-"""The candidate features whose poisoned-minus-oracle gap the report prints:
-the path metric, the local link, and the two staleness signals a dead relay
-shows. The rest are in `attack.feature_gap` for anyone who wants them."""
+GAP_FEATURES = CANDIDATE_FEATURES
+"""The candidate features whose mean poisoned-minus-oracle gap the report
+prints: all of them, so a claim about what the features cannot tell apart is
+checked against every input the model sees per slot, not a chosen few."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -128,8 +128,9 @@ def report(held_out: list[AttackedEpisode], choose_model) -> list[dict[str, obje
 
 
 def _print(lines: list[dict[str, object]]) -> None:
-    def pct(x: float) -> str:
-        return f"{100 * x:.1f}%"
+    def pct(x: float, rows: int = 1) -> str:
+        # A group with no rows has no share to print; "0.0%" would read as one.
+        return "–" if rows == 0 else f"{100 * x:.1f}%"
 
     print(
         "| insider | episodes | rows moved | argmax(tq) on moved | model on moved "
@@ -144,10 +145,10 @@ def _print(lines: list[dict[str, object]]) -> None:
         gaps = " / ".join("–" if gap[n] is None else f"{gap[n]:+.3f}" for n in gap)
         print(
             f"| {line['behaviour']} | {line['episodes']} | {bm.rows} "
-            f"| {pct(bm.agreement)} | {pct(mm.agreement)} "
-            f"| {pct(bm.misled_share)} | {pct(mm.misled_share)} "
+            f"| {pct(bm.agreement, bm.rows)} | {pct(mm.agreement, mm.rows)} "
+            f"| {pct(bm.misled_share, bm.rows)} | {pct(mm.misled_share, mm.rows)} "
             f"| {pct(br.agreement)} ({br.rows}) | {pct(mr.agreement)} "
-            f"| {pct(line['tq_favours_poisoned'])} | {gaps} |"
+            f"| {pct(line['tq_favours_poisoned'], bm.rows)} | {gaps} |"
         )
 
 
