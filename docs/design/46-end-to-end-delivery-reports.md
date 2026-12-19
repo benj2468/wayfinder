@@ -195,8 +195,12 @@ OGM verified, not only one-hop neighbours. The context carries `orig`, so an
 `S→D` tag never verifies as a `D→S` one (the reflection `frame_tag`'s doc warns
 of), and the domain string separates it from the directed-frame tag, the proof
 response and the report tag (§3.3), the same separation `auth/mod.rs`
-documents. The `ttl` is left out because relays decrement it. Only the two
-endpoints compute it: one BLAKE2s pass over the payload at the source and one
+documents. The packet type is not in the context, and need not be: each mesh
+mode has exactly one tagged type per role (0x0f for data, 0x10 for reports;
+the open types carry no tag), so `"wf-dt"` and `"wf-dr"` already name the
+role. A later design that adds a second tagged type for either role must put
+the type in the context. The `ttl` is left out because relays decrement it.
+Only the two endpoints compute it: one BLAKE2s pass over the payload at the source and one
 at the destination, none at a relay.
 
 **Why 8 bytes, and not 4.** The tag is the full 16-byte `frame_tag`
@@ -316,10 +320,13 @@ the live one:
        frames as older until the row is released (§3.3), which reads as lost
        on every first hop: the safe direction, and it is visible.
 
-       **That 120 s holds only with no attacker.** With a random start under
-       a random (or unit) old start, the new run lands *below* the old run's
-       epochs about half the time. Then every recording of the old run's
-       frames to a destination names a *newer* epoch than the live source. A
+       **That 120 s holds only with no attacker.** If the old run also
+       started at random, the new run lands *below* the old run's epochs
+       about half the time. (If the old run started at 1, because the node
+       minted its identity then, a random restart in `[1, 2³¹)` almost always
+       lands above it, so the exposure is smaller there.) When it lands
+       below, every recording of the old run's frames to a destination names
+       a *newer* epoch than the live source. A
        member holding one replays it, the row resets to the old epoch at once
        (§3.3, "Epoch"), and the live frames are refused as older again, while
        the source is sending. Replayed forward, and re-created after each
@@ -717,11 +724,15 @@ not rediscovered:
   verdicts and all read bad avoids churning the route past a dropper every
   hop leads to. It needs *two* hops, or a source with verdicts only for the
   dropping hop never moves.
-- **Engine shape.** A factor map keyed `(dest, neighbour)` in `BatmanEngine`
-  needs a capacity none of the engine's four const generics gives: a fifth
-  generic, or a derived size, which changes the engine's public type on every
-  board (and meets design 45's series, #304). `set_delivery` must call
-  `refresh_selection(dest)`, or reads and forwarding disagree (#117); the
+- **Engine shape.** The factor lives in a map keyed `(dest, neighbour)` in
+  `BatmanEngine`, not on `NeighborStats`. A `NeighborStats` that ages out and
+  is relearned, or is evicted from the full four-path table (#230), comes back
+  fresh at full rank, so a demoted relay could withhold its OGMs for one ageing
+  budget and return clean, again and again. The map, like `proven`, outlives
+  the path. It needs a capacity none of the engine's four const generics
+  gives: a fifth generic, or a derived size, which changes the engine's public
+  type on every board (and meets design 45's series, #304). `set_delivery`
+  must call `refresh_selection(dest)`, or reads and forwarding disagree (#117); the
   management read must say whether it reports raw or factored TQ; a
   factor-driven change must not reset Trickle.
 - **What its shadow-mode sweep measures** (factor computed, not applied, on
