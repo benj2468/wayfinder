@@ -129,10 +129,8 @@ def evaluate(
         label=batch.label[keep],
         cost=batch.cost[keep],
     )
-    candidates, mask, context, label = _tensors(labelled, device)
-
-    model.eval()
-    chosen = model(candidates, mask, context).argmax(dim=1)
+    candidates, mask, _, label = _tensors(labelled, device)
+    chosen = torch.from_numpy(choose(model, labelled, device=device)).long().to(device)
 
     # Classical BATMAN is argmax over the TQ feature, restricted to populated
     # slots. Looked up by name so reordering `CANDIDATE_FEATURES` cannot
@@ -146,3 +144,21 @@ def evaluate(
         model_agreement=float((chosen == label).float().mean()),
         baseline_agreement=float((baseline == label).float().mean()),
     )
+
+
+@torch.no_grad()
+def choose(
+    model: NextHopScorer, batch: FeatureBatch, *, device: torch.device | None = None
+) -> np.ndarray:
+    """The slot `model` picks for each of `batch`'s rows, as `(n,)` int8, with
+    `NO_LABEL` for a row that has no candidate at all.
+
+    Every row is scored, labelled or not: a caller grouping rows by something
+    the batch does not carry (which episode, which attack) needs the picks
+    aligned with the batch it passed in.
+    """
+    device = device or pick_device()
+    candidates, mask, context, _ = _tensors(batch, device)
+    model.eval()
+    picked = model(candidates, mask, context).argmax(dim=1).cpu().numpy()
+    return np.where(batch.mask.any(axis=1), picked, NO_LABEL).astype(np.int8)
