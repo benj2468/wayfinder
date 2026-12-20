@@ -19,12 +19,13 @@ import argparse
 import collections
 import dataclasses
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 import numpy as np
 from wayfinder_sim.randomise import FieldDraw, FieldRanges, draw_field
 
 from . import link_trend
+from .features import RouterSnapshot
 from .generate import router_snapshot
 from .link_trend import LinkSeries
 
@@ -91,7 +92,11 @@ def _fixes(
 
 
 def collect(
-    field: FieldDraw, *, duration_s: int = DURATION_S, gnss: Gnss = CONSUMER_GNSS
+    field: FieldDraw,
+    *,
+    duration_s: int = DURATION_S,
+    gnss: Gnss = CONSUMER_GNSS,
+    observe: Callable[[int, RouterSnapshot], None] | None = None,
 ) -> list[LinkSeries]:
     """Run `field` for `duration_s` seconds and return one `LinkSeries` per
     directed link any node's link table held at some second, in
@@ -115,6 +120,8 @@ def collect(
         sim.env.run(until=t * 1000)
         for node in field.names:
             snap = router_snapshot(sim, node)
+            if observe is not None:
+                observe(t, snap)
             one_hop = {
                 o.originator: max(
                     (p.last_tq for p in o.paths if p.neighbor == o.originator),
