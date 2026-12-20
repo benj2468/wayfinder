@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import math
 from collections.abc import Iterable, Iterator, Sequence
 
 import numpy as np
@@ -135,7 +136,7 @@ def report(
     history_s: int = HISTORY_S,
     warmup_s: int = 0,
 ) -> str:
-    """Two Markdown tables, from forecasters fitted on `train`'s links and
+    """Three Markdown tables, from forecasters fitted on `train`'s links and
     scored on `test`'s choices. `test` is read once, an episode at a time, so
     it may be a generator: only each row's costs are kept.
 
@@ -143,7 +144,9 @@ def report(
     share of rows where its pick differs from the reactive forecaster's. The
     second takes only the rows where a forecaster and `quality` pick
     differently and scores both there: the rows where the extra column is
-    all that changed the pick."""
+    all that changed the pick. The third splits the router's misses now by
+    whether it bypassed the destination (`hop_choice.bypasses`), at the
+    first horizon's rows."""
     fitted = {
         h: _fit(train, horizon_s=h, history_s=history_s, warmup_s=warmup_s)
         for h in horizons_s
@@ -153,6 +156,9 @@ def report(
     picked: dict[int, dict[str, list[np.ndarray]]] = {h: {} for h in horizons_s}
     index: dict[int, dict[str, list[np.ndarray]]] = {h: {} for h in horizons_s}
     floor: dict[int, list[np.ndarray]] = {h: [] for h in horizons_s}
+    # The router's misses now, at the first horizon's rows (the present does
+    # not depend on the horizon; only the last few seconds' rows do).
+    missed: list[hop_choice.Bypasses] = []
     for e in test:
         for h in horizons_s:
             rows = hop_choice.choices(
@@ -164,6 +170,8 @@ def report(
                 warmup_s=warmup_s,
             )
             floor[h].append(np.array([r.cost_ahead.min() for r in rows], dtype=float))
+            if h == horizons_s[0]:
+                missed.append(hop_choice.bypasses(rows))
             for name, pick in hop_choice.picks(rows, fitted[h]).items():
                 cost, _ = hop_choice.picked_costs(rows, pick)
                 picked[h].setdefault(name, []).append(cost)
@@ -206,7 +214,44 @@ def report(
                 f"| {b.regret:.4f} | {_share(a.best, a.rows)} "
                 f"| {_share(b.best, b.rows)} |"
             )
-    return "\n".join(policy) + "\n\n" + "\n".join(changed)
+    return (
+        "\n".join(policy) + "\n\n" + "\n".join(changed) + "\n\n" + _bypass_table(missed)
+    )
+
+
+def _bypass_table(parts: Sequence[hop_choice.Bypasses]) -> str:
+    """The router's misses now (more than 0.5 ETX over the cheapest
+    candidate), split by whether it bypassed the destination, pooled over
+    episodes: the bypassed rows' counts summed and their means weighted by
+    each episode's bypasses."""
+    rows = sum(p.rows for p in parts)
+    missed = sum(p.missed for p in parts)
+    bypassed = sum(p.bypassed for p in parts)
+    higher = sum(p.tq_higher for p in parts)
+
+    def pooled(field: str) -> float:
+        w = [(p.bypassed, getattr(p, field)) for p in parts if p.bypassed]
+        n = sum(k for k, _ in w)
+        return sum(k * v for k, v in w) / n if n else math.nan
+
+    regret = sum(p.regret for p in parts)
+    share = sum(p.bypass_regret for p in parts) / regret if regret > 0 else math.nan
+    return "\n".join(
+        [
+            (
+                "| choices | missed | bypassed | of regret | TQ higher | quality, relay "
+                "| quality, direct | delivery, relay | delivery, direct |"
+            ),
+            "|---|---|---|---|---|---|---|---|---|",
+            (
+                f"| {rows} | {_share(missed, rows)} | {_share(bypassed, missed)} "
+                f"| {share:.1%} "
+                f"| {_share(higher, bypassed)} | {pooled('quality_relay'):.3f} "
+                f"| {pooled('quality_direct'):.3f} | {pooled('delivery_relay'):.3f} "
+                f"| {pooled('delivery_direct'):.3f} |"
+            ),
+        ]
+    )
 
 
 def _share(part: int, whole: int) -> str:

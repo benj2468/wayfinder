@@ -100,6 +100,9 @@ class Choice:
     features: np.ndarray
     """`[len(neighbors), len(link_trend.FEATURES)]`: each candidate link's
     forecast row at `t_s`."""
+    delivery_now: np.ndarray
+    """Each candidate link's noiseless delivery at `t_s`, beside `quality`:
+    what the link carries next to what the router reads of it."""
 
 
 def _costs(
@@ -192,6 +195,9 @@ def choices(
                     _costs(delivery, r.t_s + horizon_s, r.dest, cache),
                 ),
                 features=features,
+                delivery_now=np.array(
+                    [float(delivery[(r.node, k)][r.t_s]) for k in r.neighbors]
+                ),
             )
         )
     return out
@@ -284,4 +290,95 @@ def score_costs(picked: np.ndarray, floor: np.ndarray) -> PolicyScore:
         dead_ends=int(dead.sum()),
         regret=float(regret.mean()) if len(regret) else math.nan,
         floor=float(floor[~dead].mean()) if len(regret) else math.nan,
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class Bypasses:
+    """Where the router's pick loses to the present truth (`bypasses`).
+
+    A *miss* is a row where the router's pick costs more than a margin over
+    the cheapest candidate now. A *bypass* is a miss whose cheapest candidate
+    is the destination itself, a direct neighbour, and whose pick is a relay.
+    The means run over the bypassed rows, so the router's reading of the two
+    links sits beside what the links deliver."""
+
+    rows: int
+    """Rows with a route now through some candidate."""
+    missed: int
+    """Rows where the router's pick costs more than the margin over the
+    cheapest candidate now."""
+    bypassed: int
+    """Misses where the cheapest candidate was the destination and the
+    router picked a relay."""
+    tq_higher: int
+    """Bypasses where the router's path TQ through the relay read strictly
+    higher than through the destination (the rest are ties: the router never
+    picks a lower TQ)."""
+    regret: float
+    """The router's regret now, summed over every routed row."""
+    bypass_regret: float
+    """The part of `regret` in the bypassed rows."""
+    quality_relay: float
+    """Mean link quality `/ 255` the router read to the relay it picked."""
+    quality_direct: float
+    """Mean link quality `/ 255` the router read to the destination."""
+    delivery_relay: float
+    """Mean noiseless delivery of the link to the relay it picked."""
+    delivery_direct: float
+    """Mean noiseless delivery of the link to the destination."""
+
+    @property
+    def bypass_regret_share(self) -> float:
+        """The bypassed rows' share of the router's whole regret now. NaN
+        when the router has no regret."""
+        return self.bypass_regret / self.regret if self.regret > 0 else math.nan
+
+
+def bypasses(rows: Sequence[Choice], *, margin: float = 0.5) -> Bypasses:
+    """Split the router's regret now by whether it bypassed a direct link.
+
+    Regret here is against the cheapest candidate *now*, not ahead: it is
+    the loss in reading the present, which `PRESENT_TRUTH` shows is nearly
+    all of the router's loss ahead. Rows with no route now are left out.
+    """
+    total = 0.0
+    missed = bypassed = higher = 0
+    bypass_regret = 0.0
+    q_relay, q_direct, d_relay, d_direct = [], [], [], []
+    routed = 0
+    for r in rows:
+        best = int(np.argmin(r.cost_now))
+        if math.isinf(r.cost_now[best]):
+            continue
+        routed += 1
+        regret = float(r.cost_now[r.router] - r.cost_now[best])
+        total += regret
+        if regret <= margin:
+            continue
+        missed += 1
+        if r.neighbors[best] != r.dest or r.neighbors[r.router] == r.dest:
+            continue
+        bypassed += 1
+        bypass_regret += regret
+        higher += int(r.tq[r.router] > r.tq[best])
+        q_relay.append(r.quality[r.router])
+        q_direct.append(r.quality[best])
+        d_relay.append(r.delivery_now[r.router])
+        d_direct.append(r.delivery_now[best])
+
+    def mean(v: list[float]) -> float:
+        return float(np.mean(v)) if v else math.nan
+
+    return Bypasses(
+        rows=routed,
+        missed=missed,
+        bypassed=bypassed,
+        tq_higher=higher,
+        regret=total,
+        bypass_regret=bypass_regret,
+        quality_relay=mean(q_relay),
+        quality_direct=mean(q_direct),
+        delivery_relay=mean(d_relay),
+        delivery_direct=mean(d_direct),
     )
