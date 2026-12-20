@@ -582,28 +582,62 @@
                 <div>
                   <h3 class="step__title">Simulate it</h3>
                   <p>
-                    Build a mesh on your laptop and break its links before you
-                    touch any hardware.
+                    Start in the <a href="/sim/sandbox/">sandbox</a>, with
+                    nothing installed. Then run the same router on your laptop:
+                    a drone flies between two ground stations, and the script
+                    prints each time a station's route to it changes.
                   </p>
+                  <pre
+                    class="cmd"
+                    tabindex="0"
+                    aria-label="Commands: run the drone relay scenario"
+                  ><code>git clone https://github.com/benj2468/wayfinder
+cd wayfinder
+nix develop   # the dev shell: Rust and uv
+uv run --group sim python sim/scenarios/drone_relay.py</code></pre>
                 </div>
               </li>
               <li class="step">
                 <span class="step__n">2</span>
                 <div>
-                  <h3 class="step__title">Bench bring&#8209;up</h3>
+                  <h3 class="step__title">Run two nodes</h3>
                   <p>
-                    Your hardware, your radios, a working mesh &mdash; the same
-                    routing code on a microcontroller and a Linux gateway.
+                    Two real nodes on one machine, linked over UDP on localhost.
+                    No root and no hardware. Start each in its own shell, then
+                    ask the first for its routing table.
                   </p>
+                  <pre
+                    class="cmd"
+                    tabindex="0"
+                    aria-label="Commands: run two nodes and read a routing table"
+                  ><code>cat > /tmp/wf-a.yaml &lt;&lt;'EOF'
+server: {type: Tls, addr: "127.0.0.1:7700",
+         identity_seed_path: /tmp/wf-a.seed}
+require_time_sync: false
+links: [{type: Udp, bind_addr: "127.0.0.1:9001",
+          remote_addr: "127.0.0.1:9002"}]
+EOF
+cat > /tmp/wf-b.yaml &lt;&lt;'EOF'
+server: {type: Tls, addr: "127.0.0.1:7701",
+         identity_seed_path: /tmp/wf-b.seed}
+require_time_sync: false
+links: [{type: Udp, bind_addr: "127.0.0.1:9002",
+          remote_addr: "127.0.0.1:9001"}]
+EOF
+cargo run -p wayfinder-tap -- --config /tmp/wf-a.yaml   # shell 1
+cargo run -p wayfinder-tap -- --config /tmp/wf-b.yaml   # shell 2
+cargo run -p wayfinder-ctl -- --connect 127.0.0.1:7700 \
+  --identity /tmp/wf-a.seed routes                      # shell 3</code></pre>
                 </div>
               </li>
               <li class="step">
                 <span class="step__n">3</span>
                 <div>
-                  <h3 class="step__title">Take it to the field</h3>
+                  <h3 class="step__title">Bring up your hardware</h3>
                   <p>
-                    A real deployment, with the instrumentation to show what the
-                    network actually did.
+                    Your boards, your radios, a working mesh &mdash; the same
+                    routing code on a microcontroller and a Linux gateway, and
+                    the instrumentation to show what the network actually did.
                   </p>
                 </div>
               </li>
