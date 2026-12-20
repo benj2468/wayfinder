@@ -76,12 +76,30 @@ impl<
                 tracing::debug!(?orig, "auth: cert-request retry budget exhausted");
                 return None;
             }
+            // The shared budget (design 39 §4.1), checked last so a refusal
+            // for any reason above spends no token. A retry it refuses keeps
+            // its `attempts` and `next_attempt`: delayed, not spent (§5.2).
+            if !self.cert_req_budget.take(self.now) {
+                self.cert_req_budget_denied_rate.observe(self.now, 0);
+                trace!(?orig, "drop: cert request budget spent");
+                return None;
+            }
             existing.attempts += 1;
             existing.next_attempt = self
                 .now
                 .saturating_add(cert_request_backoff(existing.attempts));
             existing.first_hop = first_hop;
         } else {
+            if self.in_flight.is_full() {
+                tracing::debug!(?orig, "auth: in-flight cert-request table full");
+                return None;
+            }
+            // A name the budget refuses gets no entry, so it takes no slot.
+            if !self.cert_req_budget.take(self.now) {
+                self.cert_req_budget_denied_rate.observe(self.now, 0);
+                trace!(?orig, "drop: cert request budget spent");
+                return None;
+            }
             let entry = InFlightCertRequest {
                 orig,
                 fp,
@@ -89,10 +107,8 @@ impl<
                 attempts: 1,
                 next_attempt: self.now.saturating_add(cert_request_backoff(1)),
             };
-            if self.in_flight.push(entry).is_err() {
-                tracing::debug!(?orig, "auth: in-flight cert-request table full");
-                return None;
-            }
+            // Cannot fail: fullness was checked above.
+            let _ = self.in_flight.push(entry);
         }
 
         let mut msg = [0u8; CERT_REQ_SIG_DOMAIN.len() + 12];
@@ -481,16 +497,21 @@ impl<
         Some((next, total))
     }
 
-    /// Smoothed rate at which the `CertReq` budget refused a fetch.
+    /// Smoothed rate at which the shared `CertReq` budget (design 39 §4.1)
+    /// refused a fetch this node would otherwise have sent. A refusal for
+    /// backoff, a spent retry budget or a full in-flight table is not counted.
+    ///
+    /// A sustained non-zero rate means something is naming originators faster
+    /// than this node can learn them: an outsider naming made-up originators
+    /// (#197), or a very large cold start.
     pub fn cert_req_budget_denied_rate(&self, now: Duration) -> f64 {
-        let _ = now;
-        0.0
+        self.cert_req_budget_denied_rate.rate(now).1
     }
 
     /// Tokens in the `CertReq` budget at the current monotonic time.
     #[cfg(test)]
     pub(in crate::auth) fn cert_req_tokens(&self) -> u8 {
-        CERT_REQ_BURST
+        self.cert_req_budget.refilled(self.now).tokens
     }
 
     /// Smoothed frames/sec at which this node sends `CertReq` — lazy-cert
@@ -526,6 +547,8 @@ impl<
     pub(crate) fn adopt_control_rates(&mut self, prev: &Self) {
         self.cert_req_tx_rate = prev.cert_req_tx_rate;
         self.cert_reply_tx_rate = prev.cert_reply_tx_rate;
+        self.cert_req_budget = prev.cert_req_budget;
+        self.cert_req_budget_denied_rate = prev.cert_req_budget_denied_rate;
     }
 }
 
@@ -537,6 +560,12 @@ mod tests {
 
     use super::super::testutil::*;
     use wayfinder_auth::Authority;
+
+    /// Refill `b`'s `CertReq` budget, for a test about something the budget
+    /// would otherwise ration: the in-flight table, the backoff, reclamation.
+    fn unmetered(b: &mut OgmAuth) {
+        b.cert_req_budget = CertReqBudget::full();
+    }
 
     /// `build_cert_request` produces a self-authenticating body (the
     /// requester's own cert followed by a signature) that a verifier can
@@ -611,6 +640,7 @@ mod tests {
         let mut buf = [0u8; 512];
 
         for round in 0..MAX_CERT_REQUEST_ATTEMPTS {
+            unmetered(&mut b);
             assert!(
                 b.build_cert_request(mac(2), [0xAA; 8], mac(9), &mut buf)
                     .is_some()
@@ -657,6 +687,10 @@ mod tests {
     /// the start) at which a `CertReq` was written. One `NeedCert` a second is
     /// faster than any OGM stream, so the schedule this returns is the
     /// requester's own and not its input's.
+    ///
+    /// Unmetered: this is the per-originator backoff (#194) alone. What the
+    /// shared budget does to it is
+    /// `one_originator_under_the_budget_still_sends_four_in_its_first_minute`.
     fn cert_requests_sent(
         b: &mut OgmAuth,
         orig: Mac,
@@ -669,6 +703,7 @@ mod tests {
         let mut sent = Vec::new();
         for t in 0..secs {
             b.set_time(start + Duration::from_secs(t), Clocked::At(start_unix + t));
+            unmetered(b);
             if b.build_cert_request(orig, fp(t), mac(9), &mut buf)
                 .is_some()
             {
@@ -743,6 +778,29 @@ mod tests {
         assert_eq!(sent, [0, 5, 15, 35, 75, 155]);
     }
 
+    /// One never-answered originator under the shared budget (design 39
+    /// §4.1): the burst covers the prompt first retry, and later retries wait
+    /// for a token as well as their backoff. Four requests by the end of the
+    /// first minute, as #194's schedule alone sends, so the budget does not
+    /// loosen the single-originator bound the red team holds.
+    #[test]
+    fn one_originator_under_the_budget_still_sends_four_in_its_first_minute() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut b = member(&authority, 3, mac(3), 1_000_000);
+        let start = b.now;
+
+        let mut sent = Vec::new();
+        for t in 0..181 {
+            set_clock(&mut b, start + Duration::from_secs(t));
+            if offer(&mut b, mac(2)) {
+                sent.push(t);
+            }
+        }
+        // The sixth is the last: the spent fetch is reclaimed, and its
+        // originator's next NeedCert would open a fresh one.
+        assert_eq!(sent, [0, 5, 30, 60, 100, 180]);
+    }
+
     /// How long one fetch that is never answered keeps asking: from its first
     /// request to its last, with every retry taken as soon as it falls due.
     fn whole_fetch() -> Duration {
@@ -786,6 +844,7 @@ mod tests {
         let start_unix = b.now_unix();
 
         for n in 1..=MAX_IN_FLIGHT_CERT_REQUESTS as u8 {
+            unmetered(&mut b);
             assert!(
                 b.build_cert_request(mac(n), [n; 8], mac(9), &mut buf)
                     .is_some()
@@ -1069,6 +1128,7 @@ mod tests {
         // any of them get reclaimed mid-fill.
         for round in 0..MAX_CERT_REQUEST_ATTEMPTS {
             for n in 1..=MAX_IN_FLIGHT_CERT_REQUESTS as u8 {
+                unmetered(&mut b);
                 assert!(
                     b.build_cert_request(mac(n), [n; 8], mac(9), &mut buf)
                         .is_some()
@@ -1128,6 +1188,7 @@ mod tests {
         // in lockstep so every one exhausts its budget in the same round.
         for round in 0..MAX_CERT_REQUEST_ATTEMPTS {
             for n in 1..=MAX_IN_FLIGHT_CERT_REQUESTS as u8 {
+                unmetered(&mut b);
                 assert!(
                     b.build_cert_request(mac(n), [n; 8], mac(9), &mut buf)
                         .is_some(),
@@ -1675,9 +1736,10 @@ mod tests {
 
         assert!(offer(&mut b, made_up(1)));
         assert!(offer(&mut b, made_up(2)));
-        assert_eq!(b.cert_req_budget_denied_rate(b.now), 0.0);
+        let later = b.now + Duration::from_secs(1);
+        assert_eq!(b.cert_req_budget_denied_rate(later), 0.0);
         assert!(!offer(&mut b, made_up(3)));
-        assert!(b.cert_req_budget_denied_rate(b.now) > 0.0);
+        assert!(b.cert_req_budget_denied_rate(later) > 0.0);
     }
 
     /// A refusal for the table or for backoff is not a budget denial, so the
@@ -1693,7 +1755,10 @@ mod tests {
         let t = b.now + 2 * CERT_REQ_REFILL;
         set_clock(&mut b, t);
         assert!(!offer(&mut b, made_up(1)), "the table is full");
-        assert_eq!(b.cert_req_budget_denied_rate(b.now), 0.0);
+        assert_eq!(
+            b.cert_req_budget_denied_rate(b.now + Duration::from_secs(1)),
+            0.0
+        );
     }
 
     /// The budget is the node's airtime, not the credential's: a `SetAuth`
@@ -1710,6 +1775,6 @@ mod tests {
         let mut new = member(&authority, 3, mac(3), 2_000_000);
         new.adopt_control_rates(&old);
         assert_eq!(new.cert_req_tokens(), 0, "the bucket carried over");
-        assert!(new.cert_req_budget_denied_rate(new.now) > 0.0);
+        assert!(new.cert_req_budget_denied_rate(new.now + Duration::from_secs(1)) > 0.0);
     }
 }

@@ -370,6 +370,7 @@ impl<
 
         let installed = *cert;
         self.cert = installed;
+        self.rearm_cert_announcement();
         self.outstanding_renewal = None;
         self.pending_renewed_cert = Some(installed);
         self.renewal_replies_accepted = self.renewal_replies_accepted.saturating_add(1);

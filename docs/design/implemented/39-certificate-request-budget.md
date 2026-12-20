@@ -1,11 +1,15 @@
 # 39 — A budget for certificate requests, and certificates announced in full
 
-**Status:** Proposed. Closes the `GAP` in design 09 §8.13 ("Residual: fresh
-originators", #197). It can be built from this doc once Ben settles §9.
-**Depends on #215** (abandon a fetch nothing prompts again): without it, an
-in-flight entry an attacker opens is never reclaimed, and §5.2, §5.3 and the
-board case in §4.1 do not hold. The implementation PR is cut from a `main`
-that has #215.
+**Status:** Implemented. Closes the `GAP` in design 09 §8.13 ("Residual:
+fresh originators", #197). Accepted by merging #218 with §9's three
+recommendations (Ben, wf-208, 2026-12-20): A and B ship together, a burst of 2
+refilled every 30 s, and a beacon on every 8th OGM. One change from §4.2,
+made in the implementation: the announce-and-beacon counters are kept **per
+interface** (16 B on every profile, not 2), because each interface runs its
+own Trickle timer and two on the same timing emit alternately, so one shared
+count would put every beacon on the same link. A full-certificate record that
+does not fit the link's buffer falls back to the fingerprint and stays owed,
+rather than suppressing the OGM.
 
 **Scope:** `libs/wayfinder/src/auth/` only (`OgmAuth`): a token bucket in
 front of `build_cert_request` (`distribution.rs`), a full-certificate
@@ -422,6 +426,10 @@ the verdict stays `GAP` and the PR says by how much.
    Orthogonal.
 
 ## 9. Decisions for Ben
+
+**Decided** (Ben, wf-208, 2026-12-20): accepted as recommended. 1: A and B in
+one PR. 2: a burst of 2, refilled every 30 s. 3: a beacon on every 8th OGM.
+The options as they were put follow.
 
 1. **Ship A and B together (recommended), or A alone.** A alone closes the
    gap, but stretches a cold start (§5.5) and starves renewals during an

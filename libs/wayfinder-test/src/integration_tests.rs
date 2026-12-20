@@ -3474,19 +3474,19 @@ fn cert_fetch_round_trip_with_real_responder() {
     assert_eq!(cached_fp, a_own_cert.fingerprint());
 }
 
-/// Phase 5 acceptance criterion: two *fresh* auth nodes, both with
-/// `lazy_cert_distribution` on from their very first OGM, reach mutual
-/// verified routing with zero full certs ever appearing on the wire — only
-/// fingerprints. Both sides start simultaneously cold (neither has the
-/// other's cert, mirroring a freshly-deployed mesh), so this also exercises
-/// the doc's cold-start argument for a direct-neighbor pair: A's reply to
-/// B's `CertReq` parks (A has no route to B yet) until A verifies B's own
-/// next OGM — resolvable specifically because verifying a `CertReq`
-/// caches the requester's cert too (§5.4), so that OGM can be checked as
-/// soon as it arrives — which requires more than one Trickle round, hence
-/// driving several here.
+/// Two *fresh* auth nodes, both with `lazy_cert_distribution` on from their
+/// very first OGM, reach mutual verified routing without a single
+/// `CertReq`: each announces its certificate in full on its first three OGMs
+/// (design 39 §4.2), the other verifies and caches it from one of them, and
+/// every OGM after carries only the fingerprint until the next beacon.
+///
+/// Before design 39 this pinned the opposite, zero full certificates on the
+/// wire, with a cold pair learning each other only by fetching. That is
+/// still how a node that misses every announcement learns
+/// (`authenticated_frame_lengths_on_the_wire_are_pinned` drives it), but
+/// it is no longer the common case, so a fetch budget can stay tight.
 #[test]
-fn two_fresh_lazy_nodes_converge_with_zero_certs_on_the_wire() {
+fn two_fresh_lazy_nodes_converge_from_announcements_without_a_fetch() {
     setup();
     let mut harness = simple_pair();
 
@@ -3508,16 +3508,23 @@ fn two_fresh_lazy_nodes_converge_with_zero_certs_on_the_wire() {
     // carries a full `Cert` record, only `CertFp`.
     let cert_seen = Arc::new(AtomicUsize::new(0));
     let certfp_seen = Arc::new(AtomicUsize::new(0));
+    let cert_req_seen = Arc::new(AtomicUsize::new(0));
     {
         let ogm_hdr_len = core::mem::size_of::<BatmanOgmPacket>();
         let switch1 = harness.switches.get_mut("switch1").unwrap();
         for port in switch1.port_ids() {
             let cert_seen = cert_seen.clone();
             let certfp_seen = certfp_seen.clone();
+            let cert_req_seen = cert_req_seen.clone();
             switch1
                 .add_tap(
                     port,
                     TapConfig::new(move |meta| {
+                        if meta.direction == Direction::ToSwitch
+                            && meta.data.get(14) == Some(&BatmanPacketType::CertReq.as_u8())
+                        {
+                            cert_req_seen.fetch_add(1, Ordering::Relaxed);
+                        }
                         if meta.direction == Direction::ToSwitch && is_ogm_frame(meta.data) {
                             let tail = &meta.data[14 + ogm_hdr_len..];
                             if find_tvlv(tail, TvlvType::Cert).is_some() {
@@ -3534,10 +3541,8 @@ fn two_fresh_lazy_nodes_converge_with_zero_certs_on_the_wire() {
         }
     }
 
-    // Drive several Trickle rounds: round 1 triggers the mutual NeedCert +
-    // CertReq exchange (each side's reply parks, no route yet); a later
-    // round's OGM — now verifiable from the cert cached off the CertReq
-    // itself — installs the route and flushes the parked reply.
+    // Drive several Trickle rounds, past the three-OGM announcement and into
+    // the fingerprints that follow it.
     for round in 1..=6u64 {
         converge_at(&mut harness, Duration::from_secs(round));
     }
@@ -3549,14 +3554,18 @@ fn two_fresh_lazy_nodes_converge_with_zero_certs_on_the_wire() {
             "both nodes must reach mutual verified routing"
         );
     }
-    assert_eq!(
-        cert_seen.load(Ordering::Relaxed),
-        0,
-        "zero full certs must ever appear on the wire"
+    assert!(
+        cert_seen.load(Ordering::Relaxed) > 0,
+        "each node announces its certificate in full"
     );
     assert!(
         certfp_seen.load(Ordering::Relaxed) > 0,
-        "OGMs must carry fingerprints instead"
+        "and carries only the fingerprint after the announcement"
+    );
+    assert_eq!(
+        cert_req_seen.load(Ordering::Relaxed),
+        0,
+        "nobody needed to fetch a certificate"
     );
     assert!(
         harness
@@ -3566,7 +3575,7 @@ fn two_fresh_lazy_nodes_converge_with_zero_certs_on_the_wire() {
             .unwrap()
             .neighbor_cert(m2)
             .is_some(),
-        "machine1 must have fetched machine2's cert"
+        "machine1 must have learned machine2's cert"
     );
     assert!(
         harness
@@ -3576,7 +3585,7 @@ fn two_fresh_lazy_nodes_converge_with_zero_certs_on_the_wire() {
             .unwrap()
             .neighbor_cert(m1)
             .is_some(),
-        "machine2 must have fetched machine1's cert"
+        "machine2 must have learned machine1's cert"
     );
 }
 
@@ -4570,6 +4579,61 @@ fn a_relay_that_loses_its_upstream_does_not_fall_back_to_its_downstream() {
     assert_eq!(best_hop(&harness, "r", "hq"), Some(x));
 }
 
+/// Design 39 test 9: an announcement survives a relay. On a lazy line of
+/// three, machine3 hears machine1 only through machine2, which re-floods
+/// machine1's OGMs with their TVLVs intact, so machine1's three announcing
+/// OGMs reach machine3 with the full certificate in them. machine3 then
+/// verifies machine1's OGMs and routes to it, and nobody sends a `CertReq`.
+#[test]
+fn a_relayed_announcement_teaches_the_far_end_without_a_fetch() {
+    setup();
+    let mut harness = line_of_three();
+    let authority = wayfinder_auth::Authority::from_seed(&[1; 32], 0xABCD);
+    for (i, name) in ["machine1", "machine2", "machine3"].iter().enumerate() {
+        enable_auth(harness.get_machine_mut(name), &authority, i);
+        harness
+            .get_machine_mut(name)
+            .router_mut()
+            .set_lazy_cert_distribution(true);
+    }
+    let cert_reqs = Arc::new(AtomicUsize::new(0));
+    for name in ["switch1", "switch2"] {
+        let switch = harness.switches.get_mut(name).unwrap();
+        for port in switch.port_ids() {
+            let cert_reqs = cert_reqs.clone();
+            switch
+                .add_tap(
+                    port,
+                    TapConfig::new(move |meta| {
+                        if meta.direction == Direction::ToSwitch
+                            && meta.data.get(14) == Some(&BatmanPacketType::CertReq.as_u8())
+                        {
+                            cert_reqs.fetch_add(1, Ordering::Relaxed);
+                        }
+                        true
+                    }),
+                )
+                .unwrap();
+        }
+    }
+
+    for round in 1..=8u64 {
+        converge_at(&mut harness, Duration::from_secs(round));
+    }
+
+    let m1 = harness.get_machine("machine1").ident;
+    let far_end = harness.get_machine("machine3").router();
+    assert!(
+        far_end.auth().unwrap().neighbor_cert(m1).is_some(),
+        "machine3 learned machine1's certificate from a relayed announcement"
+    );
+    assert!(
+        far_end.originator_table().any(|r| r.neighbor_ident == m1),
+        "and routes to it"
+    );
+    assert_eq!(cert_reqs.load(Ordering::Relaxed), 0, "without a fetch");
+}
+
 /// The on-air length of every frame an authenticated mesh sends, pinned
 /// because design 27 §10's gate is decided from them: the link-layer SecTAG
 /// adds a fixed 27 B (19 B at version 1) to each, and whether that crosses a
@@ -4616,6 +4680,8 @@ fn authenticated_frame_lengths_on_the_wire_are_pinned() {
             BTreeSet::from([
                 (ogm, 112),
                 (ogm, 122),
+                (ogm, 260),
+                (ogm, 270),
                 (unicast, bridged),
                 (cert_req, 243),
                 (cert_reply, 179),
@@ -4657,14 +4723,26 @@ fn authenticated_frame_lengths_on_the_wire_are_pinned() {
             }
         }
 
-        for round in 1..=8u64 {
+        // A lazy mesh learns certificates from each node's first three OGMs,
+        // which carry the full certificate (design 39 §4.2). machine3 is cut
+        // off for those, so it and its neighbour must fetch each other's
+        // certificate afterwards: that puts the `CertReq`/`CertReply` pair on
+        // the wire, whose lengths are what this test pins.
+        if lazy {
+            harness.fail_link("machine3", 0);
+        }
+        let outage = if lazy { 4 } else { 0 };
+        for round in 1..=8 + outage {
+            if lazy && round == outage + 1 {
+                harness.restore_link("machine3", 0);
+            }
             converge_at(&mut harness, Duration::from_secs(round));
         }
         let m3 = harness.get_machine("machine3").ident;
         harness
             .get_machine_mut("machine1")
             .send_local(m3, &[0u8; BRIDGED_PAYLOAD]);
-        converge_at(&mut harness, Duration::from_secs(9));
+        converge_at(&mut harness, Duration::from_secs(9 + outage));
 
         assert_eq!(*seen.lock().unwrap(), expected, "lazy = {lazy}");
     }

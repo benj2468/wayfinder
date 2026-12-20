@@ -108,7 +108,7 @@ BASELINE = {
     "attack_outsider_from_range_forges_nothing": red_team.HELD,
     "attack_outsider_from_range_spends_airtime": red_team.BY_DESIGN,
     "attack_outsider_from_range_buys_cert_requests": red_team.HELD,  # #194
-    "attack_outsider_from_range_names_fresh_originators": red_team.GAP,  # #197
+    "attack_outsider_from_range_names_fresh_originators": red_team.HELD,  # #197, design 39
     # --- an outsider who only jams: no frame sent, no key held ---
     "attack_jammed_through_the_revocation_flood": red_team.GAP,  # #296
     "attack_reactively_jammed_revocation_flood_on_lora": red_team.GAP,  # #296
@@ -380,13 +380,15 @@ def test_the_one_originator_certificate_request_verdict_is_not_one_seeds_draw():
     assert finding.verdict == red_team.HELD, finding.detail
 
 
-def test_the_certificate_request_bound_still_catches_fresh_originators():
-    """The control for the bound the case judges by: an outsider naming a
-    fresh originator per frame (#197) takes one fetch slot each, so the
-    members' requests in the flooded minute exceed what one fetch's backoff
-    schedule allows. A bound this run passed would not be measuring #194."""
-    run = red_team._outsider_run(1500.0, 5.0, fresh_originators=True)
-    assert run.member_cert_requests > red_team.CERT_REQUEST_BOUND
+def test_fresh_originators_buy_no_more_requests_than_one():
+    """Design 39's claim, on one run: with every `CertReq` drawn from one
+    budget, an outsider naming a fresh originator per frame (#197) buys the
+    members exactly the requests one made-up originator does, where before
+    it bought one fetch per in-flight slot (32 against 8 in this minute)."""
+    one = red_team._outsider_run(1500.0, 5.0, lazy=True)
+    fresh = red_team._outsider_run(1500.0, 5.0, fresh_originators=True)
+    assert fresh.member_cert_requests <= red_team.CERT_REQUEST_BOUND
+    assert fresh.member_cert_requests == one.member_cert_requests
 
 
 OUTSIDER_CASES = [

@@ -77,8 +77,44 @@ impl<
         buf: &mut [u8],
         len: usize,
     ) -> Option<usize> {
-        let _ = iface_idx;
-        self.augment_ogm_with_cert_record(buf, len, true)
+        // Design 39 §4.2: the full certificate on this interface's first
+        // `CERT_ANNOUNCE_COUNT` OGMs and every `CERT_BEACON_EVERY`th after, so
+        // a neighbour learns it without spending a fetch from its budget.
+        let Some(slot) = self.cert_announcements.get(iface_idx).copied() else {
+            return self.augment_ogm_with_cert_record(buf, len, false);
+        };
+        if slot.due() {
+            // The full record is checked for room before anything is
+            // written, so a `None` here leaves `buf` as it was. A link with
+            // room for the fingerprint but not the certificate still carries
+            // the OGM, and the announcement stays owed.
+            if let Some(out) = self.augment_ogm_with_cert_record(buf, len, false) {
+                self.cert_announcements[iface_idx].note(true);
+                return Some(out);
+            }
+        }
+        let out = self.augment_ogm_with_cert_record(buf, len, true)?;
+        if !slot.due() {
+            self.cert_announcements[iface_idx].note(false);
+        }
+        Some(out)
+    }
+
+    /// Owe the full certificate on every interface's next
+    /// [`CERT_ANNOUNCE_COUNT`] lazy OGMs: the certificate in force has
+    /// changed, and neighbours hold the old one at best.
+    pub(super) fn rearm_cert_announcement(&mut self) {
+        self.cert_announcements = [CertAnnouncement::armed(); crate::MAX_INTERFACES];
+    }
+
+    /// Spend every interface's announcement, so the next lazy OGMs carry the
+    /// fingerprint: for tests that are about the fingerprint path itself.
+    #[cfg(test)]
+    pub(crate) fn spend_cert_announcement(&mut self) {
+        self.cert_announcements = [CertAnnouncement {
+            remaining: 0,
+            since_beacon: 0,
+        }; crate::MAX_INTERFACES];
     }
 
     /// Shared implementation for [`augment_ogm`](Self::augment_ogm) and
@@ -812,6 +848,8 @@ mod tests {
         let authority = Authority::from_seed(&[1; 32], 0xABCD);
         let mut a = member(&authority, 2, mac(2), 1000);
         let mut b = member(&authority, 3, mac(3), 1000);
+        // Past the full-certificate announcement (design 39 §4.2).
+        a.spend_cert_announcement();
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
         let len = a.augment_ogm_lazy(0, &mut buf, len).unwrap();
@@ -846,7 +884,8 @@ mod tests {
         let len = a.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
-        // Every subsequent OGM can be lazy.
+        // Every subsequent OGM can be lazy, once the announcement is spent.
+        a.spend_cert_announcement();
         let (mut buf, len) = bare_ogm(mac(2), 8);
         let len = a.augment_ogm_lazy(0, &mut buf, len).unwrap();
         assert!(find_tvlv(&buf[OGM_HDR..len], TvlvType::Cert).is_none());
@@ -1407,7 +1446,7 @@ mod tests {
     /// certificate on: the first three, then every eighth after those.
     fn announced(n: u32) -> bool {
         let announce = u32::from(CERT_ANNOUNCE_COUNT);
-        n <= announce || (n - announce) % u32::from(CERT_BEACON_EVERY) == 0
+        n <= announce || (n - announce).is_multiple_of(u32::from(CERT_BEACON_EVERY))
     }
 
     /// Design 39 test 6. A fresh `OgmAuth` with lazy distribution on
