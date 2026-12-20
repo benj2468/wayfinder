@@ -340,8 +340,8 @@ ETX, against a mean best of 1.28 (split 1) and 1.56 (split 2):
   present lands within 0.005–0.015 ETX of the best pick 5 s ahead (0.4–1%
   of the best path), and within 0.03–0.12 at 15 s. That is the most any
   forecast, geometric or not, could add to a router that read the present
-  perfectly. The router's own pick loses 0.42–0.49 ETX at 5 s, about a third
-  of the best path, and nearly all of that is lost reading the present.
+  perfectly. The router's own pick costs 0.42–0.49 ETX more at 5 s, on a
+  best path of 1.28–1.56 ETX. The next section says where that goes.
 - **Geometry moves picks without making them better.** The neighbour's
   position changes 9–15% of the reactive forecaster's picks. Overall it
   saves 0.001 ETX at 5 s on split 1 and costs 0.011 at 15 s. On split 2 it
@@ -354,12 +354,58 @@ ETX, against a mean best of 1.28 (split 1) and 1.56 (split 2):
   where the clamp does not bind. Neither weakens the first point, which
   needs no forecaster at all.
 
-So a position TVLV is not worth its bytes for next-hop choice on these
-fields: the delivery it could buy is bounded by the present-truth row, and
-the router's pick sits far above that. The headroom is in how the router
-reads the present, for example how a path's rank treats missed OGMs (wf-227)
-or a dead relay's frozen TQ (wf-166). That is routing work, and these
-numbers are its measure.
+#### Where the router's pick loses
+
+The third table `hop_choice_baseline` prints splits the router's misses
+(`hop_choice.bypasses`): the rows where its pick costs more than 0.5 ETX over
+the cheapest candidate *now*. Nearly all of them are one case, a **bypass**:
+the destination is itself a direct neighbour and the cheapest candidate, and
+the router goes through a relay instead. Same fields and seeds as above, at
+the 5 s rows:
+
+| split | missed | bypassed, of missed | bypassed, of regret | relay TQ higher | quality, relay | quality, direct | delivery, relay | delivery, direct |
+|---|---|---|---|---|---|---|---|---|
+| 0–29 → 30–49 | 41.4% | 98.8% | 96.6% | 96.7% | 0.786 | 0.692 | 0.946 | 0.884 |
+| 50–79 → 80–99 | 39.3% | 92.9% | 80.7% | 96.7% | 0.757 | 0.662 | 0.892 | 0.812 |
+| same, `--steepness 0.3` | 38.8% | 94.2% | 87.5% | 96.4% | 0.757 | 0.663 | 0.911 | 0.823 |
+
+A typical row: `n4 → n12` at t = 23 picks `n21` (path TQ 159, link quality
+166, true cost 2.04) over `n12` itself (TQ 158, quality 161, cost 1.07).
+The rest of the bypasses are TQ ties. Two readings fit, and the quality and
+delivery columns decide between them:
+
+- **The router's metric (this one holds).** A path's TQ is the advertised
+  TQ less 10, then capped by the local link quality with a `min`
+  (`libs/batman/src/engine.rs`, the clamp after "Attenuate the advertised
+  path TQ by one hop"). A whole extra hop costs 10/255, and a direct path is
+  capped at its own link quality. That quality is a signal-strength score
+  (`normalize_quality` in `libs/wayfinder/src/link_quality.rs`: RSSI over
+  −120…−50 dBm plus an SNR bias), not a delivery estimate. On seeds 30–31,
+  links delivering 0.2–0.5 read 0.53 on average and links delivering above
+  0.95 read 0.75. So a relay whose link reads about 0.09 (24 units) stronger
+  wins over a direct link that delivers 0.81–0.88, and the data crosses two
+  hops where one would do.
+- **The yardstick (it is real, and too small for these rows).** The noiseless
+  map leaves out collisions. Measured as each link's frames heard against
+  those heard by the same sender's best-placed receiver in 10 s windows
+  (seeds 30–49), links run 2–6 points below their map delivery between 0.8
+  and 0.99. That is a relative measure, so it understates the absolute loss,
+  but a direct link would have to deliver under about half of what each
+  relay hop delivers before it cost more. At 0.81–0.88 it does not, so the
+  regret is in delivered frames, not only in map units. Its size in
+  delivered frames is the part this does not measure.
+
+This is a routing finding, filed for the routing-engineer as wf-13uq. It is
+not a dead relay's frozen TQ (wf-166) or missed OGMs (wf-227): those may add
+to the misses, but these numbers do not tie any of the regret to them.
+
+So a position TVLV is not worth its bytes for **foresight** in next-hop
+choice on these fields. The present-truth row bounds what any forecast can
+add, and it is 0.005–0.015 ETX at 5 s. The one geometry-fed ranking tried,
+`+ loss ahead`, does not reach even that. This does not show that position
+could not help a router read the *present*, which is where its loss is: a
+geometry-aware link metric is a different question from a forecast, and
+wf-13uq comes first.
 
 ## Deployment
 
