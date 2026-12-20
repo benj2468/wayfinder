@@ -259,6 +259,19 @@ const MAX_REVOKE_PER_OGM: usize = 4;
 /// fingerprint misses) can pin.
 pub(crate) const MAX_IN_FLIGHT_CERT_REQUESTS: usize = 16;
 
+/// Most `CertReq`s this node will send back to back (design 39 §4.1).
+pub(crate) const CERT_REQ_BURST: u8 = 2;
+
+/// One `CertReq` token returns per this much monotonic time (design 39 §4.1).
+pub(crate) const CERT_REQ_REFILL: Duration = Duration::from_secs(30);
+
+/// Lazy OGMs that carry the full certificate after it changes (design 39 §4.2).
+pub(crate) const CERT_ANNOUNCE_COUNT: u8 = 3;
+
+/// After the announcement, every this-many-th lazy OGM carries the full
+/// certificate (design 39 §4.2).
+pub(crate) const CERT_BEACON_EVERY: u8 = 8;
+
 /// Minimum spacing between retransmissions of the same outstanding
 /// `CertReq` — the requester-side retry backstop for a dropped request or
 /// reply (design doc §3.5): a pending-query list at the responder is the

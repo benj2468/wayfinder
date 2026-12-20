@@ -481,6 +481,18 @@ impl<
         Some((next, total))
     }
 
+    /// Smoothed rate at which the `CertReq` budget refused a fetch.
+    pub fn cert_req_budget_denied_rate(&self, now: Duration) -> f64 {
+        let _ = now;
+        0.0
+    }
+
+    /// Tokens in the `CertReq` budget at the current monotonic time.
+    #[cfg(test)]
+    pub(in crate::auth) fn cert_req_tokens(&self) -> u8 {
+        CERT_REQ_BURST
+    }
+
     /// Smoothed frames/sec at which this node sends `CertReq` — lazy-cert
     /// fetches it originated as a requester with an unresolved fingerprint.
     pub fn cert_req_tx_rate(&self, now: Duration) -> f64 {
@@ -1380,5 +1392,324 @@ mod tests {
                 .is_none()
         );
         assert_eq!(responder.pending_cert_replies_occupancy().0, 1);
+    }
+
+    // ── the CertReq budget (design 39 §4.1) ───────────────────────────────────
+
+    /// The small board profile (STM32F411, WL55): two in-flight fetches.
+    type SmallAuth = OgmAuth<8, 4, 2, 2>;
+
+    /// A member like [`member`], at the small board profile.
+    fn small_member(authority: &Authority, seed: u8, m: Mac, valid_to: u64) -> SmallAuth {
+        let kp = Keypair::from_seed(&[seed; 32]);
+        let cert = authority.issue_cert(m, kp.ed_pubkey(), kp.x_pubkey(), 0, valid_to);
+        let mut auth = SmallAuth::with_capacities(kp, cert, authority.trust_anchor());
+        auth.set_time(Duration::from_secs(100), Clocked::At(100));
+        auth
+    }
+
+    /// Move both of `b`'s clocks to `t`.
+    fn set_clock<const K: usize, const R: usize, const F: usize, const P: usize>(
+        b: &mut OgmAuth<K, R, F, P>,
+        t: Duration,
+    ) {
+        b.set_time(t, Clocked::At(t.as_secs()));
+    }
+
+    /// The `i`-th originator an outsider makes up: distinct for every `i`,
+    /// and no member's address.
+    fn made_up(i: u32) -> Mac {
+        let b = i.to_be_bytes();
+        Mac([0x02, 0xF0, b[0], b[1], b[2], b[3]])
+    }
+
+    /// Offer a `NeedCert` for `orig` to `b`, and say whether a `CertReq` went
+    /// out.
+    fn offer<const K: usize, const R: usize, const F: usize, const P: usize>(
+        b: &mut OgmAuth<K, R, F, P>,
+        orig: Mac,
+    ) -> bool {
+        let mut buf = [0u8; 512];
+        b.build_cert_request(orig, [0xAA; 8], mac(9), &mut buf)
+            .is_some()
+    }
+
+    /// The attempts an in-flight fetch for `orig` has spent, if there is one.
+    fn attempts_of<const K: usize, const R: usize, const F: usize, const P: usize>(
+        b: &OgmAuth<K, R, F, P>,
+        orig: Mac,
+    ) -> Option<u8> {
+        b.in_flight
+            .iter()
+            .find(|r| r.orig == orig)
+            .map(|r| r.attempts)
+    }
+
+    /// Design 39 test 1. An outsider naming a fresh originator in every frame
+    /// (#197) bought one `CertReq` per in-flight slot: 16 on a host. With the
+    /// budget, a minute of it at 20 Hz buys no more than #194's single
+    /// originator does in its first minute: the burst plus one refill per
+    /// `CERT_REQ_REFILL`.
+    #[test]
+    fn fresh_names_are_bounded_on_the_host_profile() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut b = member(&authority, 3, mac(3), 1_000_000);
+        let start = b.now;
+
+        let mut sent = 0u32;
+        for i in 0..1200u32 {
+            set_clock(&mut b, start + Duration::from_millis(50 * u64::from(i)));
+            if offer(&mut b, made_up(i)) {
+                sent += 1;
+            }
+        }
+        let bound = u32::from(CERT_REQ_BURST) + (60 / CERT_REQ_REFILL.as_secs()) as u32;
+        assert!(sent <= bound, "{sent} requests in a minute, bound {bound}");
+        assert!(
+            b.in_flight_cert_requests_occupancy().0 <= bound as usize,
+            "a denied name takes no slot"
+        );
+    }
+
+    /// Design 39 tests 1b and 4b, on the small board profile. The burst fills
+    /// both slots at once; nothing more goes out until #215 abandons them,
+    /// and then the attacker, holding a full bucket, takes both again. Once
+    /// the flood stops, a genuine newcomer is fetched within one abandonment
+    /// and one refill.
+    #[test]
+    fn fresh_names_on_the_small_profile_hold_the_table_not_the_air() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut b = small_member(&authority, 3, mac(3), 1_000_000);
+        let start = b.now;
+
+        let mut sent = Vec::new();
+        for i in 0..8000u32 {
+            let t = Duration::from_millis(50 * u64::from(i));
+            set_clock(&mut b, start + t);
+            if offer(&mut b, made_up(i)) {
+                sent.push(t);
+            }
+        }
+        assert_eq!(
+            sent[..2],
+            [Duration::ZERO, Duration::from_millis(50)],
+            "the burst, at once"
+        );
+        assert_eq!(b.in_flight_cert_requests_occupancy(), (2, 2));
+        let whole = whole_fetch();
+        assert!(
+            sent[2] > whole,
+            "no request before #215 frees a slot, got one at {:?}",
+            sent[2]
+        );
+        for w in sent.windows(3) {
+            assert!(
+                w[2] - w[0] > whole,
+                "at most two requests in any {whole:?} window: {sent:?}"
+            );
+        }
+
+        // The flood stops. A genuine newcomer's NeedCert, offered every second,
+        // gets through within one abandonment and one refill.
+        let stopped = start + Duration::from_millis(50 * 8000);
+        let deadline = whole + CERT_REQ_REFILL;
+        let mut fetched_after = None;
+        for s in 0..=deadline.as_secs() {
+            set_clock(&mut b, stopped + Duration::from_secs(s));
+            if offer(&mut b, mac(2)) {
+                fetched_after = Some(s);
+                break;
+            }
+        }
+        assert!(
+            fetched_after.is_some(),
+            "the fetch path reopens within {deadline:?} of the flood stopping"
+        );
+    }
+
+    /// Design 39 test 2. A retry the budget refuses is delayed, not spent: its
+    /// `attempts` stays where it was, and it goes out once a token returns.
+    #[test]
+    fn a_denied_retry_is_not_spent() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut b = member(&authority, 3, mac(3), 1_000_000);
+        let t0 = b.now;
+
+        assert!(offer(&mut b, mac(2)));
+        assert!(offer(&mut b, made_up(1)), "the burst's second token");
+
+        set_clock(&mut b, t0 + cert_request_backoff(1));
+        assert!(
+            !offer(&mut b, mac(2)),
+            "the retry is due, but no token is left"
+        );
+        assert_eq!(
+            attempts_of(&b, mac(2)),
+            Some(1),
+            "a denied retry is not spent"
+        );
+
+        set_clock(&mut b, t0 + CERT_REQ_REFILL);
+        assert!(offer(&mut b, mac(2)), "a token has returned");
+        assert_eq!(attempts_of(&b, mac(2)), Some(2));
+    }
+
+    /// Design 39 test 2b. A fetch whose every retry is refused (an attacker
+    /// takes each token as it returns) is abandoned on #215's schedule, and its
+    /// originator's next NeedCert, with a token to spend, opens a fresh fetch.
+    #[test]
+    fn a_starved_fetch_is_abandoned_and_readmitted() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut b = member(&authority, 3, mac(3), 1_000_000);
+        let t0 = b.now;
+
+        assert!(offer(&mut b, mac(2)));
+        let whole = whole_fetch().as_secs();
+        for s in 0..=whole {
+            set_clock(&mut b, t0 + Duration::from_secs(s));
+            // The attacker is offered first, so it wins every token.
+            offer(&mut b, made_up(s as u32));
+            offer(&mut b, mac(2));
+        }
+        assert_eq!(attempts_of(&b, mac(2)), Some(1), "every retry was refused");
+
+        set_clock(&mut b, t0 + Duration::from_secs(whole + 1));
+        assert_eq!(attempts_of(&b, mac(2)), None, "abandoned on schedule");
+
+        set_clock(
+            &mut b,
+            t0 + Duration::from_secs(whole + 1) + 2 * CERT_REQ_REFILL,
+        );
+        assert!(offer(&mut b, mac(2)), "re-admitted once a token is back");
+        assert_eq!(attempts_of(&b, mac(2)), Some(1), "as a fresh fetch");
+    }
+
+    /// Design 39 test 3. A name the budget refuses takes no in-flight slot.
+    #[test]
+    fn a_denied_name_takes_no_slot() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut b = member(&authority, 3, mac(3), 1_000_000);
+
+        assert!(offer(&mut b, mac(2)));
+        assert!(offer(&mut b, mac(5)));
+        assert!(!offer(&mut b, made_up(1)), "the bucket is empty");
+        assert_eq!(attempts_of(&b, made_up(1)), None);
+        assert_eq!(b.in_flight_cert_requests_occupancy().0, 2);
+    }
+
+    /// Design 39 test 4. A full in-flight table refuses a new name without
+    /// spending a token, so a name refused for want of a slot costs the
+    /// budget nothing.
+    #[test]
+    fn a_full_table_spends_no_token() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut b = small_member(&authority, 3, mac(3), 1_000_000);
+        let t0 = b.now;
+
+        assert!(offer(&mut b, mac(2)));
+        assert!(offer(&mut b, mac(5)));
+        set_clock(&mut b, t0 + 2 * CERT_REQ_REFILL);
+        assert_eq!(b.cert_req_tokens(), CERT_REQ_BURST, "refilled");
+
+        assert!(!offer(&mut b, made_up(1)), "the table is full");
+        assert_eq!(
+            b.cert_req_tokens(),
+            CERT_REQ_BURST,
+            "and no token was spent"
+        );
+    }
+
+    /// Design 39 test 5. Refill is capped at the burst, and is exact: a part
+    /// period carries over to the next token rather than being lost.
+    #[test]
+    fn refill_is_exact_and_capped() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut b = member(&authority, 3, mac(3), 1_000_000);
+        let t0 = b.now;
+
+        assert!(offer(&mut b, made_up(1)));
+        assert!(offer(&mut b, made_up(2)));
+        assert_eq!(b.cert_req_tokens(), 0);
+
+        set_clock(&mut b, t0 + 3 * CERT_REQ_REFILL);
+        assert_eq!(b.cert_req_tokens(), CERT_REQ_BURST, "capped at the burst");
+
+        let t1 = b.now;
+        assert!(offer(&mut b, made_up(3)));
+        assert!(offer(&mut b, made_up(4)));
+        set_clock(&mut b, t1 + CERT_REQ_REFILL + CERT_REQ_REFILL / 2);
+        assert_eq!(b.cert_req_tokens(), 1);
+        assert!(offer(&mut b, made_up(5)));
+        set_clock(&mut b, t1 + 2 * CERT_REQ_REFILL - Duration::from_secs(1));
+        assert_eq!(b.cert_req_tokens(), 0);
+        set_clock(&mut b, t1 + 2 * CERT_REQ_REFILL);
+        assert_eq!(b.cert_req_tokens(), 1, "the half period carried over");
+    }
+
+    /// A token that returns while the bucket is full is not banked: whatever
+    /// the bucket's phase was, emptying it at any instant means at most one
+    /// more request in the next `CERT_REQ_REFILL`. Without this, a burst
+    /// taken just before a refill would buy three requests in a second.
+    #[test]
+    fn a_full_bucket_banks_no_part_period() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut b = member(&authority, 3, mac(3), 1_000_000);
+        let t0 = b.now;
+
+        set_clock(&mut b, t0 + CERT_REQ_REFILL * 3 - Duration::from_secs(1));
+        assert!(offer(&mut b, made_up(1)));
+        assert!(offer(&mut b, made_up(2)));
+        set_clock(&mut b, t0 + CERT_REQ_REFILL * 3);
+        assert!(
+            !offer(&mut b, made_up(3)),
+            "a second after the burst, no token has returned"
+        );
+    }
+
+    /// Design 39 §7. A refusal is counted, so a node under this attack shows
+    /// it.
+    #[test]
+    fn a_denial_is_counted() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut b = member(&authority, 3, mac(3), 1_000_000);
+
+        assert!(offer(&mut b, made_up(1)));
+        assert!(offer(&mut b, made_up(2)));
+        assert_eq!(b.cert_req_budget_denied_rate(b.now), 0.0);
+        assert!(!offer(&mut b, made_up(3)));
+        assert!(b.cert_req_budget_denied_rate(b.now) > 0.0);
+    }
+
+    /// A refusal for the table or for backoff is not a budget denial, so the
+    /// metric means one thing.
+    #[test]
+    fn only_a_budget_refusal_counts_as_a_denial() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut b = small_member(&authority, 3, mac(3), 1_000_000);
+
+        assert!(offer(&mut b, mac(2)));
+        assert!(!offer(&mut b, mac(2)), "within backoff");
+        assert!(offer(&mut b, mac(5)));
+        let t = b.now + 2 * CERT_REQ_REFILL;
+        set_clock(&mut b, t);
+        assert!(!offer(&mut b, made_up(1)), "the table is full");
+        assert_eq!(b.cert_req_budget_denied_rate(b.now), 0.0);
+    }
+
+    /// The budget is the node's airtime, not the credential's: a `SetAuth`
+    /// that replaces the auth state keeps the bucket where it was, or every
+    /// re-enrollment would hand an attacker a fresh burst.
+    #[test]
+    fn the_budget_survives_a_credential_change() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut old = member(&authority, 3, mac(3), 1_000_000);
+        assert!(offer(&mut old, made_up(1)));
+        assert!(offer(&mut old, made_up(2)));
+        assert!(!offer(&mut old, made_up(3)));
+
+        let mut new = member(&authority, 3, mac(3), 2_000_000);
+        new.adopt_control_rates(&old);
+        assert_eq!(new.cert_req_tokens(), 0, "the bucket carried over");
+        assert!(new.cert_req_budget_denied_rate(new.now) > 0.0);
     }
 }

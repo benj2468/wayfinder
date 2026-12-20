@@ -1384,4 +1384,155 @@ mod tests {
             "an expired cert must not remain usable"
         );
     }
+
+    // ── certificates announced in full (design 39 §4.2) ──────────────────────
+
+    /// Emit one lazy OGM from `a` on `iface` and say whether it carried the
+    /// full certificate (`true`) or only its fingerprint (`false`).
+    fn lazy_emission_is_full(a: &mut OgmAuth, iface: usize, seqno: u32) -> bool {
+        let (mut buf, len) = bare_ogm(Mac(a.cert.node_mac), seqno);
+        let len = a.augment_ogm_lazy(iface, &mut buf, len).expect("augment");
+        let tvlvs = &buf[OGM_HDR..len];
+        match (
+            find_tvlv(tvlvs, TvlvType::Cert),
+            find_tvlv(tvlvs, TvlvType::CertFp),
+        ) {
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            other => panic!("exactly one certificate record, got {other:?}"),
+        }
+    }
+
+    /// The emissions, numbered from 1, that design 39 §4.2 puts the full
+    /// certificate on: the first three, then every eighth after those.
+    fn announced(n: u32) -> bool {
+        let announce = u32::from(CERT_ANNOUNCE_COUNT);
+        n <= announce || (n - announce) % u32::from(CERT_BEACON_EVERY) == 0
+    }
+
+    /// Design 39 test 6. A fresh `OgmAuth` with lazy distribution on
+    /// announces its certificate on its first three OGMs, sends fingerprints
+    /// after that, and beacons the full certificate on every eighth.
+    #[test]
+    fn lazy_ogms_announce_then_beacon_the_full_certificate() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+
+        let full: Vec<u32> = (1..=27)
+            .filter(|&n| lazy_emission_is_full(&mut a, 0, n))
+            .collect();
+        assert_eq!(full, [1, 2, 3, 11, 19, 27]);
+        assert!((1..=27).all(|n| full.contains(&n) == announced(n)));
+    }
+
+    /// Each interface keeps its own schedule. Two links on the same Trickle
+    /// timing emit alternately, and one shared count would put every
+    /// beacon on the same one of them, so a neighbour heard only over the
+    /// other would never get one.
+    #[test]
+    fn each_interface_announces_and_beacons_on_its_own_schedule() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+
+        for n in 1..=27 {
+            for iface in 0..2 {
+                assert_eq!(
+                    lazy_emission_is_full(&mut a, iface, n),
+                    announced(n),
+                    "emission {n} on interface {iface}"
+                );
+            }
+        }
+    }
+
+    /// Design 39 test 6b. An augmentation that fails suppresses its OGM, so it
+    /// must not spend an announcement that never went out.
+    #[test]
+    fn a_suppressed_emission_spends_no_announcement() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+
+        let (mut buf, len) = bare_ogm(mac(2), 1);
+        assert_eq!(
+            a.augment_ogm_lazy(0, &mut buf[..len + 4], len),
+            None,
+            "no room for either record"
+        );
+        let full: Vec<bool> = (1..=4)
+            .map(|n| lazy_emission_is_full(&mut a, 0, n))
+            .collect();
+        assert_eq!(full, [true, true, true, false]);
+    }
+
+    /// A link with room for a fingerprint OGM but not a full-certificate one
+    /// still carries this node's OGMs: the announcement falls back to the
+    /// fingerprint rather than suppressing the emission, and stays owed.
+    #[test]
+    fn an_announcement_that_does_not_fit_falls_back_to_the_fingerprint() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+
+        let (mut buf, len) = bare_ogm(mac(2), 1);
+        let room = len + TVLV_HDR + 8 + TVLV_HDR + SIG_LEN;
+        let out = a
+            .augment_ogm_lazy(0, &mut buf[..room], len)
+            .expect("a fingerprint OGM fits");
+        assert!(find_tvlv(&buf[OGM_HDR..out], TvlvType::CertFp).is_some());
+
+        let full: Vec<bool> = (2..=5)
+            .map(|n| lazy_emission_is_full(&mut a, 0, n))
+            .collect();
+        assert_eq!(full, [true, true, true, false], "all three still owed");
+    }
+
+    /// Design 39 test 7. A renewal changes the certificate in force, so the
+    /// next three OGMs announce the *new* one in full.
+    #[test]
+    fn a_renewal_rearms_the_announcement() {
+        let authority = Authority::from_seed(&[7; 32], 42);
+        let kp = Keypair::from_seed(&[1; 32]);
+        let mut a = member(&authority, 1, mac(1), 1000);
+        a.set_renewal_authority(Some(&Keypair::from_seed(&[3; 32]).ed_pubkey()));
+        for n in 1..=5 {
+            lazy_emission_is_full(&mut a, 0, n);
+        }
+
+        let mut req = [0u8; 512];
+        a.build_renewal_request(&mut req).unwrap();
+        let fresh = authority.issue_cert(mac(1), kp.ed_pubkey(), kp.x_pubkey(), 0, 5000);
+        assert!(a.ingest_renew_reply(fresh.as_bytes()));
+
+        for n in 6..=8 {
+            let (mut buf, len) = bare_ogm(mac(1), n);
+            let len = a.augment_ogm_lazy(0, &mut buf, len).unwrap();
+            assert_eq!(
+                find_tvlv(&buf[OGM_HDR..len], TvlvType::Cert),
+                Some(fresh.as_bytes()),
+                "emission {n} announces the renewed certificate"
+            );
+        }
+        assert!(!lazy_emission_is_full(&mut a, 0, 9));
+    }
+
+    /// Design 39 test 8. A neighbour that hears one announcement verifies it
+    /// and caches the certificate, so the fingerprints that follow resolve
+    /// without a fetch.
+    #[test]
+    fn an_announcement_teaches_a_neighbour_without_a_fetch() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+        let mut b = member(&authority, 3, mac(3), 1000);
+
+        let (mut buf, len) = bare_ogm(mac(2), 1);
+        let len = a.augment_ogm_lazy(0, &mut buf, len).unwrap();
+        assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
+
+        for n in 2..=3 {
+            lazy_emission_is_full(&mut a, 0, n);
+        }
+        let (mut buf, len) = bare_ogm(mac(2), 4);
+        let len = a.augment_ogm_lazy(0, &mut buf, len).unwrap();
+        assert!(find_tvlv(&buf[OGM_HDR..len], TvlvType::CertFp).is_some());
+        assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
+    }
 }
