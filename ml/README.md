@@ -195,6 +195,67 @@ not representable, and training against one converges to garbage rather than
 failing loudly. Cross-candidate reasoning needs an attention block over the
 four slots first.
 
+## Forecasting a link (wf-9): a baseline
+
+wf-9's first application is a predictive link metric: de-prefer a link that
+is heading down *before* its EWMA has fallen. That pays only if a link's
+observed past says more about its future than its observed present does.
+`link_trend.py` (numpy only) and `link_trend_baseline.py` (the sim driver)
+measure that, without a model and without asking the router to keep
+anything new:
+
+```bash
+uv run python -m wayfinder_ml.link_trend_baseline \
+    --train-seeds 0:30 --test-seeds 30:50 --horizons 5,15,30
+```
+
+**What it measures.** One row per directed link per simulated second: the
+link table's EWMA quality, the neighbour's one-hop TQ, frames heard per
+second, and how quality and TQ changed over the previous 10 s. The label
+is the link's noiseless delivery probability 5, 15 or 30 s later
+(`FieldDraw.delivery_at`). Forecasters are binned conditional means over
+some of those columns, fitted on the training seeds. They are
+nonparametric, so a missing gain means no signal in the columns rather
+than the wrong architecture. `quality` (present only) is the reactive
+baseline. `present truth` is persistence from a perfect reading of the
+present: it forecasts the link's true delivery *now*, unfitted. It is not
+a ceiling: on moving rows the fitted forecasters, which regress towards the
+mean, beat it at 15 and 30 s. Fields are `MOBILE` (every
+radio moving at 10 to 25 m/s, otherwise `FieldRanges`' defaults), 120 s
+each, read from 10 s. Training and held-out seeds never share an episode.
+
+**Result** (held out 30–49, trained on 0–29; MAE in delivery probability;
+*moving* = delivery changed by ≥ 0.1 over the horizon):
+
+| horizon | moving | present truth | quality | quality + trend | all five |
+|---|---|---|---|---|---|
+| 5 s | 9.3% | 0.032 | 0.050 | 0.049 | 0.049 |
+| 15 s | 27.1% | 0.076 | 0.089 | 0.087 | 0.087 |
+| 30 s | 32.9% | 0.100 | 0.112 | 0.108 | 0.110 |
+
+- **History adds at most ~4%.** The quality trend lowers the error by
+  2.0%, 2.4% and 3.7% at 5, 15 and 30 s. On moving rows only it does
+  better at 5 s (0.150 → 0.135) and almost nothing at 30 s (0.196 →
+  0.193). TQ and frame rate add nothing on top. On a second split (trained
+  on 50–79, held out 80–99), the trend makes things 0.003–0.007 worse at 5
+  and 15 s, and all five columns gain 2% at 30 s.
+- **Estimating the present is the bigger gap.** At 5 s, `quality` misses
+  by 0.050 where the true present misses by 0.032, against 0.001 that history
+  recovers. That gap is mostly this sim's own draw: every field gets its
+  own waterfall steepness, so one quality maps to a different delivery on
+  each field. With steepness pinned (`--steepness 0.3`, a fixed radio type),
+  `quality` reaches 0.045 against the truth's 0.036, and the trend still
+  gains only 3.3%, 2.2% and 3.2%.
+- **On the default fields there is nothing to forecast.** With up to half
+  the radios at 1–15 m/s (`--ranges default`), 0.2% of links move by 0.1
+  within 5 s, and no forecaster beats `quality`.
+
+So, for application (1), a node's own link history buys a few percent at
+best, and then only on fast-moving fields. A forecaster worth deploying
+would need an input the link table does not hold: a neighbour's position
+and velocity (GNSS in a TVLV, say), which is a design-doc question, not a
+modelling one. Application (2), adaptive OGM pacing, is not measured here.
+
 ## Deployment
 
 Training exports **ONNX**, not a PyTorch checkpoint, because the consumer is a
