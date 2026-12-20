@@ -15,6 +15,7 @@ from wayfinder_ml import path_metric
 from wayfinder_ml.hop_choice import Route, choices
 from wayfinder_ml.link_trend import LinkSeries
 from wayfinder_ml.path_metric import (
+    BARE_PRODUCT,
     DESIGN_41,
     METRICS,
     PRODUCT,
@@ -22,6 +23,7 @@ from wayfinder_ml.path_metric import (
     TODAY,
     links_at,
     metric_picks,
+    model_gap,
     path_values,
 )
 
@@ -81,8 +83,14 @@ def test_product_multiplies_the_onward_tq_by_the_link_and_a_hop_penalty() -> Non
     )
 
 
+def test_bare_product_multiplies_with_no_hop_factor() -> None:
+    """The product's composition on its own, so its share of a product's
+    effect can be told from the `(1 - 10/255)` factor's."""
+    assert METRICS[BARE_PRODUCT](0.8, 0.5, 0.5) == pytest.approx(0.8 * 0.5)
+
+
 def test_metrics_are_named_in_report_order() -> None:
-    assert tuple(METRICS) == (TODAY, DESIGN_41, PRODUCT, PRODUCT_41)
+    assert tuple(METRICS) == (TODAY, DESIGN_41, BARE_PRODUCT, PRODUCT, PRODUCT_41)
 
 
 # --- path_values --------------------------------------------------------------
@@ -144,6 +152,13 @@ def test_a_product_prices_the_extra_hop_and_takes_the_direct_link() -> None:
     = 0.61."""
     assert _pick(PRODUCT, _bypass_links()) == "d"
     assert _pick(PRODUCT_41, _bypass_links()) == "d"
+
+
+def test_a_bare_product_takes_the_direct_link_too() -> None:
+    """With no hop factor the relay still pays its second link: 0.9 x 0.65
+    = 0.585 against the direct 0.63. Multiplying is enough here; the factor
+    is not what flips it."""
+    assert _pick(BARE_PRODUCT, _bypass_links()) == "d"
 
 
 # --- over an episode ----------------------------------------------------------
@@ -221,6 +236,32 @@ def test_metric_picks_never_take_a_candidate_with_no_path_onward() -> None:
     got = metric_picks(rows, series, delivery)
     for name in METRICS:
         assert got[name].tolist() == [1], name
+
+
+def test_model_gap_is_the_models_value_less_the_routers_split_by_direct() -> None:
+    """Signed, `/ 255`: the model's `today` value for each candidate minus
+    the TQ the router held for it. At second 3 the model values the relay
+    `b` at min(0.9 - HOP, 0.65) = 0.65 and the direct link at 0.63; the
+    router held 0.60 and 0.65."""
+    series, delivery = _episode()
+    route = Route(
+        t_s=3, node="a", dest="d", neighbors=("b", "d"), tq=(0.60, 0.65), router="d"
+    )
+    rows = choices([route], series, delivery, horizon_s=2, history_s=1)
+    direct, relay = model_gap(rows, series, delivery)
+    assert direct.tolist() == pytest.approx([(0.63 - 0.65) * 255])
+    assert relay.tolist() == pytest.approx([(0.65 - 0.60) * 255])
+
+
+def test_model_gap_leaves_out_a_candidate_the_model_has_no_path_through() -> None:
+    series, delivery = _episode()
+    route = Route(
+        t_s=2, node="a", dest="d", neighbors=("b", "d"), tq=(0.60, 0.65), router="d"
+    )
+    rows = choices([route], series, delivery, horizon_s=2, history_s=1)
+    direct, relay = model_gap(rows, series, delivery)
+    assert len(direct) == 1
+    assert len(relay) == 0
 
 
 def test_module_has_no_simulator_dependency() -> None:

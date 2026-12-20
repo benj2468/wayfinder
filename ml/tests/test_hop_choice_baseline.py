@@ -64,6 +64,9 @@ def test_report_prints_one_line_per_policy_and_horizon() -> None:
     # The same rows ranked under each path metric (wf-13uq).
     for name in path_metric.METRICS:
         assert f"| {name} |" in text
+    # How far the settled model's TQ sits from the router's, by candidate.
+    assert "| direct |" in text
+    assert "| relay |" in text
     for name in hop_choice_baseline.POLICIES:
         assert name in (*link_trend.FORECASTERS, *link_trend.GEOMETRY_FORECASTERS)
 
