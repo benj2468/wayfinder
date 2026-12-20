@@ -27,3 +27,29 @@ Reading: in the bypassed rows the router's path TQ through the relay reads stric
 The noiseless map does flatter links: a link's frames heard, relative to the best-placed receiver of the same sender, run 2-6 points under its noiseless delivery between 0.8 and 0.99 (seeds 30-49). That is far too small to flip these rows: a direct link at 0.85 costs about 1.2 ETX, a two-hop path at least 2.
 
 Not the ml-engineer's lane to fix: the deliverable is the measurement. Questions for the routing-engineer: whether the hop penalty should scale with the path (BATMAN IV multiplies TQs rather than taking the min), and whether link quality should rank by delivery rather than signal strength. The sim column above is the measure of a fix: the router's regret ahead (0.42 ETX at 5 s on 30-49) against the present-truth floor (0.005).
+
+## Which metric change closes it (ml-engineer, 2026-12-20)
+
+🤖 **ml-engineer**: the two questions above, measured offline
+(ml/README.md, 'Would another path metric close it?'; `uv run python -m
+wayfinder_ml.hop_choice_baseline --horizons 5`, its fourth table). The same
+rows are re-ranked under each metric, run to its fixed point over the links
+the routers held (a settled mesh, not a simulation of the change). Delivery
+is the noiseless map's, which is the best case for design 41's echo ratio.
+The table gives regret now, in ETX.
+
+| split | router | today (model) | design 41 | product | product + 41 |
+|---|---|---|---|---|---|
+| 0-29 -> 30-49 | 0.401 | 0.534 | 0.522 | 0.162 | 0.243 |
+| 50-79 -> 80-99 | 0.436 | 0.519 | 0.469 | 0.271 | 0.193 |
+
+- Design 41 alone removes 2-10% of the model's regret, and 97-99% of its
+  misses are still bypasses. In these rows the relay's first hop delivers
+  more than the direct link (0.946 against 0.884), so scaling by delivery
+  favours the relay. It does not cover this case.
+- A product hop penalty (`onward x quality x (1 - 10/255)`) removes 48-70%,
+  and misses fall from 50-54% of rows to 14-16%. The flat hop penalty under
+  the `min` clamp is the cause.
+- Whether design 41 adds anything on top of a product is split-dependent
+  (better on one split, worse on the other), so these numbers do not settle
+  it.

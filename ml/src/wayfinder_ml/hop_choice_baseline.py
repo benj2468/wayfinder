@@ -12,6 +12,10 @@ candidate next hops on the held-out seeds (`hop_choice.choices`). The routing
 itself is untouched: each policy is scored on the same routes, against the
 noiseless delivery map, so this measures the pick a forecast would make and
 not the traffic it would then attract. `hop_choice` holds the numpy-only half.
+
+The last table re-ranks the same rows under each `path_metric` metric
+(wf-13uq): which change to the router's path metric stops it bypassing a
+direct link.
 """
 
 from __future__ import annotations
@@ -24,7 +28,7 @@ from collections.abc import Iterable, Iterator, Sequence
 import numpy as np
 from wayfinder_sim.randomise import FieldDraw, FieldRanges, draw_field
 
-from . import hop_choice, link_trend
+from . import hop_choice, link_trend, path_metric
 from .features import RouterSnapshot
 from .hop_choice import Route
 from .link_trend import LinkSeries
@@ -146,7 +150,8 @@ def report(
     differently and scores both there: the rows where the extra column is
     all that changed the pick. The third splits the router's misses now by
     whether it bypassed the destination (`hop_choice.bypasses`), at the
-    first horizon's rows."""
+    first horizon's rows. The fourth re-ranks those same rows under each
+    `path_metric` metric and splits each one's misses the same way."""
     fitted = {
         h: _fit(train, horizon_s=h, history_s=history_s, warmup_s=warmup_s)
         for h in horizons_s
@@ -159,6 +164,12 @@ def report(
     # The router's misses now, at the first horizon's rows (the present does
     # not depend on the horizon; only the last few seconds' rows do).
     missed: list[hop_choice.Bypasses] = []
+    # The same, per path metric, and how many of its picks match the router's.
+    by_metric: dict[str, list[hop_choice.Bypasses]] = {
+        n: [] for n in path_metric.METRICS
+    }
+    agree: dict[str, int] = dict.fromkeys(path_metric.METRICS, 0)
+    scored = 0
     for e in test:
         for h in horizons_s:
             rows = hop_choice.choices(
@@ -172,6 +183,19 @@ def report(
             floor[h].append(np.array([r.cost_ahead.min() for r in rows], dtype=float))
             if h == horizons_s[0]:
                 missed.append(hop_choice.bypasses(rows))
+                scored += len(rows)
+                for name, pick in path_metric.metric_picks(
+                    rows, e.series, e.delivery
+                ).items():
+                    agree[name] += sum(int(r.router == i) for r, i in zip(rows, pick))
+                    by_metric[name].append(
+                        hop_choice.bypasses(
+                            [
+                                dataclasses.replace(r, router=int(i))
+                                for r, i in zip(rows, pick)
+                            ]
+                        )
+                    )
             for name, pick in hop_choice.picks(rows, fitted[h]).items():
                 cost, _ = hop_choice.picked_costs(rows, pick)
                 picked[h].setdefault(name, []).append(cost)
@@ -215,7 +239,13 @@ def report(
                 f"| {_share(b.best, b.rows)} |"
             )
     return (
-        "\n".join(policy) + "\n\n" + "\n".join(changed) + "\n\n" + _bypass_table(missed)
+        "\n".join(policy)
+        + "\n\n"
+        + "\n".join(changed)
+        + "\n\n"
+        + _bypass_table(missed)
+        + "\n\n"
+        + _metric_table(missed, by_metric, agree, scored)
     )
 
 
@@ -252,6 +282,35 @@ def _bypass_table(parts: Sequence[hop_choice.Bypasses]) -> str:
             ),
         ]
     )
+
+
+def _metric_table(
+    router: Sequence[hop_choice.Bypasses],
+    by_metric: dict[str, list[hop_choice.Bypasses]],
+    agree: dict[str, int],
+    scored: int,
+) -> str:
+    """One row for the router and one per path metric, over the same rows:
+    how often the metric picks what the router picked (of all `scored` rows,
+    routed now or not), its mean regret now
+    in ETX, its misses (more than 0.5 ETX over the cheapest candidate now),
+    and the share of those that bypass the destination."""
+    lines = [
+        "| metric | agrees with router | regret now ETX | missed | bypassed, of missed |",
+        "|---|---|---|---|---|",
+    ]
+    for name, parts in [("router", list(router)), *by_metric.items()]:
+        rows = sum(p.rows for p in parts)
+        missed = sum(p.missed for p in parts)
+        regret = sum(p.regret for p in parts)
+        same = _share(agree[name], scored) if name in agree else "100.0%"
+        lines.append(
+            f"| {name} | {same} "
+            f"| {regret / rows if rows else math.nan:.3f} "
+            f"| {_share(missed, rows)} "
+            f"| {_share(sum(p.bypassed for p in parts), missed)} |"
+        )
+    return "\n".join(lines)
 
 
 def _share(part: int, whole: int) -> str:
