@@ -150,6 +150,11 @@ All of these are crew's, configured in `.crew/crew.yaml`:
 scripts/agents/setup.sh   # labels + one agent-log issue per role (idempotent)
 ```
 
+It posts as crew's GitHub App, so the log issues don't notify whoever ran
+it. Off the crew host, pass the App's token in
+(`GH_TOKEN=$(ssh gantz crew app token --slug crew-benj2468 --repo benj2468/wayfinder)`);
+without an App, `CREW_APP=` posts as your own `gh` login.
+
 **Run it before a new role's `crew.yaml` entry merges.** crew refuses to start
 any session while a role has no open log issue, so a role without one stops
 every role's runs.
