@@ -49,7 +49,7 @@ def test_run_is_deterministic_for_a_seed() -> None:
 def test_report_prints_one_line_per_policy_and_horizon() -> None:
     episode = hop_choice_baseline.run(draw_field(0, _SMALL), duration_s=40)
     text = hop_choice_baseline.report(
-        [episode], [episode], horizons_s=(2, 5), history_s=3
+        episode.series, [episode], horizons_s=(2, 5), history_s=3
     )
     policies = (
         hop_choice.ROUTER,

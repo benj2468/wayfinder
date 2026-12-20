@@ -301,6 +301,66 @@ that a router would deliver more with it. A forecast that is 25% closer can
 still pick the same next hop. That is the next measurement (wf-u1k6), and
 it should come before a design doc for a position TVLV.
 
+### Does the forecast change the next hop? (wf-u1k6)
+
+`hop_choice_baseline` asks the question on the same fields. Every second,
+each node's candidate next hops toward each destination it holds more than
+one path to are priced in the oracle's units: the link's ETX plus the best
+onward ETX from that neighbour, read off the noiseless map now and a horizon
+ahead (`hop_choice.choices`). A policy is scored by its **regret ahead**:
+what its pick costs over the cheapest candidate's cost at the horizon. The
+policies are:
+
+- **router**: the router's own `best_next_hop`.
+- **present truth**: the candidate cheapest now. This is a perfect reading
+  of the present, so its regret is the most that *any* forecast could still
+  win.
+- **one per forecaster**: the router's path TQ with the local link's share
+  replaced by that forecaster's forecast (`hop_choice.reclamp`). Only the
+  link changes. The onward path stays the router's own view.
+
+```bash
+uv run python -m wayfinder_ml.hop_choice_baseline   # train 0-29, held out 30-49, 5 s and 15 s
+```
+
+MOBILE fields, 120 s episodes read from t = 10 s, 10 s of history, consumer
+GNSS. About 0.5 M choices per horizon, all with a route ahead. Regret is in
+ETX, against a mean best of 1.28 (split 1) and 1.56 (split 2):
+
+| split | horizon | router | present truth | quality | quality + trend | quality + loss ahead | picks geometry changes |
+|---|---|---|---|---|---|---|---|
+| 0–29 → 30–49 | 5 s | 0.420 | 0.005 | 0.397 | 0.395 | 0.395 | 9.4% |
+| | 15 s | 0.482 | 0.030 | 0.434 | 0.441 | 0.445 | 15.2% |
+| 50–79 → 80–99 | 5 s | 0.485 | 0.015 | 0.684 | 0.752 | 0.702 | 11.8% |
+| | 15 s | 0.623 | 0.115 | 0.879 | 0.851 | 0.801 | 12.5% |
+| same, `--steepness 0.3` | 5 s | 0.422 | 0.010 | 0.453 | 0.487 | 0.471 | 11.4% |
+| | 15 s | 0.523 | 0.066 | 0.563 | 0.568 | 0.550 | 12.5% |
+
+- **The future is not where the router loses.** A perfect reading of the
+  present lands within 0.005–0.015 ETX of the best pick 5 s ahead (0.4–1%
+  of the best path), and within 0.03–0.12 at 15 s. That is the most any
+  forecast, geometric or not, could add to a router that read the present
+  perfectly. The router's own pick loses 0.42–0.49 ETX at 5 s, about a third
+  of the best path, and nearly all of that is lost reading the present.
+- **Geometry moves picks without making them better.** The neighbour's
+  position changes 9–15% of the reactive forecaster's picks. Overall it
+  saves 0.001 ETX at 5 s on split 1 and costs 0.011 at 15 s. On split 2 it
+  helps at 15 s (0.08 ETX, 0.01 pinned) and hurts at 5 s. None of these is
+  as large as what the router loses to the present truth.
+- **The forecast-ranked policies are a crude router.** On split 2 every
+  forecaster ranks worse than the router itself, by up to 0.27 ETX. That
+  improves once steepness is pinned, so it is the per-field calibration that
+  wf-w4ct found. `reclamp` also mixes a delivery forecast with a TQ on paths
+  where the clamp does not bind. Neither weakens the first point, which
+  needs no forecaster at all.
+
+So a position TVLV is not worth its bytes for next-hop choice on these
+fields: the delivery it could buy is bounded by the present-truth row, and
+the router's pick sits far above that. The headroom is in how the router
+reads the present, for example how a path's rank treats missed OGMs (wf-227)
+or a dead relay's frozen TQ (wf-166). That is routing work, and these
+numbers are its measure.
+
 ## Deployment
 
 Training exports **ONNX**, not a PyTorch checkpoint, because the consumer is a

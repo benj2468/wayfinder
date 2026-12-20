@@ -186,6 +186,7 @@ def test_summarise_scores_against_the_best_candidate_ahead() -> None:
     # counted apart rather than swallowing the mean.
     assert s.dead_ends == 1
     assert s.regret == pytest.approx(0.375)
+    assert s.floor == pytest.approx(2.125)
 
 
 def test_summarise_leaves_out_rows_with_no_route_ahead() -> None:
