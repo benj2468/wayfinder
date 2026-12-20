@@ -39,3 +39,8 @@
 # The logo is versioned by the repo, not the URL, and changes about never.
 /*.svg
   Cache-Control: public, max-age=86400
+
+# The fonts change only if a family is re-subset, which is rarer still than the
+# logo; a day's cache spares a repeat visit three downloads.
+/fonts/*
+  Cache-Control: public, max-age=86400
