@@ -43,7 +43,7 @@ a 404.
 ## Design notes
 
 The palette is the logo's, not a new one — warm paper, near-black ink, and the
-mark's red used only as an accent. Two consequences worth knowing before
+mark's red used only as an accent. Three consequences worth knowing before
 editing:
 
 - **The page commits to one light theme.** A dashboard has to follow the
@@ -56,6 +56,13 @@ editing:
   as an `<img>` it renders black on the black footer. `assets/logo/README.md`
   covers this; the mask keys off alpha and takes its colour from
   `background-color`.
+- **Red text is `--red-text`, never `--red`.** The mark's red is under WCAG
+  AA (4.5:1) on every paper surface, and `--red-ink` is under it on the ink
+  section's cards, so red _copy_ takes a darker shade on paper and a lighter
+  one on ink (`.section--ink` re-points the token). `--red` and `--red-ink`
+  stay for fills, strokes and rules, where the bar is 3:1. Lighthouse does
+  not catch every case: its pass did not flag the `01`–`04` labels, which
+  failed.
 
 The hero diagram runs a real Dijkstra over a real link graph rather than
 replaying a scripted animation, because the failure sequence would otherwise
