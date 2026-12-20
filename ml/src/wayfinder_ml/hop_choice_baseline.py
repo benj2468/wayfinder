@@ -151,7 +151,9 @@ def report(
     all that changed the pick. The third splits the router's misses now by
     whether it bypassed the destination (`hop_choice.bypasses`), at the
     first horizon's rows. The fourth re-ranks those same rows under each
-    `path_metric` metric and splits each one's misses the same way."""
+    `path_metric` metric and splits each one's misses the same way. The
+    fifth is how far that table's `today` model sits from the router's own
+    TQs, signed, for direct and relay candidates."""
     fitted = {
         h: _fit(train, horizon_s=h, history_s=history_s, warmup_s=warmup_s)
         for h in horizons_s
@@ -170,6 +172,8 @@ def report(
     }
     agree: dict[str, int] = dict.fromkeys(path_metric.METRICS, 0)
     scored = 0
+    # How far the `today` model's TQ sits from the router's own, by candidate.
+    gaps: list[tuple[np.ndarray, np.ndarray]] = []
     for e in test:
         for h in horizons_s:
             rows = hop_choice.choices(
@@ -184,6 +188,7 @@ def report(
             if h == horizons_s[0]:
                 missed.append(hop_choice.bypasses(rows))
                 scored += len(rows)
+                gaps.append(path_metric.model_gap(rows, e.series, e.delivery))
                 for name, pick in path_metric.metric_picks(
                     rows, e.series, e.delivery
                 ).items():
@@ -246,6 +251,8 @@ def report(
         + _bypass_table(missed)
         + "\n\n"
         + _metric_table(missed, by_metric, agree, scored)
+        + "\n\n"
+        + _gap_table(gaps)
     )
 
 
@@ -310,6 +317,26 @@ def _metric_table(
             f"| {_share(missed, rows)} "
             f"| {_share(sum(p.bypassed for p in parts), missed)} |"
         )
+    return "\n".join(lines)
+
+
+def _gap_table(parts: Sequence[tuple[np.ndarray, np.ndarray]]) -> str:
+    """The `today` model's TQ less the router's own for the same candidate,
+    `/ 255`, signed (`path_metric.model_gap`): its quantiles for candidates
+    that are the destination itself and for relays. A positive median means
+    the model values that kind of candidate higher than the router did."""
+    lines = [
+        "| model − router TQ /255 | p10 | p25 | median | p75 | p90 | n |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for label, idx in (("direct", 0), ("relay", 1)):
+        values = np.concatenate([p[idx] for p in parts]) if parts else np.array([])
+        if values.size:
+            q = np.percentile(values, [10, 25, 50, 75, 90])
+            cells = " | ".join(f"{v:+.1f}" for v in q)
+        else:
+            cells = " | ".join(["n/a"] * 5)
+        lines.append(f"| {label} | {cells} | {values.size} |")
     return "\n".join(lines)
 
 

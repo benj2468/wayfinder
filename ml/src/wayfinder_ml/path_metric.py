@@ -58,6 +58,10 @@ TODAY = "today"
 DESIGN_41 = "design 41"
 """Today's value times the link's one-way delivery (design 41 §3.3)."""
 
+BARE_PRODUCT = "bare product"
+"""`onward x quality`: the product's composition with no hop factor, so
+that composing by product and charging the hop can be told apart."""
+
 PRODUCT = "product"
 """`onward x quality x (1 - 10/255)`: BATMAN IV's shape, on today's
 signal-strength quality."""
@@ -77,6 +81,7 @@ def _product(onward: float, quality: float, delivery: float) -> float:
 METRICS: Mapping[str, Step] = {
     TODAY: _today,
     DESIGN_41: lambda o, q, d: _today(o, q, d) * d,
+    BARE_PRODUCT: lambda o, q, d: o * q,
     PRODUCT: _product,
     PRODUCT_41: lambda o, q, d: _product(o, q, d) * d,
 }
@@ -162,3 +167,38 @@ def metric_picks(
             ]
             out[name].append(int(np.argmax(scores)))
     return {name: np.array(v, dtype=int) for name, v in out.items()}
+
+
+def model_gap(
+    rows: Sequence[Choice],
+    series: Sequence[LinkSeries],
+    delivery: Mapping[Edge, np.ndarray],
+    step: Step = METRICS[TODAY],
+) -> tuple[np.ndarray, np.ndarray]:
+    """How far the settled model sits from the router, signed and `/ 255`:
+    for every candidate of every row, `step`'s settled value through it
+    less the TQ the router held for it (`Choice.tq`). Returned as
+    `(direct, relay)`: candidates that are the destination itself, then
+    the rest. A candidate with no link row or no path onward under the
+    model is left out.
+
+    With the default `step` this is how far `TODAY` reproduces the
+    router's own numbers, and in which direction it errs."""
+    by_second: dict[int, dict[Edge, tuple[float, float]]] = {}
+    cache: dict[tuple[int, str], dict[str, float]] = {}
+    direct: list[float] = []
+    relay: list[float] = []
+    for r in rows:
+        if r.t_s not in by_second:
+            by_second[r.t_s] = links_at(series, delivery, r.t_s)
+        links = by_second[r.t_s]
+        key = (r.t_s, r.dest)
+        if key not in cache:
+            cache[key] = path_values(links, r.dest, step)
+        values = cache[key]
+        for i, k in enumerate(r.neighbors):
+            if k not in values or (r.node, k) not in links:
+                continue
+            gap = (step(values[k], *links[(r.node, k)]) - float(r.tq[i])) * 255
+            (direct if k == r.dest else relay).append(gap)
+    return np.array(direct, dtype=float), np.array(relay, dtype=float)
