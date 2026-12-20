@@ -59,6 +59,8 @@ def test_report_prints_one_line_per_policy_and_horizon() -> None:
     for h in (2, 5):
         for name in policies:
             assert f"| {h} | {name} |" in text
+    # The router's misses now, split by whether it bypassed the destination.
+    assert "| bypassed |" in text
     for name in hop_choice_baseline.POLICIES:
         assert name in (*link_trend.FORECASTERS, *link_trend.GEOMETRY_FORECASTERS)
 

@@ -11,7 +11,15 @@ import math
 import numpy as np
 import pytest
 from wayfinder_ml import hop_choice
-from wayfinder_ml.hop_choice import Choice, Route, choices, picks, reclamp, summarise
+from wayfinder_ml.hop_choice import (
+    Choice,
+    Route,
+    bypasses,
+    choices,
+    picks,
+    reclamp,
+    summarise,
+)
 from wayfinder_ml.link_trend import FEATURES, LinkSeries
 
 N = 12
@@ -156,6 +164,7 @@ def _choice(**kw) -> Choice:
         "cost_now": np.array([2.0, 2.25]),
         "cost_ahead": np.array([3.0, 2.25]),
         "features": np.zeros((2, len(FEATURES))),
+        "delivery_now": np.array([1.0, 0.8]),
     }
     base.update(kw)
     return Choice(**base)
@@ -206,3 +215,64 @@ def test_summarise_on_no_rows_is_nan_not_an_error() -> None:
 def test_module_names_its_policies_in_report_order() -> None:
     assert hop_choice.ROUTER == "router"
     assert hop_choice.PRESENT_TRUTH == "present truth"
+
+
+def test_choices_record_each_candidate_links_delivery_now() -> None:
+    delivery, series = _field()
+    (row,) = choices([_route()], series, delivery, horizon_s=5, history_s=2)
+    assert row.delivery_now.tolist() == [1.0, 0.8]
+
+
+# --- bypasses -----------------------------------------------------------------
+
+
+def _direct(router: int, cost_now, tq, quality, delivery) -> Choice:
+    """`a` toward `d`, which is itself a candidate, beside relay `b`."""
+    return _choice(
+        dest="d",
+        neighbors=("b", "d"),
+        router=router,
+        cost_now=np.asarray(cost_now, dtype=float),
+        tq=np.asarray(tq, dtype=float),
+        quality=np.asarray(quality, dtype=float),
+        delivery_now=np.asarray(delivery, dtype=float),
+    )
+
+
+def test_bypasses_split_the_routers_regret_now_by_whether_it_skipped_the_dest() -> None:
+    """A bypass is a row where the router's pick costs more than `margin`
+    over the cheapest candidate now, the cheapest is the destination itself,
+    and the router went through a relay instead."""
+    rows = [
+        # Bypassed: the direct link costs 1.1, the relay 2.1, and the
+        # router's TQ through the relay reads higher.
+        _direct(0, [2.1, 1.1], [0.70, 0.64], [0.74, 0.65], [0.98, 0.91]),
+        # Bypassed on a TQ tie: costs 2.5 against 1.2.
+        _direct(0, [2.5, 1.2], [0.64, 0.64], [0.70, 0.66], [0.96, 0.83]),
+        # The router took the direct link: no regret.
+        _direct(1, [2.1, 1.1], [0.60, 0.64], [0.70, 0.65], [0.97, 0.91]),
+        # A miss between two relays: counted as missed, not as a bypass.
+        _choice(router=1, cost_now=np.array([2.0, 3.0])),
+        # Within the margin: regret 0.4, not a miss.
+        _choice(router=1, cost_now=np.array([2.0, 2.4])),
+    ]
+    s = bypasses(rows, margin=0.5)
+
+    assert s.rows == 5
+    assert s.missed == 3
+    assert s.bypassed == 2
+    assert s.tq_higher == 1
+    # Regret now: 1.0 + 1.3 + 0 + 1.0 + 0.4 = 3.7, of which 2.3 is bypasses.
+    assert s.bypass_regret_share == pytest.approx(2.3 / 3.7)
+    assert s.quality_relay == pytest.approx(0.72)
+    assert s.quality_direct == pytest.approx(0.655)
+    assert s.delivery_relay == pytest.approx(0.97)
+    assert s.delivery_direct == pytest.approx(0.87)
+
+
+def test_bypasses_on_no_rows_is_nan_not_an_error() -> None:
+    s = bypasses([])
+    assert s.rows == 0
+    assert s.bypassed == 0
+    assert math.isnan(s.bypass_regret_share)
+    assert math.isnan(s.quality_direct)
