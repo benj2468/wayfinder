@@ -35,6 +35,12 @@
   --red: #d43735;
   --red-ink: #e8483f;
   --red-wash: rgb(212 55 53 / 8%);
+  /* The mark's red for *text*. --red is 3.9:1 on --paper and 4.2:1 on
+   * --paper-2, under WCAG AA (4.5:1) at the small mono sizes the labels use,
+   * so red copy takes this darker shade of it: 5.3:1 on --paper, 5.8:1 on
+   * --paper-2, 4.7:1 on --paper-3. --red stays for fills, strokes and rules,
+   * where 3:1 is the bar. */
+  --red-text: #b02b29;
 
   --ok: #2f7d4f;
   --warn: #a86718;
@@ -488,7 +494,7 @@ code {
 }
 
 .viz__hud-value.is-alarm {
-  color: var(--red);
+  color: var(--red-text);
 }
 
 .viz__cap {
@@ -630,7 +636,7 @@ code {
   font-family: var(--f-mono);
   font-size: 0.72rem;
   letter-spacing: 0.14em;
-  color: var(--red);
+  color: var(--red-text);
   margin: 0 0 0.6rem;
 }
 
@@ -781,7 +787,7 @@ code {
   font-size: 0.72rem;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--red);
+  color: var(--red-text);
   margin-bottom: 0.3rem;
 }
 
@@ -840,7 +846,7 @@ code {
   font-size: 0.72rem;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--red);
+  color: var(--red-text);
 }
 
 .try__title {
@@ -879,6 +885,9 @@ code {
   --paper-2: #1c1f25;
   --paper-3: #262a31;
   --red: var(--red-ink);
+  /* --red-ink is 4.3:1 on this section's cards and 3.7:1 on their hover, so
+   * red copy here goes lighter instead: 5.7:1 and 4.9:1. */
+  --red-text: #f26e64;
 }
 
 .section--ink .eyebrow::after {
@@ -915,7 +924,7 @@ code {
   font-family: var(--f-mono);
   font-size: 0.72rem;
   letter-spacing: 0.14em;
-  color: var(--red-ink);
+  color: var(--red-text);
   margin: 0 0 0.9rem;
 }
 
