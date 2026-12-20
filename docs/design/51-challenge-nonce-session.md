@@ -5,17 +5,16 @@ implementation, whose responder epoch needs the same per-session value (§6).
 
 **Scope:** `libs/wayfinder-auth` (a `SessionEntropy` type and its `std`
 constructor), `libs/wayfinder/src/auth/` (`proof.rs`, `renewal.rs`, `mod.rs`:
-where the nonce PRF key and counter live), and `CentralRouter::set_auth`
-(`libs/wayfinder/src/lib.rs`), which carries the session across a credential
-reinstall. Out of lane, one call each: the four places that build an `OgmAuth`
-for a real node (`bins/wayfinder-tap/src/main.rs:1177`,
-`libs/wayfinder-server/src/adapter.rs:1584`,
-`libs/wayfinder-embedded-driver/src/lib.rs:916`,
-`libs/wayfinder-py/src/driver.rs:189`), plus the boards' `identity::resolve`,
-which already owns the RNG (`libs/wayfinder-nrf/src/identity.rs:164`,
-`libs/wayfinder-esp/src/identity.rs:225`). **Not touched:** the wire (a nonce
-is 16 bytes on the wire today and stays 16 bytes), the routing engine's proof
-schedule, the directed trailer, and the replay window.
+where the nonce PRF key and counter live), and `CentralRouter`'s
+`seed_session`, `set_auth` and `drop_auth` (`libs/wayfinder/src/lib.rs`), which
+hold the session while no credential is installed and carry it across a
+reinstall or a revocation. Out of lane, one seeding call per shell that runs a
+real node, and one 32-byte draw per board that has a TRNG (§4.4's table is the
+complete list; §10 repeats it). **Not touched:** the wire (a nonce is 16 bytes
+on the wire today and stays 16 bytes), the routing engine's proof schedule, the
+directed trailer, the replay window, and `RouterAdapter::set_auth`
+(`adapter.rs:1584`), which keeps building an unseeded `OgmAuth` and lets the
+router seed it.
 
 ## 1. Motivation
 
@@ -130,23 +129,50 @@ impl SessionEntropy {
 No `Default`, no `Clone`, no `Debug` that prints the bytes. It is not secret
 in the sense a key is (the derived key below is), but nothing needs to see it.
 
-### 4.2 The nonce key and counter, per session
+### 4.2 The session, and where it lives
 
-`OgmAuth` gains one field in place of `challenge_counter`:
+The final types, in full. Both are moved, never copied: neither is `Clone`.
 
 ```rust
-struct NonceSession {
-    key: [u8; 32],   // frame_tag(X25519(own, own), 0, "wf-nonce-session-v1", entropy)
-    counter: u64,
+// libs/wayfinder/src/auth — the node's nonce session, independent of any
+// credential. What outlives an `OgmAuth`.
+pub struct NonceSession {
+    entropy: SessionEntropy,
+    counter: u64,   // the next counter to use; never goes back
 }
-nonces: Option<NonceSession>,
+
+// Inside `OgmAuth`, replacing `challenge_counter`:
+nonces: Option<KeyedSession>,
+
+struct KeyedSession {
+    session: NonceSession,
+    key: [u8; 32],  // frame_tag(X25519(own, own), 0, "wf-nonce-session-v1", entropy)
+}
+
+// Inside `CentralRouter`:
+nonce_session: Option<NonceSession>,  // Some only while `self.auth` is None
 ```
 
-`nonce_prf_key()` returns `nonces.key`, and both `issue_challenge` and
-`build_renewal_request` take their counter from `nonces.counter`. The key keeps
-the property `proof.rs:44-51` documents (only the holder of our secret can
-compute it) and adds the session's randomness. `frame_tag` is the HMAC-based
-PRF the module already uses for every nonce, so this is no new construction.
+`KeyedSession::key` is derived when a session is installed into an `OgmAuth`
+and dropped when it leaves one, because it is a function of that `OgmAuth`'s
+keypair and a `SetAuth` may rotate the seed. The session itself is the entropy
+and the counter, which belong to the node.
+
+`OgmAuth` gets two crate-private methods: `install_session(NonceSession)`
+derives the key and stores both, and `take_session() -> Option<NonceSession>`
+gives the session back without the key. `nonce_prf_key()` returns the
+`KeyedSession` key, and both `issue_challenge` and `build_renewal_request`
+take their counter from `session.counter`. The key keeps the property
+`proof.rs:44-51` documents (only the holder of our secret can compute it) and
+adds the session's randomness. `frame_tag` is the HMAC-based PRF the module
+already uses for every nonce, so this is no new construction.
+
+**The router's field.** `CentralRouter::nonce_session` holds the session
+whenever no `OgmAuth` is installed, which is at startup before a credential is
+restored, on a node that starts with none, and after a revocation drops one
+(§4.3). It is `None` while `self.auth` is `Some`, so the session is in exactly
+one place at a time. A new `#[cfg(test)]` `CentralRouter::assert_session_invariant`
+checks that (the router has no `assert_invariants` today).
 
 **Fail closed.** With `nonces == None`, `issue_challenge` and
 `build_renewal_request` return `None` and count
@@ -155,51 +181,91 @@ as an attempt (`CentralRouter::poll_challenge` marks the neighbour challenged
 before building the frame, `lib.rs:2782`), so the schedule is unchanged. A shell that
 forgets to seed gets a node that proves no neighbour, which `require_proof`
 makes visible at once as an empty route table, rather than a node that quietly
-repeats nonces.
+repeats nonces. With `require_proof` off, the counter is the only signal, so it
+gets a `pub` accessor on `OgmAuth` like `renewal_requests_sent`
+(`auth/renewal.rs:65`).
 
-`OgmAuth::seed_session(&mut self, SessionEntropy)` installs it. Calling it a
-second time on the same `OgmAuth` is ignored and counted, so a bug that seeds
-twice cannot restart the counter under a new key mid-session. (A new key would
-in fact be safe; refusing keeps the invariant simple to state and test.)
+**Seeding twice.** `CentralRouter::seed_session` ignores a call when a session
+is already held (in its field or in the installed `OgmAuth`), so no caller can
+restart the counter under a new key mid-session. Its only callers are each
+shell's startup path and tests, so a second call is a programming error in one
+function, and it is not counted.
 
-### 4.3 A credential reinstall continues the session
+### 4.3 Moves: install, reinstall, revocation
 
-`SetAuth` builds a new `OgmAuth` (`adapter.rs:1584`), and on a board the
-adapter has no RNG to draw from. So the session belongs to the node, not to the
-credential: `CentralRouter::set_auth(new)` moves the outgoing `OgmAuth`'s
-session into `new` when `new` has none. That needs the entropy and the counter,
-not the derived key, because a `SetAuth` may rotate the seed and the key is a
-function of it. So `NonceSession` keeps the entropy too, and re-derives the key
-when it moves to an `OgmAuth` with a different keypair. The counter carries on
-from where it was, so even an unchanged key never repeats a counter.
+The session moves at three points, all in `CentralRouter`:
 
-The first install is the one that needs a seed. Each shell seeds the `OgmAuth`
-it installs at startup:
+- **`seed_session(entropy)`**: if an `OgmAuth` is installed and holds no
+  session, install `NonceSession { entropy, counter: 0 }` into it; otherwise,
+  if neither holds one, put it in `nonce_session`; otherwise ignore it (§4.2).
+- **`set_auth(new)`**: take the session from the outgoing `OgmAuth`
+  (`take_session`), or from `nonce_session` if there is none, and install it
+  into `new`. If `new` already holds a session (only a test can build one that
+  way, through `OgmAuth`'s crate-private API), `new` keeps its own and the
+  carried one is dropped: its entropy is fresh, so its key is new and no nonce
+  can repeat. The counter carries on, so even an unchanged key never repeats a
+  counter.
+- **`drop_auth()`** (`lib.rs:1395`, reached from `note_self_revoked` and
+  `apply_self_revocation`): take the session from the `OgmAuth` it discards
+  and put it back in `nonce_session`, beside the revocation generation it
+  already keeps. Re-enrolment over `SetAuth` is the documented recovery from a
+  revocation, and without this a re-enrolled node would prove no neighbour
+  until it rebooted.
+
+The boot order is: build the router, `seed_session`, then restore any stored
+credential through `set_auth` (and `note_self_revoked` if a revocation was
+persisted). Seeding before or after the restore gives the same state, by the
+first rule, so a shell's order is not load-bearing.
+
+### 4.4 Who seeds
+
+Every shell that runs a real node calls `seed_session` once at startup, whether
+or not auth is configured:
 
 | Shell | Where | Entropy |
 |---|---|---|
-| host node | `bins/wayfinder-tap/src/main.rs:1177` | `SessionEntropy::from_os_rng()` |
-| first `SetAuth` on any node with none installed | `adapter.rs:1584` | the router's held session (below) |
-| board restore | `libs/wayfinder-embedded-driver/src/lib.rs:916` | 32 bytes `identity::resolve` draws from the board's TRNG beside the seed |
-| simulator | `libs/wayfinder-py/src/driver.rs:189` | derived from the run's seed and the node index, behind a `sim-entropy` feature that `wayfinder-tap` and the boards never enable |
+| host node | `bins/wayfinder-tap/src/main.rs`, after the router is built (beside `:1177`) | `SessionEntropy::from_os_rng()` |
+| nRF52840 DK and dongle | `libs/wayfinder-nrf/src/node.rs`, after `Driver::init_with_capacities` (`:242`) | 32 bytes `identity::resolve` (`libs/wayfinder-nrf/src/identity.rs:164`) draws from `RNG` on every boot |
+| ESP32, ESP32-S3, ESP32-C6 | each board's `main.rs`, after `init_with_capacities` | 32 bytes `identity::resolve` (`libs/wayfinder-esp/src/identity.rs:225`) draws from the SAR-ADC TRNG on every boot |
+| STM32WL55 relay | `bins/wayfinder-wl55jc/src/main.rs`, in `build_node` | 32 bytes `identity::resolve` (`bins/wayfinder-wl55jc/src/identity.rs:69`) draws from `RNG` on every boot |
+| simulator | `libs/wayfinder-py/src/driver.rs`, a `seed_session(bytes)` method on `PyDriver` | given by `sim/src/wayfinder_sim/scenario.py` `_build_driver`, derived from the run seed, the node name and the node's boot count (below) |
 
-A node can start with no credential and be given one over `SetAuth` later, so
-there may be no outgoing `OgmAuth` to take a session from. To cover that,
-`CentralRouter` holds the session itself when no auth is installed:
-`CentralRouter::seed_session(SessionEntropy)`, called once by every shell at
-startup whether or not auth is configured, and `set_auth` hands it to the
-first `OgmAuth`. With this, `OgmAuth::seed_session` is only called by tests
-and by `CentralRouter`. The four rows above become one call per shell, on the
-router.
+The embedded rows call `wayfinder_embedded_driver::Driver::seed_session`, a
+one-line forward to the router. The WL55 is on the list because it does run
+auth: it has no `OgmAuth` or `set_auth` of its own, but `restore_node`
+(`main.rs:299`) calls the shared `Driver::restore`, which builds an `OgmAuth`
+and installs it whenever the flash record holds a credential
+(`libs/wayfinder-embedded-driver/src/lib.rs:916`). The STM32F411 has no RNG
+and no stored credential, so it gets no session; if it ever runs auth, it
+proves no neighbour, by the fail-closed rule.
+
+**`RouterAdapter::set_auth` needs no change.** It keeps building an unseeded
+`OgmAuth` (`adapter.rs:1584`) and calling `CentralRouter::set_auth`, which
+installs the router's session into it (§4.3). The same holds for
+`wayfinder-tick-driver`'s and every crate's test fixtures that call
+`set_auth`: they need one `seed_session` call where a test challenges, and the
+tick driver's own fixture (`libs/wayfinder-tick-driver/src/lib.rs:1006`) gets
+one.
 
 **Boards.** `identity::resolve` already draws the seed from the RNG on first
-boot (nRF `RNG`, ESP32 SAR-ADC TRNG, WL55 `RNG`). It draws 32 more bytes on
-*every* boot and returns them beside the identity. Design 27 §4.1's rules apply
-as written: run the TRNG's error checks, never derive this from the identity
-seed. A board with no RNG (the STM32F411) has no auth today and gets no
-session; if it ever runs auth, it proves no neighbour, by the fail-closed rule.
+boot. It draws 32 more bytes on *every* boot and returns them beside the
+identity, never storing them. Design 27 §4.1's rules apply as written: run the
+TRNG's error checks, never derive this from the identity seed.
 
-### 4.4 How this fits design 27
+**The simulator** is deterministic per run seed on purpose, so it does not use
+the OS RNG. `scenario.py` builds a fresh `PyDriver` on every boot
+(`_build_driver`, called again from `_fail_node_proc` on recovery), and seeds it
+with `sha256(f"{run_seed}:session:{node}:{boot}")`, where `boot` is the node's
+boot count (`state.boot`, already bumped on every power-off). The boot count is
+what makes a simulated reboot behave like a real one: without it, a rebooted
+sim node would reuse its session and the red-team case in §7 would measure the
+bug, not the fix. This needs no Cargo feature: `SessionEntropy::from_random_bytes`
+is public and `no_std` because the boards need it, and `wayfinder-py` is its
+own workspace, so nothing it enables can reach a node binary. The one line in
+`scenario.py` is in the ml-engineer's lane and goes in the implementation PR
+with a peer-review request.
+
+### 4.5 How this fits design 27
 
 Design 27 §4.1 needs an entropy source at the router for sender keys and key
 ids, and has the same board plumbing in mind. `SessionEntropy` is the first,
@@ -219,14 +285,19 @@ pass it on) is the one 27 needs anyway.
 - **A seed rotation by `SetAuth`:** the key is re-derived from the new keypair
   and the same entropy; the counter carries on. A nonce under the new key and
   one under the old key coincide with negligible probability.
+- **Across a revocation and re-enrolment within one boot:** `drop_auth` returns
+  the session to the router and the next `set_auth` takes it back, counter
+  intact (§4.3). The node challenges again as soon as it is re-enrolled, and
+  no counter value is reused.
 - **A replayed response from an earlier session:** its nonce is not the one
   outstanding, so `verify_frame_tag` fails (`proof.rs:177`), and the restart
   candidate is discarded unredeemed, as for any wrong nonce today.
 - **A VM snapshot restored twice** repeats the session, as it does for design
   27's sender keys (27 §5.3). Same residual, same reason.
-- **The sim** is deterministic per seed on purpose. The feature that allows a
-  derived session is never enabled in a node binary; a test in `wayfinder-tap`
-  checks that the feature is off in its build.
+- **The sim** derives its sessions from the run seed, the node and the boot
+  count (§4.4), so two boots of one node differ, as on hardware, and a run is
+  reproducible. That derivation lives in the sim's Python, which no node
+  binary links.
 
 ## 6. Design 36
 
@@ -245,6 +316,15 @@ design, not precede it: with nonces that repeat, a recorded response from an
 earlier session carries honest delivery counts and passes 36's check
 (§1.1).
 
+**An unseeded responder does not answer.** Until design 36 lands, a response
+uses only the pairwise key and the challenger's nonce, so an unseeded node
+answers as it does today. Once a response carries 36's epoch, a node with no
+session has no epoch to put in it, and it drops the challenge and counts it
+under the same `challenges_refused_unseeded`, rather than send a response with
+a zero or missing epoch that a challenger would have to special-case. The
+challenger sees a neighbour that never proves itself, which is the same
+visible failure as the challenger-side rule in §4.2, for the same fault.
+
 ## 7. Tests (red first)
 
 Unit, `auth/proof.rs`:
@@ -261,21 +341,54 @@ Unit, `auth/proof.rs`:
 4. **Unseeded:** `issue_challenge` and `build_renewal_request` return `None`
    and count `challenges_refused_unseeded`; `poll_challenge` still advances the
    schedule.
-5. **Seeded twice:** the second `seed_session` is ignored and counted.
+5. **Seeded twice:** a second `CentralRouter::seed_session` does not change the
+   key or reset the counter: the next nonce after it is the one the first
+   session would have issued.
 6. `successive_challenges_to_one_neighbor_never_repeat_a_nonce` and the other
    existing proof tests stay green with a seeded fixture (`testutil::member`
    seeds from its `seed` argument).
+
+Unit, `libs/wayfinder/src/lib.rs` (the router):
+
+7. **Revoke, then re-enrol:** a seeded, authenticated router is revoked
+   (`apply_self_revocation` through a revocation of its own certificate, and
+   separately `note_self_revoked`), then given a new credential with
+   `set_auth`. It issues challenges again, and the counter of its first
+   challenge after re-enrolment is greater than that of its last one before.
+8. **Where the session is:** across seed, set, drop and set again, the session
+   is in exactly one of `nonce_session` and the installed `OgmAuth`
+   (`assert_session_invariant`).
+9. **Seed before or after restore:** `seed_session` then `set_auth`, and
+   `set_auth` then `seed_session`, give the same first nonce.
 
 Integration, `wayfinder-test`: a node restarted mid-run proves its neighbours
 again with fresh nonces, and a node whose shell does not seed proves none.
 
 Red team, `sim/scenarios/red_team.py`: a new case,
-`attack_replayed_proof_after_restart`. Record `hq`'s responses at `field`,
-restart `field`, repeat `hq`'s OGM near `field`, replay the dictionary. On
-`main`, `field` moves its route to `hq` through the attacker. After the change,
-no recorded response is accepted and the route stays. This needs one new
-primitive from the ml lane, a node restart mid-scenario if the sim does not
-have one; the implementation PR files the bean for it if so.
+`attack_replayed_proof_after_restart`. Every primitive it needs exists today,
+so no bean is filed for one:
+
+- **Restart:** `Simulation.fail_node(node, at_s=…, recover_s=…)`
+  (`scenario.py:804`). Recovery is a reboot: `_fail_node_proc` builds a fresh
+  router through `_build_driver` with the node's stored `state.keypair`, so the
+  rebooted node keeps its identity seed, which is what the attack needs. It is
+  already used by `sim/tests/test_failure.py:52` and
+  `sim/tests/test_insider.py:143`.
+- **Recording:** `Simulation.wiretap(link, at=eve, on_hear=…)` records `hq`'s
+  `NextHopResponse` frames and `field`'s challenges, and the callback keys each
+  response by the nonce in the challenge it answers.
+- **Replaying:** the same `on_hear` callback hears each new challenge from
+  `field` and, on a nonce in the dictionary, `Simulation.inject`s the recorded
+  response from `eve`, as `attack_directed_unicast_replay` already injects a
+  captured frame.
+- **Making `field` hear `hq` directly:** after the reboot, `fail_link` takes
+  `hq`'s own link to `field` down, and `eve` re-floods `hq`'s captured signed
+  OGM at `field` with `Simulation.flood`, as `attack_ogm_replay` does.
+
+On `main`, where a reboot repeats the nonce sequence, `field` credits `hq` as a proven next hop through `eve`. After the
+change, `field`'s nonces after the reboot are new, no recorded response
+matches, and `hq` stays unproven over that path. The case is **HELD** only
+with that assertion, per the role's red-team rule.
 
 ## 8. Alternatives considered
 
@@ -299,8 +412,8 @@ have one; the implementation PR files the bean for it if so.
 
 1. **Where the session enters.** **Recommendation:** on the router
    (`CentralRouter::seed_session`, one call per shell), moved into each
-   installed `OgmAuth` by `set_auth`, with fail-closed proofs when it is
-   missing. The alternative is a required `SessionEntropy` argument on
+   installed `OgmAuth` by `set_auth` and back to the router by `drop_auth`,
+   with fail-closed proofs when it is missing. The alternative is a required `SessionEntropy` argument on
    `OgmAuth::new`/`with_capacities` (§8 E), which the compiler enforces but
    which touches every test that builds one.
 2. **Order against design 36.** **Recommendation:** this lands first, and
@@ -315,17 +428,21 @@ have one; the implementation PR files the bean for it if so.
 
 - `libs/wayfinder-auth/src/` (a new `session.rs`): `SessionEntropy`.
 - `libs/wayfinder/src/auth/mod.rs:939`, `:1058`: `challenge_counter` becomes
-  `nonces: Option<NonceSession>`; `seed_session`; the
-  `challenges_refused_unseeded` counter.
+  `nonces: Option<KeyedSession>`; `NonceSession`, `install_session`,
+  `take_session`; the `challenges_refused_unseeded` counter.
 - `libs/wayfinder/src/auth/proof.rs:52`, `:90`: `nonce_prf_key` and
   `issue_challenge` read the session.
 - `libs/wayfinder/src/auth/renewal.rs:137`: the renewal nonce reads it too.
-- `libs/wayfinder/src/lib.rs`: `CentralRouter::seed_session`, and `set_auth`
-  moving the session (out of the auth module but in the router's credential
-  plane).
-- Out of lane, one call each: `bins/wayfinder-tap/src/main.rs`,
-  `libs/wayfinder-embedded-driver` (boot), `libs/wayfinder-nrf/src/identity.rs`,
-  `libs/wayfinder-esp/src/identity.rs`, `bins/wayfinder-wl55jc/src/identity.rs`,
-  `libs/wayfinder-py/src/driver.rs`, `libs/wayfinder-tick-driver` (its test
-  fixtures).
+- `libs/wayfinder/src/lib.rs`: the `nonce_session` field,
+  `CentralRouter::seed_session`, and the moves in `set_auth` (`:1176`) and
+  `drop_auth` (`:1395`). Outside `auth/` but in the router's credential plane.
+- Out of lane, one seeding call or one draw each (§4.4's table):
+  `bins/wayfinder-tap/src/main.rs`; `libs/wayfinder-embedded-driver`
+  (`Driver::seed_session`, a forward); `libs/wayfinder-nrf/src/identity.rs` and
+  `src/node.rs`; `libs/wayfinder-esp/src/identity.rs` and the three ESP boards'
+  `main.rs`; `bins/wayfinder-wl55jc/src/identity.rs` and `src/main.rs`;
+  `libs/wayfinder-py/src/driver.rs` (`PyDriver::seed_session`);
+  `sim/src/wayfinder_sim/scenario.py` (`_build_driver`, ml lane);
+  `libs/wayfinder-tick-driver/src/lib.rs:1006` (a test fixture).
+- Not touched: `libs/wayfinder-server/src/adapter.rs` (§4.4).
 - `sim/scenarios/red_team.py`: `attack_replayed_proof_after_restart`.
