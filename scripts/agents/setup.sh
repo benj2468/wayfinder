@@ -4,8 +4,25 @@
 # per role, which crew requires before it starts any session. Run it before a
 # new role's crew.yaml entry merges, or every role's runs stop. Safe to
 # re-run; it creates only what is missing.
+#
+# It posts as crew's GitHub App (CREW_APP, the slug in crew.yaml's `github`),
+# so the log issues are the App's and their run comments notify no human
+# author. That needs `crew` on PATH with the App's key, i.e. the crew host:
+# elsewhere, mint the token there and pass it in,
+#   GH_TOKEN=$(ssh gantz crew app token --slug crew-benj2468 --repo benj2468/wayfinder) scripts/agents/setup.sh
+# Without an App, `CREW_APP= scripts/agents/setup.sh` posts as your own gh login.
 set -euo pipefail
 : "${REPO:=benj2468/wayfinder}"
+: "${CREW_APP=crew-benj2468}"
+
+if [[ -n "$CREW_APP" && -z "${GH_TOKEN:-}" ]]; then
+  if ! GH_TOKEN=$(crew app token --slug "$CREW_APP" --repo "$REPO"); then
+    echo "setup.sh: no token for the $CREW_APP App. Run it on the crew host, pass GH_TOKEN," >&2
+    echo "or set CREW_APP= to post as your own gh login." >&2
+    exit 1
+  fi
+  export GH_TOKEN
+fi
 
 label() { gh label create "$1" -R "$REPO" --color "$2" --description "$3" --force >/dev/null && echo "label $1"; }
 label agent::ml 00A6A6 "PR authored by the ml-engineer agent"
