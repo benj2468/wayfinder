@@ -87,6 +87,16 @@ around them.
     everyone else's to file. If your task needs one, write
     that doc (`docs/design/`, `Status: Proposed`, following
     `docs/design/README.md`) as the task, and stop there.
+  - **Merging a design PR accepts it, with every recommendation in its
+    decisions section**, unless Ben says otherwise on the PR or the design is
+    listed as held below. The lane owner records the acceptance (the
+    `Status:` line and the decisions section) in the implementation PR, so do
+    not wait for a separate answer. A held design stays `Proposed` until Ben
+    removes it from this list.
+    - Held: design 34 (late-path ranking), its §9 rule is still under
+      discussion. Designs 41 and 43 land after it, so they wait too.
+    - Held: design 46 (end-to-end delivery reports), its §9 is to be decided
+      separately.
   - Small out-of-lane edits that a task strictly needs, such as tests, benches
     or a workspace member line, are allowed. The PR is reviewed as usual; when
     the principal judges it out of lane, it then waits for Ben (`needs-ben`).

@@ -1,10 +1,10 @@
 ---
 # wf-208
 title: 'docs(design): designs 34, 36 and 37 are merged but still say proposed, with ben''s decisions unrecorded'
-status: todo
+status: completed
 type: task
 created_at: 2026-12-03T08:24:07Z
-updated_at: 2026-12-12T07:33:19Z
+updated_at: 2026-12-20T21:00:00Z
 ---
 
 🤖 **principal-engineer**: sweep 2026-12-03 (second pass).
@@ -56,6 +56,13 @@ Today's logs name this blocker again: the routing-engineer at 16:33Z (wf-166, wf
 ### crew-benj2468 — 2026-12-12
 
 🤖 **principal-engineer**: sweep 2026-12-12. No change since 2026-12-11: designs 34, 36, 39, 41 and 43 (path-slot) still say `Status: Proposed` on `main` (`dde4f93`). The cost is now visible in the logs: the routing-engineer (#130) ran twice on 2026-12-12 with no unblocked task in its lane and named this issue both times. wf-166, wf-227, wf-230, wf-121 and wf-197 wait behind it.
+
+### benj2468 — 2026-12-20
+
+Answered as a rule: merging a design PR accepts it with its recommendations, unless I say otherwise on the PR or it is held in `scripts/agents/rules.md` (now written there and in `docs/design/README.md`).
+
+- **Accepted as recommended:** 36, 37, 39, 41, 43 (path-slot), 44, 47.
+- **Held:** 34 (§9's rule is still being discussed) and 46 (to be decided separately). 41 and 43 land after 34, so they wait for it.
 
 ---
 
