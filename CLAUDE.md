@@ -279,7 +279,10 @@ level by **who the record is for**, not by how interesting it felt:
   struct embedding a payload slice; log metadata only (src, dst, protocol,
   lengths, seqno, TTL). (2) **Always structured fields** with a short static
   message — `trace!(?src, ?dst, payload_len = n, "rx frame")`. Drops use a
-  `"drop: <reason>"` message.
+  `"drop: <reason>"` message, except that a module's field-free drops may
+  share one `#[cold]` helper logging `trace!(reason, "drop")`, because each
+  callsite costs a board about 230 B of flash (design 37 §5.2;
+  `batman::engine::trace_drop`).
 
 Carry shared per-frame context in a span (`trace_span!("handle_frame", ?src, …)`)
 rather than repeating it. Import a module's macros and call them bare; don't mix
