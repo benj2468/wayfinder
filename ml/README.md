@@ -277,8 +277,8 @@ What it says, and what it does not:
 - **Over the air, the poisoned path looks at least as good.** On 62% of
   moved rows its TQ is at least the oracle path's. For a selective forwarder
   or a grayhole, the mean gap is within ±0.05 on every one of the six
-  candidate features, and within ±0.011 on the three staleness ones
-  (`age_ratio`, `interval`, `seqno_lag`): the insider relays OGMs faithfully.
+  candidate features, the three staleness ones (`age_ratio`, `interval`,
+  `seqno_lag`) included: the insider relays OGMs faithfully.
   These are means, so they do not rule out a difference on some rows; they
   do rule out a systematic one.
 - **A blackhole is the one behaviour with a feature that differs.** It goes
