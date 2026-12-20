@@ -62,7 +62,8 @@ Today's logs name this blocker again: the routing-engineer at 16:33Z (wf-166, wf
 Answered as a rule: merging a design PR accepts it with its recommendations, unless I say otherwise on the PR or it is held in `scripts/agents/rules.md` (now written there and in `docs/design/README.md`).
 
 - **Accepted as recommended:** 36, 37, 39, 41, 43 (path-slot), 44, 47.
-- **Held:** 34 (§9's rule is still being discussed) and 46 (to be decided separately). 41 and 43 land after 34, so they wait for it.
+- **Accepted with conditions:** 34, the recommended rule. Its implementation PR must show that a switch sends no frame, and that the per-link frame rate does not rise while switches improve latency or throughput (design 34 §9).
+- **Held:** 46 (to be decided separately).
 
 ---
 

@@ -1,7 +1,7 @@
 # Design: rank a late path below the paths still delivering
 
-**Status:** Proposed. Fixes #166. §9 has a decision for Ben, with a
-recommendation.
+**Status:** Proposed, accepted by Ben on 2026-12-20 with the recommended rule
+and two conditions on its implementation (§9). Fixes #166.
 
 **Scope:** next-hop ranking in `BatmanEngine`
 (`libs/batman/src/engine.rs`). No wire change, no new state, no new constant a
@@ -600,6 +600,22 @@ live path via n0 throughout, so the frozen loop paths become late at about
 
 Ben to confirm: the rule (recommended above), and that +5% steady churn on
 the lossy radio, plus the unmeasured multi-homed residual, is acceptable.
+
+**Decision (Ben, 2026-12-20): accepted, with the recommended rule.** The churn
+is acceptable because a next-hop change sends no frame. Longer paths are fine
+too. What matters is that each hop's airtime stays low, and that a switch
+lands on a path that is actually better. The implementation PR must show
+both:
+
+1. **No airtime from a switch.** A test in `engine_tests.rs` pins that a
+   next-hop change caused by lateness emits no OGM and resets no Trickle
+   timer.
+2. **A switch lands on a better path, at no per-hop airtime cost.** On §4's
+   grids, before and after, report the frames each link sends per second
+   (control and data) and the latency and throughput of the flows. The
+   per-link frame rate must not rise. Switches should improve latency or
+   throughput, and a flow that ends up on a path that is worse on both counts
+   is a finding to explain in the PR.
 
 ## 10. Implementation
 
