@@ -256,6 +256,51 @@ would need an input the link table does not hold: a neighbour's position
 and velocity (GNSS in a TVLV, say), which is a design-doc question, not a
 modelling one. Application (2), adaptive OGM pacing, is not measured here.
 
+### With the neighbour's position (wf-w4ct)
+
+Before anyone proposes carrying position on the wire, the same run measures
+what it would buy. Each link also carries the pair's relative position and
+velocity as the two radios' GNSS fixes would report them (`Gnss`: 2 m and
+0.1 m/s per horizontal axis, fresh each second, independent per radio;
+around a u-blox M8's datasheet 2.5 m CEP and 0.05 m/s). Two columns come
+from it: `distance`, and `loss_ahead_db`, the free-space loss the pair's
+course adds by the horizon if neither radio turns. The neighbour's fix is
+assumed to arrive fresh, so this is a ceiling for what geometry over the
+air could give.
+
+| horizon | quality | quality + trend | quality + loss ahead | gain over quality (moving rows) |
+|---|---|---|---|---|
+| 5 s | 0.050 | 0.049 | 0.037 | 25% (0.150 → 0.078, 48%) |
+| 15 s | 0.089 | 0.087 | 0.071 | 20% (0.188 → 0.139, 26%) |
+| 30 s | 0.112 | 0.108 | 0.104 | 7% (0.196 → 0.182, 7%) |
+
+Same split and fields as the table above (held out 30–49). Adding
+`distance` as a third column changes these by at most 0.003.
+
+- **Geometry sees what history cannot.** At 5 s the error on moving links
+  halves; history alone took 10% off it. By 30 s most of the gain is gone,
+  because a radio on a waypoint route turns every few tens of seconds and a straight
+  projection stops holding.
+- **GNSS error does not matter at this scale.** True geometry gives the
+  same table to within 0.0001, and 10 m and 1 m/s per axis costs at most
+  0.0003. Links here are hundreds of metres long.
+- **It does not fix the per-field calibration.** On the second split
+  (trained on 50–79, held out 80–99), `quality` misses by 0.094 at 5 s
+  where the truth misses by 0.040, and geometry takes off only 0.4% overall
+  (14% on moving rows). With steepness pinned (`--steepness 0.3`), the gain
+  comes back on both splits: 39% and 18% at 5 s, 22% and 16% at 15 s, 6% and
+  4% at 30 s.
+- **On the default fields it buys little overall.** With `--ranges
+  default`, 0.2% of links move within 5 s, so the gain is 1–10% overall
+  even though moving rows drop by 31–39%.
+
+So on fast-moving fields, a neighbour's position is the signal a link
+forecast needs at 5–15 s ahead, and consumer GNSS is precise enough. That
+answers wf-w4ct's question: geometry is not ruled out. It does not yet show
+that a router would deliver more with it. A forecast that is 25% closer can
+still pick the same next hop. That is the next measurement (wf-u1k6), and
+it should come before a design doc for a position TVLV.
+
 ## Deployment
 
 Training exports **ONNX**, not a PyTorch checkpoint, because the consumer is a

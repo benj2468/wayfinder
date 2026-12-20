@@ -223,3 +223,104 @@ def test_evaluate_scores_every_forecaster_and_the_present_truth() -> None:
 def test_windows_read_no_row_before_the_warmup() -> None:
     w = windows(_series([0.5] * 10), horizon_s=1, history_s=2, warmup_s=5)
     assert w.t_s.tolist() == [5, 6, 7, 8]
+
+
+# --- geometry (wf-w4ct) -------------------------------------------------------------
+
+
+def _geo_columns() -> tuple[int, int]:
+    return FEATURES.index("distance"), FEATURES.index("loss_ahead_db")
+
+
+def _with_geometry(s: LinkSeries, offset, velocity) -> LinkSeries:
+    import dataclasses
+
+    n = len(s.delivery)
+    return dataclasses.replace(
+        s,
+        offset=np.tile(np.asarray(offset, dtype=float), (n, 1)),
+        velocity=np.tile(np.asarray(velocity, dtype=float), (n, 1)),
+    )
+
+
+def test_windows_read_the_neighbours_distance_and_the_loss_its_course_adds() -> None:
+    """`distance` is how far the neighbour is at t. `loss_ahead_db` is the
+    free-space path loss its relative course adds by t + horizon if neither
+    radio turns: 20·log10(d_ahead / d_now). Here a neighbour 100 m off and
+    opening at 10 m/s is 150 m off 5 s later."""
+    s = _with_geometry(_series([0.5] * 10), [100.0, 0.0, 0.0], [10.0, 0.0, 0.0])
+    w = windows(s, horizon_s=5, history_s=2)
+    _DIST, _LOSS = _geo_columns()
+
+    assert len(w.t_s) > 0
+    assert w.features[:, _DIST].tolist() == pytest.approx([100.0] * len(w.t_s))
+    assert w.features[:, _LOSS].tolist() == pytest.approx(
+        [20 * math.log10(1.5)] * len(w.t_s)
+    )
+
+
+def test_loss_ahead_is_negative_for_a_closing_neighbour_and_floored_at_one_metre() -> (
+    None
+):
+    """A neighbour that will pass right over the node gains signal; the
+    projection is floored at 1 m like `FreeSpacePathLoss.path_loss_db`."""
+    s = _with_geometry(_series([0.5] * 10), [50.0, 0.0, 0.0], [-10.0, 0.0, 0.0])
+    w = windows(s, horizon_s=5, history_s=2)
+    _, _LOSS = _geo_columns()
+    assert w.features[0, _LOSS] == pytest.approx(20 * math.log10(1 / 50))
+
+
+def test_windows_of_a_series_without_geometry_leave_its_columns_nan() -> None:
+    w = windows(_series([0.5] * 10), horizon_s=1, history_s=2)
+    _DIST, _LOSS = _geo_columns()
+    assert np.isnan(w.features[:, _DIST]).all()
+    assert np.isnan(w.features[:, _LOSS]).all()
+    assert not np.isnan(w.features[:, _Q]).any()
+
+
+def test_evaluate_adds_the_geometry_forecasters_only_when_every_series_has_geometry() -> (
+    None
+):
+    plain = _series([0.1 * (i % 10) for i in range(30)])
+    located = _with_geometry(plain, [100.0, 0.0, 0.0], [1.0, 0.0, 0.0])
+
+    without = link_trend.evaluate([plain], [located], horizon_s=2, history_s=3)
+    assert set(without) == {"present truth", *link_trend.FORECASTERS}
+
+    with_geo = link_trend.evaluate([located], [located], horizon_s=2, history_s=3)
+    assert set(with_geo) == {
+        "present truth",
+        *link_trend.FORECASTERS,
+        *link_trend.GEOMETRY_FORECASTERS,
+    }
+
+
+def test_a_geometry_forecaster_sees_a_link_turn_that_its_history_cannot() -> None:
+    """Same quality and the same past on every link; only the neighbour's
+    course says whether the link is about to open or close. `quality` alone
+    can do no better than the mean; quality + loss ahead gets it exactly."""
+    n = 20
+    series = []
+    for k in range(40):
+        closing = k % 2 == 0
+        future = 0.9 if closing else 0.1
+        delivery = [0.5] * 10 + [future] * (n - 10)
+        s = _series([0.5] * n, delivery=delivery)
+        series.append(
+            _with_geometry(s, [200.0, 0.0, 0.0], [-10.0 if closing else 10.0, 0.0, 0.0])
+        )
+    train, test = series[:20], series[20:]
+    # Rows at t = 5..9 see the turn at t + 5 >= 10.
+    result = link_trend.evaluate(train, test, horizon_s=5, history_s=2, warmup_s=5)
+    rows_t = windows(test[0], horizon_s=5, history_s=2, warmup_s=5).t_s
+    assert rows_t.min() == 5
+
+    assert result["quality"].mae > 0.3
+    assert result["quality + loss ahead"].mae < 1e-9
+
+
+def test_the_router_columns_come_first_and_all_five_reads_only_them() -> None:
+    """Geometry is appended, so a router-only forecaster's columns keep their
+    indices, and `all five` stays the five a node holds today."""
+    assert link_trend.FEATURES[:5] == link_trend.ROUTER_FEATURES
+    assert link_trend.FORECASTERS["all five"][0] == link_trend.ROUTER_FEATURES
