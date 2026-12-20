@@ -83,8 +83,52 @@ There is no test suite for the page, so a PR shows its work:
 - The page was checked on a `just site-deploy <branch>` preview, where
   `_headers` applies, or failing that by serving `dist/site` with the same CSP.
   Say which.
-- Screenshots of what changed, at desktop and phone widths, attached to the
-  PR or described precisely.
+- **Before/after screenshots of every section you changed, in the PR
+  description.** Not a description of them: Ben reviews the page by looking
+  at it, and a paragraph of `scrollWidth` numbers does not show him what a
+  visitor sees. See "Screenshots" below.
 - For a copy change: what the old text said, what the new text says, and the
   file or commit in the repo that makes the new claim true.
 - If you regenerated `og.png`, say so, and why.
+
+### Screenshots
+
+Every PR that changes what the site renders carries a before/after pair for
+each changed section, at **1280 px** (desktop) and **390 px** (phone). A PR
+that changes only `_headers`, `robots.txt` or `sitemap.xml` says so instead.
+
+- **Before** is `origin/main` and **after** is your branch. Build each with
+  `just site-build`, serve it with the production CSP from `www/_headers`
+  (as for the checks above), and screenshot it in headless Chromium. Crop to
+  the changed section, not the whole page. Add a full-page shot only when the
+  change moves the layout. Capture the same viewport and scroll position for
+  both halves of a pair, so the only difference is your change.
+- **Never commit screenshots to the PR branch.** Everything under `www/` is
+  published on merge, and a PNG elsewhere in the tree still ships in every
+  clone. Put them on an orphan branch inside your prefix instead, which no
+  workflow runs on:
+
+  ```bash
+  git worktree add --orphan -b agent/marketing/shots/<short-slug> <scratch-dir>
+  cp <your pngs> <scratch-dir>/ && cd <scratch-dir> && git add *.png
+  git commit -m "chore(www): screenshots for <short-slug>"
+  git push origin agent/marketing/shots/<short-slug>
+  ```
+
+  Then `git worktree remove <scratch-dir>`. Keep the
+  slug free of the word `main`, because the push permissions refuse any push
+  whose command line contains it.
+- Embed them by the **commit SHA** of that branch, never the branch name, so
+  the images in the PR stay what you checked even if the branch moves:
+  `https://raw.githubusercontent.com/benj2468/wayfinder/<sha>/<file>.png`.
+  Put them in a table, one row per section and width:
+
+  ```markdown
+  | | Before | After |
+  |---|---|---|
+  | Start, 1280 px | ![](…/start-1280-before.png) | ![](…/start-1280-after.png) |
+  | Start, 390 px  | ![](…/start-390-before.png)  | ![](…/start-390-after.png)  |
+  ```
+
+- Open the PR in a browser (or fetch each raw URL) before you report it done.
+  An image that does not resolve is not evidence.
