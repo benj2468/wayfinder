@@ -1101,6 +1101,32 @@ code {
   font-size: 0.92rem;
 }
 
+/* Each step ends in the one thing to click, so a visitor who is evaluating
+ * rather than building gets from here to the sandbox, the lab or a person
+ * without reading a command. Ink, not red: red is the accent, and three red
+ * links in a column would outshout the primary button beside them. */
+.step__link {
+  display: inline-block;
+  margin-top: 0.5rem;
+  color: var(--text);
+  font-weight: 500;
+  font-size: 0.92rem;
+  text-decoration-color: var(--red);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
+}
+
+/* The arrow is decoration: the second declaration gives it empty alt text,
+ * so a screen reader reads the link's words and not "rightwards arrow". */
+.step__link::after {
+  content: " \2192";
+  content: " \2192" / "";
+}
+
+.step__link:hover {
+  text-decoration-color: currentColor;
+}
+
 .start__card {
   position: sticky;
   top: 6rem;

@@ -238,8 +238,8 @@ The page points people at the **open-source repository**
 (`github.com/benj2468/wayfinder`) — the nav, the closing card and the footer all
 link there. A few things should be changed deliberately, not left to rot:
 
-- **`info@wayfndr.dev`** appears in two places in `index.html` (the closing
-  card and the footer). It needs a mailbox behind it; Cloudflare Email Routing will
+- **`info@wayfndr.dev`** appears in three places in `index.html` (the Start
+  section's third step, the closing card and the footer). It needs a mailbox behind it; Cloudflare Email Routing will
   forward it to a real address without hosting mail.
 - **No claims on the landing page carry numbers.** (The simulation lab does,
   because each comes with its model, parameters and the command that
