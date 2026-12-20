@@ -411,12 +411,15 @@ wf-13uq comes first.
 
 Two changes could rank a direct link above the relay. Design 41 scales a
 path's TQ by how much of what we send its neighbour hears. A product metric,
-BATMAN IV's shape, multiplies the onward TQ by the link's, so a hop costs a
-fraction of the path instead of a flat 10/255. `hop_choice_baseline`'s fourth
-table re-ranks the bypass table's rows under each (`path_metric`):
+BATMAN IV's shape, multiplies the onward TQ by the link's instead of clamping
+to the weaker of the two, and charges a hop as a fraction of the path instead
+of a flat 10/255. Those are two changes, so the product is measured with and
+without its hop factor. `hop_choice_baseline`'s fourth table re-ranks the
+bypass table's rows under each (`path_metric`):
 
 - **today**: `min(onward − 10/255, quality)`, a model of the router's clamp.
 - **design 41**: today's value × the link's one-way delivery (§3.3).
+- **bare product**: `onward × quality`, the composition with no hop factor.
 - **product**: `onward × quality × (1 − 10/255)`, on today's signal-strength
   quality.
 - **product + 41**: the product × the link's one-way delivery.
@@ -424,47 +427,70 @@ table re-ranks the bypass table's rows under each (`path_metric`):
 Each metric is run to its fixed point over every link the routers held that
 second (`path_metric.path_values`). That is the pick it makes in a **settled**
 mesh, without the transient after a link moves or the traffic a new pick would
-attract. The delivery is the noiseless map's, as the root of the round trip.
-That is a perfect, collision-free echo window, the best case for design 41's
-16-emission ratio. Same fields, seeds and rows as above, at the 5 s rows.
-Regret is against the cheapest candidate **now**, in ETX:
+attract. The delivery is the noiseless map's, as the root of the round trip:
+an idealised echo ratio, with none of the noise or 1/16 quantisation of design
+41's 16-emission window, which could flip a row either way. Same fields, seeds
+and rows as above, at the 5 s rows. Regret is against the cheapest candidate
+**now**, in ETX:
 
-| split | | router | today | design 41 | product | product + 41 |
-|---|---|---|---|---|---|---|
-| 0–29 → 30–49 | regret now | 0.401 | 0.534 | 0.522 | **0.162** | 0.243 |
-| | missed (> 0.5 ETX) | 41.4% | 53.6% | 53.0% | 15.9% | 25.5% |
-| | bypassed, of missed | 98.8% | 99.1% | 99.2% | 94.8% | 99.2% |
-| | agrees with router | | 62.2% | 63.0% | 57.5% | 63.7% |
-| 50–79 → 80–99 | regret now | 0.436 | 0.519 | 0.469 | 0.271 | **0.193** |
-| | missed (> 0.5 ETX) | 39.3% | 50.4% | 47.6% | 14.4% | 19.7% |
-| | bypassed, of missed | 92.9% | 97.0% | 97.2% | 72.6% | 96.5% |
-| | agrees with router | | 59.5% | 62.9% | 55.8% | 61.3% |
+| split | | router | today | design 41 | bare product | product | product + 41 |
+|---|---|---|---|---|---|---|---|
+| 0–29 → 30–49 | regret now | 0.401 | 0.534 | 0.522 | 0.326 | **0.162** | 0.243 |
+| | missed (> 0.5 ETX) | 41.4% | 53.6% | 53.0% | 32.8% | 15.9% | 25.5% |
+| | bypassed, of missed | 98.8% | 99.1% | 99.2% | 97.5% | 94.8% | 99.2% |
+| | agrees with router | | 62.2% | 63.0% | 55.9% | 57.5% | 63.7% |
+| 50–79 → 80–99 | regret now | 0.436 | 0.519 | 0.469 | 0.404 | 0.271 | **0.193** |
+| | missed (> 0.5 ETX) | 39.3% | 50.4% | 47.6% | 28.1% | 14.4% | 19.7% |
+| | bypassed, of missed | 92.9% | 97.0% | 97.2% | 85.9% | 72.6% | 96.5% |
+| | agrees with router | | 59.5% | 62.9% | 56.0% | 55.8% | 61.3% |
 
-- **The model is a fair stand-in for the router.** `today` misses on more
-  rows than the router does, and 97–99% of its misses are the same bypass.
-  Where it picks differently from the router, the two candidates' model values
-  differ by a median of 12/255 (quartiles 5 and 21, seeds 30–31), about one
-  hop penalty. That is what stale advertised TQs would leave. So read each
-  metric against `today`, not against the router.
+The fifth table is how far the `today` model's settled value for a candidate
+sits from the TQ the router itself held for it (`path_metric.model_gap`),
+signed, `/ 255`:
+
+| split | candidate | p10 | p25 | median | p75 | p90 | n |
+|---|---|---|---|---|---|---|---|
+| 0–29 → 30–49 | the destination | −9 | −4 | 0 | +3 | +9 | 474,125 |
+| | a relay | −4 | 0 | **+8** | +23 | +36 | 1,664,241 |
+| 50–79 → 80–99 | the destination | −9 | −4 | 0 | +3 | +9 | 425,807 |
+| | a relay | −4 | 0 | **+10** | +26 | +38 | 1,638,451 |
+
+- **The model over-values relays.** It is unbiased on direct candidates and
+  values a relay about one hop penalty above the router at the median, three
+  to four at p90. This table does not say why. That is why `today` misses on
+  more rows than the router (0.534 against 0.401, 0.519 against 0.436), and it
+  tilts every column toward the relay, since each metric is fed the model's
+  onward values. Still, 97–99% of `today`'s misses are the router's bypass,
+  and every metric is scored on the same rows with the same onward values, so
+  the comparison between metrics is paired. Read a column against `today` for
+  the metric's effect; the percentages against `today` are against a baseline
+  the bias inflates, so against the router itself the numbers are given too.
 - **Design 41 does not close the bypass.** It removes 2% and 10% of today's
   regret, and its misses are still 97–99% bypasses. It prices a hop's loss,
   not the hop: in these rows the relay's first hop delivers *more* (0.946
   against 0.884 in the bypass table), so the term favours the relay. Design
   41's gains (§4) are on links that lose most frames, which these do not.
-- **Pricing the hop does.** The product cuts today's regret by 70% and 48%
-  and the misses to 14–16%. The bypass is the `min` clamp's flat hop
-  penalty, as wf-13uq said, and not the quality score on its own.
+- **Multiplying instead of clamping closes about half of it, and the hop
+  factor the rest.** The bare product takes today's regret from 0.534 to
+  0.326 and from 0.519 to 0.404 (39% and 22%): under `min` the onward link's
+  quality is invisible whenever the first hop is the bottleneck, and a
+  product charges the relay for its second link. Adding the `(1 − 10/255)`
+  factor takes it on to 0.162 and 0.271, a further 31% and 26% of today's
+  regret. Against the router, the full product is 0.401 → 0.162 and 0.436 →
+  0.271. Neither change on its own gets there, and these numbers do not say
+  which factor size is right: one factor was measured.
 - **Whether design 41 adds to a product is not settled.** It helps on split 2
   (0.271 → 0.193) and hurts on split 1 (0.162 → 0.243). Two splits do not
   choose between them.
 
 ```bash
-uv run python -m wayfinder_ml.hop_choice_baseline --horizons 5   # about 5.5 min per split
+uv run python -m wayfinder_ml.hop_choice_baseline --horizons 5   # about 6 min per split
+uv run python -m wayfinder_ml.hop_choice_baseline --horizons 5 --train-seeds 50:80 --test-seeds 80:100
 ```
 
-The deliverable is these numbers, for the routing-engineer: wf-13uq needs its
-own change to how a hop is charged, and design 41 as proposed does not
-provide it.
+The deliverable is these numbers, for the routing-engineer: design 41 as
+proposed does not close wf-13uq. How to compose a path and charge a hop is
+the routing core's to design; the table gives the size of each part.
 
 ## Deployment
 
