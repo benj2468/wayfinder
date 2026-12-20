@@ -22,6 +22,10 @@ one plausible design and the trade-off is worth recording.
   `Proposed`, `Implemented`, or `Rejected`/`Superseded` — with a short clause on
   what that means for this doc (e.g. "approved for implementation in a later
   session", or "superseded by design NN, see there").
+- **Acceptance:** merging a `Proposed` doc's PR accepts the design with the
+  recommendation of each open decision, unless Ben says otherwise on the PR or
+  `scripts/agents/rules.md` lists it as held. Whoever implements it records
+  that in the `Status:` line and the decisions section.
 - **Once the feature ships:** move the file into `docs/design/implemented/`
   *and* flip its `Status:` line to `Implemented`. Both steps matter — a doc
   that's moved but still says `Proposed`, or vice versa, is actively
