@@ -1,11 +1,12 @@
 # Design: loop-free next-hop selection, measured, and why not yet
 
-**Status:** Proposed. For #286's remainder: the loops of three or more radios
-that #289's echo withdrawal cannot see. §9 has a decision for Ben, with a
-recommendation: accept those loops as transient and bounded by the data TTL
-of 50 (a looped packet costs up to 50 transmissions, §9), and
-do not adopt the feasibility condition below until it has a remedy for
-starvation, which is a wire change and its own design.
+**Status:** Implemented, as decision A (§9): the loops of three or more radios
+that #289's echo withdrawal cannot see are accepted as transient and bounded by
+the data TTL of 50, and the feasibility condition (§3) is not adopted. Accepted
+when #295 merged, under the rule that merging a design PR accepts its
+recommendations. Decision A changes no router code; its one deliverable, the
+sim's loop-share regression guard (§10), landed in #313 (still fields) and #349
+(moving fields). Closes #286.
 
 **Scope:** next-hop selection and the OGM re-flood in `BatmanEngine`
 (`libs/batman/src/engine.rs`). The recommended option changes no code. The
@@ -282,8 +283,11 @@ to adopt §3 without §8's request mechanism.
 
 ## 9. Decision for Ben
 
-**Recommended: A.** Accept the remaining loops as transient and TTL-bounded,
-and close #286 once #289 merges.
+**Decided: A** (accepted with #295's merge). Accept the remaining loops as
+transient and TTL-bounded, and close #286 once #289 merges. #289 merged, and
+#286 closes with this record. C's trigger stands: revisit with seqno requests
+if a traffic measurement shows loops costing more than the walk share
+suggests, and before a duty-cycled LoRa deployment of more than a few relays.
 
 - **A. Accept** (recommended). After #289, loops are 0.01–0.02 % of reachable
   pair-samples on the default fields and 0.10 % on the deep ones, mostly three
@@ -329,7 +333,9 @@ Under A, the router does not change. The one deliverable is a regression
 guard in the sim, which is the ml-engineer's lane: a test that runs
 `mobility_sweep`'s static twins (default and deep, a few seeds) and asserts the
 loop share stays at or below its value with #289. It is #294, and
-lands after #289 merges.
+landed as `sim/tests/test_mobility_sweep.py`'s
+`test_a_still_field_loops_no_more_than_it_did_with_289` (#313), with a
+moving-field ceiling added in #349.
 
 Under B, §3 gives the tests. In `libs/batman/src/engine_tests.rs`:
 
