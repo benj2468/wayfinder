@@ -7,7 +7,10 @@ link's history predicts its future delivery better than its present does.
 Each seed is one `draw_field` episode over `MOBILE` (every radio moving, at
 10 to 25 m/s) unless `--ranges default`. Every node's link table and one-hop
 TQ are read once per simulated second (`collect`). Training and held-out
-seeds never share an episode. `link_trend` holds the numpy-only half.
+seeds never share an episode. Each link also carries the pair's relative
+position and velocity with GNSS-scale error (`Gnss`; `--gnss-position-sigma
+0 --gnss-velocity-sigma 0` for the truth), which adds the geometry
+forecasters (wf-w4ct). `link_trend` holds the numpy-only half.
 """
 
 from __future__ import annotations
@@ -39,13 +42,65 @@ HISTORY_S = 10
 HORIZONS_S = (5, 15, 30)
 
 
-def collect(field: FieldDraw, *, duration_s: int = DURATION_S) -> list[LinkSeries]:
+@dataclasses.dataclass(frozen=True)
+class Gnss:
+    """The error of the position and velocity fix each radio reports, as a
+    Gaussian per horizontal axis, drawn afresh each second and independently
+    per radio. Height is left exact: every radio in a drawn field sits at one
+    antenna height.
+
+    The defaults are a consumer receiver in open sky. A u-blox M8's datasheet
+    gives 2.5 m CEP horizontal (about 2.1 m sigma per axis) and 0.05 m/s
+    velocity; 2 m and 0.1 m/s round the first and double the second. The
+    neighbour's fix is assumed to arrive fresh, which makes this a ceiling."""
+
+    position_sigma_m: float = 2.0
+    """Per-axis position error, metres."""
+    velocity_sigma_m_s: float = 0.1
+    """Per-axis velocity error, metres per second."""
+
+
+CONSUMER_GNSS = Gnss()
+"""`Gnss`' defaults, the error `collect` draws unless told otherwise."""
+
+VELOCITY_DT_S = 1e-3
+"""The backward step a radio's velocity is read over: its velocity just
+before the second, so no row reads a turn that has not happened yet."""
+
+
+def _fixes(
+    field: FieldDraw, n: int, gnss: Gnss
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """Each radio's reported position and velocity at seconds `0..n-1`,
+    `[n, 3]` each, with `gnss` error drawn from the field's seed."""
+    rng = np.random.default_rng([field.seed, 0x6E55])
+    position, velocity = {}, {}
+    for name, mobility in zip(field.names, field.mobilities):
+        p = np.array([dataclasses.astuple(mobility.position(t)) for t in range(n)])
+        before = np.array(
+            [
+                dataclasses.astuple(mobility.position(t - VELOCITY_DT_S))
+                for t in range(n)
+            ]
+        )
+        v = (p - before) / VELOCITY_DT_S
+        p[:, :2] += rng.normal(0.0, 1.0, (n, 2)) * gnss.position_sigma_m
+        v[:, :2] += rng.normal(0.0, 1.0, (n, 2)) * gnss.velocity_sigma_m_s
+        position[name], velocity[name] = p, v
+    return position, velocity
+
+
+def collect(
+    field: FieldDraw, *, duration_s: int = DURATION_S, gnss: Gnss = CONSUMER_GNSS
+) -> list[LinkSeries]:
     """Run `field` for `duration_s` seconds and return one `LinkSeries` per
     directed link any node's link table held at some second, in
     `(node, neighbor)` order.
 
     Second 0 is read before the clock starts, so its router columns are NaN.
-    `delivery` is `field.delivery_at`, the noiseless map.
+    `delivery` is `field.delivery_at`, the noiseless map. `offset` and
+    `velocity` are the pair's relative geometry as each radio's `gnss` fix
+    reports it, deterministic for the field's seed.
     """
     sim = field.build_simulation()
     n = duration_s + 1
@@ -73,6 +128,7 @@ def collect(field: FieldDraw, *, duration_s: int = DURATION_S) -> list[LinkSerie
                 row["frames"][t] = link.sample_count
                 row["tq"][t] = one_hop.get(link.neighbor, 0) / 255
 
+    position, velocity = _fixes(field, n, gnss)
     return [
         LinkSeries(
             node=a,
@@ -81,6 +137,8 @@ def collect(field: FieldDraw, *, duration_s: int = DURATION_S) -> list[LinkSerie
             tq=cols["tq"],
             frames=cols["frames"],
             delivery=np.array([field.delivery_at(a, b, t) for t in range(n)]),
+            offset=position[b] - position[a],
+            velocity=velocity[b] - velocity[a],
         )
         for (a, b), cols in sorted(seen.items())
     ]
@@ -139,7 +197,20 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="pin every field's delivery waterfall to this width (1/dB), so "
         "one quality maps to one delivery on every field, as on one radio type",
     )
+    parser.add_argument(
+        "--gnss-position-sigma",
+        type=float,
+        default=Gnss.position_sigma_m,
+        help="per-axis GNSS position error, m (0 for true geometry)",
+    )
+    parser.add_argument(
+        "--gnss-velocity-sigma",
+        type=float,
+        default=Gnss.velocity_sigma_m_s,
+        help="per-axis GNSS velocity error, m/s (0 for true geometry)",
+    )
     args = parser.parse_args(argv)
+    gnss = Gnss(args.gnss_position_sigma, args.gnss_velocity_sigma)
 
     overlap = set(args.train_seeds) & set(args.test_seeds)
     if overlap:
@@ -154,7 +225,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         return [
             s
             for seed in seeds
-            for s in collect(draw_field(seed, ranges), duration_s=args.duration)
+            for s in collect(
+                draw_field(seed, ranges), duration_s=args.duration, gnss=gnss
+            )
         ]
 
     print(

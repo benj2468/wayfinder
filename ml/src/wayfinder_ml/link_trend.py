@@ -35,14 +35,14 @@ from collections.abc import Mapping, Sequence
 
 import numpy as np
 
-FEATURES: tuple[str, ...] = (
+ROUTER_FEATURES: tuple[str, ...] = (
     "quality",
     "quality_trend",
     "tq",
     "tq_trend",
     "frame_rate",
 )
-"""Feature columns, in order.
+"""The columns a node could compute from its own router state, in order.
 
 - `quality`: the link table's EWMA quality for this neighbor, `/ 255`.
 - `quality_trend`: `quality(t) - quality(t - history_s)`.
@@ -53,16 +53,40 @@ FEATURES: tuple[str, ...] = (
   (`LinkQualityRecord.sample_count`'s growth).
 """
 
+GEOMETRY_FEATURES: tuple[str, ...] = ("distance", "loss_ahead_db")
+"""Columns a node does not hold today: where its neighbour is and where it is
+heading (wf-w4ct). NaN for a series without geometry.
+
+- `distance`: metres to the neighbour at t.
+- `loss_ahead_db`: the free-space path loss the pair's relative course adds
+  by `t + horizon_s` if neither radio turns, `20·log10(d_ahead / d_now)`,
+  each distance floored at 1 m as `FreeSpacePathLoss.path_loss_db` does.
+  Negative for a neighbour closing in. It is horizon-dependent, which is the
+  point: it is the one column that looks ahead.
+"""
+
+FEATURES: tuple[str, ...] = ROUTER_FEATURES + GEOMETRY_FEATURES
+"""Every column `windows` emits: the router's, then geometry's."""
+
 FORECASTERS: Mapping[str, tuple[tuple[str, ...], int]] = {
     "quality": (("quality",), 40),
     "quality + tq": (("quality", "tq"), 20),
     "quality + trend": (("quality", "quality_trend"), 20),
-    "all five": (FEATURES, 6),
+    "all five": (ROUTER_FEATURES, 6),
 }
 """Each forecaster's columns and bins per column. `quality` reads only the
 present and is the reactive baseline, the stand-in for what the router does
 today. The others add history. Bins shrink as columns grow so that every
 forecaster has a comparable number of rows per cell (40, 400 and 7776 cells)."""
+
+GEOMETRY_FORECASTERS: Mapping[str, tuple[tuple[str, ...], int]] = {
+    "quality + loss ahead": (("quality", "loss_ahead_db"), 20),
+    "quality + distance + loss ahead": (("quality", "distance", "loss_ahead_db"), 12),
+}
+"""Forecasters that read geometry (wf-w4ct), scored only when every series
+carries it. `loss ahead` says which way the link's signal is going; `distance`
+adds where on the delivery waterfall it starts, which `quality` reads only
+through the field's noise."""
 
 MOVING = 0.1
 """How far a link's noiseless delivery has to change over the horizon for its
@@ -90,6 +114,17 @@ class LinkSeries:
     """Cumulative frames heard from the neighbor (`sample_count`)."""
     delivery: np.ndarray
     """The link's noiseless delivery probability."""
+    offset: np.ndarray | None = None
+    """`[n, 3]`: the neighbor's position minus the node's, in metres, as the
+    two radios' GNSS would report it. `None` for a series without geometry."""
+    velocity: np.ndarray | None = None
+    """`[n, 3]`: the neighbor's velocity minus the node's, in m/s, as GNSS
+    would report it. Present exactly when `offset` is."""
+
+    @property
+    def has_geometry(self) -> bool:
+        """Whether the series carries `offset` and `velocity`."""
+        return self.offset is not None and self.velocity is not None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -141,6 +176,17 @@ def windows(
     if len(t) == 0:
         return _empty()
 
+    if series.has_geometry:
+        offset = series.offset[t]
+        now = np.maximum(np.linalg.norm(offset, axis=1), 1.0)
+        ahead = np.maximum(
+            np.linalg.norm(offset + series.velocity[t] * horizon_s, axis=1), 1.0
+        )
+        distance = np.linalg.norm(offset, axis=1)
+        loss_ahead = 20 * np.log10(ahead / now)
+    else:
+        distance = loss_ahead = np.full(len(t), math.nan)
+
     features = np.column_stack(
         [
             series.quality[t],
@@ -148,6 +194,8 @@ def windows(
             series.tq[t],
             series.tq[t] - series.tq[past],
             (series.frames[t] - series.frames[past]) / history_s,
+            distance,
+            loss_ahead,
         ]
     )
     return Windows(
@@ -296,7 +344,10 @@ def evaluate(
     result = {
         "present truth": score(held.present, held.target, held.present, moving=moving)
     }
-    for name, (columns, bins) in FORECASTERS.items():
+    forecasters = dict(FORECASTERS)
+    if all(s.has_geometry for s in (*train, *test)):
+        forecasters.update(GEOMETRY_FORECASTERS)
+    for name, (columns, bins) in forecasters.items():
         f = BinnedForecaster.fit(
             fit_on.features, fit_on.target, columns=columns, bins=bins
         )
