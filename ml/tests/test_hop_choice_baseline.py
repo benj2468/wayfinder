@@ -67,6 +67,10 @@ def test_report_prints_one_line_per_policy_and_horizon() -> None:
     # How far the settled model's TQ sits from the router's, by candidate.
     assert "| direct |" in text
     assert "| relay |" in text
+    # The router's misses split by kind and age (wf-4n88).
+    for kind in hop_choice.MISS_KINDS:
+        assert f"| {kind} |" in text
+    assert "| all misses |" in text
     for name in hop_choice_baseline.POLICIES:
         assert name in (*link_trend.FORECASTERS, *link_trend.GEOMETRY_FORECASTERS)
 
