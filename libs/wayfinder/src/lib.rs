@@ -52,6 +52,24 @@ use wayfinder_auth::MembershipCert;
 use zerocopy::FromBytes;
 use zerocopy::IntoBytes;
 
+/// Log a field-free drop, with `reason` as a field.
+///
+/// One cold callsite for the whole module instead of one `trace!` per drop
+/// site (design 37 §5.2 and §5.3, accepted under §8.1). Every `trace!`
+/// callsite compiles its own record-building code into a board image, a few
+/// hundred bytes of flash each, whether or not the record is ever enabled;
+/// this costs one. It stays in the `wayfinder` target, so a `wayfinder=trace`
+/// filter still selects it. What is given up is a distinct message and line
+/// number per site, which the `reason` replaces.
+///
+/// Only for drops whose record carries no other field: a site that logs
+/// fields of its own keeps its own `trace!`.
+#[cold]
+#[inline(never)]
+fn trace_drop(reason: &'static str) {
+    trace!(reason, "drop");
+}
+
 use crate::auth::OgmAuth;
 use crate::link_quality::LinkQualityTable;
 use crate::link_quality::normalize_quality;
@@ -1573,7 +1591,7 @@ impl<
         // Provisioning (enroll/set-auth) happens out-of-band over the
         // management API and is unaffected.
         if self.auth_locked() {
-            trace!("drop: auth locked (no membership cert)");
+            trace_drop("auth locked (no membership cert)");
             return RxOutcome::empty();
         }
 
@@ -1660,7 +1678,7 @@ impl<
                     | Some(BatmanPacketType::CertReply)
             )
         {
-            trace!("drop: revoked sender");
+            trace_drop("revoked sender");
             return RxOutcome::empty();
         }
 
@@ -1736,7 +1754,7 @@ impl<
                 | Some(BatmanPacketType::Bcast)
         );
         if !exempt && !dst.is_multicast() && dst != self.batman.self_ident {
-            trace!("drop: unicast addressed to another hop");
+            trace_drop("unicast addressed to another hop");
             return RxOutcome::empty();
         }
 
@@ -1751,7 +1769,7 @@ impl<
         let features = self.link_features(iface_idx);
         match packet_type {
             Some(BatmanPacketType::Ogm) if !features.rx_ogm => {
-                trace!("drop: rx_ogm disabled on this link");
+                trace_drop("rx_ogm disabled on this link");
                 // Nothing is learned, but the sender may still need to
                 // hear that it reaches us (design 30 §3.3).
                 return RxOutcome {
@@ -1774,7 +1792,7 @@ impl<
             | Some(BatmanPacketType::EchoReply)
                 if !features.rx_data =>
             {
-                trace!("drop: rx_data disabled on this link");
+                trace_drop("rx_data disabled on this link");
                 return RxOutcome::empty();
             }
             _ => {}
@@ -2043,7 +2061,7 @@ impl<
                 && !self.link_features(iface_idx).tx_data
                 && reply.payload.first() == Some(&BatmanPacketType::Ogm.as_u8())
             {
-                trace!("drop: not re-advertising an OGM learned on a tx_data-off link");
+                trace_drop("not re-advertising an OGM learned on a tx_data-off link");
                 // No re-flood, so the originator gets an echo.
                 self.ogm_echo(frame, reply)
             } else {
@@ -2218,7 +2236,7 @@ impl<
         // reply finds its own way home — which on an
         // asymmetric mesh is a different length.
         let Ok((req, pad)) = BatmanEchoPacket::read_from_prefix(&frame.payload) else {
-            trace!("drop: malformed echo request");
+            trace_drop("malformed echo request");
             return RxOutcome::empty();
         };
 
@@ -2522,7 +2540,7 @@ impl<
         out: &mut dyn FrameSink,
     ) -> Result<(), LocalSendError> {
         if self.auth_locked() {
-            trace!("drop: auth locked, suppressing local multicast egress");
+            trace_drop("auth locked, suppressing local multicast egress");
             return Err(LocalSendError::AuthLocked);
         }
         if dests.is_empty() {
@@ -2629,7 +2647,7 @@ impl<
         // Fail closed: locked nodes originate nothing (total mesh silence)
         // until a valid membership cert is installed.
         if self.auth_locked() {
-            trace!("drop: auth locked, suppressing OGM emission");
+            trace_drop("auth locked, suppressing OGM emission");
             return None;
         }
         // 3. Handle BATMAN outgoing maintenance ticks
@@ -2709,11 +2727,11 @@ impl<
     pub fn poll_keepalive<'tx>(&mut self, tx_buf: &'tx mut [u8]) -> Option<LinkFrameData<'tx>> {
         // Fail closed, same as `poll`: a locked node originates nothing.
         if self.auth_locked() {
-            trace!("drop: auth locked, suppressing keep-alive emission");
+            trace_drop("auth locked, suppressing keep-alive emission");
             return None;
         }
         let Some(len) = self.batman.produce_keepalive(tx_buf).map(|p| p.len()) else {
-            trace!("drop: tx buffer too small for keepalive header");
+            trace_drop("tx buffer too small for keepalive header");
             return None;
         };
         let final_len = match self.auth.as_mut() {
@@ -2766,7 +2784,7 @@ impl<
         tx_buf: &'tx mut [u8],
     ) -> Option<(Mac, LinkFrameData<'tx>)> {
         if self.auth_locked() {
-            trace!("drop: auth locked, suppressing challenge emission");
+            trace_drop("auth locked, suppressing challenge emission");
             return None;
         }
         // Pick one candidate, ending the borrow before mutating below.
@@ -2956,7 +2974,7 @@ impl<
         // discharge. `NoRoute` is also the honest report: this node could not
         // put the probe on a wire.
         if self.auth_locked() {
-            trace!("drop: auth locked, suppressing probe emission");
+            trace_drop("auth locked, suppressing probe emission");
             if let Some(session) = self.ping.as_mut() {
                 session.record_no_route(now);
             }
@@ -3284,7 +3302,7 @@ impl<
         tx_buf: &'a mut [u8],
     ) -> Result<LinkFrameData<'a>, LocalSendError> {
         if self.auth_locked() {
-            trace!("drop: auth locked, suppressing local egress");
+            trace_drop("auth locked, suppressing local egress");
             return Err(LocalSendError::AuthLocked);
         }
         // Broadcast destinations are flooded, not routed to a next hop.
@@ -8701,5 +8719,149 @@ mod mesh_renewal {
             board.take_renewed_cert().is_none(),
             "surfaced once, so a shell cannot persist the same install twice"
         );
+    }
+}
+
+#[cfg(test)]
+mod cold_drop_trace {
+    //! A field-free drop goes through one cold `trace_drop` callsite for the
+    //! module, with the reason as a field (design 37 §5.2 and §5.3, accepted
+    //! under §8.1). Each distinct `trace!` callsite costs a board image its
+    //! own record-building code, so fourteen field-free drop lines cost
+    //! kilobytes of flash where one costs a few hundred bytes.
+    //!
+    //! The record must still come from the `wayfinder` target, so that a
+    //! `wayfinder=trace` filter keeps selecting it, and must still say why the
+    //! frame was dropped.
+    use super::*;
+    use crate::features::LinkFeatures;
+    use core::time::Duration;
+    use interfaces::frame::LinkFrame;
+    use interfaces::frame::Mac;
+    use tracing_test::traced_test;
+    use zerocopy::FromBytes;
+    use zerocopy::IntoBytes;
+
+    fn mac(n: u8) -> Mac {
+        Mac([0, 0, 0, 0, 0, n])
+    }
+
+    /// Build the raw bytes of a BATMAN link frame `[dst][src][protocol][payload]`.
+    fn link_frame(dst: Mac, src: Mac, payload: &[u8]) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(dst.as_bytes());
+        v.extend_from_slice(src.as_bytes());
+        v.extend_from_slice(&DEFAULT_BATMAN_ETHER_TYPE.to_be_bytes());
+        v.extend_from_slice(payload);
+        v
+    }
+
+    fn rx(node: &mut CentralRouter, dst: Mac, src: Mac, payload: &[u8]) {
+        let bytes = link_frame(dst, src, payload);
+        let frame = LinkFrame::ref_from_bytes(&bytes).unwrap();
+        let mut tx = [0u8; 1500];
+        // An `rx_ogm`-off link may still answer with an echo (design 30
+        // §3.3), so only local delivery is asserted absent.
+        let outcome = node.handle_frame(Duration::ZERO, 0, frame, &mut tx, &mut ());
+        assert!(outcome.deliver_local.is_none());
+    }
+
+    fn ogm_from(n: u8) -> Vec<u8> {
+        let mut peer = CentralRouter::new(mac(n));
+        let mut tx = [0u8; 1500];
+        peer.poll(Duration::ZERO, 0, &mut tx)
+            .expect("an open node emits an OGM")
+            .payload
+            .to_vec()
+    }
+
+    /// `logs_contain` exists only inside a `#[traced_test]` body, hence a macro.
+    macro_rules! assert_dropped_through_helper {
+        ($reason:expr) => {
+            assert!(
+                logs_contain(&format!("wayfinder: drop reason=\"{}\"", $reason)),
+                "no `drop` record with reason {:?}",
+                $reason
+            )
+        };
+    }
+
+    /// Every originator a locked node suppresses, and every receive it
+    /// refuses, says so through the one helper.
+    #[test]
+    #[traced_test]
+    fn auth_locked_drops_go_through_one_callsite() {
+        let mut node = CentralRouter::new(mac(2));
+        node.set_require_auth(true);
+        assert!(node.auth_locked());
+
+        rx(&mut node, Mac::BROADCAST, mac(1), &ogm_from(1));
+        let mut tx = [0u8; 1500];
+        assert!(node.poll(Duration::ZERO, 0, &mut tx).is_none());
+        assert!(node.poll_keepalive(&mut tx).is_none());
+        assert!(node.poll_challenge(Duration::ZERO, &mut tx).is_none());
+        assert!(matches!(
+            node.handle_local(Duration::ZERO, mac(9), b"payload", &mut tx),
+            Err(LocalSendError::AuthLocked)
+        ));
+        assert!(matches!(
+            node.handle_local_mcast(
+                Duration::ZERO,
+                &[mac(9)],
+                b"payload",
+                &mut tx,
+                &mut super::mcast_forwarding::Collect::default()
+            ),
+            Err(LocalSendError::AuthLocked)
+        ));
+
+        for reason in [
+            "auth locked (no membership cert)",
+            "auth locked, suppressing OGM emission",
+            "auth locked, suppressing keep-alive emission",
+            "auth locked, suppressing challenge emission",
+            "auth locked, suppressing local egress",
+            "auth locked, suppressing local multicast egress",
+        ] {
+            assert_dropped_through_helper!(reason);
+        }
+        assert!(!logs_contain("drop: auth locked"));
+    }
+
+    /// The receive gates and a short transmit buffer use the helper too.
+    #[test]
+    #[traced_test]
+    fn receive_gate_drops_go_through_one_callsite() {
+        let mut node = CentralRouter::new(mac(2));
+        // A unicast whose link `dst` is another hop: overheard, not received.
+        rx(
+            &mut node,
+            mac(9),
+            mac(1),
+            &[
+                BatmanPacketType::Unicast as u8,
+                batman::wire::BATMAN_VERSION,
+            ],
+        );
+        // An OGM on a link that does not take OGMs.
+        node.set_link_features(
+            0,
+            LinkFeatures {
+                rx_ogm: false,
+                ..LinkFeatures::default()
+            },
+        );
+        rx(&mut node, Mac::BROADCAST, mac(1), &ogm_from(1));
+        // No room for even a keep-alive header.
+        assert!(node.poll_keepalive(&mut [0u8; 1]).is_none());
+
+        for reason in [
+            "unicast addressed to another hop",
+            "rx_ogm disabled on this link",
+            "tx buffer too small for keepalive header",
+        ] {
+            assert_dropped_through_helper!(reason);
+        }
+        assert!(!logs_contain("drop: "));
     }
 }
