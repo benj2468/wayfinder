@@ -415,7 +415,8 @@ a relay that has gone."""
 def _miss_table(parts: Sequence[hop_choice.Miss]) -> str:
     """One row per `hop_choice.MISS_KINDS` and one for all misses: each kind's
     share of the misses and of their regret, then within the kind the share
-    by age (`AGE_BINS_S`, then standing), by the noiseless delivery of the
+    by age (`AGE_BINS_S`, then `Miss.standing`, then a miss that never fit
+    but whose look-back the run's start cut short), by the noiseless delivery of the
     link to the router's pick, by whether the cheapest candidate's own first
     hop is strong while the pick's is not (`WEAK_FIRST_HOP`: wf-227's shape),
     and with the router's TQ through its pick strictly higher than through
@@ -423,13 +424,15 @@ def _miss_table(parts: Sequence[hop_choice.Miss]) -> str:
     infinite regret, which is left out of the regret shares (its count is
     still in the rest)."""
     bins = [f"{lo}–{hi} s" for lo, hi in AGE_BINS_S]
+    top = AGE_BINS_S[-1][1]
     lines = [
         "| kind | of missed | of regret | "
         + " | ".join(bins)
-        + f" | standing | first hop < {DEAD_FIRST_HOP:.2f} "
+        + f" | standing ≥ {top} s | unfit, < {top} s back "
+        f"| first hop < {DEAD_FIRST_HOP:.2f} "
         f"| first hop {DEAD_FIRST_HOP:.2f}–{WEAK_FIRST_HOP:.2f} "
         "| weak over strong | TQ higher |",
-        "|---" * (8 + len(bins)) + "|",
+        "|---" * (9 + len(bins)) + "|",
     ]
 
     def finite(ms: Sequence[hop_choice.Miss]) -> float:
@@ -449,7 +452,8 @@ def _miss_table(parts: Sequence[hop_choice.Miss]) -> str:
         lines.append(
             f"| {label} | {_share(n, len(parts))} | {regret} | "
             + " | ".join(aged)
-            + f" | {_share(sum(1 for m in ms if m.age_s is None), n)} "
+            + f" | {_share(sum(1 for m in ms if m.standing), n)} "
+            f"| {_share(sum(1 for m in ms if m.age_s is None and not m.standing), n)} "
             f"| {_share(sum(1 for m in ms if m.first_hop < DEAD_FIRST_HOP), n)} "
             f"| {_share(sum(1 for m in ms if DEAD_FIRST_HOP <= m.first_hop < WEAK_FIRST_HOP), n)} "
             f"| {_share(sum(1 for m in ms if m.first_hop < WEAK_FIRST_HOP <= m.best_first_hop), n)} "

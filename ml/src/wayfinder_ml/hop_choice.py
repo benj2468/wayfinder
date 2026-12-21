@@ -456,10 +456,23 @@ class Miss:
     """Whether the router's path TQ through its pick read strictly higher than
     through the cheapest candidate. When it did not, the pick was a TQ tie."""
     age_s: int | None
-    """Seconds since the pick was last within the margin of the best among
-    the same candidates: how long ago the world moved under the router. `None`
-    when it was a miss at every second looked back over, i.e. for
-    `max_age_s` seconds or since the run began: a standing miss."""
+    """Seconds since this pick was last within the margin of the best among
+    the same candidates, judged on the noiseless map: how long ago the world
+    moved under it. Not when the router chose it, which may be later. `None`
+    when it was a miss at every second looked back over (`looked_back_s`)."""
+    looked_back_s: int
+    """How many seconds the search for `age_s` covered: `max_age_s`, or
+    fewer when the run had begun more recently than that."""
+    max_age_s: int = 30
+    """The look-back `misses` was asked for."""
+
+    @property
+    def standing(self) -> bool:
+        """Whether the pick fit at none of a full `max_age_s` look-back. A
+        miss that never fit but had less history than that (early in the run,
+        while the mesh was still converging) is not standing: how long it has
+        lasted is not measured."""
+        return self.age_s is None and self.looked_back_s >= self.max_age_s
 
 
 def misses(
@@ -476,8 +489,9 @@ def misses(
     since the age re-prices the row's candidates at each earlier second, the
     same way, back to `max_age_s` seconds or the run's first. A miss whose
     pick fit at some earlier second is the router lagging a world that moved
-    (a transient); one that never fit is standing, the kind a routing defect
-    makes."""
+    (a transient). One that fit at none of a full `max_age_s` look-back is
+    `Miss.standing`; one that never fit but had less history than that is
+    neither."""
     cache: dict[tuple[int, str], dict[str, float]] = {}
     out = []
     for r in rows:
@@ -485,7 +499,8 @@ def misses(
         if kind is None:
             continue
         age = None
-        for k in range(1, min(max_age_s, r.t_s) + 1):
+        looked = min(max_age_s, r.t_s)
+        for k in range(1, looked + 1):
             t = r.t_s - k
             then = _via(
                 delivery,
@@ -508,6 +523,8 @@ def misses(
                 best_first_hop=float(r.delivery_now[best]),
                 tq_higher=bool(r.tq[r.router] > r.tq[best]),
                 age_s=age,
+                looked_back_s=looked,
+                max_age_s=max_age_s,
             )
         )
     return out
