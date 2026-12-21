@@ -36,6 +36,7 @@ mod mac;
 mod pairwise;
 mod revocation_log;
 mod revoke;
+mod session;
 
 #[cfg(feature = "std")]
 mod authority;

@@ -21,13 +21,13 @@ use wayfinder_auth::Authority;
 /// module's `member`/`verified_cert` helpers already paired seed `n` with
 /// `mac(n)` almost everywhere, so pairing them here fixes the whole module
 /// at once — and makes the mismatch impossible to write by accident.
-pub(in crate::auth) fn mac(n: u8) -> Mac {
+pub(crate) fn mac(n: u8) -> Mac {
     Keypair::from_seed(&[n; 32]).derived_mac()
 }
 
 /// Build a bare OGM (header only, no TVLV) for `orig` into a fresh buffer,
 /// returning `(buf, len)` with generous trailing capacity for augmentation.
-pub(in crate::auth) fn bare_ogm(orig: Mac, seqno: u32) -> ([u8; 512], usize) {
+pub(crate) fn bare_ogm(orig: Mac, seqno: u32) -> ([u8; 512], usize) {
     let ogm = BatmanOgmPacket {
         packet_type: BatmanPacketType::Ogm.as_u8(),
         version: BATMAN_VERSION,
@@ -59,7 +59,7 @@ pub(in crate::auth) fn bare_keepalive() -> ([u8; 128], usize) {
 }
 
 /// An authority and a member node's auth state, sharing the same anchor.
-pub(in crate::auth) fn member(authority: &Authority, seed: u8, m: Mac, valid_to: u64) -> OgmAuth {
+pub(crate) fn member(authority: &Authority, seed: u8, m: Mac, valid_to: u64) -> OgmAuth {
     let kp = Keypair::from_seed(&[seed; 32]);
     let cert = authority.issue_cert(m, kp.ed_pubkey(), kp.x_pubkey(), 0, valid_to);
     let mut auth = OgmAuth::new(kp, cert, authority.trust_anchor());
@@ -160,7 +160,7 @@ pub(in crate::auth) fn member_issued_at(
 /// Exchange one signed OGM each way, so both nodes hold the other's
 /// verified certificate and the pairwise key derived from it — the
 /// precondition for any pairwise operation between them.
-pub(in crate::auth) fn admit_each_other(x: &mut OgmAuth, x_mac: Mac, y: &mut OgmAuth, y_mac: Mac) {
+pub(crate) fn admit_each_other(x: &mut OgmAuth, x_mac: Mac, y: &mut OgmAuth, y_mac: Mac) {
     let (mut buf, len) = bare_ogm(x_mac, 7);
     let len = x.augment_ogm(0, &mut buf, len).expect("augment");
     assert_eq!(y.verify_ogm(&buf[..len]), OgmVerdict::Verified);
@@ -183,4 +183,12 @@ pub(in crate::auth) fn mutual_verify(a: &mut OgmAuth, a_mac: Mac, b: &mut OgmAut
     let (mut buf, len) = bare_ogm(b_mac, 1);
     let len = b.augment_ogm(0, &mut buf, len).unwrap();
     assert_eq!(a.verify_ogm(&buf[..len]), OgmVerdict::Verified);
+}
+
+/// Install a nonce session drawn from `byte` into `auth`, as a shell's
+/// `CentralRouter::seed_session` would at boot (design 51 §4.3).
+pub(crate) fn with_session(auth: &mut OgmAuth, byte: u8) {
+    auth.install_session(NonceSession::new(
+        wayfinder_auth::SessionEntropy::from_random_bytes([byte; 32]),
+    ));
 }

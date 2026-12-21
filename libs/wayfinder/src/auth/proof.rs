@@ -983,6 +983,94 @@ mod tests {
         }
     }
 
+    // --- design 51: a nonce never repeats across sessions (wf-qnp6) -------
+
+    /// wf-qnp6. A restart rebuilds the challenger from its persisted seed, so
+    /// without a per-boot session its `k`-th nonce to a neighbour is the same
+    /// in every session, and an answer recorded in one session proves the
+    /// neighbour again in the next.
+    #[test]
+    fn a_restarted_challenger_never_reissues_a_nonce_or_accepts_a_recorded_answer() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+        let mut b = member(&authority, 3, mac(3), 1000);
+        with_session(&mut b, 0x11);
+        admit_each_other(&mut a, mac(2), &mut b, mac(3));
+
+        let first = b.issue_challenge(mac(2)).expect("a is a live neighbor");
+        let recorded = a.answer_challenge(mac(3), &first).expect("b is live");
+        assert!(b.verify_challenge_response(mac(2), &recorded));
+
+        // The restart: the same identity seed, and the next boot's draw.
+        let mut b = member(&authority, 3, mac(3), 1000);
+        with_session(&mut b, 0x22);
+        admit_each_other(&mut a, mac(2), &mut b, mac(3));
+
+        let second = b.issue_challenge(mac(2)).expect("a is a live neighbor");
+        assert_ne!(first, second, "the first nonce of a new session repeats");
+        assert!(
+            !b.verify_challenge_response(mac(2), &recorded),
+            "an answer recorded in an earlier session proves the neighbour again"
+        );
+    }
+
+    /// The session's counter moves with it: a session taken from one auth
+    /// state and installed into another for the same identity issues exactly
+    /// the nonce the first would have issued next, so no counter value is
+    /// ever spent twice under one key (design 51 §4.3, a reinstall).
+    #[test]
+    fn a_moved_session_carries_its_counter_on() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+
+        let mut reference = member(&authority, 3, mac(3), 1000);
+        with_session(&mut reference, 0x11);
+        admit_each_other(&mut a, mac(2), &mut reference, mac(3));
+        let mut expected = [[0u8; CHALLENGE_NONCE_LEN]; 4];
+        for n in &mut expected {
+            *n = reference.issue_challenge(mac(2)).expect("live neighbor");
+        }
+
+        let mut before = member(&authority, 3, mac(3), 1000);
+        with_session(&mut before, 0x11);
+        admit_each_other(&mut a, mac(2), &mut before, mac(3));
+        for n in &expected[..3] {
+            assert_eq!(before.issue_challenge(mac(2)).as_ref(), Some(n));
+        }
+        let session = before.take_session().expect("installed above");
+        assert!(!before.has_session(), "taking a session leaves none behind");
+
+        let mut after = member(&authority, 3, mac(3), 1000);
+        after.install_session(session);
+        admit_each_other(&mut a, mac(2), &mut after, mac(3));
+        assert_eq!(after.issue_challenge(mac(2)), Some(expected[3]));
+    }
+
+    /// A seed rotation: the session moves to a different keypair, and the key
+    /// is derived again from it, so the same counter gives a different nonce.
+    #[test]
+    fn a_session_moved_to_a_new_identity_derives_a_new_key() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+
+        let mut old = member(&authority, 3, mac(3), 1000);
+        with_session(&mut old, 0x11);
+        let mut twin = member(&authority, 4, mac(4), 1000);
+        with_session(&mut twin, 0x11);
+        let session = twin.take_session().expect("installed above");
+
+        let mut new = member(&authority, 4, mac(4), 1000);
+        new.install_session(session);
+        admit_each_other(&mut a, mac(2), &mut old, mac(3));
+        admit_each_other(&mut a, mac(2), &mut new, mac(4));
+
+        assert_ne!(
+            old.issue_challenge(mac(2)),
+            new.issue_challenge(mac(2)),
+            "one session under two identities must not share a key"
+        );
+    }
+
     /// Two neighbors challenged in the same round get different nonces, so a
     /// response to one is not a response to the other.
     #[test]
