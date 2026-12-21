@@ -2,8 +2,8 @@
 
 **Status:** Accepted (merged in #199; accepted with §8's recommendations under
 the merged-design rule of #419). §5.1 landed in #203; §5.2 for `libs/batman`
-landed with the PR that records this status. Answers #72 (roadmap R.3) with
-measurements.
+landed in #424, and §5.3 for `libs/wayfinder` in #426. The driver core's
+§5.3 PR is its lane owner's. Answers #72 (roadmap R.3) with measurements.
 
 **Scope:** the RAM and flash that `libs/batman`, `libs/wayfinder` and the
 driver core cost on the tightest board, `bins/wayfinder-wl55jc`, and which
@@ -309,6 +309,15 @@ measured delta. §6 is not routing-lane work.
    landed. One of the seven (`malformed keepalive`) cannot be reached through
    `handle_rx`, whose version check already reads the keep-alive's whole
    two-byte header; it keeps the helper rather than a dead `trace!`.
+   **§5.3 for `libs/wayfinder` (#426):** fourteen field-free drops in
+   `lib.rs` go through the crate's own `trace_drop`, measured on the WL55
+   relay at **−2,528 B flash and −120 B statics** (219,048 → 216,520 B, same
+   local-build caveat). The nine drops that carry fields keep their own
+   `trace!`, and `auth/` (security lane) is untouched. §5.1 needed no change
+   in this crate: its remaining `?` fields are `Mac`s, not packet structs.
+   Together with `batman`, the two routing crates have saved 3,616 B of the
+   8–15 KB §5.3 estimated. The rest of that estimate sits in the driver core,
+   which is not this lane's.
 2. **§8.2: A**, under the same rule. It is a board `Cargo.toml` line and a
    root-rule exception, the firmware-engineer's and Ben's, not this lane's.
 
