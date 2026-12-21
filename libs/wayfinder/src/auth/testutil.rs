@@ -84,6 +84,38 @@ pub(in crate::auth) fn member_with_x_pubkey(
     auth
 }
 
+/// Every alarm `f` raises, read off a fresh board installed for its duration.
+///
+/// A fresh board per call, so one test's raises never leak into another's
+/// count while the suite runs its tests in parallel.
+pub(in crate::auth) fn alarms_raised_by(f: impl FnOnce()) -> Vec<wayfinder_alarm::Alarm> {
+    let board = std::sync::Arc::new(wayfinder_alarm::SharedBoard::new());
+    wayfinder_alarm::with_board(&board, f);
+    board.snapshot().alarms
+}
+
+/// Asserts that `alarms` is exactly one `MisissuedCertificate` row, a warning
+/// about `subject` folding `count` raises.
+pub(in crate::auth) fn assert_one_misissued_certificate_alarm(
+    alarms: &[wayfinder_alarm::Alarm],
+    subject: Mac,
+    count: u32,
+) {
+    assert_eq!(alarms.len(), 1, "one row for the refusal: {alarms:?}");
+    let raised = &alarms[0];
+    assert_eq!(
+        raised.kind,
+        wayfinder_alarm::AlarmKind::MisissuedCertificate
+    );
+    assert_eq!(raised.severity, wayfinder_alarm::Severity::Warning);
+    assert_eq!(
+        raised.subject,
+        wayfinder_alarm::Subject::Node(wayfinder_alarm::NodeId::new(&subject.0)),
+        "attributed to the address the certificate names"
+    );
+    assert_eq!(raised.count, count, "the count carries the volume");
+}
+
 /// A neighbour entry for the identity seeded `seed`, but *addressed* at
 /// `at` — the `derive_mac` collision the §8.9 identity lock now exists for.
 ///
