@@ -694,11 +694,12 @@ Trickle schedules into permanent half-duplex collisions.
 `"tick"`, the default for now, processes a received frame only at the node's
 next tick, so a forward leaves 0 to one tick late by an amount fixed by the
 node's boot phase, and collision counts are a draw of those phases (on the
-kill-a-relay grid at 1 Mb/s, 117 to 2750 in 30 s over seeds 0-7). `"arrival"`
+kill-a-relay grid at 1 Mb/s and 600 m range, 4 to 577 in 30 s over seeds
+0-7). `"arrival"`
 ticks the node the moment a received frame reaches its router, as every
 driver shell does, and each frame waits `U(0, Link.tx_delay_s)` at the head of
 its radio's queue (default 10 ms; 0 for a radio that sends at once, such as
-both LoRa drivers). On the same grid that gives 2697 to 2988. A captured node
+both LoRa drivers). On the same grid that gives 644 to 850. A captured node
 draws from `Insider.tx_delay_ms` instead, default 0, the worst case;
 `Adversary` transmissions never wait. With no delay at all, every neighbour
 of a sender forwards at the same instant and a dense medium collapses. The
