@@ -8,6 +8,7 @@ generator emits, without docker.
 """
 
 import importlib.util
+import itertools
 import sys
 from pathlib import Path
 
@@ -192,3 +193,26 @@ def test_a_segments_interface_is_found_by_mac_not_by_number():
     )
     assert topology.interface_with_mac(ip_link, "AA:00:00:00:00:02") == "eth1"
     assert topology.interface_with_mac(ip_link, "aa:00:00:00:00:09") is None
+
+
+# --- tearing the stack down --------------------------------------------------
+
+
+def test_the_providers_state_directory_exists_before_docker_mounts_it(
+    monkeypatch, tmp_path
+):
+    """Docker creates a missing bind-mount source as root. The user who ran
+    `up` then cannot delete what the provider wrote there, so `down` leaves the
+    tree behind and the next `up` fails on it."""
+
+    def ctl(*args, **kwargs):
+        for flag, value in itertools.pairwise(args):
+            if flag.startswith("--out-"):
+                Path(value).write_text("minted")
+        return ""
+
+    monkeypatch.setattr(topology, "SIM_CA_DIR", tmp_path / "ca")
+    monkeypatch.setattr(topology, "_ctl", ctl)
+    monkeypatch.setattr(topology, "_ed_pubkey", lambda output: "key")
+    ca_dir, _ = topology.make_identities(["a", "b"], [], "a")
+    assert topology.provider_state_dir(ca_dir).is_dir()

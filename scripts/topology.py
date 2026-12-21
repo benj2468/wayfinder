@@ -498,6 +498,9 @@ def make_identities(
     # and their certificates are signed by a root this run has just replaced.
     shutil.rmtree(ca_dir, ignore_errors=True)
     ca_dir.mkdir(parents=True)
+    # Made here because docker would make it as root, and this user could then
+    # not delete the CA state the provider writes into it.
+    provider_state_dir(ca_dir).mkdir()
     root_seed = ca_dir / "seed"
     anchor = ca_dir / "root"
 
