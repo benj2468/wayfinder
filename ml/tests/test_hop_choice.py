@@ -375,6 +375,10 @@ def test_misses_date_each_miss_from_when_the_pick_last_fit() -> None:
     (m,) = hop_choice.misses(early, delivery, margin=_MARGIN, cost=_LN)
     assert m.age_s is None
     assert not m.tq_higher
+    # It never fit, but only 3 s of the 30 s look-back existed: the run's
+    # start cut it short, so it is not a standing miss.
+    assert m.looked_back_s == 3
+    assert not m.standing
 
 
 def test_misses_look_back_no_further_than_max_age() -> None:
@@ -384,6 +388,9 @@ def test_misses_look_back_no_further_than_max_age() -> None:
     )
     (m,) = hop_choice.misses(late, delivery, margin=_MARGIN, cost=_LN, max_age_s=2)
     assert m.age_s is None
+    # The whole 2 s look-back was there and the pick fit at none of it.
+    assert m.looked_back_s == 2
+    assert m.standing
 
 
 def test_misses_leave_out_rows_that_are_not_misses() -> None:
@@ -392,3 +399,26 @@ def test_misses_leave_out_rows_that_are_not_misses() -> None:
         [_route(t=3, router="b")], series, delivery, horizon_s=3, history_s=2, cost=_LN
     )
     assert hop_choice.misses(rows, delivery, margin=_MARGIN, cost=_LN) == []
+
+
+def test_miss_kind_puts_a_dead_pick_on_the_part_that_died() -> None:
+    """A pick whose link delivers nothing now has an infinite first hop; a
+    pick whose link is up but which has no route onward now has an infinite
+    onward part. Either way its regret is infinite."""
+    dead_link = _choice(
+        router=0,
+        delivery_now=np.array([0.0, 0.9]),
+        cost_now=np.array([math.inf, _LN(0.9)]),
+    )
+    dead_onward = _choice(
+        router=0,
+        delivery_now=np.array([0.9, 0.9]),
+        cost_now=np.array([math.inf, _LN(0.9)]),
+    )
+
+    assert hop_choice.miss_kind(dead_link, margin=_MARGIN, cost=_LN) == (
+        "relay, first hop"
+    )
+    assert hop_choice.miss_kind(dead_onward, margin=_MARGIN, cost=_LN) == (
+        "relay, onward"
+    )

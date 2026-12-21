@@ -7,6 +7,8 @@ Skipped where SimPy or the PyO3 extension are absent, like
 
 from __future__ import annotations
 
+import math
+
 import pytest
 
 pytest.importorskip("simpy")
@@ -100,3 +102,60 @@ def test_main_refuses_an_unknown_cost() -> None:
 def test_main_refuses_train_and_test_seeds_that_overlap() -> None:
     with pytest.raises(SystemExit):
         hop_choice_baseline.main(["--train-seeds", "0:2", "--test-seeds", "1:3"])
+
+
+def _miss(kind: str, regret: float, **kw) -> hop_choice.Miss:
+    base = {
+        "kind": kind,
+        "regret": regret,
+        "first_hop": 0.5,
+        "best_first_hop": 0.99,
+        "tq_higher": True,
+        "age_s": None,
+        "looked_back_s": 30,
+    }
+    base.update(kw)
+    return hop_choice.Miss(**base)
+
+
+def _cells(table: str, label: str) -> list[str]:
+    (line,) = [ln for ln in table.splitlines() if ln.startswith(f"| {label} |")]
+    return [c.strip() for c in line.strip("|").split("|")]
+
+
+def test_miss_table_counts_an_infinite_regret_as_a_miss_but_not_in_regret() -> None:
+    """A dead pick's regret is infinite: it is one of the misses, but the
+    regret shares are over the finite regrets only."""
+    table = hop_choice_baseline._miss_table(
+        [
+            _miss("relay, first hop", math.inf),
+            _miss("relay, onward", 1.0),
+        ]
+    )
+    header = [c.strip() for c in table.splitlines()[0].strip("|").split("|")]
+    first = dict(zip(header, _cells(table, "relay, first hop")))
+    onward = dict(zip(header, _cells(table, "relay, onward")))
+
+    assert first["of missed"] == "50.0%"
+    assert first["of regret"] == "0.0%"
+    assert onward["of missed"] == "50.0%"
+    assert onward["of regret"] == "100.0%"
+
+
+def test_miss_table_does_not_call_a_cut_short_look_back_standing() -> None:
+    """A miss that never fit, but early in the run, has fewer than 30 s to
+    look back over: it gets its own column, not the standing one."""
+    table = hop_choice_baseline._miss_table(
+        [
+            _miss("bypass", 1.0, looked_back_s=12),
+            _miss("bypass", 1.0, looked_back_s=30),
+            _miss("bypass", 1.0, age_s=3, looked_back_s=30),
+            _miss("bypass", 1.0, age_s=3, looked_back_s=8),
+        ]
+    )
+    header = [c.strip() for c in table.splitlines()[0].strip("|").split("|")]
+    row = dict(zip(header, _cells(table, "bypass")))
+
+    assert row["standing ≥ 30 s"] == "25.0%"
+    assert row["unfit, < 30 s back"] == "25.0%"
+    assert row["1–5 s"] == "50.0%"
