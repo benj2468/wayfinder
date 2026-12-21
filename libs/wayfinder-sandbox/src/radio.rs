@@ -369,6 +369,7 @@ mod tests {
             capture_db: 6.0,
             noise_sigma_db: 0.0,
             delivery_steepness: 0.3,
+            tx_delay_ms: 10.0,
         }
     }
 

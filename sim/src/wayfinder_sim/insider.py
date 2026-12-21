@@ -46,11 +46,23 @@ class Insider:
     """The BATMAN packet types held for `delay_ms`, or `None` for every frame
     the node emits. Ignored while `delay_ms` is zero."""
 
+    tx_delay_ms: float = 0.0
+    """The most its radio waits before sending a frame, in place of its link's
+    `Link.tx_delay_s`, under `Simulation(timing="arrival")` (design 50 §3.2).
+    A stock radio's random wait binds a stock controller, not someone racing
+    to get their copy out first, so the default is the worst case: none. Set
+    it for a polite insider. Separate from `delay_ms`, which holds chosen
+    frames for a fixed time before they join the queue."""
+
     def __post_init__(self) -> None:
         if not 0.0 <= self.drop_fraction <= 1.0:
             raise ValueError(f"drop_fraction={self.drop_fraction} is not in [0, 1]")
         if not (math.isfinite(self.delay_ms) and self.delay_ms >= 0.0):
             raise ValueError(f"delay_ms={self.delay_ms} is not a finite time >= 0")
+        if not (math.isfinite(self.tx_delay_ms) and self.tx_delay_ms >= 0.0):
+            raise ValueError(
+                f"tx_delay_ms={self.tx_delay_ms} is not a finite time >= 0"
+            )
 
     @classmethod
     def selective_forwarding(cls) -> Insider:

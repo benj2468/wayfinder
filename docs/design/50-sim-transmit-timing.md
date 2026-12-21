@@ -1,7 +1,9 @@
 # 50 — When a simulated node puts a frame on the air
 
-**Status:** Proposed. A change to the timing model of both simulation engines.
-No code until Ben accepts it. §9 has four decisions for him.
+**Status:** Accepted, with every recommendation in §9 (decision 4 as A),
+when #370 merged, under the rule that merging a design PR accepts its
+recommendations. PR 1 (§4) builds both engines. A change to the timing model
+of both simulation engines.
 
 **Scope:**
 - `sim/src/wayfinder_sim/scenario.py` (`_tick_proc`, the reception path) and
@@ -23,8 +25,9 @@ at the next tick. Two consequences, both measured on `main` (`311d22f`):
 
 **Collisions are a lottery over the seed.** Two nodes that share a neighbour
 and drew phases less than one airtime apart send over each other on every
-round of the run. The 12-node grid of the kill-a-relay preset (450 m apart,
-600 m range, so each node hears only its row and column neighbours), at
+round of the run. The 12-node grid of the kill-a-relay preset (450 m apart),
+with its range cut to 600 m so each node hears only its row and column
+neighbours (the preset's own 700 m also reaches the diagonal, 636 m), at
 1 Mb/s, Trickle 200/2000 ms, no traffic but the routers' own, 60 s:
 
 | Engine, seeds 0–9 | Collisions per minute |
@@ -266,6 +269,26 @@ Three PRs, so each lane re-pins only its own numbers:
   the worst seed's collisions stay within 3× the median. This fails on
   `main` in both engines (sandbox: 4 to 942 in 30 s; Python: 0 to 400) and
   passes under arrival timing.
+
+  *As built (PR 1):* the bound is 3× the **best** seed, which is stricter
+  than the median and still passes. On §1's grid in 30 s over seeds 0–7:
+
+  | Engine | Tick (`ec0a2e0`) | Arrival, 0–10 ms |
+  |---|---|---|
+  | Sandbox | 4 – 942 | 611 – 732 |
+  | Python | 4 – 577 | 644 – 850 |
+
+  Both rules fail on tick timing and pass on arrival timing. Over 60 s and
+  seeds 0–9 the sandbox gives 1085 – 1252, §3.3's row exactly, and Python
+  1119 – 1334. §3.3's preset columns hold too: seeds 0–4 of the kill-a-relay
+  preset at 10 ms deliver 0.93 – 0.98 with 1508 – 1694 collisions.
+
+  The first version of this PR ran the grid at the preset's 700 m by mistake,
+  which brings each node's diagonal neighbours into range. That grid
+  collides about four times as often (4761 – 4999 a minute under arrival
+  timing in the sandbox), and on it Python's tick counts (117 – 2750 in 30 s)
+  have a median high enough that the median rule passed on `main`. Its
+  numbers are not §1's grid and are not used here.
 - **Determinism** stays: the delay is drawn from the engine's seeded stream,
   so a seed still reproduces a run exactly (the sandbox's existing
   `a_seed_reproduces_a_run_exactly` test).
@@ -329,7 +352,7 @@ answer, through a design doc. Neither is claimed here.
 ## 9. Decisions for Ben
 
 Ben accepted the recommendations on decisions 1, 2 and 3 on 2026-12-19 (PR
-#370). Decision 4 is open.
+#370). Decision 4 was accepted as A when #370 merged.
 
 1. **Accept that measured results move**, published ones (`failover`,
    `crowded_lora`) included, and `selective_forwarding`'s finding first.
@@ -351,7 +374,7 @@ Ben accepted the recommendations on decisions 1, 2 and 3 on 2026-12-19 (PR
    radio. Add the nRF52840's single-CCA behaviour with the first scenario that
    does. Modelling full CSMA-CA would model a radio we do not ship.
 4. **What to do with a scenario that collapses under the new timing** (§4,
-   PR 2). **Open.**
+   PR 2). **Accepted: A, hold.**
 
    *Where it comes from.* Under this design a node forwards a frame the
    moment it finishes receiving it, plus its radio's random transmit delay.
