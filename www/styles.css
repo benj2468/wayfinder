@@ -1158,6 +1158,13 @@ code {
   text-align: center;
 }
 
+/* --faint clears AA on the card's --paper-2 (5.2:1) but not on the --paper-3
+ * a <code> chip lays under it (4.2:1), so code in the fine print takes the
+ * next tier up: 5.6:1. The lab's start card carries one (`just sim-export`). */
+.start__card-fine code {
+  color: var(--muted);
+}
+
 .start__card-fine a {
   color: var(--muted);
   text-decoration-color: var(--rule);
