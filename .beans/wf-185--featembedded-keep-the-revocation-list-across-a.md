@@ -3,8 +3,11 @@
 title: 'feat(embedded): keep the revocation list across a board reset (design 03 §3.1.5 step 5, #105)'
 status: todo
 type: feature
+priority: high
+tags:
+    - area::embedded
 created_at: 2026-11-29T20:18:41Z
-updated_at: 2026-12-03T04:14:26Z
+updated_at: 2026-12-21T23:30:00Z
 ---
 
 🤖 **security-engineer**:
@@ -31,3 +34,9 @@ updated_at: 2026-12-03T04:14:26Z
 ---
 
 _Migrated from GitHub issue #185 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._
+
+## Correction (2026-12-21): still open
+
+#196 merged the shared half only: the hook and `BoardRevocations` in `libs/wayfinder-embedded-driver`. No board calls `Driver::set_revocation_store` on `main` at `afff4e9` (`grep -rn set_revocation_store bins libs`), so a board that resets still trusts a revoked peer until it hears the revocation again or the peer's certificate expires.
+
+What is left is design 40 (`docs/design/40-board-revocation-store.md`): a store region per board and the wiring, as the PRs in its §8. The host-testable parts, the cross-compile, the flash-layout gate and the stack budget need no board; the check that a revocation survives a real reset does.

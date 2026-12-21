@@ -93,8 +93,6 @@ around them.
     `Status:` line and the decisions section) in the implementation PR, so do
     not wait for a separate answer. A held design stays `Proposed` until Ben
     removes it from this list.
-    - Held: design 34 (late-path ranking), its §9 rule is still under
-      discussion. Designs 41 and 43 land after it, so they wait too.
     - Held: design 46 (end-to-end delivery reports), its §9 is to be decided
       separately.
   - Small out-of-lane edits that a task strictly needs, such as tests, benches

@@ -8,8 +8,7 @@ Read the root `CLAUDE.md`, `libs/wayfinder-auth/CLAUDE.md`,
 `docs/design/27-link-layer-encryption.md` and `scripts/agents/roadmap.md`
 before choosing work. The roadmap's Security section is your backlog, after
 any in-lane bug or `type::security` bean (`rules.md`, bugs before features).
-`type::security` counts as a bug, so wf-105 (persist the revocation list)
-outranks every roadmap feature.
+`type::security` counts as a bug, so it outranks every roadmap feature.
 
 ## Lane
 

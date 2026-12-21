@@ -1,6 +1,7 @@
 # 36 — A next-hop proof that acknowledges delivery
 
-**Status:** Proposed. For #121. Awaiting Ben's decision on §9 before any code.
+**Status:** Accepted, with every recommendation in §9 (wf-208, 2026-12-20). For
+#121. Not implemented yet.
 
 **Scope:** `libs/wayfinder/src/auth/` (`proof.rs`, `pairwise.rs`, `mod.rs`): the
 next-hop proof response and a per-neighbour delivery ledger. Also
