@@ -71,6 +71,28 @@ def test_report_prints_one_line_per_policy_and_horizon() -> None:
         assert name in (*link_trend.FORECASTERS, *link_trend.GEOMETRY_FORECASTERS)
 
 
+def test_report_scores_in_minus_log_delivery_unless_asked_for_etx() -> None:
+    """wf-8vpj: the mesh does not re-send a lost frame per hop, so regret is
+    `-ln p` by default. ETX stays available to reproduce older tables."""
+    episode = hop_choice_baseline.run(draw_field(0, _SMALL), duration_s=40)
+    default = hop_choice_baseline.report(
+        episode.series, [episode], horizons_s=(2,), history_s=3
+    )
+    etx = hop_choice_baseline.report(
+        episode.series, [episode], horizons_s=(2,), history_s=3, cost="etx"
+    )
+    assert "| regret -ln p |" in default
+    assert "regret now -ln p" in default
+    assert "ETX" not in default
+    assert "| regret ETX |" in etx
+    assert "regret now ETX" in etx
+
+
+def test_main_refuses_an_unknown_cost() -> None:
+    with pytest.raises(SystemExit):
+        hop_choice_baseline.main(["--cost", "hops"])
+
+
 def test_main_refuses_train_and_test_seeds_that_overlap() -> None:
     with pytest.raises(SystemExit):
         hop_choice_baseline.main(["--train-seeds", "0:2", "--test-seeds", "1:3"])

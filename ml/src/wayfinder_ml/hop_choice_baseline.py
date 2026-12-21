@@ -13,9 +13,16 @@ itself is untouched: each policy is scored on the same routes, against the
 noiseless delivery map, so this measures the pick a forecast would make and
 not the traffic it would then attract. `hop_choice` holds the numpy-only half.
 
-The last table re-ranks the same rows under each `path_metric` metric
+The fourth table re-ranks the same rows under each `path_metric` metric
 (wf-13uq): which change to the router's path metric stops it bypassing a
 direct link.
+
+Costs are `-ln p` (`oracle.delivery_cost`) unless `--cost etx`: nothing on
+the mesh's data path re-sends a lost frame per hop, so a path delivers the
+product of its hops' deliveries and `-ln p` is the cost that ranks paths by
+it (wf-8vpj). A regret `r` means the pick delivers `exp(-r)` of what the
+best candidate delivers. ETX stays for reproducing the tables measured in
+it before wf-8vpj.
 """
 
 from __future__ import annotations
@@ -42,7 +49,7 @@ from .link_trend_baseline import (
     _seeds,
     collect,
 )
-from .oracle import Edge
+from .oracle import Edge, LinkCost, delivery_cost, etx
 
 POLICIES: tuple[str, ...] = ("quality", "quality + trend", "quality + loss ahead")
 """The forecasters that rank candidates, by their `link_trend` names:
@@ -51,6 +58,31 @@ by its extra column alone."""
 
 REACTIVE = "quality"
 """The forecaster every other policy's change is counted against."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Cost:
+    """A unit to score choices in (`COSTS`)."""
+
+    link: LinkCost
+    """What a link costs, from its delivery."""
+    unit: str
+    """The unit's name in the report's headers."""
+    margin: float
+    """How far over the cheapest candidate now a pick must cost to count as
+    a miss (`hop_choice.bypasses`)."""
+
+
+COSTS: dict[str, Cost] = {
+    "delivery": Cost(link=delivery_cost, unit="-ln p", margin=-math.log(0.95)),
+    "etx": Cost(link=etx, unit="ETX", margin=0.5),
+}
+"""The units `report` scores in, by `--cost` name. Under `-ln p` a miss is a
+pick delivering under 95% of what the best candidate delivers; under ETX it
+is the 0.5 ETX the tables before wf-8vpj used."""
+
+DEFAULT_COST = "delivery"
+"""`-ln p`: what a path delivers with no per-hop retransmission (wf-8vpj)."""
 
 HORIZONS_S = (5, 15)
 """wf-w4ct's horizons where geometry helped. At 30 s its gain was 7%."""
@@ -139,8 +171,9 @@ def report(
     horizons_s: Sequence[int] = HORIZONS_S,
     history_s: int = HISTORY_S,
     warmup_s: int = 0,
+    cost: str = DEFAULT_COST,
 ) -> str:
-    """Three Markdown tables, from forecasters fitted on `train`'s links and
+    """Five Markdown tables, in the unit `COSTS[cost]`, from forecasters fitted on `train`'s links and
     scored on `test`'s choices. `test` is read once, an episode at a time, so
     it may be a generator: only each row's costs are kept.
 
@@ -154,6 +187,7 @@ def report(
     `path_metric` metric and splits each one's misses the same way. The
     fifth is how far that table's `today` model sits from the router's own
     TQs, signed, for direct and relay candidates."""
+    unit = COSTS[cost]
     fitted = {
         h: _fit(train, horizon_s=h, history_s=history_s, warmup_s=warmup_s)
         for h in horizons_s
@@ -183,10 +217,11 @@ def report(
                 horizon_s=h,
                 history_s=history_s,
                 warmup_s=warmup_s,
+                cost=unit.link,
             )
             floor[h].append(np.array([r.cost_ahead.min() for r in rows], dtype=float))
             if h == horizons_s[0]:
-                missed.append(hop_choice.bypasses(rows))
+                missed.append(hop_choice.bypasses(rows, margin=unit.margin))
                 scored += len(rows)
                 gaps.append(path_metric.model_gap(rows, e.series, e.delivery))
                 for name, pick in path_metric.metric_picks(
@@ -198,7 +233,8 @@ def report(
                             [
                                 dataclasses.replace(r, router=int(i))
                                 for r, i in zip(rows, pick)
-                            ]
+                            ],
+                            margin=unit.margin,
                         )
                     )
             for name, pick in hop_choice.picks(rows, fitted[h]).items():
@@ -208,7 +244,8 @@ def report(
 
     policy = [
         (
-            "| horizon s | policy | choices | best ahead | regret ETX | best ETX "
+            f"| horizon s | policy | choices | best ahead | regret {unit.unit} "
+            f"| best {unit.unit} "
             "| dead ends | vs router | vs quality |"
         ),
         "|---|---|---|---|---|---|---|---|---|",
@@ -250,15 +287,15 @@ def report(
         + "\n\n"
         + _bypass_table(missed)
         + "\n\n"
-        + _metric_table(missed, by_metric, agree, scored)
+        + _metric_table(missed, by_metric, agree, scored, unit.unit)
         + "\n\n"
         + _gap_table(gaps)
     )
 
 
 def _bypass_table(parts: Sequence[hop_choice.Bypasses]) -> str:
-    """The router's misses now (more than 0.5 ETX over the cheapest
-    candidate), split by whether it bypassed the destination, pooled over
+    """The router's misses now (more than the cost's margin over the
+    cheapest candidate), split by whether it bypassed the destination, pooled over
     episodes: the bypassed rows' counts summed and their means weighted by
     each episode's bypasses."""
     rows = sum(p.rows for p in parts)
@@ -296,14 +333,18 @@ def _metric_table(
     by_metric: dict[str, list[hop_choice.Bypasses]],
     agree: dict[str, int],
     scored: int,
+    unit: str,
 ) -> str:
     """One row for the router and one per path metric, over the same rows:
     how often the metric picks what the router picked (of all `scored` rows,
     routed now or not), its mean regret now
-    in ETX, its misses (more than 0.5 ETX over the cheapest candidate now),
-    and the share of those that bypass the destination."""
+    in `unit`, its misses (more than the cost's margin over the cheapest
+    candidate now), and the share of those that bypass the destination."""
     lines = [
-        "| metric | agrees with router | regret now ETX | missed | bypassed, of missed |",
+        (
+            f"| metric | agrees with router | regret now {unit} | missed "
+            "| bypassed, of missed |"
+        ),
         "|---|---|---|---|---|",
     ]
     for name, parts in [("router", list(router)), *by_metric.items()]:
@@ -313,7 +354,7 @@ def _metric_table(
         same = _share(agree[name], scored) if name in agree else "100.0%"
         lines.append(
             f"| {name} | {same} "
-            f"| {regret / rows if rows else math.nan:.3f} "
+            f"| {regret / rows if rows else math.nan:.4f} "
             f"| {_share(missed, rows)} "
             f"| {_share(sum(p.bypassed for p in parts), missed)} |"
         )
@@ -360,6 +401,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--duration", type=int, default=DURATION_S)
     parser.add_argument("--ranges", choices=("mobile", "default"), default="mobile")
     parser.add_argument(
+        "--cost",
+        choices=tuple(COSTS),
+        default=DEFAULT_COST,
+        help="score in -ln p (delivery, the default) or in ETX",
+    )
+    parser.add_argument(
         "--steepness",
         type=float,
         help="pin every field's delivery waterfall to this width (1/dB)",
@@ -393,6 +440,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             horizons_s=args.horizons,
             history_s=args.history,
             warmup_s=WARMUP_S,
+            cost=args.cost,
         )
     )
 

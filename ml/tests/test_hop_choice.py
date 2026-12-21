@@ -10,7 +10,7 @@ import math
 
 import numpy as np
 import pytest
-from wayfinder_ml import hop_choice
+from wayfinder_ml import hop_choice, oracle
 from wayfinder_ml.hop_choice import (
     Choice,
     Route,
@@ -105,6 +105,24 @@ def test_choices_price_each_candidate_by_its_true_etx_now_and_ahead() -> None:
     assert c.quality.tolist() == pytest.approx([0.9, 0.8])
     assert c.tq.tolist() == pytest.approx([0.85, 0.75])
     assert c.features.shape == (2, len(FEATURES))
+
+
+def test_choices_price_each_candidate_in_the_cost_they_are_handed() -> None:
+    """wf-8vpj: priced by `-ln p`, a candidate's cost is minus the log of
+    the delivery its whole path gives, since no hop re-sends a lost frame."""
+    delivery, series = _field()
+    [c] = choices(
+        [_route()],
+        series,
+        delivery,
+        horizon_s=5,
+        history_s=2,
+        cost=oracle.delivery_cost,
+    )
+
+    # Now: perfect via b, 0.8 then perfect via c. Ahead: 0.5 via b.
+    assert c.cost_now.tolist() == pytest.approx([0.0, -math.log(0.8)])
+    assert c.cost_ahead.tolist() == pytest.approx([-math.log(0.5), -math.log(0.8)])
 
 
 def test_choices_skip_a_route_with_one_candidate() -> None:
