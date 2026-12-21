@@ -78,6 +78,14 @@ strength and onset, listed in `FieldDraw.insiders` and applied by
 `build_simulation()`. The attack comes from its own stream of the seed, so the
 attacked draw has exactly the clean draw's field, and the two episodes are a
 paired comparison; `random_field.py:build_attacked_simulation` is that twin.
+`draw_field(seed, attack=..., traffic=TrafficRanges())` also starts a few data
+streams (`FieldDraw.streams`, their flows in `Simulation.flows`) between honest
+radios whose best start-time path relays through an insider
+(`best_path_relays`), or between any honest radios when none does. Without
+them a selective forwarder or grayhole has nothing to withhold. Traffic has its
+own stream of the seed too, so it moves neither the field nor the attack; the
+attacked field's honest twin is then `dataclasses.replace(draw, insiders=())`,
+which keeps the same streams.
 `FieldDraw.delivery_at` and `FieldDraw.reaches` answer the planner's questions
 about a drawn field at any time (a link's noiseless delivery; whether two radios
 connect, optionally without some), and `build_simulation(keepalive_ms=...)`
