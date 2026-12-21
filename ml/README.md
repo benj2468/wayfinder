@@ -704,16 +704,18 @@ without `--dropped-only`, reports too. No torch.
 | `offered` | +0.000 ± 0.018 (t +0.1) | −0.001 ± 0.005 (t −0.8) | −0.285 ± 0.180 (t −9.2) | +0.011 ± 0.074 (t +1.2) |
 | `selected` | −0.004 ± 0.028 (t −0.6) | +0.000 ± 0.012 (t +0.2) | −0.007 ± 0.092 (t −0.5) | −0.008 ± 0.058 (t −1.1) |
 
-- **A grayhole or a selective forwarder that drops data still shows the
-  routers almost nothing.** The one statistic that moves is `link_samples`
-  on the link to the insider, by −0.002 to −0.003 of the `log1p(n) / 16`
-  scale: about 4% fewer link samples taken from it, the data it no longer
-  forwards. TQ moves by under one step in 255, link quality not at all, and
-  routers select the insider exactly as often as their twins do. So the 2.2
-  result for these behaviours holds with traffic too: no model over today's
-  features can be expected to route around them, and the signal has to come
-  from the data plane (2.1, design 46's delivery reports), which these
-  fields can now feed.
+- **A grayhole or a selective forwarder that drops data shifts the pooled
+  means of what the routers hold almost not at all.** Two statistics separate
+  from zero, both tiny. `link_samples` on the link to the insider moves by
+  −0.002 to −0.003 of the `log1p(n) / 16` scale (t −2.7 and −4.8): about 4%
+  fewer link samples taken from it, the data it no longer forwards. For the
+  selective forwarder `seqno_lag` also moves (t −3.0), by under 0.0005 of its
+  `/ 255` scale, an eighth of a sequence number. TQ moves by under one step in
+  255, link quality not at all, and routers select the insider as often as
+  their twins do. So there is no measured basis for expecting a model over
+  today's features to separate these insiders, and the recommendation for the
+  roadmap is to seek their signal in the data plane (2.1, design 46's delivery
+  reports), which these fields can now feed.
 - **A blackhole is plain**: its paths go stale (`age_ratio` +2.7, t +149),
   28 points fewer rows still hold one, and the link to it loses quality and
   samples.
@@ -727,7 +729,10 @@ without `--dropped-only`, reports too. No torch.
   shift in a row's *other* slots (its detours) with the insider's unchanged
   would also be something a model could choose on, and would not show here.
   Nothing in how a data-only insider acts touches its neighbours' OGMs, but
-  that is reasoning, not a measurement.
+  that is reasoning, not a measurement. And each statistic is a mean pooled
+  over every honest router and the 40 s after onset, so it shows that the
+  average view does not shift; it does not bound a signal local in time or
+  to the routers next to the insider, which pooling dilutes.
 
 ## Status
 
