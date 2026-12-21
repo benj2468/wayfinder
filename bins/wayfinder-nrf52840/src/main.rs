@@ -20,9 +20,10 @@ use embassy_nrf::usb;
 use embassy_nrf::usb::vbus_detect::HardwareVbusDetect;
 use tracing::error;
 use tracing::info;
+use wayfinder_nrf::node::Stores;
 
-// `DURABLE_STORE_BASE`: the two 4 KiB pages at the very top of flash, which
-// `build.rs` reads from `memory.x`'s `DURABLE_STORE` region.
+// `DURABLE_STORE_BASE` and `REVOCATION_STORE_BASE`: two 4 KiB pages each at the
+// top of flash, which `build.rs` reads from `memory.x`'s regions of those names.
 include!(concat!(env!("OUT_DIR"), "/durable_store.rs"));
 
 /// `ORIGIN(RAM)` from `memory.x`, and so the address the stack bottoms out at
@@ -58,6 +59,7 @@ async fn main(spawner: Spawner) {
     let p = wayfinder_nrf::init_platform(RAM_ORIGIN);
     let flash = wayfinder_nrf::flash::share(p.NVMC);
     let identity = wayfinder_nrf::identity::resolve(flash, p.RNG, DURABLE_STORE_BASE);
+    let revocations = wayfinder_nrf::revocations::load(flash, REVOCATION_STORE_BASE);
 
     // Here and not in `wayfinder-nrf`: only this board's `memory.x` defines the
     // DFU and STATE symbols the partitions are read from.
@@ -95,7 +97,10 @@ async fn main(spawner: Spawner) {
     // `UsbDriverFactory`; it exists to keep `Irqs` — and with it the linked
     // `USBD` interrupt handler — in this binary rather than in the library.
     let Ok(task) = wayfinder_nrf::node::run(
-        identity,
+        Stores {
+            identity,
+            revocations,
+        },
         Radio::new(p.RADIO, Irqs),
         p.USBD,
         |usbd| usb::Driver::new(usbd, Irqs, HardwareVbusDetect::new(Irqs)),

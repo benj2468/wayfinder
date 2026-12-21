@@ -345,8 +345,7 @@ first two:
   the watchdog later means a probe reflash of the bootloader, which no update
   can do for it.
 
-**The DK on the layout.** The DK's `memory.x` is the table above (less the
-revocation store, not yet accepted), and the bootloader's `build.rs` reads that
+**The DK on the layout.** The DK's `memory.x` is the table above, and the bootloader's `build.rs` reads that
 file rather than a copy, so the two images cannot disagree on it. A DK is
 flashed with `just flash-nrf52840`, which writes the bootloader and then the
 application; after that the application reflashes alone. `just hil-fresh`

@@ -1,7 +1,8 @@
 //! The one flash controller, shared.
 //!
-//! Three things write the nRF52840's flash: the durable identity store
-//! ([`identity`](crate::identity)), and on a board with design 31's A/B layout
+//! Four things write the nRF52840's flash: the durable identity store
+//! ([`identity`](crate::identity)), the revocation list
+//! ([`revocations`](crate::revocations)), and on a board with design 31's A/B layout
 //! the DFU slot an update is staged into and the bootloader's STATE page
 //! ([`fwslot`](crate::fwslot)). `Nvmc` is one peripheral, so it lives in a
 //! blocking mutex and each of them gets a [`FlashPart`] over it. Each
@@ -28,6 +29,9 @@ pub type FlashPart = BlockingPartition<'static, NoopRawMutex, Nvmc<'static>>;
 /// The nRF52840's flash, all of it.
 const FLASH_SIZE: u32 = 1024 * 1024;
 
+/// The two erase pages a `FlashStore` ping-pongs between.
+const STORE_SIZE: u32 = 2 * embassy_nrf::nvmc::PAGE_SIZE as u32;
+
 /// Put `nvmc` behind its lock. Call once, at bring-up; a second call panics
 /// (the cell is already taken), which is a bring-up bug, not a runtime one.
 pub fn share(nvmc: Peri<'static, NVMC>) -> &'static SharedFlash {
@@ -39,4 +43,11 @@ pub fn share(nvmc: Peri<'static, NVMC>) -> &'static SharedFlash {
 /// identity store, whose addresses come from `memory.x` as absolute ones.
 pub fn whole(flash: &'static SharedFlash) -> FlashPart {
     BlockingPartition::new(flash, 0, FLASH_SIZE)
+}
+
+/// One `FlashStore`'s two pages at `base`, addressed from 0: an access outside
+/// them is refused. `base` must be page-aligned, which the board's `build.rs`
+/// checks of every store in `memory.x`; an unaligned one panics here.
+pub fn store_pages(flash: &'static SharedFlash, base: u32) -> FlashPart {
+    BlockingPartition::new(flash, base, STORE_SIZE)
 }
