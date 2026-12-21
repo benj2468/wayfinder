@@ -44,6 +44,9 @@ const PHASE_STREAM: u64 = 0xa076_1d64_78bd_642f;
 enum Event {
     /// Node `0` ticks its router. `true` keeps its tick chain going.
     Tick(usize, bool),
+    /// Node `0`'s transmit delay for its head-of-queue frame is over; it was
+    /// in boot epoch `1`.
+    TxStart(usize, u32),
     /// Node `0` finished sending a frame; it was in boot epoch `1`.
     TxDone(usize, u32),
     /// Reception `1` at node `0` ended.
@@ -80,6 +83,10 @@ struct Node {
     tick_us: u64,
     /// Frames waiting for the air behind the one being sent.
     queue: VecDeque<Vec<u8>>,
+    /// The frame at the head of the queue, waiting out its transmit delay.
+    delayed: Option<Vec<u8>>,
+    /// Whether the radio is busy: sending a frame, or waiting out the delay
+    /// before one.
     sending: bool,
     stats: Stats,
 }
@@ -104,6 +111,9 @@ pub struct Engine {
     nodes: Vec<Node>,
     streams: Vec<Stream>,
     medium: Medium,
+    /// The most a radio waits at the head of its queue before sending, in
+    /// microseconds (design 50 §3.2).
+    tx_delay_us: f64,
     /// The one stream every fading and delivery draw comes from, as
     /// `Simulation._delivery_rng` is in Python.
     rng: Rng,
@@ -211,6 +221,7 @@ impl Engine {
             nodes: Vec::with_capacity(scenario.nodes.len()),
             streams: Vec::new(),
             medium: Medium::new(&scenario.radio, &scenario.nodes, &scenario.jammers),
+            tx_delay_us: scenario.radio.tx_delay_ms * 1000.0,
             rng: Rng::new(scenario.seed),
             queue: BinaryHeap::new(),
             inserted: 0,
@@ -227,6 +238,7 @@ impl Engine {
                 epoch: 0,
                 tick_us,
                 queue: VecDeque::new(),
+                delayed: None,
                 sending: false,
                 stats: Stats::default(),
             });
@@ -418,6 +430,7 @@ impl Engine {
                 }
                 self.tick(n);
             }
+            Event::TxStart(n, epoch) => self.tx_start(n, epoch),
             Event::TxDone(n, epoch) => self.tx_done(n, epoch),
             Event::RxEnd(n, id) => self.rx_end(n, id),
             Event::Stream(s, seq) => self.stream_send(s, seq),
@@ -428,6 +441,7 @@ impl Engine {
                     node.up = false;
                     node.epoch += 1;
                     node.queue.clear();
+                    node.delayed = None;
                     node.sending = false;
                 }
             }
@@ -441,6 +455,7 @@ impl Engine {
                     if node.up {
                         node.epoch += 1;
                         node.queue.clear();
+                        node.delayed = None;
                         node.sending = false;
                     }
                     node.driver = driver;
@@ -478,18 +493,50 @@ impl Engine {
         }
     }
 
-    /// `Simulation._enqueue`: straight onto the air if the radio is idle,
+    /// `Simulation._enqueue`: to the head of the queue if the radio is idle,
     /// into its bounded queue otherwise.
     fn enqueue(&mut self, n: usize, frame: Vec<u8>) {
         let Some(node) = self.nodes.get_mut(n) else {
             return;
         };
         if !node.sending {
-            self.start_tx(n, frame);
+            self.head_of_queue(n, frame);
         } else if node.queue.len() < QUEUE_LIMIT {
             node.queue.push_back(frame);
         } else {
             node.stats.queue_drops += 1;
+        }
+    }
+
+    /// `frame` has reached the head of node `n`'s queue: wait `U(0,
+    /// tx_delay)`, then send it (design 50 §3.2). The radio is busy while it
+    /// waits, so nothing overtakes the frame. The delay is drawn from the
+    /// delivery stream, and not at all when it is zero.
+    fn head_of_queue(&mut self, n: usize, frame: Vec<u8>) {
+        if self.tx_delay_us <= 0.0 {
+            self.start_tx(n, frame);
+            return;
+        }
+        let delay_us = (self.rng.uniform() * self.tx_delay_us) as u64;
+        let Some(node) = self.nodes.get_mut(n) else {
+            return;
+        };
+        node.sending = true;
+        node.delayed = Some(frame);
+        let epoch = node.epoch;
+        self.schedule(self.now_us + delay_us, Event::TxStart(n, epoch));
+    }
+
+    fn tx_start(&mut self, n: usize, epoch: u32) {
+        let Some(node) = self.nodes.get_mut(n) else {
+            return;
+        };
+        // Killed or rebooted while it waited: the frame died with that life.
+        if node.epoch != epoch {
+            return;
+        }
+        if let Some(frame) = node.delayed.take() {
+            self.start_tx(n, frame);
         }
     }
 
@@ -531,7 +578,7 @@ impl Engine {
         }
         node.sending = false;
         if let Some(frame) = node.queue.pop_front() {
-            self.start_tx(n, frame);
+            self.head_of_queue(n, frame);
         }
     }
 
@@ -549,6 +596,9 @@ impl Engine {
                 // Every frame on the air came out of a router's own
                 // `poll_egress`, so it parses; a refusal is not worth a panic.
                 let _ = node.driver.push_rx(0, metrics, &frame);
+                // Process it now, as a shell's `handle_link_result` does,
+                // rather than at the next tick (design 50 §3.1).
+                self.tick(n);
             }
             Outcome::Lost(Loss::Outage) => {}
             Outcome::Lost(Loss::HalfDuplex) => stats.half_duplex_losses += 1,

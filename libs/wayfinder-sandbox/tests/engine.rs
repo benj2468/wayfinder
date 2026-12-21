@@ -152,12 +152,15 @@ fn traffic_crosses_a_grid() {
     let end = run_to(&mut e, 40);
     let p = path(&end, 0).expect("a route across the grid");
     assert!(p.len() >= 3, "opposite corners are out of range: {p:?}");
-    // Seed 7 crosses in four hops and delivers 83%: every hop is a shared
-    // channel, so the rest is lost to collisions, half-duplex and fading, and
-    // the radio counters account for it. The point here is that traffic
-    // crosses, not how well a 4-hop route over ALOHA does.
+    // Every hop is a shared channel, so packets are lost to collisions,
+    // half-duplex and fading, and the radio counters account for it. With a
+    // node forwarding as a frame lands, after up to 10 ms (design 50), seeds
+    // 0-9 deliver 53-75% here, seed 7 the 53%; the Python engine gives seeds
+    // 0 and 7 59% and 60%. On the old tick grid this seed gave 83%, a phase
+    // draw: Python's tick timing gave seed 0 53%. The point here is that
+    // traffic crosses, not how well a 4-hop route over ALOHA does.
     let d = delivery(&start, &end, 0);
-    assert!(d >= 0.75, "delivered {d}");
+    assert!(d >= 0.45, "delivered {d}");
     let lost: u64 = end
         .nodes
         .iter()

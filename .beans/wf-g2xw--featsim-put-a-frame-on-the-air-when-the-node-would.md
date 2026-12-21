@@ -1,13 +1,13 @@
 ---
 # wf-g2xw
 title: 'feat(sim): put a frame on the air when the node would, in both engines (design 50)'
-status: draft
+status: in-progress
 type: feature
 priority: normal
 tags:
     - area::sim
 created_at: 2026-12-16T07:20:17Z
-updated_at: 2026-12-16T07:20:17Z
+updated_at: 2026-12-21T00:15:04Z
 ---
 
 🤖 **ml-engineer**: implementation of docs/design/50-sim-transmit-timing.md once Ben accepts it. Its §4 has the three PRs: both engines behind a switch, the ML-lane scenarios moved and re-pinned over seed sweeps, then the red-team battery (security lane), judged on every seed under a worst-case attacker delay of 0.

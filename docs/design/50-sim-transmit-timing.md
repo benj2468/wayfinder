@@ -1,7 +1,9 @@
 # 50 — When a simulated node puts a frame on the air
 
-**Status:** Proposed. A change to the timing model of both simulation engines.
-No code until Ben accepts it. §9 has four decisions for him.
+**Status:** Accepted, with every recommendation in §9 (decision 4 as A),
+when #370 merged, under the rule that merging a design PR accepts its
+recommendations. PR 1 (§4) builds both engines. A change to the timing model
+of both simulation engines.
 
 **Scope:**
 - `sim/src/wayfinder_sim/scenario.py` (`_tick_proc`, the reception path) and
@@ -266,6 +268,12 @@ Three PRs, so each lane re-pins only its own numbers:
   the worst seed's collisions stay within 3× the median. This fails on
   `main` in both engines (sandbox: 4 to 942 in 30 s; Python: 0 to 400) and
   passes under arrival timing.
+
+  *As built (PR 1):* the bound is 3× the **best** seed, not the median. On
+  the Python engine at `ec0a2e0` the tick-timing counts over seeds 0–7 are
+  117 to 2750, whose median (about 1200) puts the worst within 3× of it, so
+  the median rule passed on `main` and pinned nothing. Under arrival timing
+  the same seeds give 2697 to 2988.
 - **Determinism** stays: the delay is drawn from the engine's seeded stream,
   so a seed still reproduces a run exactly (the sandbox's existing
   `a_seed_reproduces_a_run_exactly` test).
@@ -329,7 +337,7 @@ answer, through a design doc. Neither is claimed here.
 ## 9. Decisions for Ben
 
 Ben accepted the recommendations on decisions 1, 2 and 3 on 2026-12-19 (PR
-#370). Decision 4 is open.
+#370). Decision 4 was accepted as A when #370 merged.
 
 1. **Accept that measured results move**, published ones (`failover`,
    `crowded_lora`) included, and `selective_forwarding`'s finding first.
@@ -351,7 +359,7 @@ Ben accepted the recommendations on decisions 1, 2 and 3 on 2026-12-19 (PR
    radio. Add the nRF52840's single-CCA behaviour with the first scenario that
    does. Modelling full CSMA-CA would model a radio we do not ship.
 4. **What to do with a scenario that collapses under the new timing** (§4,
-   PR 2). **Open.**
+   PR 2). **Accepted: A, hold.**
 
    *Where it comes from.* Under this design a node forwards a frame the
    moment it finishes receiving it, plus its radio's random transmit delay.

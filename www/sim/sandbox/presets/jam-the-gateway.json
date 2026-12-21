@@ -9,7 +9,8 @@
     "bitrate_bps": 10000000.0,
     "capture_db": 6.0,
     "noise_sigma_db": 1.5,
-    "delivery_steepness": 1.0
+    "delivery_steepness": 1.0,
+    "tx_delay_ms": 10.0
   },
   "router": {
     "trickle_ms": [

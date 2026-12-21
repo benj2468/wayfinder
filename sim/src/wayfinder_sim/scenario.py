@@ -59,6 +59,9 @@ _AUTO_MAC_OUI = (0x02, 0x00, 0x00, 0x00, 0x00)
 # enough to resolve that node's own timer, no finer.
 _MIN_TICK_INTERVAL_MS = 10
 _MAX_TICK_INTERVAL_MS = 1000
+TIMINGS = ("tick", "arrival")
+"""The values `Simulation`'s `timing` takes (design 50)."""
+
 _TICK_INTERVAL_DIVISOR = 4
 """A derived tick is `i_min / 4`, clamped to `[10, 1000]` ms. The ceiling
 matters on slow schedules: a node's timers only fire on its ticks, so an
@@ -170,12 +173,30 @@ class Simulation:
         *,
         seed: int = 0,
         mesh: Mesh | None = None,
+        timing: str = "tick",
     ) -> None:
         """`mesh`, when given, makes this an *authenticated* mesh: every node
         carrying a `Credential` is enrolled against that root before the run
         starts, its routers sign the OGMs they emit, and unverifiable ones are
         rejected. Left `None` every node is open and unauthenticated, which is
-        what a scenario studying routing rather than trust wants."""
+        what a scenario studying routing rather than trust wants.
+
+        `timing` is when a node puts a frame on the air (design 50), one of
+        `TIMINGS`:
+
+        - `"tick"`: a received frame is handed to the router at once but
+          processed, and its forwards sent, only at the node's next tick, on a
+          grid of a phase drawn at boot. Every result published before design
+          50 was measured this way, and it stays the default until each
+          scenario moves (design 50 §4).
+        - `"arrival"`: a node also ticks the moment a frame it received is
+          handed to its router, as every driver shell does, and each frame
+          waits `U(0, Link.tx_delay_s)` at the head of its radio's queue
+          before going out (`Insider.tx_delay_ms` for a captured node). The
+          periodic tick still drives the router's timers."""
+        if timing not in TIMINGS:
+            raise ValueError(f"timing={timing!r} is not one of {TIMINGS!r}")
+        self._timing = timing
         node_list = list(nodes)
         names = [n.name for n in node_list]
         if len(set(names)) != len(names):
@@ -350,6 +371,10 @@ class Simulation:
         self._insiders: dict[str, tuple[Insider, Random]] = {}
         self._insider_drops: dict[str, int] = {}
         self._insider_delays: dict[str, int] = {}
+        # Under arrival timing, when the last frame staged on a link with no
+        # medium leaves, per `(node, link name)`, with the boot it was staged
+        # in: the next one waits for it (design 50 §3.2).
+        self._wire_free: dict[tuple[str, str], tuple[int, float]] = {}
 
         for name in self._states:
             self.env.process(self._tick_proc(name))
@@ -1234,6 +1259,17 @@ class Simulation:
         """Every node's name, in the order they were declared."""
         return tuple(self._states)
 
+    @property
+    def links(self) -> tuple[Link, ...]:
+        """Every link, in the order they were declared."""
+        return tuple(self._links)
+
+    @property
+    def timing(self) -> str:
+        """When a node puts a frame on the air: `"tick"` or `"arrival"`
+        (see `__init__`)."""
+        return self._timing
+
     def driver(self, node: str) -> wf.PyDriver:
         """`node`'s underlying router.
 
@@ -1541,9 +1577,51 @@ class Simulation:
         if link.medium is not None:
             self._enqueue(link, src_name, src_iface, frame)
             return
+        if self._timing == "arrival":
+            # No medium, so no airtime and no queue to wait in: only the
+            # transmit delay, each frame after the one staged before it.
+            state = self._states[src_name]
+            key = (src_name, link.name or "")
+            boot, free_ms = self._wire_free.get(key, (state.boot, self.env.now))
+            if boot != state.boot:
+                free_ms = self.env.now
+            depart_ms = max(self.env.now, free_ms) + self._tx_delay_ms(src_name, link)
+            self._wire_free[key] = (state.boot, depart_ms)
+            if depart_ms > self.env.now:
+                self.env.process(
+                    self._wire_proc(depart_ms - self.env.now, link, src_name, frame)
+                )
+                return
+        self._air_wire(link, src_name, frame)
+
+    def _air_wire(self, link: Link, src_name: str, frame: bytes) -> None:
+        """Put `frame` on the air of a link with no medium, now."""
         tx_pos = self._states[src_name].node.mobility.position(self.env.now / 1000.0)
         receivers = self._receivers_for(link, src_name)
         self._air(link, frame, tx_pos, receivers, self._delivery_rng)
+
+    def _wire_proc(self, wait_ms: float, link: Link, src_name: str, frame: bytes):
+        state = self._states[src_name]
+        boot = state.boot
+        yield self.env.timeout(wait_ms)
+        # Lost if the sender went down, or the link was cut, while it waited.
+        if state.up and state.boot == boot and link.name not in self._down_links:
+            self._air_wire(link, src_name, frame)
+
+    def _tx_delay_ms(self, src: str, link: Link) -> float:
+        """Under arrival timing, how long `src`'s radio on `link` waits
+        before its next transmission: `U(0, max)`, where `max` is the link's
+        `tx_delay_s`, or a captured node's own `Insider.tx_delay_ms`. Drawn
+        from the delivery stream, and only when `max` is positive, so a run
+        with no delay draws exactly what tick timing does. Zero under tick
+        timing."""
+        if self._timing != "arrival":
+            return 0.0
+        entry = self._insiders.get(src)
+        max_ms = entry[0].tx_delay_ms if entry is not None else link.tx_delay_s * 1000.0
+        if max_ms <= 0.0:
+            return 0.0
+        return self._delivery_rng.uniform(0.0, max_ms)
 
     def _air(
         self,
@@ -1759,6 +1837,10 @@ class Simulation:
                 )
             return
         dst_state.driver.push_rx(dst_iface, frame, metrics)
+        if self._timing == "arrival":
+            # Process it now, as a shell's `handle_link_result` does, rather
+            # than at the next tick (design 50 §3.1).
+            self._tick_node(name)
 
     # --- contended medium ---------------------------------------------------
 
@@ -1848,6 +1930,11 @@ class Simulation:
                 pending = radio.queue.popleft()
             boot, _, frame = pending
             pending = None
+            # At the head of the queue, the radio's transmit delay: it stays
+            # busy meanwhile, so nothing overtakes the frame (design 50 §3.2).
+            delay_ms = self._tx_delay_ms(src, link)
+            if delay_ms > 0.0:
+                yield self.env.timeout(delay_ms)
             if not state.up or link.name in self._down_links:
                 # Powered off or cut with frames still queued: they die with it.
                 stats.outage_losses += 1 + len(radio.queue)

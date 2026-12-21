@@ -53,6 +53,8 @@ def test_the_failover_sandbox_scenario_is_the_lab_experiment() -> None:
     # gets one fast enough not to swamp the grid in collisions (as the
     # kill-a-relay preset does, test_sandbox_presets.py).
     assert radio["bitrate_bps"] >= 10e6
+    # Named, not left to the sandbox's default (design 50 §3.2).
+    assert radio["tx_delay_ms"] == failover.SANDBOX_TX_DELAY_MS
 
     assert doc["router"] == {
         "trickle_ms": list(failover.DEFAULT_TRICKLE),
@@ -125,10 +127,10 @@ def test_the_published_failover_result_opens_its_own_run_in_the_sandbox() -> Non
 
 def test_the_published_scenario_runs_on_the_sandboxs_seed_not_the_labs() -> None:
     # The sandbox draws its own random numbers, so the lab's seed carries
-    # nothing across. On the lab's seed 0 the sandbox's stream goes
-    # team-n22-n11-n10-hq and the kill of n12 is a bystander; the sandbox's
-    # seed is the one its own engine tests pin the story to
-    # (libs/wayfinder-sandbox/tests/presets.rs, kill_a_relay).
+    # nothing across: on some seeds the sandbox's stream goes around n12 and
+    # its kill is a bystander. The sandbox's seed is the one its own engine
+    # tests pin the story to (libs/wayfinder-sandbox/tests/presets.rs,
+    # kill_a_relay).
     assert failover.sandbox_scenario(victim="n12")["seed"] == failover.SANDBOX_SEED
     published = json.loads((DATA / "failover.json").read_text())
     assert published["sandbox"]["seed"] == failover.SANDBOX_SEED

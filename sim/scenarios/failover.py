@@ -107,19 +107,27 @@ SWEEP_SEEDS = tuple(range(10))
 SHOWCASE_SEED = 0
 """The seed of the single run the results page draws (`run_failover`'s)."""
 
-SANDBOX_SEED = 1
+SANDBOX_SEED = 5
 """The seed the published sandbox scenario runs on, which is not the lab's.
 The sandbox draws its own random numbers, so the lab's seed carries nothing
-across: on seed 0 the sandbox's stream never uses n12 and the kill is a
-bystander. Seed 1 is the one the sandbox's own engine tests pin the story to
-(`libs/wayfinder-sandbox/tests/presets.rs`, `kill_a_relay`), and the page's
-"Kill a relay" preset is this same scenario (`test_sandbox_presets.py`)."""
+across: on some seeds the sandbox's stream never uses n12 and the kill is a
+bystander (seeds 1, 3, 8 and 9 of 0-9, under design 50's arrival timing). Seed
+5 is the one the sandbox's own engine tests pin the story to
+(`libs/wayfinder-sandbox/tests/presets.rs`, `kill_a_relay`): the stream goes
+team-n12-n01-hq and delivers 29% in the ten seconds after the kill. The
+page's "Kill a relay" preset is this same scenario
+(`test_sandbox_presets.py`)."""
 SANDBOX_BITRATE_BPS = 10e6
 """The sandbox always contends a medium, where the lab's link has no airtime;
 10 Mb/s keeps collisions from swamping the grid (`sandbox_scenario`)."""
 SANDBOX_CAPTURE_DB = 6.0
 """How much stronger a frame must be to survive a collision in the sandbox's
 medium: the `Medium`'s own default, which the lab never reaches."""
+SANDBOX_TX_DELAY_MS = 10.0
+"""The most a sandbox radio waits before sending a frame (design 50 §3.2): the
+sandbox's default, named so the page's preset does not lean on it. The lab's
+grid stands for no particular radio; 10 ms is a de-synchronising value
+borrowed from BLE's `advDelay`."""
 
 
 def node_name(row: int, col: int) -> str:
@@ -187,6 +195,7 @@ def sandbox_scenario(victim: str, seed: int = SANDBOX_SEED) -> dict[str, Any]:
             "capture_db": SANDBOX_CAPTURE_DB,
             "noise_sigma_db": radio.noise_sigma_db,
             "delivery_steepness": radio.delivery_steepness,
+            "tx_delay_ms": SANDBOX_TX_DELAY_MS,
         },
         "router": {"trickle_ms": list(DEFAULT_TRICKLE), "keepalive_ms": None},
         # Row 0 at y = 0 and rows growing downward: the sandbox's plane is
