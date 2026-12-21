@@ -22,6 +22,7 @@ from wayfinder_sim.medium import FixedRate, Medium
 from wayfinder_sim.node import Node
 from wayfinder_sim.sandbox import parse
 from wayfinder_sim.scenario import Simulation
+from wayfinder_sim.traffic import find_payload
 
 PRESETS = Path(__file__).resolve().parents[2] / "www" / "sim" / "sandbox" / "presets"
 
@@ -180,6 +181,61 @@ def test_a_radio_never_reorders_its_own_frames():
     assert max(arrival_waits(flow)) > 0.010
 
 
+# --- §5: a kill or reboot during the wait ------------------------------------
+
+FAIL_S = 10.0
+
+
+def busy_pair(medium: Medium | None, recover_s: float | None):
+    """`a` streaming to `b` at 50 Hz under a 100 ms transmit delay, so `a`'s
+    radio is nearly always waiting when it is powered off at `FAIL_S`. On a
+    wire the backlog grows without bound (a 50 ms mean wait per 20 ms packet).
+    Returns the simulation and a tap on the link."""
+    sim = Simulation(
+        [Node("a"), Node("b")],
+        [Link(("a", "b"), PerfectWire(), name="ab", tx_delay_s=0.100, medium=medium)],
+        seed=1,
+        timing="arrival",
+    )
+    tap = sim.wiretap("ab")
+    sim.stream("a", "b", rate_hz=50.0, start_s=2.0, duration_s=20.0)
+    sim.fail_node("a", at_s=FAIL_S, recover_s=recover_s)
+    sim.run(until_s=FAIL_S + 2.0)
+    return sim, tap
+
+
+MEDIA = pytest.mark.parametrize(
+    "medium", [None, Medium(FixedRate(10e6))], ids=["wire", "medium"]
+)
+
+
+@MEDIA
+def test_a_node_killed_while_its_frame_waits_sends_nothing(medium):
+    sim, tap = busy_pair(medium, recover_s=None)
+    a = sim.mac("a")
+    before = [f for f in tap.by_source(a) if f.t_s <= FAIL_S]
+    after = [f for f in tap.by_source(a) if f.t_s > FAIL_S]
+    assert before, "a sent nothing before the kill"
+    assert after == [], f"a dead node sent {len(after)} frames"
+
+
+@MEDIA
+def test_a_reboot_drops_what_the_old_life_was_waiting_to_send(medium):
+    # Back up 50 ms after power-off, inside the 100 ms an old frame could
+    # still be waiting. The fresh router has no route to `b` yet, so a stream
+    # packet on the air in the next 200 ms can only come from the old life.
+    recover_s = FAIL_S + 0.050
+    sim, tap = busy_pair(medium, recover_s=recover_s)
+    a = sim.mac("a")
+    window = [f for f in tap.by_source(a) if FAIL_S < f.t_s <= recover_s + 0.200]
+    stale = [f for f in window if find_payload(f.raw) is not None]
+    assert stale == [], f"{len(stale)} stream packets outlived the reboot"
+    # The new life does transmit, and its first frame waits only its own draw,
+    # not the old life's backlog.
+    assert window, "the rebooted node sent nothing"
+    assert window[0].t_s <= recover_s + 0.100 + 0.001
+
+
 # --- §5: seed independence ------------------------------------------------------
 
 
@@ -188,21 +244,23 @@ GRID_SEEDS = range(8)
 
 def grid(seed: int) -> dict:
     """§1's grid: the kill-a-relay preset's 12 nodes at 1 Mb/s, routers only,
-    for 30 s."""
+    for 30 s, with the range cut from the preset's 700 m to §1's 600 m so a
+    node hears only its row and column neighbours (the diagonal is 636 m)."""
     doc = json.loads((PRESETS / "kill-a-relay.json").read_text())
     doc["seed"] = seed
     doc["duration_s"] = 30.0
     doc["radio"]["bitrate_bps"] = 1e6
+    doc["radio"]["max_range_m"] = 600.0
     doc["streams"] = []
     doc["events"] = []
     return doc
 
 
 def test_on_the_grid_no_seed_collides_far_more_than_another():
-    # §5 asks for the worst seed within 3x the median. Under tick timing this
-    # engine's counts on seeds 0-7 run 117 to 2750, a 23x spread whose median
-    # (about 1200) is high enough that 3x of it passes anyway, so the bound
-    # here is against the best seed instead.
+    # §5 asks for the worst seed within 3x the median; this bounds it by the
+    # best seed, which is stricter. Under tick timing this engine's counts on
+    # seeds 0-7 run 4 to 577 and fail either rule; under arrival timing they
+    # run 644 to 850.
     collisions = []
     for seed in GRID_SEEDS:
         run = parse(grid(seed))

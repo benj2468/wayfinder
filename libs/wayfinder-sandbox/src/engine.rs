@@ -656,3 +656,98 @@ impl Engine {
 fn secs_to_us(seconds: f64) -> u64 {
     libm::round(seconds * 1e6) as u64
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+    use crate::scenario::NodeSpec;
+    use crate::scenario::Radio;
+    use crate::scenario::RouterSettings;
+    use crate::scenario::StreamSpec;
+
+    /// Two nodes in range, `a` streaming to `b` at 50 Hz under a 100 ms
+    /// transmit delay, so `a`'s radio spends most of its time waiting.
+    fn busy_pair() -> Scenario {
+        let node = |name: &str, x: f64| NodeSpec {
+            name: name.into(),
+            x,
+            y: 0.0,
+        };
+        Scenario {
+            schema: 1,
+            seed: 3,
+            duration_s: 30.0,
+            radio: Radio {
+                tx_power_dbm: 20.0,
+                max_range_m: 300.0,
+                freq_hz: 2.4e9,
+                bitrate_bps: 250_000.0,
+                capture_db: 6.0,
+                noise_sigma_db: 1.5,
+                delivery_steepness: 0.3,
+                tx_delay_ms: 100.0,
+            },
+            router: RouterSettings {
+                trickle_ms: [1000, 8000],
+                keepalive_ms: None,
+            },
+            nodes: vec![node("a", 0.0), node("b", 200.0)],
+            jammers: vec![],
+            streams: vec![StreamSpec {
+                src: "a".into(),
+                dst: "b".into(),
+                rate_hz: 50.0,
+                start_s: 2.0,
+            }],
+            events: vec![],
+        }
+    }
+
+    /// An engine at the first instant after 10 s where node `a` holds a frame
+    /// waiting out its delay, and the boot epoch that frame belongs to.
+    fn waiting_engine() -> (Engine, u32) {
+        let mut e = Engine::new(&busy_pair()).unwrap();
+        let mut t_ms = 10_000;
+        while e.nodes[0].delayed.is_none() {
+            t_ms += 1;
+            e.run_until(t_ms);
+        }
+        let epoch = e.nodes[0].epoch;
+        (e, epoch)
+    }
+
+    /// Design 50 §5: killing a node drops the frame it was waiting to send,
+    /// so the wait's `TxStart` puts nothing on the air.
+    #[test]
+    fn a_kill_during_the_wait_drops_the_frame() {
+        let (mut e, epoch) = waiting_engine();
+        let sent = e.nodes[0].stats.tx_frames;
+        e.handle(Event::Kill(0));
+        assert!(e.nodes[0].delayed.is_none(), "the dead node kept its frame");
+        e.handle(Event::TxStart(0, epoch));
+        assert_eq!(e.nodes[0].stats.tx_frames, sent, "a dead node sent");
+    }
+
+    /// Design 50 §5: a reboot drops the frame the old life was waiting to
+    /// send. The fresh router stages its own first frame at once, with its own
+    /// draw; the old life's `TxStart` must not send that one early either.
+    #[test]
+    fn a_reboot_during_the_wait_drops_the_frame() {
+        let (mut e, old_epoch) = waiting_engine();
+        let old_frame = e.nodes[0].delayed.clone().unwrap();
+        let sent = e.nodes[0].stats.tx_frames;
+        e.handle(Event::Revive(0));
+        assert_ne!(e.nodes[0].epoch, old_epoch);
+        assert_ne!(
+            e.nodes[0].delayed.as_ref(),
+            Some(&old_frame),
+            "the old life's frame survived the reboot"
+        );
+        let fresh = e.nodes[0].delayed.clone();
+        e.handle(Event::TxStart(0, old_epoch));
+        assert_eq!(e.nodes[0].stats.tx_frames, sent, "the old wait sent");
+        assert_eq!(e.nodes[0].delayed, fresh, "the old wait took the new frame");
+    }
+}

@@ -569,3 +569,36 @@ fn a_dead_node_shows_no_neighbours_and_no_links() {
         after.links
     );
 }
+
+/// Two nodes in range, `a` streaming to `b` fast enough that its radio is
+/// nearly always waiting out a 100 ms transmit delay (design 50 §3.2), so a
+/// kill or reboot of `a` lands inside a wait.
+fn busy_pair(seed: u64) -> Scenario {
+    let mut s = scenario(vec![node("a", 0.0, 0.0), node("b", 200.0, 0.0)]);
+    s.seed = seed;
+    s.duration_s = 30.0;
+    s.radio.tx_delay_ms = 100.0;
+    s.streams = vec![stream("a", "b", 50.0, 2.0)];
+    s
+}
+
+/// Design 50 §5: a frame waiting at the head of the queue dies with the node.
+/// Nothing leaves a killed node, including the frame it was waiting to send.
+#[test]
+fn a_node_killed_while_its_frame_waits_sends_nothing() {
+    for seed in 0..8 {
+        let kill_ms = 10_000 + 37 * seed;
+        let mut s = busy_pair(seed);
+        s.events = vec![kill(kill_ms as f64 / 1000.0, "a")];
+        let mut e = Engine::new(&s).unwrap();
+        e.run_until(kill_ms + 1);
+        let at_kill = e.snapshot().nodes[0].clone();
+        assert!(!at_kill.up);
+        e.run_until(e.end_ms());
+        let after = e.snapshot().nodes[0].clone();
+        assert_eq!(
+            after.tx_frames, at_kill.tx_frames,
+            "seed {seed}: a dead node put a frame on the air"
+        );
+    }
+}

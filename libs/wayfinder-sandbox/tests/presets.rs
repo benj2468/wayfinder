@@ -109,17 +109,21 @@ fn every_preset_names_its_transmit_delay() {
     }
 }
 
-/// Design 50 §5: on §1's grid (the kill-a-relay preset's 12 nodes at 1 Mb/s,
+/// Design 50 §5: on §1's grid (the kill-a-relay preset's 12 nodes at 1 Mb/s
+/// with a 600 m range, so each hears only its row and column neighbours,
 /// routers only, 30 s), the worst of seeds 0-7 collides at most 3 times as
 /// often as the best. On a tick grid the count was a draw of boot phases:
-/// 4 to 942 over the same seeds. (§5 bounds the worst by the median; the best
-/// is the bound the Python engine needs, `test_transmit_timing.py`, and the
-/// two engines share one rule.)
+/// 4 to 942 over the same seeds; under arrival timing it is 611 to 732. (§5
+/// bounds the worst by the median; the best is stricter, and the two engines
+/// share one rule with `test_transmit_timing.py`.)
 #[test]
 fn on_the_grid_no_seed_collides_far_more_than_another() {
     let mut grid = preset("kill-a-relay");
     grid.duration_s = 30.0;
     grid.radio.bitrate_bps = 1e6;
+    // The preset's 700 m reaches the diagonal neighbour (636 m); §1's grid
+    // does not.
+    grid.radio.max_range_m = 600.0;
     grid.streams.clear();
     grid.events.clear();
     let mut collisions: Vec<u64> = (0..8)
