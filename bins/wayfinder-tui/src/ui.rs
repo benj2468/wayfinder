@@ -2858,4 +2858,18 @@ mod tests {
         assert!(text.contains("0 recv"), "got: {text}");
         assert!(!text.contains("(min/avg/max)"), "got: {text}");
     }
+
+    /// Every kind the API defines must have a name here. `unknown` is only for
+    /// a node newer than this build.
+    #[test]
+    fn every_defined_alarm_kind_has_a_name() {
+        let kinds = (0..=i32::from(u8::MAX))
+            .filter_map(|n| AlarmKind::try_from(n).ok())
+            .filter(|kind| *kind != AlarmKind::Unspecified);
+        for kind in kinds {
+            assert_ne!(alarm_kind_name(kind as i32), "unknown", "{kind:?}");
+        }
+        assert_eq!(alarm_kind_name(AlarmKind::Unspecified as i32), "unknown");
+        assert_eq!(alarm_kind_name(i32::MAX), "unknown");
+    }
 }

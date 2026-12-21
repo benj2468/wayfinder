@@ -1045,4 +1045,25 @@ mod tests {
         assert_eq!(sessions_revoked("ops", 1), "Revoked 1 session for ops.");
         assert_eq!(sessions_revoked("ops", 4), "Revoked 4 sessions for ops.");
     }
+
+    /// Every kind the API defines must have a title and a code here. The
+    /// fallbacks are only for a node newer than this build.
+    #[test]
+    fn every_defined_alarm_kind_has_a_title_and_a_code() {
+        let kinds = (0..=i32::from(u8::MAX))
+            .filter_map(|n| AlarmKind::try_from(n).ok())
+            .filter(|kind| *kind != AlarmKind::Unspecified);
+        for kind in kinds {
+            assert_ne!(
+                alarm_title(kind as i32),
+                "Unrecognised condition",
+                "{kind:?}"
+            );
+            assert_ne!(alarm_code(kind as i32), "unknown", "{kind:?}");
+        }
+        for unnamed in [AlarmKind::Unspecified as i32, i32::MAX] {
+            assert_eq!(alarm_title(unnamed), "Unrecognised condition");
+            assert_eq!(alarm_code(unnamed), "unknown");
+        }
+    }
 }
