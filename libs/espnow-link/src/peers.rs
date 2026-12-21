@@ -26,30 +26,43 @@ pub(crate) struct PeerTable {
 impl PeerTable {
     /// Mark `mac` as just used, returning its run of unacknowledged unicasts,
     /// or `None` if it is not registered.
-    pub(crate) fn touch(&mut self, _mac: Mac) -> Option<u8> {
-        todo!()
+    pub(crate) fn touch(&mut self, mac: Mac) -> Option<u8> {
+        let at = self.peers.iter().position(|p| p.mac == mac)?;
+        // To the back, keeping the rest in order. A rotate over 16 seven-byte
+        // entries, against a radio send.
+        self.peers[at..].rotate_left(1);
+        self.peers.last().map(|p| p.no_acks)
     }
 
     /// Make room for one more peer, returning the least recently used one if
     /// it had to go. The caller unregisters it from the radio.
     pub(crate) fn evict_if_full(&mut self) -> Option<Mac> {
-        todo!()
+        self.peers.is_full().then(|| self.peers.remove(0).mac)
     }
 
     /// Record `mac` as registered and just used. Call after
     /// [`Self::evict_if_full`], for a `mac` that [`Self::touch`] did not find.
-    pub(crate) fn insert(&mut self, _mac: Mac) {
-        todo!()
+    pub(crate) fn insert(&mut self, mac: Mac) {
+        let pushed = self.peers.push(Peer { mac, no_acks: 0 });
+        debug_assert!(pushed.is_ok(), "insert without evict_if_full");
     }
 
     /// Count one more unacknowledged unicast to `mac`, returning the new run.
-    pub(crate) fn no_ack(&mut self, _mac: Mac) -> u8 {
-        todo!()
+    pub(crate) fn no_ack(&mut self, mac: Mac) -> u8 {
+        match self.peers.iter_mut().find(|p| p.mac == mac) {
+            Some(peer) => {
+                peer.no_acks = peer.no_acks.saturating_add(1);
+                peer.no_acks
+            }
+            None => 0,
+        }
     }
 
     /// `mac` was heard from, or acknowledged: its run starts over.
-    pub(crate) fn alive(&mut self, _mac: Mac) {
-        todo!()
+    pub(crate) fn alive(&mut self, mac: Mac) {
+        if let Some(peer) = self.peers.iter_mut().find(|p| p.mac == mac) {
+            peer.no_acks = 0;
+        }
     }
 
     /// No duplicates: two entries for one peer would unregister it from the

@@ -19,7 +19,7 @@ const VERSION: u8 = 0x01;
 const PROBE_VERSION: u8 = 0xFF;
 
 /// Bytes of `[magic][version]` ahead of the mesh frame.
-const TAG_LEN: usize = 2;
+pub(crate) const TAG_LEN: usize = 2;
 
 /// Largest mesh frame (`[dst][src][protocol][payload]`) this link carries.
 ///
@@ -56,8 +56,21 @@ pub enum DropReason {
 ///
 /// Total over arbitrary input: this is the first code a stranger's bytes
 /// reach.
-pub fn decode_packet(_src: [u8; 6], _bytes: &[u8]) -> Result<&LinkFrame, DropReason> {
-    todo!()
+pub fn decode_packet(src: [u8; 6], bytes: &[u8]) -> Result<&LinkFrame, DropReason> {
+    let frame = match bytes {
+        [MAGIC, VERSION, frame @ ..] => frame,
+        [MAGIC, version, ..] => return Err(DropReason::UnknownVersion(*version)),
+        [MAGIC] => return Err(DropReason::Malformed),
+        _ => return Err(DropReason::Foreign),
+    };
+    if frame.len() > MAX_FRAME_LEN {
+        return Err(DropReason::Malformed);
+    }
+    let frame = decode_frame(frame).map_err(|_| DropReason::Malformed)?;
+    if frame.src.0 != src {
+        return Err(DropReason::SrcMismatch);
+    }
+    Ok(frame)
 }
 
 /// Write the packet for `data` sent by `origin` into `out`, returning its
@@ -66,17 +79,20 @@ pub fn decode_packet(_src: [u8; 6], _bytes: &[u8]) -> Result<&LinkFrame, DropRea
 /// [`LinkError::BufferFull`] if the frame exceeds [`MAX_FRAME_LEN`]. Never
 /// truncates.
 pub(crate) fn encode_packet(
-    _origin: Mac,
-    _data: &LinkFrameData<'_>,
-    _out: &mut [u8; MAX_PACKET_LEN],
+    origin: Mac,
+    data: &LinkFrameData<'_>,
+    out: &mut [u8; MAX_PACKET_LEN],
 ) -> Result<usize, LinkError> {
-    todo!()
+    let frame_len = Whole::assemble_frame(origin, data, &mut out[TAG_LEN..])?;
+    out[..TAG_LEN].copy_from_slice(&[MAGIC, VERSION]);
+    Ok(TAG_LEN + frame_len)
 }
 
 /// Fill `out` with the bring-up probe: a full-length packet every receiver
 /// drops as an unknown version, logging the length that arrived.
-pub(crate) fn probe(_out: &mut [u8; MAX_PACKET_LEN]) {
-    todo!()
+pub(crate) fn probe(out: &mut [u8; MAX_PACKET_LEN]) {
+    out.fill(0);
+    out[..TAG_LEN].copy_from_slice(&[MAGIC, PROBE_VERSION]);
 }
 
 #[cfg(test)]

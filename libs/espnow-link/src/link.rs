@@ -3,12 +3,21 @@
 use interfaces::frame::LinkFrameData;
 use interfaces::frame::Mac;
 use interfaces::link::LinkError;
+use interfaces::link::LinkMetrics;
+use tracing::debug;
+use tracing::error;
+use tracing::trace;
 use wayfinder::link::FanOut;
 use wayfinder::link::LinkT;
 use wayfinder::link::Received;
 
 use crate::MAX_FRAME_LEN;
 use crate::MAX_PACKET_LEN;
+use crate::packet;
+use crate::packet::DropReason;
+use crate::packet::TAG_LEN;
+use crate::packet::decode_packet;
+use crate::packet::encode_packet;
 use crate::peers::PeerTable;
 
 /// After this many unicasts in a row without an acknowledgement, a peer is
@@ -151,7 +160,74 @@ impl<R: EspNowRadio> EspNowLink<R> {
     /// Sent once at bring-up. It is how a board run shows that the radio
     /// carries more than ESP-NOW v1's 250 bytes, which this format relies on.
     pub async fn send_probe(&mut self) -> Result<(), LinkError> {
-        todo!()
+        if self.retired {
+            return Err(LinkError::NotPresent);
+        }
+        packet::probe(&mut self.buf);
+        match self.radio.send(Mac::BROADCAST.0, &self.buf).await {
+            Ok(()) | Err(RadioTxError::NoAck) => Ok(()),
+            Err(e) => Err(self.failed(e)),
+        }
+    }
+
+    /// Whether `dst` can be sent a unicast now, registering it with the radio
+    /// on first use.
+    fn unicast_to(&mut self, dst: Mac) -> bool {
+        // A group address is nobody's radio address.
+        if dst.is_multicast() {
+            return false;
+        }
+        if let Some(no_acks) = self.peers.touch(dst) {
+            return no_acks < DEMOTE_AFTER;
+        }
+        if let Some(evicted) = self.peers.evict_if_full() {
+            self.radio.remove_peer(evicted.0);
+        }
+        if self.radio.add_peer(dst.0).is_err() {
+            self.counters.peer_fallback_broadcast =
+                self.counters.peer_fallback_broadcast.wrapping_add(1);
+            trace!(?dst, "tx: peer not registered, sending as a broadcast");
+            return false;
+        }
+        self.peers.insert(dst);
+        true
+    }
+
+    /// Account for a send the radio did not make, retiring the link if the
+    /// radio is lost.
+    fn failed(&mut self, error: RadioTxError) -> LinkError {
+        if error != RadioTxError::Wedged {
+            return LinkError::TransmitFailed;
+        }
+        self.retired = true;
+        error!("espnow: send callback never fired, link retired until reset");
+        LinkError::NotPresent
+    }
+
+    /// Log the counters if any has changed since they last were.
+    fn log_counters(&mut self) {
+        if self.counters == self.logged {
+            return;
+        }
+        self.logged = self.counters;
+        let Counters {
+            unicast_unacked,
+            peer_fallback_broadcast,
+            peer_demoted,
+            rx_foreign,
+            rx_malformed,
+        } = self.counters;
+        let heap = self.radio.heap();
+        debug!(
+            unicast_unacked,
+            peer_fallback_broadcast,
+            peer_demoted,
+            rx_foreign,
+            rx_malformed,
+            heap_free = heap.map(|h| h.free),
+            heap_max_used = heap.map(|h| h.max_used),
+            "espnow counters"
+        );
     }
 }
 
@@ -160,12 +236,79 @@ impl<R: EspNowRadio> LinkT for EspNowLink<R> {
         Some(FanOut::broadcast(MAX_FRAME_LEN))
     }
 
-    async fn send(&mut self, _origin: Mac, _data: &LinkFrameData<'_>) -> Result<usize, LinkError> {
-        todo!()
+    /// Unicast to a neighbor that acknowledges, and a broadcast otherwise:
+    /// receivers take either, since the router filters on the frame's own
+    /// `dst`.
+    ///
+    /// A unicast nobody acknowledged is still `Ok`. It was transmitted, so it
+    /// is airtime `record_tx` should see, and recovering the frame is
+    /// routing's job.
+    async fn send(&mut self, origin: Mac, data: &LinkFrameData<'_>) -> Result<usize, LinkError> {
+        if self.retired {
+            return Err(LinkError::NotPresent);
+        }
+        let len = encode_packet(origin, data, &mut self.buf)?;
+        let dst = data.dst;
+        if dst.is_broadcast() {
+            self.log_counters();
+        }
+
+        let unicast = self.unicast_to(dst);
+        let radio_dst = if unicast { dst } else { Mac::BROADCAST };
+        match self.radio.send(radio_dst.0, &self.buf[..len]).await {
+            Ok(()) if unicast => self.peers.alive(dst),
+            Err(RadioTxError::NoAck) if unicast => {
+                trace!(?dst, "tx: unicast unacknowledged");
+                self.counters.unicast_unacked = self.counters.unicast_unacked.wrapping_add(1);
+                if self.peers.no_ack(dst) == DEMOTE_AFTER {
+                    self.counters.peer_demoted = self.counters.peer_demoted.wrapping_add(1);
+                }
+            }
+            // A broadcast has nobody to acknowledge it.
+            Ok(()) | Err(RadioTxError::NoAck) => {}
+            Err(e) => return Err(self.failed(e)),
+        }
+        Ok(len - TAG_LEN)
     }
 
+    /// Cancel-safe: the radio's `recv` is the only await, and nothing is kept
+    /// across it.
     async fn recv<'a>(&'a mut self) -> Result<Received<'a>, LinkError> {
-        todo!()
+        if self.retired {
+            return core::future::pending().await;
+        }
+        let rx = loop {
+            let rx = self.radio.recv(&mut self.buf).await;
+            // One that did not fit the buffer was cut short, and a truncated
+            // frame parses and lies.
+            let reason = match decode_packet(rx.src, &self.buf[..rx.len.min(MAX_PACKET_LEN)]) {
+                Ok(_) if rx.len <= MAX_PACKET_LEN => break rx,
+                Ok(_) => DropReason::Malformed,
+                Err(reason) => reason,
+            };
+            let counter = match reason {
+                DropReason::Foreign | DropReason::UnknownVersion(_) => {
+                    &mut self.counters.rx_foreign
+                }
+                DropReason::Malformed | DropReason::SrcMismatch => &mut self.counters.rx_malformed,
+            };
+            *counter = counter.wrapping_add(1);
+            trace!(src = ?Mac(rx.src), len = rx.len, ?reason, "drop: not a mesh frame");
+        };
+        self.peers.alive(Mac(rx.src));
+
+        // Again, outside the loop: the borrow it returns cannot escape a loop
+        // that goes on writing to `buf`.
+        let frame =
+            decode_packet(rx.src, &self.buf[..rx.len]).map_err(|_| LinkError::MalformedFrame)?;
+        let rssi = rx.rssi_dbm.clamp(i16::MIN.into(), i16::MAX.into()) as i16;
+        Ok(Received {
+            frame,
+            metrics: LinkMetrics {
+                rssi_dbm: Some(rssi),
+                ..LinkMetrics::default()
+            },
+        })
     }
 }
 
@@ -180,7 +323,6 @@ mod tests {
 
     use super::*;
     use crate::PEERS;
-    use crate::packet::encode_packet;
 
     const BROADCAST: [u8; 6] = [0xff; 6];
 
