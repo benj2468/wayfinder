@@ -15,8 +15,10 @@ instant an event actually needs them.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import itertools
 import math
+import struct
 from collections import defaultdict, deque
 from collections.abc import Callable, Sequence
 from random import Random
@@ -61,6 +63,64 @@ _MIN_TICK_INTERVAL_MS = 10
 _MAX_TICK_INTERVAL_MS = 1000
 TIMINGS = ("tick", "arrival")
 """The values `Simulation`'s `timing` takes (design 50)."""
+
+DRAWS = ("shared", "keyed")
+"""The values `Simulation`'s `draws` takes: where a member's channel draws
+come from."""
+
+_Draws = Callable[[str], Random]
+"""The stream one transmission's draws come from, for each receiver."""
+
+
+_WORDS = struct.Struct("<8Q")
+"""A 64-byte BLAKE2b digest as eight 64-bit words."""
+
+
+class _KeyedStream(Random):
+    """A short random stream named by a string: its 64-bit words are
+    BLAKE2b(key, block) for block 0, 1, …, taken eight at a time, and
+    `random()` is a word's top 53 bits. Every other `Random` method builds on
+    `random()` and `getrandbits()`, so `gauss`, `uniform` and the rest work.
+
+    `Random(key)` would do the same job, but seeding a Mersenne Twister costs
+    more than a reception's whole channel evaluation, and keyed draws open
+    one stream per reception. A reception takes three words (two for its
+    fading, one for its delivery draw), so one block serves it."""
+
+    _key: bytes = b""
+    _block: int = 0
+    _words: list[int]
+    gauss_next: float | None = None
+
+    def __init__(self, key: str) -> None:
+        self._words = []
+        super().__init__(key)
+
+    def seed(self, a: object = None, version: int = 2) -> None:
+        self._key = str(a).encode()
+        self._block = 0
+        self._words = []
+        self.gauss_next = None
+
+    def _word(self) -> int:
+        if not self._words:
+            digest = hashlib.blake2b(
+                self._key, salt=self._block.to_bytes(16, "little")
+            ).digest()
+            self._block += 1
+            self._words = list(_WORDS.unpack(digest))
+        return self._words.pop()
+
+    def random(self) -> float:
+        return (self._word() >> 11) * (1.0 / 9007199254740992.0)
+
+    def getrandbits(self, k: int) -> int:
+        bits, have = 0, 0
+        while have < k:
+            bits |= self._word() << have
+            have += 64
+        return bits & ((1 << k) - 1)
+
 
 _TICK_INTERVAL_DIVISOR = 4
 """A derived tick is `i_min / 4`, clamped to `[10, 1000]` ms. The ceiling
@@ -174,6 +234,7 @@ class Simulation:
         seed: int = 0,
         mesh: Mesh | None = None,
         timing: str = "tick",
+        draws: str = "shared",
     ) -> None:
         """`mesh`, when given, makes this an *authenticated* mesh: every node
         carrying a `Credential` is enrolled against that root before the run
@@ -193,10 +254,38 @@ class Simulation:
           handed to its router, as every driver shell does, and each frame
           waits `U(0, Link.tx_delay_s)` at the head of its radio's queue
           before going out (`Insider.tx_delay_ms` for a captured node). The
-          periodic tick still drives the router's timers."""
+          periodic tick still drives the router's timers.
+
+        `draws` is where a member's channel draws come from (its fading, its
+        delivery draw, and its transmit delay under arrival timing), one of
+        `DRAWS`:
+
+        - `"shared"`: one stream of the seed, taken in the order things go
+          on the air. Every result published so far was measured this way,
+          and it stays the default. A frame one run sends and another does
+          not shifts every draw after it, on every link.
+        - `"keyed"`: each reception draws from its own stream, keyed by the
+          seed, the link, the sender, the receiver, the instant and the
+          frame's bytes (and a count, for the same frame sent twice at one
+          instant). A draw then depends on nothing else that went on the
+          air, so two runs that differ only in what one node withholds (an
+          attacked field and its honest twin, wf-ef7w) see the same channel
+          for every frame both send. Each draw is as random as a shared one;
+          only their coupling differs.
+
+        Wiretaps, adversaries, reactive jammers and insiders draw from
+        streams of their own under either."""
         if timing not in TIMINGS:
             raise ValueError(f"timing={timing!r} is not one of {TIMINGS!r}")
+        if draws not in DRAWS:
+            raise ValueError(f"draws={draws!r} is not one of {DRAWS!r}")
         self._timing = timing
+        self._draws = draws
+        # Under keyed draws, how many times each `(tag, link, sender, frame
+        # digest)` has gone out at `_sent_at_ms`, so a repeat at one instant
+        # draws afresh. Cleared when the clock moves.
+        self._sent_at_ms = -1.0
+        self._sent_count: dict[tuple[str, str, str, bytes], int] = {}
         node_list = list(nodes)
         names = [n.name for n in node_list]
         if len(set(names)) != len(names):
@@ -1585,7 +1674,9 @@ class Simulation:
             boot, free_ms = self._wire_free.get(key, (state.boot, self.env.now))
             if boot != state.boot:
                 free_ms = self.env.now
-            depart_ms = max(self.env.now, free_ms) + self._tx_delay_ms(src_name, link)
+            depart_ms = max(self.env.now, free_ms) + self._tx_delay_ms(
+                src_name, link, frame
+            )
             self._wire_free[key] = (state.boot, depart_ms)
             if depart_ms > self.env.now:
                 self.env.process(
@@ -1598,7 +1689,9 @@ class Simulation:
         """Put `frame` on the air of a link with no medium, now."""
         tx_pos = self._states[src_name].node.mobility.position(self.env.now / 1000.0)
         receivers = self._receivers_for(link, src_name)
-        self._air(link, frame, tx_pos, receivers, self._delivery_rng)
+        self._air(
+            link, frame, tx_pos, receivers, self._member_draws(link, src_name, frame)
+        )
 
     def _wire_proc(self, wait_ms: float, link: Link, src_name: str, frame: bytes):
         state = self._states[src_name]
@@ -1608,20 +1701,46 @@ class Simulation:
         if state.up and state.boot == boot and link.name not in self._down_links:
             self._air_wire(link, src_name, frame)
 
-    def _tx_delay_ms(self, src: str, link: Link) -> float:
+    def _tx_delay_ms(self, src: str, link: Link, frame: bytes) -> float:
         """Under arrival timing, how long `src`'s radio on `link` waits
         before its next transmission: `U(0, max)`, where `max` is the link's
         `tx_delay_s`, or a captured node's own `Insider.tx_delay_ms`. Drawn
         from the delivery stream, and only when `max` is positive, so a run
-        with no delay draws exactly what tick timing does. Zero under tick
-        timing."""
+        with no delay draws exactly what tick timing does; under keyed
+        draws, from `frame`'s own stream instead. Zero under tick timing."""
         if self._timing != "arrival":
             return 0.0
         entry = self._insiders.get(src)
         max_ms = entry[0].tx_delay_ms if entry is not None else link.tx_delay_s * 1000.0
         if max_ms <= 0.0:
             return 0.0
+        if self._draws == "keyed":
+            key = self._occurrence("delay", link, src, frame)
+            return _KeyedStream(key).uniform(0.0, max_ms)
         return self._delivery_rng.uniform(0.0, max_ms)
+
+    def _member_draws(self, link: Link, src: str, frame: bytes) -> _Draws:
+        """The streams a member's transmission of `frame` on `link` draws
+        from, per receiver (`draws`)."""
+        if self._draws == "shared":
+            rng = self._delivery_rng
+            return lambda _dst: rng
+        key = self._occurrence("rx", link, src, frame)
+        return lambda dst: _KeyedStream(f"{key}:{dst}")
+
+    def _occurrence(self, tag: str, link: Link, src: str, frame: bytes) -> str:
+        """The key of this sending of `frame` by `src` on `link` now: the
+        seed, those, the instant, a digest of the bytes, and how many times
+        the same had already gone out at this instant."""
+        now = self.env.now
+        if now != self._sent_at_ms:
+            self._sent_at_ms = now
+            self._sent_count.clear()
+        digest = hashlib.blake2b(frame, digest_size=16).digest()
+        count_key = (tag, link.name or "", src, digest)
+        n = self._sent_count.get(count_key, 0)
+        self._sent_count[count_key] = n + 1
+        return f"{self._seed}:{tag}:{link.name}:{src}:{now!r}:{digest.hex()}:{n}"
 
     def _air(
         self,
@@ -1629,11 +1748,12 @@ class Simulation:
         frame: bytes,
         tx_pos: Vec3,
         receivers: Sequence[str],
-        rng: Random,
+        draws: _Draws,
         sender: Adversary | None = None,
     ) -> None:
-        """Send `frame` from `tx_pos` over an uncontended `link`. `sender` is
-        set when an adversary transmits, so it does not overhear itself."""
+        """Send `frame` from `tx_pos` over an uncontended `link`, each
+        receiver drawing from `draws(receiver)`. `sender` is set when an
+        adversary transmits, so it does not overhear itself."""
         t_s = self.env.now / 1000.0
         # Tap on transmit, not on delivery: a listener hears what went out
         # over the medium, including the frames a lossy channel then drops
@@ -1652,6 +1772,7 @@ class Simulation:
             if not dst_state.up:
                 continue
             rx_pos = dst_state.node.mobility.position(t_s)
+            rng = draws(dst_name)
             sample = channel.evaluate(tx_pos, rx_pos, t_s, rng)
             rssi = sample.metrics.rssi_dbm
             if self._jammers and rssi is not None:
@@ -1932,7 +2053,7 @@ class Simulation:
             pending = None
             # At the head of the queue, the radio's transmit delay: it stays
             # busy meanwhile, so nothing overtakes the frame (design 50 §3.2).
-            delay_ms = self._tx_delay_ms(src, link)
+            delay_ms = self._tx_delay_ms(src, link, frame)
             if delay_ms > 0.0:
                 yield self.env.timeout(delay_ms)
             if not state.up or link.name in self._down_links:
@@ -1969,7 +2090,7 @@ class Simulation:
             frame,
             state.node.mobility.position(now / 1000.0),
             self._receivers_for(link, src),
-            self._delivery_rng,
+            self._member_draws(link, src, frame),
             airtime_ms,
             lambda: state.boot != boot,
         )
@@ -1980,7 +2101,7 @@ class Simulation:
         frame: bytes,
         tx_pos: Vec3,
         receivers: Sequence[str],
-        rng: Random,
+        draws: _Draws,
         airtime_ms: float,
         cut_off: Callable[[], bool],
         sender: Adversary | None = None,
@@ -2008,6 +2129,7 @@ class Simulation:
             dst_state = self._states[dst]
             if not dst_state.up:
                 continue
+            rng = draws(dst)
             sample = channel.evaluate(
                 tx_pos, dst_state.node.mobility.position(t_s), t_s, rng
             )
@@ -2187,7 +2309,7 @@ class Simulation:
         if link.medium is None:
             stats.tx_frames += 1
             tx_pos = adversary.mobility.position(self.env.now / 1000.0)
-            self._air(link, frame, tx_pos, link.endpoints, rng, adversary)
+            self._air(link, frame, tx_pos, link.endpoints, lambda _dst: rng, adversary)
             return
         radio = self._adversary_radios.setdefault(key, _Radio())
         if radio.sending and len(radio.queue) >= link.medium.queue_limit:
@@ -2227,7 +2349,7 @@ class Simulation:
                 frame,
                 adversary.mobility.position(now / 1000.0),
                 link.endpoints,
-                rng,
+                lambda _dst: rng,
                 airtime_ms,
                 lambda: False,
                 adversary,
