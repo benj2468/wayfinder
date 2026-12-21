@@ -87,7 +87,7 @@ baseline agrees   4447 of 8999 (49.4%) where a choice existed — the figure to 
 regret (-ln p)    mean 0.189; 4552 rows (50.6%) where the baseline's pick costs more
 ```
 
-Two of those deserve emphasis, because they are the ones that decide whether a
+Three things deserve emphasis, because they are the ones that decide whether a
 sweep produced anything:
 
 - **Baseline agreement is reported over rows where a choice existed**, not
@@ -102,6 +102,24 @@ sweep produced anything:
   oracle's. Two near-equal paths disagreed over cost
   nothing; a pick with no path behind it at all (`dead ends`) is counted
   separately, since infinite regret would swallow the mean.
+- **Half the rows are unlabelled, and `−ln p` labels made it so.** The same
+  18 360 rows are 64.2% labelled under ETX labels (schema version 2) and
+  49.0% under `−ln p`. On the 4 990 rows ETX labels and `−ln p` does not,
+  the `−ln p` path is longer every time (3.4 hops on average against 1.3)
+  and starts on a stronger link (first-hop delivery 0.96 against 0.71): a
+  perfect-ish link costs almost nothing under `−ln p`, so a chain of strong
+  short hops beats one marginal long one. Its first hop is a neighbor the
+  router does not hold as a path to that originator at all: in none of those
+  rows is it a candidate cut off past slot 4, and every one of those
+  originators had four paths or fewer. The candidate set, not the slot
+  limit, is the binding constraint. On the attacked fields below (seeds
+  100–219) the drop is larger, 82.2% to 36.6% of 3 304 290 rows, for the same
+  reason (4.1 hops against 1.0; first hop 0.98 against 0.88). Every
+  agreement and lift figure is computed over labelled rows, so a figure
+  measured under ETX labels and one under `−ln p` are over different rows.
+  (These splits come from relabelling the same router snapshots under both
+  costs in a one-off script, not from a committed command; the `−ln p`
+  shares match `inspect` and the attack baseline's conditions exactly.)
 
 `--rows` is the last resort when a number looks wrong — it prints each
 candidate's features, its oracle `−ln p`, and which slot each policy picked:
@@ -562,6 +580,10 @@ poisoned slot. Each gap is the **mean**, over moved rows, of the poisoned
 slot's feature minus the oracle slot's, for every one of the six candidate
 features (`schema.CANDIDATE_FEATURES`). Labels in `−ln p` (schema version 3,
 wf-92p2); the ETX-labelled table this replaces is in git history (before wf-92p2).
+Under `−ln p` 36.6% of the 3 304 290 rows these seeds produce are labelled,
+against 82.2% under ETX (see "Inspecting a dataset" for why), so the
+table's shares are over a smaller and different set of rows than the ETX
+table's were.
 
 | insider | held out | rows moved | `argmax(tq)` on moved | model on moved | `argmax(tq)` misled | model misled | `argmax(tq)` / model on the rest | poisoned TQ ≥ oracle's |
 |---|---|---|---|---|---|---|---|---|
@@ -590,8 +612,10 @@ What it says, and what it does not:
 - **The model finds the oracle's slot on moved rows less often than
   `argmax(tq)`**: 26.9% against 30.8%, and lower in every behaviour by 2.6 to
   5.8 points. On every other row it beats `argmax(tq)` by 19.8 points (75.1%
-  against 55.3%), about the 19.5 it gained under ETX. `argmax(tq)` itself
-  agrees with the label more than it did (55.3% on the rest, against 49.1%),
+  against 55.3%), about the 19.5 it gained under ETX, though the two are
+  over different rows: the labelled share fell from 82.2% to 36.6%, so the
+  lift held on the rows `−ln p` can still label, not on the same rows.
+  `argmax(tq)` itself agrees with the label more than it did (55.3% on the rest, against 49.1%),
   because TQ is a product along the path, as `−ln p` is a sum.
 - **The model is now misled more often than `argmax(tq)`, in every
   behaviour**: 60.2% of moved rows against 40.8% overall (selective forwarder
