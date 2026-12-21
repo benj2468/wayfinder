@@ -169,3 +169,31 @@ def test_delivery_cost_takes_the_relay_that_delivers_more() -> None:
     assert oracle.costs_to(graph, dest="d", cost=oracle.delivery_cost)[
         "a"
     ] == pytest.approx(-math.log(0.946**2))
+
+
+def test_a_tie_on_cost_goes_to_the_shorter_path_so_perfect_links_cannot_loop() -> None:
+    """Under `-ln p` a link delivering exactly 1.0 costs nothing, so a path
+    through a perfect relay ties with the direct link. Breaking that tie by
+    neighbor name alone labels `a -> b` and `b -> a`, a routing loop. Ties go
+    to fewer hops first: every hop adds one, so a label can never point back
+    along its own path, whatever the costs."""
+    graph = {
+        (src, dst): 1.0
+        for src, dst in [
+            ("a", "b"),
+            ("b", "a"),
+            ("a", "d"),
+            ("d", "a"),
+            ("b", "d"),
+            ("d", "b"),
+        ]
+    }
+    hops = oracle.best_next_hops(graph, dest="d", cost=oracle.delivery_cost)
+    assert hops == {"a": "d", "b": "d", "d": None}
+
+
+def test_a_tie_on_cost_and_hops_still_goes_to_the_smaller_name() -> None:
+    """With cost and hop count equal the label stays a deterministic function
+    of the graph: the lexicographically smaller neighbor."""
+    graph = {("a", "c"): 1.0, ("a", "b"): 1.0, ("b", "d"): 0.5, ("c", "d"): 0.5}
+    assert oracle.best_next_hops(graph, dest="d", cost=oracle.delivery_cost)["a"] == "b"
