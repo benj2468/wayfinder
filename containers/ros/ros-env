@@ -1,0 +1,10 @@
+#!/bin/bash
+# Run a command with ROS 2 set up and its middleware on the mesh.
+#
+# `docker exec` skips the entrypoint, so everything a ROS process needs is set
+# here, and the entrypoint runs through here too.
+set -e
+# shellcheck disable=SC1091
+source /opt/ros/lyrical/setup.bash
+export FASTDDS_DEFAULT_PROFILES_FILE=/etc/wayfinder-ros/fastdds.xml
+exec "$@"

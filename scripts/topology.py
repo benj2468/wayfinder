@@ -31,6 +31,10 @@ Usage
     python scripts/topology.py logs [NODE...]     # follow logs
     python scripts/topology.py graph              # print an ASCII adjacency summary
     python scripts/topology.py blast [NODE]       # flood broadcast traffic from a node (stress test)
+    python scripts/topology.py up --ros zenoh     # also run ROS 2 beside every node (or `fastdds`)
+    python scripts/topology.py ros NODE ARGS...   # run `ros2 ARGS...` beside a node
+    python scripts/topology.py shape LINK [--loss PCT] [--delay MS] [--rate RATE]
+                                                  # make a link lossy, slow or narrow
 
 The ``up``/``restart``/``down``/``logs`` subcommands shell out to ``docker
 compose`` against an ephemeral file written to the repo root
@@ -101,6 +105,23 @@ credentials still exist at all (§8.3 of
 user store, so there is nobody to sign in to, and proving the node's own key is
 the only credential there is.
 
+ROS 2
+-----
+``up --ros fastdds`` or ``up --ros zenoh`` puts a ROS 2 container beside every
+node, in that node's own network namespace, so ROS sees the node's TAP and its
+traffic crosses the mesh.  Each one is pinned to that TAP: the namespace also
+holds the management network, which joins every node directly, and ROS left to
+itself would find its peers there and never touch Wayfinder.  See
+``containers/ros/``.
+
+Shaped links
+------------
+A docker bridge is a perfect wire.  ``shape`` puts Linux traffic control on both
+ends of a link, and re-running it changes a link that is carrying traffic.  Loss
+and delay need a kernel with ``netem``; a rate alone does not.  Shaping is per
+sender: it does not model radios contending for one channel, which the
+simulator in ``sim/`` does.  A restarted node comes back unshaped.
+
 Identity
 --------
 ``make_identities`` mints the mesh root, one plain *member* certificate per
@@ -143,6 +164,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -246,6 +268,18 @@ MGMT_PORT_BASE = 17700
 # `require_auth: true`, so an open node is heard and dropped rather than routed
 # to, which is what segregation is supposed to look like from the outside.
 OPEN_NODE_COUNT = 0
+
+# The ROS 2 middlewares `--ros` offers, and the implementation each one names.
+ROS_MIDDLEWARES = {"fastdds": "rmw_fastrtps_cpp", "zenoh": "rmw_zenoh_cpp"}
+
+# How long a rate-limited link may hold a frame before dropping it. A radio
+# that is behind drops; a deep queue would report the same congestion as
+# seconds of delay and no loss.
+SHAPE_QUEUE_MS = 100
+
+# The largest frame a mesh link can be handed (`interfaces`'
+# `MAX_LINK_FRAME_LEN`). tbf silently drops anything larger than its bucket.
+MAX_WIRE_FRAME = 2048
 
 # Name prefix for the open nodes, kept distinct from any secured prefix so
 # `graph`/`logs`/`blast` name them unambiguously.
@@ -725,6 +759,11 @@ def enroll_members(dev: DevInfo) -> bool:
             "csr", "install",
             "--cert", str(cert),
             "--trust-anchor", str(anchor),
+            # The install stamps this host's clock onto the node, and refuses
+            # when the kernel does not call that clock synchronised, as on many
+            # VMs and workstations. The sim's nodes already opt out of the same
+            # check (`require_time_sync: false`), for the same reason.
+            "--unsafe-allow-untrustworthy-clock",
         )  # fmt: skip
         enrolled.append(name)
 
@@ -803,6 +842,146 @@ def build_links() -> list[list[str]]:
     return secured + open_nodes(node_order(secured)[0])
 
 
+# ── link shaping ──────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Shape:
+    """What one direction of a link does to the frames sent into it.
+
+    The default is a perfect link. Applied at both ends, so a round trip pays
+    the delay twice and faces the loss twice.
+    """
+
+    loss_pct: float = 0
+    delay_ms: float = 0
+    jitter_ms: float = 0
+    rate_kbit: int = 0
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.loss_pct <= 100:
+            raise ValueError("loss must be between 0 and 100 percent")
+        if self.delay_ms < 0 or self.jitter_ms < 0 or self.rate_kbit < 0:
+            raise ValueError("delay, jitter and rate must not be negative")
+        if self.jitter_ms > self.delay_ms:
+            raise ValueError("jitter must not exceed the delay it varies")
+
+    def tc_commands(self, iface: str) -> list[str]:
+        """The commands that shape ``iface``, assuming it has no root qdisc.
+
+        Loss and delay are netem's; the rate is tbf's, although netem has one,
+        because netem queues by frame count and tbf by time. Each is used only
+        when asked for, so a rate works on a kernel without netem.
+        """
+        netem = []
+        if self.delay_ms:
+            netem.append(f"delay {self.delay_ms:g}ms")
+            if self.jitter_ms:
+                netem[-1] += f" {self.jitter_ms:g}ms"
+        if self.loss_pct:
+            netem.append(f"loss {self.loss_pct:g}%")
+
+        commands = []
+        attach = "root handle 1:"
+        if netem:
+            commands.append(
+                f"tc qdisc add dev {iface} {attach} netem {' '.join(netem)}"
+            )
+            attach = "parent 1:1 handle 10:"
+        if self.rate_kbit:
+            # 10 ms at the rate (1 kbit/s for 10 ms is 1.25 bytes), so the
+            # timer's resolution does not cap a fast link.
+            burst = max(MAX_WIRE_FRAME, self.rate_kbit * 5 // 4)
+            commands.append(
+                f"tc qdisc add dev {iface} {attach} tbf rate {self.rate_kbit}kbit "
+                f"burst {burst} latency {SHAPE_QUEUE_MS}ms"
+            )
+        return commands
+
+
+def parse_rate(text: str) -> int:
+    """A rate such as ``500kbit`` or ``2mbit``, in kbit/s."""
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)(kbit|mbit|gbit)", text.strip().lower())
+    kbit = 0
+    if match:
+        scale = {"kbit": 1, "mbit": 1000, "gbit": 1_000_000}[match[2]]
+        kbit = round(float(match[1]) * scale)
+    if kbit <= 0:
+        raise ValueError(f"{text!r} is not a rate; write 500kbit, 2mbit or 1gbit")
+    return kbit
+
+
+def select_links(name: str, links: list[list[str]]) -> list[list[str]]:
+    """The links ``name`` means: ``all``, or one link's members joined by ``-``
+    in any order."""
+    if name == "all":
+        return links
+    wanted = set(name.split("-"))
+    found = [link for link in links if set(link) == wanted]
+    if not found:
+        known = ", ".join("-".join(link) for link in links)
+        raise ValueError(f"no link {name!r}; this topology has {known}")
+    return found
+
+
+def interface_with_mac(ip_link: str, mac: str) -> str | None:
+    """The interface holding ``mac`` in ``ip -o link`` output, if any."""
+    for line in ip_link.splitlines():
+        if f"link/ether {mac.lower()} " in line.lower():
+            return line.split(":")[1].strip().split("@")[0]
+    return None
+
+
+def cmd_shape(link: str, shape: Shape) -> int:
+    """Shape both ends of ``link`` on the running stack, replacing whatever
+    shape it had."""
+    links = select_links(link, dedup_links(build_links()))
+    for members in links:
+        network = f"{PROJECT}_{link_name(members)}"
+        for node in members:
+            container = f"wf-{node}"
+            inspected = subprocess.run(
+                ["docker", "inspect", container],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if inspected.returncode != 0:
+                print(f"{container} is not running; run `up` first", file=sys.stderr)
+                return 1
+            attached = json.loads(inspected.stdout)[0]["NetworkSettings"]["Networks"]
+            mac = attached.get(network, {}).get("MacAddress", "")
+            ip_link = subprocess.run(
+                ["docker", "exec", container, "ip", "-o", "link"],
+                capture_output=True,
+                text=True,
+                check=False,
+            ).stdout
+            iface = interface_with_mac(ip_link, mac) if mac else None
+            if iface is None:
+                print(f"{container} has no interface on {network}", file=sys.stderr)
+                return 1
+            # An unshaped interface has no root qdisc to delete, which is fine.
+            script = "; ".join(
+                [
+                    f"tc qdisc del dev {iface} root 2>/dev/null || true",
+                    "set -e",
+                    *shape.tc_commands(iface),
+                ]
+            )
+            rc = subprocess.call(["docker", "exec", container, "sh", "-c", script])
+            if rc != 0:
+                print(
+                    f"shaping {iface} in {container} failed. Loss and delay need the "
+                    "kernel's netem (`modprobe sch_netem` on the docker host, which "
+                    "may need its extra-modules package); a rate alone does not.",
+                    file=sys.stderr,
+                )
+                return rc
+            print(f"{node}: {iface} on {'-'.join(members)} {shape}", file=sys.stderr)
+    return 0
+
+
 # ── compose generation ────────────────────────────────────────────────────────
 
 
@@ -871,7 +1050,9 @@ class DevInfo:
     open_names: list[str]
 
 
-def render_compose(require_approval: bool = False) -> tuple[str, DevInfo]:
+def render_compose(
+    require_approval: bool = False, ros: str | None = None
+) -> tuple[str, DevInfo]:
     """Render the full docker-compose YAML for the current topology.
 
     When ``require_approval`` is set, the provider parks incoming CSRs as
@@ -886,6 +1067,9 @@ def render_compose(require_approval: bool = False) -> tuple[str, DevInfo]:
     The flag keeps the operator's imperative ("make me approve"); the node's own
     field says whether approval is automatic, so this renders as
     ``AUTO_APPROVE: "false"``.
+
+    ``ros`` is a `ROS_MIDDLEWARES` key; with it, every node also gets a ROS 2
+    container in its own network namespace.
     """
     links = dedup_links(build_links())
     nodes = build_nodes(links)
@@ -1098,6 +1282,27 @@ def render_compose(require_approval: bool = False) -> tuple[str, DevInfo]:
         e("    depends_on:")
         e(f"      - {name}")
         e("    restart: unless-stopped")
+
+        if ros:
+            # Each pair of Zenoh routers needs one connection between them, so
+            # each node dials only the nodes before it.
+            peers = " ".join(n["ip"] for n in list(nodes.values())[:idx])
+            e(f"  {name}-ros:")
+            e("    build: containers/ros")
+            e("    image: wayfinder-ros:latest")
+            e(f"    container_name: wf-{name}-ros")
+            e(f"    network_mode: service:{name}")
+            e("    environment:")
+            e(f"      RMW_IMPLEMENTATION: {ROS_MIDDLEWARES[ros]}")
+            e(f"      MESH_IP: {cfg['ip']}")
+            e(f'      MESH_PEERS: "{peers}"')
+            e("    depends_on:")
+            e(f"      {name}:")
+            e("        condition: service_started")
+            # A restarted node has a new network namespace, and a companion
+            # left in the old one has no mesh interface.
+            e("        restart: true")
+            e("    restart: unless-stopped")
     e("")
     e("networks:")
     for members in links:
@@ -1147,8 +1352,10 @@ def nix_fmt(path: Path) -> None:
         print(f"warning: `nix fmt {path.name}` skipped ({exc})", file=sys.stderr)
 
 
-def write_compose(path: Path, require_approval: bool = False) -> DevInfo:
-    text, dev = render_compose(require_approval)
+def write_compose(
+    path: Path, require_approval: bool = False, ros: str | None = None
+) -> DevInfo:
+    text, dev = render_compose(require_approval, ros)
     path.write_text(text)
     nix_fmt(path)
     print(f"wrote {path}", file=sys.stderr)
@@ -1370,19 +1577,30 @@ def main(argv: list[str]) -> int:
             f"the first node (default: {OPEN_NODE_COUNT})",
         )
 
+    # Shared flag of the generating subcommands: ROS 2 beside every node.
+    def add_ros(p: argparse.ArgumentParser) -> None:
+        p.add_argument(
+            "--ros",
+            choices=sorted(ROS_MIDDLEWARES),
+            help="run a ROS 2 container beside every node, on this middleware",
+        )
+
     p = sub.add_parser("print", help="print the generated compose YAML to stdout")
+    add_ros(p)
     add_require_approval(p)
     add_open(p)
     g = sub.add_parser("graph", help="print an ASCII adjacency summary of the topology")
     add_open(g)
     w = sub.add_parser("write", help="write the compose YAML to a path")
     w.add_argument("path", nargs="?", default=str(REPO_ROOT / "docker-compose-sim.yml"))
+    add_ros(w)
     add_require_approval(w)
     add_open(w)
     up = sub.add_parser(
         "up", help="generate the ephemeral file and `docker compose up --build -d`"
     )
     up.add_argument("extra", nargs="*", help="extra args passed to `docker compose up`")
+    add_ros(up)
     add_require_approval(up)
     add_open(up)
     en = sub.add_parser(
@@ -1446,6 +1664,32 @@ def main(argv: list[str]) -> int:
         help="broadcast destination IP (default: 10.0.0.255)",
     )
 
+    sh = sub.add_parser(
+        "shape",
+        help="make a running link lossy, slow or narrow; with no options, perfect again",
+    )
+    add_open(sh)
+    sh.add_argument("link", help="a link by its members, such as `d1-m1`, or `all`")
+    sh.add_argument(
+        "--loss", type=float, default=0, metavar="PCT", help="percent of frames lost"
+    )
+    sh.add_argument(
+        "--delay", type=float, default=0, metavar="MS", help="one-way delay"
+    )
+    sh.add_argument(
+        "--jitter", type=float, default=0, metavar="MS", help="spread around --delay"
+    )
+    sh.add_argument(
+        "--rate", help="bandwidth each way, such as 500kbit or 2mbit (default: no cap)"
+    )
+    ros = sub.add_parser(
+        "ros", help="run a `ros2` command beside a node (needs `up --ros`)"
+    )
+    ros.add_argument("node")
+    ros.add_argument(
+        "args", nargs=argparse.REMAINDER, help="`ros2` arguments, such as `topic list`"
+    )
+
     args = parser.parse_args(argv)
 
     # `--open` overrides the module-level default for this whole run. Set on the
@@ -1459,17 +1703,17 @@ def main(argv: list[str]) -> int:
         OPEN_NODE_COUNT = args.open
 
     if args.cmd == "print":
-        text, _dev = render_compose(args.require_approval)
+        text, _dev = render_compose(args.require_approval, args.ros)
         print(text, end="")
         return 0
     if args.cmd == "graph":
         cmd_graph()
         return 0
     if args.cmd == "write":
-        write_compose(Path(args.path), args.require_approval)
+        write_compose(Path(args.path), args.require_approval, args.ros)
         return 0
     if args.cmd == "up":
-        dev = write_compose(EPHEMERAL, args.require_approval)
+        dev = write_compose(EPHEMERAL, args.require_approval, args.ros)
         rc = compose("up", "--build", "-d", *args.extra)
         if rc == 0:
             # After the stack, because the accounts are created *on* the running
@@ -1512,6 +1756,19 @@ def main(argv: list[str]) -> int:
         return compose("restart", *args.nodes)
     if args.cmd == "logs":
         return compose("logs", "-f", *args.nodes)
+    if args.cmd == "shape":
+        try:
+            rate = parse_rate(args.rate) if args.rate else 0
+            shape = Shape(args.loss, args.delay, args.jitter, rate)
+            return cmd_shape(args.link, shape)
+        except ValueError as exc:
+            parser.error(str(exc))
+    if args.cmd == "ros":
+        tty = ["-it"] if sys.stdin.isatty() and sys.stdout.isatty() else []
+        container = f"wf-{args.node}-ros"
+        return subprocess.call(
+            ["docker", "exec", *tty, container, "ros-env", "ros2", *args.args]
+        )
     if args.cmd == "blast":
         return cmd_blast(
             args.node,

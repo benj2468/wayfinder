@@ -302,6 +302,10 @@ sim-up *ARGS:
 sim-down:
     ./scripts/topology.py down
 
+[doc("Check that ROS 2 crosses the docker mesh (fastdds, zenoh; default both).")]
+ros-smoke *RMW:
+    ./scripts/ros-mesh-smoke.sh {{ RMW }}
+
 # ---------------------------------------------------------------------------
 # Static (musl) host binaries
 # ---------------------------------------------------------------------------

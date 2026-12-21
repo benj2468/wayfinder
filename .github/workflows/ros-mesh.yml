@@ -1,0 +1,58 @@
+# Check that ROS 2 crosses the docker mesh (`scripts/ros-mesh-smoke.sh`).
+#
+# Its own workflow, run only for a change to the demo's own files, so it adds
+# nothing to an ordinary PR. It uses a hosted runner's own docker and kernel,
+# which is why it is not a containerised job of `ci.yml`: loss and delay need
+# `netem`. A router change does not trigger it; the routing suites cover those.
+name: ros-mesh
+on:
+  pull_request:
+    paths:
+      - .github/workflows/ros-mesh.yml
+      - containers/ros/**
+      - containers/sim.Dockerfile
+      - containers/sim-builder.Dockerfile
+      - scripts/ros-mesh-smoke.sh
+      - scripts/topology.py
+  workflow_dispatch:
+concurrency:
+  group: ros-mesh-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install netem and the build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            "linux-modules-extra-$(uname -r)" protobuf-compiler libdbus-1-dev
+          sudo modprobe sch_netem
+      # In a bookworm container because the nodes run in one: a binary built
+      # against the runner's newer glibc does not start there. `target` is made
+      # first so that the container's root user does not end up owning it.
+      - name: Build the node for the sim's containers
+        run: |
+          mkdir -p target
+          docker build -f containers/sim-builder.Dockerfile -t sim-builder .
+          docker run --rm -v "$PWD:/workspace" -e CARGO_PROFILE_DEV_DEBUG \
+            -e CARGO_TARGET_DIR=/workspace/target/sim-linux sim-builder \
+            cargo build -p wayfinder-tap
+      # `topology.py` runs it on the host, to mint identities and enroll nodes.
+      - name: Build wayfinderctl for the host
+        run: cargo build -p wayfinder-ctl
+      - run: scripts/ros-mesh-smoke.sh
+      - name: Container logs
+        if: failure()
+        run: |
+          for name in $(docker ps -a --format '{{.Names}}'); do
+            echo "::group::$name"
+            docker logs --tail 80 "$name" 2>&1
+            echo "::endgroup::"
+          done

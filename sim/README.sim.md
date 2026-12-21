@@ -785,6 +785,47 @@ python scripts/topology.py write             # refresh the committed docker-comp
 > from `containers/Dockerfile`), so `topology.py write` with no argument
 > overwrites it with a simulation topology. Pass an explicit path.
 
+## Shaping a link
+
+A docker bridge is a perfect wire. `shape` makes one behave more like a radio
+link, in both directions, while traffic is crossing it:
+
+```bash
+python scripts/topology.py shape m1-r1 --rate 2mbit --delay 10 --jitter 3 --loss 5
+python scripts/topology.py shape m1-r1       # no options: a perfect wire again
+python scripts/topology.py shape all --rate 5mbit
+```
+
+* `--delay` and `--jitter` are milliseconds one way and `--loss` is a percent of
+  frames, so a round trip pays each twice.
+* A link over its `--rate` holds a frame for up to 100 ms and then drops it.
+* `--loss` and `--delay` need the docker host's kernel to have `netem`
+  (`modprobe sch_netem`; Ubuntu ships it in `linux-modules-extra-$(uname -r)`).
+  `--rate` alone does not.
+* Restarting a node returns its links to perfect.
+
+This shapes each sender on its own. Radios contending for one channel, range and
+interference are what the simulator above models, and it cannot run ROS.
+
+## ROS 2 over the mesh
+
+`up --ros` puts a ROS 2 (Lyrical) container beside every node:
+
+```bash
+python scripts/topology.py up --ros zenoh    # or fastdds
+python scripts/topology.py ros d1 topic pub /hello std_msgs/msg/String "{data: hi}"
+python scripts/topology.py ros r1 topic echo /hello      # in another terminal
+```
+
+Each container shares its node's network namespace, so ROS sends through the
+node's TAP. That namespace also holds the management network, which reaches
+every node without the mesh, so `containers/ros/` pins both middlewares to
+`wayfinder0`. For another ROS command, `docker exec -it wf-d1-ros ros-env <cmd>`;
+without `ros-env` the pinning does not apply.
+
+`just ros-smoke` checks all of this on both middlewares: messages arrive through
+the relay, stop while it is paused, and resume.
+
 ## Dashboards
 
 Every node gets its own `wayfinder-web` container beside it, published on
