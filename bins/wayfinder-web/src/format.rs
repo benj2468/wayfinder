@@ -353,13 +353,20 @@ pub fn alarm_title(kind: i32) -> &'static str {
         Ok(AlarmKind::SelfRevoked) => "This node has been revoked from the mesh",
         Ok(AlarmKind::IdentityConflict) => "Two keys are claiming one address",
         Ok(AlarmKind::CertExpiring) => "This node's certificate is expiring soon",
+        Ok(AlarmKind::CertifiedAddressMismatch) => {
+            "This node's certificate does not match its address"
+        }
+        Ok(AlarmKind::CertNotDurable) => "This node's renewed certificate is not saved",
         Ok(AlarmKind::RevocationNotDurable) => "Revocations are not being saved",
         Ok(AlarmKind::MisissuedCertificate) => "The authority issued an unusable certificate",
         // A node newer than this build, holding a condition it has no name for.
         // Named as unrecognised rather than hidden: a dashboard that silently
         // dropped the alarms it did not understand would report a node under
         // attack as healthy.
-        _ => "Unrecognised condition",
+        //
+        // Not `_`, so that a kind added to the API fails to compile here until
+        // it has a title.
+        Ok(AlarmKind::Unspecified) | Err(_) => "Unrecognised condition",
     }
 }
 
@@ -382,9 +389,11 @@ pub fn alarm_code(kind: i32) -> &'static str {
         Ok(AlarmKind::SelfRevoked) => "self_revoked",
         Ok(AlarmKind::IdentityConflict) => "identity_conflict",
         Ok(AlarmKind::CertExpiring) => "cert_expiring",
+        Ok(AlarmKind::CertifiedAddressMismatch) => "certified_address_mismatch",
+        Ok(AlarmKind::CertNotDurable) => "cert_not_durable",
         Ok(AlarmKind::RevocationNotDurable) => "revocation_not_durable",
         Ok(AlarmKind::MisissuedCertificate) => "misissued_certificate",
-        _ => "unknown",
+        Ok(AlarmKind::Unspecified) | Err(_) => "unknown",
     }
 }
 
@@ -1044,5 +1053,26 @@ mod tests {
         );
         assert_eq!(sessions_revoked("ops", 1), "Revoked 1 session for ops.");
         assert_eq!(sessions_revoked("ops", 4), "Revoked 4 sessions for ops.");
+    }
+
+    /// Every kind the API defines must have a title and a code here. The
+    /// fallbacks are only for a node newer than this build.
+    #[test]
+    fn every_defined_alarm_kind_has_a_title_and_a_code() {
+        let kinds = (0..=i32::from(u8::MAX))
+            .filter_map(|n| AlarmKind::try_from(n).ok())
+            .filter(|kind| *kind != AlarmKind::Unspecified);
+        for kind in kinds {
+            assert_ne!(
+                alarm_title(kind as i32),
+                "Unrecognised condition",
+                "{kind:?}"
+            );
+            assert_ne!(alarm_code(kind as i32), "unknown", "{kind:?}");
+        }
+        for unnamed in [AlarmKind::Unspecified as i32, i32::MAX] {
+            assert_eq!(alarm_title(unnamed), "Unrecognised condition");
+            assert_eq!(alarm_code(unnamed), "unknown");
+        }
     }
 }
