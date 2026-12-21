@@ -41,15 +41,16 @@ impl<
     // a fresh nonce, and only a node holding the pairwise key for the MAC it
     // claims can answer. See `docs/design/implemented/09-mesh-auth-gaps.md` §4.
 
-    /// The PRF key for nonce derivation: this node's pairwise key *with
-    /// itself*.
+    /// The node's long-lived nonce key: its pairwise key *with itself*.
     ///
-    /// A nonce must be unpredictable to everyone else, and there is no entropy
-    /// source in `no_std` here (`getrandom` is a `std`-only dependency of
-    /// `wayfinder-auth`). Diffie-Hellman against our own public key yields a
-    /// value only the holder of our secret can compute, with no new dependency
-    /// and no RNG to plumb through every board.
-    pub(super) fn nonce_prf_key(&self) -> [u8; 32] {
+    /// A nonce must be unpredictable to everyone else. Diffie-Hellman against
+    /// our own public key yields a value only the holder of our secret can
+    /// compute. It is the same in every session, though, since the identity
+    /// seed is persisted, so on its own it repeats nonces across restarts
+    /// (wf-qnp6). The session key mixes this boot's entropy into it
+    /// ([`SessionEntropy::session_key`](wayfinder_auth::SessionEntropy::session_key));
+    /// this key is used bare only by an unseeded state.
+    fn nonce_prf_key(&self) -> [u8; 32] {
         #[expect(
             clippy::expect_used,
             reason = "our own public key is secret · B for the prime-order base point B, so an agreement with it is never the identity"
@@ -57,6 +58,54 @@ impl<
         self.keypair
             .pairwise_key(&self.keypair.x_pubkey())
             .expect("a key agreement with our own public key is always contributory")
+    }
+
+    /// Install the node's nonce session, deriving its key for this state's
+    /// keypair (design 51 §4.3). Replaces any session already held, which is
+    /// dropped: the router never calls this on a state that holds one.
+    pub(crate) fn install_session(&mut self, session: NonceSession) {
+        let key = session.entropy.session_key(&self.nonce_prf_key());
+        self.nonces = Some(KeyedSession { session, key });
+    }
+
+    /// Give the nonce session back, without its key, for the router to carry
+    /// to the next auth state or hold while there is none.
+    pub(crate) fn take_session(&mut self) -> Option<NonceSession> {
+        self.nonces.take().map(|keyed| keyed.session)
+    }
+
+    /// Whether a nonce session is installed. Without one, nonces fall back to
+    /// the long-lived key and repeat across restarts (wf-qnp6).
+    pub fn has_session(&self) -> bool {
+        self.nonces.is_some()
+    }
+
+    /// The installed session's key and last-spent counter, for tests to
+    /// compare sessions without issuing through them.
+    #[cfg(test)]
+    pub(crate) fn session_state(&self) -> Option<([u8; 32], u64)> {
+        self.nonces.as_ref().map(|k| (k.key, k.session.counter))
+    }
+
+    /// Spend the next nonce counter, returning the PRF key to derive the
+    /// nonce under and the counter value. `None` once the counter is
+    /// exhausted, which a `u64` incremented per challenge never reaches.
+    ///
+    /// Shared by the next-hop challenge and the renewal request (design 51
+    /// §9.3): one key and one counter, separated by each caller's domain.
+    pub(super) fn next_nonce_input(&mut self) -> Option<([u8; 32], u64)> {
+        match self.nonces.as_mut() {
+            Some(keyed) => {
+                let seq = keyed.session.counter.checked_add(1)?;
+                keyed.session.counter = seq;
+                Some((keyed.key, seq))
+            }
+            None => {
+                let seq = self.unseeded_counter.checked_add(1)?;
+                self.unseeded_counter = seq;
+                Some((self.nonce_prf_key(), seq))
+            }
+        }
     }
 
     /// Build the `context` a challenge response is tagged under: the domain
@@ -87,9 +136,8 @@ impl<
         self.live_neighbor(neighbor)?;
 
         let high_at_issue = self.recv_high_water(neighbor);
-        let seq = self.challenge_counter.checked_add(1)?;
-        self.challenge_counter = seq;
-        let nonce = frame_tag(&self.nonce_prf_key(), seq, NONCE_PRF_DOMAIN, &neighbor.0);
+        let (key, seq) = self.next_nonce_input()?;
+        let nonce = frame_tag(&key, seq, NONCE_PRF_DOMAIN, &neighbor.0);
 
         let entry = OutstandingChallenge {
             neighbor,

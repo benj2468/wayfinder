@@ -675,6 +675,12 @@ pub struct CentralRouter<
     /// of the last auth state this router dropped to go inert, so the next
     /// install carries on from it instead of restarting at zero.
     dropped_revocations_generation: u32,
+    /// The node's nonce session while no auth state is installed (design 51
+    /// §4.2): at startup before a credential is restored, on a node with none,
+    /// and after a revocation drops one. `None` whenever
+    /// [`auth`](Self::auth) is `Some`, which then holds it, so the session is
+    /// in one place at a time.
+    nonce_session: Option<auth::NonceSession>,
     /// Set when auth is installed on a router that had none, which therefore
     /// carried no revocations over. Drained by
     /// [`take_revocation_restore_needed`](Self::take_revocation_restore_needed).
@@ -843,6 +849,7 @@ impl<
             auth: None,
             swept_key_generation: 0,
             dropped_revocations_generation: 0,
+            nonce_session: None,
             revocation_restore_needed: false,
             require_auth: false,
             self_revocation: None,
@@ -1202,6 +1209,20 @@ impl<
         // replacement: the cert-control *send rates*, which count frames this
         // node put on the wire, and the revocations, which are the mesh's
         // statement about *other* certificates.
+        // The nonce session is the node's, not the credential's: it moves to
+        // the new state with its counter, so no nonce is spent twice across a
+        // reinstall or a seed rotation (design 51 §4.3). A state that already
+        // holds one (only a test builds that) keeps its own; its entropy is
+        // independent, so its key is new.
+        let carried = match self.auth.as_mut() {
+            Some(prev) => prev.take_session(),
+            None => self.nonce_session.take(),
+        };
+        if let Some(session) = carried
+            && !auth.has_session()
+        {
+            auth.install_session(session);
+        }
         let last_generation = match self.auth.as_ref() {
             Some(prev) => {
                 auth.adopt_control_rates(prev);
@@ -1409,11 +1430,59 @@ impl<
         self.drop_auth();
     }
 
-    /// Drop the auth state to go inert, keeping its revocation count.
+    /// Drop the auth state to go inert, keeping its revocation count and the
+    /// node's nonce session.
+    ///
+    /// The session comes back to the router so a node re-enrolled over
+    /// `SetAuth` after a revocation (the documented recovery) carries on its
+    /// counter, rather than restarting it or proving nothing until it reboots
+    /// (design 51 §4.3).
     fn drop_auth(&mut self) {
-        if let Some(auth) = self.auth.take() {
+        if let Some(mut auth) = self.auth.take() {
             self.dropped_revocations_generation = auth.revocations_generation();
+            self.nonce_session = auth.take_session();
         }
+    }
+
+    /// Seed the node's next-hop nonce session with this boot's entropy.
+    ///
+    /// Every shell that runs a real node calls this once at startup, whether
+    /// or not auth is configured, and before or after restoring a stored
+    /// credential: the two orders give the same state. Without it, challenge
+    /// and renewal nonces fall back to a key that is the same in every
+    /// session, so a node's `k`-th nonce repeats after every restart and an
+    /// answer recorded in an earlier session proves the neighbour again
+    /// (wf-qnp6, design 51).
+    ///
+    /// A second call is ignored, wherever the first session is held, so
+    /// nothing can restart the counter under a new key mid-session. Its only
+    /// callers are shells' startup paths, so a second call is a programming
+    /// error in one function and is not counted.
+    pub fn seed_session(&mut self, entropy: wayfinder_auth::SessionEntropy) {
+        let session = auth::NonceSession::new(entropy);
+        match self.auth.as_mut() {
+            Some(auth) if !auth.has_session() => auth.install_session(session),
+            None if self.nonce_session.is_none() => self.nonce_session = Some(session),
+            _ => debug!("nonce session already seeded; ignoring a second seed"),
+        }
+    }
+
+    /// Whether this node holds a nonce session, in the router or in its
+    /// installed auth state. `false` means its challenge nonces repeat across
+    /// restarts: a shell that never called
+    /// [`seed_session`](Self::seed_session).
+    pub fn nonce_session_seeded(&self) -> bool {
+        self.nonce_session.is_some() || self.auth.as_ref().is_some_and(auth::OgmAuth::has_session)
+    }
+
+    /// Check that the nonce session is in at most one place: the router holds
+    /// it only while no auth state is installed (design 51 §4.2).
+    #[cfg(test)]
+    pub(crate) fn assert_session_invariant(&self) {
+        assert!(
+            !(self.auth.is_some() && self.nonce_session.is_some()),
+            "the router holds a nonce session while an auth state is installed"
+        );
     }
 
     /// Act on a latched self-revocation, if one is now in force: drop this
@@ -9028,6 +9097,11 @@ mod nonce_session {
         for via_ingest in [true, false] {
             let authority = Authority::from_seed(&[1; 32], 0xABCD);
             let mut peer = auth_for(&authority, 3);
+            // At the re-admitted certificate's clock, so the peer accepts it.
+            peer.set_time(
+                core::time::Duration::from_secs(700),
+                wayfinder_auth::Clocked::At(700),
+            );
             let mut router = CentralRouter::new(mac(2));
             router.assert_session_invariant();
             router.seed_session(entropy(0x11));

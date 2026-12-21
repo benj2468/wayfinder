@@ -71,6 +71,8 @@ pub use revocation_log::encode_revocation_log;
 pub use revocation_log::revocation_log_len;
 pub use revoke::REVOKE_VERSION;
 pub use revoke::RevocationRecord;
+pub use session::SESSION_ENTROPY_LEN;
+pub use session::SessionEntropy;
 
 #[cfg(feature = "std")]
 pub use authority::Authority;
