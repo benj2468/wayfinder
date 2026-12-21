@@ -12,7 +12,7 @@ import pytest
 pytest.importorskip("simpy")
 pytest.importorskip("wayfinder_py")
 
-from wayfinder_ml import hop_choice, hop_choice_baseline, link_trend
+from wayfinder_ml import hop_choice, hop_choice_baseline, link_trend, path_metric
 from wayfinder_sim.randomise import FieldRanges, draw_field
 
 _SMALL = FieldRanges(nodes=(5, 5), side_m=(600.0, 600.0), mobile_fraction=(1.0, 1.0))
@@ -61,6 +61,12 @@ def test_report_prints_one_line_per_policy_and_horizon() -> None:
             assert f"| {h} | {name} |" in text
     # The router's misses now, split by whether it bypassed the destination.
     assert "| bypassed |" in text
+    # The same rows ranked under each path metric (wf-13uq).
+    for name in path_metric.METRICS:
+        assert f"| {name} |" in text
+    # How far the settled model's TQ sits from the router's, by candidate.
+    assert "| direct |" in text
+    assert "| relay |" in text
     for name in hop_choice_baseline.POLICIES:
         assert name in (*link_trend.FORECASTERS, *link_trend.GEOMETRY_FORECASTERS)
 
