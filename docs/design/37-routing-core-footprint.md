@@ -1,7 +1,9 @@
 # Design: where the routing core's footprint goes, and the levers left
 
-**Status:** Proposed. Answers #72 (roadmap R.3) with measurements; §8 asks Ben
-for two decisions. No code ships with this doc.
+**Status:** Accepted (merged in #199; accepted with §8's recommendations under
+the merged-design rule of #419). §5.1 landed in #203; §5.2 for `libs/batman`
+landed with the PR that records this status. Answers #72 (roadmap R.3) with
+measurements.
 
 **Scope:** the RAM and flash that `libs/batman`, `libs/wayfinder` and the
 driver core cost on the tightest board, `bins/wayfinder-wl55jc`, and which
@@ -294,6 +296,21 @@ The routing lane's next PRs are §5.1 + §5.2 for `batman` (the measured spike,
 made real), then `wayfinder`, then the driver core (its lane owner, with Ben's
 sign-off, as `rules.md` says for out-of-lane files). Each PR states its
 measured delta. §6 is not routing-lane work.
+
+### Decisions recorded
+
+1. **§8.1: yes.** A module's field-free drops go through one cold
+   `trace_drop(reason)` helper, logging `trace!(reason, "drop")` in the same
+   module. The root `CLAUDE.md` logging rule says so. First applied to
+   `libs/batman/src/engine.rs`: seven sites, measured on the WL55 relay at
+   **−1,088 B flash and −60 B statics** (219,012 → 217,924 B;
+   `scripts/footprint.py`, local build, so compare only with itself). That is
+   less than the spike's −1,604 B, which measured a larger image before §5.1
+   landed. One of the seven (`malformed keepalive`) cannot be reached through
+   `handle_rx`, whose version check already reads the keep-alive's whole
+   two-byte header; it keeps the helper rather than a dead `trace!`.
+2. **§8.2: A**, under the same rule. It is a board `Cargo.toml` line and a
+   root-rule exception, the firmware-engineer's and Ben's, not this lane's.
 
 ## 9. File map
 
