@@ -1252,6 +1252,11 @@ class Simulation:
         self.env.process(self._stream_proc(flow, rate_hz, start_s, duration_s))
         return flow
 
+    @property
+    def flows(self) -> tuple[Flow, ...]:
+        """Every stream started with `stream`, in the order it was started."""
+        return tuple(self._flows)
+
     # --- probe-facing introspection -----------------------------------
 
     @property
