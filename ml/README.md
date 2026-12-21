@@ -409,11 +409,15 @@ at 5 s (98.9–99.3% delivered) and 0.046–0.069 at 15 s (93–96%). At 5 s
 geometry is inside that bound with nothing to spare: it saves 0.007 on one
 split and costs 0.010 on the other. At 15 s it saves 0.014–0.017 of the
 0.046–0.069, which is what `−ln p` adds to the ETX finding. That gain does
-not change the conclusion, for two reasons. No geometry-fed ranking beats
-the router (`+ loss ahead` ties it at best), so there is no forecast-driven
-pick a node would take today. And the router loses five to eight times more
-to reading the present than present truth leaves to the future, so the
-present is where a change pays first. A design doc for a position TVLV would
+not change the conclusion: no geometry-fed ranking beats the router at
+either horizon (`+ loss ahead` ties it at best), so there is no
+forecast-driven pick a node would take today. How the router's regret splits
+between present and future depends on the horizon. At 5 s it loses 5.7–7.3×
+more to reading the present than present truth leaves to the future, so
+there the present is where a change pays first. At 15 s the ratio is only
+1.5–1.9×: the future accounts for 54–66% of the router's regret (0.046 of
+0.070, 0.069 of 0.128), so a 15 s forecast is not ruled out by size, only by
+the lack of a forecaster that ranks better than the router. A design doc for a position TVLV would
 need a geometry-fed ranking that beats the router at 15 s; none here does.
 This does not show that position could not help a router read the *present*:
 a geometry-aware link metric is a different question from a forecast.
