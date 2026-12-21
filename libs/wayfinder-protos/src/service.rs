@@ -879,6 +879,9 @@ pub enum AlarmKindData {
     /// The revocation list could not be made durable, so a restart would
     /// forget the unsaved records.
     RevocationNotDurable,
+    /// A root-signed certificate was refused as unusable (a low-order X25519
+    /// key): the authority issued a broken credential.
+    MisissuedCertificate,
 }
 
 /// Who or what an alarm is about.
@@ -1810,6 +1813,7 @@ fn proto_alarm_kind(kind: AlarmKindData) -> AlarmKind {
         AlarmKindData::CertifiedAddressMismatch => AlarmKind::CertifiedAddressMismatch,
         AlarmKindData::CertNotDurable => AlarmKind::CertNotDurable,
         AlarmKindData::RevocationNotDurable => AlarmKind::RevocationNotDurable,
+        AlarmKindData::MisissuedCertificate => AlarmKind::MisissuedCertificate,
     }
 }
 

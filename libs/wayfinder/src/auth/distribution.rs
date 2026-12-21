@@ -144,12 +144,9 @@ impl<
         // whoever raced the reply in consume every fetch attempt for that MAC.
         // A low-order X25519 key would make this "pairwise" key public — the
         // same refusal the OGM path makes, at this second door (issue #103).
-        let pairwise_key = match self.keypair.pairwise_key(&verified.x_pubkey) {
-            Ok(key) => key,
-            Err(e) => {
-                tracing::trace!(error = ?e, "auth: dropping cert reply carrying a low-order x25519 key");
-                return false;
-            }
+        let Ok(pairwise_key) = self.keypair.pairwise_key(&verified.x_pubkey) else {
+            Self::report_misissued_certificate(verified.mac, &verified.ed_pubkey);
+            return false;
         };
         let mac = verified.mac;
         if self.cache_neighbor(NeighborKeys {
@@ -246,12 +243,9 @@ impl<
 
         // After the rate limiter, so a flood of these costs one X25519 per
         // window rather than one per frame.
-        let pairwise_key = match self.keypair.pairwise_key(&verified.x_pubkey) {
-            Ok(key) => key,
-            Err(e) => {
-                tracing::trace!(error = ?e, "auth: dropping cert request carrying a low-order x25519 key");
-                return None;
-            }
+        let Ok(pairwise_key) = self.keypair.pairwise_key(&verified.x_pubkey) else {
+            Self::report_misissued_certificate(verified.mac, &verified.ed_pubkey);
+            return None;
         };
         // Cannot be refused: `identity_conflict` was just checked above, and
         // nothing between here and there mutates the neighbour table.

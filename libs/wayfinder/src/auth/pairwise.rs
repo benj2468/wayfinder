@@ -739,6 +739,34 @@ impl<
             NodeId::new(refused)
         );
     }
+
+    /// Record that a certificate the root genuinely signed was refused as
+    /// unusable (wf-109): its X25519 key is a low-order point, so the
+    /// "pairwise" key derived from it would be public.
+    ///
+    /// Called only after `verify_cert` has accepted the root's signature, so
+    /// no outsider can raise it. Every door a certificate enters by calls it
+    /// (an OGM, a `CertReply`, a `CertReq`), because a mesh running lazy
+    /// distribution would otherwise refuse the same credential in silence.
+    ///
+    /// The log line stays at `trace!` and the alarm carries the signal, for
+    /// [`report_identity_conflict`](Self::report_identity_conflict)'s reason:
+    /// the refused certificate never enters the neighbour memo, so its holder
+    /// reaches this once per frame, and the board coalesces on
+    /// `(kind, subject)` where a log line would not.
+    pub(super) fn report_misissued_certificate(mac: Mac, ed_pubkey: &[u8; 32]) {
+        tracing::trace!(
+            ?mac,
+            "auth: dropping a root-signed certificate carrying a low-order x25519 key"
+        );
+        alarm!(
+            Severity::Warning,
+            AlarmKind::MisissuedCertificate,
+            Subject::Node(NodeId::new(&mac.0)),
+            "low_order_x25519 ed_key={}",
+            NodeId::new(ed_pubkey)
+        );
+    }
 }
 
 #[cfg(test)]

@@ -339,13 +339,11 @@ impl<
                 };
                 self.ogm_crypto_ops += 1;
                 // A low-order X25519 key would make this "pairwise" key public,
-                // and every directed tag on the link forgeable by anyone.
-                let pairwise_key = match self.keypair.pairwise_key(&verified.x_pubkey) {
-                    Ok(key) => key,
-                    Err(e) => {
-                        tracing::trace!(error = ?e, "auth: dropping OGM whose certificate carries a low-order x25519 key");
-                        return OgmVerdict::Rejected;
-                    }
+                // and every directed tag on the link forgeable by anyone. The
+                // root signed it, so the refusal is said out loud (wf-109).
+                let Ok(pairwise_key) = self.keypair.pairwise_key(&verified.x_pubkey) else {
+                    Self::report_misissued_certificate(verified.mac, &verified.ed_pubkey);
+                    return OgmVerdict::Rejected;
                 };
                 (verified, pairwise_key, false)
             }
