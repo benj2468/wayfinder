@@ -1,7 +1,7 @@
 # Design: rank a late path below the paths still delivering
 
-**Status:** Proposed. Fixes #166. §9 has a decision for Ben, with a
-recommendation.
+**Status:** Accepted, with §9's recommended rule (Ben, 2026-12-21). Fixes #166.
+Not implemented yet.
 
 **Scope:** next-hop ranking in `BatmanEngine`
 (`libs/batman/src/engine.rs`). No wire change, no new state, no new constant a
@@ -527,6 +527,8 @@ behind. That is again within what forging TQ already achieves.
   time.
 
 ## 9. Decision for Ben
+
+**Accepted as recommended (Ben, 2026-12-21).**
 
 Two things: the rule, and whether the steady churn that remains is acceptable.
 **Recommended: overdue at 1.5×, and passed by a path two numbers ahead that

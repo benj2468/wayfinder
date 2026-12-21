@@ -8,8 +8,10 @@ tags:
     - 'area::auth'
     - 'effort::M'
     - 'type::security'
+blocked_by:
+    - wf-185
 created_at: 2026-10-18T23:21:57Z
-updated_at: 2026-12-13T17:18:39Z
+updated_at: 2026-12-21T23:30:00Z
 ---
 
 ## Problem
@@ -69,3 +71,9 @@ Nothing is left to build: host half `ac3b9a89` (#159), board half `9fed978d` (#1
 ---
 
 _Migrated from GitHub issue #105 (deleted after the move to beans, 2026-12-15), opened by benj2468._
+
+## Correction (2026-12-21): the board half is not finished
+
+The sweep notes above say both halves shipped. The host half did (`ac3b9a89`, #159). `9fed978d` (#196) added only the shared half for boards: `RevocationStore`, `BoardRevocations` and `Driver::set_revocation_store`, in `libs/wayfinder-embedded-driver`. No board calls `set_revocation_store` on `main` at `afff4e9`, so every board still forgets its revocations when it resets. Design 40 §8 lists the PRs that wire them.
+
+**For the security-engineer:** the rest is wf-185, in the firmware lane. There is nothing left here to take.

@@ -1,7 +1,7 @@
 # Design: keep the best four paths, not the first four
 
-**Status:** Proposed. Fixes #230. §9 has one decision for Ben, with a
-recommendation.
+**Status:** Accepted, as §9's option A (wf-208, 2026-12-20). Fixes #230. Not
+implemented yet; it lands after design 34's implementation (§9).
 
 **Scope:** path admission in `BatmanEngine::handle_ogm`
 (`libs/batman/src/engine.rs`). No wire change, no new per-path or

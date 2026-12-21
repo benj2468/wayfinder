@@ -26,16 +26,18 @@ simulation and training models**, in that spirit:
 - **No work whose proof is a board.** Do not open a PR that waits on a HIL run,
   and do not ask Ben for one. If a task needs hardware to finish, file or
   update its bean with what you found and pick something else.
-- **routing:** the open routing bugs first (wf-166, wf-230, wf-227, wf-286),
-  then R.2. Designs 45 and 47 (#304, #295) wait for Ben; do not build on them
-  until they merge.
+- **routing:** the open routing bugs first, in this order: wf-166
+  (design 34, accepted 2026-12-21), wf-227 (design 41) and wf-230 (design 43,
+  path slots). Then the design doc for wf-wa92 (traffic classes), then R.2.
 - **ml:** Phase 2. Since 2.1 (design 46, #293) waits for Ben, 2.2
   may start now as an **OGM-features-only baseline** on the attack scenarios:
   retrain, and report where it fails and why, which is the measurement that
   says what 2.1's signal must add. State it as a baseline, not the fix. Then
   the learned-model epics (wf-9, wf-10) and the sim bug wf-223.
 - **marketing:** the Marketing section below. New this freeze.
-- **security:** unchanged: wf-105 first, then wf-197, wf-121 and its section.
+- **security:** wf-qnp6 first (wf-0ovf, then wf-bw8g), then wf-197, wf-121
+  (design 36 is accepted) and its section. What is left of wf-105 is board
+  wiring (wf-185), which is not this lane's.
 
 ## Where the sim stands
 
@@ -143,8 +145,7 @@ and linked from the landing page's nav and from the lab.
 
 ## Security (lane: security-engineer)
 
-`type::security` and bug beans in the lane come first (`rules.md`): wf-105,
-persisting the revocation list, outranks everything below. The router's
+`type::security` and bug beans in the lane come first (`rules.md`). The router's
 credential plane (`libs/wayfinder/src/auth/`) is in this lane, so wf-127 (the
 pairwise replay check has no reorder window) and wf-121 (the next-hop proof
 passes through a wormhole) are too.
