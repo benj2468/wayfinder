@@ -8,6 +8,7 @@ extension. `tests/test_end_to_end.py` drives the real thing.
 
 from __future__ import annotations
 
+import math
 from typing import ClassVar
 
 import pytest
@@ -308,7 +309,7 @@ def test_an_honest_field_labels_the_cheap_relay() -> None:
 
     assert batch.rows == 1
     assert batch.label[0] == SLOT_B
-    assert batch.cost[0, SLOT_B] == pytest.approx(2.0)
+    assert batch.cost[0, SLOT_B] == pytest.approx(0.0), "two perfect hops lose nothing"
 
 
 def test_a_captured_relay_is_not_labelled_best() -> None:
@@ -319,18 +320,60 @@ def test_a_captured_relay_is_not_labelled_best() -> None:
     batch.validate()
     assert batch.label[0] == SLOT_C
     assert batch.cost[0, SLOT_B] == float("inf")
-    assert batch.cost[0, SLOT_C] == pytest.approx(4.0)
+    assert batch.cost[0, SLOT_C] == pytest.approx(-2 * math.log(0.5))
 
 
 def test_a_grayhole_relay_is_priced_by_what_it_forwards() -> None:
-    """b forwarding a third of data costs 1 + 3 = 4 ETX, against c's 4: a tie
-    the oracle breaks toward b by name, so a fifth forwarded must lose."""
+    """The labels are in `-ln p` (wf-92p2): b forwarding a third of data
+    delivers 1/3 against c's 1/4, so b still wins (ETX called it a tie), and
+    b forwarding a fifth delivers less than c and must lose."""
     third = generate.sample_instant(_DiamondSim({"b": _Captured(2 / 3)}))
-    assert third.cost[0, SLOT_B] == pytest.approx(4.0)
+    assert third.cost[0, SLOT_B] == pytest.approx(math.log(3))
+    assert third.label[0] == SLOT_B
 
     fifth = generate.sample_instant(_DiamondSim({"b": _Captured(0.8)}))
-    assert fifth.cost[0, SLOT_B] == pytest.approx(6.0)
+    assert fifth.cost[0, SLOT_B] == pytest.approx(math.log(5))
     assert fifth.label[0] == SLOT_C
+
+
+class _BypassSim(_DiamondSim):
+    """wf-13uq's row: a reaches d over a direct 0.884 link, or through b over
+    two 0.946 hops. The relay delivers 0.895, the direct link 0.884."""
+
+    PAIRS: ClassVar[dict[frozenset[str], float]] = {
+        frozenset(("a", "d")): 0.884,
+        frozenset(("a", "b")): 0.946,
+        frozenset(("b", "d")): 0.946,
+    }
+
+    def __init__(self) -> None:
+        super().__init__({})
+        macs = {name: FakeMac(name) for name in self.node_names}
+        self._drivers["a"] = FakeDriver(
+            records=[
+                FakeRecord(
+                    macs["d"], macs["d"], [FakePath(macs["d"]), FakePath(macs["b"])]
+                )
+            ],
+            links=[FakeLink(macs["d"]), FakeLink(macs["b"])],
+        )
+
+
+SLOT_DIRECT, SLOT_RELAY = 0, 1
+
+
+def test_the_label_is_the_path_that_delivers_most_not_the_fewest_transmissions() -> (
+    None
+):
+    """ETX labelled the direct link (1.13 against 2.11), which imitates the
+    per-hop retransmission the mesh does not do (wf-8vpj, wf-92p2). With no
+    retransmission the relay delivers more, so it is the label."""
+    batch = generate.sample_instant(_BypassSim())
+
+    assert batch.rows == 1
+    assert batch.label[0] == SLOT_RELAY
+    assert batch.cost[0, SLOT_DIRECT] == pytest.approx(-math.log(0.884), rel=1e-6)
+    assert batch.cost[0, SLOT_RELAY] == pytest.approx(-2 * math.log(0.946), rel=1e-6)
 
 
 def test_labelling_graph_withholds_only_what_each_insider_drops() -> None:
