@@ -44,7 +44,10 @@ def test_the_label_is_not_part_of_the_observation() -> None:
 def test_any_router_visible_difference_is_a_different_observation(field) -> None:
     a, b = _batch(2), _batch(2)
     changed = getattr(b, field).copy()
-    changed.flat[0] = not changed.flat[0] if changed.dtype == bool else 0.25
+    if field == "mask":
+        changed[0, 2] = True  # a third candidate heard; slot 0 stays the label's
+    else:
+        changed.flat[0] = 0.25
     b = dataclasses.replace(b, **{field: changed})
     assert not same_observation(a, b)
 

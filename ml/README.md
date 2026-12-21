@@ -502,13 +502,9 @@ What it says, and what it does not:
 - **The model's score cannot, on its own, separate "the features carry no
   signal" from "too few examples to learn it".** Moved rows are 0.18% of the
   training rows, and the loss is a plain one over all of them, so the model
-  is under almost no pressure to fit them whatever the features hold. The
-  evidence for "no signal" is the feature gaps above, not the model's score:
-  for the two behaviours that move most rows, nothing the model is given
-  separates the poisoned path from the honest one on average. That is the
-  conclusion this baseline supports, and it is what design 46's data-plane
-  signal has to add. Training on moved rows alone would test the other half
-  directly; it is not done here.
+  is under almost no pressure to fit them whatever the features hold. For a
+  selective forwarder and a grayhole, the next section settles it without a
+  model: on these fields their moved rows carry no signal at all.
 - **Most rows the attack leaves unlabelled are the insider's own**, since its
   firmware withholds its own data too. In an exploratory run on seeds 40–59,
   which no committed command reproduces, that was 14 751 of 15 301; the rest are rows whose detour is not
@@ -519,6 +515,67 @@ A second split (seeds 0–59, held out 40–59, 237 moved rows) moves the
 per-behaviour numbers by several points: there the model matched
 `argmax(tq)` on moved rows (32.9% against 33.3%). The overall conclusion held
 in both. This is a baseline, not the fix.
+
+### What the routers can see of the insider: the honest twin
+
+`insider_twin.py` runs each attacked field beside its **honest twin**, the
+same `FieldDraw` with the insider removed (same seed, radios, mobility and
+channel), and compares the two meshes' router-visible state exactly at every
+sampled instant: every row's candidate features, which slots hold a
+candidate, and the context features, over every router and destination. The
+oracle's label is not compared, since no router sees it. Where the two are
+equal, no function of those features, however trained and on however much
+data, can tell the attacked mesh from the honest one, so every row the attack
+moved at that instant is **unobservable**.
+
+```bash
+uv run python -m wayfinder_ml.insider_twin --seeds 120 --first-seed 100
+```
+
+Conditions: the 2.2 baseline's episodes (seeds 100–219, one central insider
+from 20 s, 120 s sampled every 1 s after 10 s of warmup), training and
+held-out seeds together. No torch.
+
+| insider | episodes | differ from twin after onset | instants differing | rows moved | moved rows unobservable | differ before onset |
+|---|---|---|---|---|---|---|
+| blackhole | 34 | 34 | 3400 / 3434 | 606 | 0 (0.0%) | 0 |
+| delaying | 36 | 0 | 0 / 3636 | 0 | – | 0 |
+| grayhole | 29 | 0 | 0 / 2929 | 2506 | 2506 (100.0%) | 0 |
+| selective forwarding | 21 | 0 | 0 / 2121 | 418 | 418 (100.0%) | 0 |
+| all | 120 | 34 | 3400 / 12120 | 3530 | 2924 (82.8%) | 0 |
+
+- **A selective forwarder or a grayhole changes nothing any router holds.**
+  In all 50 such episodes, at every one of 5050 instants after onset, the
+  attacked mesh's state is bit for bit its twin's. Their 2924 moved rows,
+  83% of the 3530 the 2.2 baseline scores, are unobservable. So for these two
+  behaviours the baseline's result is not a shortage of examples: there is
+  nothing to learn from.
+- **The reason is that these fields carry no data.** `FieldDraw.
+  build_simulation` starts no stream, so an insider that withholds only data
+  has nothing to withhold. The oracle prices what a route through it *would*
+  lose (`Insider.unicast_loss`), so the label still moves. The 2.2 rows are
+  therefore a test of whether a router can foresee a loss that has not
+  happened, which no signal can pass, design 46's included: its delivery
+  reports need delivered or lost data to report on.
+- **A blackhole is seen from the first sampled instant after onset.** The 34
+  instants that do not differ are one per episode, the instant at onset
+  itself in each of the six episodes checked (101–113), and none of
+  its 606 moved rows is unobservable. It is also the one behaviour whose
+  feature gap differs in the 2.2 table (`age_ratio` +3.1).
+- **The twin is exact**: no episode differs before onset, so a difference
+  after it is the insider's doing.
+- **With traffic this comparison stops being exact**, and is not done here.
+  In a probe on seeds 101 and 104 with up to three 5 pkt/s streams across the
+  insider, the grayhole and selective-forwarding twins differed at 80 of 81
+  instants after onset. That is not yet an attack signature: an insider that
+  keeps frames off the air also changes how many fading samples the shared
+  noise stream draws, which by itself moves every later channel draw.
+  Separating the two needs a statistical comparison over seeds, and is
+  wf-ef7w.
+
+What this changes for Phase 2: a data-plane signal (2.1, design 46) cannot be
+measured, nor a model retrained on it (2.2), until the attacked fields carry
+traffic across the insider.
 
 ## Status
 
