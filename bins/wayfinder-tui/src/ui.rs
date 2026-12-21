@@ -631,12 +631,16 @@ fn alarm_kind_name(kind: i32) -> &'static str {
         Ok(AlarmKind::IdentityConflict) => "identity_conflict",
         Ok(AlarmKind::CertExpiring) => "cert_expiring",
         Ok(AlarmKind::CertifiedAddressMismatch) => "certified_address_mismatch",
+        Ok(AlarmKind::CertNotDurable) => "cert_not_durable",
         Ok(AlarmKind::RevocationNotDurable) => "revocation_not_durable",
         Ok(AlarmKind::MisissuedCertificate) => "misissued_certificate",
         // A node newer than this build, holding a condition it has no name for.
         // Shown as unknown rather than dropped: an alarm this client cannot name
         // is still an alarm.
-        _ => "unknown",
+        //
+        // Not `_`, so that a kind added to the API fails to compile here until
+        // it has a name.
+        Ok(AlarmKind::Unspecified) | Err(_) => "unknown",
     }
 }
 
