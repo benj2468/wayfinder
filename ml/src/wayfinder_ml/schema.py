@@ -27,9 +27,11 @@ import dataclasses
 
 import numpy as np
 
-SCHEMA_VERSION = 2
-"""Bumped whenever the feature columns, their order, or their scaling change.
-`shards.read_shard` refuses anything it does not recognise."""
+SCHEMA_VERSION = 3
+"""Bumped whenever the feature columns, their order, their scaling, or what
+the label and `cost` columns mean change. `shards.read_shard` refuses anything
+it does not recognise. Version 3 prices the label and `cost` in `-ln p`
+(`generate.LABEL_COST`); version 2 priced them in ETX (wf-92p2)."""
 
 MAX_PATHS = 4
 """Candidate slots per row. Not a tunable: it is the capacity of
@@ -119,7 +121,7 @@ class FeatureBatch:
       `mask`       `(n, MAX_PATHS)` bool — which slots hold a real candidate
       `context`    `(n, len(CONTEXT_FEATURES))` float32
       `label`      `(n,)` int8 — chosen slot index, or `NO_LABEL`
-      `cost`       `(n, MAX_PATHS)` float32 — oracle ETX-to-destination via
+      `cost`       `(n, MAX_PATHS)` float32 — oracle `-ln p` to destination via
                    each slot, for soft targets; `inf` for unusable slots
     """
 
