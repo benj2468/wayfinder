@@ -2,6 +2,7 @@
 
 use core::time::Duration;
 
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use wayfinder::EgressInterface;
@@ -187,6 +188,38 @@ impl PyDriver {
         self.inner
             .router_mut()
             .set_auth(OgmAuth::new(keypair.to_keypair(), cert.0, anchor.0));
+    }
+
+    /// Seed this node's next-hop nonce session with 32 bytes of this boot's
+    /// entropy (design 51 §4.4), as a real node does from its RNG at every
+    /// boot. A second call is ignored.
+    ///
+    /// Without it, challenge nonces repeat across a simulated reboot and an
+    /// answer recorded before it proves the neighbour again (wf-qnp6). The
+    /// simulator derives the bytes from its run seed, the node and its boot
+    /// count, so a run stays reproducible.
+    ///
+    /// Raises `ValueError` unless `entropy` is exactly 32 bytes.
+    fn seed_session(&mut self, entropy: &[u8]) -> PyResult<()> {
+        let bytes: [u8; wayfinder_auth::SESSION_ENTROPY_LEN] =
+            entropy.try_into().map_err(|_| {
+                PyValueError::new_err(format!(
+                    "session entropy must be {} bytes, got {}",
+                    wayfinder_auth::SESSION_ENTROPY_LEN,
+                    entropy.len()
+                ))
+            })?;
+        self.inner
+            .router_mut()
+            .seed_session(wayfinder_auth::SessionEntropy::from_random_bytes(bytes));
+        Ok(())
+    }
+
+    /// Whether this node holds a nonce session (see
+    /// [`seed_session`](Self::seed_session)).
+    #[getter]
+    fn nonce_session_seeded(&self) -> bool {
+        self.inner.router().nonce_session_seeded()
     }
 
     /// Pin the wall-clock unix time that `tick(0)` corresponds to, so

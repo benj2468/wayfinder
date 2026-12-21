@@ -1,7 +1,12 @@
 # 51 — A challenge nonce that never repeats across sessions
 
-**Status:** Proposed. For wf-qnp6 (filed with this doc). Blocks design 36's
-implementation, whose responder epoch needs the same per-session value (§6).
+**Status:** Proposed; accepted for implementation by #425's merge, with
+every §9 recommendation (Ben's §8 F question answered there: one draw per
+boot). For wf-qnp6. Blocks design 36's implementation, whose responder epoch
+needs the same per-session value (§6). Built in three steps, so no board
+loses its proofs in between (§4.6): the core with the host and simulator
+seeding it, then the boards (wf-0ovf), then fail-closed and the red-team case
+(wf-bw8g).
 
 **Scope:** `libs/wayfinder-auth` (a `SessionEntropy` type and its `std`
 constructor), `libs/wayfinder/src/auth/` (`proof.rs`, `renewal.rs`, `mod.rs`:
@@ -147,6 +152,7 @@ nonces: Option<KeyedSession>,
 struct KeyedSession {
     session: NonceSession,
     key: [u8; 32],  // frame_tag(X25519(own, own), 0, "wf-nonce-session-v1", entropy)
+                    // ‖ frame_tag(X25519(own, own), 1, "wf-nonce-session-v1", entropy)
 }
 
 // Inside `CentralRouter`:
@@ -273,6 +279,26 @@ smaller half of that: one draw at boot. Design 27's `Entropy` can be a DRBG
 seeded from the same draw, or a second draw beside it. Nothing here constrains
 that choice, and the board change (draw at every boot in `identity::resolve`,
 pass it on) is the one 27 needs anyway.
+
+### 4.6 Rollout
+
+Fail-closed (§4.2) lands last. Until every shell in §4.4 seeds, an
+unseeded `OgmAuth` keeps today's behaviour: the long-lived key and a counter
+of its own. Landing fail-closed with the core would leave every board that
+holds a credential proving no neighbour, so an empty route table, until the
+board PR merged. The order is:
+
+1. The core (`SessionEntropy`, the session and its moves), seeded by the
+   host node and the simulator. Fixes wf-qnp6 on hosts and in the sim.
+2. The boards (wf-0ovf): §4.4's draws and seeding calls.
+3. Fail-closed, `challenges_refused_unseeded`, §7's test 4 and integration
+   pair, and the red-team case (wf-bw8g). `CentralRouter::nonce_session_seeded`
+   is the check that 2 is complete.
+
+**The key is two `frame_tag`s.** `frame_tag` gives 16 bytes and the nonce
+PRF takes a 32-byte key, so the session key is the tags at counters 0 and 1,
+concatenated (`SessionEntropy::session_key`, with a vector computed outside
+the crate pinned in its tests).
 
 ## 5. Correctness
 
@@ -466,6 +492,8 @@ with that assertion, per the role's red-team rule.
     hold this one.
 
 ## 9. Decisions for Ben
+
+All four were accepted as recommended when #425 merged.
 
 1. **Where the session enters.** **Recommendation:** on the router
    (`CentralRouter::seed_session`, one call per shell), moved into each
