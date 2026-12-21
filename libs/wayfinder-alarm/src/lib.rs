@@ -453,6 +453,7 @@ mod tests {
         AlarmKind::CertifiedAddressMismatch,
         AlarmKind::CertNotDurable,
         AlarmKind::RevocationNotDurable,
+        AlarmKind::MisissuedCertificate,
     ];
 
     /// Codes and names are a wire contract: a client renders a row by them, so
@@ -499,5 +500,19 @@ mod tests {
             AlarmKind::CertifiedAddressMismatch,
             AlarmKind::IdentityConflict
         );
+    }
+
+    /// A root-signed certificate this node refused as unusable, pinned apart
+    /// from [`AlarmKind::IdentityConflict`]: both are misissuances, but an
+    /// identity conflict is two keys disputing one address, while this is one
+    /// certificate that no node can ever accept.
+    #[test]
+    fn a_misissued_certificate_is_its_own_condition() {
+        assert_eq!(AlarmKind::MisissuedCertificate.code(), 15);
+        assert_eq!(
+            AlarmKind::MisissuedCertificate.as_str(),
+            "misissued_certificate"
+        );
+        assert_ne!(AlarmKind::MisissuedCertificate, AlarmKind::IdentityConflict);
     }
 }

@@ -902,6 +902,33 @@ mod tests {
         assert!(a.neighbor_cert(mac(3)).is_none());
     }
 
+    /// Both lazy-distribution doors raise the alarm the OGM path raises for
+    /// the same certificate (wf-109): the root signed it whichever door it
+    /// came through, and a mesh running lazy distribution has no other place
+    /// the refusal would surface.
+    #[test]
+    fn a_low_order_x25519_key_at_either_lazy_door_raises_a_misissued_certificate_alarm() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+
+        // The reply door: `b` asked for mac(2)'s certificate and got this one.
+        let mut b = member(&authority, 3, mac(3), 1000);
+        let mut buf = [0u8; 512];
+        b.build_cert_request(mac(2), [0xAA; 8], mac(9), &mut buf)
+            .unwrap();
+        let holder = member_with_x_pubkey(&authority, 2, mac(2), 1000, [0u8; 32]);
+        let alarms = alarms_raised_by(|| assert!(!b.ingest_cert_reply(holder.cert.as_bytes())));
+        assert_one_misissued_certificate_alarm(&alarms, mac(2), 1);
+
+        // The request door: the holder asks `a` for a certificate.
+        let mut a = member(&authority, 2, mac(2), 1000);
+        let mut requester = member_with_x_pubkey(&authority, 3, mac(3), 1000, [0u8; 32]);
+        let len = requester
+            .build_cert_request(mac(2), [0; 8], mac(9), &mut buf)
+            .unwrap();
+        let alarms = alarms_raised_by(|| assert_eq!(a.verify_cert_request(&buf[..len]), None));
+        assert_one_misissued_certificate_alarm(&alarms, mac(3), 1);
+    }
+
     /// A well-formed `CertReq` body (built with the real requester-side
     /// `build_cert_request`) verifies at the responder, yielding the
     /// requester's MAC and caching their cert — a free, verified exchange.
