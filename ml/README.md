@@ -56,7 +56,7 @@ direct link delivering 20% of frames (ETX 5) is *worse* than two perfect hops
 
 ```
 schema.py     the contract: feature columns, order, scaling, versioning
-oracle.py     privileged ETX labeler (pure; no simulator import)
+oracle.py     privileged labeler, ETX or -ln p (pure; no simulator import)
 features.py   router state -> training rows
 scenarios.py  resolving a `sim/scenarios` module to something buildable
 generate.py   simulation -> shards
@@ -305,11 +305,11 @@ it should come before a design doc for a position TVLV.
 
 `hop_choice_baseline` asks the question on the same fields. Every second,
 each node's candidate next hops toward each destination it holds more than
-one path to are priced in the oracle's units: the link's ETX plus the best
-onward ETX from that neighbour, read off the noiseless map now and a horizon
-ahead (`hop_choice.choices`). A policy is scored by its **regret ahead**:
-what its pick costs over the cheapest candidate's cost at the horizon. The
-policies are:
+one path to are priced in the oracle's units: the link's cost plus the
+cheapest onward cost from that neighbour, read off the noiseless map now and
+a horizon ahead (`hop_choice.choices`). A policy is scored by its **regret
+ahead**: what its pick costs over the cheapest candidate's cost at the
+horizon. The policies are:
 
 - **router**: the router's own `best_next_hop`.
 - **present truth**: the candidate cheapest now. This is a perfect reading
@@ -319,103 +319,97 @@ policies are:
   replaced by that forecaster's forecast (`hop_choice.reclamp`). Only the
   link changes. The onward path stays the router's own view.
 
+**The cost is `−ln p`** (`oracle.delivery_cost`, wf-8vpj). Nothing on the
+data path re-sends a lost frame per hop (`libs/batman`, `libs/wayfinder`,
+`wayfinder-driver-core`), so a path delivers the product of its hops'
+deliveries, and `−ln p` is the additive cost that ranks paths by it. A regret
+`r` means the pick delivers `exp(−r)` of what the best candidate delivers:
+0.04 is 96%. These tables were first measured in ETX, which assumes a lost
+frame is re-sent until it gets through and so charges every hop at least one
+whole transmission. That over-prices an extra hop over strong links, and it
+produced a finding that does not survive the change (below). `--cost etx`
+reproduces the ETX tables. The training labels (`generate`) are still in
+ETX; moving them is wf-92p2.
+
 ```bash
 uv run python -m wayfinder_ml.hop_choice_baseline   # train 0-29, held out 30-49, 5 s and 15 s
 ```
 
 MOBILE fields, 120 s episodes read from t = 10 s, 10 s of history, consumer
-GNSS. About 0.5 M choices per horizon, all with a route ahead. Regret is in
-ETX, against a mean best of 1.28 (split 1) and 1.56 (split 2):
+GNSS. About 0.5 M choices per horizon, all with a route ahead. Regret ahead
+in `−ln p`, against a mean best path of 0.057 (split 1, 94.5% delivered) and
+0.169 (split 2, 84.5%):
 
 | split | horizon | router | present truth | quality | quality + trend | quality + loss ahead | picks geometry changes |
 |---|---|---|---|---|---|---|---|
-| 0–29 → 30–49 | 5 s | 0.420 | 0.005 | 0.397 | 0.395 | 0.395 | 9.4% |
-| | 15 s | 0.482 | 0.030 | 0.434 | 0.441 | 0.445 | 15.2% |
-| 50–79 → 80–99 | 5 s | 0.485 | 0.015 | 0.684 | 0.752 | 0.702 | 11.8% |
-| | 15 s | 0.623 | 0.115 | 0.879 | 0.851 | 0.801 | 12.5% |
-| same, `--steepness 0.3` | 5 s | 0.422 | 0.010 | 0.453 | 0.487 | 0.471 | 11.4% |
-| | 15 s | 0.523 | 0.066 | 0.563 | 0.568 | 0.550 | 12.5% |
+| 0–29 → 30–49 | 5 s | 0.040 | 0.007 | 0.059 | 0.056 | 0.052 | 9.4% |
+| | 15 s | 0.070 | 0.046 | 0.084 | 0.080 | 0.070 | 15.2% |
+| 50–79 → 80–99 | 5 s | 0.080 | 0.011 | 0.134 | 0.160 | 0.144 | 11.8% |
+| | 15 s | 0.128 | 0.069 | 0.195 | 0.193 | 0.178 | 12.5% |
 
-- **The future is not where the router loses.** A perfect reading of the
-  present lands within 0.005–0.015 ETX of the best pick 5 s ahead (0.4–1%
-  of the best path), and within 0.03–0.12 at 15 s. That is the most any
+- **The future is not where the router loses** (this holds under ETX and
+  `−ln p`). A perfect reading of the present delivers 98.9–99.3% of what the
+  best pick 5 s ahead delivers, and 93–96% at 15 s. That is the most any
   forecast, geometric or not, could add to a router that read the present
-  perfectly. The router's own pick costs 0.42–0.49 ETX more at 5 s, on a
-  best path of 1.28–1.56 ETX. The next section says where that goes.
-- **Geometry moves picks without making them better.** The neighbour's
-  position changes 9–15% of the reactive forecaster's picks. Overall it
-  saves 0.001 ETX at 5 s on split 1 and costs 0.011 at 15 s. On split 2 it
-  helps at 15 s (0.08 ETX, 0.01 pinned) and hurts at 5 s. None of these is
-  as large as what the router loses to the present truth.
-- **The forecast-ranked policies are a crude router.** On split 2 every
-  forecaster ranks worse than the router itself, by up to 0.27 ETX. That
-  improves once steepness is pinned, so it is the per-field calibration that
-  wf-w4ct found. `reclamp` also mixes a delivery forecast with a TQ on paths
-  where the clamp does not bind. Neither weakens the first point, which
-  needs no forecaster at all.
+  perfectly. The router's own pick delivers 96.1% and 92.3% of the best at
+  5 s: it loses five to eight times as much as the present truth does.
+- **Geometry moves picks without making a router of them.** The
+  neighbour's position changes 9–15% of the reactive forecaster's picks. At
+  5 s it saves 0.007 on split 1 and costs 0.010 on split 2. At 15 s it saves
+  0.014–0.017 on both, against the 0.046–0.069 a perfect reading of the
+  present still leaves there, so at 15 s it may be the start of a signal.
+  It does not make any forecaster rank better than the router itself.
+- **The forecast-ranked policies are a crude router.** Every forecaster
+  ranks worse than the router, by up to 0.08, except `+ loss ahead` at 15 s
+  on split 1, which ties it (0.0696 against 0.0698). Under ETX, the
+  pinned-steepness run (`--steepness 0.3`) narrowed that gap, which points to
+  the per-field calibration wf-w4ct found. That run was not repeated in
+  `−ln p`. `reclamp` also mixes a delivery forecast with a TQ on paths where
+  the clamp does not bind. Neither weakens the first point, which needs no
+  forecaster at all.
 
 #### Where the router's pick loses
 
 The third table `hop_choice_baseline` prints splits the router's misses
-(`hop_choice.bypasses`): the rows where its pick costs more than 0.5 ETX over
-the cheapest candidate *now*. Nearly all of them are one case, a **bypass**:
-the destination is itself a direct neighbour and the cheapest candidate, and
-the router goes through a relay instead. Same fields and seeds as above, at
-the 5 s rows:
+(`hop_choice.bypasses`): the rows where its pick delivers under 95% of what
+the cheapest candidate *now* delivers (`−ln p` above `−ln 0.95`). A
+**bypass** is a miss where the destination is itself a direct neighbour and
+the cheapest candidate, and the router goes through a relay instead. Same
+fields and seeds as above, at the 5 s rows:
 
 | split | missed | bypassed, of missed | bypassed, of regret | relay TQ higher | quality, relay | quality, direct | delivery, relay | delivery, direct |
 |---|---|---|---|---|---|---|---|---|
-| 0–29 → 30–49 | 41.4% | 98.8% | 96.6% | 96.7% | 0.786 | 0.692 | 0.946 | 0.884 |
-| 50–79 → 80–99 | 39.3% | 92.9% | 80.7% | 96.7% | 0.757 | 0.662 | 0.892 | 0.812 |
-| same, `--steepness 0.3` | 38.8% | 94.2% | 87.5% | 96.4% | 0.757 | 0.663 | 0.911 | 0.823 |
+| 0–29 → 30–49 | 14.1% | 5.8% | 4.0% | 92.5% | 0.655 | 0.628 | 0.731 | 0.721 |
+| 50–79 → 80–99 | 20.0% | 11.0% | 5.6% | 91.7% | 0.640 | 0.614 | 0.703 | 0.683 |
 
-A typical row: `n4 → n12` at t = 23 picks `n21` (path TQ 159, link quality
-166, true cost 2.04) over `n12` itself (TQ 158, quality 161, cost 1.07).
-The rest of the bypasses are TQ ties. Two readings fit, and the quality and
-delivery columns decide between them:
+**Under ETX this table said the opposite, and ETX was wrong.** Scored in ETX
+(misses over 0.5 ETX), 41% and 39% of the router's rows were misses and
+93–99% of them were bypasses, carrying 81–97% of its regret. In those rows
+the relay's first hop delivered 0.946 against the direct link's 0.884. ETX
+prices that relay at about 2.1 and the direct link at 1.13, because it
+charges the second hop a whole transmission. Without per-hop retransmission
+the relay delivers about 0.946² = 0.895, more than the direct link. So most
+of what ETX counted as the router bypassing a working direct link was the
+router taking the path that delivers more.
 
-- **The router's metric (this one holds).** A path's TQ is the advertised
-  TQ less 10, then capped by the local link quality with a `min`
-  (`libs/batman/src/engine.rs`, the clamp after "Attenuate the advertised
-  path TQ by one hop"). A whole extra hop costs 10/255, and a direct path is
-  capped at its own link quality. That quality is a signal-strength score
-  (`normalize_quality` in `libs/wayfinder/src/link_quality.rs`: RSSI over
-  −120…−50 dBm plus an SNR bias), not a delivery estimate. On seeds 30–31,
-  links delivering 0.2–0.5 read 0.53 on average and links delivering above
-  0.95 read 0.75. So a relay whose link reads about 0.09 (24 units) stronger
-  wins over a direct link that delivers 0.81–0.88, and the data crosses two
-  hops where one would do.
-- **The yardstick (it is real, and too small for these rows).** The noiseless
-  map leaves out collisions. Measured as each link's frames heard against
-  those heard by the same sender's best-placed receiver in 10 s windows
-  (seeds 30–49), links run 2–6 points below their map delivery between 0.8
-  and 0.99. That is a relative measure, so it understates the absolute loss,
-  but a direct link would have to deliver under about half of what each
-  relay hop delivers before it cost more. At 0.81–0.88 it does not, so the
-  regret is in delivered frames, not only in map units. Its size in
-  delivered frames is the part this does not measure.
+That finding was filed as wf-13uq (routing). The routing-engineer has since
+measured a product-metric router built to close it, and it lowered delivery
+in the sim's own sweeps (wf-13uq, #430). That is what this cost predicts and
+what ETX did not.
 
-This is a routing finding, filed for the routing-engineer as wf-13uq. It is
-not a dead relay's frozen TQ (wf-166) or missed OGMs (wf-227): those may add
-to the misses, but these numbers do not tie any of the regret to them.
-
-So a position TVLV is not worth its bytes for **foresight** in next-hop
-choice on these fields. The present-truth row bounds what any forecast can
-add, and it is 0.005–0.015 ETX at 5 s. The one geometry-fed ranking tried,
-`+ loss ahead`, does not reach even that. This does not show that position
-could not help a router read the *present*, which is where its loss is: a
-geometry-aware link metric is a different question from a forecast, and
-wf-13uq comes first.
+Where the router's `−ln p` misses do come from is not split here: 89–94% of
+them are not bypasses, and this table does not say what they are. That is
+wf-4n88.
 
 #### Would another path metric close it? (wf-13uq)
 
-Two changes could rank a direct link above the relay. Design 41 scales a
+Two changes to the router's path metric were on the table. Design 41 scales a
 path's TQ by how much of what we send its neighbour hears. A product metric,
 BATMAN IV's shape, multiplies the onward TQ by the link's instead of clamping
 to the weaker of the two, and charges a hop as a fraction of the path instead
 of a flat 10/255. Those are two changes, so the product is measured with and
 without its hop factor. `hop_choice_baseline`'s fourth table re-ranks the
-bypass table's rows under each (`path_metric`):
+same rows under each (`path_metric`):
 
 - **today**: `min(onward − 10/255, quality)`, a model of the router's clamp.
 - **design 41**: today's value × the link's one-way delivery (§3.3).
@@ -431,22 +425,22 @@ attract. The delivery is the noiseless map's, as the root of the round trip:
 an idealised echo ratio, with none of the noise or 1/16 quantisation of design
 41's 16-emission window, which could flip a row either way. Same fields, seeds
 and rows as above, at the 5 s rows. Regret is against the cheapest candidate
-**now**, in ETX:
+**now**, in `−ln p`; a miss delivers under 95% of the best:
 
 | split | | router | today | design 41 | bare product | product | product + 41 |
 |---|---|---|---|---|---|---|---|
-| 0–29 → 30–49 | regret now | 0.401 | 0.534 | 0.522 | 0.326 | **0.162** | 0.243 |
-| | missed (> 0.5 ETX) | 41.4% | 53.6% | 53.0% | 32.8% | 15.9% | 25.5% |
-| | bypassed, of missed | 98.8% | 99.1% | 99.2% | 97.5% | 94.8% | 99.2% |
+| 0–29 → 30–49 | regret now | 0.031 | 0.007 | **0.002** | 0.054 | 0.063 | 0.022 |
+| | missed | 14.1% | 3.7% | 1.2% | 18.8% | 23.4% | 12.3% |
+| | bypassed, of missed | 5.8% | 31.5% | 31.7% | 0.3% | 0.0% | 0.0% |
 | | agrees with router | | 62.2% | 63.0% | 55.9% | 57.5% | 63.7% |
-| 50–79 → 80–99 | regret now | 0.436 | 0.519 | 0.469 | 0.404 | 0.271 | **0.193** |
-| | missed (> 0.5 ETX) | 39.3% | 50.4% | 47.6% | 28.1% | 14.4% | 19.7% |
-| | bypassed, of missed | 92.9% | 97.0% | 97.2% | 85.9% | 72.6% | 96.5% |
+| 50–79 → 80–99 | regret now | 0.065 | 0.021 | **0.006** | 0.087 | 0.096 | 0.029 |
+| | missed | 20.0% | 10.4% | 3.4% | 20.5% | 25.4% | 14.2% |
+| | bypassed, of missed | 11.0% | 41.0% | 42.8% | 0.6% | 0.1% | 0.0% |
 | | agrees with router | | 59.5% | 62.9% | 56.0% | 55.8% | 61.3% |
 
 The fifth table is how far the `today` model's settled value for a candidate
 sits from the TQ the router itself held for it (`path_metric.model_gap`),
-signed, `/ 255`:
+signed, `/ 255`. It does not depend on the cost:
 
 | split | candidate | p10 | p25 | median | p75 | p90 | n |
 |---|---|---|---|---|---|---|---|
@@ -455,42 +449,37 @@ signed, `/ 255`:
 | 50–79 → 80–99 | the destination | −9 | −4 | 0 | +3 | +9 | 425,807 |
 | | a relay | −4 | 0 | **+10** | +26 | +38 | 1,638,451 |
 
-- **The model over-values relays.** It is unbiased on direct candidates and
-  values a relay about one hop penalty above the router at the median, three
-  to four at p90. This table does not say why. That is why `today` misses on
-  more rows than the router (0.534 against 0.401, 0.519 against 0.436), and it
-  tilts every column toward the relay, since each metric is fed the model's
-  onward values. Still, 97–99% of `today`'s misses are the router's bypass,
-  and every metric is scored on the same rows with the same onward values, so
-  the comparison between metrics is paired. Read a column against `today` for
-  the metric's effect; the percentages against `today` are against a baseline
-  the bias inflates, so against the router itself the numbers are given too.
-- **Design 41 does not close the bypass.** It removes 2% and 10% of today's
-  regret, and its misses are still 97–99% bypasses. It prices a hop's loss,
-  not the hop: in these rows the relay's first hop delivers *more* (0.946
-  against 0.884 in the bypass table), so the term favours the relay. Design
-  41's gains (§4) are on links that lose most frames, which these do not.
-- **Multiplying instead of clamping closes about half of it, and the hop
-  factor the rest.** The bare product takes today's regret from 0.534 to
-  0.326 and from 0.519 to 0.404 (39% and 22%): under `min` the onward link's
-  quality is invisible whenever the first hop is the bottleneck, and a
-  product charges the relay for its second link. Adding the `(1 − 10/255)`
-  factor takes it on to 0.162 and 0.271, a further 31% and 26% of today's
-  regret. Against the router, the full product is 0.401 → 0.162 and 0.436 →
-  0.271. Neither change on its own gets there, and these numbers do not say
-  which factor size is right: one factor was measured.
-- **Whether design 41 adds to a product is not settled.** It helps on split 2
-  (0.271 → 0.193) and hurts on split 1 (0.162 → 0.243). Two splits do not
-  choose between them.
+- **The product does not close anything; it opens a gap.** It raises
+  regret over `today` from 0.007 to 0.063 and from 0.021 to 0.096, and over
+  the router from 0.031 to 0.063 and from 0.065 to 0.096. None of its
+  misses is a bypass, and it misses on more rows than the router does. The hop factor makes it worse, not
+  better (bare product 0.054 and 0.087). Under ETX the same table ranked the
+  product best (0.162 against the router's 0.401). The routing-engineer's
+  product-metric router lost delivery in the sim (#430), which this ranking
+  predicts.
+- **Design 41 scores best of the five.** It cuts `today`'s regret by 64%
+  and 73% (0.007 → 0.002, 0.021 → 0.006), and its misses are about 1% and
+  3% of rows. Under ETX it removed only 2–10%: in the rows ETX called
+  bypasses its delivery term favours the relay, whose first hop delivers
+  more, and ETX counted that against it. This is the settled pick on an ideal
+  echo ratio, not a run of design 41.
+- **The `today` model sits well below the router** (0.007 against 0.031,
+  0.021 against 0.065), the reverse of what ETX showed. The model values a
+  relay about one hop penalty above the router at the median (the fifth
+  table), and under `−ln p` the relay is more often the better path, so the
+  bias now helps the model. Part of the router's regret is therefore its
+  transient (a mesh that has not settled after links move), which the model
+  leaves out by construction. Read each metric against `today` for its
+  effect, and against the router for the absolute numbers.
 
 ```bash
-uv run python -m wayfinder_ml.hop_choice_baseline --horizons 5   # about 6 min per split
-uv run python -m wayfinder_ml.hop_choice_baseline --horizons 5 --train-seeds 50:80 --test-seeds 80:100
+uv run python -m wayfinder_ml.hop_choice_baseline   # about 9 min per split, two at once
+uv run python -m wayfinder_ml.hop_choice_baseline --train-seeds 50:80 --test-seeds 80:100
 ```
 
-The deliverable is these numbers, for the routing-engineer: design 41 as
-proposed does not close wf-13uq. How to compose a path and charge a hop is
-the routing core's to design; the table gives the size of each part.
+The deliverable is these numbers, for the routing-engineer: the product
+metric should not be built, and design 41 is the one measured change that
+lowers the settled regret.
 
 ## Deployment
 

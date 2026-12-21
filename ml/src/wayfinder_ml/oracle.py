@@ -12,6 +12,11 @@ which is what makes "best route" a shortest-path problem, and it captures the
 case that motivates the whole project — that one reliable extra hop beats a
 marginal direct link, a trade a hop-count-flavoured metric gets wrong.
 
+ETX is the default because the training labels (`generate`) were built on
+it. It assumes a lost frame is re-sent until it gets through, which the
+mesh does not do, so `delivery_cost` (`-ln p`) is the cost that ranks paths
+by what they deliver; `costs_to` and `best_next_hops` take either.
+
 On an attacked field the channel is not the whole truth: a captured relay
 drops data the channel would have delivered. `withhold` folds that into the
 graph before the search, so the label never routes through a node that drops
@@ -26,7 +31,7 @@ from __future__ import annotations
 
 import heapq
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 Edge = tuple[str, str]
 """A directed `(from, to)` pair. Channels may be asymmetric, so direction is
@@ -44,6 +49,32 @@ def etx(delivery_probability: float) -> float:
     if delivery_probability <= 0.0:
         return math.inf
     return 1.0 / delivery_probability
+
+
+def delivery_cost(delivery_probability: float) -> float:
+    """`-ln p`: the additive cost whose sum along a path is minus the log of
+    the share of frames the path delivers.
+
+    Nothing on wayfinder's data path re-sends a lost frame per hop
+    (`libs/batman`, `libs/wayfinder`, `wayfinder-driver-core`), so a path
+    delivers the product of its hops' deliveries and the cheapest path under
+    this cost is the one that delivers most. `etx` assumes a per-hop
+    retransmission the mesh does not do, and charges every hop at least one
+    whole transmission, so it over-prices an extra hop over strong links
+    (wf-8vpj). A regret `r` in this cost means the pick delivers `exp(-r)`
+    of what the best candidate delivers.
+
+    A dead link costs `inf`, like `etx`.
+    """
+    if delivery_probability <= 0.0:
+        return math.inf
+    return -math.log(delivery_probability)
+
+
+LinkCost = Callable[[float], float]
+"""A link's additive cost from its delivery probability: `etx` or
+`delivery_cost`. Must be non-negative, `inf` for a dead link, and must not
+increase as delivery grows, which is what lets `costs_to` run Dijkstra."""
 
 
 def withhold(
@@ -70,8 +101,10 @@ def withhold(
     }
 
 
-def costs_to(graph: Mapping[Edge, float], dest: str) -> dict[str, float]:
-    """Minimum total ETX from every node to `dest`.
+def costs_to(
+    graph: Mapping[Edge, float], dest: str, cost: LinkCost = etx
+) -> dict[str, float]:
+    """Minimum total `cost` (ETX by default) from every node to `dest`.
 
     Dijkstra over the graph with edges reversed — one pass yields every
     node's cost-to-destination, rather than a separate search per source.
@@ -79,12 +112,12 @@ def costs_to(graph: Mapping[Edge, float], dest: str) -> dict[str, float]:
     """
     incoming: dict[str, list[tuple[str, float]]] = {}
     for (src, dst), probability in graph.items():
-        cost = etx(probability)
-        if math.isinf(cost):
+        edge_cost = cost(probability)
+        if math.isinf(edge_cost):
             continue
         # Walking edges backwards from `dest`: to relax "who can reach `dst`",
         # we need the predecessors of `dst` and the forward cost they pay.
-        incoming.setdefault(dst, []).append((src, cost))
+        incoming.setdefault(dst, []).append((src, edge_cost))
 
     best: dict[str, float] = {dest: 0.0}
     queue: list[tuple[float, str]] = [(0.0, dest)]
@@ -100,22 +133,25 @@ def costs_to(graph: Mapping[Edge, float], dest: str) -> dict[str, float]:
     return best
 
 
-def best_next_hops(graph: Mapping[Edge, float], dest: str) -> dict[str, str | None]:
-    """The optimal next hop toward `dest` for every node in `graph`.
+def best_next_hops(
+    graph: Mapping[Edge, float], dest: str, cost: LinkCost = etx
+) -> dict[str, str | None]:
+    """The optimal next hop toward `dest` for every node in `graph`, by
+    minimum total `cost` (ETX by default).
 
     `None` where no route exists — and for `dest` itself, which has no next
     hop. Every node mentioned by any edge appears in the result, so a caller
     can tell "unreachable" apart from "not in the topology".
     """
-    costs = costs_to(graph, dest)
+    costs = costs_to(graph, dest, cost)
 
     nodes = {dest}
     outgoing: dict[str, list[tuple[str, float]]] = {}
     for (src, dst), probability in graph.items():
         nodes.update((src, dst))
-        cost = etx(probability)
-        if not math.isinf(cost):
-            outgoing.setdefault(src, []).append((dst, cost))
+        edge_cost = cost(probability)
+        if not math.isinf(edge_cost):
+            outgoing.setdefault(src, []).append((dst, edge_cost))
 
     hops: dict[str, str | None] = {}
     for node in nodes:

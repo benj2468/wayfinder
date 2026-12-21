@@ -11,8 +11,10 @@ often the pick changes and what the change is worth.
 A row is one `Choice`: one node's candidates toward one destination at one
 second, where the router held more than one path and a link row for every
 candidate. Each candidate carries its true cost now and `horizon_s` ahead,
-in the oracle's units (`oracle.etx` of the link plus the onward optimum from
-the neighbour), read off the noiseless delivery map. A policy is scored by
+in the oracle's units (the link's cost plus the onward optimum from the
+neighbour), read off the noiseless delivery map. The cost is the caller's
+choice of `oracle.LinkCost`: ETX by default, `oracle.delivery_cost` (`-ln p`)
+for what a path delivers with no per-hop retransmission (wf-8vpj). A policy is scored by
 its regret ahead: what its pick costs over the best candidate's cost, which is
 what the data it sends next would pay.
 
@@ -36,7 +38,7 @@ from typing import Protocol
 import numpy as np
 
 from .link_trend import LinkSeries, windows
-from .oracle import Edge, costs_to, etx
+from .oracle import Edge, LinkCost, costs_to, etx
 
 ROUTER = "router"
 """The policy that picks what the router picked (`best_next_hop`)."""
@@ -94,9 +96,10 @@ class Choice:
     router: int
     """The index of the router's own pick."""
     cost_now: np.ndarray
-    """True ETX to `dest` through each, at `t_s`."""
+    """True cost to `dest` through each, at `t_s`, in the `LinkCost`
+    `choices` was handed."""
     cost_ahead: np.ndarray
-    """True ETX to `dest` through each, at `t_s + horizon_s`."""
+    """True cost to `dest` through each, at `t_s + horizon_s`."""
     features: np.ndarray
     """`[len(neighbors), len(link_trend.FEATURES)]`: each candidate link's
     forecast row at `t_s`."""
@@ -110,11 +113,12 @@ def _costs(
     t: int,
     dest: str,
     cache: dict[tuple[int, str], dict[str, float]],
+    cost: LinkCost,
 ) -> dict[str, float]:
     key = (t, dest)
     if key not in cache:
         graph = {edge: float(p[t]) for edge, p in delivery.items()}
-        cache[key] = costs_to(graph, dest)
+        cache[key] = costs_to(graph, dest, cost)
     return cache[key]
 
 
@@ -124,10 +128,11 @@ def _via(
     neighbors: Sequence[str],
     t: int,
     onward: Mapping[str, float],
+    cost: LinkCost,
 ) -> np.ndarray:
     return np.array(
         [
-            etx(float(delivery[(node, k)][t])) + onward.get(k, math.inf)
+            cost(float(delivery[(node, k)][t])) + onward.get(k, math.inf)
             if (node, k) in delivery
             else math.inf
             for k in neighbors
@@ -143,6 +148,7 @@ def choices(
     horizon_s: int,
     history_s: int,
     warmup_s: int = 0,
+    cost: LinkCost = etx,
 ) -> list[Choice]:
     """The routes that offer a choice, each priced now and `horizon_s` ahead.
 
@@ -153,8 +159,8 @@ def choices(
 
     `delivery` maps each directed pair to its noiseless delivery per whole
     second, the same map `LinkSeries.delivery` is cut from. A candidate's
-    cost is its link's `etx` plus the oracle's onward optimum from it to the
-    destination, both read at the same second.
+    cost is its link's `cost` plus the oracle's onward optimum from it to
+    the destination under the same cost, both read at the same second.
     """
     rows: dict[tuple[str, str], dict[int, np.ndarray]] = {}
     for s in series:
@@ -185,14 +191,16 @@ def choices(
                     r.node,
                     r.neighbors,
                     r.t_s,
-                    _costs(delivery, r.t_s, r.dest, cache),
+                    _costs(delivery, r.t_s, r.dest, cache, cost),
+                    cost,
                 ),
                 cost_ahead=_via(
                     delivery,
                     r.node,
                     r.neighbors,
                     r.t_s + horizon_s,
-                    _costs(delivery, r.t_s + horizon_s, r.dest, cache),
+                    _costs(delivery, r.t_s + horizon_s, r.dest, cache, cost),
+                    cost,
                 ),
                 features=features,
                 delivery_now=np.array(
@@ -253,10 +261,10 @@ class PolicyScore:
     """Rows where the pick had no route ahead while another candidate did.
     Counted apart, since an infinite regret would swallow the mean."""
     regret: float
-    """Mean ETX the pick cost over the cheapest candidate ahead, over the
+    """Mean cost the pick paid over the cheapest candidate ahead, over the
     rows that are not dead ends. NaN on no rows."""
     floor: float
-    """Mean ETX of the cheapest candidate ahead over the same rows: the
+    """Mean cost of the cheapest candidate ahead over the same rows: the
     scale `regret` is read against. NaN on no rows."""
 
 
