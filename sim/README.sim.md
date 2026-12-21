@@ -706,26 +706,6 @@ of a sender forwards at the same instant and a dense medium collapses. The
 browser sandbox has only arrival timing; the scenarios here move to it
 one by one (design 50 §4).
 
-**Where the channel's dice come from** is `Simulation(draws=…)`.
-`"shared"`, the default and what every published result used, takes each
-reception's fading and delivery draw from one stream of the seed, in the
-order frames go on the air. A frame one run sends and another does not
-therefore shifts every later draw on every link: with a selective forwarder
-on one line and a quiet line 5 km away sharing no link with it, the quiet
-line's routers differ from the honest twin's at 49 of 51 instants.
-`"keyed"` gives each reception its own stream, named by the seed, link,
-sender, receiver, instant and frame bytes, so the quiet line matches its
-twin at every instant (tick or arrival timing, wire or contended medium).
-Use it to compare a run with its twin (an attacked field against the same
-field without the insider). It costs about 1.5× the CPU time on a 24-radio
-drawn field, and delivery over 64 seeds on a contended segment is the same
-as under shared draws (0.244 ± 0.009 keyed, 0.252 ± 0.010 shared).
-Keyed draws remove only the dice. An insider still moves the routers it
-withholds frames from, through the router itself: every frame heard feeds
-the link-quality average that caps an OGM's TQ, so withheld data changes
-how that average is sampled. Only with fading off does that twin match
-exactly.
-
 ### Showcase scenarios and the results page
 
 `failover.py`, `captured_device.py`, `coverage_per_relay.py`, `crowded_lora.py`,
