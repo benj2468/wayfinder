@@ -366,20 +366,30 @@ class FieldDraw:
     def _positions(self, t_s: float) -> dict[str, Vec3]:
         return {n: m.position(t_s) for n, m in zip(self.names, self.mobilities)}
 
-    def build_simulation(self, *, keepalive_ms: int | None = None) -> Simulation:
+    def build_simulation(
+        self,
+        *,
+        keepalive_ms: int | None = None,
+        delivery_seed: int | str | None = None,
+    ) -> Simulation:
         """A fresh `Simulation` of this field, seeded with the draw's seed,
         with each insider's misbehaviour and each stream already scheduled
         (the streams' `Flow`s are `Simulation.flows`, in `streams` order).
         Every radio sits
         on one uncontended shared segment. `keepalive_ms` gives every radio
         that keep-alive heartbeat (`Node.tx_keepalive_interval_ms`); the
-        default sends none."""
+        default sends none. `delivery_seed` re-rolls only the channel's
+        per-frame draws (`Simulation`'s parameter of that name); left unset
+        they come from the draw's seed."""
         nodes = [
             Node(n, mobility=m, tx_keepalive_interval_ms=keepalive_ms)
             for n, m in zip(self.names, self.mobilities)
         ]
         sim = Simulation(
-            nodes, shared_lan(list(self.names), self.radio), seed=self.seed
+            nodes,
+            shared_lan(list(self.names), self.radio),
+            seed=self.seed,
+            delivery_seed=delivery_seed,
         )
         for i in self.insiders:
             sim.misbehave(i.node, i.insider, at_s=i.at_s)

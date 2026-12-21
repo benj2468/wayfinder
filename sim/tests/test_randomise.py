@@ -355,6 +355,34 @@ def test_a_field_can_be_built_with_keepalives_on_every_radio():
     assert sent(chatty) > sent(quiet)
 
 
+def _receptions(sim):
+    """Every router's per-neighbour link samples: what the channel's dice
+    decided it heard."""
+    return {
+        n: sorted(
+            (r.iface_idx, r.ewma_quality, r.sample_count)
+            for r in sim.driver(n).link_quality_records()
+        )
+        for n in sim.node_names
+    }
+
+
+def test_a_field_can_be_rerun_on_other_channel_dice():
+    """A placebo for a paired comparison (wf-ef7w): the same field, radios,
+    tick phases and streams, with only the channel's per-frame draws changed.
+    Left unset, the dice are the draw's own seed."""
+    d = draw_field(2)
+    runs = {
+        "default": d.build_simulation(),
+        "own seed": d.build_simulation(delivery_seed=d.seed),
+        "other": d.build_simulation(delivery_seed=f"{d.seed}/placebo"),
+    }
+    for sim in runs.values():
+        sim.run(until_s=20.0)
+    assert _receptions(runs["default"]) == _receptions(runs["own seed"])
+    assert _receptions(runs["default"]) != _receptions(runs["other"])
+
+
 # --- Data traffic across the insider (wf-ef7w) ------------------------------
 #
 # A drawn field carried no data stream, so a selective forwarder or a grayhole

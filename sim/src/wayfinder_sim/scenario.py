@@ -174,6 +174,7 @@ class Simulation:
         seed: int = 0,
         mesh: Mesh | None = None,
         timing: str = "tick",
+        delivery_seed: int | str | None = None,
     ) -> None:
         """`mesh`, when given, makes this an *authenticated* mesh: every node
         carrying a `Credential` is enrolled against that root before the run
@@ -193,7 +194,14 @@ class Simulation:
           handed to its router, as every driver shell does, and each frame
           waits `U(0, Link.tx_delay_s)` at the head of its radio's queue
           before going out (`Insider.tx_delay_ms` for a captured node). The
-          periodic tick still drives the router's timers."""
+          periodic tick still drives the router's timers.
+
+        `delivery_seed`, when given, seeds the channel's per-frame draws
+        (fading, drops, transmit jitter) in place of `seed`, and nothing
+        else: the tick phases, insiders and adversaries keep `seed`'s
+        streams. Re-running a field on other dice this way is a placebo for
+        a paired comparison: it shows how far two runs drift apart on noise
+        alone."""
         if timing not in TIMINGS:
             raise ValueError(f"timing={timing!r} is not one of {TIMINGS!r}")
         self._timing = timing
@@ -222,7 +230,7 @@ class Simulation:
         # `sample_channel` so charting/inspecting a channel never perturbs
         # the delivery outcome by consuming from the same stream.
         self._seed = seed
-        self._delivery_rng = Random(seed)
+        self._delivery_rng = Random(seed if delivery_seed is None else delivery_seed)
         self._probe_rng = Random(seed)
 
         self._links = list(links)

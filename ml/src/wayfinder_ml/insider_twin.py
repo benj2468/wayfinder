@@ -21,15 +21,14 @@ on any amount of data) can tell the attacked mesh from the honest one at that
 instant, so every row the attack moved there (`attack.affected`) is
 **unobservable**. That is the report's last column.
 
-`random_field`'s drawn fields carry no data traffic (`FieldDraw.
-build_simulation` starts no stream), so an insider that only withholds data
+This runs fields without `randomise.TrafficRanges`' streams, so an insider that only withholds data
 has nothing to withhold. A selective forwarder or a grayhole therefore leaves
 the routers' state bit for bit the same as its twin's, while the oracle,
 which prices what a route through it *would* lose, still moves its label.
 A blackhole goes silent and is seen. Comparing with traffic is not done here:
 the twins then also diverge through the shared noise stream (fewer frames on
 the air draw fewer fading samples), so a difference there is not an attack
-signature without a statistical test.
+signature without a statistical test. `insider_signal` is that test.
 
     uv run python -m wayfinder_ml.insider_twin --seeds 120 --first-seed 100
 

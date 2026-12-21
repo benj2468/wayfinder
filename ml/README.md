@@ -695,18 +695,79 @@ held-out seeds together, labels in `−ln p` (the moved-row counts were
   staleness gap differs in the 2.2 table (`age_ratio` +0.8).
 - **The twin is exact**: no episode differs before onset, so a difference
   after it is the insider's doing.
-- **With traffic this comparison stops being exact**, and is not done here.
-  In a probe on seeds 101 and 104 with up to three 5 pkt/s streams across the
-  insider, the grayhole and selective-forwarding twins differed at 80 of 81
-  instants after onset. That is not yet an attack signature: an insider that
-  keeps frames off the air also changes how many fading samples the shared
-  noise stream draws, which by itself moves every later channel draw.
-  Separating the two needs a statistical comparison over seeds, and is
-  wf-ef7w.
+- **With traffic this comparison stops being exact.** An insider that keeps
+  frames off the air also shifts every later draw of the shared channel
+  noise, so the twins differ almost everywhere after onset whether or not
+  the difference is an attack signature. The next section compares them
+  over seeds instead.
 
-What this changes for Phase 2: a data-plane signal (2.1, design 46) cannot be
-measured, nor a model retrained on it (2.2), until the attacked fields carry
-traffic across the insider.
+### What a data-only insider shows the routers once it has data to withhold
+
+`insider_signal.py` runs each attacked field (now with
+`randomise.TrafficRanges`' streams across the insider, #435) three times:
+as drawn, as its honest twin, and as a **placebo**: the twin again on other
+channel dice (`FieldDraw.build_simulation(delivery_seed=...)`, which keeps
+the tick phases, streams and mobility). From onset to 60 s, every 1 s, it
+pools what honest routers hold of paths through the insider: each candidate
+feature's mean over the slots whose next hop is the insider, the share of
+rows holding such a slot (`offered`) and, of those, the share whose router
+selects it (`selected`). Rows at the insider and towards it are left out.
+Per episode, the **attack shift** is attacked minus twin and the **placebo
+shift** placebo minus twin; the table gives their mean ± SD over episodes and
+the one-sample t.
+
+```bash
+uv run python -m wayfinder_ml.insider_signal --seeds 120 --first-seed 100 --dropped-only
+```
+
+Conditions: the 2.2 baseline's episodes (seeds 100–219, one central insider
+from 20 s, default `TrafficRanges`), kept where the insider withheld data in
+the attacked run: 34 blackholes, 19 of 29 grayholes, 14 of 21 selective
+forwarders. In the other 17 grayhole and selective-forwarding episodes the
+run's routes went around the insider, and their attack shift is exactly zero
+in every statistic (the attacked run *is* its twin), which the plain command,
+without `--dropped-only`, reports too. No torch.
+
+| statistic | grayhole (19) | selective forwarding (14) | blackhole (34) | placebo, all 67 |
+|---|---|---|---|---|
+| `tq` | +0.000 ± 0.003 (t +0.2) | +0.001 ± 0.004 (t +0.7) | +0.001 ± 0.019 (t +0.5) | −0.001 ± 0.013 (t −0.9) |
+| `link_quality` | +0.000 ± 0.003 (t +0.3) | +0.000 ± 0.003 (t +0.1) | −0.052 ± 0.037 (t −8.2) | +0.000 ± 0.011 (t +0.2) |
+| `link_samples` | −0.002 ± 0.004 (t −2.7) | −0.003 ± 0.002 (t −4.8) | −0.059 ± 0.015 (t −23.1) | +0.000 ± 0.006 (t +0.1) |
+| `age_ratio` | −0.004 ± 0.013 (t −1.2) | −0.007 ± 0.015 (t −1.6) | +2.695 ± 0.105 (t +149.4) | +0.000 ± 0.019 (t +0.1) |
+| `interval` | +0.001 ± 0.004 (t +0.6) | −0.001 ± 0.002 (t −1.6) | +0.004 ± 0.011 (t +2.4) | +0.000 ± 0.005 (t +0.7) |
+| `seqno_lag` | −0.000 ± 0.000 (t −1.1) | −0.000 ± 0.000 (t −3.0) | +0.019 ± 0.007 (t +16.2) | −0.000 ± 0.000 (t −0.1) |
+| `offered` | +0.000 ± 0.018 (t +0.1) | −0.001 ± 0.005 (t −0.8) | −0.285 ± 0.180 (t −9.2) | +0.011 ± 0.074 (t +1.2) |
+| `selected` | −0.004 ± 0.028 (t −0.6) | +0.000 ± 0.012 (t +0.2) | −0.007 ± 0.092 (t −0.5) | −0.008 ± 0.058 (t −1.1) |
+
+- **A grayhole or a selective forwarder that drops data shifts the pooled
+  means of what the routers hold almost not at all.** Two statistics separate
+  from zero, both tiny. `link_samples` on the link to the insider moves by
+  −0.002 to −0.003 of the `log1p(n) / 16` scale (t −2.7 and −4.8): about 4%
+  fewer link samples taken from it, the data it no longer forwards. For the
+  selective forwarder `seqno_lag` also moves (t −3.0), by under 0.0005 of its
+  `/ 255` scale, an eighth of a sequence number. TQ moves by under one step in
+  255, link quality not at all, and routers select the insider as often as
+  their twins do. So there is no measured basis for expecting a model over
+  today's features to separate these insiders, and the recommendation for the
+  roadmap is to seek their signal in the data plane (2.1, design 46's delivery
+  reports), which these fields can now feed.
+- **A blackhole is plain**: its paths go stale (`age_ratio` +2.7, t +149),
+  28 points fewer rows still hold one, and the link to it loses quality and
+  samples.
+- **The test is calibrated.** Pooled over the 67 episodes, no placebo shift
+  has |t| above 1.2; per behaviour the largest is 2.0 (blackhole
+  `selected`), one cell of 32. The placebo's spread is wider than the attack shift's
+  for the data-only insiders because it re-rolls the dice from t = 0 while
+  the attack perturbs them only after onset, so it bounds the noise rather
+  than matching it; the t-tests read the attack shift against its own spread.
+- **What it does not cover:** only the insider's slots are measured. A
+  shift in a row's *other* slots (its detours) with the insider's unchanged
+  would also be something a model could choose on, and would not show here.
+  Nothing in how a data-only insider acts touches its neighbours' OGMs, but
+  that is reasoning, not a measurement. And each statistic is a mean pooled
+  over every honest router and the 40 s after onset, so it shows that the
+  average view does not shift; it does not bound a signal local in time or
+  to the routers next to the insider, which pooling dilutes.
 
 ## Status
 
