@@ -407,6 +407,63 @@ with that assertion, per the role's red-team rule.
   session. The compiler would find every call site, but the `SetAuth` path
   would still need the router to carry the session (§4.3), and about 50 test
   call sites would change for no gain. §9.1 offers it anyway.
+- **F. A fresh RNG draw for every challenge nonce**, instead of one draw per
+  boot used as a key. Ben asked this on the PR. Rejected: it gives the same
+  bound on repetition, a weaker one when the TRNG is bad, and costs more
+  plumbing. In detail:
+  - *Repetition.* A nonce is `CHALLENGE_NONCE_LEN` = `TAG_LEN` = 16 bytes
+    (`auth/mod.rs:189`, `wayfinder-auth/src/pairwise.rs:16`), so both options
+    are bounded by the 128-bit birthday bound over every nonce a node ever
+    issues, about `n²/2¹²⁹`. With F, that comes from independent draws. With
+    this design, it comes from `frame_tag`, a PRF truncated to 128 bits, over
+    inputs that never repeat: the counter never repeats within a session, and
+    the key differs across sessions unless two 256-bit draws collide
+    (`s²/2²⁵⁷` for `s` boots). For a node that challenges 64 neighbours every
+    10 s for 10 years, `n` ≈ 2³¹ and the bound is about 2⁻⁶⁷ for either
+    option. That is the chance of *any* repeat, which is more than the attack
+    needs: the repeat must also go to the same neighbour, and the attacker
+    must have recorded the earlier answer.
+  - *Predictability.* Both are unpredictable to anyone without the node's
+    secret while the TRNG is sound. Prediction is not the threat here in
+    any case: a challenge frame carries a directed trailer under the
+    challenger's pairwise key and stays behind the replay window
+    (`proof.rs:593-597`), so an outsider cannot make `A` answer a nonce of her
+    choosing ahead of time.
+  - *A weak, biased or stuck TRNG.* This is where they differ. Here the key is
+    `frame_tag(X25519(own, own), 0, …, entropy)`. If the draw is constant, the
+    node falls back to today's behaviour: nonces repeat across sessions, never
+    within one, and stay unpredictable. With F, a stuck TRNG repeats nonces
+    *within* a session too, and a biased one makes the repeats likelier. That
+    is worse than `main`. F could avoid it only by mixing each draw into the
+    same `X25519(own, own)` PRF with a counter, and that is this design plus a
+    draw per nonce.
+  - *What F costs.* An entropy source reachable from
+    `OgmAuth::issue_challenge` at runtime, on every shell. That means a trait
+    or `&mut` callback through `CentralRouter` and the `RouterOps` surface, the
+    plumbing design 27 §4.1 proposes and §4.5 deliberately does not take yet.
+    The boards would hold their RNG for the node's life instead of giving it
+    up in `identity::resolve`. On the ESP boards that keeps `TrngSource` and
+    `ADC1` claimed for good (`libs/wayfinder-esp/src/identity.rs`, whose module
+    docs say the bare `Rng` is only pseudo-random without the ADC path). F
+    also adds a runtime failure: a TRNG error flag mid-run (WL55, nRF) has to
+    fail closed and stop proofs while the node is up, where this design checks
+    the TRNG once, at boot. The sim needs a seeded generator per node in
+    `wayfinder-py`, whose output then depends on the order of challenges. In
+    practice, design 27 §4.1 itself has boards seed a ChaCha20 DRBG at boot
+    rather than reading the TRNG per call. F on a board is therefore a DRBG
+    seeded once per boot, which is this design with a different PRF.
+  - *What F removes.* The `KeyedSession` key, and with it the `set_auth` and
+    `drop_auth` moves (§4.3) if the source is passed into `issue_challenge` on
+    each call rather than stored in `OgmAuth`. It does not remove the counter:
+    `issued_seq` also orders eviction of the outstanding-challenge table
+    (`proof.rs:110`), so a per-`OgmAuth` counter stays.
+  - *Wait for design 27?* No. Design 27 is `Proposed` with no implementation
+    scheduled, and this design blocks design 36, the fix for wf-121. When 27's
+    `Entropy` lands, it can supply this design's `SessionEntropy` (§4.5). At
+    that point the router could also pass it into `issue_challenge` and drop
+    the moves. Keeping the `X25519(own, own)` mix would still be right, for the
+    weak-TRNG reason above. That is a refactor for 27's PR, not a reason to
+    hold this one.
 
 ## 9. Decisions for Ben
 
@@ -423,6 +480,14 @@ with that assertion, per the role's red-team rule.
    the proof nonce, as §4.2 does, rather than leaving it on today's key. It
    costs nothing, and one key with one counter is simpler to reason about than
    two.
+4. **One draw per boot, or one per nonce** (§8 F). **Recommendation:** one draw
+   per boot, as designed. Both bound repetition at about `n²/2¹²⁹` for a
+   16-byte nonce. With a stuck or biased TRNG, this design falls back to
+   today's behaviour, while a per-nonce draw also repeats within a session.
+   A per-nonce draw also needs a runtime entropy source threaded through the
+   `no_std` router, and every board would hold its TRNG for the node's life.
+   Design 27's `Entropy` can take over the draw later without changing the
+   wire or this design's guarantees.
 
 ## 10. Key file map
 
