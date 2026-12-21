@@ -599,14 +599,15 @@ Raise the filter as in §8 first.
 2. Over `wayfinderctl --serial`, each node's link-quality table shows the
    other within three Trickle intervals, with an RSSI.
 3. **Frames over 250 bytes, both ways.**
-   - Unicast: `wayfinderctl --serial … ping <other node's mac> --size N`,
-     with `N` raised until the node refuses it, so the probe fills
-     `max_frame_len`. It gets replies in each direction.
-   - Broadcast: reset one board. The other logs
-     `drop: unknown version` with `len = 514` for the bring-up probe (§4.7),
-     at `espnow_link=trace`.
-   - If either fails, v2 is not what the blob does: §9.2 becomes the design
-     and PR 1's format changes (§4.2).
+   - Broadcast: reset one board. The other logs `drop: not a mesh frame` with
+     `len = 514` and `reason = UnknownVersion(255)` for the bring-up probe
+     (§4.7), at `espnow_link=trace`. Then swap the boards.
+   - Unicast: `wayfinderctl --serial … ping <other node's mac>` gets replies in
+     each direction. This shows that unicast works, **not** that a large one
+     does: a node caps `--size` at 64 bytes (`MAX_PING_PAYLOAD`) without
+     refusing more, so no command sends a unicast over 250 bytes yet (wf-k7pz).
+   - If the broadcast fails, v2 is not what the blob does: §9.2 becomes the
+     design and PR 1's format changes (§4.2).
    - In the counter line, `unicast_unacked` stays near 0 at a metre apart.
 4. **Flood.** A third ESP32 broadcasts junk ESP-NOW frames at full rate for
    a minute. **The pass mark is that neither node resets**, and `rx_foreign`

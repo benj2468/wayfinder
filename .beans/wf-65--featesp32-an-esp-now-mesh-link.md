@@ -62,6 +62,10 @@ passes its host tests. **It has not run on a board.** What is left is design
 38 §10's five board steps, starting with two ESPs in range, and with them this
 bean's "done when".
 
+Ben has no boards to hand, so those steps wait until some are available. The
+commands are in PR 445's description. No command can send the unicast over 250
+bytes that §10 first asked for: see wf-k7pz.
+
 ---
 
 _Migrated from GitHub issue #65 (deleted after the move to beans, 2026-12-15), opened by benj2468._
