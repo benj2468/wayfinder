@@ -15,6 +15,7 @@ instant an event actually needs them.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import itertools
 import math
 from collections import defaultdict, deque
@@ -319,7 +320,12 @@ class Simulation:
             else:
                 mac = wf.PyMac(bytes((*_AUTO_MAC_OUI, idx)))
             driver = self._build_driver(
-                node, mac, node_trickle[node.name], node_keepalive[node.name], keypair
+                node,
+                mac,
+                node_trickle[node.name],
+                node_keepalive[node.name],
+                keypair,
+                boot=0,
             )
             tick_interval_ms = node.tick_interval_ms
             if tick_interval_ms is None:
@@ -394,14 +400,29 @@ class Simulation:
         trickle: list[tuple[int, int]],
         keepalive: list[int | None],
         keypair: wf.PyKeypair | None,
+        boot: int,
     ) -> wf.PyDriver:
         """A fresh router for `node` — at construction, and again on every
         reboot, which is what makes a reboot lose everything the old one
-        learned."""
+        learned.
+
+        Seeded with this boot's nonce session (design 51 §4.4), as a real
+        node draws one from its RNG at every boot. Derived from the run seed,
+        so a run stays reproducible, and from the boot count, so a rebooted
+        node's challenge nonces differ from its last boot's, as on hardware.
+        """
         features = [wf.PyLinkFeatures(tx_keepalive_interval_ms=ka) for ka in keepalive]
         driver = wf.PyDriver(mac, trickle, features)
+        driver.seed_session(self._session_entropy(node.name, boot))
         self._install_credential(node, driver, keypair)
         return driver
+
+    def _session_entropy(self, name: str, boot: int) -> bytes:
+        """The 32 bytes `name`'s router seeds its nonce session with at boot
+        `boot` (design 51 §4.4). Keyed on the run seed, so a run reproduces,
+        and on the node and the boot count, so no two boots in a run share a
+        session: a boot that reused one would repeat its challenge nonces."""
+        return hashlib.sha256(f"{self._seed}:session:{name}:{boot}".encode()).digest()
 
     # --- identity ---------------------------------------------------------
 
@@ -2302,7 +2323,12 @@ class Simulation:
             return
         yield from self._wait_until(recover_s)
         state.driver = self._build_driver(
-            state.node, state.mac, state.trickle, state.keepalive, state.keypair
+            state.node,
+            state.mac,
+            state.trickle,
+            state.keepalive,
+            state.keypair,
+            boot=state.boot,
         )
         state.up = True
         self._tick_node(node)

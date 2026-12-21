@@ -279,6 +279,26 @@ pub enum AlarmKind {
     /// be trusted again until the record is heard again (design 03 §3.1.3).
     /// Cleared once the list is saved.
     RevocationNotDurable,
+    /// A certificate the mesh root genuinely signed was refused because no
+    /// node can safely accept it: today, because its X25519 key is a
+    /// low-order point, which would make every pairwise key derived from it
+    /// public and every directed-frame tag forgeable by anyone.
+    ///
+    /// Raised against the address the certificate names, from each door a
+    /// certificate enters by (an OGM, a lazy-distribution reply, a
+    /// lazy-distribution request). Only a valid root signature reaches the
+    /// check, so an outsider cannot raise it: it says the authority minted a
+    /// broken credential, through a key-generation bug or because the root is
+    /// no longer under the operator's sole control.
+    ///
+    /// Distinct from [`IdentityConflict`](Self::IdentityConflict), which is
+    /// also a misissuance but a dispute between two keys over one address. This
+    /// one is a single certificate that is unusable on its own, and the remedy
+    /// is to revoke it and enrol the holder again.
+    ///
+    /// `Warning`: the refusal already protects the mesh; the holder simply
+    /// cannot join until it is re-enrolled.
+    MisissuedCertificate,
 }
 
 impl AlarmKind {
@@ -301,6 +321,7 @@ impl AlarmKind {
             Self::CertifiedAddressMismatch => 12,
             Self::CertNotDurable => 13,
             Self::RevocationNotDurable => 14,
+            Self::MisissuedCertificate => 15,
         }
     }
 
@@ -323,6 +344,7 @@ impl AlarmKind {
             Self::CertifiedAddressMismatch => "certified_address_mismatch",
             Self::CertNotDurable => "cert_not_durable",
             Self::RevocationNotDurable => "revocation_not_durable",
+            Self::MisissuedCertificate => "misissued_certificate",
         }
     }
 }
@@ -453,6 +475,7 @@ mod tests {
         AlarmKind::CertifiedAddressMismatch,
         AlarmKind::CertNotDurable,
         AlarmKind::RevocationNotDurable,
+        AlarmKind::MisissuedCertificate,
     ];
 
     /// Codes and names are a wire contract: a client renders a row by them, so
@@ -499,5 +522,19 @@ mod tests {
             AlarmKind::CertifiedAddressMismatch,
             AlarmKind::IdentityConflict
         );
+    }
+
+    /// A root-signed certificate this node refused as unusable, pinned apart
+    /// from [`AlarmKind::IdentityConflict`]: both are misissuances, but an
+    /// identity conflict is two keys disputing one address, while this is one
+    /// certificate that no node can ever accept.
+    #[test]
+    fn a_misissued_certificate_is_its_own_condition() {
+        assert_eq!(AlarmKind::MisissuedCertificate.code(), 15);
+        assert_eq!(
+            AlarmKind::MisissuedCertificate.as_str(),
+            "misissued_certificate"
+        );
+        assert_ne!(AlarmKind::MisissuedCertificate, AlarmKind::IdentityConflict);
     }
 }

@@ -128,15 +128,15 @@ impl<
     pub fn build_renewal_request(&mut self, buf: &mut [u8]) -> Option<usize> {
         let ca = self.renewal_authority?;
 
-        // The same counter and PRF key the next-hop challenge draws from,
-        // separated by domain (design 24 §9.2). Its known weakness on a board —
-        // it restarts at every reboot — costs renewal nothing: a repeated nonce
-        // is at worst a re-issue of a certificate to its rightful holder (§5.3),
-        // and the reply is matched against this node's own outstanding slot
-        // rather than against the nonce's uniqueness.
-        let seq = self.challenge_counter.checked_add(1)?;
-        self.challenge_counter = seq;
-        let nonce = frame_tag(&self.nonce_prf_key(), seq, RENEW_NONCE_PRF_DOMAIN, &ca.0);
+        // The same session key and counter the next-hop challenge draws from,
+        // separated by domain (design 24 §9.2, design 51 §9.3). A repeated
+        // renewal nonce would cost nothing anyway — at worst a re-issue of a
+        // certificate to its rightful holder (design 24 §5.3), since the reply
+        // is matched against this node's own outstanding slot rather than the
+        // nonce's uniqueness — but one key and one counter is simpler to reason
+        // about than two.
+        let (key, seq) = self.next_nonce_input()?;
+        let nonce = frame_tag(&key, seq, RENEW_NONCE_PRF_DOMAIN, &ca.0);
 
         let signature = self.keypair.sign(&Self::renewal_signed_message(
             &ca.0,

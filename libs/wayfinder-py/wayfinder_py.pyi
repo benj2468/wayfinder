@@ -299,6 +299,13 @@ class PyDriver:
         zero. Resets learned routing state, which was learned under a
         different trust regime."""
 
+    def seed_session(self, entropy: bytes) -> None:
+        """Seed this boot's next-hop nonce session with 32 bytes of entropy
+        (design 51). Without it, challenge nonces repeat across a reboot. A
+        second call is ignored; raises `ValueError` unless exactly 32 bytes."""
+
+    @property
+    def nonce_session_seeded(self) -> bool: ...
     def set_epoch_unix(self, epoch_unix: int) -> None:
         """Pin the wall-clock unix second that `tick(0)` corresponds to."""
 

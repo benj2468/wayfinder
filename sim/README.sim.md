@@ -715,7 +715,7 @@ draws from `Insider.tx_delay_ms` instead, default 0, the worst case;
 `Adversary` transmissions never wait. With no delay at all, every neighbour
 of a sender forwards at the same instant and a dense medium collapses. The
 browser sandbox has only arrival timing; the scenarios here move to it
-one by one (design 50 §4).
+one by one (design 50 §4). Moved so far: `failover.py`.
 
 ### Showcase scenarios and the results page
 
