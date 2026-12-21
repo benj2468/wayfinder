@@ -16,7 +16,10 @@ from wayfinder_sim.mobility import Static, Vec3, Waypoints
 from wayfinder_sim.randomise import (
     CONNECTED_DELIVERY,
     AttackRanges,
+    FieldDraw,
     FieldRanges,
+    TrafficRanges,
+    best_path_relays,
     draw_field,
     relay_load,
 )
@@ -350,3 +353,141 @@ def test_a_field_can_be_built_with_keepalives_on_every_radio():
     chatty.run(until_s=10.0)
     sent = lambda sim: sum(sim.tx_frames(n) for n in sim.node_names)
     assert sent(chatty) > sent(quiet)
+
+
+# --- Data traffic across the insider (wf-ef7w) ------------------------------
+#
+# A drawn field carried no data stream, so a selective forwarder or a grayhole
+# had nothing to withhold and its routers' state stayed bit for bit its honest
+# twin's (`ml/src/wayfinder_ml/insider_twin.py`). `TrafficRanges` draws a few
+# streams whose start-time best path crosses an insider.
+
+CENTRAL = AttackRanges(placement="central")
+
+
+def test_no_traffic_ranges_draw_no_streams():
+    assert draw_field(4).streams == ()
+    assert draw_field(4, attack=CENTRAL).streams == ()
+
+
+def test_one_seed_draws_one_traffic():
+    assert draw_field(9, attack=CENTRAL, traffic=TrafficRanges()) == draw_field(
+        9, attack=CENTRAL, traffic=TrafficRanges()
+    )
+
+
+def test_traffic_leaves_the_field_and_its_attack_unchanged():
+    """Drawn from its own stream of the seed, so adding traffic moves neither
+    the radios nor the insiders, and an attacked field with traffic still
+    pairs with the same field without it."""
+    for seed in SEEDS:
+        with_traffic = draw_field(seed, attack=CENTRAL, traffic=TrafficRanges())
+        assert dataclasses.replace(with_traffic, streams=()) == draw_field(
+            seed, attack=CENTRAL
+        )
+
+
+def test_drawn_streams_lie_in_their_ranges_between_honest_radios():
+    traffic = TrafficRanges(streams=(2, 4), rate_hz=(1.0, 8.0), start_s=(5.0, 15.0))
+    for seed in SEEDS:
+        d = draw_field(seed, attack=CENTRAL, traffic=traffic)
+        insiders = {i.node for i in d.insiders}
+        assert len(d.streams) <= 4
+        pairs = [(s.src, s.dst) for s in d.streams]
+        assert len(set(pairs)) == len(pairs)
+        for s in d.streams:
+            assert s.src != s.dst
+            assert {s.src, s.dst}.isdisjoint(insiders)
+            assert 1.0 <= s.rate_hz <= 8.0
+            assert 5.0 <= s.start_s <= 15.0
+            assert s.duration_s == traffic.duration_s[0]
+
+
+def _crossed(d: FieldDraw, src: str, dst: str) -> set[str]:
+    """The insiders some best start-time path from `src` to `dst` relays
+    through."""
+    starts = [m.position(0.0) for m in d.mobilities]
+    index = {n: i for i, n in enumerate(d.names)}
+    relays = best_path_relays(starts, d.radio, index[src], index[dst])
+    return {d.names[i] for i in relays} & {i.node for i in d.insiders}
+
+
+def test_streams_cross_an_insider_on_their_start_time_best_path():
+    """Each stream's `crosses` names the insiders some best start-time path
+    of its pair relays through (`best_path_relays`), and is never empty
+    while any honest pair's path crosses one."""
+    crossing_fields = 0
+    for seed in SEEDS:
+        d = draw_field(seed, attack=CENTRAL, traffic=TrafficRanges())
+        insiders = {i.node for i in d.insiders}
+        honest = [n for n in d.names if n not in insiders]
+        any_pair_crosses = any(
+            _crossed(d, a, b) for a in honest for b in honest if a != b
+        )
+        for s in d.streams:
+            assert set(s.crosses) == _crossed(d, s.src, s.dst)
+            assert bool(s.crosses) == any_pair_crosses
+        crossing_fields += any(s.crosses for s in d.streams)
+    assert crossing_fields > len(SEEDS) // 2
+
+
+def test_with_no_pair_to_cross_streams_are_drawn_among_all_radios():
+    """A clean field, or one whose insiders relay nobody's best path, still
+    carries traffic; its streams cross nothing."""
+    d = draw_field(5, traffic=TrafficRanges(streams=(3, 3)))
+    assert len(d.streams) == 3
+    assert all(s.crosses == () for s in d.streams)
+
+
+def test_best_path_relays_names_a_chain_middle_and_nothing_for_a_direct_link():
+    radio = FreeSpacePathLoss(tx_power_dbm=0.0)
+    step = _edge_of_range(radio) * 0.9
+    points = [Vec3(0, 0, 2), Vec3(step, 0, 2), Vec3(2 * step, 0, 2)]
+    assert best_path_relays(points, radio, 0, 2) == frozenset({1})
+    assert best_path_relays(points, radio, 2, 0) == frozenset({1})
+    assert best_path_relays(points, radio, 0, 1) == frozenset()
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("streams", (2, 1)),
+        ("streams", (0, 2)),
+        ("rate_hz", (0.0, 1.0)),
+        ("start_s", (-1.0, 0.0)),
+        ("duration_s", (0.0, 0.0)),
+    ],
+)
+def test_an_impossible_traffic_range_is_refused(field, value):
+    with pytest.raises(ValueError, match=field):
+        dataclasses.replace(TrafficRanges(), **{field: value})
+
+
+def _crossing_selective_forwarder() -> FieldDraw:
+    """A static field whose central insider is a selective forwarder that a
+    drawn stream crosses."""
+    ranges = dataclasses.replace(FieldRanges(), mobile_fraction=(0.0, 0.0))
+    attack = AttackRanges(behaviours=("selective_forwarding",), placement="central")
+    for seed in range(100):
+        d = draw_field(seed, ranges, attack=attack, traffic=TrafficRanges())
+        if any(s.crosses for s in d.streams):
+            return d
+    raise AssertionError("no seed in 0-99 has a stream across its insider")
+
+
+def test_a_drawn_stream_gives_a_selective_forwarder_data_to_withhold():
+    """The point of the draw: without traffic the insider drops nothing, with
+    it the insider drops the stream's frames, and the flow sees the loss."""
+    d = _crossing_selective_forwarder()
+    (bad,) = d.insiders
+    quiet = dataclasses.replace(d, streams=()).build_simulation()
+    quiet.run(until_s=30.0, sample_interval_ms=1000)
+    assert quiet.insider_drops(bad.node) == 0
+
+    busy = d.build_simulation()
+    busy.run(until_s=30.0, sample_interval_ms=1000)
+    assert busy.insider_drops(bad.node) > 0
+    assert len(busy.flows) == len(d.streams)
+    for flow, s in zip(busy.flows, d.streams):
+        assert (flow.src, flow.dest) == (s.src, s.dst)
+        assert flow.sent
