@@ -219,8 +219,8 @@ this lane's work.
   `scripts/stack-budget.py`'s frame parser (root `CLAUDE.md` says why it is
   absent). Needs the esp toolchain on the box. If it is missing, write the
   design and stop.
-- [ ] **F.6 ESP32 mesh medium** (wf-65, wf-69, wf-70): design doc first. The board
-  routes over nothing today.
+- [ ] **F.6 ESP32 mesh medium** (wf-65, wf-69, wf-70): design 38, built for all
+  three ESP boards. Left: its §10 board steps, which need two ESPs in range.
 
 ## HIL (lane: hil-engineer)
 

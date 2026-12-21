@@ -103,7 +103,7 @@ toolchain's own `llvm-objdump`: a frame is `addi sp, sp, -N`, or past the
 is `auipc ra` + `jalr off(ra) <sym>`, which objdump names. It shares the Xtensa
 parts' `linkall.x` stack symbols. Because both of its forms depend on resolving
 something, it fails outright when it cannot (`riscv_listing_errors`) rather
-than reading an unresolved frame or call as nothing.
+than reading an unresolved frame or call under a task poll as nothing.
 
 What this does not replace: a worst-case call-graph sum (`cargo-call-stack`),
 which needs nightly and resolves the executor's indirect task dispatch badly,
@@ -647,7 +647,18 @@ def parse_riscv(disassembly):
     return scan_riscv(disassembly)[0]
 
 
-def riscv_listing_errors(disassembly):
+def reachable(functions, roots):
+    """Every function a direct call path from any of `roots` reaches."""
+    seen, todo = set(), list(roots)
+    while todo:
+        name = todo.pop()
+        if name not in seen and name in functions:
+            seen.add(name)
+            todo.extend(functions[name][1])
+    return seen
+
+
+def riscv_listing_errors(disassembly, roots=None):
     """Why a RISC-V listing cannot be trusted to measure this image, if so.
 
     Each is a way for the gate to pass on a number that is too small: a frame
@@ -656,8 +667,16 @@ def riscv_listing_errors(disassembly):
     leaves every chain one function deep. The real image names all but one of
     its 4,673 such jumps (a computed jump in the startup code), so more than a
     tenth unnamed means the tool, not the image.
+
+    With `roots`, an unresolved frame counts only in a function they reach by
+    direct calls, which is all the gate measures. Espressif's Wi-Fi blob has
+    variable-length arrays (`ppTxFragmentProc`, `ppCalTkipMic`), whose size is
+    in no register at link time; they run on the driver's own task stack.
     """
-    _, unmeasured, named, unnamed = scan_riscv(disassembly)
+    functions, unmeasured, named, unnamed = scan_riscv(disassembly)
+    if roots is not None:
+        reached = reachable(functions, roots)
+        unmeasured = [symbol for symbol in unmeasured if symbol in reached]
     errors = [
         f"{symbol[:88]}: `sub sp, sp, rX` by a register whose value is unknown"
         for symbol in unmeasured
@@ -771,13 +790,17 @@ def main():
 
     budget = int(region * args.task_poll_pct / 100)
     listing = run_tool(objdump, "-d", "--no-show-raw-insn", args.elf)
-    if arch == "riscv" and (listing_errors := riscv_listing_errors(listing)):
-        print("FAIL: this listing cannot be measured:")
-        for error in listing_errors:
-            print(f"  {error}")
-        return 1
     ranked = parse_frames(listing, arch)
     task_polls = [(sym, n) for sym, n in ranked if TASK_POLL_RE.search(sym)]
+    if arch == "riscv":
+        # Every poll, not `task_polls`: one whose own frame is unresolved has
+        # no measured size and so is not in that list.
+        roots = [s for s in parse_calls(listing, arch) if TASK_POLL_RE.search(s)]
+        if listing_errors := riscv_listing_errors(listing, roots):
+            print("FAIL: this listing cannot be measured:")
+            for error in listing_errors:
+                print(f"  {error}")
+            return 1
 
     print(f"{os.path.basename(args.elf)}")
     print(f"  stack region     {region} bytes, top 0x{top:08x} ({layout})")

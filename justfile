@@ -701,22 +701,21 @@ clippy-esp32c6:
 
 # The 8% and 60% defaults. No `memory.x`: the stack is cpu0's from `linkall.x`,
 # as on the Xtensa ESPs, and `--chip esp32c6` selects the RISC-V parser.
-# Measured off the release image this recipe builds, on CI's stable rustc (no
-# mesh medium yet; the devShell's nightly lands within ~2 KB of these):
+# Measured off the release image this recipe builds, with ESP-NOW and its Wi-Fi
+# driver linked (a local nightly; CI's stable rustc lands within ~2 KB):
 #
-#     main task poll frame                736    0.2% of a 363,372-byte region
-#     deepest chain under it             24,544    7% (default --chain-pct 60)
-#       poll                                736
-#       run_once_with_mgmt                1,920
-#       handle_router                    13,184
+#     main task poll frame              2,688    1.2% of a 216,692-byte region
+#     deepest chain under it             28,432   13% (default --chain-pct 60)
+#       poll                              2,688
+#       run_once_with_mgmt                4,624
+#       handle_router                    13,024
 #       verify_signature                  5,264
-#       curve25519 below it               3,440
+#       curve25519 below it               2,832
 #     Driver::restore                    10,256   bring-up only, not on the chain
-#     Driver::init_with_capacities        9,792   bring-up only
-#     identity::resolve                   9,696   bring-up only
+#     identity::resolve                   8,848   bring-up only
 #
-# About a third smaller than the Xtensa boards' chain (36,384 on the ESP32),
-# mostly `handle_router` (22,240 there); the cause is codegen and has not been
+# About a quarter smaller than the Xtensa boards' chain, mostly
+# `handle_router` (22,240 there); the cause is codegen and has not been
 # established. Re-derive this before raising either percentage.
 [doc("Check the ESP32-C6 image's stack budget.")]
 stack-budget-esp32c6: (_ci-rust "bins/wayfinder-esp32c6" "cargo build --release --locked && python3 ../../scripts/stack-budget.py target/riscv32imac-unknown-none-elf/release/wayfinder-esp32c6 --chip esp32c6")
@@ -873,15 +872,20 @@ clippy-esp32:
 # of line the poll frame is overhead again, which is what the default share
 # models. Measured off the release image:
 #
-#     main task poll frame                896    1% of a 105,616-byte region
-#     deepest chain under it             36,384   34% (default --chain-pct 60)
-#       poll                                896
-#       run_once_with_mgmt closure        4,672
+#     main task poll frame              2,784    2.4% of a 114,408-byte region
+#     deepest chain under it             46,136   40% (default --chain-pct 60)
+#       poll                              2,784
+#       run_once_with_mgmt closure        4,752
 #       handle_router                    22,240
 #       verify_signature                  5,376
+#       is_small_order                    8,936   really 736, see below
 #     Driver::restore                    20,384   bring-up only, not on the chain
 #     Driver::init_with_capacities        9,696   bring-up only
 #     identity::resolve                   8,944   bring-up only
+#
+# The Wi-Fi blob has code with no symbol, which the listing shows as part of
+# `is_small_order`, the function linked before it: two bogus `entry`s there add
+# 8,200 bytes. It errs high, so the gate still holds.
 #
 # It was 22,480 and 57,872 (55%) while `restore` and `resolve` inlined into the
 # poll. A poll frame back over 8% most likely means a bring-up call inlined
@@ -925,15 +929,14 @@ build-esp32s3:
 clippy-esp32s3:
     cd bins/wayfinder-esp32s3 && esp-cargo clippy --locked --all-targets -- -D warnings
 
-# The ESP32's gate and defaults, on the S3's image. It has well over twice the
-# stack, so the same chain is a far smaller share. Measured off the release
-# image (no mesh medium yet):
+# The ESP32's gate and defaults, on the S3's image, whose 96 KiB heap shares
+# DRAM with the stack. Measured off the release image:
 #
-#     main task poll frame                864    0.4% of a 246,656-byte region
-#     deepest chain under it             36,352   15% (default --chain-pct 60)
+#     main task poll frame              2,768    2.1% of a 128,768-byte region
+#     deepest chain under it             38,336   30% (default --chain-pct 60)
 #
-# The same call chain as the ESP32's, within a few dozen bytes (34% there), as
-# it should be: one driver, one management handler. The headroom is what a bigger capacity profile would
+# The same call chain as the ESP32's, as it should be: one driver, one
+# management handler. The headroom is what a bigger capacity profile would
 # spend; re-derive this before raising either percentage.
 [doc("Check the ESP32-S3 image's stack budget (needs just esp-toolchain).")]
 stack-budget-esp32s3:

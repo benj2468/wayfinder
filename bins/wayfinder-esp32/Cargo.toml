@@ -122,7 +122,7 @@ static_cell = "2"
 # run `embassy-executor` over their vendor HAL's time driver, and this is the
 # Espressif equivalent -- so all three boards drive the same `Driver::run` loop
 # with the same `select!` semantics rather than this one inventing its own.
-esp-rtos = { version = "0.4.0", features = ["esp32", "embassy", "esp-alloc"] }
+esp-rtos = { version = "0.4.0", features = ["esp32", "embassy", "esp-alloc", "esp-radio"] }
 # **Pinned to what `esp-rtos` itself depends on** (0.10 -- the same major the
 # nRF boards are on; only `bins/wayfinder-stm32f411` still sits at 0.9). `#[esp_rtos::main]` hands the body a `Spawner` from
 # *its* copy, so a second major version in the graph is two incompatible

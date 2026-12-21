@@ -13,10 +13,9 @@
 //!   carry framing and boot noise at once.
 //! - **Still Xtensa, so still the fork.** See `.cargo/config.toml`.
 //!
-//! **It has no mesh medium yet**, like the ESP32: ESP-NOW is wf-65, and every
-//! interface is [`MeshLink::Absent`]. The node still paces its Trickle timers,
-//! ages its tables and serves the management API, which is what a HIL run can
-//! check today.
+//! **Its mesh medium is ESP-NOW** (design 38), as on every ESP board. If the
+//! radio does not come up, the interface is [`MeshLink::Absent`] and the node
+//! still serves the management API, which is where the reason is logged.
 //!
 //! [`MeshLink::Absent`]: wayfinder_esp::link::MeshLink::Absent
 
@@ -37,6 +36,7 @@ use wayfinder_embedded_driver::Driver;
 use wayfinder_embedded_driver::Restored;
 use wayfinder_embedded_driver::TrickleParams;
 use wayfinder_esp::EspClock;
+use wayfinder_esp::espnow;
 use wayfinder_esp::flash;
 use wayfinder_esp::identity;
 use wayfinder_esp::identity::Identity;
@@ -48,28 +48,29 @@ use wayfinder_server::EmbeddedQueryChannel;
 // before starting it; see this crate's `Cargo.toml`.
 esp_bootloader_esp_idf::esp_app_desc!();
 
-/// Bytes reserved for `alloc`.
+/// Bytes reserved for `alloc`, shared by the management API and the Wi-Fi
+/// driver.
 ///
-/// The ESP32's and the nRF's figure, for their reason: one management session
-/// pins 8 KiB in framing buffers alone (`wayfinder_server::framing`'s 4 KiB
-/// limit, one buffer per direction), on top of a response's own `Vec`s and
-/// `tracing-core`'s dispatcher bookkeeping. Exceeding it is a
-/// `handle_alloc_error` panic, which on a board is a reset.
-const HEAP_SIZE_BYTES: usize = 32 * 1024;
+/// 32 KiB is the management API's: one session pins 8 KiB in framing buffers
+/// alone (`wayfinder_server::framing`'s 4 KiB limit, one buffer per
+/// direction), on top of a response's own `Vec`s and `tracing-core`'s
+/// dispatcher bookkeeping. The rest is Wi-Fi's buffer pools, which
+/// `wayfinder_esp::espnow` bounds and design 38 §4.5 adds up. Exceeding it
+/// is a `handle_alloc_error` panic, which on a board is a reset.
+const HEAP_SIZE_BYTES: usize = 96 * 1024;
 
 wayfinder::define_profile! {
     /// The capacity profile this board is built at.
     ///
     /// **The ESP32's numbers, deliberately**, though this part has more than
-    /// twice its DRAM: with no mesh medium there is nothing yet to measure a
-    /// bigger table against, and two Espressif boards at one profile are two
-    /// nodes whose management answers can be compared line for line. Raise
-    /// `originators` first once ESP-NOW lands; `just stack-budget-esp32s3`
-    /// says how much room there is.
+    /// twice its DRAM: two Espressif boards at one profile are two nodes whose
+    /// management answers can be compared line for line. Raise `originators`
+    /// first, once a mesh needs it; `just stack-budget-esp32s3` says how much
+    /// room there is.
     ///
-    /// `max_frame_len: 512` anticipates ESP-NOW's 250-byte payload cap, with
-    /// frames reassembled by `wayfinder-link-utils` as on the LoRa and 802.15.4
-    /// links. `originators` and `ident_table` must stay powers of two.
+    /// `max_frame_len: 512` is a RAM choice, not the medium's: each mesh frame
+    /// goes in one ESP-NOW v2 frame, which would carry 1470 bytes.
+    /// `originators` and `ident_table` must stay powers of two.
     pub esp32s3 {
         originators: 32,
         interfaces: 1,
@@ -86,8 +87,12 @@ wayfinder::define_profile! {
     }
 }
 
-/// This board's driver, at the [`esp32s3`] capacities: one (absent) link
-/// driven by the `embassy-time` clock.
+/// The link carries exactly the frames this board's router builds: below that
+/// it would refuse legal ones.
+const _: () = assert!(espnow::MAX_FRAME_LEN == esp32s3::MAX_FRAME_LEN);
+
+/// This board's driver, at the [`esp32s3`] capacities: one link driven
+/// by the `embassy-time` clock.
 type BoardDriver = wayfinder_embedded_driver::driver_for!(MeshLink, EspClock, 1, esp32s3);
 
 /// Per-link Trickle schedule: the ESP32's, for the medium both will share.
@@ -97,12 +102,6 @@ const TRICKLE: [TrickleParams; 1] = [TrickleParams {
     i_min: core::time::Duration::from_secs(1),
     i_max: core::time::Duration::from_secs(20),
 }];
-
-/// Per-link display name. **`(absent)` is in the name deliberately** — see the
-/// ESP32's `NAMES`: an `espnow` interface with zero neighbours is exactly what
-/// two working boards out of range look like. Drop the suffix in the change
-/// that gives the slot a radio.
-const NAMES: [&str; 1] = ["espnow(absent)"];
 
 #[esp_rtos::main]
 async fn main(_spawner: Spawner) {
@@ -157,18 +156,16 @@ async fn main(_spawner: Spawner) {
     let flash = flash::share(peripherals.FLASH);
     let mut identity: Identity = identity::resolve(flash, peripherals.RNG, peripherals.ADC1);
     let node_mac = identity.mac();
+    // The mesh radio. After the identity, since it transmits under the mesh
+    // address.
+    let link = espnow::bring_up(peripherals.WIFI, node_mac).await;
+    let espnow = link.is_present();
+    let names = [link.name()];
     // Built into `slot`, which this task's coroutine owns, rather than
     // returned by value: see `Driver::init_with_capacities`.
     let mut slot: Option<BoardDriver> = None;
-    let driver = Driver::init_with_capacities(
-        &mut slot,
-        node_mac,
-        [MeshLink::Absent],
-        EspClock,
-        &TRICKLE,
-        &[],
-        &NAMES,
-    );
+    let driver =
+        Driver::init_with_capacities(&mut slot, node_mac, [link], EspClock, &TRICKLE, &[], &names);
 
     // Come back from what the last run wrote down, before anything is emitted,
     // so this node's first OGM already carries its authentication.
@@ -189,7 +186,7 @@ async fn main(_spawner: Spawner) {
     // nothing is otherwise indistinguishable from a healthy one.
     info!(
         mac = ?node_mac,
-        espnow = false,
+        espnow,
         durable = identity.record().is_some(),
         "wayfinder started"
     );

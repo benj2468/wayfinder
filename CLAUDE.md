@@ -160,7 +160,7 @@ invocation from its own directory:
   in by path from the Xtensa boards. The C6 owns it because it is the one ESP
   CI can build; under the S3 it was linted only by hand.
 - `libs/*/fuzz` (`wayfinder`, `batman`, `wayfinder-auth`, `ieee802154`,
-  `lora-link`, `blue`, `rylr998`) —
+  `lora-link`, `espnow-link`, `blue`, `rylr998`) —
   `cargo-fuzz` targets, not unit tests; run explicitly with `cargo fuzz run`,
   not part of any `nextest` invocation.
 
@@ -450,6 +450,11 @@ The workspace splits into the `no_std` routing core, radio drivers, host-side
   chip-free half of a `LinkT` that awaits only channels to the board's radio
   task, so its cancel-safety is a host test rather than a claim. **Not interoperable with
   `rylr998`**, deliberately.
+- **libs/espnow-link** — the chip-free half of the ESP32s' ESP-NOW link
+  (design 38): the on-air format, the unicast peer table and the `LinkT`, over
+  an `EspNowRadio` trait `libs/wayfinder-esp` implements on `esp-radio`. One
+  ESP-NOW **v2** frame carries one mesh frame, so nothing fragments. Unicast
+  needs the station's radio address to be the node's mesh `Mac`.
 - **libs/wayfinder-link-utils** — shared small-MTU fragmentation/reassembly
   for `LinkT` drivers whose medium caps payload well below
   `MAX_LINK_FRAME_LEN` (used by `rylr998`, `blue`, `ieee802154`, `lora-link`),
@@ -653,7 +658,8 @@ the root workspace" above)
 - **bins/wayfinder-stm32f411** — NUCLEO-F411RE, a LoRa-only relay on a
   non-Nordic Cortex-M: the proof the driver is HAL-portable.
 - **libs/wayfinder-esp** — Espressif board support every ESP board shares: the
-  durable identity, the `MeshLink` enum, the `embassy-time` clock and the
+  durable identity, ESP-NOW bring-up (`espnow.rs`), the `MeshLink` enum, the
+  `embassy-time` clock and the
   management serve loop (generic over the byte stream, since the boards differ
   there). One feature per chip (`esp32`, `esp32s3`, `esp32c3`, `esp32c6`), each only
   forwarded to the Espressif crates — **no chip `cfg` in its own code**, which
@@ -661,10 +667,10 @@ the root workspace" above)
   difference into the board binary rather than `cfg` it in here.
 - **bins/wayfinder-esp32** — the original ESP32 (Xtensa LX6). Runs the same
   `wayfinder_embedded_driver::Driver` the other boards do, on `esp-rtos`'s
-  embassy executor, at its own capacity profile — but **has no mesh medium
-  yet**: ESP-NOW is a separate ticket, so every interface is `MeshLink::Absent`
-  and the node routes over nothing while still pacing its timers and ageing its
-  tables. It does serve the management API, over UART0 — the part has no USB
+  embassy executor, at its own capacity profile, over **ESP-NOW** on its
+  own Wi-Fi radio. If the radio does not come up the interface is
+  `MeshLink::Absent`, named `espnow(absent)`, and the node keeps serving the
+  management API. That API is on UART0 — the part has no USB
   peripheral at all, so a dev board's USB socket is an external CP2102/CH340
   bridge and `wayfinderctl --serial` is the only way in. **That UART carries
   the management API and no console of ours**: one sharing it would
@@ -696,9 +702,10 @@ the root workspace" above)
   and stack share it, so a `.stack` of ~190 KB in a near-empty image is the
   linker handing out the remainder rather than a cost (194,684 bytes, i.e.
   ~190 KiB — every other DRAM figure here is bytes or KiB, so read it that
-  way). The image uses 90,992 bytes of statics in `--release` and leaves
-  105,616 for stack — 32 KiB of those statics is the heap the management API's
-  framing buffers need.
+  way). The image leaves 114,408 bytes of it for stack in `--release`. The
+  96 KiB heap the management API shares with the Wi-Fi driver is **not** in it:
+  it fills `dram2`, the DRAM past the ROM's data that `linkall.x` leaves free
+  once the bootloader is done.
 
   Its stack gate is **`just stack-budget-esp32`**, separate from `just
   stack-budget` for the same toolchain reason. It has no `memory.x` to read:
@@ -707,7 +714,8 @@ the root workspace" above)
   Xtensa image with Espressif's GNU objdump: a frame is `entry a1, N` (plus a
   `movsp` past 32,760 bytes), and a call is almost always `callx8` through a
   register loaded by `l32r`, so the chain follows the literal. The deepest
-  chain sits at 34% of a 60% limit.
+  chain sits at 40% of a 60% limit, which overstates it: the Wi-Fi blob's code
+  without symbols is read as part of the function before it.
 - **bins/wayfinder-esp32s3** — the ESP32-S3 (Xtensa LX7, so **still the
   fork**), the same node as the ESP32 with one structural difference: its
   management API rides the **on-die USB-Serial-JTAG**, a CDC-ACM port with no
@@ -722,9 +730,9 @@ the root workspace" above)
   `join`ed) until the next one drains the leftover; and its `linkall.x` makes
   the flash `.text` segment `RWE`, which is a link-script artifact silenced by
   `--no-warn-rwx-segments` in `.cargo/config.toml`, not a fault. Same capacity
-  profile as the ESP32 on purpose, with 241 KiB of stack against the ESP32's
-  ~103 KiB (246,656 and 105,616 bytes in today's release images) (`just stack-budget-esp32s3`: deepest chain 15%). No mesh medium yet
-  either.
+  profile as the ESP32 on purpose, with 128,768 bytes of stack against the ESP32's
+  114,408 in today's release images: its 96 KiB heap is in the same DRAM (`just
+  stack-budget-esp32s3`: deepest chain 30%). The same ESP-NOW link.
 - **bins/wayfinder-esp32c6** — the ESP32-C6: the S3's node (management API on
   the on-die USB-Serial-JTAG, ring-only logs, the same profile and
   `partitions.csv`) on a **RISC-V** core, the one Espressif part on an
@@ -734,7 +742,7 @@ the root workspace" above)
   the `A` in `imac` is what supplies the atomic CAS `tracing-core` needs, and
   the C3 has none (see `.cargo/config.toml`, wf-dq4i). `stack-budget.py` reads
   it with a RISC-V parser that fails rather than guesses when it cannot
-  resolve a frame or a call. No mesh medium yet.
+  resolve a frame or a call under a task poll. The same ESP-NOW link.
 - **bins/wayfinder-wl55jc** — NUCLEO-WL55JC1 (STM32WL55JC), a LoRa relay on
   the **on-die sub-GHz radio**: `lora-phy` over the `SUBGHZSPI` peripheral,
   with `libs/lora-link`'s wire format and no external module. Two things about
