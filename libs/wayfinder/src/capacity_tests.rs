@@ -326,8 +326,8 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// §3.4). Plus 128 for the next-hop nonce session (design 51, wf-qnp6): 32 B
 /// of per-boot entropy and an 8 B counter, held by the router while no auth
 /// state is installed (48 with its `Option`), and inside `OgmAuth` with the
-/// 32 B key derived for its keypair (80, the old counter's 8 B moved into
-/// it).
+/// 32 B key derived for its keypair (80 more; the unseeded counter's 8 B
+/// stay until wf-bw8g removes the unseeded path).
 #[test]
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();

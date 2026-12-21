@@ -405,11 +405,16 @@ class Simulation:
         """
         features = [wf.PyLinkFeatures(tx_keepalive_interval_ms=ka) for ka in keepalive]
         driver = wf.PyDriver(mac, trickle, features)
-        driver.seed_session(
-            hashlib.sha256(f"{self._seed}:session:{node.name}:{boot}".encode()).digest()
-        )
+        driver.seed_session(self._session_entropy(node.name, boot))
         self._install_credential(node, driver, keypair)
         return driver
+
+    def _session_entropy(self, name: str, boot: int) -> bytes:
+        """The 32 bytes `name`'s router seeds its nonce session with at boot
+        `boot` (design 51 §4.4). Keyed on the run seed, so a run reproduces,
+        and on the node and the boot count, so no two boots in a run share a
+        session: a boot that reused one would repeat its challenge nonces."""
+        return hashlib.sha256(f"{self._seed}:session:{name}:{boot}".encode()).digest()
 
     # --- identity ---------------------------------------------------------
 
