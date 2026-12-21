@@ -398,9 +398,66 @@ measured a product-metric router built to close it, and it lowered delivery
 in the sim's own sweeps (wf-13uq, #430). That is what this cost predicts and
 what ETX did not.
 
-Where the router's `−ln p` misses do come from is not split here: 89–94% of
-them are not bypasses, and this table does not say what they are. That is
-wf-4n88.
+#### What the rest of the misses are (wf-4n88)
+
+89–94% of the router's `−ln p` misses are not bypasses. The sixth table
+(`hop_choice.misses`) puts every miss in one of four kinds. A **bypass** is
+the case above. **Direct taken** is the reverse: the router sends straight to
+the destination while a relay delivers more. When both candidates are relays,
+the miss is put down to the **first hop** or to the path **onward** from the
+pick, whichever part of the regret is larger. Each miss is also dated: the
+seconds back to when the router's pick last came within the margin of the
+best among the same candidates. A miss with no such second in the 30 s before
+it, or since the run began, is **standing**. Same fields, seeds and 5 s rows
+as above:
+
+| kind | of missed | of regret | 1–5 s | 6–15 s | 16–30 s | standing | first hop < 0.10 | first hop 0.10–0.95 | weak over strong | TQ higher |
+|---|---|---|---|---|---|---|---|---|---|---|
+| bypass | 5.8% / 11.0% | 4.5% / 5.9% | 38.3% / 35.8% | 19.1% / 19.4% | 9.7% / 11.0% | 32.9% / 33.7% | 0.0% / 0.2% | 99.6% / 99.4% | 3.5% / 1.0% | 92.5% / 91.7% |
+| direct taken | 34.6% / 26.0% | 36.1% / 25.8% | 27.0% / 25.7% | 25.9% / 26.0% | 18.2% / 16.8% | 29.0% / 31.5% | 0.0% / 1.6% | 100.0% / 98.4% | 81.9% / 62.0% | 99.5% / 98.9% |
+| relay, first hop | 58.6% / 59.6% | 58.8% / 66.2% | 26.8% / 20.9% | 25.0% / 22.9% | 17.1% / 15.5% | 31.0% / 40.6% | 0.0% / 1.1% | 99.8% / 98.7% | 71.3% / 52.1% | 98.3% / 97.5% |
+| relay, onward | 0.9% / 3.3% | 0.6% / 2.0% | 44.8% / 36.6% | 16.5% / 21.1% | 9.6% / 10.5% | 29.1% / 31.8% | 0.0% / 0.1% | 97.2% / 97.4% | 6.1% / 4.8% | 96.4% / 93.9% |
+| all misses | 100% / 100% | 100% / 100% | 27.7% / 24.3% | 24.9% / 23.3% | 17.0% / 15.2% | 30.4% / 37.2% | 0.0% / 1.1% | 99.8% / 98.7% | 70.4% / 47.5% | 98.4% / 97.1% |
+
+Each cell is split 0–29 → 30–49 / split 50–79 → 80–99. The first two columns
+are shares of all misses (about 75,000 and 103,000 of them). The rest are shares
+within the row's kind. The first-hop columns give the noiseless delivery of
+the link to the router's pick. **Weak over strong** means that link is under
+0.95 while the best candidate's first hop is at least 0.95. **TQ higher**
+means the router's path TQ through its pick read strictly higher than through
+the best candidate.
+
+- **The misses are in the first hop, not onward.** Bypasses, direct sends and
+  first-hop relay misses together are 96.6–99.0% of the misses and 97.9–99.4%
+  of the regret. The router's onward view almost never puts it on the wrong
+  relay (0.9–3.3% of misses).
+- **The router reads its pick as better.** In 97–98% of misses its TQ through
+  the pick is strictly higher than through the best candidate, so these are
+  not ties. In 98.7–99.8% the pick's first hop delivers 0.10–0.95: a marginal
+  link, not a dead one. A dead first hop (under 0.10, wf-166's frozen TQ on a
+  relay that has gone) is at most 1.6% of any kind.
+- **About half pick a marginal link over a strong one.** In 47.5–70.4% of all
+  misses, and 52–82% of direct sends and first-hop relay misses, the pick's
+  first hop is under 0.95 and the best's is at least 0.95. That is the shape
+  wf-227 describes (a path's rank ignores how many OGMs it misses), measured
+  here on moving fields.
+- **The transient explains only part.** 24–28% of misses began within the
+  last 5 s and 47–53% within 15 s, which is consistent with the router lagging
+  links that moved. But 30–37% are standing: the pick has not fit for 30 s.
+  That is too long to be lag behind the field moving, and it is where a
+  routing change would pay.
+- **Direct taken outweighs bypass.** A direct send over a marginal link while
+  a relay delivers more is 26–35% of the misses and of the regret. That is 2
+  to 6 times the bypass share in misses and 4 to 8 times it in regret. It is
+  the opposite error to wf-13uq's, so a metric change aimed only at bypasses
+  would not touch it, and one that makes relays dearer would make it worse.
+
+What this does not settle: the kinds are read off the noiseless delivery map
+against the router's TQ. They say where the router's ranking disagrees with
+delivery, not which line of the router causes it. The misreading of marginal
+links could come from the TQ window, the missed-OGM accounting (wf-227) or
+the hop penalty. These are 5 s rows on MOBILE fields only. On still fields
+the transient share would be smaller and the standing share is not measured.
 
 So, under `−ln p` as under ETX, a position TVLV is not worth its bytes for
 **foresight** in next-hop choice on these fields, and wf-u1k6's answer

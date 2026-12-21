@@ -369,6 +369,7 @@ def test_misses_date_each_miss_from_when_the_pick_last_fit() -> None:
     assert m.age_s == 3
     assert m.regret == pytest.approx(_LN(0.5) - _LN(0.8))
     assert m.first_hop == pytest.approx(0.5)
+    assert m.best_first_hop == pytest.approx(0.8)
     assert m.tq_higher  # the router read 0.85 through b, 0.75 through c
 
     (m,) = hop_choice.misses(early, delivery, margin=_MARGIN, cost=_LN)

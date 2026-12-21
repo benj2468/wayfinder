@@ -390,3 +390,124 @@ def bypasses(rows: Sequence[Choice], *, margin: float = 0.5) -> Bypasses:
         delivery_relay=mean(d_relay),
         delivery_direct=mean(d_direct),
     )
+
+
+MISS_KINDS: tuple[str, ...] = (
+    "bypass",
+    "direct taken",
+    "relay, first hop",
+    "relay, onward",
+)
+"""Where a miss lies (`miss_kind`), in the order the report prints them
+(wf-4n88). Every miss is exactly one of them:
+
+- `bypass`: the destination is a candidate and the cheapest now, and the
+  router went through a relay (`bypasses`).
+- `direct taken`: the router sent straight to the destination while a relay
+  was cheaper now.
+- `relay, first hop` / `relay, onward`: both are relays, and the larger part
+  of the regret is in the link to the router's pick, or in the path onward
+  from it."""
+
+
+def miss_kind(row: Choice, *, margin: float, cost: LinkCost) -> str | None:
+    """Which of `MISS_KINDS` the router's pick in `row` is, or `None` when it
+    is not a miss: within `margin` of the cheapest candidate now, or no
+    candidate has a route now.
+
+    `cost` must be the `LinkCost` `row` was priced in, since a relay's cost
+    now is split into its link's `cost(delivery_now)` and the rest, the
+    onward optimum. Ties between the two parts count as the first hop."""
+    best = int(np.argmin(row.cost_now))
+    if math.isinf(row.cost_now[best]):
+        return None
+    if row.cost_now[row.router] - row.cost_now[best] <= margin:
+        return None
+    picked, cheapest = row.neighbors[row.router], row.neighbors[best]
+    if cheapest == row.dest:
+        return "bypass"
+    if picked == row.dest:
+        return "direct taken"
+    link_pick = cost(float(row.delivery_now[row.router]))
+    if math.isinf(link_pick):
+        return "relay, first hop"
+    link_best = cost(float(row.delivery_now[best]))
+    onward_pick = row.cost_now[row.router] - link_pick
+    onward_best = row.cost_now[best] - link_best
+    if link_pick - link_best >= onward_pick - onward_best:
+        return "relay, first hop"
+    return "relay, onward"
+
+
+@dataclasses.dataclass(frozen=True)
+class Miss:
+    """One of the router's misses now (`misses`)."""
+
+    kind: str
+    """Where it lies: one of `MISS_KINDS`."""
+    regret: float
+    """What the pick costs now over the cheapest candidate, in the row's
+    `LinkCost`. `inf` when the pick has no route now."""
+    first_hop: float
+    """The noiseless delivery of the link to the router's pick, now."""
+    best_first_hop: float
+    """The noiseless delivery of the link to the cheapest candidate now."""
+    tq_higher: bool
+    """Whether the router's path TQ through its pick read strictly higher than
+    through the cheapest candidate. When it did not, the pick was a TQ tie."""
+    age_s: int | None
+    """Seconds since the pick was last within the margin of the best among
+    the same candidates: how long ago the world moved under the router. `None`
+    when it was a miss at every second looked back over, i.e. for
+    `max_age_s` seconds or since the run began: a standing miss."""
+
+
+def misses(
+    rows: Sequence[Choice],
+    delivery: Mapping[Edge, np.ndarray],
+    *,
+    margin: float,
+    cost: LinkCost,
+    max_age_s: int = 30,
+) -> list[Miss]:
+    """Every row where the router's pick misses now, classified and dated.
+
+    `delivery` and `cost` must be what `rows` were priced from (`choices`),
+    since the age re-prices the row's candidates at each earlier second, the
+    same way, back to `max_age_s` seconds or the run's first. A miss whose
+    pick fit at some earlier second is the router lagging a world that moved
+    (a transient); one that never fit is standing, the kind a routing defect
+    makes."""
+    cache: dict[tuple[int, str], dict[str, float]] = {}
+    out = []
+    for r in rows:
+        kind = miss_kind(r, margin=margin, cost=cost)
+        if kind is None:
+            continue
+        age = None
+        for k in range(1, min(max_age_s, r.t_s) + 1):
+            t = r.t_s - k
+            then = _via(
+                delivery,
+                r.node,
+                r.neighbors,
+                t,
+                _costs(delivery, t, r.dest, cache, cost),
+                cost,
+            )
+            low = then.min()
+            if not math.isinf(low) and then[r.router] - low <= margin:
+                age = k
+                break
+        best = int(np.argmin(r.cost_now))
+        out.append(
+            Miss(
+                kind=kind,
+                regret=float(r.cost_now[r.router] - r.cost_now[best]),
+                first_hop=float(r.delivery_now[r.router]),
+                best_first_hop=float(r.delivery_now[best]),
+                tq_higher=bool(r.tq[r.router] > r.tq[best]),
+                age_s=age,
+            )
+        )
+    return out
