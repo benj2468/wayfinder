@@ -1,0 +1,19 @@
+[package]
+name = "espnow-link"
+version = "0.1.0"
+edition = "2024"
+
+[lints]
+workspace = true
+
+[dependencies]
+interfaces.workspace = true
+tracing = { version = "0.1.44", default-features = false }
+# `Framing::assemble_frame` and `decode_frame` only: one ESP-NOW v2 frame holds
+# a whole mesh frame, so nothing here fragments.
+wayfinder-link-utils = { path = "../wayfinder-link-utils" }
+wayfinder = { path = "../wayfinder", default-features = false }
+heapless.workspace = true
+
+[dev-dependencies]
+embassy-futures.workspace = true
