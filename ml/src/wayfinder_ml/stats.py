@@ -2,7 +2,7 @@
 
 Row counts do not tell you whether a dataset is worth training on. These do:
 how often BATMAN's own `argmax(tq)` already matches the oracle, and — when it
-does not — how much ETX that costs. A directory where the baseline is right
+does not — how much delivery that costs, in the oracle's `-ln p`. A directory where the baseline is right
 everywhere contains no lesson, however many rows it has, and the README's open
 question ("are the scenarios where classical TQ is wrong common enough to
 matter?") is answered here rather than after a training run.
@@ -31,7 +31,7 @@ _TQ_COLUMN = CANDIDATE_FEATURES.index("tq")
 BATMAN's own selection maximises."""
 
 _REGRET_EPSILON = 1e-6
-"""Below this, a difference in ETX is float32 noise rather than a decision
+"""Below this, a difference in cost is float32 noise rather than a decision
 worth counting as a disagreement."""
 
 
@@ -76,11 +76,13 @@ class Summary:
     only slot, so pooling those in inflates the baseline's apparent skill in
     proportion to how many of them a dataset happens to contain."""
     regret_rows: int
-    """Labelled rows where the baseline's pick costs strictly more ETX than
+    """Labelled rows where the baseline's pick costs strictly more than
     the oracle's — the rows with something to learn from."""
     mean_regret: float
-    """Mean ETX given up by the baseline across labelled rows with finite
-    costs on both picks, zeros included. The dataset's available headroom."""
+    """Mean cost (`-ln p`, schema version 3) given up by the baseline across
+    labelled rows with finite costs on both picks, zeros included: a mean of
+    `r` means the baseline's picks deliver about `exp(-r)` of the oracle's.
+    The dataset's available headroom."""
     baseline_dead_ends: int
     """Labelled rows where the baseline picks a candidate the oracle cannot
     reach the destination through at all. Counted apart from `mean_regret`

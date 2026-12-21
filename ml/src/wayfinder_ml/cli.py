@@ -99,7 +99,7 @@ def _print_summary(summary: stats.Summary) -> None:
         "single-candidate rows, which cannot be got wrong"
     )
     print(
-        f"etx regret        mean {summary.mean_regret:.3f}; "
+        f"regret (-ln p)    mean {summary.mean_regret:.3f}; "
         f"{summary.regret_rows} rows ({summary.regret_fraction:.1%}) where the "
         "baseline's pick costs more"
     )
@@ -168,7 +168,7 @@ def _print_rows(batch: schema.FeatureBatch, count: int) -> None:
             f"batman slot {pick}"
         )
         header = "  ".join(f"{name:>{width}}" for name in schema.CANDIDATE_FEATURES)
-        print(f"  slot  {header}  {'etx':>9}")
+        print(f"  slot  {header}  {'-ln p':>9}")
         for slot in range(schema.MAX_PATHS):
             if not batch.mask[index, slot]:
                 continue
@@ -298,7 +298,7 @@ def main(argv: list[str] | None = None) -> int:
         description=(
             "Summarize a shard directory (or one *.npz): how much of it the "
             "loss can use, how often BATMAN's own argmax(tq) already matches "
-            "the label, and how much ETX it gives up when it does not — the "
+            "the label, and how much delivery (-ln p) it gives up when it does not — the "
             "numbers that say whether a dataset has anything to teach. numpy "
             "only, so it runs wherever the shards were copied to."
         ),
