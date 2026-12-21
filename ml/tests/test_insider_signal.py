@@ -145,3 +145,24 @@ def test_the_report_sets_each_behaviour_shift_beside_its_placebo() -> None:
     assert tq["placebo"].mean == pytest.approx(0.0)
     assert lines[("all", "tq")]["episodes"] == 3
     assert {stat for _, stat in lines} == set(STATS)
+
+
+def test_an_insider_that_withholds_nothing_leaves_its_twin_exactly_but_the_placebo_drifts() -> (
+    None
+):
+    """Seed 105's central grayhole is routed around, so it drops nothing: the
+    attacked run is its twin, and only the re-rolled dice move the placebo."""
+    pytest.importorskip("simpy")
+    from wayfinder_ml.insider_signal import run_episode
+    from wayfinder_sim.randomise import AttackRanges, TrafficRanges, draw_field
+
+    field = draw_field(
+        105,
+        attack=AttackRanges(onset_s=(20.0, 20.0), placement="central"),
+        traffic=TrafficRanges(),
+    )
+    episode = run_episode(field, end_s=30.0, interval_s=1.0)
+
+    assert episode.insider_drops == 0
+    assert np.array_equal(episode.attacked, episode.twin, equal_nan=True)
+    assert not np.allclose(episode.placebo, episode.twin, equal_nan=True)

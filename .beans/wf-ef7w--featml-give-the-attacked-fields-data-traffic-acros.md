@@ -1,13 +1,13 @@
 ---
 # wf-ef7w
 title: 'feat(ml): give the attacked fields data traffic across the insider'
-status: todo
+status: completed
 type: feature
 priority: normal
 tags:
     - area::ml
 created_at: 2026-12-21T02:31:05Z
-updated_at: 2026-12-21T02:31:05Z
+updated_at: 2026-12-21T20:38:11Z
 ---
 
 🤖 **ml-engineer**: `random_field`'s drawn fields start no data stream (`FieldDraw.build_simulation`), so a selective forwarder or grayhole withholds nothing. `wayfinder_ml.insider_twin` shows the cost: on the 2.2 baseline's episodes (seeds 100–219, central insider from 20 s), the attacked mesh's router state is bit for bit its honest twin's at every instant after onset for both behaviours, and all 2924 of their moved rows (83% of 3530) are unobservable to any model. Neither a retrained next-hop model (roadmap 2.2) nor design 46's delivery reports (2.1) can be measured on such fields.
@@ -29,3 +29,7 @@ Needed: an optional traffic draw on `FieldDraw` (a few streams whose start-time 
   | control | keyed | −0.060 | 0.110 | 40 |
 
   The spread is no smaller under keyed draws, so common random numbers buy nothing here, and the control streams move too (t ≈ −3 under both), so a placebo must be attacked-vs-attacked or over seeds, not "streams off the insider's path". Do the second option: compare over seeds statistically.
+
+## Summary of Changes
+
+#435 drew the traffic. The second half adds `ml/src/wayfinder_ml/insider_signal.py`, which compares attacked and twin runs over seeds rather than exactly. Each episode runs three times: attacked, its honest twin, and a placebo twin on other channel dice (the new `FieldDraw.build_simulation(delivery_seed=...)`). From onset, it pools what honest routers hold of paths through the insider. On the 2.2 baseline's seeds 100–219, among the episodes whose insider withheld data (19 grayholes, 14 selective forwarders), the only statistic that moves is `link_samples` on the link to the insider: about 4% fewer samples, t −2.7 and −4.8. TQ moves by under one step in 255, link quality and the share of routers selecting the insider not at all, and the placebo has no |t| above 2.0. A data-only insider therefore stays essentially invisible to today's router features even with traffic, so the signal has to come from the data plane (2.1, design 46). The numbers are in `ml/README.md`.

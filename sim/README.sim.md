@@ -85,7 +85,10 @@ radios whose best start-time path relays through an insider
 them a selective forwarder or grayhole has nothing to withhold. Traffic has its
 own stream of the seed too, so it moves neither the field nor the attack; the
 attacked field's honest twin is then `dataclasses.replace(draw, insiders=())`,
-which keeps the same streams.
+which keeps the same streams. `build_simulation(delivery_seed=...)` re-rolls
+only the channel's per-frame draws (fading, drops, transmit jitter) and keeps
+the tick phases, insiders and streams, so the same field on other dice is a
+placebo for such a paired comparison (`ml/src/wayfinder_ml/insider_signal.py`).
 `FieldDraw.delivery_at` and `FieldDraw.reaches` answer the planner's questions
 about a drawn field at any time (a link's noiseless delivery; whether two radios
 connect, optionally without some), and `build_simulation(keepalive_ms=...)`
