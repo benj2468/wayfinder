@@ -357,8 +357,9 @@ in `−ln p`, against a mean best path of 0.057 (split 1, 94.5% delivered) and
   neighbour's position changes 9–15% of the reactive forecaster's picks. At
   5 s it saves 0.007 on split 1 and costs 0.010 on split 2. At 15 s it saves
   0.014–0.017 on both, against the 0.046–0.069 a perfect reading of the
-  present still leaves there, so at 15 s it may be the start of a signal.
-  It does not make any forecaster rank better than the router itself.
+  present still leaves there. That is the one place a geometric forecast
+  gains anything, and it does not make any forecaster rank better than the
+  router itself (the conclusion closes the next section).
 - **The forecast-ranked policies are a crude router.** Every forecaster
   ranks worse than the router, by up to 0.08, except `+ loss ahead` at 15 s
   on split 1, which ties it (0.0696 against 0.0698). Under ETX, the
@@ -400,6 +401,22 @@ what ETX did not.
 Where the router's `−ln p` misses do come from is not split here: 89–94% of
 them are not bypasses, and this table does not say what they are. That is
 wf-4n88.
+
+So, under `−ln p` as under ETX, a position TVLV is not worth its bytes for
+**foresight** in next-hop choice on these fields, and wf-u1k6's answer
+stands. The present-truth row bounds what any forecast can add: 0.007–0.011
+at 5 s (98.9–99.3% delivered) and 0.046–0.069 at 15 s (93–96%). At 5 s
+geometry is inside that bound with nothing to spare: it saves 0.007 on one
+split and costs 0.010 on the other. At 15 s it saves 0.014–0.017 of the
+0.046–0.069, which is what `−ln p` adds to the ETX finding. That gain does
+not change the conclusion, for two reasons. No geometry-fed ranking beats
+the router (`+ loss ahead` ties it at best), so there is no forecast-driven
+pick a node would take today. And the router loses five to eight times more
+to reading the present than present truth leaves to the future, so the
+present is where a change pays first. A design doc for a position TVLV would
+need a geometry-fed ranking that beats the router at 15 s; none here does.
+This does not show that position could not help a router read the *present*:
+a geometry-aware link metric is a different question from a forecast.
 
 #### Would another path metric close it? (wf-13uq)
 
@@ -467,9 +484,10 @@ signed, `/ 255`. It does not depend on the cost:
   0.021 against 0.065), the reverse of what ETX showed. The model values a
   relay about one hop penalty above the router at the median (the fifth
   table), and under `−ln p` the relay is more often the better path, so the
-  bias now helps the model. Part of the router's regret is therefore its
+  bias now helps the model. The rest of the gap may be the router's
   transient (a mesh that has not settled after links move), which the model
-  leaves out by construction. Read each metric against `today` for its
+  leaves out by construction; that is a hypothesis, not a measurement here,
+  and wf-4n88 is to test it. Read each metric against `today` for its
   effect, and against the router for the absolute numbers.
 
 ```bash
