@@ -25,6 +25,7 @@ fn radio() -> Radio {
         capture_db: 6.0,
         noise_sigma_db: 1.5,
         delivery_steepness: 0.3,
+        tx_delay_ms: 10.0,
     }
 }
 
@@ -378,6 +379,10 @@ fn the_design_example_parses() {
         s.radio.noise_sigma_db, 1.5,
         "defaults to the Python model's"
     );
+    assert_eq!(
+        s.radio.tx_delay_ms, 10.0,
+        "a radio that names no transmit delay gets design 50's default"
+    );
     assert!(Scenario::from_json(r#"{"schema": 1}"#).is_err());
     assert!(Scenario::from_json(&json.replace("\"seed\"", "\"sneed\"")).is_err());
 }
@@ -451,6 +456,19 @@ fn the_bounds_beyond_section_3_4_are_enforced() {
     assert!(Engine::new(&s).is_ok(), "the slowest bit rate is allowed");
     s.radio.bitrate_bps = 99.0;
     rejects(&s, "bitrate_bps");
+
+    let mut s = line_of_three();
+    s.radio.tx_delay_ms = 0.0;
+    assert!(Engine::new(&s).is_ok(), "no transmit delay is allowed");
+    s.radio.tx_delay_ms = 100.0;
+    assert!(
+        Engine::new(&s).is_ok(),
+        "the longest transmit delay is allowed"
+    );
+    s.radio.tx_delay_ms = 100.5;
+    rejects(&s, "tx_delay_ms");
+    s.radio.tx_delay_ms = -1.0;
+    rejects(&s, "tx_delay_ms");
 
     let mut s = line_of_three();
     s.events = vec![kill(1.0, "a"); 256];
