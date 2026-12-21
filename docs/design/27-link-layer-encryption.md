@@ -131,14 +131,12 @@ verify, and no executor-blocking concern at radio rates. A USB-NCM management
 link near 1 MB/s would eat most of the CPU, which is one reason it is never
 offered `security` (§4.10).
 
-RustCrypto's `chacha20poly1305` has a fixed 16-byte tag. The 8-byte ICV
-(version 1, §4.2) therefore means assembling RFC 8439 from `chacha20` +
-`poly1305` and truncating, with the RFC's test vectors and a constant-time
-compare — part of the §10 spike. **Built:** `wayfinder_auth::aead`
-(`seal_in_place`/`open_in_place`, feature `aead`), measured in §10.1, for
-version 0 only. Since §10.2 recommends dropping version 1, it uses
-`chacha20poly1305` itself rather than the hand assembly: no construction of
-our own on the keys path. It lives in `wayfinder-auth` beside the crate's
+The suite is RustCrypto's `chacha20poly1305` as it ships, with its fixed
+16-byte tag: no truncated tag and no construction of our own on the keys
+path. (Revision 3 also defined an 8-byte-ICV version 1, assembled by hand
+from `chacha20` + `poly1305`; §10.2 measured that no frame on any carrier
+needs it, and it was dropped.) **Built:** `wayfinder_auth::aead`
+(`seal_in_place`/`open_in_place`, feature `aead`), measured in §10.1. It lives in `wayfinder-auth` beside the crate's
 other primitives, so the spike needs no new crate before the gate;
 `wayfinder-linksec` depends on it rather than owning a copy.
 
@@ -259,7 +257,7 @@ exists (nRF ECB, ESP32 AES, the WL55's AES engine).
 ### 4.2 Wire format
 
 ```
-dst(6) src(6) protocol=LINKSEC(2) │ TCI(1) PN(8) │ ciphertext(inner_proto(2) ‖ payload) │ ICV(16|8)
+dst(6) src(6) protocol=LINKSEC(2) │ TCI(1) PN(8) │ ciphertext(inner_proto(2) ‖ payload) │ ICV(16)
                                   └── SecTAG ───┘
 ```
 
@@ -268,8 +266,10 @@ dst(6) src(6) protocol=LINKSEC(2) │ TCI(1) PN(8) │ ciphertext(inner_proto(2)
   (`libs/wayfinder/src/lib.rs:2056`). Not `0x88E5`: this is not 802.1AE and
   must not confuse a real MACsec stack on a `RawL2` segment.
 - `TCI` — `version:2 | E:1 | C:1 | port:3 | reserved:1`.
-  - Version 0 = ChaCha20-Poly1305, 16-byte ICV; version 1 = the same with an
-    8-byte ICV, allowed only on links configured for it (§4.6 step 2).
+  - Version 0 = ChaCha20-Poly1305, 16-byte ICV, the only suite defined.
+    Values 1–3 are reserved and fail validation (§4.6 step 2). Value 1 was
+    revision 3's 8-byte-ICV suite, dropped by §10.2; it is not reused, so a
+    frame from a build of that draft can never be read as another suite.
   - `E` = 1: encrypted, 0: integrity-only.
   - `C` = 1: a key-exchange control message (§4.3), carried in the clear and
     never forwarded. The rest of this section describes `C` = 0.
@@ -286,12 +286,12 @@ dst(6) src(6) protocol=LINKSEC(2) │ TCI(1) PN(8) │ ciphertext(inner_proto(2)
   and the counter never repeats under it (§5.1).
 
 **Overhead is 27 B per frame** (TCI 1 + PN 8 + the relocated `inner_proto` 2
-+ ICV 16), **19 B at version 1.** Measured against the carriers:
++ ICV 16). Measured against the carriers:
 
 | Carrier | Fragment payload | Effect |
 |---|---|---|
 | 802.15.4 (`libs/ieee802154`) | 114 B | an originated lazy-auth OGM is 112 B (OGM header 18, two TVLVs of 12 and 68, link header 14), so **any** overhead takes it from 1 fragment to 2; a forwarded one (122 B) is already 2 (§10.2) |
-| BLE extended (`libs/blue`, design 07) | 231 B; `MAX_REASSEMBLED_LEN` = 270 | the binding limit is the 270 B reassembly cap: a full-cert OGM (260 B originated, 270 B forwarded) **fits at neither version** (279 B at version 1); see §10.2 |
+| BLE extended (`libs/blue`, design 07) | 231 B; `MAX_REASSEMBLED_LEN` = 270 | the binding limit is the 270 B reassembly cap: a full-cert OGM (260 B originated, 270 B forwarded) **does not fit** (287 B originated, once secured); see §10.2 |
 | BLE legacy | 18 B per fragment, same 270 B cap | as extended for the cap; one or two more fragments for a lazy-auth OGM (§10.2) |
 | Raw LoRa (`libs/lora-link`, the WL55) | 250 B | a full-cert OGM (260 B) is already 2 fragments; only a `CertReq` (243 B) goes from 1 to 2 (§10.2) |
 | LoRa (RYLR998) | 178 B | a lazy-auth OGM stays at 1; a full-cert OGM is already 2; bridged frames of 152–178 B become 2 |
@@ -508,8 +508,8 @@ In order, each a distinct `SecDrop` reason counted per interface:
 
 1. `protocol != LINKSEC` → `strict`: drop (`Untagged`). `check`: pass, counted,
    unless this `src` has already validated a protected frame (§4.8).
-2. `version` not allowed on this link (version 1 only where configured),
-   length below SecTAG + ICV, or `port` ≥ 8 → `BadTag`.
+2. `version` ≠ 0 (the only suite defined, §4.2), length below SecTAG + ICV,
+   or `port` ≥ 8 → `BadTag`.
 3. `C` = 1 → hand to the key agent (§4.3); never reaches the router.
 4. `encrypt: true` and `E = 0` → `Downgrade`.
 5. **`src` is this node's own MAC** — always dropped, never stops transmit:
@@ -877,8 +877,9 @@ prerequisite** (§10 step 0).
   everywhere (nodes send protected frames and still accept cleartext from
   peers that have not yet switched); watch the cleartext-passed counter fall to
   zero; flip to `strict`.
-- **Suites:** a version not allowed on the link is `BadTag`. A new suite is a
-  new version value plus a config field; old nodes cannot talk to it, by
+- **Suites:** a version this build does not define is `BadTag` (§4.6 step
+  2); today that is every value but 0. A new suite is a new version value
+  plus a config field; old nodes cannot talk to it, by
   design.
 - **`wayfinder-shark`:** dissect the SecTAG and the key-exchange messages, show
   ciphertext as opaque, and show integrity-only payloads.
@@ -941,14 +942,14 @@ prerequisite** (§10 step 0).
 0. **Prerequisite: #103** (contributory check in `pairwise_key` and at the CA).
 1. **Spike (the gate):**
    - ChaCha20-Poly1305 on `thumbv7em-none-eabihf` and `thumbv7em-none-eabi`
-     (the WL55 image): flash cost and cycles/byte in `wayfinder-bench`; the
-     8-byte-ICV construction with RFC 8439 vectors.
+     (the WL55 image): flash cost and cycles/byte in `wayfinder-bench`,
+     pinned to RFC 8439 vectors.
    - **Fragment-count tests with the overhead**, extending
      `extended_format_collapses_realistic_ogm_fragment_counts`
      (`libs/blue/src/frame.rs:508`) and adding the equivalents for
      `ieee802154` and `lora-link` (none exist today): full-cert and lazy-auth
      OGMs, a keep-alive, a bridged frame, and both key-exchange messages, at
-     version 0 (27 B) and version 1 (19 B).
+     version 0 (27 B) and, as measured then, version 1 (19 B).
    - **Decision rule:** a full-cert OGM must fit BLE's 270 B cap at the version
      BLE links use, or the cap rises; a `KeyResp` with a certificate must fit
      every carrier's reassembly cap; 802.15.4's answer is §9's first question.
@@ -1214,14 +1215,14 @@ the `linksec_overhead_fragment_counts*` tests in `blue`, `ieee802154` and
    for margin no frame needs, nor is a construction with no RFC behind it
    that nothing uses.
 
-   If Ben accepts, design 27 is revised as #236 lists: §2.1 loses the
-   truncated-tag assembly, §4.2 defines version 0 only (1–3 reserved, overhead
-   27 B), §4.6 step 2 becomes `version != 0` → `BadTag`, §10 step 1 loses
-   the version-1 work, and §11's version test becomes "any version other
-   than 0 → `BadTag`". §4.10 and §4.12 need nothing: #221 dropped its 8-byte
-   path, and the `icv_len` field and `LinkIcvFailures` alarm it had proposed
-   for it, before merging. The version-1
-   columns above stay as the record of why.
+   **Accepted** with #234's merge, and applied (wf-236): §2.1 lost the
+   truncated-tag assembly, §4.2 defines version 0 only (1–3 reserved,
+   overhead 27 B), §4.6 step 2 is `version != 0` → `BadTag`, §10 step 1
+   lost the version-1 work, and §11's version test is "any version other
+   than 0 → `BadTag`". §4.10 and §4.12 needed nothing: #221 dropped its
+   8-byte path, and the `icv_len` field and `LinkIcvFailures` alarm it had
+   proposed for it, before merging. The version-1 columns above stay as the
+   record of why.
 
 2. **"A `KeyResp` with a certificate must fit every carrier's reassembly
    cap." Passes on the specified format, provisionally**: 262 B, 8 B under
@@ -1268,8 +1269,8 @@ budget, and the sim's crowded-LoRa scenarios (§9, rate limits) should carry it.
   entry;
 - a new entry's window starts at the exchange's counter floor;
 - two ports from one `src` interleave without `Late`;
-- unknown `(src, port, key id)` → `NoSA`; disallowed version or `port` ≥ 8 →
-  `BadTag`; version 1 on a link not configured for it → `BadTag`;
+- unknown `(src, port, key id)` → `NoSA`; any version other than 0, or
+  `port` ≥ 8 → `BadTag`;
 - `encrypt: true` receiver and an `E = 0` frame → `Downgrade`;
 - integrity-only leaves the payload readable, rejects tampering with payload
   or `inner_proto`;
