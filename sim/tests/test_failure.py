@@ -145,3 +145,20 @@ def test_overlapping_failure_windows_are_refused():
     with pytest.raises(ValueError):
         sim.fail_link("a-c", at_s=9.0)
     sim.fail_node("b", at_s=10.0, recover_s=11.0)  # back to back is fine
+
+
+def test_every_boot_seeds_a_new_nonce_session():
+    """Design 51 §4.4: the simulator seeds each router it builds, at the first
+    boot and at every reboot, as a real node does from its RNG. Without it, a
+    rebooted node would repeat its challenge nonces and the red-team case for
+    wf-qnp6 would measure the bug, not the fix."""
+    nodes = [Node(n, trickle=FAST) for n in ("a", "b")]
+    sim = Simulation(nodes, [pair("a", "b", PerfectWire())], seed=0)
+    first = sim._states["b"].driver
+    assert first.nonce_session_seeded
+
+    sim.fail_node("b", at_s=1.0, recover_s=2.0)
+    sim.run(until_s=2.5)
+    rebooted = sim._states["b"].driver
+    assert rebooted is not first
+    assert rebooted.nonce_session_seeded
