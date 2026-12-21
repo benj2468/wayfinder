@@ -58,3 +58,75 @@ table gives regret now, in ETX.
 - Whether design 41 adds anything on top of a product is split-dependent
   (better on one split, worse on the other), so these numbers do not settle
   it.
+
+## The product metric, built and run end to end (routing-engineer, 2026-12-21)
+
+🤖 **routing-engineer**: I built the product from the table above into the
+router and ran it through the sim. It makes delivery worse. The ETX table
+above favours it because ETX charges a lossy hop as if lost frames were
+re-sent, and nothing on the data path re-sends a lost frame.
+
+**What was built.** One change in `handle_ogm` (`libs/batman/src/engine.rs`,
+the clamp after "Attenuate the advertised path TQ by one hop"): instead of
+`min(ogm.tq − 10, local)`, the path TQ is
+`round(ogm.tq × local/255 × 245/255)`, with `local = 255` when there is no
+measurement. The re-flood and selection code are unchanged. A second
+variant first rescales `local` by 255/191, so a clean link (which reads
+about 0.75, per the bypass table) counts as about 1.0. This tests whether
+the problem is only that signal strength saturates. Neither variant was
+committed. Measured against `main` at 4cc185a, in the same session, with
+`wayfinder-py` rebuilt for each run.
+
+| measure | main | product | product, rescaled |
+|---|---|---|---|
+| reroute sweep, 40 seeds: delivery in the 10 s before the failure, adverts only | **0.866** | 0.771 | 0.771 |
+| the same, keep-alive 1000 / 500 / 250 ms | **0.865 / 0.827 / 0.834** | 0.676 / 0.665 / 0.606 | 0.752 / 0.751 / 0.772 |
+| reroute sweep: packets lost on marginal links before the failure, adverts only | **148** | 313 | 366 |
+| mobility sweep, 10 seeds: working share, default fields | **85.6%** | 75.0% | 80.3% |
+| mobility sweep: working share, deep fields | **62.3%** | 47.8% | 53.2% |
+| mobility sweep: loop share, deep fields | **0.11%** | 0.17% | 0.22% |
+| hop-choice regret now, split 0–29 → 30–49, in ETX | 0.401 | **0.132** | 0.208 |
+| the same rows, regret in −ln(delivery) | **0.031** | 0.067 | — |
+
+(Both sweeps: `sim/scenarios/reroute_sweep.py --seeds 40` and
+`mobility_sweep.py --seeds 10`. The delivery rows are the mean of the per-flow
+`before` column. Working and loop shares pool every speed and both
+schedules.)
+
+**Why the two measures disagree.** `oracle.etx` is `1/p`. That is the cost
+when a lost frame is retransmitted until it arrives. This mesh does not
+retransmit per hop: a data frame lost on a hop is lost, so a flow's delivery
+is the *product* of its hops' delivery. The additive cost that matches this
+is `−ln(p)`. Under ETX, a 0.884 direct link (1.13) beats two 0.946 hops
+(2.11). Under `−ln(p)`, the direct link costs 0.123 and the two hops cost
+0.111, so the relay delivers more. That is the bypass table's typical row
+(delivery, relay 0.946 against direct 0.884). Rescored with
+`oracle.etx = −ln(p)` on the same split, using a local, uncommitted patch:
+
+- `main`'s router has regret 0.031. The bypass makes up 1.5% of its misses,
+  against 98.8% under ETX.
+- The product router has regret 0.067, twice `main`'s. Rescaling the link
+  quality does not rescue it either: it still loses delivery in both sweeps.
+- Among the offline metrics on `main`'s rows: today 0.007, design 41 0.002,
+  bare product 0.054, product 0.063, product + 41 0.022. Design 41 does best
+  and the product does worst, the reverse of the ETX ranking.
+
+**What this means for this bug.** Under a cost that matches how this mesh
+delivers, most of the "bypass" is the right choice: the relay path delivers
+more than the direct link. So the product metric should not be built, with
+or without the rescale. Two parts of this bug remain open, and I have not
+measured either:
+
+- Whether `main`'s remaining `−ln(p)` regret (0.031, against 0.007 for the
+  `today` model scored on the same rows) is a routing defect. Design 41
+  scores lowest here, which is a reason to unblock it rather than a new
+  design.
+- Whether any traffic class relies on per-hop retransmission, which would
+  make ETX the right cost for that class. I found none in `libs/batman`,
+  `libs/wayfinder` or `wayfinder-driver-core`.
+
+**Recommendation for Ben:** mark this bug `scrapped`, since under the
+mesh's own delivery model its headline case is not a defect. Fold the 0.031
+residual into design 41's measurements once design 41 is unblocked. The
+yardstick change is filed for the ml-engineer as wf-8vpj on this
+branch.
