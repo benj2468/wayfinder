@@ -800,7 +800,8 @@ python scripts/topology.py shape all --rate 5mbit
   frames, so a round trip pays each twice.
 * A link over its `--rate` holds a frame for up to 100 ms and then drops it.
 * `--loss` and `--delay` need the docker host's kernel to have `netem`
-  (`modprobe sch_netem`; Ubuntu ships it in `linux-modules-extra-$(uname -r)`).
+  (`modprobe sch_netem`; some Ubuntu kernels
+  ship it in a separate `linux-modules-extra-$(uname -r)` package).
   `--rate` alone does not.
 * Restarting a node returns its links to perfect.
 

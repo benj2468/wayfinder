@@ -32,8 +32,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            "linux-modules-extra-$(uname -r)" protobuf-compiler libdbus-1-dev
-          sudo modprobe sch_netem
+            protobuf-compiler libdbus-1-dev
+          # Only some of the runner's kernels package netem separately.
+          sudo modprobe sch_netem || {
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+            sudo modprobe sch_netem
+          }
       # In a bookworm container because the nodes run in one: a binary built
       # against the runner's newer glibc does not start there. `target` is made
       # first so that the container's root user does not end up owning it.
