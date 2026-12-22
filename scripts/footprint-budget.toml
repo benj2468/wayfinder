@@ -60,8 +60,11 @@ statics = 33_792
 heap = 2_048
 
 # ESP32-C6. CI measured flash 906,798, statics 175,364, on 2026-12-22 (PR
-# #455). That is ESP-NOW (design 38): it was 334,366 and 82,708 before, and the
-# growth is the Wi-Fi driver plus the 64 KiB its buffer pools add to the heap.
+# #455). That is ESP-NOW (design 38): it was 334,366 and 82,708 before. The
+# growth is mostly the Wi-Fi driver plus the 64 KiB its buffer pools add to the
+# heap, but not all of it: with a medium that receives, the router's own receive
+# path (`handle_batman_frame`, `handle_rx`, ~35 KB) is linked for the first time,
+# so the old figure was never a routing node's.
 # Flash is of a 3.9 MB `factory` partition, statics of 512 KiB.
 [boards.esp32c6]
 flash = 998_400
