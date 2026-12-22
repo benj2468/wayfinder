@@ -1571,6 +1571,49 @@ mod tests {
         assert_eq!(auth.monotonic_now(), arrives);
     }
 
+    /// A driver with no credential and no nonce session: a board's state
+    /// straight out of `init_with_capacities`.
+    fn unseeded_driver() -> Driver<FakeLink, ImmediateClock, 1> {
+        let trickle = [TrickleParams::default()];
+        Driver::new(
+            mac(1),
+            [FakeLink::default()],
+            ImmediateClock {
+                now: Duration::ZERO,
+            },
+            &trickle,
+            &[],
+            &[],
+        )
+    }
+
+    /// A board seeds its nonce session through the driver, before any
+    /// credential is restored: the router holds it until one is (design 51
+    /// §4.4, wf-0ovf).
+    #[test]
+    fn seed_session_reaches_the_router() {
+        let mut driver = unseeded_driver();
+        assert!(!driver.router.nonce_session_seeded());
+
+        driver.seed_session(wayfinder_auth::SessionEntropy::from_random_bytes([7; 32]));
+
+        assert!(driver.router.nonce_session_seeded());
+    }
+
+    /// A session seeded at bring-up is carried into the credential the board
+    /// restores afterwards, so the restored auth state's nonces are keyed to
+    /// this boot rather than repeating the last one's (wf-qnp6).
+    #[test]
+    fn a_seeded_session_survives_installing_a_credential() {
+        let mut driver = unseeded_driver();
+        driver.seed_session(wayfinder_auth::SessionEntropy::from_random_bytes([7; 32]));
+
+        driver.router.set_auth(auth_state());
+
+        let auth = driver.router.auth().expect("auth installed");
+        assert!(auth.has_session());
+    }
+
     /// One sync as the spy saw it: the instant it was given, and the router's
     /// auth clock at that moment.
     type SeenSync = (Duration, Option<Duration>);
