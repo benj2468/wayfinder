@@ -143,8 +143,11 @@ invocation from its own directory:
   `footprint` artifact on every run, which is the record a commit is compared against:
   a PR's job summary shows its change against `main`, and `just
   footprint-diff` compares any two reports. Compare CI's numbers only with
-  CI's: panic locations embed the checkout path, which is worth kilobytes of
-  flash, so a local build of the same commit measures differently.
+  CI's: dependencies' panic locations embed `$CARGO_HOME`. The checkout's own
+  path is remapped away by every image build (`_remap` in the `justfile`, a
+  kilobyte or more of flash), and `footprint.py measure` refuses an image that still
+  names it, which is what a bare `cargo build --release` in a board's
+  directory produces.
 - `libs/wayfinder-nrf` — the nRF board-support crate the two nRF firmwares
   share. Not a root-workspace member (it depends on `nrf-softdevice`, which
   only links for a real embedded target) — a root-level `exclude`, pulled in by

@@ -153,6 +153,11 @@ let
         doCheck = false;
         doInstallCargoArtifacts = false;
         buildPhaseCargoCommand = ''
+          # Strip the sandbox's source path, as every other image build does
+          # (`_remap` in the `justfile`).
+          export CARGO_TARGET_${
+            pkgs.lib.toUpper (builtins.replaceStrings [ "-" ] [ "_" ] target)
+          }_RUSTFLAGS="--remap-path-prefix=$(realpath ${pkgs.lib.concatMapStringsSep "/" (_: "..") (pkgs.lib.splitString "/" crateDir)})=."
           cargo build --release --locked --bin ${binary}
         '';
         installPhaseCommand = ''
