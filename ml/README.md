@@ -39,7 +39,12 @@ delivers most. That is the minimum sum of `−ln p` over its hops
 (`generate.LABEL_COST`), because nothing on the data path re-sends a lost
 frame per hop, so a path delivers the product of its hops' deliveries. Up to
 schema version 2 the labels were in ETX, which assumes that re-send and so
-labelled a direct link over a relay that delivered more (wf-92p2). Training is then supervised imitation of a
+labelled a direct link over a relay that delivered more (wf-92p2). Since
+schema version 4 each link's `p` is its long-run delivery
+(`Simulation.average_delivery`), not one draw of a faded channel (wf-lb7e);
+the label-derived figures under "Inspecting a dataset", the attacked-field
+table, the honest-twin moved-row counts and Status were measured at version 3
+and are pending re-measurement (wf-6wqg). Training is then supervised imitation of a
 privileged expert — no reward shaping, no environment interaction loop, no RL
 machinery. That is a deliberately boring choice for v1, and it is what makes
 the first result cheap to get and easy to trust.
