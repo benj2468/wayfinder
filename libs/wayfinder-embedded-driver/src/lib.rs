@@ -1338,6 +1338,7 @@ mod tests {
     use wayfinder::batman::wire::BatmanOgmPacket;
     use wayfinder::batman::wire::BatmanPacketType;
     use wayfinder::interfaces::frame::LinkFrame;
+    use wayfinder::interfaces::time::Millis;
     use wayfinder::link::Received;
     use zerocopy::FromBytes;
     use zerocopy::IntoBytes;
@@ -1523,16 +1524,26 @@ mod tests {
     /// A driver with auth installed, whose one frame (on a protocol the router
     /// drops) arrives at `arrives`, after the loop planned at 30 s.
     fn waking_driver(arrives: Duration) -> Driver<WakingLink, SharedClock, 1> {
+        let mut driver =
+            open_waking_driver(arrives, link_frame_bytes(mac(1), mac(2), 0x88B5, b"x"));
+        driver.router.set_auth(auth_state());
+        driver
+    }
+
+    /// A driver on an open mesh, whose one `frame` arrives at `arrives`, after
+    /// the loop planned at 30 s.
+    fn open_waking_driver(
+        arrives: Duration,
+        frame: Vec<u8>,
+    ) -> Driver<WakingLink, SharedClock, 1> {
         let time = std::sync::Arc::new(std::sync::Mutex::new(Duration::from_secs(30)));
         let link = WakingLink {
             time: time.clone(),
             arrives,
-            frame: link_frame_bytes(mac(1), mac(2), 0x88B5, b"x"),
+            frame,
         };
         let trickle = [TrickleParams::default()];
-        let mut driver = Driver::new(mac(1), [link], SharedClock(time), &trickle, &[], &[]);
-        driver.router.set_auth(auth_state());
-        driver
+        Driver::new(mac(1), [link], SharedClock(time), &trickle, &[], &[])
     }
 
     /// Auth state for `mac(1)`, so a driver under test has an auth clock.
@@ -1569,6 +1580,52 @@ mod tests {
 
         let auth = driver.router.auth().expect("auth installed");
         assert_eq!(auth.monotonic_now(), arrives);
+    }
+
+    /// `mac(2)`'s first OGM, as its link frame.
+    fn ogm_frame() -> Vec<u8> {
+        link_frame_bytes(
+            Mac::BROADCAST,
+            mac(2),
+            wayfinder::DEFAULT_BATMAN_ETHER_TYPE,
+            &bare_ogm_bytes(mac(2), 1, 50),
+        )
+    }
+
+    /// When `driver`'s router last heard `mac(2)`'s OGM.
+    fn route_heard_at(driver: &Driver<WakingLink, SharedClock, 1>) -> Millis {
+        let record = driver
+            .router
+            .originator_table()
+            .next()
+            .expect("the OGM was accepted");
+        record.paths[0].last_heard
+    }
+
+    /// A route is dated from when its OGM arrived, not from when the loop went
+    /// to sleep. Otherwise the wait eats into the time the route may stay
+    /// silent, and distorts the interval learned from the gaps between OGMs.
+    #[test]
+    fn a_route_is_dated_from_when_its_ogm_arrived() {
+        let arrives = Duration::from_secs(45);
+        let mut driver = open_waking_driver(arrives, ogm_frame());
+
+        futures::executor::block_on(driver.run_once());
+
+        assert_eq!(route_heard_at(&driver), Millis::from_duration(arrives));
+    }
+
+    /// The same for the loop that also serves the management API.
+    #[test]
+    fn a_route_is_dated_from_when_its_ogm_arrived_with_mgmt() {
+        let arrives = Duration::from_secs(45);
+        let mut driver = open_waking_driver(arrives, ogm_frame());
+        let channel = wayfinder_server::EmbeddedQueryChannel::new();
+        let (_tx, rx) = channel.split();
+
+        futures::executor::block_on(driver.run_once_with_mgmt(&rx, &mut NullStore::default()));
+
+        assert_eq!(route_heard_at(&driver), Millis::from_duration(arrives));
     }
 
     /// One sync as the spy saw it: the instant it was given, and the router's

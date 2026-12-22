@@ -4190,6 +4190,57 @@ mod tests {
         );
     }
 
+    /// A route is dated from when its OGM arrived, not from when the loop went
+    /// to sleep. Otherwise the wait eats into the time the route may stay
+    /// silent, and distorts the interval learned from the gaps between OGMs.
+    #[tokio::test(start_paused = true)]
+    async fn a_route_is_dated_from_when_its_ogm_arrived() {
+        use wayfinder::batman::wire::BATMAN_VERSION;
+        use wayfinder::batman::wire::BatmanOgmPacket;
+        use wayfinder::batman::wire::BatmanPacketType;
+        use zerocopy::IntoBytes;
+
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&Mac::BROADCAST.0);
+        frame.extend_from_slice(&mac(2).0);
+        frame.extend_from_slice(&wayfinder::DEFAULT_BATMAN_ETHER_TYPE.to_be_bytes());
+        frame.extend_from_slice(
+            BatmanOgmPacket {
+                packet_type: BatmanPacketType::Ogm.as_u8(),
+                version: BATMAN_VERSION,
+                ttl: 50,
+                flags: 0,
+                seqno: 1u32.to_be(),
+                orig: mac(2),
+                reserved: 0,
+                tq: 255,
+                tvlv_len: 0,
+            }
+            .as_bytes(),
+        );
+        let quiet = Duration::from_secs(20);
+        let (mut driver, _) = driver_on(vec![DynLinkT::new_box(LateLink { quiet, frame })]);
+
+        let now = Duration::from_secs(10);
+        #[expect(clippy::unwrap_used, reason = "test")]
+        driver
+            .run_once(now, false, true, false, false)
+            .await
+            .unwrap();
+
+        let heard: Vec<_> = driver
+            .with_router(|r| {
+                r.originator_table()
+                    .flat_map(|record| record.paths.iter().map(|path| path.last_heard))
+                    .collect()
+            })
+            .await;
+        assert_eq!(
+            heard,
+            [interfaces::time::Millis::from_duration(now + quiet)]
+        );
+    }
+
     /// A local device whose every `send` fails the way a kernel TAP does once
     /// its interface is down, counting the frames it was offered.
     struct BrokenLocal(Arc<std::sync::atomic::AtomicUsize>);
