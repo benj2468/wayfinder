@@ -4152,12 +4152,12 @@ mod tests {
         }
     }
 
-    /// Run one loop iteration of a node with a [`BrokenLocal`] device that
-    /// receives a mesh broadcast from `mac(2)` carrying `inner`. Returns the
-    /// loop's result and how many frames the local device was offered.
-    async fn run_once_on_broadcast(inner: &[u8]) -> (anyhow::Result<()>, usize) {
+    /// A mesh broadcast from `mac(2)` carrying `inner`, for this node alone
+    /// (its TTL is spent, so nothing is re-flooded).
+    fn broadcast_frame(inner: &[u8]) -> Vec<u8> {
         use wayfinder::batman::wire::BATMAN_VERSION;
         use wayfinder::batman::wire::BatmanBroadcastPacket;
+        use wayfinder::batman::wire::BatmanPacketType;
         use zerocopy::IntoBytes;
 
         let mut frame = Vec::new();
@@ -4166,7 +4166,7 @@ mod tests {
         frame.extend_from_slice(&wayfinder::DEFAULT_BATMAN_ETHER_TYPE.to_be_bytes());
         frame.extend_from_slice(
             BatmanBroadcastPacket {
-                packet_type: wayfinder::batman::wire::BatmanPacketType::Bcast.as_u8(),
+                packet_type: BatmanPacketType::Bcast.as_u8(),
                 version: BATMAN_VERSION,
                 ttl: 1,
                 seqno: 1u32.to_be(),
@@ -4175,26 +4175,124 @@ mod tests {
             .as_bytes(),
         );
         frame.extend_from_slice(inner);
-        let link: Box<DynLinkT<'static>> = DynLinkT::new_box(LateLink {
-            quiet: Duration::ZERO,
-            frame,
-        });
+        frame
+    }
 
+    /// A node with a [`BrokenLocal`] device on `links`, and the count of
+    /// frames that device was offered.
+    fn driver_on(
+        links: Vec<Box<DynLinkT<'static>>>,
+    ) -> (Driver<BrokenLocal>, Arc<std::sync::atomic::AtomicUsize>) {
         let offered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (_query_tx, query_rx) = tokio::sync::mpsc::channel(4);
-        let mut driver: Driver<BrokenLocal> = Driver::new(
+        let driver = Driver::new(
             mac(1),
             BrokenLocal(offered.clone()),
-            vec![link],
-            vec![TrickleConfig::default()],
+            links,
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             query_rx,
         );
+        (driver, offered)
+    }
+
+    /// Run one loop iteration of a node that receives [`broadcast_frame`] of
+    /// `inner`. Returns the loop's result and how many frames the local device
+    /// was offered.
+    async fn run_once_on_broadcast(inner: &[u8]) -> (anyhow::Result<()>, usize) {
+        let (mut driver, offered) = driver_on(vec![DynLinkT::new_box(ReadyLink {
+            result: Ok(broadcast_frame(inner)),
+            polls: Default::default(),
+        })]);
         let result = driver
             .run_once(Duration::from_secs(1), false, true, false, false)
             .await;
         (result, offered.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// A mesh interface whose `recv` never waits: it hands over the same
+    /// frame, or the same error, every time it is asked. Counts the asks.
+    struct ReadyLink {
+        result: Result<Vec<u8>, interfaces::link::LinkError>,
+        polls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl LinkT for ReadyLink {
+        async fn send(
+            &mut self,
+            _origin: Mac,
+            data: &LinkFrameData<'_>,
+        ) -> Result<usize, interfaces::link::LinkError> {
+            Ok(data.payload.len())
+        }
+
+        async fn recv<'a>(
+            &'a mut self,
+        ) -> Result<wayfinder::link::Received<'a>, interfaces::link::LinkError> {
+            self.polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // Give the runtime a turn, as a real carrier's socket does.
+            tokio::task::coop::consume_budget().await;
+            let bytes = self
+                .result
+                .as_ref()
+                .map_err(|_| interfaces::link::LinkError::Io)?;
+            #[expect(clippy::unwrap_used, reason = "test harness: a valid staged frame")]
+            let frame =
+                <wayfinder::interfaces::frame::LinkFrame as zerocopy::FromBytes>::ref_from_bytes(
+                    bytes,
+                )
+                .unwrap();
+            Ok(wayfinder::link::Received {
+                frame,
+                metrics: Default::default(),
+            })
+        }
+    }
+
+    /// Run a node for half a second with `first` ahead of a healthy link that
+    /// always has [`broadcast_frame`] waiting. Returns whether that frame got
+    /// through and how often `first` was asked for one.
+    async fn run_beside(first: Result<Vec<u8>, interfaces::link::LinkError>) -> (bool, usize) {
+        let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (mut driver, offered) = driver_on(vec![
+            DynLinkT::new_box(ReadyLink {
+                result: first,
+                polls: polls.clone(),
+            }),
+            DynLinkT::new_box(ReadyLink {
+                result: Ok(broadcast_frame(&[0u8; 60])),
+                polls: Default::default(),
+            }),
+        ]);
+        let _ = tokio::time::timeout(Duration::from_millis(500), driver.run()).await;
+        (
+            offered.load(std::sync::atomic::Ordering::SeqCst) > 0,
+            polls.load(std::sync::atomic::Ordering::SeqCst),
+        )
+    }
+
+    /// A link that fails every `recv` at once — a LoRa module that has been
+    /// unplugged, waiting out its reconnect backoff — must not keep the node
+    /// from hearing its other links, nor keep a core busy asking it.
+    #[tokio::test]
+    async fn a_dead_link_does_not_silence_the_links_after_it() {
+        let (heard, polls) = run_beside(Err(interfaces::link::LinkError::Io)).await;
+        assert!(heard, "the healthy link's frame must get through");
+        assert!(polls < 50, "a dead link was asked {polls} times in 0.5 s");
+    }
+
+    /// A link with a frame always waiting must not keep the node from hearing
+    /// the slower links behind it.
+    #[tokio::test]
+    async fn a_saturated_link_does_not_silence_the_links_after_it() {
+        // `[dst][src][protocol]`, on a protocol the router drops.
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&mac(1).0);
+        frame.extend_from_slice(&mac(3).0);
+        frame.extend_from_slice(&0x88B5u16.to_be_bytes());
+        let (heard, _) = run_beside(Ok(frame)).await;
+        assert!(heard, "the slower link's frame must get through");
     }
 
     /// A local device that refuses a frame costs that frame, never the node:
