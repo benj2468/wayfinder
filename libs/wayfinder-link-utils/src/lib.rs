@@ -732,4 +732,107 @@ mod tests {
         assert_eq!(len, 2);
         assert_eq!(&out[..2], &[9, 9]);
     }
+
+    /// Feed the two fragments of message `msg_id`, every byte of which is
+    /// `fill`, skipping the indices in `lost`. Returns the frames completed.
+    fn feed_two(
+        r: &mut TestReassembler,
+        addr: u16,
+        msg_id: u8,
+        fill: u8,
+        lost: &[u8],
+    ) -> Vec<Vec<u8>> {
+        let mut out = [0u8; MAX_REASSEMBLED_LEN];
+        let mut frames = Vec::new();
+        for (index, len) in [(0, FRAG_PAYLOAD), (1, 5)] {
+            if lost.contains(&index) {
+                continue;
+            }
+            let hdr = FragHeader {
+                msg_id,
+                index,
+                count: 2,
+            };
+            let body = vec![fill; len];
+            if let Some((len, _)) =
+                r.accept(key(addr, msg_id), &hdr, &body, metrics(0), &mut out)
+            {
+                frames.push(out[..len].to_vec());
+            }
+        }
+        frames
+    }
+
+    /// `msg_id` comes round again after 256 frames. A message that lost a
+    /// fragment the first time round must not lend its bytes to the one
+    /// reusing its id: the result would parse, carry the right addresses and
+    /// hold two messages' data.
+    #[test]
+    fn accept_does_not_mix_a_message_with_one_from_before_the_id_wrapped() {
+        let mut r = TestReassembler::new();
+        assert!(feed_two(&mut r, 1, 7, 0xAA, &[1]).is_empty());
+        for msg_id in (8..=255).chain(0..7) {
+            assert_eq!(feed_two(&mut r, 1, msg_id, 0x55, &[]).len(), 1);
+        }
+        assert_eq!(
+            feed_two(&mut r, 1, 7, 0xBB, &[]),
+            vec![vec![0xBB; FRAG_PAYLOAD + 5]]
+        );
+    }
+
+    /// Giving up on a sender's old message is about that sender alone, and
+    /// leaves its recent ones: fragments of neighbouring messages may arrive
+    /// out of order, across the id's wrap too.
+    #[test]
+    fn accept_keeps_recent_and_other_senders_messages() {
+        let mut r = TestReassembler::new();
+        assert!(feed_two(&mut r, 2, 100, 0xCC, &[1]).is_empty());
+        assert!(feed_two(&mut r, 1, 255, 0xAA, &[1]).is_empty());
+        assert!(feed_two(&mut r, 1, 0, 0xBB, &[1]).is_empty());
+        assert_eq!(r.entries.len(), 3);
+        for (addr, msg_id, fill) in [(1, 255, 0xAA), (1, 0, 0xBB), (2, 100, 0xCC)] {
+            assert_eq!(
+                feed_two(&mut r, addr, msg_id, fill, &[0]),
+                vec![vec![fill; FRAG_PAYLOAD + 5]]
+            );
+        }
+    }
+
+    /// A medium that puts each fragment on the air several times (BLE
+    /// advertising) delivers its message once, and the repeats that trail the
+    /// completed message do not open a slot nothing will ever fill.
+    #[test]
+    fn accept_ignores_repeats_of_the_fragment_that_completed_a_message() {
+        let mut r = TestReassembler::new();
+        let mut out = [0u8; MAX_REASSEMBLED_LEN];
+        let single = FragHeader {
+            msg_id: 3,
+            index: 0,
+            count: 1,
+        };
+        let completed = (0..7)
+            .filter(|_| {
+                r.accept(key(1, 3), &single, &[1, 2, 3], metrics(0), &mut out)
+                    .is_some()
+            })
+            .count();
+        assert_eq!(completed, 1, "a one-fragment message is delivered once");
+
+        assert_eq!(feed_two(&mut r, 1, 4, 0xAA, &[]).len(), 1);
+        assert!(feed_two(&mut r, 1, 4, 0xAA, &[0]).is_empty());
+        assert!(r.entries.is_empty(), "the repeat opened no slot");
+    }
+
+    /// A sender that restarted counts its ids from the beginning again, so an
+    /// id seen a moment ago may carry a new message. Only an exact repeat is
+    /// ignored.
+    #[test]
+    fn accept_delivers_a_new_message_under_a_just_used_id() {
+        let mut r = TestReassembler::new();
+        assert_eq!(feed_two(&mut r, 1, 0, 0xAA, &[]).len(), 1);
+        assert_eq!(
+            feed_two(&mut r, 1, 0, 0xBB, &[]),
+            vec![vec![0xBB; FRAG_PAYLOAD + 5]]
+        );
+    }
 }
