@@ -174,7 +174,9 @@ a millisecond, so it resumes up to that much late. Design 53's
 
 1. **Python engine**, presets and tests, plus `live_mesh.py` moved to
    `WIFI_6M`. No published numbers change.
-2. **Sandbox engine**, with the parity test extended.
+2. **Sandbox engine**, with scene files that both engines run and the same
+   delivery bands for each. Design 42 §5 describes a parity test, but the repo
+   has none, so this is the first.
 
 ## 7. Decisions
 
@@ -186,5 +188,5 @@ Ben accepted all three recommendations on 2026-12-22.
    labelled in the code until a board confirms them. The alternative is Wi-Fi
    only.
 3. **Let the sandbox follow in a second PR. Accepted: yes.** Design 42 §5
-   says a change to one engine is a change to both. Nothing uses the new setting in the sandbox until then and the existing parity test keeps
-   passing. The alternative is one larger PR.
+   says a change to one engine is a change to both. Nothing uses the new setting
+   in the sandbox until then. The alternative is one larger PR.

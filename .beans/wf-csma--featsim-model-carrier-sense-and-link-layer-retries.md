@@ -16,4 +16,4 @@ updated_at: 2026-12-22T17:30:00Z
 
 **What a design should answer.** Where the radio parameters come from (slot, backoff window, retry limit, which frames are acknowledged) for one named Wi-Fi mode and for ESP-NOW; hidden nodes, which carrier sense does not fix; what the router sees of a retried frame. Design 50 §9 set 802.15.4's CSMA-CA aside because no scenario named that radio; this is a different radio with a scenario. `Medium` is ported to the browser sandbox (design 42 §5), so a change is a change to both.
 
-**Design:** `docs/design/56-sim-listen-before-talk.md`, accepted by Ben on 2026-12-22. The Python engine has it (`Medium(csma=...)`). Left: the same in the sandbox engine, with the parity test extended (design 56 §6 step 2).
+**Design:** `docs/design/56-sim-listen-before-talk.md`, accepted by Ben on 2026-12-22. The Python engine has it (`Medium(csma=...)`). Left: the same in the sandbox engine, with scenes both engines run (design 56 §6 step 2).
