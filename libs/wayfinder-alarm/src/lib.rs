@@ -487,6 +487,7 @@ mod tests {
         AlarmKind::RevocationNotDurable,
         AlarmKind::MisissuedCertificate,
         AlarmKind::DataNotDelivered,
+        AlarmKind::DeliveryEpochLost,
     ];
 
     /// Codes and names are a wire contract: a client renders a row by them, so
