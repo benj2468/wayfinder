@@ -1335,16 +1335,17 @@ impl<
         // policy read's `&` are live at the same moment.
         let (revocation_rx, enrollment_policy_rx) = authority.split();
 
-        // How long the `select!` below waits, added to `now` when a mesh frame
-        // wakes it. Measured, rather than re-read from `start`, so that a
-        // caller that controls `now` still does.
+        // The time at which an arm of the `select!` below woke. The wait may have
+        // been long, and routes, proofs and the replay guard all measure from
+        // when a frame arrived, so no arm may use the `now` from before it.
+        // Measured, rather than re-read from `start`, so that a caller that
+        // controls `now` still does.
         let waiting_since = tokio::time::Instant::now();
+        let woke_at = || now + waiting_since.elapsed();
 
-        // Each arm reports the clock it planned against alongside its output:
-        // every arm but the periodic one plans at the `now` sampled above,
-        // while that one re-reads the clock after its sleep.  Dispatch must
-        // use the same instant the frames were planned at, or the transmit
-        // gate and auth tagging would judge them against a different one.
+        // Each arm reports the time it planned at alongside its output, because
+        // dispatch must use the same one, or the transmit gate and auth tagging
+        // would judge the frames against a different clock.
         let mut write_came_back = false;
         let (now, output): (Duration, LoopOutput) = {
             tokio::select! {
@@ -1389,11 +1390,8 @@ impl<
                     .then(|| tokio::time::Instant::now() + LINK_ERROR_REST);
                     let mut out = LoopOutput::none();
                     let mut guard = shared.write().await;
-                    // The wait for this frame may have been long, and the
-                    // replay guard bounds how late a frame may be: verify it
-                    // against its arrival time, not the pre-sleep `now`.
-                    let arrived = now + waiting_since.elapsed();
-                    guard.router.set_auth_time(arrived, clock.wall(arrived));
+                    let now = woke_at();
+                    guard.router.set_auth_time(now, clock.wall(now));
                     wayfinder_driver_core::handle_link_result(
                         now, &mut guard.router, idx, result, tx_buffer, fan_out, &mut out,
                     );
@@ -1401,15 +1399,17 @@ impl<
                 },
                 Ok(len) = local.recv(rx_buffer), if check_local => {
                     trace!(len, "host device rx frame");
+                    let now = woke_at();
                     let eth = &rx_buffer[..len];
+                    let router = &mut shared.write().await.router;
+                    router.set_auth_time(now, clock.wall(now));
                     (now, LoopOutput {
-                        mesh: plan_host_frame(
-                            now, &mut shared.write().await.router, snooper, eth, tx_buffer,
-                        ),
+                        mesh: plan_host_frame(now, router, snooper, eth, tx_buffer),
                         local: None,
                     })
                 },
                 Some((request, resp_tx)) = query_rx.recv(), if check_server => {
+                    let now = woke_at();
                     // Still served here, and still under the write guard. Reads
                     // reaching this arm are the ones from a transport with no
                     // `RouterHandle` wired (the in-process channel server);
@@ -1425,6 +1425,7 @@ impl<
                     let epoch_offset = epoch_offset(*clock, clock_trusted, now);
                     let mut guard = shared.write().await;
                     let SharedRouter { router, identity_seed, renewal_provider } = &mut *guard;
+                    router.set_auth_time(now, clock.wall(now));
                     let mut adapter = RouterAdapter::new(router, now)
                         .with_epoch_unix(epoch_offset)
                         .with_clock_trusted(clock_trusted)
@@ -1450,6 +1451,7 @@ impl<
                     (now, LoopOutput::none())
                 },
                 Some((record, ack)) = recv_revocation(revocation_rx), if check_server => {
+                    let now = woke_at();
                     // The authority signed and persisted this; flooding it is
                     // this loop's half of the act. Acknowledged either way, so
                     // the operator is told whether the revocation was actually
@@ -1459,8 +1461,10 @@ impl<
                     // process. Only `run_until_shutdown` cancels `run_once`,
                     // and every arm of it ends the process, so that window is
                     // not reachable in a running node.
+                    let router = &mut shared.write().await.router;
+                    router.set_auth_time(now, clock.wall(now));
                     ingest_and_report(
-                        &mut shared.write().await.router,
+                        router,
                         &record,
                         now,
                         clock.now_unix(now),
@@ -1473,25 +1477,23 @@ impl<
                     // so this does not have to exclude the management reads.
                     let guard = shared.read().await;
                     let _ = reply.send(AuthSnapshot::capture(&guard.router, guard.identity_seed));
-                    (now, LoopOutput::none())
+                    (woke_at(), LoopOutput::none())
                 },
                 () = revocation_written(revocations) => {
                     write_came_back = true;
-                    (now, LoopOutput::none())
+                    (woke_at(), LoopOutput::none())
                 },
                 _ = sleep(next_due), if check_periodic => {
-                    // Re-read the clock: `now` was sampled before the `select!`
-                    // and this arm has just slept `next_due` past it, so using
-                    // it here would stamp every schedule, proof and backoff the
-                    // whole sleep in the past.  On a settled mesh that is a
-                    // two-minute error, and it is the same clock the receive
-                    // arm — which does *not* sleep — stamps proofs with, so the
-                    // two would disagree about how old a proof is.
+                    // Re-read the clock rather than use the `now` from before
+                    // the sleep: that would stamp every schedule, proof and
+                    // backoff the whole sleep in the past, which on a settled
+                    // mesh is a two-minute error.
                     let now = start.elapsed();
                     trace!("polling OGMs, keep-alives, next-hop challenges and probes");
                     let mut out = LoopOutput::none();
                     let mut guard = shared.write().await;
                     let router = &mut guard.router;
+                    router.set_auth_time(now, clock.wall(now));
                     // Spelled out rather than `poll_due_all` because this arm
                     // holds a write guard it must not give up between calls.
                     // Every schedule the sleep above folded into `next_due`
@@ -4141,6 +4143,57 @@ mod tests {
             seen >= Some(now + quiet),
             "auth clock at {seen:?}, frame arrived at least {:?}",
             now + quiet
+        );
+    }
+
+    /// A route is dated from when its OGM arrived, not from when the loop went
+    /// to sleep. Otherwise the wait eats into the time the route may stay
+    /// silent, and distorts the interval learned from the gaps between OGMs.
+    #[tokio::test(start_paused = true)]
+    async fn a_route_is_dated_from_when_its_ogm_arrived() {
+        use wayfinder::batman::wire::BATMAN_VERSION;
+        use wayfinder::batman::wire::BatmanOgmPacket;
+        use wayfinder::batman::wire::BatmanPacketType;
+        use zerocopy::IntoBytes;
+
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&Mac::BROADCAST.0);
+        frame.extend_from_slice(&mac(2).0);
+        frame.extend_from_slice(&wayfinder::DEFAULT_BATMAN_ETHER_TYPE.to_be_bytes());
+        frame.extend_from_slice(
+            BatmanOgmPacket {
+                packet_type: BatmanPacketType::Ogm.as_u8(),
+                version: BATMAN_VERSION,
+                ttl: 50,
+                flags: 0,
+                seqno: 1u32.to_be(),
+                orig: mac(2),
+                reserved: 0,
+                tq: 255,
+                tvlv_len: 0,
+            }
+            .as_bytes(),
+        );
+        let quiet = Duration::from_secs(20);
+        let (mut driver, _) = driver_on(vec![DynLinkT::new_box(LateLink { quiet, frame })]);
+
+        let now = Duration::from_secs(10);
+        #[expect(clippy::unwrap_used, reason = "test")]
+        driver
+            .run_once(now, false, true, false, false)
+            .await
+            .unwrap();
+
+        let heard: Vec<_> = driver
+            .with_router(|r| {
+                r.originator_table()
+                    .flat_map(|record| record.paths.iter().map(|path| path.last_heard))
+                    .collect()
+            })
+            .await;
+        assert_eq!(
+            heard,
+            [interfaces::time::Millis::from_duration(now + quiet)]
         );
     }
 
