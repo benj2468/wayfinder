@@ -143,8 +143,11 @@ invocation from its own directory:
   `footprint` artifact on every run, which is the record a commit is compared against:
   a PR's job summary shows its change against `main`, and `just
   footprint-diff` compares any two reports. Compare CI's numbers only with
-  CI's: panic locations embed the checkout path, which is worth kilobytes of
-  flash, so a local build of the same commit measures differently.
+  CI's: dependencies' panic locations embed `$CARGO_HOME`. The checkout's own
+  path is remapped away by every image build (`_remap` in the `justfile`, a
+  kilobyte or more of flash), and `footprint.py measure` refuses an image that still
+  names it, which is what a bare `cargo build --release` in a board's
+  directory produces.
 - `libs/wayfinder-nrf` — the nRF board-support crate the two nRF firmwares
   share. Not a root-workspace member (it depends on `nrf-softdevice`, which
   only links for a real embedded target) — a root-level `exclude`, pulled in by
@@ -627,6 +630,10 @@ look at if a duty-cycle-limited radio segment gets crowded.
   one `.wffw` bundle (manifest + image; `--manifest-only` for the bare manifest). `user`, `vpn` and
   `enroll` survive as hidden top-level aliases and `security` as a visible one,
   all folded into their grouped form by `Command::canonical`.
+  `exporter` is the one subcommand that keeps running: a Prometheus scrape
+  target in front of one node, read over the management API so that a board
+  can be watched too. It holds its connection between scrapes because opening
+  a serial port resets an ESP32.
 - **bins/rylr998-cli** — a small host CLI for driving a RYLR998/498 module over
   a real serial port, for bringing up and debugging a LoRa link outside a full
   node. Split lib (`rylr998_cli::run_command`) + thin `clap` binary on purpose,

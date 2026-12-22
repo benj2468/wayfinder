@@ -27,7 +27,7 @@ pub(crate) use wayfinder_link_utils::parse_fragment;
 
 /// Frame-content bytes (the `[dst][src][protocol][payload]` blob) carried by
 /// one fragment.
-pub(crate) const FRAG_PAYLOAD: usize = MAX_FRAME_LEN - FRAG_HDR_LEN;
+pub const FRAG_PAYLOAD: usize = MAX_FRAME_LEN - FRAG_HDR_LEN;
 
 /// Largest reassembled frame `send`/reassembly will handle: comfortably above
 /// a ~260-byte authenticated OGM, with headroom for revocation TVLVs. (The

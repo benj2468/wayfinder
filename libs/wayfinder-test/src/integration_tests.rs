@@ -23,6 +23,7 @@ use wayfinder::config::LinkConfig;
 use wayfinder::config::LinkFeatures;
 use wayfinder::config::LinkTransport;
 use wayfinder::config::TrickleConfig;
+use wayfinder::link::LinkSpeed;
 use wayfinder::ping::ProbeState;
 use zerocopy::FromBytes;
 use zerocopy::IntoBytes;
@@ -379,6 +380,7 @@ fn line_of_three_mid_gated(mid_far_link: LinkFeatures) -> TestHarness {
                     },
                     ogm: TrickleConfig::default(),
                     features: mid_far_link,
+                    speed: None,
                 },
             ],
             ..Default::default()
@@ -458,6 +460,7 @@ fn diamond(i_max_ms: u64) -> TestHarness {
                         i_max_ms,
                     },
                     features: LinkFeatures::default(),
+                    speed: None,
                 })
                 .collect(),
             ..Default::default()
@@ -2863,6 +2866,7 @@ fn real_keepalive_tick_switches_route_when_it_stops() {
             i_max_ms: i_max.as_millis() as u64,
         },
         features: LinkFeatures::default(),
+        speed: None,
     };
     config.machines.push(TestMachineConfig {
         name: "a".into(),
@@ -3039,6 +3043,7 @@ fn diamond_plus_k5(i_max_ms: u64) -> TestHarness {
                     i_max_ms,
                 },
                 features: LinkFeatures::default(),
+                speed: None,
             })
             .collect();
         config.machines.push(TestMachineConfig {
@@ -3608,6 +3613,7 @@ fn ping_chain() -> TestHarness {
             i_max_ms: 200,
         },
         features: LinkFeatures::default(),
+        speed: None,
     };
     config.machines.push(TestMachineConfig {
         name: "a".into(),
@@ -4729,4 +4735,147 @@ fn renewal_frame_lengths_on_the_wire_are_pinned() {
         *seen.lock().unwrap(),
         BTreeSet::from([(renew_req, 283), (renew_reply, 203)])
     );
+}
+
+// ── a neighbour reached over a slow and a fast link (design 52) ──────────────
+
+/// `slow_and_fast_pair`'s interface on the LoRa-like segment.
+const LORA: usize = 0;
+/// `slow_and_fast_pair`'s interface on the segment that measures no signal.
+const LAN: usize = 1;
+
+/// Two machines that hear each other on two segments: `lora`, a slow radio
+/// that reports signal strength, and `lan`, a fast link that reports none.
+///
+/// The slow link is interface 0, so nothing here is decided by the fast one
+/// merely coming first.
+fn slow_and_fast_pair() -> TestHarness {
+    let mut config = TestConfig::default();
+    for sw in ["lora", "lan"] {
+        config.switches.push(TestSwitchConfig::shared(sw));
+    }
+    for name in ["machine1", "machine2"] {
+        config.machines.push(TestMachineConfig {
+            name: name.into(),
+            wayfinder: Config {
+                links: vec![LinkConfig::test("lora"), LinkConfig::test("lan")],
+                ..Default::default()
+            },
+        });
+    }
+    let mut harness = config.validate().unwrap();
+    for machine in harness.machines.values_mut() {
+        let router = machine.router_mut();
+        router.set_link_speed(LORA, LinkSpeed::Slow);
+        router.set_link_speed(LAN, LinkSpeed::Fast);
+    }
+    harness
+}
+
+/// Have `machine1` hear `machine2` on the LoRa segment at a strong signal. The
+/// switches carry no metrics, so the reading is injected.
+fn hear_strong_lora(harness: &mut TestHarness) {
+    let now = harness.clock;
+    let peer = harness.get_machine("machine2").ident;
+    let frame = build_frame(
+        peer,
+        Mac::BROADCAST,
+        DEFAULT_BATMAN_ETHER_TYPE,
+        BatmanKeepAlivePacket {
+            packet_type: BatmanPacketType::Keepalive.as_u8(),
+            version: BATMAN_VERSION,
+        }
+        .as_bytes(),
+    );
+    harness.get_machine_mut("machine1").receive_with_metrics(
+        now,
+        LORA,
+        &frame,
+        LinkMetrics {
+            rssi_dbm: Some(-40),
+            snr_db: Some(10),
+            quality: None,
+        },
+    );
+}
+
+/// Send one unicast from `machine1` to `machine2`, assert it arrives, and
+/// return the interface it left on.
+fn egress_of_a_delivered_unicast(harness: &mut TestHarness, payload: &[u8]) -> usize {
+    let now = harness.clock;
+    let peer = harness.get_machine("machine2").ident;
+    let me = harness.get_machine("machine1").ident;
+    let egress = match harness
+        .get_machine("machine1")
+        .router()
+        .resolve_route(now, peer)
+    {
+        (hop, Some(EgressInterface::Interface(idx))) if hop == peer => idx,
+        other => panic!("expected a one-hop route to machine2, got {other:?}"),
+    };
+    harness
+        .get_machine_mut("machine1")
+        .send_local(peer, payload);
+    harness.settle();
+    assert_eq!(
+        harness.get_machine("machine2").local_deliveries().last(),
+        Some(&host_frame(peer, me, payload)),
+        "the unicast must arrive over the interface it was sent on"
+    );
+    egress
+}
+
+/// wf-k7rq: a neighbour heard over a strong LoRa link and a fast link that
+/// measures no signal is sent to over the fast one.
+#[test]
+fn a_fast_unmeasured_link_beats_strong_lora_on_an_open_mesh() {
+    setup();
+    let mut harness = slow_and_fast_pair();
+    harness.advance_trickle(Duration::from_secs(120));
+    hear_strong_lora(&mut harness);
+
+    assert_eq!(egress_of_a_delivered_unicast(&mut harness, b"fast"), LAN);
+}
+
+/// The other half of wf-k7rq: when the fast link goes quiet, traffic moves to
+/// the slow link that still works, and moves back when the fast one returns.
+#[test]
+fn a_quiet_fast_link_gives_way_to_lora_on_an_open_mesh() {
+    setup();
+    let mut harness = slow_and_fast_pair();
+    harness.advance_trickle(Duration::from_secs(120));
+    hear_strong_lora(&mut harness);
+    assert_eq!(egress_of_a_delivered_unicast(&mut harness, b"fast"), LAN);
+
+    harness.fail_link("machine2", LAN);
+    // Three of the default 32 s `i_max`, and one more round to notice.
+    harness.advance_trickle(harness.clock + Duration::from_secs(130));
+    assert_eq!(egress_of_a_delivered_unicast(&mut harness, b"slow"), LORA);
+
+    harness.restore_link("machine2", LAN);
+    harness.advance_trickle(harness.clock + Duration::from_secs(40));
+    assert_eq!(egress_of_a_delivered_unicast(&mut harness, b"again"), LAN);
+}
+
+/// The same two outcomes on an authenticated mesh, where the interface comes
+/// from the next-hop proof: the challenge goes out on the fast link first, and
+/// a renewal answered only over LoRa moves the traffic there.
+#[test]
+fn an_authenticated_mesh_uses_the_fast_link_and_falls_back_to_lora() {
+    setup();
+    let mut harness = slow_and_fast_pair();
+    let authority = wayfinder_auth::Authority::from_seed(&[1; 32], 0xABCD);
+    enable_auth(harness.get_machine_mut("machine1"), &authority, 0);
+    enable_auth(harness.get_machine_mut("machine2"), &authority, 1);
+    harness.advance_trickle(Duration::from_secs(120));
+    hear_strong_lora(&mut harness);
+    assert_eq!(egress_of_a_delivered_unicast(&mut harness, b"fast"), LAN);
+
+    harness.fail_link("machine2", LAN);
+    harness.advance_trickle(harness.clock + Duration::from_secs(130));
+    assert_eq!(egress_of_a_delivered_unicast(&mut harness, b"slow"), LORA);
+
+    harness.restore_link("machine2", LAN);
+    harness.advance_trickle(harness.clock + Duration::from_secs(80));
+    assert_eq!(egress_of_a_delivered_unicast(&mut harness, b"again"), LAN);
 }
