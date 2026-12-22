@@ -175,6 +175,11 @@ pub enum LinkTransport {
     /// Carry the link natively over a raw L2 packet socket (`AF_PACKET`) bound to
     /// a NIC.  Our frames map directly onto Ethernet frames; multi-access, routed
     /// by destination MAC.  Requires `CAP_NET_RAW`.
+    ///
+    /// An Ethernet card is told to accept this node's mesh address beside its
+    /// own.  A Wi-Fi card cannot be, so give it the mesh address first (`ip link
+    /// set dev <interface> address <mesh address>`), or it drops the data sent
+    /// to this node.
     RawL2 {
         /// Name of the network interface to bind to (e.g. `"eth0"`).
         interface: String,
