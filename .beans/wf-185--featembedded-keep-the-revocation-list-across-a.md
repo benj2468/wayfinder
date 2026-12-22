@@ -1,7 +1,7 @@
 ---
 # wf-185
 title: 'feat(embedded): keep the revocation list across a board reset (design 03 §3.1.5 step 5, #105)'
-status: in-progress
+status: todo
 type: feature
 priority: high
 tags:
@@ -43,4 +43,4 @@ What is left is design 40 (`docs/design/40-board-revocation-store.md`): a store 
 
 ## Progress (2026-12-21)
 
-Ben accepted design 40's layouts for every board. The layout gate is PR #449. The nRF52840 DK is wired but its restart check needs a board: enrol, revoke a member, isolate the DK, reset it, and confirm `GetSecurityStatus` still reports the revocation. Still to do, one PR each: the dongle, the ESP32, the WL55.
+Ben accepted design 40's layouts for every board. The layout gate is its own PR, ahead of the DK's. The nRF52840 DK is wired but its restart check needs a board: enrol, revoke a member, isolate the DK, reset it, and confirm `GetSecurityStatus` still reports the revocation. Still to do, one PR each: the dongle, the ESP32, the WL55.
