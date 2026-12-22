@@ -997,11 +997,17 @@ where
     // the stranger cap bounds — see `PreAuthGuard`. The enrollment tier
     // deliberately keeps its slot: a peer admitted with no certificate at all is
     // precisely what that cap is for.
-    if matches!(
-        decision,
-        MgmtAccess::GrantedAdmin | MgmtAccess::GrantedSelfKey
-    ) {
-        guard.credentialed();
+    //
+    // Exhaustive, so that a tier added later has to say which population it is
+    // in. The viewer and member tiers were once missing here, and each of their
+    // connections used up a stranger's slot for as long as it stayed open.
+    match decision {
+        MgmtAccess::GrantedAdmin
+        | MgmtAccess::GrantedSelfKey
+        | MgmtAccess::GrantedViewer
+        | MgmtAccess::GrantedMember => guard.credentialed(),
+        // `Denied` returned above.
+        MgmtAccess::GrantedEnrollment | MgmtAccess::Denied(_) => {}
     }
     // Acknowledge a successful authentication before serving requests.
     send_response(&mut responses, RespKind::Empty(Empty {})).await?;
