@@ -1,0 +1,23 @@
+---
+# wf-qbii
+title: 'fix(routing): simultaneous ogm forwards hide a neighbour''s echo on a lora segment'
+status: todo
+type: bug
+priority: normal
+tags:
+    - area::routing
+created_at: 2026-12-21T23:46:57Z
+updated_at: 2026-12-21T23:46:57Z
+---
+
+🤖 **ml-engineer**: found moving `sim/scenarios/crowded_lora.py` to design 50's arrival timing (held back under §4; see that scenario's docstring).
+
+**What happens.** On one shared LoRa segment (SF7/125 kHz, an advert is 72 ms on air), every neighbour of an advert's originator finishes receiving it at the same instant. Both LoRa drivers send at once (design 50 §3.2, delay 0), so they all forward it together. At the originator the forwards overlap, the nearest one wins the 6 dB capture, and the farther neighbour's forward, which is its echo, is lost on every round. Without the echo the originator never learns that the link to that neighbour works both ways, so it never routes through it.
+
+**Smallest case.** `crowded_lora.build_simulation(2, 900.0, seed=3, timing="arrival")`: gw at 732 m and 912 m from s1 and s2, which are 354 m apart. The wiretap shows gw and the other sensor forwarding each sensor's advert at the same millisecond (e.g. 191.798 s) every round. The gateway learns both sensors; neither sensor ever learns the gateway; delivery 0.00 (tick timing: 1.00, where the forwards are spread by up to a tick).
+
+**Numbers** (crowded_lora, adverts every 30 min, median delivery over seeds 0-9, tick → arrival at delay 0): 2 sensors 1.00 → 0.86, 4 sensors 1.00 → 0.29, 6 sensors 1.00 → 0.21, 8 sensors 0.99 → 0.56. At the 10 ms default delay: 1.00, 0.50, 0.31, 0.58, since 10 ms is far shorter than one advert's airtime. Per-seed deliveries are in quarters and sixths: whole sensors failing to route, not readings lost to collisions.
+
+**Caveat: this is the simulator's result, not a measured one.** It rests on LoRa's transmit delay of 0 (design 50 §3.2), which is a reading of the driver source, not a measurement of a board; design 50 §4 holds the scenario back rather than publishing the collapse for exactly that reason. The 10 ms numbers above show how sensitive it is to that one value. **Before a forward jitter is designed, measure a RYLR998 node's receive-to-transmit latency on the HIL rig** (design 50, decision 4): if a real node's latency is already spread over an advert's airtime, the collapse does not happen on hardware.
+
+**Likely answer** (design 50 §7), if the HIL measurement confirms it: a random delay on OGM forwards in the router, as batman-adv's kernel module jitters its forwards, sized to the medium's airtime rather than a fixed few ms. That is a routing-lane design doc. The pinned tests in `sim/tests/test_crowded_lora.py` (`test_arrival_timing_more_than_halves_delivery_so_the_scenario_is_held` for design 50 §4's criterion, `test_arrival_timing_loses_the_gateways_echo` for the mechanism) fail once the router fixes it, or once LoRa's delay in §3.2 is replaced by a measured one; either is the signal to re-measure and move the scenario.

@@ -44,7 +44,25 @@ and the largest N still delivering `TARGET_DELIVERY` — plotted against both
 closed-form ceilings, so the simulation checks the arithmetic and the
 arithmetic checks the simulation.
 
-Run: `uv run --group sim python sim/scenarios/crowded_lora.py [--export DIR]`
+**Radio and timing.** It stands for either LoRa radio we drive, a RYLR998
+module (`libs/rylr998`) or a raw SX126x (`libs/lora-link`), both of which
+send the moment they are handed a frame: a transmit delay of 0
+(`LORA_TX_DELAY_S`, design 50 §3.2). The published sweep still runs on
+`timing="tick"`, held back under design 50 §4: under arrival timing a sensor
+never hears the gateway echo its own advert. The gateway and the other
+sensors finish receiving that advert at the same instant and forward it at
+once, the nearest forward wins the receiver's capture, and the echo that
+would prove the link works both ways is lost. With adverts every 30 minutes,
+median delivery over seeds 0-9 falls from 1.00 to 0.29 at 4 sensors and from
+1.00 to 0.21 at 6 (at the 10 ms default delay, 0.50 and 0.31: one advert is
+72 ms on air, so 10 ms does not separate the forwards). That is the
+simulator's result at a delay read from the driver source, not measured on a
+board, so the check is a RYLR998 node's receive-to-transmit latency on the
+HIL rig; if it holds, the answer is the router's (a forward jitter, design 50
+§7). Filed as wf-qbii. `--timing
+arrival` runs the sweep the new way.
+
+Run: `uv run --group sim python sim/scenarios/crowded_lora.py [--export DIR] [--timing arrival]`
 """
 
 from __future__ import annotations
@@ -65,6 +83,7 @@ from wayfinder_sim.node import Node
 from wayfinder_sim.scenario import Simulation
 from wayfinder_sim.showcase import Chart, Headline, Series, Showcase, write_showcase
 from wayfinder_sim.topology import shared_lan
+from wayfinder_sim.traffic import Flow
 
 GATEWAY = "gw"
 RADIUS_M = 1500.0
@@ -80,6 +99,12 @@ ADVERT_I_MAX_S = (60, 300, 900, 1800)
 MEASURE_S = 3600.0
 TARGET_DELIVERY = 0.95
 SEED = 0
+LORA_TX_DELAY_S = 0.0
+"""Both LoRa drivers send at once, with no listen-before-talk (design 50
+§3.2), so a frame leaves the moment it reaches the head of the queue."""
+TIMING = "tick"
+"""The published sweep's timing: held on tick under design 50 §4 (see the
+module docstring)."""
 
 
 def lora_radio() -> FreeSpacePathLoss:
@@ -149,15 +174,18 @@ class ChannelRun:
         return self.routing_airtime_s / steady if steady else 0.0
 
 
-def run_point(
+def build_simulation(
     n: int,
     i_max_s: float,
     *,
     seed: int = SEED,
     measure_s: float = MEASURE_S,
     duty_cycle: float = DUTY_CYCLE,
-) -> ChannelRun:
-    """Warm up for two advert rounds, then measure `measure_s` of readings."""
+    timing: str = TIMING,
+) -> tuple[Simulation, list[Flow], float]:
+    """A gateway and `n` sensors on one LoRa channel, each sensor streaming a
+    reading to the gateway every `REPORT_S` once the warm-up of two advert
+    rounds is over. Returns the simulation, the flows, and the warm-up's end."""
     trickle = trickle_for(i_max_s)
     nodes = [Node(GATEWAY, mobility=Static(Vec3(0.0, 0.0, 10.0)), trickle=trickle)]
     names = [f"s{i + 1}" for i in range(n)]
@@ -165,9 +193,13 @@ def run_point(
         Node(name, mobility=Static(site), trickle=trickle)
         for name, site in zip(names, sensor_sites(n, seed))
     ]
-    link = shared_lan([x.name for x in nodes], lora_radio(), medium=medium(duty_cycle))
-    sim = Simulation(nodes, link, seed=seed)
-    tap = sim.wiretap(link[0].name or "")
+    link = shared_lan(
+        [x.name for x in nodes],
+        lora_radio(),
+        medium=medium(duty_cycle),
+        tx_delay_s=LORA_TX_DELAY_S,
+    )
+    sim = Simulation(nodes, link, seed=seed, timing=timing)
 
     warmup_s = 2 * i_max_s + 60.0
     rng = random.Random(seed + 1)
@@ -181,13 +213,36 @@ def run_point(
         )
         for name in names
     ]
+    return sim, flows, warmup_s
+
+
+def run_point(
+    n: int,
+    i_max_s: float,
+    *,
+    seed: int = SEED,
+    measure_s: float = MEASURE_S,
+    duty_cycle: float = DUTY_CYCLE,
+    timing: str = TIMING,
+) -> ChannelRun:
+    """Warm up for two advert rounds, then measure `measure_s` of readings."""
+    sim, flows, warmup_s = build_simulation(
+        n,
+        i_max_s,
+        seed=seed,
+        measure_s=measure_s,
+        duty_cycle=duty_cycle,
+        timing=timing,
+    )
+    nodes = sim.node_names
+    tap = sim.wiretap(sim.links[0].name or "")
     sim.run(until_s=warmup_s)
     tap.reset()
     before = {
-        x.name: (
-            sim.radio_stats(x.name).tx_airtime_s,
-            sim.radio_stats(x.name).queue_drops,
-            sim.radio_stats(x.name).collisions,
+        x: (
+            sim.radio_stats(x).tx_airtime_s,
+            sim.radio_stats(x).queue_drops,
+            sim.radio_stats(x).collisions,
         )
         for x in nodes
     }
@@ -206,8 +261,7 @@ def run_point(
         else:
             other += airtime
     duties = [
-        (sim.radio_stats(x.name).tx_airtime_s - before[x.name][0]) / measure_s
-        for x in nodes
+        (sim.radio_stats(x).tx_airtime_s - before[x][0]) / measure_s for x in nodes
     ]
     return ChannelRun(
         sensors=n,
@@ -218,12 +272,8 @@ def run_point(
         data_airtime_s=data,
         other_airtime_s=other,
         busiest_duty=max(duties),
-        queue_drops=sum(
-            sim.radio_stats(x.name).queue_drops - before[x.name][1] for x in nodes
-        ),
-        collisions=sum(
-            sim.radio_stats(x.name).collisions - before[x.name][2] for x in nodes
-        ),
+        queue_drops=sum(sim.radio_stats(x).queue_drops - before[x][1] for x in nodes),
+        collisions=sum(sim.radio_stats(x).collisions - before[x][2] for x in nodes),
         measure_s=measure_s,
     )
 
@@ -269,11 +319,14 @@ SEEDS = (0, 1, 2)
 neighbour holds — so every point is the median-delivery run of several."""
 
 
-def median_run(n: int, i_max_s: float, seeds: Sequence[int] = SEEDS) -> ChannelRun:
+def median_run(
+    n: int, i_max_s: float, seeds: Sequence[int] = SEEDS, *, timing: str = TIMING
+) -> ChannelRun:
     """The run with the median delivery across `seeds`: a real run rather
     than an average of runs, so its airtime split still adds up."""
     runs = sorted(
-        (run_point(n, i_max_s, seed=s) for s in seeds), key=lambda r: r.delivery
+        (run_point(n, i_max_s, seed=s, timing=timing) for s in seeds),
+        key=lambda r: r.delivery,
     )
     return runs[len(runs) // 2]
 
@@ -282,8 +335,10 @@ def run_sweep(
     counts: Sequence[int] = SENSOR_COUNTS,
     schedules: Sequence[float] = ADVERT_I_MAX_S,
     seeds: Sequence[int] = SEEDS,
+    *,
+    timing: str = TIMING,
 ) -> list[ChannelRun]:
-    return [median_run(n, i, seeds) for i in schedules for n in counts]
+    return [median_run(n, i, seeds, timing=timing) for i in schedules for n in counts]
 
 
 def capacity(runs: Sequence[ChannelRun], i_max_s: float) -> int | None:
@@ -398,7 +453,9 @@ def showcase(runs: Sequence[ChannelRun]) -> Showcase:
             f"per-transmission off-time for a {DUTY_CYCLE:.0%} duty cycle. Sensors are uniform over a "
             f"{RADIUS_M / 1000:g} km disc at {TX_POWER_DBM:.0f} dBm. Each point warms up for two advert rounds "
             f"and then measures one hour. Routing and data airtime are split by packet type from a "
-            f"wiretap on the channel. Each point is the median-delivery run of {len(SEEDS)} seeds."
+            f"wiretap on the channel. Each point is the median-delivery run of {len(SEEDS)} seeds. "
+            "This showcase is still on the lab's older transmit timing, where a node sends only "
+            "on its own tick, and will be re-measured under the new one."
         ),
         charts=[
             Chart(
@@ -510,10 +567,20 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--export", type=Path, help="write showcase JSON into this directory"
     )
     parser.add_argument("--quick", action="store_true", help="fewer points")
+    parser.add_argument(
+        "--timing",
+        choices=("tick", "arrival"),
+        default=TIMING,
+        help="when a node sends (design 50); the published sweep is held on tick",
+    )
     args = parser.parse_args(argv)
     wf.init_tracing()
 
-    runs = run_sweep((4, 8, 14), (60, 300), seeds=(0,)) if args.quick else run_sweep()
+    runs = (
+        run_sweep((4, 8, 14), (60, 300), seeds=(0,), timing=args.timing)
+        if args.quick
+        else run_sweep(timing=args.timing)
+    )
     print_summary(runs)
     if args.export:
         print(f"wrote {write_showcase(showcase(runs), args.export)}")
