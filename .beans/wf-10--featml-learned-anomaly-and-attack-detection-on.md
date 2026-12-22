@@ -65,7 +65,7 @@ _Migrated from GitHub issue #10 (deleted after the move to beans, 2026-12-15), o
 
 ## Progress: locating a data-dropping relay (2026-12-22)
 
-`wayfinder_ml.insider_locate` pools every flow's delivery counts over the mesh and names the relay that loses more than its links explain. On held-out simulated fields it catches 88 of 88 selective forwarders and 65 of 73 grayholes that withheld at least 20 packets in a minute, with alarms on 7-8% of honest meshes. The numbers and their limits are in `ml/README.md` ("Which relay is it?").
+`wayfinder_ml.insider_locate` pools every flow's delivery counts over the mesh and names the relay that loses more than its links explain. On held-out simulated fields it catches 88 of 88 selective forwarders and 65 of 73 grayholes that withheld at least 20 packets in a minute, with alarms on 7-8% of honest meshes. With the lasting fades of #485 it catches 24 of 28 and 16 of 24. The numbers and their limits are in `ml/README.md` ("Which relay is it?").
 
 Still open here:
 

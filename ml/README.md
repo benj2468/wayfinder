@@ -923,9 +923,22 @@ What this does not cover:
 - **One insider at a time**, not two shielding each other, and it either drops
   steadily or not at all. An insider that turns its dropping on and off was
   not tried.
-- **Fading is per frame here.** A shadow that lasts would make an honest relay
-  lose packets for as long as it stands there, which looks more like a
-  grayhole. #485 adds that to the sim; these numbers were measured before it.
+- **The tables above have per-frame noise only.** A shadow that lasts makes an
+  honest relay lose packets for as long as it stands there, which looks more
+  like a grayhole. #485 adds that to the sim. A one-off run on that branch
+  (`sharp`, `FadingRanges()`, `noise_sigma_db=(0.5, 1.5)`, fitted on seeds
+  300–329, threshold from 340–399, tested on 440–499, `counts`) gave:
+
+  | insider | meshes | model ranks it first | model catches it | honest relay blamed | raw loss catches it |
+  |---|---|---|---|---|---|
+  | selective forwarding | 28 | 100% | 86% | 4% | 25% |
+  | grayhole | 24 | 88% | 67% | 0% | 0% |
+
+  The alarm rose on 3% of the honest twins. The ranking holds up better than
+  the alarm: honest meshes now score higher, so the threshold has to be
+  higher too. Polling every 5 s costs more here, catching 64% and 25%. No
+  committed command reproduces these until #485 merges and this module takes
+  a fading option.
 
 ## Status
 
