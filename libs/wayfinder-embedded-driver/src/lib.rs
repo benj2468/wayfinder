@@ -729,17 +729,24 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
         // `select_array` reports which link fired; an empty link set (`N == 0`)
         // is pending forever, so the timer arm still drives OGM emission.
         let recv_futs = links.each_mut().map(|link| link.recv());
-        let woke = select(select_array(recv_futs), clock.sleep(due)).await;
-        // Read the clock again: the wait may have been long, and routes, proofs
-        // and the replay guard all measure from when a frame arrived.
-        let now = clock.now();
-        router.set_auth_time(now, wall.posture(now));
-        match woke {
+        // Every arm reads the clock again: the wait may have been long, and
+        // routes, proofs and the replay guard all measure from when a frame
+        // arrived. In the arms rather than once before the `match`, because
+        // that is what lets the compiler drop the receive path (50 KB) from a
+        // board whose links are all absent.
+        let now = match select(select_array(recv_futs), clock.sleep(due)).await {
             Either::First((result, idx)) => {
-                handle_link_result(now, router, idx, result, tx_buffer, fan_out, stage)
+                let now = clock.now();
+                router.set_auth_time(now, wall.posture(now));
+                handle_link_result(now, router, idx, result, tx_buffer, fan_out, stage);
+                now
             }
-            Either::Second(()) => poll_due_all(router, now, tx_buffer, stage),
-        }
+            Either::Second(()) => {
+                let now = clock.now();
+                poll_due_all(router, now, tx_buffer, stage);
+                now
+            }
+        };
 
         // The select's futures are dropped here, freeing `links` to be borrowed
         // mutably again for dispatch.
@@ -1130,22 +1137,25 @@ impl<
         stage.frames.clear();
 
         let recv_futs = links.each_mut().map(|link| link.recv());
-        let woke = select3(select_array(recv_futs), clock.sleep(due), mgmt.recv()).await;
-        // Same reason as `run_once`: everything below happens after the wait.
-        let now = clock.now();
-        router.set_auth_time(now, wall.posture(now));
-        match woke {
+        // Same reason as `run_once` for reading the clock again in every arm.
+        let now = match select3(select_array(recv_futs), clock.sleep(due), mgmt.recv()).await {
             Either3::First((result, idx)) => {
-                handle_link_result(now, router, idx, result, tx_buffer, fan_out, stage)
+                let now = clock.now();
+                router.set_auth_time(now, wall.posture(now));
+                handle_link_result(now, router, idx, result, tx_buffer, fan_out, stage);
+                now
             }
             Either3::Second(()) => {
+                let now = clock.now();
                 poll_due_all(router, now, tx_buffer, stage);
                 // Explicit, because `poll_due_all` deliberately excludes it:
                 // renewal is only safe to start on a shell that can make the
                 // answer durable, and this is that shell.
                 poll_due_renewal(router, now, tx_buffer, stage);
+                now
             }
             Either3::Third(request) => {
+                let now = clock.now();
                 trace!("servicing forwarded management query");
                 // Build the response against a fresh adapter at `now`, then hand
                 // it back to the waiting serve loop. `None` — an embedded node is
@@ -1224,8 +1234,9 @@ impl<
                 {
                     *restart_at = Some(clock.now() + RESTART_DELAY);
                 }
+                now
             }
-        }
+        };
 
         dispatch(links, router, *mac, now, stage).await;
     }
