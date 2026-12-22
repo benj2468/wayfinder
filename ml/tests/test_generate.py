@@ -18,7 +18,6 @@ from fakesim import (
     FakeMac,
     FakePath,
     FakeRecord,
-    FakeSample,
     FakeSim,
 )
 from wayfinder_ml import generate
@@ -29,24 +28,24 @@ ROWS_PER_INSTANT = 2
 
 
 class _FakeChannelSim:
-    """Mimics `Simulation.sample_channel`, including its `NoLinkError` for a
+    """Mimics `Simulation.average_delivery`, including its `NoLinkError` for a
     pair with no link between them."""
 
     def __init__(self, pairs: dict[frozenset[str], float]) -> None:
         self._pairs = pairs
 
-    def sample_channel(self, a: str, b: str) -> FakeSample:
+    def average_delivery(self, a: str, b: str) -> float:
         key = frozenset((a, b))
         if key not in self._pairs:
             raise NoLinkError(f"no link between {a!r} and {b!r}")
-        return FakeSample(self._pairs[key])
+        return self._pairs[key]
 
 
 class _BrokenChannelSim:
     """A `Channel.evaluate()` bug raising plain `ValueError` — must not be
     mistaken for `NoLinkError`'s "not linked"."""
 
-    def sample_channel(self, a: str, b: str) -> FakeSample:
+    def average_delivery(self, a: str, b: str) -> float:
         raise ValueError("tx_power_dbm must be positive")
 
 
@@ -290,11 +289,11 @@ class _DiamondSim(FakeSim):
     def node_names(self) -> tuple[str, ...]:
         return ("a", "b", "c", "d")
 
-    def sample_channel(self, a: str, b: str) -> FakeSample:
+    def average_delivery(self, a: str, b: str) -> float:
         key = frozenset((a, b))
         if key not in self.PAIRS:
             raise NoLinkError(f"no link between {a!r} and {b!r}")
-        return FakeSample(self.PAIRS[key])
+        return self.PAIRS[key]
 
     def insider(self, node: str) -> _Captured | None:
         return self._captured.get(node)
