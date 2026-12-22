@@ -168,6 +168,13 @@ fn body_hash(body: &[u8]) -> u32 {
 /// `MAX_MSG_ID_LAG` away. Capacity alone is not enough — on a *good* link so
 /// few messages are left incomplete that one survives until its id wraps.
 ///
+/// That rule needs this node to *hear* the sender move on, so two cases can
+/// still join bytes from two messages. A sender that goes unheard until its id
+/// is back within `MAX_MSG_ID_LAG` of the leftover is taken to have barely
+/// moved, and so is one that restarts and reuses an id that close. Both take a
+/// leftover, a gap and a matching id. The `msg_id` alone cannot tell them from
+/// an ordinary late fragment.
+///
 /// Generic over the medium: `A` is the reassembly key's address type,
 /// `MAX_REASSEMBLIES` the number of concurrent in-flight messages tracked,
 /// `FRAG_PAYLOAD` the medium's per-fragment content budget, and
@@ -254,9 +261,10 @@ where
     /// — the first copy wins. So is an exact repeat of the fragment that
     /// completed a recent message: a medium that puts each fragment on the air
     /// several times would otherwise deliver a one-fragment message once per
-    /// repeat, and open a slot nothing will fill after a longer one. A key whose declared `count` differs from
-    /// what's already buffered is treated as a fresh message reusing that key
-    /// (e.g. after `msg_id` wraps) and resets the slot rather than merging.
+    /// repeat, and open a slot nothing will fill after a longer one. A key
+    /// whose declared `count` differs from what's already buffered is treated
+    /// as a fresh message reusing that key (e.g. after `msg_id` wraps) and
+    /// resets the slot rather than merging.
     pub fn accept(
         &mut self,
         key: FragKey<A>,
@@ -855,6 +863,29 @@ mod tests {
             assert_eq!(
                 feed_two(&mut r, addr, msg_id, fill, &[0]),
                 vec![vec![fill; FRAG_PAYLOAD + 5]]
+            );
+        }
+    }
+
+    /// An incomplete message outlives exactly [`MAX_MSG_ID_LAG`] ids of its
+    /// sender's progress, counted either way: hearing a newer id, or a late
+    /// fragment of an older one.
+    #[test]
+    fn accept_gives_up_on_a_message_one_id_past_the_lag() {
+        let first = 200u8;
+        for (heard, survives) in [
+            (first.wrapping_add(MAX_MSG_ID_LAG), true),
+            (first.wrapping_add(MAX_MSG_ID_LAG + 1), false),
+            (first.wrapping_sub(MAX_MSG_ID_LAG), true),
+            (first.wrapping_sub(MAX_MSG_ID_LAG + 1), false),
+        ] {
+            let mut r = TestReassembler::new();
+            assert!(feed_two(&mut r, 1, first, 0xAA, &[1]).is_empty());
+            assert_eq!(feed_two(&mut r, 1, heard, 0x55, &[]).len(), 1);
+            assert_eq!(
+                feed_two(&mut r, 1, first, 0xAA, &[0]).len(),
+                usize::from(survives),
+                "id {first} after hearing id {heard}"
             );
         }
     }

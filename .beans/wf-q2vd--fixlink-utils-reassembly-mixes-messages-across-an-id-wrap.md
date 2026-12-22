@@ -29,6 +29,8 @@ On an authenticated mesh the tag or signature check drops the mixed frame, so a 
 
 ## Summary of Changes
 
-The reassembler gives up on a sender's incomplete message once that sender's id is more than 32 away. It also remembers its last few completing fragments, by key, index and a hash of the body, and ignores an exact repeat. The wire format is unchanged. It remembers as many completions as the medium has reassembly slots, at about 12 bytes each.
+The reassembler gives up on a sender's incomplete message once it hears that sender's id more than 32 away. It also remembers its last few completing fragments, by key, index and a hash of the body, and ignores an exact repeat. The wire format is unchanged. It remembers as many completions as the medium has reassembly slots, at about 12 bytes each.
 
 The loss table was measured with a throwaway program, not kept in the tree. The unit tests pin both behaviours.
+
+**Not covered.** The rule needs the receiver to hear the sender move on. A sender that goes unheard until its id is back within 32 of the leftover, or restarts and reuses an id that close, can still have two messages joined. Both are much rarer than the steady-loss case measured above, by reasoning rather than measurement, and the `Reassembler` doc comment says so.
