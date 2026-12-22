@@ -1,6 +1,7 @@
 //! The event loop: nodes, the shared medium, streams and events.
 
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::BinaryHeap;
 use std::collections::VecDeque;
@@ -14,6 +15,9 @@ use wayfinder::features::LinkFeatures;
 use wayfinder::interfaces::frame::Mac;
 use wayfinder_tick_driver::Driver;
 
+use crate::csma::Csma;
+use crate::csma::Verdict;
+use crate::csma::wants_ack;
 use crate::radio::Loss;
 use crate::radio::Medium;
 use crate::radio::Outcome;
@@ -51,6 +55,16 @@ enum Event {
     TxDone(usize, u32),
     /// Reception `1` at node `0` ended.
     RxEnd(usize, u64),
+    /// With `csma`, node `0`'s wait for the channel was to end now; it was in
+    /// boot epoch `1`.
+    Contend(usize, u32),
+    /// Node `0`, in boot epoch `1`, answers exchange `2` with an ACK.
+    AckStart(usize, u32, u64),
+    /// The ACK received at node `0` as reception `1`, for exchange `2`, ended.
+    AckEnd(usize, u64, u64),
+    /// Node `0` has waited long enough for the ACK of exchange `1`'s latest
+    /// attempt.
+    AckTimeout(usize, u64),
     /// Stream `0` sends packet `1`.
     Stream(usize, u32),
     /// Node `0` powers off.
@@ -70,6 +84,18 @@ struct Stats {
     half_duplex_losses: u64,
     noise_losses: u64,
     queue_drops: u64,
+    retries: u64,
+    gave_up: u64,
+    duplicates: u64,
+}
+
+/// One frame's life on a radio that resends (`scenario.py`'s `_Exchange`).
+struct Exchange {
+    /// Unique within a run, so a late event of an earlier one is recognised.
+    id: u64,
+    frame: Vec<u8>,
+    /// Times it has been sent.
+    attempts: u32,
 }
 
 struct Node {
@@ -85,6 +111,13 @@ struct Node {
     queue: VecDeque<Vec<u8>>,
     /// The frame at the head of the queue, waiting out its transmit delay.
     delayed: Option<Vec<u8>>,
+    /// With `csma`, the frame at the head of the queue until it is
+    /// acknowledged or given up on.
+    exchange: Option<Exchange>,
+    /// The last exchange each sender's frame was handed up from. A sender
+    /// finishes one before it starts the next, so one per sender recognises
+    /// every repeat.
+    handed_up: BTreeMap<usize, u64>,
     /// Whether the radio is busy: sending a frame, or waiting out the delay
     /// before one.
     sending: bool,
@@ -122,6 +155,8 @@ pub struct Engine {
     /// a pure function of its scenario.
     queue: BinaryHeap<Reverse<(u64, u64, Event)>>,
     inserted: u64,
+    /// Exchanges started, to number the next.
+    exchanges: u64,
 }
 
 /// What the page draws at one instant. Counters are cumulative from the start
@@ -165,6 +200,13 @@ pub struct NodeView {
     pub noise_losses: u64,
     /// Frames dropped because its transmit queue was full.
     pub queue_drops: u64,
+    /// Transmissions, counted in `tx_frames` too, that repeated a frame nobody
+    /// acknowledged (`radio.csma`).
+    pub retries: u64,
+    /// Frames dropped because no attempt was acknowledged.
+    pub gave_up: u64,
+    /// Receptions of a frame it already had, resent because its ACK was lost.
+    pub duplicates: u64,
 }
 
 /// A router's own estimate of the link it hears a neighbour on. A powered-off
@@ -225,6 +267,7 @@ impl Engine {
             rng: Rng::new(scenario.seed),
             queue: BinaryHeap::new(),
             inserted: 0,
+            exchanges: 0,
         };
         for (idx, spec) in scenario.nodes.iter().enumerate() {
             let [a, b, c, d, e] = AUTO_MAC_OUI;
@@ -239,6 +282,8 @@ impl Engine {
                 tick_us,
                 queue: VecDeque::new(),
                 delayed: None,
+                exchange: None,
+                handed_up: BTreeMap::new(),
                 sending: false,
                 stats: Stats::default(),
             });
@@ -332,6 +377,9 @@ impl Engine {
                 half_duplex_losses: n.stats.half_duplex_losses,
                 noise_losses: n.stats.noise_losses,
                 queue_drops: n.stats.queue_drops,
+                retries: n.stats.retries,
+                gave_up: n.stats.gave_up,
+                duplicates: n.stats.duplicates,
             })
             .collect();
         let links = self
@@ -433,6 +481,10 @@ impl Engine {
             Event::TxStart(n, epoch) => self.tx_start(n, epoch),
             Event::TxDone(n, epoch) => self.tx_done(n, epoch),
             Event::RxEnd(n, id) => self.rx_end(n, id),
+            Event::Contend(n, epoch) => self.contend_end(n, epoch),
+            Event::AckStart(n, epoch, exchange) => self.ack_start(n, epoch, exchange),
+            Event::AckEnd(n, id, exchange) => self.ack_end(n, id, exchange),
+            Event::AckTimeout(n, exchange) => self.ack_timeout(n, exchange),
             Event::Stream(s, seq) => self.stream_send(s, seq),
             Event::Kill(n) => {
                 if let Some(node) = self.nodes.get_mut(n)
@@ -442,7 +494,9 @@ impl Engine {
                     node.epoch += 1;
                     node.queue.clear();
                     node.delayed = None;
+                    node.exchange = None;
                     node.sending = false;
+                    self.medium.stop_listening(n);
                 }
             }
             Event::Revive(n) => {
@@ -456,7 +510,9 @@ impl Engine {
                         node.epoch += 1;
                         node.queue.clear();
                         node.delayed = None;
+                        node.exchange = None;
                         node.sending = false;
+                        self.medium.stop_listening(n);
                     }
                     node.driver = driver;
                     node.up = true;
@@ -511,8 +567,23 @@ impl Engine {
     /// `frame` has reached the head of node `n`'s queue: wait `U(0,
     /// tx_delay)`, then send it (design 50 §3.2). The radio is busy while it
     /// waits, so nothing overtakes the frame. The delay is drawn from the
-    /// delivery stream, and not at all when it is zero.
+    /// delivery stream, and not at all when it is zero. With `csma` it waits
+    /// for the channel instead (design 56 §3.2).
     fn head_of_queue(&mut self, n: usize, frame: Vec<u8>) {
+        if let Some(csma) = self.medium.csma() {
+            let Some(node) = self.nodes.get_mut(n) else {
+                return;
+            };
+            self.exchanges += 1;
+            node.sending = true;
+            node.exchange = Some(Exchange {
+                id: self.exchanges,
+                frame,
+                attempts: 0,
+            });
+            self.contend(n, &csma);
+            return;
+        }
         if self.tx_delay_us <= 0.0 {
             self.start_tx(n, frame);
             return;
@@ -540,10 +611,134 @@ impl Engine {
         }
     }
 
-    fn start_tx(&mut self, n: usize, frame: Vec<u8>) {
-        let airtime_us = self.medium.airtime_us(frame.len());
+    /// Draw a backoff for node `n`'s frame and start listening
+    /// (`Simulation._await_channel`).
+    fn contend(&mut self, n: usize, csma: &Csma) {
+        let Some(node) = self.nodes.get(n) else {
+            return;
+        };
+        let epoch = node.epoch;
+        let failed = node.exchange.as_ref().map_or(0, |x| x.attempts);
+        let slots = (self.rng.uniform() * f64::from(csma.window(failed) + 1)) as u32;
+        if let Some(at_us) = self.medium.listen(n, self.now_us, slots) {
+            self.schedule(at_us, Event::Contend(n, epoch));
+        }
+    }
+
+    fn contend_end(&mut self, n: usize, epoch: u32) {
+        let Some(node) = self.nodes.get_mut(n) else {
+            return;
+        };
+        if node.epoch != epoch {
+            return;
+        }
+        match self.medium.judge(n, self.now_us) {
+            Some(Verdict::AskAt(at_us)) => self.schedule(at_us, Event::Contend(n, epoch)),
+            Some(Verdict::Send) => {
+                let Some(exchange) = node.exchange.as_mut() else {
+                    return;
+                };
+                exchange.attempts += 1;
+                node.stats.retries += u64::from(exchange.attempts > 1);
+                let frame = exchange.frame.clone();
+                self.start_tx(n, frame);
+            }
+            None => {}
+        }
+    }
+
+    /// `Simulation._acknowledge`: node `n` answers a frame it decoded one SIFS
+    /// ago. An ACK is airtime, not a frame.
+    fn ack_start(&mut self, n: usize, epoch: u32, exchange: u64) {
+        let Some(csma) = self.medium.csma() else {
+            return;
+        };
+        let Some(node) = self.nodes.get_mut(n) else {
+            return;
+        };
+        if !node.up || node.epoch != epoch {
+            return;
+        }
+        node.stats.tx_airtime_us += csma.ack_us;
+        for (dst, id) in self.transmit(n, csma.ack_us, Rc::from([])) {
+            self.schedule(self.now_us + csma.ack_us, Event::AckEnd(dst, id, exchange));
+        }
+    }
+
+    /// An ACK ended at node `n`. Losing one is not counted: it shows as a
+    /// retry.
+    fn ack_end(&mut self, n: usize, id: u64, exchange: u64) {
+        let outcome = self.settle(n, id);
+        let waiting = self
+            .nodes
+            .get(n)
+            .and_then(|node| node.exchange.as_ref())
+            .is_some_and(|x| x.id == exchange);
+        if waiting && matches!(outcome, Outcome::Delivered { .. }) {
+            self.finish_frame(n);
+        }
+    }
+
+    fn ack_timeout(&mut self, n: usize, exchange: u64) {
+        let Some(csma) = self.medium.csma() else {
+            return;
+        };
+        let Some(node) = self.nodes.get_mut(n) else {
+            return;
+        };
+        // Acknowledged since, or given up with the node's previous life.
+        let Some(attempts) = node
+            .exchange
+            .as_ref()
+            .filter(|x| x.id == exchange)
+            .map(|x| x.attempts)
+        else {
+            return;
+        };
+        if attempts < csma.attempts {
+            self.contend(n, &csma);
+        } else {
+            node.stats.gave_up += 1;
+            self.finish_frame(n);
+        }
+    }
+
+    /// Node `n`'s radio is done with its frame: on to the next.
+    fn finish_frame(&mut self, n: usize) {
+        let Some(node) = self.nodes.get_mut(n) else {
+            return;
+        };
+        node.exchange = None;
+        node.sending = false;
+        if let Some(frame) = node.queue.pop_front() {
+            self.head_of_queue(n, frame);
+        }
+    }
+
+    /// Put `frame` on the air from node `n` for `airtime_us`.
+    fn transmit(&mut self, n: usize, airtime_us: u64, frame: Rc<[u8]>) -> Vec<(usize, u64)> {
         let epochs: Vec<u32> = self.nodes.iter().map(|node| node.epoch).collect();
         let up: Vec<bool> = self.nodes.iter().map(|node| node.up).collect();
+        self.medium.transmit(
+            n,
+            self.now_us,
+            airtime_us,
+            frame,
+            &epochs,
+            &up,
+            &mut self.rng,
+        )
+    }
+
+    /// Decide reception `id` at node `n`, which ends now.
+    fn settle(&mut self, n: usize, id: u64) -> Outcome {
+        let epochs: Vec<u32> = self.nodes.iter().map(|node| node.epoch).collect();
+        let up: Vec<bool> = self.nodes.iter().map(|node| node.up).collect();
+        self.medium.settle(n, id, &epochs, &up, &mut self.rng)
+    }
+
+    fn start_tx(&mut self, n: usize, frame: Vec<u8>) {
+        let airtime_us = self.medium.airtime_us(frame.len());
         let Some(node) = self.nodes.get_mut(n) else {
             return;
         };
@@ -551,15 +746,7 @@ impl Engine {
         node.stats.tx_frames += 1;
         node.stats.tx_airtime_us += airtime_us;
         let epoch = node.epoch;
-        let opened = self.medium.transmit(
-            n,
-            self.now_us,
-            airtime_us,
-            Rc::from(frame),
-            &epochs,
-            &up,
-            &mut self.rng,
-        );
+        let opened = self.transmit(n, airtime_us, Rc::from(frame));
         let end_us = self.now_us + airtime_us;
         for (dst, id) in opened {
             self.schedule(end_us, Event::RxEnd(dst, id));
@@ -576,22 +763,41 @@ impl Engine {
         if node.epoch != epoch {
             return;
         }
-        node.sending = false;
-        if let Some(frame) = node.queue.pop_front() {
-            self.head_of_queue(n, frame);
+        if let Some(csma) = self.medium.csma()
+            && let Some(exchange) = node.exchange.as_ref()
+            && wants_ack(&exchange.frame)
+        {
+            let timeout = Event::AckTimeout(n, exchange.id);
+            self.schedule(self.now_us + csma.ack_timeout_us(), timeout);
+            return;
         }
+        self.finish_frame(n);
     }
 
     fn rx_end(&mut self, n: usize, id: u64) {
-        let epochs: Vec<u32> = self.nodes.iter().map(|node| node.epoch).collect();
-        let up: Vec<bool> = self.nodes.iter().map(|node| node.up).collect();
-        let outcome = self.medium.settle(n, id, &epochs, &up, &mut self.rng);
+        let sensed = self.medium.sensed_reception(n, id);
+        let outcome = self.settle(n, id);
+        if let Some(csma) = self.medium.csma() {
+            match &outcome {
+                Outcome::Delivered { src, frame, .. } if wants_ack(frame) => {
+                    if self.exchange_frame(n, *src, frame, &csma) {
+                        return;
+                    }
+                }
+                // It cannot tell whose the frame was, so it leaves room for an
+                // ACK in case somebody else owes one (802.11's EIFS).
+                Outcome::Lost(Loss::Collision | Loss::Jammed | Loss::Noise) if sensed => {
+                    self.medium.reserve_ack(n, self.now_us);
+                }
+                _ => {}
+            }
+        }
         let Some(node) = self.nodes.get_mut(n) else {
             return;
         };
         let stats = &mut node.stats;
         match outcome {
-            Outcome::Delivered { frame, metrics } => {
+            Outcome::Delivered { frame, metrics, .. } => {
                 stats.rx_frames += 1;
                 // Every frame on the air came out of a router's own
                 // `poll_egress`, so it parses; a refusal is not worth a panic.
@@ -606,6 +812,37 @@ impl Engine {
             Outcome::Lost(Loss::Jammed) => stats.jammed += 1,
             Outcome::Lost(Loss::Noise) => stats.noise_losses += 1,
         }
+    }
+
+    /// Node `n`'s radio decoded a unicast frame from `src`: it leaves room for
+    /// the ACK, sends it if the frame was for this node, and says whether it
+    /// had handed the same frame up before.
+    fn exchange_frame(&mut self, n: usize, src: usize, frame: &[u8], csma: &Csma) -> bool {
+        self.medium.reserve_ack(n, self.now_us);
+        // The sender holds the exchange until its ACK arrives or times out,
+        // both later than now.
+        let Some(exchange) = self
+            .nodes
+            .get(src)
+            .and_then(|sender| sender.exchange.as_ref())
+            .map(|x| x.id)
+        else {
+            return false;
+        };
+        let Some(node) = self.nodes.get_mut(n) else {
+            return false;
+        };
+        let epoch = node.epoch;
+        let mine = frame.starts_with(&node.mac.0);
+        let duplicate = node.handed_up.insert(src, exchange) == Some(exchange);
+        node.stats.duplicates += u64::from(duplicate);
+        if mine {
+            self.schedule(
+                self.now_us + csma.sifs_us,
+                Event::AckStart(n, epoch, exchange),
+            );
+        }
+        duplicate
     }
 
     /// `Simulation._stream_proc`: count the packet as sent even when the
@@ -688,6 +925,7 @@ mod tests {
                 noise_sigma_db: 1.5,
                 delivery_steepness: 0.3,
                 tx_delay_ms: 100.0,
+                csma: None,
             },
             router: RouterSettings {
                 trickle_ms: [1000, 8000],

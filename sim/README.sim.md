@@ -725,7 +725,8 @@ Four primitives for the resilience and capacity scenarios:
   included, are sent once. `radio_stats` adds `retries`, `gave_up` and
   `duplicates`. An `Adversary` does not listen first, and a loud enough jammer
   holds these radios silent. Rate adaptation, aggregation and RTS/CTS are not
-  modelled. Off by default, and not in the browser sandbox yet.
+  modelled. Off by default. A sandbox file asks for it with `"csma": "wifi-6m"`
+  or `"esp-now"` in `radio`, and `"tx_delay_ms": 0`.
 * **Interference.** `add_jammer(interference.Jammer(...))` adds a noise source
   every reception on its links must out-power by the capture margin.
   `jam(adversary, ...)` adds the same noise source with an adversary's

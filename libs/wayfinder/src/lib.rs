@@ -30,6 +30,8 @@ use batman::wire::BatmanPacketType;
 use batman::wire::BatmanRenewReplyPacket;
 use batman::wire::BatmanRenewReqPacket;
 use batman::wire::BatmanUnicastPacket;
+use batman::wire::BatmanUnicastTrackedOpenPacket;
+use batman::wire::BatmanUnicastTrackedPacket;
 use batman::wire::ETH_P_BATMAN;
 use batman::wire::McastAuthForm;
 use batman::wire::McastPacketView;
@@ -190,6 +192,7 @@ macro_rules! router_for {
 pub mod config;
 
 pub mod auth;
+pub mod delivery;
 /// Per-link participation features ([`features::LinkFeatures`]), in the
 /// allocation-free core so the router can gate traffic on every deployment.
 pub mod features;
@@ -992,7 +995,15 @@ impl<
             Some(BatmanPacketType::Ogm) | Some(BatmanPacketType::OgmEcho) => f.tx_ogm,
             Some(BatmanPacketType::Bcast)
             | Some(BatmanPacketType::Unicast)
+            | Some(BatmanPacketType::UnicastTracked)
+            | Some(BatmanPacketType::UnicastTrackedOpen)
             | Some(BatmanPacketType::Mcast) => f.tx_data,
+            // A report exists only because data flows, so a link set to carry
+            // no data stays quiet. A flow whose way back crosses such a link
+            // reads as lost at its source (design 46 §3.7).
+            Some(BatmanPacketType::DeliveryReport) | Some(BatmanPacketType::DeliveryReportOpen) => {
+                f.tx_data
+            }
             // Next-hop proof rides the data gate: proof exists to decide which
             // neighbor may *carry data*, so on a link that never transmits data
             // it buys nothing and costs a challenge per unproven neighbor per
@@ -1889,6 +1900,10 @@ impl<
             }
             Some(BatmanPacketType::Bcast)
             | Some(BatmanPacketType::Unicast)
+            | Some(BatmanPacketType::UnicastTracked)
+            | Some(BatmanPacketType::UnicastTrackedOpen)
+            | Some(BatmanPacketType::DeliveryReport)
+            | Some(BatmanPacketType::DeliveryReportOpen)
             | Some(BatmanPacketType::Mcast)
             // A reachability probe is gated here for the same reason
             // `link_may_tx` gates it on the way out: it exists to prove
@@ -2285,6 +2300,12 @@ impl<
                     None => RxOutcome::empty(),
                 }
             }
+            // The router's own, never the host's. Nothing here reads one yet:
+            // this node sends no tracked data, so it is owed no report.
+            Some(BatmanPacketType::DeliveryReport) | Some(BatmanPacketType::DeliveryReportOpen) => {
+                trace_drop("delivery report for a node that tracks nothing");
+                RxOutcome::empty()
+            }
             Some(BatmanPacketType::EchoRequest) => self.answer_echo_request(now, frame, reply),
             Some(BatmanPacketType::EchoReply) => {
                 self.record_echo_reply(now, frame);
@@ -2446,6 +2467,16 @@ impl<
     fn inner_offset(payload: &[u8]) -> usize {
         match payload.first().copied().and_then(BatmanPacketType::from_u8) {
             Some(BatmanPacketType::Unicast) => core::mem::size_of::<BatmanUnicastPacket>(),
+            Some(BatmanPacketType::UnicastTracked) => {
+                core::mem::size_of::<BatmanUnicastTrackedPacket>()
+            }
+            Some(BatmanPacketType::UnicastTrackedOpen) => {
+                core::mem::size_of::<BatmanUnicastTrackedOpenPacket>()
+            }
+            // A report has no inner frame, and must never reach the host.
+            Some(BatmanPacketType::DeliveryReport) | Some(BatmanPacketType::DeliveryReportOpen) => {
+                payload.len()
+            }
             // **Not just the fixed header.** A multicast frame carries its
             // destination list between the header and the encapsulated frame,
             // so the inner payload starts past `n_dests` addresses too.
@@ -7359,6 +7390,77 @@ mod link_features_tests {
         );
     }
 
+    /// Design 46's packet types.
+    const DELIVERY_TYPES: [BatmanPacketType; 4] = [
+        BatmanPacketType::UnicastTracked,
+        BatmanPacketType::UnicastTrackedOpen,
+        BatmanPacketType::DeliveryReport,
+        BatmanPacketType::DeliveryReportOpen,
+    ];
+
+    /// A packet of one of [`DELIVERY_TYPES`] from node 2 to node 1, with
+    /// `payload` after a zeroed remainder of its header.
+    fn delivery_frame(ty: BatmanPacketType, payload: &[u8]) -> Vec<u8> {
+        let header = match ty {
+            BatmanPacketType::UnicastTracked => 31,
+            BatmanPacketType::UnicastTrackedOpen => 23,
+            BatmanPacketType::DeliveryReport => 47,
+            _ => 31,
+        };
+        let mut packet = vec![ty.as_u8(), BATMAN_VERSION, 50];
+        packet.extend_from_slice(&mac(1).0);
+        packet.resize(header, 0);
+        packet.extend_from_slice(payload);
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&mac(1).0);
+        frame.extend_from_slice(&mac(2).0);
+        frame.extend_from_slice(&ETH_P_BATMAN.to_be_bytes());
+        frame.extend_from_slice(&packet);
+        frame
+    }
+
+    /// Tracked data reaches the host with its whole header stripped, and a
+    /// report never does: it is the router's own, and a host would read it as a
+    /// junk Ethernet frame.
+    #[test]
+    fn tracked_data_is_delivered_and_a_report_is_not() {
+        for ty in DELIVERY_TYPES {
+            let mut r = CentralRouter::new(mac(1));
+            let bytes = delivery_frame(ty, b"inner");
+            let mut tx = [0u8; 256];
+            let frame = LinkFrame::ref_from_bytes(&bytes).unwrap();
+            let out = r.handle_frame(Duration::ZERO, 0, frame, &mut tx, &mut ());
+            let want = match ty {
+                BatmanPacketType::UnicastTracked | BatmanPacketType::UnicastTrackedOpen => {
+                    Some(&b"inner"[..])
+                }
+                _ => None,
+            };
+            assert_eq!(out.deliver_local, want, "{ty:?}");
+            assert!(out.forward.is_none(), "{ty:?}");
+        }
+    }
+
+    /// A link set to carry no data accepts neither the data nor the reports.
+    #[test]
+    fn rx_data_off_drops_tracked_data_and_reports() {
+        for ty in DELIVERY_TYPES {
+            let mut r = CentralRouter::new(mac(1));
+            r.set_link_features(
+                0,
+                LinkFeatures {
+                    rx_data: false,
+                    ..Default::default()
+                },
+            );
+            let bytes = delivery_frame(ty, b"inner");
+            let mut tx = [0u8; 256];
+            let frame = LinkFrame::ref_from_bytes(&bytes).unwrap();
+            let out = r.handle_frame(Duration::ZERO, 0, frame, &mut tx, &mut ());
+            assert!(out.deliver_local.is_none(), "{ty:?}");
+        }
+    }
+
     /// `link_may_tx` maps each BATMAN sub-type to its transmit gate; cert-control
     /// and unknown sub-types are always permitted.
     #[test]
@@ -7398,6 +7500,13 @@ mod link_features_tests {
             !r.link_may_tx(0, Some(BatmanPacketType::NextHopResponse)),
             "tx_data gates a next-hop response for the same reason"
         );
+        for ty in DELIVERY_TYPES {
+            assert!(
+                !r.link_may_tx(0, Some(ty)),
+                "tx_data gates {ty:?}: it is data, or exists only because data flows"
+            );
+            assert!(r.link_may_tx(1, Some(ty)));
+        }
         assert!(
             r.link_may_tx(0, Some(BatmanPacketType::CertReq)),
             "cert-control always allowed"

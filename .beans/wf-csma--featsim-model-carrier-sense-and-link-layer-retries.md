@@ -1,7 +1,7 @@
 ---
 # wf-csma
 title: 'feat(sim): model carrier sense and link-layer retries in the shared medium'
-status: in-progress
+status: completed
 type: feature
 priority: normal
 tags:
@@ -16,4 +16,8 @@ updated_at: 2026-12-22T17:30:00Z
 
 **What a design should answer.** Where the radio parameters come from (slot, backoff window, retry limit, which frames are acknowledged) for one named Wi-Fi mode and for ESP-NOW; hidden nodes, which carrier sense does not fix; what the router sees of a retried frame. Design 50 §9 set 802.15.4's CSMA-CA aside because no scenario named that radio; this is a different radio with a scenario. `Medium` is ported to the browser sandbox (design 42 §5), so a change is a change to both.
 
-**Design:** `docs/design/56-sim-listen-before-talk.md`, accepted by Ben on 2026-12-22. The Python engine has it (`Medium(csma=...)`). Left: the same in the sandbox engine, with scenes both engines run (design 56 §6 step 2).
+**Design:** `docs/design/implemented/56-sim-listen-before-talk.md`, accepted by Ben on 2026-12-22.
+
+## Summary of Changes
+
+`Medium(csma=WIFI_6M)` or `ESP_NOW` makes a simulated segment's radios listen first, back off, and resend a unicast frame until it is acknowledged. A sandbox scenario file asks for the same with `radio.csma`. Off by default in both. Collision rates match Bianchi's model of 802.11, and six scenes run through both engines and must land in the same bands. `live_mesh.py` uses it instead of a 5 ms transmit delay.
