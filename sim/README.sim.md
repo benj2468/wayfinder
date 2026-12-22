@@ -177,6 +177,39 @@ Four limits to keep in mind:
 - **Multicast is always flooded.** A real node also learns which hosts joined
   a group and sends to those alone; no simulated node announces its groups.
 
+### Managing a simulated node
+
+A live node answers the management API a real one serves, so `wayfinderctl`,
+`wayfinder-tui` and `wayfinder-web` work on it. `live_mesh.py --manage` serves
+every node on this machine from port 7700 up and prints the arguments to pass:
+
+```bash
+sudo .venv/bin/python sim/scenarios/live_mesh.py --manage
+# base: `wayfinderctl --connect 127.0.0.1:7700 --identity /tmp/…/base.seed routes`
+```
+
+In your own scenario, `ManagementPort` is that listener. It needs neither root
+nor Linux namespaces, and `LiveRun` may have no host ports at all:
+
+```python
+with ManagementPort(sim, "base", "127.0.0.1:7700") as api:
+    print(api.client_args)
+    LiveRun(sim, {}, management={"base": api}).run(600)
+```
+
+Requests are answered from the node's router at that moment, so changes count
+too: `link disable --iface 0` silences the simulated radio. A powered-off node drops its
+clients, and a rebooted one has forgotten what they changed.
+
+What a simulated node cannot answer:
+
+- **It is never a certificate authority**, so there are no accounts, sign-ins,
+  enrollment queue or VPN peers. Run a real `wayfinder-tap` for those.
+- **Its logs are empty.** All the nodes share one process, and so one log.
+- **A certificate can be installed (`csr install`) only on a node the scenario
+  gave a `Credential`**, enrolled or not. Its dates are judged by the
+  simulation's clock (`Mesh(epoch_unix=…)`).
+
 ### Terrain
 
 `wayfinder_sim.terrain` makes the ground a first-class part of the model, so

@@ -42,7 +42,6 @@ use wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN;
 use wayfinder::interfaces::frame::Mac;
 use wayfinder::router_ops::OgmAuthOps;
 use wayfinder::router_ops::RouterOps;
-use wayfinder::wayfinder_auth::Keypair;
 use wayfinder_driver_core::Egress;
 use wayfinder_driver_core::MeshSink;
 use wayfinder_driver_core::RevocationLog;
@@ -1473,7 +1472,7 @@ impl<
                     // A *read* guard: projecting the snapshot mutates nothing,
                     // so this does not have to exclude the management reads.
                     let guard = shared.read().await;
-                    let _ = reply.send(build_auth_snapshot(&guard.router, guard.identity_seed));
+                    let _ = reply.send(AuthSnapshot::capture(&guard.router, guard.identity_seed));
                     (now, LoopOutput::none())
                 },
                 () = revocation_written(revocations) => {
@@ -2237,7 +2236,7 @@ impl<
             {
                 progressed = true;
                 let guard = self.shared.read().await;
-                let snapshot = build_auth_snapshot(&guard.router, guard.identity_seed);
+                let snapshot = AuthSnapshot::capture(&guard.router, guard.identity_seed);
                 drop(guard);
                 let _ = reply.send(snapshot);
             }
@@ -2506,53 +2505,6 @@ fn read_enrollment_policy(
     tx.borrow().clone()
 }
 
-/// Project the router's current authorization-relevant state — this node's own
-/// identity key, trust anchor, and revocations — into an [`AuthSnapshot`] the
-/// management server evaluates a connection against.  Anchor and revocations
-/// are both empty when auth is disabled (un-enrolled), which the server treats
-/// as bootstrap mode.
-///
-/// Called fresh for every connection (never cached), which is what makes a
-/// `SetAuth`-installed identity change take effect immediately: `identity_seed`
-/// is read from the same in-memory slot [`Driver::set_identity_seed`] and
-/// `SetAuth` both write through, so a seed the node has since rotated away
-/// from stops equalling `own_key` on the very next connection rather than only
-/// after a restart.
-///
-/// `own_key` is `None` when no identity seed is configured — a node with no
-/// seed has no own key, so the self-key tier is simply unavailable rather than
-/// resting on a sentinel value nothing can present. That pairing should be
-/// unreachable in production (nothing drives an auth-snapshot request without a
-/// TLS listener, and nothing configures a TLS listener without an identity
-/// seed), so reaching it still warns: it silently disables the bootstrap grant
-/// for this node.
-fn build_auth_snapshot<R: RouterOps>(router: &R, identity_seed: Option<[u8; 32]>) -> AuthSnapshot {
-    let own_key = identity_seed.map(|seed| Keypair::from_seed(&seed).ed_pubkey());
-    if own_key.is_none() {
-        warn!(
-            "auth snapshot requested with no identity seed configured; the self-key tier is unavailable on this node"
-        );
-    }
-    // The node's own mesh address, whether or not it is enrolled: it is what a
-    // self-key management connection's VPN credential is minted for, and the
-    // transport has no other trustworthy source for it.
-    let own_mac = router.self_ident();
-    match router.auth() {
-        Some(auth) => AuthSnapshot {
-            own_key,
-            anchor: Some(*auth.anchor()),
-            revoked: auth.revocations().copied().collect(),
-            own_mac,
-        },
-        None => AuthSnapshot {
-            own_key,
-            anchor: None,
-            revoked: Vec::new(),
-            own_mac,
-        },
-    }
-}
-
 /// Collects the router's multicast destination groups into the owned
 /// `OutgoingFrame`s this shell dispatches.
 ///
@@ -2816,6 +2768,8 @@ async fn send_on_link(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use wayfinder::wayfinder_auth::Keypair;
 
     /// The router's wall-clock posture, pinned on both variants.
     ///
@@ -3245,7 +3199,7 @@ mod tests {
         let router = CentralRouter::new(mac(1));
         let seed = [3u8; 32];
 
-        let snapshot = build_auth_snapshot(&router, Some(seed));
+        let snapshot = AuthSnapshot::capture(&router, Some(seed));
 
         assert_eq!(
             snapshot.own_key,
@@ -3267,7 +3221,7 @@ mod tests {
     fn build_auth_snapshot_reports_the_routers_own_mac() {
         let router = CentralRouter::new(mac(1));
 
-        let snapshot = build_auth_snapshot(&router, Some([3u8; 32]));
+        let snapshot = AuthSnapshot::capture(&router, Some([3u8; 32]));
 
         assert_eq!(snapshot.own_mac, mac(1));
     }
@@ -3283,7 +3237,7 @@ mod tests {
     fn build_auth_snapshot_reports_no_own_key_without_an_identity_seed() {
         let router = CentralRouter::new(mac(1));
 
-        let snapshot = build_auth_snapshot(&router, None);
+        let snapshot = AuthSnapshot::capture(&router, None);
 
         assert_eq!(snapshot.own_key, None);
     }
@@ -3303,11 +3257,11 @@ mod tests {
         let new_key = Keypair::from_seed(&new_seed).ed_pubkey();
 
         assert_eq!(
-            build_auth_snapshot(&router, Some(old_seed)).own_key,
+            AuthSnapshot::capture(&router, Some(old_seed)).own_key,
             Some(old_key)
         );
 
-        let snapshot = build_auth_snapshot(&router, Some(new_seed));
+        let snapshot = AuthSnapshot::capture(&router, Some(new_seed));
         assert_eq!(snapshot.own_key, Some(new_key));
         assert_ne!(
             snapshot.own_key,

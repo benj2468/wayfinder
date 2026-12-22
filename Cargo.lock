@@ -5714,6 +5714,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-serial",
  "tokio-util",
+ "wayfinder",
  "wayfinder-auth",
  "wayfinder-clock-trust",
  "wayfinder-fwupdate",

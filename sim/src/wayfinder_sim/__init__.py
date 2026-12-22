@@ -52,7 +52,7 @@ if TYPE_CHECKING:
     )
     from .interactive import Timeline, terrain_scene, track_scene, write_html
     from .link import Link
-    from .live import HostPort, LiveReport, LiveRun, TapPort
+    from .live import HostPort, LiveReport, LiveRun, ManagementPort, TapPort
     from .mobility import (
         EARTH_RADIUS_M,
         EarthOrbit,
@@ -124,6 +124,7 @@ __all__ = [
     "Link",
     "LiveReport",
     "LiveRun",
+    "ManagementPort",
     "Mesh",
     "Mobility",
     "MountainRange",
@@ -196,6 +197,7 @@ _EXPORTS = {
     "Link": "link",
     "LiveReport": "live",
     "LiveRun": "live",
+    "ManagementPort": "live",
     "TapPort": "live",
     "Mobility": "mobility",
     "Orbit": "mobility",

@@ -8,6 +8,7 @@ embedded node links only what it can run.
 | `RouterAdapter`/`RouterView` — project a borrowed `CentralRouter` onto `RouterWrites`/`RouterReads` | always (`no_std` + `alloc`) | `adapter.rs`, `authz.rs`, `settings.rs` (trait half) |
 | `RouterHandle` — the shared read lock the management reads are served from | `std` | `router_handle.rs` |
 | host transports — authenticated TLS over TCP, plus an in-process channel | `std` (default) | `transport.rs`, `tls.rs`, `authority.rs`, `persistence.rs`, `users.rs`, `settings.rs` (`SettingsFile`) |
+| the host listener for a router driven by hand, with no event loop (the live simulator) | `std`, Unix | `polled.rs` |
 | the certificate authority's own task — `AuthorityAdapter` onto `AuthorityDataProvider` | `std` | `authority_task.rs`, `provider.rs` (the `MeshAuthority` trait half, compiled always so it stays `no_std`) |
 | embedded transport — length-delimited frames over `embedded-io-async` | `embedded` | `framing.rs`, `embedded.rs` |
 
