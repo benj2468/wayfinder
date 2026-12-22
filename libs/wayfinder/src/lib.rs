@@ -4259,6 +4259,7 @@ mod overheard_frames {
     //! processed whatever their link `dst`.
 
     use super::*;
+    use crate::features::LinkFeatures;
     use batman::wire::BatmanCertReqPacket;
     use batman::wire::BatmanOgmPacket;
     use interfaces::frame::LinkFrame;
@@ -4382,30 +4383,127 @@ mod overheard_frames {
         );
     }
 
-    /// A sub-type this build does not know carries no hop limit it could read,
-    /// so forwarding one can only loop: on a shared segment every member that
-    /// overhears a copy re-sends it. It is not relayed, whoever it names.
+    /// A packet of routed type `packet_type`, which this build does not know,
+    /// for `dest`: the fixed nine-byte header, then bytes only a newer node
+    /// understands.
+    fn unknown_routed(packet_type: u8, ttl: u8, dest: Mac) -> Vec<u8> {
+        let mut v = vec![packet_type, BATMAN_VERSION, ttl];
+        v.extend_from_slice(dest.as_bytes());
+        v.extend_from_slice(&[0xa5, 0, 0xff, 7]);
+        v
+    }
+
+    /// An unknown type outside the routed range carries no hop limit this node
+    /// could read, so forwarding one can only loop: on a shared segment every
+    /// member that overhears a copy re-sends it. It is not relayed, whoever it
+    /// names.
     #[test]
-    fn an_unknown_sub_type_is_never_forwarded() {
+    fn an_unknown_unrouted_type_is_never_forwarded() {
+        for packet_type in [0x0f, 0x3f, 0x80, 0xff] {
+            let mut router = router_with_route_to_5();
+            for dst in [mac(1), mac(5), mac(2), Mac::BROADCAST] {
+                let bytes = frame_bytes(dst, mac(3), &unknown_routed(packet_type, 9, mac(5)));
+                let mut tx = [0u8; 256];
+                assert!(
+                    handle(&mut router, &bytes, &mut tx).forward.is_none(),
+                    "forwarded {packet_type:#04x} naming {dst:?}"
+                );
+            }
+        }
+    }
+
+    /// An unknown type is never handed to the host: without knowing the header
+    /// there is no inner frame to find, and the whole packet would arrive as
+    /// Ethernet. That holds for a routed one that has reached its destination.
+    #[test]
+    fn an_unknown_type_is_never_delivered_to_the_host() {
+        for packet_type in [0x0f, 0x40, 0x7f, 0x80] {
+            let mut router = router_with_route_to_5();
+            let bytes = frame_bytes(mac(1), mac(3), &unknown_routed(packet_type, 9, mac(1)));
+            let mut tx = [0u8; 256];
+            let out = handle(&mut router, &bytes, &mut tx);
+            assert!(out.deliver_local.is_none(), "{packet_type:#04x} delivered");
+            assert!(out.forward.is_none(), "{packet_type:#04x} sent on");
+        }
+    }
+
+    /// A routed type is relayed without being understood: the next hop gets
+    /// the same bytes with the hop limit one lower.
+    #[test]
+    fn an_unknown_routed_type_is_relayed_with_only_its_ttl_changed() {
+        for packet_type in [0x40, 0x7f] {
+            let mut router = router_with_route_to_5();
+            let bytes = frame_bytes(mac(1), mac(3), &unknown_routed(packet_type, 9, mac(5)));
+            let mut tx = [0u8; 256];
+            let out = handle(&mut router, &bytes, &mut tx);
+            let forward = out
+                .forward
+                .unwrap_or_else(|| panic!("{packet_type:#04x} was dropped"));
+            assert_eq!(forward.dst, mac(2), "toward the next hop for node 5");
+            assert_eq!(forward.payload, unknown_routed(packet_type, 8, mac(5)));
+            assert!(out.deliver_local.is_none());
+        }
+    }
+
+    /// Only the hop a frame is addressed to relays it. A copy overheard, or
+    /// sent to the link broadcast address, would otherwise be relayed by
+    /// everyone in range.
+    #[test]
+    fn an_unknown_routed_type_for_another_hop_is_not_relayed() {
         let mut router = router_with_route_to_5();
         for dst in [mac(5), mac(2), Mac::BROADCAST] {
-            let bytes = frame_bytes(dst, mac(3), &[0x7e, BATMAN_VERSION, 0, 0]);
+            let bytes = frame_bytes(dst, mac(3), &unknown_routed(0x40, 9, mac(5)));
             let mut tx = [0u8; 256];
             assert!(
                 handle(&mut router, &bytes, &mut tx).forward.is_none(),
-                "forwarded one naming {dst:?}"
+                "relayed one naming {dst:?}"
             );
         }
     }
 
-    /// Nor is it handed to the host: without knowing the header there is no
-    /// inner frame to find, and the whole packet would arrive as Ethernet.
+    /// The hop limit is what ends a routing loop, and a destination with no
+    /// route has nowhere to go.
     #[test]
-    fn an_unknown_sub_type_is_never_delivered_to_the_host() {
+    fn an_unknown_routed_type_stops_at_its_hop_limit_or_without_a_route() {
         let mut router = router_with_route_to_5();
-        let bytes = frame_bytes(mac(1), mac(3), &[0x7e, BATMAN_VERSION, 0, 0]);
+        for (ttl, dest) in [(0, mac(5)), (1, mac(5)), (9, mac(77))] {
+            let bytes = frame_bytes(mac(1), mac(3), &unknown_routed(0x40, ttl, dest));
+            let mut tx = [0u8; 256];
+            assert!(
+                handle(&mut router, &bytes, &mut tx).forward.is_none(),
+                "relayed with ttl {ttl} for {dest:?}"
+            );
+        }
+    }
+
+    /// Every truncation short of the fixed header is dropped, not misread.
+    #[test]
+    fn a_truncated_unknown_routed_type_is_dropped() {
+        let mut router = router_with_route_to_5();
+        let whole = unknown_routed(0x40, 9, mac(5));
+        for len in 0..9 {
+            let bytes = frame_bytes(mac(1), mac(3), &whole[..len]);
+            let mut tx = [0u8; 256];
+            let out = handle(&mut router, &bytes, &mut tx);
+            assert!(out.forward.is_none() && out.deliver_local.is_none());
+        }
+    }
+
+    /// A node cannot tell whether an unknown routed type is data, so a link
+    /// that accepts no data does not accept one either.
+    #[test]
+    fn an_unknown_routed_type_is_refused_on_a_link_that_takes_no_data() {
+        let mut router = router_with_route_to_5();
+        router.set_link_features(
+            0,
+            LinkFeatures {
+                rx_data: false,
+                ..Default::default()
+            },
+        );
+        let bytes = frame_bytes(mac(1), mac(3), &unknown_routed(0x40, 9, mac(5)));
         let mut tx = [0u8; 256];
-        assert!(handle(&mut router, &bytes, &mut tx).deliver_local.is_none());
+        assert!(handle(&mut router, &bytes, &mut tx).forward.is_none());
     }
 }
 

@@ -1082,7 +1082,7 @@ mod tests {
             mac(1),
             mac(99),
             DEFAULT_BATMAN_ETHER_TYPE,
-            &[UNKNOWN, BATMAN_VERSION, 0, 0],
+            &[UNKNOWN, BATMAN_VERSION, 50, 0, 0, 0, 0, 0, 5, 0xa5],
         );
         on_air.push((usize::MAX, stray));
 
@@ -1091,5 +1091,76 @@ mod tests {
             let copies = on_air.iter().filter(|(_, f)| f[14] == UNKNOWN).count();
             assert_eq!(copies, 0, "the stray frame was relayed");
         }
+    }
+
+    /// Three nodes in a line, none of which knows type 0x40, standing in for
+    /// a relay older than its two ends: `1 — 2 — 3`. Node 2 has one link to
+    /// each side. Returns what node 2 sent toward node 3 for one 0x40 packet
+    /// handed to it by node 1, with `features` on that link.
+    fn relayed_toward_3(features: LinkFeatures) -> Vec<Vec<u8>> {
+        const ROUND: Duration = Duration::from_millis(10);
+        let trickle = TrickleConfig::default();
+        let all = LinkFeatures::default();
+        let mut one = Driver::new(mac(1), &[trickle], &[all], &["b"]);
+        let mut two = Driver::new(mac(2), &[trickle, trickle], &[all, all], &["a", "c"]);
+        let mut three = Driver::new(mac(3), &[trickle], &[all], &["b"]);
+
+        let mut now = Duration::ZERO;
+        for _ in 0..500 {
+            now += ROUND;
+            for node in [&mut one, &mut two, &mut three] {
+                node.tick(now);
+            }
+            while let Some(f) = one.poll_egress(0) {
+                two.push_rx(0, LinkMetrics::default(), &f).unwrap();
+            }
+            while let Some(f) = three.poll_egress(0) {
+                two.push_rx(1, LinkMetrics::default(), &f).unwrap();
+            }
+            while let Some(f) = two.poll_egress(0) {
+                one.push_rx(0, LinkMetrics::default(), &f).unwrap();
+            }
+            while let Some(f) = two.poll_egress(1) {
+                three.push_rx(0, LinkMetrics::default(), &f).unwrap();
+            }
+        }
+        assert_eq!(one.router().originator_count(), 2, "the line converged");
+
+        two.router_mut().set_link_features(1, features);
+        let packet = [0x40, BATMAN_VERSION, 50, 0, 0, 0, 0, 0, 3, 0xa5, 0x5a];
+        let frame = frame_bytes(mac(2), mac(1), DEFAULT_BATMAN_ETHER_TYPE, &packet);
+        two.push_rx(0, LinkMetrics::default(), &frame).unwrap();
+        two.tick(now + ROUND);
+        core::iter::from_fn(|| two.poll_egress(1))
+            .filter(|f| f[14] == 0x40)
+            .collect()
+    }
+
+    /// The point of the routed range: a packet type the relay has never heard
+    /// of still reaches the far side of it, intact.
+    #[test]
+    fn a_routed_type_the_relay_does_not_know_crosses_it() {
+        let sent = relayed_toward_3(LinkFeatures::default());
+        let packet = [0x40, BATMAN_VERSION, 49, 0, 0, 0, 0, 0, 3, 0xa5, 0x5a];
+        assert_eq!(
+            sent,
+            [frame_bytes(
+                mac(3),
+                mac(2),
+                DEFAULT_BATMAN_ETHER_TYPE,
+                &packet
+            )]
+        );
+    }
+
+    /// A link an operator asked to carry no data does not carry a packet that
+    /// might be data.
+    #[test]
+    fn a_routed_type_the_relay_does_not_know_is_kept_off_a_link_without_data() {
+        let quiet = LinkFeatures {
+            tx_data: false,
+            ..Default::default()
+        };
+        assert!(relayed_toward_3(quiet).is_empty());
     }
 }
