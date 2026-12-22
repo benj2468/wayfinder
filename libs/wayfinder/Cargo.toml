@@ -60,3 +60,5 @@ alloc = ["dep:serde"]
 # dynamic dispatch (its constructors reference `std`).  The bare `LinkT` trait
 # is available without this; embedded callers leave it off.
 std = ["alloc", "dep:dynosaur"]
+# `CentralRouter::prefer_next_hop`: see `batman`'s feature of the same name.
+steering = ["batman/steering"]

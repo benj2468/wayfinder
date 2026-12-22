@@ -22,7 +22,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 wayfinder-tick-driver = { path = "../wayfinder-tick-driver" }
 interfaces = { path = "../interfaces" }
-wayfinder = { path = "../wayfinder" }
+# `steering` so a policy running in Python can choose next hops (design 57).
+wayfinder = { path = "../wayfinder", features = ["steering"] }
 # `std` for `Authority` — a simulation runs the certificate authority
 # in-process, the role a real deployment gives the enrollment portal.
 wayfinder-auth = { path = "../wayfinder-auth", features = ["std"] }

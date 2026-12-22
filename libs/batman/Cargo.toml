@@ -18,6 +18,13 @@ heapless.workspace = true
 tracing = { version = "0.1.44", default-features = false, features = ["attributes"] }
 interfaces.workspace = true
 
+[features]
+# Lets a caller's own policy choose among the live paths to a destination
+# (`BatmanEngine::prefer_next_hop`, design 57). Off by default, and only the
+# simulator's extension turns it on: it adds a field to every originator
+# record, which a board should not pay for before a policy earns it.
+steering = []
+
 [dev-dependencies]
 # Captures the engine's records so a test can pin what a per-frame `trace!`
 # carries (header fields, never a whole-struct `Debug`; design 37 §5.1).

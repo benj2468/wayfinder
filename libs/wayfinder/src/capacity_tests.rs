@@ -331,6 +331,10 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// certificate-request budget (design 39): 8 for the token bucket, 48 for its
 /// denial-rate estimator, and 16 for each interface's place in the
 /// announce-then-beacon schedule, two `u8`s per interface slot.
+///
+/// Not under `steering`, which no board turns on: it adds a preferred hop to
+/// every originator record.
+#[cfg(not(feature = "steering"))]
 #[test]
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();
