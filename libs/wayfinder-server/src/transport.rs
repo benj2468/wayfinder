@@ -3689,14 +3689,14 @@ mod tests {
         freed
     }
 
-    /// Every tier that proved a credential hands its slot back, not only the two
-    /// that can administer the node.
+    /// Every tier granted to a few chosen holders hands its slot back, not only
+    /// the two that can administer the node.
     ///
     /// The read-only tier is the one that matters most: a dashboard or a metrics
     /// exporter holds one connection open for days, and each used to take a slot
     /// away from enrolling nodes and people signing in for all of that time.
     #[tokio::test]
-    async fn every_credentialed_tier_frees_its_slot_on_the_serve_path() {
+    async fn every_management_tier_frees_its_slot_on_the_serve_path() {
         use wayfinder::wayfinder_auth::Authority;
         use zerocopy::IntoBytes;
 
@@ -3706,7 +3706,6 @@ mod tests {
         let user_cert = |admin| {
             authority.issue_user_cert(peer.derived_mac(), key, peer.x_pubkey(), 0, 200, admin)
         };
-        let member_cert = authority.issue_cert(peer.derived_mac(), key, peer.x_pubkey(), 0, 200);
         let node = |own_key| AuthContext {
             own_key: Some(own_key),
             anchor: Some(authority.trust_anchor()),
@@ -3721,7 +3720,6 @@ mod tests {
             ("self-key", Vec::new(), node(key)),
             ("admin", user_cert(true).as_bytes().to_vec(), node(other)),
             ("viewer", user_cert(false).as_bytes().to_vec(), node(other)),
-            ("member", member_cert.as_bytes().to_vec(), node(other)),
         ] {
             assert!(
                 authenticating_frees_a_slot(key, cert, ctx).await,
@@ -3743,6 +3741,28 @@ mod tests {
             now_unix: 100,
         };
         assert!(!authenticating_frees_a_slot([5u8; 32], Vec::new(), ctx).await);
+    }
+
+    /// An enrolled device keeps its slot although it proved a credential: every
+    /// node on the mesh holds one, so releasing it would leave the number of
+    /// connections they can hold open without a bound.
+    #[tokio::test]
+    async fn a_member_connection_keeps_its_slot_on_the_serve_path() {
+        use wayfinder::wayfinder_auth::Authority;
+        use zerocopy::IntoBytes;
+
+        let authority = Authority::from_seed(&[1u8; 32], 0xABCD);
+        let peer = Keypair::from_seed(&[2u8; 32]);
+        let key = peer.ed_pubkey();
+        let cert = authority.issue_cert(peer.derived_mac(), key, peer.x_pubkey(), 0, 200);
+        let ctx = AuthContext {
+            own_key: Some([9u8; 32]),
+            anchor: Some(authority.trust_anchor()),
+            revoked: Vec::new(),
+            own_mac: Mac([2, 0, 0, 0, 0, 1]),
+            now_unix: 100,
+        };
+        assert!(!authenticating_frees_a_slot(key, cert.as_bytes().to_vec(), ctx).await);
     }
 
     /// New connections from one source are rate-limited, so a single flooding
