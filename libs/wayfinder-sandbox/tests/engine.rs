@@ -6,6 +6,7 @@
 use wayfinder_sandbox::Engine;
 use wayfinder_sandbox::Scenario;
 use wayfinder_sandbox::Snapshot;
+use wayfinder_sandbox::csma::CsmaPreset;
 use wayfinder_sandbox::scenario::EventSpec;
 use wayfinder_sandbox::scenario::JammerSpec;
 use wayfinder_sandbox::scenario::NodeSpec;
@@ -26,6 +27,7 @@ fn radio() -> Radio {
         noise_sigma_db: 1.5,
         delivery_steepness: 0.3,
         tx_delay_ms: 10.0,
+        csma: None,
     }
 }
 
@@ -601,4 +603,112 @@ fn a_node_killed_while_its_frame_waits_sends_nothing() {
             "seed {seed}: a dead node put a frame on the air"
         );
     }
+}
+
+/// `a` and `b` streaming at each other, listening before they talk.
+fn listening_pair() -> Scenario {
+    let mut s = scenario(vec![node("a", 0.0, 0.0), node("b", 100.0, 0.0)]);
+    s.radio.bitrate_bps = 1e6;
+    s.radio.tx_delay_ms = 0.0;
+    s.radio.csma = Some(CsmaPreset::Wifi6m);
+    s.streams = vec![stream("a", "b", 50.0, 10.0), stream("b", "a", 50.0, 10.0)];
+    s
+}
+
+/// Design 56 §3.3: what the first try loses, a retry delivers, once.
+#[test]
+fn listening_radios_resend_what_is_lost() {
+    let mut e = Engine::new(&listening_pair()).unwrap();
+    e.run_until(e.end_ms());
+    let end = e.snapshot();
+    for s in &end.streams {
+        assert!(s.delivered as f64 > 0.97 * s.sent as f64, "{s:?}");
+    }
+    let retries: u64 = end.nodes.iter().map(|n| n.retries).sum();
+    assert!(retries > 100, "only {retries} retries");
+    assert_eq!(end.nodes.iter().map(|n| n.gave_up).sum::<u64>(), 0);
+}
+
+/// Design 56 §3.3: on a link that loses many ACKs, a radio hears most frames
+/// more than once and hands each to its router once.
+#[test]
+fn a_repeat_is_not_handed_up_again() {
+    let mut s = listening_pair();
+    s.radio.tx_power_dbm = 0.0; // about -80 dBm at 100 m: half of it is lost
+    let mut e = Engine::new(&s).unwrap();
+    e.run_until(e.end_ms());
+    let end = e.snapshot();
+    let (a, b) = (&end.nodes[0], &end.nodes[1]);
+    assert!(b.duplicates > 1000, "only {} repeats", b.duplicates);
+    let distinct = a.tx_frames - a.retries;
+    assert!(b.rx_frames <= distinct, "{} of {distinct}", b.rx_frames);
+}
+
+/// Design 56 §4: with nobody left to acknowledge, a frame is tried seven
+/// times and dropped, and the radio works again once the peer is back.
+#[test]
+fn a_radio_gives_up_on_a_dead_peer_and_recovers_with_it() {
+    let mut s = listening_pair();
+    s.events = vec![kill(20.0, "b"), revive(60.0, "b")];
+    let mut e = Engine::new(&s).unwrap();
+    e.run_until(20_000);
+    let before = e.snapshot();
+    e.run_until(25_000);
+    let dead = e.snapshot();
+    let gave_up = dead.nodes[0].gave_up - before.nodes[0].gave_up;
+    let retries = dead.nodes[0].retries - before.nodes[0].retries;
+    assert!(gave_up > 50, "gave up on only {gave_up} frames");
+    let per_frame = retries as f64 / gave_up as f64;
+    assert!((5.9..6.2).contains(&per_frame), "{per_frame} retries each");
+    assert_eq!(dead.nodes[1].tx_frames, before.nodes[1].tx_frames);
+    e.run_until(100_000);
+    let healed = e.snapshot();
+    e.run_until(110_000);
+    let end = e.snapshot();
+    let arrived = end.streams[0].delivered - healed.streams[0].delivered;
+    assert!(arrived > 450, "{arrived} of 500 arrived after the revival");
+}
+
+/// Killing and rebooting a radio at awkward moments of an exchange leaves no
+/// event of its old life acting on the new one.
+#[test]
+fn reboots_in_the_middle_of_exchanges_are_harmless() {
+    let mut s = listening_pair();
+    s.events = (0..100)
+        .map(|i| {
+            revive(
+                20.0 + f64::from(i) * 0.013_7,
+                if i % 2 == 0 { "a" } else { "b" },
+            )
+        })
+        .collect();
+    let mut e = Engine::new(&s).unwrap();
+    e.run_until(100_000);
+    let healed = e.snapshot();
+    e.run_until(110_000);
+    let end = e.snapshot();
+    for (before, after) in healed.streams.iter().zip(&end.streams) {
+        assert!(after.delivered - before.delivered > 450, "{after:?}");
+    }
+}
+
+/// The random backoff replaces the transmit delay, whose default is not 0, so
+/// a file must say so.
+#[test]
+fn listening_with_a_transmit_delay_is_refused() {
+    let mut s = listening_pair();
+    s.radio.tx_delay_ms = 10.0;
+    let err = Engine::new(&s).err().unwrap();
+    assert!(err.to_string().contains("tx_delay_ms"), "{err}");
+}
+
+/// A file from before `csma` reads the same, and writes the same.
+#[test]
+fn a_file_without_csma_does_not_gain_the_field() {
+    let json = serde_json::to_string(&scenario(vec![])).unwrap();
+    assert!(!json.contains("csma"));
+    let back: Scenario = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.radio.csma, None);
+    let json = serde_json::to_string(&listening_pair()).unwrap();
+    assert!(json.contains(r#""csma":"wifi-6m""#), "{json}");
 }

@@ -10,6 +10,9 @@ use std::rc::Rc;
 
 use interfaces::link::LinkMetrics;
 
+use crate::csma::Countdown;
+use crate::csma::Csma;
+use crate::csma::Verdict;
 use crate::rng::Rng;
 use crate::scenario::JammerSpec;
 use crate::scenario::NodeSpec;
@@ -21,6 +24,9 @@ const RSSI_FLOOR_DBM: f64 = -100.0;
 const RSSI_CEILING_DBM: f64 = -60.0;
 /// Speed of light, for free-space path loss.
 const SPEED_OF_LIGHT_M_S: f64 = 299_792_458.0;
+/// How often a radio held silent by a jammer listens again
+/// (`scenario.py`'s `_NOISE_POLL_MS`).
+const NOISE_POLL_US: u64 = 1000;
 
 /// Free-space path loss in dB over `distance_m` at `freq_hz`.
 ///
@@ -44,6 +50,8 @@ fn mw(dbm: f64) -> f64 {
 pub(crate) enum Outcome {
     /// It arrived intact: hand `frame` to the router with `metrics`.
     Delivered {
+        /// The node that sent it.
+        src: usize,
         /// The link frame's wire bytes.
         frame: Rc<[u8]>,
         /// What the receiving radio measured.
@@ -92,9 +100,24 @@ struct RadioState {
     /// `[start, end)` of its own transmissions, for half-duplex.
     tx: Vec<(u64, u64)>,
     rx: Vec<Reception>,
+    /// `[start, end)` of what it sensed on the channel, and of the time frames
+    /// reserved for their ACKs (`_Radio.busy`). Kept only with `csma`, and only
+    /// as far back as its countdown looks.
+    busy: Vec<(u64, u64)>,
+    /// Its wait for the channel, if it is waiting.
+    countdown: Option<Countdown>,
 }
 
 impl RadioState {
+    /// The channel is busy over the window, as far as this radio knows.
+    fn sensed(&mut self, start_us: u64, end_us: u64) {
+        let from_us = self
+            .countdown
+            .map_or(start_us, |c| c.quiet_us.min(start_us));
+        self.busy.retain(|&(_, end)| end > from_us);
+        self.busy.push((start_us, end_us));
+    }
+
     /// Forget what can no longer overlap anything unsettled: a settled
     /// reception or a transmission that ended before every pending reception
     /// started (and before `now_us`, since any new one starts at or after it).
@@ -125,6 +148,12 @@ impl Jam {
     fn overlaps(&self, start_us: u64, end_us: u64) -> bool {
         self.on_us <= end_us && self.off_us.is_none_or(|off| off > start_us)
     }
+
+    /// `Jammer.on_time_s`: how long it transmits within `[start, end)`.
+    fn on_time_us(&self, start_us: u64, end_us: u64) -> u64 {
+        let end_us = self.off_us.map_or(end_us, |off| off.min(end_us));
+        end_us.saturating_sub(self.on_us.max(start_us))
+    }
 }
 
 /// The shared channel every node is on. See the module docs.
@@ -134,6 +163,7 @@ pub(crate) struct Medium {
     capture_db: f64,
     noise_sigma_db: f64,
     delivery_steepness: f64,
+    csma: Option<Csma>,
     /// `path_loss[src][dst]`, or `None` beyond `max_range_m`. Nodes never
     /// move, so this is fixed at construction.
     path_loss: Vec<Vec<Option<f64>>>,
@@ -184,6 +214,7 @@ impl Medium {
             capture_db: radio.capture_db,
             noise_sigma_db: radio.noise_sigma_db,
             delivery_steepness: radio.delivery_steepness,
+            csma: radio.csma.map(|preset| preset.rules()),
             path_loss,
             jammers,
             radios: nodes.iter().map(|_| RadioState::default()).collect(),
@@ -264,10 +295,80 @@ impl Medium {
             if let Some(radio) = self.radios.get_mut(dst) {
                 radio.prune(now_us);
                 radio.rx.push(reception);
+                if self.csma.is_some_and(|c| rssi_dbm >= c.sense_dbm) {
+                    radio.sensed(now_us, end_us);
+                }
                 opened.push((dst, id));
             }
         }
         opened
+    }
+
+    /// The listen-before-talk rules every radio here follows, if any.
+    pub(crate) fn csma(&self) -> Option<Csma> {
+        self.csma
+    }
+
+    /// Whether reception `id` at `dst` was strong enough to sense.
+    pub(crate) fn sensed_reception(&self, dst: usize, id: u64) -> bool {
+        self.csma.is_some_and(|c| {
+            self.radios
+                .get(dst)
+                .and_then(|radio| radio.rx.iter().find(|r| r.id == id))
+                .is_some_and(|r| r.rssi_dbm >= c.sense_dbm)
+        })
+    }
+
+    /// Node `n` leaves room for the ACK of a frame that has just ended,
+    /// whether it is owed to somebody else or its own to send.
+    pub(crate) fn reserve_ack(&mut self, n: usize, now_us: u64) {
+        if let Some(csma) = self.csma
+            && let Some(radio) = self.radios.get_mut(n)
+        {
+            radio.sensed(now_us, now_us + csma.ack_room_us());
+        }
+    }
+
+    /// Node `n` starts waiting for the channel, `slots` of backoff to count.
+    /// Returns when to [`judge`](Self::judge) it, or `None` without `csma`.
+    pub(crate) fn listen(&mut self, n: usize, now_us: u64, slots: u32) -> Option<u64> {
+        let csma = self.csma?;
+        let radio = self.radios.get_mut(n)?;
+        let (countdown, end_us) = Countdown::start(&csma, now_us, slots, &radio.busy);
+        radio.countdown = Some(countdown);
+        Some(end_us)
+    }
+
+    /// Whether node `n`, whose countdown was to end at `now_us`, may send.
+    /// `None` if it is not waiting.
+    pub(crate) fn judge(&mut self, n: usize, now_us: u64) -> Option<Verdict> {
+        let csma = self.csma?;
+        let jammers = &self.jammers;
+        // `Simulation._noisy_ms`.
+        let noisy_us = |start_us: u64, end_us: u64| {
+            let on = || jammers.iter().filter(|j| j.overlaps(start_us, end_us));
+            let noise_mw: f64 = on().filter_map(|j| j.at_node_mw.get(n)).sum();
+            if noise_mw < mw(csma.energy_dbm) {
+                return 0;
+            }
+            on().map(|j| j.on_time_us(start_us, end_us))
+                .max()
+                .unwrap_or(0)
+        };
+        let radio = self.radios.get_mut(n)?;
+        let countdown = radio.countdown.as_mut()?;
+        let verdict = countdown.judge(&csma, now_us, NOISE_POLL_US, &radio.busy, noisy_us);
+        if verdict == Verdict::Send {
+            radio.countdown = None;
+        }
+        Some(verdict)
+    }
+
+    /// Node `n` stops waiting for the channel: it powered off.
+    pub(crate) fn stop_listening(&mut self, n: usize) {
+        if let Some(radio) = self.radios.get_mut(n) {
+            radio.countdown = None;
+        }
     }
 
     /// Decide reception `id` at `dst`, now that its frame has ended.
@@ -345,6 +446,7 @@ impl Medium {
             return Outcome::Lost(Loss::Noise);
         }
         Outcome::Delivered {
+            src: rec.src,
             frame: Rc::clone(&rec.frame),
             metrics: LinkMetrics {
                 rssi_dbm: Some(libm::round(rec.rssi_dbm) as i16),
@@ -370,6 +472,7 @@ mod tests {
             noise_sigma_db: 0.0,
             delivery_steepness: 0.3,
             tx_delay_ms: 10.0,
+            csma: None,
         }
     }
 
@@ -436,7 +539,9 @@ mod tests {
         let opened = m.transmit(0, 0, 1_000, frame(1), &epochs, &up, &mut rng);
         assert_eq!(opened.len(), 1, "only the receiver, never the sender");
         match settle_from(&mut m, &opened, 1, &epochs, &up, &mut rng) {
-            Outcome::Delivered { frame: f, metrics } => {
+            Outcome::Delivered {
+                frame: f, metrics, ..
+            } => {
                 assert_eq!(&*f, &*frame(1));
                 // 20 dBm - FSPL(50 m) = -54 dBm: above the ceiling.
                 assert_eq!(metrics.rssi_dbm, Some(-54));

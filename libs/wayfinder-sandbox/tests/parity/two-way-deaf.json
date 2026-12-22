@@ -1,0 +1,73 @@
+{
+  "about": "The same without listening: most of it is lost to half-duplex.",
+  "expect": {
+    "seeds": 10,
+    "delivered": [
+      0.04,
+      0.16
+    ],
+    "retries_per_frame": [
+      0,
+      0
+    ]
+  },
+  "scenario": {
+    "schema": 1,
+    "seed": 0,
+    "duration_s": 30,
+    "radio": {
+      "tx_power_dbm": 20,
+      "max_range_m": 300,
+      "freq_hz": 2400000000.0,
+      "bitrate_bps": 1000000.0,
+      "capture_db": 6,
+      "tx_delay_ms": 0
+    },
+    "router": {
+      "trickle_ms": [
+        1000,
+        2000
+      ]
+    },
+    "nodes": [
+      {
+        "name": "a",
+        "x": 0,
+        "y": 0
+      },
+      {
+        "name": "b",
+        "x": 100,
+        "y": 0
+      }
+    ],
+    "jammers": [],
+    "streams": [
+      {
+        "src": "a",
+        "dst": "b",
+        "rate_hz": 50,
+        "start_s": 20
+      },
+      {
+        "src": "a",
+        "dst": "b",
+        "rate_hz": 50,
+        "start_s": 20
+      },
+      {
+        "src": "b",
+        "dst": "a",
+        "rate_hz": 50,
+        "start_s": 20
+      },
+      {
+        "src": "b",
+        "dst": "a",
+        "rate_hz": 50,
+        "start_s": 20
+      }
+    ],
+    "events": []
+  }
+}
