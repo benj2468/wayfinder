@@ -2393,6 +2393,58 @@ mod tests {
     /// bounds, label vectors, and layout split are exercised end to end — both
     /// before any history exists (placeholder path) and once two-plus samples
     /// make the RX/TX lines drawable.
+    /// Every node metric is on screen at 80 columns, the fault counters at the
+    /// end of the list included. One column holds only the first fourteen.
+    #[test]
+    fn metrics_tab_shows_every_node_metric() {
+        let mut app = App::new("test".to_string(), 1000);
+        app.tab = Tab::Metrics;
+        app.snapshot.metrics = Some(wayfinder_protos::wayfinder::v1alpha::NodeMetrics {
+            neighbor_count: 2,
+            unverified_neighbor_count: 3,
+            unjudged_cert_admissions: 9_876_543,
+            ..Default::default()
+        });
+        let mut terminal = Terminal::new(TestBackend::new(80, 40)).expect("terminal");
+        terminal
+            .draw(|frame| render(frame, &mut app))
+            .expect("draw metrics");
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        for label in [
+            "Uptime",
+            "Neighbors (1-hop): 2 (3 not hearing us back)",
+            "Originators (used/cap)",
+            "Broadcast dedup",
+            "Mcast groups / members",
+            "TQ min/mean/max",
+            "Paths mean/max",
+            "Oversize drops",
+            "Relay oversize drops",
+            "Cert store",
+            "In-flight cert requests",
+            "Pending cert replies",
+            "Cert req rate",
+            "Cert reply rate",
+            "Untaggable drops",
+            "Seqno resyncs",
+            "OGM refloods suppressed",
+            "OGM echoes dropped",
+            "OGM tails malformed",
+            "Bcast dedup evictions",
+            "Bcast seqno refusals",
+            "Proofs swept",
+            "Certs admitted undated: 9876543",
+        ] {
+            assert!(text.contains(label), "{label:?} is not on screen");
+        }
+    }
+
     #[test]
     fn metrics_tab_renders_chart_with_and_without_history() {
         let mut app = App::new("test".to_string(), 1000);
