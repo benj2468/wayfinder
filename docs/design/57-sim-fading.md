@@ -22,13 +22,26 @@ It also flatters the router. Agrawal and Patwari found, from indoor measurements
 neighbouring links as independent underestimates how often a whole path fails by
 a factor of two or more ([arXiv:0804.2708](https://arxiv.org/pdf/0804.2708)).
 
-Sixty random fields (seeds 0-59, three streams each, 80 s), per-frame noise at
-0.5 to 1.5 dB in both rows:
+Sixty random fields (seeds 0-59), each with and without fading:
 
 | | Mean delivery | Next-hop changes per minute, all three streams | Mean hop diameter |
 |---|---:|---:|---:|
-| No fading | 0.87 | 16 | 1.7 |
-| With fading | 0.78 | 37 | 2.2 |
+| No fading | 0.87 ± 0.02 | 16 ± 1 | 1.7 |
+| With fading | 0.78 ± 0.02 | 37 ± 2 | 2.2 |
+
+Field by field, fading costs 0.09 ± 0.01 of delivery (± is one standard error).
+`uv run --group sim python sim/scenarios/fading_sweep.py` prints this table. Its
+recipe:
+
+- `FieldRanges(noise_sigma_db=(0.5, 1.5))` in both rows, everything else at its
+  default, plus `FadingRanges()` in the second.
+- `TrafficRanges(streams=(3, 3))`: three streams from 10 s, each at 1 to 5
+  packets a second. The run ends at 80 s, and delivery is over all of it.
+- From 20 s to 80 s, once a second, each stream's source is asked for its next
+  hop. Any answer that differs from the last one is a change.
+- Hop diameter is `FieldDraw.hop_diameter()` at the start.
+
+The number of seeds matters: the first twelve alone give 0.80 and 0.74.
 
 ## 2. Goals and non-goals
 
@@ -74,7 +87,7 @@ echoes averaged over. `FieldDraw.delivery_at` and the start-time connectivity
 check use it. A label taken from one `evaluate` call would instead teach a model
 to guess an echo. `wayfinder-ml generate` still takes its labels that way
 (`channel_graph`, through `Simulation.sample_channel`), so training on faded
-fields has to change that first.
+fields has to change that first (wf-lb7e).
 
 **For training**, `draw_field(seed, fading=FadingRanges())` draws the four
 settings from their own stream of the seed. The field keeps its radios, side and

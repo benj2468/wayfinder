@@ -303,8 +303,8 @@ def _fade_quantiles_db(k_db: float | None) -> tuple[float, ...]:
         return (0.0,)
     k = 10.0 ** (k_db / 10.0)
     normal = NormalDist(0.0, math.sqrt(0.5 / (1.0 + k)))
-    cuts = 32
-    parts = [normal.inv_cdf((i + 0.5) / cuts) for i in range(cuts)]
+    shares = 32
+    parts = [normal.inv_cdf((i + 0.5) / shares) for i in range(shares)]
     direct = math.sqrt(k / (1.0 + k))
     powers = sorted((direct + x) ** 2 + y * y for x in parts for y in parts)
     each = len(powers) // _QUANTILES
