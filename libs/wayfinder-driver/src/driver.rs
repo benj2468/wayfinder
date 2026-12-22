@@ -4631,6 +4631,71 @@ mod tests {
         }
     }
 
+    /// The loop itself sends the delivery reports a host owes (design 46), not
+    /// only the planning core it calls. A schedule that wakes the loop and is
+    /// not serviced there is also a busy-spin, since it stays due.
+    #[tokio::test]
+    async fn the_running_loop_sends_delivery_reports() {
+        use wayfinder::batman::wire::BATMAN_VERSION;
+        use wayfinder::batman::wire::BatmanPacketType;
+        use wayfinder::batman::wire::BatmanUnicastTrackedOpenPacket;
+        use zerocopy::IntoBytes;
+
+        let (node_sock, peer) = tokio::net::UnixDatagram::pair().expect("socketpair");
+        let (_query_tx, query_rx) = tokio::sync::mpsc::channel(1);
+        let mut driver: Driver<NeverIo, HostRouter> = Driver::new(
+            mac(2),
+            NeverIo,
+            vec![DynLinkT::new_box(crate::Link::new(node_sock))],
+            vec![TrickleConfig::default()],
+            vec![LinkFeatures::default()],
+            Vec::new(),
+            query_rx,
+        );
+
+        // As many frames as one report covers.
+        for seqno in 0..16u32 {
+            let header = BatmanUnicastTrackedOpenPacket {
+                packet_type: BatmanPacketType::UnicastTrackedOpen.as_u8(),
+                version: BATMAN_VERSION,
+                ttl: 50,
+                dest: mac(2),
+                orig: mac(1),
+                epoch: 1u32.to_be(),
+                seqno: seqno.to_be(),
+            };
+            let mut raw = Vec::new();
+            raw.extend_from_slice(&mac(2).0);
+            raw.extend_from_slice(&mac(1).0);
+            raw.extend_from_slice(&wayfinder::DEFAULT_BATMAN_ETHER_TYPE.to_be_bytes());
+            raw.extend_from_slice(header.as_bytes());
+            raw.extend_from_slice(b"a host frame");
+            peer.send(&raw).await.expect("sent");
+        }
+
+        let report = async {
+            let mut buf = [0u8; 2048];
+            loop {
+                let len = peer.recv(&mut buf).await.expect("received");
+                if buf[..len].get(14) == Some(&BatmanPacketType::DeliveryReportOpen.as_u8()) {
+                    break;
+                }
+            }
+        };
+        tokio::select! {
+            ended = driver.run() => panic!("the loop ended: {ended:?}"),
+            got = tokio::time::timeout(Duration::from_secs(5), report) => {
+                got.expect("a report within the deadline");
+            }
+        }
+        assert_eq!(
+            driver
+                .with_router(|r| r.reporting_source_occupancy().0)
+                .await,
+            1
+        );
+    }
+
     /// Installing a credential is the other place auth state crosses the stack
     /// by value: `SetAuth` builds an `OgmAuth` and hands it to the router, and
     /// at the `host` profile's 1024 neighbour keys and 1024 revocations that
