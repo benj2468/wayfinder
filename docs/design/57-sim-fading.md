@@ -85,9 +85,9 @@ place.
 `Faded.average_delivery(tx, rx)` is what many frames would see: shadows kept,
 echoes averaged over. `FieldDraw.delivery_at` and the start-time connectivity
 check use it. A label taken from one `evaluate` call would instead teach a model
-to guess an echo. `wayfinder-ml generate` still takes its labels that way
-(`channel_graph`, through `Simulation.sample_channel`), so training on faded
-fields has to change that first (wf-lb7e).
+to guess an echo, so `wayfinder-ml generate` takes its labels from
+`Simulation.average_delivery`, which uses this one, terrain and horizon
+included.
 
 **For training**, `draw_field(seed, fading=FadingRanges())` draws the four
 settings from their own stream of the seed. The field keeps its radios, side and

@@ -99,6 +99,12 @@ class RadioModel(Protocol):
         """P(a frame at this RSSI arrives), in `[0, 1]`."""
         ...
 
+    def average_delivery(self, tx: Vec3, rx: Vec3, loss_db: float = 0.0) -> float:
+        """The share of frames that arrive between two fixed positions with
+        `loss_db` more loss on the path, averaged over what varies from frame
+        to frame."""
+        ...
+
 
 @dataclasses.dataclass(frozen=True)
 class PerfectWire:
@@ -135,9 +141,10 @@ def average_delivery(
     """The share of frames `channel` would deliver from `tx` to `rx` at `t_s`.
 
     `Channel.evaluate` answers for *one* frame, its fade included, so reading a
-    link's worth off a single call mistakes a lucky frame for a good link. A
-    channel that can average itself says so with an `average_delivery(tx, rx)`
-    method; any other is averaged over draws from `rng`."""
+    link's worth off a single call mistakes a lucky frame for a good link.
+    Every channel here averages itself with an `average_delivery(tx, rx)`
+    method. One that has none is averaged over draws from `rng`, all at `t_s`,
+    so a fade that outlasts a frame needs the method."""
     own = getattr(channel, "average_delivery", None)
     if own is not None:
         return own(tx, rx)
@@ -218,14 +225,14 @@ class FreeSpacePathLoss:
         midpoint = (self.rssi_floor_dbm + self.rssi_ceiling_dbm) / 2
         return 1.0 / (1.0 + math.exp(-self.delivery_steepness * (rssi_dbm - midpoint)))
 
-    def average_delivery(self, tx: Vec3, rx: Vec3) -> float:
+    def average_delivery(self, tx: Vec3, rx: Vec3, loss_db: float = 0.0) -> float:
         """The share of frames that arrive between two fixed positions: the
         waterfall averaged over the per-frame jitter. Not the waterfall at the
         mean RSSI, which overstates a good link and understates a poor one."""
         distance_m = tx.distance_to(rx)
         if self.max_range_m is not None and distance_m > self.max_range_m:
             return 0.0
-        mean = self.tx_power_dbm + self.rx_gain_dbi - self.path_loss_db(distance_m)
+        mean = self.mean_rssi_dbm(distance_m) - loss_db
         return sum(
             self.delivery_probability(mean + z * self.noise_sigma_db)
             for z in _NORMAL_QUANTILES
@@ -354,6 +361,10 @@ class TerrainMasked:
             self._fresnel_cache[key] = v
         return min(knife_edge_loss_db(v), self.max_loss_db)
 
+    def average_delivery(self, tx: Vec3, rx: Vec3) -> float:
+        """The base radio's average with the terrain's loss on the path."""
+        return self.base.average_delivery(tx, rx, self.excess_loss_db(tx, rx))
+
     def evaluate(self, tx: Vec3, rx: Vec3, t_s: float, rng: Random) -> ChannelSample:
         sample = self.base.evaluate(tx, rx, t_s, rng)
         if sample.delivery_probability == 0.0:
@@ -455,7 +466,8 @@ class EarthOccluded:
         closest = math.sqrt(sum((ac + s * dc) ** 2 for ac, dc in zip(a, d)))
         return closest < EARTH_RADIUS_M
 
-    def evaluate(self, tx: Vec3, rx: Vec3, t_s: float, rng: Random) -> ChannelSample:
+    def _blocked(self, tx: Vec3, rx: Vec3) -> bool:
+        """Whether the planet or the elevation mask rules this path out."""
         # The mask is judged from whichever end is nearer the planet: that is
         # the terminal doing the looking up.
         low, high = sorted(
@@ -466,7 +478,14 @@ class EarthOccluded:
             self.min_elevation_deg is not None
             and self._elevation_deg(low, high) < self.min_elevation_deg
         )
-        if masked or self._passes_through_the_earth(tx, rx):
+        return masked or self._passes_through_the_earth(tx, rx)
+
+    def average_delivery(self, tx: Vec3, rx: Vec3) -> float:
+        """The base radio's average, or nothing past the horizon."""
+        return 0.0 if self._blocked(tx, rx) else self.base.average_delivery(tx, rx)
+
+    def evaluate(self, tx: Vec3, rx: Vec3, t_s: float, rng: Random) -> ChannelSample:
+        if self._blocked(tx, rx):
             return ChannelSample(
                 metrics=wf.PyLinkMetrics(quality=0),
                 delivery_probability=0.0,

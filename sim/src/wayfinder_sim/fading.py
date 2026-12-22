@@ -249,7 +249,7 @@ class Faded:
         power = signal.real**2 + signal.imag**2
         return 10.0 * math.log10(max(power, _DEEPEST_FADE))
 
-    def average_delivery(self, tx: Vec3, rx: Vec3) -> float:
+    def average_delivery(self, tx: Vec3, rx: Vec3, loss_db: float = 0.0) -> float:
         """The share of many frames this path delivers: its shadowing kept,
         multipath averaged over, and `base`'s per-frame noise left out. What a
         planner with a map would use, where `evaluate` answers for one frame."""
@@ -257,6 +257,7 @@ class Faded:
         if self.max_range_m is not None and distance_m > self.max_range_m:
             return 0.0
         mean_dbm = self.base.mean_rssi_dbm(distance_m) + self.shadow_db(tx, rx)
+        mean_dbm -= loss_db
         fades = _fade_quantiles_db(self.fading.rician_k_db)
         return sum(self.delivery_probability(mean_dbm + f) for f in fades) / len(fades)
 
