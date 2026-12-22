@@ -684,7 +684,7 @@ async fn main() -> anyhow::Result<()> {
                 bind_addr,
                 remote_addr,
             } => {
-                interfaces.push(build_udp_link(bind_addr, remote_addr, &mut join_set).await?);
+                interfaces.push(build_udp_link(bind_addr, remote_addr).await?);
             }
             LinkTransport::UdpMulti {
                 bind_addr,
@@ -706,9 +706,7 @@ async fn main() -> anyhow::Result<()> {
                 remote_addr,
                 protocol,
             } => {
-                interfaces.push(
-                    build_raw_ip_link(bind_addr, remote_addr, protocol, &mut join_set).await?,
-                );
+                interfaces.push(build_raw_ip_link(bind_addr, remote_addr, protocol).await?);
             }
             LinkTransport::RawL2 {
                 interface,
@@ -1394,7 +1392,7 @@ async fn main() -> anyhow::Result<()> {
     // tokio worker has, well inside the main thread's 8 MiB. Moving the loop
     // onto a worker would abort a debug build's first `SetAuth`.
     //
-    // Not `driver.run().await`: every listener and carrier spawned above lives
+    // Not `driver.run().await`: every listener and task spawned above lives
     // in `join_set`, and awaiting only the driver let one of them die leaving
     // the node routing perfectly with no management API and nothing said about
     // it. See `shutdown`, which also installs the signal handling this binary
