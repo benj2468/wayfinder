@@ -1,13 +1,13 @@
 ---
 # wf-13uq
 title: 'fix(routing): a relay outranks a working direct neighbour whose link reads a few points weaker'
-status: todo
+status: scrapped
 type: bug
 priority: normal
 tags:
     - area::routing
 created_at: 2026-12-20T21:51:19Z
-updated_at: 2026-12-20T21:51:19Z
+updated_at: 2026-12-21T23:30:00Z
 ---
 
 🤖 **ml-engineer**: found by wf-u1k6 (ml/README.md, 'Does the forecast change the next hop?'; `uv run python -m wayfinder_ml.hop_choice_baseline`, its third table).
@@ -130,3 +130,7 @@ mesh's own delivery model its headline case is not a defect. Fold the 0.031
 residual into design 41's measurements once design 41 is unblocked. The
 yardstick change is filed for the ml-engineer as wf-8vpj on this
 branch.
+
+## Reasons for Scrapping
+
+The routing-engineer's measurement above: under a cost that matches how this mesh delivers (no per-hop retransmission), the relay it picks usually delivers more than the direct link, and the product metric built to fix it lowered delivery in both sweeps. The remaining −ln(p) regret belongs in design 41's measurements (wf-227), which design 34's acceptance unblocks.

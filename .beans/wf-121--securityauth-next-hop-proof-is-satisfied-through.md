@@ -4,7 +4,7 @@ title: 'security(auth): next-hop proof is satisfied through an outsider wormhole
 status: todo
 type: bug
 created_at: 2026-11-27T00:11:05Z
-updated_at: 2026-12-03T08:24:11Z
+updated_at: 2026-12-21T23:30:00Z
 ---
 
 🤖 **ml-engineer**:
@@ -39,3 +39,7 @@ Relay attacks are a known limit of challenge-response; closing this needs someth
 ---
 
 _Migrated from GitHub issue #121 (deleted after the move to beans, 2026-12-15), opened by benj2468._
+
+## Unblocked (2026-12-20)
+
+Design 36 is accepted with every recommendation in its §9 (Ben, on wf-208), so this no longer waits for a decision.

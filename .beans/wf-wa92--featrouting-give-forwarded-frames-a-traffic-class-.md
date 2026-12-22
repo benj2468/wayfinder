@@ -5,9 +5,10 @@ status: draft
 type: feature
 priority: normal
 tags:
+    - agent::routing
     - area::routing
 created_at: 2026-12-21T20:30:00Z
-updated_at: 2026-12-21T20:30:00Z
+updated_at: 2026-12-21T23:30:00Z
 ---
 
 🤖 Filed at Ben's request from a read of the DARPA SubT communications workshop slides (IROS 2022, resources at https://iros2022-subt-comm.soe.ucsc.edu/resources/). Status `draft` because it needs a design doc.
@@ -34,3 +35,5 @@ updated_at: 2026-12-21T20:30:00Z
 Out of scope: store-and-forward and data mules. The teams built those above the mesh, and they fit there.
 
 Related: wf-14 (per-link runtime configuration).
+
+**Next step:** the design doc, answering the questions above. It is assigned to the routing-engineer through the `agent::routing` tag. wf-166 comes first.
