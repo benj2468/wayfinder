@@ -514,13 +514,42 @@ mod tokio_impl {
         Ok(())
     }
 
+    /// Warn when `interface` is a Wi-Fi card that will not take `mesh_addr`.
+    ///
+    /// The Linux Wi-Fi stack drops a unicast frame that is not for the card's
+    /// own address before any socket sees it, whatever [`accept_unicast_for`]
+    /// asked for, and even in promiscuous mode. Only the operator can fix that,
+    /// by giving the card the mesh address, so say it at startup: otherwise the
+    /// neighbours look healthy while the data they send is lost.
+    #[cfg(target_os = "linux")]
+    fn warn_if_wifi_drops(interface: &str, mesh_addr: Mac) {
+        let sysfs = std::path::Path::new("/sys/class/net").join(interface);
+        if !sysfs.join("phy80211").exists() {
+            return;
+        }
+        let Ok(card_addr) = std::fs::read_to_string(sysfs.join("address")) else {
+            return;
+        };
+        let card_addr = card_addr.trim();
+        if !card_addr.eq_ignore_ascii_case(&format!("{mesh_addr:?}")) {
+            tracing::warn!(
+                interface,
+                card_addr,
+                ?mesh_addr,
+                "this Wi-Fi card drops data sent to this node: set the card's address to the \
+                 mesh address"
+            );
+        }
+    }
+
     /// Build a native raw-L2 mesh link bound to `interface`, filtering and
     /// stamping `ethertype`, type-erased as a [`LinkT`].
     ///
     /// `mesh_addr` is this node's mesh address, which neighbours put in the
     /// destination of every frame meant for it. It is normally not the card's
     /// own address, so the card is asked to accept it too; otherwise it would
-    /// drop those frames and pass only broadcasts.
+    /// drop those frames and pass only broadcasts. A Wi-Fi card cannot be asked
+    /// this, so its own address must be `mesh_addr`; a mismatch is logged.
     ///
     /// `ethertype` is the wire transport label only; the link carries BATMAN and
     /// presents [`DEFAULT_BATMAN_ETHER_TYPE`] to the router on receive, so any
@@ -542,6 +571,7 @@ mod tokio_impl {
         let socket = open_packet_socket(ifindex, ethertype)?;
         accept_unicast_for(&socket, ifindex, mesh_addr)
             .with_context(|| format!("asking {interface} to accept the mesh address"))?;
+        warn_if_wifi_drops(interface, mesh_addr);
 
         let link = RawL2Link {
             fd: AsyncFd::new(socket)?,
