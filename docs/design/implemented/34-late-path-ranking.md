@@ -1,7 +1,7 @@
 # Design: rank a late path below the paths still delivering
 
-**Status:** Accepted, with §9's recommended rule (Ben, 2026-12-21). Fixes #166.
-Not implemented yet.
+**Status:** Implemented, with §9's recommended rule (accepted by Ben,
+2026-12-21). Fixes #166. §11 has the measurements on the shipped code.
 
 **Scope:** next-hop ranking in `BatmanEngine`
 (`libs/batman/src/engine.rs`). No wire change, no new state, no new constant a
@@ -652,3 +652,55 @@ Files:
   key function, the constants.
 - `libs/batman/CLAUDE.md`: step 4 of OGM processing.
 - This doc: move to `implemented/`.
+
+## 11. Measured on the shipped code
+
+`main` at `0084d01a` against the same tree with this rule, paired by seed, 95%
+bootstrap intervals over fields.
+
+| | `main` | with this rule |
+|---|---|---|
+| `failover.py`, seeds 0–59: median time to reroute | 5.4 s | 1.8 s |
+| … worst | 9.0 s | 2.4 s |
+| … delivered in the 10 s after the relay dies | 48.0% | 84.2% |
+| `reroute_sweep.py`, seeds 0–59, the flows `main` picks: delivered after the failure | 62.5% | 67.6% (+2.8 to +7.4 points) |
+| … delivered in the 10 s before it | 86.3% | 85.7% (−2.2 to +0.9) |
+| no failure, 8 random flows, 60 default fields | 83.3% | 83.6% (−0.1 to +0.7) |
+| no failure, 60 of the sweep's fields | 77.2% | 77.1% (−0.7 to +0.6) |
+| no failure, 60 fields with lasting fades (design 57) | 76.5% | 76.4% (−0.7 to +0.3) |
+| no failure, 60 deep fields (three to seven hops), nothing moving | 52.6% | **51.8% (−1.4 to −0.3)** |
+| no failure, 60 deep fields, movers at 20 m/s | 49.9% | 49.9% (−0.9 to +0.8) |
+
+So the gain is after a failure. Steady delivery does not move by an amount
+these runs can tell from zero, except on still deep fields, where the rule
+**costs 0.9 points**. §4 measured no such cost, on a grid with one radio model.
+The extra losses are on the air, not in loops: 48.1% of packets against 47.3%.
+
+**Loops rise on deep fields.** Share of reachable pairs whose next hops form a
+loop at the moment they are sampled (`mobility_sweep.py`, seeds 0–39):
+
+| | `main` | with this rule |
+|---|---|---|
+| default, still / 20 m/s | 0.010% / 0.016% | 0.012% / 0.018% |
+| deep, still | 0.133% | 0.160% |
+| deep, 20 m/s | 0.090% | 0.185% |
+| deep, 20 m/s: next hop out of reach | 1.06% | 0.67% |
+
+A node that leaves a dead path sooner more often picks a neighbour whose own
+route has not caught up yet, so the time saved on gone links (0.39 points) is
+partly paid in short loops (0.10 points). Packets that loop go from 0.09% to
+0.17% on the moving deep fields. `MOVING_LOOP_CEILING` for deep fields was
+raised from 0.10% to 0.25% for this.
+
+Two of §10's predictions for the sweep's 30–40 s window did not hold:
+
+- **Seed 0 moved**, from 94% to 80% (3 packets lost of 50, then 10), six of them on
+  marginal links the route had moved onto. That is the rarely-heard path of
+  #227, met on a different run of the field.
+- **Seed 1 has no loop left to shorten.** `main` no longer loses any packet to
+  one there. Its flow delivers 44% on `main` and 58% with this rule, lost on
+  marginal links.
+
+Across the 58 flows, packets lost before the failure on marginal links go from
+233 to 273 and those lost to fading from 164 to 141. Ranking by reception
+(design 41) is what addresses the first.

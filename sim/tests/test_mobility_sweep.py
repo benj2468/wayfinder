@@ -364,7 +364,7 @@ MOVING_LOOP_SPEED_M_S = 20.0
 """The speed the moving-field loop ceiling is checked at: the sweep's fastest,
 where tables disagree most while a change propagates."""
 
-MOVING_LOOP_CEILING = {"default": 0.0003, "deep": 0.0010}
+MOVING_LOOP_CEILING = {"default": 0.0003, "deep": 0.0025}
 """Most of the reachable pair-samples a field whose movers drive at
 `MOVING_LOOP_SPEED_M_S` may spend in a loop, pooled over `STILL_LOOP_SEEDS`,
 default schedule, per population.
@@ -382,9 +382,15 @@ Measured at `8154e188` (seeds 0-5) and before #289 (`libs/` at `95f43df5`):
 | deep       | 0.068% (119/174886) | 1.324% (2316/174886) |
 
 Seeds 0-39 with #289: 0.016% on default fields and 0.090% on deep ones.
-Each ceiling is 1.5-2.7 times the value with #289, in line with
-`STILL_LOOP_CEILING`'s margins, and over ten times under the value before
-it."""
+
+The deep ceiling was 0.10% until design 34 (wf-166) made a node leave a
+silent path sooner. It then more often picks a neighbour that has not caught
+up yet: deep fields loop 0.165% on seeds 0-5 (288/174886) and 0.185% on
+seeds 0-39, while next hops that are out of reach fall from 1.06% to 0.67%.
+
+Each ceiling is 1.5-2.7 times the value it guards, in line with
+`STILL_LOOP_CEILING`'s margins, and five times or more under the value before
+#289."""
 
 
 @pytest.mark.parametrize("field", sorted(MOVING_LOOP_CEILING))

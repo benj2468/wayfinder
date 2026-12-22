@@ -57,20 +57,15 @@ def test_the_mesh_routes_around_a_dead_relay_and_the_relay_rejoins(seed):
     assert run.path_after is not None
     assert run.victim not in run.path_after
     assert run.rejoin_s is not None and run.rejoin_s < 10.0
-    # Until the dead relay's path ages out (about 10 s) selection may go back to
-    # it (see the dip test below), so the stretch measured starts after that.
     healed = FAIL_AT_S + max(run.recovered_s, 10.0)
     assert run.flow.delivery_ratio(healed, healed + 10.0) >= 0.9
 
 
-def test_the_flap_back_to_a_dead_relay_stays_small():
-    # Known defect (wf-166): the dead relay's TQ is frozen at its last value,
-    # so a live path whose TQ dips below it loses selection back until the
-    # dead one ages out. This pins the size of that dip over the 10 s from the
-    # reroute, so it cannot grow unnoticed. Under arrival timing seeds 0-9
-    # deliver 0.79 to 0.99 there (median 0.97); under tick timing they gave
-    # 0.60 to 0.99, so the old one-seed-at-a-time bound of 0.8 on seeds 0-3
-    # held by phase. A fix should raise the floor to 0.9.
+def test_a_reroute_does_not_go_back_to_the_dead_relay():
+    # The dead relay's path keeps the TQ of its last OGM until it ages out, so
+    # ranked by TQ alone it won selection back whenever the live path dipped
+    # below that (wf-166). It now ranks below a path still delivering (design
+    # 34), so the 10 s from the reroute stay clean.
     ratios = []
     for seed in SEEDS:
         run = run_failover(seed, recover_at_s=None, duration_s=FAIL_AT_S + 25)
@@ -78,7 +73,7 @@ def test_the_flap_back_to_a_dead_relay_stays_small():
         rerouted = FAIL_AT_S + run.recovered_s
         ratios.append(run.flow.delivery_ratio(rerouted, rerouted + 10.0))
     assert statistics.median(ratios) >= 0.9
-    assert min(ratios) >= 0.75
+    assert min(ratios) >= 0.9
 
 
 def test_keepalives_shorten_the_worst_case():

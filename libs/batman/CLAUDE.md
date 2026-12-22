@@ -87,7 +87,10 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    can overtake a relayed earlier one every round. Re-flooding and membership
    freshness still follow the high-water.
 3. Computes path quality (TQ −= 10 per hop).
-4. Selects the best path (highest TQ). One selection, with no hysteresis,
+4. Selects the best path: a neighbour that has not missed its keep-alives,
+   then a path that is not late (two rounds missed while another path
+   delivered them, `docs/design/implemented/34-late-path-ranking.md`), then the
+   highest TQ. One selection, with no hysteresis,
    serves both forwarding (`next_hop`) and the reported `best_next_hop`/
    `max_tq` cache; a second rule for either lets a node report a route its
    traffic does not take (#117).

@@ -179,21 +179,73 @@ impl<
     ///
     /// Drops paths that are stale, whose neighbor holds no current proof, or
     /// (open mesh) whose neighbor has not shown it hears us,
-    /// then takes the highest [`effective_tq`](Self::effective_tq), a tie going
-    /// to the later path.
+    /// then takes the [`best_ranked`](Self::best_ranked) of the rest.
     fn select_path<'a>(
         &self,
         now: core::time::Duration,
         record: &'a OriginatorRecord,
     ) -> Option<&'a NeighborStats> {
         let seed_ms = self.seed_interval_ms();
-        record
+        let eligible = record
             .paths
             .iter()
             .filter(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms))
             .filter(|p| self.proof_current(now, p.neighbor_ident))
-            .filter(|p| self.hears_us(p.neighbor_ident))
-            .max_by_key(|p| self.effective_tq(now, p))
+            .filter(|p| self.hears_us(p.neighbor_ident));
+        self.best_ranked(now, eligible, seed_ms)
+    }
+
+    /// The best of `eligible`, the one ranking every selection shares: a
+    /// neighbor that has not missed its keep-alives, then a path that is not
+    /// [late](Self::path_late), then the highest
+    /// [`effective_tq`](Self::effective_tq), a tie going to the later path.
+    ///
+    /// Lateness only orders. A late path is still chosen when nothing better
+    /// is left, so it never costs a route (design 34).
+    fn best_ranked<'a>(
+        &self,
+        now: core::time::Duration,
+        eligible: impl Iterator<Item = &'a NeighborStats> + Clone,
+        seed_ms: u32,
+    ) -> Option<&'a NeighborStats> {
+        let now_ms = Millis::from_duration(now);
+        eligible.clone().max_by_key(|p| {
+            (
+                !self.keepalive_missed(now, p.neighbor_ident),
+                !Self::path_late(now_ms, p, eligible.clone(), seed_ms),
+                self.effective_tq(now, p),
+            )
+        })
+    }
+
+    /// Whether `path` has missed two of its rounds while one of `others`
+    /// delivered them: it is overdue by more than one and a half of its own
+    /// intervals, and another path holds a number at least
+    /// [`LATE_SEQNO_LAG`] newer that it heard that much later.
+    ///
+    /// A dead relay's path keeps the TQ of its last OGM until it ages out, and
+    /// would win selection back whenever the live path's TQ dips below that.
+    /// Both halves of the comparison are needed: numbers alone count a
+    /// multi-homed originator's interfaces, not its rounds, and time alone is
+    /// fooled by Trickle's jitter (design 34 §3).
+    ///
+    /// [`LATE_SEQNO_LAG`]: crate::LATE_SEQNO_LAG
+    fn path_late<'a>(
+        now: Millis,
+        path: &NeighborStats,
+        mut others: impl Iterator<Item = &'a NeighborStats>,
+        seed_ms: u32,
+    ) -> bool {
+        let interval_ms = match path.interval_estimate_ms {
+            0 => seed_ms,
+            learned => learned,
+        };
+        let late_ms = interval_ms.saturating_add(interval_ms / 2);
+        now.elapsed_since(path.last_heard) > late_ms
+            && others.any(|q| {
+                q.last_seqno.wrapping_sub(path.last_seqno) as i32 >= crate::LATE_SEQNO_LAG
+                    && q.last_heard.elapsed_since(path.last_heard) > late_ms
+            })
     }
 
     /// Whether the link-symmetry check admits `neighbor`: it has shown it
@@ -383,11 +435,11 @@ impl<
     pub fn next_hop_unproven_ok(&self, now: core::time::Duration, destination: Mac) -> Option<Mac> {
         let seed_ms = self.seed_interval_ms();
         let record = self.originator_table.get(&destination)?;
-        record
+        let eligible = record
             .paths
             .iter()
-            .filter(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms))
-            .max_by_key(|p| self.effective_tq(now, p))
+            .filter(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms));
+        self.best_ranked(now, eligible, seed_ms)
             .map(|p| p.neighbor_ident)
     }
 
