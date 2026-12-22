@@ -481,6 +481,7 @@ mod tests {
     use crate::auth::testutil::admit_each_other;
     use crate::auth::testutil::mac;
     use crate::auth::testutil::member;
+    use crate::features::LinkFeatures;
     use wayfinder_auth::Authority;
 
     crate::define_profile! {
@@ -512,6 +513,26 @@ mod tests {
         Duration::from_millis(ms)
     }
 
+    /// Full participation, with delivery tracking on.
+    fn track() -> LinkFeatures {
+        LinkFeatures {
+            track_data: true,
+            ..LinkFeatures::default()
+        }
+    }
+
+    /// Let `router` hear `from` on interface `idx`, so that it knows where to
+    /// reach it.
+    fn hear(router: &mut Router, idx: usize, from: Mac) {
+        let header = BatmanUnicastPacket {
+            packet_type: BatmanPacketType::Unicast.as_u8(),
+            version: BATMAN_VERSION,
+            ttl: TTL,
+            dest: router.self_ident(),
+        };
+        receive_on(router, 0, idx, from, header.as_bytes());
+    }
+
     /// Two routers one hop apart. `source` has a boot epoch and tracks what it
     /// sends to `sink`.
     struct Pair {
@@ -523,6 +544,8 @@ mod tests {
         fn open() -> Self {
             let mut source = Router::with_capacities(mac(1));
             source.set_boot_epoch(EPOCH).expect("first epoch");
+            source.set_link_features(0, track());
+            hear(&mut source, 0, mac(2));
             let sink = Router::with_capacities(mac(2));
             Self { source, sink }
         }
@@ -536,6 +559,8 @@ mod tests {
             admit_each_other(&mut s, mac(1), &mut d, mac(2));
             pair.source.set_auth(s);
             pair.sink.set_auth(d);
+            hear(&mut pair.source, 0, mac(2));
+            hear(&mut pair.source, 0, mac(3));
             pair
         }
 
@@ -568,6 +593,16 @@ mod tests {
     }
 
     fn receive(router: &mut Router, now: u64, from: Mac, packet: &[u8]) -> Option<Vec<u8>> {
+        receive_on(router, now, 0, from, packet)
+    }
+
+    fn receive_on(
+        router: &mut Router,
+        now: u64,
+        idx: usize,
+        from: Mac,
+        packet: &[u8],
+    ) -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&router.self_ident().0);
         bytes.extend_from_slice(&from.0);
@@ -575,7 +610,7 @@ mod tests {
         bytes.extend_from_slice(packet);
         let frame = LinkFrame::ref_from_bytes(&bytes).expect("link frame");
         let mut buf = [0u8; 256];
-        let outcome = router.handle_frame(at(now), 0, frame, &mut buf, &mut ());
+        let outcome = router.handle_frame(at(now), idx, frame, &mut buf, &mut ());
         assert!(outcome.forward.is_none(), "the packet ends here");
         outcome.deliver_local.map(<[u8]>::to_vec)
     }
@@ -819,9 +854,9 @@ mod tests {
     /// A link that takes no data teaches the ledgers nothing either way.
     #[test]
     fn a_link_with_rx_data_off_feeds_neither_ledger() {
-        let off = crate::features::LinkFeatures {
+        let off = LinkFeatures {
             rx_data: false,
-            ..Default::default()
+            ..track()
         };
         let mut pair = Pair::open();
         let packet = pair.send(0);
@@ -837,6 +872,135 @@ mod tests {
         let packet = pair.send(2_000);
         assert_eq!(pair.deliver(2_000, &packet), None);
         assert_eq!(received(&pair.sink), 1);
+    }
+
+    /// Design 46 test 2c.
+    #[test]
+    fn only_a_link_set_to_track_is_tracked() {
+        let mut source = Router::with_capacities(mac(1));
+        source.set_boot_epoch(EPOCH).expect("first epoch");
+        source.set_link_features(0, track());
+        source.set_link_features(1, LinkFeatures::default());
+        hear(&mut source, 0, mac(2));
+        hear(&mut source, 1, mac(3));
+
+        let mut buf = [0u8; 256];
+        let frame = source
+            .handle_local(at(0), mac(2), PAYLOAD, &mut buf)
+            .expect("sent");
+        assert_eq!(
+            (frame.payload[0], frame.egress),
+            (BatmanPacketType::UnicastTrackedOpen.as_u8(), Some(0))
+        );
+        let frame = source
+            .handle_local(at(0), mac(3), PAYLOAD, &mut buf)
+            .expect("sent");
+        assert_eq!(
+            (frame.payload[0], frame.egress),
+            (BatmanPacketType::Unicast.as_u8(), Some(1))
+        );
+        assert_eq!(source.tracked_dest_occupancy(), (1, 2));
+        assert_eq!(source.delivery_counters().data_sent_untracked, 1);
+
+        // Turned on at runtime, under the same epoch.
+        source.set_link_features(1, track());
+        let packet = send(&mut source, 0, mac(3)).expect("sent");
+        assert_eq!(packet[0], BatmanPacketType::UnicastTrackedOpen.as_u8());
+        assert_eq!(source.delivery_counters().data_sent_untracked, 1);
+    }
+
+    #[test]
+    fn a_link_that_carries_no_data_refuses_it_before_it_takes_a_number() {
+        for track_data in [true, false] {
+            let mut pair = Pair::open();
+            let gated = LinkFeatures {
+                tx_data: false,
+                track_data,
+                ..LinkFeatures::default()
+            };
+            pair.source.set_link_features(0, gated);
+            let refused = send(&mut pair.source, 0, mac(2));
+            assert_eq!(refused, Err(LocalSendError::TxGated));
+            assert_eq!(pair.source.tracked_dest_occupancy(), (0, 2));
+        }
+    }
+
+    /// Nothing would send it, so nothing may count on it.
+    #[test]
+    fn data_with_no_interface_to_leave_on_goes_untracked() {
+        let mut pair = Pair::open();
+        let mut buf = [0u8; 256];
+        let frame = pair
+            .source
+            .handle_local(at(0), mac(7), PAYLOAD, &mut buf)
+            .expect("built");
+        assert_eq!(
+            (frame.payload[0], frame.egress),
+            (BatmanPacketType::Unicast.as_u8(), None)
+        );
+        assert_eq!(pair.source.tracked_dest_occupancy(), (0, 2));
+    }
+
+    /// Without an epoch nothing is pinned, so a node that never tracks sends
+    /// exactly as it did.
+    #[test]
+    fn a_node_with_no_epoch_leaves_the_interface_to_its_shell() {
+        let mut router = Router::with_capacities(mac(1));
+        router.set_link_features(0, track());
+        hear(&mut router, 0, mac(2));
+        let mut buf = [0u8; 256];
+        let frame = router
+            .handle_local(at(0), mac(2), PAYLOAD, &mut buf)
+            .expect("sent");
+        assert_eq!(
+            (frame.payload[0], frame.egress),
+            (BatmanPacketType::Unicast.as_u8(), None)
+        );
+    }
+
+    #[test]
+    fn a_frame_too_big_for_its_link_is_voided_at_its_source_only() {
+        for mut pair in [Pair::open(), Pair::authenticated()] {
+            let packet = pair.send(0);
+            pair.sink.void_tracked(&packet);
+            assert_eq!(pair.sink.delivery_counters().data_oversize, 0);
+            pair.source.void_tracked(&packet);
+            assert_eq!(pair.source.delivery_counters().data_oversize, 1);
+            assert_eq!(pair.source.next_delivery_after(at(0)), None);
+        }
+    }
+
+    #[test]
+    fn lost_data_raises_an_alarm_about_the_first_hop() {
+        use wayfinder_alarm::AlarmKind;
+        use wayfinder_alarm::NodeId;
+        use wayfinder_alarm::SharedBoard;
+        use wayfinder_alarm::Subject;
+
+        let board = std::sync::Arc::new(SharedBoard::new());
+        let hop = Subject::Node(NodeId::new(&mac(2).0));
+        let mut pair = Pair::open();
+        wayfinder_alarm::with_board(&board, || {
+            for _ in 0..16 {
+                pair.send(0);
+            }
+            drain(&mut pair.source, 60_000);
+        });
+        let alarms = board.snapshot().alarms;
+        assert_eq!(alarms.len(), 1);
+        assert_eq!(
+            (alarms[0].kind, alarms[0].subject),
+            (AlarmKind::DataNotDelivered, hop)
+        );
+
+        wayfinder_alarm::with_board(&board, || {
+            for _ in 0..32 {
+                let packet = pair.send(60_000);
+                pair.deliver(60_000, &packet);
+            }
+            pair.report(60_100);
+        });
+        assert!(board.snapshot().alarms.is_empty(), "it delivers again");
     }
 
     #[test]
@@ -888,6 +1052,7 @@ mod tests {
         pair.source
             .set_auth(member(&authority, 1, mac(1), 1_000_000));
         pair.sink.set_auth(member(&authority, 2, mac(2), 1_000_000));
+        hear(&mut pair.source, 0, mac(2));
         assert_eq!(pair.source.tracked_dest_occupancy(), (0, 2));
         assert_eq!(pair.sink.reporting_source_occupancy(), (0, 2));
         let packet = pair.send(1);
