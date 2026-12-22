@@ -199,7 +199,9 @@ with ManagementPort(sim, "base", "127.0.0.1:7700") as api:
 
 Requests are answered from the node's router at that moment, so changes count
 too: `link disable --iface 0` silences the simulated radio. A powered-off node drops its
-clients, and a rebooted one has forgotten what they changed.
+clients, and a rebooted one has forgotten what they changed. The exception is a
+new identity seed installed with `SetAuth`: the management port keeps expecting
+it, while the rebooted node is back on its old one.
 
 What a simulated node cannot answer:
 
