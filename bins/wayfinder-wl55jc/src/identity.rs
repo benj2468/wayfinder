@@ -20,9 +20,6 @@
 //!
 //! [`Driver::restore`]: wayfinder_embedded_driver::Driver::restore
 
-use embassy_stm32::Peri;
-use embassy_stm32::flash::Flash;
-use embassy_stm32::peripherals::FLASH;
 use embassy_stm32::peripherals::RNG;
 use embassy_stm32::rng::Rng;
 use tracing::error;
@@ -36,9 +33,9 @@ use wayfinder_embedded_driver::identity::RECORD_READ_BUF_LEN;
 use wayfinder_embedded_driver::identity::load_or_init_record;
 use wayfinder_storage::FlashStore;
 
-// `DURABLE_STORE_BASE`: the two 2 KiB pages at the very top of the part's
-// 256 KiB, which `build.rs` reads from `memory.x`'s `DURABLE_STORE` region.
-include!(concat!(env!("OUT_DIR"), "/durable_store.rs"));
+use crate::flash::DURABLE_STORE_BASE;
+use crate::flash::SharedFlash;
+use crate::flash::store_pages;
 
 /// What this board came up as.
 pub struct Identity {
@@ -66,14 +63,14 @@ pub fn from_uid() -> Mac {
 /// Load this node's record from flash, minting a seed from the TRNG on a part
 /// that has never held one. Every failure degrades to [`from_uid`] rather
 /// than halting, for the reasons `wayfinder_nrf::identity::resolve` records.
-pub fn resolve(flash: Peri<'static, FLASH>, mut rng: Rng<'static, RNG>) -> Identity {
+pub fn resolve(flash: &'static SharedFlash, mut rng: Rng<'static, RNG>) -> Identity {
     let mint = || {
         let mut seed = [0u8; Keypair::SEED_LEN];
         rng.fill_bytes(&mut seed);
         seed
     };
 
-    let store = match FlashStore::new(Flash::new_blocking(flash), DURABLE_STORE_BASE) {
+    let store = match FlashStore::new(store_pages(flash, DURABLE_STORE_BASE), 0) {
         Ok(store) => store,
         Err(e) => {
             error!(

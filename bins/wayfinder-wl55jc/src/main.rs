@@ -21,15 +21,18 @@
 //!
 //! Milestone 1 is a radio relay: one LoRa interface, no host device, no
 //! management port. Its identity is durable: a seed minted once from the TRNG
-//! and kept in flash, with the mesh address derived from it (`identity.rs`).
+//! and kept in flash, with the mesh address derived from it (`identity.rs`),
+//! and so is its revocation list (`revocations.rs`).
 //! The management port is what would make it reachable from
 //! `libs/wayfinder-hil`, and is the next step.
 
 #![no_std]
 #![no_main]
 
+mod flash;
 mod identity;
 mod radio;
+mod revocations;
 
 use embassy_executor::Spawner;
 use embassy_stm32::bind_interrupts;
@@ -240,11 +243,17 @@ async fn main(spawner: Spawner) {
     };
     spawner.spawn(task);
 
-    let identity::Identity { mac, record } = resolve_identity(p.FLASH, Rng::new(p.RNG, Irqs));
+    let flash = flash::share(p.FLASH);
+    let identity::Identity { mac, record } = resolve_identity(flash, Rng::new(p.RNG, Irqs));
     let mut slot = None;
     let driver = build_node(&mut slot, mac);
     if let Some(record) = record {
         restore_node(driver, record);
+    }
+    // The driver offers the stored list to the router on the first pass of its
+    // loop, before any frame is handled.
+    if let Some(revocations) = revocations::load(flash) {
+        driver.set_revocation_store(revocations);
     }
     led.set_high();
 
@@ -255,7 +264,7 @@ async fn main(spawner: Spawner) {
 /// The driver this board runs, at its own capacity profile.
 type Node = wayfinder_embedded_driver::driver_for!(LoraLink, EmbassyClock, 1, crate::wl55jc);
 
-// The three bring-up steps below are separate, out-of-line functions on
+// The three bring-up steps below, and `revocations::load`, are separate, out-of-line functions on
 // purpose, for two different stack costs `just stack-budget-wl55jc` gates:
 //
 // - none may inline into `main`, whose poll frame is reserved for the life of
@@ -267,7 +276,7 @@ type Node = wayfinder_embedded_driver::driver_for!(LoraLink, EmbassyClock, 1, cr
 /// Load or mint this node's identity.
 #[inline(never)]
 fn resolve_identity(
-    flash: embassy_stm32::Peri<'static, embassy_stm32::peripherals::FLASH>,
+    flash: &'static flash::SharedFlash,
     rng: Rng<'static, embassy_stm32::peripherals::RNG>,
 ) -> identity::Identity {
     identity::resolve(flash, rng)

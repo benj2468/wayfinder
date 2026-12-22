@@ -445,7 +445,7 @@ pub const STM32WL55JC: Part = Part {
         length: 256 * K,
     },
     page_size: 2 * K,
-    stores: &[DURABLE_STORE],
+    stores: &[REVOCATION_STORE, DURABLE_STORE],
     reserved: &[],
     boot_origin: 0x0800_0000,
     update_write_size: None,

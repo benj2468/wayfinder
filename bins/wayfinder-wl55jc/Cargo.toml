@@ -57,7 +57,8 @@ wayfinder-auth = { path = "../../libs/wayfinder-auth", default-features = false,
 wayfinder = { path = "../../libs/wayfinder", default-features = false }
 # The *same* HAL-agnostic embedded driver the nRF boards run.
 wayfinder-embedded-driver = { path = "../../libs/wayfinder-embedded-driver" }
-# The A/B flash store the node's identity record lives in (`identity.rs`).
+# The A/B flash stores: the identity record (`identity.rs`) and the
+# revocation list (`revocations.rs`).
 wayfinder-storage = { path = "../../libs/wayfinder-storage", default-features = false, features = [
     "flash",
 ] }
@@ -104,6 +105,10 @@ embassy-time = "0.5.1"
 # IRQ fires. See `radio.rs` — this is load-bearing, not convenience.
 embassy-sync = "0.8"
 embassy-futures = "0.1.2"
+# `BlockingPartition`: the identity and revocation stores share the one flash
+# controller, each seeing its own pages (`flash.rs`).
+embassy-embedded-hal = "0.6.0"
+static_cell = "2"
 
 # The SX126x command set. `lora-phy` has the `Stm32wl` variant this part needs;
 # what it does not have is a usable `InterfaceVariant` for it (its generic one
