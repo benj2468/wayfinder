@@ -79,28 +79,76 @@ impl<
     /// loss toward the neighbour. A `dst` with no live key is ignored: no frame
     /// could have been tagged for it.
     pub fn note_directed_sent(&mut self, dst: Mac) {
-        let _ = dst;
+        if let Some(row) = self.live_row(dst) {
+            row.sent = row.sent.wrapping_add(1);
+        }
     }
 
     /// Count one directed frame from `src` as accepted. Called only from
     /// [`verify_directed`](Self::verify_directed)'s `Accepted` arm.
     pub(super) fn note_directed_accepted(&mut self, src: Mac) {
-        let _ = src;
+        if let Some(row) = self.live_row(src) {
+            row.accepted = row.accepted.wrapping_add(1);
+        }
     }
 
     /// The delivery counts this node holds for neighbour `mac`, or `None` if
     /// it has no row for it yet.
     pub fn delivery_counts(&self, mac: Mac) -> Option<DeliveryCounts> {
-        let _ = mac;
-        None
+        self.delivery
+            .iter()
+            .find(|r| r.mac == mac)
+            .map(|r| DeliveryCounts {
+                sent: r.sent,
+                accepted: r.accepted,
+            })
+    }
+
+    /// The ledger row for `mac` under the identity its live cached key
+    /// carries, or `None` when no live key is cached for it.
+    fn live_row(&mut self, mac: Mac) -> Option<&mut DeliveryRow> {
+        let ed_pubkey = self.live_neighbor(mac)?.cert.ed_pubkey;
+        self.ledger_row(mac, ed_pubkey)
     }
 
     /// The ledger row for `mac` under identity `ed_pubkey`, created if there is
     /// none, and replaced if the row there belongs to another identity. With
     /// the ledger full, a new row takes the least-recently-used slot.
+    ///
+    /// `None` only for a ledger of capacity zero. It is an `Option` because
+    /// design 36 §4.1 will also refuse a row when every slot holds a struck or
+    /// quarantined neighbour.
     fn ledger_row(&mut self, mac: Mac, ed_pubkey: [u8; 32]) -> Option<&mut DeliveryRow> {
-        let _ = (mac, ed_pubkey);
-        None
+        let fresh = DeliveryRow {
+            mac,
+            ed_pubkey,
+            sent: 0,
+            accepted: 0,
+            last_used: self.now,
+        };
+        let idx = match self.delivery.iter().position(|r| r.mac == mac) {
+            Some(i) => {
+                if self.delivery[i].ed_pubkey != ed_pubkey {
+                    self.delivery[i] = fresh;
+                }
+                i
+            }
+            None => match self.delivery.push(fresh) {
+                Ok(()) => self.delivery.len() - 1,
+                Err(fresh) => {
+                    let (i, _) = self
+                        .delivery
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, r)| r.last_used)?;
+                    self.delivery[i] = fresh;
+                    i
+                }
+            },
+        };
+        let row = &mut self.delivery[idx];
+        row.last_used = self.now;
+        Some(row)
     }
 }
 
