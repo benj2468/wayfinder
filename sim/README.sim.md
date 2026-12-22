@@ -793,6 +793,29 @@ python scripts/topology.py write             # refresh the committed docker-comp
 > from `containers/Dockerfile`), so `topology.py write` with no argument
 > overwrites it with a simulation topology. Pass an explicit path.
 
+## Shaping a link
+
+A docker bridge is a perfect wire. `shape` makes one behave more like a radio
+link, in both directions, while traffic is crossing it:
+
+```bash
+python scripts/topology.py shape m1-r1 --rate 2mbit --delay 10 --jitter 3 --loss 5
+python scripts/topology.py shape m1-r1       # no options: a perfect wire again
+python scripts/topology.py shape all --rate 5mbit
+```
+
+* `--delay` and `--jitter` are milliseconds one way and `--loss` is a percent of
+  frames, so a round trip pays each twice.
+* A link over its `--rate` holds a frame for up to 100 ms and then drops it.
+* `--loss` and `--delay` need the docker host's kernel to have `netem`
+  (`modprobe sch_netem`; some Ubuntu kernels ship it in a separate
+  `linux-modules-extra-$(uname -r)` package).
+  `--rate` alone does not.
+* Restarting a node returns its links to perfect.
+
+This shapes each sender on its own. Radios contending for one channel, range and
+interference are what the simulator above models.
+
 ## Dashboards
 
 Every node gets its own `wayfinder-web` container beside it, published on
