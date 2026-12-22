@@ -190,6 +190,7 @@ macro_rules! router_for {
 pub mod config;
 
 pub mod auth;
+pub mod delivery;
 /// Per-link participation features ([`features::LinkFeatures`]), in the
 /// allocation-free core so the router can gate traffic on every deployment.
 pub mod features;
