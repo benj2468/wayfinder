@@ -814,6 +814,21 @@ impl<
         }
     }
 
+    /// Seed this boot's challenge-nonce session: a one-line forward to
+    /// [`CentralRouter::seed_session`](wayfinder::CentralRouter::seed_session),
+    /// which carries its rules (one call per boot; a second is ignored).
+    ///
+    /// A board calls it once at bring-up with 32 bytes drawn from its TRNG on
+    /// *every* boot, never stored and never derived from the identity seed,
+    /// and before [`restore`](Self::restore) by convention, though the router
+    /// gives the same state in either order. Without it, the node's `k`-th
+    /// challenge nonce is the same in every session, so a proof answer
+    /// recorded before a reboot proves the neighbour again (wf-qnp6, design
+    /// 51 §4.4).
+    pub fn seed_session(&mut self, entropy: wayfinder::wayfinder_auth::SessionEntropy) {
+        self.router.seed_session(entropy);
+    }
+
     /// Bring this driver up from the record the board loaded: restore the
     /// clock checkpoint, then install the credential the record holds.
     ///
