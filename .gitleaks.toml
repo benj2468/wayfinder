@@ -1,6 +1,7 @@
 # gitleaks configuration: the default rules, plus the known non-secrets they
-# flag in this repository. CI's `secret-scan` job runs it over the whole
-# history (`.github/workflows/ci.yml`).
+# flag in this repository. CI runs it over the commits a PR brings
+# (`.github/workflows/ci.yml`), and over every branch's history on `main` and
+# daily (`.github/workflows/secret-scan.yml`).
 #
 # Add an entry here only for a value that is public by design, with the reason
 # next to it. A real secret that was committed gets rotated first, not allowed.
