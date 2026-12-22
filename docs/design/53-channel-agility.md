@@ -403,14 +403,18 @@ from `poll_due_all`, so all three shells get it at once. Only the call to
   - *The whole mesh restarting.* Without a floor, a recording could move it once
     for each epoch it ever reached, and an outsider who followed it through `k`
     moves would learn `plan[1..k]` in clear and replay them to steer it onto
-    channels it knows. So a node with a durable store (every board has one,
-    `wayfinder-storage`) keeps an **epoch floor**: when its epoch reaches a
+    channels it knows. So a node with a durable store (`wayfinder-storage`)
+    keeps an **epoch floor**: when its epoch reaches a
     multiple of 8 it writes that multiple, and after a boot it starts there and
     ignores anything below it. One write per eight moves costs no flash wear
     worth counting. A recording can still move a restarted mesh through the
     fewer than 8 epochs above the floor it had reached. That is accepted.
   - *A node without a durable store* has floor 0, and the restart case is open
-    for it. Accepted: every node this repository builds has a store.
+    for it. One board has none: `bins/wayfinder-stm32f411`, whose identity is a
+    constant in `main.rs` and which does not depend on `wayfinder-storage`.
+    Accepted, because the feature cannot start there: that board holds no
+    credential, so the gate (trust anchor installed and `require_auth`) is
+    never met, and it is LoRa-only, which is out of the first phase (§4.7).
 
   **Neither the nonce rule nor the floor is in the simulator.** Step (1) of the
   order of work adds them with the rate limit and measures them; the
