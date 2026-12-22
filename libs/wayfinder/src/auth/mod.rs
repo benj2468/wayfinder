@@ -29,6 +29,8 @@
 //!   `batman::wire`'s TVLV helpers.
 //! - `pairwise.rs` — the neighbour key cache and the directed/fan-out data-plane
 //!   authenticator, plus the replay counters both ride.
+//! - `end_to_end.rs` — the tags only a flow's two endpoints can make, on tracked
+//!   data and delivery reports (design 46).
 //! - `revocation.rs` — ingesting records, shunning their subjects, and the
 //!   self-revocation held for the router to act on.
 //! - `proof.rs` — next-hop challenge/response (design 09).
@@ -1203,6 +1205,7 @@ struct KeyedSession {
 }
 
 mod distribution;
+mod end_to_end;
 mod ogm;
 mod pairwise;
 mod paths;
