@@ -93,8 +93,7 @@ around them.
     `Status:` line and the decisions section) in the implementation PR, so do
     not wait for a separate answer. A held design stays `Proposed` until Ben
     removes it from this list.
-    - Held: design 46 (end-to-end delivery reports), its §9 is to be decided
-      separately.
+    - Held: none.
   - Small out-of-lane edits that a task strictly needs, such as tests, benches
     or a workspace member line, are allowed. The PR is reviewed as usual; when
     the principal judges it out of lane, it then waits for Ben (`needs-ben`).
