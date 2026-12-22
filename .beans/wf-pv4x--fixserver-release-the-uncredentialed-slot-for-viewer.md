@@ -1,14 +1,14 @@
 ---
 # wf-pv4x
 title: 'fix(server): release the uncredentialed connection slot for viewer and member connections'
-status: todo
+status: completed
 type: bug
 priority: normal
 tags:
     - area::auth
     - type::security
 created_at: 2026-12-22T00:10:00Z
-updated_at: 2026-12-22T00:10:00Z
+updated_at: 2026-12-22T03:33:38Z
 ---
 
 🤖 **routing-engineer**: found by reading the code while building the Prometheus exporter (wf-57). Not reproduced.
@@ -20,3 +20,15 @@ updated_at: 2026-12-22T00:10:00Z
 **Fix.** Release the slot for every tier except enrollment, preferably with an exhaustive match so that a new tier has to choose.
 
 **Done when** a test opens more than 64 viewer connections and a further connection is still accepted.
+
+## Summary of Changes
+
+Viewer connections give their slot back once they authenticate, as admin and
+self-key connections already did. The match on the access tier is exhaustive, so
+a new tier has to choose.
+
+Member connections stay counted, unlike the fix proposed above. Every node on
+the mesh holds a member certificate, its one request is short-lived, and an idle
+connection outlives a revocation, so releasing them would let one compromised
+node hold connections open without limit. That would need a bound on
+credentialed connections first.
