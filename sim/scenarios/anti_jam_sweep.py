@@ -23,22 +23,22 @@ and these fields are full of marginal links. Read the rest against that.
 
 - *One radio jammed* (`spot`). `together` has every radio on a clear channel
   in all 40 fields, 6.5 s after the jammer starts (worst 7.5 s), and delivers
-  59.1% while it is on, against 35.2% for staying put. Moving `alone` is worse
-  than not moving: the jammed radio leaves, nobody follows, and it delivers
-  31.6% while the jammer is on and is still gone at the end of the run. `search` brings it back in 31 fields, but only
-  after the jamming stops.
+  59.0% while it is on, against 35.2% for staying put. Moving `alone` is worse
+  than not moving (31.6%): the jammed radio leaves, nobody follows, and it is
+  still gone once the jamming is over (34.3% delivered then). `search` brings it
+  back in 31 fields, but only after the jamming stops.
 - *Every radio jammed on one channel* (`blanket`). Staying put delivers
   nothing. `together` escapes in all 40 fields (6.5 s, worst 11.5 s) and
-  delivers 52.9%. `alone` does nearly as well here, since every alarm goes
+  delivers 53.1%. `alone` does nearly as well here, since every alarm goes
   off at once: 37 fields, 54.4%. The other three leave radios behind.
 - *A jammer that follows*, finding the mesh again every 15 s. Delivery falls to
-  36.2%: each time it comes back costs the mesh about 6 s of its 15. It never
+  35.9%: each time it comes back costs the mesh about 6 s of its 15. It never
   splits it for good: all 40 fields are whole at the end.
 - *Every channel jammed.* Nothing gets through, whatever the radios do. What the
   rule has to do is undo its own scattering afterwards, and staying put is
   better at that by having nothing to undo. With `together` 35 fields are whole
-  again within the 55 s left of the run (median 9 s). Given 180 s
-  (`--attack full-band --end-s 265`), all 40 are, the slowest after 95 s.
+  again within the 55 s left of the run (median 15 s). Given 180 s
+  (`--attack full-band --end-s 265`), all 40 are, the slowest after 147 s.
 - *Nothing wrong, or a radio powers off.* No radio moved with the mesh or went
   searching in any field. A few sent a handful of messages, scouting for
   neighbours lost to fading: at most 0.02% of the airtime.
@@ -50,7 +50,7 @@ spite. Messages are taken as authentic. A radio in between, jammed enough to los
 some neighbours but not all, raises no alarm of its own and relies on others'.
 
 Run: `uv run python sim/scenarios/anti_jam_sweep.py [--seeds N] [--attack NAME]
-[--end-s S] [--jobs N]`. All forty fields take about 27 minutes on four cores.
+[--end-s S] [--jobs N]`. All forty fields take about 30 minutes on four cores.
 """
 
 from __future__ import annotations
