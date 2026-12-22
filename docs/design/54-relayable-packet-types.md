@@ -152,7 +152,7 @@ Each written first, and red on #471's code unless noted.
 5. Addressed to this node, it is dropped and nothing reaches the host.
 6. Types `0x0f` and `0x80` are still dropped. (Green already: it pins #471.)
 7. On a link with `tx_data` off it is not sent.
-8. The unknown-type fuzz input in `libs/wayfinder/fuzz` covers the range.
+8. Every truncation of a frame in the range is dropped without a panic.
 
 ## 6. Rollout
 
@@ -166,10 +166,11 @@ Two proposed designs both claim type `0x0f`: 46 for `UnicastTracked` and 53
 for `ChannelState`. Whichever ships second would have hit it.
 
 - **Design 46** (held) plans four routed types, `0x0f` to `0x12`. Its data
-  header already is this one, with a relay changing only `ttl` (§3.1 there).
-  Moving the four to `0x40` to `0x43` would let them cross an older relay, and
-  clears the clash. That is an edit for whoever takes 46 off hold, who should
-  also check that its reports keep §3.1's two promises.
+  header already starts with this one, and a relay changes only `ttl` (§3.1
+  there).
+  Its reports start with the same nine bytes. Moving the four to `0x40` to
+  `0x43` would let them cross an older relay, and clears the clash. That is an
+  edit for whoever takes 46 off hold.
 - **Design 53**'s `ChannelState` is link-local and never relayed, so `0x0f` is
   right for it and stays.
 
