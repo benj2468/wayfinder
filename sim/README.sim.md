@@ -1,17 +1,14 @@
-# Wayfinder mesh simulation (docker-compose)
+# The Wayfinder mesh simulator
 
-A throwaway multi-node mesh you can stand up locally to watch BATMAN routing
-converge and inspect it with the `wayfinder-tui` dashboard.
+A [SimPy](https://simpy.readthedocs.io)-scheduled harness that drives the real
+routing code (`wayfinder-py`'s `PyDriver`) against models of radios, terrain and
+movement. A scenario describes the topology, the channels and what to record.
+The scenarios are in [`sim/scenarios/`](./scenarios/) and the package is
+[`sim/src/wayfinder_sim/`](./src/wayfinder_sim/).
 
-For a physics-driven, single-process simulation instead of real containers
-and sockets — e.g. modeling a moving node's radio link quality as a function
-of distance and watching BATMAN's next-hop selection react — see
-[`sim/scenarios/`](./scenarios/), built on the `wayfinder-sim` package in
-[`sim/src/wayfinder_sim/`](./src/wayfinder_sim/): a small SimPy-scheduled
-harness that drives real `wayfinder-py` `PyDriver`s (the PyO3 binding over
-the tick-based mesh driver) against Python-side `Mobility`/`Channel` models,
-so a scenario only has to describe topology, channel tuning, and what to
-record — not tick/delivery bookkeeping.
+It runs as fast as the machine allows for measurements, or
+[at wall-clock speed](#real-programs-over-the-simulated-radios) to carry real
+programs and answer [`wayfinderctl` and the dashboards](#managing-a-simulated-node).
 
 `wayfinder-sim` is a uv workspace member and a dependency of the root
 `wayfinder-dev` project, so a plain `uv sync` installs it (editable) and
@@ -28,8 +25,7 @@ uv run --group sim python sim/scenarios/drone_relay.py
 ### Writing a scenario
 
 A scenario builds a `Node`/`Link` topology (via `wayfinder_sim.topology`'s
-`pair`/`path`/`complete_graph`/`shared_lan`/`diamond`/`star`, mirroring
-`scripts/topology.py`'s docker-topology vocabulary), wires it into a
+`pair`/`path`/`complete_graph`/`shared_lan`/`diamond`/`star`), wires it into a
 `Simulation`, registers what to record, and runs it:
 
 ```python
@@ -815,186 +811,15 @@ table takes minutes to simulate).
 page's range-and-terrain section; with it they write the JSON and skip their
 own charts and HTML reports.
 
-## Topology
+## Running real nodes
 
-The default is a **4-node diamond bolted onto a 5-node complete-graph mesh**,
-joined by a single link (`d4 ⇄ m1`):
+Everything above runs the routing code inside the simulator, not the
+`wayfinder-tap` program around it. For what only the program has:
 
-```
-        d2                 m2───m3
-       /  \               /│ ╳ │\
-   d1 ┤    ├ d4 ──── m1 ──┤ ╳   ╳ ├ (every m_i ⇄ m_j)
-       \  /               \│ ╳ │/
-        d3                 m4───m5
-   diamond (2 disjoint     K5 mesh (10 links,
-   2-hop paths d1⇒d4)      every pair direct)
-```
-
-* The **diamond** (`d1..d4`) gives two disjoint 2-hop paths between `d1` and
-  `d4`, so you can watch failover when a path is cut.
-* The **mesh** (`m1..m5`) is a complete graph K5 — every pair of mesh nodes is
-  joined by its own point-to-point link, so each is a distinct interface the
-  router paces independently.
-* `d4 ⇄ m1` is the **only** bridge between the two clusters, so traffic from the
-  diamond into the deep mesh (e.g. `d1 → m5`) must cross the diamond, hop the
-  bridge, then route through the mesh — a multi-hop path the TUI visualises.
-
-Every docker network is a **separate** bridge — its own isolated L2 segment
-carrying raw mesh frames (EtherType `0x4305`). A node hears only the nodes it
-shares a segment with; everything else is reached by BATMAN forwarding.
-
-## Editing the topology
-
-The topology is **generated** by [`scripts/topology.py`](../scripts/topology.py) — the
-sim image derives each node's config from the NICs docker attaches, so the
-compose wiring *is* the topology. Edit `build_links()` (or the helpers
-`diamond`, `complete_graph`, `path`, `shared_lan`) and re-run; nothing else
-changes.
-
-```bash
-python scripts/topology.py graph             # ASCII adjacency summary
-python scripts/topology.py print             # the generated compose YAML
-python scripts/topology.py up                # write ephemeral file + compose up --build -d
-python scripts/topology.py logs d1 m5        # follow specific nodes
-python scripts/topology.py down              # tear it down (removes networks)
-python scripts/topology.py write             # refresh the committed docker-compose.yml
-```
-
-`up`/`down`/`logs` operate on an ephemeral, gitignored file
-(`.sim-compose.gen.yml`) under the fixed project name `wayfinder-sim`.
-
-> **`write` with no path targets `docker-compose.yml`, which is no longer a
-> topology snapshot.** That file is now the *deployment* compose (release images
-> from `containers/Dockerfile`), so `topology.py write` with no argument
-> overwrites it with a simulation topology. Pass an explicit path.
-
-## Shaping a link
-
-A docker bridge is a perfect wire. `shape` makes one behave more like a radio
-link, in both directions, while traffic is crossing it:
-
-```bash
-python scripts/topology.py shape m1-r1 --rate 2mbit --delay 10 --jitter 3 --loss 5
-python scripts/topology.py shape m1-r1       # no options: a perfect wire again
-python scripts/topology.py shape all --rate 5mbit
-```
-
-* `--delay` and `--jitter` are milliseconds one way and `--loss` is a percent of
-  frames, so a round trip pays each twice.
-* A link over its `--rate` holds a frame for up to 100 ms and then drops it.
-* `--loss` and `--delay` need the docker host's kernel to have `netem`
-  (`modprobe sch_netem`; some Ubuntu kernels ship it in a separate
-  `linux-modules-extra-$(uname -r)` package).
-  `--rate` alone does not.
-* Restarting a node returns its links to perfect.
-
-This shapes each sender on its own. Radios contending for one channel, range and
-interference are what the simulator above models.
-
-## Dashboards
-
-Every node gets its own `wayfinder-web` container beside it, published on
-loopback: `8080` for the first node in the topology, `8081` for the second, and
-so on. `up` prints the table, and `graph` repeats it per node.
-
-```bash
-cargo build --workspace     # the nodes
-cargo leptos build          # the dashboard — see below, a plain build is not enough
-python scripts/topology.py up
-# → dashboards:
-#     d1     http://127.0.0.1:8080
-#     d2     http://127.0.0.1:8081
-#     …
-```
-
-`wayfinder-web` is the one binary a plain `cargo build` does **not** produce
-usably: the crate's default feature set is deliberately empty, so it compiles to
-a stub, and the wasm half that makes the page interactive is not built at all.
-`cargo leptos build` produces both. Skip it and the container says so at startup
-rather than serving a dashboard that silently never updates.
-
-The dashboards authenticate with a shared **operator** identity minted alongside
-the node certificates — an enrolled node refuses any management connection that
-cannot present a certificate carrying the admin capability, so a node's own
-member cert is deliberately not enough.
-
-## Identity, and what this sim does not exercise
-
-`scripts/topology.py` mints the mesh root, one plain **member** certificate per
-node, and one **admin** operator certificate on the host *before* the stack
-starts. Each node mounts only its own at `/secrets` and is a mesh member from
-its first instant — which also makes its MAC (derived from that seed)
-reproducible across runs.
-
-Nothing enrols at runtime. An earlier version had each node generate a key at
-startup and enroll against the provider over the management API; once that API
-required an authenticated TLS handshake, that stopped being possible — a node
-with no certificate cannot open the connection it would use to request one. So
-**online enrollment and the CSR-approval flow are not exercised here**, even
-though the provider still serves those RPCs for a CSR submitted by hand
-(`--require-approval` still gates those).
-
-## Stress-testing the flood path
-
-`blast` floods broadcast traffic from one node into a **running** stack, to see
-how the mesh and the application hold up under a storm of flooded frames. It
-`docker compose exec`s `ping` at the subnet broadcast address, so every frame
-goes to the all-ones MAC and the router floods it out *every* mesh interface
-(the `BatmanPacketType::Bcast` path). Egress is pinned to the host TAP with `ping -I
-wayfinder0`, so the traffic enters the mesh through the node — it never leaks
-straight onto the `eth*` segment NICs.
-
-```bash
-python scripts/topology.py up                                  # stack must be up first
-python scripts/topology.py blast m1 --rate 200 --size 1000 --duration 30
-python scripts/topology.py blast d1 --rate 0 --size 1400       # --rate 0 = flood as fast as possible
-python scripts/topology.py blast                               # first node, 100 fps × 1000 B for 10 s
-```
-
-* `--rate` is frames/second (`0` uses `ping -f` to flood as fast as the kernel
-  accepts); `--size` is the **total IP packet size** in bytes; `--duration` is
-  how long to run (`0` runs until you Ctrl-C).
-* The origin `NODE` defaults to the first node in the topology; pass any node
-  name to blast from there instead.
-* Watch the fallout in another terminal: `python scripts/topology.py logs` for OGM/
-  forwarding churn, or `docker exec -it wf-<node> wayfinder-tui` to see whether
-  routing stays converged under load.
-
-A link with **2 members** is a point-to-point segment; a link with **more**
-members is a single shared LAN where everyone hears everyone (swap
-`complete_graph("m", 5)` for `shared_lan([...])` if you want the mesh on one
-wire instead of 10).
-
-## How it works
-
-* `sim.Dockerfile` builds `wayfinder-tap` **and** `wayfinder-tui` onto a
-  `debian-slim` base (the production `Dockerfile` is distroless and tap-only).
-* The image's entrypoint generates the node config at start: it discovers every
-  `eth*` NIC docker attached and emits one `RawL2` link per NIC. It also enables
-  the management API on TCP `0.0.0.0:7700`.
-* Per-link **OGM backoff** (the adaptive Trickle interval) defaults to 1 s → 64 s.
-  Set `OGM_I_MIN_MS` / `OGM_I_MAX_MS` on a node (via `build_nodes()` in the
-  script, or `environment:` in compose) to pin that node's bounds on every link —
-  e.g. a slow-radio node that should chatter less.
-* Each node creates a kernel TAP (`wayfinder0`) for host-facing traffic; its MAC
-  becomes the node's mesh identifier. This needs `NET_ADMIN` + `/dev/net/tun`,
-  and the `AF_PACKET` RawL2 sockets need `NET_RAW` — both granted in the compose
-  file.
-
-## Inspecting it
-
-Containers are named `wf-<node>`, so these work whichever way the stack was
-started (the script uses the project name `wayfinder-sim`):
-
-```bash
-docker exec -it wf-d1 wayfinder-tui       # d1's routing tree (reaches the mesh via d4→m1)
-docker exec -it wf-m3 wayfinder-tui       # a mesh node: m1,m2,m4,m5 direct; diamond multi-hop
-python scripts/topology.py logs d4            # the bridge node: watch OGM/route activity
-```
-
-In the TUI, the **Routing Table** tab is the interesting one: direct (1-hop)
-originators versus those reached via a next-hop neighbor. Use the number keys or
-`←/→` to switch tabs, `↑/↓` to select an originator and see its per-neighbor path
-breakdown, and `q` to quit. The TUI defaults to `127.0.0.1:7700`, which each
-node's server listens on, so `docker exec -it wf-<node> wayfinder-tui` just
-works with no arguments.
+- **One real node and its dashboard**: `docker compose up --build` at the root
+  of the repository.
+- **A certificate authority, enrollment and the tunnel**, across several
+  machines: the NixOS VM tests in [`nix/tests`](../nix/tests), which CI runs on
+  `main`.
+- **Every dashboard tab, the provider's included**, on made-up data: the
+  `mock-node` feature of `bins/wayfinder-web`.

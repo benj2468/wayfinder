@@ -1,7 +1,5 @@
-"""Topology builders — wiring vocabulary mirroring `scripts/topology.py`'s
-`diamond`/`complete_graph`/`path`/`shared_lan`, adapted to this in-process
-engine: there are no docker networks here, so a link is a Python `Link`
-object carrying a `Channel` rather than a bare list of member names.
+"""Topology builders: `diamond`, `complete_graph`, `path`, `shared_lan` and
+the rest, each returning the `Link`s of one shape of mesh.
 """
 
 from __future__ import annotations

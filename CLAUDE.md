@@ -202,10 +202,10 @@ aren't rediscovered:
 - **One test is `ignore`d off Linux**: the per-source rate-limit test needs a
   second loopback address (`127.0.0.2`), which only Linux gives `lo` by
   default. Its doc comment has the `ifconfig lo0 alias` line to run it anyway.
-- **The docker sim needs Linux binaries**, and a macOS `cargo build` produces
-  Mach-O. `just sim-binaries` builds them in a container into
-  `target/sim-linux/`, which `containers/sim.Dockerfile` puts first on the
-  node's `PATH`. See `scripts/topology.py`'s module docstring.
+- **The live simulator's host ports need Linux.** `TapPort`
+  (`sim/src/wayfinder_sim/live.py`) is a Linux network namespace, so running
+  real programs over the simulated radios takes a Linux VM. The rest of the
+  simulator, `ManagementPort` included, runs natively.
 
 One environment quirk, fixed in `flake.nix`'s devShell rather than per-command:
 fenix's darwin `rust-lld` has an unusable rpath for `libLLVM.dylib`, which
