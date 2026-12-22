@@ -1,0 +1,359 @@
+"""The channel-change state machine a mesh uses to leave a jammed channel
+together (`wayfinder_sim.agility`, design 53).
+
+Each radio runs one `ChannelAgent`: plain owned state, told what it heard and
+when, answering with what to do. These tests drive it on an explicit clock.
+The last few run it on a real simulated mesh.
+"""
+
+from __future__ import annotations
+
+from random import Random
+
+import pytest
+
+pytest.importorskip("simpy")
+
+from wayfinder_sim.agility import (
+    ChannelAgent,
+    ChannelPlan,
+    ChannelState,
+    Phase,
+    Policy,
+    Send,
+    Tune,
+    attach,
+)
+from wayfinder_sim.channel import FreeSpacePathLoss
+from wayfinder_sim.interference import Jammer
+from wayfinder_sim.medium import FixedRate, Medium
+from wayfinder_sim.mobility import Static, Vec3
+from wayfinder_sim.node import Node
+from wayfinder_sim.scenario import Simulation
+from wayfinder_sim.topology import shared_lan
+
+SPAN = (902.0e6, 928.0e6)
+PLAN = ChannelPlan.evenly_spaced(SPAN, count=16, width_hz=500e3, seed=3)
+P = Policy()
+STEP_S = 0.05
+
+
+def _agent(**changes) -> ChannelAgent:
+    return ChannelAgent(PLAN, Policy(**changes), Random(1), now_s=0.0)
+
+
+def _drive(agent: ChannelAgent, start_s: float, end_s: float, hears=()):
+    """Poll every `STEP_S` over `[start_s, end_s)`, hearing one frame from
+    each of `hears` a second. Returns `(t_s, action)` for every action."""
+    out = []
+    steps = round((end_s - start_s) / STEP_S)
+    for i in range(steps):
+        t = start_s + i * STEP_S
+        if i % round(1.0 / STEP_S) == 0:
+            for src in hears:
+                agent.heard(t, src)
+        out += [(t, a) for a in agent.poll(t)]
+    return out
+
+
+def _tunes(actions):
+    return [a.epoch for _, a in actions if isinstance(a, Tune)]
+
+
+def _sends(actions):
+    return [a.state for _, a in actions if isinstance(a, Send)]
+
+
+# --- the plan ---------------------------------------------------------------
+
+
+def test_every_channel_comes_up_once_a_cycle_and_the_seed_sets_the_order():
+    bands = [PLAN.band(e) for e in range(16)]
+    assert len(set(bands)) == 16
+    assert PLAN.band(16) == PLAN.band(0)
+    other = ChannelPlan.evenly_spaced(SPAN, count=16, width_hz=500e3, seed=4)
+    assert [other.band(e) for e in range(16)] != bands
+
+
+def test_a_state_survives_the_wire_and_rubbish_does_not():
+    for s in (
+        ChannelState(epoch=70_000, probe=True),
+        ChannelState(epoch=3, sure=False),
+    ):
+        assert ChannelState.decode(s.encode()) == s
+    assert ChannelState.decode(b"") is None
+    assert ChannelState.decode(b"\x07" + s.encode()[1:]) is None
+    assert ChannelState.decode(s.encode()[:-1]) is None
+
+
+# --- the alarm --------------------------------------------------------------
+
+
+def test_a_radio_that_hears_its_neighbours_never_moves_or_sends():
+    agent = _agent()
+    assert _drive(agent, 0.0, 60.0, hears="ab") == []
+    assert (agent.phase, agent.epoch) == (Phase.SETTLED, 0)
+
+
+def test_one_neighbour_of_two_going_quiet_is_not_a_jammer():
+    agent = _agent()
+    _drive(agent, 0.0, 10.0, hears="ab")
+    assert _drive(agent, 10.0, 60.0, hears="a") == []
+
+
+def test_every_neighbour_going_quiet_announces_then_moves():
+    agent = _agent()
+    _drive(agent, 0.0, 10.0, hears="ab")  # last heard at 9 s
+    acts = _drive(agent, 10.0, 16.0)
+    assert [s.epoch for s in _sends(acts)[: P.announce_count]] == [1] * P.announce_count
+    assert _tunes(acts) == [1]
+    first_send = next(t for t, a in acts if isinstance(a, Send))
+    moved = next(t for t, a in acts if isinstance(a, Tune))
+    assert first_send == pytest.approx(9.0 + P.silence_s, abs=0.11)
+    assert first_send < moved < first_send + 1.5
+
+
+def test_losing_the_only_neighbour_searches_without_dragging_anyone():
+    # With one neighbour, jamming and its power-off look the same, so the
+    # radio may cost itself a search but must not move the mesh.
+    agent = _agent()
+    _drive(agent, 0.0, 10.0, hears="a")
+    acts = _drive(agent, 10.0, 40.0)
+    assert agent.phase is Phase.SEARCHING
+    tuned = 0
+    for _, a in acts:
+        if isinstance(a, Tune):
+            tuned = a.epoch
+        else:
+            assert a.state.epoch == tuned
+
+
+# --- following --------------------------------------------------------------
+
+
+def test_an_announcement_is_passed_on_before_it_is_followed():
+    agent = _agent()
+    _drive(agent, 0.0, 10.0, hears="ab")
+    agent.heard_state(10.0, "a", ChannelState(1))
+    acts = _drive(agent, 10.0, 12.0, hears="b")
+    kinds = [type(a) for _, a in acts]
+    assert kinds.index(Tune) == P.announce_count
+    assert {s.epoch for s in _sends(acts)} == {1}
+    assert agent.epoch == 1
+
+
+def test_an_old_announcement_moves_nobody_and_is_answered():
+    agent = _agent()
+    _drive(agent, 0.0, 10.0, hears="ab")
+    agent.heard_state(10.0, "a", ChannelState(3))
+    _drive(agent, 10.0, 20.0, hears="ab")
+    agent.heard_state(20.0, "a", ChannelState(1))
+    acts = _drive(agent, 20.0, 25.0, hears="ab")
+    assert _tunes(acts) == []
+    assert _sends(acts) == [ChannelState(3)]
+
+
+def test_only_one_radio_need_answer_a_question():
+    agent = _agent()
+    _drive(agent, 0.0, 10.0, hears="ab")
+    agent.heard_state(10.0, "z", ChannelState(0, probe=True))
+    agent.heard_state(10.0, "a", ChannelState(0))  # a answered first
+    assert _sends(_drive(agent, 10.0, 12.0, hears="ab")) == []
+
+
+def test_a_settled_radio_refuses_a_jump_past_the_limit():
+    agent = _agent()
+    _drive(agent, 0.0, 10.0, hears="ab")
+    agent.heard_state(10.0, "a", ChannelState(P.max_jump + 1))
+    assert _tunes(_drive(agent, 10.0, 20.0, hears="ab")) == []
+
+
+# --- searching and regrouping -----------------------------------------------
+
+
+def test_a_move_nobody_followed_turns_into_a_search_that_calls_from_the_old_channel():
+    agent = _agent()
+    _drive(agent, 0.0, 10.0, hears="ab")
+    acts = _drive(agent, 10.0, 80.0)
+    assert agent.phase is Phase.SEARCHING
+    assert {0, 1, 2} <= set(_tunes(acts))
+    # Back on the old channel, still deaf there, it says where to go.
+    on, called = 0, False
+    for _, a in acts:
+        if isinstance(a, Tune):
+            on = a.epoch
+        elif on == 0 and a.state.epoch == 1:
+            called = True
+    assert called
+
+
+def test_a_move_that_worked_clears_the_jam():
+    # Later losing its only neighbour must not call the mesh anywhere.
+    agent = _agent()
+    _drive(agent, 0.0, 10.0, hears="ab")
+    _drive(agent, 10.0, 16.0)
+    assert agent.epoch == 1
+    _drive(agent, 16.0, 30.0, hears="a")
+    on = 1
+    for _, a in _drive(agent, 30.0, 80.0):
+        if isinstance(a, Tune):
+            on = a.epoch
+        else:
+            assert a.state.epoch == on
+
+
+def test_a_searcher_settles_where_it_hears_the_mesh():
+    agent = _agent()
+    _drive(agent, 0.0, 10.0, hears="ab")
+    t = 10.0
+    while not (agent.phase is Phase.SEARCHING and agent.epoch == 0):
+        _drive(agent, t, t + STEP_S)
+        t += STEP_S
+    agent.heard(t, "b")
+    assert (agent.phase, agent.epoch) == (Phase.SETTLED, 0)
+
+
+def test_a_searcher_adopts_the_epoch_it_is_told_on_the_same_channel():
+    agent = _agent()
+    _drive(agent, 0.0, 10.0, hears="a")
+    t = 10.0
+    while not (agent.phase is Phase.SEARCHING and agent.epoch == 1):
+        _drive(agent, t, t + STEP_S)
+        t += STEP_S
+    agent.heard_state(t, "z", ChannelState(1 + 16 * 5))
+    assert agent.epoch == 81
+    assert _tunes(_drive(agent, t, t + 2.0, hears="z")) == []
+
+
+def test_nobody_who_knows_the_epoch_follows_one_who_is_guessing():
+    agent = _agent()
+    _drive(agent, 0.0, 10.0, hears="ab")
+    agent.heard_state(10.0, "z", ChannelState(5, probe=True, sure=False))
+    acts = _drive(agent, 10.0, 12.0, hears="ab")
+    assert (_tunes(acts), _sends(acts)) == ([], [ChannelState(0)])
+
+
+def test_a_radio_that_is_guessing_gives_way_even_to_a_lower_epoch():
+    agent = ChannelAgent(PLAN, P, Random(1), now_s=0.0, epoch=11, sure=False)
+    _drive(agent, 0.0, 3.0, hears="a")
+    agent.heard_state(3.0, "b", ChannelState(2))
+    acts = _drive(agent, 3.0, 5.0, hears="a")
+    assert _tunes(acts) == [2]
+    assert _sends(acts)[0] == ChannelState(2)  # and it brings its company
+    assert agent.sure
+
+
+def test_a_radio_that_is_guessing_keeps_looking_over_the_whole_plan():
+    agent = ChannelAgent(PLAN, P, Random(1), now_s=0.0, epoch=11, sure=False)
+    acts = _drive(agent, 0.0, 200.0, hears="ab")
+    tunes = _tunes(acts)
+    assert tunes[:6:2] == [12, 13, 14]  # onward from where it last was, first
+    assert len({e % 16 for e in tunes}) > 10
+    assert acts[-1][0] > 190.0
+
+
+def test_a_radio_that_is_guessing_takes_the_count_from_one_on_its_channel():
+    agent = ChannelAgent(PLAN, P, Random(1), now_s=0.0, epoch=19, sure=False)
+    _drive(agent, 0.0, 3.0, hears="a")
+    agent.heard_state(3.0, "b", ChannelState(3))
+    assert _tunes(_drive(agent, 3.0, 5.0, hears="a")) == []
+    assert (agent.epoch, agent.sure) == (3, True)
+
+
+def test_a_radio_missing_neighbours_after_a_move_scouts_and_comes_home():
+    agent = _agent()
+    _drive(agent, 0.0, 10.0, hears="abc")
+    agent.heard_state(10.0, "a", ChannelState(1))
+    acts = _drive(agent, 10.0, 80.0, hears="a")  # b and c never turn up
+    tunes = _tunes(acts)
+    assert tunes[0] == 1
+    assert len(tunes) > 2
+    assert set(tunes[2::2]) == {1}  # every trip ends at home
+    assert all(s.epoch == 1 for s in _sends(acts))
+
+
+def test_a_radio_most_of_whose_neighbours_vanish_looks_on_the_next_channel():
+    # Two radios close together can still hear each other through a jammer
+    # that has driven everyone else off. Neither is ever wholly silenced, so
+    # neither raises the alarm; one has to go and look.
+    agent = _agent()
+    _drive(agent, 0.0, 10.0, hears="abcd")
+    acts = _drive(agent, 10.0, 25.0, hears="a")
+    assert _tunes(acts)[:2] == [1, 0]
+    t = 25.0
+    while agent.phase is not Phase.SCOUTING:
+        _drive(agent, t, t + STEP_S, hears="a")
+        t += STEP_S
+    agent.heard_state(t, "b", ChannelState(1))  # they are there
+    acts = _drive(agent, t, t + 5.0, hears="a")
+    # Home first, to fetch the radio still there.
+    assert _tunes(acts) == [0, 1]
+    assert ChannelState(1) in _sends(acts)
+
+
+def test_a_search_keeps_coming_back_to_the_last_channel_that_worked():
+    # Where a mesh scattered by a jammer on every channel finds itself again.
+    agent = _agent()
+    _drive(agent, 0.0, 10.0, hears="ab")
+    _drive(agent, 10.0, 30.0)
+    stayed = {}
+    for i in range(round(120.0 / STEP_S)):
+        _drive(agent, 30.0 + i * STEP_S, 30.0 + (i + 1) * STEP_S)
+        stayed[agent.epoch] = stayed.get(agent.epoch, 0.0) + STEP_S
+    assert agent.phase is Phase.SEARCHING
+    assert stayed[0] > 40.0
+    assert {e % 16 for e in stayed} == set(range(16))
+
+
+def test_an_undisturbed_radio_does_not_scout_for_a_dead_neighbour():
+    agent = _agent()
+    _drive(agent, 0.0, 10.0, hears="abc")
+    assert _drive(agent, 10.0, 200.0, hears="ab") == []
+
+
+# --- on a mesh --------------------------------------------------------------
+
+
+def _mesh(policy: Policy):
+    """Four radios in a square 300 m across, and a jammer on the home channel
+    beside `a` from 20 s that only `a` cannot hear through."""
+    radio = FreeSpacePathLoss(
+        freq_hz=915e6, tx_power_dbm=14.0, noise_sigma_db=0.0, delivery_steepness=5.0
+    )
+    at = {"a": (0, 0), "b": (300, 0), "c": (0, 300), "d": (300, 300)}
+    (link,) = shared_lan(list(at), radio)
+    link.name, link.medium = "air", Medium(phy=FixedRate(250_000))
+    nodes = [Node(n, mobility=Static(Vec3(x, y, 2.0))) for n, (x, y) in at.items()]
+    sim = Simulation(nodes, [link], seed=1, timing="arrival")
+    band = PLAN.band(0)
+    sim.add_jammer(
+        Jammer(
+            "j",
+            mobility=Static(Vec3(-5.0, 0.0, 2.0)),
+            power_dbm=0.0,
+            freq_hz=sum(band) / 2,
+            band=band,
+            active=(20.0, 200.0),
+        )
+    )
+    return sim, attach(sim, "air", PLAN, policy)
+
+
+def test_the_mesh_follows_a_radio_that_cannot_hear_it():
+    sim, agents = _mesh(Policy())
+    sim.run(until_s=19.0)
+    assert {a.epoch for a in agents.values()} == {0}
+    sim.run(until_s=30.0)
+    assert {a.epoch for a in agents.values()} == {1}
+    assert {sim.band_of(n, "air") for n in agents} == {PLAN.band(1)}
+    assert sim.interference_dbm("a") is None
+    sim.run(until_s=60.0)
+    assert sim.has_route("a", "d")
+    assert {a.moves for a in agents.values()} == {1}
+
+
+def test_without_announcements_the_jammed_radio_leaves_alone():
+    sim, agents = _mesh(Policy(announce=False, search=False))
+    sim.run(until_s=60.0)
+    assert agents["a"].epoch != 0
+    assert {agents[n].epoch for n in "bcd"} == {0}
