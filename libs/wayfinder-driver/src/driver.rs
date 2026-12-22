@@ -4685,12 +4685,11 @@ mod tests {
                 got.expect("a report within the deadline");
             }
         }
-        assert_eq!(
-            driver
-                .with_router(|r| r.reporting_source_occupancy().0)
-                .await,
-            1
-        );
+        // Serviced, not merely sent: the deadline that woke the loop is gone.
+        let next = driver
+            .with_router(|r| r.next_delivery_after(Duration::from_secs(5)))
+            .await;
+        assert!(next > Some(Duration::from_secs(1)), "{next:?}");
     }
 
     /// Installing a credential is the other place auth state crosses the stack

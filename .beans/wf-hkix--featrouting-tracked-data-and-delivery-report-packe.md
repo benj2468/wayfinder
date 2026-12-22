@@ -21,8 +21,17 @@ Shipped in three parts:
 - #496: the source and receiver ledgers in `libs/wayfinder/src/delivery.rs`,
   with running totals at both ends for wf-cnt2.
 - The PR that completes this bean: `libs/wayfinder/src/tracked.rs` connects
-  them in `CentralRouter`, and every shell sends the reports that fall due. A
-  host keeps rows for 16 destinations and 32 sources; a board keeps none.
+  them in `CentralRouter`. A host keeps rows for 16 destinations and 32
+  sources; a board keeps none.
+
+Each shell sends the reports that fall due, through
+`wayfinder_driver_core::poll_due_deliveries`:
+
+- tokio (`libs/wayfinder-driver/src/driver.rs:1518`) and embedded
+  (`libs/wayfinder-embedded-driver/src/lib.rs:753`, `:1168`), by way of
+  `poll_due_all`;
+- tick (`libs/wayfinder-tick-driver/src/lib.rs:200`). Its router has no rows
+  until wf-mcj9 gives it some.
 
 It stays inert until wf-ivmm calls
 `set_boot_epoch`. The per-interface setting is wf-sjgl.
