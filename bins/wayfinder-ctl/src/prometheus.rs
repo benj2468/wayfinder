@@ -769,6 +769,37 @@ mod tests {
                     },
                 ],
             }),
+            delivery: Some(DeliveryStatus {
+                boot_epoch: Some(7),
+                destinations: vec![DeliveryDestination {
+                    destination: mac(3),
+                    untracked_frames: 5,
+                    first_hops: vec![
+                        DeliveryFirstHop {
+                            first_hop: mac(2),
+                            sent: 40,
+                            delivered: 30,
+                            ratio: Some(51),
+                            ..Default::default()
+                        },
+                        DeliveryFirstHop {
+                            first_hop: mac(4),
+                            sent: 3,
+                            ..Default::default()
+                        },
+                    ],
+                }],
+                sources: vec![DeliverySource {
+                    source: mac(9),
+                    received: 12,
+                    ..Default::default()
+                }],
+                counters: Some(DeliveryCounters {
+                    reports_ahead: 6,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
             keepalive: Some(KeepAliveTable {
                 entries: vec![wayfinder_protos::wayfinder::v1alpha::KeepAliveEntry {
                     neighbor_id: mac(2),
@@ -861,6 +892,7 @@ mod tests {
             metrics: Some(NodeMetrics::default()),
             throughput: Some(Throughput::default()),
             links: Some(LinkQualityTable::default()),
+            delivery: Some(DeliveryStatus::default()),
             keepalive: Some(KeepAliveTable::default()),
             routes: Some(RoutingTable::default()),
             alarms: Some(Alarms::default()),
@@ -951,6 +983,38 @@ mod tests {
             &format!(r#"wayfinder_route_usable{{destination="{down}"}} 0"#),
         );
         assert!(!page.contains(&format!(r#"route_quality{{destination="{down}""#)));
+    }
+
+    /// A ratio nothing has been judged for is left out: 0 would read as "all
+    /// lost" and 1 as "all arrived".
+    #[test]
+    fn delivery_is_reported_per_destination_and_first_hop() {
+        let page = render(Some(&full()));
+        let hop =
+            |n| format!(r#"{{destination="00:00:00:00:00:03",first_hop="00:00:00:00:00:0{n}"}}"#);
+        assert_sample(&page, &format!("wayfinder_delivery_ratio{} 0.2", hop(2)));
+        assert!(!page.contains(&format!("wayfinder_delivery_ratio{}", hop(4))));
+        assert_sample(
+            &page,
+            &format!("wayfinder_delivery_sent_frames_total{} 40", hop(2)),
+        );
+        assert_sample(
+            &page,
+            &format!("wayfinder_delivery_confirmed_frames_total{} 30", hop(2)),
+        );
+        assert_sample(
+            &page,
+            r#"wayfinder_delivery_untracked_frames_total{destination="00:00:00:00:00:03"} 5"#,
+        );
+        assert_sample(
+            &page,
+            r#"wayfinder_delivery_received_frames_total{source="00:00:00:00:00:09"} 12"#,
+        );
+        assert_sample(
+            &page,
+            r#"wayfinder_delivery_uncounted_total{reason="reports_ahead"} 6"#,
+        );
+        assert_sample(&page, "wayfinder_delivery_tracking 1");
     }
 
     #[test]

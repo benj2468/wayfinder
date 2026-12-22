@@ -1240,6 +1240,24 @@ mod tests {
         assert_eq!(only(&ledger, 64).judged, 1);
     }
 
+    /// The ratio drifts back to 1 while nothing is judged, so a reader needs to
+    /// know how old it is.
+    #[test]
+    fn a_ratio_says_how_long_ago_it_was_judged() {
+        let mut ledger = source::<1>();
+        for i in 0..32 {
+            send(&mut ledger, at(i), mac(9), mac(5));
+        }
+        let fresh = only(&ledger, 32);
+        assert_eq!((fresh.ratio, fresh.ratio_age), (None, None));
+        ledger
+            .apply_report(at(100), mac(9), report(31, u64::from(u32::MAX)))
+            .expect("applied");
+        let row = only(&ledger, 5_100);
+        assert_eq!(row.ratio, Some(255));
+        assert_eq!(row.ratio_age, Some(at(5_000)));
+    }
+
     /// The running total answers "how many arrived", which a late report can
     /// still correct. The ratio judges each seqno once and does not move.
     #[test]
@@ -1639,8 +1657,10 @@ mod tests {
         ledger.count(at(0), mac(1), EPOCH, 0).expect("counted");
         ledger.next_report(at(2_000)).expect("report");
         assert_eq!(ledger.next_deadline(at(2_000)), Some(at(118_000)));
+        assert_eq!(ledger.released_idle(), 0);
         assert_eq!(ledger.next_report(at(120_000)), None);
         assert_eq!(ledger.occupancy(), 0);
+        assert_eq!(ledger.released_idle(), 1);
         assert_eq!(ledger.next_deadline(at(120_000)), None);
     }
 

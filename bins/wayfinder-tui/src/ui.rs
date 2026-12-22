@@ -2672,6 +2672,45 @@ mod tests {
         );
     }
 
+    /// The Metrics tab shows where this node's traffic arrives, and gives the
+    /// space back to the chart on a node that tracks none.
+    #[test]
+    fn metrics_tab_shows_delivery_only_when_there_is_some() {
+        use wayfinder_protos::wayfinder::v1alpha::DeliveryDestination;
+        use wayfinder_protos::wayfinder::v1alpha::DeliveryFirstHop;
+
+        let draw = |app: &mut App| -> String {
+            let mut terminal = Terminal::new(TestBackend::new(120, 50)).expect("terminal");
+            terminal.draw(|frame| render(frame, app)).expect("draw");
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect()
+        };
+        let mut app = App::new("test".to_string(), 1000);
+        app.tab = Tab::Metrics;
+        assert!(!draw(&mut app).contains("Delivery"));
+
+        app.snapshot.delivery.destinations = vec![DeliveryDestination {
+            destination: vec![2, 0, 0, 0, 0, 9],
+            untracked_frames: 0,
+            first_hops: vec![DeliveryFirstHop {
+                first_hop: vec![2, 0, 0, 0, 0, 5],
+                sent: 40,
+                delivered: 30,
+                ratio: Some(204),
+                ..Default::default()
+            }],
+        }];
+        let text = draw(&mut app);
+        for want in ["Delivery", "02:00:00:00:00:09", "02:00:00:00:00:05", "80%"] {
+            assert!(text.contains(want), "{want} missing: {text}");
+        }
+    }
+
     /// The Links tab renders the merged OGM-schedule + participation-feature
     /// view: the list shows the derived on/off/mixed status, and the detail
     /// panel for the selected interface shows the OGM interval, each gate's
@@ -2692,6 +2731,7 @@ mod tests {
                 rx_ogm: false,
                 tx_data: true,
                 rx_data: true,
+                track_data: false,
                 tx_keepalive_interval_ms: Some(2000),
                 iface_name: String::new(),
             }],
@@ -2729,6 +2769,7 @@ mod tests {
         assert!(text.contains("[p]"), "rx_ogm key hint missing: {text}");
         assert!(text.contains("[t]"), "tx_data key hint missing: {text}");
         assert!(text.contains("[u]"), "rx_data key hint missing: {text}");
+        assert!(text.contains("[m]"), "track_data key hint missing: {text}");
         assert!(
             text.contains("2000 ms"),
             "keep-alive cadence missing: {text}"
@@ -2754,6 +2795,7 @@ mod tests {
                 rx_ogm: true,
                 tx_data: true,
                 rx_data: true,
+                track_data: false,
                 tx_keepalive_interval_ms: None,
                 iface_name: "lora-roof".into(),
             }],

@@ -1313,6 +1313,7 @@ mod tests {
             rx_ogm: true,
             tx_data: true,
             rx_data: true,
+            track_data: false,
             tx_keepalive_interval_ms: None,
             iface_name: String::new(),
         }]);
@@ -1332,6 +1333,7 @@ mod tests {
             rx_ogm: true,
             tx_data: true,
             rx_data: true,
+            track_data: false,
             tx_keepalive_interval_ms: None,
             iface_name: String::new(),
         }]);
@@ -1349,6 +1351,7 @@ mod tests {
             rx_ogm: false,
             tx_data: true,
             rx_data: false,
+            track_data: false,
             tx_keepalive_interval_ms: None,
             iface_name: String::new(),
         }]);

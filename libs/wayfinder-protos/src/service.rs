@@ -2832,6 +2832,7 @@ impl<P: WayfinderDataProvider> WayfinderService<P> {
 mod tests {
     use super::*;
     use crate::wayfinder::v1alpha::AuthenticateRequest;
+    use crate::wayfinder::v1alpha::GetDeliveryStatusRequest;
     use crate::wayfinder::v1alpha::GetLinkFeaturesTableRequest;
     use crate::wayfinder::v1alpha::GetLinkQualityTableRequest;
     use crate::wayfinder::v1alpha::GetMetricsRequest;
@@ -2860,6 +2861,7 @@ mod tests {
     struct MockProvider {
         link_quality: Vec<LinkQualityEntryData>,
         link_features: Vec<LinkFeaturesEntryData>,
+        delivery: DeliveryStatusData,
         keepalive: Vec<KeepAliveEntryData>,
         ogm_schedule: Vec<OgmScheduleEntryData>,
         throughput: Vec<InterfaceThroughputData>,
@@ -2937,6 +2939,10 @@ mod tests {
 
         fn link_features_table(&self) -> Vec<LinkFeaturesEntryData> {
             self.link_features.clone()
+        }
+
+        fn delivery_status(&self) -> DeliveryStatusData {
+            self.delivery.clone()
         }
 
         fn keepalive_table(&self) -> Vec<KeepAliveEntryData> {
@@ -3516,6 +3522,58 @@ mod tests {
     }
 
     #[test]
+    fn delivery_request_returns_the_providers_status() {
+        let provider = MockProvider {
+            delivery: DeliveryStatusData {
+                boot_epoch: Some(7),
+                reporting_sources: TableOccupancyData {
+                    used: 1,
+                    capacity: 2,
+                },
+                destinations: vec![DeliveryDestinationData {
+                    destination: vec![2],
+                    untracked_frames: 5,
+                    first_hops: vec![DeliveryFirstHopData {
+                        first_hop: vec![3],
+                        first_seqno: 9,
+                        sent: 40,
+                        delivered: 30,
+                        judged: 32,
+                        ratio: Some(191),
+                        ratio_age_ms: Some(1_500),
+                    }],
+                }],
+                sources: vec![DeliverySourceData {
+                    source: vec![4],
+                    epoch: 8,
+                    first_seqno: 1,
+                    received: 12,
+                }],
+                counters: DeliveryCountersData {
+                    reports_ahead: 6,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let ResponseKind::DeliveryStatus(status) = handle(
+            provider,
+            RequestKind::GetDeliveryStatus(GetDeliveryStatusRequest {}),
+        ) else {
+            panic!("expected DeliveryStatus");
+        };
+        assert_eq!(status.boot_epoch, Some(7));
+        assert_eq!(status.reporting_sources.unwrap().capacity, 2);
+        assert_eq!(status.destinations[0].untracked_frames, 5);
+        let hop = &status.destinations[0].first_hops[0];
+        assert_eq!((hop.sent, hop.delivered, hop.judged), (40, 30, 32));
+        assert_eq!((hop.ratio, hop.ratio_age_ms), (Some(191), Some(1_500)));
+        assert_eq!(status.sources[0].received, 12);
+        assert_eq!(status.counters.unwrap().reports_ahead, 6);
+    }
+
+    #[test]
     fn link_features_request_returns_entries() {
         let provider = MockProvider {
             link_features: vec![
@@ -3525,6 +3583,7 @@ mod tests {
                     rx_ogm: true,
                     tx_data: true,
                     rx_data: true,
+                    track_data: false,
                     tx_keepalive_interval_ms: Some(3000),
                     iface_name: "lora0".into(),
                 },
@@ -3534,6 +3593,7 @@ mod tests {
                     rx_ogm: true,
                     tx_data: true,
                     rx_data: true,
+                    track_data: false,
                     tx_keepalive_interval_ms: None,
                     // An interface nobody named stays empty on the wire.
                     iface_name: String::new(),

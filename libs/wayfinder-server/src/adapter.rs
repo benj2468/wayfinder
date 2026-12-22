@@ -2287,6 +2287,143 @@ mod tests {
         assert_eq!(e.tx_keepalive_interval_ms, None);
     }
 
+    wayfinder::define_profile! {
+        /// Small tables, with room to track two flows each way.
+        pub tracking {
+            originators: 8,
+            interfaces: 2,
+            mcast_members: 4,
+            local_mcast: 4,
+            ident_table: 128,
+            ident_live: 100,
+            link_quality: 8,
+            neighbor_keys: 4,
+            revoked: 4,
+            in_flight_cert_requests: 4,
+            pending_replies: 4,
+            max_frame_len: 2048,
+            tracked_dests: 2,
+            reporting_sources: 2,
+        }
+    }
+
+    type TrackingRouter = wayfinder::router_for!(tracking);
+
+    fn tracking_router(n: u8) -> TrackingRouter {
+        let mut router = TrackingRouter::with_capacities(mac(n));
+        router.configure_interface_ogm(
+            0,
+            Duration::from_secs(1),
+            Duration::from_secs(8),
+            Duration::ZERO,
+        );
+        router
+    }
+
+    /// `set_config` for one flag of interface 0.
+    fn set_track_data(router: &mut TrackingRouter, on: bool) -> Result<(), String> {
+        RouterAdapter::new(router, Duration::ZERO).set_config(RuntimeConfigData {
+            link_features: Some(LinkFeaturesData {
+                iface_idx: 0,
+                track_data: Some(on),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+    }
+
+    /// Hand one batman packet from `from` to `router`.
+    fn hand(router: &mut TrackingRouter, now: Duration, from: Mac, packet: &[u8]) {
+        let bytes = link_frame_bytes(
+            from,
+            router.self_ident(),
+            wayfinder::DEFAULT_BATMAN_ETHER_TYPE,
+            packet,
+        );
+        let frame = LinkFrame::ref_from_bytes(&bytes).unwrap();
+        let mut tx = [0u8; 256];
+        router.handle_frame(now, 0, frame, &mut tx, &mut ());
+    }
+
+    /// Both ends of one flow, read back over the management API: switched on at
+    /// runtime, 16 frames sent, 12 of them delivered, one report returned.
+    #[test]
+    fn delivery_status_reads_both_ends_of_a_tracked_flow() {
+        use wayfinder::batman::wire::BatmanUnicastPacket;
+
+        let mut source = tracking_router(1);
+        let mut sink = tracking_router(2);
+        source.set_boot_epoch(7).unwrap();
+        set_track_data(&mut source, true).unwrap();
+        assert!(
+            RouterAdapter::new(&mut source, Duration::ZERO).link_features_table()[0].track_data
+        );
+        // Any data from the sink makes it a known next hop.
+        let hello = BatmanUnicastPacket {
+            packet_type: BatmanPacketType::Unicast.as_u8(),
+            version: BATMAN_VERSION,
+            ttl: 50,
+            dest: mac(1),
+        };
+        hand(&mut source, Duration::ZERO, mac(2), hello.as_bytes());
+
+        let mut tx = [0u8; 256];
+        for i in 0..16u8 {
+            let packet = source
+                .handle_local(Duration::ZERO, mac(2), b"a host frame", &mut tx)
+                .unwrap()
+                .payload
+                .to_vec();
+            if i >= 4 {
+                hand(&mut sink, Duration::ZERO, mac(1), &packet);
+            }
+        }
+        let later = Duration::from_secs(3);
+        let report = sink
+            .poll_delivery(later, &mut tx)
+            .expect("a report is due")
+            .payload
+            .to_vec();
+        hand(&mut source, later, mac(2), &report);
+
+        let status = RouterAdapter::new(&mut source, later).delivery_status();
+        assert_eq!(status.boot_epoch, Some(7));
+        assert!(!status.seqnos_exhausted);
+        let occupancy = |o: TableOccupancyData| (o.used, o.capacity);
+        assert_eq!(occupancy(status.tracked_destinations), (1, 2));
+        assert_eq!(occupancy(status.reporting_sources), (0, 2));
+        let [dest] = status.destinations.as_slice() else {
+            panic!("one destination");
+        };
+        assert_eq!(dest.destination, mac(2).as_bytes());
+        assert_eq!(dest.untracked_frames, 0);
+        let [hop] = dest.first_hops.as_slice() else {
+            panic!("one first hop");
+        };
+        assert_eq!(hop.first_hop, mac(2).as_bytes());
+        assert_eq!((hop.sent, hop.delivered), (16, 12));
+
+        let status = RouterAdapter::new(&mut sink, later).delivery_status();
+        assert_eq!(status.boot_epoch, None, "it does not track its own traffic");
+        assert!(status.destinations.is_empty());
+        let [src] = status.sources.as_slice() else {
+            panic!("one source");
+        };
+        assert_eq!(src.source, mac(1).as_bytes());
+        assert_eq!((src.epoch, src.received), (7, 12));
+    }
+
+    /// Accepting the switch on a node that cannot number its frames would tell
+    /// the operator that deliveries are being measured.
+    #[test]
+    fn set_config_refuses_to_track_without_a_boot_epoch() {
+        let mut router = tracking_router(1);
+        let err = set_track_data(&mut router, true).unwrap_err();
+        assert!(err.contains("boot epoch"), "got: {err}");
+        assert!(!router.link_features(0).track_data);
+        set_track_data(&mut router, false).expect("off is always possible");
+    }
+
     /// A `link_features` update targeting an unregistered interface index is
     /// rejected rather than silently ignored.
     #[test]
