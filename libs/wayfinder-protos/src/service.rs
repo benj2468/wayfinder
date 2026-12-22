@@ -417,6 +417,10 @@ pub struct NodeMetricsData {
     pub uptime_secs: u64,
     /// Distinct directly-reachable (one-hop) neighbours.
     pub neighbor_count: u32,
+    /// Neighbours heard that have not shown they hear this node back: a one-way
+    /// link, seen from the receiving end. Zero on an authenticated mesh, where
+    /// the next-hop proof makes the same check.
+    pub unverified_neighbor_count: u32,
     /// Originator (routing) table occupancy.
     pub originators: TableOccupancyData,
     /// Broadcast-deduplication table occupancy.
@@ -2154,6 +2158,7 @@ pub fn handle_router_read<P: RouterReads + ?Sized>(
             ResponseKind::Metrics(NodeMetrics {
                 uptime_secs: m.uptime_secs,
                 neighbor_count: m.neighbor_count,
+                unverified_neighbor_count: m.unverified_neighbor_count,
                 originators: occ(m.originators),
                 broadcast_dedup: occ(m.broadcast_dedup),
                 local_mcast_groups: occ(m.local_mcast_groups),

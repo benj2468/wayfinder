@@ -1029,6 +1029,7 @@ impl<
         NodeMetricsData {
             uptime_secs: self.now.as_secs(),
             neighbor_count: self.router.neighbor_count() as u32,
+            unverified_neighbor_count: self.router.unverified_neighbor_count() as u32,
             originators: occ(self.router.originator_occupancy()),
             broadcast_dedup: occ(self.router.broadcast_dedup_occupancy()),
             local_mcast_groups: occ(self.router.local_mcast_occupancy()),

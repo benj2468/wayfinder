@@ -165,6 +165,7 @@ fn render_metrics(page: &mut Page, metrics: &NodeMetrics) {
     let NodeMetrics {
         uptime_secs,
         neighbor_count,
+        unverified_neighbor_count,
         originators,
         broadcast_dedup,
         local_mcast_groups,
@@ -202,6 +203,11 @@ fn render_metrics(page: &mut Page, metrics: &NodeMetrics) {
         "wayfinder_neighbors",
         "Neighbors reachable in one hop.",
         [(Labels::new(), neighbor_count)],
+    );
+    page.gauge(
+        "wayfinder_unverified_neighbors",
+        "Neighbors heard that have not shown they hear this node back. Staying above zero means a one-way link.",
+        [(Labels::new(), unverified_neighbor_count)],
     );
 
     // A table with no capacity is one this node does not have: the certificate

@@ -1766,7 +1766,16 @@ fn render_node_metrics(frame: &mut Frame, app: &App, area: Rect) {
             };
             vec![
                 field("Uptime", &fmt_uptime(m.uptime_secs)),
-                field("Neighbors (1-hop)", &m.neighbor_count.to_string()),
+                // The second figure is one-way links, seen from this end. Such
+                // a neighbor is never used as a next hop, so this is why a node
+                // that plainly hears others can have no routes.
+                field(
+                    "Neighbors (1-hop)",
+                    &format!(
+                        "{} ({} not hearing us back)",
+                        m.neighbor_count, m.unverified_neighbor_count
+                    ),
+                ),
                 field("Originators (used/cap)", &occ(&m.originators)),
                 field("Broadcast dedup", &occ(&m.broadcast_dedup)),
                 field(
@@ -2462,8 +2471,8 @@ mod tests {
         );
         assert!(text.contains("17"), "relay-oversize-drops value missing");
         assert!(
-            text.contains("Not hearing us back: 3"),
-            "unverified-neighbors row missing"
+            text.contains("(3 not hearing us back)"),
+            "unverified-neighbors figure missing"
         );
         assert!(text.contains("Cert store"), "cert-store row missing");
         assert!(text.contains("5/64"), "cert-store occupancy value missing");

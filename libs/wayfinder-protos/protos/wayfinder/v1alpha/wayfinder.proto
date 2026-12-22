@@ -2342,6 +2342,17 @@ message NodeMetrics {
   // again, because each admission is an occasion on which a window went
   // unchecked.  Zero when authentication is off.
   uint32 unjudged_cert_admissions = 23;
+
+  // Neighbours this node hears that have not shown they hear it: a one-way
+  // link, seen from the receiving end. Such a neighbour is never used as a next
+  // hop, so a node with neighbours and no routes is explained here.
+  //
+  // A gauge, evaluated at request time. Briefly nonzero when a neighbour first
+  // appears, until it echoes one of this node's OGMs; one that stays nonzero is
+  // the fault. Zero on an authenticated mesh, where the next-hop proof makes the
+  // same check, and for a neighbour heard on an interface where this node sends
+  // no OGMs, since there is nothing for it to echo.
+  uint32 unverified_neighbor_count = 28;
 }
 
 // Marker payload indicating the router would flood a packet out of every
