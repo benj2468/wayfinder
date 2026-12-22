@@ -520,13 +520,14 @@ impl SeqnoAdmission {
 ///   needs correcting;
 /// - an exact [`Duplicate`](SeqnoVerdict::Duplicate) changes nothing at all —
 ///   the common case, and the one that must stay free;
-/// - a duplicate *behind* the high-water opens a [`SeqnoResyncWatch`] too, but
-///   completes one only with a number newer than the run's first. An
-///   originator that restarts against a high-water inside the reorder
-///   tolerance, or climbs into it, sends nothing implausible, and without this
-///   it is refused until its counter passes the old value: minutes for OGMs,
-///   longer for broadcasts. Stragglers do not get there. The next advance
-///   clears the watch, and a straggler from an originator quiet for the whole
+/// - a duplicate *behind* the high-water opens a [`SeqnoResyncWatch`] too, and
+///   once the run has persisted for `reset_protection` this arm completes it
+///   only with a number newer than the run's first. An originator that
+///   restarts against a high-water inside the reorder tolerance, or climbs
+///   into it, sends nothing implausible, and without this it is refused until
+///   its counter passes the old value: minutes for OGMs, longer for
+///   broadcasts. Stragglers do not get there. The next advance clears the
+///   watch, and a straggler from an originator quiet for the whole
 ///   `reset_protection` would have to be that late itself;
 /// - an [`Implausible`](SeqnoVerdict::Implausible) opens (or continues) a
 ///   [`SeqnoResyncWatch`], and once that run has persisted for the bands'
@@ -534,7 +535,26 @@ impl SeqnoAdmission {
 ///   *started* the run, after which the frame that tripped the deadline is
 ///   judged afresh against the restored value and may itself advance it.
 ///
-/// The third arm is what makes every wrong high-water self-correcting, whether
+/// The last two arms share **one** watch, and either may complete a run the
+/// other opened. That allows two crossings, both accepted:
+///
+/// - a watch opened by a near-band straggler is completed by *any* frame that
+///   reaches the implausible arm after `reset_protection`, which rewinds the
+///   high-water to the straggler's own number, at most the reorder tolerance
+///   (16) behind it;
+/// - a watch opened by a genuine restart's implausible frame is completed by
+///   an old-session number in the near band, which then becomes the
+///   high-water, so the restarted originator waits one more
+///   `reset_protection` before it is re-flooded again.
+///
+/// Neither can be closed by keeping the arms' watches apart: a restart whose
+/// counter climbs from the implausible band into the reorder tolerance needs
+/// the shared watch to complete at all. Both are bounded (a rewind of at most
+/// 16, or one extra `reset_protection` wait), neither raises the high-water,
+/// the implausible arm alone already allows a deeper rewind, and the
+/// originator's next honest frame undoes either.
+///
+/// The implausible arm is what makes every wrong high-water self-correcting, whether
 /// it got there by an attacker's forgery, by a reseed after eviction, or by the
 /// originator rebooting — none of which this code can tell apart, and none of
 /// which it has to.
