@@ -1,8 +1,9 @@
-# 54 — Packet types an older node can relay
+# 59 — Packet types an older node can relay
 
-**Status:** Proposed. For wf-v7rn. Builds on #471 (wf-x7un), which must merge
-first. Holds nothing up, but it should ship before the first new routed packet
-type, because it helps only nodes built after it.
+**Status:** Proposed. For wf-v7rn. Builds on #471 (wf-x7un), which is merged.
+It should ship before the first new routed packet type, because it helps only
+nodes built after it. Design 46 is being built now and adds four, so its packet
+types (wf-hkix) should wait for this decision.
 
 **Scope:** `libs/batman` (one constant range, one arm in `handle_rx`),
 `libs/wayfinder` (the two link gates), the Wireshark dissector. **Not
@@ -156,7 +157,7 @@ Each written first, and red on #471's code unless noted.
 
 ## 6. Rollout
 
-One PR after #471. It changes what a node does with bytes that nobody sends
+One PR, before design 46's packet types. It changes what a node does with bytes that nobody sends
 yet, so there is no order to upgrade in and nothing to turn on. Its value is
 the time it is deployed before the first type in the range is.
 
@@ -165,12 +166,11 @@ the time it is deployed before the first type in the range is.
 Two proposed designs both claim type `0x0f`: 46 for `UnicastTracked` and 53
 for `ChannelState`. Whichever ships second would have hit it.
 
-- **Design 46** (held) plans four routed types, `0x0f` to `0x12`. Its data
-  header already starts with this one, and a relay changes only `ttl` (§3.1
-  there).
-  Its reports start with the same nine bytes. Moving the four to `0x40` to
-  `0x43` would let them cross an older relay, and clears the clash. That is an
-  edit for whoever takes 46 off hold.
+- **Design 46** plans four routed types, `0x0f` to `0x12`. All four already
+  start with this header, and a relay changes only `ttl` (§3.1 there). If this
+  design is accepted they become `0x40` to `0x43`, in the PR that adds them
+  (wf-hkix). Nothing else in design 46 changes. That clears the clash and lets
+  tracked data cross a relay that predates it.
 - **Design 53**'s `ChannelState` is link-local and never relayed, so `0x0f` is
   right for it and stays.
 
@@ -201,6 +201,8 @@ for `ChannelState`. Whichever ships second would have hit it.
 2. **`0x40` to `0x7f`.** **Recommendation:** yes, matching batman-adv.
 3. **Treat the range as data on a link with data turned off** (§3.5).
    **Recommendation:** yes.
+4. **Design 46's four types take `0x40` to `0x43`** instead of `0x0f` to `0x12`
+   (§7). **Recommendation:** yes. Changing them is free until they ship.
 
 ## 10. Key file map
 
