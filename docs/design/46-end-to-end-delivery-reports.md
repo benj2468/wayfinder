@@ -566,6 +566,12 @@ As built, a row is 48 bytes with its padding, 1,536 for a host's 32. Rules:
 - **A row is created only by a frame whose data tag verifies** (§3.1).
   A spoofed `orig` cannot verify, so it can neither create a row nor displace
   one.
+- **A destination counts and reports whether or not it tracks anything
+  itself**, with no setting of its own. Tracking is the source's choice, and
+  a source judges "no report" as lost (§3.4), so a destination that stayed
+  silent until configured would make every honest relay on the way look
+  lossy. What a stranger can cost a host on an open mesh is bounded: 32 rows,
+  and at most one 31-byte report per frame it sends.
 - **A row is protected from eviction only while `highest` has advanced
   within its last report period.** Only a frame above `highest` advances it,
   and within a row the live source created, only the live source can send
