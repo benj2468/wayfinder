@@ -20,10 +20,6 @@ pub enum RoutingAction {
     /// caller's `reply` buffer.
     Consumed,
 
-    /// The packet was data destined for another node.
-    /// Forward it to this next-hop MAC address on the mesh network.
-    ForwardTo(Mac),
-
     /// The packet has reached its final destination (this node).
     /// Hand it up to the local application layer.
     DeliverLocal,

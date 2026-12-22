@@ -226,7 +226,12 @@ time) lives in `libs/wayfinder`'s `ping.rs`.
 1. Checks if the packet is for the local node (`DeliverLocal`).
 2. Validates TTL > 1.
 3. Looks up the next hop in the originator table.
-4. Returns `ForwardTo` with the immediate neighbor address.
+4. Rebuilds the frame into `reply`, addressed to that neighbor with the TTL
+   decremented, and returns `Consumed`.
+
+**A sub-type this build does not know is dropped.** It has no hop limit this
+node can read, and relaying without one never ends: on a shared radio every
+neighbour that overhears a copy re-sends it (`wf-x7un`).
 
 ## Fuzzing
 

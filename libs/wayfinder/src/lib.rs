@@ -1668,8 +1668,7 @@ impl<
 
         // The frame's BATMAN sub-type, decoded once for every gate and demux
         // below.  `None` is a non-BATMAN protocol, an empty payload, or a
-        // sub-type this build does not know — none of which is gated or
-        // specially handled by type; the engine routes those by destination.
+        // sub-type this build does not know. The engine drops all three.
         let packet_type = if protocol == DEFAULT_BATMAN_ETHER_TYPE {
             frame
                 .payload
@@ -1811,14 +1810,10 @@ impl<
         // Exempt: the sub-types meant for every node that hears them —
         // OGMs and broadcasts (which re-flood under the engine's seqno
         // high-water mark) and keep-alives (single-hop) — whose link
-        // `dst` carries no meaning to honour; and an unrecognised
-        // sub-type, which `route_by_dest` deliberately routes by its
-        // link `dst` as the end-to-end address, so a relay is *meant*
-        // to act on one not addressed to it. That is the
-        // forward-compatibility path for a newer peer's packet types.
+        // `dst` carries no meaning to honour.
         let exempt = matches!(
             packet_type,
-            None | Some(BatmanPacketType::Ogm)
+            Some(BatmanPacketType::Ogm)
                 | Some(BatmanPacketType::Keepalive)
                 | Some(BatmanPacketType::Bcast)
         );
@@ -1920,7 +1915,6 @@ impl<
             RoutingAction::Consumed => {
                 self.finish_consumed(now, iface_idx, frame, packet_type, reply)
             }
-            RoutingAction::ForwardTo(next_hop) => Self::forward_to(next_hop, frame, reply),
             RoutingAction::DeliverLocal => {
                 self.finish_local_delivery(now, frame, packet_type, reply)
             }
@@ -2179,27 +2173,6 @@ impl<
         };
         RxOutcome {
             forward,
-            deliver_local: None,
-            pin_egress_iface: None,
-        }
-    }
-
-    /// Re-transmit `frame` to `next_hop`, copying it into `reply`'s buffer.
-    fn forward_to<'rx, 'tx>(
-        next_hop: Mac,
-        frame: &'rx LinkFrame,
-        reply: LinkFrameDataMut<'tx>,
-    ) -> RxOutcome<'rx, 'tx> {
-        // BATMAN told us this packet needs to keep moving.
-        // Re-transmit it out to the designated next-hop neighbor.
-        let len = frame.payload.len().min(reply.payload.len());
-        reply.payload[..len].copy_from_slice(&frame.payload[..len]);
-        RxOutcome {
-            forward: Some(LinkFrameData {
-                dst: next_hop,
-                protocol: DEFAULT_BATMAN_ETHER_TYPE,
-                payload: &reply.payload[..len],
-            }),
             deliver_local: None,
             pin_egress_iface: None,
         }

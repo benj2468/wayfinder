@@ -804,7 +804,6 @@ mod protocol_filtering {
 
         let action = engine.handle_rx(core::time::Duration::ZERO, frame, None, &mut reply, &mut ());
 
-        // Unknown packet type should trigger the default match arm and be consumed (no route known)
         assert!(matches!(action, RoutingAction::Consumed));
     }
 

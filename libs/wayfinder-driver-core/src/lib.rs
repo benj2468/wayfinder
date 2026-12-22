@@ -264,10 +264,8 @@ impl RequiredProof {
 /// attacker picked the branch, but that one branch was no check at all.
 ///
 /// Everything else requires a tag, including a sub-type this build does not
-/// recognise. `BatmanEngine::handle_rx` hands an unknown type to
-/// `route_by_dest`, which will deliver or forward it, so it is directed in
-/// every way that matters here. Failing closed costs nothing: no honest peer
-/// emits a sub-type we cannot classify.
+/// recognise. `BatmanEngine::handle_rx` drops an unknown type anyway, so
+/// failing closed costs nothing.
 fn required_proof(payload: &[u8]) -> RequiredProof {
     match payload.first().copied().and_then(BatmanPacketType::from_u8) {
         Some(
@@ -382,12 +380,8 @@ fn strip_directed<'a, R: RouterOps>(router: &mut R, frame: &'a LinkFrame) -> Opt
     //   rejecting there would be wrong. The alarm therefore remains reachable
     //   under a group `dst`; what it is no longer spent on is a frame handed
     //   to a different hop.
-    // * **An unrecognised sub-type is the one place the premise above does not
-    //   hold.** `route_by_dest` treats the link `dst` as the *end-to-end*
-    //   address, so this refuses its forward branch. That branch was already
-    //   dead under auth — an end-to-end `dst` means the sender tagged with
-    //   `K(sender, final_dest)`, which no intermediate hop can verify — so all
-    //   this removes is the false alarm that came with the drop.
+    // * **An unrecognised sub-type is caught here too.** The engine would drop
+    //   it anyway; what this removes is the false alarm that came with it.
     //
     // The check can only ever *narrow* what is accepted, and only on a value
     // naming a third party, so an attacker choosing `dst` can use it to drop
