@@ -12,6 +12,49 @@
  * tokens rather than overriding every rule inside it.
  */
 
+/* ----------------------------------------------------------------- fonts -- */
+
+/* Self-hosted, so a visit asks no third party for anything (see `_headers`).
+ * Each file is one variable font cut to Google Fonts' latin subset, the same
+ * bytes fonts.gstatic.com served; the weight range is the span the pages use.
+ * The licences sit beside them in fonts/*-OFL.txt. Every page loads this
+ * stylesheet, the lab and sandbox included, so this is the one place the
+ * faces are declared (og.html, rendered on its own, repeats them). */
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url("fonts/inter.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+    U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212,
+    U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400 500;
+  font-display: swap;
+  src: url("fonts/jetbrains-mono.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+    U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212,
+    U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Space Grotesk";
+  font-style: normal;
+  font-weight: 500 700;
+  font-display: swap;
+  src: url("fonts/space-grotesk.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+    U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212,
+    U+2215, U+FEFF, U+FFFD;
+}
+
 /* ---------------------------------------------------------------- tokens -- */
 
 :root {
@@ -1156,6 +1199,13 @@ code {
   font-size: 0.8rem;
   color: var(--faint);
   text-align: center;
+}
+
+/* --faint clears AA on the card's --paper-2 (5.2:1) but not on the --paper-3
+ * a <code> chip lays under it (4.2:1), so code in the fine print takes the
+ * next tier up: 5.6:1. The lab's start card carries one (`just sim-export`). */
+.start__card-fine code {
+  color: var(--muted);
 }
 
 .start__card-fine a {

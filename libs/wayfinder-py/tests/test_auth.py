@@ -265,3 +265,64 @@ def test_no_payload_reaches_a_node_that_failed_verification():
     now += 10
     intruder.tick(now)
     assert intruder.poll_local() is None
+
+
+# --- the nonce session (design 51, wf-qnp6) ----------------------------
+
+
+def _egress_of_b(session: bytes | None) -> list[bytes]:
+    """Every frame `b` puts on the air while converging with `a`, from a fresh
+    boot with `session` seeded (or none).
+
+    Ed25519 signatures are deterministic, so two boots with the same inputs
+    emit the same bytes; the only thing a session can change is the next-hop
+    challenge and renewal nonces.
+    """
+    authority = wf.PyAuthority.from_seed(bytes([1]) * 32, 0xABCD)
+    a, _ = _enrolled(authority, bytes([10]) * 32)
+    b, _ = _enrolled(authority, bytes([11]) * 32)
+    if session is not None:
+        b.seed_session(session)
+    sent: list[bytes] = []
+    now = 0
+    for _ in range(300):
+        now += 10
+        a.tick(now)
+        b.tick(now)
+        _drain_egress(a, b, 0)
+        frame = b.poll_egress(0)
+        while frame is not None:
+            sent.append(bytes(frame))
+            a.push_rx(0, frame)
+            frame = b.poll_egress(0)
+    return sent
+
+
+def test_an_unseeded_reboot_repeats_its_challenges():
+    """wf-qnp6 as the simulator sees it: without a session, a reboot from the
+    same identity puts the same nonces on the air."""
+    assert _egress_of_b(None) == _egress_of_b(None)
+
+
+def test_a_reboot_with_a_new_session_issues_new_challenges():
+    same = _egress_of_b(bytes([0x11]) * 32)
+    assert same == _egress_of_b(bytes([0x11]) * 32), "a session is deterministic"
+    assert same != _egress_of_b(bytes([0x22]) * 32), (
+        "a new session repeats the old nonces"
+    )
+
+
+def test_seed_session_takes_exactly_32_bytes():
+    driver = wf.PyDriver(
+        wf.PyKeypair.from_seed(bytes([2]) * 32).derived_mac, [(50, 500)]
+    )
+    assert not driver.nonce_session_seeded
+    try:
+        driver.seed_session(bytes(31))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a 31-byte session was accepted")
+    assert not driver.nonce_session_seeded
+    driver.seed_session(bytes([5]) * 32)
+    assert driver.nonce_session_seeded

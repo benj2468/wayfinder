@@ -14,6 +14,26 @@ use zerocopy::FromBytes;
 use zerocopy::Immutable;
 use zerocopy::IntoBytes;
 
+/// Log a field-free drop of a remotely-supplied frame, with `reason` as a
+/// field.
+///
+/// One cold callsite for the whole module instead of one `trace!` per drop
+/// site (design 37 §5.2, accepted under §8.1). Every `trace!` callsite
+/// compiles its own record-building code into a board image, about 230 B of
+/// flash each on the WL55, whether or not the record is ever enabled; seven
+/// field-free sites cost about 1.6 KB, and this costs one. It stays in
+/// `batman::engine`, so a `batman::engine=trace` filter still selects it.
+/// What is given up is a distinct message and line number per site, which
+/// the `reason` replaces.
+///
+/// Only for drops whose record carries no other field: a site that logs
+/// fields of its own keeps its own `trace!`.
+#[cold]
+#[inline(never)]
+fn trace_drop(reason: &'static str) {
+    trace!(reason, "drop");
+}
+
 /// The oldest a stored [`Millis`] stamp is allowed to get, in milliseconds.
 ///
 /// **This is a type precondition, not a routing decision.**
@@ -316,7 +336,7 @@ impl<
                 self.note_echo(now, frame.src, seqno);
             }
         } else {
-            trace!("drop: malformed OGM echo");
+            trace_drop("malformed OGM echo");
         }
         RoutingAction::Consumed
     }
@@ -1436,7 +1456,7 @@ impl<
     ) -> RoutingAction {
         let now_ms = Millis::from_duration(now);
         let Ok((ogm, _)) = BatmanOgmPacket::read_from_prefix(&frame.payload) else {
-            trace!("drop: malformed OGM");
+            trace_drop("malformed OGM");
             return RoutingAction::Consumed;
         };
         trace!(
@@ -1964,7 +1984,7 @@ impl<
     fn handle_keepalive(&mut self, now: core::time::Duration, frame: &LinkFrame) -> RoutingAction {
         let Ok((_hdr, _)) = crate::wire::BatmanKeepAlivePacket::read_from_prefix(&frame.payload)
         else {
-            trace!("drop: malformed keepalive");
+            trace_drop("malformed keepalive");
             return RoutingAction::Consumed;
         };
         if frame.src != self.self_ident {
@@ -2034,7 +2054,7 @@ impl<
         reply: &mut LinkFrameDataMut<'rx>,
     ) -> RoutingAction {
         let Ok((bcast, inner)) = BatmanBroadcastPacket::read_from_prefix(&frame.payload) else {
-            trace!("drop: malformed broadcast");
+            trace_drop("malformed broadcast");
             return RoutingAction::Consumed;
         };
         trace!(
@@ -2160,7 +2180,7 @@ impl<
         reply: &mut LinkFrameDataMut<'rx>,
     ) -> RoutingAction {
         let Ok((unicast_hdr, _)) = BatmanUnicastPacket::read_from_prefix(&frame.payload) else {
-            trace!("drop: malformed unicast");
+            trace_drop("malformed unicast");
             return RoutingAction::Consumed;
         };
         trace!(dest = ?unicast_hdr.dest, ttl = unicast_hdr.ttl, "rx unicast");
@@ -2230,7 +2250,7 @@ impl<
         scratch: &mut [u8],
     ) -> RoutingAction {
         let Some(view) = McastPacketView::parse(&frame.payload) else {
-            trace!("drop: malformed multicast");
+            trace_drop("malformed multicast");
             return RoutingAction::Consumed;
         };
         trace!(
@@ -2467,7 +2487,7 @@ impl<
         reply: &mut LinkFrameDataMut<'rx>,
     ) -> RoutingAction {
         let Ok((hdr, _)) = BatmanEchoPacket::read_from_prefix(&frame.payload) else {
-            trace!("drop: malformed echo packet");
+            trace_drop("malformed echo packet");
             return RoutingAction::Consumed;
         };
         trace!(

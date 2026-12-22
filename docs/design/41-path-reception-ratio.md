@@ -1,7 +1,8 @@
 # Design: rank a path by how much of what we send its neighbour hears
 
-**Status:** Proposed. Fixes #227. §9 has three decisions for Ben, each with a
-recommendation. The implementation lands after design 34's (§9.1).
+**Status:** Accepted, with every recommendation in §9 (wf-208, 2026-12-20).
+Fixes #227. Not implemented yet; the implementation lands after design 34's
+(§9.1).
 
 **Scope:** path ranking in `BatmanEngine` (`libs/batman/src/engine.rs`,
 `effective_tq`) and the per-neighbour echo evidence it reads

@@ -137,3 +137,63 @@ def test_withholding_nothing_leaves_the_graph_as_it_was() -> None:
 def test_a_loss_outside_zero_to_one_is_refused(loss: float) -> None:
     with pytest.raises(ValueError):
         oracle.withhold({("a", "b"): 1.0}, {"a": loss})
+
+
+# --- delivery cost (wf-8vpj) --------------------------------------------------
+
+
+def test_delivery_cost_is_minus_log_delivery() -> None:
+    """Nothing on wayfinder's data path re-sends a lost frame per hop, so a
+    path delivers the product of its hops' deliveries. `-ln p` is the
+    additive cost whose sum is `-ln` of that product."""
+    assert oracle.delivery_cost(1.0) == pytest.approx(0.0)
+    assert oracle.delivery_cost(0.5) == pytest.approx(math.log(2.0))
+    assert oracle.delivery_cost(0.5) + oracle.delivery_cost(0.5) == pytest.approx(
+        oracle.delivery_cost(0.25)
+    )
+
+
+def test_delivery_cost_of_dead_link_is_infinite() -> None:
+    assert math.isinf(oracle.delivery_cost(0.0))
+
+
+def test_delivery_cost_takes_the_relay_that_delivers_more() -> None:
+    """wf-13uq's typical row: a direct link delivering 0.884 against two
+    hops of 0.946 each. ETX charges each hop at least one whole
+    transmission, so it keeps the direct link (1.13 against 2.11). Without
+    per-hop retransmission the relay delivers 0.946² = 0.895 of the frames
+    and the direct link 0.884, so the relay is the better next hop."""
+    graph = {("a", "d"): 0.884, ("a", "b"): 0.946, ("b", "d"): 0.946}
+    assert oracle.best_next_hops(graph, dest="d")["a"] == "d"
+    assert oracle.best_next_hops(graph, dest="d", cost=oracle.delivery_cost)["a"] == "b"
+    assert oracle.costs_to(graph, dest="d", cost=oracle.delivery_cost)[
+        "a"
+    ] == pytest.approx(-math.log(0.946**2))
+
+
+def test_a_tie_on_cost_goes_to_the_shorter_path_so_perfect_links_cannot_loop() -> None:
+    """Under `-ln p` a link delivering exactly 1.0 costs nothing, so a path
+    through a perfect relay ties with the direct link. Breaking that tie by
+    neighbor name alone labels `a -> b` and `b -> a`, a routing loop. Ties go
+    to fewer hops first: every hop adds one, so a label can never point back
+    along its own path, whatever the costs."""
+    graph = {
+        (src, dst): 1.0
+        for src, dst in [
+            ("a", "b"),
+            ("b", "a"),
+            ("a", "d"),
+            ("d", "a"),
+            ("b", "d"),
+            ("d", "b"),
+        ]
+    }
+    hops = oracle.best_next_hops(graph, dest="d", cost=oracle.delivery_cost)
+    assert hops == {"a": "d", "b": "d", "d": None}
+
+
+def test_a_tie_on_cost_and_hops_still_goes_to_the_smaller_name() -> None:
+    """With cost and hop count equal the label stays a deterministic function
+    of the graph: the lexicographically smaller neighbor."""
+    graph = {("a", "c"): 1.0, ("a", "b"): 1.0, ("b", "d"): 0.5, ("c", "d"): 0.5}
+    assert oracle.best_next_hops(graph, dest="d", cost=oracle.delivery_cost)["a"] == "b"

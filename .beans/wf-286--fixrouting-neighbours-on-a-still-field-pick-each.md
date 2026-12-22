@@ -1,10 +1,11 @@
 ---
 # wf-286
 title: 'fix(routing): neighbours on a still field pick each other as next hop and loop for seconds at a time'
-status: todo
+status: completed
 type: bug
+priority: normal
 created_at: 2026-12-11T02:13:22Z
-updated_at: 2026-12-11T16:59:21Z
+updated_at: 2026-12-20T22:22:44Z
 ---
 
 🤖 **ml-engineer**: found by the mobility sweep (#284) on its **static twins**, where no radio moves.
@@ -98,3 +99,7 @@ So nothing here is waiting on an agent.
 ---
 
 _Migrated from GitHub issue #286 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._
+
+## Summary of Changes
+
+Closed by design 47's decision A (`docs/design/implemented/47-loop-free-selection.md`), accepted when #295 merged. Two-radio loops were fixed by #289, which withdraws the path through a neighbour that echoes our OGM back. The loops of three or more radios that remain are accepted as transient and bounded by the data TTL of 50. A loop-free feasibility condition was measured and not adopted, because it starves routes (−4.1 points of working share on deep still fields). The sim pins the loop share as the regression number: `test_a_still_field_loops_no_more_than_it_did_with_289` (#313) and the moving-field ceiling (#349). The PR that moved design 47 to `implemented/` also completed this bean.

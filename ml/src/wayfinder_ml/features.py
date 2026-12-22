@@ -171,7 +171,8 @@ def build_batch(
 
     `best_next_hop` maps originator -> the neighbor an oracle would route
     through from this node; `cost_via` maps `(originator, neighbor)` -> the
-    oracle's ETX to that originator when leaving via that neighbor. Both come
+    oracle's cost (`generate.LABEL_COST`, `-ln p`) to that originator when
+    leaving via that neighbor. Both come
     from `oracle`, which sees ground truth this snapshot cannot.
 
     An originator whose oracle hop is not among its candidates yields a row

@@ -589,6 +589,11 @@ enum AlarmKind {
   // still enforces every record it holds, but a restart would forget the
   // unsaved ones. Cleared once the list is saved.
   ALARM_KIND_REVOCATION_NOT_DURABLE = 14;
+  // A certificate the mesh root signed was refused because no node can safely
+  // accept it (its X25519 key is a low-order point). Raised against the
+  // address it names; only the root can mint one, so it means the authority
+  // issued a broken credential. Revoke it and enrol the holder again.
+  ALARM_KIND_MISISSUED_CERTIFICATE = 15;
 }
 
 // One latched condition the node is holding.

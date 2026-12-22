@@ -1088,9 +1088,20 @@ pub struct OgmAuth<
     /// authority, carry it forever unused. (Design 24 §9.1: copy the shape of
     /// the parked-reply machinery, do not reuse its table.)
     pending_renewal: Option<VerifiedRenewal>,
-    /// Monotonic counter feeding the nonce PRF, so no two challenges this node
-    /// issues are ever over the same nonce.
-    challenge_counter: u64,
+    /// The node's nonce session, keyed to this state's identity: the per-boot
+    /// entropy and the counter every challenge and renewal nonce draws from
+    /// (design 51 §4.2). Installed by `CentralRouter::set_auth` or
+    /// `seed_session`, and handed back by `take_session` when this state is
+    /// replaced or dropped, so the counter outlives any one credential.
+    nonces: Option<KeyedSession>,
+    /// The counter an *unseeded* state draws from, under the long-lived key
+    /// alone — today's behaviour, which repeats nonces across restarts
+    /// (wf-qnp6).
+    ///
+    /// Kept only until every shell seeds a session: a board that does not
+    /// yet would otherwise prove no neighbour at all. The fail-closed rule of
+    /// design 51 §4.2 replaces it once they all do (wf-bw8g).
+    unseeded_counter: u64,
     /// Next-hop proof challenges issued and not yet answered.
     in_progress: HVec<OutstandingChallenge, MAX_IN_PROGRESS_PROOF>,
     /// The `(sender, counter)` of the last next-hop proof response whose
@@ -1157,6 +1168,40 @@ pub struct OgmAuth<
     unjudged_admissions: u32,
 }
 
+/// The node's next-hop nonce session: per-boot entropy and the counter
+/// every nonce draws from (design 51 §4.2).
+///
+/// The node's, not a credential's. It is seeded once at boot and moved —
+/// never copied — between `CentralRouter` (while no auth state is installed)
+/// and the installed [`OgmAuth`], so its counter never goes back within a
+/// boot and its entropy never repeats across boots.
+pub(crate) struct NonceSession {
+    entropy: wayfinder_auth::SessionEntropy,
+    /// The last counter value spent; the next nonce uses one more.
+    counter: u64,
+}
+
+impl NonceSession {
+    /// A fresh session over this boot's entropy, with no counter spent.
+    pub(crate) fn new(entropy: wayfinder_auth::SessionEntropy) -> Self {
+        Self {
+            entropy,
+            counter: 0,
+        }
+    }
+}
+
+/// A [`NonceSession`] installed in one [`OgmAuth`], with the key derived for
+/// that state's keypair.
+///
+/// The key is dropped when the session leaves, because a `SetAuth` may
+/// install a different keypair: it is a function of both the entropy and the
+/// identity, where the session itself is only the former.
+struct KeyedSession {
+    session: NonceSession,
+    key: [u8; 32],
+}
+
 mod distribution;
 mod ogm;
 mod pairwise;
@@ -1212,7 +1257,8 @@ impl<
             renewal_replies_accepted: 0,
             next_renewal_poll: Duration::ZERO,
             pending_renewal: None,
-            challenge_counter: 0,
+            nonces: None,
+            unseeded_counter: 0,
             restart_candidate: None,
             in_progress: HVec::new(),
             ogm_crypto_ops: 0,
@@ -1365,7 +1411,7 @@ impl<
 }
 
 #[cfg(test)]
-mod testutil;
+pub(crate) mod testutil;
 
 #[cfg(test)]
 mod tests {

@@ -10,7 +10,7 @@ import math
 
 import numpy as np
 import pytest
-from wayfinder_ml import hop_choice
+from wayfinder_ml import hop_choice, oracle
 from wayfinder_ml.hop_choice import (
     Choice,
     Route,
@@ -105,6 +105,24 @@ def test_choices_price_each_candidate_by_its_true_etx_now_and_ahead() -> None:
     assert c.quality.tolist() == pytest.approx([0.9, 0.8])
     assert c.tq.tolist() == pytest.approx([0.85, 0.75])
     assert c.features.shape == (2, len(FEATURES))
+
+
+def test_choices_price_each_candidate_in_the_cost_they_are_handed() -> None:
+    """wf-8vpj: priced by `-ln p`, a candidate's cost is minus the log of
+    the delivery its whole path gives, since no hop re-sends a lost frame."""
+    delivery, series = _field()
+    [c] = choices(
+        [_route()],
+        series,
+        delivery,
+        horizon_s=5,
+        history_s=2,
+        cost=oracle.delivery_cost,
+    )
+
+    # Now: perfect via b, 0.8 then perfect via c. Ahead: 0.5 via b.
+    assert c.cost_now.tolist() == pytest.approx([0.0, -math.log(0.8)])
+    assert c.cost_ahead.tolist() == pytest.approx([-math.log(0.5), -math.log(0.8)])
 
 
 def test_choices_skip_a_route_with_one_candidate() -> None:
@@ -276,3 +294,131 @@ def test_bypasses_on_no_rows_is_nan_not_an_error() -> None:
     assert s.bypassed == 0
     assert math.isnan(s.bypass_regret_share)
     assert math.isnan(s.quality_direct)
+
+
+# --- misses -------------------------------------------------------------------
+
+_LN = oracle.delivery_cost
+_MARGIN = -math.log(0.95)
+
+
+def test_miss_kinds_split_every_miss_by_where_the_pick_and_the_best_lead() -> None:
+    """wf-4n88: a bypass skips the destination for a relay; `direct taken` is
+    the reverse; between two relays the miss lies in the first hop or onward,
+    whichever part of the regret is larger."""
+    first_hop = _choice(
+        router=0,
+        # Via b: link 0.5 (0.693) + onward 0; via c: link 0.9 (0.105) + 0.
+        delivery_now=np.array([0.5, 0.9]),
+        cost_now=np.array([_LN(0.5), _LN(0.9)]),
+    )
+    onward = _choice(
+        router=0,
+        # Both links perfect; b's onward path delivers 0.5, c's 0.9.
+        delivery_now=np.array([1.0, 1.0]),
+        cost_now=np.array([_LN(0.5), _LN(0.9)]),
+    )
+    bypass = _direct(0, [_LN(0.6), _LN(0.9)], [0.7, 0.6], [0.7, 0.6], [0.6, 0.9])
+    taken = _direct(1, [_LN(0.9), _LN(0.6)], [0.6, 0.7], [0.6, 0.7], [0.9, 0.6])
+    fine = _choice(
+        router=0,
+        delivery_now=np.array([1.0, 1.0]),
+        cost_now=np.array([_LN(0.96), _LN(0.97)]),
+    )
+
+    assert hop_choice.miss_kind(first_hop, margin=_MARGIN, cost=_LN) == (
+        "relay, first hop"
+    )
+    assert hop_choice.miss_kind(onward, margin=_MARGIN, cost=_LN) == "relay, onward"
+    assert hop_choice.miss_kind(bypass, margin=_MARGIN, cost=_LN) == "bypass"
+    assert hop_choice.miss_kind(taken, margin=_MARGIN, cost=_LN) == "direct taken"
+    assert hop_choice.miss_kind(fine, margin=_MARGIN, cost=_LN) is None
+    assert set(hop_choice.MISS_KINDS) == {
+        "bypass",
+        "direct taken",
+        "relay, first hop",
+        "relay, onward",
+    }
+
+
+def test_misses_date_each_miss_from_when_the_pick_last_fit() -> None:
+    """In `_field`, a-b halves at second 6. At t = 8 the router still on b
+    misses c by 0.47 in -ln p; at t = 5 b was the best, so the miss is 3 s
+    old. A router on c at t = 3 has missed b since the run began, which
+    `misses` reports as standing (`age_s is None`)."""
+    delivery, series = _field()
+    late = choices(
+        [_route(t=8, router="b")],
+        series,
+        delivery,
+        horizon_s=3,
+        history_s=2,
+        cost=_LN,
+    )
+    early = choices(
+        [_route(t=3, router="c")],
+        series,
+        delivery,
+        horizon_s=3,
+        history_s=2,
+        cost=_LN,
+    )
+
+    (m,) = hop_choice.misses(late, delivery, margin=_MARGIN, cost=_LN)
+    assert m.kind == "relay, first hop"
+    assert m.age_s == 3
+    assert m.regret == pytest.approx(_LN(0.5) - _LN(0.8))
+    assert m.first_hop == pytest.approx(0.5)
+    assert m.best_first_hop == pytest.approx(0.8)
+    assert m.tq_higher  # the router read 0.85 through b, 0.75 through c
+
+    (m,) = hop_choice.misses(early, delivery, margin=_MARGIN, cost=_LN)
+    assert m.age_s is None
+    assert not m.tq_higher
+    # It never fit, but only 3 s of the 30 s look-back existed: the run's
+    # start cut it short, so it is not a standing miss.
+    assert m.looked_back_s == 3
+    assert not m.standing
+
+
+def test_misses_look_back_no_further_than_max_age() -> None:
+    delivery, series = _field()
+    late = choices(
+        [_route(t=8, router="b")], series, delivery, horizon_s=3, history_s=2, cost=_LN
+    )
+    (m,) = hop_choice.misses(late, delivery, margin=_MARGIN, cost=_LN, max_age_s=2)
+    assert m.age_s is None
+    # The whole 2 s look-back was there and the pick fit at none of it.
+    assert m.looked_back_s == 2
+    assert m.standing
+
+
+def test_misses_leave_out_rows_that_are_not_misses() -> None:
+    delivery, series = _field()
+    rows = choices(
+        [_route(t=3, router="b")], series, delivery, horizon_s=3, history_s=2, cost=_LN
+    )
+    assert hop_choice.misses(rows, delivery, margin=_MARGIN, cost=_LN) == []
+
+
+def test_miss_kind_puts_a_dead_pick_on_the_part_that_died() -> None:
+    """A pick whose link delivers nothing now has an infinite first hop; a
+    pick whose link is up but which has no route onward now has an infinite
+    onward part. Either way its regret is infinite."""
+    dead_link = _choice(
+        router=0,
+        delivery_now=np.array([0.0, 0.9]),
+        cost_now=np.array([math.inf, _LN(0.9)]),
+    )
+    dead_onward = _choice(
+        router=0,
+        delivery_now=np.array([0.9, 0.9]),
+        cost_now=np.array([math.inf, _LN(0.9)]),
+    )
+
+    assert hop_choice.miss_kind(dead_link, margin=_MARGIN, cost=_LN) == (
+        "relay, first hop"
+    )
+    assert hop_choice.miss_kind(dead_onward, margin=_MARGIN, cost=_LN) == (
+        "relay, onward"
+    )

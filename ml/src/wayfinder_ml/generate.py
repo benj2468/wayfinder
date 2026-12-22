@@ -36,8 +36,16 @@ from .features import (
     RouterSnapshot,
     build_batch,
 )
-from .oracle import Edge, best_next_hops, costs_to, etx, withhold
+from .oracle import Edge, LinkCost, best_next_hops, costs_to, delivery_cost, withhold
 from .schema import FeatureBatch, concat, empty
+
+LABEL_COST: LinkCost = delivery_cost
+"""The cost the labels and the `cost` column are priced in: `-ln p`, whose sum
+along a path ranks paths by what they deliver when no hop re-sends a lost
+frame, which none on wayfinder's data path does (wf-8vpj). Up to schema version
+2 this was ETX, which labelled a direct link over a relay delivering more
+(wf-92p2); changing it is a schema version bump, since every shard's labels
+and costs mean something else."""
 
 
 def channel_graph(sim: Any, nodes: Sequence[str]) -> dict[Edge, float]:
@@ -201,10 +209,10 @@ def _sample(sim: Any, nodes: Sequence[str] | None, *, honest: bool) -> AttackedR
     honest_hops_to: dict[str, dict[str, str | None]] = {}
     costs_to_dest: dict[str, dict[str, float]] = {}
     for dest in names:
-        hops_to[dest] = best_next_hops(graph, dest)
-        costs_to_dest[dest] = costs_to(graph, dest)
+        hops_to[dest] = best_next_hops(graph, dest, LABEL_COST)
+        costs_to_dest[dest] = costs_to(graph, dest, LABEL_COST)
         if honest:
-            honest_hops_to[dest] = best_next_hops(channel, dest)
+            honest_hops_to[dest] = best_next_hops(channel, dest, LABEL_COST)
 
     batches = []
     honest_labels = []
@@ -216,7 +224,7 @@ def _sample(sim: Any, nodes: Sequence[str] | None, *, honest: bool) -> AttackedR
             if costs is None:
                 continue
             for path in originator.paths:
-                hop_cost = etx(graph.get((node, path.neighbor), 0.0))
+                hop_cost = LABEL_COST(graph.get((node, path.neighbor), 0.0))
                 onward = costs.get(path.neighbor, math.inf)
                 cost_via[(originator.originator, path.neighbor)] = hop_cost + onward
         batches.append(

@@ -41,15 +41,16 @@ impl<
     // a fresh nonce, and only a node holding the pairwise key for the MAC it
     // claims can answer. See `docs/design/implemented/09-mesh-auth-gaps.md` §4.
 
-    /// The PRF key for nonce derivation: this node's pairwise key *with
-    /// itself*.
+    /// The node's long-lived nonce key: its pairwise key *with itself*.
     ///
-    /// A nonce must be unpredictable to everyone else, and there is no entropy
-    /// source in `no_std` here (`getrandom` is a `std`-only dependency of
-    /// `wayfinder-auth`). Diffie-Hellman against our own public key yields a
-    /// value only the holder of our secret can compute, with no new dependency
-    /// and no RNG to plumb through every board.
-    pub(super) fn nonce_prf_key(&self) -> [u8; 32] {
+    /// A nonce must be unpredictable to everyone else. Diffie-Hellman against
+    /// our own public key yields a value only the holder of our secret can
+    /// compute. It is the same in every session, though, since the identity
+    /// seed is persisted, so on its own it repeats nonces across restarts
+    /// (wf-qnp6). The session key mixes this boot's entropy into it
+    /// ([`SessionEntropy::session_key`](wayfinder_auth::SessionEntropy::session_key));
+    /// this key is used bare only by an unseeded state.
+    fn nonce_prf_key(&self) -> [u8; 32] {
         #[expect(
             clippy::expect_used,
             reason = "our own public key is secret · B for the prime-order base point B, so an agreement with it is never the identity"
@@ -57,6 +58,54 @@ impl<
         self.keypair
             .pairwise_key(&self.keypair.x_pubkey())
             .expect("a key agreement with our own public key is always contributory")
+    }
+
+    /// Install the node's nonce session, deriving its key for this state's
+    /// keypair (design 51 §4.3). Replaces any session already held, which is
+    /// dropped: the router never calls this on a state that holds one.
+    pub(crate) fn install_session(&mut self, session: NonceSession) {
+        let key = session.entropy.session_key(&self.nonce_prf_key());
+        self.nonces = Some(KeyedSession { session, key });
+    }
+
+    /// Give the nonce session back, without its key, for the router to carry
+    /// to the next auth state or hold while there is none.
+    pub(crate) fn take_session(&mut self) -> Option<NonceSession> {
+        self.nonces.take().map(|keyed| keyed.session)
+    }
+
+    /// Whether a nonce session is installed. Without one, nonces fall back to
+    /// the long-lived key and repeat across restarts (wf-qnp6).
+    pub fn has_session(&self) -> bool {
+        self.nonces.is_some()
+    }
+
+    /// The installed session's key and last-spent counter, for tests to
+    /// compare sessions without issuing through them.
+    #[cfg(test)]
+    pub(crate) fn session_state(&self) -> Option<([u8; 32], u64)> {
+        self.nonces.as_ref().map(|k| (k.key, k.session.counter))
+    }
+
+    /// Spend the next nonce counter, returning the PRF key to derive the
+    /// nonce under and the counter value. `None` once the counter is
+    /// exhausted, which a `u64` incremented per challenge never reaches.
+    ///
+    /// Shared by the next-hop challenge and the renewal request (design 51
+    /// §9.3): one key and one counter, separated by each caller's domain.
+    pub(super) fn next_nonce_input(&mut self) -> Option<([u8; 32], u64)> {
+        match self.nonces.as_mut() {
+            Some(keyed) => {
+                let seq = keyed.session.counter.checked_add(1)?;
+                keyed.session.counter = seq;
+                Some((keyed.key, seq))
+            }
+            None => {
+                let seq = self.unseeded_counter.checked_add(1)?;
+                self.unseeded_counter = seq;
+                Some((self.nonce_prf_key(), seq))
+            }
+        }
     }
 
     /// Build the `context` a challenge response is tagged under: the domain
@@ -87,9 +136,8 @@ impl<
         self.live_neighbor(neighbor)?;
 
         let high_at_issue = self.recv_high_water(neighbor);
-        let seq = self.challenge_counter.checked_add(1)?;
-        self.challenge_counter = seq;
-        let nonce = frame_tag(&self.nonce_prf_key(), seq, NONCE_PRF_DOMAIN, &neighbor.0);
+        let (key, seq) = self.next_nonce_input()?;
+        let nonce = frame_tag(&key, seq, NONCE_PRF_DOMAIN, &neighbor.0);
 
         let entry = OutstandingChallenge {
             neighbor,
@@ -981,6 +1029,94 @@ mod tests {
             assert!(!seen.contains(&nonce), "nonce repeated within one session");
             seen.push(nonce).expect("capacity");
         }
+    }
+
+    // --- design 51: a nonce never repeats across sessions (wf-qnp6) -------
+
+    /// wf-qnp6. A restart rebuilds the challenger from its persisted seed, so
+    /// without a per-boot session its `k`-th nonce to a neighbour is the same
+    /// in every session, and an answer recorded in one session proves the
+    /// neighbour again in the next.
+    #[test]
+    fn a_restarted_challenger_never_reissues_a_nonce_or_accepts_a_recorded_answer() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+        let mut b = member(&authority, 3, mac(3), 1000);
+        with_session(&mut b, 0x11);
+        admit_each_other(&mut a, mac(2), &mut b, mac(3));
+
+        let first = b.issue_challenge(mac(2)).expect("a is a live neighbor");
+        let recorded = a.answer_challenge(mac(3), &first).expect("b is live");
+        assert!(b.verify_challenge_response(mac(2), &recorded));
+
+        // The restart: the same identity seed, and the next boot's draw.
+        let mut b = member(&authority, 3, mac(3), 1000);
+        with_session(&mut b, 0x22);
+        admit_each_other(&mut a, mac(2), &mut b, mac(3));
+
+        let second = b.issue_challenge(mac(2)).expect("a is a live neighbor");
+        assert_ne!(first, second, "the first nonce of a new session repeats");
+        assert!(
+            !b.verify_challenge_response(mac(2), &recorded),
+            "an answer recorded in an earlier session proves the neighbour again"
+        );
+    }
+
+    /// The session's counter moves with it: a session taken from one auth
+    /// state and installed into another for the same identity issues exactly
+    /// the nonce the first would have issued next, so no counter value is
+    /// ever spent twice under one key (design 51 §4.3, a reinstall).
+    #[test]
+    fn a_moved_session_carries_its_counter_on() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+
+        let mut reference = member(&authority, 3, mac(3), 1000);
+        with_session(&mut reference, 0x11);
+        admit_each_other(&mut a, mac(2), &mut reference, mac(3));
+        let mut expected = [[0u8; CHALLENGE_NONCE_LEN]; 4];
+        for n in &mut expected {
+            *n = reference.issue_challenge(mac(2)).expect("live neighbor");
+        }
+
+        let mut before = member(&authority, 3, mac(3), 1000);
+        with_session(&mut before, 0x11);
+        admit_each_other(&mut a, mac(2), &mut before, mac(3));
+        for n in &expected[..3] {
+            assert_eq!(before.issue_challenge(mac(2)).as_ref(), Some(n));
+        }
+        let session = before.take_session().expect("installed above");
+        assert!(!before.has_session(), "taking a session leaves none behind");
+
+        let mut after = member(&authority, 3, mac(3), 1000);
+        after.install_session(session);
+        admit_each_other(&mut a, mac(2), &mut after, mac(3));
+        assert_eq!(after.issue_challenge(mac(2)), Some(expected[3]));
+    }
+
+    /// A seed rotation: the session moves to a different keypair, and the key
+    /// is derived again from it, so the same counter gives a different nonce.
+    #[test]
+    fn a_session_moved_to_a_new_identity_derives_a_new_key() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+
+        let mut old = member(&authority, 3, mac(3), 1000);
+        with_session(&mut old, 0x11);
+        let mut twin = member(&authority, 4, mac(4), 1000);
+        with_session(&mut twin, 0x11);
+        let session = twin.take_session().expect("installed above");
+
+        let mut new = member(&authority, 4, mac(4), 1000);
+        new.install_session(session);
+        admit_each_other(&mut a, mac(2), &mut old, mac(3));
+        admit_each_other(&mut a, mac(2), &mut new, mac(4));
+
+        assert_ne!(
+            old.issue_challenge(mac(2)),
+            new.issue_challenge(mac(2)),
+            "one session under two identities must not share a key"
+        );
     }
 
     /// Two neighbors challenged in the same round get different nonces, so a

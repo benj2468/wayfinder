@@ -145,3 +145,48 @@ def test_overlapping_failure_windows_are_refused():
     with pytest.raises(ValueError):
         sim.fail_link("a-c", at_s=9.0)
     sim.fail_node("b", at_s=10.0, recover_s=11.0)  # back to back is fine
+
+
+def test_every_boot_seeds_a_new_nonce_session(monkeypatch):
+    """Design 51 §4.4: the simulator seeds each router it builds, at the first
+    boot and at every reboot, as a real node does from its RNG. Without it, a
+    rebooted node would repeat its challenge nonces and the red-team case for
+    wf-qnp6 would measure the bug, not the fix. So each build's entropy must
+    be new: different from the node's earlier boots and from every other
+    node's, and still a function of the run seed, so a run reproduces."""
+    seeded: list[tuple[str, bytes]] = []
+    derive = Simulation._session_entropy
+
+    def recording(self, name, boot):
+        entropy = derive(self, name, boot)
+        seeded.append((name, entropy))
+        return entropy
+
+    monkeypatch.setattr(Simulation, "_session_entropy", recording)
+
+    nodes = [Node(n, trickle=FAST) for n in ("a", "b")]
+    sim = Simulation(nodes, [pair("a", "b", PerfectWire())], seed=0)
+    first = sim._states["b"].driver
+    assert first.nonce_session_seeded
+
+    sim.fail_node("b", at_s=1.0, recover_s=2.0)
+    sim.fail_node("b", at_s=3.0, recover_s=4.0)
+    sim.run(until_s=4.5)
+    rebooted = sim._states["b"].driver
+    assert rebooted is not first
+    assert rebooted.nonce_session_seeded
+
+    # a once, b at boot 0 and after each of its two reboots.
+    assert [name for name, _ in seeded] == ["a", "b", "b", "b"]
+    entropies = [e for _, e in seeded]
+    assert all(len(e) == 32 for e in entropies)
+    assert len(set(entropies)) == len(entropies), "a boot reused a nonce session"
+
+    # The same run seed reproduces the same sessions; another seed does not.
+    assert derive(sim, "b", 1) == entropies[2]
+    other = Simulation(
+        [Node(n, trickle=FAST) for n in ("a", "b")],
+        [pair("a", "b", PerfectWire())],
+        seed=1,
+    )
+    assert derive(other, "b", 1) != entropies[2]

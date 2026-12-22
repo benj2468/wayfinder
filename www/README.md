@@ -20,6 +20,7 @@ reconsider — not before.
 | `mesh.js`                   | The hero diagram, plus two small page behaviours. No dependencies.                                    |
 | `og.html`                   | 1200×630 source for the social card. **Not published** — the build script deletes it from the output. |
 | `sim/`                      | The simulation lab (`/sim/`): `index.html`, `lab.css`, `lab.js`, and `data/*.json` exported by the scenarios. |
+| `fonts/`                    | Inter, JetBrains Mono and Space Grotesk, self-hosted (see below), with their OFL licences. |
 | `_headers`                  | Cloudflare Pages security headers + cache policy.                                                     |
 | `robots.txt`, `sitemap.xml` | Standard.                                                                                             |
 
@@ -27,6 +28,15 @@ The logo is **not** in this directory. `assets/logo/` is the repo's single
 source of truth for the mark (see its own `README.md`), and the build script
 copies the three files in at assemble time — so the page cannot drift from the
 dashboard's copy of the mark.
+
+**The fonts are self-hosted, so a visit contacts no one but this origin.**
+`fonts/` holds one variable `woff2` per family, Google Fonts' latin subset
+(the same bytes `fonts.gstatic.com` served), and `styles.css` declares them;
+every page, the lab and sandbox included, loads that stylesheet. The latin
+`unicode-range` covers every character the pages use except `→`, which no
+subset of these families ever covered. A character outside the range falls
+back to the system font, so copy in another script needs its subset added
+here first. The CSP's `font-src 'self'` would block any other host anyway.
 
 ## Working on it
 

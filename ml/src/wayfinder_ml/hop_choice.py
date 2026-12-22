@@ -11,8 +11,10 @@ often the pick changes and what the change is worth.
 A row is one `Choice`: one node's candidates toward one destination at one
 second, where the router held more than one path and a link row for every
 candidate. Each candidate carries its true cost now and `horizon_s` ahead,
-in the oracle's units (`oracle.etx` of the link plus the onward optimum from
-the neighbour), read off the noiseless delivery map. A policy is scored by
+in the oracle's units (the link's cost plus the onward optimum from the
+neighbour), read off the noiseless delivery map. The cost is the caller's
+choice of `oracle.LinkCost`: ETX by default, `oracle.delivery_cost` (`-ln p`)
+for what a path delivers with no per-hop retransmission (wf-8vpj). A policy is scored by
 its regret ahead: what its pick costs over the best candidate's cost, which is
 what the data it sends next would pay.
 
@@ -36,7 +38,7 @@ from typing import Protocol
 import numpy as np
 
 from .link_trend import LinkSeries, windows
-from .oracle import Edge, costs_to, etx
+from .oracle import Edge, LinkCost, costs_to, etx
 
 ROUTER = "router"
 """The policy that picks what the router picked (`best_next_hop`)."""
@@ -94,9 +96,10 @@ class Choice:
     router: int
     """The index of the router's own pick."""
     cost_now: np.ndarray
-    """True ETX to `dest` through each, at `t_s`."""
+    """True cost to `dest` through each, at `t_s`, in the `LinkCost`
+    `choices` was handed."""
     cost_ahead: np.ndarray
-    """True ETX to `dest` through each, at `t_s + horizon_s`."""
+    """True cost to `dest` through each, at `t_s + horizon_s`."""
     features: np.ndarray
     """`[len(neighbors), len(link_trend.FEATURES)]`: each candidate link's
     forecast row at `t_s`."""
@@ -110,11 +113,12 @@ def _costs(
     t: int,
     dest: str,
     cache: dict[tuple[int, str], dict[str, float]],
+    cost: LinkCost,
 ) -> dict[str, float]:
     key = (t, dest)
     if key not in cache:
         graph = {edge: float(p[t]) for edge, p in delivery.items()}
-        cache[key] = costs_to(graph, dest)
+        cache[key] = costs_to(graph, dest, cost)
     return cache[key]
 
 
@@ -124,10 +128,11 @@ def _via(
     neighbors: Sequence[str],
     t: int,
     onward: Mapping[str, float],
+    cost: LinkCost,
 ) -> np.ndarray:
     return np.array(
         [
-            etx(float(delivery[(node, k)][t])) + onward.get(k, math.inf)
+            cost(float(delivery[(node, k)][t])) + onward.get(k, math.inf)
             if (node, k) in delivery
             else math.inf
             for k in neighbors
@@ -143,6 +148,7 @@ def choices(
     horizon_s: int,
     history_s: int,
     warmup_s: int = 0,
+    cost: LinkCost = etx,
 ) -> list[Choice]:
     """The routes that offer a choice, each priced now and `horizon_s` ahead.
 
@@ -153,8 +159,8 @@ def choices(
 
     `delivery` maps each directed pair to its noiseless delivery per whole
     second, the same map `LinkSeries.delivery` is cut from. A candidate's
-    cost is its link's `etx` plus the oracle's onward optimum from it to the
-    destination, both read at the same second.
+    cost is its link's `cost` plus the oracle's onward optimum from it to
+    the destination under the same cost, both read at the same second.
     """
     rows: dict[tuple[str, str], dict[int, np.ndarray]] = {}
     for s in series:
@@ -185,14 +191,16 @@ def choices(
                     r.node,
                     r.neighbors,
                     r.t_s,
-                    _costs(delivery, r.t_s, r.dest, cache),
+                    _costs(delivery, r.t_s, r.dest, cache, cost),
+                    cost,
                 ),
                 cost_ahead=_via(
                     delivery,
                     r.node,
                     r.neighbors,
                     r.t_s + horizon_s,
-                    _costs(delivery, r.t_s + horizon_s, r.dest, cache),
+                    _costs(delivery, r.t_s + horizon_s, r.dest, cache, cost),
+                    cost,
                 ),
                 features=features,
                 delivery_now=np.array(
@@ -253,10 +261,10 @@ class PolicyScore:
     """Rows where the pick had no route ahead while another candidate did.
     Counted apart, since an infinite regret would swallow the mean."""
     regret: float
-    """Mean ETX the pick cost over the cheapest candidate ahead, over the
+    """Mean cost the pick paid over the cheapest candidate ahead, over the
     rows that are not dead ends. NaN on no rows."""
     floor: float
-    """Mean ETX of the cheapest candidate ahead over the same rows: the
+    """Mean cost of the cheapest candidate ahead over the same rows: the
     scale `regret` is read against. NaN on no rows."""
 
 
@@ -382,3 +390,141 @@ def bypasses(rows: Sequence[Choice], *, margin: float = 0.5) -> Bypasses:
         delivery_relay=mean(d_relay),
         delivery_direct=mean(d_direct),
     )
+
+
+MISS_KINDS: tuple[str, ...] = (
+    "bypass",
+    "direct taken",
+    "relay, first hop",
+    "relay, onward",
+)
+"""Where a miss lies (`miss_kind`), in the order the report prints them
+(wf-4n88). Every miss is exactly one of them:
+
+- `bypass`: the destination is a candidate and the cheapest now, and the
+  router went through a relay (`bypasses`).
+- `direct taken`: the router sent straight to the destination while a relay
+  was cheaper now.
+- `relay, first hop` / `relay, onward`: both are relays, and the larger part
+  of the regret is in the link to the router's pick, or in the path onward
+  from it."""
+
+
+def miss_kind(row: Choice, *, margin: float, cost: LinkCost) -> str | None:
+    """Which of `MISS_KINDS` the router's pick in `row` is, or `None` when it
+    is not a miss: within `margin` of the cheapest candidate now, or no
+    candidate has a route now.
+
+    `cost` must be the `LinkCost` `row` was priced in, since a relay's cost
+    now is split into its link's `cost(delivery_now)` and the rest, the
+    onward optimum. Ties between the two parts count as the first hop."""
+    best = int(np.argmin(row.cost_now))
+    if math.isinf(row.cost_now[best]):
+        return None
+    if row.cost_now[row.router] - row.cost_now[best] <= margin:
+        return None
+    picked, cheapest = row.neighbors[row.router], row.neighbors[best]
+    if cheapest == row.dest:
+        return "bypass"
+    if picked == row.dest:
+        return "direct taken"
+    link_pick = cost(float(row.delivery_now[row.router]))
+    if math.isinf(link_pick):
+        return "relay, first hop"
+    link_best = cost(float(row.delivery_now[best]))
+    onward_pick = row.cost_now[row.router] - link_pick
+    onward_best = row.cost_now[best] - link_best
+    if link_pick - link_best >= onward_pick - onward_best:
+        return "relay, first hop"
+    return "relay, onward"
+
+
+@dataclasses.dataclass(frozen=True)
+class Miss:
+    """One of the router's misses now (`misses`)."""
+
+    kind: str
+    """Where it lies: one of `MISS_KINDS`."""
+    regret: float
+    """What the pick costs now over the cheapest candidate, in the row's
+    `LinkCost`. `inf` when the pick has no route now."""
+    first_hop: float
+    """The noiseless delivery of the link to the router's pick, now."""
+    best_first_hop: float
+    """The noiseless delivery of the link to the cheapest candidate now."""
+    tq_higher: bool
+    """Whether the router's path TQ through its pick read strictly higher than
+    through the cheapest candidate. When it did not, the pick was a TQ tie."""
+    age_s: int | None
+    """Seconds since this pick was last within the margin of the best among
+    the same candidates, judged on the noiseless map: how long ago the world
+    moved under it. Not when the router chose it, which may be later. `None`
+    when it was a miss at every second looked back over (`looked_back_s`)."""
+    looked_back_s: int
+    """How many seconds the search for `age_s` covered: `max_age_s`, or
+    fewer when the run had begun more recently than that."""
+    max_age_s: int = 30
+    """The look-back `misses` was asked for."""
+
+    @property
+    def standing(self) -> bool:
+        """Whether the pick fit at none of a full `max_age_s` look-back. A
+        miss that never fit but had less history than that (early in the run,
+        while the mesh was still converging) is not standing: how long it has
+        lasted is not measured."""
+        return self.age_s is None and self.looked_back_s >= self.max_age_s
+
+
+def misses(
+    rows: Sequence[Choice],
+    delivery: Mapping[Edge, np.ndarray],
+    *,
+    margin: float,
+    cost: LinkCost,
+    max_age_s: int = 30,
+) -> list[Miss]:
+    """Every row where the router's pick misses now, classified and dated.
+
+    `delivery` and `cost` must be what `rows` were priced from (`choices`),
+    since the age re-prices the row's candidates at each earlier second, the
+    same way, back to `max_age_s` seconds or the run's first. A miss whose
+    pick fit at some earlier second is the router lagging a world that moved
+    (a transient). One that fit at none of a full `max_age_s` look-back is
+    `Miss.standing`; one that never fit but had less history than that is
+    neither."""
+    cache: dict[tuple[int, str], dict[str, float]] = {}
+    out = []
+    for r in rows:
+        kind = miss_kind(r, margin=margin, cost=cost)
+        if kind is None:
+            continue
+        age = None
+        looked = min(max_age_s, r.t_s)
+        for k in range(1, looked + 1):
+            t = r.t_s - k
+            then = _via(
+                delivery,
+                r.node,
+                r.neighbors,
+                t,
+                _costs(delivery, t, r.dest, cache, cost),
+                cost,
+            )
+            low = then.min()
+            if not math.isinf(low) and then[r.router] - low <= margin:
+                age = k
+                break
+        best = int(np.argmin(r.cost_now))
+        out.append(
+            Miss(
+                kind=kind,
+                regret=float(r.cost_now[r.router] - r.cost_now[best]),
+                first_hop=float(r.delivery_now[r.router]),
+                best_first_hop=float(r.delivery_now[best]),
+                tq_higher=bool(r.tq[r.router] > r.tq[best]),
+                age_s=age,
+                looked_back_s=looked,
+                max_age_s=max_age_s,
+            )
+        )
+    return out

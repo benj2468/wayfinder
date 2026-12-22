@@ -375,13 +375,11 @@ impl<
                 };
                 self.ogm_crypto_ops += 1;
                 // A low-order X25519 key would make this "pairwise" key public,
-                // and every directed tag on the link forgeable by anyone.
-                let pairwise_key = match self.keypair.pairwise_key(&verified.x_pubkey) {
-                    Ok(key) => key,
-                    Err(e) => {
-                        tracing::trace!(error = ?e, "auth: dropping OGM whose certificate carries a low-order x25519 key");
-                        return OgmVerdict::Rejected;
-                    }
+                // and every directed tag on the link forgeable by anyone. The
+                // root signed it, so the refusal is said out loud (wf-109).
+                let Ok(pairwise_key) = self.keypair.pairwise_key(&verified.x_pubkey) else {
+                    Self::report_misissued_certificate(verified.mac, &verified.ed_pubkey);
+                    return OgmVerdict::Rejected;
                 };
                 (verified, pairwise_key, false)
             }
@@ -789,6 +787,54 @@ mod tests {
 
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Rejected);
         assert_eq!(b.neighbors().len(), 0, "no neighbor is cached for it");
+    }
+
+    /// The same refusal is said out loud, as a `MisissuedCertificate` alarm
+    /// against the address the certificate names (wf-109).
+    ///
+    /// The mesh root signed this certificate, so the refusal is a statement
+    /// about the authority, not about an outsider, and an operator cannot
+    /// learn it from a `trace!` line. A flood of it is one row with a count:
+    /// the refused certificate never enters the neighbour memo, so every copy
+    /// reaches the refusal.
+    #[test]
+    fn a_cert_with_a_low_order_x25519_key_raises_a_misissued_certificate_alarm() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member_with_x_pubkey(&authority, 2, mac(2), 1000, [0u8; 32]);
+        let mut b = member(&authority, 3, mac(3), 1000);
+
+        let alarms = alarms_raised_by(|| {
+            for seqno in 7..10 {
+                let (mut buf, len) = bare_ogm(mac(2), seqno);
+                let len = a.augment_ogm(0, &mut buf, len).expect("augment");
+                assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Rejected);
+            }
+        });
+
+        assert_one_misissued_certificate_alarm(&alarms, mac(2), 3);
+    }
+
+    /// An outsider's certificate (here, another mesh's) is refused without
+    /// the alarm. Anyone can produce one of those at will, so raising it would
+    /// make the alarm mean "somebody is transmitting nearby" and bury the
+    /// misissuance it exists for.
+    #[test]
+    fn a_foreign_cert_raises_no_misissued_certificate_alarm() {
+        let ours = Authority::from_seed(&[1; 32], 0xABCD);
+        let theirs = Authority::from_seed(&[9; 32], 0xABCD);
+        let mut foreign = member_with_x_pubkey(&theirs, 2, mac(2), 1000, [0u8; 32]);
+        let mut b = member(&ours, 3, mac(3), 1000);
+
+        let alarms = alarms_raised_by(|| {
+            let (mut buf, len) = bare_ogm(mac(2), 7);
+            let len = foreign.augment_ogm(0, &mut buf, len).expect("augment");
+            assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Rejected);
+        });
+
+        assert!(
+            alarms.is_empty(),
+            "nothing the root signed was refused: {alarms:?}"
+        );
     }
 
     /// A node from another mesh (different trust anchor) is rejected — the

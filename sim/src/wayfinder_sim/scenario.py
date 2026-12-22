@@ -15,6 +15,7 @@ instant an event actually needs them.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import itertools
 import math
 from collections import defaultdict, deque
@@ -59,6 +60,9 @@ _AUTO_MAC_OUI = (0x02, 0x00, 0x00, 0x00, 0x00)
 # enough to resolve that node's own timer, no finer.
 _MIN_TICK_INTERVAL_MS = 10
 _MAX_TICK_INTERVAL_MS = 1000
+TIMINGS = ("tick", "arrival")
+"""The values `Simulation`'s `timing` takes (design 50)."""
+
 _TICK_INTERVAL_DIVISOR = 4
 """A derived tick is `i_min / 4`, clamped to `[10, 1000]` ms. The ceiling
 matters on slow schedules: a node's timers only fire on its ticks, so an
@@ -170,12 +174,38 @@ class Simulation:
         *,
         seed: int = 0,
         mesh: Mesh | None = None,
+        timing: str = "tick",
+        delivery_seed: int | str | None = None,
     ) -> None:
         """`mesh`, when given, makes this an *authenticated* mesh: every node
         carrying a `Credential` is enrolled against that root before the run
         starts, its routers sign the OGMs they emit, and unverifiable ones are
         rejected. Left `None` every node is open and unauthenticated, which is
-        what a scenario studying routing rather than trust wants."""
+        what a scenario studying routing rather than trust wants.
+
+        `timing` is when a node puts a frame on the air (design 50), one of
+        `TIMINGS`:
+
+        - `"tick"`: a received frame is handed to the router at once but
+          processed, and its forwards sent, only at the node's next tick, on a
+          grid of a phase drawn at boot. Every result published before design
+          50 was measured this way, and it stays the default until each
+          scenario moves (design 50 §4).
+        - `"arrival"`: a node also ticks the moment a frame it received is
+          handed to its router, as every driver shell does, and each frame
+          waits `U(0, Link.tx_delay_s)` at the head of its radio's queue
+          before going out (`Insider.tx_delay_ms` for a captured node). The
+          periodic tick still drives the router's timers.
+
+        `delivery_seed`, when given, seeds the channel's per-frame draws
+        (fading, drops, transmit jitter) in place of `seed`, and nothing
+        else: the tick phases, insiders and adversaries keep `seed`'s
+        streams. Re-running a field on other dice this way is a placebo for
+        a paired comparison: it shows how far two runs drift apart on noise
+        alone."""
+        if timing not in TIMINGS:
+            raise ValueError(f"timing={timing!r} is not one of {TIMINGS!r}")
+        self._timing = timing
         node_list = list(nodes)
         names = [n.name for n in node_list]
         if len(set(names)) != len(names):
@@ -201,7 +231,7 @@ class Simulation:
         # `sample_channel` so charting/inspecting a channel never perturbs
         # the delivery outcome by consuming from the same stream.
         self._seed = seed
-        self._delivery_rng = Random(seed)
+        self._delivery_rng = Random(seed if delivery_seed is None else delivery_seed)
         self._probe_rng = Random(seed)
 
         self._links = list(links)
@@ -290,7 +320,12 @@ class Simulation:
             else:
                 mac = wf.PyMac(bytes((*_AUTO_MAC_OUI, idx)))
             driver = self._build_driver(
-                node, mac, node_trickle[node.name], node_keepalive[node.name], keypair
+                node,
+                mac,
+                node_trickle[node.name],
+                node_keepalive[node.name],
+                keypair,
+                boot=0,
             )
             tick_interval_ms = node.tick_interval_ms
             if tick_interval_ms is None:
@@ -350,6 +385,10 @@ class Simulation:
         self._insiders: dict[str, tuple[Insider, Random]] = {}
         self._insider_drops: dict[str, int] = {}
         self._insider_delays: dict[str, int] = {}
+        # Under arrival timing, when the last frame staged on a link with no
+        # medium leaves, per `(node, link name)`, with the boot it was staged
+        # in: the next one waits for it (design 50 §3.2).
+        self._wire_free: dict[tuple[str, str], tuple[int, float]] = {}
 
         for name in self._states:
             self.env.process(self._tick_proc(name))
@@ -361,14 +400,29 @@ class Simulation:
         trickle: list[tuple[int, int]],
         keepalive: list[int | None],
         keypair: wf.PyKeypair | None,
+        boot: int,
     ) -> wf.PyDriver:
         """A fresh router for `node` — at construction, and again on every
         reboot, which is what makes a reboot lose everything the old one
-        learned."""
+        learned.
+
+        Seeded with this boot's nonce session (design 51 §4.4), as a real
+        node draws one from its RNG at every boot. Derived from the run seed,
+        so a run stays reproducible, and from the boot count, so a rebooted
+        node's challenge nonces differ from its last boot's, as on hardware.
+        """
         features = [wf.PyLinkFeatures(tx_keepalive_interval_ms=ka) for ka in keepalive]
         driver = wf.PyDriver(mac, trickle, features)
+        driver.seed_session(self._session_entropy(node.name, boot))
         self._install_credential(node, driver, keypair)
         return driver
+
+    def _session_entropy(self, name: str, boot: int) -> bytes:
+        """The 32 bytes `name`'s router seeds its nonce session with at boot
+        `boot` (design 51 §4.4). Keyed on the run seed, so a run reproduces,
+        and on the node and the boot count, so no two boots in a run share a
+        session: a boot that reused one would repeat its challenge nonces."""
+        return hashlib.sha256(f"{self._seed}:session:{name}:{boot}".encode()).digest()
 
     # --- identity ---------------------------------------------------------
 
@@ -1227,12 +1281,28 @@ class Simulation:
         self.env.process(self._stream_proc(flow, rate_hz, start_s, duration_s))
         return flow
 
+    @property
+    def flows(self) -> tuple[Flow, ...]:
+        """Every stream started with `stream`, in the order it was started."""
+        return tuple(self._flows)
+
     # --- probe-facing introspection -----------------------------------
 
     @property
     def node_names(self) -> tuple[str, ...]:
         """Every node's name, in the order they were declared."""
         return tuple(self._states)
+
+    @property
+    def links(self) -> tuple[Link, ...]:
+        """Every link, in the order they were declared."""
+        return tuple(self._links)
+
+    @property
+    def timing(self) -> str:
+        """When a node puts a frame on the air: `"tick"` or `"arrival"`
+        (see `__init__`)."""
+        return self._timing
 
     def driver(self, node: str) -> wf.PyDriver:
         """`node`'s underlying router.
@@ -1541,9 +1611,51 @@ class Simulation:
         if link.medium is not None:
             self._enqueue(link, src_name, src_iface, frame)
             return
+        if self._timing == "arrival":
+            # No medium, so no airtime and no queue to wait in: only the
+            # transmit delay, each frame after the one staged before it.
+            state = self._states[src_name]
+            key = (src_name, link.name or "")
+            boot, free_ms = self._wire_free.get(key, (state.boot, self.env.now))
+            if boot != state.boot:
+                free_ms = self.env.now
+            depart_ms = max(self.env.now, free_ms) + self._tx_delay_ms(src_name, link)
+            self._wire_free[key] = (state.boot, depart_ms)
+            if depart_ms > self.env.now:
+                self.env.process(
+                    self._wire_proc(depart_ms - self.env.now, link, src_name, frame)
+                )
+                return
+        self._air_wire(link, src_name, frame)
+
+    def _air_wire(self, link: Link, src_name: str, frame: bytes) -> None:
+        """Put `frame` on the air of a link with no medium, now."""
         tx_pos = self._states[src_name].node.mobility.position(self.env.now / 1000.0)
         receivers = self._receivers_for(link, src_name)
         self._air(link, frame, tx_pos, receivers, self._delivery_rng)
+
+    def _wire_proc(self, wait_ms: float, link: Link, src_name: str, frame: bytes):
+        state = self._states[src_name]
+        boot = state.boot
+        yield self.env.timeout(wait_ms)
+        # Lost if the sender went down, or the link was cut, while it waited.
+        if state.up and state.boot == boot and link.name not in self._down_links:
+            self._air_wire(link, src_name, frame)
+
+    def _tx_delay_ms(self, src: str, link: Link) -> float:
+        """Under arrival timing, how long `src`'s radio on `link` waits
+        before its next transmission: `U(0, max)`, where `max` is the link's
+        `tx_delay_s`, or a captured node's own `Insider.tx_delay_ms`. Drawn
+        from the delivery stream, and only when `max` is positive, so a run
+        with no delay draws exactly what tick timing does. Zero under tick
+        timing."""
+        if self._timing != "arrival":
+            return 0.0
+        entry = self._insiders.get(src)
+        max_ms = entry[0].tx_delay_ms if entry is not None else link.tx_delay_s * 1000.0
+        if max_ms <= 0.0:
+            return 0.0
+        return self._delivery_rng.uniform(0.0, max_ms)
 
     def _air(
         self,
@@ -1759,6 +1871,10 @@ class Simulation:
                 )
             return
         dst_state.driver.push_rx(dst_iface, frame, metrics)
+        if self._timing == "arrival":
+            # Process it now, as a shell's `handle_link_result` does, rather
+            # than at the next tick (design 50 §3.1).
+            self._tick_node(name)
 
     # --- contended medium ---------------------------------------------------
 
@@ -1848,6 +1964,11 @@ class Simulation:
                 pending = radio.queue.popleft()
             boot, _, frame = pending
             pending = None
+            # At the head of the queue, the radio's transmit delay: it stays
+            # busy meanwhile, so nothing overtakes the frame (design 50 §3.2).
+            delay_ms = self._tx_delay_ms(src, link)
+            if delay_ms > 0.0:
+                yield self.env.timeout(delay_ms)
             if not state.up or link.name in self._down_links:
                 # Powered off or cut with frames still queued: they die with it.
                 stats.outage_losses += 1 + len(radio.queue)
@@ -2202,7 +2323,12 @@ class Simulation:
             return
         yield from self._wait_until(recover_s)
         state.driver = self._build_driver(
-            state.node, state.mac, state.trickle, state.keepalive, state.keypair
+            state.node,
+            state.mac,
+            state.trickle,
+            state.keepalive,
+            state.keypair,
+            boot=state.boot,
         )
         state.up = True
         self._tick_node(node)

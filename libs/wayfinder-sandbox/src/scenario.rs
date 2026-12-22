@@ -44,6 +44,10 @@ pub const INTERVAL_MS_RANGE: (u64, u64) = (10, 600_000);
 /// Bounds on a coordinate, in metres: ±100 km is far past any radio range the
 /// format can express and keeps every distance comfortably finite.
 pub const MAX_COORD_M: f64 = 100_000.0;
+/// Longest transmit delay a radio may draw, in milliseconds (design 50 §3.2).
+/// Ten times the default; past it the delay, not the medium, would decide
+/// what a visitor sees.
+pub const MAX_TX_DELAY_MS: f64 = 100.0;
 /// Bounds on any power in dBm (transmit or jammer).
 pub const POWER_DBM_RANGE: (f64, f64) = (-50.0, 60.0);
 
@@ -100,6 +104,14 @@ pub struct Radio {
     /// `FreeSpacePathLoss.delivery_steepness`.
     #[serde(default = "Radio::default_delivery_steepness")]
     pub delivery_steepness: f64,
+    /// The most a node's radio waits, once a frame reaches the head of its
+    /// queue, before sending it: each transmission draws `U(0, tx_delay_ms)`
+    /// (design 50 §3.2). `0..=`[`MAX_TX_DELAY_MS`], default 10, a
+    /// de-synchronising value borrowed from BLE's `advDelay`. A radio that
+    /// sends at once (LoRa) is 0, which on a dense field makes every
+    /// neighbour of a sender forward at the same instant.
+    #[serde(default = "Radio::default_tx_delay_ms")]
+    pub tx_delay_ms: f64,
 }
 
 impl Radio {
@@ -109,6 +121,10 @@ impl Radio {
 
     fn default_delivery_steepness() -> f64 {
         0.3
+    }
+
+    fn default_tx_delay_ms() -> f64 {
+        10.0
     }
 }
 
@@ -324,6 +340,7 @@ impl Radio {
             0.0,
             10.0,
         )?;
+        within("radio tx_delay_ms", self.tx_delay_ms, 0.0, MAX_TX_DELAY_MS)?;
         if self.max_range_m <= 0.0 || self.delivery_steepness <= 0.0 {
             return fail("radio max_range_m and delivery_steepness must be positive".into());
         }

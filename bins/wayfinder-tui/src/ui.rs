@@ -631,11 +631,16 @@ fn alarm_kind_name(kind: i32) -> &'static str {
         Ok(AlarmKind::IdentityConflict) => "identity_conflict",
         Ok(AlarmKind::CertExpiring) => "cert_expiring",
         Ok(AlarmKind::CertifiedAddressMismatch) => "certified_address_mismatch",
+        Ok(AlarmKind::CertNotDurable) => "cert_not_durable",
         Ok(AlarmKind::RevocationNotDurable) => "revocation_not_durable",
+        Ok(AlarmKind::MisissuedCertificate) => "misissued_certificate",
         // A node newer than this build, holding a condition it has no name for.
         // Shown as unknown rather than dropped: an alarm this client cannot name
         // is still an alarm.
-        _ => "unknown",
+        //
+        // Not `_`, so that a kind added to the API fails to compile here until
+        // it has a name.
+        Ok(AlarmKind::Unspecified) | Err(_) => "unknown",
     }
 }
 
@@ -2856,5 +2861,19 @@ mod tests {
         let text = rendered(&mut app);
         assert!(text.contains("0 recv"), "got: {text}");
         assert!(!text.contains("(min/avg/max)"), "got: {text}");
+    }
+
+    /// Every kind the API defines must have a name here. `unknown` is only for
+    /// a node newer than this build.
+    #[test]
+    fn every_defined_alarm_kind_has_a_name() {
+        let kinds = (0..=i32::from(u8::MAX))
+            .filter_map(|n| AlarmKind::try_from(n).ok())
+            .filter(|kind| *kind != AlarmKind::Unspecified);
+        for kind in kinds {
+            assert_ne!(alarm_kind_name(kind as i32), "unknown", "{kind:?}");
+        }
+        assert_eq!(alarm_kind_name(AlarmKind::Unspecified as i32), "unknown");
+        assert_eq!(alarm_kind_name(i32::MAX), "unknown");
     }
 }

@@ -2,9 +2,10 @@
 #
 # The site is static, first-party, and has no forms, no cookies and no
 # analytics — so the policy can be far tighter than a typical marketing page.
-# The only third party is Google Fonts (stylesheet from fonts.googleapis.com,
-# font files from fonts.gstatic.com); if the fonts are ever self-hosted, drop
-# both hosts from the CSP rather than leaving them in "just in case".
+# There is no third party at all: the fonts are self-hosted under /fonts/
+# (styles.css declares them), so a visit sends nothing to anyone but this
+# origin. Keep it that way; a new third-party host here is a new party that
+# learns who reads the page.
 #
 # Two relaxations, both for the simulation sandbox (/sim/sandbox/, design 42
 # §9.1), and both still first-party only: 'wasm-unsafe-eval' lets the page's
@@ -15,7 +16,7 @@
 # only policy would have to detach /*'s with "! Content-Security-Policy" first.
 # Two first-party relaxations did not seem worth a second policy to keep in step.
 /*
-  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: geolocation=(), microphone=(), camera=(), interest-cohort=()
@@ -37,4 +38,9 @@
 
 # The logo is versioned by the repo, not the URL, and changes about never.
 /*.svg
+  Cache-Control: public, max-age=86400
+
+# The fonts change only if a family is re-subset, which is rarer still than the
+# logo; a day's cache spares a repeat visit three downloads.
+/fonts/*
   Cache-Control: public, max-age=86400

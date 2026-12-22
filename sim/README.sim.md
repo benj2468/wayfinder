@@ -78,6 +78,17 @@ strength and onset, listed in `FieldDraw.insiders` and applied by
 `build_simulation()`. The attack comes from its own stream of the seed, so the
 attacked draw has exactly the clean draw's field, and the two episodes are a
 paired comparison; `random_field.py:build_attacked_simulation` is that twin.
+`draw_field(seed, attack=..., traffic=TrafficRanges())` also starts a few data
+streams (`FieldDraw.streams`, their flows in `Simulation.flows`) between honest
+radios whose best start-time path relays through an insider
+(`best_path_relays`), or between any honest radios when none does. Without
+them a selective forwarder or grayhole has nothing to withhold. Traffic has its
+own stream of the seed too, so it moves neither the field nor the attack; the
+attacked field's honest twin is then `dataclasses.replace(draw, insiders=())`,
+which keeps the same streams. `build_simulation(delivery_seed=...)` re-rolls
+only the channel's per-frame draws (fading, drops, transmit jitter) and keeps
+the tick phases, insiders and streams, so the same field on other dice is a
+placebo for such a paired comparison (`ml/src/wayfinder_ml/insider_signal.py`).
 `FieldDraw.delivery_at` and `FieldDraw.reaches` answer the planner's questions
 about a drawn field at any time (a link's noiseless delivery; whether two radios
 connect, optionally without some), and `build_simulation(keepalive_ms=...)`
@@ -119,9 +130,11 @@ browser sandbox uses (design 42 §3.3, `libs/wayfinder-sandbox`) and builds a
 `Simulation` from it, so a design exported from the sandbox can be re-run
 here. It returns a `SandboxRun`: `.simulation`, one `Flow` per stream in
 `.flows`, and `.run()` to the file's `duration_s`. The radio becomes one
-`FreeSpacePathLoss` channel on a `shared_lan` contended by a fixed-rate
-`Medium`, jammers are continuous and wideband, and kill/revive events become
+`FreeSpacePathLoss` channel on one shared `Link` contended by a fixed-rate
+`Medium`, with the radio's `tx_delay_ms` (default 10) as `Link.tx_delay_s`;
+jammers are continuous and wideband, and kill/revive events become
 `fail_node` windows (a revive of a live node is a reboot, as in the sandbox).
+It runs under `timing="arrival"`, the sandbox's only timing (below).
 The loader refuses what the sandbox's `Scenario::validate` refuses: unknown
 fields, non-finite numbers and the same bounds. `loads(text)` and
 `parse(dict)` take the document directly.
@@ -687,6 +700,22 @@ Static nodes behind a channel with a hard `max_range_m` are pruned from each
 other's receiver sets once, which is what makes 150-node grids tractable.
 Each node also ticks on its own phase: a shared tick grid synchronises slow
 Trickle schedules into permanent half-duplex collisions.
+
+**When a frame goes on the air** is `Simulation(timing=…)` (design 50).
+`"tick"`, the default for now, processes a received frame only at the node's
+next tick, so a forward leaves 0 to one tick late by an amount fixed by the
+node's boot phase, and collision counts are a draw of those phases (on the
+kill-a-relay grid at 1 Mb/s and 600 m range, 4 to 577 in 30 s over seeds
+0-7). `"arrival"`
+ticks the node the moment a received frame reaches its router, as every
+driver shell does, and each frame waits `U(0, Link.tx_delay_s)` at the head of
+its radio's queue (default 10 ms; 0 for a radio that sends at once, such as
+both LoRa drivers). On the same grid that gives 644 to 850. A captured node
+draws from `Insider.tx_delay_ms` instead, default 0, the worst case;
+`Adversary` transmissions never wait. With no delay at all, every neighbour
+of a sender forwards at the same instant and a dense medium collapses. The
+browser sandbox has only arrival timing; the scenarios here move to it
+one by one (design 50 §4). Moved so far: `failover.py`.
 
 ### Showcase scenarios and the results page
 

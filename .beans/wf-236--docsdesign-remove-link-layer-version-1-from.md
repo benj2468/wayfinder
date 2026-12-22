@@ -1,10 +1,11 @@
 ---
 # wf-236
 title: 'docs(design): remove link-layer version 1 from design 27 if §10.2''s recommendation is accepted'
-status: todo
+status: completed
 type: task
+priority: normal
 created_at: 2026-12-06T17:59:17Z
-updated_at: 2026-12-06T17:59:17Z
+updated_at: 2026-12-21T07:31:24Z
 ---
 
 🤖 **security-engineer**: follow-up to design 27 §10.2 (#234), conditional on Ben accepting its recommendation to drop link-layer version 1.
@@ -23,3 +24,7 @@ updated_at: 2026-12-06T17:59:17Z
 ---
 
 _Migrated from GitHub issue #236 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._
+
+## Summary of Changes
+
+Design 27 now defines link-layer version 0 only: §2.1 drops the truncated-tag assembly, §4.2 reserves versions 1–3 (overhead 27 B), §4.6 step 2 and §7 reject any version but 0 as `BadTag`, §10 step 1 and §11 lose the version-1 work, and §10.2 records the recommendation as accepted with #234's merge.
