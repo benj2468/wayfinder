@@ -346,6 +346,7 @@ class Simulation:
                 mac,
                 node_trickle[node.name],
                 node_keepalive[node.name],
+                node_interfaces[node.name],
                 keypair,
                 boot=0,
             )
@@ -424,6 +425,7 @@ class Simulation:
         mac: wf.PyMac,
         trickle: list[tuple[int, int]],
         keepalive: list[int | None],
+        interfaces: dict[int, Link],
         keypair: wf.PyKeypair | None,
         boot: int,
     ) -> wf.PyDriver:
@@ -437,7 +439,10 @@ class Simulation:
         node's challenge nonces differ from its last boot's, as on hardware.
         """
         features = [wf.PyLinkFeatures(tx_keepalive_interval_ms=ka) for ka in keepalive]
-        driver = wf.PyDriver(mac, trickle, features)
+        # So that a node read over the management API names its links as the
+        # scenario does. The router keeps the first 16 bytes.
+        names = [interfaces[i].name or "" for i in range(len(trickle))]
+        driver = wf.PyDriver(mac, trickle, features, names)
         driver.seed_session(self._session_entropy(node.name, boot))
         self._install_credential(node, driver, keypair)
         return driver
@@ -2456,6 +2461,7 @@ class Simulation:
             state.mac,
             state.trickle,
             state.keepalive,
+            state.interfaces,
             state.keypair,
             boot=state.boot,
         )
