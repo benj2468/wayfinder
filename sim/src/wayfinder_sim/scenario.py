@@ -37,6 +37,7 @@ from .interference import (
     Reaction,
     ReactiveJammer,
     sum_dbm,
+    validate_band,
 )
 from .link import Link
 from .medium import EnergyModel, LoRaPhy, RadioStats, off_time_s
@@ -92,6 +93,9 @@ class _Reception:
     iface: int
     boot: int
     latency_ms: float
+    tuning: _Tuning | None
+    """What the receiver was tuned to when the frame started. A `tune` since
+    replaced the object, so a reception that ends under another one is lost."""
 
 
 @dataclasses.dataclass
@@ -130,15 +134,33 @@ class _Radio:
     tx_intervals: list[tuple[float, float]] = dataclasses.field(default_factory=list)
     receptions: list[_Reception] = dataclasses.field(default_factory=list)
     rx_busy_until_ms: float = 0.0
+    longest_ms: float = 0.0
+    """The longest frame it has sent or received, which bounds how far back
+    anything still on the air can have started (`_prune`)."""
 
     def transmitted_during(self, start_ms: float, end_ms: float) -> bool:
         """Whether it was transmitting at any point in the window."""
         return any(s < end_ms and e > start_ms for s, e in self.tx_intervals)
 
 
+@dataclasses.dataclass
+class _Tuning:
+    """The channel one node's radio on one link was tuned to by
+    `Simulation.tune`."""
+
+    band: Band
+    ready_ms: float
+    """When it can send and receive there: it is deaf and mute before."""
+
+
+FrameHook = Callable[[str, bytes], bool]
+"""Called with `(link name, frame)` for each frame that reaches a node, before
+its router sees it. `True` consumes the frame. See `Simulation.on_frame`."""
+
 _HISTORY_MS = 60_000.0
-"""How long a radio remembers past transmissions and receptions, for judging
-overlap with ones still in progress. Far longer than any single airtime."""
+"""How long an adversary's wiretap and radio remember past signals, for
+judging overlap with ones still in progress. Far longer than any single
+airtime. A member's radio keeps less (`_prune`)."""
 
 
 @dataclasses.dataclass
@@ -368,6 +390,9 @@ class Simulation:
         # Keyed by `(node, link name)`: one radio per node per link, as
         # `_radios` is. `radio_stats` sums a node's.
         self._radio_stats: dict[tuple[str, str], RadioStats] = {}
+        # Radios moved off their link's own channel, keyed as `_radios` is.
+        self._tunings: dict[tuple[str, str], _Tuning] = {}
+        self._frame_hooks: dict[str, list[FrameHook]] = {}
         self._compromised: set[str] = set()
         self._compromise_discards: dict[str, int] = {}
         # Wire bytes of every revocation issued, keyed by the revoked node's
@@ -915,6 +940,50 @@ class Simulation:
         """Total size of the frames counted by `tx_frames`."""
         return self._states[node].tx_bytes
 
+    def tune(self, node: str, link: str, band: Band, *, settle_s: float = 0.0) -> None:
+        """Move `node`'s radio on `link` to `band`, from now on.
+
+        Members of one link on different channels neither hear nor collide
+        with each other, and a jammer counts against the channel the receiver
+        is on. Channels match only when equal: overlapping bands are the
+        caller's mistake to avoid, not modelled. Whatever the radio was
+        receiving is lost, and for `settle_s` it hears nothing and holds what
+        it has to send. A frame already on the air finishes on the old
+        channel. An adversary's own frames (`inject`, `flood`) still go out on
+        the link's own channel, and a `Wiretap` hears every channel.
+
+        `ValueError` if `node` is not on `link`, or if `link` has no `Medium`:
+        only a contended link's frames last long enough to be cut."""
+        validate_band(band, f"tune {node!r}")
+        if not 0.0 <= settle_s < math.inf:
+            raise ValueError(f"settle_s={settle_s} is not a finite time >= 0")
+        target = self._link_named(link)
+        if node not in target.endpoints:
+            raise ValueError(f"{node!r} is not on link {link!r}")
+        if target.medium is None:
+            raise ValueError(f"link {link!r} has no medium: nothing to retune")
+        self._tunings[(node, link)] = _Tuning(band, self.env.now + settle_s * 1000.0)
+        # What was on the old channel does not interfere on the new one. Each
+        # reception cut short still ends, and is counted, in its own process.
+        self._radio(node, target).receptions.clear()
+
+    def band_of(self, node: str, link: str) -> Band | None:
+        """The channel `node`'s radio on `link` is on now: where `tune` put
+        it, else the link's own (`Link.band_at`)."""
+        return self._band_on(node, self._link_named(link), self.env.now / 1000.0)
+
+    def _band_on(self, node: str, link: Link, t_s: float) -> Band | None:
+        tuning = self._tunings.get((node, link.name or ""))
+        return link.band_at(t_s) if tuning is None else tuning.band
+
+    def on_frame(self, node: str, hook: FrameHook) -> None:
+        """Show `hook` every frame that reaches `node`, before its router. It
+        returns whether it consumed the frame, which then goes no further:
+        how a scenario runs a protocol of its own beside the router's."""
+        if node not in self._states:
+            raise KeyError(node)
+        self._frame_hooks.setdefault(node, []).append(hook)
+
     def add_jammer(self, jammer: Jammer | ReactiveJammer) -> None:
         """Switch on `jammer` (see `interference.py`): from now on every
         reception on the links it reaches must beat its power by the capture
@@ -1117,10 +1186,15 @@ class Simulation:
         )
 
     def _react(
-        self, link: Link, tx_pos: Vec3, t_s: float, sender: Adversary | None
+        self,
+        link: Link,
+        tx_pos: Vec3,
+        t_s: float,
+        sender: Adversary | None,
+        band: Band | None,
     ) -> None:
         """Let every reactive jammer listening on `link` hear a frame starting
-        from `tx_pos` now. Called as the frame goes on the air, before any
+        from `tx_pos` on `band` now. Called as the frame goes on the air, before any
         reception of it is judged, so the burst it sets off counts against it
         on a contended link."""
         if not self._reactive:
@@ -1129,8 +1203,8 @@ class Simulation:
         for jammer, rng in self._reactive.values():
             if not jammer.reaches(link.name or ""):
                 continue
-            if jammer.in_band_fraction(link.band_at(t_s)) == 0.0:
-                continue  # it listens off this link's band
+            if jammer.in_band_fraction(band) == 0.0:
+                continue  # it listens off the frame's band
             sample = channel.evaluate(tx_pos, jammer.mobility.position(t_s), t_s, rng)
             rssi = sample.metrics.rssi_dbm
             if rssi is None:
@@ -1172,7 +1246,7 @@ class Simulation:
                 continue
             share = max(
                 (
-                    j.in_band_fraction(link.band_at(t_s))
+                    j.in_band_fraction(self._band_on(node, link, t_s))
                     for link in links
                     if j.reaches(link.name or "")
                 ),
@@ -1182,12 +1256,20 @@ class Simulation:
                 levels.append(j.received_dbm(pos, t_s) + 10.0 * math.log10(share))
         return sum_dbm(levels)
 
-    def _jamming_mw(self, link: Link, rx: Vec3, start_s: float, end_s: float) -> float:
+    def _jamming_mw(
+        self,
+        link: Link,
+        rx: Vec3,
+        start_s: float,
+        end_s: float,
+        tuning: _Tuning | None = None,
+    ) -> float:
         """Summed in-band power, in mW, of jammers reaching `link` and
         transmitting at some point in `[start_s, end_s]`, arriving at `rx`:
         each jammer's power times the share of it inside the band `link` is
-        on at `start_s` (a frame stays on the channel it started on)."""
-        band = link.band_at(start_s)
+        on at `start_s` (a frame stays on the channel it started on), or the
+        one a receiver was tuned to (`tuning`)."""
+        band = link.band_at(start_s) if tuning is None else tuning.band
         return sum(
             10.0 ** (j.received_dbm(rx, start_s) / 10.0) * j.in_band_fraction(band)
             for j in self._jammers
@@ -1297,6 +1379,11 @@ class Simulation:
     def links(self) -> tuple[Link, ...]:
         """Every link, in the order they were declared."""
         return tuple(self._links)
+
+    @property
+    def seed(self) -> int:
+        """The seed this simulation was built with."""
+        return self._seed
 
     @property
     def timing(self) -> str:
@@ -1674,7 +1761,7 @@ class Simulation:
         # before they reach their intended receiver.
         # `Link.__post_init__` always fills `name`; the `or ""` is only to
         # keep the key a `str` for the type checker.
-        self._react(link, tx_pos, t_s, sender)
+        self._react(link, tx_pos, t_s, sender, link.band_at(t_s))
         for tap in self._taps.get(link.name or "", ()):
             tap.capture(t_s, frame)
         for listener in self._listeners.get(link.name or "", ()):
@@ -1855,6 +1942,9 @@ class Simulation:
         ):
             self._compromise_discards[name] = self._compromise_discards.get(name, 0) + 1
             return
+        for hook in self._frame_hooks.get(name, ()):
+            if hook(dst_state.interfaces[dst_iface].name or "", frame):
+                return
         tunnel = self._wormholes.get(name)
         if tunnel is not None and tunnel.is_open(self.env.now / 1000.0):
             if tunnel.passes is not None and not tunnel.passes(frame):
@@ -1969,6 +2059,12 @@ class Simulation:
             delay_ms = self._tx_delay_ms(src, link)
             if delay_ms > 0.0:
                 yield self.env.timeout(delay_ms)
+            # A radio still settling on a new channel holds the frame. Asked
+            # again after the wait, since it may have been retuned meanwhile.
+            while (
+                tuning := self._tunings.get((src, link.name or ""))
+            ) is not None and tuning.ready_ms > self.env.now:
+                yield self.env.timeout(tuning.ready_ms - self.env.now)
             if not state.up or link.name in self._down_links:
                 # Powered off or cut with frames still queued: they die with it.
                 stats.outage_losses += 1 + len(radio.queue)
@@ -1994,8 +2090,9 @@ class Simulation:
         receiver the signal reaches."""
         now = self.env.now
         tx_radio = self._radio(src, link)
-        _prune(tx_radio, now)
+        _prune(tx_radio, now, tx_radio.longest_ms)
         tx_radio.tx_intervals.append((now, now + airtime_ms))
+        tx_radio.longest_ms = max(tx_radio.longest_ms, airtime_ms)
         state = self._states[src]
         boot = state.boot
         self._air_contended(
@@ -2006,6 +2103,7 @@ class Simulation:
             self._delivery_rng,
             airtime_ms,
             lambda: state.boot != boot,
+            band=self._band_on(src, link, now / 1000.0),
         )
 
     def _air_contended(
@@ -2018,13 +2116,15 @@ class Simulation:
         airtime_ms: float,
         cut_off: Callable[[], bool],
         sender: Adversary | None = None,
+        *,
+        band: Band | None,
     ) -> None:
-        """Put `frame` on the air of a contended `link` from `tx_pos`; the
-        arguments are as for `_air`."""
+        """Put `frame` on the air of a contended `link` from `tx_pos`, on
+        `band`; the other arguments are as for `_air`."""
         now = self.env.now
         end = now + airtime_ms
         t_s = now / 1000.0
-        self._react(link, tx_pos, t_s, sender)
+        self._react(link, tx_pos, t_s, sender, band)
         for tap in self._taps.get(link.name or "", ()):
             tap.capture(t_s, frame)
         for listener in self._listeners.get(link.name or "", ()):
@@ -2042,6 +2142,9 @@ class Simulation:
             dst_state = self._states[dst]
             if not dst_state.up:
                 continue
+            tuning = self._tunings.get((dst, link.name or ""))
+            if self._tunings and self._band_on(dst, link, t_s) != band:
+                continue  # listening on another channel
             sample = channel.evaluate(
                 tx_pos, dst_state.node.mobility.position(t_s), t_s, rng
             )
@@ -2049,7 +2152,7 @@ class Simulation:
             if sample.delivery_probability == 0.0 and rssi is None:
                 continue  # beyond any reach: no signal, no interference
             rx_radio = self._radio(dst, link)
-            _prune(rx_radio, now)
+            _prune(rx_radio, now, rx_radio.longest_ms)
             reception = _Reception(
                 cut_off=cut_off,
                 rng=rng,
@@ -2063,8 +2166,10 @@ class Simulation:
                 iface=self._link_iface[id(link)][dst],
                 boot=dst_state.boot,
                 latency_ms=sample.latency_ms,
+                tuning=tuning,
             )
             rx_radio.receptions.append(reception)
+            rx_radio.longest_ms = max(rx_radio.longest_ms, airtime_ms)
             busy_from = max(now, rx_radio.rx_busy_until_ms)
             if end > busy_from:
                 self._stats(dst, link.name or "").rx_airtime_s += (
@@ -2083,6 +2188,11 @@ class Simulation:
             return
         if rec.cut_off():
             stats.outage_losses += 1  # the transmitter powered off mid-frame
+            return
+        if self._tunings.get((dst, link.name or "")) is not rec.tuning or (
+            rec.tuning is not None and rec.start_ms < rec.tuning.ready_ms
+        ):
+            stats.retune_losses += 1  # it changed channel under the frame
             return
         if radio.transmitted_during(rec.start_ms, rec.end_ms):
             stats.half_duplex_losses += 1
@@ -2113,6 +2223,7 @@ class Simulation:
                 dst_state.node.mobility.position(rec.start_ms / 1000.0),
                 rec.start_ms / 1000.0,
                 rec.end_ms / 1000.0,
+                rec.tuning,
             )
         interference_mw = overlap_mw + jam_mw
         if interference_mw > 0.0:
@@ -2159,7 +2270,7 @@ class Simulation:
         start_s = rec.start_ms / 1000.0
         end_s = rec.end_ms / 1000.0
         rx = rx_mobility.position(start_s)
-        band = link.band_at(start_s)
+        band = link.band_at(start_s) if rec.tuning is None else rec.tuning.band
         jammers = [
             (j, 10.0 ** (j.received_dbm(rx, start_s) / 10.0) * share)
             for j in self._jammers
@@ -2254,7 +2365,7 @@ class Simulation:
                 stats.budget_drops += 1
                 continue
             now = self.env.now
-            _prune(radio, now)
+            _prune(radio, now, _HISTORY_MS)
             radio.tx_intervals.append((now, now + airtime_ms))
             self._air_contended(
                 link,
@@ -2265,6 +2376,7 @@ class Simulation:
                 airtime_ms,
                 lambda: False,
                 adversary,
+                band=link.band_at(now / 1000.0),
             )
             stats.tx_frames += 1
             stats.tx_airtime_s += airtime_ms / 1000.0
@@ -2368,10 +2480,13 @@ class Simulation:
             yield self.env.timeout(interval_ms)
 
 
-def _prune(radio: _Radio, now_ms: float) -> None:
+def _prune(radio: _Radio, now_ms: float, keep_ms: float) -> None:
     """Forget transmissions and receptions too old to overlap anything still
-    on the air."""
-    horizon = now_ms - _HISTORY_MS
+    on the air: anything that ended over `keep_ms` ago. A member passes its
+    `longest_ms`, since a reception in progress started no longer ago than
+    that; an adversary's radio also answers for its wiretaps' receptions,
+    which it does not track, and keeps `_HISTORY_MS`."""
+    horizon = now_ms - keep_ms
     if radio.tx_intervals and radio.tx_intervals[0][1] < horizon:
         radio.tx_intervals = [iv for iv in radio.tx_intervals if iv[1] >= horizon]
     if radio.receptions and radio.receptions[0].end_ms < horizon:

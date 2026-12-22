@@ -297,6 +297,9 @@ class RadioStats:
     transmitter that died, or landing on a receiver that had."""
     noise_losses: int = 0
     """Receptions that were alone on the air and lost to the channel anyway."""
+    retune_losses: int = 0
+    """Receptions lost because this radio changed channel during them, or was
+    still settling on one (`Simulation.tune`)."""
     queue_drops: int = 0
     """Frames discarded because the transmit queue was full."""
     duty_wait_s: float = 0.0
