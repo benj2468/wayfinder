@@ -1,4 +1,4 @@
-# How often the learned speed changes, and how soon, as a link's rate moves (design 54 section 4).
+# How often the learned speed changes, and how soon, as a link's rate moves (design 55 section 4).
 import numpy as np, math
 bits=1130*8; TS=bits/20e3; TM=bits/500e3; l=70
 def rnd(g,C,kind):

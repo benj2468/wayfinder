@@ -1,4 +1,4 @@
-# Model behind design 54 section 4 (not for merge)
+# Model behind design 55 section 4 (not for merge)
 
 Needs Python 3 and numpy. Each runs in under a minute on four cores.
 
