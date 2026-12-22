@@ -1,5 +1,5 @@
 {
-  "about": "Twelve nodes, corner to corner both ways.",
+  "about": "Twelve nodes, corner to corner both ways. Now and then a route is lost for seconds (mostly wf-qbii), so ten seeds pin delivery only loosely: over 80 the engines agree (0.947 and 0.938, standard error 0.012 or less). The retries are the tight check.",
   "expect": {
     "seeds": 10,
     "delivered": [
@@ -7,8 +7,8 @@
       1
     ],
     "retries_per_frame": [
-      0.15,
-      0.22
+      0.165,
+      0.195
     ]
   },
   "scenario": {

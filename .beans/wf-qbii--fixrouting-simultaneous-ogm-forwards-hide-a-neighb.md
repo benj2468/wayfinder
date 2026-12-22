@@ -26,5 +26,6 @@ updated_at: 2026-12-21T23:46:57Z
 
 - Seed 1: the relay missed the base's copy of its OGMs 34 to 49, from 45.3 s to 66.9 s, and had no route to the base from 66.95 s to 68.35 s. Every one of the base's own OGMs arrived in that time, so this is not wf-q7ne.
 - Seeds 0-29, from 56 to 69 s: 6 lost the route, for 0.3 to 3.4 s, and the worst delivered 0.73. With only those copies forced through, none lost it and all delivered 1.00.
+- The 12-node grid in `libs/wayfinder-sandbox/tests/parity/grid.json`, 80 seeds, 160 corner-to-corner flows in the Python engine: 26 delivered under 0.9. With only the lost echoes forced through, 4 did, and mean delivery went from 0.947 to 0.981. The sandbox engine shows the same dips (24 of 160).
 
 The same caveat applies: simulated nodes re-flood with no processing delay, and an advert is only about 0.1 ms on this radio, so a real host's scheduling jitter may spread them enough. Not measured.
