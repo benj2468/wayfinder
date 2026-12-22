@@ -443,7 +443,7 @@ async fn revocation_written(revocations: &mut Option<HostRevocations>) {
 /// dispatch are expressed against `R` alone; the management-API surface
 /// (`router_handle`, `with_router`/`with_router_mut`, `run`/`run_once`/
 /// `process_pending`) is expressed against a concrete `CentralRouter`
-/// const-generic over its eleven table capacities instead — matching
+/// const-generic over its thirteen table capacities instead — matching
 /// `wayfinder-server`'s `RouterAdapter`/`RouterHandle`, which are themselves
 /// const-generic over those capacities rather than generic over `RouterOps`
 /// (design 26 phase 1 slice 3). So that surface reaches every capacity
@@ -982,9 +982,9 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
 /// The management-API surface: read/mutate the router directly, hand a shared
 /// handle to the TLS server, and run the event loop.
 ///
-/// Const-generic over `CentralRouter`'s eleven table capacities rather than
+/// Const-generic over `CentralRouter`'s thirteen table capacities rather than
 /// generic over `R: RouterOps` (design 26 phase 1 slice 3): `RouterAdapter`
-/// and `RouterHandle` are themselves const-generic over those same eleven
+/// and `RouterHandle` are themselves const-generic over those same thirteen
 /// capacities — same names, same order, same `wayfinder::default` defaults — not
 /// generic over the trait, so a query-handling arm built against them still
 /// cannot be written for an arbitrary `R` today. What this buys is every
@@ -1004,6 +1004,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 >
     Driver<
         Local,
@@ -1019,6 +1021,8 @@ impl<
             REVOKED,
             IN_FLIGHT_CERT_REQUESTS,
             PENDING_REPLIES,
+            TRACKED_DESTS,
+            REPORTING_SOURCES,
         >,
     >
 {
@@ -1043,6 +1047,8 @@ impl<
                 REVOKED,
                 IN_FLIGHT_CERT_REQUESTS,
                 PENDING_REPLIES,
+                TRACKED_DESTS,
+                REPORTING_SOURCES,
             >,
         ) -> T,
     ) -> T {
@@ -1070,6 +1076,8 @@ impl<
                 REVOKED,
                 IN_FLIGHT_CERT_REQUESTS,
                 PENDING_REPLIES,
+                TRACKED_DESTS,
+                REPORTING_SOURCES,
             >,
         ) -> T,
     ) -> T {
@@ -1155,6 +1163,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     > {
         wayfinder_server::RouterHandle::new(Arc::clone(&self.shared), self.start)
             .with_enrollment_policy(Some(self.authority.enrollment_policy_rx()))
@@ -1278,6 +1288,14 @@ impl<
                 // out before its turn comes, so a working path would read as
                 // totally lossy.
                 .min(guard.router.next_ping_after(now).unwrap_or(Duration::MAX))
+                // And a delivery report's: one sent late reaches a source
+                // that has already judged its frames lost.
+                .min(
+                    guard
+                        .router
+                        .next_delivery_after(now)
+                        .unwrap_or(Duration::MAX),
+                )
         };
 
         // Cloned before the destructure below, which borrows `self`: an `Arc`
@@ -2107,6 +2125,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 >
     Driver<
         Local,
@@ -2122,6 +2142,8 @@ impl<
             REVOKED,
             IN_FLIGHT_CERT_REQUESTS,
             PENDING_REPLIES,
+            TRACKED_DESTS,
+            REPORTING_SOURCES,
         >,
     >
 {
@@ -4446,7 +4468,7 @@ mod tests {
 
     /// The management-API surface (`router_handle`, `with_router*`,
     /// `run`/`run_once`/`process_pending`) reaches every capacity profile, not
-    /// only `default`: it is const-generic over `CentralRouter`'s eleven table
+    /// only `default`: it is const-generic over `CentralRouter`'s thirteen table
     /// capacities, as `RouterAdapter`/`RouterHandle` are. When it lived only on
     /// the default-profile `CentralRouter`, calling `router_handle` on a
     /// `TinyRouter`-backed driver did not compile.

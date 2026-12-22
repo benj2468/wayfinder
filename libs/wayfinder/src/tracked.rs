@@ -1,4 +1,479 @@
-//! Tracking this node's traffic end to end (design 46).
+//! Tracking a node's traffic end to end (design 46): the packets, and what they
+//! tell the two ledgers in [`delivery`](crate::delivery).
+//!
+//! The ledgers trust what they are given, so this is where that trust is
+//! earned. On an authenticated mesh a packet reaches a ledger only once its
+//! end-to-end tag verified, and one of the untagged types never does: a relay
+//! could have stripped the tag. On an open mesh nothing can be verified, and
+//! only the untagged types are used.
+//!
+//! A router whose profile names no capacity for a ledger does none of this. The
+//! `== 0` checks are on constants, so a relay's image does not even carry the
+//! code.
+
+use super::*;
+use crate::auth::EndToEndVerdict;
+use crate::delivery::EpochAlreadySet;
+use crate::delivery::FirstHopDelivery;
+use crate::delivery::Report;
+use crate::delivery::ReportRefused;
+use crate::delivery::SourceReceipts;
+use crate::delivery::Uncounted;
+use batman::wire::BatmanDeliveryReportOpenPacket;
+use batman::wire::BatmanDeliveryReportPacket;
+use batman::wire::BatmanUnicastTrackedOpenPacket;
+use batman::wire::BatmanUnicastTrackedPacket;
+
+/// The hop limit a locally originated packet starts with.
+const TTL: u8 = 50;
+
+/// Tracked packets that changed neither ledger, by reason. Each count stops at
+/// its maximum.
+///
+/// Data counted here still reached the host. Its source just never hears so,
+/// and judges it lost.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DeliveryCounters {
+    /// Data that cannot be shown to come from the source it names: a wrong tag,
+    /// no tag on an authenticated mesh, or an impossible source address.
+    pub data_unverified: u32,
+    /// Data whose source this node holds no live key for.
+    pub data_no_key: u32,
+    /// Data from an earlier boot of its source than the one being counted.
+    pub data_older_epoch: u32,
+    /// Data from a new source while every row was busy.
+    pub data_no_free_row: u32,
+    /// Reports that cannot be shown to come from the node they name.
+    pub reports_unverified: u32,
+    /// Reports from a node this one holds no live key for.
+    pub reports_no_key: u32,
+    /// Reports about another boot of this node.
+    pub reports_wrong_epoch: u32,
+    /// Reports that claim a frame this node has not sent.
+    pub reports_ahead: u32,
+    /// Reports from a node whose traffic is not being tracked.
+    pub reports_no_row: u32,
+    /// Reports this node owed and could not send, for want of a route, a key or
+    /// room in the buffer.
+    pub reports_unsent: u32,
+}
+
+/// Count one drop, with its reason in the trace.
+fn note(counter: &mut u32, reason: &'static str) {
+    trace_drop(reason);
+    *counter = counter.saturating_add(1);
+}
+
+impl<
+    const ORIGINATORS: usize,
+    const INTERFACES: usize,
+    const MCAST_MEMBERS: usize,
+    const LOCAL_MCAST: usize,
+    const IDENT_TABLE: usize,
+    const IDENT_LIVE: usize,
+    const LINK_QUALITY: usize,
+    const NEIGHBOR_KEYS: usize,
+    const REVOKED: usize,
+    const IN_FLIGHT_CERT_REQUESTS: usize,
+    const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
+>
+    CentralRouter<
+        ORIGINATORS,
+        INTERFACES,
+        MCAST_MEMBERS,
+        LOCAL_MCAST,
+        IDENT_TABLE,
+        IDENT_LIVE,
+        LINK_QUALITY,
+        NEIGHBOR_KEYS,
+        REVOKED,
+        IN_FLIGHT_CERT_REQUESTS,
+        PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
+    >
+{
+    /// Give this boot its epoch, which starts tracking the unicast traffic this
+    /// node originates.
+    ///
+    /// `epoch` must be above every epoch this node's identity has used before,
+    /// and already be stored durably. A reused one lets recorded data and
+    /// reports be replayed.
+    ///
+    /// # Errors
+    ///
+    /// [`EpochAlreadySet`] on a second call, which changes nothing.
+    pub fn set_boot_epoch(&mut self, epoch: u32) -> Result<(), EpochAlreadySet> {
+        self.sent_ledger
+            .set_boot_epoch(epoch)
+            .inspect_err(|_| error!("the boot epoch is already set; keeping the first"))
+    }
+
+    /// Whether the unicast traffic this node originates is being tracked: it
+    /// has a boot epoch, and room to track with.
+    pub fn tracks_own_traffic(&self) -> bool {
+        TRACKED_DESTS != 0 && self.sent_ledger.boot_epoch().is_some()
+    }
+
+    /// Whether some destination's numbers have run out, so that traffic to it
+    /// goes untracked until the node restarts.
+    pub fn delivery_seqnos_exhausted(&self) -> bool {
+        self.sent_ledger.is_exhausted()
+    }
+
+    /// How much of this node's traffic arrived, per destination and first hop.
+    pub fn delivery_by_first_hop(
+        &self,
+        now: Duration,
+    ) -> impl Iterator<Item = FirstHopDelivery> + '_ {
+        self.sent_ledger.first_hops(now)
+    }
+
+    /// What this node has received, per source that tracks its traffic.
+    pub fn delivery_receipts(&self) -> impl Iterator<Item = SourceReceipts> + '_ {
+        self.received_ledger.sources()
+    }
+
+    /// Destinations tracked, against the capacity for them.
+    pub fn tracked_dest_occupancy(&self) -> (usize, usize) {
+        (self.sent_ledger.occupancy(), TRACKED_DESTS)
+    }
+
+    /// Sources reported to, against the capacity for them.
+    pub fn reporting_source_occupancy(&self) -> (usize, usize) {
+        (self.received_ledger.occupancy(), REPORTING_SOURCES)
+    }
+
+    /// Tracked packets that changed neither ledger, by reason.
+    pub fn delivery_counters(&self) -> &DeliveryCounters {
+        &self.delivery_counters
+    }
+
+    /// Time from `now` until [`poll_delivery`](Self::poll_delivery) next has
+    /// work, or `None` while no tracked traffic is waiting.
+    pub fn next_delivery_after(&self, now: Duration) -> Option<Duration> {
+        if TRACKED_DESTS == 0 && REPORTING_SOURCES == 0 {
+            return None;
+        }
+        // A locked node polls nothing, so a deadline would never be met.
+        if self.auth_locked() {
+            return None;
+        }
+        self.sent_ledger
+            .next_deadline(now)
+            .into_iter()
+            .chain(self.received_ledger.next_deadline(now))
+            .min()
+    }
+
+    /// Judge the frames whose report is overdue, then build one delivery report
+    /// this node owes, if one is due. Call until it returns `None`.
+    ///
+    /// A report that cannot be sent is dropped and counted, not kept: its source
+    /// judges those frames lost, the same as for a report lost on the way.
+    pub fn poll_delivery<'tx>(
+        &mut self,
+        now: Duration,
+        tx_buf: &'tx mut [u8],
+    ) -> Option<LinkFrameData<'tx>> {
+        if (TRACKED_DESTS == 0 && REPORTING_SOURCES == 0) || self.auth_locked() {
+            return None;
+        }
+        self.sent_ledger.poll(now);
+        while let Some((source, report)) = self.received_ledger.next_report(now) {
+            if let Some((dst, len)) = self.pack_report(now, source, report, tx_buf) {
+                return Some(LinkFrameData {
+                    dst,
+                    protocol: ETH_P_BATMAN,
+                    payload: &tx_buf[..len],
+                });
+            }
+            note(
+                &mut self.delivery_counters.reports_unsent,
+                "no route, key or room for a delivery report",
+            );
+        }
+        None
+    }
+
+    /// Write `report` for `source` into `tx_buf`, returning its next hop and
+    /// length.
+    fn pack_report(
+        &self,
+        now: Duration,
+        source: Mac,
+        report: Report,
+        tx_buf: &mut [u8],
+    ) -> Option<(Mac, usize)> {
+        let next_hop = self.resolve_next_hop(now, source)?;
+        let Report {
+            epoch,
+            highest,
+            bitmap,
+        } = report;
+        let (dest, orig) = (source, self.batman.self_ident);
+        let len = match self.auth.as_ref() {
+            Some(auth) => put(
+                tx_buf,
+                &BatmanDeliveryReportPacket {
+                    packet_type: BatmanPacketType::DeliveryReport.as_u8(),
+                    version: BATMAN_VERSION,
+                    ttl: TTL,
+                    dest,
+                    orig,
+                    epoch: epoch.to_be(),
+                    highest: highest.to_be(),
+                    bitmap: bitmap.to_be(),
+                    tag: auth.tag_report(source, epoch, highest, bitmap)?,
+                },
+            ),
+            None => put(
+                tx_buf,
+                &BatmanDeliveryReportOpenPacket {
+                    packet_type: BatmanPacketType::DeliveryReportOpen.as_u8(),
+                    version: BATMAN_VERSION,
+                    ttl: TTL,
+                    dest,
+                    orig,
+                    epoch: epoch.to_be(),
+                    highest: highest.to_be(),
+                    bitmap: bitmap.to_be(),
+                },
+            ),
+        }?;
+        Some((next_hop, len))
+    }
+
+    /// Length of the header tracked data carries on this mesh.
+    pub(crate) fn tracked_header_len(&self) -> usize {
+        if self.auth.is_some() {
+            core::mem::size_of::<BatmanUnicastTrackedPacket>()
+        } else {
+            core::mem::size_of::<BatmanUnicastTrackedOpenPacket>()
+        }
+    }
+
+    /// Number `payload` and write it into `tx_buf` as tracked data for `dest`,
+    /// returning its length. The caller has checked that it fits, and sends it.
+    ///
+    /// `None` when the numbers for `dest` have run out, and it goes untracked.
+    pub(crate) fn pack_tracked_data(
+        &mut self,
+        now: Duration,
+        dest: Mac,
+        next_hop: Mac,
+        payload: &[u8],
+        tx_buf: &mut [u8],
+    ) -> Option<usize> {
+        let stamp = self.sent_ledger.stamp(now, dest, next_hop)?;
+        let (epoch, seqno) = (stamp.epoch, stamp.seqno);
+        let orig = self.batman.self_ident;
+        let header_len = match self.auth.as_ref() {
+            Some(auth) => put(
+                tx_buf,
+                &BatmanUnicastTrackedPacket {
+                    packet_type: BatmanPacketType::UnicastTracked.as_u8(),
+                    version: BATMAN_VERSION,
+                    ttl: TTL,
+                    dest,
+                    orig,
+                    epoch: epoch.to_be(),
+                    seqno: seqno.to_be(),
+                    // Without a key the frame still goes, and reads as lost
+                    // (design 46 §4.4).
+                    tag: auth
+                        .tag_data(dest, epoch, seqno, payload)
+                        .unwrap_or_default(),
+                },
+            ),
+            None => put(
+                tx_buf,
+                &BatmanUnicastTrackedOpenPacket {
+                    packet_type: BatmanPacketType::UnicastTrackedOpen.as_u8(),
+                    version: BATMAN_VERSION,
+                    ttl: TTL,
+                    dest,
+                    orig,
+                    epoch: epoch.to_be(),
+                    seqno: seqno.to_be(),
+                },
+            ),
+        }?;
+        let total = header_len + payload.len();
+        tx_buf.get_mut(header_len..total)?.copy_from_slice(payload);
+        Some(total)
+    }
+
+    /// Record a data packet that ended here, if it is a tracked one and its
+    /// source can be believed. Any other type is ignored.
+    pub(crate) fn count_tracked_data(
+        &mut self,
+        now: Duration,
+        packet_type: Option<BatmanPacketType>,
+        packet: &[u8],
+    ) {
+        if REPORTING_SOURCES == 0 {
+            return;
+        }
+        let (orig, epoch, seqno, verdict) = match packet_type {
+            Some(BatmanPacketType::UnicastTracked) => {
+                let Ok((hdr, payload)) = BatmanUnicastTrackedPacket::ref_from_prefix(packet) else {
+                    return;
+                };
+                let (epoch, seqno) = (u32::from_be(hdr.epoch), u32::from_be(hdr.seqno));
+                let verdict = match self.auth.as_ref() {
+                    Some(auth) => auth.verify_data(hdr.orig, epoch, seqno, payload, &hdr.tag),
+                    None => EndToEndVerdict::NoKey,
+                };
+                (hdr.orig, epoch, seqno, verdict)
+            }
+            Some(BatmanPacketType::UnicastTrackedOpen) => {
+                let Ok((hdr, _)) = BatmanUnicastTrackedOpenPacket::ref_from_prefix(packet) else {
+                    return;
+                };
+                (
+                    hdr.orig,
+                    u32::from_be(hdr.epoch),
+                    u32::from_be(hdr.seqno),
+                    self.judge_untagged(hdr.orig),
+                )
+            }
+            _ => return,
+        };
+        let counters = &mut self.delivery_counters;
+        match verdict {
+            EndToEndVerdict::Verified => {}
+            EndToEndVerdict::BadTag => {
+                return note(&mut counters.data_unverified, "tracked data not verified");
+            }
+            EndToEndVerdict::NoKey => {
+                return note(&mut counters.data_no_key, "no key for tracked data");
+            }
+        }
+        match self.received_ledger.count(now, orig, epoch, seqno) {
+            Ok(()) => {}
+            Err(Uncounted::OlderEpoch) => note(
+                &mut counters.data_older_epoch,
+                "tracked data from an earlier boot",
+            ),
+            Err(Uncounted::NoFreeRow) => note(
+                &mut counters.data_no_free_row,
+                "no free row to count tracked data",
+            ),
+        }
+    }
+
+    /// Judge this node's own traffic by a report that ended here, if the
+    /// reporter can be believed.
+    pub(crate) fn ingest_delivery_report(
+        &mut self,
+        now: Duration,
+        packet_type: BatmanPacketType,
+        packet: &[u8],
+    ) {
+        if TRACKED_DESTS == 0 {
+            return trace_drop("delivery report for a node that tracks nothing");
+        }
+        let (reporter, report, verdict) = if packet_type == BatmanPacketType::DeliveryReport {
+            let Ok((pkt, _)) = BatmanDeliveryReportPacket::ref_from_prefix(packet) else {
+                return;
+            };
+            let report = Report {
+                epoch: u32::from_be(pkt.epoch),
+                highest: u32::from_be(pkt.highest),
+                bitmap: u64::from_be(pkt.bitmap),
+            };
+            let verdict = match self.auth.as_ref() {
+                Some(auth) => auth.verify_report(
+                    pkt.orig,
+                    report.epoch,
+                    report.highest,
+                    report.bitmap,
+                    &pkt.tag,
+                ),
+                None => EndToEndVerdict::NoKey,
+            };
+            (pkt.orig, report, verdict)
+        } else {
+            let Ok((pkt, _)) = BatmanDeliveryReportOpenPacket::ref_from_prefix(packet) else {
+                return;
+            };
+            let report = Report {
+                epoch: u32::from_be(pkt.epoch),
+                highest: u32::from_be(pkt.highest),
+                bitmap: u64::from_be(pkt.bitmap),
+            };
+            (pkt.orig, report, self.judge_untagged(pkt.orig))
+        };
+        let counters = &mut self.delivery_counters;
+        match verdict {
+            EndToEndVerdict::Verified => {}
+            EndToEndVerdict::BadTag => {
+                return note(
+                    &mut counters.reports_unverified,
+                    "delivery report not verified",
+                );
+            }
+            EndToEndVerdict::NoKey => {
+                return note(&mut counters.reports_no_key, "no key for a delivery report");
+            }
+        }
+        trace!(
+            ?reporter,
+            epoch = report.epoch,
+            highest = report.highest,
+            "delivery report"
+        );
+        match self.sent_ledger.apply_report(now, reporter, report) {
+            Ok(()) => {}
+            Err(ReportRefused::WrongEpoch) => note(
+                &mut counters.reports_wrong_epoch,
+                "delivery report about another boot",
+            ),
+            Err(ReportRefused::AheadOfSource) => note(
+                &mut counters.reports_ahead,
+                "delivery report ahead of its source",
+            ),
+            Err(ReportRefused::NoRow) => note(
+                &mut counters.reports_no_row,
+                "delivery report for an untracked destination",
+            ),
+        }
+    }
+
+    /// What to make of a packet that carries no end-to-end tag and names `orig`
+    /// as its sender. Nothing on an authenticated mesh, where a relay may have
+    /// stripped the tag. On an open one it is taken at its word, short of a
+    /// sender that cannot exist.
+    fn judge_untagged(&self, orig: Mac) -> EndToEndVerdict {
+        if self.auth.is_some() || orig.is_multicast() || orig == self.batman.self_ident {
+            EndToEndVerdict::BadTag
+        } else {
+            EndToEndVerdict::Verified
+        }
+    }
+
+    /// Empty both ledgers, because the mesh they were learned on changed. No
+    /// number is reused afterwards.
+    pub(crate) fn forget_deliveries(&mut self) {
+        if TRACKED_DESTS != 0 {
+            self.sent_ledger.clear();
+        }
+        if REPORTING_SOURCES != 0 {
+            self.received_ledger.clear();
+        }
+    }
+}
+
+/// Write `header` at the front of `buf`, returning its length, or `None` if it
+/// does not fit.
+fn put<T: IntoBytes + zerocopy::Immutable>(buf: &mut [u8], header: &T) -> Option<usize> {
+    let bytes = header.as_bytes();
+    buf.get_mut(..bytes.len())?.copy_from_slice(bytes);
+    Some(bytes.len())
+}
 
 #[cfg(test)]
 mod tests {
@@ -177,7 +652,10 @@ mod tests {
             .expect("row");
         assert_eq!((row.dest, row.first_hop), (mac(2), mac(2)));
         assert_eq!((row.sent, row.delivered, row.judged), (16, 16, 16));
-        assert_eq!(pair.source.delivery_counters(), &DeliveryCounters::default());
+        assert_eq!(
+            pair.source.delivery_counters(),
+            &DeliveryCounters::default()
+        );
         assert_eq!(pair.sink.delivery_counters(), &DeliveryCounters::default());
     }
 
@@ -198,7 +676,10 @@ mod tests {
             .next()
             .expect("row");
         assert_eq!((row.sent, row.delivered), (16, 16));
-        assert_eq!(pair.source.delivery_counters(), &DeliveryCounters::default());
+        assert_eq!(
+            pair.source.delivery_counters(),
+            &DeliveryCounters::default()
+        );
     }
 
     /// Design 46 §4.4: it reads as lost, which is the safe direction.
@@ -388,7 +869,10 @@ mod tests {
         assert_eq!(pair.sink.reporting_source_occupancy(), (0, 2));
         let packet = pair.send(1);
         let (hdr, _) = BatmanUnicastTrackedPacket::read_from_prefix(&packet).expect("header");
-        assert_eq!(({ hdr.epoch }, { hdr.seqno }), (EPOCH.to_be(), 3u32.to_be()));
+        assert_eq!(
+            ({ hdr.epoch }, { hdr.seqno }),
+            (EPOCH.to_be(), 3u32.to_be())
+        );
     }
 
     #[test]
