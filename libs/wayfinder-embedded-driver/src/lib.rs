@@ -1637,6 +1637,60 @@ mod tests {
         assert_eq!(route_heard_at(&driver), Millis::from_duration(arrives));
     }
 
+    /// A clock whose `sleep` moves time on by what was asked, so a pass that
+    /// waits takes the timer arm at the end of its wait.
+    struct SleepingClock(std::sync::Mutex<Duration>);
+
+    impl Clock for SleepingClock {
+        fn now(&self) -> Duration {
+            *self.0.lock().expect("uncontended")
+        }
+        async fn sleep(&self, duration: Duration) {
+            *self.0.lock().expect("uncontended") += duration;
+        }
+    }
+
+    /// Run passes until one has slept, and check that the pass did its due work
+    /// itself, with the auth clock at the time it woke. `pass` runs one.
+    fn check_the_pass_that_slept(mut pass: impl FnMut(&mut Driver<FakeLink, SleepingClock, 1>)) {
+        let clock = SleepingClock(std::sync::Mutex::new(Duration::from_secs(30)));
+        let trickle = [TrickleParams::default()];
+        let mut driver = Driver::new(mac(1), [FakeLink::default()], clock, &trickle, &[], &[]);
+        driver.router.set_auth(auth_state());
+
+        for _ in 0..5 {
+            let (before, sent) = (driver.clock.now(), driver.links[0].sent.len());
+            pass(&mut driver);
+            let woke = driver.clock.now();
+            if woke > before {
+                assert!(
+                    driver.links[0].sent.len() > sent,
+                    "slept until something was due, then sent nothing"
+                );
+                let auth = driver.router.auth().expect("auth installed");
+                assert_eq!(auth.monotonic_now(), woke);
+                return;
+            }
+        }
+        panic!("no pass slept");
+    }
+
+    /// What a pass sleeps for goes out in that pass, not in the next one.
+    #[test]
+    fn a_pass_sends_what_it_slept_for() {
+        check_the_pass_that_slept(|driver| futures::executor::block_on(driver.run_once()));
+    }
+
+    /// The same for the loop that also serves the management API.
+    #[test]
+    fn a_pass_sends_what_it_slept_for_with_mgmt() {
+        let channel = wayfinder_server::EmbeddedQueryChannel::new();
+        let (_tx, rx) = channel.split();
+        check_the_pass_that_slept(|driver| {
+            futures::executor::block_on(driver.run_once_with_mgmt(&rx, &mut NullStore::default()));
+        });
+    }
+
     /// One sync as the spy saw it: the instant it was given, and the router's
     /// auth clock at that moment.
     type SeenSync = (Duration, Option<Duration>);
