@@ -263,8 +263,10 @@ def test_the_live_scene_moves_to_the_relay_and_loses_the_scout_without_it(seed):
 
     # Not the seconds in between: the reroute at the crest takes up to 10 s.
     assert flow.delivery_ratio(end_s=39.0) > 0.95
-    # Not higher: one lost advert can still cost the relay its route for a
-    # second or two (wf-q7ne).
+    # Not higher: the base and the scout can't hear each other, so their
+    # repeats of the relay's adverts collide at it. After 16 misses in a row
+    # the relay drops the base as a next hop for a second or so (wf-qbii).
+    # Seed 1 does.
     assert flow.delivery_ratio(start_s=56.0, end_s=69.0) > 0.85
     # Not zero: at seven tries a packet, one in a few hundred makes it past
     # the ridge.
