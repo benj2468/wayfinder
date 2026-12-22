@@ -816,6 +816,29 @@ mod tests {
         );
     }
 
+    /// A link that takes no data teaches the ledgers nothing either way.
+    #[test]
+    fn a_link_with_rx_data_off_feeds_neither_ledger() {
+        let off = crate::features::LinkFeatures {
+            rx_data: false,
+            ..Default::default()
+        };
+        let mut pair = Pair::open();
+        let packet = pair.send(0);
+        pair.deliver(0, &packet);
+        let report = drain(&mut pair.sink, 2_000).pop().expect("report");
+
+        pair.source.set_link_features(0, off);
+        receive(&mut pair.source, 2_000, mac(2), &report);
+        let judged = |r: &Router| r.delivery_by_first_hop(at(2_000)).map(|r| r.judged).max();
+        assert_eq!(judged(&pair.source), Some(0));
+
+        pair.sink.set_link_features(0, off);
+        let packet = pair.send(2_000);
+        assert_eq!(pair.deliver(2_000, &packet), None);
+        assert_eq!(received(&pair.sink), 1);
+    }
+
     #[test]
     fn floods_and_groups_are_not_tracked() {
         let mut pair = Pair::open();
