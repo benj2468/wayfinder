@@ -10,8 +10,15 @@ pytest.importorskip("simpy")
 pytest.importorskip("wayfinder_py")
 
 from wayfinder_ml import steering
+from wayfinder_ml.link_delivery import EVIDENCE
 from wayfinder_ml.schema import NO_LABEL
-from wayfinder_ml.steering_baseline import TRAFFIC, Episode, paired_change
+from wayfinder_ml.steering_baseline import (
+    TRAFFIC,
+    Episode,
+    link_policy,
+    paired_change,
+    training_links,
+)
 from wayfinder_sim.channel import PerfectWire
 from wayfinder_sim.node import Node
 from wayfinder_sim.randomise import draw_field
@@ -80,6 +87,38 @@ def test_a_policy_only_picks_filled_slots(policy: steering.Policy) -> None:
     picked = slots != NO_LABEL
     assert picked.any()
     assert instant.batch.mask[np.flatnonzero(picked), slots[picked]].all()
+
+
+def test_true_link_deliveries_make_the_best_held_path() -> None:
+    sim = draw_field(3).build_simulation()
+    sim.run(until_s=10)
+    instant = steering.observe(sim)
+    by_estimate = steering.by_links(lambda i: i.truth())
+    assert (by_estimate(instant) == steering.by_truth(instant)).mean() > 0.95
+
+
+def test_counted_links_pick_better_than_the_worst_held_path() -> None:
+    sim = draw_field(3).build_simulation()
+    policy = link_policy(None)
+    picks = []
+    sim.every(steering.PERIOD_S, lambda: picks.append(policy(steering.observe(sim))))
+    sim.run(until_s=20)
+
+    instant = steering.observe(sim)
+    cost = instant.held_cost()
+    slots = policy(instant)
+    rows = np.flatnonzero(slots != NO_LABEL)
+    worst = np.where(np.isfinite(cost), cost, -np.inf).max(axis=1)
+    assert len(rows) and len(picks) > 10
+    assert cost[rows, slots[rows]].mean() < worst[rows].mean()
+
+
+def test_training_links_pairs_evidence_with_the_truth() -> None:
+    evidence, delivery = training_links("default", 3)
+    assert len(evidence) == len(delivery) > 100
+    assert ((delivery >= 0) & (delivery <= 1)).all()
+    quality = evidence[:, EVIDENCE.index("quality")]
+    assert np.corrcoef(quality, delivery)[0, 1] > 0.3
 
 
 def test_leaving_every_row_to_the_router_changes_nothing() -> None:

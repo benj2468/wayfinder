@@ -27,6 +27,13 @@ The policies:
   version 4 taught.
 - `best held path`: the best path the routers hold between them: the ceiling
   for re-ranking their candidates, and what the labels teach now.
+- `counted link`: the best held path when each link's delivery is the share of
+  the neighbour's OGMs a node heard (`link_delivery`). No model.
+- `learned link`: the same with the delivery a small network reads off that
+  count and the link's signal quality (`train.links`).
+
+The last two use only what nodes hear, but combine it along a path instantly
+(`steering.by_links`).
 
 `best path` is not a run: it is the mean delivery of the truly best path at
 each packet's send time, whether or not any router holds it.
@@ -44,23 +51,36 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from wayfinder_sim.randomise import FieldRanges, TrafficRanges, draw_field
+from wayfinder_sim.randomise import (
+    FadingRanges,
+    FieldDraw,
+    FieldRanges,
+    TrafficRanges,
+    draw_field,
+)
 from wayfinder_sim.traffic import FATES
 
 from . import steering
 from .generate import LABEL_COST, labelling_graph, sample_instant
+from .link_delivery import EVIDENCE, LinkEvidence
 from .link_trend_baseline import MOBILE
-from .oracle import costs_to
+from .oracle import Edge, costs_to
 from .schema import FeatureBatch, concat
 
 FIELDS: dict[str, FieldRanges] = {
     "default": FieldRanges(),
     "deep": FieldRanges(tx_power_dbm=(14.0, 14.0), side_m=(1200.0, 1500.0)),
     "mobile": MOBILE,
+    "faded": FieldRanges(noise_sigma_db=(0.5, 1.5)),
 }
 """The held-out populations: `FieldRanges`' defaults (mostly one or two hops),
-`mobility_sweep`'s deep fields (three to seven), and default fields where
-every radio moves at 10 to 25 m/s."""
+`mobility_sweep`'s deep fields (three to seven), default fields where every
+radio moves at 10 to 25 m/s, and default fields with fades that last (design
+57), where a link's signal swings around what it delivers on average."""
+
+TRAIN_FIELDS = ("default", "deep", "mobile")
+"""What the models learn from. Not `faded`, which so tests them on radios
+unlike any they saw."""
 
 TRAFFIC = TrafficRanges(streams=(8, 8), rate_hz=(2.0, 2.0), start_s=(20.0, 20.0))
 """Eight streams a field, from after convergence: enough pairs that a field's
@@ -77,6 +97,8 @@ MODEL_ON_POLICY = "model, lost delivery, on-policy"
 DESIGN_41 = "design 41"
 ANY_PATH = "best path, held or not"
 BEST_HELD = "best held path"
+COUNTED_LINK = "counted link"
+LEARNED_LINK = "learned link"
 POLICIES = (
     ROUTER,
     TQ,
@@ -86,6 +108,8 @@ POLICIES = (
     DESIGN_41,
     ANY_PATH,
     BEST_HELD,
+    COUNTED_LINK,
+    LEARNED_LINK,
 )
 
 
@@ -127,12 +151,46 @@ def model_policy(weights: Path) -> steering.Policy:
     return lambda instant: choose(model, instant.batch, device=device)
 
 
+def link_policy(weights: Path | None) -> steering.Policy:
+    """Steer by each link's estimated delivery: the estimator saved at
+    `weights`, or with `None` the plain count. Holds one run's evidence, so
+    every run needs its own."""
+    evidence = LinkEvidence()
+
+    def counted(instant: steering.Instant) -> dict[Edge, float]:
+        return {e: evidence.heard_ratio(e) for e in evidence.see(instant.snapshots)}
+
+    if weights is None:
+        return steering.by_links(counted)
+
+    import torch
+
+    from .train.links import LinkEstimator
+
+    torch.set_num_threads(1)
+    model = LinkEstimator()
+    model.load_state_dict(torch.load(weights, weights_only=True))
+
+    def learned(instant: steering.Instant) -> dict[Edge, float]:
+        rows = evidence.see(instant.snapshots)
+        if not rows:
+            return {}
+        estimates = model.delivery(np.stack(list(rows.values())))
+        return dict(zip(rows, estimates.tolist(), strict=True))
+
+    return steering.by_links(learned)
+
+
 def policy_named(name: str, models: Path) -> steering.Policy | None:
     """The policy `name` of `POLICIES`, or `None` for the unsteered router."""
     if name == ROUTER:
         return None
     if name in _PRIVILEGED:
         return _PRIVILEGED[name]
+    if name == COUNTED_LINK:
+        return link_policy(None)
+    if name == LEARNED_LINK:
+        return link_policy(models / _WEIGHTS[name])
     return model_policy(models / _WEIGHTS[name])
 
 
@@ -146,12 +204,18 @@ _WEIGHTS = {
     MODEL: "choice.pt",
     MODEL_REGRET: "regret.pt",
     MODEL_ON_POLICY: "on_policy.pt",
+    LEARNED_LINK: "links.pt",
 }
+
+
+def _draw(field: str, seed: int, traffic: TrafficRanges | None = None) -> FieldDraw:
+    fading = FadingRanges() if field == "faded" else None
+    return draw_field(seed, FIELDS[field], traffic=traffic, fading=fading)
 
 
 def run_episode(field: str, policy: str, seed: int, models: Path) -> Episode:
     """Run one held-out field under one policy and count its packets."""
-    sim = draw_field(seed, FIELDS[field], traffic=TRAFFIC).build_simulation()
+    sim = _draw(field, seed, TRAFFIC).build_simulation()
     chosen = policy_named(policy, models)
     if chosen is not None:
         steering.steer(sim, chosen)
@@ -165,7 +229,7 @@ def run_episode(field: str, policy: str, seed: int, models: Path) -> Episode:
             for f in sim.flows
         )
 
-    # `sample_channel` draws from its own stream, so this changes nothing.
+    # Reading the truth draws from its own stream, so this changes nothing.
     sim.every(1.0, note_best, start_s=TRAFFIC.start_s[0])
     sim.run(until_s=DURATION_S)
 
@@ -184,7 +248,7 @@ def training_rows(field: str, seed: int, steer_by: Path | None) -> FeatureBatch:
     """One training field's labelled rows, one instant every 2 s, optionally
     while the scorer at `steer_by` steers it. No traffic: the features are
     control-plane state."""
-    sim = draw_field(seed, FIELDS[field]).build_simulation()
+    sim = _draw(field, seed).build_simulation()
     if steer_by is not None:
         steering.steer(sim, model_policy(steer_by))
     out = []
@@ -194,15 +258,60 @@ def training_rows(field: str, seed: int, steer_by: Path | None) -> FeatureBatch:
     return concat(out)
 
 
+def training_links(field: str, seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """One training field's links every 2 s from 10 s on: the evidence each
+    node holds and each link's true delivery."""
+    sim = _draw(field, seed).build_simulation()
+    evidence = LinkEvidence()
+    rows: list[np.ndarray] = []
+    labels: list[float] = []
+
+    def look() -> None:
+        instant = steering.observe(sim)
+        seen = evidence.see(instant.snapshots)
+        t_s = sim.env.now / 1000.0
+        if t_s >= 10.0 and t_s % 2.0 == 0.0:
+            truth = instant.truth()
+            rows.extend(seen.values())
+            labels.extend(truth.get(edge, 0.0) for edge in seen)
+
+    # As often as `steer` looks, so the counts mean the same.
+    sim.every(steering.PERIOD_S, look)
+    sim.run(until_s=DURATION_S)
+    if not rows:
+        return np.empty((0, len(EVIDENCE)), np.float32), np.empty(0, np.float32)
+    return np.stack(rows), np.array(labels, dtype=np.float32)
+
+
+def train_link_estimator(pool: ProcessPoolExecutor, seeds: range, models: Path) -> None:
+    """Fit the link estimator on `seeds` of every `TRAIN_FIELDS`."""
+    import torch
+
+    from .train.links import fit_links
+
+    jobs = [(f, s) for f in TRAIN_FIELDS for s in seeds]
+    parts = list(pool.map(training_links, *zip(*jobs, strict=True)))
+    evidence = np.concatenate([x for x, _ in parts])
+    delivery = np.concatenate([y for _, y in parts])
+    model = fit_links(evidence, delivery)
+    torch.save(model.state_dict(), models / _WEIGHTS[LEARNED_LINK])
+    counted = evidence[:, EVIDENCE.index("heard_ratio")]
+    print(
+        f"{LEARNED_LINK}: {len(evidence)} rows; mean error in delivery "
+        f"{np.abs(model.delivery(evidence) - delivery).mean():.3f}, "
+        f"counting alone {np.abs(counted - delivery).mean():.3f}"
+    )
+
+
 def train_models(
     pool: ProcessPoolExecutor, seeds: range, models: Path, epochs: int
 ) -> None:
-    """Fit the three scorers on `seeds` of every field population."""
+    """Fit the three next-hop scorers on `seeds` of every `TRAIN_FIELDS`."""
     import torch
 
     from .train.loop import evaluate, train
 
-    jobs = [(f, s) for f in FIELDS for s in seeds]
+    jobs = [(f, s) for f in TRAIN_FIELDS for s in seeds]
 
     def rows(steer_by: Path | None) -> FeatureBatch:
         parts = pool.map(
@@ -305,7 +414,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     policies = list(dict.fromkeys([ROUTER, *args.policies]))
     with ProcessPoolExecutor(args.jobs) as pool:
         if not args.reuse_models:
-            train_models(pool, args.train_seeds, args.models, args.epochs)
+            if {MODEL, MODEL_REGRET, MODEL_ON_POLICY} & set(policies):
+                train_models(pool, args.train_seeds, args.models, args.epochs)
+            if LEARNED_LINK in policies:
+                train_link_estimator(pool, args.train_seeds, args.models)
         jobs = [
             (f, p, s, args.models)
             for f in args.fields

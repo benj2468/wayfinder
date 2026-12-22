@@ -7,7 +7,7 @@ re-floods the path it now uses, its neighbours re-rank on that, and the state
 the policy sees a second later is one it caused. This module closes the loop:
 every `period_s`, every router's state is turned into the same feature rows
 training uses, the policy picks a slot per row, and the pick is handed to the
-real router (`PyDriver.prefer_next_hop`, design 58). Delivery is then whatever
+real router (`PyDriver.prefer_next_hop`, design 59). Delivery is then whatever
 the mesh's own forwarding does with it.
 
 A pick only orders paths the router already holds and would accept, so a
@@ -72,8 +72,12 @@ class Instant:
         it took the best path the *routers* hold between them, which is what
         the labels are priced in (`generate.held_graphs`). Every node taking
         its lowest is a shortest path, so nothing loops."""
-        graph = self.truth()
-        return self._cost(graph, held_graphs(self.snapshots, graph))
+        return self.held_cost_over(self.truth())
+
+    def held_cost_over(self, delivery: dict[Edge, float]) -> np.ndarray:
+        """`held_cost`, with each link's delivery taken from `delivery` instead
+        of the truth."""
+        return self._cost(delivery, held_graphs(self.snapshots, delivery))
 
     def _cost(
         self, graph: dict[Edge, float], over: dict[str, dict[Edge, float]]
@@ -145,6 +149,19 @@ def by_truth(instant: Instant) -> np.ndarray:
     """The slot on the best path the routers hold between them
     (`Instant.held_cost`): the ceiling for re-ranking their candidates."""
     return _best(-instant.held_cost())
+
+
+def by_links(estimate: Callable[[Instant], dict[Edge, float]]) -> Policy:
+    """The best held path when every node goes by `estimate`'s delivery for
+    each link instead of the truth. The estimates are combined along the paths
+    here, at once; on real nodes they would travel in the OGMs, a round per
+    hop, so this leaves out that delay."""
+
+    def policy(instant: Instant) -> np.ndarray:
+        links = {e: min(max(p, 1e-4), 0.9999) for e, p in estimate(instant).items()}
+        return _best(-instant.held_cost_over(links))
+
+    return policy
 
 
 def by_design_41(instant: Instant) -> np.ndarray:
