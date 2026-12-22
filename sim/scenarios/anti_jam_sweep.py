@@ -24,8 +24,8 @@ and these fields are full of marginal links. Read the rest against that.
 - *One radio jammed* (`spot`). `together` has every radio on a clear channel
   in all 40 fields, 6.5 s after the jammer starts (worst 7.5 s), and delivers
   59.1% while it is on, against 35.2% for staying put. Moving `alone` is worse
-  than not moving: the jammed radio leaves, nobody follows, and it is still gone
-  at the end of the run (34.3%). `search` brings it back in 31 fields, but only
+  than not moving: the jammed radio leaves, nobody follows, and it delivers
+  31.6% while the jammer is on and is still gone at the end of the run. `search` brings it back in 31 fields, but only
   after the jamming stops.
 - *Every radio jammed on one channel* (`blanket`). Staying put delivers
   nothing. `together` escapes in all 40 fields (6.5 s, worst 11.5 s) and

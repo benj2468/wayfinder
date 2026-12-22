@@ -5,10 +5,12 @@
 a node yet.
 
 **Scope:** a new `no_std` state machine beside the router (one per link), one
-link-local BATMAN packet type, two defaulted methods on `LinkT`, a channel list
-in `LinkConfig`, and an alarm kind. **Not touched:** the BATMAN engine's route
-selection, OGM formats, any existing driver's framing. No new radio hardware,
-and no clock shared between nodes.
+link-local BATMAN packet type, three defaulted methods on `LinkT`
+(`channel_count`, `set_channel`, `send_into_noise`, §4.7), a channel list in
+`LinkConfig`, one management request to install the hop key (§6.2), and an
+alarm kind. **Not touched:** the BATMAN engine's route selection, OGM formats,
+any existing driver's framing. No new radio hardware, and no clock shared
+between nodes.
 
 ---
 
@@ -129,8 +131,11 @@ and the country.
 
 ### 4.2 The alarm
 
-Each link keeps when it last heard each neighbour, from every frame that
-arrives, not only OGMs. A node takes itself to be jammed when it held **two or
+The router's link-quality table already records when each neighbour was last
+heard on each interface, from every frame that arrives and before any upper
+layer drops it (`last_heard`, served as `ms_since_last_heard`). The alarm reads
+that table; it keeps no neighbour table of its own. A node takes itself to be
+jammed when it held **two or
 more neighbours and has heard none of them for `silence`** (2.5 times the
 link's `i_max`: 5 s at the default 2 s). This is `jam_detect_sweep.py`'s rule
 and setting.
@@ -142,7 +147,7 @@ and cannot move the mesh.
 ### 4.3 Leaving
 
 1. Send `ChannelState { epoch: e + 1 }` four times over one second, on the
-   *old* channel.
+   *old* channel, with `send_into_noise` (§4.7).
 2. Retune, and ask on the new channel whether anyone is there.
 
 A node that hears an epoch above its own does the same two steps: **it passes
@@ -174,7 +179,9 @@ after a full-band jammer. Every node thrown off that channel shares it.
 **Being sure.** Channels repeat every `N` epochs, so a node that finds the mesh
 on a far channel knows where it is, not how often it has moved. It marks its
 messages not `sure`, gives way to any node that is, and is followed by none. A
-node that has just booted starts this way. Without this rule two radios that met
+node that has just booted starts this way. It gives way only to a fresh answer:
+it takes a sure epoch from an answer to its own probe, never from an
+announcement it happened to hear (§6.1). Without this rule two radios that met
 on a far channel held out against the rest with a higher, invented epoch: in 4
 of 12 tuning fields they had not rejoined 55 s after the jamming stopped.
 
@@ -201,18 +208,46 @@ free one; check again when implementing):
 | Field | Bytes | |
 |---|---|---|
 | type, version | 2 | |
-| flags | 1 | bit 0 `probe`, bit 1 `sure` |
+| flags | 1 | bit 0 `probe`, bit 1 `sure`, bit 2 `answer` |
 | group | 1 | which radio group this is about (§4.8) |
 | epoch | 4 | big-endian |
-| signature | 64 | Ed25519 by the sender's membership key, over the above, the sender's MAC and a domain tag |
+| nonce | 8 | a probe: fresh random bytes. An answer: the probe's, copied. Otherwise zero |
+| signature | 64 | Ed25519 by the sender's membership key, over `"wf-channel-state-v1"`, the sender's MAC (6 bytes) and the 16 bytes above |
 
-72 bytes and a 14-byte link header: 0.7 ms at 1 Mbit/s, and one LoRa packet. (The
-simulator's is 6 bytes longer.) It is sent when a node moves, searches or
-scouts, and to answer one; never as a beacon.
+80 bytes and a 14-byte link header: 0.75 ms at 1 Mbit/s. The signed message is
+always 41 bytes, and its domain tag differs from `SIG_DOMAIN` and
+`wf-nonce-session-v1`, so no other signature in the mesh can be read as this
+one. The simulator's frame is 78 bytes: it carries the type in the EtherType and
+has no group byte. It is sent when a node moves, searches or scouts, and to
+answer one; never as a beacon.
+
+**Always a link broadcast**, answers included. A build that predates this
+type does not know `0x0f` and routes such a frame by its link destination: a
+broadcast is dropped, but one addressed to it would be handed up for local
+delivery. So an old node ignores the feature safely, and never moves: it is
+stranded on a jammed channel. With the feature off by default (§9) that is
+accepted, and it has to be said, because boards are not upgraded together
+with hosts.
 
 A signature rather than a pairwise tag, because the sender cannot hear who is
 listening and has to reach all of them with one frame. Receivers verify it with
-the sender's certificate, which they already hold for its OGMs.
+the sender's certificate, which they usually hold already for its OGMs.
+
+**Receiving, cheap checks first.** A receiver drops, before verifying anything:
+a frame from a sender whose key it does not hold (with lazy certificate
+distribution it may hold only a fingerprint, and a node new to a channel may
+hold nothing); a group it does not have; an epoch that would change nothing and
+asks for nothing. An unknown key fails closed: the frame is dropped and counted,
+and the existing certificate-request path fetches the key, so a node that
+reboots alone may need an OGM round before it can follow anyone. What passes is
+verified within a per-link budget (on the order of 8 verifications a second),
+since one Ed25519 verification is milliseconds on a 48 MHz Cortex-M4 and a
+flood of forgeries must not starve the router beside it.
+
+**Answering.** A node answers only a frame that verified, and at most a few
+times a second per link, so that a replayed probe cannot keep every neighbour
+signing and transmitting. "One answer is enough" (§4.3) saves airtime between
+honest nodes and is no defence against a replayer; the per-link budget is.
 
 ### 4.7 What it needs from a radio
 
@@ -223,6 +258,7 @@ This is the whole contract with a radio somebody else makes:
 | **Must** | Change channel at run time, without losing its configuration, in well under a second | a 1 s visit must be mostly listening |
 | **Must** | Broadcast on the channel it is on | the announcement |
 | **Must for §4.3** | Send although the channel sounds busy (switch off or raise carrier sense, "CCA", for these frames) | a polite radio beside a jammer waits for ever and never announces; Pelechrinis et al. measured this on 802.11 |
+| **Must** | A `recv` that is cancel-safe | `set_channel` takes `&mut self`, so on the embedded shell it runs between `select` rounds, after a `recv` future was dropped |
 | Useful | Report the energy it hears when no frame arrives | tells *jammed* from *alone* in milliseconds, not 2.5 `i_max` |
 | Useful | Report corrupted frames | the same, more cheaply |
 
@@ -235,29 +271,53 @@ on the air:
 
 | Radio | Change channel | Send into noise |
 |---|---|---|
-| nRF52840 802.15.4 (`nrf-ieee802154`) | set once in `new`; needs a command to the radio task | uses `Cca::CarrierSense`, which looks for a *modulated* signal, so plain noise should not block it and a fake 802.15.4 signal would |
+| nRF52840 802.15.4 (`nrf-ieee802154`) | set once in `new`; needs a command to the radio task, and the 11..=26 check `new` makes must run on that path too, since `Radio::set_channel` panics outside it | uses `Cca::CarrierSense`, which looks for a *modulated* signal, so plain noise should not block it and a fake 802.15.4 signal would |
 | AT86RF233 | `set_channel` exists, private, called once | CCA mode is in the same register; to check |
-| ESP-NOW (design 38, PR 445) | the driver sets a constant channel at bring-up | no documented control found; **needs a bench test** |
+| ESP-NOW (design 38, PR #455) | the driver sets a constant channel at bring-up | no documented control found; **needs a bench test** |
 | RYLR998 | `set_rf_frequency` exists, and can skip the flash write | the module decides; to check |
-| Raw LoRa (`lora-link`, WL55) | frequency is an argument to the board's radio task | yes: it does not listen first |
+| Raw LoRa (`lora-link`, WL55) | frequency is an argument to the board's radio task | yes: it does not listen first. **Not in the first phase**, see below |
 | Linux Wi-Fi under `RawL2` | through `nl80211`, driver by driver | driver by driver |
 | BLE advertising | no: it already spreads over fixed channels | not applicable |
 | UDP, wired | not applicable | not applicable |
 
-The seam is two defaulted methods on `LinkT`, so no existing driver changes:
+The seam is three defaulted methods on `LinkT`, so no existing driver changes
+and every driver stays blind to what it carries:
 
 ```rust
 /// How many channels this link can be tuned to, or `None` if it cannot.
 fn channel_count(&self) -> Option<u8> { None }
 
 /// Tune to `channel` (an index into the link's own list) and return once
-/// the radio is listening there.
+/// the radio is listening there. Frames received on the old channel and not
+/// yet returned by `recv` are still delivered: each is a frame a neighbour
+/// really sent, and a `ChannelState` among them is judged by its epoch.
 async fn set_channel(&mut self, channel: u8) -> Result<(), LinkError> {
     Err(LinkError::Unsupported) // new variant
 }
+
+/// `send`, without waiting for the channel to sound clear. A radio that
+/// cannot skip carrier sense keeps this default, which is `send`.
+async fn send_into_noise(&mut self, origin: Mac, data: &LinkFrameData<'_>)
+    -> Result<usize, LinkError> {
+    self.send(origin, data).await
+}
 ```
 
-"Send although busy" is the driver's job, for this packet type only.
+The router, which knows the packet type, chooses `send_into_noise` for a
+`ChannelState` and nothing else. So the driver never parses a BATMAN header and
+`LinkT` stays fire-and-forget. A third method rather than a flag on
+`LinkFrameData`, because a flag would touch every construction of that struct,
+and rather than switching carrier sense off for the whole `leaving` phase
+through `set_channel`, because the router's own traffic in that second should
+stay polite. On the nRF52840 the method is a per-frame command to the radio
+task, whose CCA is today set once at bring-up.
+
+**LoRa is left out of the first phase.** §4's timings are for links that send a
+frame in about a millisecond. At SF7/125 kHz one `ChannelState` is about 230 ms
+on air, so four announcements fill most of a second, a 1 s search visit has no
+room for an answer, and under a 1% duty cycle one announcement forbids the next
+90 s of sending, with no airtime governor in the tree (design 25 §6.3). A LoRa
+phase needs these timings restated in airtime, and that governor, first.
 
 ### 4.8 A second radio
 
@@ -274,8 +334,12 @@ The state machine is a plain struct with an explicit clock: `heard(now, src)`,
 `heard_state(now, src, state)`, `poll(now) -> actions`. `agility.py` is written
 in that shape on purpose, so its unit tests can be ported as the failing tests
 of the Rust one. State lives in `CentralRouter`, one per interface that reports
-channels, with neighbours in a fixed-capacity table sized like the router's
-own. `wayfinder-driver-core` feeds it from `handle_link_result` and polls it
+channels. It holds the epoch, the phase, its timers, and a snapshot of the
+neighbours heard when it last left, which scouting (§4.5) compares against; who
+is heard now it reads from the link-quality table (§4.2), so there is one
+answer to "who do I hear" and no second table on a 64 KB board. If it still
+moves `CentralRouter`'s size, the implementation PR gives the footprint before
+and after. `wayfinder-driver-core` feeds it from `handle_link_result` and polls it
 from `poll_due_all`, so all three shells get it at once. Only the call to
 `set_channel` is a shell's.
 
@@ -287,9 +351,21 @@ from `poll_due_all`, so all three shells get it at once. Only the call to
 - **It converges.** Among nodes that are sure, the highest epoch in contact
   wins, and epochs only rise on an alarm. Once alarms stop, groups can only
   merge.
-- **Routes survive.** Neighbours, interfaces and originators do not change in a
-  move, and the outage is shorter than the router's purge, so traffic goes on
-  without converging again.
+- **Routes usually survive.** Neighbours, interfaces and originators do not
+  change in a move. The router purges an originator after `MAX_MISSED_OGMS` (6)
+  times the interval it learned for that path, about 12 s at an `i_max` of 2 s,
+  and less for a path learned while Trickle was still near `i_min`. A move costs
+  `silence` (5 s), a second of announcing and the retune, which fits; §2's worst
+  escape, 11.5 s, is at the edge. A node that falls into a search (§4.4: 3 s,
+  then 1 s per channel) goes past it. Its originators are then purged and it
+  converges again on the new channel, at `i_min`. That is correct, and the
+  router in the simulator does exactly this, so §2's numbers include it. Either
+  way the TQ window still counts the OGMs missed during the move, so path
+  choice is skewed for a while after it.
+- **The alarm needs Trickle never to fall silent.** §4.2 assumes a live
+  neighbour is heard at least once per 2.5 `i_max`. That holds because this
+  Trickle never suppresses. If redundancy suppression is added, the alarm will
+  false-trigger in dense fields and must be revisited.
 - **A false alarm** costs the mesh a move: about a second's gap, on a channel
   as good as the last.
 - **A slow link is slow.** `silence`, `settle` and the 3 s stay scale with
@@ -297,34 +373,70 @@ from `poll_due_all`, so all three shells get it at once. Only the call to
   Reading channel energy (§4.7) is the way to do better, not a shorter window.
 - **Jamming that stops** does not bring the mesh back. Any channel is as good as
   another, and returning would be one more outage.
-- **Reboot of every node** restarts at epoch 0. Reboot of one starts unsure.
+- **Reboot.** A node starts at its stored epoch floor (§6.1), 0 on a first
+  boot, and unsure.
 
 ## 6. Security
 
 ### 6.1 Moving the mesh is a power
 
 - **Outsiders** cannot sign, so cannot announce. On an open mesh anybody could,
-  so **the feature refuses to start without `require_auth`**.
+  so **the feature refuses to start unless a trust anchor is installed and
+  `require_auth` is on**. `require_auth` alone only means "fail closed while
+  holding no certificate".
 - **A captured member** can. Today it can already black-hole traffic; this would
   let it move the whole mesh at will. Two limits: a sure node follows at most 8
   epochs ahead, so the count cannot be run to its end; and a node follows at
-  most 4 announcements a minute, then stays put and raises an alarm naming the
-  sender. It still moves on its own alarm. Revoking the member ends it, because
+  most 4 announcements a minute on a link, from whoever they come, then stays
+  put and raises an alarm naming the last sender. It still moves on its own alarm. Revoking the member ends it, because
   its signature stops verifying. **The rate limit is not in the simulator.**
-- **Replay.** Epochs only rise, so an old announcement is ignored by a mesh at
-  or past it. After the whole mesh restarts at 0, a recording can move it once
-  for each epoch ever reached, each a move and not a split. Accepted, so that no
-  counter has to be stored.
+- **Replay** needs no key: anyone who recorded an announcement can send it
+  again. Epochs only rise, so a node at or past a recording's epoch ignores it.
+  Three cases are left, and each is bounded:
+  - *A node that is not sure* (just booted, or found the mesh far away). Were it
+    to follow any sure announcement, one recorded frame would send it to a
+    channel of the replayer's choosing and make it sure there. So it takes a
+    sure epoch only from an **answer** that carries the nonce of a probe it sent
+    in the last second. An announcement it overhears only makes it visit that
+    epoch's channel once and probe there, as a search step. A replay then costs
+    it one 1 s visit, within the rate limit above.
+  - *The whole mesh restarting.* Without a floor, a recording could move it once
+    for each epoch it ever reached, and an outsider who followed it through `k`
+    moves would learn `plan[1..k]` in clear and replay them to steer it onto
+    channels it knows. So a node with a durable store (every board has one,
+    `wayfinder-storage`) keeps an **epoch floor**: when its epoch reaches a
+    multiple of 8 it writes that multiple, and after a boot it starts there and
+    ignores anything below it. One write per eight moves costs no flash wear
+    worth counting. A recording can still move a restarted mesh through the
+    fewer than 8 epochs above the floor it had reached. That is accepted.
+  - *A node without a durable store* has floor 0, and the restart case is open
+    for it. Accepted: every node this repository builds has a store.
+
+  **Neither the nonce rule nor the floor is in the simulator.** Step (1) of the
+  order of work adds them with the rate limit and measures them; the
+  answer-only rule costs an unsure node one probe round before it is sure.
 
 ### 6.2 Keeping the next channel secret
 
 The order comes from a 16-byte **hop key** shared by the segment, through a
-keyed shuffle. It stops a jammer from waiting on the next channel. It does not
+keyed shuffle: Fisher–Yates over the configured channels, `i` from `N - 1` down
+to 1, swapping `i` with `j` uniform in `0..=i`. `j` comes from a stream of
+big-endian `u32` words, the BLAKE2s-256 outputs, keyed with the hop key, of
+`"wf-hop-plan-v1" || group || block` for `block` = 0, 1, … (a `u32`,
+big-endian); a word `w` is rejected while `w >= (2^32 / (i + 1)) * (i + 1)`,
+and otherwise `j = w mod (i + 1)`. Step (2) of the order of work adds test
+vectors for this derivation to this section before the Rust lands. It stops a jammer from waiting on the next channel. It does not
 stop one from listening until it finds the mesh, which is the follower of §2.
 The epoch is sent in clear and says nothing without the key.
 
 A captured node gives up the key, and with it the order. The follower's price is
 then the worst case. Rotating the key after a revocation is left out (§9).
+
+The key is **installed over the management API**, by an admin-tier request,
+and kept as runtime state the way `SetAuth` keeps the credential. It is not a
+`LinkConfig` field: `nix/modules/wayfinder.nix` writes the config to the
+world-readable Nix store, and the node logs its config at `debug!`. It is never
+logged, and only whether one is installed is readable back.
 
 ### 6.3 Regulation
 
@@ -366,9 +478,11 @@ software has nothing left to try.
 
 ## 9. Open decisions
 
-1. **The hop key's source.** Recommended: a field in `LinkConfig`, set as the
-   rest of a link's configuration is. Alternative: the authority hands it out
-   with the certificate, which allows rotation but needs a wire change.
+1. **The hop key's source.** Recommended: installed over the management API
+   and persisted as runtime state (§6.2), which works on a board with no config
+   file and keeps it out of the Nix store. Rejected: a `LinkConfig` field, for
+   that reason. Later: the authority hands it out with the certificate, which
+   allows rotation.
 2. **Follow one jammed radio, or wait for two?** Recommended: one, as simulated.
    Waiting for a second would strand the single jammed radio, the case this
    exists for.
@@ -378,9 +492,9 @@ software has nothing left to try.
    sense.
 4. **On by default?** Recommended: off, until it has run on hardware.
 
-**Order of work:** (1) mobile fields, partial and moving jammers and the rate
-limit in the simulator; (2) the state machine and packet in the router, tested
-over `wayfinder-tick-driver`; (3) `set_channel` for the first radio; (4) two
+**Order of work:** (1) mobile fields, partial and moving jammers, the rate
+limit, the answer-only rule and the epoch floor in the simulator; (2) the hop-key test vectors (§6.2), then the
+state machine and packet in the router, tested over `wayfinder-tick-driver`; (3) `set_channel` for the first radio; (4) two
 boards and a third as the jammer, **at low power in a shielded box or over
 cable: jamming on the air is illegal, including to test this**; (5) the
 second-radio announcement.

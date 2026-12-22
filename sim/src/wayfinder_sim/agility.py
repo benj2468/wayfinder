@@ -35,7 +35,10 @@ has lost most of its neighbours at once: a jammer that cannot drown out two
 radios side by side has driven the rest away.
 
 What it does not model: `ChannelState` is taken as authentic. On a real mesh
-it is signed and carries a counter (its size here includes both).
+it is signed and carries a probe nonce (design 53 §4.6); its size here includes
+both. Nor does it model what design 53 §6.1 adds against forgery and replay: the
+follow rate limit, the epoch floor, and an unsure radio taking its epoch only
+from an answer to its own probe.
 """
 
 from __future__ import annotations
@@ -100,7 +103,9 @@ class ChannelPlan:
 
 _STATE_VERSION = 1
 _STATE_LEN = 6 + 8 + 64
-"""Version, flags and epoch, then room for a counter and a signature."""
+"""Version, flags and epoch, then room for a probe nonce and a signature: the
+80 bytes of design 53 §4.6 less its type byte (the EtherType carries it here)
+and its group byte (one radio group only)."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -116,7 +121,7 @@ class ChannelState:
     sure: bool = True
 
     def encode(self) -> bytes:
-        """Its bytes on the wire, with the counter and signature zeroed."""
+        """Its bytes on the wire, with the nonce and signature zeroed."""
         flags = int(self.probe) | int(self.sure) << 1
         head = bytes((_STATE_VERSION, flags)) + self.epoch.to_bytes(4, "big")
         return head.ljust(_STATE_LEN, b"\0")
