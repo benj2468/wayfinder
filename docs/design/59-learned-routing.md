@@ -171,7 +171,10 @@ evidence only.
 over the first three kinds of field above, with data traffic on them, plus
 contention (design 56) for a quarter. Training seeds 0–999, model selection
 1000–1039 (§1's table is from those; `ml/README.md` has the link model on
-2000–2039, now read too), final figures 3000–3039, read once.
+2000–2039, now read too), final figures 3000–3039, read once. Those have
+been read once already, for the link model, the ceiling and design 41 during
+the review of PR 497 (`ml/README.md`). The next model's final figures need
+fresh seeds, 4000–4039.
 
 **Compute.** Producing the data is simulator time on CPU cores, not GPU time.
 Both training rounds for this doc (2.2 M rows, three models) and the data

@@ -273,6 +273,14 @@ settled (`--test-seeds 2000:2040 --policies "learned link" "best held path"`):
 | best held path (the ceiling for re-ranking) | +2.7 (+1.7 to +3.7) | +6.7 (+5.7 to +7.8) | +2.3 (+1.4 to +3.3) | +7.0 (+5.6 to +8.5) |
 | the truly best path, delivered | 88.7% | 62.5% | 92.4% | 88.8% |
 
+On seeds 3000–3039, run once during review (`--test-seeds 3000:3040
+--policies "design 41" "best held path" "learned link"`), against the router's
+84.1%, 51.9%, 86.4% and 76.4%, the learned link gains +1.5 (+0.7 to +2.5),
++4.0 (+2.5 to +5.7), +1.4 (+0.7 to +2.2) and +4.8 (+3.6 to +6.2), with a
+ceiling of +2.3, +5.3, +2.8 and +6.2 and design 41, reading true delivery,
+at +1.8, +5.3, +2.1 and +6.3. That is 50–77% of the ceiling, the same
+picture as the other two sets.
+
 - **Without lasting fades, the model does not deliver more than today's
   router.** It agrees with the oracle on 75% of the training rows, against
   58% for `argmax(tq)`, and on those three kinds of field no version of it
