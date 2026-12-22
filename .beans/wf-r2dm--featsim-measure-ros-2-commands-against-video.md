@@ -5,7 +5,7 @@ status: todo
 type: feature
 priority: normal
 tags:
-    - area::routing
+    - area::sim
 created_at: 2026-12-21T23:15:00Z
 updated_at: 2026-12-21T23:15:00Z
 ---
