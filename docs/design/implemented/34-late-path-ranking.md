@@ -704,6 +704,26 @@ Two of §10's predictions for the sweep's 30–40 s window did not hold:
 Across the 58 flows, packets lost before the failure on marginal links go from
 233 to 273 and those lost to fading from 164 to 141.
 
+**Where radios share the air and retry (design 56).** Everything above has no
+contention. The same rule with 6 Mb/s Wi-Fi radios (`WIFI_6M`, arrival timing),
+delivery, on `main` at `6d88d6e3`:
+
+| | `main` | with this rule |
+|---|---|---|
+| no failure, 60 default fields | 99.3% | 99.6% (−0.0 to +0.5) |
+| no failure, 60 still deep fields | 92.8% | **91.1% (−2.5 to −0.7)** |
+| no failure, the 12-node grid of `tests/parity/grid.json`, 200 seeds | 94.4% | 92.2% (−4.4 to +0.0) |
+| the sweep's fields, relay dies, 98 flows: in the 10 s before | 99.5% | 98.6% (−2.0 to +0.1) |
+| … after it | 77.9% | **90.3% (+9.9 to +14.9)** |
+| … median time to restore | 13.2 s | 4.1 s |
+
+The steady cost is mostly wf-qbii: nodes that hear an advert together repeat it
+together, and hidden from each other they bury each other's copies. With every
+frame held back a random 0 to 5 ms, the grid delivers 99.1% on `main` and 99.2%
+with this rule, and the deep fields 95.6% and 95.0% (−1.2 to −0.0). A
+hypothesis, not checked: a neighbour whose copies are buried looks late, so
+this rule leaves a path that still carries data.
+
 **Decision for Ben: the two costs.** §9 was accepted on a grid that showed no
 steady cost. The 0.9 points on still deep fields and the extra loops on moving
 ones are new. Design 41 has since been built on top of this rule and measured
@@ -711,11 +731,13 @@ ones are new. Design 41 has since been built on top of this rule and measured
 `main` and 51.8% with this rule alone. Loops do not come back down: they rise
 further, to 0.33% on moving deep fields (wf-l00p).
 
-- **A. Ship this now**, and #502 after it. A dead relay stops costing 5 s today.
-  Until #502 lands, still deep fields deliver 0.9 points less.
-- **B. Hold this until #502 is accepted**, and merge the two back to back. No
-  field is worse off in between, and the 5 s stay until then.
+- **A. Ship this now.** A dead relay stops costing 5 s today (13 s on contended
+  Wi-Fi). Still deep fields deliver 0.9 points less, or 1.6 on contended
+  Wi-Fi until wf-qbii is fixed (about 0.6 after).
+- **B. Hold this until wf-qbii is fixed.** Nothing is worse off in between, and
+  a dead relay keeps costing what it does until then.
 
-**Recommended: A.** The gain after a failure (48% to 84% over 10 s) is far
-larger than the cost, which falls on one kind of field and which #502 is
-measured to win back. Neither option brings the loops down; that is wf-l00p.
+**Recommended: A.** The gain after a failure (48% to 84% over 10 s, 78% to 90%
+on contended Wi-Fi) is far larger than the cost, which falls on deep fields.
+On contended Wi-Fi the wf-qbii fix should remove most of it. #502 is a separate choice: its own
+§11 now recommends waiting. Neither option brings the loops down; that is wf-l00p.
