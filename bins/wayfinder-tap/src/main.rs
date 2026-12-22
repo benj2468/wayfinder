@@ -714,7 +714,7 @@ async fn main() -> anyhow::Result<()> {
                 interface,
                 ethertype,
             } => {
-                interfaces.push(build_raw_l2_link(&interface, ethertype)?);
+                interfaces.push(build_raw_l2_link(&interface, ethertype, Mac(mac_addr))?);
             }
             LinkTransport::Rylr998 {
                 device,

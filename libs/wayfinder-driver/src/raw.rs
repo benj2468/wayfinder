@@ -496,9 +496,11 @@ mod tokio_impl {
     pub fn build_raw_l2_link(
         interface: &str,
         ethertype: u16,
+        mesh_addr: Mac,
     ) -> anyhow::Result<Box<DynLinkT<'static>>> {
         let ifindex = interface_index(interface)?;
         let socket = open_packet_socket(ifindex, ethertype)?;
+        let _ = mesh_addr;
 
         let link = RawL2Link {
             fd: AsyncFd::new(socket)?,
@@ -601,6 +603,7 @@ mod tokio_impl {
     pub fn build_raw_l2_link(
         _interface: &str,
         _ethertype: u16,
+        _mesh_addr: Mac,
     ) -> anyhow::Result<Box<DynLinkT<'static>>> {
         anyhow::bail!(
             "raw-L2 mesh links are supported on Linux only (they need an \
@@ -691,6 +694,45 @@ mod tests {
 
     fn mac(n: u8) -> Mac {
         Mac([0, 0, 0, 0, 0, n])
+    }
+
+    /// A card drops unicast frames that are not for its own address, and a
+    /// node's mesh address is not its card's. So opening the link must ask the
+    /// interface to accept the mesh address too, or a node hears its neighbours'
+    /// broadcasts and none of the data they send it (wf-r2mc).
+    ///
+    /// Observed on `lo`, which every host has: it cannot filter by address, so
+    /// the kernel answers the request by making it promiscuous.
+    #[cfg(all(feature = "tokio", target_os = "linux"))]
+    #[tokio::test]
+    async fn a_raw_l2_link_asks_its_interface_for_the_mesh_address() {
+        // SAFETY: a plain `socket` call; the descriptor is closed just below.
+        let probe = unsafe { libc::socket(libc::AF_PACKET, libc::SOCK_RAW, 0) };
+        if probe < 0 {
+            // An unprivileged developer run. CI's container has `CAP_NET_RAW`,
+            // and must not lose this test without anybody noticing.
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "CI cannot open a packet socket: {}",
+                std::io::Error::last_os_error()
+            );
+            return;
+        }
+        // SAFETY: `probe` is the open descriptor from above.
+        unsafe { libc::close(probe) };
+
+        let promiscuous = || {
+            let flags = std::fs::read_to_string("/sys/class/net/lo/flags").unwrap();
+            let flags = u32::from_str_radix(flags.trim().trim_start_matches("0x"), 16).unwrap();
+            flags & libc::IFF_PROMISC as u32 != 0
+        };
+        assert!(!promiscuous(), "`lo` must start out ordinary");
+
+        let link = build_raw_l2_link("lo", 0xfafa, Mac([2, 0, 0, 0, 0, 9])).unwrap();
+        assert!(promiscuous(), "nothing asked `lo` for the mesh address");
+
+        drop(link);
+        assert!(!promiscuous(), "closing the link must give `lo` back");
     }
 
     /// A raw-L2 egress frame is Ethernet-shaped (`[dst][src][ethertype][payload]`,
