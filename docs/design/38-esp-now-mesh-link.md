@@ -711,14 +711,16 @@ Measured from the linked `--release` images (a local toolchain, not CI's):
 | | flash | stack region | main poll frame | deepest chain |
 |---|---:|---:|---:|---:|
 | ESP32 before | 449,338 | 105,640 | 896 | 36,384 (34%) |
-| ESP32 after | 906,910 | 114,408 | 2,784 | 46,136 (40%) |
+| ESP32 after | 921,642 | 112,840 | 2,768 | 38,720 (34%) |
 | ESP32-S3 before | 435,794 | 246,656 | 880 | 36,368 (15%) |
-| ESP32-S3 after | 816,882 | 128,768 | 2,768 | 38,336 (30%) |
+| ESP32-S3 after | 809,634 | 128,480 | 2,752 | 38,704 (30%) |
 | ESP32-C6 before | 372,738 | 362,636 | 800 | 26,384 (7%) |
 | ESP32-C6 after | 847,444 | 216,692 | 2,688 | 28,432 (13%) |
 
 CI, on its own toolchain, measures the C6 at 906,798 bytes of flash (334,366
 before); `scripts/footprint-budget.toml` holds the board to that number.
 
-The ESP32's chain is overstated by about 8 KB: `stack-budget.py` reads Wi-Fi
-blob code that has no symbol as part of the function before it.
+The two Xtensa "after" rows were measured again on 2026-12-22, on `main` as of
+#464, and the ESP32's now with its firmware-update path compiled in, as
+`just stack-budget-esp32` builds it. So their flash is not strictly comparable
+with the "before" rows, which are from this change's first base.

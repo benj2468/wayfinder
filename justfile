@@ -26,6 +26,25 @@
 # `bareMetalTarget` in flake.nix.
 bare_metal_target := "thumbv7em-none-eabihf"
 
+# Strip this checkout's path from every board image. `tracing` names each log
+# callsite after its source file, so without this an image stores the absolute
+# path a couple of hundred times: kilobytes of flash, and a size that depends on
+# where the tree was cloned. Log lines and panics then read `./libs/...`; a
+# debugger resolves that when started from the repository root.
+#
+# The per-target variable because Cargo joins it with the `rustflags` in each
+# board's `.cargo/config.toml`, where `RUSTFLAGS` would replace them and drop the
+# linker script. It joins only `[target.<triple>]` flags, never `[build]` ones,
+# so a board must keep its flags in the former. Keep in step with CI's
+# `build-stack-budget` and `nix/firmware.nix`; `scripts/footprint.py measure`
+# fails on an image that missed it.
+_remap := "--remap-path-prefix=" + justfile_directory() + "=."
+export CARGO_TARGET_THUMBV7EM_NONE_EABIHF_RUSTFLAGS := _remap
+export CARGO_TARGET_THUMBV7EM_NONE_EABI_RUSTFLAGS := _remap
+export CARGO_TARGET_RISCV32IMAC_UNKNOWN_NONE_ELF_RUSTFLAGS := _remap
+export CARGO_TARGET_XTENSA_ESP32_NONE_ELF_RUSTFLAGS := _remap
+export CARGO_TARGET_XTENSA_ESP32S3_NONE_ELF_RUSTFLAGS := _remap
+
 # Browser target for `bins/wayfinder-web`'s hydration bundle.
 wasm_target := "wasm32-unknown-unknown"
 
@@ -725,9 +744,8 @@ stack-budget-esp32c6: (_ci-rust "bins/wayfinder-esp32c6" "cargo build --release 
 # does. The report lands in `target/footprint.json`.
 #
 # Local numbers are for finding out where bytes went, by comparing two local
-# builds (`just footprint-diff`). They are not comparable with CI's: panic
-# locations embed the checkout path, which is worth kilobytes of flash. For
-# CI's numbers at a commit, download that run's `footprint` artifact
+# builds (`just footprint-diff`). They are not comparable with CI's:
+# dependencies' panic locations embed `$CARGO_HOME`. For CI's numbers at a commit, download that run's `footprint` artifact
 # (`gh run download <run-id> -n footprint`).
 [doc("Measure every board image's footprint and check it against its budget.")]
 footprint: stack-budget
@@ -860,6 +878,10 @@ build-esp32:
 clippy-esp32:
     cd bins/wayfinder-esp32 && esp-cargo clippy --locked --all-targets -- -D warnings
 
+# Stands in for a firmware signing key where a check needs the update path
+# compiled in and will never verify an image. Any 64 hex digits do.
+dummy_firmware_key := "abababababababababababababababababababababababababababababababab"
+
 # The same gate as `stack-budget` above, for the Xtensa image, and outside that
 # aggregate for the reason this section is: CI and `just ci` have no Xtensa
 # toolchain. `--release`, the profile `flash-esp32` flashes. There is no
@@ -870,22 +892,17 @@ clippy-esp32:
 # `TaskStorage::poll`, carried `Driver::restore`'s ~16 KB `OgmAuth` temporary
 # and `identity::resolve`'s buffers for the node's life. With both kept out
 # of line the poll frame is overhead again, which is what the default share
-# models. Measured off the release image:
+# models. Measured off the release image, with a firmware key:
 #
-#     main task poll frame              2,784    2.4% of a 114,408-byte region
-#     deepest chain under it             46,136   40% (default --chain-pct 60)
-#       poll                              2,784
-#       run_once_with_mgmt closure        4,752
-#       handle_router                    22,240
+#     main task poll frame              2,768    2.5% of a 112,840-byte region
+#     deepest chain under it             38,720   34% (default --chain-pct 60)
+#       poll                              2,768
+#       run_once_with_mgmt closure        4,768
+#       handle_router                    22,400
 #       verify_signature                  5,376
-#       is_small_order                    8,936   really 736, see below
-#     Driver::restore                    20,384   bring-up only, not on the chain
-#     Driver::init_with_capacities        9,696   bring-up only
-#     identity::resolve                   8,944   bring-up only
-#
-# The Wi-Fi blob has code with no symbol, which the listing shows as part of
-# `is_small_order`, the function linked before it: two bogus `entry`s there add
-# 8,200 bytes. It errs high, so the gate still holds.
+#     Driver::restore                    20,544   bring-up only, not on the chain
+#     Driver::init_with_capacities        9,744   bring-up only
+#     identity::resolve                   5,168   bring-up only
 #
 # It was 22,480 and 57,872 (55%) while `restore` and `resolve` inlined into the
 # poll. A poll frame back over 8% most likely means a bring-up call inlined
@@ -893,9 +910,15 @@ clippy-esp32:
 #
 # The chain is the number to watch. Do not raise either percentage to turn
 # this green without re-deriving that table.
+#
+# Built with a firmware key, a dummy one unless the environment names one:
+# without it the update path is compiled out (`FIRMWARE_KEY` in the board's
+# `main.rs`), and the gate would pass an image nobody updates.
 [doc("Check the ESP32 image's stack budget (needs just esp-toolchain).")]
 stack-budget-esp32:
-    cd bins/wayfinder-esp32 && esp-cargo build --locked --release
+    cd bins/wayfinder-esp32 && \
+        WAYFINDER_FIRMWARE_KEY="${WAYFINDER_FIRMWARE_KEY:-{{ dummy_firmware_key }}}" \
+        esp-cargo build --locked --release
     cd bins/wayfinder-esp32 && esp-env python3 ../../scripts/stack-budget.py \
         target/xtensa-esp32-none-elf/release/wayfinder-esp32 --chip esp32
 
@@ -932,8 +955,8 @@ clippy-esp32s3:
 # The ESP32's gate and defaults, on the S3's image, whose 96 KiB heap shares
 # DRAM with the stack. Measured off the release image:
 #
-#     main task poll frame              2,768    2.1% of a 128,768-byte region
-#     deepest chain under it             38,336   30% (default --chain-pct 60)
+#     main task poll frame              2,752    2.1% of a 128,480-byte region
+#     deepest chain under it             38,704   30% (default --chain-pct 60)
 #
 # The same call chain as the ESP32's, as it should be: one driver, one
 # management handler. The headroom is what a bigger capacity profile would

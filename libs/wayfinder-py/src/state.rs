@@ -190,6 +190,8 @@ impl From<&LinkQualityRecord<Mac>> for PyLinkQualityRecord {
             iface_idx,
             ewma_quality,
             sample_count,
+            // The router's own staleness check; not part of the snapshot.
+            last_heard: _,
         } = record;
         Self {
             neighbor: PyMac(*neighbor),

@@ -1029,6 +1029,7 @@ impl<
         NodeMetricsData {
             uptime_secs: self.now.as_secs(),
             neighbor_count: self.router.neighbor_count() as u32,
+            unverified_neighbor_count: self.router.unverified_neighbor_count() as u32,
             originators: occ(self.router.originator_occupancy()),
             broadcast_dedup: occ(self.router.broadcast_dedup_occupancy()),
             local_mcast_groups: occ(self.router.local_mcast_occupancy()),
@@ -2457,6 +2458,28 @@ mod tests {
             "and each field from its own accessor: nothing here resynchronised \
              a high-water or swept a proof"
         );
+    }
+
+    /// A neighbour is counted as unheard-back while nothing shows it receives
+    /// this node, and not on a link where this node sends no OGMs to hear.
+    #[test]
+    fn node_metrics_report_neighbors_with_no_evidence_they_hear_us() {
+        let mut router = CentralRouter::new(mac(1));
+        feed_direct_ogm(&mut router, mac(2), 1, 255);
+        let m = RouterAdapter::new(&mut router, Duration::from_secs(1)).node_metrics();
+        assert_eq!(m.unverified_neighbor_count, 1);
+
+        let mut router = CentralRouter::new(mac(1));
+        router.set_link_features(
+            0,
+            wayfinder::features::LinkFeatures {
+                tx_ogm: false,
+                ..Default::default()
+            },
+        );
+        feed_direct_ogm(&mut router, mac(2), 1, 255);
+        let m = RouterAdapter::new(&mut router, Duration::from_secs(1)).node_metrics();
+        assert_eq!(m.unverified_neighbor_count, 0);
     }
 
     /// The TQ / path-diversity fold reports the true min / mean / max across

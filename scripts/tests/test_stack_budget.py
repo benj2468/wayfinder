@@ -391,6 +391,50 @@ def test_xtensa_chain_follows_a_tail_jump():
     assert xchain_of(text)[0] == 32 + 0x40
 
 
+# The bytes after a function's last instruction can be a literal pool, which
+# objdump decodes as code and lists under that function. Copied from the ESP32's
+# `--release` image built with a firmware key: `Scalar::index` is 24 bytes, and
+# the 4,888 after it hold curve25519's constants, some of which read as `entry`.
+
+LITERAL_POOL_LISTING = """\
+40112ab8 <index>:
+40112ab8:\tentry\ta1, 32
+40112abb:\tmovi.n\ta8, 31
+40112ac2:\tretw.n
+40112ad0:\tand\ta14, a10, a11
+40113775:\tentry\ta1, 0x2008
+40113881:\tcall8\t400d5a24 <phantom>
+
+40113de8 <asm>:
+40113de8:\tentry\ta1, 48
+"""
+
+
+def test_a_literal_pool_after_a_function_is_not_part_of_it():
+    listing = stack_budget.drop_literal_pools(
+        LITERAL_POOL_LISTING, {0x40112AB8: 0x18, 0x40113DE8: 0}
+    )
+    assert stack_budget.parse_calls(listing, "xtensa")["index"] == (32, set())
+
+
+def test_a_function_with_no_size_is_kept_whole():
+    """Hand-written assembly may carry no size; dropping it would hide a frame."""
+    for sizes in ({0x40113DE8: 0}, {}):
+        listing = stack_budget.drop_literal_pools(LITERAL_POOL_LISTING, sizes)
+        assert dict(stack_budget.parse_frames(listing, "xtensa"))["asm"] == 48
+
+
+def test_function_sizes_read_nm_with_sizes():
+    """Two names for one address (an alias) keep the longer size."""
+    nm = """\
+40112ab8 00000018 t index
+40112ab8 00000010 T alias
+40113de8 T asm
+         U imported
+"""
+    assert stack_budget.function_sizes(nm) == {0x40112AB8: 0x18}
+
+
 # The stack the ESP32's main task runs on. `esp-rtos` hands cpu0's stack,
 # `_stack_end_cpu0.._stack_start_cpu0` as `esp-hal`'s `linkall.x` lays it out,
 # to the main task (`esp_rtos::start`), which is where `#[esp_rtos::main]`'s

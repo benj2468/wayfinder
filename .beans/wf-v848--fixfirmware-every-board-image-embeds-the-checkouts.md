@@ -1,14 +1,14 @@
 ---
 # wf-v848
 title: 'fix(firmware): every board image embeds the checkout''s absolute path about 220 times'
-status: todo
+status: completed
 type: bug
 priority: normal
 tags:
     - type::footprint
     - area::firmware
 created_at: 2026-12-16T12:26:53Z
-updated_at: 2026-12-16T12:27:09Z
+updated_at: 2026-12-22T02:40:00Z
 ---
 
 🤖 **footprint-engineer**: found while baselining the WL55 relay (PR #377).
@@ -50,3 +50,7 @@ Strip the checkout prefix at build time for every firmware build: `--remap-path-
 ## Suggested owner
 
 Ben: the `justfile`, `nix/firmware.nix` and CI carry the build entry points. Or the firmware-engineer, if a bean hands them those files.
+
+## Summary of Changes
+
+The `justfile`, CI's `build-stack-budget` job and `nix/firmware.nix` pass `--remap-path-prefix=<checkout>=.` through `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`, which Cargo joins with each board's own `[target.*]` flags. The two Xtensa boards kept theirs under `[build]`, where Cargo would have ignored them, so those moved. `scripts/footprint.py measure` now fails on an image that names the checkout. The STM32F411 image went from 190 such paths to none and lost 2,392 B of flash at a 13-character path.

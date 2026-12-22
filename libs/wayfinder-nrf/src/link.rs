@@ -54,6 +54,17 @@ impl LinkT for MeshLink {
         }
     }
 
+    /// Forwarded like [`fan_out`](LinkT::fan_out). An absent medium is slow, so
+    /// a board with no USB host does not spend its first next-hop challenge on
+    /// a link with nothing attached.
+    fn speed(&self) -> wayfinder::link::LinkSpeed {
+        match self {
+            MeshLink::Dot15d4(link) => link.speed(),
+            MeshLink::Usb(link) => link.speed(),
+            MeshLink::Absent => wayfinder::link::LinkSpeed::Slow,
+        }
+    }
+
     async fn send(&mut self, origin: Mac, data: &LinkFrameData<'_>) -> Result<usize, LinkError> {
         match self {
             MeshLink::Dot15d4(link) => link.send(origin, data).await,

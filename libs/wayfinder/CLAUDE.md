@@ -25,7 +25,9 @@ Central router orchestration. `no_std`; the `std` feature enables `DynLinkT`.
   packet to one listener. `set_local_mcast_groups` feeds locally-snooped
   memberships to the engine.
 - `get_egress_interface` / `resolve_route` — choose the egress interface for a
-  destination (metric-driven), the latter without mutating state.
+  destination, the latter without mutating state. Between two links to one
+  neighbour: still heard, then faster (`LinkT::speed`), then better signal; on
+  an authenticated mesh, wherever the neighbour last proved itself (design 52).
 - `auth/` (`OgmAuth`) — opt-in OGM authentication and the node's whole
   credential-control plane, kept in the router (not the engine) so the engine
   stays crypto-free. `augment_ogm` appends the originator's membership cert +

@@ -1,6 +1,6 @@
 //! `wayfinderctl` — a command-line client for the Wayfinder management API.
 //!
-//! Subcommands are grouped by subject, and the groups answer four different
+//! Subcommands are grouped by subject, and the groups answer six different
 //! questions:
 //! * **The node you name** — `node-info`, `routes`, `keepalive`, `throughput`,
 //!   `metrics`, `logs`, `resolve`, and the [`link`] and [`auth`] groups. These
@@ -12,6 +12,8 @@
 //!   trust-anchor files a node loads to join an authenticated mesh.
 //! * **[`csr`]** enrolls a node that cannot reach the provider, by carrying its
 //!   signing request there as a file and the certificate back.
+//! * **[`exporter`]** serves what the node you name reports as a Prometheus
+//!   scrape target, until interrupted.
 //! * **[`firmware`]** updates a board's image: `sign` is offline, like `cert`,
 //!   and `push`/`status` talk to the node you name.
 //!
@@ -24,10 +26,12 @@ pub mod auth;
 pub mod cert;
 pub mod clock;
 pub mod csr;
+pub mod exporter;
 pub mod firmware;
 pub mod link;
 pub mod output;
 pub mod ping;
+pub mod prometheus;
 pub mod provider;
 pub mod renewal;
 pub mod session;
@@ -132,6 +136,20 @@ pub enum Command {
         /// response's `next_seq`, so no record is shown twice or skipped.
         #[arg(long, short = 'f')]
         follow: bool,
+    },
+    /// Serve the node's metrics to Prometheus over HTTP, until interrupted.
+    ///
+    /// Each scrape of `/metrics` asks the node named by `--connect` or
+    /// `--serial` for its current state, so one exporter watches one node. It
+    /// works against a board as well as a host, and only ever reads: a viewer
+    /// certificate is enough credential. A serial port has room for one client,
+    /// and the exporter keeps it open.
+    Exporter {
+        /// Address to serve HTTP on. The endpoint has no authentication and
+        /// shows the mesh's topology, so it stays on loopback unless you
+        /// choose otherwise.
+        #[arg(long, default_value = exporter::DEFAULT_LISTEN)]
+        listen: std::net::SocketAddr,
     },
     /// Resolve the next hop and egress interface for a destination.
     Resolve {
@@ -626,6 +644,8 @@ pub async fn run(mut cli: Cli) -> anyhow::Result<()> {
             )
             .await;
         }
+        // Owns its connection, because it outlives any one of them.
+        Command::Exporter { listen } => return exporter::run(cli, listen).await,
         _ => {}
     }
     // Resolved once and reused below, rather than rebuilt per connection: with
@@ -821,6 +841,10 @@ async fn dispatch_query(
         // in a library.
         Command::Cert(_) | Command::Login { .. } | Command::Logout | Command::Whoami => {
             bail!("internal: this command needs no connection and cannot be dispatched as a query")
+        }
+        // Runs until interrupted, over connections of its own.
+        Command::Exporter { .. } => {
+            bail!("internal: the exporter serves until interrupted and is not a query")
         }
         // Rewritten by `canonical` above, so they cannot appear here.
         Command::User(_) | Command::Vpn(_) | Command::Enroll(_) | Command::Security => {

@@ -9,9 +9,9 @@
 # - `heap`: the allocator's backing array (`HEAP_MEM`, or `HEAP` on the ESP
 #   boards). It is part of `statics` as well.
 #
-# **These are CI's numbers, on CI's toolchain and checkout path.** Panic
-# locations embed source paths, so the same commit built elsewhere differs by
-# kilobytes (7,840 B of the F411's flash was a 38-character checkout path).
+# **These are CI's numbers, on CI's toolchain.** The checkout's own path is
+# stripped from every image, but dependencies' panic locations embed
+# `$CARGO_HOME`, so the same commit built elsewhere still differs.
 # Compare a local build only with another local build.
 #
 # The gate covers the five images `build-stack-budget` links. The ESP32 and

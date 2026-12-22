@@ -550,6 +550,7 @@ impl RouterReads for Mock {
         NodeMetricsData {
             uptime_secs: 7384,
             neighbor_count: 1,
+            unverified_neighbor_count: 0,
             originators: TableOccupancyData {
                 used: 1,
                 capacity: 128,

@@ -295,8 +295,8 @@ pub struct BroadcastSeqnoEntry {
     /// frame bumps. An attacker's stream of non-advancing frames must not be
     /// able to pin a poisoned entry at the top of the eviction order.
     pub last_updated: Millis,
-    /// The run of implausible sequence numbers currently being watched, or
-    /// `None` if the last frame from this originator advanced the high-water.
+    /// The run of sequence numbers contradicting the high-water, currently being
+    /// watched, or `None` if nothing has since the high-water last advanced.
     pub resync_watch: Option<SeqnoResyncWatch>,
 }
 
@@ -453,7 +453,7 @@ pub enum SeqnoAdmission {
     Advanced,
     /// At or behind the high-water, near enough that a stale copy of something
     /// already seen is the likelier explanation than a wrong high-water.
-    /// Nothing was written.
+    /// The high-water was not written; one behind it may have opened a watch.
     Duplicate {
         /// True when the number *is* the high-water — the same flood reaching
         /// us by a second neighbor, which is how a redundant mesh learns its
@@ -518,15 +518,43 @@ impl SeqnoAdmission {
 /// - an [`Advance`](SeqnoVerdict::Advance) moves the high-water and clears any
 ///   watch, because a high-water tracking real forward progress is not one that
 ///   needs correcting;
-/// - a [`Duplicate`](SeqnoVerdict::Duplicate) changes nothing at all — the
-///   common case, and the one that must stay free;
+/// - an exact [`Duplicate`](SeqnoVerdict::Duplicate) changes nothing at all —
+///   the common case, and the one that must stay free;
+/// - a duplicate *behind* the high-water opens a [`SeqnoResyncWatch`] too, and
+///   once the run has persisted for `reset_protection` this arm completes it
+///   only with a number newer than the run's first. An originator that
+///   restarts against a high-water inside the reorder tolerance, or climbs
+///   into it, sends nothing implausible, and without this it is refused until
+///   its counter passes the old value: minutes for OGMs, longer for
+///   broadcasts. Stragglers do not get there. The next advance clears the
+///   watch, and a straggler from an originator quiet for the whole
+///   `reset_protection` would have to be that late itself;
 /// - an [`Implausible`](SeqnoVerdict::Implausible) opens (or continues) a
 ///   [`SeqnoResyncWatch`], and once that run has persisted for the bands'
 ///   `reset_protection` the high-water resynchronises to the number that
 ///   *started* the run, after which the frame that tripped the deadline is
 ///   judged afresh against the restored value and may itself advance it.
 ///
-/// The third arm is what makes every wrong high-water self-correcting, whether
+/// The last two arms share **one** watch, and either may complete a run the
+/// other opened. That allows two crossings, both accepted:
+///
+/// - a watch opened by a near-band straggler is completed by *any* frame that
+///   reaches the implausible arm after `reset_protection`, which rewinds the
+///   high-water to the straggler's own number, at most the reorder tolerance
+///   (16) behind it;
+/// - a watch opened by a genuine restart's implausible frame is completed by
+///   an old-session number in the near band, which then becomes the
+///   high-water, so the restarted originator waits one more
+///   `reset_protection` before it is re-flooded again.
+///
+/// Neither can be closed by keeping the arms' watches apart: a restart whose
+/// counter climbs from the implausible band into the reorder tolerance needs
+/// the shared watch to complete at all. Both are bounded (a rewind of at most
+/// 16, or one extra `reset_protection` wait), neither raises the high-water,
+/// the implausible arm alone already allows a deeper rewind, and the
+/// originator's next honest frame undoes either.
+///
+/// The implausible arm is what makes every wrong high-water self-correcting, whether
 /// it got there by an attacker's forgery, by a reseed after eviction, or by the
 /// originator rebooting — none of which this code can tell apart, and none of
 /// which it has to.
@@ -543,9 +571,25 @@ pub(crate) fn admit_seqno(
             *resync_watch = None;
             SeqnoAdmission::Advanced
         }
-        SeqnoVerdict::Duplicate => SeqnoAdmission::Duplicate {
-            exact: seqno == *last_seqno,
-        },
+        SeqnoVerdict::Duplicate if seqno == *last_seqno => {
+            SeqnoAdmission::Duplicate { exact: true }
+        }
+        SeqnoVerdict::Duplicate => {
+            let now = Millis::from_duration(now);
+            let watch = *resync_watch.get_or_insert(SeqnoResyncWatch { since: now, seqno });
+            if now.elapsed_since(watch.since) < bands.reset_protection_ms
+                || bands.classify(watch.seqno, seqno) != SeqnoVerdict::Advance
+            {
+                return SeqnoAdmission::Duplicate { exact: false };
+            }
+            // The same rewind-then-judge as below, already judged: `seqno`
+            // advances the number that opened the run.
+            *last_seqno = seqno;
+            *resync_watch = None;
+            SeqnoAdmission::Resynchronised {
+                verdict: SeqnoVerdict::Advance,
+            }
+        }
         SeqnoVerdict::Implausible => {
             let now = Millis::from_duration(now);
             let watch = *resync_watch.get_or_insert(SeqnoResyncWatch { since: now, seqno });

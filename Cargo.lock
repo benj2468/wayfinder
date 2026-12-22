@@ -5747,6 +5747,7 @@ name = "wayfinder-ctl"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "clap",
  "futures",
  "hmac",
@@ -5762,6 +5763,8 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
+ "tracing",
+ "tracing-subscriber",
  "wayfinder",
  "wayfinder-auth",
  "wayfinder-client",

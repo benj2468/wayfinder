@@ -70,6 +70,9 @@ embedded-io-adapters = { workspace = true, optional = true }
 embedded-io-async = { workspace = true, optional = true }
 
 [dev-dependencies]
+# `test-util` for `#[tokio::test(start_paused = true)]`: the RYLR998 timeout tests
+# reach their deadlines on a paused clock instead of waiting them out.
+tokio = { workspace = true, features = ["test-util"] }
 # In-process RYLR998 simulator, so the reconnect/reconfigure behavior in
 # `rylr998.rs` can be exercised deterministically without real hardware.
 rylr998-sim = { path = "../rylr998-sim" }

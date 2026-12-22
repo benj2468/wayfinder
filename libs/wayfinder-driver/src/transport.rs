@@ -136,6 +136,11 @@ impl<Io: FrameIo> Link<Io> {
 }
 
 impl<Io: FrameIo> LinkT for Link<Io> {
+    /// An IP or Ethernet carrier: megabits, unless config says otherwise.
+    fn speed(&self) -> wayfinder::link::LinkSpeed {
+        wayfinder::link::LinkSpeed::Fast
+    }
+
     async fn send(&mut self, origin: Mac, data: &LinkFrameData<'_>) -> Result<usize, LinkError> {
         // A point-to-point pipe has no wire-vs-mesh protocol split, so the
         // EtherType-shaped field written is `data.protocol` itself.

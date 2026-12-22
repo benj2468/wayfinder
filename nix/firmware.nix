@@ -125,6 +125,10 @@ let
     let
       board = baseNameOf crateDir;
       f = family crateDir;
+      # `bins/<board>` back up to the source root: one `..` per component.
+      crateRoot = pkgs.lib.concatMapStringsSep "/" (_: "..") (pkgs.lib.splitString "/" crateDir);
+      triple = pkgs.lib.toUpper (builtins.replaceStrings [ "-" ] [ "_" ] target);
+      rustflagsVar = "CARGO_TARGET_${triple}_RUSTFLAGS";
     in
     f.craneLib.mkCargoDerivation (
       {
@@ -153,6 +157,10 @@ let
         doCheck = false;
         doInstallCargoArtifacts = false;
         buildPhaseCargoCommand = ''
+          # Strip the sandbox's source path, as every other image build does
+          # (`_remap` in the `justfile`).
+          root=$(realpath ${crateRoot})
+          export ${rustflagsVar}="--remap-path-prefix=$root=."
           cargo build --release --locked --bin ${binary}
         '';
         installPhaseCommand = ''

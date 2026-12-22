@@ -139,6 +139,44 @@ The loader refuses what the sandbox's `Scenario::validate` refuses: unknown
 fields, non-finite numbers and the same bounds. `loads(text)` and
 `parse(dict)` take the document directly.
 
+### Real programs over the simulated radios
+
+`wayfinder_sim.live` runs a scenario at wall-clock speed and gives each node a
+host port, so an unmodified program sends its packets through the real routing
+code and the scenario's radios: airtime, collisions, terrain, movement, jammers
+and failures included. `TapPort` is that port on Linux: a network namespace
+whose only way out is one simulated node.
+
+```python
+sim = Simulation(nodes, links, timing="arrival")   # the only timing it takes
+sim.run(until_s=20)                                # converge first, at full speed
+with (
+    TapPort("wf-base", sim.mac("base"), "10.77.0.1/24") as base,
+    TapPort("wf-scout", sim.mac("scout"), "10.77.0.3/24") as scout,
+):
+    print(LiveRun(sim, {"base": base, "scout": scout}).run(60).summary())
+```
+
+`sim/scenarios/live_mesh.py` is a worked example: a scout drives over a ridge
+and its traffic moves to the relay on the crest. It needs root and iproute2:
+
+```bash
+sudo .venv/bin/python sim/scenarios/live_mesh.py --run scout "ping 10.77.0.1"
+```
+
+Four limits to keep in mind:
+
+- **It does not repeat exactly.** Programs' packets arrive when the kernel
+  schedules them. A number that must be reproducible comes from `stream`.
+- **The machine has to keep up.** The report counts events handled over 10 ms
+  late, and `kept_up` is false when more than 1% were; the delay the programs
+  saw was then partly the machine's. A run cannot be slowed down to fit.
+- **The medium has no carrier sense and no link-layer retries**, so two
+  programs talking at once lose more than they would on Wi-Fi. A `tx_delay_s`
+  of a few milliseconds stands in for it, at the price of throughput.
+- **Multicast is always flooded.** A real node also learns which hosts joined
+  a group and sends to those alone; no simulated node announces its groups.
+
 ### Terrain
 
 `wayfinder_sim.terrain` makes the ground a first-class part of the model, so
@@ -676,6 +714,14 @@ Four primitives for the resilience and capacity scenarios:
   bounds it to 1/n of the traffic but does not raise its price. On a fixed
   channel it pays 0.11 mJ, less still, because the packets dropped for want
   of a route after jammed OGMs cost it nothing.
+  A mesh can also stay on one channel and leave it only when jammed.
+  `Simulation.tune` puts one radio of a contended link on a channel of its own
+  (radios on different channels neither hear nor collide with each other), and
+  `Simulation.on_frame` lets a protocol run beside the router.
+  `wayfinder_sim.agility` uses both for design 53's rule: a radio that stops
+  hearing everyone announces the next channel, leaves, and the rest follow.
+  `sim/scenarios/anti_jam_sweep.py` runs it on 40 fields against jammers on
+  one radio, on the whole field, following the mesh, and on every channel.
   `sim/scenarios/pulse_jam_sweep.py` asks what a duty-cycle limit leaves a
   jammer: an `Adversary` at the EU 868 MHz 1% or 10% duty cycle, pulsing
   0.2 ms to 1 s against a LoRa SF7 or SF9 link. Pulses spaced no wider than
@@ -784,6 +830,29 @@ python scripts/topology.py write             # refresh the committed docker-comp
 > topology snapshot.** That file is now the *deployment* compose (release images
 > from `containers/Dockerfile`), so `topology.py write` with no argument
 > overwrites it with a simulation topology. Pass an explicit path.
+
+## Shaping a link
+
+A docker bridge is a perfect wire. `shape` makes one behave more like a radio
+link, in both directions, while traffic is crossing it:
+
+```bash
+python scripts/topology.py shape m1-r1 --rate 2mbit --delay 10 --jitter 3 --loss 5
+python scripts/topology.py shape m1-r1       # no options: a perfect wire again
+python scripts/topology.py shape all --rate 5mbit
+```
+
+* `--delay` and `--jitter` are milliseconds one way and `--loss` is a percent of
+  frames, so a round trip pays each twice.
+* A link over its `--rate` holds a frame for up to 100 ms and then drops it.
+* `--loss` and `--delay` need the docker host's kernel to have `netem`
+  (`modprobe sch_netem`; some Ubuntu kernels ship it in a separate
+  `linux-modules-extra-$(uname -r)` package).
+  `--rate` alone does not.
+* Restarting a node returns its links to perfect.
+
+This shapes each sender on its own. Radios contending for one channel, range and
+interference are what the simulator above models.
 
 ## Dashboards
 
