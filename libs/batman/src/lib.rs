@@ -22,6 +22,8 @@ mod capacity_tests;
 #[cfg(test)]
 mod engine_tests;
 #[cfg(test)]
+mod late_path_tests;
+#[cfg(test)]
 mod symmetry_tests;
 
 /// `engine`, with every link taken to be two-way (design 30), for tests about
