@@ -263,5 +263,9 @@ def test_the_live_scene_moves_to_the_relay_and_loses_the_scout_without_it(seed):
 
     # Not the seconds in between: the reroute at the crest takes up to 10 s.
     assert flow.delivery_ratio(end_s=39.0) > 0.95
-    assert flow.delivery_ratio(start_s=56.0, end_s=69.0) > 0.9
-    assert flow.delivery_ratio(start_s=71.0) == 0.0
+    # Not higher: one lost advert can still cost the relay its route for a
+    # second or two (wf-q7ne).
+    assert flow.delivery_ratio(start_s=56.0, end_s=69.0) > 0.85
+    # Not zero: at seven tries a packet, one in a few hundred makes it past
+    # the ridge.
+    assert flow.delivery_ratio(start_s=71.0) < 0.02

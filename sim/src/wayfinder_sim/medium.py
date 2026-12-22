@@ -19,8 +19,9 @@ A `Medium`, attached to a `Link`, adds exactly those:
 - **Collisions, with capture.** A reception survives only if its signal
   beats the summed power of everything else overlapping it at that receiver
   by `capture_db`. Two equal frames kill each other; a much stronger one
-  survives a weak one, as real FSK and LoRa receivers do. This is pure ALOHA:
-  nobody listens before talking, which is what LoRa mesh radios typically do.
+  survives a weak one, as real FSK and LoRa receivers do. By default this is
+  pure ALOHA: nobody listens before talking, which is what LoRa mesh radios
+  typically do.
   On a `LoRaPhy` link a jammer is judged finer, symbol by symbol
   (`LoRaPhy.survives`), since a LoRa receiver integrates and error-corrects
   per symbol; overlapping frames are still judged over the whole frame.
@@ -29,6 +30,9 @@ A `Medium`, attached to a `Link`, adds exactly those:
 - **Duty cycle.** After a transmission of `T`, the radio stays silent for
   `T * (1/duty_cycle - 1)` — the per-transmission off-time form of the ETSI
   EN 300 220 limit (1% in most of the EU 868 MHz band).
+- **Listen before talk, with retries**, when `Medium.csma` is set: a radio
+  waits for a quiet channel and a random backoff, and resends a unicast frame
+  that is not acknowledged (`Csma`, design 56).
 
 None of it changes the channel model: the channel still decides how likely a
 lone frame is to survive the noise, and the medium decides whether it was
@@ -48,6 +52,9 @@ from collections.abc import Callable
 from typing import Protocol, runtime_checkable
 
 __all__ = [
+    "ESP_NOW",
+    "WIFI_6M",
+    "Csma",
     "EnergyModel",
     "FixedRate",
     "LoRaPhy",
@@ -233,9 +240,84 @@ class FixedRate:
         return (frame_len + self.overhead_bytes) * 8 / self.bitrate_bps
 
 
+@dataclasses.dataclass(frozen=True)
+class Csma:
+    """Listen before talk, with acknowledgements and retries (design 56): the
+    timing rules of 802.11's DCF, with the numbers left to the radio.
+
+    A radio sends once the channel has been quiet for `difs_s` and it has then
+    counted down a random `0..=cw` slots, a count that pauses while the channel
+    is busy. A broadcast is sent once. The addressee of a unicast frame it
+    decoded answers with an ACK `sifs_s` later, itself a transmission that can
+    be lost; with no ACK the sender doubles its window and tries again, up to
+    `attempts` times. The receiving radio hands a frame up once, however often
+    it is resent.
+
+    Not modelled: rate adaptation, frame aggregation, traffic priorities and
+    RTS/CTS, so this says nothing about a product's top speed.
+    """
+
+    sifs_s: float
+    """The gap between a frame and its ACK."""
+    slot_s: float
+    """One step of the backoff countdown."""
+    cw_min: int
+    """The first attempt's window: it waits a random `0..=cw_min` slots."""
+    cw_max: int
+    """The most the window grows to. Each failed attempt turns `cw` into
+    `2 * cw + 1`."""
+    ack_s: float
+    """An ACK's time on the air, preamble included."""
+    attempts: int = 7
+    """Times a unicast frame is sent before the radio gives up on it."""
+    sense_dbm: float = -82.0
+    """A frame arriving at this level or above makes the channel busy."""
+    energy_dbm: float = -62.0
+    """Noise at this level or above, summed over the jammers a radio hears,
+    makes the channel busy although there is nothing in it to decode."""
+
+    def __post_init__(self) -> None:
+        for name in ("sifs_s", "slot_s", "ack_s"):
+            value = getattr(self, name)
+            if not (math.isfinite(value) and value > 0.0):
+                raise ValueError(f"{name}={value} is not a finite time > 0")
+        if not 0 <= self.cw_min <= self.cw_max:
+            raise ValueError(
+                f"need 0 <= cw_min <= cw_max, got {self.cw_min} and {self.cw_max}"
+            )
+        if self.attempts < 1:
+            raise ValueError("attempts must be at least 1")
+
+    @property
+    def difs_s(self) -> float:
+        """How long the channel must be quiet before a countdown runs."""
+        return self.sifs_s + 2.0 * self.slot_s
+
+    @property
+    def ack_timeout_s(self) -> float:
+        """How long after its frame a sender waits for the ACK: the ACK's own
+        time and one slot of grace."""
+        return self.sifs_s + self.ack_s + self.slot_s
+
+
+WIFI_6M = Csma(sifs_s=16e-6, slot_s=9e-6, cw_min=15, cw_max=1023, ack_s=44e-6)
+"""802.11a at 6 Mb/s. Timing, windows, attempts and thresholds are ns-3's
+defaults (`wifi-standard-constants.h`, `wifi-mac.cc`, `wifi-phy.cc`); Linux
+also gives up after 7 (`net/wireless/core.c`). The ACK is 14 bytes at 6 Mb/s
+behind a 20 us preamble. Pair it with `FixedRate(6e6, ...)`."""
+
+ESP_NOW = Csma(sifs_s=10e-6, slot_s=20e-6, cw_min=31, cw_max=1023, ack_s=304e-6)
+"""ESP-NOW at its default 1 Mb/s (802.11b, long preamble). Timing and windows
+are 802.11b's. Espressif documents neither the number of attempts nor the
+sensing thresholds, so `attempts`, `sense_dbm` and `energy_dbm` are 802.11's
+defaults, assumed until a board confirms them. Pair it with
+`FixedRate(1e6, ...)`."""
+
+
 # Ported to the browser sandbox's engine (`libs/wayfinder-sandbox/src/radio.rs`'s `Medium`,
 # design 42 §5): a change to this model is a change to the pair, and the
-# sandbox's scenario files are read here by `wayfinder_sim.sandbox`.
+# sandbox's scenario files are read here by `wayfinder_sim.sandbox`. `csma` is
+# not ported yet (design 56 §6), and no sandbox file can ask for it.
 @dataclasses.dataclass(frozen=True)
 class Medium:
     """The contention rules of one shared segment (see the module docs)."""
@@ -250,12 +332,20 @@ class Medium:
     off-time. `1.0` means unregulated."""
     queue_limit: int = 32
     """Frames a radio holds waiting for the air before it starts dropping."""
+    csma: Csma | None = None
+    """How its radios listen before talking and resend what is lost. `None`
+    does neither."""
 
     def __post_init__(self) -> None:
         if not 0.0 < self.duty_cycle <= 1.0:
             raise ValueError(f"duty_cycle {self.duty_cycle} outside (0, 1]")
         if self.queue_limit < 1:
             raise ValueError("queue_limit must be at least 1")
+        if self.csma is not None and self.duty_cycle < 1.0:
+            raise ValueError(
+                f"duty_cycle={self.duty_cycle} with csma: a radio listens "
+                "before talking or keeps to a duty cycle, not both"
+            )
 
     def off_time_s(self, airtime_s: float) -> float:
         """Silence owed after a transmission of `airtime_s`."""
@@ -302,6 +392,15 @@ class RadioStats:
     still settling on one (`Simulation.tune`)."""
     queue_drops: int = 0
     """Frames discarded because the transmit queue was full."""
+    retries: int = 0
+    """Transmissions, counted in `tx_frames` too, that repeated a frame nobody
+    acknowledged (`Medium.csma`)."""
+    gave_up: int = 0
+    """Frames dropped because no attempt was acknowledged. The addressee may
+    still have the frame, if only its ACKs were lost."""
+    duplicates: int = 0
+    """Receptions of a frame this radio had already handed to its router,
+    resent because the ACK was lost."""
     duty_wait_s: float = 0.0
     """Total time frames spent waiting out duty-cycle off-time."""
     budget_drops: int = 0

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import math
 from collections.abc import Callable
 from random import Random
@@ -76,9 +77,7 @@ def segment(
 def frame(sim: Simulation, src: str, dst: str | None, size: int = 100) -> bytes:
     """A frame the routers drop as malformed: it only occupies the air."""
     to = wf.PyMac.BROADCAST if dst is None else sim.mac(dst)
-    return (
-        bytes(to.bytes) + bytes(sim.mac(src).bytes) + b"\xff\xff" + bytes(size - 14)
-    )
+    return bytes(to.bytes) + bytes(sim.mac(src).bytes) + b"\xff\xff" + bytes(size - 14)
 
 
 def heard_by(sim: Simulation, node: str) -> list[bytes]:
@@ -271,7 +270,7 @@ def test_a_lost_frame_is_resent_until_it_arrives():
 
 def test_a_lost_ack_costs_a_retry_but_not_a_second_delivery():
     # Frames from a (x = 0) arrive; b's first ACK does not.
-    sim = segment("abc", Scripted(arrives=lambda tx, rx, t: tx == 0.0 or t > 1001.0))
+    sim = segment("abc", Scripted(arrives=lambda tx, rx, t: tx == 0.0 or t > 1001.1))
     got, overheard = heard_by(sim, "b"), heard_by(sim, "c")
     sent = frame(sim, "a", "b", 700)
     sim.inject("a", sent, at_s=1.0)
@@ -309,8 +308,7 @@ def test_the_window_doubles_with_each_attempt():
         times = sent_at(tap)
         attempt_ms = PHY.airtime_s(len(sent)) * 1000.0 + csma.ack_timeout_s * 1000.0
         waits = [times[0] - 1000.0] + [
-            later - earlier - attempt_ms
-            for earlier, later in zip(times, times[1:], strict=False)
+            later - earlier - attempt_ms for earlier, later in itertools.pairwise(times)
         ]
         longest = [
             max(m, (w - DIFS_MS) / 0.009) for m, w in zip(longest, waits, strict=True)
@@ -326,6 +324,21 @@ def test_nobody_starts_during_anothers_acknowledgement():
     tap = sim.wiretap("air")
     first = frame(sim, "a", "b", 1000)
     sim.inject("a", first, at_s=1.0)
+    sim.inject("c", frame(sim, "c", None), at_s=1.0005)
+    sim.run(until_s=1.1)
+    ack_end = 1000.0 + DIFS_MS + PHY.airtime_s(1000) * 1000.0 + SIFS_MS + ACK_MS
+    assert sent_at(tap)[1] == pytest.approx(ack_end + DIFS_MS)
+
+
+def test_a_radio_leaves_room_for_an_ack_after_a_frame_it_could_not_decode():
+    # As above, but c only sees that a's frame was there.
+    deaf = Scripted(
+        arrives=lambda tx, rx, t: rx != 2.0,
+        heard=lambda tx, rx: None if {tx, rx} == {1.0, 2.0} else -50,
+    )
+    sim = segment("abc", deaf)
+    tap = sim.wiretap("air")
+    sim.inject("a", frame(sim, "a", "b", 1000), at_s=1.0)
     sim.inject("c", frame(sim, "c", None), at_s=1.0005)
     sim.run(until_s=1.1)
     ack_end = 1000.0 + DIFS_MS + PHY.airtime_s(1000) * 1000.0 + SIFS_MS + ACK_MS
@@ -435,7 +448,13 @@ def test_saturated_stations_collide_as_often_as_theory_says(stations: int):
     sim = segment(names, csma=WIFI_6M, seed=1, capture_db=200.0)
     for i, src in enumerate(names):
         raw = frame(sim, src, names[(i + 1) % stations], 1000)
-        sim.flood(src, lambda raw=raw: raw, rate_hz=1500 / stations, start_s=0.0, duration_s=4.0)
+        sim.flood(
+            src,
+            lambda raw=raw: raw,
+            rate_hz=1500 / stations,
+            start_s=0.0,
+            duration_s=4.0,
+        )
     sim.run(until_s=1.0)
     before = [sim.radio_stats(n) for n in names]
     sim.run(until_s=4.0)
@@ -466,4 +485,4 @@ def test_two_way_traffic_that_used_to_be_lost_arrives():
         return min(f.delivery_ratio() for f in flows)
 
     assert delivered(WIFI_6M, 0.0) == 1.0
-    assert delivered(None, 0.005) < 0.9
+    assert delivered(None, 0.0002) < 0.8
