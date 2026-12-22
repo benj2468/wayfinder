@@ -1575,6 +1575,23 @@ class Simulation:
         `dest` (a node name, or `"*"` to flood) at simulation time `at_s`."""
         self.env.process(self._send_proc(src, dest, payload, at_s))
 
+    def host_send(self, node: str, frame: bytes) -> None:
+        """Hand `node` a whole Ethernet frame from its host now, as a node's
+        TAP interface does: the frame crosses the mesh to the node whose MAC
+        it is addressed to (or to all of them, for a broadcast) and comes out
+        of that node's `poll_local` unchanged.
+
+        Unlike `send`, the router handles it at once rather than at the next
+        tick. A node that is off drops it. `live.LiveRun` is the caller this
+        exists for."""
+        if len(frame) < 14:
+            raise ValueError(f"{len(frame)} bytes is too short for an Ethernet frame")
+        state = self._states[node]
+        if not state.up:
+            return
+        state.driver.queue_local_send(wf.PyMac(frame[:6]), frame)
+        self._tick_node(node)
+
     # --- drive -------------------------------------------------------------
 
     def run(self, until_s: float, *, sample_interval_ms: int = 50) -> Recorder:

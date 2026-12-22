@@ -34,7 +34,8 @@ BSS = ("bss", SHT_NOBITS, SHF_ALLOC | SHF_WRITE)
 def make_elf(sections, symbols=()):
     """An ELF32 image with `sections` [(name, kind, size)] and `symbols`
     [(name, size, type, section name)]. `kind` is one of the tuples above or
-    (`_`, sh_type, sh_flags)."""
+    (`_`, sh_type, sh_flags). `size` may be the section's bytes instead, for a
+    test that cares what is in it; otherwise it is zeros."""
     names = [""] + [s[0] for s in sections] + [".symtab", ".strtab", ".shstrtab"]
     shstrtab = b"\0"
     name_off = {}
@@ -55,8 +56,10 @@ def make_elf(sections, symbols=()):
     data_start = 52
     for name, (_, sh_type, flags), size in sections:
         off = data_start + len(body)
+        content = size if isinstance(size, bytes) else b"\0" * size
+        size = len(content)
         if sh_type != SHT_NOBITS:
-            body += b"\0" * size
+            body += content
         headers.append(
             struct.pack(
                 "<IIIIIIIIII", name_off[name], sh_type, flags, 0, off, size, 0, 0, 1, 0
@@ -414,3 +417,48 @@ def test_baseline_never_picks_the_current_runs_own_artifact():
     newest artifact is the one it is about to compare against itself."""
     arts = [artifact("this", run=7, id=1), artifact("older", id=2)]
     assert footprint.pick_baseline(arts, "missing", exclude_run=7)["id"] == 2
+
+
+# --- the checkout path in an image ------------------------------------------
+
+
+def image_naming(path, kind=RODATA):
+    return make_elf([(".text", TEXT, 0x100), (".rodata", kind, path + b"/src/a.rs:1")])
+
+
+def test_checkout_paths_in_flash_are_counted():
+    """Every one costs flash, and makes the size depend on where the tree is."""
+    image = make_elf(
+        [(".rodata", RODATA, b"event /w/tree/a.rs:1event /w/tree/b.rs:2./c.rs")]
+    )
+    assert footprint.count_paths(image, "/w/tree") == 2
+
+
+def test_a_remapped_image_has_no_checkout_paths():
+    assert footprint.count_paths(image_naming(b"."), "/w/tree") == 0
+
+
+def test_a_longer_directory_name_is_not_the_checkout():
+    assert footprint.count_paths(image_naming(b"/w/tree-2"), "/w/tree") == 0
+
+
+def test_paths_outside_flash_do_not_count():
+    """Debug info names the sources too, but it is never flashed."""
+    debug = image_naming(b"/w/tree", kind=("_", SHT_PROGBITS, 0))
+    assert footprint.count_paths(debug, "/w/tree") == 0
+
+
+def test_measuring_an_image_that_names_the_checkout_fails(tmp_path, capsys):
+    """Its flash number would be this directory's, not this commit's."""
+    elf, out = tmp_path / "image", tmp_path / "out.json"
+    elf.write_bytes(image_naming(str(footprint.REPO_ROOT).encode()))
+    assert footprint.main(["measure", str(elf), "--board", "b", "--out", str(out)]) == 1
+    assert "--remap-path-prefix" in capsys.readouterr().out
+    assert not out.exists()
+
+
+def test_measuring_a_remapped_image_writes_its_footprint(tmp_path):
+    elf, out = tmp_path / "image", tmp_path / "out.json"
+    elf.write_bytes(image_naming(b"."))
+    assert footprint.main(["measure", str(elf), "--board", "b", "--out", str(out)]) == 0
+    assert out.exists()

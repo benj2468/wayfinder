@@ -12,7 +12,7 @@ Core abstractions shared by every layer. `no_std`.
   generic *container* types (`IdentTable`, `LinkQualityTable`, `Switch`);
   implemented for `u8` (used by their unit tests) and `Mac`.
 - `LinkFrame` / `LinkFrameData` / `LinkFrameDataMut` — zero-copy link-layer frame.
-- `RoutingAction` enum — returned by routing engines: `Consumed`, `ForwardTo`,
+- `RoutingAction` enum — returned by routing engines: `Consumed`,
   `DeliverLocal`, `DeliverLocalAndForward`.
 - `LinkMetrics` (per-frame RSSI/SNR) and `LinkError`. Its `quality` field is
   the one thing here a driver can satisfy *incorrectly*: it is a normalized

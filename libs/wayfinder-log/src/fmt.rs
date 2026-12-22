@@ -150,13 +150,14 @@ impl Debug for Fixed3 {
     }
 }
 
-/// A 128-bit integer field value, rendered in full without `u128`'s own
+/// A 128-bit integer field value, rendered in hex without `u128`'s own
 /// formatter.
 ///
 /// The bare subscriber's default `record_u128`/`record_i128` format via
 /// `Debug`, which links `<u128>::_fmt_inner` into every bare-metal image for
-/// fields nothing logs. This splits the magnitude into base-10^19 chunks and
-/// prints each through the `u64` path the image already carries.
+/// fields nothing logs. Hex needs no 128-bit division, which decimal does and
+/// which costs an image about 2.4 KB, so a board logs such a field as `0x…`
+/// where a host node logs it in decimal.
 pub(crate) struct Wide128 {
     /// Whether to print a leading `-`. Never set for zero.
     negative: bool,
@@ -184,22 +185,15 @@ impl From<i128> for Wide128 {
 
 impl Debug for Wide128 {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        /// The largest power of ten that fits a `u64`; `u128::MAX` has 39
-        /// digits, so three chunks always suffice.
-        const CHUNK: u128 = 10_000_000_000_000_000_000;
         if self.negative {
             f.write_str("-")?;
         }
-        let low = (self.magnitude % CHUNK) as u64;
-        let rest = self.magnitude / CHUNK;
-        let mid = (rest % CHUNK) as u64;
-        let high = (rest / CHUNK) as u64;
+        let high = (self.magnitude >> 64) as u64;
+        let low = self.magnitude as u64;
         if high != 0 {
-            write!(f, "{high}{mid:019}{low:019}")
-        } else if mid != 0 {
-            write!(f, "{mid}{low:019}")
+            write!(f, "{high:#x}{low:016x}")
         } else {
-            write!(f, "{low}")
+            write!(f, "{low:#x}")
         }
     }
 }
@@ -346,29 +340,33 @@ mod tests {
         assert_eq!(render(&Fixed3(-1e300)), "<f64>");
     }
 
-    /// 128-bit integers render in full, including middle chunks that need
-    /// zero-padding, without `u128`'s own formatter.
+    /// 128-bit integers render in hex, every digit kept: the low half is
+    /// zero-padded whenever the high half is printed.
     #[test]
-    fn u128_renders_every_digit() {
+    fn u128_renders_in_hex() {
         for v in [
             0,
             42,
             u128::from(u64::MAX),
             u128::from(u64::MAX) + 1,
-            5 * 10u128.pow(19) + 7,
-            10u128.pow(38) + 3,
+            (7 << 64) | 0xab,
             u128::MAX,
         ] {
-            assert_eq!(render(&Wide128::from(v)), v.to_string(), "{v}");
+            assert_eq!(render(&Wide128::from(v)), format!("{v:#x}"), "{v}");
         }
     }
 
-    /// Signed 128-bit values, including `i128::MIN`, whose magnitude does not
-    /// fit an `i128`.
+    /// Signed 128-bit values render as a sign and a magnitude, not as two's
+    /// complement, including `i128::MIN`, whose magnitude does not fit an
+    /// `i128`.
     #[test]
-    fn i128_renders_every_digit_and_its_sign() {
-        for v in [0, -1, 17, i128::from(i64::MIN) - 1, i128::MIN, i128::MAX] {
-            assert_eq!(render(&Wide128::from(v)), v.to_string(), "{v}");
+    fn i128_renders_its_sign_and_a_hex_magnitude() {
+        for v in [0, 17, i128::MAX] {
+            assert_eq!(render(&Wide128::from(v)), format!("{v:#x}"), "{v}");
+        }
+        for v in [-1, i128::from(i64::MIN) - 1, i128::MIN] {
+            let magnitude = v.unsigned_abs();
+            assert_eq!(render(&Wide128::from(v)), format!("-{magnitude:#x}"), "{v}");
         }
     }
 }

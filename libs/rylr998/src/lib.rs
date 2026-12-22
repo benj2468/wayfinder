@@ -127,6 +127,8 @@ mod link;
 #[cfg(feature = "link")]
 mod frag;
 #[cfg(feature = "link")]
+pub use frag::FRAG_PAYLOAD;
+#[cfg(feature = "link")]
 pub use frag::MAX_REASSEMBLED_LEN;
 
 /// Most bytes a `+RCV` data field can hold: the module's own `AT+SEND` limit,
@@ -424,7 +426,9 @@ where
         })
     }
 
-    /// Set an internal command-response interaction timeout modifier.
+    /// Record how long to wait for a reply. **Not enforced**: this crate has no
+    /// timer, so a command whose reply never comes waits forever unless the
+    /// caller bounds it, as `wayfinder-driver`'s RYLR998 link does.
     pub fn set_timeout(&mut self, timeout: Duration) {
         self.timeout = timeout;
     }

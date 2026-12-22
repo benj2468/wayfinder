@@ -470,6 +470,13 @@ jobs:
           key: ci-passed-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ci-passed-${{ github.job }}-
       - run: echo "CI_PASS_DIR=$PWD/.ci-passed" >> "$GITHUB_ENV"
+      # Strip the checkout's path from the images (see `_remap` in the
+      # `justfile`). `$PWD`, because a container job's checkout is not at
+      # `github.workspace`.
+      - run: |
+          for triple in THUMBV7EM_NONE_EABIHF THUMBV7EM_NONE_EABI RISCV32IMAC_UNKNOWN_NONE_ELF; do
+            echo "CARGO_TARGET_${triple}_RUSTFLAGS=--remap-path-prefix=$PWD=." >> "$GITHUB_ENV"
+          done
       # The nRF boards' 18% share is argued in the `justfile` next to
       # `stack-budget-nrf52840`; keep the two in step.
       - run: scripts/ci-cached.sh nrf52840 --keep target/footprint/nrf52840.json --package wayfinder-nrf52840 --manifest-path bins/wayfinder-nrf52840/Cargo.toml --extra scripts/stack-budget.py --extra scripts/footprint.py -- sh -c 'cd bins/wayfinder-nrf52840 && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-nrf52840 --memory-x memory.x --chip nrf52840 --task-poll-pct 18 && python3 ../../scripts/footprint.py measure target/thumbv7em-none-eabihf/release/wayfinder-nrf52840 --board nrf52840 --out ../../target/footprint/nrf52840.json'

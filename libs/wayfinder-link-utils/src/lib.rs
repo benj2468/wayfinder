@@ -129,14 +129,51 @@ impl<A: Copy, const MAX_REASSEMBLED_LEN: usize> Reassembly<A, MAX_REASSEMBLED_LE
     }
 }
 
+/// How far a sender's `msg_id` may run past an incomplete message before that
+/// message is given up on.
+///
+/// An id comes round again after 256 messages, so an incomplete one must be
+/// gone well before then or it lends its bytes to a stranger. Far more than
+/// any medium here reorders by: each sends one frame's fragments back to back.
+const MAX_MSG_ID_LAG: u8 = 32;
+
+/// The fragment that completed a message, remembered so that a repeat of it is
+/// recognised.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Completion<A> {
+    key: FragKey<A>,
+    index: u8,
+    /// [`body_hash`] of the fragment. A restarted sender counts from the same
+    /// ids again, so the key alone would swallow a new message.
+    hash: u32,
+}
+
+/// 32-bit FNV-1a of a fragment's body. Tells a repeat from a new message under
+/// a reused key; it is no defence against someone choosing the bytes, who
+/// gains nothing by having their own fragment ignored.
+fn body_hash(body: &[u8]) -> u32 {
+    body.iter().fold(0x811c_9dc5, |hash, &b| {
+        (hash ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    })
+}
+
 /// Bounded reassembly table, keyed by [`FragKey`]. Evicts the oldest
 /// in-flight message when a new key arrives and the table is already at
 /// `MAX_REASSEMBLIES` — the same category of capacity-bound eviction
 /// `OgmAuth.neighbors` uses in `wayfinder::auth`, though that one settles for
-/// always overwriting slot 0 rather than tracking true arrival order. No
-/// wall clock exists in `no_std`, so stale/partial entries are reclaimed by
-/// capacity pressure rather than a timer; acceptable on a fire-and-forget
-/// lossy medium.
+/// always overwriting slot 0 rather than tracking true arrival order.
+///
+/// No wall clock exists in `no_std`, so an incomplete message is given up on
+/// by its sender's progress instead: once that sender's `msg_id` is more than
+/// `MAX_MSG_ID_LAG` away. Capacity alone is not enough — on a *good* link so
+/// few messages are left incomplete that one survives until its id wraps.
+///
+/// That rule needs this node to *hear* the sender move on, so two cases can
+/// still join bytes from two messages. A sender that goes unheard until its id
+/// is back within `MAX_MSG_ID_LAG` of the leftover is taken to have barely
+/// moved, and so is one that restarts and reuses an id that close. Both take a
+/// leftover, a gap and a matching id. The `msg_id` alone cannot tell them from
+/// an ordinary late fragment.
 ///
 /// Generic over the medium: `A` is the reassembly key's address type,
 /// `MAX_REASSEMBLIES` the number of concurrent in-flight messages tracked,
@@ -155,6 +192,8 @@ pub struct Reassembler<
     /// reorder, so a reset slot keeps its original arrival-order position for
     /// eviction purposes.
     entries: heapless::Vec<Reassembly<A, MAX_REASSEMBLED_LEN>, MAX_REASSEMBLIES>,
+    /// The most recent completions, oldest first; see [`Completion`].
+    completed: heapless::Deque<Completion<A>, MAX_REASSEMBLIES>,
 }
 
 impl<A, const MAX_REASSEMBLIES: usize, const FRAG_PAYLOAD: usize, const MAX_REASSEMBLED_LEN: usize>
@@ -190,6 +229,7 @@ impl<A, const MAX_REASSEMBLIES: usize, const FRAG_PAYLOAD: usize, const MAX_REAS
         const { assert!(FRAG_PAYLOAD <= MAX_REASSEMBLED_LEN) };
         Self {
             entries: heapless::Vec::new(),
+            completed: heapless::Deque::new(),
         }
     }
 }
@@ -218,9 +258,13 @@ where
     /// - an offset whose body would land past `MAX_REASSEMBLED_LEN`.
     ///
     /// A duplicate index for an already-buffered message is silently ignored
-    /// — the first copy wins. A key whose declared `count` differs from
-    /// what's already buffered is treated as a fresh message reusing that key
-    /// (e.g. after `msg_id` wraps) and resets the slot rather than merging.
+    /// — the first copy wins. So is an exact repeat of the fragment that
+    /// completed a recent message: a medium that puts each fragment on the air
+    /// several times would otherwise deliver a one-fragment message once per
+    /// repeat, and open a slot nothing will fill after a longer one. A key
+    /// whose declared `count` differs from what's already buffered is treated
+    /// as a fresh message reusing that key (e.g. after `msg_id` wraps) and
+    /// resets the slot rather than merging.
     pub fn accept(
         &mut self,
         key: FragKey<A>,
@@ -243,6 +287,28 @@ where
                 index = hdr.index,
                 count = hdr.count,
                 "drop: malformed fragment header"
+            );
+            return None;
+        }
+
+        // Give up on this sender's messages from too long ago, before one of
+        // them can be taken for the message now reusing its id. Signed, so a
+        // fragment arriving late counts as near rather than 255 ahead.
+        self.entries.retain(|e| {
+            let lag = key.msg_id.wrapping_sub(e.key.msg_id) as i8;
+            e.key.addr != key.addr || lag.unsigned_abs() <= MAX_MSG_ID_LAG
+        });
+
+        let completion = Completion {
+            key,
+            index: hdr.index,
+            hash: body_hash(body),
+        };
+        if self.completed.iter().any(|c| *c == completion) {
+            trace!(
+                ?key,
+                index = hdr.index,
+                "drop: repeat of a completed message"
             );
             return None;
         }
@@ -291,6 +357,11 @@ where
             let entry = self.entries.remove(slot);
             trace!(?key, len = entry.len, "fragment reassembly complete");
             out[..entry.len].copy_from_slice(&entry.buf[..entry.len]);
+            if self.completed.is_full() {
+                self.completed.pop_front();
+            }
+            // Cannot fail: a full ring just made room.
+            let _ = self.completed.push_back(completion);
             Some((entry.len, entry.metrics))
         } else {
             None
@@ -731,5 +802,129 @@ mod tests {
             .expect("fresh single-fragment message should complete immediately");
         assert_eq!(len, 2);
         assert_eq!(&out[..2], &[9, 9]);
+    }
+
+    /// Feed the two fragments of message `msg_id`, every byte of which is
+    /// `fill`, skipping the indices in `lost`. Returns the frames completed.
+    fn feed_two(
+        r: &mut TestReassembler,
+        addr: u16,
+        msg_id: u8,
+        fill: u8,
+        lost: &[u8],
+    ) -> Vec<Vec<u8>> {
+        let mut out = [0u8; MAX_REASSEMBLED_LEN];
+        let mut frames = Vec::new();
+        for (index, len) in [(0, FRAG_PAYLOAD), (1, 5)] {
+            if lost.contains(&index) {
+                continue;
+            }
+            let hdr = FragHeader {
+                msg_id,
+                index,
+                count: 2,
+            };
+            let body = vec![fill; len];
+            if let Some((len, _)) = r.accept(key(addr, msg_id), &hdr, &body, metrics(0), &mut out) {
+                frames.push(out[..len].to_vec());
+            }
+        }
+        frames
+    }
+
+    /// `msg_id` comes round again after 256 frames. A message that lost a
+    /// fragment the first time round must not lend its bytes to the one
+    /// reusing its id: the result would parse, carry the right addresses and
+    /// hold two messages' data.
+    #[test]
+    fn accept_does_not_mix_a_message_with_one_from_before_the_id_wrapped() {
+        let mut r = TestReassembler::new();
+        assert!(feed_two(&mut r, 1, 7, 0xAA, &[1]).is_empty());
+        for msg_id in (8..=255).chain(0..7) {
+            assert_eq!(feed_two(&mut r, 1, msg_id, 0x55, &[]).len(), 1);
+        }
+        assert_eq!(
+            feed_two(&mut r, 1, 7, 0xBB, &[]),
+            vec![vec![0xBB; FRAG_PAYLOAD + 5]]
+        );
+    }
+
+    /// Giving up on a sender's old message is about that sender alone, and
+    /// leaves its recent ones: fragments of neighbouring messages may arrive
+    /// out of order, across the id's wrap too.
+    #[test]
+    fn accept_keeps_recent_and_other_senders_messages() {
+        let mut r = TestReassembler::new();
+        assert!(feed_two(&mut r, 2, 100, 0xCC, &[1]).is_empty());
+        assert!(feed_two(&mut r, 1, 255, 0xAA, &[1]).is_empty());
+        assert!(feed_two(&mut r, 1, 0, 0xBB, &[1]).is_empty());
+        assert_eq!(r.entries.len(), 3);
+        for (addr, msg_id, fill) in [(1, 255, 0xAA), (1, 0, 0xBB), (2, 100, 0xCC)] {
+            assert_eq!(
+                feed_two(&mut r, addr, msg_id, fill, &[0]),
+                vec![vec![fill; FRAG_PAYLOAD + 5]]
+            );
+        }
+    }
+
+    /// An incomplete message outlives exactly [`MAX_MSG_ID_LAG`] ids of its
+    /// sender's progress, counted either way: hearing a newer id, or a late
+    /// fragment of an older one.
+    #[test]
+    fn accept_gives_up_on_a_message_one_id_past_the_lag() {
+        let first = 200u8;
+        for (heard, survives) in [
+            (first.wrapping_add(MAX_MSG_ID_LAG), true),
+            (first.wrapping_add(MAX_MSG_ID_LAG + 1), false),
+            (first.wrapping_sub(MAX_MSG_ID_LAG), true),
+            (first.wrapping_sub(MAX_MSG_ID_LAG + 1), false),
+        ] {
+            let mut r = TestReassembler::new();
+            assert!(feed_two(&mut r, 1, first, 0xAA, &[1]).is_empty());
+            assert_eq!(feed_two(&mut r, 1, heard, 0x55, &[]).len(), 1);
+            assert_eq!(
+                feed_two(&mut r, 1, first, 0xAA, &[0]).len(),
+                usize::from(survives),
+                "id {first} after hearing id {heard}"
+            );
+        }
+    }
+
+    /// A medium that puts each fragment on the air several times (BLE
+    /// advertising) delivers its message once, and the repeats that trail the
+    /// completed message do not open a slot nothing will ever fill.
+    #[test]
+    fn accept_ignores_repeats_of_the_fragment_that_completed_a_message() {
+        let mut r = TestReassembler::new();
+        let mut out = [0u8; MAX_REASSEMBLED_LEN];
+        let single = FragHeader {
+            msg_id: 3,
+            index: 0,
+            count: 1,
+        };
+        let completed = (0..7)
+            .filter(|_| {
+                r.accept(key(1, 3), &single, &[1, 2, 3], metrics(0), &mut out)
+                    .is_some()
+            })
+            .count();
+        assert_eq!(completed, 1, "a one-fragment message is delivered once");
+
+        assert_eq!(feed_two(&mut r, 1, 4, 0xAA, &[]).len(), 1);
+        assert!(feed_two(&mut r, 1, 4, 0xAA, &[0]).is_empty());
+        assert!(r.entries.is_empty(), "the repeat opened no slot");
+    }
+
+    /// A sender that restarted counts its ids from the beginning again, so an
+    /// id seen a moment ago may carry a new message. Only an exact repeat is
+    /// ignored.
+    #[test]
+    fn accept_delivers_a_new_message_under_a_just_used_id() {
+        let mut r = TestReassembler::new();
+        assert_eq!(feed_two(&mut r, 1, 0, 0xAA, &[]).len(), 1);
+        assert_eq!(
+            feed_two(&mut r, 1, 0, 0xBB, &[]),
+            vec![vec![0xBB; FRAG_PAYLOAD + 5]]
+        );
     }
 }
