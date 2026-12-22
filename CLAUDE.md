@@ -111,18 +111,18 @@ invocation from its own directory:
   over its management API, `#[ignore]`d so it compiles everywhere and runs only
   where boards are attached — see `docs/design/21-hardware-in-the-loop-tests.md`.
   The two Xtensa boards, `bins/wayfinder-esp32` and `bins/wayfinder-esp32s3`,
-  are the exception to "CI cross-compiles it": their targets build only on
-  Espressif's rustc fork, which the devShell gets from `just esp-toolchain`
-  (out of band, into `$HOME`, ~2 GB). So they are absent from
-  `build-embedded`, from `just ci` and from CI, and have their own
-  `build-esp32`/`-esp32s3` (and `clippy-`, `stack-budget-`) recipes — a change
-  that touches them, or `libs/wayfinder-esp`, is checked by running those for
-  *both* Xtensa boards. Nix does build them (`nix/esp-toolchain` packages the same
-  fork release; `.#firmware-esp32`, `.#firmware-esp32s3`, and the HIL
-  archive's `firmware-hil`) — and so `main`'s `nix flake check` builds both
-  images on x86_64 through `checks.hil-archive-runs`. A PR's CI does not, so
-  a change to `nix/esp-toolchain` is checked by building `firmware-esp32s3`
-  for both `aarch64-linux` and `x86_64-linux` before merge. The RISC-V
+  build only on Espressif's rustc fork, which the devShell gets from
+  `just esp-toolchain` (out of band, into `$HOME`, ~2 GB). So they are absent
+  from `build-embedded` and from `just ci`, and have their own
+  `build-esp32`/`-esp32s3` (and `clippy-`, `stack-budget-`) recipes. CI lints
+  and stack-checks both in its own job, `build-xtensa`, through Nix
+  (`nix/esp-toolchain` packages the same fork release, and the R2 cache holds
+  it). `nix build .#firmware-check-esp32 .#firmware-check-esp32s3` runs the
+  same checks on any Linux machine, with no `just esp-toolchain`. Nix also
+  builds the images themselves (`.#firmware-esp32`, `.#firmware-esp32s3`, and
+  the HIL archive's `firmware-hil`). CI does all of this on x86_64 only, so a
+  change to `nix/esp-toolchain` is also checked by building `firmware-esp32s3`
+  for `aarch64-linux` before merge. The RISC-V
   `bins/wayfinder-esp32c6` is *not* an exception: its target is upstream, so it
   sits in CI's `build-embedded` and `build-stack-budget`, and in `just ci`'s
   build and clippy, like a Cortex-M board.
@@ -708,7 +708,7 @@ the root workspace" above)
   framing buffers need.
 
   Its stack gate is **`just stack-budget-esp32`**, separate from `just
-  stack-budget` for the same toolchain reason. It has no `memory.x` to read:
+  stack-budget` for the same toolchain reason; CI runs it in `build-xtensa`. It has no `memory.x` to read:
   the stack is cpu0's `_stack_end_cpu0.._stack_start_cpu0` from `linkall.x`,
   which `esp-rtos` hands its main task. `scripts/stack-budget.py` reads the
   Xtensa image with Espressif's GNU objdump: a frame is `entry a1, N` (plus a

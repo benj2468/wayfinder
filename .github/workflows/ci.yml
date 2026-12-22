@@ -412,8 +412,8 @@ jobs:
       # this is what proves `libs/lora-link` and the `lora-phy` glue still
       # compile for a real target.
       - run: scripts/ci-cached.sh wl55jc --package wayfinder-wl55jc --manifest-path bins/wayfinder-wl55jc/Cargo.toml -- sh -c 'cd bins/wayfinder-wl55jc && cargo clippy --locked -- -D warnings'
-      # The ESP32-C6, the one Espressif board CI can build: RISC-V on an
-      # upstream target, where the ESP32/S3 need Espressif's Xtensa fork.
+      # The ESP32-C6, the one Espressif board on an upstream target
+      # (RISC-V). The ESP32/S3 need Espressif's Xtensa fork: `build-xtensa`.
       - run: scripts/ci-cached.sh esp32c6 --package wayfinder-esp32c6 --manifest-path bins/wayfinder-esp32c6/Cargo.toml -- sh -c 'cd bins/wayfinder-esp32c6 && cargo clippy --locked --all-targets -- -D warnings'
       - run: scripts/ci-cached.sh blue --package blue -- cargo clippy --locked -p blue --no-default-features --features hardware,softdevice-log --target "$BARE_METAL_TARGET" -- -D warnings
       - run: sccache --show-stats
@@ -499,6 +499,55 @@ jobs:
           name: footprint
           path: target/footprint.json
           retention-days: 90
+  # The two Xtensa boards (the ESP32 and the S3), which `build-embedded` and
+  # `build-stack-budget` cannot build: their compiler is Espressif's rustc
+  # fork, not in the rust-ci image. Nix has it (`nix/esp-toolchain`), and the
+  # toolchain comes from the R2 cache, so this lints and stack-checks each
+  # board in one derivation (`xtensaCheck` in nix/firmware.nix).
+  #
+  # Each board has a runner of its own, so this finishes before the pipeline's
+  # longest jobs. `ci-cached.sh` skips a board whose inputs are unchanged, and
+  # then the toolchain is not downloaded either. It runs on the runner itself,
+  # whose image ships the `cargo` that `ci-input-hash.py` reads manifests with.
+  build-xtensa:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        board: [esp32, esp32s3]
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    env:
+      CI_JOB_NAME: build-xtensa
+      # sccache lives in the rust-ci image, not on the runner.
+      RUSTC_WRAPPER: ""
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache/restore@v4
+        with:
+          path: .ci-passed
+          key: ci-passed-${{ github.job }}-${{ matrix.board }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ci-passed-${{ github.job }}-${{ matrix.board }}-
+      - run: echo "CI_PASS_DIR=$PWD/.ci-passed" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/nix
+        with:
+          cache-url: ${{ vars.NIX_CACHE_URL }}
+          public-key: ${{ vars.NIX_CACHE_PUBLIC_KEY }}
+          aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      - run: >-
+          scripts/ci-cached.sh ${{ matrix.board }} --package wayfinder-${{ matrix.board }} --manifest-path bins/wayfinder-${{ matrix.board }}/Cargo.toml --extra nix/firmware.nix --extra nix/esp-toolchain --extra flake.lock --extra scripts/stack-budget.py -- nix build --no-link --print-build-logs .#firmware-check-${{ matrix.board }}
+      - uses: actions/cache/save@v4
+        with:
+          path: .ci-passed
+          key: ci-passed-${{ github.job }}-${{ matrix.board }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: ./.github/actions/nix-cache-push
+        if: always()
+        with:
+          cache-url: ${{ vars.NIX_CACHE_URL }}
+          signing-key: ${{ secrets.NIX_CACHE_SIGNING_KEY }}
+          aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
   # The footprint gate, on the report `build-stack-budget` measured from the
   # images it linked: flash, statics and heap per board, held to
   # `scripts/footprint-budget.toml`. Like the stack gate and unlike a
@@ -883,6 +932,7 @@ jobs:
       - build-static
       - build-embedded
       - build-stack-budget
+      - build-xtensa
       - footprint
       - build-web
       - build-sandbox-wasm
