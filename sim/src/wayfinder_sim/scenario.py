@@ -470,12 +470,17 @@ class Simulation:
         so a run stays reproducible, and from the boot count, so a rebooted
         node's challenge nonces differ from its last boot's, as on hardware.
         """
-        features = [wf.PyLinkFeatures(tx_keepalive_interval_ms=ka) for ka in keepalive]
+        features = [
+            wf.PyLinkFeatures(tx_keepalive_interval_ms=ka, track_data=node.track_data)
+            for ka in keepalive
+        ]
         # So that a node read over the management API names its links as the
         # scenario does. The router keeps the first 16 bytes.
         names = [interfaces[i].name or "" for i in range(len(trickle))]
         driver = wf.PyDriver(mac, trickle, features, names)
         driver.seed_session(self._session_entropy(node.name, boot))
+        if node.track_data:
+            driver.set_boot_epoch(boot + 1)
         self._install_credential(node, driver, keypair)
         return driver
 

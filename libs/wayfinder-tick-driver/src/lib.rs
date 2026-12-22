@@ -32,7 +32,6 @@ use interfaces::engine::FrameSink;
 use interfaces::link::LinkMetrics;
 use tracing::trace;
 use tracing::warn;
-use wayfinder::CentralRouter;
 use wayfinder::MAX_INTERFACES;
 use wayfinder::McastPlan;
 use wayfinder::auth::MAX_TRAILER_LEN;
@@ -43,7 +42,6 @@ use wayfinder::interfaces::frame::LinkFrame;
 use wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN;
 use wayfinder::interfaces::frame::Mac;
 use wayfinder::link::FanOut;
-use wayfinder::router_ops::RouterAuthOps;
 use wayfinder::wayfinder_auth::MembershipCert;
 use wayfinder_driver_core::Egress;
 use wayfinder_driver_core::MeshSink;
@@ -136,6 +134,31 @@ impl fmt::Display for MalformedFrameError {
     }
 }
 
+wayfinder::define_profile! {
+    /// The default capacities, plus a gateway's room for delivery tracking
+    /// ([`wayfinder::host`]): what a driver of this crate stands for is a node
+    /// with a host behind it.
+    pub sim {
+        originators: wayfinder::default::ORIGINATORS,
+        interfaces: wayfinder::default::INTERFACES,
+        mcast_members: wayfinder::default::MCAST_MEMBERS,
+        local_mcast: wayfinder::default::LOCAL_MCAST,
+        ident_table: wayfinder::default::IDENT_TABLE,
+        ident_live: wayfinder::default::IDENT_LIVE,
+        link_quality: wayfinder::default::LINK_QUALITY,
+        neighbor_keys: wayfinder::default::NEIGHBOR_KEYS,
+        revoked: wayfinder::default::REVOKED,
+        in_flight_cert_requests: wayfinder::default::IN_FLIGHT_CERT_REQUESTS,
+        pending_replies: wayfinder::default::PENDING_REPLIES,
+        max_frame_len: wayfinder::default::MAX_FRAME_LEN,
+        tracked_dests: wayfinder::host::TRACKED_DESTS,
+        reporting_sources: wayfinder::host::REPORTING_SOURCES,
+    }
+}
+
+/// The router a [`Driver`] runs.
+pub type Router = wayfinder::router_for!(sim);
+
 /// A tick-based, queue-backed mesh router: the same
 /// [`wayfinder_driver_core`] planning logic the real drivers use, but with
 /// plain queues standing in for live [`LinkT`](wayfinder::link::LinkT) links
@@ -147,7 +170,7 @@ impl fmt::Display for MalformedFrameError {
 /// [`MAX_INTERFACES`] — the router holds no more than that, so neither does
 /// this driver).
 pub struct Driver {
-    router: CentralRouter,
+    router: Router,
     mac: Mac,
     tx_buffer: [u8; MAX_LINK_FRAME_LEN],
     rx_queue: VecDeque<QueuedRx>,
@@ -182,15 +205,7 @@ pub struct Driver {
 /// Build every frame that falls due by the router's own clock rather than on a
 /// schedule the caller steps. The router paces each of these from `now`, so
 /// ticking often does not mean sending often.
-///
-/// Generic, unlike [`Driver`], so that a router with delivery rows can be
-/// tested here: the driver's own has none (`TRACKED_DESTS` is 0).
-fn poll_unstepped<R: RouterAuthOps>(
-    router: &mut R,
-    now: Duration,
-    tx_buffer: &mut [u8],
-    stage: &mut StageSink,
-) {
+fn poll_unstepped(router: &mut Router, now: Duration, tx_buffer: &mut [u8], stage: &mut StageSink) {
     // A next-hop challenge is owed to whichever neighbours are unproven, with
     // retries spaced per neighbour.
     poll_due_challenges(router, now, tx_buffer, stage);
@@ -240,7 +255,7 @@ impl Driver {
                 "more mesh interfaces than the router supports; interfaces past the cap are dropped"
             );
         }
-        let mut router = CentralRouter::new(mac);
+        let mut router = Router::with_capacities(mac);
         for (idx, cfg) in trickle.iter().take(n).enumerate() {
             router.configure_interface_ogm(idx, cfg.i_min(), cfg.i_max(), Duration::ZERO);
             let link_features = features.get(idx).copied().unwrap_or_default();
@@ -290,13 +305,13 @@ impl Driver {
 
     /// The underlying router, for inspecting routing state (originator
     /// tables, link quality, route resolution).
-    pub fn router(&self) -> &CentralRouter {
+    pub fn router(&self) -> &Router {
         &self.router
     }
 
     /// The underlying router, mutably — enables OGM authentication or injects
     /// crafted state before/between ticks.
-    pub fn router_mut(&mut self) -> &mut CentralRouter {
+    pub fn router_mut(&mut self) -> &mut Router {
         &mut self.router
     }
 
@@ -642,26 +657,6 @@ mod tests {
         ogm.as_bytes().to_vec()
     }
 
-    wayfinder::define_profile! {
-        /// Small tables, with room to report to one source.
-        pub reporting {
-            originators: 8,
-            interfaces: 2,
-            mcast_members: 4,
-            local_mcast: 4,
-            ident_table: 128,
-            ident_live: 100,
-            link_quality: 8,
-            neighbor_keys: 4,
-            revoked: 4,
-            in_flight_cert_requests: 4,
-            pending_replies: 4,
-            max_frame_len: 2048,
-            tracked_dests: 1,
-            reporting_sources: 1,
-        }
-    }
-
     /// A tick sends the delivery report a node owes, and then owes it no more.
     /// A caller steps to the next deadline, so one left standing would hold its
     /// clock still.
@@ -669,7 +664,7 @@ mod tests {
     fn a_tick_sends_a_due_delivery_report() {
         use wayfinder::batman::wire::BatmanUnicastTrackedOpenPacket;
 
-        let mut router = <wayfinder::router_for!(reporting)>::with_capacities(mac(2));
+        let (_, mut driver, now) = converged_pair();
         let header = BatmanUnicastTrackedOpenPacket {
             packet_type: BatmanPacketType::UnicastTrackedOpen.as_u8(),
             version: BATMAN_VERSION,
@@ -682,18 +677,28 @@ mod tests {
         let mut payload = header.as_bytes().to_vec();
         payload.extend_from_slice(b"a host frame");
         let raw = frame_bytes(mac(2), mac(1), DEFAULT_BATMAN_ETHER_TYPE, &payload);
-        let frame = LinkFrame::ref_from_bytes(&raw).expect("link frame");
-        let mut tx = [0u8; 256];
-        router.handle_frame(Duration::ZERO, 0, frame, &mut tx, &mut ());
+        driver
+            .push_rx(0, LinkMetrics::default(), &raw)
+            .expect("well formed");
+        driver.tick(now);
 
-        let due = router
-            .next_delivery_after(Duration::ZERO)
-            .expect("a report is owed");
-        let mut stage = StageSink::default();
-        poll_unstepped(&mut router, due, &mut tx, &mut stage);
-        let types: Vec<u8> = stage.frames.iter().map(|f| f.payload[0]).collect();
-        assert_eq!(types, [BatmanPacketType::DeliveryReportOpen.as_u8()]);
-        assert_ne!(router.next_delivery_after(due), Some(Duration::ZERO));
+        let due = now
+            + driver
+                .router()
+                .next_delivery_after(now)
+                .expect("a report is owed");
+        let reports = |driver: &mut Driver| {
+            core::iter::from_fn(|| driver.poll_egress(0))
+                .filter(|raw| raw[14] == BatmanPacketType::DeliveryReportOpen.as_u8())
+                .count()
+        };
+        assert_eq!(reports(&mut driver), 0, "not due yet");
+        driver.tick(due);
+        assert_eq!(reports(&mut driver), 1);
+        assert_ne!(
+            driver.router().next_delivery_after(due),
+            Some(Duration::ZERO)
+        );
     }
 
     /// More interfaces than the router can hold must not leave the driver
@@ -909,11 +914,10 @@ mod tests {
         }
     }
 
-    /// Two `Driver`s hand-copying `poll_egress` output into `push_rx` across
-    /// repeated ticks converge on a route to each other — the same
-    /// end-to-end shape a Python simulation loop will drive this crate with.
-    #[test]
-    fn two_drivers_converge_when_egress_is_hand_copied_between_them() {
+    /// Two `Driver`s, `mac(1)` and `mac(2)`, run until each has a route to the
+    /// other by hand-copying `poll_egress` output into `push_rx`, and the time
+    /// they reached.
+    fn converged_pair() -> (Driver, Driver, Duration) {
         let trickle = [TrickleConfig {
             i_min_ms: 50,
             i_max_ms: 500,
@@ -933,6 +937,14 @@ mod tests {
                 let _ = a.push_rx(0, LinkMetrics::default(), &frame);
             }
         }
+        (a, b, now)
+    }
+
+    /// The same end-to-end shape a Python simulation loop will drive this
+    /// crate with.
+    #[test]
+    fn two_drivers_converge_when_egress_is_hand_copied_between_them() {
+        let (mut a, mut b, now) = converged_pair();
 
         assert!(
             a.router_mut().get_egress_interface(now, mac(2)).is_some(),

@@ -692,10 +692,8 @@ ratio moved toward "unknown" (1.0) with a 60 s half-life
 verdict from following a neighbour forever once traffic stops flowing through
 it (test 6). An unknown ratio reads as 1.0 everywhere it is used.
 
-The first window folds like any other, from 1.0. The sim reference (§3.5) sets
-the ratio to its first window instead, so it falls one window sooner on a first
-hop that was bad from its first frame. This doc is the rule: wf-mcj9 changes the
-sim to match before it compares the two.
+The first window folds like any other, from 1.0. A report's frames are judged
+oldest first, so the newest window always weighs the most.
 
 **A late report corrects the running total, never the ratio.** A frame judged
 lost by its timeout may still be covered by a report that comes later. It did
@@ -717,7 +715,7 @@ number below (`uv run --group sim python sim/scenarios/delivery_reports.py`,
 about 2.5 min). It is deterministic per seed, and `sim/tests/test_delivery.py`
 pins its rules. It assumes a lossless report path with a 0.2 s trip. A lost
 report can only turn a verdict into "lost", so *detection* would be no
-slower. The honest-field result below (no alarm on the fields that delivered
+slower. The honest-field result below (one alarm on the 16 fields that delivered
 ≥ 90%) is the one that leans on the assumption: a lossy or adversarial return
 path would lower those ratios, and §4.2's report-path insider lowers them on
 purpose. Any later ranking proposal's sweep (§3.6) must carry reports over
@@ -730,19 +728,25 @@ those evasions. The tags of §3.1 and §3.3 are what refuse them, tests 5 and
 battery.
 
 - **Captured relay, `selective_forwarding.py`, seeds 0–9.** The selective
-  forwarder was flagged 3.7–6.5 s after onset on 9 seeds, and 11.3 s on seed
+  forwarder was flagged 5.7–8.1 s after onset on 9 seeds, and 11.3 s on seed
   4, where traffic had been split across first hops. The grayhole (50%) was
-  flagged after 3.5–9.3 s, the blackhole after 3.3–6.5 s on 9 seeds (seed 9
-  had already been routed around). No alarm was raised against any other
-  first hop in the 40 runs, and none in the 10 honest runs (about 1,000
-  windows).
+  flagged after 3.5–10.1 s, the blackhole after 3.3–6.5 s on 9 seeds (seed 8
+  was never flagged). No alarm was raised against any other first hop in the
+  40 runs, and none in the 10 honest runs (about 1,000 windows).
 - **Honest drawn fields, `reroute_sweep.py`'s `RANGES` and flow pick,
   seeds 0–39** (39 usable fields, 5 pkt/s from 20 s to 100 s, adverts only,
-  nothing failed). 178 of 1,901 windows (9.4%), on 22 fields, fell below 0.5,
-  and the alarm rose on 16 fields. Of the 16 fields that delivered ≥ 90%
-  overall, two had one low window each and none was alarmed. The alarmed
-  fields delivered 17–89%: real loss, mostly the marginal-link pattern of
-  #227 and seed 1's two-node loop (#223, #289).
+  nothing failed). 172 of 1,903 windows (9.0%), on 25 fields, fell below 0.5,
+  and the alarm rose on 17 fields. Of the 16 fields that delivered ≥ 90%
+  overall, two had one low window each, and one of those (seed 0, 92%
+  delivered) was alarmed. The other alarmed fields delivered 50–87%: real
+  loss, mostly the marginal-link pattern of #227 and seed 1's two-node loop
+  (#223, #289).
+
+These are the numbers after wf-mcj9 (2026-12-22), which made the reference
+start at 1.0 as §3.4 says. That took two fields out of the alarmed set (19 to
+17). The other differences from the first version of this section, 16 alarmed
+and none of them ≥ 90%, come from the routing and simulator changes merged
+since it was written.
 
 So the signal does what it should on an attack. On an honest field it reports
 the truth, which includes accidental loss. That is useful (§5), and it is one
@@ -789,7 +793,7 @@ not rediscovered:
   the reroute and mobility sweeps, reports carried over the reverse route):
   delivery and reroute time with and without the factor, how long a
   report-path dropper on an asymmetric topology holds a flow it was not
-  carrying, how often the factor moves a route on accidental loss (§3.5: 16
+  carrying, how often the factor moves a route on accidental loss (§3.5: 17
   of 39 honest fields alarm), and the still-field loop share (#294).
 
 ### 3.7 Who handles which packet type
@@ -1340,14 +1344,17 @@ same verdicts.
 
 ## 7. The ml lane's half
 
-None of this needs a Rust change from the ml lane:
+None of this needs a Rust change from the ml lane (1 and 2 are built, wf-mcj9):
 
 1. **Sim reference (shipped with this doc).** `wayfinder_sim.delivery`
    computes the §3.2–§3.4 ledger from `Flow` traces, and
-   `scenarios/delivery_reports.py` gives §3.5's numbers. Once the binding
-   exists, a parity test runs both on the same seeds.
+   `scenarios/delivery_reports.py` gives §3.5's numbers. `sim/tests/test_delivery_parity.py`
+   runs it and the router's own ledger on the same seeds: every frame judged by
+   both, and the ratios within 0.05.
 2. **Binding (PR E of §9.4, out of lane, a few lines).** `PyDriver.delivery_ratios()
-   -> list[(dest, neighbour, ratio, judged)]`.
+   -> list[(dest, neighbour, ratio, judged)]`, with `ratio` 0..1, or `None`
+   before the first window. A simulated node tracks with
+   `Node(track_data=True)`.
 3. **Features (`ml/src/.../schema.py`, schema v3).** Two per-candidate columns,
    `delivery` (ratio, 1.0 if unknown) and `delivery_judged`
    (log-scaled count). The oracle already labels around an insider

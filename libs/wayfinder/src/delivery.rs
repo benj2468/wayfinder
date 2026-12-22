@@ -433,13 +433,16 @@ impl SourceRow {
         true
     }
 
+    /// Judge what `report` covers, oldest first: the ratio weighs the newest
+    /// window most, so the order of the frames has to be the order of the
+    /// verdicts.
     fn apply(&mut self, now: Millis, report: Report) {
-        for i in 0..RING {
+        for i in (0..RING).rev() {
             let Some(seqno) = report.highest.checked_sub(i) else {
-                return;
+                continue;
             };
             if seqno < self.first_seqno || self.next_seqno - seqno > RING {
-                return;
+                continue;
             }
             self.judge(now, seqno % RING, report.bitmap >> i & 1 == 1);
         }

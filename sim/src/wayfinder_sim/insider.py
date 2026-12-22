@@ -22,10 +22,17 @@ from random import Random
 from . import forge
 
 DATA_PACKET_TYPES = frozenset(
-    {forge.PACKET_BCAST, forge.PACKET_UNICAST, forge.PACKET_MCAST}
+    {
+        forge.PACKET_BCAST,
+        forge.PACKET_UNICAST,
+        forge.PACKET_UNICAST_TRACKED,
+        forge.PACKET_UNICAST_TRACKED_OPEN,
+        forge.PACKET_MCAST,
+    }
 )
 """The packet types carrying application payloads. Everything else (adverts,
-heartbeats, next-hop proofs, certificate and probe traffic) is control."""
+heartbeats, next-hop proofs, delivery reports, certificate and probe traffic)
+is control."""
 
 
 @dataclasses.dataclass(frozen=True)
