@@ -51,6 +51,18 @@ choosing work. The roadmap's Phase 1 and 2 are your backlog.
   parameter ranges swept, and the converged state they were measured from.
   A model change (channel, terrain, mobility) says which real-world behaviour
   it is matching, and on what evidence.
+- **Check the yardstick before the result.** A cost, label or score stands for
+  something the network does, so say in the PR what it assumes and point to the
+  code that makes it true (`file:line`). ETX assumes a lost frame is re-sent on
+  each hop; nothing on the data path does that, and the conclusions drawn from
+  it had to be reversed (#433, #438).
+- **A conclusion that recommends something needs a second check.** Before a PR
+  says a metric, model or setting is better, confirm it by a different route
+  than the one that produced it, normally delivery measured in the sim with the
+  real router. If that was not done, call it a hypothesis, in the title and the
+  README too, and file a bean for the check.
+- When a yardstick or a model turns out wrong, list the earlier conclusions that
+  rest on it, and correct or file each one.
 - Every scenario takes a seed and is deterministic for that seed.
 - Charts are produced by the scenario scripts. Do not commit generated images
   or HTML unless the sim's own conventions already do.
