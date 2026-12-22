@@ -1538,7 +1538,7 @@ impl<
             revocations.sync(&mut shared.write().await.router, now);
         }
 
-        dispatch(local, interfaces, &shared, mac, now, output).await?;
+        dispatch(local, interfaces, fan_out, &shared, mac, now, output).await?;
         // The live loop's counterpart to `process_pending`'s call. Both drains
         // are needed: `run()` — which is what a real node runs — never goes
         // through `process_pending`, so wiring this only there left a
@@ -2079,6 +2079,7 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
         dispatch(
             &self.local,
             &mut self.interfaces,
+            &self.fan_out,
             &self.shared,
             self.mac,
             now,
@@ -2102,6 +2103,7 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
         dispatch(
             &self.local,
             &mut self.interfaces,
+            &self.fan_out,
             &self.shared,
             self.mac,
             now,
@@ -2351,6 +2353,7 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
         dispatch(
             &self.local,
             &mut self.interfaces,
+            &self.fan_out,
             &self.shared,
             self.mac,
             now,
@@ -2621,7 +2624,7 @@ fn plan_host_frame<R: RouterOps>(
                 dst: f.dst,
                 protocol: f.protocol,
                 payload: f.payload.to_vec(),
-                egress: Egress::Auto,
+                egress: Egress::pinned(f.egress),
             }),
             // Recorded for the same reason the multicast arm above records
             // its failure: the host's frame is gone and nothing else says so.
@@ -2645,6 +2648,7 @@ fn plan_host_frame<R: RouterOps>(
 async fn dispatch<Local: FrameIo, R: RouterOps>(
     local: &Local,
     interfaces: &mut [Box<DynLinkT<'static>>],
+    fan_out: &[Option<FanOut>],
     shared: &RwLock<SharedRouter<R>>,
     mac: Mac,
     now: Duration,
@@ -2675,7 +2679,6 @@ async fn dispatch<Local: FrameIo, R: RouterOps>(
         // drop it rather than emit it in the clear.
         let body_len = payload.len();
         payload.resize(body_len + MAX_TRAILER_LEN, 0);
-        let num_interfaces = interfaces.len();
         // Planning needs the router; sending does not. The guard is scoped to
         // the plan and dropped before any link I/O, because a link send is a
         // radio transmission — holding the write lock across one would block
@@ -2700,7 +2703,7 @@ async fn dispatch<Local: FrameIo, R: RouterOps>(
                 egress,
                 body_len,
                 &mut payload,
-                num_interfaces,
+                fan_out,
             )
         };
         let Some(plan) = plan else {

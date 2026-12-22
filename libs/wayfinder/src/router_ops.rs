@@ -52,6 +52,7 @@ use interfaces::link::LinkMetrics;
 
 use crate::CentralRouter;
 use crate::EgressInterface;
+use crate::LocalFrame;
 use crate::LocalSendError;
 use crate::McastPlan;
 use crate::RxOutcome;
@@ -277,6 +278,10 @@ pub trait RouterOps {
         tx_buf: &'tx mut [u8],
     ) -> Option<LinkFrameData<'tx>>;
 
+    /// Take back tracked data that was built and then not sent for its size.
+    /// See [`CentralRouter::void_tracked`].
+    fn void_tracked(&mut self, packet: &[u8]);
+
     /// Time from `now` until [`poll_delivery`](Self::poll_delivery) next has
     /// work, or `None` while no tracked traffic is waiting. A shell that sleeps
     /// must fold this into the same `min` as its siblings.
@@ -379,7 +384,7 @@ pub trait RouterOps {
         dest: Mac,
         payload: &[u8],
         tx_buf: &'tx mut [u8],
-    ) -> Result<LinkFrameData<'tx>, LocalSendError>;
+    ) -> Result<LocalFrame<'tx>, LocalSendError>;
 
     /// Wrap host data for a whole set of multicast listeners, emitting one
     /// frame per next hop into `out`. See [`CentralRouter::handle_local_mcast`].
@@ -649,6 +654,10 @@ impl<
         Self::poll_delivery(self, now, tx_buf)
     }
 
+    fn void_tracked(&mut self, packet: &[u8]) {
+        Self::void_tracked(self, packet);
+    }
+
     fn next_delivery_after(&self, now: Duration) -> Option<Duration> {
         Self::next_delivery_after(self, now)
     }
@@ -750,7 +759,7 @@ impl<
         dest: Mac,
         payload: &[u8],
         tx_buf: &'tx mut [u8],
-    ) -> Result<LinkFrameData<'tx>, LocalSendError> {
+    ) -> Result<LocalFrame<'tx>, LocalSendError> {
         Self::handle_local(self, now, dest, payload, tx_buf)
     }
 

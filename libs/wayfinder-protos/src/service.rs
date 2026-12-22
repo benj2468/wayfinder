@@ -886,6 +886,9 @@ pub enum AlarmKindData {
     /// A root-signed certificate was refused as unusable (a low-order X25519
     /// key): the authority issued a broken credential.
     MisissuedCertificate,
+    /// Data sent through a neighbour did not arrive, or its reports did not
+    /// come back.
+    DataNotDelivered,
 }
 
 /// Who or what an alarm is about.
@@ -1818,6 +1821,7 @@ fn proto_alarm_kind(kind: AlarmKindData) -> AlarmKind {
         AlarmKindData::CertNotDurable => AlarmKind::CertNotDurable,
         AlarmKindData::RevocationNotDurable => AlarmKind::RevocationNotDurable,
         AlarmKindData::MisissuedCertificate => AlarmKind::MisissuedCertificate,
+        AlarmKindData::DataNotDelivered => AlarmKind::DataNotDelivered,
     }
 }
 

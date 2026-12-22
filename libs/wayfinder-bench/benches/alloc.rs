@@ -31,6 +31,7 @@ use divan::Bencher;
 use divan::counter::ItemsCount;
 use std::hint::black_box;
 use wayfinder::DEFAULT_BATMAN_ETHER_TYPE;
+use wayfinder::MAX_INTERFACES;
 use wayfinder::auth::DIRECTED_TRAILER_LEN;
 use wayfinder::interfaces::frame::LinkFrame;
 use wayfinder_bench::CountingSink;
@@ -188,7 +189,7 @@ fn tx_plan_dispatch(bencher: Bencher) {
             Egress::Auto,
             len,
             &mut buf,
-            n,
+            &[None; MAX_INTERFACES][..n],
         );
         black_box(plan.map(|p| (p.payload().len(), p.targets())));
     };

@@ -634,6 +634,7 @@ fn alarm_kind_name(kind: i32) -> &'static str {
         Ok(AlarmKind::CertNotDurable) => "cert_not_durable",
         Ok(AlarmKind::RevocationNotDurable) => "revocation_not_durable",
         Ok(AlarmKind::MisissuedCertificate) => "misissued_certificate",
+        Ok(AlarmKind::DataNotDelivered) => "data_not_delivered",
         // A node newer than this build, holding a condition it has no name for.
         // Shown as unknown rather than dropped: an alarm this client cannot name
         // is still an alarm.

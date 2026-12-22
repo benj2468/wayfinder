@@ -82,7 +82,9 @@ Central router orchestration. `no_std`; the `std` feature enables `DynLinkT`.
   and no key; `tracked.rs` is the router's half, which builds the packets and
   **checks their tags before a ledger sees them**. Both ledgers have a capacity
   of 0 unless the profile names one, and nothing is tracked until
-  `set_boot_epoch`, which no shell calls yet.
+  `set_boot_epoch`, which no shell calls yet. After that, `track_data` decides
+  per link, so `handle_local` settles the link itself and names it in
+  `LocalFrame::egress`; a shell must send the frame there, not look again.
 - `router_ops.rs` (`RouterOps`, `RouterAuthOps`, `OgmAuthOps`) —
   `CentralRouter`'s **driver surface with the thirteen capacities erased**, so
   code that merely *drives* a router writes `R: RouterOps` instead of

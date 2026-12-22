@@ -15,22 +15,29 @@ use super::*;
 use crate::auth::EndToEndVerdict;
 use crate::delivery::EpochAlreadySet;
 use crate::delivery::FirstHopDelivery;
+use crate::delivery::HopAlarm;
 use crate::delivery::Report;
 use crate::delivery::ReportRefused;
 use crate::delivery::SourceReceipts;
+use crate::delivery::Stamp;
 use crate::delivery::Uncounted;
 use batman::wire::BatmanDeliveryReportOpenPacket;
 use batman::wire::BatmanDeliveryReportPacket;
 use batman::wire::BatmanUnicastTrackedOpenPacket;
 use batman::wire::BatmanUnicastTrackedPacket;
+use wayfinder_alarm::AlarmKind;
+use wayfinder_alarm::NodeId;
+use wayfinder_alarm::Severity;
+use wayfinder_alarm::Subject;
 
 /// The hop limit a locally originated packet starts with.
 const TTL: u8 = 50;
 
-/// Tracked packets that changed neither ledger, by reason. Each count stops at
-/// its maximum.
+/// What the ledgers do not show: received packets that changed neither, and
+/// data this node sent without tracking it, by reason. Each count stops at its
+/// maximum.
 ///
-/// Data counted here still reached the host. Its source just never hears so,
+/// Received data counted here still reached the host. Its source just never hears so,
 /// and judges it lost.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DeliveryCounters {
@@ -56,6 +63,13 @@ pub struct DeliveryCounters {
     /// Reports this node owed and could not send, for want of a route, a key or
     /// room in the buffer.
     pub reports_unsent: u32,
+    /// Data this node numbered and then could not send, because it was over its
+    /// own link's frame size.
+    pub data_oversize: u32,
+    /// Data this node sent untracked, because
+    /// [`track_data`](crate::features::LinkFeatures::track_data) is off on the
+    /// link it left on.
+    pub data_sent_untracked: u32,
 }
 
 /// Count one drop, with its reason in the trace.
@@ -95,8 +109,9 @@ impl<
         REPORTING_SOURCES,
     >
 {
-    /// Give this boot its epoch, which starts tracking the unicast traffic this
-    /// node originates.
+    /// Give this boot its epoch. From then on this node tracks the unicast
+    /// traffic it originates onto every link with
+    /// [`track_data`](crate::features::LinkFeatures::track_data) on.
     ///
     /// `epoch` must be above every epoch this node's identity has used before,
     /// and already be stored durably. A reused one lets recorded data and
@@ -111,8 +126,9 @@ impl<
             .inspect_err(|_| error!("the boot epoch is already set; keeping the first"))
     }
 
-    /// Whether the unicast traffic this node originates is being tracked: it
-    /// has a boot epoch, and room to track with.
+    /// Whether this node can track the unicast traffic it originates: it has a
+    /// boot epoch, and room to track with. Which links it does so on is
+    /// [`track_data`](crate::features::LinkFeatures::track_data).
     pub fn tracks_own_traffic(&self) -> bool {
         TRACKED_DESTS != 0 && self.sent_ledger.boot_epoch().is_some()
     }
@@ -182,6 +198,7 @@ impl<
             return None;
         }
         self.sent_ledger.poll(now);
+        self.tell_delivery_alarms(now);
         while let Some((source, report)) = self.received_ledger.next_report(now) {
             if let Some((dst, len)) = self.pack_report(now, source, report, tx_buf) {
                 return Some(LinkFrameData {
@@ -244,6 +261,85 @@ impl<
             ),
         }?;
         Some((next_hop, len))
+    }
+
+    /// Raise or clear the alarm of every first hop whose verdicts changed it.
+    fn tell_delivery_alarms(&mut self, now: Duration) {
+        if TRACKED_DESTS == 0 {
+            return;
+        }
+        let subject = |hop: Mac| Subject::Node(NodeId::new(hop.as_bytes()));
+        self.sent_ledger.take_alarms(now, |alarm| match alarm {
+            HopAlarm::Failing {
+                dest,
+                first_hop,
+                ratio,
+            } => {
+                debug!(?dest, ?first_hop, ratio, "data is not being delivered");
+                wayfinder_alarm::alarm!(
+                    Severity::Warning,
+                    AlarmKind::DataNotDelivered,
+                    subject(first_hop),
+                    "dest={} arrived={}%",
+                    NodeId::new(dest.as_bytes()),
+                    u32::from(ratio) * 100 / 255
+                );
+            }
+            HopAlarm::Recovered { first_hop } => {
+                debug!(?first_hop, "data is being delivered again");
+                wayfinder_alarm::clear(AlarmKind::DataNotDelivered, &subject(first_hop));
+            }
+        });
+    }
+
+    /// Take back `packet`, a tracked data packet that was built and then not
+    /// sent because it is over its link's frame size. Its destination could
+    /// only have reported it lost, which would blame a neighbour that never saw
+    /// it.
+    ///
+    /// Any packet that is not this node's own tracked data is ignored.
+    pub fn void_tracked(&mut self, packet: &[u8]) {
+        if TRACKED_DESTS == 0 {
+            return;
+        }
+        let (orig, dest, epoch, seqno) =
+            if packet.first() == Some(&BatmanPacketType::UnicastTracked.as_u8()) {
+                let Ok((pkt, _)) = BatmanUnicastTrackedPacket::ref_from_prefix(packet) else {
+                    return;
+                };
+                (pkt.orig, pkt.dest, pkt.epoch, pkt.seqno)
+            } else if packet.first() == Some(&BatmanPacketType::UnicastTrackedOpen.as_u8()) {
+                let Ok((pkt, _)) = BatmanUnicastTrackedOpenPacket::ref_from_prefix(packet) else {
+                    return;
+                };
+                (pkt.orig, pkt.dest, pkt.epoch, pkt.seqno)
+            } else {
+                return;
+            };
+        let stamp = Stamp {
+            epoch: u32::from_be(epoch),
+            seqno: u32::from_be(seqno),
+        };
+        if orig == self.batman.self_ident && self.sent_ledger.void(dest, stamp) {
+            note(
+                &mut self.delivery_counters.data_oversize,
+                "tracked data over its link's frame size",
+            );
+        }
+    }
+
+    /// Count data to `dest` that goes untracked because of its link.
+    pub(crate) fn count_untracked(&mut self, dest: Mac) {
+        self.sent_ledger.count_untracked(dest);
+        let count = &mut self.delivery_counters.data_sent_untracked;
+        *count = count.saturating_add(1);
+    }
+
+    /// Per tracked destination, the data that went to it untracked, over links
+    /// with [`track_data`](crate::features::LinkFeatures::track_data) off, since
+    /// tracking of it began.
+    pub fn untracked_by_dest(&self) -> impl Iterator<Item = (Mac, u32)> + '_ {
+        self.sent_ledger.untracked()
     }
 
     /// Length of the header tracked data carries on this mesh.
@@ -427,7 +523,7 @@ impl<
             "delivery report"
         );
         match self.sent_ledger.apply_report(now, reporter, report) {
-            Ok(()) => {}
+            Ok(()) => self.tell_delivery_alarms(now),
             Err(ReportRefused::WrongEpoch) => note(
                 &mut counters.reports_wrong_epoch,
                 "delivery report about another boot",
@@ -960,7 +1056,8 @@ mod tests {
 
     #[test]
     fn a_frame_too_big_for_its_link_is_voided_at_its_source_only() {
-        for mut pair in [Pair::open(), Pair::authenticated()] {
+        for build in [Pair::open, Pair::authenticated] {
+            let mut pair = build();
             let packet = pair.send(0);
             pair.sink.void_tracked(&packet);
             assert_eq!(pair.sink.delivery_counters().data_oversize, 0);

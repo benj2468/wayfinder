@@ -117,12 +117,21 @@ pub enum Egress {
     Auto,
     /// Send out exactly one interface by index, bypassing the router's egress
     /// choice — used for per-link OGM emission on each link's own Trickle
-    /// schedule.
+    /// schedule, and for host data whose link the router settled when it built
+    /// the frame ([`pinned`](Self::pinned)).
     ///
     /// Also bypasses the per-link **transmit gate**, deliberately: the emitter
-    /// (`poll_due_ogms`) has already consulted that link's `tx_ogm`, and
-    /// gating again here would be both redundant and wrong.
+    /// (`poll_due_ogms`, `handle_local`) has already consulted that link's
+    /// gate, and gating again here would be both redundant and wrong.
     Iface(usize),
+}
+
+impl Egress {
+    /// The egress of a frame from [`handle_local`](RouterOps::handle_local),
+    /// given its [`egress`](wayfinder::LocalFrame::egress).
+    pub fn pinned(egress: Option<usize>) -> Self {
+        egress.map_or(Self::Auto, Self::Iface)
+    }
 }
 
 /// One frame to put on the mesh, plus how to fan it out.
@@ -1458,8 +1467,10 @@ impl<'a> DispatchPlan<'a> {
 /// `buf` holds the frame body in `buf[..body_len]` and **must** reserve at
 /// least [`DIRECTED_TRAILER_LEN`] spare bytes after it for a tag to be written
 /// into; the caller owns the buffer, so making that room is its concern.
-/// `num_interfaces` is how many mesh interfaces the *driver* actually holds,
-/// which bounds the fan-out independently of the router's capacity.
+/// `fan_out` has one entry per mesh interface the *driver* actually holds, so
+/// its length bounds the fan-out independently of the router's capacity. An
+/// entry's frame size also bounds tracked data (design 46 §4.1): sent and then
+/// refused by the link, it would read as lost by a neighbour that never saw it.
 ///
 /// Returns `None` when the frame must be **dropped**: auth is on but this
 /// directed frame cannot be tagged, and emitting it in the clear would leak an
@@ -1475,9 +1486,10 @@ pub fn plan_dispatch<'a, R: RouterOps>(
     egress: Egress,
     body_len: usize,
     buf: &'a mut [u8],
-    num_interfaces: usize,
+    fan_out: &[Option<FanOut>],
 ) -> Option<DispatchPlan<'a>> {
     let () = INTERFACE_SET_FITS_ROUTER;
+    let num_interfaces = fan_out.len();
     let send_len = tag_directed_into(router, now, dst, protocol, body_len, buf)?;
 
     // The BATMAN sub-type of this outgoing frame (its leading payload byte),
@@ -1538,6 +1550,17 @@ pub fn plan_dispatch<'a, R: RouterOps>(
             // the frame is planned, then simply never sent.
             None => trace!(?dst, "drop: no route to destination"),
         },
+    }
+
+    if matches!(
+        pkt_type,
+        Some(BatmanPacketType::UnicastTracked | BatmanPacketType::UnicastTrackedOpen)
+    ) && targets.iter().any(|idx| {
+        fan_out[idx].is_some_and(|link| LINK_FRAME_HEADER_LEN + send_len > link.max_frame_len)
+    }) {
+        trace!(send_len, "drop: tracked data over its link's frame size");
+        router.void_tracked(&buf[..body_len]);
+        targets = InterfaceSet::default();
     }
 
     Some(DispatchPlan {
@@ -2734,7 +2757,7 @@ mod tests {
                         0,
                         Duration::from_secs(1),
                         Duration::from_secs(8),
-                        1,
+                        Duration::ZERO,
                     );
                     router
                 })

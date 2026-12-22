@@ -435,7 +435,7 @@ impl Driver {
                         dst: f.dst,
                         protocol: f.protocol,
                         payload: f.payload,
-                        egress: Egress::Auto,
+                        egress: Egress::pinned(f.egress),
                     });
                 }
                 // As in the multicast arm above, and for the same reason the
@@ -535,7 +535,6 @@ impl Driver {
     fn dispatch_one(&mut self, now: Duration, mut staged: StagedFrame) {
         let body_len = staged.payload.len();
         staged.payload.resize(body_len + MAX_TRAILER_LEN, 0);
-        let num_interfaces = self.egress.len();
         let Some(plan) = plan_dispatch(
             &mut self.router,
             now,
@@ -544,7 +543,7 @@ impl Driver {
             staged.egress,
             body_len,
             &mut staged.payload,
-            num_interfaces,
+            &self.fan_out,
         ) else {
             return; // auth on but untaggable — drop rather than emit in the clear
         };

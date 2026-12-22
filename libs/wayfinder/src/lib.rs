@@ -271,6 +271,32 @@ pub enum LocalSendError {
     /// the interception the next-hop proof gate exists to close. See
     /// `docs/design/implemented/09-mesh-auth-gaps.md` §4.
     RouteUnproven,
+    /// The frame would leave on a link that sends no data
+    /// ([`tx_data`](features::LinkFeatures::tx_data) off).
+    ///
+    /// Only from a node with a boot epoch, which settles the interface itself
+    /// ([`LocalFrame::egress`]). On any other node the driver refuses the frame
+    /// when it dispatches it.
+    TxGated,
+}
+
+/// A frame [`CentralRouter::handle_local`] built from host data, ready to hand
+/// to a link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalFrame<'a> {
+    /// The neighbour to address it to, or [`Mac::BROADCAST`] for a flood.
+    pub dst: Mac,
+    /// Its EtherType.
+    pub protocol: u16,
+    /// The BATMAN header and the host data, in the caller's buffer.
+    pub payload: &'a [u8],
+    /// The one interface it must leave on, or `None` to let
+    /// [`CentralRouter::get_egress_interface`] choose. That link's transmit gate
+    /// has already been consulted.
+    ///
+    /// Named when the node has a boot epoch, because the interface then decided
+    /// whether the frame is tracked (design 46 §3.1).
+    pub egress: Option<usize>,
 }
 
 /// Maximum number of mesh interfaces for which the router keeps independent
@@ -3438,7 +3464,9 @@ impl<
     /// [`LocalSendError::AuthLocked`] while
     /// [`auth_locked`](CentralRouter::auth_locked), or
     /// [`LocalSendError::RouteUnproven`] if a route to `dest` exists but no
-    /// candidate next hop for it has proven itself.
+    /// candidate next hop for it has proven itself, or
+    /// [`LocalSendError::TxGated`] if this node tracks its traffic and the link
+    /// it would leave on sends no data.
     ///
     /// [`MeshIdentifier::BROADCAST`]: interfaces::frame::MeshIdentifier::BROADCAST
     pub fn handle_local<'a>(
@@ -3447,7 +3475,7 @@ impl<
         dest: Mac,
         payload: &[u8],
         tx_buf: &'a mut [u8],
-    ) -> Result<LinkFrameData<'a>, LocalSendError> {
+    ) -> Result<LocalFrame<'a>, LocalSendError> {
         if self.auth_locked() {
             trace_drop("auth locked, suppressing local egress");
             return Err(LocalSendError::AuthLocked);
@@ -3469,10 +3497,11 @@ impl<
             }
             tx_buf[..header_size].copy_from_slice(header.as_bytes());
             tx_buf[header_size..total_size].copy_from_slice(payload);
-            return Ok(LinkFrameData {
+            return Ok(LocalFrame {
                 dst: Mac::BROADCAST,
                 protocol: ETH_P_BATMAN,
                 payload: &tx_buf[..total_size],
+                egress: None,
             });
         }
 
@@ -3481,8 +3510,25 @@ impl<
             trace!(?dest, "drop: route known but no proven next hop");
             return Err(LocalSendError::RouteUnproven);
         };
-        // 2. A node that tracks its traffic sends a numbered packet instead.
-        if self.tracks_own_traffic() && !dest.is_multicast() {
+        // 2. A node that can track its traffic decides per link whether it does,
+        // so it settles the interface here and has the shell send it there. A
+        // second lookup could answer differently, and put tracked data on a
+        // link that does not track, or the reverse.
+        let egress = if self.tracks_own_traffic() && !dest.is_multicast() {
+            match self.get_egress_interface(now, next_hop) {
+                Some(EgressInterface::Interface(idx)) => Some(idx),
+                Some(EgressInterface::All) | None => None,
+            }
+        } else {
+            None
+        };
+        // The shell does not gate a frame that names its interface.
+        if egress.is_some_and(|idx| !self.link_may_tx(idx, Some(BatmanPacketType::Unicast))) {
+            trace_drop("tx gate disabled on egress link");
+            return Err(LocalSendError::TxGated);
+        }
+        let tracked = egress.is_some_and(|idx| self.link_features(idx).track_data);
+        if tracked {
             let Some(room) = tx_buf.len().checked_sub(self.tracked_header_len()) else {
                 self.note_oversize_drop();
                 return Err(LocalSendError::BufferTooSmall);
@@ -3493,10 +3539,11 @@ impl<
             }
             // Last, so that no number is spent on a frame that is not sent.
             if let Some(len) = self.pack_tracked_data(now, dest, next_hop, payload, tx_buf) {
-                return Ok(LinkFrameData {
+                return Ok(LocalFrame {
                     dst: next_hop,
                     protocol: ETH_P_BATMAN,
                     payload: &tx_buf[..len],
+                    egress,
                 });
             }
         }
@@ -3520,11 +3567,15 @@ impl<
         // Pack the header and data sequentially into the scratchpad
         tx_buf[..header_size].copy_from_slice(header.as_bytes());
         tx_buf[header_size..total_size].copy_from_slice(payload);
+        if egress.is_some() && !tracked {
+            self.count_untracked(dest);
+        }
 
-        Ok(LinkFrameData {
+        Ok(LocalFrame {
             dst: next_hop,
             protocol: ETH_P_BATMAN,
             payload: &tx_buf[..total_size],
+            egress,
         })
     }
 

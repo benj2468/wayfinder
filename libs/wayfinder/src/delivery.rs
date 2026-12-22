@@ -45,6 +45,11 @@ const FIRST_HOPS: usize = 4;
 const MIN_JUDGED: u8 = 8;
 /// Time in which an old verdict loses half its weight, in milliseconds.
 const RATIO_HALF_LIFE_MS: u32 = 60_000;
+/// The alarm is raised at this share lost or more: a ratio below 0.5. The first
+/// window alone cannot reach it, so it takes at least two.
+const ALARM_LOST: u8 = 128;
+/// It is cleared at this share lost or less: a ratio above 0.7.
+const ALARM_CLEAR_LOST: u8 = 76;
 /// The oldest a kept stamp is allowed to look, in milliseconds: one day.
 ///
 /// [`Millis`] orders two stamps only while they are less than 24.8 days apart,
@@ -167,6 +172,37 @@ pub struct FirstHopDelivery {
     pub ratio: Option<u8>,
 }
 
+/// A change in what a source should say about one of its first hops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HopAlarm {
+    /// Less than half of what recently went to `dest` through `first_hop` was
+    /// confirmed. Told again after each further window that leaves it so.
+    Failing {
+        /// Where the frames were going.
+        dest: Mac,
+        /// The neighbour they were handed to.
+        first_hop: Mac,
+        /// Share confirmed, as 0..=255 for 0..=1.
+        ratio: u8,
+    },
+    /// Nothing sent through `first_hop` is failing any more.
+    Recovered {
+        /// The neighbour it was about.
+        first_hop: Mac,
+    },
+}
+
+/// Where a slot stands between its verdicts and what was told about them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AlarmState {
+    /// Nothing is wrong, and nothing is owed.
+    Quiet,
+    /// A window has left the ratio below [`ALARM_LOST`], and nobody was told.
+    Due,
+    /// Told, and not yet recovered.
+    Raised,
+}
+
 /// What a destination has received from one source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SourceReceipts {
@@ -195,6 +231,7 @@ struct Slot {
     lost: u8,
     window_judged: u8,
     window_lost: u8,
+    alarm: AlarmState,
     /// When the ratio last took in a window. `None` until it first has.
     last_fold: Option<Millis>,
 }
@@ -211,6 +248,7 @@ impl Slot {
             lost: 0,
             window_judged: 0,
             window_lost: 0,
+            alarm: AlarmState::Quiet,
             last_fold: None,
         }
     }
@@ -233,6 +271,9 @@ impl Slot {
         // The mean of two values of at most 255.
         self.lost = ((u16::from(self.lost_at(now)) + window) / 2) as u8;
         self.last_fold = Some(now);
+        if self.lost >= ALARM_LOST {
+            self.alarm = AlarmState::Due;
+        }
         self.window_judged = 0;
         self.window_lost = 0;
     }
@@ -248,6 +289,9 @@ struct SourceRow {
     next_seqno: u32,
     last_sent: Millis,
     gap_ms: Option<u32>,
+    /// Frames to `dest` sent untracked since the row was made, because they
+    /// left on a link that does not track.
+    untracked: u32,
     slots: Vec<Slot, FIRST_HOPS>,
     /// Which slot carried each seqno of the ring, as two bit planes. Bit
     /// `seqno % 64` in all of these.
@@ -269,6 +313,7 @@ impl SourceRow {
             next_seqno: first_seqno,
             last_sent: now,
             gap_ms: None,
+            untracked: 0,
             slots: Vec::new(),
             slot_bits: [0; 2],
             judged: u64::MAX,
@@ -365,6 +410,25 @@ impl SourceRow {
         } else if received && !settled {
             slot.delivered += 1;
         }
+    }
+
+    /// Take back `seqno`, which was never sent. Returns whether it was still
+    /// waiting for a verdict.
+    fn void(&mut self, seqno: u32) -> bool {
+        if seqno < self.first_seqno || seqno >= self.next_seqno || self.next_seqno - seqno > RING {
+            return false;
+        }
+        let position = seqno % RING;
+        let bit = 1u64 << position;
+        if self.judged & bit != 0 {
+            return false;
+        }
+        self.judged |= bit;
+        self.settled |= bit;
+        if let Some(slot) = self.slot_at(position) {
+            slot.sent = slot.sent.saturating_sub(1);
+        }
+        true
     }
 
     fn apply(&mut self, now: Millis, report: Report) {
@@ -564,6 +628,75 @@ impl<const DESTS: usize> SourceLedger<DESTS> {
         }
         row.apply(Millis::from_duration(now), report);
         Ok(())
+    }
+
+    /// Take back a frame that was stamped and then not sent, because its own
+    /// link could not carry it. It gets no verdict, so it is not charged to a
+    /// first hop that never saw it.
+    ///
+    /// Returns whether `stamp` was a frame still waiting for its verdict.
+    /// Anything else changes nothing.
+    pub fn void(&mut self, dest: Mac, stamp: Stamp) -> bool {
+        self.boot_epoch == Some(stamp.epoch)
+            && self
+                .rows
+                .iter_mut()
+                .find(|row| row.dest == dest)
+                .is_some_and(|row| row.void(stamp.seqno))
+    }
+
+    /// Count a frame sent to `dest` untracked because of the link it left on.
+    /// Only for a destination that already has a row: this shows a flow that
+    /// left its tracked links, and a flow never tracked has nothing to show.
+    pub fn count_untracked(&mut self, dest: Mac) {
+        if let Some(row) = self.rows.iter_mut().find(|row| row.dest == dest) {
+            row.untracked = row.untracked.saturating_add(1);
+        }
+    }
+
+    /// Per tracked destination, the frames that went to it untracked since its
+    /// row was made.
+    pub fn untracked(&self) -> impl Iterator<Item = (Mac, u32)> + '_ {
+        self.rows.iter().map(|row| (row.dest, row.untracked))
+    }
+
+    /// Hand `tell` every alarm change since the last call.
+    ///
+    /// A row that is evicted or cleared takes its alarm with it untold. The
+    /// alarm board stops asserting a condition nobody repeats.
+    pub fn take_alarms(&mut self, now: Duration, mut tell: impl FnMut(HopAlarm)) {
+        let now = Millis::from_duration(now);
+        for i in 0..self.rows.len() {
+            for j in 0..self.rows[i].slots.len() {
+                let dest = self.rows[i].dest;
+                let slot = &mut self.rows[i].slots[j];
+                let (first_hop, lost) = (slot.first_hop, slot.lost_at(now));
+                match slot.alarm {
+                    AlarmState::Due => {
+                        slot.alarm = AlarmState::Raised;
+                        tell(HopAlarm::Failing {
+                            dest,
+                            first_hop,
+                            ratio: u8::MAX - lost,
+                        });
+                    }
+                    AlarmState::Raised if lost <= ALARM_CLEAR_LOST => {
+                        slot.alarm = AlarmState::Quiet;
+                        if !self.is_failing(first_hop) {
+                            tell(HopAlarm::Recovered { first_hop });
+                        }
+                    }
+                    AlarmState::Quiet | AlarmState::Raised => {}
+                }
+            }
+        }
+    }
+
+    fn is_failing(&self, first_hop: Mac) -> bool {
+        self.rows
+            .iter()
+            .flat_map(|row| &row.slots)
+            .any(|slot| slot.first_hop == first_hop && slot.alarm != AlarmState::Quiet)
     }
 
     /// Judge as lost every frame whose report is overdue.

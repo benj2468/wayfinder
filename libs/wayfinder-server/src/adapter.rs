@@ -488,6 +488,7 @@ fn alarm_kind_data(kind: wayfinder_alarm::AlarmKind) -> AlarmKindData {
         wayfinder_alarm::AlarmKind::CertNotDurable => AlarmKindData::CertNotDurable,
         wayfinder_alarm::AlarmKind::RevocationNotDurable => AlarmKindData::RevocationNotDurable,
         wayfinder_alarm::AlarmKind::MisissuedCertificate => AlarmKindData::MisissuedCertificate,
+        wayfinder_alarm::AlarmKind::DataNotDelivered => AlarmKindData::DataNotDelivered,
     }
 }
 

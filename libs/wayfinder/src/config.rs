@@ -1273,6 +1273,16 @@ switch_name: sw0
         assert!(d.tx_keepalive.is_none());
     }
 
+    /// Delivery tracking costs airtime on every hop, so a link tracks only when
+    /// its config says so.
+    #[test]
+    fn link_features_track_data_only_when_asked() {
+        let quiet: LinkFeatures = serde_yaml::from_str("tx_ogm: false").unwrap();
+        assert!(!quiet.track_data);
+        let tracked: LinkFeatures = serde_yaml::from_str("track_data: true").unwrap();
+        assert!(tracked.track_data && tracked.tx_data);
+    }
+
     /// A `features:` block naming `tx_keepalive` arms the heartbeat at the
     /// given cadence; an empty `{}` block falls back to the default interval.
     #[test]
