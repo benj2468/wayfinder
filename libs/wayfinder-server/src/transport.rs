@@ -1703,7 +1703,7 @@ pub async fn serve_tls_server_with_vpn(
     let limits = std::sync::Arc::new(PreAuthLimits::new());
 
     loop {
-        let (tcp, peer) = listener.accept().await?;
+        let (tcp, peer) = next_connection(|| listener.accept()).await?;
         // Bound before spawning: a connection refused here has cost one accept,
         // and one that is not refused holds its slot until it authenticates or
         // ends.
@@ -1743,6 +1743,14 @@ pub async fn serve_tls_server_with_vpn(
             }
         });
     }
+}
+
+/// The next connection from a listener's `accept`.
+async fn next_connection<T, F>(mut accept: impl FnMut() -> F) -> std::io::Result<T>
+where
+    F: Future<Output = std::io::Result<T>>,
+{
+    accept().await
 }
 
 /// Whether `e` is the peer simply hanging up: an `UnexpectedEof` anywhere in its
@@ -3804,6 +3812,151 @@ mod tests {
                 .is_some(),
             "and the throttled source recovers as its bucket refills"
         );
+    }
+
+    /// One source may not hold every uncredentialed slot, or a single machine
+    /// that opens connections slowly enough to pass the rate limit locks
+    /// everyone else out for as long as it likes.
+    #[test]
+    fn one_source_cannot_hold_every_uncredentialed_slot() {
+        let limits = PreAuthLimits::new();
+        let start = std::time::Instant::now();
+        let hog: std::net::IpAddr = std::net::Ipv4Addr::new(203, 0, 113, 7).into();
+        let operator: std::net::IpAddr = std::net::Ipv4Addr::new(203, 0, 113, 8).into();
+
+        // One attempt a second is inside the per-source rate limit, so only a
+        // concurrency bound can refuse any of these.
+        let at = |n: usize| start + Duration::from_secs(n as u64);
+        let mut held: Vec<_> = (0..2 * MAX_UNCREDENTIALED_CONNECTIONS)
+            .filter_map(|n| limits.admit(hog, at(n)))
+            .collect();
+        let later = at(2 * MAX_UNCREDENTIALED_CONNECTIONS);
+
+        assert!(
+            limits.admit(operator, later).is_some(),
+            "{} silent connections from one source locked out another",
+            held.len()
+        );
+        assert!(
+            limits.admit(hog, later).is_none(),
+            "the source is at its own share"
+        );
+
+        held[0].credentialed();
+        let reclaimed = limits.admit(hog, later + Duration::from_secs(1));
+        assert!(
+            reclaimed.is_some(),
+            "a connection that proves a credential gives its share back"
+        );
+        held.pop();
+        assert!(
+            limits.admit(hog, later + Duration::from_secs(2)).is_some(),
+            "and so does one that ends"
+        );
+    }
+
+    /// A peer that completes the handshake and never authenticates is dropped.
+    ///
+    /// The handshake timeout covers only the handshake, which any peer can
+    /// finish with a key it just made up.
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_never_authenticates_is_dropped() {
+        let key = [5u8; 32];
+        let ctx = AuthContext {
+            own_key: Some(key),
+            anchor: None,
+            revoked: Vec::new(),
+            own_mac: Mac([2, 0, 0, 0, 0, 1]),
+            now_unix: 100,
+        };
+        let (_silent, server) = spawn_authenticated_server(key, ctx);
+
+        tokio::time::timeout(Duration::from_secs(120), server)
+            .await
+            .expect("a silent peer must not be held")
+            .unwrap()
+            .expect("giving up on a silent peer is not an error");
+    }
+
+    /// A connection admitted only to enroll is dropped once it goes quiet: it
+    /// still holds a slot meant for the next stranger.
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_enrollment_connection_is_dropped() {
+        let (anchor, ..) = admin_credentials(200);
+        let ctx = AuthContext {
+            own_key: Some([9u8; 32]),
+            anchor: Some(anchor),
+            revoked: Vec::new(),
+            own_mac: Mac([2, 0, 0, 0, 0, 1]),
+            now_unix: 100,
+        };
+        let (mut client, server) = spawn_authenticated_server([5u8; 32], ctx);
+        authenticate_with_no_cert(&mut client).await;
+
+        tokio::time::timeout(Duration::from_secs(300), server)
+            .await
+            .expect("an idle stranger must not be held")
+            .unwrap()
+            .expect("giving up on an idle stranger is not an error");
+    }
+
+    /// A connection that proved a credential may idle as long as it likes: a
+    /// dashboard left open overnight still works in the morning.
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_credentialed_connection_is_kept() {
+        let key = [5u8; 32];
+        let ctx = AuthContext {
+            own_key: Some(key),
+            anchor: None,
+            revoked: Vec::new(),
+            own_mac: Mac([2, 0, 0, 0, 0, 1]),
+            now_unix: 100,
+        };
+        let (mut client, server) = spawn_authenticated_server(key, ctx);
+        authenticate_with_no_cert(&mut client).await;
+
+        tokio::time::sleep(Duration::from_secs(24 * 60 * 60)).await;
+        assert!(!server.is_finished(), "an authorized session was dropped");
+        client
+            .send(encode_request(Request::GetNodeInfo(GetNodeInfoRequest {})))
+            .await
+            .unwrap();
+        let reply = WayfinderResponse::decode(client.next().await.unwrap().unwrap()).unwrap();
+        assert!(!matches!(reply.response, Some(Response::Error(_))));
+    }
+
+    /// Authenticate with no certificate and check the node accepted it.
+    async fn authenticate_with_no_cert(
+        client: &mut Framed<tokio::io::DuplexStream, LengthDelimitedCodec>,
+    ) {
+        client
+            .send(encode_request(Request::Authenticate(AuthenticateRequest {
+                cert: Vec::new(),
+            })))
+            .await
+            .unwrap();
+        let ack = WayfinderResponse::decode(client.next().await.unwrap().unwrap()).unwrap();
+        assert!(matches!(ack.response, Some(Response::Empty(_))));
+    }
+
+    /// A failed `accept` costs that attempt, not the listener.
+    ///
+    /// The node treats this task ending as fatal, so an error passed up from
+    /// here — running out of file descriptors, say — stops it routing.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_accept_does_not_end_the_listener() {
+        const EMFILE: i32 = 24;
+        let mut attempts = 0;
+        let accepted = next_connection(|| {
+            attempts += 1;
+            std::future::ready(if attempts <= 3 {
+                Err(std::io::Error::from_raw_os_error(EMFILE))
+            } else {
+                Ok("connection")
+            })
+        })
+        .await;
+        assert_eq!(accepted.unwrap(), "connection");
     }
 
     /// A peer that connects and then says nothing is dropped rather than held.
