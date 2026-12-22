@@ -3133,6 +3133,12 @@ mod tests {
             // for the authority to spend verification on.
             BatmanPacketType::RenewReq,
             BatmanPacketType::RenewReply,
+            // Design 46: routed hop by hop like a unicast. The tag two of them
+            // carry is end to end, and does not stand in for this one.
+            BatmanPacketType::UnicastTracked,
+            BatmanPacketType::UnicastTrackedOpen,
+            BatmanPacketType::DeliveryReport,
+            BatmanPacketType::DeliveryReportOpen,
         ] {
             assert_eq!(
                 required_proof(&[t.as_u8(), 0xff]),
