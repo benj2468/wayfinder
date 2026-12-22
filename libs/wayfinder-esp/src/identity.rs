@@ -162,38 +162,6 @@ impl Identity {
     }
 }
 
-/// Look up the durable store's flash offset in the partition table the
-/// bootloader already used, returning `(offset, len)`.
-///
-/// Reading the table rather than trusting a constant is what keeps this in step
-/// with `partitions.csv` — see the module docs. The buffer is the table's
-/// maximum size and lives only for this call; it is 3 KiB of a stack of 100 KiB
-/// or more on every ESP board, during bring-up, before the router exists.
-fn store_partition(flash: &mut BoardFlash) -> Option<(u32, u32)> {
-    let mut buf = [0u8; esp_bootloader_esp_idf::partitions::PARTITION_TABLE_MAX_LEN];
-    let table = match esp_bootloader_esp_idf::partitions::read_partition_table(flash, &mut buf) {
-        Ok(table) => table,
-        Err(e) => {
-            error!(?e, "the partition table could not be read");
-            return None;
-        }
-    };
-    for i in 0..table.len() {
-        let Ok(entry) = table.get_partition(i) else {
-            continue;
-        };
-        if entry.label_as_str() == STORE_PARTITION {
-            return Some((entry.offset(), entry.len()));
-        }
-    }
-    error!(
-        partition = STORE_PARTITION,
-        "no such partition in the table; this image was flashed without \
-         `partitions.csv` and has nowhere to keep an identity"
-    );
-    None
-}
-
 /// Bring up this node's identity from the durable store, minting a seed on a
 /// part that has never held one.
 ///
@@ -223,22 +191,9 @@ fn store_partition(flash: &mut BoardFlash) -> Option<(u32, u32)> {
 /// stack-budget-esp32`).
 #[inline(never)]
 pub fn resolve(mut flash: BoardFlash, rng: RNG<'static>, adc1: ADC1<'static>) -> Identity {
-    let Some((offset, len)) = store_partition(&mut flash) else {
+    let Some(offset) = flash.store_offset(STORE_PARTITION) else {
         return ephemeral();
     };
-
-    // `FlashStore::new` bounds its two pages against the whole chip, which is
-    // not the question — the store must fit the partition *declared for it*, or
-    // it would happily write past the end into whatever follows. Checked here
-    // because only this function knows which partition was asked for.
-    let needed = 2 * BoardFlash::SECTOR_SIZE;
-    if len < needed {
-        error!(
-            partition = STORE_PARTITION,
-            len, needed, "the store partition is too small for two erase pages"
-        );
-        return ephemeral();
-    }
     let store = match FlashStore::new(flash, offset) {
         Ok(store) => store,
         Err(e) => {

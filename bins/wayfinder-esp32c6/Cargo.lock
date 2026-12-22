@@ -2489,6 +2489,8 @@ dependencies = [
 name = "wayfinder-esp"
 version = "0.1.0"
 dependencies = [
+ "embassy-embedded-hal",
+ "embassy-sync 0.8.0",
  "embassy-time",
  "embedded-io-async 0.7.0",
  "embedded-storage",
@@ -2501,6 +2503,7 @@ dependencies = [
  "static_cell",
  "tracing",
  "wayfinder",
+ "wayfinder-alarm",
  "wayfinder-embedded-driver",
  "wayfinder-server",
  "wayfinder-storage",

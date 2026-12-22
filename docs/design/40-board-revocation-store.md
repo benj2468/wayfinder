@@ -167,6 +167,9 @@ wf_revoke,   data, undefined, 0x3F8000, 0x8000,
 - `espflash` writes the partition table on every `just flash-esp32`, and
   erases only what it writes. So the split takes effect on the next ordinary
   flash, and the identity seed at `0x3F0000` survives it.
+- The ESP32-S3 and ESP32-C6 get the same split. Their tables had the 64 KiB
+  `wayfinder` partition too, and all three boards share the code in
+  `libs/wayfinder-esp`.
 - Design 31 notes that an OTA cannot change the table it is staged by. Doing
   the split now, before OTA ships, costs nothing. Doing it after would cost
   every ESP32 a cable reflash.

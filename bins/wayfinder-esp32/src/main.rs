@@ -66,6 +66,7 @@ use wayfinder_esp::identity;
 use wayfinder_esp::identity::Identity;
 use wayfinder_esp::link::MeshLink;
 use wayfinder_esp::mgmt;
+use wayfinder_esp::revocations;
 use wayfinder_fwupdate::BoardId;
 use wayfinder_fwupdate::FatalAction;
 use wayfinder_fwupdate::RunningImage;
@@ -144,6 +145,9 @@ const FIRMWARE_KEY: Option<&str> = option_env!("WAYFINDER_FIRMWARE_KEY");
 /// The link carries exactly the frames this board's router builds: below that
 /// it would refuse legal ones.
 const _: () = assert!(espnow::MAX_FRAME_LEN == esp32::MAX_FRAME_LEN);
+
+/// The stored revocation list is sized for this profile's.
+const _: () = assert!(revocations::MAX_REVOKED == esp32::REVOKED);
 
 /// This board's driver, at the [`esp32`] capacities: one link driven by
 /// the `embassy-time` clock.
@@ -303,6 +307,7 @@ async fn main(spawner: Spawner) {
     // that has never held one. Before the driver, because the mesh address is
     // derived from it.
     let mut identity: Identity = identity::resolve(flash, peripherals.RNG, peripherals.ADC1);
+    let revocations = revocations::load(flash);
 
     // UART0 on GPIO1/GPIO3: the ESP32's U0TXD/U0RXD, which is what a dev board's
     // CP2102/CH340 bridge is wired to, so this is the port that appears on the
@@ -373,6 +378,13 @@ async fn main(spawner: Spawner) {
                 );
             }
         }
+    }
+
+    // The stored revocation list. The driver offers it to the router on the
+    // first pass of its loop, before any frame is handled, so a node revoked
+    // before the reset is refused from the first frame after it.
+    if let Some(revocations) = revocations {
+        driver.set_revocation_store(revocations);
     }
 
     // A board that can update itself serves the firmware requests from its

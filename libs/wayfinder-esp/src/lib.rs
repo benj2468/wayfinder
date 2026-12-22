@@ -10,10 +10,11 @@
 //!
 //! What lives here:
 //!
-//! - [`flash`] — the one SPI flash behind a shared handle, for a board whose
-//!   identity store and firmware-update slot both write it.
+//! - [`flash`] — the one SPI flash behind a shared handle, for the stores and
+//!   the firmware-update slot that write it.
 //! - [`identity`] — the durable node identity: a seed minted from the TRNG,
 //!   kept in the flash partition the board's `partitions.csv` declares.
+//! - [`revocations`] — the stored revocation list, in a partition of its own.
 //! - [`espnow`] — the mesh radio: Wi-Fi and ESP-NOW bring-up, and the glue
 //!   between `esp-radio` and `libs/espnow-link`.
 //! - [`link`] — the board's [`MeshLink`](link::MeshLink) enum.
@@ -32,6 +33,7 @@ pub mod flash;
 pub mod identity;
 pub mod link;
 pub mod mgmt;
+pub mod revocations;
 
 use wayfinder_embedded_driver::Clock;
 

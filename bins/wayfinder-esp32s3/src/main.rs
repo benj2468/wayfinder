@@ -42,6 +42,7 @@ use wayfinder_esp::identity;
 use wayfinder_esp::identity::Identity;
 use wayfinder_esp::link::MeshLink;
 use wayfinder_esp::mgmt;
+use wayfinder_esp::revocations;
 use wayfinder_server::EmbeddedQueryChannel;
 
 // The descriptor the ESP-IDF second-stage bootloader reads out of the image
@@ -90,6 +91,9 @@ wayfinder::define_profile! {
 /// The link carries exactly the frames this board's router builds: below that
 /// it would refuse legal ones.
 const _: () = assert!(espnow::MAX_FRAME_LEN == esp32s3::MAX_FRAME_LEN);
+
+/// The stored revocation list is sized for this profile's.
+const _: () = assert!(revocations::MAX_REVOKED == esp32s3::REVOKED);
 
 /// This board's driver, at the [`esp32s3`] capacities: one link driven
 /// by the `embassy-time` clock.
@@ -155,6 +159,7 @@ async fn main(_spawner: Spawner) {
     // the one writer until it takes firmware updates.
     let flash = flash::share(peripherals.FLASH);
     let mut identity: Identity = identity::resolve(flash, peripherals.RNG, peripherals.ADC1);
+    let revocations = revocations::load(flash);
     let node_mac = identity.mac();
     // The mesh radio. After the identity, since it transmits under the mesh
     // address.
@@ -180,6 +185,13 @@ async fn main(_spawner: Spawner) {
                 );
             }
         }
+    }
+
+    // The stored revocation list. The driver offers it to the router on the
+    // first pass of its loop, before any frame is handled, so a node revoked
+    // before the reset is refused from the first frame after it.
+    if let Some(revocations) = revocations {
+        driver.set_revocation_store(revocations);
     }
 
     // Which links came up, not just that the node did: a node routing over

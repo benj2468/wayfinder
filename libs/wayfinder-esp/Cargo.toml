@@ -84,6 +84,8 @@ wayfinder-server = { path = "../wayfinder-server", default-features = false, fea
 wayfinder-storage = { path = "../wayfinder-storage", default-features = false, features = [
     "flash",
 ] }
+# `RevocationNotDurable`, when the board has nowhere to keep its list.
+wayfinder-alarm = { path = "../wayfinder-alarm" }
 tracing = { version = "0.1.44", default-features = false }
 embassy-time = "0.5.1"
 # The byte-stream traits the management port is generic over, so one serve
@@ -106,10 +108,13 @@ esp-alloc = { version = "0.11.0", features = ["internal-heap-stats"] }
 esp-bootloader-esp-idf = "0.5.0"
 # The flash traits `flash::BoardFlash` implements for its users.
 embedded-storage = "0.3.1"
+# `BlockingPartition`, which bounds the revocation store to its own pages.
+embassy-embedded-hal = "0.6.0"
+embassy-sync = "0.8"
 # The `'static` home of the shared flash.
 static_cell = "2"
-# Raw SPI-flash access for the durable identity store, through the partition
-# the board's `partitions.csv` declares for it. `NorFlash` with a 4096-byte
+# Raw SPI-flash access for the durable stores, through the partitions
+# the board's `partitions.csv` declares for them. `NorFlash` with a 4096-byte
 # erase size, which is what `wayfinder-storage`'s `FlashStore` wants for its
 # A/B pages.
 #
