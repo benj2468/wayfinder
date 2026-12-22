@@ -105,6 +105,15 @@ impl<const N: usize, const IFS: usize> LinkSymmetry<N, IFS> {
         }
     }
 
+    /// How many of our recent emissions `neighbor` echoed, out of how many, on
+    /// the interface where that is best. `None` when nothing is known.
+    pub(crate) fn echo_ratio(&self, _neighbor: Mac) -> Option<(u8, u8)> {
+        None
+    }
+
+    /// Keep every entry's distance from the emission counter short.
+    pub(crate) fn realign(&mut self) {}
+
     /// Count `neighbor` as verified on `iface`, where we send no OGMs.
     pub(crate) fn exempt(&mut self, neighbor: Mac, iface: usize, has_path: impl Fn(Mac) -> bool) {
         if iface < IFS

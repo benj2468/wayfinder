@@ -274,6 +274,12 @@ impl<
         iface < MAX_INTERFACES && self.verified_interfaces(neighbor) & (1 << iface) != 0
     }
 
+    /// How many of our last OGMs `neighbor` echoed, out of how many, on the
+    /// interface where that is best.
+    pub fn echo_ratio(&self, neighbor: Mac) -> Option<(u8, u8)> {
+        self.symmetry.echo_ratio(neighbor)
+    }
+
     /// How many neighbours are heard but verified on no interface: a one-way
     /// link, seen from the receiving end. Read from the paths and the evidence
     /// selection itself reads. Zero on an authenticated mesh.
@@ -724,7 +730,7 @@ impl<
     /// overlay** used only for ranking: it never mutates `path.last_tq`, so it
     /// is self-healing the instant a keep-alive resumes and needs no periodic
     /// decay/reset.
-    fn effective_tq(&self, now: core::time::Duration, path: &NeighborStats) -> u8 {
+    pub(crate) fn effective_tq(&self, now: core::time::Duration, path: &NeighborStats) -> u8 {
         if self.keepalive_missed(now, path.neighbor_ident) {
             0
         } else {
