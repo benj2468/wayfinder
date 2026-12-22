@@ -64,6 +64,16 @@ def _sends(actions):
     return [a.state for _, a in actions if isinstance(a, Send)]
 
 
+def _guessing(epoch: int) -> ChannelAgent:
+    """A radio on `epoch`'s channel that does not know the mesh's count."""
+    return ChannelAgent(PLAN, P, Random(1), now_s=0.0, epoch=epoch, sure=False)
+
+
+def _question(actions) -> int:
+    """The nonce of the last question asked."""
+    return [s.nonce for s in _sends(actions) if s.probe][-1]
+
+
 # --- the plan ---------------------------------------------------------------
 
 
@@ -79,11 +89,17 @@ def test_a_state_survives_the_wire_and_rubbish_does_not():
     for s in (
         ChannelState(epoch=70_000, probe=True),
         ChannelState(epoch=3, sure=False),
+        ChannelState(epoch=3, nonce=0xDEADBEEF),
     ):
         assert ChannelState.decode(s.encode()) == s
     assert ChannelState.decode(b"") is None
     assert ChannelState.decode(b"\x07" + s.encode()[1:]) is None
     assert ChannelState.decode(s.encode()[:-1]) is None
+
+
+def test_a_state_is_the_size_of_the_packet_in_design_53():
+    # type, version, flags, group, epoch, nonce, Ed25519 signature
+    assert len(ChannelState(0).encode()) == 1 + 1 + 1 + 1 + 4 + 4 + 64
 
 
 # --- the alarm --------------------------------------------------------------
@@ -161,6 +177,25 @@ def test_only_one_radio_need_answer_a_question():
     assert _sends(_drive(agent, 10.0, 12.0, hears="ab")) == []
 
 
+def test_every_question_gets_its_own_answer():
+    agent = _agent()
+    _drive(agent, 0.0, 10.0, hears="ab")
+    agent.heard_state(10.0, "y", ChannelState(0, probe=True, sure=False, nonce=7))
+    agent.heard_state(10.0, "z", ChannelState(0, probe=True, sure=False, nonce=8))
+    agent.heard_state(10.0, "a", ChannelState(0, nonce=7))  # a answered y
+    acts = _drive(agent, 10.0, 12.0, hears="ab")
+    assert _sends(acts) == [ChannelState(0, nonce=8)]
+
+
+def test_a_radio_about_to_leave_answers_with_where_it_is_going():
+    agent = _agent()
+    _drive(agent, 0.0, 10.0, hears="ab")
+    agent.heard_state(10.0, "a", ChannelState(1))
+    agent.heard_state(10.0, "z", ChannelState(0, probe=True, sure=False, nonce=7))
+    acts = _drive(agent, 10.0, 10.5, hears="ab")
+    assert ChannelState(1, nonce=7) in _sends(acts)
+
+
 def test_a_settled_radio_refuses_a_jump_past_the_limit():
     agent = _agent()
     _drive(agent, 0.0, 10.0, hears="ab")
@@ -216,11 +251,12 @@ def test_a_searcher_settles_where_it_hears_the_mesh():
 def test_a_searcher_adopts_the_epoch_it_is_told_on_the_same_channel():
     agent = _agent()
     _drive(agent, 0.0, 10.0, hears="a")
-    t = 10.0
+    t, acts = 10.0, []
     while not (agent.phase is Phase.SEARCHING and agent.epoch == 1):
-        _drive(agent, t, t + STEP_S)
+        acts = _drive(agent, t, t + STEP_S)
         t += STEP_S
-    agent.heard_state(t, "z", ChannelState(1 + 16 * 5))
+    asked = _question(acts)
+    agent.heard_state(t, "z", ChannelState(1 + 16 * 5, nonce=asked))
     assert agent.epoch == 81
     assert _tunes(_drive(agent, t, t + 2.0, hears="z")) == []
 
@@ -234,17 +270,17 @@ def test_nobody_who_knows_the_epoch_follows_one_who_is_guessing():
 
 
 def test_a_radio_that_is_guessing_gives_way_even_to_a_lower_epoch():
-    agent = ChannelAgent(PLAN, P, Random(1), now_s=0.0, epoch=11, sure=False)
-    _drive(agent, 0.0, 3.0, hears="a")
-    agent.heard_state(3.0, "b", ChannelState(2))
-    acts = _drive(agent, 3.0, 5.0, hears="a")
+    agent = _guessing(11)
+    asked = _question(_drive(agent, 0.0, 1.0, hears="a"))
+    agent.heard_state(1.0, "b", ChannelState(2, nonce=asked))
+    acts = _drive(agent, 1.0, 3.0, hears="a")
     assert _tunes(acts) == [2]
     assert _sends(acts)[0] == ChannelState(2)  # and it brings its company
     assert agent.sure
 
 
 def test_a_radio_that_is_guessing_keeps_looking_over_the_whole_plan():
-    agent = ChannelAgent(PLAN, P, Random(1), now_s=0.0, epoch=11, sure=False)
+    agent = _guessing(11)
     acts = _drive(agent, 0.0, 200.0, hears="ab")
     tunes = _tunes(acts)
     assert tunes[:6:2] == [12, 13, 14]  # onward from where it last was, first
@@ -253,11 +289,70 @@ def test_a_radio_that_is_guessing_keeps_looking_over_the_whole_plan():
 
 
 def test_a_radio_that_is_guessing_takes_the_count_from_one_on_its_channel():
-    agent = ChannelAgent(PLAN, P, Random(1), now_s=0.0, epoch=19, sure=False)
-    _drive(agent, 0.0, 3.0, hears="a")
-    agent.heard_state(3.0, "b", ChannelState(3))
-    assert _tunes(_drive(agent, 3.0, 5.0, hears="a")) == []
+    agent = _guessing(19)
+    asked = _question(_drive(agent, 0.0, 1.0, hears="a"))
+    agent.heard_state(1.0, "b", ChannelState(3, nonce=asked))
+    assert _tunes(_drive(agent, 1.0, 5.0, hears="a")) == []
     assert (agent.epoch, agent.sure) == (3, True)
+
+
+def test_a_recording_does_not_move_a_radio_that_is_guessing():
+    # A recorded announcement is signed and genuine, and may be of any epoch
+    # the mesh has been through. Only an answer to the radio's own question
+    # shows that somebody is saying it now.
+    agent = _guessing(5)
+    _drive(agent, 0.0, 1.0, hears="ab")
+    for recorded in (
+        ChannelState(3),
+        ChannelState(3, nonce=12345),
+        ChannelState(3, probe=True, nonce=12345),
+        ChannelState(9, sure=False),
+    ):
+        agent.heard_state(1.0, "a", recorded)
+        assert (agent.phase, agent.epoch, agent.sure) == (Phase.SETTLED, 5, False)
+    # It asks instead, so that an announcement that is real is soon followed.
+    acts = _drive(agent, 1.0, 2.0, hears="ab")
+    assert _tunes(acts) == []
+    agent.heard_state(2.0, "a", ChannelState(6, nonce=_question(acts)))
+    assert _tunes(_drive(agent, 2.0, 4.0, hears="ab")) == [6]
+
+
+def test_a_recording_does_not_move_a_radio_that_is_searching():
+    agent = _agent()
+    _drive(agent, 0.0, 10.0, hears="a")
+    t = 10.0
+    while not (agent.phase is Phase.SEARCHING and agent.epoch == 1):
+        _drive(agent, t, t + STEP_S)
+        t += STEP_S
+    agent.heard_state(t, "a", ChannelState(12))
+    assert agent.epoch == 1
+    assert 12 not in _tunes(_drive(agent, t, t + 3.0, hears="a"))
+
+
+def test_a_radio_that_boots_on_the_right_channel_stops_looking_once_told():
+    # It used to ask only on other channels, and so scouted for ever.
+    agent = _guessing(5)
+    asked = _question(_drive(agent, 0.0, 0.5, hears="ab"))
+    agent.heard_state(0.5, "a", ChannelState(5, nonce=asked))
+    assert agent.sure
+    assert _tunes(_drive(agent, 0.5, 200.0, hears="ab")) == []
+
+
+def test_a_mesh_that_boots_all_at_once_comes_to_trust_its_count():
+    # Nobody can tell anybody anything, so the first to have looked over the
+    # whole plan vouches for where it is.
+    agent = _guessing(0)
+    _drive(agent, 0.0, P.vouch_s - 5.0, hears="ab")
+    assert not agent.sure
+    _drive(agent, P.vouch_s - 5.0, P.vouch_s + 5.0, hears="ab")
+    assert (agent.epoch, agent.sure) == (0, True)
+    assert _tunes(_drive(agent, P.vouch_s + 5.0, P.vouch_s + 60.0, hears="ab")) == []
+
+
+def test_a_radio_with_nobody_in_earshot_never_comes_to_trust_its_count():
+    agent = _guessing(0)
+    _drive(agent, 0.0, 2.0 * P.vouch_s)
+    assert not agent.sure
 
 
 def test_a_radio_missing_neighbours_after_a_move_scouts_and_comes_home():
