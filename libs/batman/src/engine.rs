@@ -4302,12 +4302,13 @@ mod tests {
         for (orig, record) in engine.originator_table.iter() {
             assert_ne!(*orig, engine.self_ident, "own ident must never be tracked");
             if let Some(watch) = record.resync_watch {
-                assert_eq!(
-                    crate::SeqnoBands::OGM.classify(record.last_seqno, watch.seqno),
-                    crate::SeqnoVerdict::Implausible,
-                    "a watch only ever holds a number out of band against the \
-                     high-water it is evidence against: anything else would have \
-                     advanced it or been dropped as a stale copy"
+                assert!(
+                    watch.seqno != record.last_seqno
+                        && crate::SeqnoBands::OGM.classify(record.last_seqno, watch.seqno)
+                            != crate::SeqnoVerdict::Advance,
+                    "a watch only ever holds a number that contradicts the \
+                     high-water: a newer one would have advanced it, and an \
+                     exact copy agrees with it"
                 );
             }
             if let Some(hop) = record.best_next_hop {
@@ -5131,6 +5132,72 @@ mod tests {
         assert_eq!(ogm_high_water(&engine, 2), Some(2));
     }
 
+    /// Feed a restarted originator's OGMs, numbered from `first` and one every
+    /// `gap` seconds, until one is re-flooded; returns the seconds that took.
+    fn secs_until_reflooded(engine: &mut BatmanEngine<4>, from: u64, first: u32, gap: u64) -> u64 {
+        for n in 0..64u32 {
+            let elapsed = u64::from(n) * gap;
+            let now = from + elapsed;
+            engine.note_proven(core::time::Duration::from_secs(now), mac(2), 0);
+            if feed_reflooded(engine, now, &ogm_via(2, 2, first + n, 255)) {
+                return elapsed;
+            }
+        }
+        panic!("never re-flooded");
+    }
+
+    /// A node that restarts soon after it booted counts from one against a
+    /// high-water inside [`crate::OGM_SEQNO_REORDER_TOLERANCE`], so none of its
+    /// OGMs is implausible. They must be evidence all the same: at the default
+    /// `i_max` the counter takes minutes to climb past the old value, and
+    /// until it does nothing behind this node has a route to it.
+    #[test]
+    fn an_originator_that_restarts_soon_after_boot_is_reflooded_within_the_reset_protection() {
+        let mut engine = proving_engine();
+        engine.note_proven(core::time::Duration::ZERO, mac(2), 0);
+        assert!(feed_reflooded(&mut engine, 0, &ogm_via(2, 2, 14, 255)));
+
+        let took = secs_until_reflooded(&mut engine, 1, 1, 8);
+        assert!(
+            took <= crate::OGM_SEQNO_RESET_PROTECTION.as_secs() + 8,
+            "took {took} s"
+        );
+    }
+
+    /// A run that opens implausibly far back must still complete once it has
+    /// climbed into the reorder tolerance. A relay past the first hop always
+    /// meets a restart this way: the hop before it holds the first numbers
+    /// back, so what arrives has already climbed part of the way.
+    #[test]
+    fn a_restart_run_that_climbs_into_the_reorder_tolerance_still_completes() {
+        let mut engine = proving_engine();
+        engine.note_proven(core::time::Duration::ZERO, mac(2), 0);
+        assert!(feed_reflooded(&mut engine, 0, &ogm_via(2, 2, 32, 255)));
+
+        let took = secs_until_reflooded(&mut engine, 1, 13, 8);
+        assert!(
+            took <= crate::OGM_SEQNO_RESET_PROTECTION.as_secs() + 8,
+            "took {took} s"
+        );
+    }
+
+    /// Stragglers a redundant mesh delivers late never move the high-water,
+    /// however long they keep coming, as long as they bring nothing newer than
+    /// the one that opened the run.
+    #[test]
+    fn repeated_stragglers_do_not_rewind_the_ogm_high_water() {
+        let mut engine = proving_engine();
+        engine.note_proven(core::time::Duration::ZERO, mac(2), 0);
+        assert!(feed_reflooded(&mut engine, 0, &ogm_via(2, 2, 100, 255)));
+
+        for now in (1..120).step_by(5) {
+            engine.note_proven(core::time::Duration::from_secs(now), mac(2), 0);
+            assert!(!feed_reflooded(&mut engine, now, &ogm_via(2, 2, 99, 255)));
+            assert!(!feed_reflooded(&mut engine, now, &ogm_via(2, 2, 100, 255)));
+            assert_eq!(ogm_high_water(&engine, 2), Some(100));
+        }
+    }
+
     /// An unanswered challenge must be retried promptly, and only slow down if
     /// it keeps going unanswered.
     ///
@@ -5934,6 +6001,26 @@ mod tests {
             "an evicted-and-reseeded entry must heal like any other"
         );
         assert_eq!(bcast_high_water(&engine, 2), Some(7));
+    }
+
+    /// The same restart against a high-water inside
+    /// [`crate::BROADCAST_SEQNO_REORDER_TOLERANCE`]. ARP rides these, and a
+    /// quiet node sends few: refused until the counter passes the old value, it
+    /// could stay unresolvable for an hour.
+    #[test]
+    fn broadcast_dedup_resyncs_an_originator_that_rebooted_after_few_broadcasts() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        let secs = core::time::Duration::from_secs;
+
+        rx_bcast(&mut engine, secs(0), 2, 2, TOLERANCE - 4);
+
+        assert!(!flooded(rx_bcast(&mut engine, secs(10), 2, 2, 1)));
+        assert!(!flooded(rx_bcast(&mut engine, secs(20), 2, 2, 2)));
+        assert!(
+            flooded(rx_bcast(&mut engine, secs(10) + PROTECTION, 2, 2, 3)),
+            "a restart that stays inside the reorder tolerance must resynchronise too"
+        );
+        assert_eq!(bcast_high_water(&engine, 2), Some(3));
     }
 
     /// A genuine reboot, which is why refusing an implausible seqno cannot be
