@@ -287,6 +287,12 @@ fn required_proof(payload: &[u8]) -> RequiredProof {
         }
         Some(
             BatmanPacketType::Unicast
+            // The tag these carry is made once, by the far end, so it says
+            // nothing about who is on this link.
+            | BatmanPacketType::UnicastTracked
+            | BatmanPacketType::UnicastTrackedOpen
+            | BatmanPacketType::DeliveryReport
+            | BatmanPacketType::DeliveryReportOpen
             | BatmanPacketType::EchoRequest
             | BatmanPacketType::EchoReply
             | BatmanPacketType::NextHopChallenge
@@ -3133,6 +3139,12 @@ mod tests {
             // for the authority to spend verification on.
             BatmanPacketType::RenewReq,
             BatmanPacketType::RenewReply,
+            // Design 46: routed hop by hop like a unicast. The tag two of them
+            // carry is end to end, and does not stand in for this one.
+            BatmanPacketType::UnicastTracked,
+            BatmanPacketType::UnicastTrackedOpen,
+            BatmanPacketType::DeliveryReport,
+            BatmanPacketType::DeliveryReportOpen,
         ] {
             assert_eq!(
                 required_proof(&[t.as_u8(), 0xff]),

@@ -63,7 +63,10 @@ Protocol constants: `ETH_P_BATMAN` (0x4305) and the `BatmanPacketType`
 `#[repr(u8)]` enum — `Ogm` (0x01), `Bcast` (0x02), `Unicast` (0x03), `Mcast`
 (0x04), `CertReq` (0x05), `CertReply` (0x06), `Keepalive` (0x07),
 `NextHopChallenge` (0x08), `NextHopResponse` (0x09), `EchoRequest` (0x0a),
-`EchoReply` (0x0b), `RenewReq` (0x0c), `RenewReply` (0x0d), `OgmEcho` (0x0e).
+`EchoReply` (0x0b), `RenewReq` (0x0c), `RenewReply` (0x0d), `OgmEcho` (0x0e),
+`UnicastTracked` (0x0f), `DeliveryReport` (0x10), `UnicastTrackedOpen` (0x11),
+`DeliveryReportOpen` (0x12); the last four are design 46's, relayed like a
+unicast.
 Modelled as an
 enum (not free consts) so the compiler guarantees the type bytes are unique;
 `as_u8()` is the wire byte, `from_u8()` decodes a received one (`None` = a type
@@ -245,3 +248,7 @@ over all four `TvlvType`s — the scanner every OGM tail (multicast, cert,
 signature, revocation records) is parsed through. No seed corpus: it's pure
 structural scanning with no crypto barrier, so libFuzzer explores it fully on
 its own (millions of exec/s locally).
+
+`handle_rx` fuzzes the dispatch every received frame goes through, on an engine
+with one route, and checks what a relay may change: the hop limit and nothing
+else. Add a new type that a relay passes on to its list.

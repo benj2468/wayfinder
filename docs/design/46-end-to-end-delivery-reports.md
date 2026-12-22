@@ -14,7 +14,7 @@ halves (§7); the sim reference ships with this doc
   an authenticated mesh, `UnicastTrackedOpen` (0x11) and `DeliveryReportOpen`
   (0x12), with no tag, on an open one (§3.1, §3.3).
 - `libs/batman/src/engine.rs`: relay both data types in `handle_unicast`, and
-  route both report types through `handle_credential_control` (§3.7).
+  route both report types the same way (§3.7).
 - `libs/wayfinder`: a new `delivery.rs` holding both ledgers and building both
   frames (§3.2–§3.4, §3.7), the packet-type gates (§3.7), the alarm detectors
   and metric accessor (§5), the per-link `track_data` bit in `LinkFeatures`,
@@ -355,8 +355,7 @@ the live one:
     `verify_data_tag` linked into every board image. So every ledger path is
     behind a branch on the profile's const capacity (`if MAX_TRACKED_DESTS == 0`
     / `MAX_REPORTING_SOURCES == 0`), which LTO folds away. What a board keeps is
-    the relay arms only: `handle_unicast` matching 0x0f, and 0x10 through
-    `handle_credential_control`. The implementing PR quotes `.text + .rodata`
+    the relay arms only: `handle_unicast` matching all four types. The implementing PR quotes `.text + .rodata`
     at `--release` before and after for `wayfinder-wl55jc` and
     `wayfinder-stm32f411`; the WL55 has no flash to spare (#75, design 28).
   - **A board that gains local egress** cannot use this design's counter as
@@ -754,7 +753,7 @@ so none falls into a catch-all:
 | `inner_offset` (`lib.rs`) | 31 / 23, the header | never reaches it; named, returns `payload.len()` (empty inner frame) |
 | `RequiredProof` (`wayfinder-driver-core`) | `Tag` | `Tag` |
 | `plan_dispatch` size check (`wayfinder-driver-core`) | refused over the egress link's `max_frame_len`; the seqno is voided (§4.1) | refused likewise; nothing to void |
-| `handle_rx` dispatch (`engine.rs`) | `handle_unicast`, beside `Unicast` | `handle_credential_control` |
+| `handle_rx` dispatch (`engine.rs`) | `handle_unicast`, beside `Unicast` | `handle_unicast` too: the same relaying, and one body costs a board less flash |
 | accepted by `delivery.rs` | 0x0f if its data tag verifies; 0x11 only on a node with no trust anchor | 0x10 if its tag verifies; 0x12 only on a node with no trust anchor |
 
 `track_data` (§3.1) is not a gate: it decides at the source which type a
@@ -768,8 +767,8 @@ frame is built as, and a relay forwards all three regardless of it.
   where an operator who turns tracking on is told by the alarm that the return
   path is closed.
 - **Routing a report.** The engine forwards it toward `dest` exactly as it
-  forwards `CertReq`/`CertReply` (`handle_credential_control`: TTL, next hop,
-  `DeliverLocal` at the destination). It needs the routing table and nothing
+  forwards tracked data (`handle_unicast`: TTL, next hop, `DeliverLocal` at the
+  destination). It needs the routing table and nothing
   else, and the engine already has that arm. At the destination,
   `CentralRouter` hands the `DeliverLocal` to `delivery.rs` in one call, the
   way the four credential arms are one call each.
@@ -1104,13 +1103,12 @@ Each is a failing test before its code, per the `tdd` skill:
    dropped through `handle_rx` with no panic, and `libs/batman/fuzz` reaches
    all four: every relay, every board included,
    parses them from the air.
-1b. **An old node**: the unmodified engine on `main`, given a frame whose
-   type byte it does not know, takes `route_by_dest`, which is exactly what
-   an un-upgraded `handle_rx` does with 0x0f and 0x10. Written against `main`
-   with an unassigned byte (no test-only switch in production code), the
-   frame on a relayed hop returns `DeliverLocal` and `inner_offset` gives 0. The test pins that
-   behaviour, so §9.1 describes what a mixed mesh really does for all four
-   new bytes.
+1b. **An old node**: given a frame whose type byte it does not know, the engine
+   drops it, neither relayed nor delivered to the host. `wf-x7un` made that the
+   behaviour and pinned it (`test_unknown_batman_packet_type`,
+   `an_unknown_sub_type_is_never_forwarded` and
+   `an_unknown_sub_type_is_never_delivered_to_the_host`), so this design adds
+   no test of its own. A node built before `wf-x7un` behaves as §9.1 describes.
 2. With tracking on, `handle_local` emits only `UnicastTracked` on a node
    with a trust anchor and only `UnicastTrackedOpen` on one without, with the
    router's `boot_epoch` and consecutive seqnos per destination. In PR A,
@@ -1614,9 +1612,9 @@ Each entry names its PR from §9.4.
 - `libs/batman/src/wire.rs` (A): `BatmanPacketType` (add 0x0f–0x12), new
   `BatmanUnicastTrackedPacket`, `BatmanUnicastTrackedOpenPacket`,
   `BatmanDeliveryReportPacket` and `BatmanDeliveryReportOpenPacket` (the
-  report types implementing `CredentialControlHeader`).
+  report types share the unicast prefix, which is all a relay reads).
 - `libs/batman/src/engine.rs` (A): `handle_unicast` matches both tracked
-  types; `handle_rx` sends 0x10 and 0x12 to `handle_credential_control`. `select_path`,
+  types and both report types. `select_path`,
   `effective_tq`, the OGM re-flood and `next_hop_unproven_ok` are not
   changed.
 - `libs/interfaces/src/lib.rs` (A): `define_profile!` gains `tracked_dests`
