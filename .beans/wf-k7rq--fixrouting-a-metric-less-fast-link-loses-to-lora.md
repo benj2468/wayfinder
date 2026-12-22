@@ -1,13 +1,13 @@
 ---
 # wf-k7rq
 title: 'fix(routing): a neighbour reached over both raw l2 and lora is sent to over lora, the slower link'
-status: todo
+status: completed
 type: bug
 priority: normal
 tags:
     - area::routing
 created_at: 2026-12-21T22:20:00Z
-updated_at: 2026-12-21T22:20:00Z
+updated_at: 2026-12-22T00:20:00Z
 ---
 
 🤖 Filed at Ben's request. Found by reading the code on `main` at `5b4e250` while planning a node that carries a fast radio (Wi-Fi HaLow or similar, through `RawL2`) next to LoRa. Not reproduced on radios.
@@ -33,3 +33,13 @@ updated_at: 2026-12-21T22:20:00Z
 **Done when** a two-interface test, with one metric-less link declared fast and one LoRa-like link with good RSSI, sends unicast over the fast link, and moves to LoRa when the fast link goes quiet, on both an open and an authenticated mesh.
 
 Related: wf-wa92 (traffic classes, which could send low-rate control over LoRa on purpose), wf-14 (per-link runtime configuration), design 41 §2 (leaves egress interface choice out of scope).
+
+## Summary of Changes
+
+Design 52 (`docs/design/implemented/52-link-speed-egress.md`). Reproduced first in `libs/wayfinder-test`, on an open and an authenticated mesh.
+
+1. Each `LinkT` declares a speed class (`slow`, `medium`, `fast`), and a host link's config can override it with `speed`.
+2. A link the neighbour is still heard on wins, then the faster one, then the better signal. A link measured as nearly dead loses its speed advantage.
+3. On an authenticated mesh the proof still decides. The first challenge of a round now goes only to the fastest links and the retry to every link, so the neighbour proves itself on the fast link when that works.
+
+Follow-ups: wf-e7q2 (table eviction), wf-s4mb (showing the speed to an operator).

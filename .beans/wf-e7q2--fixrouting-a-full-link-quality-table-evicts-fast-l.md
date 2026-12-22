@@ -1,0 +1,19 @@
+---
+# wf-e7q2
+title: 'fix(routing): a full link-quality table evicts the links that measure no signal first, which are the fast ones'
+status: todo
+type: bug
+priority: low
+tags:
+    - area::routing
+created_at: 2026-12-22T00:20:00Z
+updated_at: 2026-12-22T00:20:00Z
+---
+
+🤖 Found by reading the code while fixing wf-k7rq. Not reproduced.
+
+When `LinkQualityTable::update` (`libs/wayfinder/src/link_quality.rs`) needs a slot and the table is full, it replaces the row with the lowest `ewma_quality`. That is an `Option`, and `None` is the lowest, so a row for raw L2 or UDP goes before any LoRa row, however weak. A neighbour that loses its fast row is sent to over LoRa until the next frame arrives on the fast link, which in turn evicts another fast row.
+
+**When it applies.** More (neighbour, interface) pairs than `LINK_QUALITY` slots: 64 by default, 1024 on a host node, 16 on the smallest boards.
+
+**A likely fix.** Evict the row that has been silent longest (`last_heard`, added with wf-k7rq), then the slower link, then the lower quality. `capacity_eviction_replaces_weakest_entry` pins today's rule and would change.
