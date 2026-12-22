@@ -3403,6 +3403,10 @@ mod cold_drop_trace {
             (BatmanPacketType::OgmEcho, "malformed OGM echo"),
             (BatmanPacketType::Bcast, "malformed broadcast"),
             (BatmanPacketType::Unicast, "malformed unicast"),
+            (BatmanPacketType::UnicastTracked, "malformed unicast"),
+            (BatmanPacketType::DeliveryReport, "malformed unicast"),
+            (BatmanPacketType::UnicastTrackedOpen, "malformed unicast"),
+            (BatmanPacketType::DeliveryReportOpen, "malformed unicast"),
             (BatmanPacketType::Mcast, "malformed multicast"),
             (BatmanPacketType::EchoRequest, "malformed echo packet"),
         ];

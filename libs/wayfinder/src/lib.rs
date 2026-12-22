@@ -30,6 +30,8 @@ use batman::wire::BatmanPacketType;
 use batman::wire::BatmanRenewReplyPacket;
 use batman::wire::BatmanRenewReqPacket;
 use batman::wire::BatmanUnicastPacket;
+use batman::wire::BatmanUnicastTrackedOpenPacket;
+use batman::wire::BatmanUnicastTrackedPacket;
 use batman::wire::ETH_P_BATMAN;
 use batman::wire::McastAuthForm;
 use batman::wire::McastPacketView;
@@ -992,7 +994,15 @@ impl<
             Some(BatmanPacketType::Ogm) | Some(BatmanPacketType::OgmEcho) => f.tx_ogm,
             Some(BatmanPacketType::Bcast)
             | Some(BatmanPacketType::Unicast)
+            | Some(BatmanPacketType::UnicastTracked)
+            | Some(BatmanPacketType::UnicastTrackedOpen)
             | Some(BatmanPacketType::Mcast) => f.tx_data,
+            // A report exists only because data flows, so a link set to carry
+            // no data stays quiet. A flow whose way back crosses such a link
+            // reads as lost at its source (design 46 §3.7).
+            Some(BatmanPacketType::DeliveryReport) | Some(BatmanPacketType::DeliveryReportOpen) => {
+                f.tx_data
+            }
             // Next-hop proof rides the data gate: proof exists to decide which
             // neighbor may *carry data*, so on a link that never transmits data
             // it buys nothing and costs a challenge per unproven neighbor per
@@ -1889,6 +1899,10 @@ impl<
             }
             Some(BatmanPacketType::Bcast)
             | Some(BatmanPacketType::Unicast)
+            | Some(BatmanPacketType::UnicastTracked)
+            | Some(BatmanPacketType::UnicastTrackedOpen)
+            | Some(BatmanPacketType::DeliveryReport)
+            | Some(BatmanPacketType::DeliveryReportOpen)
             | Some(BatmanPacketType::Mcast)
             // A reachability probe is gated here for the same reason
             // `link_may_tx` gates it on the way out: it exists to prove
@@ -2285,6 +2299,12 @@ impl<
                     None => RxOutcome::empty(),
                 }
             }
+            // The router's own, never the host's. Nothing here reads one yet:
+            // this node sends no tracked data, so it is owed no report.
+            Some(BatmanPacketType::DeliveryReport) | Some(BatmanPacketType::DeliveryReportOpen) => {
+                trace_drop("delivery report for a node that tracks nothing");
+                RxOutcome::empty()
+            }
             Some(BatmanPacketType::EchoRequest) => self.answer_echo_request(now, frame, reply),
             Some(BatmanPacketType::EchoReply) => {
                 self.record_echo_reply(now, frame);
@@ -2446,6 +2466,16 @@ impl<
     fn inner_offset(payload: &[u8]) -> usize {
         match payload.first().copied().and_then(BatmanPacketType::from_u8) {
             Some(BatmanPacketType::Unicast) => core::mem::size_of::<BatmanUnicastPacket>(),
+            Some(BatmanPacketType::UnicastTracked) => {
+                core::mem::size_of::<BatmanUnicastTrackedPacket>()
+            }
+            Some(BatmanPacketType::UnicastTrackedOpen) => {
+                core::mem::size_of::<BatmanUnicastTrackedOpenPacket>()
+            }
+            // A report has no inner frame, and must never reach the host.
+            Some(BatmanPacketType::DeliveryReport) | Some(BatmanPacketType::DeliveryReportOpen) => {
+                payload.len()
+            }
             // **Not just the fixed header.** A multicast frame carries its
             // destination list between the header and the encapsulated frame,
             // so the inner payload starts past `n_dests` addresses too.

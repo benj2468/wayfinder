@@ -287,6 +287,12 @@ fn required_proof(payload: &[u8]) -> RequiredProof {
         }
         Some(
             BatmanPacketType::Unicast
+            // The tag these carry is made once, by the far end, so it says
+            // nothing about who is on this link.
+            | BatmanPacketType::UnicastTracked
+            | BatmanPacketType::UnicastTrackedOpen
+            | BatmanPacketType::DeliveryReport
+            | BatmanPacketType::DeliveryReportOpen
             | BatmanPacketType::EchoRequest
             | BatmanPacketType::EchoReply
             | BatmanPacketType::NextHopChallenge
