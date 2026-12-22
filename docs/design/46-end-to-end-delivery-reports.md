@@ -1432,7 +1432,7 @@ None of this needs a Rust change from the ml lane:
 
 1. **Wire compatibility.** Four new packet types, 0x0f and 0x10 on an
    authenticated mesh and 0x11 and 0x12 on an open one. **What a node
-   built before them does** (test 1b pins it): `BatmanPacketType::from_u8`
+   built before them does** (before `wf-x7un`; test 1b pins what one does now): `BatmanPacketType::from_u8`
    returns `None`, so `handle_rx` routes the frame by its *link* destination
    (`route_by_dest`). On a relayed hop that address is the old relay itself,
    so it returns `DeliverLocal`, and `inner_offset`'s catch-all gives offset
