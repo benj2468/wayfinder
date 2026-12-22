@@ -124,7 +124,7 @@ sandbox's are one. Under arrival timing seeds 1 and 6 of 0-9 kill n12; seed
 rejoin headline, the summary's reroute time and the first two charts are
 this run's."""
 
-SANDBOX_SEED = 5
+SANDBOX_SEED = 7
 """The seed the published sandbox scenario runs on, which is not the lab's.
 The sandbox draws its own random numbers, so the lab's seed carries nothing
 across: on some seeds the sandbox's stream never uses n12 and the kill is a

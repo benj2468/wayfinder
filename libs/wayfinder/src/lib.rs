@@ -3575,6 +3575,14 @@ impl<
         self.batman.unverified_neighbors()
     }
 
+    /// How many of this node's last OGMs `neighbor` echoed, as
+    /// `(echoed, sent)`: how well the link to it works both ways, which its
+    /// signal strength does not say. `None` when nothing is known, and always
+    /// on an authenticated mesh. See [`BatmanEngine::echo_ratio`].
+    pub fn echo_ratio(&self, neighbor: Mac) -> Option<(u8, u8)> {
+        self.batman.echo_ratio(neighbor)
+    }
+
     /// This node's own mesh address.
     pub fn self_ident(&self) -> Mac {
         self.batman.self_ident

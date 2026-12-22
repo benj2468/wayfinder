@@ -1,8 +1,7 @@
 # Design: rank a path by how much of what we send its neighbour hears
 
-**Status:** Accepted, with every recommendation in §9 (wf-208, 2026-12-20).
-Fixes #227. Not implemented yet; the implementation lands after design 34's
-(§9.1).
+**Status:** Implemented, with every recommendation in §9 (accepted in wf-208,
+2026-12-20). Fixes #227. §11 has the measurements on the shipped code.
 
 **Scope:** path ranking in `BatmanEngine` (`libs/batman/src/engine.rs`,
 `effective_tq`) and the per-neighbour echo evidence it reads
@@ -672,3 +671,68 @@ Files:
 - `libs/batman/CLAUDE.md`: step 3 of OGM processing, and the link-symmetry
   paragraph.
 - This doc: move to `implemented/`.
+
+## 11. Measured on the shipped code
+
+`main` is `0084d01a`; **34** adds design 34; **34+41** adds this design on top.
+Changes are against `main`, paired by seed, with 95% bootstrap intervals over
+fields. Open mesh throughout.
+
+**The reroute sweep**, seeds 0–199 (197 flows, picked by `main`), adverts only.
+§4's figures are from an older `main` and another draw of the simulator's
+timing, so compare columns here, not across tables:
+
+| | main | 34 | 34+41 |
+|---|---|---|---|
+| delivered in the 10 s before the failure | 84.2% | 83.9% | 88.0% (+2.1 to +5.5) |
+| delivered after it | 61.5% | 67.7% (+4.9 to +7.6) | 73.4% (+9.9 to +13.9) |
+| rerouted / held 90% after | 79 / 31 | 89 / 30 | 108 / 56 |
+| packets lost before it, on a marginal link | 992 | 1,079 | 656 |
+| … to fading on a strong link | 562 | 503 | 507 |
+| … in a loop (seeds) | 0 | 0 | 17 (5) |
+
+This design alone, 34+41 against 34: +4.1 (+2.3 to +5.8) before the failure and
++5.7 (+3.8 to +7.6) after it.
+
+**No failure**, 8 random flows on each of 60 fields:
+
+| fields | main | 34 | 34+41 | change |
+|---|---|---|---|---|
+| default | 83.3% | 83.6% | 84.1% | +0.3 to +1.4 |
+| the sweep's | 77.2% | 77.1% | 81.8% | +3.5 to +5.9 |
+| lasting fades (design 57) | 76.5% | 76.4% | 77.4% | +0.2 to +1.5 |
+| deep (three to seven hops), still | 52.6% | 51.8% | 53.6% | +0.3 to +1.6 |
+| deep, movers at 20 m/s | 49.9% | 49.9% | 49.1% | −1.7 to +0.1 |
+
+So it wins back what design 34 costs on still deep fields. On deep fields that
+move fast it may lose a little: a ratio over 16 emissions describes where a
+neighbour was, and one that lapsed takes a window to earn its rank back (§9.3).
+
+**Short loops are more common**, which §5 did not expect once design 34 is in.
+Share of reachable pairs looping when sampled (`mobility_sweep.py`, seeds 0–39):
+
+| | main | 34 | 34+41 |
+|---|---|---|---|
+| default, still / 20 m/s | 0.010% / 0.016% | 0.012% / 0.018% | 0.104% / 0.060% |
+| deep, still / 20 m/s | 0.133% / 0.090% | 0.160% / 0.185% | 0.431% / 0.333% |
+
+Packets that loop go from 0.06% to 0.15% on still deep fields and from 0.09% to
+0.23% on moving ones, inside the delivery figures above. Three ceilings in
+`sim/tests/test_mobility_sweep.py` were raised for this, and wf-l00p has the
+traces and two leads.
+
+**Contention (§5)**, `crowded_lora.py --quick`, readings delivered:
+
+| adverts every | sensors | 34 | 34+41 |
+|---|---|---|---|
+| 60 s | 4 / 8 / 14 | 82.8 / 34.1 / 8.1% | 74.1 / 29.7 / 7.6% |
+| 300 s | 4 / 8 / 14 | 100 / 92.7 / 77.8% | 100 / 91.8 / 71.7% |
+
+On a channel already past its collision ceiling the term delivers less, which
+is §5's artefact: replies collide, so every ratio falls together. Within the
+ceiling it changes nothing. These are few seeds, with no interval.
+
+**Differences from §10:** one existing test did change.
+`lapsed_evidence_with_a_verified_survivor_does_not_reset_trickle` needs a path
+whose neighbour echoed once in 16 to stay selected, so its rival now has a low
+TQ. Its assertions are the same.
