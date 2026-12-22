@@ -51,6 +51,18 @@ channels, a switch summary, and a chart via `wayfinder_sim.plotting`), and
 `sim/tests/` for the engine's own pure-logic + integration tests
 (`uv run pytest sim/tests/`).
 
+### Links that fade
+
+By default a link's signal wobbles independently from frame to frame.
+`wayfinder_sim.fading.Faded(radio, STREET, seed=1)` puts the radio in a place
+instead: shadows that stay where they are and are shared by nearby links, and
+multipath that a quarter-wavelength step or a moment changes, but a resend a
+millisecond later does not. `PRESETS` holds four measured places. It is a fixed
+function of the seed, so `delivery_seed` re-rolls the dice and keeps the place,
+and `Faded.average_delivery` says what a path delivers in the long run. Put it
+innermost: `TerrainMasked(Faded(radio, ...), terrain)`. Design 57 has the sources
+and the limits.
+
 ### A field drawn from a seed
 
 Every showcase scenario fixes its geometry, so its seed varies only the
@@ -85,6 +97,8 @@ which keeps the same streams. `build_simulation(delivery_seed=...)` re-rolls
 only the channel's per-frame draws (fading, drops, transmit jitter) and keeps
 the tick phases, insiders and streams, so the same field on other dice is a
 placebo for such a paired comparison (`ml/src/wayfinder_ml/insider_signal.py`).
+`draw_field(seed, fading=FadingRanges())` puts the field in a place that fades,
+drawn from its own stream of the seed (`random_field.py:build_faded_simulation`).
 `FieldDraw.delivery_at` and `FieldDraw.reaches` answer the planner's questions
 about a drawn field at any time (a link's noiseless delivery; whether two radios
 connect, optionally without some), and `build_simulation(keepalive_ms=...)`

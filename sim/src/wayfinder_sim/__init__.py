@@ -50,6 +50,7 @@ if TYPE_CHECKING:
         connectivity_stats,
         outage_windows,
     )
+    from .fading import Faded, Fading
     from .interactive import Timeline, terrain_scene, track_scene, write_html
     from .link import Link
     from .live import HostPort, LiveReport, LiveRun, ManagementPort, TapPort
@@ -113,6 +114,8 @@ __all__ = [
     "Credential",
     "EarthOccluded",
     "EarthOrbit",
+    "Faded",
+    "Fading",
     "FindingReport",
     "FlatGround",
     "FreeSpacePathLoss",
@@ -186,6 +189,8 @@ _EXPORTS = {
     "Outage": "connectivity",
     "connectivity_stats": "connectivity",
     "outage_windows": "connectivity",
+    "Faded": "fading",
+    "Fading": "fading",
     "Timeline": "interactive",
     "terrain_scene": "interactive",
     "track_scene": "interactive",
