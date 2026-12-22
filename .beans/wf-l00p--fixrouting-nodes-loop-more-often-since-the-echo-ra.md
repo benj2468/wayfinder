@@ -24,6 +24,6 @@ In the loops traced (default, still, seeds 0 and 6) every path in the loop is fr
 Two leads, neither tried:
 
 - **Steadier ranking**: a change of next hop only for a clear gain, or a ratio that moves in coarser steps.
-- **Cold start**: a neighbour's first echo counts every older emission as heard, so a link heard by luck ranks as clean for a round or more.
+- **Cold start**: a neighbour's first echo counts every older emission as heard, so a link heard by luck ranks as clean for a round or more. `test_a_converged_static_line_holds_only_working_routes` is a three-node field where the end radios do this, small enough to trace.
 
 The raised ceilings in `sim/tests/test_mobility_sweep.py` name this bean. Bring them back down with the fix.

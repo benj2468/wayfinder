@@ -155,10 +155,11 @@ mod kill_a_relay {
         let mut e = engine(&s, s.seed);
         let before = at(&mut e, KILL_S - 10);
         let just_before = at(&mut e, KILL_S - 1);
-        assert!(
-            path(&just_before).iter().any(|h| h == VICTIM),
-            "the stream does not use {VICTIM} at the kill: {:?}",
-            path(&just_before)
+        // The path the lab's own run kills too (`failover.py`, `SHOWCASE_SEED`).
+        assert_eq!(
+            path(&just_before),
+            ["team", VICTIM, "n01", "hq"],
+            "the stream does not use {VICTIM} at the kill"
         );
         assert!(
             delivery(&before, &just_before) >= 0.95,

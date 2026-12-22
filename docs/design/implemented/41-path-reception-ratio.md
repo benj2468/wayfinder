@@ -722,27 +722,39 @@ Packets that loop go from 0.06% to 0.15% on still deep fields and from 0.09% to
 `sim/tests/test_mobility_sweep.py` were raised for this, and wf-l00p has the
 traces and two leads.
 
-**Contention (§5)**, `crowded_lora.py --quick`, readings delivered:
+**Contention (§5)**, `crowded_lora.py`'s field, seeds 0–29 of each, readings
+delivered. The closed-form collision ceiling is 3.6 sensors at 60 s and 8.1 at
+300 s, so only 300 s with 4 or 8 sensors is within it:
 
-| adverts every | sensors | 34 | 34+41 |
-|---|---|---|---|
-| 60 s | 4 / 8 / 14 | 82.8 / 34.1 / 8.1% | 74.1 / 29.7 / 7.6% |
-| 300 s | 4 / 8 / 14 | 100 / 92.7 / 77.8% | 100 / 91.8 / 71.7% |
+| adverts every | sensors | 34 | 34+41 | change | data frames an hour |
+|---|---|---|---|---|---|
+| 60 s | 4 | 81.0% | 81.3% | −1.0 to +1.8 | 100, 103 |
+| 60 s | 8 | 22.9% | 23.8% | −0.6 to +2.3 | 78, 78 |
+| 60 s | 14 | 7.6% | 7.5% | −0.5 to +0.4 | 57, 56 |
+| 300 s | 4 | 98.3% | 97.5% | **−1.5 to −0.3** | 118, 165 |
+| 300 s | 8 | 94.2% | 92.2% | **−3.3 to −0.9** | 239, 387 |
+| 300 s | 14 | 78.3% | 77.3% | −2.1 to +0.2 | 418, 476 |
 
-On a channel already past its collision ceiling the term delivers less. §5
-predicts that (replies collide, so every ratio falls together), but these runs
-do not show it is the cause. Within the ceiling it changes nothing. These are few seeds, with no interval.
+(An earlier draft quoted losses of up to 8.7 points from medians of three
+seeds. Thirty seeds do not show them.) The term does not make nodes send more
+adverts or echoes: both counts are within 1% of 34's in every row that has a
+hundred or more. Readings take more hops instead, which is what the extra data
+frames are. That those frames cost the delivery, on one shared channel, is
+likely and not checked (wf-l0ra).
 
-**Decision for Ben: the loops.** §9 was accepted on 50 looped packets in 197
-seeds, not on loops growing up to ten times on still fields.
+**Decision for Ben: two costs.** §9 was accepted on 50 looped packets in 197
+seeds, not on loops growing up to ten times on still fields, and with
+contention unmeasured.
 
 - **A. Ship this**, with the raised ceilings, and work on wf-l00p after it.
-- **B. Hold this until wf-l00p has a fix.** Loops stay where design 34 leaves
-  them, and marginal links keep winning until then.
+  A LoRa channel near its limit delivers 1 to 2 points less until wf-l0ra.
+- **B. Hold this until wf-l00p has a fix.** Loops and LoRa stay where design 34
+  leaves them, and marginal links keep winning until then.
 
 **Recommended: A.** Delivery counts the looped packets as lost and still rises,
-by 4 points before a failure and 12 after it. The one kind of field that may
-lose is deep with fast movers.
+by 4 points before a failure and 12 after it. The LoRa cost is 1 to 2 points and
+shows only on the slower advert schedule. Fields with many hops and fast movers may lose
+a little too.
 
 **Differences from §10:** one existing test did change.
 `lapsed_evidence_with_a_verified_survivor_does_not_reset_trickle` needs a path
