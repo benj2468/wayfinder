@@ -1849,8 +1849,20 @@ fn render_node_metrics(frame: &mut Frame, app: &App, area: Rect) {
         }
     };
 
-    let para = Paragraph::new(lines).block(block).wrap(Wrap { trim: true });
-    frame.render_widget(para, area);
+    // Two columns once they fit, since one is far taller than the panel and the
+    // fault counters are at the end of the list. The left one is sized for its
+    // widest row, the neighbor count.
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let columns = if inner.width >= 78 { 2 } else { 1 };
+    let left_width = if columns == 2 { 46 } else { inner.width };
+    let cells =
+        Layout::horizontal([Constraint::Length(left_width), Constraint::Min(0)]).split(inner);
+    let per_column = lines.len().div_ceil(columns);
+    for (column, cell) in lines.chunks(per_column).zip(cells.iter()) {
+        let para = Paragraph::new(column.to_vec()).wrap(Wrap { trim: true });
+        frame.render_widget(para, *cell);
+    }
 }
 
 /// Draw the per-interface throughput table: smoothed receive and transmit
