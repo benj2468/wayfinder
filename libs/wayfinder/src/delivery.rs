@@ -1146,6 +1146,34 @@ mod tests {
         assert_eq!(lost_at(3_600_000), 0);
     }
 
+    /// A host stays up for months, and [`Millis`] can only order stamps less
+    /// than 24.8 days apart. Past that an old verdict must not read as new.
+    #[test]
+    fn an_old_verdict_never_comes_back() {
+        const DAY: u64 = 86_400_000;
+        let mut ledger = source::<1>();
+        for i in 0..16 {
+            send(&mut ledger, at(i), mac(9), mac(5));
+        }
+        for day in 1..=60 {
+            ledger.poll(at(day * DAY));
+            assert_eq!(only(&ledger, day * DAY).ratio, Some(255), "day {day}");
+        }
+    }
+
+    #[test]
+    fn a_destination_left_alone_for_weeks_is_still_the_oldest() {
+        const DAY: u64 = 86_400_000;
+        let mut ledger = source::<2>();
+        send(&mut ledger, at(0), mac(7), mac(5));
+        for day in 1..=30 {
+            send(&mut ledger, at(day * DAY), mac(8), mac(5));
+            ledger.poll(at(day * DAY + 10_000));
+        }
+        send(&mut ledger, at(30 * DAY + 60_000), mac(9), mac(5));
+        assert!(ledger.first_hops(at(30 * DAY)).all(|r| r.dest != mac(7)));
+    }
+
     #[test]
     fn a_lossless_flow_is_judged_entirely_received_at_any_rate() {
         for (gap_ms, frames) in [(50, 400), (100, 200), (1_000, 60), (20_000, 40)] {
@@ -1208,11 +1236,10 @@ mod tests {
         assert_eq!(ledger.next_deadline(at(500)), Some(at(1_500)));
         assert_eq!(ledger.next_report(at(1_999)), None);
         assert_eq!(ledger.next_report(at(2_000)), Some((mac(1), report(3, 1))));
-        assert_eq!(ledger.next_deadline(at(2_000)), None);
         assert_eq!(ledger.next_report(at(60_000)), None);
         // A duplicate is not news.
         ledger.count(at(60_000), mac(1), EPOCH, 3).expect("known");
-        assert_eq!(ledger.next_deadline(at(60_000)), None);
+        assert_eq!(ledger.next_report(at(70_000)), None);
     }
 
     #[test]
@@ -1280,6 +1307,19 @@ mod tests {
             .count(at(120_000), mac(1), EPOCH - 1, 0)
             .expect("fresh row");
         assert_eq!(ledger.sources().next().expect("row").epoch, EPOCH - 1);
+    }
+
+    /// Nothing else would release the row of a source that has gone, and its
+    /// stamps must not grow old enough to read as new (24.8 days).
+    #[test]
+    fn a_quiet_row_asks_to_be_released_in_time() {
+        let mut ledger = ReceiverLedger::<1>::new();
+        ledger.count(at(0), mac(1), EPOCH, 0).expect("counted");
+        ledger.next_report(at(2_000)).expect("report");
+        assert_eq!(ledger.next_deadline(at(2_000)), Some(at(118_000)));
+        assert_eq!(ledger.next_report(at(120_000)), None);
+        assert_eq!(ledger.occupancy(), 0);
+        assert_eq!(ledger.next_deadline(at(120_000)), None);
     }
 
     #[test]
