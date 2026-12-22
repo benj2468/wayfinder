@@ -98,7 +98,7 @@ def test_a_state_survives_the_wire_and_rubbish_does_not():
     for s in (
         ChannelState(epoch=70_000, probe=True),
         ChannelState(epoch=3, sure=False),
-        ChannelState(epoch=3, nonce=0xDEADBEEF),
+        ChannelState(epoch=3, nonce=0xDEADBEEF_0BADCAFE),
     ):
         assert ChannelState.decode(s.encode()) == s
     assert ChannelState.decode(b"") is None
@@ -108,7 +108,7 @@ def test_a_state_survives_the_wire_and_rubbish_does_not():
 
 def test_a_state_is_the_size_of_the_packet_in_design_53():
     # type, version, flags, group, epoch, nonce, Ed25519 signature
-    assert len(ChannelState(0).encode()) == 1 + 1 + 1 + 1 + 4 + 4 + 64
+    assert len(ChannelState(0).encode()) == 1 + 1 + 1 + 1 + 4 + 8 + 64
 
 
 # --- the alarm --------------------------------------------------------------
@@ -359,12 +359,36 @@ def test_a_recording_does_not_move_a_radio_that_is_searching():
     while not (agent.phase is Phase.SEARCHING and agent.epoch == 1):
         _drive(agent, t, t + STEP_S)
         t += STEP_S
-    # The first ends the search, since somebody is here. The rest must not
-    # then find a settled radio that follows.
     for epoch in (12, 2, 2):
         agent.heard_state(t, "a", ChannelState(epoch))
-    assert (agent.phase, agent.epoch) == (Phase.SETTLED, 1)
-    assert _tunes(_drive(agent, t, t + 2.0, hears="a")) == []
+    # Nor does it end the search: it does not show that anybody is here.
+    assert (agent.phase, agent.epoch) == (Phase.SEARCHING, 1)
+    assert 12 not in _tunes(_drive(agent, t, t + 3.0))
+
+
+def test_recordings_do_not_pass_for_neighbours():
+    # Or a jammer could play them to keep the alarm quiet.
+    agent = _agent()
+    _drive(agent, 0.0, 10.0, hears="ab")
+    for i in range(10):
+        t = 10.0 + i
+        agent.heard_state(t, "a", ChannelState(0))
+        agent.heard_state(t, "b", ChannelState(0, nonce=9))
+        _drive(agent, t, t + 1.0)
+    assert agent.epoch == 1
+
+
+def test_a_searcher_answers_another_without_claiming_to_be_sure():
+    agent = _agent()
+    _drive(agent, 0.0, 10.0, hears="a")
+    t = 10.0
+    while not (agent.phase is Phase.SEARCHING and agent.epoch == 0):
+        _drive(agent, t, t + STEP_S)
+        t += STEP_S
+    ask = ChannelState(0, probe=True, sure=False, nonce=7)
+    agent.heard_state(t, "z", ask)
+    sent = _sends(_drive(agent, t, t + 0.5))
+    assert ChannelState(0, sure=False, nonce=7) in sent
 
 
 def test_a_radio_that_boots_on_the_right_channel_stops_looking_once_told():
@@ -432,14 +456,12 @@ def test_a_radio_that_boots_beside_the_mesh_stays_there_whatever_is_replayed():
         assert max(_away_s(s, boots_at=5, replays=replays) for s in range(40)) == 0.0
 
 
-def test_a_replayer_that_follows_a_booting_radio_can_only_delay_most_of_them():
-    # Design 53 §6.1 quotes these: 44 s off the mesh alone, against 175 s and,
-    # in a quarter of the runs, all 300 s. The delay comes of being heard at all, which
-    # ends a visit's search until nobody has answered for `settle_s`.
+def test_a_replayer_that_follows_a_searching_radio_does_not_hold_it_up():
+    # Design 53 §6.1 quotes these.
     alone = [_away_s(s, boots_at=0, replays=False) for s in range(40)]
     followed = [_away_s(s, boots_at=0, replays=True) for s in range(40)]
-    assert statistics.median(alone) < 60.0
-    assert statistics.median(followed) < 200.0
+    assert statistics.median(followed) < 1.25 * statistics.median(alone)
+    assert max(followed) < 120.0
 
 
 def test_a_radio_missing_neighbours_after_a_move_scouts_and_comes_home():
