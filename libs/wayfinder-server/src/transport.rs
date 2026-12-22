@@ -21,6 +21,9 @@ use tokio_util::codec::FramedRead;
 use tokio_util::codec::FramedWrite;
 use tokio_util::codec::LengthDelimitedCodec;
 use wayfinder::interfaces::frame::Mac;
+use wayfinder::router_ops::OgmAuthOps;
+use wayfinder::router_ops::RouterOps;
+use wayfinder::wayfinder_auth::Keypair;
 use wayfinder::wayfinder_auth::MembershipCert;
 use wayfinder::wayfinder_auth::RevocationRecord;
 use wayfinder::wayfinder_auth::TrustAnchor;
@@ -1728,6 +1731,44 @@ pub struct AuthSnapshot {
     pub own_mac: Mac,
 }
 
+impl AuthSnapshot {
+    /// Project `router`'s current authorization state, for a node whose
+    /// identity seed is currently `identity_seed`.
+    ///
+    /// Call it for every request on an [`AuthSnapshotRx`], never once at
+    /// startup: that is what makes a `SetAuth`-installed identity take effect
+    /// on the very next connection.
+    ///
+    /// Without a seed `own_key` is `None`, so the self-key tier is unavailable.
+    /// No listener is configured without a seed, so that warns.
+    pub fn capture<R: RouterOps>(router: &R, identity_seed: Option<[u8; 32]>) -> Self {
+        let own_key = identity_seed.map(|seed| Keypair::from_seed(&seed).ed_pubkey());
+        if own_key.is_none() {
+            tracing::warn!(
+                "auth snapshot requested with no identity seed configured; the self-key tier is unavailable on this node"
+            );
+        }
+        // The node's own mesh address, whether or not it is enrolled: it is what a
+        // self-key management connection's VPN credential is minted for, and the
+        // transport has no other trustworthy source for it.
+        let own_mac = router.self_ident();
+        match router.auth() {
+            Some(auth) => AuthSnapshot {
+                own_key,
+                anchor: Some(*auth.anchor()),
+                revoked: auth.revocations().copied().collect(),
+                own_mac,
+            },
+            None => AuthSnapshot {
+                own_key,
+                anchor: None,
+                revoked: Vec::new(),
+                own_mac,
+            },
+        }
+    }
+}
+
 /// Sender the TLS accept loop uses to ask the router loop for an
 /// [`AuthSnapshot`]; the router replies on the enclosed one-shot.
 pub type AuthSnapshotTx = mpsc::Sender<oneshot::Sender<AuthSnapshot>>;
@@ -2035,7 +2076,6 @@ mod tests {
     use tokio::net::TcpStream;
     use tokio::sync::mpsc;
     use tokio_util::codec::Framed;
-    use wayfinder::wayfinder_auth::Keypair;
     use wayfinder_protos::wayfinder::v1alpha::AuthenticateRequest;
     use wayfinder_protos::wayfinder::v1alpha::GetNodeInfoRequest;
     use wayfinder_protos::wayfinder::v1alpha::NodeInfo;

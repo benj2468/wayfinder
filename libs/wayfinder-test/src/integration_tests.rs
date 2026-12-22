@@ -2995,7 +2995,7 @@ fn real_keepalive_tick_switches_route_when_it_stops() {
     );
 }
 
-/// The default `sim/topology.py` wiring as a test harness: a 4-node diamond
+/// A two-cluster topology as a test harness: a 4-node diamond
 /// (d1..d4) bridged at d4–m1 to a 5-node complete graph (m1..m5), every edge its
 /// own point-to-point link.  Each link's OGM backoff uses a 1 s floor and the
 /// given `i_max_ms` ceiling (a small ceiling keeps the settling test fast while
@@ -3058,7 +3058,7 @@ fn diamond_plus_k5(i_max_ms: u64) -> TestHarness {
 }
 
 /// **Whole-mesh convergence over the production per-interface Trickle path.**
-/// With a fixed topology and no loss, the `sim/topology.py` mesh must quieten:
+/// With a fixed topology and no loss, the [`diamond_plus_k5`] mesh must quieten:
 /// after a warmup every node continuously knows every other (no spurious
 /// purge/flap), and every interface's Trickle backoff climbs to and stays at
 /// `i_max` (steady-state calm).  Driven by [`TestHarness::run_trickle`], so it
