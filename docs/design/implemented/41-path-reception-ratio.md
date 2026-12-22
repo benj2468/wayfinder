@@ -705,8 +705,9 @@ This design alone, 34+41 against 34: +4.1 (+2.3 to +5.8) before the failure and
 | deep, movers at 20 m/s | 49.9% | 49.9% | 49.1% | −1.7 to +0.1 |
 
 So it wins back what design 34 costs on still deep fields. On deep fields that
-move fast it may lose a little: a ratio over 16 emissions describes where a
-neighbour was, and one that lapsed takes a window to earn its rank back (§9.3).
+move fast it may lose a little. A hypothesis, not checked: a ratio over 16
+emissions describes where a neighbour was, and one that lapsed takes a window
+to earn its rank back (§9.3).
 
 **Short loops are more common**, which §5 did not expect once design 34 is in.
 Share of reachable pairs looping when sampled (`mobility_sweep.py`, seeds 0–39):
@@ -728,9 +729,20 @@ traces and two leads.
 | 60 s | 4 / 8 / 14 | 82.8 / 34.1 / 8.1% | 74.1 / 29.7 / 7.6% |
 | 300 s | 4 / 8 / 14 | 100 / 92.7 / 77.8% | 100 / 91.8 / 71.7% |
 
-On a channel already past its collision ceiling the term delivers less, which
-is §5's artefact: replies collide, so every ratio falls together. Within the
-ceiling it changes nothing. These are few seeds, with no interval.
+On a channel already past its collision ceiling the term delivers less. §5
+predicts that (replies collide, so every ratio falls together), but these runs
+do not show it is the cause. Within the ceiling it changes nothing. These are few seeds, with no interval.
+
+**Decision for Ben: the loops.** §9 was accepted on 50 looped packets in 197
+seeds, not on loops growing up to ten times on still fields.
+
+- **A. Ship this**, with the raised ceilings, and work on wf-l00p after it.
+- **B. Hold this until wf-l00p has a fix.** Loops stay where design 34 leaves
+  them, and marginal links keep winning until then.
+
+**Recommended: A.** Delivery counts the looped packets as lost and still rises,
+by 4 points before a failure and 12 after it. The one kind of field that may
+lose is deep with fast movers.
 
 **Differences from §10:** one existing test did change.
 `lapsed_evidence_with_a_verified_survivor_does_not_reset_trickle` needs a path

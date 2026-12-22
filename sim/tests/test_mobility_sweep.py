@@ -345,8 +345,8 @@ change that only reshuffles which seeds loop for a few samples does not
 trip it, and under the value before #289.
 
 They were 0.07% and 0.10% until design 41 (wf-227), which ranks a path by how
-many of our OGMs its neighbour echoes. That share steps with every emission, so
-a node changes its next hop more often after it has advertised the old one.
+many of our OGMs its neighbour echoes. That share steps with every emission;
+wf-l00p has traces of nodes moving after they advertised the old next hop.
 Still fields loop 0.207% (default) and 0.124% (deep) on seeds 0-5, and 0.104%
 and 0.431% on seeds 0-39, where the share of working routes rises from 93.7%
 to 94.7% and from 62.4% to 67.7%. wf-l00p is about getting the loops back
