@@ -76,9 +76,13 @@ def test_terrain_over_a_faded_radio_keeps_both():
 
 
 def test_clear_ground_changes_nothing():
-    assert TerrainMasked(RADIO, FlatGround(0.0)).average_delivery(
-        A, B
-    ) == pytest.approx(RADIO.average_delivery(A, B))
+    """Two masts well above flat ground clear every Fresnel zone."""
+    high_a, high_b = Vec3(0.0, 0.0, 60.0), Vec3(500.0, 40.0, 60.0)
+    masked = TerrainMasked(RADIO, FlatGround(0.0))
+    assert masked.excess_loss_db(high_a, high_b) == 0.0
+    assert masked.average_delivery(high_a, high_b) == pytest.approx(
+        RADIO.average_delivery(high_a, high_b)
+    )
 
 
 def _sat(altitude_m: float, ground_track_m: float) -> Vec3:
