@@ -3619,22 +3619,15 @@ mod tests {
         );
     }
 
-    /// Authenticating hands the uncredentialed slot back on the live serve
-    /// path, not only in the guard's own unit test.
+    /// Fill the listener to its cap, authenticate the last connection admitted
+    /// as `key` presenting `cert` on a node in state `ctx`, and report whether
+    /// that freed a slot for a stranger while the connection is still open.
     ///
-    /// The wiring is the part that rots: a guard that is taken at accept and
-    /// never released early still compiles, still passes every other test here,
-    /// and quietly turns the stranger cap into a cap on everyone.
-    #[tokio::test]
-    async fn an_authenticated_connection_frees_its_slot_on_the_serve_path() {
-        let key = [5u8; 32];
-        let ctx = AuthContext {
-            own_key: Some(key), // bootstrap: a full grant
-            anchor: None,
-            revoked: Vec::new(),
-            own_mac: Mac([2, 0, 0, 0, 0, 1]),
-            now_unix: 100,
-        };
+    /// Drives the live serve path rather than the guard on its own. The wiring
+    /// is the part that rots: a guard that is taken at accept and never released
+    /// early still compiles, still passes the guard's own tests, and quietly
+    /// turns the stranger cap into a cap on everyone.
+    async fn authenticating_frees_a_slot(key: [u8; 32], cert: Vec<u8>, ctx: AuthContext) -> bool {
         let source = |n: usize| std::net::IpAddr::from(std::net::Ipv4Addr::from(n as u32));
         let now = std::time::Instant::now();
         let spare = MAX_UNCREDENTIALED_CONNECTIONS;
@@ -3674,20 +3667,76 @@ mod tests {
 
         client
             .send(encode_request(Request::Authenticate(AuthenticateRequest {
-                cert: Vec::new(),
+                cert,
             })))
             .await
             .unwrap();
         let ack = WayfinderResponse::decode(client.next().await.unwrap().unwrap()).unwrap();
-        assert!(matches!(ack.response, Some(Response::Empty(_))));
-
         assert!(
-            limits.admit(source(spare), now).is_some(),
-            "the authenticated session no longer counts against the stranger cap"
+            matches!(ack.response, Some(Response::Empty(_))),
+            "the connection is admitted at some tier"
         );
 
+        let freed = limits.admit(source(spare), now).is_some();
         drop(client);
         let _ = server.await;
+        freed
+    }
+
+    /// Every tier that proved a credential hands its slot back, not only the two
+    /// that can administer the node.
+    ///
+    /// The read-only tier is the one that matters most: a dashboard or a metrics
+    /// exporter holds one connection open for days, and each used to take a slot
+    /// away from enrolling nodes and people signing in for all of that time.
+    #[tokio::test]
+    async fn every_credentialed_tier_frees_its_slot_on_the_serve_path() {
+        use wayfinder::wayfinder_auth::Authority;
+        use zerocopy::IntoBytes;
+
+        let authority = Authority::from_seed(&[1u8; 32], 0xABCD);
+        let peer = Keypair::from_seed(&[2u8; 32]);
+        let key = peer.ed_pubkey();
+        let user_cert = |admin| {
+            authority.issue_user_cert(peer.derived_mac(), key, peer.x_pubkey(), 0, 200, admin)
+        };
+        let member_cert = authority.issue_cert(peer.derived_mac(), key, peer.x_pubkey(), 0, 200);
+        let node = |own_key| AuthContext {
+            own_key: Some(own_key),
+            anchor: Some(authority.trust_anchor()),
+            revoked: Vec::new(),
+            own_mac: Mac([2, 0, 0, 0, 0, 1]),
+            now_unix: 100,
+        };
+        // Not the client's key, so that only the certificate can admit it.
+        let other = [9u8; 32];
+
+        for (tier, cert, ctx) in [
+            ("self-key", Vec::new(), node(key)),
+            ("admin", user_cert(true).as_bytes().to_vec(), node(other)),
+            ("viewer", user_cert(false).as_bytes().to_vec(), node(other)),
+            ("member", member_cert.as_bytes().to_vec(), node(other)),
+        ] {
+            assert!(
+                authenticating_frees_a_slot(key, cert, ctx).await,
+                "a {tier} connection still counts against the stranger cap"
+            );
+        }
+    }
+
+    /// A stranger admitted to enroll keeps its slot: it presented no credential,
+    /// and it is exactly the population the cap bounds.
+    #[tokio::test]
+    async fn an_enrollment_connection_keeps_its_slot_on_the_serve_path() {
+        let (anchor, ..) = admin_credentials(200);
+        let ctx = AuthContext {
+            own_key: Some([9u8; 32]),
+            anchor: Some(anchor),
+            revoked: Vec::new(),
+            own_mac: Mac([2, 0, 0, 0, 0, 1]),
+            now_unix: 100,
+        };
+        assert!(!authenticating_frees_a_slot([5u8; 32], Vec::new(), ctx).await);
     }
 
     /// New connections from one source are rate-limited, so a single flooding
