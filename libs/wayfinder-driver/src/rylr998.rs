@@ -21,6 +21,7 @@ use rylr998::SpreadingFactory;
 use wayfinder::interfaces::frame::LinkFrameData;
 use wayfinder::interfaces::frame::Mac;
 use wayfinder::interfaces::link::LinkError;
+use wayfinder::interfaces::wire::ETH_HEADER_LEN;
 use wayfinder::link::DynLinkT;
 use wayfinder::link::LinkT;
 use wayfinder::link::Received;
@@ -61,6 +62,33 @@ fn coding_rate_from(denominator: u8) -> anyhow::Result<CodingRate> {
         8 => CodingRate::Cr48,
         other => anyhow::bail!("invalid coding_rate_denominator {other}: must be 5, 6, 7, or 8"),
     })
+}
+
+/// How long a module may take to answer a command that puts nothing on the air,
+/// and the margin a send gets on top of its airtime.
+///
+/// A healthy module answers in milliseconds; this only has to tell a slow one
+/// from one that will never answer.
+const REPLY_ALLOWANCE: Duration = Duration::from_secs(3);
+
+/// An upper bound on how long the largest packet the module sends is on the
+/// air, from the LoRa airtime formula.
+///
+/// Whether `+OK` arrives before or after the transmission, a reply later than
+/// this plus [`REPLY_ALLOWANCE`] is not coming.
+fn max_airtime(sf: SpreadingFactory, bw: Bandwidth, cr: CodingRate, preamble: u8) -> Duration {
+    let sf = sf as u32;
+    let bandwidth_hz = match bw {
+        Bandwidth::Khz125 => 125_000,
+        Bandwidth::Khz250 => 250_000,
+        Bandwidth::Khz500 => 500_000,
+    };
+    let bits = 8 * (rylr998::air::HEADER_LEN + rylr998::air::MAX_PAYLOAD_LEN) as u32 + 44;
+    // `sf - 2` data bits per symbol is the low-data-rate mode, the slowest.
+    let payload_symbols = 8 + bits.div_ceil(4 * (sf - 2)) * (cr as u32 + 4);
+    // The sync word and start delimiter add 4.25 symbols, rounded up.
+    let symbols = u32::from(preamble) + 5 + payload_symbols;
+    Duration::from_secs(u64::from(symbols << sf)) / bandwidth_hz
 }
 
 /// Exponential backoff for reconnect attempts, paced by wall-clock instants
@@ -214,7 +242,17 @@ struct ReconnectingRylr998Link<C: Rylr998Connector> {
 impl<C: Rylr998Connector> ReconnectingRylr998Link<C> {
     /// Open a fresh connection via the connector and push this link's
     /// configuration to the module.
+    ///
+    /// Fails if the module has not answered all of it within
+    /// [`REPLY_ALLOWANCE`].
     async fn connect(&mut self) -> anyhow::Result<RylrClient<C::Stream>> {
+        tokio::time::timeout(REPLY_ALLOWANCE, self.open_and_configure())
+            .await
+            .map_err(|_| anyhow::anyhow!("the module did not answer within {REPLY_ALLOWANCE:?}"))?
+    }
+
+    /// The work of [`Self::connect`], which bounds it.
+    async fn open_and_configure(&mut self) -> anyhow::Result<RylrClient<C::Stream>> {
         let stream = self.connector.connect().await?;
         let mut client = RylrClient::new(stream)?;
         client.set_address(self.address).await?;
@@ -271,6 +309,19 @@ impl<C: Rylr998Connector> ReconnectingRylr998Link<C> {
         // so it still needs a fallible unwrap here.
         self.inner.as_mut().ok_or(LinkError::Io)
     }
+
+    /// How long to let a send of `data` run before deciding the module will
+    /// never answer: every fragment's airtime, plus a margin for each.
+    fn send_limit(&self, data: &LinkFrameData<'_>) -> Duration {
+        let airtime = max_airtime(
+            self.spreading_factor,
+            self.bandwidth,
+            self.coding_rate,
+            self.preamble,
+        );
+        let fragments = (ETH_HEADER_LEN + data.payload.len()).div_ceil(rylr998::FRAG_PAYLOAD);
+        (REPLY_ALLOWANCE + airtime) * fragments as u32
+    }
 }
 
 impl<C: Rylr998Connector> LinkT for ReconnectingRylr998Link<C> {
@@ -291,8 +342,15 @@ impl<C: Rylr998Connector> LinkT for ReconnectingRylr998Link<C> {
     }
 
     async fn send(&mut self, origin: Mac, data: &LinkFrameData<'_>) -> Result<usize, LinkError> {
+        let limit = self.send_limit(data);
         let client = self.ensure_connected().await?;
-        let result = client.send(origin, data).await;
+        // Bounded because the driver awaits this on its own loop: a reply that
+        // never came would stop every other link and the management API's
+        // writes with it. Reconnecting sets the module up again, which one that
+        // reset itself needs anyway.
+        let result = tokio::time::timeout(limit, client.send(origin, data))
+            .await
+            .unwrap_or(Err(LinkError::Io));
         if matches!(&result, Err(LinkError::Io)) {
             tracing::warn!(name = %self.name, "rylr998 link send failed; will reconnect");
             self.broken = true;
@@ -479,6 +537,29 @@ mod tests {
             Err(e) => e,
         };
         assert!(err.to_string().contains("spreading_factor"));
+    }
+
+    /// The airtime bound sits above the real figure and not wildly so: a
+    /// 245-byte packet at SF7/125 kHz/CR45 takes about 0.4 s on the air.
+    #[test]
+    fn max_airtime_is_a_close_upper_bound() {
+        let fast = max_airtime(
+            SpreadingFactory::Sf7,
+            Bandwidth::Khz125,
+            CodingRate::Cr45,
+            12,
+        );
+        assert!(fast > Duration::from_millis(380), "{fast:?}");
+        assert!(fast < Duration::from_millis(800), "{fast:?}");
+
+        let slowest = max_airtime(
+            SpreadingFactory::Sf11,
+            Bandwidth::Khz125,
+            CodingRate::Cr48,
+            12,
+        );
+        assert!(slowest > Duration::from_secs(7), "{slowest:?}");
+        assert!(slowest < Duration::from_secs(12), "{slowest:?}");
     }
 
     /// A fresh `Backoff` lets the first attempt through immediately.
@@ -871,5 +952,112 @@ mod tests {
                 rylr998::MAX_REASSEMBLED_LEN
             ))
         );
+    }
+
+    /// A module that answers its first `answers` commands and then goes quiet
+    /// with the port still open: a lost reply, or a module that hung.
+    ///
+    /// Every [`connect`](Rylr998Connector::connect) after the first reaches a
+    /// module that answers everything.
+    struct GoesQuiet {
+        answers: usize,
+        attempts: Arc<AtomicUsize>,
+    }
+
+    impl Rylr998Connector for GoesQuiet {
+        type Stream = FromTokio<DuplexStream>;
+
+        async fn connect(&mut self) -> anyhow::Result<Self::Stream> {
+            use tokio::io::AsyncBufReadExt;
+            use tokio::io::AsyncWriteExt;
+
+            let first = self.attempts.fetch_add(1, Ordering::SeqCst) == 0;
+            let answers = if first { self.answers } else { usize::MAX };
+            let (client, module) = tokio::io::duplex(4096);
+            tokio::spawn(async move {
+                let mut module = tokio::io::BufReader::new(module);
+                let mut line = String::new();
+                let mut seen = 0;
+                while module.read_line(&mut line).await.is_ok_and(|n| n > 0) {
+                    line.clear();
+                    if seen < answers {
+                        let _ = module.write_all(b"+OK\r\n").await;
+                    }
+                    seen += 1;
+                }
+            });
+            Ok(FromTokio::new(client))
+        }
+    }
+
+    /// A link at SF7/125 kHz over a [`GoesQuiet`] module.
+    fn link_to_module_answering(
+        answers: usize,
+    ) -> (ReconnectingRylr998Link<GoesQuiet>, Arc<AtomicUsize>) {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let link = ReconnectingRylr998Link {
+            connector: GoesQuiet {
+                answers,
+                attempts: attempts.clone(),
+            },
+            name: "test".into(),
+            address: 1,
+            network_id: 18,
+            spreading_factor: SpreadingFactory::Sf7,
+            bandwidth: Bandwidth::Khz125,
+            coding_rate: CodingRate::Cr45,
+            preamble: 12,
+            inner: None,
+            broken: false,
+            backoff: Backoff::with_bounds(Duration::from_millis(5), Duration::from_millis(20)),
+        };
+        (link, attempts)
+    }
+
+    /// The setup commands `connect` sends before the link can carry anything.
+    const SETUP_COMMANDS: usize = 3;
+
+    /// Send one small frame.
+    async fn send_one(link: &mut ReconnectingRylr998Link<GoesQuiet>) -> Result<usize, LinkError> {
+        link.send(
+            Mac([2, 0, 0, 0, 0, 1]),
+            &LinkFrameData {
+                dst: Mac::BROADCAST,
+                protocol: 0x4305,
+                payload: &[0; 40],
+            },
+        )
+        .await
+    }
+
+    /// A lost reply costs the frame and a reconnect, not the node.
+    ///
+    /// The driver awaits `send` on its own loop, so one that never returns
+    /// stops every other link, every timer and every management write.
+    #[tokio::test(start_paused = true)]
+    async fn send_gives_up_on_a_module_that_stops_answering() {
+        let (mut link, attempts) = link_to_module_answering(SETUP_COMMANDS);
+
+        let sent = tokio::time::timeout(Duration::from_secs(60), send_one(&mut link))
+            .await
+            .expect("send must not wait forever for a reply");
+        assert!(matches!(sent, Err(LinkError::Io)));
+
+        send_one(&mut link)
+            .await
+            .expect("the link reconnects and carries the next frame");
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    }
+
+    /// A module that never answers its setup fails the connect, so the node
+    /// reports it at startup rather than hanging there.
+    #[tokio::test(start_paused = true)]
+    async fn connect_gives_up_on_a_module_that_never_answers() {
+        let (mut link, _attempts) = link_to_module_answering(0);
+
+        let connected = tokio::time::timeout(Duration::from_secs(60), link.connect())
+            .await
+            .expect("connect must not wait forever for a reply");
+        assert!(connected.is_err());
     }
 }
