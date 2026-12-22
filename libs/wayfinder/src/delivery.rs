@@ -1178,6 +1178,20 @@ mod tests {
     }
 
     #[test]
+    fn a_report_is_judged_in_the_order_the_frames_were_sent() {
+        let mut ledger = source::<1>();
+        for i in 0..16 {
+            send(&mut ledger, at(i), mac(9), mac(5));
+        }
+        // 0..=7 lost, then 8..=15 received: the recovery is the newer window.
+        ledger
+            .apply_report(at(100), mac(9), report(15, 0x00ff))
+            .expect("applied");
+        // 1.0 -> 0.5 -> 0.75
+        assert_eq!(only(&ledger, 100).ratio, Some(192));
+    }
+
+    #[test]
     fn a_replayed_report_changes_nothing() {
         let mut ledger = source::<1>();
         for i in 0..8 {

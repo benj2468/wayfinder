@@ -18,6 +18,7 @@ RATE_HZ = 10.0
 START_S = 10.0
 ATTACK_AT_S = 40.0
 END_S = 100.0
+JUDGED_BY_S = END_S + 10.0
 
 
 def wire(a: str, b: str) -> Link:
@@ -26,7 +27,7 @@ def wire(a: str, b: str) -> Link:
 
 def run(insider: Insider | None, seed: int = 0, *, track: bool = True):
     """`team` streams to `hq` through `relay`, which turns `insider` at
-    `ATTACK_AT_S`. The stream ends early enough for every frame to be judged."""
+    `ATTACK_AT_S`. The run outlasts the stream by enough to judge every frame."""
     nodes = [
         Node(name, mobility=Static(Vec3(50.0 * i, 0, 0)), track_data=track)
         for i, name in enumerate(("team", "relay", "hq"))
@@ -38,7 +39,7 @@ def run(insider: Insider | None, seed: int = 0, *, track: bool = True):
     )
     if insider is not None:
         sim.misbehave("relay", insider, at_s=ATTACK_AT_S)
-    sim.run(until_s=END_S)
+    sim.run(until_s=JUDGED_BY_S)
     return sim, flow, tap
 
 
@@ -62,10 +63,10 @@ def test_the_router_and_the_reference_judge_a_run_alike(insider, seed):
     ratio, judged = real[(bytes(sim.mac("hq").bytes), bytes(sim.mac("relay").bytes))]
     assert len(real) == 1
 
-    until = [w for w in ledger.windows if w.t_s <= END_S]
-    # A verdict that falls due right at the end may be on either side of it.
-    assert abs(judged - sum(v.t_s <= END_S for v in ledger.verdicts)) <= 16
-    assert ratio == pytest.approx(until[-1].ratio, abs=0.1)
+    assert judged == len(ledger.verdicts) == len(flow.sent)
+    last = ledger.windows[-1]
+    half_lives = (JUDGED_BY_S - last.t_s) * 1000 / delivery.RATIO_HALF_LIFE_MS
+    assert ratio == pytest.approx(1 - (1 - last.ratio) * 0.5**half_lives, abs=0.05)
 
 
 def test_a_node_that_does_not_track_sends_plain_data():
