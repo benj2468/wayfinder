@@ -1401,10 +1401,10 @@ impl<
                     trace!(len, "host device rx frame");
                     let now = woke_at();
                     let eth = &rx_buffer[..len];
+                    let router = &mut shared.write().await.router;
+                    router.set_auth_time(now, clock.wall(now));
                     (now, LoopOutput {
-                        mesh: plan_host_frame(
-                            now, &mut shared.write().await.router, snooper, eth, tx_buffer,
-                        ),
+                        mesh: plan_host_frame(now, router, snooper, eth, tx_buffer),
                         local: None,
                     })
                 },
@@ -1425,6 +1425,7 @@ impl<
                     let epoch_offset = epoch_offset(*clock, clock_trusted, now);
                     let mut guard = shared.write().await;
                     let SharedRouter { router, identity_seed, renewal_provider } = &mut *guard;
+                    router.set_auth_time(now, clock.wall(now));
                     let mut adapter = RouterAdapter::new(router, now)
                         .with_epoch_unix(epoch_offset)
                         .with_clock_trusted(clock_trusted)
@@ -1460,8 +1461,10 @@ impl<
                     // process. Only `run_until_shutdown` cancels `run_once`,
                     // and every arm of it ends the process, so that window is
                     // not reachable in a running node.
+                    let router = &mut shared.write().await.router;
+                    router.set_auth_time(now, clock.wall(now));
                     ingest_and_report(
-                        &mut shared.write().await.router,
+                        router,
                         &record,
                         now,
                         clock.now_unix(now),
@@ -1490,6 +1493,7 @@ impl<
                     let mut out = LoopOutput::none();
                     let mut guard = shared.write().await;
                     let router = &mut guard.router;
+                    router.set_auth_time(now, clock.wall(now));
                     // Spelled out rather than `poll_due_all` because this arm
                     // holds a write guard it must not give up between calls.
                     // Every schedule the sleep above folded into `next_due`
