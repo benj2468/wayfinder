@@ -44,3 +44,11 @@ What is left is design 40 (`docs/design/40-board-revocation-store.md`): a store 
 ## Progress (2026-12-21)
 
 Ben accepted design 40's layouts for every board. The layout gate is its own PR, ahead of the DK's. The nRF52840 DK is wired but its restart check needs a board: enrol, revoke a member, isolate the DK, reset it, and confirm `GetSecurityStatus` still reports the revocation. Still to do, one PR each: the dongle, the ESP32, the WL55.
+
+## Progress (2026-12-22)
+
+The dongle, the ESP32 family and the WL55 are written, on `agent/firmware/{dongle,esp,wl55}-revocation-store`. None has run on a board.
+
+**The WL55 waits until that board can be enrolled.** It has no management port, so it holds no credential and ignores revocations: a stored list would stay empty. The code also costs 4,144 bytes of flash (200,012 to 204,156, local nightly build) on top of the 4 KiB store, against the 1 KiB limit in design 40 §3.7. A project coordinator (Claude) made this call, not Ben, and it is easy to change: the branch stays as it is.
+
+An ESP32 cannot be sent a real revocation yet, because no authority or bridge speaks ESP-NOW. Its board test covers only the identity and finding the store.
