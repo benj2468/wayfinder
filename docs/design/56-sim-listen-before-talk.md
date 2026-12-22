@@ -146,15 +146,27 @@ a millisecond, so it resumes up to that much late. Design 53's
 
 ## 4. Limits and edge cases
 
-- **Raw L2 on real Wi-Fi** gets ACKs only if the frame is addressed to the
-  receiving card's own MAC. A node whose mesh MAC differs would see neither
-  ACKs nor useful retries. I have not checked how a node is configured here.
+- **Raw L2 on real Wi-Fi: `WIFI_6M` stands for a node whose card has been given
+  its mesh address** (`ip link set dev <interface> address <mesh address>`).
+  Neighbours address data to the mesh address, and a card acknowledges only
+  frames for its own. A node does not set this up by itself. Without it, the
+  node still hears broadcasts, OGMs included, but Linux drops the data sent to
+  it, even in promiscuous mode, so its links look healthy and carry nothing.
+  PR 482 (wf-r2mc) found this on the kernel's simulated Wi-Fi radios, not on a
+  physical card, and adds a startup warning. The simulator does not model the
+  misconfigured case.
 - **A node that dies mid-exchange** sends no ACK. The sender uses up its
   attempts, then moves on.
 - **A node that moves** is judged at its position when each attempt starts.
 - **Cost.** The heavy grid ran at 21 times real time, against 44 for the 0.2 ms
   case, while carrying about seven times the delivered traffic. Large live runs
   have less headroom.
+- **Re-floods still collide when their senders can't hear each other.** On
+  `live_mesh.py` the base and the scout, on either side of the ridge, both
+  repeat the relay's OGM the moment they get it. The scout's copy buries the
+  base's at the relay every time, and after 16 misses the relay stops counting
+  the base as a two-way neighbour. In 6 of 30 seeds it lost its route for 0.3
+  to 3.4 s. This is the router's behaviour (wf-qbii), not the model's.
 - **Seven tries reach a long way.** On `live_mesh.py`, a few packets in a
   thousand cross the ridge after the relay is cut.
 
