@@ -20,7 +20,7 @@ interfaces.workspace = true
 
 [features]
 # Lets a caller's own policy choose among the live paths to a destination
-# (`BatmanEngine::prefer_next_hop`, design 57). Off by default, and only the
+# (`BatmanEngine::prefer_next_hop`, design 58). Off by default, and only the
 # simulator's extension turns it on: it adds a field to every originator
 # record, which a board should not pay for before a policy earns it.
 steering = []

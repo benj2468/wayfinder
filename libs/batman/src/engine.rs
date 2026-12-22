@@ -212,7 +212,7 @@ impl<
     /// Returns whether `destination` is known: there is nowhere to keep a
     /// preference for one that is not.
     ///
-    /// The seam a learned policy steers by (design 57). It orders the paths
+    /// The seam a learned policy steers by (design 58). It orders the paths
     /// that already pass every gate (fresh, proven, two-way) and creates none,
     /// so a wrong preference costs a worse path, never an unchecked one. This
     /// node re-floods the path it now uses at that path's TQ, so its neighbors
@@ -4470,7 +4470,7 @@ mod tests {
         );
     }
 
-    // ── a preferred next hop (design 57) ─────────────────────────────────────
+    // ── a preferred next hop (design 58) ─────────────────────────────────────
 
     /// Two live paths to originator 3: via 2 at TQ 190 and via 4 at TQ 90.
     fn two_path_engine() -> BatmanEngine<4> {
