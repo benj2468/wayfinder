@@ -914,9 +914,22 @@ relay blamed, by the model:
   the router should expose them.
 - **Neither change to the reports replaces that.** Design 46 §3.4 judges a
   packet once, so one that timed out stays lost even when a later report shows
-  it arrived. Correcting it, or adding a running total to each report, catches
-  more insiders. But both still blame an honest relay far more often than
-  `counts`, and on default fields they alarm on 14–16% of honest meshes.
+  it arrived. Two changes were tried: a late report may correct a timeout, or
+  each report also carries a running total. On sharp fields, where the alarm
+  holds at 5% and 1% of honest meshes, both rank the insider first and catch
+  it more often than `reports`. But they blame an honest relay in 8–31% of
+  attacked meshes, against 3–11% under `counts`. On default fields they alarm
+  on 16% and 14% of honest meshes against the 5% asked for, so their higher
+  catch rate there comes from a looser threshold, not better evidence. Ranked
+  first, which needs no threshold, moves from 88% to 84% and 91% for selective
+  forwarding, and from 68% to 79% and 82% for grayholes.
+- **That rests on how reports are lost here.** A report is lost on each hop
+  with that link's per-frame chance, is never resent, and is always dropped by
+  the insider once it turns. Neither change can bring back a report the
+  insider drops, and that is why both still blame honest relays. This is a
+  result under that loss model, not a property of design 46 in general. A
+  report that is resent, or that takes a path around the insider, was not
+  tried.
 - **An insider that lies in its own answers costs up to half the grayholes.**
   It cannot leave the route, because an honest neighbour's table puts it
   there, nor call its own links poor, because the other end's reading wins.
@@ -947,9 +960,9 @@ What this does not cover:
   | `counts` | 100 / 86 / 4% | 88 / 67 / 0% | 3% |
   | `counts`, tables polled every 5 s | 86 / 64 / 4% | 75 / 25 / 0% | 0% |
   | `counts`, insider names a false next hop | 93 / 64 / 4% | 62 / 42 / 0% | 3% |
-  | `reports` | 86 / 75 / 25% | 83 / 67 / 21% | 10% |
-  | `reports, corrected` | 93 / 75 / 18% | 71 / 71 / 21% | 8% |
-  | `reports, running count` | 89 / 86 / 21% | 79 / 67 / 21% | 10% |
+  | `reports` | 86 / 75 / 25% | 83 / 67 / 21% | 12% |
+  | `reports, corrected` | 93 / 75 / 18% | 71 / 71 / 21% | 10% |
+  | `reports, running count` | 89 / 82 / 21% | 79 / 67 / 21% | 10% |
 
   Under `counts` raw loss catches 25% and 0%. The ranking holds up better than
   the alarm: honest meshes now score higher, so the threshold has to be
