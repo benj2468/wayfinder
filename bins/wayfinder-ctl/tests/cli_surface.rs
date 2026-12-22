@@ -548,3 +548,20 @@ fn firmware_commands_parse() {
         "fw.manifest",
     ]));
 }
+
+// ── exporter: one long-running read ─────────────────────────────────────────
+
+/// Loopback by default: the page has no authentication, so exposing it is the
+/// operator's decision.
+#[test]
+fn exporter_listens_on_loopback_unless_told_otherwise() {
+    let Command::Exporter { listen } = parse(&["exporter"]) else {
+        panic!("expected exporter");
+    };
+    assert!(listen.ip().is_loopback());
+
+    let Command::Exporter { listen } = parse(&["exporter", "--listen", "0.0.0.0:9000"]) else {
+        panic!("expected exporter");
+    };
+    assert_eq!(listen.to_string(), "0.0.0.0:9000");
+}
