@@ -1,7 +1,8 @@
 # Design: rank a path by how much of what we send its neighbour hears
 
-**Status:** Proposed. Fixes #227. §9 has three decisions for Ben, each with a
-recommendation. The implementation lands after design 34's (§9.1).
+**Status:** Accepted, with every recommendation in §9 (wf-208, 2026-12-20).
+Fixes #227. Not implemented yet; the implementation lands after design 34's
+(§9.1).
 
 **Scope:** path ranking in `BatmanEngine` (`libs/batman/src/engine.rs`,
 `effective_tq`) and the per-neighbour echo evidence it reads
@@ -52,8 +53,8 @@ Non-goals:
 - Dead and frozen paths. Design 34 handles those, and this design composes
   with it (§3.4).
 - Choosing the egress *interface* toward a neighbour. That is
-  `LinkQualityTable::best_interface_for` in `libs/wayfinder`, by signal
-  strength, and stays so (§5, *multi-interface neighbours*).
+  `LinkQualityTable::best_interface_among` in `libs/wayfinder`, by liveness,
+  speed and signal (design 52), and stays so (§5, *multi-interface neighbours*).
 - Hysteresis in selection. There is none by decision (#117).
 - Splitting the round trip into its two directions (§8).
 
@@ -404,8 +405,8 @@ Two things here were not the design's aim:
   slot (§3.1). A suppressed emission takes no slot, as today
   (`LinkSymmetry::noted`).
 - **A multi-interface neighbour.** `r(n)` is the best interface's ratio. Data
-  to `n` goes out the interface `best_interface_for` picks by signal strength,
-  which can be a different one. On an open mesh egress already prefers the
+  to `n` goes out the interface `best_interface_among` picks (design 52), which can be
+  a different one. On an open mesh egress already prefers the
   verified interfaces. A lossy interface with a strong signal beside a clean
   one is then still chosen for data; that is an egress question, not a
   ranking one, and it is out of scope here.

@@ -804,7 +804,6 @@ mod protocol_filtering {
 
         let action = engine.handle_rx(core::time::Duration::ZERO, frame, None, &mut reply, &mut ());
 
-        // Unknown packet type should trigger the default match arm and be consumed (no route known)
         assert!(matches!(action, RoutingAction::Consumed));
     }
 
@@ -3243,5 +3242,68 @@ mod rx_trace_fields {
         assert!(logs_contain("seqno=7"));
         assert!(logs_contain("ttl=33"));
         assert!(!logs_contain("BatmanEchoPacket"));
+    }
+}
+
+/// A malformed frame's drop goes through one cold `trace_drop` callsite per
+/// module, with the reason as a field (design 37 §5.2, §8.1). Each distinct
+/// `trace!` callsite costs a board image its own formatting code, so seven
+/// field-free drop lines cost about 1.6 KB of flash where one costs about 230 B.
+///
+/// The record must still come from `batman::engine`, so that a
+/// `batman::engine=trace` filter keeps selecting it, and must still say which
+/// packet type was malformed.
+mod cold_drop_trace {
+    use core::time::Duration;
+
+    use tracing_test::traced_test;
+
+    use super::*;
+
+    /// Feed the engine a frame that has a valid two-byte prefix (packet type
+    /// and version) and nothing else, which every handler must reject as
+    /// malformed.
+    fn rx_truncated(ty: BatmanPacketType) {
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
+        let frame = make_link_frame(2, 0xff, ETH_P_BATMAN, vec![ty as u8, BATMAN_VERSION]);
+        let mut buf = [0u8; 256];
+        let mut reply = LinkFrameDataMut::from(&mut buf[..]);
+        let action = engine.handle_rx(
+            Duration::ZERO,
+            parse_link_frame(&frame),
+            None,
+            &mut reply,
+            &mut (),
+        );
+        assert!(matches!(action, RoutingAction::Consumed));
+    }
+
+    /// `Keepalive` is not listed: its header is exactly the two-byte prefix
+    /// `handle_rx` checks before dispatch, so its malformed branch cannot be
+    /// reached from here. It goes through `trace_drop` all the same.
+    #[test]
+    #[traced_test]
+    fn every_malformed_packet_type_is_dropped_through_one_callsite() {
+        let cases = [
+            (BatmanPacketType::Ogm, "malformed OGM"),
+            (BatmanPacketType::OgmEcho, "malformed OGM echo"),
+            (BatmanPacketType::Bcast, "malformed broadcast"),
+            (BatmanPacketType::Unicast, "malformed unicast"),
+            (BatmanPacketType::Mcast, "malformed multicast"),
+            (BatmanPacketType::EchoRequest, "malformed echo packet"),
+        ];
+        for (ty, _) in cases {
+            rx_truncated(ty);
+        }
+
+        for (ty, reason) in cases {
+            assert!(
+                logs_contain(&format!("batman::engine: drop reason=\"{reason}\"")),
+                "{ty:?}: no `drop` record with reason {reason:?}"
+            );
+        }
+        // The per-site message form is gone, so the reason is never logged
+        // twice in two shapes.
+        assert!(!logs_contain("drop: malformed"));
     }
 }

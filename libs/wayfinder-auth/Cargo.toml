@@ -19,13 +19,22 @@ getrandom = { version = "0.2", optional = true }
 # actually hashes with it, and cargo unifies the two to one copy.
 sha2 = { version = "0.10", default-features = false, optional = true }
 interfaces.workspace = true
+# Design 27's link-layer AEAD (`aead` feature): RFC 8439 ChaCha20-Poly1305,
+# used through its detached in-place API. Default features off: they are
+# `alloc` and `getrandom`, and the module needs neither. See `src/aead.rs`.
+chacha20poly1305 = { version = "0.11", default-features = false, optional = true }
 
 [features]
 default = ["std"]
 # Pulls in the host-only certificate authority (root-key custody, issuing,
 # revocation) and OS-RNG keypair generation.  Leave off for `no_std` embedded
 # nodes, which only verify certs and derive pairwise keys.
-std = ["ed25519-dalek/std", "dep:getrandom"]
+std = ["ed25519-dalek/std", "dep:getrandom", "aead"]
+# ChaCha20-Poly1305 with a 16-byte ICV, for design 27's link-layer
+# encryption (`wayfinder_auth::aead`). On with `std`, so the host builds and
+# tests it; a board names it on its own dependency once it secures a link, and
+# links none of it until then.
+aead = ["dep:chacha20poly1305"]
 # Build SHA-512 — which Ed25519 runs on every seed expansion, sign and verify —
 # as a rolled loop instead of `sha2`'s fully unrolled round (~10 KiB of flash on
 # a Cortex-M4, as one function). Same digest, fewer bytes, more cycles; worth it

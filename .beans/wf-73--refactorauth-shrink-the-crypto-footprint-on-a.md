@@ -109,3 +109,29 @@ Findings so far (GitLab !198 implements the first):
 ---
 
 _Migrated from GitHub issue #73 (deleted after the move to beans, 2026-12-15), opened by benj2468._
+
+## Re-measured at HEAD (footprint-engineer, 2026-12-19)
+
+Measured at `f4080668`, `bins/wayfinder-wl55jc`, `--release` (`opt-level = "z"`, fat LTO, profile `wl55jc`). Two toolchains, because they differ here (wf-pbkg): CI's 1.96.1 through `just stack-budget-wl55jc`, and the devShell's nightly 1.99.0 (2026-08-13) through `cargo build --release`. Flash is `.vector_table + .text + .rodata + .data` and statics `.data + .bss`, from `readelf -SW`; per crate is `cargo bloat --release --crates`; per symbol `nm -S --size-sort -C`. Flash figures include the checkout's path in panic locations (wf-v848), so compare them only with a build from the same path.
+
+| crate | Sept | now (nightly) |
+|---|---|---|
+| `curve25519_dalek` | 15.0 KiB | 15.0 KiB |
+| `sha2` | 10.8 KiB | **910 B** (#211, `compact-sha512`) |
+| `blake2` | 4.3 KiB | 4.3 KiB |
+| `wayfinder_auth` | 2.6 KiB | 2.9 KiB |
+| `digest` | 0.9 KiB | 918 B |
+
+**The last open question, the `fiat` backend: measured, and it is not a lever.** Built with `RUSTFLAGS='-C link-arg=-Tlink.x -C link-arg=-Tdefmt.x --cfg curve25519_dalek_backend="fiat"'` into a scratch `CARGO_TARGET_DIR`, against a baseline built the same way without the `cfg` (26 `fiat_*` symbols in the image confirm it took effect; `fiat-crypto` 0.2.9 is already in the board's `Cargo.lock`):
+
+| | `serial` (default) | `fiat` | Δ |
+|---|---|---|---|
+| `.text` | 154,004 | 154,600 | **+596** |
+| flash | 214,376 | 214,972 | +596 |
+| curve symbols (`curve25519`/`fiat_` in `nm`) | 15,742 | 16,312 | +570 |
+| deepest stack chain | 15,452 | 15,308 | −144 |
+| statics | 29,452 | 29,452 | 0 |
+
+`fiat` replaces only the field arithmetic. `Scalar29` (the 3.8 KiB `mul`, `montgomery_mul`, `reduce`) is the same in both. So the default backend is already the smaller one on Cortex-M4.
+
+With that, every item under "What to investigate" is answered: rolled SHA-512 done (#211), `blake2` kept for wire reasons, the feature audit clean, `fiat` larger. **I suggest scrapping this bean**: nothing left in it would make the image smaller without changing the crypto (which is out of scope here by its own terms). Status left for Ben.

@@ -20,6 +20,7 @@ reconsider — not before.
 | `mesh.js`                   | The hero diagram, plus two small page behaviours. No dependencies.                                    |
 | `og.html`                   | 1200×630 source for the social card. **Not published** — the build script deletes it from the output. |
 | `sim/`                      | The simulation lab (`/sim/`): `index.html`, `lab.css`, `lab.js`, and `data/*.json` exported by the scenarios. |
+| `fonts/`                    | Inter, JetBrains Mono and Space Grotesk, self-hosted (see below), with their OFL licences. |
 | `_headers`                  | Cloudflare Pages security headers + cache policy.                                                     |
 | `robots.txt`, `sitemap.xml` | Standard.                                                                                             |
 
@@ -27,6 +28,15 @@ The logo is **not** in this directory. `assets/logo/` is the repo's single
 source of truth for the mark (see its own `README.md`), and the build script
 copies the three files in at assemble time — so the page cannot drift from the
 dashboard's copy of the mark.
+
+**The fonts are self-hosted, so a visit contacts no one but this origin.**
+`fonts/` holds one variable `woff2` per family, Google Fonts' latin subset
+(the same bytes `fonts.gstatic.com` served), and `styles.css` declares them;
+every page, the lab and sandbox included, loads that stylesheet. The latin
+`unicode-range` covers every character the pages use except `→`, which no
+subset of these families ever covered. A character outside the range falls
+back to the system font, so copy in another script needs its subset added
+here first. The CSP's `font-src 'self'` would block any other host anyway.
 
 ## Working on it
 
@@ -43,7 +53,7 @@ a 404.
 ## Design notes
 
 The palette is the logo's, not a new one — warm paper, near-black ink, and the
-mark's red used only as an accent. Two consequences worth knowing before
+mark's red used only as an accent. Three consequences worth knowing before
 editing:
 
 - **The page commits to one light theme.** A dashboard has to follow the
@@ -56,6 +66,13 @@ editing:
   as an `<img>` it renders black on the black footer. `assets/logo/README.md`
   covers this; the mask keys off alpha and takes its colour from
   `background-color`.
+- **Red text is `--red-text`, never `--red`.** The mark's red is under WCAG
+  AA (4.5:1) on every paper surface, and `--red-ink` is under it on the ink
+  section's cards, so red _copy_ takes a darker shade on paper and a lighter
+  one on ink (`.section--ink` re-points the token). `--red` and `--red-ink`
+  stay for fills, strokes and rules, where the bar is 3:1. Lighthouse does
+  not catch every case: its pass did not flag the `01`–`04` labels, which
+  failed.
 
 The hero diagram runs a real Dijkstra over a real link graph rather than
 replaying a scripted animation, because the failure sequence would otherwise
@@ -231,8 +248,8 @@ The page points people at the **open-source repository**
 (`github.com/benj2468/wayfinder`) — the nav, the closing card and the footer all
 link there. A few things should be changed deliberately, not left to rot:
 
-- **`info@wayfndr.dev`** appears in two places in `index.html` (the closing
-  card and the footer). It needs a mailbox behind it; Cloudflare Email Routing will
+- **`info@wayfndr.dev`** appears in three places in `index.html` (the Start
+  section's third step, the closing card and the footer). It needs a mailbox behind it; Cloudflare Email Routing will
   forward it to a real address without hosting mail.
 - **No claims on the landing page carry numbers.** (The simulation lab does,
   because each comes with its model, parameters and the command that
@@ -249,11 +266,13 @@ link there. A few things should be changed deliberately, not left to rot:
   medium at all, so the page would not date every time a driver landed; that
   was reversed, because "any medium that can carry a frame" reads to a buyer as
   a tautology rather than a capability, and because nobody searches for "frame
-  carrier" — they search for the radio they own. So LoRa, Bluetooth LE, raw
-  Ethernet, raw IP and UDP are named, as an illustration of the seam.
+  carrier" — they search for the radio they own. So LoRa, IEEE 802.15.4, Bluetooth LE,
+  raw Ethernet, raw IP and UDP are named, as an illustration of the seam.
 
-  Two things that follow. **Only name a leg that actually ships**: the
-  `ieee802154` / `at86rf233` / `nrf-ieee802154` crates exist and are tested, but
-  no board or config instantiates them, so 802.15.4 stays off the page until one
-  does. And **keep the naming in one place** — the proof strip — so a new driver
-  is a one-line edit rather than a hunt.
+  Two things that follow. **Only name a leg that actually ships**, meaning a
+  board or a config in `main` uses it, not merely that a driver crate exists
+  and is tested. 802.15.4 stayed off the page on that rule until the nRF52840
+  boards started meshing over it (`libs/wayfinder-nrf/src/node.rs`). The same
+  rule keeps the ESP32 boards off the relay list until they have a medium. And
+  **keep the naming in one place**, the "Any link, all at once" diagram in How
+  it works, so a new driver is a one-line edit rather than a hunt.

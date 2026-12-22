@@ -236,7 +236,7 @@ def test_inspect_reports_the_numbers_that_decide_whether_to_train(
     assert "rows" in out
     assert "labelled" in out
     assert "baseline agrees" in out
-    assert "etx regret" in out
+    assert "regret (-ln p)" in out
 
 
 def test_inspect_breaks_the_total_down_per_shard(dataset, capsys) -> None:

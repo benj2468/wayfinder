@@ -33,6 +33,7 @@ use tun_rs::DeviceBuilder;
 use tun_rs::Layer;
 use wayfinder::config::Config;
 use wayfinder::config::LinkFeatures;
+use wayfinder::config::LinkSpeed;
 use wayfinder::config::LinkTransport;
 use wayfinder::config::LocalDistributionMechanism;
 use wayfinder::config::ServerConfig;
@@ -675,6 +676,7 @@ async fn main() -> anyhow::Result<()> {
     let mut trickle: Vec<TrickleConfig> = Vec::new();
     let mut features: Vec<LinkFeatures> = Vec::new();
     let mut names: Vec<String> = Vec::new();
+    let mut speeds: Vec<Option<LinkSpeed>> = Vec::new();
     for (idx, link) in config.links.into_iter().enumerate() {
         // Resolve the label before the transport is moved out below; an unnamed
         // link falls back to its transport kind plus this index.
@@ -684,7 +686,7 @@ async fn main() -> anyhow::Result<()> {
                 bind_addr,
                 remote_addr,
             } => {
-                interfaces.push(build_udp_link(bind_addr, remote_addr, &mut join_set).await?);
+                interfaces.push(build_udp_link(bind_addr, remote_addr).await?);
             }
             LinkTransport::UdpMulti {
                 bind_addr,
@@ -706,15 +708,13 @@ async fn main() -> anyhow::Result<()> {
                 remote_addr,
                 protocol,
             } => {
-                interfaces.push(
-                    build_raw_ip_link(bind_addr, remote_addr, protocol, &mut join_set).await?,
-                );
+                interfaces.push(build_raw_ip_link(bind_addr, remote_addr, protocol).await?);
             }
             LinkTransport::RawL2 {
                 interface,
                 ethertype,
             } => {
-                interfaces.push(build_raw_l2_link(&interface, ethertype)?);
+                interfaces.push(build_raw_l2_link(&interface, ethertype, Mac(mac_addr))?);
             }
             LinkTransport::Rylr998 {
                 device,
@@ -758,6 +758,7 @@ async fn main() -> anyhow::Result<()> {
                 bail!("test links are only valid in the test harness, not the wayfinder-tap node")
             }
         }
+        speeds.push(link.speed);
         trickle.push(link.ogm);
         features.push(link.features);
     }
@@ -876,6 +877,11 @@ async fn main() -> anyhow::Result<()> {
         names,
         query_rx,
     );
+    for (idx, speed) in speeds.into_iter().enumerate() {
+        if let Some(speed) = speed {
+            driver.set_link_speed(idx, speed).await;
+        }
+    }
     // Where certificate-validity time comes from. Applied before anything can
     // make a dated decision, and reported at startup either way: an operator
     // whose node is silently refusing to issue certificates must be able to see
@@ -905,6 +911,18 @@ async fn main() -> anyhow::Result<()> {
     let lazy_cert_distribution = settings
         .lazy_cert_distribution
         .unwrap_or(config.lazy_cert_distribution);
+
+    // This boot's nonce session, drawn from the OS RNG before any credential is
+    // restored (the order is not load-bearing; design 51 §4.3). Without it the
+    // node's next-hop challenge nonces repeat after every restart, and an
+    // answer recorded in an earlier session proves a neighbour again
+    // (wf-qnp6). Seeded whether or not auth is configured, so a credential
+    // installed later over `set-auth` finds it.
+    driver
+        .with_router_mut(|r| {
+            r.seed_session(wayfinder::wayfinder_auth::SessionEntropy::from_os_rng())
+        })
+        .await;
 
     // Fail-closed policy: when configured, the router stays inert (see
     // `CentralRouter::auth_locked`) until a membership cert is installed below
@@ -1382,7 +1400,7 @@ async fn main() -> anyhow::Result<()> {
     // tokio worker has, well inside the main thread's 8 MiB. Moving the loop
     // onto a worker would abort a debug build's first `SetAuth`.
     //
-    // Not `driver.run().await`: every listener and carrier spawned above lives
+    // Not `driver.run().await`: every listener and task spawned above lives
     // in `join_set`, and awaiting only the driver let one of them die leaving
     // the node routing perfectly with no management API and nothing said about
     // it. See `shutdown`, which also installs the signal handling this binary

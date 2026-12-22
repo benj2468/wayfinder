@@ -234,6 +234,12 @@ async fn ble_scan_task(sd: &'static Softdevice, reports: &'static ReportQueue) -
 }
 
 impl LinkT for NrfBleLink {
+    /// Each fragment is held for an advertising dwell, which leaves a few
+    /// kbit/s.
+    fn speed(&self) -> wayfinder::link::LinkSpeed {
+        wayfinder::link::LinkSpeed::Slow
+    }
+
     /// A broadcast medium: every `send` reaches every neighbor, whatever
     /// `data.dst` says. See [`wayfinder::link::FanOut::broadcast`].
     fn fan_out(&self) -> Option<wayfinder::link::FanOut> {

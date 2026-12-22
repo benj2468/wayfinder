@@ -50,7 +50,12 @@ impl<
     /// `lazy_cert_distribution` is enabled, to emit an 8-byte fingerprint
     /// instead — see that method for details; the two are otherwise
     /// identical (same signed message, same revocation attachment).
-    pub fn augment_ogm(&mut self, buf: &mut [u8], len: usize) -> Option<usize> {
+    ///
+    /// `iface_idx` is the interface the OGM is built for. It is unused for
+    /// now: design 45 §3.2 uses it to make every pending revocation record
+    /// cross every link, a capped one included.
+    pub fn augment_ogm(&mut self, iface_idx: usize, buf: &mut [u8], len: usize) -> Option<usize> {
+        let _ = iface_idx;
         self.augment_ogm_with_cert_record(buf, len, false)
     }
 
@@ -64,9 +69,52 @@ impl<
     /// representation of the cert differs, not what is signed — so a
     /// verifier reconstructs the same signed message from whichever cert its
     /// cache holds for the fingerprint. Otherwise identical: same TVLV/
-    /// signature failure modes, same revocation attachment.
-    pub fn augment_ogm_lazy(&mut self, buf: &mut [u8], len: usize) -> Option<usize> {
-        self.augment_ogm_with_cert_record(buf, len, true)
+    /// signature failure modes, same revocation attachment, and the same
+    /// (for now unused) `iface_idx`.
+    pub fn augment_ogm_lazy(
+        &mut self,
+        iface_idx: usize,
+        buf: &mut [u8],
+        len: usize,
+    ) -> Option<usize> {
+        // Design 39 §4.2: the full certificate on this interface's first
+        // `CERT_ANNOUNCE_COUNT` OGMs and every `CERT_BEACON_EVERY`th after, so
+        // a neighbour learns it without spending a fetch from its budget.
+        let Some(slot) = self.cert_announcements.get(iface_idx).copied() else {
+            return self.augment_ogm_with_cert_record(buf, len, false);
+        };
+        if slot.due() {
+            // The full record is checked for room before anything is
+            // written, so a `None` here leaves `buf` as it was. A link with
+            // room for the fingerprint but not the certificate still carries
+            // the OGM, and the announcement stays owed.
+            if let Some(out) = self.augment_ogm_with_cert_record(buf, len, false) {
+                self.cert_announcements[iface_idx].note(true);
+                return Some(out);
+            }
+        }
+        let out = self.augment_ogm_with_cert_record(buf, len, true)?;
+        if !slot.due() {
+            self.cert_announcements[iface_idx].note(false);
+        }
+        Some(out)
+    }
+
+    /// Owe the full certificate on every interface's next
+    /// [`CERT_ANNOUNCE_COUNT`] lazy OGMs: the certificate in force has
+    /// changed, and neighbours hold the old one at best.
+    pub(super) fn rearm_cert_announcement(&mut self) {
+        self.cert_announcements = [CertAnnouncement::armed(); crate::MAX_INTERFACES];
+    }
+
+    /// Spend every interface's announcement, so the next lazy OGMs carry the
+    /// fingerprint: for tests that are about the fingerprint path itself.
+    #[cfg(test)]
+    pub(crate) fn spend_cert_announcement(&mut self) {
+        self.cert_announcements = [CertAnnouncement {
+            remaining: 0,
+            since_beacon: 0,
+        }; crate::MAX_INTERFACES];
     }
 
     /// Shared implementation for [`augment_ogm`](Self::augment_ogm) and
@@ -327,13 +375,11 @@ impl<
                 };
                 self.ogm_crypto_ops += 1;
                 // A low-order X25519 key would make this "pairwise" key public,
-                // and every directed tag on the link forgeable by anyone.
-                let pairwise_key = match self.keypair.pairwise_key(&verified.x_pubkey) {
-                    Ok(key) => key,
-                    Err(e) => {
-                        tracing::trace!(error = ?e, "auth: dropping OGM whose certificate carries a low-order x25519 key");
-                        return OgmVerdict::Rejected;
-                    }
+                // and every directed tag on the link forgeable by anyone. The
+                // root signed it, so the refusal is said out loud (wf-109).
+                let Ok(pairwise_key) = self.keypair.pairwise_key(&verified.x_pubkey) else {
+                    Self::report_misissued_certificate(verified.mac, &verified.ed_pubkey);
+                    return OgmVerdict::Rejected;
                 };
                 (verified, pairwise_key, false)
             }
@@ -550,7 +596,7 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
 
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         assert_eq!(b.neighbors().len(), 1);
@@ -576,7 +622,7 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         let after_first = b.ogm_crypto_ops;
 
@@ -601,12 +647,12 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         let after_first = b.ogm_crypto_ops;
 
         let (mut buf, len) = bare_ogm(mac(2), 8);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         assert_eq!(
             b.ogm_crypto_ops - after_first,
@@ -627,7 +673,7 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         let after_first = b.ogm_crypto_ops;
 
@@ -650,7 +696,7 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         b.set_time(Duration::from_secs(2000), Clocked::At(2000));
@@ -666,7 +712,7 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         let record = authority.revoke(mac(2), 50, 1000);
@@ -683,7 +729,7 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
 
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         let n = b.neighbors().first().expect("one neighbor");
@@ -707,7 +753,7 @@ mod tests {
         let mut a = member(&authority, 2, mac(2), 1000);
         let mut b = member(&authority, 3, mac(3), 1000);
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).unwrap();
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
         buf[len - 1] ^= 0xff; // flip a signature byte
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Rejected);
     }
@@ -721,7 +767,7 @@ mod tests {
         let mut a = member(&authority, 2, mac(2), 1000);
         let mut b = member(&authority, 3, mac(3), 1000);
         let (mut buf, len) = bare_ogm(mac(9), 7);
-        let len = a.augment_ogm(&mut buf, len).unwrap();
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Rejected);
     }
 
@@ -737,10 +783,58 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
 
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Rejected);
         assert_eq!(b.neighbors().len(), 0, "no neighbor is cached for it");
+    }
+
+    /// The same refusal is said out loud, as a `MisissuedCertificate` alarm
+    /// against the address the certificate names (wf-109).
+    ///
+    /// The mesh root signed this certificate, so the refusal is a statement
+    /// about the authority, not about an outsider, and an operator cannot
+    /// learn it from a `trace!` line. A flood of it is one row with a count:
+    /// the refused certificate never enters the neighbour memo, so every copy
+    /// reaches the refusal.
+    #[test]
+    fn a_cert_with_a_low_order_x25519_key_raises_a_misissued_certificate_alarm() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member_with_x_pubkey(&authority, 2, mac(2), 1000, [0u8; 32]);
+        let mut b = member(&authority, 3, mac(3), 1000);
+
+        let alarms = alarms_raised_by(|| {
+            for seqno in 7..10 {
+                let (mut buf, len) = bare_ogm(mac(2), seqno);
+                let len = a.augment_ogm(0, &mut buf, len).expect("augment");
+                assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Rejected);
+            }
+        });
+
+        assert_one_misissued_certificate_alarm(&alarms, mac(2), 3);
+    }
+
+    /// An outsider's certificate (here, another mesh's) is refused without
+    /// the alarm. Anyone can produce one of those at will, so raising it would
+    /// make the alarm mean "somebody is transmitting nearby" and bury the
+    /// misissuance it exists for.
+    #[test]
+    fn a_foreign_cert_raises_no_misissued_certificate_alarm() {
+        let ours = Authority::from_seed(&[1; 32], 0xABCD);
+        let theirs = Authority::from_seed(&[9; 32], 0xABCD);
+        let mut foreign = member_with_x_pubkey(&theirs, 2, mac(2), 1000, [0u8; 32]);
+        let mut b = member(&ours, 3, mac(3), 1000);
+
+        let alarms = alarms_raised_by(|| {
+            let (mut buf, len) = bare_ogm(mac(2), 7);
+            let len = foreign.augment_ogm(0, &mut buf, len).expect("augment");
+            assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Rejected);
+        });
+
+        assert!(
+            alarms.is_empty(),
+            "nothing the root signed was refused: {alarms:?}"
+        );
     }
 
     /// A node from another mesh (different trust anchor) is rejected — the
@@ -752,7 +846,7 @@ mod tests {
         let mut foreign = member(&theirs, 2, mac(2), 1000);
         let mut b = member(&ours, 3, mac(3), 1000);
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = foreign.augment_ogm(&mut buf, len).unwrap();
+        let len = foreign.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Rejected);
     }
 
@@ -764,7 +858,7 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
         b.set_time(Duration::from_secs(2000), Clocked::At(2000)); // past a's not_after = 1000
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).unwrap();
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Rejected);
     }
 
@@ -782,7 +876,7 @@ mod tests {
         let mcast_record = TVLV_HDR + 4;
         buf[TVLV_LEN_OFF..TVLV_LEN_OFF + 2].copy_from_slice(&(mcast_record as u16).to_be_bytes());
 
-        let len = a.augment_ogm(&mut buf, len).unwrap();
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         // The mcast TVLV is still findable after the appended records.
         assert_eq!(
@@ -800,9 +894,11 @@ mod tests {
         let authority = Authority::from_seed(&[1; 32], 0xABCD);
         let mut a = member(&authority, 2, mac(2), 1000);
         let mut b = member(&authority, 3, mac(3), 1000);
+        // Past the full-certificate announcement (design 39 §4.2).
+        a.spend_cert_announcement();
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm_lazy(&mut buf, len).unwrap();
+        let len = a.augment_ogm_lazy(0, &mut buf, len).unwrap();
 
         // No Cert TVLV at all — only the 8-byte fingerprint.
         assert!(find_tvlv(&buf[OGM_HDR..len], TvlvType::Cert).is_none());
@@ -831,12 +927,13 @@ mod tests {
 
         // Prime the cache with one legacy-format OGM.
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).unwrap();
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
-        // Every subsequent OGM can be lazy.
+        // Every subsequent OGM can be lazy, once the announcement is spent.
+        a.spend_cert_announcement();
         let (mut buf, len) = bare_ogm(mac(2), 8);
-        let len = a.augment_ogm_lazy(&mut buf, len).unwrap();
+        let len = a.augment_ogm_lazy(0, &mut buf, len).unwrap();
         assert!(find_tvlv(&buf[OGM_HDR..len], TvlvType::Cert).is_none());
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
     }
@@ -852,7 +949,7 @@ mod tests {
         assert!(a.ingest_revocation(&record));
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm_lazy(&mut buf, len).unwrap();
+        let len = a.augment_ogm_lazy(0, &mut buf, len).unwrap();
         assert!(find_tvlv(&buf[OGM_HDR..len], TvlvType::Revoke).is_some());
     }
 
@@ -1177,7 +1274,7 @@ mod tests {
             Clocked::At(ISSUED_AT + 60),
         );
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(clocked.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         assert_eq!(
             clocked.unjudged_admissions(),
@@ -1282,7 +1379,7 @@ mod tests {
 
         // Prime the cache with a full-cert OGM first.
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).unwrap();
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         // A subsequent fingerprint-only OGM verifies from the cache.
@@ -1302,7 +1399,7 @@ mod tests {
 
         let mut a1 = member(&authority, 2, mac(2), 1000);
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a1.augment_ogm(&mut buf, len).unwrap();
+        let len = a1.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         // Rotation: same MAC, freshly issued cert with different keys.
@@ -1330,7 +1427,7 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).unwrap();
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         let (mut buf, len) = bare_ogm(mac(2), 8);
@@ -1349,7 +1446,7 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).unwrap();
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         b.set_time(Duration::from_secs(2000), Clocked::At(2000)); // past a's not_after = 1000
@@ -1371,5 +1468,156 @@ mod tests {
             b.neighbor_cert(mac(2)).is_none(),
             "an expired cert must not remain usable"
         );
+    }
+
+    // ── certificates announced in full (design 39 §4.2) ──────────────────────
+
+    /// Emit one lazy OGM from `a` on `iface` and say whether it carried the
+    /// full certificate (`true`) or only its fingerprint (`false`).
+    fn lazy_emission_is_full(a: &mut OgmAuth, iface: usize, seqno: u32) -> bool {
+        let (mut buf, len) = bare_ogm(Mac(a.cert.node_mac), seqno);
+        let len = a.augment_ogm_lazy(iface, &mut buf, len).expect("augment");
+        let tvlvs = &buf[OGM_HDR..len];
+        match (
+            find_tvlv(tvlvs, TvlvType::Cert),
+            find_tvlv(tvlvs, TvlvType::CertFp),
+        ) {
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            other => panic!("exactly one certificate record, got {other:?}"),
+        }
+    }
+
+    /// The emissions, numbered from 1, that design 39 §4.2 puts the full
+    /// certificate on: the first three, then every eighth after those.
+    fn announced(n: u32) -> bool {
+        let announce = u32::from(CERT_ANNOUNCE_COUNT);
+        n <= announce || (n - announce).is_multiple_of(u32::from(CERT_BEACON_EVERY))
+    }
+
+    /// Design 39 test 6. A fresh `OgmAuth` with lazy distribution on
+    /// announces its certificate on its first three OGMs, sends fingerprints
+    /// after that, and beacons the full certificate on every eighth.
+    #[test]
+    fn lazy_ogms_announce_then_beacon_the_full_certificate() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+
+        let full: Vec<u32> = (1..=27)
+            .filter(|&n| lazy_emission_is_full(&mut a, 0, n))
+            .collect();
+        assert_eq!(full, [1, 2, 3, 11, 19, 27]);
+        assert!((1..=27).all(|n| full.contains(&n) == announced(n)));
+    }
+
+    /// Each interface keeps its own schedule. Two links on the same Trickle
+    /// timing emit alternately, and one shared count would put every
+    /// beacon on the same one of them, so a neighbour heard only over the
+    /// other would never get one.
+    #[test]
+    fn each_interface_announces_and_beacons_on_its_own_schedule() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+
+        for n in 1..=27 {
+            for iface in 0..2 {
+                assert_eq!(
+                    lazy_emission_is_full(&mut a, iface, n),
+                    announced(n),
+                    "emission {n} on interface {iface}"
+                );
+            }
+        }
+    }
+
+    /// Design 39 test 6b. An augmentation that fails suppresses its OGM, so it
+    /// must not spend an announcement that never went out.
+    #[test]
+    fn a_suppressed_emission_spends_no_announcement() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+
+        let (mut buf, len) = bare_ogm(mac(2), 1);
+        assert_eq!(
+            a.augment_ogm_lazy(0, &mut buf[..len + 4], len),
+            None,
+            "no room for either record"
+        );
+        let full: Vec<bool> = (1..=4)
+            .map(|n| lazy_emission_is_full(&mut a, 0, n))
+            .collect();
+        assert_eq!(full, [true, true, true, false]);
+    }
+
+    /// A link with room for a fingerprint OGM but not a full-certificate one
+    /// still carries this node's OGMs: the announcement falls back to the
+    /// fingerprint rather than suppressing the emission, and stays owed.
+    #[test]
+    fn an_announcement_that_does_not_fit_falls_back_to_the_fingerprint() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+
+        let (mut buf, len) = bare_ogm(mac(2), 1);
+        let room = len + TVLV_HDR + 8 + TVLV_HDR + SIG_LEN;
+        let out = a
+            .augment_ogm_lazy(0, &mut buf[..room], len)
+            .expect("a fingerprint OGM fits");
+        assert!(find_tvlv(&buf[OGM_HDR..out], TvlvType::CertFp).is_some());
+
+        let full: Vec<bool> = (2..=5)
+            .map(|n| lazy_emission_is_full(&mut a, 0, n))
+            .collect();
+        assert_eq!(full, [true, true, true, false], "all three still owed");
+    }
+
+    /// Design 39 test 7. A renewal changes the certificate in force, so the
+    /// next three OGMs announce the *new* one in full.
+    #[test]
+    fn a_renewal_rearms_the_announcement() {
+        let authority = Authority::from_seed(&[7; 32], 42);
+        let kp = Keypair::from_seed(&[1; 32]);
+        let mut a = member(&authority, 1, mac(1), 1000);
+        a.set_renewal_authority(Some(&Keypair::from_seed(&[3; 32]).ed_pubkey()));
+        for n in 1..=5 {
+            lazy_emission_is_full(&mut a, 0, n);
+        }
+
+        let mut req = [0u8; 512];
+        a.build_renewal_request(&mut req).unwrap();
+        let fresh = authority.issue_cert(mac(1), kp.ed_pubkey(), kp.x_pubkey(), 0, 5000);
+        assert!(a.ingest_renew_reply(fresh.as_bytes()));
+
+        for n in 6..=8 {
+            let (mut buf, len) = bare_ogm(mac(1), n);
+            let len = a.augment_ogm_lazy(0, &mut buf, len).unwrap();
+            assert_eq!(
+                find_tvlv(&buf[OGM_HDR..len], TvlvType::Cert),
+                Some(fresh.as_bytes()),
+                "emission {n} announces the renewed certificate"
+            );
+        }
+        assert!(!lazy_emission_is_full(&mut a, 0, 9));
+    }
+
+    /// Design 39 test 8. A neighbour that hears one announcement verifies it
+    /// and caches the certificate, so the fingerprints that follow resolve
+    /// without a fetch.
+    #[test]
+    fn an_announcement_teaches_a_neighbour_without_a_fetch() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+        let mut b = member(&authority, 3, mac(3), 1000);
+
+        let (mut buf, len) = bare_ogm(mac(2), 1);
+        let len = a.augment_ogm_lazy(0, &mut buf, len).unwrap();
+        assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
+
+        for n in 2..=3 {
+            lazy_emission_is_full(&mut a, 0, n);
+        }
+        let (mut buf, len) = bare_ogm(mac(2), 4);
+        let len = a.augment_ogm_lazy(0, &mut buf, len).unwrap();
+        assert!(find_tvlv(&buf[OGM_HDR..len], TvlvType::CertFp).is_some());
+        assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
     }
 }

@@ -16,8 +16,8 @@ representable here at all, and training against one silently converges to
 garbage rather than failing loudly.
 
 That is the right trade for this task: the oracle's label *is* pointwise, since
-"best next hop" means "lowest true ETX through this candidate", and ETX through
-a candidate is a property of that candidate alone. If a future target needs
+"best next hop" means "lowest true `-ln p` through this candidate", and that
+cost through a candidate is a property of that candidate alone. If a future target needs
 cross-candidate reasoning, this has to become an attention block over the four
 slots first — see the README.
 

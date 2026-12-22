@@ -417,6 +417,10 @@ pub struct NodeMetricsData {
     pub uptime_secs: u64,
     /// Distinct directly-reachable (one-hop) neighbours.
     pub neighbor_count: u32,
+    /// Neighbours heard that have not shown they hear this node back: a one-way
+    /// link, seen from the receiving end. Zero on an authenticated mesh, where
+    /// the next-hop proof makes the same check.
+    pub unverified_neighbor_count: u32,
     /// Originator (routing) table occupancy.
     pub originators: TableOccupancyData,
     /// Broadcast-deduplication table occupancy.
@@ -879,6 +883,9 @@ pub enum AlarmKindData {
     /// The revocation list could not be made durable, so a restart would
     /// forget the unsaved records.
     RevocationNotDurable,
+    /// A root-signed certificate was refused as unusable (a low-order X25519
+    /// key): the authority issued a broken credential.
+    MisissuedCertificate,
 }
 
 /// Who or what an alarm is about.
@@ -1810,6 +1817,7 @@ fn proto_alarm_kind(kind: AlarmKindData) -> AlarmKind {
         AlarmKindData::CertifiedAddressMismatch => AlarmKind::CertifiedAddressMismatch,
         AlarmKindData::CertNotDurable => AlarmKind::CertNotDurable,
         AlarmKindData::RevocationNotDurable => AlarmKind::RevocationNotDurable,
+        AlarmKindData::MisissuedCertificate => AlarmKind::MisissuedCertificate,
     }
 }
 
@@ -2150,6 +2158,7 @@ pub fn handle_router_read<P: RouterReads + ?Sized>(
             ResponseKind::Metrics(NodeMetrics {
                 uptime_secs: m.uptime_secs,
                 neighbor_count: m.neighbor_count,
+                unverified_neighbor_count: m.unverified_neighbor_count,
                 originators: occ(m.originators),
                 broadcast_dedup: occ(m.broadcast_dedup),
                 local_mcast_groups: occ(m.local_mcast_groups),
@@ -4461,6 +4470,7 @@ mod tests {
                 ogm_tails_malformed: 13,
                 broadcast_dedup_evictions: 14,
                 broadcast_seqno_refusals: 15,
+                unverified_neighbor_count: 2,
                 proofs_swept: 3,
                 unjudged_cert_admissions: 0,
             },
@@ -4493,6 +4503,7 @@ mod tests {
                 assert_eq!(m.ogm_tails_malformed, 13);
                 assert_eq!(m.broadcast_dedup_evictions, 14);
                 assert_eq!(m.broadcast_seqno_refusals, 15);
+                assert_eq!(m.unverified_neighbor_count, 2);
                 assert_eq!(m.proofs_swept, 3);
             }
             other => panic!("expected Metrics, got {:?}", proto_kind_name(&other)),

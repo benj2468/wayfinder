@@ -93,7 +93,9 @@ def run_position(
 ) -> JamRun:
     """Converge, stream every node → HQ, switch on a jammer at `(x, y)` (or
     none when `x` is `None`), and measure delivery before and during."""
-    sim = field.build_simulation(seed)
+    # Still on tick timing: its published numbers were measured that way, and
+    # it moves to arrival timing in its own change (design 50 §4).
+    sim = field.build_simulation(seed, timing="tick")
     senders = [n for n in sim.node_names if n != field.HQ]
     flows = [
         sim.stream(

@@ -18,6 +18,10 @@
 # ESP image is flashed together with its partition table (`espflash
 # --partition-table`), and the durable store lives in a partition it declares.
 #
+# The ESP32-C6 is the exception among the ESPs: RISC-V on an upstream target,
+# so it builds on the same fenix toolchain as the Cortex-M boards and links
+# with `rust-lld`, but carries its `partitions.csv` like the Xtensa ones.
+#
 # The build identity is compiled in, not wrapped on: a board has no launcher to
 # set a variable in. It is the same `WAYFINDER_BUILD_VERSION`/`_COMMIT` the HIL
 # archive is compiled with, so `smoke::every_board_runs_the_build_in_this_tree`
@@ -34,6 +38,8 @@ let
   # Cortex-M4 has no FPU, so it alone is soft-float (`eabi`, not `eabihf`).
   hardFloat = "thumbv7em-none-eabihf";
   softFloat = "thumbv7em-none-eabi";
+  # The ESP32-C6 (RV32IMAC). Kept in step with `espRiscvTarget` in flake.nix.
+  espRiscv = "riscv32imac-unknown-none-elf";
   # The devShell's toolchain (`flake.nix`'s `rustToolchain`): the firmware is
   # developed and flashed by hand on nightly, so it is built here on nightly too.
   toolchain = pkgs.fenix.combine [
@@ -43,6 +49,7 @@ let
     ])
     pkgs.fenix.targets.${hardFloat}.latest.rust-std
     pkgs.fenix.targets.${softFloat}.latest.rust-std
+    pkgs.fenix.targets.${espRiscv}.latest.rust-std
   ];
   craneLib = pkgs.craneLib.overrideToolchain toolchain;
 
@@ -76,6 +83,19 @@ let
     tools = [ pkgs.flip-link ];
     installExtra = _board: "";
   };
+  # The RISC-V ESP: the Cortex-M boards' compiler (a prebuilt `core`, no
+  # `build-std`) linked by `rust-lld` and, unlike those boards, without
+  # `flip-link`, so no tools; with the ESP partition table beside the image.
+  espRiscvFamily = crateDir: {
+    inherit craneLib;
+    cargoVendorDir = craneLib.vendorCargoDeps {
+      cargoLock = src + "/${crateDir}/Cargo.lock";
+    };
+    tools = [ ];
+    installExtra = board: ''
+      install -Dm644 partitions.csv $out/${board}/partitions.csv
+    '';
+  };
   xtensa = crateDir: {
     craneLib = craneLibEsp;
     # The board's own dependencies *and* the standard library's: the fork
@@ -98,13 +118,17 @@ let
 
   # One binary of the board crate at `crateDir`, built in that crate's own
   # workspace for `target` (where its `.cargo/config.toml` puts it) by the
-  # compiler `family` (`cortexM` or `xtensa`, above), and installed at
+  # compiler `family` (`cortexM`, `espRiscvFamily` or `xtensa`, above), and installed at
   # `<crate dir name>/<binary>`.
   buildImage =
     family: target: crateDir: binary:
     let
       board = baseNameOf crateDir;
       f = family crateDir;
+      # `bins/<board>` back up to the source root: one `..` per component.
+      crateRoot = pkgs.lib.concatMapStringsSep "/" (_: "..") (pkgs.lib.splitString "/" crateDir);
+      triple = pkgs.lib.toUpper (builtins.replaceStrings [ "-" ] [ "_" ] target);
+      rustflagsVar = "CARGO_TARGET_${triple}_RUSTFLAGS";
     in
     f.craneLib.mkCargoDerivation (
       {
@@ -133,6 +157,10 @@ let
         doCheck = false;
         doInstallCargoArtifacts = false;
         buildPhaseCargoCommand = ''
+          # Strip the sandbox's source path, as every other image build does
+          # (`_remap` in the `justfile`).
+          root=$(realpath ${crateRoot})
+          export ${rustflagsVar}="--remap-path-prefix=$root=."
           cargo build --release --locked --bin ${binary}
         '';
         installPhaseCommand = ''
@@ -148,6 +176,48 @@ let
         WAYFINDER_BUILD_COMMIT = buildCommit;
       }
     );
+
+  # CI's checks on an Xtensa board (`build-xtensa` in ci.yml): the lint, then
+  # the stack gate on the `--release` image, as the
+  # justfile's `clippy-<board>` and `stack-budget-<board>` run them. Both in one
+  # derivation, and the lint in `--release` too, so the build scripts and proc
+  # macros are compiled once. It carries no build identity, which would make
+  # every commit a rebuild.
+  #
+  # The image is built with a dummy firmware key: without one a board that
+  # takes updates compiles the update path out (`FIRMWARE_KEY` in the ESP32's
+  # `main.rs`), and the gate would pass an image nobody updates.
+  xtensaCheck =
+    target: chip:
+    let
+      crateDir = "bins/wayfinder-${chip}";
+      f = xtensa crateDir;
+    in
+    f.craneLib.mkCargoDerivation {
+      pname = "wayfinder-${chip}-check";
+      version = "0.1.0";
+      src = firmwareSrc;
+      cargoArtifacts = null;
+      inherit (f) cargoVendorDir;
+      postUnpack = ''
+        cd "$sourceRoot/${crateDir}"
+        sourceRoot=.
+      '';
+      nativeBuildInputs = f.tools ++ [
+        pkgs.protobuf
+        pkgs.python3
+      ];
+      doCheck = false;
+      doInstallCargoArtifacts = false;
+      WAYFINDER_FIRMWARE_KEY = pkgs.lib.concatStrings (pkgs.lib.replicate 32 "ab");
+      buildPhaseCargoCommand = ''
+        cargo clippy --release --locked --all-targets -- -D warnings
+        cargo build --release --locked
+        python3 ${../scripts/stack-budget.py} \
+          target/${target}/release/wayfinder-${chip} --chip ${chip} | tee stack-budget.txt
+      '';
+      installPhaseCommand = "install -Dm644 stack-budget.txt $out/stack-budget.txt";
+    };
 in
 rec {
   # The DK's two images (`wayfinder_hil::flash::node_images`): the
@@ -179,6 +249,14 @@ rec {
     buildImage xtensa "xtensa-esp32s3-none-elf" "bins/wayfinder-esp32s3"
       "wayfinder-esp32s3";
 
+  firmware-check-esp32 = xtensaCheck "xtensa-esp32-none-elf" "esp32";
+  firmware-check-esp32s3 = xtensaCheck "xtensa-esp32s3-none-elf" "esp32s3";
+
+  # The ESP32-C6, RISC-V on the fenix toolchain rather than the fork: the same
+  # node as the S3, its management API on the on-die USB-Serial-JTAG. Carried
+  # ahead of an ESP board kind for the same reason as the two above (wf-360).
+  firmware-esp32c6 = buildImage espRiscvFamily espRiscv "bins/wayfinder-esp32c6" "wayfinder-esp32c6";
+
   # Every board kind's images in one directory, the set the archive carries
   # and `hil flash --check` holds to every kind the rig can flash.
   firmware-hil = pkgs.symlinkJoin {
@@ -188,6 +266,7 @@ rec {
       firmware-stm32wl55-nucleo
       firmware-esp32
       firmware-esp32s3
+      firmware-esp32c6
     ];
   };
 }

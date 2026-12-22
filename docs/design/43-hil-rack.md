@@ -30,6 +30,13 @@ format, and the two are not interoperable by design (`libs/lora-link/CLAUDE.md`)
 §5 test 4 now says what the rack does test about the pair, and what a
 Linux-to-WL55 mesh test would need first.
 
+**Amended 2026-12-17: §5 test 3 has no board to run against.** No firmware in
+this tree links `NrfBleLink`: the DK and the dongle carry the mesh over
+802.15.4 since 24bb7226 dropped the SoftDevice, and `NrfBleLink` cannot share
+the `RADIO` peripheral with 802.15.4 (`libs/blue/CLAUDE.md`). §5 test 3 now
+says why it is not written, what would make it writable, and why a
+Linux-to-Linux BLE test is not a stand-in for it.
+
 ## 1. Scope
 
 **In play:**
@@ -350,11 +357,12 @@ deploy   = "hil@nanopi"          # ssh target for installing the binary
 - **Restart** in phase 1 is the init script over SSH. Power-cycling the NanoPi
   waits on §4.2's measurement.
 
-What this unlocks: BLE interop between `StdBleLink` (NanoPi, USB adapter,
-BlueZ) and `NrfBleLink` (DK); the
-static musl binary running on the board it was built for; and `adjtimex`
-answering on a real NTP-disciplined kernel, which PR #240 could only reason
-about.
+What this unlocks: the static musl binary running on the board it was built
+for, and `adjtimex` answering on a real NTP-disciplined kernel, which PR #240
+could only reason about. BLE interop between `StdBleLink` (NanoPi, USB
+adapter, BlueZ) and `NrfBleLink` was first listed here too. It waits on a board
+that carries `NrfBleLink` (§5 test 3's amendment), and the NanoPi's BT adapter
+stays on the rack for it.
 
 ### 4.7 Running a job
 
@@ -532,7 +540,42 @@ Ordered by what they would catch. The first two need nothing but this design.
    any byte, unless a rig run shows a failure they cannot reproduce.
 2. **Two-board mesh** — design 21 §5 test 4: DK and dongle over 802.15.4, a
    route appears in each's `GetRoutingTable`.
-3. **BLE interop** — NanoPi `StdBleLink` and DK `NrfBleLink` exchange OGMs.
+3. **BLE interop** — first written as: the NanoPi's `StdBleLink` and the DK's
+   `NrfBleLink` exchange OGMs. **No board can run it, and it is not written**
+   (amended 2026-12-17):
+   - **No firmware links `NrfBleLink`.** 24bb7226 (2026-09-08) moved the DK
+     and the dongle onto 802.15.4 and dropped the SoftDevice. `NrfBleLink`
+     needs the SoftDevice, which claims the `RADIO` peripheral that
+     802.15.4 uses, so one image can never carry both
+     (`libs/blue/CLAUDE.md`, "RADIO-peripheral exclusivity"). Nothing in
+     `bins/` depends on `blue` or `nrf-softdevice` today. The ESP boards
+     have no mesh medium at all yet.
+   - **A test against the DK's real image would pass vacuously or fail
+     always.** Waiting for the NanoPi to see the DK in its originator table
+     fails on every run, whatever `blue` does. Weakened to "the NanoPi's
+     BLE link came up", it passes without the two backends ever exchanging
+     a frame, and their exchange is the point. The two frame advertising
+     data differently (the nRF wraps it in `build_fragment_ad`, BlueZ
+     builds the structure itself), and the bytes this crate produces are
+     pinned on the host: `libs/blue/src/frame.rs`'s
+     `build_fragment_and_build_fragment_ad_agree_on_the_wire` checks that
+     both paths yield byte-identical fragments. What no host test can see
+     is what BlueZ and the SoftDevice do with those bytes: the AD
+     structure BlueZ builds and puts on the air, which reports its scanner
+     filters out, and what the SoftDevice accepts and emits within its
+     limits. Only the two stacks talking over the air show that.
+   - **A second Linux node is not a stand-in.** Two `StdBleLink`s talking
+     to each other test one backend against itself, which is a weaker
+     capability swapped in silently (§4.5's rule, applied to a link). It
+     would also need a second `[[host]]` with its own adapter.
+   - **What would make it writable:** a firmware image that carries
+     `NrfBleLink`. That is the firmware engineer's to decide. It could be a
+     BLE build of the DK, flashed for this test only and rejoined to
+     802.15.4 after it, or a board whose radio is free for BLE. Either
+     comes with its own `.#firmware-*` image, so `hil flash` can put it on
+     the board, and a firmware PR. Until one exists the rack has no test
+     here, and nothing silently passes in its place. `just
+     build-loose-drivers` keeps `NrfBleLink` compiling meanwhile.
 4. **Linux-to-LoRa** — first written as: the NanoPi's RYLR998 and the WL55
    relay exchange mesh traffic. **That cannot pass, and is not written**
    (amended 2026-12-16):
@@ -756,8 +799,8 @@ Each is one MR, and each leaves the rig more useful than before it.
    job.
 3. **Switched power.** §4.5 and §5 test 1; step 5 joins the job. (§5 test 5
    is not a rig test; see its amendment.)
-4. **The NanoPi.** §4.6 and §5 tests 3 and 6 (test 4 is not buildable; see
-   its amendment).
+4. **The NanoPi.** §4.6 and §5 test 6 (tests 3 and 4 are not buildable;
+   see their amendments).
 5. **RF and timing.** Its own design, once the bench has numbers.
 
 ### Failing tests to write first

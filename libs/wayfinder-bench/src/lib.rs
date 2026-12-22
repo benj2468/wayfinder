@@ -379,7 +379,7 @@ fn be_heard_by<R: RouterOps>(
     sink: &mut CountingSink,
 ) {
     let now = Duration::ZERO;
-    let Some(ogm) = router.poll(now, tx) else {
+    let Some(ogm) = router.poll(now, 0, tx) else {
         panic!("bench fixture: the router emitted no OGM")
     };
     let Ok((ogm, _)) = BatmanOgmPacket::read_from_prefix(ogm.payload) else {

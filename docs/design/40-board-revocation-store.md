@@ -1,8 +1,8 @@
 # 40: Where each board keeps its revocation list
 
-**Status:** Proposed. Waiting for Ben to accept the layouts in §3 and to settle
-the one decision still open in §9 (§9.2, the ESP32's store). Ben decided §9.1
-and the dongle's DFU question (§3.3) on 2026-12-05. Once accepted, it is the board half of #185 (design 03
+**Status:** Accepted by Ben on 2026-12-21, for every board: the layouts in §3,
+and the ESP32's store as a partition of its own (§9.2, option A). Ben decided
+§9.1 and the dongle's DFU question (§3.3) on 2026-12-05. It is the board half of #185 (design 03
 §3.1.5 step 5, the last slice of P1 #105), built as the PRs in §8.
 
 **Scope:**
@@ -85,6 +85,11 @@ Two pages is therefore the floor `FlashStore` sets, not a size the blob needs.
 A later profile with more records fits without moving anything.
 
 ### 3.2 nRF52840 DK
+
+**Since this was written the DK moved to design 31's A/B layout**, which left
+`0xFC000..0xFE000` free for this store. So the store takes that gap, and no
+other region changes. The table below is the single-image layout it was first
+proposed against; §5 has the one that ships.
 
 | region | today | proposed |
 |---|---|---|
@@ -356,7 +361,8 @@ With a board (Ben's HIL run, one per board PR):
 
 One PR each, in this order:
 
-1. The layout gate (§3.6), test-first. No board changes behaviour.
+1. The layout gate (§3.6), test-first. No board changes behaviour: each board
+   adds `REVOCATION_STORE` to its `Part::stores` in its own PR.
 2. The DK.
 3. The dongle, with the DFU step in its HIL plan.
 4. The ESP32 (`partitions.csv`).
@@ -382,7 +388,11 @@ stay here as the record.
 The dongle's DFU question (§3.3) was decided the same day: ship in every HIL
 outcome.
 
-### 9.2 The ESP32's store: its own partition, or pages inside `wayfinder`? Open
+### 9.2 The ESP32's store: its own partition, or pages inside `wayfinder`? Decided
+
+**Decided by Ben, 2026-12-21: a partition of its own (option A).** The ESP32's
+`partitions.csv` already declares it: `wf_revoke` landed with design 31's OTA
+table, unused until the board is wired. The comparison stays here as the record.
 
 Ben asked (2026-12-05) whether all boards should be consistent, and what each
 option costs.

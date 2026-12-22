@@ -25,6 +25,7 @@ fn radio() -> Radio {
         capture_db: 6.0,
         noise_sigma_db: 1.5,
         delivery_steepness: 0.3,
+        tx_delay_ms: 10.0,
     }
 }
 
@@ -151,12 +152,15 @@ fn traffic_crosses_a_grid() {
     let end = run_to(&mut e, 40);
     let p = path(&end, 0).expect("a route across the grid");
     assert!(p.len() >= 3, "opposite corners are out of range: {p:?}");
-    // Seed 7 crosses in four hops and delivers 83%: every hop is a shared
-    // channel, so the rest is lost to collisions, half-duplex and fading, and
-    // the radio counters account for it. The point here is that traffic
-    // crosses, not how well a 4-hop route over ALOHA does.
+    // Every hop is a shared channel, so packets are lost to collisions,
+    // half-duplex and fading, and the radio counters account for it. With a
+    // node forwarding as a frame lands, after up to 10 ms (design 50), seeds
+    // 0-9 deliver 53-75% here, seed 7 the 53%; the Python engine gives seeds
+    // 0 and 7 59% and 60%. On the old tick grid this seed gave 83%, a phase
+    // draw: Python's tick timing gave seed 0 53%. The point here is that
+    // traffic crosses, not how well a 4-hop route over ALOHA does.
     let d = delivery(&start, &end, 0);
-    assert!(d >= 0.75, "delivered {d}");
+    assert!(d >= 0.45, "delivered {d}");
     let lost: u64 = end
         .nodes
         .iter()
@@ -378,6 +382,10 @@ fn the_design_example_parses() {
         s.radio.noise_sigma_db, 1.5,
         "defaults to the Python model's"
     );
+    assert_eq!(
+        s.radio.tx_delay_ms, 10.0,
+        "a radio that names no transmit delay gets design 50's default"
+    );
     assert!(Scenario::from_json(r#"{"schema": 1}"#).is_err());
     assert!(Scenario::from_json(&json.replace("\"seed\"", "\"sneed\"")).is_err());
 }
@@ -451,6 +459,19 @@ fn the_bounds_beyond_section_3_4_are_enforced() {
     assert!(Engine::new(&s).is_ok(), "the slowest bit rate is allowed");
     s.radio.bitrate_bps = 99.0;
     rejects(&s, "bitrate_bps");
+
+    let mut s = line_of_three();
+    s.radio.tx_delay_ms = 0.0;
+    assert!(Engine::new(&s).is_ok(), "no transmit delay is allowed");
+    s.radio.tx_delay_ms = 100.0;
+    assert!(
+        Engine::new(&s).is_ok(),
+        "the longest transmit delay is allowed"
+    );
+    s.radio.tx_delay_ms = 100.5;
+    rejects(&s, "tx_delay_ms");
+    s.radio.tx_delay_ms = -1.0;
+    rejects(&s, "tx_delay_ms");
 
     let mut s = line_of_three();
     s.events = vec![kill(1.0, "a"); 256];
@@ -547,4 +568,37 @@ fn a_dead_node_shows_no_neighbours_and_no_links() {
         "a dead node draws no links: {:?}",
         after.links
     );
+}
+
+/// Two nodes in range, `a` streaming to `b` fast enough that its radio is
+/// nearly always waiting out a 100 ms transmit delay (design 50 §3.2), so a
+/// kill or reboot of `a` lands inside a wait.
+fn busy_pair(seed: u64) -> Scenario {
+    let mut s = scenario(vec![node("a", 0.0, 0.0), node("b", 200.0, 0.0)]);
+    s.seed = seed;
+    s.duration_s = 30.0;
+    s.radio.tx_delay_ms = 100.0;
+    s.streams = vec![stream("a", "b", 50.0, 2.0)];
+    s
+}
+
+/// Design 50 §5: a frame waiting at the head of the queue dies with the node.
+/// Nothing leaves a killed node, including the frame it was waiting to send.
+#[test]
+fn a_node_killed_while_its_frame_waits_sends_nothing() {
+    for seed in 0..8 {
+        let kill_ms = 10_000 + 37 * seed;
+        let mut s = busy_pair(seed);
+        s.events = vec![kill(kill_ms as f64 / 1000.0, "a")];
+        let mut e = Engine::new(&s).unwrap();
+        e.run_until(kill_ms + 1);
+        let at_kill = e.snapshot().nodes[0].clone();
+        assert!(!at_kill.up);
+        e.run_until(e.end_ms());
+        let after = e.snapshot().nodes[0].clone();
+        assert_eq!(
+            after.tx_frames, at_kill.tx_frames,
+            "seed {seed}: a dead node put a frame on the air"
+        );
+    }
 }

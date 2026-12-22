@@ -95,6 +95,50 @@ fn every_preset_is_a_valid_scenario_with_one_stream() {
     }
 }
 
+#[test]
+fn every_preset_names_its_transmit_delay() {
+    // Design 50 §3.2: the presets set `tx_delay_ms` rather than lean on the
+    // default, so a change to the default cannot move what the page shows.
+    for stem in PRESETS {
+        let text = std::fs::read_to_string(preset_path(stem)).unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert!(
+            doc["radio"]["tx_delay_ms"].is_number(),
+            "{stem}: the radio names no tx_delay_ms"
+        );
+    }
+}
+
+/// Design 50 §5: on §1's grid (the kill-a-relay preset's 12 nodes at 1 Mb/s
+/// with a 600 m range, so each hears only its row and column neighbours,
+/// routers only, 30 s), the worst of seeds 0-7 collides at most 3 times as
+/// often as the best. On a tick grid the count was a draw of boot phases:
+/// 4 to 942 over the same seeds; under arrival timing it is 611 to 732. (§5
+/// bounds the worst by the median; the best is stricter, and the two engines
+/// share one rule with `test_transmit_timing.py`.)
+#[test]
+fn on_the_grid_no_seed_collides_far_more_than_another() {
+    let mut grid = preset("kill-a-relay");
+    grid.duration_s = 30.0;
+    grid.radio.bitrate_bps = 1e6;
+    // The preset's 700 m reaches the diagonal neighbour (636 m); §1's grid
+    // does not.
+    grid.radio.max_range_m = 600.0;
+    grid.streams.clear();
+    grid.events.clear();
+    let mut collisions: Vec<u64> = (0..8)
+        .map(|seed| {
+            let mut e = engine(&grid, seed);
+            at(&mut e, 30).nodes.iter().map(|n| n.collisions).sum()
+        })
+        .collect();
+    collisions.sort_unstable();
+    assert!(
+        collisions[0] > 0 && collisions[7] <= 3 * collisions[0],
+        "collisions by seed, sorted: {collisions:?}"
+    );
+}
+
 /// The default preset: the lab's failover grid (`sim/scenarios/failover.py`),
 /// with `n12`, the team's diagonal neighbour, powered off at 60 s and
 /// rebooted at 120 s.

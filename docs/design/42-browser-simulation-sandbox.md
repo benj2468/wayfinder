@@ -1,8 +1,8 @@
 # Design: a simulation sandbox in the browser
 
 **Status:** Accepted (approved on #238). §9 records the decisions. Phase 1
-(the engine, `libs/wayfinder-sandbox`) is implemented by #254; phases 2–5
-(#249–#252) are next.
+(the engine, `libs/wayfinder-sandbox`) is implemented by #254, and phases 2–5
+by wf-249–wf-252.
 
 **Scope:** a new `libs/wayfinder-sandbox` crate (a simulation engine around
 `wayfinder-tick-driver`), its wasm build, a page at `/sim/sandbox/`, a scenario
@@ -206,9 +206,9 @@ gives the two-way bridge:
   page hands the viewer a blob — no network). A design the visitor cares about
   can be re-run in the full simulator, with every model it has.
 - **Lab → sandbox:** a lab scenario whose topology fits the format (failover
-  does today) also exports `<slug>.scenario.json`, and its section gets an
-  "Open in sandbox" link. The lab's setup diagrams (`showcase.Setup`, #224) are
-  already most of this: they hold the real node positions.
+  does today) also publishes the scenario, in its result's `sandbox` field
+  (§9 item 22), and its section gets an "Open in sandbox" link to
+  `/sim/sandbox/?lab=<slug>` (item 23).
 
 **Sharing** is the scenario, compressed (`CompressionStream('deflate-raw')`)
 and base64url-encoded into the URL **fragment** (`#s=…`), which never reaches
@@ -448,6 +448,142 @@ Decided in phase 3 (wf-250), where the page departs from §3.4:
    model.js`), so the footprint is a property of the run and not of the
    playback speed or the frame rate.
 
+Decided in phase 4's first PR (wf-251: sharing and export, before the editor):
+
+10. **A share link is checked in two places.** The page (`www/sim/sandbox/
+    share.js`) refuses a fragment longer than 16 384 characters before
+    decoding it, stops inflating past 64 KiB (a short link can otherwise
+    inflate to anything), decodes UTF-8 strictly, and requires a JSON object
+    with `schema: 1`. Everything else is `Scenario::validate`, unchanged. A
+    scenario at every §3.4 limit (64 nodes, 8 jammers, 8 streams, 256 events,
+    random coordinates) is about 14 KB of JSON and a 3.5 KB link, so neither
+    cap refuses a valid scenario. The 12-node grid's link is 431 characters.
+11. **A link the page cannot open falls back, with the reason.** Either
+    check's refusal opens the default preset and shows why ("duration_s 6000
+    must be between 0 and 600"); the address bar is cleared so the URL never
+    names a scenario that is not on screen. Picking a preset clears it too.
+12. **Share and Export carry the seed on screen.** Both write the chosen seed
+    into the scenario's `seed`, so a link replays the run its sender saw. The
+    export is named `<slug>-seed-<n>.scenario.json` (`shared` for a scenario
+    from a link, since its names are not the page's to put in a file name).
+    Clipboard access can fail (an unfocused tab); the link is then left in the
+    address bar and the page says so.
+
+Decided in phase 4's second PR (wf-251: placing, moving and deleting nodes
+and jammers; streams and the kill/revive popover are the next one):
+
+13. **Every edit restarts the run.** The engine has no edit-in-place, and a
+    run is a function of its scenario and seed, so the run on screen after an
+    edit is the one Share or Export would replay. The page says so beside the
+    tools. The edit logic is DOM-free (`www/sim/sandbox/edit.js`, tested under
+    node in `edit.test.mjs`): every edit returns a new scenario inside
+    `Scenario::validate`'s bounds, or a refusal the page shows.
+14. **Blank is a menu entry, not a preset file.** It is the default preset's
+    radio, router, length and seed with nothing on the field. The files under
+    `presets/` are each a story the Rust and Python preset tests check; an
+    empty field tells none, so it is built in the page.
+15. **A placed jammer is 20 dBm and on for the whole run.** That is the
+    jam-the-gateway preset's power against the presets' 24 dBm radios. Its
+    on/off times come with the popover in the next PR.
+16. **Deleting a node deletes the streams and events that name it,** since
+    the engine refuses a scenario naming a node it does not have; the page
+    says what else went ("Deleted n12, and the 2 events that named it.").
+17. **The view keeps its frame across edits** while every mark still fits in
+    it, so the field does not slide under the pointer after each placement;
+    dragging a mark out of the view re-fits it. A field is at least one radio
+    range (`max_range_m`) across on each axis, so a lone node leaves room to
+    place the next one within reach. That widens only the line-of-relays
+    preset's view (it was 80 px tall, a line with no room above or below it);
+    the grids are wider than one range already. An empty field is 2.5 ranges
+    across, so the first node's hover range ring fits in the view.
+
+Decided in phase 4's third PR (wf-251: streams, events and jammer times):
+
+18. **The popover is an inspector panel under the field, not a floating
+    box.** A click (a press without a move) on a node or a jammer with the
+    Move tool opens it; Close or Escape shuts it. A panel in the page flow
+    keeps its form controls reachable by keyboard and screen reader, and
+    below the field it neither covers the marks it describes nor, opening,
+    slides the field under the pointer. It stays open across the edits made
+    in it (each still restarts the run) and closes when its mark is deleted.
+19. **A stream is drawn by clicking its source, then its destination,** with
+    the Add stream tool, at the presets' 10 packets a second from 20 s (half
+    the run, on a field shorter than 40 s). A stream to itself, or a second
+    one with the same source and destination, is refused. Its rate and start
+    are not editable on the page; Export the JSON to change them. Streams are
+    removed from either end's inspector.
+20. **A node takes up to 4 events in the editor.** `MAX_EVENTS` is
+    `4 * MAX_NODES`; holding each node to its share keeps any field under the
+    engine's total and names the node that is full. Events are kept in time
+    order, a new one after any at the same instant, which is the engine's own
+    tie-break. An event or a jammer time must fall inside the run
+    (`[0, duration_s]`), since the engine ignores one after the end without
+    saying so.
+21. **The landing page's nav links the sandbox** now that the editor has
+    shipped (decision 3).
+
+Decided in phase 5 (wf-252: lab scenarios in the sandbox):
+
+22. **The lab's scenario rides in its result, not in a `<slug>.scenario.json`
+    beside it.** §3.3 said a second file. But `scripts/build-site.sh` bundles
+    every `www/sim/data/*.json` into the lab's `data.js` and checks only that
+    each has `schema: 1`, which a scenario file also has, so a second file
+    would be drawn as a broken result. `Showcase.sandbox` holds the scenario
+    instead, and `Showcase` refuses one `wayfinder_sim.sandbox.parse` refuses,
+    so a published link never opens a refusal. The result's raw JSON is
+    already published, so the scenario is downloadable as it is.
+23. **The link is `/sim/sandbox/?lab=<slug>`, and the page fetches
+    `/sim/data/<slug>.json`.** A share fragment (`#s=…`) would have needed no
+    page change, but it would open as "a shared link" with no title and
+    export as `shared-…`. The query is anyone's to write, so the page reads
+    only a slug in the lab's own form (≤ 64 characters, no path, nothing
+    percent-decoded into one) and fetches only from `/sim/data/`
+    (`labSource` in `share.js`). The result is then checked as far as a share
+    link is, and `Scenario::validate` does the rest. A share link in the same
+    address wins, being the newer of the two.
+24. **Only failover publishes one.** It is the one lab scenario on a flat,
+    static field with one radio and no authentication. The others need
+    terrain, mobility, LoRa airtime or a trust anchor, and a lookalike without
+    them would show a different experiment under the lab's name. The
+    scenario is the lab's grid, radio, schedule and stream, with the relay
+    the lab killed. Two fields differ, because the engines differ. The lab's
+    link has no airtime, so the sandbox gets the 10 Mb/s medium. And the
+    sandbox draws its own random numbers, so the lab's seed would name a
+    different run: on seed 0 the sandbox's stream goes team–n22–n11–n10–hq,
+    and the kill of n12 has no visible effect. The scenario therefore runs on
+    `failover.SANDBOX_SEED` (1). That is the seed
+    `libs/wayfinder-sandbox/tests/presets.rs` pins the story to. The page
+    says the run differs in detail from the lab's.
+25. **The published scenario is the "Kill a relay" preset, so one is pinned
+    to the other.** With the seed settled as in item 24, `failover.json`'s
+    `sandbox` and `presets/kill-a-relay.json` are the same document.
+    `test_sandbox_presets.py` asserts the preset equals the published
+    scenario, and the published scenario equals `sandbox_scenario`. Neither
+    copy can drift without a red test.
+
+    That also means the export mechanism (items 22–23) carries nothing the
+    page's default preset does not already show. **This one is Ben's
+    decision** (wf-252 asks for the export), so here are both options:
+
+    - **A. Link the preset.** The failover section's button opens
+      `/sim/sandbox/`, whose default is "Kill a relay". `Showcase.sandbox`,
+      `sandbox_scenario`, `labSource`/`labScenario` and the `?lab=` fetch
+      all go: about 280 lines, and the one path where a URL parameter
+      drives a fetch. What is lost is the "From the lab" title and a
+      scenario that would follow the lab's victim if a router change moved
+      it. Item 24 shows that second property buys nothing, because the
+      lab's victim says nothing about the sandbox's path.
+    - **B. Keep the export (this PR).** It is the general mechanism, ready
+      for a second lab scenario that fits the format. By item 24 there is
+      no second one in sight: each of the others needs terrain, mobility,
+      LoRa airtime or a trust anchor first.
+
+    **Recommendation: A.** The mechanism has one user, and that user's
+    scenario is already shipped as the preset. If a second scenario ever
+    fits, B is a small rebuild from this PR's history. This PR builds B
+    because the bean asks for it. If Ben picks A, the follow-up removes the
+    mechanism and keeps the button.
+
 For the implementing session:
 
 4. `wasm-bindgen` glue vs. a hand-written `extern "C"` ABI over linear
@@ -477,6 +613,9 @@ For the implementing session:
   lab → sandbox presets.
 - `www/_headers`: the CSP change (§3.5).
 - `www/sim/lab.js`, `www/sim/lab.css`: chart code and tokens to reuse.
+- `www/sim/sandbox/`: the page. `model.js` (what is drawn), `share.js` (links
+  and export), `edit.js` (what an edit does) are DOM-free and tested under
+  node from `libs/wayfinder-sandbox/web/`; `sandbox.js` is the DOM half.
 - `scripts/build-site.sh`, `.github/workflows/site.yml`, `justfile`: the
   wasm build step and the site job's triggers (§3.6).
 - `flake.nix` (~`:500`): the pinned `wasm-bindgen-cli` and `binaryen`.

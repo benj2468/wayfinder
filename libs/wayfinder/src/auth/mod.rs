@@ -259,6 +259,19 @@ const MAX_REVOKE_PER_OGM: usize = 4;
 /// fingerprint misses) can pin.
 pub(crate) const MAX_IN_FLIGHT_CERT_REQUESTS: usize = 16;
 
+/// Most `CertReq`s this node will send back to back (design 39 §4.1).
+pub(crate) const CERT_REQ_BURST: u8 = 2;
+
+/// One `CertReq` token returns per this much monotonic time (design 39 §4.1).
+pub(crate) const CERT_REQ_REFILL: Duration = Duration::from_secs(30);
+
+/// Lazy OGMs that carry the full certificate after it changes (design 39 §4.2).
+pub(crate) const CERT_ANNOUNCE_COUNT: u8 = 3;
+
+/// After the announcement, every this-many-th lazy OGM carries the full
+/// certificate (design 39 §4.2).
+pub(crate) const CERT_BEACON_EVERY: u8 = 8;
+
 /// Minimum spacing between retransmissions of the same outstanding
 /// `CertReq` — the requester-side retry backstop for a dropped request or
 /// reply (design doc §3.5): a pending-query list at the responder is the
@@ -286,6 +299,120 @@ const MAX_CERT_REQUEST_ATTEMPTS: u8 = 6;
 fn cert_request_backoff(attempts: u8) -> Duration {
     let doublings = u32::from(attempts.saturating_sub(1));
     CERT_REQUEST_RETRY.saturating_mul(1u32.checked_shl(doublings).unwrap_or(u32::MAX))
+}
+
+/// The token bucket every `CertReq` this node builds draws from (design 39
+/// §4.1).
+///
+/// The in-flight table bounds what one originator costs (#194); this bounds
+/// what all of them cost together. An outsider holding no key can name a fresh
+/// originator in every unsigned lazy OGM, and each opened its own fetch, so
+/// without a shared budget the members' airtime scaled with the table size
+/// (#197). With it a member sends at most `CERT_REQ_BURST + t /
+/// CERT_REQ_REFILL` requests in any window of length `t`, whatever is named.
+///
+/// Whole seconds of the monotonic clock, since a 30 s refill needs no finer
+/// resolution and a `u32` of seconds outlasts any uptime.
+#[derive(Clone, Copy, Debug)]
+struct CertReqBudget {
+    /// Tokens in hand, `0..=CERT_REQ_BURST`.
+    tokens: u8,
+    /// The monotonic second the last token returned, or the bucket was last
+    /// seen full. Advances by whole refill periods only, so a part period
+    /// carries over to the next token.
+    last_refill: u32,
+}
+
+impl CertReqBudget {
+    /// A full bucket.
+    const fn full() -> Self {
+        Self {
+            tokens: CERT_REQ_BURST,
+            last_refill: 0,
+        }
+    }
+
+    /// The whole monotonic second `now` falls in, saturating.
+    fn secs(now: Duration) -> u32 {
+        u32::try_from(now.as_secs()).unwrap_or(u32::MAX)
+    }
+
+    /// The bucket as it stands at `now`: the tokens returned since
+    /// `last_refill`, capped at the burst. A bucket that reaches the cap
+    /// restarts its period at `now`, so time spent full is not banked toward
+    /// the next token: emptying it at any instant buys at most one more
+    /// request in the next refill period.
+    fn refilled(self, now: Duration) -> Self {
+        let now = Self::secs(now);
+        let period = Self::secs(CERT_REQ_REFILL);
+        let periods = now.saturating_sub(self.last_refill) / period;
+        let tokens = u32::from(self.tokens).saturating_add(periods);
+        if tokens >= u32::from(CERT_REQ_BURST) {
+            Self {
+                tokens: CERT_REQ_BURST,
+                last_refill: now,
+            }
+        } else {
+            Self {
+                // Below the burst, so it fits a `u8`.
+                tokens: tokens as u8,
+                last_refill: self.last_refill + periods * period,
+            }
+        }
+    }
+
+    /// Refill to `now`, then take one token if there is one. Returns whether
+    /// one was taken.
+    fn take(&mut self, now: Duration) -> bool {
+        *self = self.refilled(now);
+        if self.tokens == 0 {
+            return false;
+        }
+        self.tokens -= 1;
+        true
+    }
+}
+
+/// Where one interface is in the lazy OGM's announce-then-beacon schedule
+/// (design 39 §4.2). Counts only emissions whose augmentation succeeded, since
+/// a failed one suppresses the OGM and an announcement that never went out
+/// must not be spent.
+#[derive(Clone, Copy, Debug)]
+struct CertAnnouncement {
+    /// Full-certificate OGMs still owed since the certificate in force
+    /// changed.
+    remaining: u8,
+    /// Fingerprint OGMs since the last full-certificate one, once the
+    /// announcement is spent.
+    since_beacon: u8,
+}
+
+impl CertAnnouncement {
+    /// The schedule right after the certificate in force changed.
+    const fn armed() -> Self {
+        Self {
+            remaining: CERT_ANNOUNCE_COUNT,
+            since_beacon: 0,
+        }
+    }
+
+    /// Whether this interface's next lazy OGM should carry the full
+    /// certificate.
+    fn due(self) -> bool {
+        self.remaining > 0 || self.since_beacon + 1 >= CERT_BEACON_EVERY
+    }
+
+    /// Record an emission that went out, `full` or as a fingerprint.
+    fn note(&mut self, full: bool) {
+        if full {
+            if self.remaining > 0 {
+                self.remaining -= 1;
+            }
+            self.since_beacon = 0;
+        } else {
+            self.since_beacon = self.since_beacon.saturating_add(1);
+        }
+    }
 }
 
 /// When an in-flight fetch is abandoned if nothing prompts it again: the
@@ -839,6 +966,33 @@ pub struct OgmAuth<
     /// Carried across a re-auth, like
     /// [`cert_req_tx_rate`](Self::cert_req_tx_rate).
     cert_reply_tx_rate: crate::RateEstimator,
+    /// The budget every `CertReq` this node builds draws from (design 39
+    /// §4.1).
+    ///
+    /// Carried across a re-auth like
+    /// [`cert_req_tx_rate`](Self::cert_req_tx_rate): it meters this node's
+    /// airtime, which a new certificate does not refund, and a fresh bucket on
+    /// every `SetAuth` would be a fresh burst.
+    cert_req_budget: CertReqBudget,
+    /// Smoothed rate at which [`cert_req_budget`](Self::cert_req_budget)
+    /// refused a `CertReq` (design 39 §7). Sustained, it means something is
+    /// naming originators faster than this node can learn them. Carried across
+    /// a re-auth with the budget it reports on.
+    cert_req_budget_denied_rate: crate::RateEstimator,
+    /// Each interface's place in the lazy OGM's announce-then-beacon
+    /// schedule (design 39 §4.2), indexed by the interface the OGM is built
+    /// for.
+    ///
+    /// Per interface, not one count for the node: each interface runs its
+    /// own Trickle timer, and two on the same timing emit alternately, so a
+    /// shared count would put every beacon on one of them and a neighbour
+    /// heard only over the other would never get one. An interface index past
+    /// [`crate::MAX_INTERFACES`] has no slot and always sends the full
+    /// certificate, which is what a non-lazy mesh sends anyway.
+    ///
+    /// **Not** carried across a re-auth: a new `OgmAuth` holds a certificate
+    /// its neighbours may not, so it announces it.
+    cert_announcements: [CertAnnouncement; crate::MAX_INTERFACES],
     /// The mesh address of the certificate authority this node renews against,
     /// or `None` when its credential was installed without one.
     ///
@@ -934,9 +1088,20 @@ pub struct OgmAuth<
     /// authority, carry it forever unused. (Design 24 §9.1: copy the shape of
     /// the parked-reply machinery, do not reuse its table.)
     pending_renewal: Option<VerifiedRenewal>,
-    /// Monotonic counter feeding the nonce PRF, so no two challenges this node
-    /// issues are ever over the same nonce.
-    challenge_counter: u64,
+    /// The node's nonce session, keyed to this state's identity: the per-boot
+    /// entropy and the counter every challenge and renewal nonce draws from
+    /// (design 51 §4.2). Installed by `CentralRouter::set_auth` or
+    /// `seed_session`, and handed back by `take_session` when this state is
+    /// replaced or dropped, so the counter outlives any one credential.
+    nonces: Option<KeyedSession>,
+    /// The counter an *unseeded* state draws from, under the long-lived key
+    /// alone — today's behaviour, which repeats nonces across restarts
+    /// (wf-qnp6).
+    ///
+    /// Kept only until every shell seeds a session: a board that does not
+    /// yet would otherwise prove no neighbour at all. The fail-closed rule of
+    /// design 51 §4.2 replaces it once they all do (wf-bw8g).
+    unseeded_counter: u64,
     /// Next-hop proof challenges issued and not yet answered.
     in_progress: HVec<OutstandingChallenge, MAX_IN_PROGRESS_PROOF>,
     /// The `(sender, counter)` of the last next-hop proof response whose
@@ -1003,6 +1168,40 @@ pub struct OgmAuth<
     unjudged_admissions: u32,
 }
 
+/// The node's next-hop nonce session: per-boot entropy and the counter
+/// every nonce draws from (design 51 §4.2).
+///
+/// The node's, not a credential's. It is seeded once at boot and moved —
+/// never copied — between `CentralRouter` (while no auth state is installed)
+/// and the installed [`OgmAuth`], so its counter never goes back within a
+/// boot and its entropy never repeats across boots.
+pub(crate) struct NonceSession {
+    entropy: wayfinder_auth::SessionEntropy,
+    /// The last counter value spent; the next nonce uses one more.
+    counter: u64,
+}
+
+impl NonceSession {
+    /// A fresh session over this boot's entropy, with no counter spent.
+    pub(crate) fn new(entropy: wayfinder_auth::SessionEntropy) -> Self {
+        Self {
+            entropy,
+            counter: 0,
+        }
+    }
+}
+
+/// A [`NonceSession`] installed in one [`OgmAuth`], with the key derived for
+/// that state's keypair.
+///
+/// The key is dropped when the session leaves, because a `SetAuth` may
+/// install a different keypair: it is a function of both the entropy and the
+/// identity, where the session itself is only the former.
+struct KeyedSession {
+    session: NonceSession,
+    key: [u8; 32],
+}
+
 mod distribution;
 mod ogm;
 mod pairwise;
@@ -1047,6 +1246,9 @@ impl<
             cert_req_rate: HVec::new(),
             cert_req_tx_rate: crate::RateEstimator::default(),
             cert_reply_tx_rate: crate::RateEstimator::default(),
+            cert_req_budget: CertReqBudget::full(),
+            cert_req_budget_denied_rate: crate::RateEstimator::default(),
+            cert_announcements: [CertAnnouncement::armed(); crate::MAX_INTERFACES],
             renewal_authority: None,
             outstanding_renewal: None,
             renew_req_rate: HVec::new(),
@@ -1055,7 +1257,8 @@ impl<
             renewal_replies_accepted: 0,
             next_renewal_poll: Duration::ZERO,
             pending_renewal: None,
-            challenge_counter: 0,
+            nonces: None,
+            unseeded_counter: 0,
             restart_candidate: None,
             in_progress: HVec::new(),
             ogm_crypto_ops: 0,
@@ -1208,7 +1411,7 @@ impl<
 }
 
 #[cfg(test)]
-mod testutil;
+pub(crate) mod testutil;
 
 #[cfg(test)]
 mod tests {
@@ -1314,7 +1517,7 @@ mod tests {
         for n in 1..=8u8 {
             let mut a = member(&authority, n, mac(n), 1_000_000);
             let (mut buf, len) = bare_ogm(mac(n), 1);
-            let len = a.augment_ogm(&mut buf, len).unwrap();
+            let len = a.augment_ogm(0, &mut buf, len).unwrap();
             assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         }
         assert_eq!(
@@ -1327,7 +1530,7 @@ mod tests {
         // A ninth distinct originator evicts rather than overflowing.
         let mut over = member(&authority, 200, mac(200), 1_000_000);
         let (mut buf, len) = bare_ogm(mac(200), 1);
-        let len = over.augment_ogm(&mut buf, len).unwrap();
+        let len = over.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         assert_eq!(b.neighbors().len(), 8);
     }
@@ -1342,11 +1545,11 @@ mod tests {
         let mut tiny = tiny_member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = host.augment_ogm(&mut buf, len).expect("augment");
+        let len = host.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(tiny.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         let (mut buf, len) = bare_ogm(mac(3), 7);
-        let len = tiny.augment_ogm(&mut buf, len).expect("augment");
+        let len = tiny.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(host.verify_ogm(&buf[..len]), OgmVerdict::Verified);
     }
 }

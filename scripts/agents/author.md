@@ -138,7 +138,7 @@ review shows you need it. Post a PR comment whose **first line** is:
 ```
 
 with the role's key from the orchestrator's roles (`ml`, `security`,
-`routing`, `firmware`, `hil`, `footprint`; several, comma-separated, if more than one
+`routing`, `firmware`, `hil`, `footprint`, `marketing`; several, comma-separated, if more than one
 owns a part). On the next lines, say what you want them to look at. The
 orchestrator runs each named role before the principal's next round, so the
 principal reviews with their answer in hand.

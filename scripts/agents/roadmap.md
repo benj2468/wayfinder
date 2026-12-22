@@ -16,6 +16,29 @@ Direction (chosen 2026-11-26): software-only work first, focused on
 attacks produce exactly the scenarios where classical TQ is wrong, which is
 what `ml/README.md` says the learned next-hop model is missing.
 
+## Hardware freeze (2026-12-19 to 2027-01-02)
+
+Ben has no boards for these two weeks, so nobody can run a HIL job or flash
+anything, and he cannot answer a request for one. The `firmware`, `hil` and
+`footprint` timers are off. The team's focus is **routing, the public site,
+simulation and training models**, in that spirit:
+
+- **No work whose proof is a board.** Do not open a PR that waits on a HIL run,
+  and do not ask Ben for one. If a task needs hardware to finish, file or
+  update its bean with what you found and pick something else.
+- **routing:** the open routing bugs first, in this order: wf-166
+  (design 34, accepted 2026-12-21), wf-227 (design 41) and wf-230 (design 43,
+  path slots). Then the design doc for wf-wa92 (traffic classes), then R.2.
+- **ml:** Phase 2. Since 2.1 (design 46, #293) waits for Ben, 2.2
+  may start now as an **OGM-features-only baseline** on the attack scenarios:
+  retrain, and report where it fails and why, which is the measurement that
+  says what 2.1's signal must add. State it as a baseline, not the fix. Then
+  the learned-model epics (wf-9, wf-10) and the sim bug wf-223.
+- **marketing:** the Marketing section below. New this freeze.
+- **security:** wf-qnp6 first (wf-0ovf, then wf-bw8g), then wf-197, wf-121
+  (design 36 is accepted) and its section. What is left of wf-105 is board
+  wiring (wf-185), which is not this lane's.
+
 ## Where the sim stands
 
 `sim/scenarios/red_team.py` (~47 protocol attacks, HELD / BY DESIGN / GAP
@@ -75,14 +98,17 @@ section outranks Phase 2 below. Each remaining phase has a bean tagged
 `agent::ml`. Take them in this order, which differs from the doc's §4 so that
 the page ships first:
 
-- [ ] **SB.1 Read-only page** (wf-250, design 42 phase 3): wasm bindings, the
+- [x] **SB.1 Read-only page** (wf-250, design 42 phase 3): wasm bindings, the
   worker, `/sim/sandbox/` with presets, play controls, live view and charts,
   and the CSP change. Settle §9's bindings question in the PR.
-- [ ] **SB.2 Parity** (wf-249, phase 2): `wayfinder_sim.sandbox.load` and the CI
+- [x] **SB.2 Parity** (wf-249, phase 2): `wayfinder_sim.sandbox.load` and the CI
   test that runs one scenario file through both engines (§5).
-- [ ] **SB.3 Editor and sharing** (wf-251, phase 4).
-- [ ] **SB.4 Lab integration** (wf-252, phase 5): "Open in sandbox" from the lab
+- [x] **SB.3 Editor and sharing** (wf-251, phase 4).
+- [x] **SB.4 Lab integration** (wf-252, phase 5): "Open in sandbox" from the lab
   scenarios that fit.
+
+All four shipped (#351, #368, #375, #382, #387, #388): the sandbox is live
+and linked from the landing page's nav and from the lab.
 
 ## Phase 2 — models (lane: ml-engineer)
 
@@ -119,8 +145,7 @@ the page ships first:
 
 ## Security (lane: security-engineer)
 
-`type::security` and bug beans in the lane come first (`rules.md`): wf-105,
-persisting the revocation list, outranks everything below. The router's
+`type::security` and bug beans in the lane come first (`rules.md`). The router's
 credential plane (`libs/wayfinder/src/auth/`) is in this lane, so wf-127 (the
 pairwise replay check has no reorder window) and wf-121 (the next-hop proof
 passes through a wormhole) are too.
@@ -236,14 +261,14 @@ start for what only the rack can show.
 ## Footprint (lane: footprint-engineer)
 
 This lane measures and files; it never builds (`footprint-engineer.md`). Each
-item ends in a ledger update and the beans its findings justify, never in a
-code change. Regressions against the ledger come before every item here.
+item ends in the beans its findings justify, never in a code change.
+Regressions in CI's `footprint` artifact come before every item here.
 
-- [ ] **P.1 The baseline ledger.** `docs/footprint/ledger.md` for every board
-  at `--release`: flash, statics, stack headroom (`just stack-budget`), the ten
-  biggest symbols, and the heap each board reserves. The WL55 first, then the
-  STM32F411, the DK and the dongle; the ESP32 only if its toolchain is on the
-  box. One board per PR is fine.
+- [x] **P.1 The baseline ledger.** Replaced by a measurement instead of a
+  document: CI measures every board it builds on every run
+  (`scripts/footprint.py`), uploads the `footprint` artifact, and shows a
+  PR's change against `main` in the job summary. The ESP32 and ESP32-S3 are
+  not in it because CI cannot build them.
 - [ ] **P.2 Re-check designs 28 and 37.** Their levers were measured at an older
   commit. Re-measure each still-open one against `HEAD`, update its bean's
   numbers, and mark the ones that no longer hold.
@@ -261,6 +286,31 @@ code change. Regressions against the ledger come before every item here.
   cycle measurement (DWT `CYCCNT`) would need from the rack. Beans for the
   owners, not a harness.
 - [ ] **P.6 A footprint budget per board** (design doc, `Status: Proposed`):
-  the flash, statics and stack each board should stay under, and how a gate
-  would hold it, as `stack-budget` holds the stack today. Ben accepts it; the
-  gate is the firmware-engineer's to build.
+  the flash, statics and stack each board should stay under. The gate exists
+  (`scripts/footprint-budget.toml`, checked in CI), but its budgets are a
+  tripwire set at each board's size plus about 10%, not a decision. The doc
+  says what each should be and why; Ben accepts it, then the budgets move.
+
+## Marketing (lane: marketing-lead)
+
+The public site at wayfndr.dev, except the lab and sandbox under `/sim/`
+(the ml-engineer's). Every merge publishes it, so each item is one finished,
+previewed PR. `www/README.md`'s rules on claims apply to every one.
+
+- [ ] **M.1 Audit the page against `main`.** Read what the landing page says,
+  then `git log` since it last changed: boards added (the ESP32, ESP32-S3 and
+  ESP32-C6), signed firmware updates (design 31), the browser sandbox. Fix
+  what is stale or missing, and remove what no longer ships. Each claim in
+  the PR cites the code that makes it true.
+- [ ] **M.2 Bring visitors to the sandbox and the lab.** The sandbox is the
+  one thing a visitor can try in a minute, with no install. Give it a place
+  on the landing page beyond the nav link, with the lab beside it. The pages
+  themselves stay the ml-engineer's; ask them for a peer review.
+- [ ] **M.3 The getting-started path.** From the page's start section to
+  something running: the sandbox, the docker sim, a node from `cargo run`.
+  Check that every command the page gives works on a clean checkout, and say
+  in the PR how you checked.
+- [ ] **M.4 Accessibility, weight and search.** A Lighthouse and a11y pass
+  over the landing page; meta descriptions, the `sitemap.xml` entries for
+  `/sim/` and `/sim/sandbox/`, and a current `og.png`. Report the scores
+  before and after.

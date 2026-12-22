@@ -109,7 +109,7 @@ outsiders and foreign nodes can't inject topology.
 | `libs/wayfinder-shark` | Wireshark/`tshark` Lua dissector for on-air BATMAN frames, with pytest tests |
 | `bins/wayfinder-tap` | The runnable node — bridges a kernel TAP onto the mesh over UDP and serves the management API |
 | `bins/wayfinder-tui` | `ratatui` terminal dashboard: routing, link quality, OGM schedule, throughput, and security tabs |
-| `bins/wayfinder-ctl` | `wayfinderctl` CLI — query a live node, administer a provider, or mint/enroll node certificates offline |
+| `bins/wayfinder-ctl` | `wayfinderctl` CLI — query a live node, export its metrics to Prometheus, administer a provider, or mint/enroll node certificates offline |
 | `bins/rylr998-cli` | CLI to drive/debug a physical RYLR998/RYLR498 module directly over its AT-command serial interface |
 
 ### Bare-metal embedded targets
@@ -153,8 +153,57 @@ cargo run -p wayfinder-tui -- <node-addr>
 cargo run -p wayfinder-ctl -- routes
 ```
 
-Want to see a multi-node mesh converge without any hardware? Spin up the
-docker-compose simulation — see [`sim/README.sim.md`](./sim/README.sim.md).
+Want to see a multi-node mesh converge without any hardware? Run the simulator,
+which can also carry real programs and answer the dashboards above: see
+[`sim/README.sim.md`](./sim/README.sim.md).
+
+### Monitoring with Prometheus
+
+`wayfinderctl exporter` puts a [Prometheus](https://prometheus.io) scrape target
+in front of a node. It reads the node over the management API, so it works for a
+board on a serial port as well as for a host:
+
+```bash
+# On the node's own host: finds the node's identity seed with no flags
+wayfinder-ctl exporter
+
+# A board on a serial port. The port takes one client, and the exporter keeps it
+wayfinder-ctl --serial /dev/ttyACM0 exporter --listen 127.0.0.1:7710
+```
+
+Run one exporter per node and list them all as targets:
+
+```yaml
+scrape_configs:
+  - job_name: wayfinder
+    static_configs:
+      - targets: ["127.0.0.1:7709", "127.0.0.1:7710"]
+```
+
+A few conditions worth an alert:
+
+```yaml
+groups:
+  - name: wayfinder
+    rules:
+      - alert: WayfinderNodeDown
+        # `up` covers the exporter, `wayfinder_up` the node behind it
+        expr: up{job="wayfinder"} == 0 or wayfinder_up == 0
+        for: 2m
+      - alert: WayfinderRouteLost
+        expr: wayfinder_route_usable == 0
+        for: 5m
+      - alert: WayfinderNodeAlarm
+        expr: wayfinder_alarm_active{severity="critical"} == 1
+      - alert: WayfinderCertificateExpiring
+        expr: wayfinder_certificate_expiry_timestamp_seconds - time() < 7 * 86400
+```
+
+A destination that disappears from the routing table altogether takes its series
+with it, so `WayfinderRouteLost` covers only destinations the node still knows.
+
+The page has no authentication and shows who is on the mesh, so the exporter
+listens on loopback unless `--listen` says otherwise.
 
 ---
 
@@ -180,9 +229,9 @@ architecture, conventions, and contributor guide.
 
 - [`CLAUDE.md`](./CLAUDE.md) — full architecture map, always-on conventions
   (logging, metrics, docs, TDD), and per-crate deep-dive pointers.
-- [`sim/README.sim.md`](./sim/README.sim.md) — a docker-compose mesh
-  simulation for watching BATMAN routing converge and testing failover, with
-  no hardware.
+- [`sim/README.sim.md`](./sim/README.sim.md) — the mesh simulator:
+  the real routing code over modelled radios, terrain and movement, with no
+  hardware.
 - [`docs/design/README.md`](./docs/design/README.md) — how to write a design
   doc for a non-trivial feature, and the `docs/design/` → `docs/design/implemented/`
   lifecycle those docs follow.

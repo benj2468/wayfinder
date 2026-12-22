@@ -43,6 +43,7 @@ use interfaces::frame::LinkFrameData;
 use interfaces::frame::LinkFrameDataMut;
 use interfaces::frame::Mac;
 use interfaces::link::LinkMetrics;
+use interfaces::time::Millis;
 use tracing::debug;
 use tracing::error;
 use tracing::info;
@@ -52,7 +53,26 @@ use wayfinder_auth::MembershipCert;
 use zerocopy::FromBytes;
 use zerocopy::IntoBytes;
 
+/// Log a field-free drop, with `reason` as a field.
+///
+/// One cold callsite for the whole module instead of one `trace!` per drop
+/// site (design 37 §5.2 and §5.3, accepted under §8.1). Every `trace!`
+/// callsite compiles its own record-building code into a board image, a few
+/// hundred bytes of flash each, whether or not the record is ever enabled;
+/// this costs one. It stays in the `wayfinder` target, so a `wayfinder=trace`
+/// filter still selects it. What is given up is a distinct message and line
+/// number per site, which the `reason` replaces.
+///
+/// Only for drops whose record carries no other field: a site that logs
+/// fields of its own keeps its own `trace!`.
+#[cold]
+#[inline(never)]
+fn trace_drop(reason: &'static str) {
+    trace!(reason, "drop");
+}
+
 use crate::auth::OgmAuth;
+use crate::link_quality::EgressLink;
 use crate::link_quality::LinkQualityTable;
 use crate::link_quality::normalize_quality;
 use crate::routing_table::IdentTable;
@@ -657,6 +677,12 @@ pub struct CentralRouter<
     /// of the last auth state this router dropped to go inert, so the next
     /// install carries on from it instead of restarting at zero.
     dropped_revocations_generation: u32,
+    /// The node's nonce session while no auth state is installed (design 51
+    /// §4.2): at startup before a credential is restored, on a node with none,
+    /// and after a revocation drops one. `None` whenever
+    /// [`auth`](Self::auth) is `Some`, which then holds it, so the session is
+    /// in one place at a time.
+    nonce_session: Option<auth::NonceSession>,
     /// Set when auth is installed on a router that had none, which therefore
     /// carried no revocations over. Drained by
     /// [`take_revocation_restore_needed`](Self::take_revocation_restore_needed).
@@ -700,6 +726,12 @@ pub struct CentralRouter<
     /// Receiving already tolerates both wire forms unconditionally (see
     /// [`OgmAuth::verify_ogm`]); only what this node *emits* is gated.
     lazy_cert_distribution: bool,
+    /// Whether [`poll`](CentralRouter::poll) has already logged an OGM
+    /// augmentation failure at `warn!`. A link too small for the certificate
+    /// and signature fails on every OGM interval for the life of the node, so
+    /// the first failure warns and every later one is a `trace!` (design 45
+    /// §3.4). Never cleared: the condition is configuration, not an event.
+    ogm_augment_failure_warned: bool,
     /// Count of locally originated host frames dropped because they did not fit
     /// in the transmit buffer once wrapped in mesh encapsulation — i.e. the host
     /// sent a frame larger than the mesh can carry (a misconfigured MTU).  A
@@ -732,6 +764,9 @@ pub struct CentralRouter<
     ///
     /// [`LinkFeatures`]: crate::features::LinkFeatures
     link_features: [crate::features::LinkFeatures; INTERFACES],
+    /// How fast each interface is, indexed by interface registration order
+    /// (`iface_idx`). See [`set_link_speed`](CentralRouter::set_link_speed).
+    link_speeds: [crate::link::LinkSpeed; INTERFACES],
     /// Per-interface human-readable names, indexed by interface registration
     /// order (`iface_idx`).  Empty means unnamed.  Purely display metadata for
     /// the management API — no routing decision reads them and they never reach
@@ -819,17 +854,20 @@ impl<
             auth: None,
             swept_key_generation: 0,
             dropped_revocations_generation: 0,
+            nonce_session: None,
             revocation_restore_needed: false,
             require_auth: false,
             self_revocation: None,
             pending_self_revocation: None,
             lazy_cert_distribution: false,
+            ogm_augment_failure_warned: false,
             oversize_drops: 0,
             mcast_group_drops: 0,
             mcast_unroutable_local: 0,
             runtime_config_active: false,
             untaggable_drop_rate: RateEstimator::default(),
             link_features: [crate::features::LinkFeatures::default(); INTERFACES],
+            link_speeds: [crate::link::LinkSpeed::default(); INTERFACES],
             // `InterfaceName` isn't `Copy`, so the array-repeat shorthand the
             // other per-interface banks use doesn't apply here.
             iface_names: core::array::from_fn(|_| InterfaceName::new()),
@@ -895,6 +933,44 @@ impl<
     /// an unconfigured or out-of-range index.
     pub fn link_features(&self, idx: usize) -> crate::features::LinkFeatures {
         self.link_features.get(idx).copied().unwrap_or_default()
+    }
+
+    /// Set how fast interface `idx` is, which decides between two links to the
+    /// same neighbour (design 52). Out-of-range indices are ignored. Call once
+    /// per interface at driver wiring time with what the link declares
+    /// ([`LinkT::speed`](crate::link::LinkT::speed)); an unset interface is
+    /// [`LinkSpeed::Medium`](crate::link::LinkSpeed::Medium).
+    pub fn set_link_speed(&mut self, idx: usize, speed: crate::link::LinkSpeed) {
+        if let Some(slot) = self.link_speeds.get_mut(idx) {
+            *slot = speed;
+        }
+    }
+
+    /// How fast interface `idx` is taken to be; the default for an unset or
+    /// out-of-range index.
+    pub fn link_speed(&self, idx: usize) -> crate::link::LinkSpeed {
+        self.link_speeds.get(idx).copied().unwrap_or_default()
+    }
+
+    /// Whether the challenge just issued to `neighbor` goes out interface
+    /// `idx` (design 52 §4).
+    ///
+    /// The first challenge of a round goes only to the fastest links that carry
+    /// data, and once one has been missed they go to every link. The interface
+    /// a neighbour answers on is the one its traffic takes, so this is what
+    /// makes that the fast one. The choice rests on this node's configuration
+    /// and on `neighbor`'s silence, never on where a frame claiming to be from
+    /// it was heard, which anyone could forge.
+    pub fn challenge_covers(&self, neighbor: Mac, idx: usize) -> bool {
+        let carries = |i: &usize| self.link_may_tx(*i, Some(BatmanPacketType::NextHopChallenge));
+        if !carries(&idx) {
+            return false;
+        }
+        let fastest = (0..self.iface_count)
+            .filter(carries)
+            .map(|i| self.link_speed(i))
+            .max();
+        self.batman.challenge_missed(neighbor) || Some(self.link_speed(idx)) >= fastest
     }
 
     /// Whether interface `idx`'s features permit **transmitting** an outgoing
@@ -1177,6 +1253,20 @@ impl<
         // replacement: the cert-control *send rates*, which count frames this
         // node put on the wire, and the revocations, which are the mesh's
         // statement about *other* certificates.
+        // The nonce session is the node's, not the credential's: it moves to
+        // the new state with its counter, so no nonce is spent twice across a
+        // reinstall or a seed rotation (design 51 §4.3). A state that already
+        // holds one (only a test builds that) keeps its own; its entropy is
+        // independent, so its key is new.
+        let carried = match self.auth.as_mut() {
+            Some(prev) => prev.take_session(),
+            None => self.nonce_session.take(),
+        };
+        if let Some(session) = carried
+            && !auth.has_session()
+        {
+            auth.install_session(session);
+        }
         let last_generation = match self.auth.as_ref() {
             Some(prev) => {
                 auth.adopt_control_rates(prev);
@@ -1384,11 +1474,59 @@ impl<
         self.drop_auth();
     }
 
-    /// Drop the auth state to go inert, keeping its revocation count.
+    /// Drop the auth state to go inert, keeping its revocation count and the
+    /// node's nonce session.
+    ///
+    /// The session comes back to the router so a node re-enrolled over
+    /// `SetAuth` after a revocation (the documented recovery) carries on its
+    /// counter, rather than restarting it or proving nothing until it reboots
+    /// (design 51 §4.3).
     fn drop_auth(&mut self) {
-        if let Some(auth) = self.auth.take() {
+        if let Some(mut auth) = self.auth.take() {
             self.dropped_revocations_generation = auth.revocations_generation();
+            self.nonce_session = auth.take_session();
         }
+    }
+
+    /// Seed the node's next-hop nonce session with this boot's entropy.
+    ///
+    /// Every shell that runs a real node calls this once at startup, whether
+    /// or not auth is configured, and before or after restoring a stored
+    /// credential: the two orders give the same state. Without it, challenge
+    /// and renewal nonces fall back to a key that is the same in every
+    /// session, so a node's `k`-th nonce repeats after every restart and an
+    /// answer recorded in an earlier session proves the neighbour again
+    /// (wf-qnp6, design 51).
+    ///
+    /// A second call is ignored, wherever the first session is held, so
+    /// nothing can restart the counter under a new key mid-session. Its only
+    /// callers are shells' startup paths, so a second call is a programming
+    /// error in one function and is not counted.
+    pub fn seed_session(&mut self, entropy: wayfinder_auth::SessionEntropy) {
+        let session = auth::NonceSession::new(entropy);
+        match self.auth.as_mut() {
+            Some(auth) if !auth.has_session() => auth.install_session(session),
+            None if self.nonce_session.is_none() => self.nonce_session = Some(session),
+            _ => debug!("nonce session already seeded; ignoring a second seed"),
+        }
+    }
+
+    /// Whether this node holds a nonce session, in the router or in its
+    /// installed auth state. `false` means its challenge nonces repeat across
+    /// restarts: a shell that never called
+    /// [`seed_session`](Self::seed_session).
+    pub fn nonce_session_seeded(&self) -> bool {
+        self.nonce_session.is_some() || self.auth.as_ref().is_some_and(auth::OgmAuth::has_session)
+    }
+
+    /// Check that the nonce session is in at most one place: the router holds
+    /// it only while no auth state is installed (design 51 §4.2).
+    #[cfg(test)]
+    pub(crate) fn assert_session_invariant(&self) {
+        assert!(
+            !(self.auth.is_some() && self.nonce_session.is_some()),
+            "the router holds a nonce session while an auth state is installed"
+        );
     }
 
     /// Act on a latched self-revocation, if one is now in force: drop this
@@ -1566,7 +1704,7 @@ impl<
         // Provisioning (enroll/set-auth) happens out-of-band over the
         // management API and is unaffected.
         if self.auth_locked() {
-            trace!("drop: auth locked (no membership cert)");
+            trace_drop("auth locked (no membership cert)");
             return RxOutcome::empty();
         }
 
@@ -1574,8 +1712,7 @@ impl<
 
         // The frame's BATMAN sub-type, decoded once for every gate and demux
         // below.  `None` is a non-BATMAN protocol, an empty payload, or a
-        // sub-type this build does not know — none of which is gated or
-        // specially handled by type; the engine routes those by destination.
+        // sub-type this build does not know. The engine drops all three.
         let packet_type = if protocol == DEFAULT_BATMAN_ETHER_TYPE {
             frame
                 .payload
@@ -1609,7 +1746,7 @@ impl<
         //    ticket existed: accounting here is pre-auth, so a revoked node
         //    that was still transmitting re-created its link-quality row on
         //    every frame, faster than the periodic prune could remove it. It
-        //    also kept biasing `best_interface_for`, which reads this table —
+        //    also kept biasing `best_interface_among`, which reads this table —
         //    a node the operator has ejected must not steer egress.
         //
         //    Narrower than "any sender the routing table does not know", which
@@ -1624,7 +1761,8 @@ impl<
         //    dropped below anyway, so there is no clamp left to preserve.
         if !shunned {
             let quality = normalize_quality(&metrics);
-            self.link_quality.update(frame.src, iface_idx, quality);
+            self.link_quality
+                .update(Millis::from_duration(now), frame.src, iface_idx, quality);
         }
 
         // 0b. Account the frame against this interface's ingress rate before
@@ -1653,7 +1791,7 @@ impl<
                     | Some(BatmanPacketType::CertReply)
             )
         {
-            trace!("drop: revoked sender");
+            trace_drop("revoked sender");
             return RxOutcome::empty();
         }
 
@@ -1717,19 +1855,15 @@ impl<
         // Exempt: the sub-types meant for every node that hears them —
         // OGMs and broadcasts (which re-flood under the engine's seqno
         // high-water mark) and keep-alives (single-hop) — whose link
-        // `dst` carries no meaning to honour; and an unrecognised
-        // sub-type, which `route_by_dest` deliberately routes by its
-        // link `dst` as the end-to-end address, so a relay is *meant*
-        // to act on one not addressed to it. That is the
-        // forward-compatibility path for a newer peer's packet types.
+        // `dst` carries no meaning to honour.
         let exempt = matches!(
             packet_type,
-            None | Some(BatmanPacketType::Ogm)
+            Some(BatmanPacketType::Ogm)
                 | Some(BatmanPacketType::Keepalive)
                 | Some(BatmanPacketType::Bcast)
         );
         if !exempt && !dst.is_multicast() && dst != self.batman.self_ident {
-            trace!("drop: unicast addressed to another hop");
+            trace_drop("unicast addressed to another hop");
             return RxOutcome::empty();
         }
 
@@ -1744,7 +1878,7 @@ impl<
         let features = self.link_features(iface_idx);
         match packet_type {
             Some(BatmanPacketType::Ogm) if !features.rx_ogm => {
-                trace!("drop: rx_ogm disabled on this link");
+                trace_drop("rx_ogm disabled on this link");
                 // Nothing is learned, but the sender may still need to
                 // hear that it reaches us (design 30 §3.3).
                 return RxOutcome {
@@ -1767,7 +1901,7 @@ impl<
             | Some(BatmanPacketType::EchoReply)
                 if !features.rx_data =>
             {
-                trace!("drop: rx_data disabled on this link");
+                trace_drop("rx_data disabled on this link");
                 return RxOutcome::empty();
             }
             _ => {}
@@ -1826,7 +1960,6 @@ impl<
             RoutingAction::Consumed => {
                 self.finish_consumed(now, iface_idx, frame, packet_type, reply)
             }
-            RoutingAction::ForwardTo(next_hop) => Self::forward_to(next_hop, frame, reply),
             RoutingAction::DeliverLocal => {
                 self.finish_local_delivery(now, frame, packet_type, reply)
             }
@@ -2036,7 +2169,7 @@ impl<
                 && !self.link_features(iface_idx).tx_data
                 && reply.payload.first() == Some(&BatmanPacketType::Ogm.as_u8())
             {
-                trace!("drop: not re-advertising an OGM learned on a tx_data-off link");
+                trace_drop("not re-advertising an OGM learned on a tx_data-off link");
                 // No re-flood, so the originator gets an echo.
                 self.ogm_echo(frame, reply)
             } else {
@@ -2085,27 +2218,6 @@ impl<
         };
         RxOutcome {
             forward,
-            deliver_local: None,
-            pin_egress_iface: None,
-        }
-    }
-
-    /// Re-transmit `frame` to `next_hop`, copying it into `reply`'s buffer.
-    fn forward_to<'rx, 'tx>(
-        next_hop: Mac,
-        frame: &'rx LinkFrame,
-        reply: LinkFrameDataMut<'tx>,
-    ) -> RxOutcome<'rx, 'tx> {
-        // BATMAN told us this packet needs to keep moving.
-        // Re-transmit it out to the designated next-hop neighbor.
-        let len = frame.payload.len().min(reply.payload.len());
-        reply.payload[..len].copy_from_slice(&frame.payload[..len]);
-        RxOutcome {
-            forward: Some(LinkFrameData {
-                dst: next_hop,
-                protocol: DEFAULT_BATMAN_ETHER_TYPE,
-                payload: &reply.payload[..len],
-            }),
             deliver_local: None,
             pin_egress_iface: None,
         }
@@ -2211,7 +2323,7 @@ impl<
         // reply finds its own way home — which on an
         // asymmetric mesh is a different length.
         let Ok((req, pad)) = BatmanEchoPacket::read_from_prefix(&frame.payload) else {
-            trace!("drop: malformed echo request");
+            trace_drop("malformed echo request");
             return RxOutcome::empty();
         };
 
@@ -2515,7 +2627,7 @@ impl<
         out: &mut dyn FrameSink,
     ) -> Result<(), LocalSendError> {
         if self.auth_locked() {
-            trace!("drop: auth locked, suppressing local multicast egress");
+            trace_drop("auth locked, suppressing local multicast egress");
             return Err(LocalSendError::AuthLocked);
         }
         if dests.is_empty() {
@@ -2602,10 +2714,17 @@ impl<
     /// Drive periodic router maintenance at time `now`, returning a
     /// Trickle-paced OGM broadcast to emit (built into `tx_buf`) when one is
     /// due, or `None` otherwise.  Called each tick of the executor loop.
+    ///
+    /// `iface_idx` is the interface the OGM is built for, and `tx_buf` may be
+    /// sized to that link's cap. It is handed to the authentication
+    /// augmentation and used for nothing else (design 45 §3.1). `tx_buf` must
+    /// hold at least [`RouterOps::ogm_floor`](router_ops::RouterOps::ogm_floor)
+    /// bytes: the engine writes the bare OGM unchecked.
     #[tracing::instrument(skip_all, level = "info")]
     pub fn poll<'tx>(
         &mut self,
         now: core::time::Duration,
+        iface_idx: usize,
         tx_buf: &'tx mut [u8],
     ) -> Option<LinkFrameData<'tx>> {
         // Arm a self-revocation that was held for its effective instant or for
@@ -2615,7 +2734,7 @@ impl<
         // Fail closed: locked nodes originate nothing (total mesh silence)
         // until a valid membership cert is installed.
         if self.auth_locked() {
-            trace!("drop: auth locked, suppressing OGM emission");
+            trace_drop("auth locked, suppressing OGM emission");
             return None;
         }
         // 3. Handle BATMAN outgoing maintenance ticks
@@ -2633,14 +2752,17 @@ impl<
         let batman = &self.batman;
         self.link_quality
             .retain_live(|neighbor| batman.originator_table.contains_key(&neighbor));
+        self.link_quality.expire_silent(Millis::from_duration(now));
         if let Some(len) = produced {
             // When auth is enabled, append our cert (or, under lazy cert
             // distribution, just its fingerprint) + OGM signature so peers
             // can verify this OGM; the engine already wrote the base OGM
             // into tx_buf.
             let final_len = match self.auth.as_mut() {
-                Some(auth) if self.lazy_cert_distribution => auth.augment_ogm_lazy(tx_buf, len),
-                Some(auth) => auth.augment_ogm(tx_buf, len),
+                Some(auth) if self.lazy_cert_distribution => {
+                    auth.augment_ogm_lazy(iface_idx, tx_buf, len)
+                }
+                Some(auth) => auth.augment_ogm(iface_idx, tx_buf, len),
                 None => Some(len),
             };
             let Some(final_len) = final_len else {
@@ -2653,9 +2775,22 @@ impl<
                 // cryptographic backing — fail-open on exactly the guarantee
                 // this feature exists to provide. Suppress this emission
                 // instead; the next Trickle round retries.
-                warn!(
-                    "auth: dropping OGM emission — augmentation failed (buffer too small for the mesh MTU?)"
-                );
+                //
+                // Latched: a link too small for the additions fails on every
+                // round, so only the first failure is worth an operator's
+                // attention (design 45 §3.4).
+                if self.ogm_augment_failure_warned {
+                    trace!(
+                        iface_idx,
+                        "drop: OGM augmentation failed (buffer too small for the mesh MTU?)"
+                    );
+                } else {
+                    self.ogm_augment_failure_warned = true;
+                    warn!(
+                        iface_idx,
+                        "auth: dropping OGM emission — augmentation failed (buffer too small for the mesh MTU?)"
+                    );
+                }
                 return None;
             };
             // Flood the OGM out of every radio interface to map the surrounding topology
@@ -2680,11 +2815,11 @@ impl<
     pub fn poll_keepalive<'tx>(&mut self, tx_buf: &'tx mut [u8]) -> Option<LinkFrameData<'tx>> {
         // Fail closed, same as `poll`: a locked node originates nothing.
         if self.auth_locked() {
-            trace!("drop: auth locked, suppressing keep-alive emission");
+            trace_drop("auth locked, suppressing keep-alive emission");
             return None;
         }
         let Some(len) = self.batman.produce_keepalive(tx_buf).map(|p| p.len()) else {
-            trace!("drop: tx buffer too small for keepalive header");
+            trace_drop("tx buffer too small for keepalive header");
             return None;
         };
         let final_len = match self.auth.as_mut() {
@@ -2737,7 +2872,7 @@ impl<
         tx_buf: &'tx mut [u8],
     ) -> Option<(Mac, LinkFrameData<'tx>)> {
         if self.auth_locked() {
-            trace!("drop: auth locked, suppressing challenge emission");
+            trace_drop("auth locked, suppressing challenge emission");
             return None;
         }
         // Pick one candidate, ending the borrow before mutating below.
@@ -2927,7 +3062,7 @@ impl<
         // discharge. `NoRoute` is also the honest report: this node could not
         // put the probe on a wire.
         if self.auth_locked() {
-            trace!("drop: auth locked, suppressing probe emission");
+            trace_drop("auth locked, suppressing probe emission");
             if let Some(session) = self.ping.as_mut() {
                 session.record_no_route(now);
             }
@@ -3255,7 +3390,7 @@ impl<
         tx_buf: &'a mut [u8],
     ) -> Result<LinkFrameData<'a>, LocalSendError> {
         if self.auth_locked() {
-            trace!("drop: auth locked, suppressing local egress");
+            trace_drop("auth locked, suppressing local egress");
             return Err(LocalSendError::AuthLocked);
         }
         // Broadcast destinations are flooded, not routed to a next hop.
@@ -3392,23 +3527,46 @@ impl<
     fn interface_to_neighbor(&self, now: core::time::Duration, neighbor: Mac) -> Option<usize> {
         self.batman
             .proven_interface(now, neighbor)
-            .or_else(|| self.interface_toward(neighbor))
+            .or_else(|| self.interface_toward(now, neighbor))
     }
 
-    /// The best measured interface toward `neighbor`, preferring, on an open
-    /// mesh, those it has shown it hears us on: a stronger signal *from* it on
-    /// another interface says nothing about whether our frames arrive there.
-    fn interface_toward(&self, neighbor: Mac) -> Option<usize> {
+    /// The best interface toward `neighbor` by liveness, speed and signal
+    /// ([`best_interface_among`](LinkQualityTable::best_interface_among)),
+    /// preferring, on an open mesh, those it has shown it hears us on: a
+    /// stronger signal *from* it on another interface says nothing about
+    /// whether our frames arrive there.
+    fn interface_toward(&self, now: core::time::Duration, neighbor: Mac) -> Option<usize> {
         let verified = self.batman.verified_interfaces(neighbor);
+        // With auth on, this answers only for a neighbour that holds no proof,
+        // from a table anyone can write by forging a source address. Speed
+        // would let one forged frame on an unmeasured fast link win outright.
+        let speed = |i| match self.auth {
+            Some(_) => crate::link::LinkSpeed::Slow,
+            None => self.link_speed(i),
+        };
+        let admit =
+            |i: usize| verified == 0 || (i < u16::BITS as usize && verified & (1 << i) != 0);
+        let best =
+            self.link_quality
+                .best_interface_among(Millis::from_duration(now), neighbor, |i| {
+                    admit(i).then(|| EgressLink {
+                        speed: speed(i),
+                        i_max_ms: self
+                            .batman
+                            .ogm_timers
+                            .get(i)
+                            .map_or(batman::DEFAULT_OGM_INTERVAL, |t| t.i_max())
+                            .as_millis()
+                            .try_into()
+                            .unwrap_or(u32::MAX),
+                    })
+                });
         if verified == 0 {
-            return self.link_quality.best_interface_for(neighbor);
+            return best;
         }
-        let admit = |i: usize| i < u16::BITS as usize && verified & (1 << i) != 0;
-        self.link_quality
-            .best_interface_among(neighbor, admit)
-            // Verified where nothing was measured: it hears us on one
-            // interface and we hear it on another.
-            .or(Some(verified.trailing_zeros() as usize))
+        // Verified where nothing was measured: it hears us on one interface and
+        // we hear it on another.
+        best.or(Some(verified.trailing_zeros() as usize))
     }
 
     /// How many neighbours this node hears but has no evidence hear it: the
@@ -4224,16 +4382,30 @@ mod overheard_frames {
         );
     }
 
-    /// An unrecognised sub-type is routed by its link `dst` as the end-to-end
-    /// address (`route_by_dest`), which is the forward-compatibility path for a
-    /// newer peer's packet types — so it must not be caught by the drop.
+    /// A sub-type this build does not know carries no hop limit it could read,
+    /// so forwarding one can only loop: on a shared segment every member that
+    /// overhears a copy re-sends it. It is not relayed, whoever it names.
     #[test]
-    fn an_unknown_sub_type_still_routes_by_its_link_dst() {
+    fn an_unknown_sub_type_is_never_forwarded() {
         let mut router = router_with_route_to_5();
-        let bytes = frame_bytes(mac(5), mac(3), &[0x7e, BATMAN_VERSION, 0, 0]);
+        for dst in [mac(5), mac(2), Mac::BROADCAST] {
+            let bytes = frame_bytes(dst, mac(3), &[0x7e, BATMAN_VERSION, 0, 0]);
+            let mut tx = [0u8; 256];
+            assert!(
+                handle(&mut router, &bytes, &mut tx).forward.is_none(),
+                "forwarded one naming {dst:?}"
+            );
+        }
+    }
+
+    /// Nor is it handed to the host: without knowing the header there is no
+    /// inner frame to find, and the whole packet would arrive as Ethernet.
+    #[test]
+    fn an_unknown_sub_type_is_never_delivered_to_the_host() {
+        let mut router = router_with_route_to_5();
+        let bytes = frame_bytes(mac(1), mac(3), &[0x7e, BATMAN_VERSION, 0, 0]);
         let mut tx = [0u8; 256];
-        let outcome = handle(&mut router, &bytes, &mut tx);
-        assert_eq!(outcome.forward.expect("forwarded toward 5").dst, mac(2));
+        assert!(handle(&mut router, &bytes, &mut tx).deliver_local.is_none());
     }
 }
 
@@ -4373,7 +4545,7 @@ mod cert_responder {
             tvlv_len: 0,
         };
         buf[..ogm_hdr_len].copy_from_slice(ogm.as_bytes());
-        let len = orig_auth.augment_ogm(&mut buf, ogm_hdr_len).unwrap();
+        let len = orig_auth.augment_ogm(0, &mut buf, ogm_hdr_len).unwrap();
         buf.truncate(len);
         buf
     }
@@ -4563,7 +4735,12 @@ mod cert_responder {
             tvlv_len: 0,
         };
         buf[..ogm_hdr_len].copy_from_slice(ogm.as_bytes());
-        let len = orig_auth.augment_ogm_lazy(&mut buf, ogm_hdr_len).unwrap();
+        // Past the full-certificate announcement (design 39 §4.2), which a
+        // receiver would verify without a fetch.
+        orig_auth.spend_cert_announcement();
+        let len = orig_auth
+            .augment_ogm_lazy(0, &mut buf, ogm_hdr_len)
+            .unwrap();
         buf.truncate(len);
         buf
     }
@@ -5763,7 +5940,7 @@ mod ogm_auth_integration {
     /// Drive one OGM out of `r` and return its serialized payload.
     fn poll_ogm_bytes(r: &mut CentralRouter) -> Vec<u8> {
         let mut tx = [0u8; 1500];
-        let out = r.poll(Duration::ZERO, &mut tx).expect("ogm produced");
+        let out = r.poll(Duration::ZERO, 0, &mut tx).expect("ogm produced");
         out.payload.to_vec()
     }
 
@@ -5795,6 +5972,42 @@ mod ogm_auth_integration {
         let mut tx = [0u8; 1500];
         b.handle_frame(Duration::ZERO, iface, frame, &mut tx, &mut ());
         b.originator_count()
+    }
+
+    /// Before a neighbour has proven itself, a frame to it (a certificate
+    /// request, say) leaves by the link-quality table, which anyone can write
+    /// by forging a source address. A forged frame on a fast link that measures
+    /// no signal must not pull that traffic off the link the neighbour is
+    /// really on, so speed counts only on an open mesh (design 52 §4).
+    #[test]
+    fn a_forged_frame_on_a_fast_link_does_not_steer_an_unproven_neighbour() {
+        use crate::link::LinkSpeed;
+
+        let hear = |r: &mut CentralRouter| {
+            r.set_link_speed(0, LinkSpeed::Slow);
+            r.set_link_speed(1, LinkSpeed::Fast);
+            let bytes = link_frame(mac(2), &[0xff]);
+            let frame = LinkFrame::ref_from_bytes(&bytes).unwrap();
+            let mut tx = [0u8; 1500];
+            // Weak on purpose: below the quality at which speed stops counting.
+            let lora = LinkMetrics {
+                quality: Some(10),
+                ..Default::default()
+            };
+            r.handle_frame_with_metrics(Duration::ZERO, 0, frame, lora, &mut tx, &mut ());
+            r.handle_frame(Duration::ZERO, 1, frame, &mut tx, &mut ());
+            r.get_egress_interface(Duration::ZERO, mac(2))
+        };
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        assert_eq!(
+            hear(&mut router_with_auth(&authority, 1)),
+            Some(EgressInterface::Interface(0))
+        );
+        assert_eq!(
+            hear(&mut CentralRouter::new(mac(1))),
+            Some(EgressInterface::Interface(1)),
+            "an open mesh has no proof to wait for, and takes the fast link"
+        );
     }
 
     /// **Authentication is a property of the frame, never of the link it
@@ -6203,7 +6416,7 @@ mod ogm_auth_integration {
         // Locked: the router emits nothing on poll (total mesh silence).
         let mut tx = [0u8; 1500];
         assert!(
-            node.poll(Duration::ZERO, &mut tx).is_none(),
+            node.poll(Duration::ZERO, 0, &mut tx).is_none(),
             "locked node must not emit OGMs"
         );
 
@@ -6786,21 +6999,29 @@ mod lazy_cert_distribution_switchover {
         let authority = Authority::from_seed(&[1; 32], 0xABCD);
         let mut a = router_with_auth(&authority, 1);
         let mut tx = [0u8; 1500];
-        let ogm = a.poll(core::time::Duration::ZERO, &mut tx).unwrap().payload;
+        let ogm = a
+            .poll(core::time::Duration::ZERO, 0, &mut tx)
+            .unwrap()
+            .payload;
         let hdr_len = core::mem::size_of::<batman::wire::BatmanOgmPacket>();
         assert!(find_tvlv(&ogm[hdr_len..], TvlvType::Cert).is_some());
         assert!(find_tvlv(&ogm[hdr_len..], TvlvType::CertFp).is_none());
     }
 
     /// With the flag on, a router's OGMs carry only the 8-byte fingerprint —
-    /// zero cert bytes on the wire.
+    /// zero cert bytes on the wire — once its certificate has been announced
+    /// (design 39 §4.2).
     #[test]
     fn flag_on_emits_fingerprint_only() {
         let authority = Authority::from_seed(&[1; 32], 0xABCD);
         let mut a = router_with_auth(&authority, 1);
         a.set_lazy_cert_distribution(true);
+        a.auth_mut().unwrap().spend_cert_announcement();
         let mut tx = [0u8; 1500];
-        let ogm = a.poll(core::time::Duration::ZERO, &mut tx).unwrap().payload;
+        let ogm = a
+            .poll(core::time::Duration::ZERO, 0, &mut tx)
+            .unwrap()
+            .payload;
         let hdr_len = core::mem::size_of::<batman::wire::BatmanOgmPacket>();
         assert!(find_tvlv(&ogm[hdr_len..], TvlvType::Cert).is_none());
         assert!(find_tvlv(&ogm[hdr_len..], TvlvType::CertFp).is_some());
@@ -6818,9 +7039,14 @@ mod lazy_cert_distribution_switchover {
 
         a.apply_runtime_lazy_cert_distribution(true);
         assert!(a.runtime_config_active());
+        // Past the full-certificate announcement (design 39 §4.2).
+        a.auth_mut().unwrap().spend_cert_announcement();
 
         let mut tx = [0u8; 1500];
-        let ogm = a.poll(core::time::Duration::ZERO, &mut tx).unwrap().payload;
+        let ogm = a
+            .poll(core::time::Duration::ZERO, 0, &mut tx)
+            .unwrap()
+            .payload;
         let hdr_len = core::mem::size_of::<batman::wire::BatmanOgmPacket>();
         assert!(find_tvlv(&ogm[hdr_len..], TvlvType::Cert).is_none());
         assert!(find_tvlv(&ogm[hdr_len..], TvlvType::CertFp).is_some());
@@ -6883,13 +7109,48 @@ mod lazy_cert_distribution_switchover {
         // cert/fingerprint plus a 64-byte signature.
         let mut tx = vec![0u8; hdr_len + 8];
         assert!(
-            a.poll(core::time::Duration::ZERO, &mut tx).is_none(),
+            a.poll(core::time::Duration::ZERO, 0, &mut tx).is_none(),
             "must suppress emission rather than broadcast an unsigned OGM"
         );
 
         // Same for the lazy path.
         a.set_lazy_cert_distribution(true);
-        assert!(a.poll(core::time::Duration::ZERO, &mut tx).is_none());
+        assert!(a.poll(core::time::Duration::ZERO, 0, &mut tx).is_none());
+    }
+
+    /// A link too small for the certificate and signature fails augmentation
+    /// on every OGM interval for the life of the node, and that is
+    /// configuration, not news: the first failure is a `warn!`, every later
+    /// one a `trace!` naming the interface (design 45 §3.4).
+    #[test]
+    #[tracing_test::traced_test]
+    fn a_repeated_augmentation_failure_warns_once() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = router_with_auth(&authority, 1);
+        let hdr_len = core::mem::size_of::<batman::wire::BatmanOgmPacket>();
+        let mut tx = vec![0u8; hdr_len + 8];
+        for _ in 0..3 {
+            assert!(a.poll(core::time::Duration::ZERO, 1, &mut tx).is_none());
+        }
+
+        logs_assert(|lines: &[&str]| {
+            let failures: Vec<&&str> = lines
+                .iter()
+                .filter(|l| l.contains("augmentation failed"))
+                .collect();
+            let warns = failures.iter().filter(|l| l.contains("WARN")).count();
+            let traces = failures
+                .iter()
+                .filter(|l| l.contains("TRACE") && l.contains("iface_idx=1"))
+                .count();
+            if (warns, traces) == (1, 2) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "expected 1 warn and 2 traces, got {warns} and {traces}: {failures:?}"
+                ))
+            }
+        });
     }
 }
 
@@ -7434,7 +7695,7 @@ mod self_revocation {
         let mut tx = [0u8; 512];
         assert!(
             router
-                .poll(core::time::Duration::from_secs(60), &mut tx)
+                .poll(core::time::Duration::from_secs(60), 0, &mut tx)
                 .is_none(),
             "and originates nothing"
         );
@@ -7539,7 +7800,7 @@ mod self_revocation {
         let hdr = core::mem::size_of::<BatmanOgmPacket>();
         let mut payload = vec![0u8; 1024];
         payload[..hdr].copy_from_slice(ogm.as_bytes());
-        let len = peer.augment_ogm(&mut payload, hdr).unwrap();
+        let len = peer.augment_ogm(0, &mut payload, hdr).unwrap();
         payload.truncate(len);
 
         let mut frame_bytes = Vec::new();
@@ -8626,5 +8887,358 @@ mod mesh_renewal {
             board.take_renewed_cert().is_none(),
             "surfaced once, so a shell cannot persist the same install twice"
         );
+    }
+}
+
+#[cfg(test)]
+mod cold_drop_trace {
+    //! A field-free drop goes through one cold `trace_drop` callsite for the
+    //! module, with the reason as a field (design 37 §5.2 and §5.3, accepted
+    //! under §8.1). Each distinct `trace!` callsite costs a board image its
+    //! own record-building code, so fourteen field-free drop lines cost
+    //! kilobytes of flash where one costs a few hundred bytes.
+    //!
+    //! The record must still come from the `wayfinder` target, so that a
+    //! `wayfinder=trace` filter keeps selecting it, and must still say why the
+    //! frame was dropped.
+    use super::*;
+    use crate::features::LinkFeatures;
+    use core::time::Duration;
+    use interfaces::frame::LinkFrame;
+    use interfaces::frame::Mac;
+    use tracing_test::traced_test;
+    use zerocopy::FromBytes;
+    use zerocopy::IntoBytes;
+
+    fn mac(n: u8) -> Mac {
+        Mac([0, 0, 0, 0, 0, n])
+    }
+
+    /// Build the raw bytes of a BATMAN link frame `[dst][src][protocol][payload]`.
+    fn link_frame(dst: Mac, src: Mac, payload: &[u8]) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(dst.as_bytes());
+        v.extend_from_slice(src.as_bytes());
+        v.extend_from_slice(&DEFAULT_BATMAN_ETHER_TYPE.to_be_bytes());
+        v.extend_from_slice(payload);
+        v
+    }
+
+    fn rx(node: &mut CentralRouter, dst: Mac, src: Mac, payload: &[u8]) {
+        let bytes = link_frame(dst, src, payload);
+        let frame = LinkFrame::ref_from_bytes(&bytes).unwrap();
+        let mut tx = [0u8; 1500];
+        // An `rx_ogm`-off link may still answer with an echo (design 30
+        // §3.3), so only local delivery is asserted absent.
+        let outcome = node.handle_frame(Duration::ZERO, 0, frame, &mut tx, &mut ());
+        assert!(outcome.deliver_local.is_none());
+    }
+
+    fn ogm_from(n: u8) -> Vec<u8> {
+        let mut peer = CentralRouter::new(mac(n));
+        let mut tx = [0u8; 1500];
+        peer.poll(Duration::ZERO, 0, &mut tx)
+            .expect("an open node emits an OGM")
+            .payload
+            .to_vec()
+    }
+
+    /// `logs_contain` exists only inside a `#[traced_test]` body, hence a macro.
+    macro_rules! assert_dropped_through_helper {
+        ($reason:expr) => {
+            assert!(
+                logs_contain(&format!("wayfinder: drop reason=\"{}\"", $reason)),
+                "no `drop` record with reason {:?}",
+                $reason
+            )
+        };
+    }
+
+    /// Every originator a locked node suppresses, and every receive it
+    /// refuses, says so through the one helper.
+    #[test]
+    #[traced_test]
+    fn auth_locked_drops_go_through_one_callsite() {
+        let mut node = CentralRouter::new(mac(2));
+        node.set_require_auth(true);
+        assert!(node.auth_locked());
+
+        rx(&mut node, Mac::BROADCAST, mac(1), &ogm_from(1));
+        let mut tx = [0u8; 1500];
+        assert!(node.poll(Duration::ZERO, 0, &mut tx).is_none());
+        assert!(node.poll_keepalive(&mut tx).is_none());
+        assert!(node.poll_challenge(Duration::ZERO, &mut tx).is_none());
+        assert!(matches!(
+            node.handle_local(Duration::ZERO, mac(9), b"payload", &mut tx),
+            Err(LocalSendError::AuthLocked)
+        ));
+        assert!(matches!(
+            node.handle_local_mcast(
+                Duration::ZERO,
+                &[mac(9)],
+                b"payload",
+                &mut tx,
+                &mut super::mcast_forwarding::Collect::default()
+            ),
+            Err(LocalSendError::AuthLocked)
+        ));
+
+        for reason in [
+            "auth locked (no membership cert)",
+            "auth locked, suppressing OGM emission",
+            "auth locked, suppressing keep-alive emission",
+            "auth locked, suppressing challenge emission",
+            "auth locked, suppressing local egress",
+            "auth locked, suppressing local multicast egress",
+        ] {
+            assert_dropped_through_helper!(reason);
+        }
+        assert!(!logs_contain("drop: auth locked"));
+    }
+
+    /// The receive gates and a short transmit buffer use the helper too.
+    #[test]
+    #[traced_test]
+    fn receive_gate_drops_go_through_one_callsite() {
+        let mut node = CentralRouter::new(mac(2));
+        // A unicast whose link `dst` is another hop: overheard, not received.
+        rx(
+            &mut node,
+            mac(9),
+            mac(1),
+            &[
+                BatmanPacketType::Unicast as u8,
+                batman::wire::BATMAN_VERSION,
+            ],
+        );
+        // An OGM on a link that does not take OGMs.
+        node.set_link_features(
+            0,
+            LinkFeatures {
+                rx_ogm: false,
+                ..LinkFeatures::default()
+            },
+        );
+        rx(&mut node, Mac::BROADCAST, mac(1), &ogm_from(1));
+        // No room for even a keep-alive header.
+        assert!(node.poll_keepalive(&mut [0u8; 1]).is_none());
+
+        for reason in [
+            "unicast addressed to another hop",
+            "rx_ogm disabled on this link",
+            "tx buffer too small for keepalive header",
+        ] {
+            assert_dropped_through_helper!(reason);
+        }
+        assert!(!logs_contain("drop: "));
+    }
+}
+
+#[cfg(test)]
+mod nonce_session {
+    //! Where the node's nonce session lives and how it moves (design 51 §4.3).
+    //!
+    //! The session is the node's, not a credential's: it is seeded once at
+    //! boot, rides inside whichever `OgmAuth` is installed, and comes back to
+    //! the router while none is. Each test here is one of the moves, checked
+    //! for the two properties the design rests on: the counter never goes
+    //! back, and the session is in exactly one place.
+
+    use super::*;
+    use crate::auth::testutil::admit_each_other;
+    use crate::auth::testutil::mac;
+    use crate::auth::testutil::member;
+    use wayfinder_auth::Authority;
+    use wayfinder_auth::Keypair;
+    use wayfinder_auth::SessionEntropy;
+
+    fn entropy(byte: u8) -> SessionEntropy {
+        SessionEntropy::from_random_bytes([byte; 32])
+    }
+
+    /// Auth state for the node seeded `n`, at the same clock every fixture
+    /// here uses.
+    fn auth_for(authority: &Authority, n: u8) -> auth::OgmAuth {
+        member(authority, n, mac(n), 100_000)
+    }
+
+    /// Issue `count` challenges from `router` (the node `mac(2)`) to a peer it
+    /// has just admitted, returning the last nonce's session counter.
+    fn challenge_n(router: &mut CentralRouter, peer: &mut auth::OgmAuth, count: usize) -> u64 {
+        let own = router.auth_mut().expect("enrolled");
+        admit_each_other(own, mac(2), peer, mac(3));
+        for _ in 0..count {
+            own.issue_challenge(mac(3)).expect("a live neighbour");
+        }
+        own.session_state().expect("seeded").1
+    }
+
+    /// Test 9: a shell may seed before or after restoring a credential, and
+    /// the node ends up in the same state either way.
+    #[test]
+    fn seeding_before_or_after_set_auth_gives_the_same_session() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+
+        let mut before = CentralRouter::new(mac(2));
+        before.seed_session(entropy(0x11));
+        before.set_auth(auth_for(&authority, 2));
+
+        let mut after = CentralRouter::new(mac(2));
+        after.set_auth(auth_for(&authority, 2));
+        after.seed_session(entropy(0x11));
+
+        let state = before.auth().and_then(auth::OgmAuth::session_state);
+        assert!(state.is_some(), "the session reached the installed auth");
+        assert_eq!(state, after.auth().and_then(auth::OgmAuth::session_state));
+        before.assert_session_invariant();
+        after.assert_session_invariant();
+    }
+
+    /// Test 5: a second seed is ignored, whether the first is held by the
+    /// router or by the installed auth state, so nothing can restart the
+    /// counter under a new key mid-session.
+    #[test]
+    fn a_second_seed_is_ignored() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut peer = auth_for(&authority, 3);
+
+        let mut router = CentralRouter::new(mac(2));
+        router.seed_session(entropy(0x11));
+        router.seed_session(entropy(0x22));
+        router.set_auth(auth_for(&authority, 2));
+        let mut reference = CentralRouter::new(mac(2));
+        reference.seed_session(entropy(0x11));
+        reference.set_auth(auth_for(&authority, 2));
+        assert_eq!(
+            router.auth().and_then(auth::OgmAuth::session_state),
+            reference.auth().and_then(auth::OgmAuth::session_state),
+            "a second seed before set_auth replaced the first"
+        );
+
+        let counter = challenge_n(&mut router, &mut peer, 3);
+        let held = router.auth().and_then(auth::OgmAuth::session_state);
+        router.seed_session(entropy(0x33));
+        assert_eq!(
+            router.auth().and_then(auth::OgmAuth::session_state),
+            held,
+            "a seed with a session installed changed the key or the counter"
+        );
+        assert_eq!(held.map(|s| s.1), Some(counter));
+        router.assert_session_invariant();
+    }
+
+    /// Test 2: a reinstall through `set_auth` for the same identity carries
+    /// the counter on, so no nonce repeats across it.
+    #[test]
+    fn a_reinstall_never_repeats_a_nonce() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut peer = auth_for(&authority, 3);
+        let mut router = CentralRouter::new(mac(2));
+        router.seed_session(entropy(0x11));
+
+        let mut nonces = [[0u8; auth::CHALLENGE_NONCE_LEN]; 1000];
+        for half in nonces.chunks_mut(500) {
+            router.set_auth(auth_for(&authority, 2));
+            let own = router.auth_mut().expect("enrolled");
+            admit_each_other(own, mac(2), &mut peer, mac(3));
+            for n in half.iter_mut() {
+                *n = own.issue_challenge(mac(3)).expect("a live neighbour");
+            }
+        }
+        assert_eq!(
+            router
+                .auth()
+                .and_then(auth::OgmAuth::session_state)
+                .map(|s| s.1),
+            Some(1000),
+            "the counter restarted at the reinstall"
+        );
+        nonces.sort_unstable();
+        assert!(
+            nonces.windows(2).all(|w| w[0] != w[1]),
+            "a nonce repeated across the reinstall"
+        );
+    }
+
+    /// Test 3: a seed rotation by `set_auth` carries the session and derives
+    /// its key again from the new keypair.
+    #[test]
+    fn a_seed_rotation_carries_the_session_under_a_new_key() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut peer = auth_for(&authority, 3);
+        let mut router = CentralRouter::new(mac(2));
+        router.seed_session(entropy(0x11));
+        router.set_auth(auth_for(&authority, 2));
+        challenge_n(&mut router, &mut peer, 2);
+        let (old_key, old_counter) = router
+            .auth()
+            .and_then(auth::OgmAuth::session_state)
+            .expect("seeded");
+
+        let kp = Keypair::from_seed(&[4; 32]);
+        let cert = authority.issue_cert(mac(2), kp.ed_pubkey(), kp.x_pubkey(), 0, 100_000);
+        router.set_auth(auth::OgmAuth::new(kp, cert, authority.trust_anchor()));
+
+        let (key, counter) = router
+            .auth()
+            .and_then(auth::OgmAuth::session_state)
+            .expect("the session moved to the new auth state");
+        assert_ne!(key, old_key, "the key was not derived again");
+        assert_eq!(counter, old_counter, "the counter did not carry on");
+        router.assert_session_invariant();
+    }
+
+    /// Test 7 and 8: a revocation hands the session back to the router, and
+    /// re-enrolment takes it again with its counter intact, through both ways
+    /// a node is revoked.
+    #[test]
+    fn a_revoked_and_re_enrolled_node_keeps_its_session() {
+        for via_ingest in [true, false] {
+            let authority = Authority::from_seed(&[1; 32], 0xABCD);
+            let mut peer = auth_for(&authority, 3);
+            // At the re-admitted certificate's clock, so the peer accepts it.
+            peer.set_time(
+                core::time::Duration::from_secs(700),
+                wayfinder_auth::Clocked::At(700),
+            );
+            let mut router = CentralRouter::new(mac(2));
+            router.assert_session_invariant();
+            router.seed_session(entropy(0x11));
+            router.assert_session_invariant();
+            router.set_auth(auth_for(&authority, 2));
+            router.auth_mut().expect("enrolled").set_time(
+                core::time::Duration::from_secs(700),
+                wayfinder_auth::Clocked::At(700),
+            );
+            router.assert_session_invariant();
+            let last_before = challenge_n(&mut router, &mut peer, 5);
+
+            let record = authority.revoke(mac(2), 500, 100_000);
+            if via_ingest {
+                router.ingest_revocation(&record, core::time::Duration::from_secs(1));
+            } else {
+                router.note_self_revoked(record);
+            }
+            assert!(router.auth().is_none(), "revoked");
+            router.assert_session_invariant();
+
+            let kp = Keypair::from_seed(&[2; 32]);
+            let readmitted =
+                authority.issue_cert(mac(2), kp.ed_pubkey(), kp.x_pubkey(), 600, 100_000);
+            let mut auth = auth::OgmAuth::new(kp, readmitted, authority.trust_anchor());
+            auth.set_time(
+                core::time::Duration::from_secs(700),
+                wayfinder_auth::Clocked::At(700),
+            );
+            router.set_auth(auth);
+            router.assert_session_invariant();
+            assert!(!router.auth_locked(), "re-enrolled");
+
+            let first_after = challenge_n(&mut router, &mut peer, 1);
+            assert!(
+                first_after > last_before,
+                "the counter went back across a revocation ({last_before} -> {first_after})"
+            );
+        }
     }
 }

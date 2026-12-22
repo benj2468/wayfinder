@@ -47,7 +47,8 @@ members = [
 # `libs/wayfinder-esp` likewise, for the Espressif boards: `esp-hal` builds
 # only with a chip feature, for a bare-metal ESP target, and for the Xtensa
 # parts that target exists only in Espressif's rustc fork. The
-# `bins/wayfinder-esp32*` workspaces pull it in by path.
+# `bins/wayfinder-esp32*` workspaces pull it in by path, and the C6's owns it as
+# a member so that its clippy lints it.
 exclude = ["libs/wayfinder-nrf", "libs/wayfinder-esp"]
 
 # `bins/wayfinder-web` is driven by `cargo leptos`, which needs to know how to

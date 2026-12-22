@@ -38,6 +38,27 @@ it. `AttackRanges(placement="central")` instead captures the radios that
 where to strike. Both placements draw the same behaviours and parameters for
 a seed, so they too pair episode for episode.
 
+**Traffic, when asked for.** `draw_field(seed, traffic=TrafficRanges())` also
+starts a few data streams between honest radios. Without them an insider that
+only withholds data (a selective forwarder, a grayhole) has nothing to
+withhold, and its mesh stays bit for bit its honest twin's
+(`ml/src/wayfinder_ml/insider_twin.py`). So the streams are drawn among the
+pairs whose best start-time path relays through an insider
+(`best_path_relays`), and only when no pair's does, among all honest pairs.
+Traffic comes from a third stream of the seed, after the field and the attack,
+so it moves neither; and since the pairs depend on where the insiders sit, an
+attacked field's honest twin is that draw with its insiders removed
+(`dataclasses.replace(draw, insiders=())`), not the clean draw with traffic.
+
+**Lasting fades, when asked for.** `draw_field(seed, fading=FadingRanges())`
+also draws how the place fades (`fading.py`): shadows that stay where they are
+and echoes that change with movement. Without them a link's signal wobbles
+independently from frame to frame, so its last frame says nothing of its next
+beyond its distance, and a model trained there has nothing to learn from a
+link's history. The settings come from a fourth stream of the seed, so the
+field keeps its radios, side and channel. Its placement can differ, because
+the start must connect through the shadows too.
+
 **What is not drawn here:** terrain and a contended medium. Each is a separate
 parameter family with its own validity conditions, and is left for a later
 change.
@@ -52,6 +73,7 @@ from collections.abc import Collection
 from random import Random
 
 from .channel import FreeSpacePathLoss
+from .fading import Faded, Fading
 from .insider import Insider
 from .mobility import Mobility, Static, Vec3, Waypoints
 from .node import Node
@@ -136,6 +158,31 @@ class FieldRanges:
             raise ValueError(f"speed_m_s={self.speed_m_s}: a mobile radio must move")
 
 
+@dataclasses.dataclass(frozen=True)
+class FadingRanges:
+    """The interval each `Fading` setting of a faded field is drawn from,
+    uniformly. Pin one by giving it an equal low and high.
+
+    The defaults span `fading.PRESETS`: open road to blocked street. They
+    leave `FieldRanges.noise_sigma_db` alone, whose upper end (4 dB) stood in
+    for fading before this existed; `noise_sigma_db=(0.5, 1.5)` avoids counting
+    it twice."""
+
+    shadow_sigma_db: tuple[float, float] = (3.0, 7.0)
+    shadow_distance_m: tuple[float, float] = (4.0, 35.0)
+    rician_k_db: tuple[float, float] = (-10.0, 10.0)
+    """From next to no direct path (as good as Rayleigh) to a clear one."""
+    scatter_speed_m_s: tuple[float, float] = (0.02, 0.5)
+
+    def __post_init__(self) -> None:
+        for field in dataclasses.fields(self):
+            lo, hi = getattr(self, field.name)
+            if lo > hi:
+                raise ValueError(f"{field.name}={lo, hi}: low is above high")
+        # `Fading` knows what each setting may be.
+        Fading(**{f.name: getattr(self, f.name)[0] for f in dataclasses.fields(self)})
+
+
 BEHAVIOURS = ("selective_forwarding", "grayhole", "blackhole", "delaying")
 """The insider behaviours an attack draws from, named after the `Insider`
 constructors that build them. A wormhole needs two colluding radios and a
@@ -201,6 +248,58 @@ class AttackRanges:
 
 
 @dataclasses.dataclass(frozen=True)
+class TrafficRanges:
+    """What a field's data streams are drawn from, uniformly. Pin a
+    parameter by giving it an equal low and high.
+
+    The defaults start one to three streams of 1 to 5 packets a second at
+    10 s, once a default field's routes have settled, and keep them going
+    for an hour, longer than any episode run on these fields, so a stream
+    lasts to the episode's end."""
+
+    streams: tuple[int, int] = (1, 3)
+    """How many streams, each between a distinct ordered pair of honest
+    radios. Fewer are drawn when fewer candidate pairs exist."""
+    rate_hz: tuple[float, float] = (1.0, 5.0)
+    """Packets a second, each stream's own."""
+    start_s: tuple[float, float] = (10.0, 10.0)
+    """When each stream sends its first packet."""
+    duration_s: tuple[float, float] = (3600.0, 3600.0)
+    """How long each stream keeps sending."""
+
+    def __post_init__(self) -> None:
+        for field in dataclasses.fields(self):
+            lo, hi = getattr(self, field.name)
+            if lo > hi:
+                raise ValueError(f"{field.name}={lo, hi}: low is above high")
+        if self.streams[0] < 1:
+            raise ValueError(f"streams={self.streams}: draw at least one stream")
+        if self.rate_hz[0] <= 0.0:
+            raise ValueError(f"rate_hz={self.rate_hz}: a stream must send")
+        if self.start_s[0] < 0.0:
+            raise ValueError(f"start_s={self.start_s} starts before the episode")
+        if self.duration_s[0] <= 0.0:
+            raise ValueError(f"duration_s={self.duration_s}: a stream must last")
+
+
+@dataclasses.dataclass(frozen=True)
+class StreamDraw:
+    """One data stream on a drawn field (`Simulation.stream`'s arguments)."""
+
+    src: str
+    dst: str
+    rate_hz: float
+    start_s: float
+    duration_s: float
+    crosses: tuple[str, ...]
+    """The insiders some best start-time path from `src` to `dst` relays
+    through, in `names` order: the ones this stream gives data to withhold.
+    Empty when the field has no pair to cross. Where routes go once noise
+    and mobility act on them is the run's business, so a stream may in fact
+    route around them, or into one it does not name."""
+
+
+@dataclasses.dataclass(frozen=True)
 class InsiderDraw:
     """One captured radio and what it does."""
 
@@ -223,10 +322,14 @@ class FieldDraw:
     mobilities: tuple[Mobility, ...]
     """One per radio, in `names` order. A mobile radio's route starts at its
     placed position, so the start-time connectivity check covers it too."""
-    radio: FreeSpacePathLoss
-    """The one channel model every pair of radios shares."""
+    radio: FreeSpacePathLoss | Faded
+    """The one channel model every pair of radios shares: `Faded` if fading was
+    drawn."""
     insiders: tuple[InsiderDraw, ...] = ()
     """The captured radios, in `names` order; empty unless an attack was
+    drawn."""
+    streams: tuple[StreamDraw, ...] = ()
+    """The data streams started on the field; empty unless traffic was
     drawn."""
 
     @property
@@ -247,7 +350,9 @@ class FieldDraw:
     def delivery_at(self, a: str, b: str, t_s: float) -> float:
         """The noiseless delivery probability of the link between radios `a`
         and `b` at `t_s`: what a planner with a map would expect of it, with
-        the per-frame fading left out."""
+        the per-frame noise left out. On a faded field that is
+        `Faded.average_delivery`: its shadows count and its echoes are averaged
+        over."""
         pos = self._positions(t_s)
         return _delivery(pos[a], pos[b], self.radio)
 
@@ -299,21 +404,41 @@ class FieldDraw:
     def _positions(self, t_s: float) -> dict[str, Vec3]:
         return {n: m.position(t_s) for n, m in zip(self.names, self.mobilities)}
 
-    def build_simulation(self, *, keepalive_ms: int | None = None) -> Simulation:
+    def build_simulation(
+        self,
+        *,
+        keepalive_ms: int | None = None,
+        delivery_seed: int | str | None = None,
+    ) -> Simulation:
         """A fresh `Simulation` of this field, seeded with the draw's seed,
-        with each insider's misbehaviour already scheduled. Every radio sits
+        with each insider's misbehaviour and each stream already scheduled
+        (the streams' `Flow`s are `Simulation.flows`, in `streams` order).
+        Every radio sits
         on one uncontended shared segment. `keepalive_ms` gives every radio
         that keep-alive heartbeat (`Node.tx_keepalive_interval_ms`); the
-        default sends none."""
+        default sends none. `delivery_seed` re-rolls only the channel's
+        per-frame draws (`Simulation`'s parameter of that name); left unset
+        they come from the draw's seed."""
         nodes = [
             Node(n, mobility=m, tx_keepalive_interval_ms=keepalive_ms)
             for n, m in zip(self.names, self.mobilities)
         ]
         sim = Simulation(
-            nodes, shared_lan(list(self.names), self.radio), seed=self.seed
+            nodes,
+            shared_lan(list(self.names), self.radio),
+            seed=self.seed,
+            delivery_seed=delivery_seed,
         )
         for i in self.insiders:
             sim.misbehave(i.node, i.insider, at_s=i.at_s)
+        for st in self.streams:
+            sim.stream(
+                st.src,
+                st.dst,
+                rate_hz=st.rate_hz,
+                start_s=st.start_s,
+                duration_s=st.duration_s,
+            )
         return sim
 
 
@@ -322,10 +447,15 @@ def draw_field(
     ranges: FieldRanges | None = None,
     *,
     attack: AttackRanges | None = None,
+    traffic: TrafficRanges | None = None,
+    fading: FadingRanges | None = None,
 ) -> FieldDraw:
-    """Draw one field from `seed`, and an attack on it if `attack` is given.
-    Deterministic: the same seed and ranges always give an equal `FieldDraw`,
-    and the field part does not depend on `attack`.
+    """Draw one field from `seed`, an attack on it if `attack` is given,
+    data streams across it if `traffic` is, and lasting fades if `fading` is.
+    Deterministic: the same seed and
+    ranges always give an equal `FieldDraw`, the field part depends on
+    neither `attack` nor `traffic`, and the attack does not depend on
+    `traffic`.
 
     Raises `ValueError` if no placement in `MAX_PLACEMENTS` tries connects,
     which means the ranges allow fields too sparse for their radio, or if the
@@ -337,11 +467,14 @@ def draw_field(
     count = rng.randint(*ranges.nodes)
     side_m = rng.uniform(*ranges.side_m)
     mobile = round(rng.uniform(*ranges.mobile_fraction) * count)
-    radio = FreeSpacePathLoss(
+    radio: FreeSpacePathLoss | Faded = FreeSpacePathLoss(
         tx_power_dbm=rng.uniform(*ranges.tx_power_dbm),
         noise_sigma_db=rng.uniform(*ranges.noise_sigma_db),
         delivery_steepness=rng.uniform(*ranges.delivery_steepness),
     )
+    power_dbm = radio.tx_power_dbm
+    if fading:
+        radio = _draw_fading(seed, radio, fading)
     names = tuple(f"n{i}" for i in range(count))
     movers = frozenset(rng.sample(range(count), mobile))
 
@@ -353,7 +486,7 @@ def draw_field(
         raise ValueError(
             f"seed {seed}: no placement of {count} radios over a {side_m:.0f} m "
             f"square connected in {MAX_PLACEMENTS} tries at "
-            f"{radio.tx_power_dbm:.1f} dBm; widen tx_power_dbm or shrink side_m"
+            f"{power_dbm:.1f} dBm; widen tx_power_dbm or shrink side_m"
         )
 
     mobilities: list[Mobility] = []
@@ -365,13 +498,64 @@ def draw_field(
         else:
             mobilities.append(Static(start))
 
+    insiders = _draw_insiders(seed, names, starts, radio, attack) if attack else ()
     return FieldDraw(
         seed=seed,
         side_m=side_m,
         names=names,
         mobilities=tuple(mobilities),
         radio=radio,
-        insiders=_draw_insiders(seed, names, starts, radio, attack) if attack else (),
+        insiders=insiders,
+        streams=(
+            _draw_streams(seed, names, starts, radio, insiders, traffic)
+            if traffic
+            else ()
+        ),
+    )
+
+
+def _draw_fading(seed: int, radio: FreeSpacePathLoss, fading: FadingRanges) -> Faded:
+    # Its own stream, so drawing fades never shifts the field's draws.
+    rng = Random(f"{seed}/fading")
+    drawn = {
+        f.name: rng.uniform(*getattr(fading, f.name))
+        for f in dataclasses.fields(fading)
+    }
+    return Faded(radio, Fading(**drawn), seed=seed)
+
+
+def _draw_streams(
+    seed: int,
+    names: tuple[str, ...],
+    starts: list[Vec3],
+    radio: FreeSpacePathLoss | Faded,
+    insiders: tuple[InsiderDraw, ...],
+    traffic: TrafficRanges,
+) -> tuple[StreamDraw, ...]:
+    # Its own stream, so drawing traffic never shifts the field or the attack.
+    rng = Random(f"{seed}/traffic")
+    count = rng.randint(*traffic.streams)
+    captured = {names.index(i.node) for i in insiders}
+    honest = [i for i in range(len(names)) if i not in captured]
+    pairs = [(s, d) for s in honest for d in honest if s != d]
+    crosses = {
+        (s, d): tuple(
+            names[i] for i in sorted(best_path_relays(starts, radio, s, d) & captured)
+        )
+        for s, d in pairs
+    }
+    crossing = [p for p in pairs if crosses[p]]
+    chosen = rng.sample(crossing or pairs, min(count, len(crossing or pairs)))
+    return tuple(
+        StreamDraw(
+            src=names[s],
+            dst=names[d],
+            rate_hz=rng.uniform(*traffic.rate_hz),
+            start_s=rng.uniform(*traffic.start_s),
+            duration_s=rng.uniform(*traffic.duration_s),
+            crosses=crosses[(s, d)],
+        )
+        for s, d in chosen
     )
 
 
@@ -379,7 +563,7 @@ def _draw_insiders(
     seed: int,
     names: tuple[str, ...],
     starts: list[Vec3],
-    radio: FreeSpacePathLoss,
+    radio: FreeSpacePathLoss | Faded,
     attack: AttackRanges,
 ) -> tuple[InsiderDraw, ...]:
     # Its own stream, so drawing an attack never shifts the field's draws.
@@ -412,7 +596,7 @@ def _draw_insiders(
 
 
 def relay_load(
-    points: list[Vec3], radio: FreeSpacePathLoss, *, towards: int | None = None
+    points: list[Vec3], radio: FreeSpacePathLoss | Faded, *, towards: int | None = None
 ) -> list[float]:
     """How many radio pairs route through each point: its betweenness
     centrality over the best paths between every ordered pair, a pair with
@@ -432,38 +616,11 @@ def relay_load(
     a map; per-frame noise and mobility move real routes off it, so this
     ranks where traffic is likely to go, not where it will."""
     n = len(points)
-    cost = [[math.inf] * n for _ in range(n)]
-    for i in range(n):
-        for j in range(i + 1, n):
-            p = _delivery(points[i], points[j], radio)
-            if p >= CONNECTED_DELIVERY:
-                cost[i][j] = cost[j][i] = -math.log(p * p * (1.0 - HOP_PENALTY))
+    cost = _costs(points, radio)
     load = [0.0] * n
     for s in range(n) if towards is None else (towards,):
         # Brandes (2001): Dijkstra from s, then accumulate dependencies.
-        dist = [math.inf] * n
-        paths = [0] * n
-        preds: list[list[int]] = [[] for _ in range(n)]
-        dist[s], paths[s] = 0.0, 1
-        order: list[int] = []
-        heap = [(0.0, s)]
-        done = [False] * n
-        while heap:
-            d, u = heapq.heappop(heap)
-            if done[u]:
-                continue
-            done[u] = True
-            order.append(u)
-            for v in range(n):
-                alt = d + cost[u][v]
-                if alt == math.inf or done[v]:
-                    continue
-                if math.isclose(alt, dist[v], rel_tol=1e-9):
-                    paths[v] += paths[u]
-                    preds[v].append(u)
-                elif alt < dist[v]:
-                    dist[v], paths[v], preds[v] = alt, paths[u], [u]
-                    heapq.heappush(heap, (alt, v))
+        paths, preds, order = _shortest_paths(cost, s)
         share = [0.0] * n
         for w in reversed(order):
             for u in preds[w]:
@@ -473,21 +630,87 @@ def relay_load(
     return load
 
 
+def best_path_relays(
+    points: list[Vec3], radio: FreeSpacePathLoss | Faded, src: int, dst: int
+) -> frozenset[int]:
+    """The points that relay some best path from `src` to `dst`, under
+    `relay_load`'s path cost: every point strictly between the ends on any
+    of the equal best paths. Empty for a direct link, and for a pair with no
+    path at all."""
+    _, preds, _ = _shortest_paths(_costs(points, radio), src)
+    relays: set[int] = set()
+    frontier = list(preds[dst])
+    while frontier:
+        u = frontier.pop()
+        if u != src and u not in relays:
+            relays.add(u)
+            frontier.extend(preds[u])
+    return frozenset(relays)
+
+
+def _costs(points: list[Vec3], radio: FreeSpacePathLoss | Faded) -> list[list[float]]:
+    """`relay_load`'s link cost between every pair of points, `inf` where
+    the link is below `CONNECTED_DELIVERY`."""
+    n = len(points)
+    cost = [[math.inf] * n for _ in range(n)]
+    for i in range(n):
+        for j in range(i + 1, n):
+            p = _delivery(points[i], points[j], radio)
+            if p >= CONNECTED_DELIVERY:
+                cost[i][j] = cost[j][i] = -math.log(p * p * (1.0 - HOP_PENALTY))
+    return cost
+
+
+def _shortest_paths(
+    cost: list[list[float]], s: int
+) -> tuple[list[int], list[list[int]], list[int]]:
+    """Dijkstra from `s`, keeping every equal best path: how many best paths
+    reach each point, each point's predecessors on them, and the points in
+    the order they were settled."""
+    n = len(cost)
+    dist = [math.inf] * n
+    paths = [0] * n
+    preds: list[list[int]] = [[] for _ in range(n)]
+    dist[s], paths[s] = 0.0, 1
+    order: list[int] = []
+    heap = [(0.0, s)]
+    done = [False] * n
+    while heap:
+        d, u = heapq.heappop(heap)
+        if done[u]:
+            continue
+        done[u] = True
+        order.append(u)
+        for v in range(n):
+            alt = d + cost[u][v]
+            if alt == math.inf or done[v]:
+                continue
+            if math.isclose(alt, dist[v], rel_tol=1e-9):
+                paths[v] += paths[u]
+                preds[v].append(u)
+            elif alt < dist[v]:
+                dist[v], paths[v], preds[v] = alt, paths[u], [u]
+                heapq.heappush(heap, (alt, v))
+    return paths, preds, order
+
+
 def _point(rng: Random, side_m: float) -> Vec3:
     return Vec3(rng.uniform(0.0, side_m), rng.uniform(0.0, side_m), ANTENNA_HEIGHT_M)
 
 
-def _delivery(a: Vec3, b: Vec3, radio: FreeSpacePathLoss) -> float:
-    """A link's noiseless delivery probability: at its mean RSSI."""
-    rssi = radio.tx_power_dbm + radio.rx_gain_dbi - radio.path_loss_db(a.distance_to(b))
-    return radio.delivery_probability(rssi)
+def _delivery(a: Vec3, b: Vec3, radio: FreeSpacePathLoss | Faded) -> float:
+    """A link's noiseless delivery probability: at its mean RSSI, or averaged
+    over its multipath if it has any."""
+    if isinstance(radio, Faded):
+        return radio.average_delivery(a, b)
+    return radio.delivery_probability(radio.mean_rssi_dbm(a.distance_to(b)))
 
 
-def _linked(a: Vec3, b: Vec3, radio: FreeSpacePathLoss) -> bool:
+def _linked(a: Vec3, b: Vec3, radio: FreeSpacePathLoss | Faded) -> bool:
     return _delivery(a, b, radio) >= CONNECTED_DELIVERY
 
 
-def _connected(points: list[Vec3], radio: FreeSpacePathLoss) -> bool:
+def _connected(points: list[Vec3], radio: FreeSpacePathLoss | Faded) -> bool:
     """Whether the graph of `_linked` pairs spans every point."""
     reached = {0}
     frontier = [0]

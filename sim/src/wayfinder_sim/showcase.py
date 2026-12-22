@@ -192,8 +192,20 @@ class Showcase:
     scenario: str | None = None
     """Path of the script that produced this, relative to the repo root."""
     setup: Setup | None = None
+    sandbox: dict[str, Any] | None = None
+    """The experiment as a browser-sandbox scenario (design 42 §3.3), for a
+    scenario whose topology fits that format; the lab then links its section
+    to `/sim/sandbox/?lab=<slug>`, which opens this. It must be a file the
+    sandbox accepts (`wayfinder_sim.sandbox.parse`, which mirrors the
+    engine's `Scenario::validate`), so the link never opens a refusal."""
 
     def __post_init__(self) -> None:
+        if self.sandbox is not None:
+            # Imported here: the sandbox loader builds a `Simulation`, which
+            # a module that only describes results should not need to load.
+            from wayfinder_sim.sandbox import parse
+
+            parse(self.sandbox)
         if _words(self.summary) > MAX_SUMMARY_WORDS:
             raise ValueError(
                 f"{self.slug}: summary is over {MAX_SUMMARY_WORDS} words — "

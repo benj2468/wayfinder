@@ -38,3 +38,10 @@ path = "fuzz_targets/decode_revocation_log.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "aead_open"
+path = "fuzz_targets/aead_open.rs"
+test = false
+doc = false
+bench = false

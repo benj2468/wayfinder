@@ -37,12 +37,6 @@
     <meta name="theme-color" content="#E9E7E2" />
 
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=swap"
-    />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
@@ -67,6 +61,7 @@
           <a href="#deploy">Deployment</a>
           <a href="#operating">Operating it</a>
           <a href="/sim/">Simulation lab</a>
+          <a href="/sim/sandbox/">Sandbox</a>
         </nav>
         <a
           class="btn btn--sm btn--primary nav__cta"
@@ -92,7 +87,9 @@
               applications run over it unchanged.
             </p>
             <div class="hero__actions">
-              <a class="btn btn--primary" href="#start">Get the code</a>
+              <a class="btn btn--primary" href="/sim/sandbox/"
+                >Try it in your browser</a
+              >
               <a class="btn btn--ghost" href="#how">
                 How it works
                 <svg viewBox="0 0 16 16" class="btn__icon" aria-hidden="true">
@@ -322,28 +319,32 @@
               <h3 class="feat__title">Any link, all at once</h3>
               <svg
                 class="dia"
-                viewBox="0 0 400 148"
+                viewBox="0 0 400 172"
                 role="img"
-                aria-label="One node carrying LoRa, Bluetooth LE, Ethernet and a UDP tunnel at the same time."
+                aria-label="One node carrying LoRa, IEEE 802.15.4, Bluetooth LE, Ethernet, raw IP and a UDP tunnel at the same time."
               >
                 <g class="dia__box">
-                  <rect x="1" y="17" width="100" height="28" rx="14" />
-                  <rect x="299" y="17" width="100" height="28" rx="14" />
-                  <rect x="1" y="103" width="100" height="28" rx="14" />
-                  <rect x="299" y="103" width="100" height="28" rx="14" />
+                  <rect x="1" y="13" width="100" height="28" rx="14" />
+                  <rect x="1" y="72" width="100" height="28" rx="14" />
+                  <rect x="1" y="131" width="100" height="28" rx="14" />
+                  <rect x="299" y="13" width="100" height="28" rx="14" />
+                  <rect x="299" y="72" width="100" height="28" rx="14" />
+                  <rect x="299" y="131" width="100" height="28" rx="14" />
                 </g>
                 <path
                   class="dia__link"
-                  d="M101 31 170.6 61.2M299 31 229.4 61.2M101 117 170.6 86.8M299 117 229.4 86.8"
+                  d="M101 27 172.5 69.6M101 86h67M101 145 172.5 102.4M299 27 227.5 69.6M299 86h-67M299 145 227.5 102.4"
                 />
-                <circle class="dia__node" cx="200" cy="74" r="32" />
+                <circle class="dia__node" cx="200" cy="86" r="32" />
                 <g class="dia__t">
-                  <text x="51" y="35">LoRa</text>
-                  <text x="349" y="35">Ethernet</text>
-                  <text x="51" y="121">Bluetooth LE</text>
-                  <text x="349" y="121">UDP tunnel</text>
+                  <text x="51" y="31">LoRa</text>
+                  <text x="51" y="90">802.15.4</text>
+                  <text x="51" y="149">Bluetooth LE</text>
+                  <text x="349" y="31">Ethernet</text>
+                  <text x="349" y="90">Raw IP</text>
+                  <text x="349" y="149">UDP tunnel</text>
                 </g>
-                <text class="dia__node-t" x="200" y="78">ONE NODE</text>
+                <text class="dia__node-t" x="200" y="90">ONE NODE</text>
               </svg>
               <p>
                 The router does not care which link a frame came in on, so a new
@@ -402,6 +403,48 @@
         </div>
       </section>
 
+      <!-- ============================================================ try -- -->
+      <section class="section" id="try">
+        <div class="wrap">
+          <p class="eyebrow">Try it</p>
+          <h2 class="section__title">Break a mesh in your browser.</h2>
+          <p class="section__lede">
+            No install and no hardware. The router the boards run, compiled to
+            WebAssembly, rerouting live in a tab.
+          </p>
+
+          <div class="try">
+            <article class="try__card try__card--lead">
+              <p class="try__k">Sandbox</p>
+              <h3 class="try__title">Kill a relay and watch the path move</h3>
+              <p>
+                Every node is a real Wayfinder router; only the radio between
+                them is simplified. Start from a preset &mdash; kill a relay,
+                jam the gateway, a line of relays with no detour &mdash; or
+                place your own nodes, jammers and streams. Share what you built
+                as a link, or export it to run in the full simulator.
+              </p>
+              <a class="btn btn--primary" href="/sim/sandbox/"
+                >Open the sandbox</a
+              >
+            </article>
+
+            <article class="try__card">
+              <p class="try__k">Simulation lab</p>
+              <h3 class="try__title">What the mesh did, measured</h3>
+              <p>
+                The same router inside a physics simulation: failover, a
+                captured radio, jammers, relays in mountain terrain, a crowded
+                LoRa channel, battery life and scale. Each result shows its
+                parameters, the script that produced it and the raw data.
+                Simulated, and labelled so.
+              </p>
+              <a class="btn btn--ghost" href="/sim/">Read the lab</a>
+            </article>
+          </div>
+        </div>
+      </section>
+
       <!-- ========================================================= deploy -- -->
       <section class="section section--ink" id="deploy">
         <div class="wrap">
@@ -421,8 +464,12 @@
                 &mdash; a board with a radio becomes a repeater. Range and
                 battery life are the radio&rsquo;s, not ours.
               </p>
+              <p class="deploy__note">
+                The ESP32, ESP32&#8209;S3 and ESP32&#8209;C6 run the same node,
+                with no radio driver yet.
+              </p>
               <p class="deploy__meta">
-                nRF52840 &middot; STM32F411 &middot; Cortex&#8209;M4F
+                nRF52840 &middot; STM32F411 &middot; STM32WL55
               </p>
             </article>
 
@@ -473,11 +520,12 @@
           <p class="eyebrow">Operating it</p>
           <h2 class="section__title">It fails in a field at 2am. Now what?</h2>
           <p class="section__lede">
-            Every node answers the same API, whether it is a server or a sealed
-            board in a field.
+            Every node you can manage answers the same API: a server over TLS, a
+            board over its USB or serial port. The two STM32 LoRa relays have no
+            management port yet.
           </p>
 
-          <div class="cols cols--3">
+          <div class="cols cols--2">
             <article class="col">
               <h3 class="col__title">It tells you what is wrong</h3>
               <p>
@@ -489,14 +537,25 @@
               <h3 class="col__title">Logs without a probe</h3>
               <p>
                 Read them over the API and turn the detail up at runtime. No
-                cable, no reflash, no reboot.
+                debug probe, no reflash, no reboot.
               </p>
             </article>
             <article class="col">
               <h3 class="col__title">A window, not a command line</h3>
               <p>
                 A browser dashboard, a terminal one and a CLI &mdash; because
-                whoever depends on the mesh rarely built it.
+                whoever depends on the mesh rarely built it. The CLI also serves
+                a node's metrics as a Prometheus scrape target, for the
+                monitoring you already run.
+              </p>
+            </article>
+            <article class="col">
+              <h3 class="col__title">Updates without a probe</h3>
+              <p>
+                Push a signed image over the board's USB management port. It
+                checks the signature before it erases anything, and swaps back a
+                new image that resets in its first minute. Bench-stage, on the
+                nRF52840&nbsp;DK today.
               </p>
             </article>
           </div>
@@ -520,31 +579,40 @@
               <li class="step">
                 <span class="step__n">1</span>
                 <div>
-                  <h3 class="step__title">Simulate it</h3>
+                  <h3 class="step__title">Try it in your browser</h3>
                   <p>
-                    Build a mesh on your laptop and break its links before you
-                    touch any hardware.
+                    Kill a relay in the sandbox and watch the traffic find
+                    another path. Nothing to install, no hardware.
                   </p>
+                  <a class="step__link" href="/sim/sandbox/"
+                    >Open the sandbox</a
+                  >
                 </div>
               </li>
               <li class="step">
                 <span class="step__n">2</span>
                 <div>
-                  <h3 class="step__title">Bench bring&#8209;up</h3>
+                  <h3 class="step__title">Check what it did under stress</h3>
                   <p>
-                    Your hardware, your radios, a working mesh &mdash; the same
-                    routing code on a microcontroller and a Linux gateway.
+                    The simulation lab measures failover, jamming, terrain and
+                    battery life, and shows the script and the raw data behind
+                    every result.
                   </p>
+                  <a class="step__link" href="/sim/">Read the lab</a>
                 </div>
               </li>
               <li class="step">
                 <span class="step__n">3</span>
                 <div>
-                  <h3 class="step__title">Take it to the field</h3>
+                  <h3 class="step__title">Talk about your deployment</h3>
                   <p>
-                    A real deployment, with the instrumentation to show what the
-                    network actually did.
+                    Tell us which radios you use and what has to stay connected.
+                    Or hand the repository to your engineers: it has the build
+                    instructions for every board and host.
                   </p>
+                  <a class="step__link" href="mailto:info@wayfndr.dev"
+                    >Email info@wayfndr.dev</a
+                  >
                 </div>
               </li>
             </ol>
@@ -589,6 +657,7 @@
           <a href="#deploy">Deployment</a>
           <a href="#operating">Operating it</a>
           <a href="/sim/">Simulation lab</a>
+          <a href="/sim/sandbox/">Sandbox</a>
           <a href="https://github.com/benj2468/wayfinder">GitHub</a>
           <a href="mailto:info@wayfndr.dev">Contact</a>
         </nav>

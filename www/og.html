@@ -22,12 +22,41 @@
   <head>
     <meta charset="utf-8" />
     <title>Wayfinder — social card</title>
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500&family=JetBrains+Mono:wght@500&family=Space+Grotesk:wght@600;700&display=swap"
-    />
     <style>
+      @font-face {
+        font-family: "Inter";
+        font-style: normal;
+        font-weight: 400 600;
+        font-display: swap;
+        src: url("fonts/inter.woff2") format("woff2");
+        unicode-range:
+          U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+          U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193,
+          U+2212, U+2215, U+FEFF, U+FFFD;
+      }
+      @font-face {
+        font-family: "JetBrains Mono";
+        font-style: normal;
+        font-weight: 400 500;
+        font-display: swap;
+        src: url("fonts/jetbrains-mono.woff2") format("woff2");
+        unicode-range:
+          U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+          U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193,
+          U+2212, U+2215, U+FEFF, U+FFFD;
+      }
+      @font-face {
+        font-family: "Space Grotesk";
+        font-style: normal;
+        font-weight: 500 700;
+        font-display: swap;
+        src: url("fonts/space-grotesk.woff2") format("woff2");
+        unicode-range:
+          U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+          U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193,
+          U+2212, U+2215, U+FEFF, U+FFFD;
+      }
+
       * {
         box-sizing: border-box;
         margin: 0;
@@ -143,17 +172,16 @@
     <div>
       <h1>Networks that survive the field.</h1>
       <p class="sub">
-        Mesh routing that unifies radio, wired and tunnelled links into one
-        self&#8209;healing network, from an IoT microcontroller to a
-        data&#8209;center server.
+        Software that turns the radios, cables and tunnels your machines already
+        have into one network that routes around a dead link by itself.
       </p>
     </div>
 
     <div class="foot">
       <div class="tags">
-        <span class="tag">Runs anywhere</span>
-        <span class="tag">Zero allocation</span>
+        <span class="tag">Self&#8209;healing</span>
         <span class="tag">Signed membership</span>
+        <span class="tag">Open source</span>
       </div>
       <span class="url">wayfndr<b>.</b>dev</span>
     </div>

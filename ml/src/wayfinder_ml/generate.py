@@ -26,6 +26,7 @@ from collections.abc import Callable, Iterator, Sequence
 from itertools import combinations
 from typing import Any
 
+import numpy as np
 from wayfinder_sim import NoLinkError
 
 from .features import (
@@ -35,8 +36,16 @@ from .features import (
     RouterSnapshot,
     build_batch,
 )
-from .oracle import Edge, best_next_hops, costs_to, etx, withhold
+from .oracle import Edge, LinkCost, best_next_hops, costs_to, delivery_cost, withhold
 from .schema import FeatureBatch, concat, empty
+
+LABEL_COST: LinkCost = delivery_cost
+"""The cost the labels and the `cost` column are priced in: `-ln p`, whose sum
+along a path ranks paths by what they deliver when no hop re-sends a lost
+frame, which none on wayfinder's data path does (wf-8vpj). Up to schema version
+2 this was ETX, which labelled a direct link over a relay delivering more
+(wf-92p2); changing it is a schema version bump, since every shard's labels
+and costs mean something else."""
 
 
 def channel_graph(sim: Any, nodes: Sequence[str]) -> dict[Edge, float]:
@@ -74,12 +83,18 @@ def labelling_graph(sim: Any, nodes: Sequence[str]) -> dict[Edge, float]:
     label from its onset and not before. A delaying insider is priced as
     honest: `Insider.unicast_loss` counts only frames withheld outright.
     """
+    return withhold(channel_graph(sim, nodes), _losses(sim, nodes))
+
+
+def _losses(sim: Any, nodes: Sequence[str]) -> dict[str, float]:
+    """Each node misbehaving right now -> the share of directed data it
+    withholds."""
     loss = {}
     for node in nodes:
         insider = sim.insider(node)
         if insider is not None:
             loss[node] = insider.unicast_loss()
-    return withhold(channel_graph(sim, nodes), loss)
+    return loss
 
 
 def router_snapshot(sim: Any, node: str) -> RouterSnapshot:
@@ -153,36 +168,101 @@ def sample_instant(sim: Any, nodes: Sequence[str] | None = None) -> FeatureBatch
     computed once and shared across all nodes, since the ground truth at an
     instant is the same for everyone looking at it.
     """
+    return _sample(sim, nodes, honest=False).batch
+
+
+@dataclasses.dataclass(frozen=True)
+class AttackedRows:
+    """Rows labelled against an attacked field, each paired with the label an
+    oracle that saw only the channel would have given it.
+
+    Where the two differ, the attack moved the right answer, and
+    `honest_label` names the slot it poisoned: the route that is still the
+    best channel path but now runs through an insider withholding data. Those
+    rows are the ones a selection policy has to catch the insider on
+    (`attack.affected`). Kept beside the batch rather than in it, because it
+    is evaluation metadata, not something a router could ever observe.
+    """
+
+    batch: FeatureBatch
+    honest_label: np.ndarray
+    """`(n,)` int8, aligned with `batch`'s rows: the slot of the channel-only
+    oracle's next hop, or `NO_LABEL` where that hop was not a candidate."""
+
+
+def sample_attacked(sim: Any, nodes: Sequence[str] | None = None) -> AttackedRows:
+    """`sample_instant`, with each row's honest-field label alongside.
+
+    Both labels come from the same router snapshot, so the rows align by
+    construction. On a field with no insider in force they are equal.
+    """
+    return _sample(sim, nodes, honest=True)
+
+
+def _sample(sim: Any, nodes: Sequence[str] | None, *, honest: bool) -> AttackedRows:
     names = list(nodes) if nodes is not None else list(sim.node_names)
-    graph = labelling_graph(sim, names)
+    channel = channel_graph(sim, names)
+    graph = withhold(channel, _losses(sim, names))
 
     # One Dijkstra per destination, reused by every node that routes to it.
     hops_to: dict[str, dict[str, str | None]] = {}
+    honest_hops_to: dict[str, dict[str, str | None]] = {}
     costs_to_dest: dict[str, dict[str, float]] = {}
     for dest in names:
-        hops_to[dest] = best_next_hops(graph, dest)
-        costs_to_dest[dest] = costs_to(graph, dest)
+        hops_to[dest] = best_next_hops(graph, dest, LABEL_COST)
+        costs_to_dest[dest] = costs_to(graph, dest, LABEL_COST)
+        if honest:
+            honest_hops_to[dest] = best_next_hops(channel, dest, LABEL_COST)
 
     batches = []
+    honest_labels = []
     for node in names:
         snapshot = router_snapshot(sim, node)
-        best_hop = {
-            originator.originator: hops_to[originator.originator].get(node)
-            for originator in snapshot.originators
-            if originator.originator in hops_to
-        }
         cost_via: dict[tuple[str, str], float] = {}
         for originator in snapshot.originators:
             costs = costs_to_dest.get(originator.originator)
             if costs is None:
                 continue
             for path in originator.paths:
-                hop_cost = etx(graph.get((node, path.neighbor), 0.0))
+                hop_cost = LABEL_COST(graph.get((node, path.neighbor), 0.0))
                 onward = costs.get(path.neighbor, math.inf)
                 cost_via[(originator.originator, path.neighbor)] = hop_cost + onward
-        batches.append(build_batch(snapshot, best_next_hop=best_hop, cost_via=cost_via))
+        batches.append(
+            build_batch(
+                snapshot,
+                best_next_hop=_hops_from(node, snapshot, hops_to),
+                cost_via=cost_via,
+            )
+        )
+        if honest:
+            honest_labels.append(
+                build_batch(
+                    snapshot,
+                    best_next_hop=_hops_from(node, snapshot, honest_hops_to),
+                    cost_via=cost_via,
+                ).label
+            )
 
-    return concat(batches) if batches else empty()
+    batch = concat(batches) if batches else empty()
+    label = (
+        np.concatenate(honest_labels).astype(np.int8)
+        if honest_labels
+        else batch.label.copy()
+    )
+    return AttackedRows(batch=batch, honest_label=label)
+
+
+def _hops_from(
+    node: str,
+    snapshot: RouterSnapshot,
+    hops_to: dict[str, dict[str, str | None]],
+) -> dict[str, str | None]:
+    """The oracle's next hop from `node` toward each originator it knows."""
+    return {
+        originator.originator: hops_to[originator.originator].get(node)
+        for originator in snapshot.originators
+        if originator.originator in hops_to
+    }
 
 
 @dataclasses.dataclass(frozen=True)
@@ -219,6 +299,41 @@ def episode_rows(
     cadences, so those instants are mostly noise: rows the oracle can label but
     that teach the model about startup rather than about routing.
     """
+    batches = [
+        _sample_at(sim, t_s, nodes)
+        for t_s in _instants(
+            duration_s=duration_s, interval_s=interval_s, warmup_s=warmup_s
+        )
+    ]
+    return concat(batches) if batches else empty()
+
+
+def attacked_episode_rows(
+    sim: Any,
+    *,
+    duration_s: float,
+    interval_s: float,
+    warmup_s: float = 0.0,
+    nodes: Sequence[str] | None = None,
+) -> AttackedRows:
+    """`episode_rows`, sampled with `sample_attacked`: the same instants, each
+    row paired with its honest-field label."""
+    sampled = []
+    for t_s in _instants(
+        duration_s=duration_s, interval_s=interval_s, warmup_s=warmup_s
+    ):
+        _advance(sim, t_s)
+        sampled.append(sample_attacked(sim, nodes))
+    if not sampled:
+        return AttackedRows(batch=empty(), honest_label=np.zeros(0, np.int8))
+    return AttackedRows(
+        batch=concat([s.batch for s in sampled]),
+        honest_label=np.concatenate([s.honest_label for s in sampled]),
+    )
+
+
+def _instants(*, duration_s: float, interval_s: float, warmup_s: float) -> list[float]:
+    """The sampled instants of an episode, in seconds, both ends included."""
     if interval_s <= 0:
         raise ValueError(f"interval_s must be positive, got {interval_s}")
     if warmup_s > duration_s:
@@ -231,11 +346,7 @@ def episode_rows(
     # drifts, and a drift that lands two samples on the same instant would
     # duplicate rows rather than fail.
     steps = math.floor((duration_s - warmup_s) / interval_s + 1e-9)
-    batches = [
-        _sample_at(sim, warmup_s + step * interval_s, nodes)
-        for step in range(int(steps) + 1)
-    ]
-    return concat(batches) if batches else empty()
+    return [warmup_s + step * interval_s for step in range(int(steps) + 1)]
 
 
 def episodes(
@@ -281,7 +392,12 @@ def episodes(
 
 def _sample_at(sim: Any, t_s: float, nodes: Sequence[str] | None) -> FeatureBatch:
     """Advance `sim` to `t_s` (if it is not already past it) and sample."""
+    _advance(sim, t_s)
+    return sample_instant(sim, nodes)
+
+
+def _advance(sim: Any, t_s: float) -> None:
+    """Run `sim` forward to `t_s`, never backwards."""
     target_ms = t_s * 1000.0
     if target_ms > sim.env.now:
         sim.env.run(until=target_ms)
-    return sample_instant(sim, nodes)

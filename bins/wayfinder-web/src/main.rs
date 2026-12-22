@@ -200,7 +200,7 @@ async fn main() -> anyhow::Result<()> {
                 Some(hex) => wayfinder_client::parse_key32(hex)
                     .map_err(|e| anyhow::anyhow!("parsing --provider-key: {e}"))?,
                 // The node being viewed is its own certificate authority, which
-                // is the single-node case and the simulation's.
+                // is the single-node case.
                 None => node_key,
             };
             info!(

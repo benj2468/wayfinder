@@ -1,12 +1,17 @@
 //! `PyDriver` — a thin PyO3 shim over `wayfinder_tick_driver::Driver`.
 
 use core::time::Duration;
+use std::sync::Arc;
 
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use wayfinder::EgressInterface;
 use wayfinder::auth::OgmAuth;
 use wayfinder::config::TrickleConfig;
+use wayfinder_alarm::SharedBoard;
+use wayfinder_alarm::with_board;
+use wayfinder_server::PolledServer;
 use wayfinder_tick_driver::Driver;
 
 use crate::auth::PyKeypair;
@@ -37,6 +42,21 @@ pub struct PyDriver {
     /// [`get_egress_interface`](PyDriver::get_egress_interface)) that need a
     /// current time but aren't themselves driven by the simulation step.
     last_now: Duration,
+    /// The alarms this node has raised. A real node has its process's board;
+    /// here many nodes share a process, and one board would report every
+    /// node's alarms as each one's own.
+    alarms: Arc<SharedBoard>,
+}
+
+impl PyDriver {
+    /// Answer what is waiting on `server` as this node, as of `now`, and
+    /// return how many answers that was.
+    pub(crate) fn serve_management(&mut self, server: &mut PolledServer, now: Duration) -> usize {
+        let epoch_unix = self.inner.epoch_unix();
+        with_board(&self.alarms, || {
+            server.serve(self.inner.router_mut(), now, epoch_unix)
+        })
+    }
 }
 
 #[pymethods]
@@ -68,6 +88,7 @@ impl PyDriver {
         Self {
             inner: Driver::new(mac.0, &trickle, &features, &names),
             last_now: Duration::ZERO,
+            alarms: Arc::new(SharedBoard::new()),
         }
     }
 
@@ -106,7 +127,7 @@ impl PyDriver {
     /// once per simulation step.
     fn tick(&mut self, now_ms: u64) {
         self.last_now = Duration::from_millis(now_ms);
-        self.inner.tick(self.last_now);
+        with_board(&self.alarms, || self.inner.tick(self.last_now));
     }
 
     /// Pop the next frame staged for transmission on interface `idx`, if any
@@ -189,6 +210,38 @@ impl PyDriver {
             .set_auth(OgmAuth::new(keypair.to_keypair(), cert.0, anchor.0));
     }
 
+    /// Seed this node's next-hop nonce session with 32 bytes of this boot's
+    /// entropy (design 51 §4.4), as a real node does from its RNG at every
+    /// boot. A second call is ignored.
+    ///
+    /// Without it, challenge nonces repeat across a simulated reboot and an
+    /// answer recorded before it proves the neighbour again (wf-qnp6). The
+    /// simulator derives the bytes from its run seed, the node and its boot
+    /// count, so a run stays reproducible.
+    ///
+    /// Raises `ValueError` unless `entropy` is exactly 32 bytes.
+    fn seed_session(&mut self, entropy: &[u8]) -> PyResult<()> {
+        let bytes: [u8; wayfinder_auth::SESSION_ENTROPY_LEN] =
+            entropy.try_into().map_err(|_| {
+                PyValueError::new_err(format!(
+                    "session entropy must be {} bytes, got {}",
+                    wayfinder_auth::SESSION_ENTROPY_LEN,
+                    entropy.len()
+                ))
+            })?;
+        self.inner
+            .router_mut()
+            .seed_session(wayfinder_auth::SessionEntropy::from_random_bytes(bytes));
+        Ok(())
+    }
+
+    /// Whether this node holds a nonce session (see
+    /// [`seed_session`](Self::seed_session)).
+    #[getter]
+    fn nonce_session_seeded(&self) -> bool {
+        self.inner.router().nonce_session_seeded()
+    }
+
     /// Pin the wall-clock unix time that `tick(0)` corresponds to, so
     /// certificate validity is judged against a real clock while the caller
     /// keeps driving a monotonic `now` from zero. Each `tick` then advances
@@ -230,9 +283,11 @@ impl PyDriver {
     /// purged, and this node re-floods the record on its own OGMs until its
     /// budget is spent. A no-op returning `False` when auth is disabled.
     fn ingest_revocation(&mut self, record: &PyRevocationRecord) -> bool {
-        self.inner
-            .router_mut()
-            .ingest_revocation(&record.0, self.last_now)
+        with_board(&self.alarms, || {
+            self.inner
+                .router_mut()
+                .ingest_revocation(&record.0, self.last_now)
+        })
     }
 
     /// Every MAC this node currently enforces a revocation against.

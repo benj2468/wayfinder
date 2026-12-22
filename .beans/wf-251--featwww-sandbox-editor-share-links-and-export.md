@@ -1,13 +1,13 @@
 ---
 # wf-251
 title: 'feat(www): sandbox editor, share links and export (design 42, phase 4)'
-status: todo
+status: completed
 type: feature
 priority: normal
 tags:
     - agent::ml
 created_at: 2026-12-06T21:13:54Z
-updated_at: 2026-12-16T04:20:10Z
+updated_at: 2026-12-18T05:06:50Z
 blocked_by:
     - wf-250
 ---
@@ -21,3 +21,11 @@ Depends on wf-250.
 ---
 
 _Migrated from GitHub issue #251 (deleted after the move to beans, 2026-12-15), opened by benj2468._
+
+## Summary of Changes
+
+Shipped in three PRs on `/sim/sandbox/`:
+
+- #375: Share link (`#s=`, deflate-raw + base64url, validated, falling back to the default preset with the reason) and Export JSON.
+- #382: place, drag and delete nodes and jammers; the Blank field.
+- The third PR: the Add stream tool (click a source, then a destination), an inspector under the field for a node's power-off/power-on events and its streams, and a jammer's on/off times; the landing page's nav links the sandbox. Design 42 §9 decisions 18–21.

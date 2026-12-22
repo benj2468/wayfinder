@@ -59,6 +59,7 @@ import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import wayfinder_py as wf
 from wayfinder_sim.channel import FreeSpacePathLoss
@@ -103,6 +104,45 @@ DURATION_S = 180.0
 SWEEP_I_MAX_MS = (500, 1000, 2000, 4000, 8000)
 SWEEP_KEEPALIVE_MS = (2000, 1000, 500, 250)
 SWEEP_SEEDS = tuple(range(10))
+TIMING = "arrival"
+"""When a node puts a frame on the air (design 50): it forwards a frame the
+moment it receives it, after its radio's transmit delay. The grid stands for
+no particular radio, so its links keep `Link`'s 10 ms default, the same value
+the sandbox preset names (`SANDBOX_TX_DELAY_MS`)."""
+
+SHOWCASE_SEED = 6
+"""The seed of the single run the results page draws (`run_failover`'s).
+
+It is the run whose victim is n12, on team-n12-n01-hq, which is the relay and
+path the published sandbox scenario kills on its own seed (`SANDBOX_SEED`):
+the page's "Kill a relay" preset is that document, so the lab's story and the
+sandbox's are one. Under arrival timing seeds 1 and 6 of 0-9 kill n12; seed
+6's reroute (5.4 s) sits next to the default setting's median over seeds 0-9
+(4.6 s). The first two headlines are the sweep's, over every seed; the
+rejoin headline, the summary's reroute time and the first two charts are
+this run's."""
+
+SANDBOX_SEED = 5
+"""The seed the published sandbox scenario runs on, which is not the lab's.
+The sandbox draws its own random numbers, so the lab's seed carries nothing
+across: on some seeds the sandbox's stream never uses n12 and the kill is a
+bystander (seeds 1, 3, 8 and 9 of 0-9, under design 50's arrival timing). Seed
+5 is the one the sandbox's own engine tests pin the story to
+(`libs/wayfinder-sandbox/tests/presets.rs`, `kill_a_relay`): the stream goes
+team-n12-n01-hq and delivers 29% in the ten seconds after the kill. The
+page's "Kill a relay" preset is this same scenario
+(`test_sandbox_presets.py`)."""
+SANDBOX_BITRATE_BPS = 10e6
+"""The sandbox always contends a medium, where the lab's link has no airtime;
+10 Mb/s keeps collisions from swamping the grid (`sandbox_scenario`)."""
+SANDBOX_CAPTURE_DB = 6.0
+"""How much stronger a frame must be to survive a collision in the sandbox's
+medium: the `Medium`'s own default, which the lab never reaches."""
+SANDBOX_TX_DELAY_MS = 10.0
+"""The most a sandbox radio waits before sending a frame (design 50 §3.2): the
+sandbox's default, named so the page's preset does not lean on it. The lab's
+grid stands for no particular radio; 10 ms is a de-synchronising value
+borrowed from BLE's `advDelay`."""
 
 
 def node_name(row: int, col: int) -> str:
@@ -118,9 +158,12 @@ def build_simulation(
     seed: int = 0,
     trickle: tuple[int, int] = DEFAULT_TRICKLE,
     keepalive_ms: int | None = None,
+    timing: str = TIMING,
 ) -> Simulation:
     """The field grid on one shared radio channel, optionally with every node
-    sending keep-alive heartbeats every `keepalive_ms`."""
+    sending keep-alive heartbeats every `keepalive_ms`. `timing` is
+    `Simulation`'s; another scenario that borrows the grid names its own until
+    it moves to arrival timing (design 50 §4)."""
     nodes = [
         Node(
             node_name(r, c),
@@ -131,12 +174,67 @@ def build_simulation(
         for r in range(ROWS)
         for c in range(COLS)
     ]
-    radio = FreeSpacePathLoss(
+    return Simulation(
+        nodes,
+        shared_lan([n.name for n in nodes], build_radio()),
+        seed=seed,
+        timing=timing,
+    )
+
+
+def build_radio() -> FreeSpacePathLoss:
+    """The one channel every pair of grid nodes shares."""
+    return FreeSpacePathLoss(
         tx_power_dbm=TX_POWER_DBM,
         max_range_m=MAX_RANGE_M,
         delivery_steepness=DELIVERY_STEEPNESS,
     )
-    return Simulation(nodes, shared_lan([n.name for n in nodes], radio), seed=seed)
+
+
+def sandbox_scenario(victim: str, seed: int = SANDBOX_SEED) -> dict[str, Any]:
+    """The lab's failover run as a browser-sandbox scenario (design 42 §3.3):
+    the same grid, radio, schedule and stream, with `victim` powered off at
+    `FAIL_AT_S` and rebooted at `RECOVER_AT_S`.
+
+    One difference, because the formats differ: the lab's link has no
+    airtime, and the sandbox always contends a medium. It gets
+    `SANDBOX_BITRATE_BPS`, fast enough that collisions do not swamp the
+    story. And it runs on `SANDBOX_SEED`, not the lab's seed: the sandbox draws
+    its own random numbers, so the lab's seed would name a different run, one
+    where the stream may not cross `victim` at all."""
+    radio = build_radio()
+    assert radio.max_range_m is not None
+    return {
+        "schema": 1,
+        "seed": seed,
+        "duration_s": DURATION_S,
+        "radio": {
+            "tx_power_dbm": radio.tx_power_dbm,
+            "max_range_m": radio.max_range_m,
+            "freq_hz": radio.freq_hz,
+            "bitrate_bps": SANDBOX_BITRATE_BPS,
+            "capture_db": SANDBOX_CAPTURE_DB,
+            "noise_sigma_db": radio.noise_sigma_db,
+            "delivery_steepness": radio.delivery_steepness,
+            "tx_delay_ms": SANDBOX_TX_DELAY_MS,
+        },
+        "router": {"trickle_ms": list(DEFAULT_TRICKLE), "keepalive_ms": None},
+        # Row 0 at y = 0 and rows growing downward: the sandbox's plane is
+        # drawn as the page draws it, HQ top-left as in the module docstring.
+        "nodes": [
+            {"name": node_name(r, c), "x": c * SPACING_M, "y": r * SPACING_M}
+            for r in range(ROWS)
+            for c in range(COLS)
+        ],
+        "jammers": [],
+        "streams": [
+            {"src": TEAM, "dst": HQ, "rate_hz": RATE_HZ, "start_s": STREAM_START_S}
+        ],
+        "events": [
+            {"at_s": FAIL_AT_S, "kill": victim},
+            {"at_s": RECOVER_AT_S, "revive": victim},
+        ],
+    }
 
 
 @dataclass(frozen=True)
@@ -162,7 +260,7 @@ class FailoverRun:
 
 
 def run_failover(
-    seed: int = 0,
+    seed: int = SHOWCASE_SEED,
     trickle: tuple[int, int] = DEFAULT_TRICKLE,
     *,
     keepalive_ms: int | None = None,
@@ -475,7 +573,8 @@ def showcase(run: FailoverRun, sweep: Sequence[SweepPoint]) -> Showcase:
             "interval; keep-alive heartbeats catch it after three misses for a fraction of the airtime. "
             "Each node runs the real wayfinder router, compiled from this repository, inside a "
             "discrete-event simulation. Radios follow free-space path loss with per-frame fading on "
-            "one shared channel (24 dBm, 700 m hard range, 450 m grid). A powered-off node neither "
+            "one shared channel (24 dBm, 700 m hard range, 450 m grid). A node forwards a frame as "
+            "soon as it hears it, after a random radio delay of up to 10 ms. A powered-off node neither "
             "sends nor hears; a reboot gives it a fresh router. Recovery is measured from delivered "
             "packets, not routing tables: it is the time from power-off until delivery is sustained "
             f"again (95% over a 2 s window). Each setting repeats the failure under {len(ogm[0].runs)} random "
@@ -566,6 +665,7 @@ def showcase(run: FailoverRun, sweep: Sequence[SweepPoint]) -> Showcase:
             ]
             for p in sweep
         ],
+        sandbox=sandbox_scenario(run.victim),
         params={
             "nodes": ROWS * COLS,
             "grid_spacing_m": SPACING_M,

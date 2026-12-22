@@ -3,15 +3,17 @@ name = "wayfinder-esp"
 version = "0.1.0"
 edition = "2024"
 publish = false
-# A member of the ESP32-S3 firmware's workspace, which is what makes that
+# A member of the ESP32-C6 firmware's workspace, which is what makes that
 # board's `cargo clippy` lint this crate — the same arrangement
 # `libs/wayfinder-nrf` has with the DK, and for the same reason: clippy lints
 # only workspace members, so as a bare path dependency this crate's
 # `[lints.clippy]` would never be evaluated. One workspace owns it; the other
-# ESP boards consume it by path. The S3's rather than the original ESP32's
-# because nothing here is chip-specific (see the features below), so which
-# chip lints it is a coin toss, and the S3 is the board with a future.
-workspace = "../../bins/wayfinder-esp32s3"
+# ESP boards consume it by path. **The C6's because it is the one on an
+# upstream target**, so `just ci` and CI's `build-embedded` lint it with the
+# ordinary toolchain, where the ESP32 and S3 need Espressif's Xtensa fork.
+# Nothing here is chip-specific (see the features below), so one chip's lint
+# stands for all of them.
+workspace = "../../bins/wayfinder-esp32c6"
 
 # Excluded from the root workspace (see its `exclude`) because `esp-hal` needs
 # exactly one chip feature and a bare-metal ESP target to build at all, and for
@@ -38,8 +40,10 @@ bench = false
 # lint it for all of them. A chip whose peripheral API differs from the others
 # here should have that difference pushed into the board binary instead.
 #
-# `esp32c3` is the RISC-V part: it builds on the upstream toolchain
-# (`riscv32imc-unknown-none-elf`), not on the Xtensa fork the other two need.
+# `esp32c3` and `esp32c6` are the RISC-V parts: they build on the upstream
+# toolchain, not on the Xtensa fork the other two need. Only the C6
+# (`riscv32imac-unknown-none-elf`) has a board yet; the C3's `riscv32imc` has
+# no atomic CAS, which `tracing-core` needs (wf-dq4i).
 [features]
 esp32 = ["esp-hal/esp32", "esp-storage/esp32", "esp-bootloader-esp-idf/esp32"]
 esp32s3 = [
@@ -51,6 +55,11 @@ esp32c3 = [
     "esp-hal/esp32c3",
     "esp-storage/esp32c3",
     "esp-bootloader-esp-idf/esp32c3",
+]
+esp32c6 = [
+    "esp-hal/esp32c6",
+    "esp-storage/esp32c6",
+    "esp-bootloader-esp-idf/esp32c6",
 ]
 
 [dependencies]
@@ -66,7 +75,7 @@ wayfinder-storage = { path = "../wayfinder-storage", default-features = false, f
 tracing = { version = "0.1.44", default-features = false }
 embassy-time = "0.5.1"
 # The byte-stream traits the management port is generic over, so one serve
-# loop runs over a UART (the original ESP32) and USB-Serial-JTAG (the S3, C3).
+# loop runs over a UART (the original ESP32) and USB-Serial-JTAG (the S3 and C6).
 # The major `wayfinder-server::serve` is written against.
 embedded-io-async = "0.7.0"
 # `unstable` for the same reason the boards need it: `esp-rtos`, which every

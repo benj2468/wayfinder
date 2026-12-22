@@ -14,6 +14,26 @@ use zerocopy::FromBytes;
 use zerocopy::Immutable;
 use zerocopy::IntoBytes;
 
+/// Log a field-free drop of a remotely-supplied frame, with `reason` as a
+/// field.
+///
+/// One cold callsite for the whole module instead of one `trace!` per drop
+/// site (design 37 §5.2, accepted under §8.1). Every `trace!` callsite
+/// compiles its own record-building code into a board image, about 230 B of
+/// flash each on the WL55, whether or not the record is ever enabled; seven
+/// field-free sites cost about 1.6 KB, and this costs one. It stays in
+/// `batman::engine`, so a `batman::engine=trace` filter still selects it.
+/// What is given up is a distinct message and line number per site, which
+/// the `reason` replaces.
+///
+/// Only for drops whose record carries no other field: a site that logs
+/// fields of its own keeps its own `trace!`.
+#[cold]
+#[inline(never)]
+fn trace_drop(reason: &'static str) {
+    trace!(reason, "drop");
+}
+
 /// The oldest a stored [`Millis`] stamp is allowed to get, in milliseconds.
 ///
 /// **This is a type precondition, not a routing decision.**
@@ -316,7 +336,7 @@ impl<
                 self.note_echo(now, frame.src, seqno);
             }
         } else {
-            trace!("drop: malformed OGM echo");
+            trace_drop("malformed OGM echo");
         }
         RoutingAction::Consumed
     }
@@ -561,6 +581,13 @@ impl<
             self.challenged.remove(&oldest);
             let _ = self.challenged.insert(neighbor, (now_ms, misses));
         }
+    }
+
+    /// Whether `neighbor` has let a challenge go unanswered since it last
+    /// proved itself, not counting the newest one, which may still be in
+    /// flight.
+    pub fn challenge_missed(&self, neighbor: Mac) -> bool {
+        self.challenged.get(&neighbor).is_some_and(|(_, n)| *n > 0)
     }
 
     /// How long to wait after a challenge that has gone unanswered `misses`
@@ -1436,7 +1463,7 @@ impl<
     ) -> RoutingAction {
         let now_ms = Millis::from_duration(now);
         let Ok((ogm, _)) = BatmanOgmPacket::read_from_prefix(&frame.payload) else {
-            trace!("drop: malformed OGM");
+            trace_drop("malformed OGM");
             return RoutingAction::Consumed;
         };
         trace!(
@@ -1964,7 +1991,7 @@ impl<
     fn handle_keepalive(&mut self, now: core::time::Duration, frame: &LinkFrame) -> RoutingAction {
         let Ok((_hdr, _)) = crate::wire::BatmanKeepAlivePacket::read_from_prefix(&frame.payload)
         else {
-            trace!("drop: malformed keepalive");
+            trace_drop("malformed keepalive");
             return RoutingAction::Consumed;
         };
         if frame.src != self.self_ident {
@@ -2034,7 +2061,7 @@ impl<
         reply: &mut LinkFrameDataMut<'rx>,
     ) -> RoutingAction {
         let Ok((bcast, inner)) = BatmanBroadcastPacket::read_from_prefix(&frame.payload) else {
-            trace!("drop: malformed broadcast");
+            trace_drop("malformed broadcast");
             return RoutingAction::Consumed;
         };
         trace!(
@@ -2160,7 +2187,7 @@ impl<
         reply: &mut LinkFrameDataMut<'rx>,
     ) -> RoutingAction {
         let Ok((unicast_hdr, _)) = BatmanUnicastPacket::read_from_prefix(&frame.payload) else {
-            trace!("drop: malformed unicast");
+            trace_drop("malformed unicast");
             return RoutingAction::Consumed;
         };
         trace!(dest = ?unicast_hdr.dest, ttl = unicast_hdr.ttl, "rx unicast");
@@ -2230,7 +2257,7 @@ impl<
         scratch: &mut [u8],
     ) -> RoutingAction {
         let Some(view) = McastPacketView::parse(&frame.payload) else {
-            trace!("drop: malformed multicast");
+            trace_drop("malformed multicast");
             return RoutingAction::Consumed;
         };
         trace!(
@@ -2467,7 +2494,7 @@ impl<
         reply: &mut LinkFrameDataMut<'rx>,
     ) -> RoutingAction {
         let Ok((hdr, _)) = BatmanEchoPacket::read_from_prefix(&frame.payload) else {
-            trace!("drop: malformed echo packet");
+            trace_drop("malformed echo packet");
             return RoutingAction::Consumed;
         };
         trace!(
@@ -2515,22 +2542,6 @@ impl<
 
         RoutingAction::Consumed // Route unknown, drop packet
     }
-
-    /// Route a BATMAN-protocol frame whose sub-type tag is none of the known
-    /// packet types, treating it as a bare payload addressed by `frame.dst`:
-    /// deliver locally when it is for us, forward toward the best live next hop
-    /// otherwise, or drop when no live path is known.
-    fn route_by_dest(&self, now: core::time::Duration, frame: &LinkFrame) -> RoutingAction {
-        if frame.dst == self.self_ident {
-            RoutingAction::DeliverLocal
-        } else if let Some(next) = self.next_hop(now, frame.dst) {
-            // Forwarding decision dictated dynamically by the current best *live*
-            // path (stale next hops are skipped).
-            RoutingAction::ForwardTo(next)
-        } else {
-            RoutingAction::Consumed // No live path known, drop packet
-        }
-    }
 }
 
 impl<
@@ -2565,9 +2576,7 @@ impl<
         }
 
         // Every BATMAN header puts `version` at byte 1, so one check covers
-        // every sub-type — including one this build does not recognise, which
-        // `route_by_dest` would otherwise route on an inner `dest` it has no
-        // business trusting the offset of.
+        // every sub-type.
         //
         // Dropping rather than guessing is the point: a peer speaking another
         // version disagrees about what the bytes *after* the header mean, and a
@@ -2586,8 +2595,9 @@ impl<
 
         // Dispatch on the BATMAN sub-type tag (first payload byte) to the handler
         // that owns that packet type's routing logic.  A tag this build does not
-        // know (`None`) is not an error — a newer peer may speak a type we don't,
-        // so it falls back to plain destination-based routing.
+        // know (`None`) is not an error, since a newer peer may speak a type we
+        // don't, but it can only be dropped: whatever hop limit it carries sits
+        // in a header we cannot read, and relaying without one loops forever.
         match BatmanPacketType::from_u8(frame.payload[0]) {
             Some(BatmanPacketType::Ogm) => {
                 let action = self.handle_ogm(now, frame, local_quality, reply);
@@ -2651,7 +2661,10 @@ impl<
             Some(BatmanPacketType::NextHopChallenge) | Some(BatmanPacketType::NextHopResponse) => {
                 RoutingAction::Consumed
             }
-            None => self.route_by_dest(now, frame),
+            None => {
+                trace_drop("unknown packet type");
+                RoutingAction::Consumed
+            }
         }
     }
 
@@ -4289,12 +4302,13 @@ mod tests {
         for (orig, record) in engine.originator_table.iter() {
             assert_ne!(*orig, engine.self_ident, "own ident must never be tracked");
             if let Some(watch) = record.resync_watch {
-                assert_eq!(
-                    crate::SeqnoBands::OGM.classify(record.last_seqno, watch.seqno),
-                    crate::SeqnoVerdict::Implausible,
-                    "a watch only ever holds a number out of band against the \
-                     high-water it is evidence against: anything else would have \
-                     advanced it or been dropped as a stale copy"
+                assert!(
+                    watch.seqno != record.last_seqno
+                        && crate::SeqnoBands::OGM.classify(record.last_seqno, watch.seqno)
+                            != crate::SeqnoVerdict::Advance,
+                    "a watch only ever holds a number that contradicts the \
+                     high-water: a newer one would have advanced it, and an \
+                     exact copy agrees with it"
                 );
             }
             if let Some(hop) = record.best_next_hop {
@@ -5118,6 +5132,72 @@ mod tests {
         assert_eq!(ogm_high_water(&engine, 2), Some(2));
     }
 
+    /// Feed a restarted originator's OGMs, numbered from `first` and one every
+    /// `gap` seconds, until one is re-flooded; returns the seconds that took.
+    fn secs_until_reflooded(engine: &mut BatmanEngine<4>, from: u64, first: u32, gap: u64) -> u64 {
+        for n in 0..64u32 {
+            let elapsed = u64::from(n) * gap;
+            let now = from + elapsed;
+            engine.note_proven(core::time::Duration::from_secs(now), mac(2), 0);
+            if feed_reflooded(engine, now, &ogm_via(2, 2, first + n, 255)) {
+                return elapsed;
+            }
+        }
+        panic!("never re-flooded");
+    }
+
+    /// A node that restarts soon after it booted counts from one against a
+    /// high-water inside [`crate::OGM_SEQNO_REORDER_TOLERANCE`], so none of its
+    /// OGMs is implausible. They must be evidence all the same: at the default
+    /// `i_max` the counter takes minutes to climb past the old value, and
+    /// until it does nothing behind this node has a route to it.
+    #[test]
+    fn an_originator_that_restarts_soon_after_boot_is_reflooded_within_the_reset_protection() {
+        let mut engine = proving_engine();
+        engine.note_proven(core::time::Duration::ZERO, mac(2), 0);
+        assert!(feed_reflooded(&mut engine, 0, &ogm_via(2, 2, 14, 255)));
+
+        let took = secs_until_reflooded(&mut engine, 1, 1, 8);
+        assert!(
+            took <= crate::OGM_SEQNO_RESET_PROTECTION.as_secs() + 8,
+            "took {took} s"
+        );
+    }
+
+    /// A run that opens implausibly far back must still complete once it has
+    /// climbed into the reorder tolerance. A relay past the first hop always
+    /// meets a restart this way: the hop before it holds the first numbers
+    /// back, so what arrives has already climbed part of the way.
+    #[test]
+    fn a_restart_run_that_climbs_into_the_reorder_tolerance_still_completes() {
+        let mut engine = proving_engine();
+        engine.note_proven(core::time::Duration::ZERO, mac(2), 0);
+        assert!(feed_reflooded(&mut engine, 0, &ogm_via(2, 2, 32, 255)));
+
+        let took = secs_until_reflooded(&mut engine, 1, 13, 8);
+        assert!(
+            took <= crate::OGM_SEQNO_RESET_PROTECTION.as_secs() + 8,
+            "took {took} s"
+        );
+    }
+
+    /// Stragglers a redundant mesh delivers late never move the high-water,
+    /// however long they keep coming, as long as they bring nothing newer than
+    /// the one that opened the run.
+    #[test]
+    fn repeated_stragglers_do_not_rewind_the_ogm_high_water() {
+        let mut engine = proving_engine();
+        engine.note_proven(core::time::Duration::ZERO, mac(2), 0);
+        assert!(feed_reflooded(&mut engine, 0, &ogm_via(2, 2, 100, 255)));
+
+        for now in (1..120).step_by(5) {
+            engine.note_proven(core::time::Duration::from_secs(now), mac(2), 0);
+            assert!(!feed_reflooded(&mut engine, now, &ogm_via(2, 2, 99, 255)));
+            assert!(!feed_reflooded(&mut engine, now, &ogm_via(2, 2, 100, 255)));
+            assert_eq!(ogm_high_water(&engine, 2), Some(100));
+        }
+    }
+
     /// An unanswered challenge must be retried promptly, and only slow down if
     /// it keeps going unanswered.
     ///
@@ -5921,6 +6001,26 @@ mod tests {
             "an evicted-and-reseeded entry must heal like any other"
         );
         assert_eq!(bcast_high_water(&engine, 2), Some(7));
+    }
+
+    /// The same restart against a high-water inside
+    /// [`crate::BROADCAST_SEQNO_REORDER_TOLERANCE`]. ARP rides these, and a
+    /// quiet node sends few: refused until the counter passes the old value, it
+    /// could stay unresolvable for an hour.
+    #[test]
+    fn broadcast_dedup_resyncs_an_originator_that_rebooted_after_few_broadcasts() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        let secs = core::time::Duration::from_secs;
+
+        rx_bcast(&mut engine, secs(0), 2, 2, TOLERANCE - 4);
+
+        assert!(!flooded(rx_bcast(&mut engine, secs(10), 2, 2, 1)));
+        assert!(!flooded(rx_bcast(&mut engine, secs(20), 2, 2, 2)));
+        assert!(
+            flooded(rx_bcast(&mut engine, secs(10) + PROTECTION, 2, 2, 3)),
+            "a restart that stays inside the reorder tolerance must resynchronise too"
+        );
+        assert_eq!(bcast_high_water(&engine, 2), Some(3));
     }
 
     /// A genuine reboot, which is why refusing an implausible seqno cannot be

@@ -5,7 +5,8 @@
 //! normalized quality (0..=255) for each `(neighbor, iface_idx)` pair the
 //! router has seen.  On every received frame the router calls [`update`]
 //! with a normalized sample; on every egress decision it calls
-//! [`best_interface_for`] to pick the strongest path.
+//! [`best_interface_among`], which prefers a link that is still being heard,
+//! then the faster [`LinkSpeed`], then the stronger signal (design 52).
 //!
 //! Quality is normalized at the point of update: drivers that already know
 //! how to produce a 0..=255 quality can set [`LinkMetrics::quality`]
@@ -14,12 +15,15 @@
 //! field's docs for the scale it must land on.
 //!
 //! [`update`]: LinkQualityTable::update
-//! [`best_interface_for`]: LinkQualityTable::best_interface_for
+//! [`best_interface_among`]: LinkQualityTable::best_interface_among
 
 use heapless::Vec as HVec;
 use interfaces::frame::MeshIdentifier;
 use interfaces::link::LinkMetrics;
+use interfaces::time::Millis;
 use tracing::debug;
+
+use crate::link::LinkSpeed;
 
 /// Maximum number of distinct `(neighbor, iface_idx)` entries tracked.
 ///
@@ -32,6 +36,34 @@ pub const LINK_QUALITY_CAPACITY: usize = 64;
 /// smoothing while still responding to sustained signal changes within a
 /// few OGM intervals.
 const EWMA_SHIFT: u16 = 2;
+
+/// The measured quality below which a link's speed stops counting in its
+/// favour, so a fast link that is nearly dead loses to a slow one that works.
+///
+/// An eighth of the scale; on [`normalize_quality`]'s curve, about -111 dBm.
+const NEARLY_DEAD_QUALITY: u8 = 32;
+
+/// How many of an interface's longest OGM intervals (`i_max`) a neighbour may
+/// be silent on it before that link ranks below any it is still heard on.
+///
+/// Trickle never waits longer than one `i_max`, so this forgives two losses in
+/// a row.
+const QUIET_INTERVALS: u32 = 3;
+
+/// How long a row survives with nothing heard, in milliseconds. A row this old
+/// has long been quiet; dropping it keeps its stamp far from
+/// [`Millis::elapsed_since`]'s 24.8-day limit, past which it would read fresh.
+const SILENT_ROW_CEILING_MS: u32 = 24 * 60 * 60 * 1000;
+
+/// What the egress decision needs to know about one interface.
+#[derive(Debug, Clone, Copy)]
+pub struct EgressLink {
+    /// How fast the interface is.
+    pub speed: LinkSpeed,
+    /// The interface's `i_max` in milliseconds: the longest a neighbour's OGMs are expected to
+    /// be apart there, assuming both ends are configured alike.
+    pub i_max_ms: u32,
+}
 
 /// One row in the link-quality table.
 #[derive(Debug, Clone, Copy)]
@@ -49,9 +81,9 @@ pub struct LinkQualityRecord<Ident> {
     /// substitute a number for it — the row still exists, so a neighbor heard
     /// only over such a link is listed rather than hidden.
     ///
-    /// Ordering does the right thing for the egress decision without extra
-    /// care at the call sites: `None < Some(0)`, so an unmeasurable link never
-    /// outranks one that reported a real value.
+    /// Between links of the same [`LinkSpeed`] the ordering does the right
+    /// thing: `None < Some(0)`, so an unmeasurable link does not outrank one
+    /// that reported a real value.
     pub ewma_quality: Option<u8>,
     /// Number of frames received on this `(neighbor, interface)` pair,
     /// counting those that carried no measurement.  Saturates at `u32::MAX`.
@@ -60,6 +92,8 @@ pub struct LinkQualityRecord<Ident> {
     /// the neighbor is *there*, which is worth reporting even though it moves
     /// no average.
     pub sample_count: u32,
+    /// When a frame from this neighbor last arrived on this interface.
+    pub last_heard: Millis,
 }
 
 /// Fixed-capacity table of per-(neighbor, interface) link-quality estimates.
@@ -109,6 +143,13 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
         });
     }
 
+    /// Drop every row nothing has been heard on for a day. Call periodically,
+    /// far more often than every 24.8 days: see [`SILENT_ROW_CEILING_MS`].
+    pub fn expire_silent(&mut self, now: Millis) {
+        self.entries
+            .retain(|e| now.elapsed_since(e.last_heard) < SILENT_ROW_CEILING_MS);
+    }
+
     /// Fold a new normalized quality sample for `(neighbor, iface_idx)` into
     /// the table.  Creates a fresh entry if the pair has not been seen
     /// before, evicting the weakest existing entry when the table is at
@@ -120,13 +161,14 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
     /// quality estimate untouched, so a metric-less link reports *unknown*
     /// rather than a fabricated zero, and one metric-less frame on a radio
     /// link cannot wipe out an estimate built from real samples.
-    pub fn update(&mut self, neighbor: Ident, iface_idx: usize, sample: Option<u8>) {
+    pub fn update(&mut self, now: Millis, neighbor: Ident, iface_idx: usize, sample: Option<u8>) {
         if let Some(e) = self
             .entries
             .iter_mut()
             .find(|e| e.neighbor == neighbor && e.iface_idx == iface_idx)
         {
             e.sample_count = e.sample_count.saturating_add(1);
+            e.last_heard = now;
             if let Some(sample) = sample {
                 e.ewma_quality = Some(match e.ewma_quality {
                     // EWMA: new = (sample + (2^k - 1) * prev) / 2^k, k = EWMA_SHIFT.
@@ -149,6 +191,7 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
             iface_idx,
             ewma_quality: sample,
             sample_count: 1,
+            last_heard: now,
         };
 
         if self.entries.push(new_entry).is_err() {
@@ -165,28 +208,36 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
         }
     }
 
-    /// Return the interface with the highest EWMA quality currently
-    /// observed for `neighbor`, or `None` if no entry exists.
-    pub fn best_interface_for(&self, neighbor: Ident) -> Option<usize> {
-        self.entries
-            .iter()
-            .filter(|e| e.neighbor == neighbor)
-            .max_by_key(|e| e.ewma_quality)
-            .map(|e| e.iface_idx)
-    }
-
-    /// [`best_interface_for`](Self::best_interface_for) restricted to the
-    /// interfaces `admit` accepts.
+    /// The interface to reach `neighbor` on, among those `link` describes, or
+    /// `None` if it has been heard on none of them. `link` returning `None`
+    /// excludes an interface.
+    ///
+    /// In order (design 52 §3): a link the neighbour is still heard on before
+    /// one that has gone quiet, then the faster one, then the better measured
+    /// quality. A link measured below [`NEARLY_DEAD_QUALITY`] counts as
+    /// [`LinkSpeed::Slow`], so its speed cannot carry it past a slow link that
+    /// works.
     pub fn best_interface_among(
         &self,
+        now: Millis,
         neighbor: Ident,
-        admit: impl Fn(usize) -> bool,
+        link: impl Fn(usize) -> Option<EgressLink>,
     ) -> Option<usize> {
         self.entries
             .iter()
-            .filter(|e| e.neighbor == neighbor && admit(e.iface_idx))
-            .max_by_key(|e| e.ewma_quality)
-            .map(|e| e.iface_idx)
+            .filter(|e| e.neighbor == neighbor)
+            .filter_map(|e| {
+                let EgressLink { speed, i_max_ms } = link(e.iface_idx)?;
+                let budget_ms = i_max_ms.saturating_mul(QUIET_INTERVALS);
+                let heard = now.elapsed_since(e.last_heard) <= budget_ms;
+                let speed = match e.ewma_quality {
+                    Some(q) if q < NEARLY_DEAD_QUALITY => LinkSpeed::Slow,
+                    _ => speed,
+                };
+                Some(((heard, speed, e.ewma_quality), e.iface_idx))
+            })
+            .max_by_key(|(rank, _)| *rank)
+            .map(|(_, iface_idx)| iface_idx)
     }
 
     /// The current EWMA-smoothed quality (0..=255) for `(neighbor,
@@ -233,9 +284,8 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
 /// every frame on a metric-less transport — raw L2, UDP, Unix — where there is
 /// no signal to measure rather than a bad one. Scoring it `0` made those links
 /// report 0% quality on the management API while carrying traffic perfectly,
-/// and would clamp every OGM's TQ through them to zero. `None` also keeps such
-/// a link ranked below any real measurement in the egress decision, which is
-/// what the old `-120 dBm` floor was reaching for.
+/// and would clamp every OGM's TQ through them to zero. In the egress decision
+/// `None` ranks below a real measurement on a link of the same speed.
 pub fn normalize_quality(metrics: &LinkMetrics) -> Option<u8> {
     if let Some(q) = metrics.quality {
         return Some(q);
@@ -275,6 +325,12 @@ mod tests {
             }
         }
 
+        /// The choice between links that differ in nothing but quality: one
+        /// speed, all just heard.
+        fn best_interface_for(&self, neighbor: Ident) -> Option<usize> {
+            self.best_interface_among(Millis::ZERO, neighbor, |_| Some(link(LinkSpeed::Slow)))
+        }
+
         /// The stored quality cell for a pair: the outer `Option` is "row
         /// exists", the inner one "the row has a measurement".
         fn ewma_for(&self, neighbor: Ident, iface_idx: usize) -> Option<Option<u8>> {
@@ -292,6 +348,117 @@ mod tests {
         }
     }
 
+    /// An interface of the given speed on a 10 s `i_max`.
+    fn link(speed: LinkSpeed) -> EgressLink {
+        EgressLink {
+            speed,
+            i_max_ms: 10_000,
+        }
+    }
+
+    /// Interface 0 is a slow radio and interface 1 a fast link.
+    fn slow_then_fast(iface: usize) -> Option<EgressLink> {
+        Some(link(if iface == 0 {
+            LinkSpeed::Slow
+        } else {
+            LinkSpeed::Fast
+        }))
+    }
+
+    fn secs(s: u32) -> Millis {
+        Millis::from_millis(s * 1000)
+    }
+
+    // ── choosing between links of different speeds (design 52) ────────────
+
+    #[test]
+    fn a_fast_unmeasured_link_beats_a_strong_slow_one() {
+        let mut table = LinkQualityTable::<u8>::new();
+        table.update(secs(0), 5, 0, Some(255));
+        table.update(secs(0), 5, 1, None);
+        assert_eq!(
+            table.best_interface_among(secs(1), 5, slow_then_fast),
+            Some(1)
+        );
+        table.assert_invariants();
+    }
+
+    #[test]
+    fn a_nearly_dead_fast_link_loses_to_a_working_slow_one() {
+        let mut table = LinkQualityTable::<u8>::new();
+        table.update(secs(0), 5, 0, Some(NEARLY_DEAD_QUALITY));
+        table.update(secs(0), 5, 1, Some(NEARLY_DEAD_QUALITY - 1));
+        assert_eq!(
+            table.best_interface_among(secs(1), 5, slow_then_fast),
+            Some(0)
+        );
+        // At the threshold its speed counts again.
+        table.update(secs(0), 6, 0, Some(255));
+        table.update(secs(0), 6, 1, Some(NEARLY_DEAD_QUALITY));
+        assert_eq!(
+            table.best_interface_among(secs(1), 6, slow_then_fast),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn a_quiet_fast_link_loses_to_a_slow_one_still_heard() {
+        let mut table = LinkQualityTable::<u8>::new();
+        table.update(secs(0), 5, 1, None);
+        table.update(secs(30), 5, 0, Some(0));
+        // Three 10 s intervals are forgiven; past them it is quiet.
+        assert_eq!(
+            table.best_interface_among(secs(30), 5, slow_then_fast),
+            Some(1)
+        );
+        assert_eq!(
+            table.best_interface_among(secs(31), 5, slow_then_fast),
+            Some(0)
+        );
+        // One frame brings it back.
+        table.update(secs(31), 5, 1, None);
+        assert_eq!(
+            table.best_interface_among(secs(31), 5, slow_then_fast),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn a_neighbour_quiet_everywhere_is_still_reached() {
+        let mut table = LinkQualityTable::<u8>::new();
+        table.update(secs(0), 5, 0, Some(200));
+        assert_eq!(
+            table.best_interface_among(secs(1000), 5, slow_then_fast),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn an_excluded_interface_is_never_chosen() {
+        let mut table = LinkQualityTable::<u8>::new();
+        table.update(secs(0), 5, 0, Some(200));
+        table.update(secs(0), 5, 1, None);
+        let only_slow = |i| (i == 0).then(|| link(LinkSpeed::Slow));
+        assert_eq!(table.best_interface_among(secs(0), 5, only_slow), Some(0));
+        assert_eq!(table.best_interface_among(secs(0), 5, |_| None), None);
+    }
+
+    /// Past 24.8 days a stamp would read as just heard, so a row is dropped
+    /// long before that.
+    #[test]
+    fn a_row_silent_for_a_day_is_dropped() {
+        const DAY: u32 = 24 * 60 * 60;
+        let mut table = LinkQualityTable::<u8>::new();
+        table.update(secs(0), 5, 0, Some(200));
+        table.update(secs(DAY - 1), 5, 1, None);
+        table.expire_silent(secs(DAY - 1));
+        assert_eq!(table.records().len(), 2);
+        table.expire_silent(secs(DAY));
+        assert_eq!(table.records().len(), 1);
+        assert_eq!(table.sample_count_for(5, 1), Some(1));
+        table.assert_invariants();
+    }
+
     // ── LinkQualityTable behaviour ────────────────────────────────────────
 
     #[test]
@@ -304,7 +471,7 @@ mod tests {
     #[test]
     fn single_update_then_lookup() {
         let mut table = LinkQualityTable::<u8>::new();
-        table.update(2, 0, Some(200));
+        table.update(Millis::ZERO, 2, 0, Some(200));
         assert_eq!(table.best_interface_for(2), Some(0));
         assert_eq!(table.ewma_for(2, 0), Some(Some(200)));
         assert_eq!(table.sample_count_for(2, 0), Some(1));
@@ -315,9 +482,9 @@ mod tests {
     fn best_interface_picks_highest_quality_for_neighbor() {
         let mut table = LinkQualityTable::<u8>::new();
         // Three interfaces all carrying neighbor 5, varying qualities.
-        table.update(5, 0, Some(100));
-        table.update(5, 1, Some(250));
-        table.update(5, 2, Some(50));
+        table.update(Millis::ZERO, 5, 0, Some(100));
+        table.update(Millis::ZERO, 5, 1, Some(250));
+        table.update(Millis::ZERO, 5, 2, Some(50));
         assert_eq!(table.best_interface_for(5), Some(1));
         table.assert_invariants();
     }
@@ -326,23 +493,23 @@ mod tests {
     fn ewma_smooths_repeated_samples() {
         let mut table = LinkQualityTable::<u8>::new();
         // First sample inserts verbatim.
-        table.update(2, 0, Some(0));
+        table.update(Millis::ZERO, 2, 0, Some(0));
         assert_eq!(table.ewma_for(2, 0), Some(Some(0)));
 
         // Subsequent identical-value samples don't move the average.
         for _ in 0..10 {
-            table.update(2, 0, Some(0));
+            table.update(Millis::ZERO, 2, 0, Some(0));
         }
         assert_eq!(table.ewma_for(2, 0), Some(Some(0)));
 
         // A sudden high sample only moves the EWMA by a fraction of the
         // delta — alpha = 1/4, so 0 + (200 - 0)/4 = 50.
-        table.update(2, 0, Some(200));
+        table.update(Millis::ZERO, 2, 0, Some(200));
         assert_eq!(table.ewma_for(2, 0), Some(Some(50)));
 
         // Several more high samples should converge toward the new level.
         for _ in 0..20 {
-            table.update(2, 0, Some(200));
+            table.update(Millis::ZERO, 2, 0, Some(200));
         }
         let q = table.ewma_for(2, 0).flatten().unwrap();
         assert!(
@@ -355,17 +522,17 @@ mod tests {
     #[test]
     fn sample_count_increments_on_each_update() {
         let mut table = LinkQualityTable::<u8>::new();
-        table.update(7, 1, Some(128));
-        table.update(7, 1, Some(128));
-        table.update(7, 1, Some(128));
+        table.update(Millis::ZERO, 7, 1, Some(128));
+        table.update(Millis::ZERO, 7, 1, Some(128));
+        table.update(Millis::ZERO, 7, 1, Some(128));
         assert_eq!(table.sample_count_for(7, 1), Some(3));
     }
 
     #[test]
     fn different_neighbors_do_not_interfere() {
         let mut table = LinkQualityTable::<u8>::new();
-        table.update(2, 0, Some(200));
-        table.update(3, 0, Some(50));
+        table.update(Millis::ZERO, 2, 0, Some(200));
+        table.update(Millis::ZERO, 3, 0, Some(50));
         // Neighbor 2 on iface 0 stays strong; neighbor 3 on iface 0 stays weak.
         assert_eq!(table.ewma_for(2, 0), Some(Some(200)));
         assert_eq!(table.ewma_for(3, 0), Some(Some(50)));
@@ -377,7 +544,7 @@ mod tests {
     #[test]
     fn lookup_for_unknown_neighbor_returns_none() {
         let mut table = LinkQualityTable::<u8>::new();
-        table.update(2, 0, Some(200));
+        table.update(Millis::ZERO, 2, 0, Some(200));
         assert_eq!(table.best_interface_for(99), None);
     }
 
@@ -392,7 +559,7 @@ mod tests {
     #[test]
     fn unmeasured_sample_records_presence_without_quality() {
         let mut table = LinkQualityTable::<u8>::new();
-        table.update(2, 0, None);
+        table.update(Millis::ZERO, 2, 0, None);
         // The row exists — the neighbor *was* heard on this interface, and an
         // inspection API should still list it …
         assert_eq!(table.sample_count_for(2, 0), Some(1));
@@ -406,7 +573,7 @@ mod tests {
     fn unmeasured_samples_never_synthesize_a_quality() {
         let mut table = LinkQualityTable::<u8>::new();
         for _ in 0..20 {
-            table.update(2, 0, None);
+            table.update(Millis::ZERO, 2, 0, None);
         }
         assert_eq!(table.ewma_for(2, 0), Some(None));
         assert_eq!(table.sample_count_for(2, 0), Some(20));
@@ -416,11 +583,11 @@ mod tests {
     #[test]
     fn measured_sample_seeds_ewma_after_unmeasured_history() {
         let mut table = LinkQualityTable::<u8>::new();
-        table.update(2, 0, None);
-        table.update(2, 0, None);
+        table.update(Millis::ZERO, 2, 0, None);
+        table.update(Millis::ZERO, 2, 0, None);
         // The first real measurement seeds the average verbatim; blending it
         // against an absent prior would drag it toward a value never observed.
-        table.update(2, 0, Some(200));
+        table.update(Millis::ZERO, 2, 0, Some(200));
         assert_eq!(table.ewma_for(2, 0), Some(Some(200)));
         assert_eq!(table.sample_count_for(2, 0), Some(3));
         table.assert_invariants();
@@ -429,10 +596,10 @@ mod tests {
     #[test]
     fn unmeasured_sample_does_not_erase_a_measured_estimate() {
         let mut table = LinkQualityTable::<u8>::new();
-        table.update(2, 0, Some(200));
+        table.update(Millis::ZERO, 2, 0, Some(200));
         // One metric-less frame on an otherwise-measured radio link must not
         // discard the estimate built from real samples.
-        table.update(2, 0, None);
+        table.update(Millis::ZERO, 2, 0, None);
         assert_eq!(table.ewma_for(2, 0), Some(Some(200)));
         assert_eq!(table.sample_count_for(2, 0), Some(2));
         table.assert_invariants();
@@ -441,7 +608,7 @@ mod tests {
     #[test]
     fn quality_for_is_none_on_an_unmeasured_link() {
         let mut table = LinkQualityTable::<u8>::new();
-        table.update(2, 0, None);
+        table.update(Millis::ZERO, 2, 0, None);
         // `quality_for` feeds the OGM TQ clamp.  An unmeasured link must yield
         // no clamp at all — clamping by a synthesized 0 would zero every TQ.
         assert_eq!(table.quality_for(2, 0), None);
@@ -450,8 +617,8 @@ mod tests {
     #[test]
     fn best_interface_prefers_a_measured_link_over_an_unmeasured_one() {
         let mut table = LinkQualityTable::<u8>::new();
-        table.update(5, 0, None);
-        table.update(5, 1, Some(10));
+        table.update(Millis::ZERO, 5, 0, None);
+        table.update(Millis::ZERO, 5, 1, Some(10));
         // Even a weak *measurement* beats no measurement: an unmeasurable
         // link must not win the egress decision on a fabricated score.
         assert_eq!(table.best_interface_for(5), Some(1));
@@ -461,8 +628,8 @@ mod tests {
     #[test]
     fn best_interface_still_resolves_when_every_link_is_unmeasured() {
         let mut table = LinkQualityTable::<u8>::new();
-        table.update(5, 0, None);
-        table.update(5, 1, None);
+        table.update(Millis::ZERO, 5, 0, None);
+        table.update(Millis::ZERO, 5, 1, None);
         // The all-wired host case: no link is measurable, but the neighbor is
         // still reachable and egress must resolve to *some* interface.
         assert!(table.best_interface_for(5).is_some());
@@ -472,8 +639,8 @@ mod tests {
     #[test]
     fn retain_live_drops_dead_neighbor() {
         let mut table = LinkQualityTable::<u8>::new();
-        table.update(2, 0, Some(200));
-        table.update(3, 0, Some(200));
+        table.update(Millis::ZERO, 2, 0, Some(200));
+        table.update(Millis::ZERO, 3, 0, Some(200));
         table.retain_live(|neighbor| neighbor == 2);
         assert_eq!(table.best_interface_for(2), Some(0));
         assert_eq!(table.best_interface_for(3), None);
@@ -483,9 +650,9 @@ mod tests {
     #[test]
     fn retain_live_drops_all_ifaces_of_dead_neighbor() {
         let mut table = LinkQualityTable::<u8>::new();
-        table.update(5, 0, Some(200));
-        table.update(5, 1, Some(150));
-        table.update(5, 2, Some(100));
+        table.update(Millis::ZERO, 5, 0, Some(200));
+        table.update(Millis::ZERO, 5, 1, Some(150));
+        table.update(Millis::ZERO, 5, 2, Some(100));
         table.retain_live(|neighbor| neighbor != 5);
         assert_eq!(table.quality_for(5, 0), None);
         assert_eq!(table.quality_for(5, 1), None);
@@ -496,9 +663,9 @@ mod tests {
     #[test]
     fn retain_live_keeps_all_ifaces_of_live_neighbor() {
         let mut table = LinkQualityTable::<u8>::new();
-        table.update(5, 0, Some(200));
-        table.update(5, 1, Some(150));
-        table.update(5, 2, Some(100));
+        table.update(Millis::ZERO, 5, 0, Some(200));
+        table.update(Millis::ZERO, 5, 1, Some(150));
+        table.update(Millis::ZERO, 5, 2, Some(100));
         table.retain_live(|neighbor| neighbor == 5);
         assert_eq!(table.quality_for(5, 0), Some(200));
         assert_eq!(table.quality_for(5, 1), Some(150));
@@ -521,12 +688,12 @@ mod tests {
         // except one weak entry.
         for n in 0..(LINK_QUALITY_CAPACITY as u16) {
             let q = if n == 7 { 10 } else { 200 };
-            table.update(n as u8, 0, Some(q));
+            table.update(Millis::ZERO, n as u8, 0, Some(q));
         }
         assert_eq!(table.entries.len(), LINK_QUALITY_CAPACITY);
 
         // Inserting one more entry should evict the weak (neighbor 7) row.
-        table.update(200, 0, Some(180));
+        table.update(Millis::ZERO, 200, 0, Some(180));
         assert_eq!(
             table.best_interface_for(7),
             None,

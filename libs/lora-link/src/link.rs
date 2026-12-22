@@ -84,6 +84,11 @@ impl<'a, M: RawMutex, const RX: usize> ChannelLink<'a, M, RX> {
 }
 
 impl<M: RawMutex + Sync, const RX: usize> LinkT for ChannelLink<'_, M, RX> {
+    /// LoRa carries a few kbit/s at any setting.
+    fn speed(&self) -> wayfinder::link::LinkSpeed {
+        wayfinder::link::LinkSpeed::Slow
+    }
+
     /// A broadcast medium: every `send` reaches every neighbor, whatever
     /// `data.dst` says. See [`wayfinder::link::FanOut::broadcast`].
     fn fan_out(&self) -> Option<wayfinder::link::FanOut> {
@@ -368,7 +373,7 @@ mod tests {
 
     /// A raw LoRa transmission is heard by every receiver in range.
     #[test]
-    fn declares_broadcast_fan_out() {
+    fn declares_broadcast_fan_out_and_slow_speed() {
         let rx_q: Channel<CriticalSectionRawMutex, RxPacket, 4> = Channel::new();
         let tx_q: Channel<CriticalSectionRawMutex, Packet, 1> = Channel::new();
         let done: Signal<CriticalSectionRawMutex, bool> = Signal::new();
@@ -381,6 +386,7 @@ mod tests {
             NET,
             crate::short_address_of(mac(1)),
         );
+        assert_eq!(link.speed(), wayfinder::link::LinkSpeed::Slow);
         assert_eq!(
             link.fan_out(),
             Some(wayfinder::link::FanOut::broadcast(MAX_REASSEMBLED_LEN))

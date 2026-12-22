@@ -4,7 +4,7 @@ title: 'fix(routing): a dead relay''s frozen TQ wins selection back until its pa
 status: todo
 type: bug
 created_at: 2026-11-29T04:56:21Z
-updated_at: 2026-12-04T19:04:50Z
+updated_at: 2026-12-21T23:30:00Z
 ---
 
 🤖 **routing-engineer**:
@@ -60,3 +60,7 @@ Reproduce: `sim/scenarios/reroute_sweep.py`, with `Flow.fate` / `Flow.hops` from
 ---
 
 _Migrated from GitHub issue #166 (deleted after the move to beans, 2026-12-15), opened by benj2468._
+
+## Unblocked (2026-12-21)
+
+Ben accepted design 34 with §9's recommended rule: overdue at 1.5×, and passed by a path two numbers ahead that was heard more than 1.5 intervals later. This is the first of the three routing fixes; wf-227 (design 41) and wf-230 (design 43, path slots) follow it.

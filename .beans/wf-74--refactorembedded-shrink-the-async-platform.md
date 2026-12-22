@@ -114,3 +114,17 @@ My recommendation is to close wf-74 as done by #174, or narrow it to the gate-ov
 ---
 
 _Migrated from GitHub issue #74 (deleted after the move to beans, 2026-12-15), opened by benj2468._
+
+## Re-measured at HEAD (footprint-engineer, 2026-12-19)
+
+Measured at `f4080668`, `bins/wayfinder-wl55jc`, `--release` (`opt-level = "z"`, fat LTO, profile `wl55jc`). Two toolchains, because they differ here (wf-pbkg): CI's 1.96.1 through `just stack-budget-wl55jc`, and the devShell's nightly 1.99.0 (2026-08-13) through `cargo build --release`. Flash is `.vector_table + .text + .rodata + .data` and statics `.data + .bss`, from `readelf -SW`; per crate is `cargo bloat --release --crates`; per symbol `nm -S --size-sort -C`. Flash figures include the checkout's path in panic locations (wf-v848), so compare them only with a build from the same path.
+
+| | Sept | 2026-12-08 | now |
+|---|---|---|---|
+| `embassy_executor` (`cargo bloat --crates`, relay) | 12.1 KiB | | **9.3 KiB** |
+| `main` task poll, flash | 9.9 KiB | 4,292 B | 4,292 B (`0x10c4`) |
+| `radio_task` poll, flash | 6.8 KiB | 4,828 B | 4,828 B (`0x12dc`) |
+| largest task-poll stack frame | 6,820 B | 1,236 B | 1,252 B on CI 1.96.1, 1,236 B nightly |
+| task-poll budget at `--task-poll-pct 12` | | 4,333 B | 4,261 B (region 35,512 B on CI) |
+
+The firmware-engineer's 2026-12-08 reading still holds to the byte on nightly. At the gate's default 8% the CI budget would be 2,840 B, so the 1,252 B poll fits with room; dropping the `--task-poll-pct 12` override remains the only item left here, and it is a `justfile` and CI edit (Ben's). `lora_phy` is 7.0 KiB, unchanged.

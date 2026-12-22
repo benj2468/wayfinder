@@ -1,0 +1,31 @@
+[build]
+# The ESP32-C6's RISC-V core (RV32IMAC). **An upstream target**, so unlike the
+# ESP32 and S3 this board builds on the devShell's own fenix toolchain, with a
+# prebuilt `core`/`alloc` and no `build-std` — the reason it can sit in
+# `build-embedded` and CI beside the Cortex-M boards.
+#
+# `imac`, not the C3's `imc`: the `A` extension is what gives `tracing-core`
+# the atomic compare-and-swap it uses unconditionally on `no_std`. Building
+# this part for `riscv32imc` would be a C3 build, blocked on exactly that
+# (wf-dq4i).
+target = "riscv32imac-unknown-none-elf"
+
+[target.riscv32imac-unknown-none-elf]
+# `force-frame-pointers` because `esp-backtrace` walks a RISC-V stack by its
+# frame-pointer chain: without it a panic prints the faulting PC and nothing
+# about how it got there. It costs one or two saved registers per frame (`s0`,
+# and `ra` in a leaf that would otherwise save neither), which the
+# stack gate measures like any other byte.
+#
+# No `-nostartfiles` here, unlike the Xtensa boards: those link through
+# Espressif's GCC, which would add the C runtime's start files, while this
+# target links with `rust-lld` directly and never asks for them.
+rustflags = ["-C", "force-frame-pointers"]
+# Over the on-die USB-Serial-JTAG, as on the S3: `espflash` resets the part into
+# its ROM download mode through the same CDC-ACM port the firmware later serves
+# the management API on. `--monitor` then shows that API's binary framing; read
+# logs with `wayfinderctl --serial <port> logs` instead.
+#
+# `--partition-table` is not optional: without it espflash writes its own
+# default table, which has no `wayfinder` partition and so no durable store.
+runner = "espflash flash --monitor --chip esp32c6 --partition-table partitions.csv"

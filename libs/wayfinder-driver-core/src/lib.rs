@@ -264,10 +264,8 @@ impl RequiredProof {
 /// attacker picked the branch, but that one branch was no check at all.
 ///
 /// Everything else requires a tag, including a sub-type this build does not
-/// recognise. `BatmanEngine::handle_rx` hands an unknown type to
-/// `route_by_dest`, which will deliver or forward it, so it is directed in
-/// every way that matters here. Failing closed costs nothing: no honest peer
-/// emits a sub-type we cannot classify.
+/// recognise. `BatmanEngine::handle_rx` drops an unknown type anyway, so
+/// failing closed costs nothing.
 fn required_proof(payload: &[u8]) -> RequiredProof {
     match payload.first().copied().and_then(BatmanPacketType::from_u8) {
         Some(
@@ -382,12 +380,8 @@ fn strip_directed<'a, R: RouterOps>(router: &mut R, frame: &'a LinkFrame) -> Opt
     //   rejecting there would be wrong. The alarm therefore remains reachable
     //   under a group `dst`; what it is no longer spent on is a frame handed
     //   to a different hop.
-    // * **An unrecognised sub-type is the one place the premise above does not
-    //   hold.** `route_by_dest` treats the link `dst` as the *end-to-end*
-    //   address, so this refuses its forward branch. That branch was already
-    //   dead under auth — an end-to-end `dst` means the sender tagged with
-    //   `K(sender, final_dest)`, which no intermediate hop can verify — so all
-    //   this removes is the false alarm that came with the drop.
+    // * **An unrecognised sub-type is caught here too.** The engine would drop
+    //   it anyway; what this removes is the false alarm that came with it.
     //
     // The check can only ever *narrow* what is accepted, and only on a value
     // naming a third party, so an attacker choosing `dst` can use it to drop
@@ -1013,7 +1007,7 @@ pub fn poll_due_ogms<R: RouterOps>(
         // still advances the timer unconditionally, so the due-set shrinks and
         // the loop terminates.
         if router.link_features(idx).tx_ogm
-            && let Some(f) = router.poll(now, tx_buffer)
+            && let Some(f) = router.poll(now, idx, tx_buffer)
         {
             // Fire-and-forget: a refusal here is the shell's own staging
             // limit, which the shell logs. Only multicast has a fallback to
@@ -1083,15 +1077,17 @@ pub fn poll_due_keepalives<R: RouterOps>(
 /// bounded by the cap, which is the rate the duty-cycle budget in
 /// `docs/design/implemented/09-mesh-auth-gaps.md` was written against.
 ///
-/// Emitted on **every** interface rather than the router's metric-chosen one,
-/// which is the security-relevant part. `get_egress_interface` resolves through
+/// Emitted on the node's fastest links, then on **every** link once one has gone
+/// unanswered (`challenge_covers`, design 52 §4), and never on the router's
+/// metric-chosen one, which is the security-relevant part. `get_egress_interface` resolves through
 /// the link-quality table, and that table is written on frame *receipt* —
 /// before any authentication verdict — so an attacker spoofing a member's
 /// source address can make its own link look like the way to reach that member
 /// and collect the challenge itself. It could not answer, but it would not need
 /// to: the proof would simply never renew and the victim would lose a route it
 /// should have kept. Letting the attacker choose where the challenge goes hands
-/// it a denial of service, so the challenge does not ask. A challenge is a
+/// it a denial of service, so the challenge does not ask: the choice rests on
+/// this node's configuration and on the neighbor's silence. A challenge is a
 /// couple of dozen bytes and rare, which is what makes the fan-out affordable.
 pub fn poll_due_challenges<R: RouterAuthOps>(
     router: &mut R,
@@ -1103,16 +1099,14 @@ pub fn poll_due_challenges<R: RouterAuthOps>(
     // Each call marks its target challenged, so the candidate set shrinks every
     // pass and the loop terminates.
     while let Some((dst, f)) = router.poll_challenge(now, tx_buffer) {
-        trace!(
-            ?dst,
-            ifaces, "emitting next-hop challenge on every interface"
-        );
+        trace!(?dst, ifaces, "emitting next-hop challenge");
         for idx in 0..ifaces {
             // `Egress::Iface` is not re-gated by `plan_dispatch` (the OGM path
             // already consulted `tx_ogm` before staging), so the per-link
-            // transmit gate has to be consulted here or not at all.
-            if !router.link_may_tx(idx, Some(BatmanPacketType::NextHopChallenge)) {
-                trace!(iface_idx = idx, "drop: tx gate disabled on this link");
+            // transmit gate has to be consulted here or not at all;
+            // `challenge_covers` includes it.
+            if !router.challenge_covers(dst, idx) {
+                trace!(iface_idx = idx, "challenge not sent on this link");
                 continue;
             }
             // Fire-and-forget: a refusal here is the shell's own staging
@@ -1594,7 +1588,9 @@ mod tests {
         let mut buf = bare_ogm_bytes(orig, seqno, 50);
         let hdr = buf.len();
         buf.resize(512, 0);
-        let len = orig_auth.augment_ogm(&mut buf, hdr).expect("augment OGM");
+        let len = orig_auth
+            .augment_ogm(0, &mut buf, hdr)
+            .expect("augment OGM");
         buf.truncate(len);
         buf
     }
@@ -2935,6 +2931,51 @@ mod tests {
         assert!(
             sink.mesh.iter().all(|f| f.egress == Egress::Iface(0)),
             "no challenge may go out interface 1, whose data gate is closed"
+        );
+    }
+
+    /// The first challenge goes only to the fastest link, so that is where the
+    /// neighbour answers and its traffic goes; one that goes unanswered is
+    /// retried everywhere, so a neighbour only the slow link reaches is still
+    /// proven (design 52 §4).
+    #[test]
+    fn a_challenge_tries_the_fastest_link_before_every_link() {
+        use wayfinder::link::LinkSpeed;
+
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut router = CentralRouter::new(mac(1));
+        router.set_auth(member_auth(&authority, 1, mac(1)));
+        let mut member = member_auth(&authority, 2, mac(2));
+        for (idx, speed) in [LinkSpeed::Slow, LinkSpeed::Fast].into_iter().enumerate() {
+            router.set_link_features(idx, wayfinder::features::LinkFeatures::default());
+            router.set_link_speed(idx, speed);
+        }
+
+        // Heard on the slow link only: where a frame arrived, which anyone can
+        // forge, must not decide where the challenge goes.
+        let ogm = signed_ogm_bytes(&mut member, mac(2), 1);
+        let link = frame_bytes(Mac::BROADCAST, mac(2), DEFAULT_BATMAN_ETHER_TYPE, &ogm);
+        let mut tx = [0u8; wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN];
+        handle_mesh_frame(
+            Duration::ZERO,
+            &mut router,
+            0,
+            LinkFrame::ref_from_bytes(&link).unwrap(),
+            LinkMetrics::default(),
+            &mut tx,
+            &[],
+            &mut CaptureSink::default(),
+        );
+
+        let mut challenged_on = |now| {
+            let mut sink = CaptureSink::default();
+            poll_due_challenges(&mut router, now, &mut tx, &mut sink);
+            sink.mesh.iter().map(|f| f.egress).collect::<Vec<_>>()
+        };
+        assert_eq!(challenged_on(Duration::ZERO), vec![Egress::Iface(1)]);
+        assert_eq!(
+            challenged_on(Duration::from_secs(60)),
+            vec![Egress::Iface(0), Egress::Iface(1)]
         );
     }
 

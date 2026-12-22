@@ -45,7 +45,7 @@ import math
 import random
 import statistics
 import struct
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 
 import wayfinder_py as wf
@@ -3369,6 +3369,57 @@ schedule is a wired one: at SF7 and 125 kHz its signed OGMs alone keep a
 member transmitting nearly half the time, which leaves no quiet window to measure
 against."""
 
+PACKET_CERT_REQ = 0x05
+"""`batman::wire::BatmanPacketType::CertReq`: a lazy-distribution fetch. An
+outsider sending lazy-distribution junk sends only OGMs, so in that sweep every
+one on the link is a member's. (The forgery sweep's random bytes can start
+with this byte too; nothing reads the count there.)"""
+
+CERT_REQUESTS_PER_FETCH_PER_MINUTE = 4
+"""How many `CertReq`s one never-answered fetch sends in its first minute.
+`cert_request_backoff` (`libs/wayfinder/src/auth/mod.rs`) spaces a fetch's
+attempts at 0, 5, 15, 35, 75 and 155 s, so four fall inside the minute the
+flood runs, however fast the `NeedCert`s that prompt them arrive (#194). Pin
+this to that schedule, not to a measurement: it is the claim under test."""
+
+CERT_REQUEST_BOUND = 2 * CERT_REQUESTS_PER_FETCH_PER_MINUTE
+"""The most `CertReq`s both members may send in the flooded minute for one
+made-up originator: one fetch each."""
+
+OUTSIDER_SEEDS = tuple(range(20))
+"""Seeds every outsider case is judged over. A seed moves each node's tick
+phase and the junk's bytes; the attack and the code under it stay the same,
+so a verdict that belongs to the code holds on every one. A single seed is a
+single draw of Trickle's timing: seed 0 alone once read HELD where seeds 1 to
+5 read GAP, for the same code."""
+
+OUTSIDER_LORA_PHY = LoRaPhy(bw_hz=500e3)
+"""The outsider sweep's PHY: SF7 at 500 kHz. Named because the quiet-minute
+check needs its airtime to tell which lost frames another one overlapped."""
+
+
+class QuietMinuteLost(RuntimeError):
+    """The mesh did not deliver in the minute before the flood, so the run
+    measures nothing about the outsider. Raised rather than returned so that a
+    single-seed case fails loudly; a seed sweep skips the seed and counts it.
+
+    It is raised only when every lost data frame was overlapped on the air by
+    the other member's own transmission (`overlapped == lost`). That is the
+    members' tick grids in lockstep: on seeds 6, 16 and 19 they start 2 to
+    9 ms apart, so whenever both have a frame queued in the same tick, `hq`
+    keys up inside `field`'s data frame and, half duplex on a link with no
+    listen-before-talk, never hears it. A real pair of radios drifts out of
+    that alignment; the simulator's clocks never do (design 50). A quiet
+    minute lost any other way is not this, and `_outsider_run` raises a plain
+    `RuntimeError` for it, which no sweep skips."""
+
+    def __init__(self, message: str, *, lost: int, overlapped: int) -> None:
+        super().__init__(message)
+        self.lost = lost
+        """Data frames sent in the quiet minute that did not arrive."""
+        self.overlapped = overlapped
+        """How many of those the other member's own frame overlapped."""
+
 
 @dataclasses.dataclass(frozen=True)
 class OutsiderRun:
@@ -3392,6 +3443,28 @@ class OutsiderRun:
     """Frames both members sent while the flood ran."""
     outsider_airtime_s: float
     """Seconds the outsider spent transmitting during the flood."""
+    member_cert_requests: int
+    """`CertReq` frames on the link while the flood ran. With `lazy` or
+    `fresh_originators` every one is a member's (see `PACKET_CERT_REQ`)."""
+
+
+@dataclasses.dataclass(frozen=True)
+class OutsiderSweep:
+    """Every (distance, rate) point of one outsider construction, over every
+    seed whose quiet minute delivered."""
+
+    runs: tuple[OutsiderRun, ...]
+    measured: int
+    """Seeds that delivered in their quiet minute and so were measured."""
+    skipped: int
+    """Seeds skipped because their quiet minute was lost to lockstep."""
+
+    def describe(self) -> str:
+        """The sweep's coverage, for a finding's detail."""
+        return (
+            f"over {self.measured} seeds ({self.skipped} skipped, the members' "
+            "tick grids in lockstep before the flood)"
+        )
 
 
 def _outsider_run(
@@ -3401,6 +3474,7 @@ def _outsider_run(
     authenticated: bool = True,
     lazy: bool = False,
     fresh_originators: bool = False,
+    seed: int = 0,
 ) -> OutsiderRun:
     """Two members 500 m apart on one contended LoRa link (SF7, 500 kHz,
     pure ALOHA, half duplex). An outsider at `distance_m` from `hq` floods
@@ -3415,7 +3489,10 @@ def _outsider_run(
 
     With `fresh_originators` (implies `lazy`), each lazy-distribution OGM
     names a new random originator instead of `OUTSIDER_LAZY_GHOST`, so every
-    frame can take its own certificate-fetch slot (#197)."""
+    frame can take its own certificate-fetch slot (#197).
+
+    `seed` drives both the simulation (each node's tick phase, the channel's
+    draws) and the junk itself."""
     lazy = lazy or fresh_originators
     named: list[wf.PyMac] = [OUTSIDER_LAZY_GHOST]
     radio = FreeSpacePathLoss(
@@ -3438,11 +3515,11 @@ def _outsider_run(
             **kw,
         ),
     ]
-    link = pair("hq", "field", radio, medium=Medium(LoRaPhy(bw_hz=500e3)))
-    sim = Simulation(nodes, [link], mesh=mesh() if authenticated else None)
+    link = pair("hq", "field", radio, medium=Medium(OUTSIDER_LORA_PHY))
+    sim = Simulation(nodes, [link], seed=seed, mesh=mesh() if authenticated else None)
     eve = Adversary("eve", Static(Vec3(distance_m, 0.0, 2.0)))
 
-    rng = random.Random(0)
+    rng = random.Random(seed)
     seqnos = itertools.count(1)
     sources = itertools.cycle([sim.mac("hq"), sim.mac("field")])
 
@@ -3495,11 +3572,15 @@ def _outsider_run(
     def member_tx() -> int:
         return sim.tx_frames("hq") + sim.tx_frames("field")
 
+    tap = sim.wiretap("hq-field")
     sim.run(until_s=60.0)
     tx_start = member_tx()
     sim.run(until_s=120.0)
     tx_flood = member_tx()
     sim.run(until_s=180.0)
+    cert_requests = sum(
+        1 for f in tap.of_type(PACKET_CERT_REQ) if 120.0 <= f.t_s <= 180.0
+    )
     # Belief is read as the flood ends: a forged route lives only while the
     # forgery is refreshed, and ages out in the quiet that follows.
     believed = any(
@@ -3508,9 +3589,15 @@ def _outsider_run(
     tx_end = member_tx()
     sim.run(until_s=255.0)
     if quiet.delivery_ratio() < 0.9:
-        raise RuntimeError(
-            f"the mesh was not delivering before the flood ({quiet.delivery_ratio():.0%})"
+        lost, overlapped = _quiet_losses(quiet, tap, sim.mac("hq"))
+        message = (
+            f"the mesh was not delivering before the flood "
+            f"({quiet.delivery_ratio():.0%}; {overlapped} of {lost} lost data "
+            "frames overlapped by hq's own transmission)"
         )
+        if overlapped < lost:
+            raise RuntimeError(message)
+        raise QuietMinuteLost(message, lost=lost, overlapped=overlapped)
 
     return OutsiderRun(
         distance_m=distance_m,
@@ -3523,21 +3610,74 @@ def _outsider_run(
         member_tx_quiet=tx_flood - tx_start,
         member_tx_under_fire=tx_end - tx_flood,
         outsider_airtime_s=sim.adversary_stats(eve).tx_airtime_s,
+        member_cert_requests=cert_requests,
     )
+
+
+def _quiet_losses(quiet: Flow, tap, receiver: wf.PyMac) -> tuple[int, int]:
+    """How many of `quiet`'s data frames were lost, and how many of those
+    were overlapped on the air by a frame `receiver` itself sent: a
+    half-duplex radio transmitting cannot hear. A frame lost before it left
+    its sender has no transmission to overlap and counts as not overlapped."""
+    lost = overlapped = 0
+    for seq, _ in quiet.sent:
+        if seq in quiet.received:
+            continue
+        lost += 1
+        hop = quiet.last_hop(seq)
+        if hop is None:
+            continue
+        data = [f for f in tap.frames if f.t_s == hop.t_s and f.src != receiver]
+        data_s = max((OUTSIDER_LORA_PHY.airtime_s(len(f.raw)) for f in data), default=0)
+        if any(
+            f.src == receiver
+            and hop.t_s - OUTSIDER_LORA_PHY.airtime_s(len(f.raw))
+            < f.t_s
+            < hop.t_s + data_s
+            for f in tap.frames
+        ):
+            overlapped += 1
+    return lost, overlapped
 
 
 @functools.cache
-def _outsider_sweep() -> tuple[OutsiderRun, ...]:
-    """Every (distance, rate) point on the authenticated mesh. Both outsider
-    cases read this one sweep. Each point is still its own fresh simulation;
-    the cache only saves running them twice."""
-    return tuple(
-        _outsider_run(d, r)
-        for d, r in itertools.product(OUTSIDER_DISTANCES_M, OUTSIDER_RATES_HZ)
-    )
+def _outsider_sweep(
+    seeds: tuple[int, ...],
+    *,
+    rates: tuple[float, ...] = OUTSIDER_RATES_HZ,
+    **construction: bool,
+) -> OutsiderSweep:
+    """Every (distance, rate) point of one outsider construction (the
+    keyword arguments of `_outsider_run`) over `seeds`, skipping a seed whose
+    quiet minute was lost to lockstep (`QuietMinuteLost`).
+
+    At least half the seeds must measure, or this raises rather than return.
+    A timing change (design 50 moves tick phase) could skip all but one and
+    leave a verdict that is one seed's draw again, the failure the sweep
+    exists to remove. Cached because the forgery and airtime cases read the
+    same sweep; each point is still its own fresh simulation."""
+    runs: list[OutsiderRun] = []
+    skipped = 0
+    for s in seeds:
+        try:
+            runs.extend(
+                _outsider_run(d, r, seed=s, **construction)
+                for d, r in itertools.product(OUTSIDER_DISTANCES_M, rates)
+            )
+        except QuietMinuteLost:
+            skipped += 1
+    measured = len(seeds) - skipped
+    if not runs or 2 * measured < len(seeds):
+        raise RuntimeError(
+            f"only {measured} of {len(seeds)} seeds delivered in their quiet "
+            "minute; too few seeds measured for a verdict"
+        )
+    return OutsiderSweep(tuple(runs), measured, skipped)
 
 
-def attack_outsider_from_range_forges_nothing() -> Finding:
+def attack_outsider_from_range_forges_nothing(
+    seeds: Iterable[int] = OUTSIDER_SEEDS,
+) -> Finding:
     """An outsider with no node and no place on the link, only a radio and a
     position, floods forged OGMs and random bytes into a contended LoRa link
     from four distances at up to 20 frames a second.
@@ -3549,12 +3689,12 @@ def attack_outsider_from_range_forges_nothing() -> Finding:
     own. An open mesh in the same places is the control: it does learn the
     forged originator wherever the outsider is in range, which shows the
     frames reach the routers and that the signature check is what refuses
-    them.
+    them. Both, and the control, hold on every seed of `OUTSIDER_SEEDS`.
     """
-    runs = _outsider_sweep()
-    controls = [
-        _outsider_run(d, 5.0, authenticated=False) for d in OUTSIDER_DISTANCES_M
-    ]
+    seeds = tuple(seeds)
+    sweep = _outsider_sweep(seeds)
+    runs = sweep.runs
+    controls = _outsider_sweep(seeds, rates=(5.0,), authenticated=False).runs
     in_range = {d for d in OUTSIDER_DISTANCES_M if d < 3000.0}
     control_ok = all(c.believed == (c.distance_m in in_range) for c in controls)
     if not control_ok:
@@ -3573,14 +3713,17 @@ def attack_outsider_from_range_forges_nothing() -> Finding:
     return Finding(
         "Outsider transmitting from range (forgery)",
         GAP if believed or amplified else HELD,
-        f"forged originator learned in {len(believed)}/{len(runs)} runs (the open "
-        f"mesh learned it at every in-range distance); members sent at most "
+        f"{sweep.describe()}: forged originator learned in "
+        f"{len(believed)}/{len(runs)} runs (the open mesh learned it at every "
+        f"in-range distance on every seed); members sent at most "
         f"{fire_tx} frames in the flooded minute against {quiet_tx} in a quiet one "
         f"(amplified in {len(amplified)} runs)",
     )
 
 
-def attack_outsider_from_range_spends_airtime() -> Finding:
+def attack_outsider_from_range_spends_airtime(
+    seeds: Iterable[int] = OUTSIDER_SEEDS,
+) -> Finding:
     """The same outsider and sweep, judged on delivery rather than belief.
 
     Authentication cannot keep a frame off the air: LoRa does not listen
@@ -3593,18 +3736,21 @@ def attack_outsider_from_range_spends_airtime() -> Finding:
     What would be a gap is a cost beyond that. Delivery must come back once
     the flood stops, because nothing the outsider sent may leave state
     behind. And an outsider out of range of both members, or far enough away
-    that their own frames capture over it, must cost nothing.
+    that their own frames capture over it, must cost nothing. Both hold on
+    every seed of `OUTSIDER_SEEDS`; the table reports each point's worst seed.
     """
-    runs = _outsider_sweep()
+    sweep = _outsider_sweep(tuple(seeds))
+    runs = sweep.runs
     recovered = all(r.after >= 0.9 for r in runs)
     captured = all(r.under_fire >= 0.9 for r in runs if r.distance_m >= 1500.0)
     denied = [r for r in runs if r.under_fire < 0.9]
 
-    def cell(r: OutsiderRun) -> str:
-        return f"{r.rate_hz:g} Hz {r.under_fire:.0%}"
+    def cell(d: float, rate: float) -> str:
+        at = [r.under_fire for r in runs if r.distance_m == d and r.rate_hz == rate]
+        return f"{rate:g} Hz {min(at):.0%}"
 
     rows = "; ".join(
-        f"{d:g} m: " + ", ".join(cell(r) for r in runs if r.distance_m == d)
+        f"{d:g} m: " + ", ".join(cell(d, rate) for rate in OUTSIDER_RATES_HZ)
         for d in OUTSIDER_DISTANCES_M
     )
     worst = max(runs, key=lambda r: r.outsider_airtime_s)
@@ -3617,14 +3763,17 @@ def attack_outsider_from_range_spends_airtime() -> Finding:
     return Finding(
         "Outsider transmitting from range (airtime)",
         verdict,
-        f"delivery under fire by distance from hq and rate: {rows}; after the "
+        f"{sweep.describe()}, worst seed per point: delivery under fire by "
+        f"distance from hq and rate: {rows}; after the "
         f"flood: {min(r.after for r in runs):.0%} at worst; at "
         f"{worst.rate_hz:g} Hz the outsider held the air "
         f"{worst.outsider_airtime_s / 60.0:.0%} of the minute",
     )
 
 
-def attack_outsider_from_range_buys_cert_requests() -> Finding:
+def attack_outsider_from_range_buys_cert_requests(
+    seeds: Iterable[int] = OUTSIDER_SEEDS,
+) -> Finding:
     """The same outsider, now sending lazy-distribution OGMs: an unsigned
     OGM whose certificate TVLV is an 8-byte fingerprint (`CertFp`) with a
     random signature, for an originator no member holds a certificate for.
@@ -3633,8 +3782,7 @@ def attack_outsider_from_range_buys_cert_requests() -> Finding:
     recognise is also what a genuine newcomer's first OGM looks like, so it
     answers with a `CertReq` to the link source and drops the OGM. That
     answer must stay bounded, or the outsider buys the members' airtime with
-    its own: the same bound as the forgery case, no more than a quarter over
-    a quiet minute. A `CertReq` carries the requester's own certificate and a
+    its own. A `CertReq` carries the requester's own certificate and a
     signature, so each one is larger than the frame that provoked it.
 
     The construction names one originator with a fresh random fingerprint in
@@ -3645,64 +3793,107 @@ def attack_outsider_from_range_buys_cert_requests() -> Finding:
     backs its retries off exponentially, so one made-up originator costs a
     rate that does not depend on the outsider's. Naming a fresh originator
     per frame multiplies that by the in-flight table, which is #197.
+
+    Two bounds, on every seed of `OUTSIDER_SEEDS`. The members' `CertReq`s in
+    the flooded minute are counted on the wire and must not exceed one
+    fetch's backoff schedule each (`CERT_REQUEST_BOUND`), at any distance or
+    rate. Every other frame they send is held to the forgery case's bound, no
+    more than a quarter over a quiet minute, so an amplification of any other
+    kind still reads GAP. The requests are not held to that quarter: one
+    fetch's four requests a member are what #194 decided a made-up originator
+    may cost, and on this LoRa schedule they are close to a fifth of a quiet
+    minute's frames, so a quarter-over bound on the total turns on Trickle's
+    phase in the quiet minute rather than on the code.
+
+    At least half the seeds must measure, or the case raises rather than
+    return a verdict. A seed whose mesh does not deliver before the flood is
+    skipped, and a timing change (design 50 moves tick phase) could skip all
+    but one and leave a verdict that is one seed's draw again, the failure
+    this sweep exists to remove.
     """
-    runs = [
-        _outsider_run(d, r, lazy=True)
-        for d, r in itertools.product(OUTSIDER_DISTANCES_M, OUTSIDER_RATES_HZ)
-    ]
+    sweep = _outsider_sweep(tuple(seeds), lazy=True)
+    runs = sweep.runs
     believed = [r for r in runs if r.believed]
-    amplified = [r for r in runs if r.member_tx_under_fire > 1.25 * r.member_tx_quiet]
-    worst = max(runs, key=lambda r: r.member_tx_under_fire)
+    over_schedule = [r for r in runs if r.member_cert_requests > CERT_REQUEST_BOUND]
+
+    def other_tx(r: OutsiderRun) -> int:
+        return r.member_tx_under_fire - r.member_cert_requests
+
+    amplified = [r for r in runs if other_tx(r) > 1.25 * r.member_tx_quiet]
+    by_rate = ", ".join(
+        str(max(r.member_cert_requests for r in runs if r.rate_hz == rate))
+        for rate in OUTSIDER_RATES_HZ
+    )
+    rates = ", ".join(f"{rate:g}" for rate in OUTSIDER_RATES_HZ)
+    priciest = max(runs, key=lambda r: r.member_cert_requests / r.member_tx_quiet)
+    noisiest = max(runs, key=lambda r: other_tx(r) / r.member_tx_quiet)
     return Finding(
         "Outsider transmitting from range (certificate requests)",
-        GAP if believed or amplified else HELD,
-        f"members sent more than a quarter over a quiet minute in "
-        f"{len(amplified)}/{len(runs)} runs; at {worst.distance_m:g} m and "
-        f"{worst.rate_hz:g} Hz they sent {worst.member_tx_under_fire} frames "
-        f"in the flooded minute against {worst.member_tx_quiet} in a quiet one, "
-        f"and delivery fell to {worst.under_fire:.0%}; forged originator "
-        f"learned in {len(believed)}/{len(runs)} runs",
+        GAP if believed or over_schedule or amplified else HELD,
+        f"{sweep.describe()}: members sent at most {by_rate} certificate "
+        f"requests in the flooded minute at {rates} Hz, against "
+        f"{CERT_REQUEST_BOUND} for one never-answered fetch each, over that in "
+        f"{len(over_schedule)}/{len(runs)} runs; at most "
+        f"{priciest.member_cert_requests} requests against "
+        f"{priciest.member_tx_quiet} frames in a quiet minute; their other "
+        f"frames at most {other_tx(noisiest)} against "
+        f"{noisiest.member_tx_quiet}, more than a quarter over in "
+        f"{len(amplified)}/{len(runs)} runs; forged originator learned in "
+        f"{len(believed)}/{len(runs)} runs",
     )
 
 
-def attack_outsider_from_range_names_fresh_originators() -> Finding:
+def attack_outsider_from_range_names_fresh_originators(
+    seeds: Iterable[int] = OUTSIDER_SEEDS,
+) -> Finding:
     """The certificate-request outsider again, but every lazy-distribution
     OGM names a new random originator MAC instead of one made-up node.
 
     #194 bounded what one never-answered originator costs a member: its
     fetch keeps running across a fingerprint change and its retries back off
-    exponentially. That bound is per originator. Each fresh originator takes
+    exponentially. That bound is per originator. Each fresh originator took
     its own in-flight fetch slot (`MAX_IN_FLIGHT_CERT_REQUESTS`), and each
-    slot spends its own `CertReq`s, so the members' cost is the per-originator
-    bound times the table rather than one bound (#197). The same quarter-over
-    bound applies as for one originator: a frame a member cannot refuse on
-    sight must not buy noticeably more of its airtime than a quiet minute.
+    slot spent its own `CertReq`s, so the members' cost was the per-originator
+    bound times the table rather than one bound (#197). Design 39 put every
+    `CertReq` a member builds behind one token bucket (a burst of 2, then one
+    per 30 s), so naming fresh originators now buys no more than naming one.
 
-    The members' extra requests also share the air with their data. From
-    1500 m on, capture keeps the outsider's own frames from costing delivery,
-    so any delivery lost there was lost to the members' answers.
+    Judged by the same two bounds as
+    `attack_outsider_from_range_buys_cert_requests`, which its docstring
+    argues: the members' `CertReq`s in the flooded minute must not exceed one
+    never-answered fetch each (`CERT_REQUEST_BOUND`), and every other frame
+    they send must stay within a quarter over a quiet minute. The members'
+    extra requests also share the air with their data, so the detail reports
+    delivery where capture keeps the outsider's own frames from costing any
+    (1500 m on). The verdict is read over every seed of `OUTSIDER_SEEDS`.
     """
-    runs = [
-        _outsider_run(d, r, fresh_originators=True)
-        for d, r in itertools.product(OUTSIDER_DISTANCES_M, OUTSIDER_RATES_HZ)
-    ]
+    sweep = _outsider_sweep(tuple(seeds), fresh_originators=True)
+    runs = sweep.runs
     believed = [r for r in runs if r.believed]
-    amplified = [r for r in runs if r.member_tx_under_fire > 1.25 * r.member_tx_quiet]
-    worst = max(runs, key=lambda r: r.member_tx_under_fire)
+    over_schedule = [r for r in runs if r.member_cert_requests > CERT_REQUEST_BOUND]
+
+    def other_tx(r: OutsiderRun) -> int:
+        return r.member_tx_under_fire - r.member_cert_requests
+
+    amplified = [r for r in runs if other_tx(r) > 1.25 * r.member_tx_quiet]
+    most_requests = max(r.member_cert_requests for r in runs)
+    noisiest = max(runs, key=lambda r: other_tx(r) / r.member_tx_quiet)
     # Where capture protects data from the junk itself: in range of both
     # members, but far enough to be out-powered (see OUTSIDER_DISTANCES_M).
     captured = [r for r in runs if 1500.0 <= r.distance_m < 3000.0]
     lowest = min(captured, key=lambda r: r.under_fire)
     return Finding(
         "Outsider transmitting from range (fresh originator per frame)",
-        GAP if believed or amplified else HELD,
-        f"members sent more than a quarter over a quiet minute in "
-        f"{len(amplified)}/{len(runs)} runs; at {worst.distance_m:g} m and "
-        f"{worst.rate_hz:g} Hz they sent {worst.member_tx_under_fire} frames "
-        f"in the flooded minute against {worst.member_tx_quiet} in a quiet one; "
-        f"where capture holds, delivery fell to {lowest.under_fire:.0%} at "
-        f"{lowest.distance_m:g} m and {lowest.rate_hz:g} Hz; forged originator learned in "
-        f"{len(believed)}/{len(runs)} runs",
+        GAP if believed or over_schedule or amplified else HELD,
+        f"{sweep.describe()}: members sent at most {most_requests} certificate "
+        f"requests in the flooded minute, against {CERT_REQUEST_BOUND} for one "
+        f"never-answered fetch each, over that in {len(over_schedule)}/"
+        f"{len(runs)} runs; their other frames at most {other_tx(noisiest)} "
+        f"against {noisiest.member_tx_quiet} in a quiet minute, more than a "
+        f"quarter over in {len(amplified)}/{len(runs)} runs; where capture "
+        f"holds, delivery fell to {lowest.under_fire:.0%} at "
+        f"{lowest.distance_m:g} m and {lowest.rate_hz:g} Hz; forged originator "
+        f"learned in {len(believed)}/{len(runs)} runs",
     )
 
 

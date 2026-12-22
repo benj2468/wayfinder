@@ -23,12 +23,6 @@
     <meta name="theme-color" content="#E9E7E2" />
 
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=swap"
-    />
     <link rel="stylesheet" href="/styles.css" />
     <link rel="stylesheet" href="/sim/lab.css" />
     <link rel="stylesheet" href="/sim/sandbox/sandbox.css" />
@@ -66,7 +60,8 @@
           <h1 class="lab-hero__title">Break a mesh. Watch it heal.</h1>
           <p class="lede sb-label">
             Sandbox &mdash; the real router over a simplified radio model. For
-            measured results, see <a href="/sim/">the lab</a>.
+            measured results, see <a href="/sim/">the lab</a>; to run this
+            design at full fidelity, export it.
           </p>
         </div>
       </section>
@@ -109,14 +104,47 @@
                 step="1"
                 inputmode="numeric"
             /></label>
+            <button class="btn btn--sm" id="sb-share" type="button">
+              Share link
+            </button>
+            <button class="btn btn--sm" id="sb-export" type="button">
+              Export JSON
+            </button>
             <span class="sb-clock" id="sb-clock" aria-live="off"></span>
           </div>
+          <fieldset class="sb-tools">
+            <legend>Edit the field</legend>
+            <label
+              ><input type="radio" name="sb-tool" value="select" checked />
+              Move</label
+            >
+            <label
+              ><input type="radio" name="sb-tool" value="node" /> Add
+              node</label
+            >
+            <label
+              ><input type="radio" name="sb-tool" value="jammer" /> Add
+              jammer</label
+            >
+            <label
+              ><input type="radio" name="sb-tool" value="stream" /> Add
+              stream</label
+            >
+            <label
+              ><input type="radio" name="sb-tool" value="delete" />
+              Delete</label
+            >
+            <span class="sb-tools__note"
+              >Click a node or jammer with Move to set when it powers off,
+              powers on or jams. Every edit restarts the run.</span
+            >
+          </fieldset>
           <p class="sb-blurb" id="sb-blurb"></p>
           <p class="sb-status" id="sb-status" role="status"></p>
 
           <div class="sb-grid">
             <figure class="lab-chart sb-chart--view">
-              <h3 class="lab-chart__title">The mesh, live</h3>
+              <h2 class="lab-chart__title">The mesh, live</h2>
               <ul class="lab-legend">
                 <li>
                   <span class="lab-key lab-key--route lab-route--after"></span
@@ -136,16 +164,22 @@
                 </li>
               </ul>
               <div id="sb-view"></div>
+              <section
+                class="sb-inspect"
+                id="sb-inspect"
+                aria-label="Inspector"
+                hidden
+              ></section>
             </figure>
             <figure class="lab-chart">
-              <h3 class="lab-chart__title">Delivery ratio, last 2 s</h3>
+              <h2 class="lab-chart__title">Delivery ratio, last 2 s</h2>
               <div id="sb-delivery"></div>
               <p class="lab-chart__cap">
                 Dashed lines mark the preset&rsquo;s events.
               </p>
             </figure>
             <figure class="lab-chart">
-              <h3 class="lab-chart__title">Frames sent per second</h3>
+              <h2 class="lab-chart__title">Frames sent per second</h2>
               <div id="sb-frames"></div>
               <p class="lab-chart__cap">
                 Every frame a radio puts on the air: routing adverts and the

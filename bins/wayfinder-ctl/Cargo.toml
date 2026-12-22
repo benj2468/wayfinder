@@ -36,6 +36,11 @@ rpassword.workspace = true
 wayfinder-fwupdate = { workspace = true, features = ["proto"] }
 sha2 = "0.10"
 prost = { version = "0.13", features = ["std"] }
+# `exporter`: the HTTP endpoint Prometheus scrapes, and the one subcommand that
+# runs long enough to log rather than print.
+axum.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

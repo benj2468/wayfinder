@@ -656,5 +656,6 @@
  ],
  "category": "planning",
  "scenario": "sim/scenarios/coverage_per_relay.py",
- "setup": null
+ "setup": null,
+ "sandbox": null
 }

@@ -3,8 +3,12 @@
 title: 'feat(hil): build, flash and test the esp32 on the rig'
 status: todo
 type: feature
+priority: normal
+tags:
+    - agent::hil
+    - area::embedded
 created_at: 2026-12-16T04:21:15Z
-updated_at: 2026-12-16T04:21:15Z
+updated_at: 2026-12-16T07:33:30Z
 ---
 
 🤖 **hil-engineer**: filed after Ben's question on #355 ("why not esp32 here?", `nix/firmware.nix:129`).
@@ -19,11 +23,26 @@ Three separate gaps keep it out. Each needs its own fix:
 
 ## Done when
 
-- `firmware-hil` carries `wayfinder-esp32`, built by Nix;
-- `BoardKind::Esp32` exists, and `hil flash` writes it with `espflash`, by serial;
-- `hil flash --check` requires its image, as it does the DK's and the WL55's.
+The first item was finished by #367 and #380. The rest covers **every ESP board**: the C6 the rig holds now (`AC:EB:E6:0B:AA:2C`, on its native USB since 2026-12-16), the S3 when it is cabled again, and the original ESP32 once one is.
 
-Needs a firmware-engineer peer review (the image's build inputs) and Ben's sign-off for `nix/firmware.nix` / `nix/default.nix`.
+- [x] `firmware-hil` carries the ESP images, built by Nix (#367: `wayfinder-esp32/` and `wayfinder-esp32s3/`; #380: `wayfinder-esp32c6/`; each with its `partitions.csv`).
+- [ ] `BoardKind::Esp32s3`, `Esp32c6` and `Esp32` exist (#373).
+  - The S3 and C6 have one USB device as both probe and management port, the way the WL55 does (`a_probe_and_management_port_may_share_one_serial`).
+  - The original ESP32 has no probe. Its management port is its CP2102/CH340 bridge.
+- [ ] `hil discover` handles `303a:1001` (#373) **without guessing the chip**. Every Espressif USB-Serial-JTAG (S3, C3, C6, H2) has that id and the same product string, so a new device is drafted commented out, with `espflash board-info` as the way to ask the chip.
+- [ ] `hil flash` writes each ESP's image without losing its `partitions.csv` and the `wayfinder` store partition, which holds its identity:
+  - the S3 and C6 with `probe-rs` if that keeps them, otherwise with `espflash --partition-table`;
+  - the ESP32 with `espflash` over its bridge, since it has no probe.
+- [ ] `hil flash --check` requires their images, as it does the DK's and the WL55's.
+
+## Owner
+
+The **hil-engineer**: the remaining work is in `libs/wayfinder-hil`, and possibly `nix/machines/hil-rig`. The **firmware-engineer** reviews it, since it owns the images being flashed. Ben's sign-off for `nix/firmware.nix` and `nix/default.nix` is no longer needed, because #367 made those changes and has merged.
+
+Two questions need the rig, which agents may not touch. Ask Ben to run them; the board-side results so far are in the updates below.
+
+1. Does `probe-rs download` of an ESP's ELF keep the partition table and the identity partition? Compare `node-info`'s MAC and public key before and after.
+2. Can `probe-rs` reset the C6 at all? `probe-rs reset --chip esp32c6` (0.32.0, without `--probe`) failed with `cannot parse integer from empty string`.
 
 ---
 
@@ -47,3 +66,11 @@ What this means for the harness:
 
 - **`probe-rs` sees the S3's built-in JTAG as a probe** (`probe-rs list`: `ESP JTAG -- 303a:1001:C4:9E:7E:12:B8:08`), and `probe-rs reset --chip esp32s3` reboots it. So the S3 can probably be a `probe-rs` kind like the DK and WL55, with the probe and management port sharing one USB serial as the WL55's do. Try `probe-rs download` of the ELF before writing an `espflash` path. One caveat: `probe-rs` writes the app without our `partitions.csv`, and the durable store's partition must survive that.
 - **Do not reset it with `espflash reset`.** After one, the *first* management request fails with `frame size too big` every time (3 of 3), and later requests are fine. After a power-on or a `probe-rs reset` the first request succeeds (3 of 3). It is an `espflash` artifact, not the firmware, but its mechanism is not established. It is not a reset triggered by the next open (uptime runs on unbroken across the failing request), and it is not stale boot output in the S3's transmit path (flushing that before the first frame changed nothing). Anything that opens the port first absorbs it. After `espflash flash` it survives even a `probe-rs reset`, so it lives on the host side of the port. A harness that flashes with `espflash` should open the port once and discard what it reads before its first real request.
+
+## Update 2026-12-16 (wf-5tp5): an ESP32-C6 on the rig
+
+The rig now holds an **ESP32-C6 DevKitC** (rev v0.2, 8 MB flash), cabled by its native USB port: `/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_AC:EB:E6:0B:AA:2C-if00`. A CH343 UART bridge (`1a86:55d3`, serial `5C92041001`) also appeared behind a new QinHeng hub, probably the DevKitC's second USB-C port. The S3's `C4:9E:7E:12:B8:08` was **not** on the bus at the time. `firmware-hil` now carries `wayfinder-esp32c6/` too.
+
+Two observations for the harness:
+- The `espflash` first-request artifact recorded above reproduces on the C6 exactly: after `espflash flash` or `espflash reset`, the first `node-info` fails with `frame size too big`, and every later one is fine.
+- **`probe-rs reset --chip esp32c6` (0.32.0) does not reset the C6.** It fails with `cannot parse integer from empty string`, though `probe-rs list` sees `ESP JTAG -- 303a:1001:AC:EB:E6:0B:AA:2C`. So the "try `probe-rs` before writing an `espflash` path" idea from the S3 update does not carry over to the C6 as-is.

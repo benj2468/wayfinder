@@ -167,7 +167,7 @@ fn link_quality_table_caps_at_the_profile_bound() {
     let mut table: LinkQualityTable<u8, 16> = LinkQualityTable::new();
 
     for n in 0..20u8 {
-        table.update(n, 0, Some(200));
+        table.update(interfaces::time::Millis::ZERO, n, 0, Some(200));
     }
 
     assert_eq!(table.records().len(), 16);
@@ -307,7 +307,7 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// the number is a proxy rather than a board's own — but every byte a table
 /// adds shows up here too. Design 26 widened the identity table's slot index to
 /// `u16` for every profile, which a board pays for (§3.1); anything more should
-/// be a decision someone makes, not a drift. Pinned at 13,624 B: 12,240 after
+/// be a decision someone makes, not a drift. Pinned at 13,832 B: 12,240 after
 /// the `u16` widening, plus 8 for `BatmanEngine`'s out-of-band broadcast seqno
 /// refusal counter (3ee184e), plus 472 for its eviction memory
 /// (`batman::EVICTED_SEQNO_MEMORY`, #104) — 16 entries, sized to what a
@@ -321,13 +321,22 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// rewind the replay guard (#155): 8 B per challenge slot, 16 on every profile.
 /// Plus 576 for the open-mesh link-symmetry check (design 30): one evidence
 /// entry per originator slot, a window of sixteen sequence numbers per
-/// interface, and each record's last echoed number.
+/// interface, and each record's last echoed number. Plus 8 of padding for the
+/// one `bool` that latches `poll`'s augmentation-failure warning (design 45
+/// §3.4). Plus 128 for the next-hop nonce session (design 51, wf-qnp6): 32 B
+/// of per-boot entropy and an 8 B counter, held by the router while no auth
+/// state is installed (48 with its `Option`), and inside `OgmAuth` with the
+/// 32 B key derived for its keypair (80 more; the unseeded counter's 8 B
+/// stay until wf-bw8g removes the unseeded path). Plus 72 for the
+/// certificate-request budget (design 39): 8 for the token bucket, 48 for its
+/// denial-rate estimator, and 16 for each interface's place in the
+/// announce-then-beacon schedule, two `u8`s per interface slot.
 #[test]
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();
     assert!(
-        size <= 13_624,
-        "a board-sized router is {size} B, up from 13,624 B; if that growth is \
+        size <= 13_832,
+        "a board-sized router is {size} B, up from 13,832 B; if that growth is \
          intended, raise this bound and say why in the commit"
     );
 }

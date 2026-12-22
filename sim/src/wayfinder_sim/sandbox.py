@@ -8,10 +8,14 @@ can be re-run here with every model this simulator has, and the parity test
 The format is the subset of `Simulation` the sandbox implements, and this
 module maps each field onto the model the sandbox's engine ports:
 
-- `radio` is one `FreeSpacePathLoss` channel on a `shared_lan`, contended by a
+- `radio` is one `FreeSpacePathLoss` channel on one shared `Link`, contended by a
   `Medium` with `FixedRate(bitrate_bps)`, no per-frame overhead, no duty cycle
   and a queue of 32 — the engine's `Medium` (`radio.rs`), whose airtime is
-  `8 n / bitrate_bps` (design 42 §9 item 5).
+  `8 n / bitrate_bps` (design 42 §9 item 5). Its `tx_delay_ms` (default 10)
+  is the link's `Link.tx_delay_s`.
+- The run uses `Simulation(timing="arrival")`, the engine's only timing
+  (design 50 §4): a node processes a frame when it arrives, and each frame
+  waits `U(0, tx_delay_ms)` at the head of its radio's queue.
 - `router` becomes every node's `Node.trickle` and
   `Node.tx_keepalive_interval_ms`.
 - `nodes` sit at `(x, y, 0)`: the format is a flat plane.
@@ -50,12 +54,12 @@ from typing import Any
 
 from wayfinder_sim.channel import FreeSpacePathLoss
 from wayfinder_sim.interference import Jammer
+from wayfinder_sim.link import Link
 from wayfinder_sim.medium import FixedRate, Medium
 from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
 from wayfinder_sim.recorder import Recorder
 from wayfinder_sim.scenario import Simulation
-from wayfinder_sim.topology import shared_lan
 from wayfinder_sim.traffic import Flow
 
 SCHEMA_VERSION = 1
@@ -69,6 +73,7 @@ MAX_RATE_HZ = 100.0
 MIN_BITRATE_BPS = 100.0
 INTERVAL_MS_RANGE = (10, 600_000)
 MAX_COORD_M = 100_000.0
+MAX_TX_DELAY_MS = 100.0
 POWER_DBM_RANGE = (-50.0, 60.0)
 QUEUE_LIMIT = 32
 """Frames a radio holds before dropping (the engine's `QUEUE_LIMIT`)."""
@@ -102,6 +107,7 @@ _RADIO_FIELDS = {
     "capture_db": _REQUIRED,
     "noise_sigma_db": 1.5,
     "delivery_steepness": 0.3,
+    "tx_delay_ms": 10.0,
 }
 _ROUTER_FIELDS = {"trickle_ms": _REQUIRED, "keepalive_ms": None}
 _NODE_FIELDS = {"name": _REQUIRED, "x": _REQUIRED, "y": _REQUIRED}
@@ -206,8 +212,19 @@ def parse(doc: Any) -> SandboxRun:
     names = [n.name for n in nodes]
     # A `Link` needs two endpoints; a field of none or one has no channel at
     # all, which is what the engine's medium amounts to there too.
-    links = shared_lan(names, channel, medium=medium) if len(names) >= 2 else []
-    sim = Simulation(nodes, links, seed=scenario["seed"])
+    links = (
+        [
+            Link(
+                tuple(names),
+                channel,
+                medium=medium,
+                tx_delay_s=radio["tx_delay_ms"] / 1000.0,
+            )
+        ]
+        if len(names) >= 2
+        else []
+    )
+    sim = Simulation(nodes, links, seed=scenario["seed"], timing="arrival")
 
     duration_s = scenario["duration_s"]
     for i, j in enumerate(scenario["jammers"]):
@@ -502,6 +519,9 @@ def _radio(obj: Any) -> dict[str, Any]:
     )
     r["delivery_steepness"] = _within(
         "radio delivery_steepness", r["delivery_steepness"], 0.0, 10.0
+    )
+    r["tx_delay_ms"] = _within(
+        "radio tx_delay_ms", r["tx_delay_ms"], 0.0, MAX_TX_DELAY_MS
     )
     if r["max_range_m"] <= 0.0 or r["delivery_steepness"] <= 0.0:
         raise _fail("radio max_range_m and delivery_steepness must be positive")

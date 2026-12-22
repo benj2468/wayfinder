@@ -884,7 +884,10 @@ breakage, just no peer catch-up from those nodes.
 1. **Confirm the new wire values are free** at implementation time:
    `TvlvType::RevSyncReq = 0x84` (next after `CertFp = 0x83`) and
    `RevokeSyncReq`/`RevokeSyncReply` = `0x08`/`0x09` (next after
-   `BatmanPacketType::Keepalive = 0x07`).
+   `BatmanPacketType::Keepalive = 0x07`). **None of them is free any more**
+   (2026-12-11): `0x84` is `TvlvType::PrevSender`, `0x85` is proposed for
+   design 48's `RevDigest`, and packet types `0x08`–`0x0e` are taken up to
+   `OgmEcho`. Take the next free values when this is built.
 2. **Peer-broadcast vs. CA-pull composition** (§3.7): the recommendation is
    *peer burst every fresh/stale boot, CA-pull gated on `RECONCILE_MAX_AGE_SECS`,
    both run concurrently (no head-start sequencing)*. Confirm this rather than
@@ -901,7 +904,10 @@ breakage, just no peer catch-up from those nodes.
 5. **`RECONCILE_MAX_AGE_SECS` default** (propose 1 hour) and whether staleness is
    re-checked periodically during steady-state or only at boot — the latter is
    simpler; the former is stronger defense against a long-lived partition on a
-   node that never restarts.
+   node that never restarts. A node that stays up and misses a flood is
+   repaired from its neighbours by design 48 (#296); a steady-state CA-pull
+   would be the backstop for when its neighbours missed it too (design 48
+   §9.4).
 6. **Flood budget on restore** (§3.1.2): propose 2, rather than 0 (a node that
    crash-looped through its flood window would hold a silent copy) or the full
    `REVOKE_FLOOD_BUDGET`.

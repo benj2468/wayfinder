@@ -739,6 +739,34 @@ impl<
             NodeId::new(refused)
         );
     }
+
+    /// Record that a certificate the root genuinely signed was refused as
+    /// unusable (wf-109): its X25519 key is a low-order point, so the
+    /// "pairwise" key derived from it would be public.
+    ///
+    /// Called only after `verify_cert` has accepted the root's signature, so
+    /// no outsider can raise it. Every door a certificate enters by calls it
+    /// (an OGM, a `CertReply`, a `CertReq`), because a mesh running lazy
+    /// distribution would otherwise refuse the same credential in silence.
+    ///
+    /// The log line stays at `trace!` and the alarm carries the signal, for
+    /// [`report_identity_conflict`](Self::report_identity_conflict)'s reason:
+    /// the refused certificate never enters the neighbour memo, so its holder
+    /// reaches this once per frame, and the board coalesces on
+    /// `(kind, subject)` where a log line would not.
+    pub(super) fn report_misissued_certificate(mac: Mac, ed_pubkey: &[u8; 32]) {
+        tracing::trace!(
+            ?mac,
+            "auth: dropping a root-signed certificate carrying a low-order x25519 key"
+        );
+        alarm!(
+            Severity::Warning,
+            AlarmKind::MisissuedCertificate,
+            Subject::Node(NodeId::new(&mac.0)),
+            "low_order_x25519 ed_key={}",
+            NodeId::new(ed_pubkey)
+        );
+    }
 }
 
 #[cfg(test)]
@@ -769,7 +797,7 @@ mod tests {
 
         // b admits a while a's cert is valid.
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         let mut trailer = [0u8; DIRECTED_TRAILER_LEN];
@@ -810,7 +838,7 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         assert_eq!(b.neighbors().len(), 1);
 
@@ -831,7 +859,7 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         b.set_time(Duration::from_secs(0), Clocked::Unknown);
@@ -852,7 +880,7 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         assert!(b.has_live_key(mac(2)));
 
@@ -877,7 +905,7 @@ mod tests {
         let mut b = member(&authority, 3, mac(3), 1000);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).expect("augment");
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         b.set_time(Duration::from_secs(2000), Clocked::AtLeast(2000));
@@ -1365,7 +1393,7 @@ mod tests {
         let mut a = member(&authority, 2, mac(2), 1000);
         let mut b = member(&authority, 3, mac(3), 1000);
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm(&mut buf, len).unwrap();
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         let (cached_cert, cached_fp) = b.neighbor_cert(mac(2)).expect("cached after verify");
@@ -1396,14 +1424,14 @@ mod tests {
 
         let mut a1 = member(&authority, 2, mac(2), 1000);
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a1.augment_ogm(&mut buf, len).unwrap();
+        let len = a1.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         let (_, fp1) = b.neighbor_cert(mac(2)).expect("cached after first verify");
 
         // Same MAC and same key, a longer window — a renewal.
         let mut a2 = member(&authority, 2, mac(2), 5000);
         let (mut buf, len) = bare_ogm(mac(2), 8);
-        let len = a2.augment_ogm(&mut buf, len).unwrap();
+        let len = a2.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         let (cached_cert, fp2) = b.neighbor_cert(mac(2)).expect("still cached after renewal");
@@ -1423,7 +1451,7 @@ mod tests {
         for n in 1..=MAX_NEIGHBOR_KEYS as u8 {
             let mut a = member(&authority, n, mac(n), 1_000_000);
             let (mut buf, len) = bare_ogm(mac(n), 1);
-            let len = a.augment_ogm(&mut buf, len).unwrap();
+            let len = a.augment_ogm(0, &mut buf, len).unwrap();
             assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         }
         assert_eq!(b.neighbors().len(), MAX_NEIGHBOR_KEYS);
@@ -1435,7 +1463,7 @@ mod tests {
         // One more distinct originator: the crude policy overwrites slot 0.
         let mut over = member(&authority, 200, mac(200), 1_000_000);
         let (mut buf, len) = bare_ogm(mac(200), 1);
-        let len = over.augment_ogm(&mut buf, len).unwrap();
+        let len = over.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         assert!(
@@ -1463,7 +1491,7 @@ mod tests {
 
         let mut hq = member(&authority, 2, mac(2), 1000);
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = hq.augment_ogm(&mut buf, len).unwrap();
+        let len = hq.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         let pairwise_for = |b: &OgmAuth| {
             b.neighbors()
@@ -1515,7 +1543,7 @@ mod tests {
         let mut eve = OgmAuth::new(eve_kp, misissued, authority.trust_anchor());
         eve.set_time(Duration::from_secs(100), Clocked::At(100));
         let (mut buf, len) = bare_ogm(mac(2), 8);
-        let len = eve.augment_ogm(&mut buf, len).unwrap();
+        let len = eve.augment_ogm(0, &mut buf, len).unwrap();
 
         let board = std::sync::Arc::new(wayfinder_alarm::SharedBoard::new());
         wayfinder_alarm::with_board(&board, || {
@@ -1554,7 +1582,7 @@ mod tests {
         wayfinder_alarm::with_board(&board, || {
             for seqno in 100..110 {
                 let (mut buf, len) = bare_ogm(mac(2), seqno);
-                let len = eve.augment_ogm(&mut buf, len).unwrap();
+                let len = eve.augment_ogm(0, &mut buf, len).unwrap();
                 assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Rejected);
             }
         });
@@ -1579,7 +1607,7 @@ mod tests {
         // A foreign-mesh member: correctly derived address, wrong root.
         let mut foreign = member(&theirs, 2, mac(2), 1000);
         let (mut buf, len) = bare_ogm(mac(2), 8);
-        let len = foreign.augment_ogm(&mut buf, len).unwrap();
+        let len = foreign.augment_ogm(0, &mut buf, len).unwrap();
 
         let board = std::sync::Arc::new(wayfinder_alarm::SharedBoard::new());
         wayfinder_alarm::with_board(&board, || {
@@ -1605,7 +1633,7 @@ mod tests {
 
         let mut hq = member(&authority, 2, mac(2), 1000);
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = hq.augment_ogm(&mut buf, len).unwrap();
+        let len = hq.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         // A genuinely CA-signed certificate binding eve's key to hq's address.
@@ -1617,7 +1645,7 @@ mod tests {
         let mut eve = OgmAuth::new(eve_kp, misissued, authority.trust_anchor());
         eve.set_time(Duration::from_secs(100), Clocked::At(100));
         let (mut buf, len) = bare_ogm(mac(2), 8);
-        let len = eve.augment_ogm(&mut buf, len).unwrap();
+        let len = eve.augment_ogm(0, &mut buf, len).unwrap();
 
         assert_eq!(
             b.verify_ogm(&buf[..len]),
@@ -1639,12 +1667,12 @@ mod tests {
 
         let mut hq = member(&authority, 2, mac(2), 1000);
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = hq.augment_ogm(&mut buf, len).unwrap();
+        let len = hq.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         // hq learns b's keys too, so it can tag a frame at b.
         let (mut buf, len) = bare_ogm(mac(3), 7);
-        let len = b.augment_ogm(&mut buf, len).unwrap();
+        let len = b.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(hq.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         // A colliding key, refused: the pairwise key hq's traffic is tagged
@@ -1673,7 +1701,7 @@ mod tests {
 
         let mut a1 = member(&authority, 2, mac(2), 1000);
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a1.augment_ogm(&mut buf, len).unwrap();
+        let len = a1.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         // Same identity key, a fresh agreement key: signed by the seed-2
@@ -1685,7 +1713,7 @@ mod tests {
         a2.set_time(Duration::from_secs(100), Clocked::At(100));
 
         let (mut buf, len) = bare_ogm(mac(2), 8);
-        let len = a2.augment_ogm(&mut buf, len).unwrap();
+        let len = a2.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         let (cached, _) = b.neighbor_cert(mac(2)).expect("still cached");
@@ -1711,7 +1739,7 @@ mod tests {
 
         let mut a1 = member(&authority, 2, mac(2), 1000);
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a1.augment_ogm(&mut buf, len).unwrap();
+        let len = a1.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         // Past a1's `not_after`: the entry is gone, and a different key may
@@ -1746,7 +1774,7 @@ mod tests {
 
         let mut a1 = member(&authority, 2, mac(2), 100_000);
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a1.augment_ogm(&mut buf, len).unwrap();
+        let len = a1.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         assert!(b.ingest_revocation(&authority.revoke(mac(2), 500, 100_000)));
@@ -1787,7 +1815,7 @@ mod tests {
 
         let mut a1 = member(&authority, 2, mac(2), 1000);
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a1.augment_ogm(&mut buf, len).unwrap();
+        let len = a1.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         let a2 = colliding_neighbor(&authority, 9, mac(2), 1000, &b);
@@ -1819,7 +1847,7 @@ mod tests {
 
         let mut hq = member(&authority, 2, mac(2), 1000);
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = hq.augment_ogm(&mut buf, len).unwrap();
+        let len = hq.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         let collision = colliding_neighbor(&authority, 9, mac(2), 1000, &b);
@@ -1853,7 +1881,7 @@ mod tests {
 
         let mut hq = member(&authority, 2, mac(2), 1000);
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = hq.augment_ogm(&mut buf, len).unwrap();
+        let len = hq.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         let collision = colliding_neighbor(&authority, 9, mac(2), 1000, &b);
@@ -1884,7 +1912,7 @@ mod tests {
 
         let mut a1 = member(&authority, 2, mac(2), 1000);
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a1.augment_ogm(&mut buf, len).unwrap();
+        let len = a1.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         let board = std::sync::Arc::new(wayfinder_alarm::SharedBoard::new());
@@ -1892,7 +1920,7 @@ mod tests {
             // A renewal: same identity key, longer window.
             let mut a2 = member(&authority, 2, mac(2), 5000);
             let (mut buf, len) = bare_ogm(mac(2), 8);
-            let len = a2.augment_ogm(&mut buf, len).unwrap();
+            let len = a2.augment_ogm(0, &mut buf, len).unwrap();
             assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
             // An agreement-key-only rotation: same identity key, fresh x key.
@@ -1902,7 +1930,7 @@ mod tests {
             let mut a3 = OgmAuth::new(kp, cert, authority.trust_anchor());
             a3.set_time(Duration::from_secs(100), Clocked::At(100));
             let (mut buf, len) = bare_ogm(mac(2), 9);
-            let len = a3.augment_ogm(&mut buf, len).unwrap();
+            let len = a3.augment_ogm(0, &mut buf, len).unwrap();
             assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         });
 
@@ -1928,7 +1956,7 @@ mod tests {
 
         let mut hq = member(&authority, 2, mac(2), 1000);
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = hq.augment_ogm(&mut buf, len).unwrap();
+        let len = hq.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         let mut req = [0u8; 512];
@@ -1968,7 +1996,7 @@ mod tests {
 
         let mut hq = member(&authority, 2, mac(2), 1000);
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = hq.augment_ogm(&mut buf, len).unwrap();
+        let len = hq.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(responder.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
         let mut eve = member(&authority, 9, mac(2), 1000);

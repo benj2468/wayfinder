@@ -6,6 +6,11 @@
 # `main` only (a `main` failure is fixed forward). The long jobs skip
 # themselves when their exact inputs already passed (`scripts/ci-cached.sh`).
 #
+# **A change to the backlog alone builds nothing.** When every file a run
+# changes is under `.beans/` (the `changes` job), only the checks that can
+# see a bean run: `lint-beans`, `secret-scan` and `lint-pr-title`. Every other
+# job is skipped, which `ci-ok` counts as a pass.
+#
 # **Everything builds debug except what ships or what measures a shipped
 # image.** A release build is minutes per job that shares nothing with the
 # debug clippy and test builds beside it, and release is already covered on
@@ -84,6 +89,56 @@ env:
   # Which store it uses is `.github/actions/sccache`'s choice, per job.
   RUSTC_WRAPPER: sccache
 jobs:
+  # Whether this run changes anything but the backlog: `code=false` when every
+  # changed file is under `.beans/` (or is `.beans.yml`). The rust-ci `image`
+  # and every job without a container need `changes` and skip on `code=false`;
+  # a job that needs `image` is skipped with it. Not a workflow-level
+  # `paths-ignore`, which would start no run at all, so `ci-ok`, the required
+  # check, would never report and a backlog-only PR could never merge.
+  #
+  # A PR's run checks out the PR merged onto `main`'s tip, so `HEAD^1` is that
+  # tip and the diff is exactly what merging would change. A push to `main`
+  # diffs against the push's `before`. Anything else (a tag, a dispatch, a
+  # `before` that cannot be fetched) counts as code: when in doubt, build.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          base=""
+          if [ "$EVENT" = pull_request ]; then
+            base=$(git rev-parse HEAD^1)
+          elif [ "$EVENT" = push ] && [ "$GITHUB_REF" = refs/heads/main ] &&
+            [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] &&
+            git fetch --no-tags --depth=1 origin "$BEFORE"; then
+            base=$BEFORE
+          fi
+          if [ -z "$base" ]; then
+            echo "no base to diff against; building everything"
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only "$base" HEAD)
+          printf 'changed since %s:\n%s\n' "$base" "$changed"
+          # Not `printf | grep -q` in the `if`: grep exits at its first match,
+          # which can kill printf with SIGPIPE, and under `pipefail` that reads
+          # as "only the backlog". Here grep's real error (status 2) fails the
+          # step, and so `ci-ok`. An empty diff counts as code.
+          code=$(grep -vE '^(\.beans/|\.beans\.yml$)' <<< "$changed" || [ $? -eq 1 ])
+          if [ -z "$changed" ] || [ -n "$code" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "only the backlog changed; skipping the builds and tests"
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
   # The tag every container job resolves the rust-ci image by: a hash of
   # containers/testenv.Dockerfile's own content, not a shared mutable
   # "latest". Two branches editing the Dockerfile differently get two tags, so
@@ -98,7 +153,12 @@ jobs:
   # is the real, self-healing gate. `rust-ci:cache` is a floating pointer used
   # only as a `--cache-from` source, never resolved by a job, so branches
   # racing to update it only race for each other's cache hit rate.
+  #
+  # The one thing that does skip it is a backlog-only run (`changes`), and
+  # then every job that would pull the image is skipped along with it.
   image:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       contents: read
@@ -136,6 +196,8 @@ jobs:
   # builds only that check; `main` runs the full `flake check`, which also
   # evaluates every NixOS configuration.
   lint-nix:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v5
@@ -151,9 +213,6 @@ jobs:
           else
             nix build --no-link ".#checks.$(nix eval --impure --raw --expr builtins.currentSystem).treefmt"
           fi
-      # The backlog (`.beans/`): fails on a link to a bean that does not
-      # exist, e.g. a `blocked_by` left dangling by a deleted or renamed bean.
-      - run: nix shell --inputs-from . nixpkgs#beans -c beans check
       - uses: ./.github/actions/nix-cache-push
         if: always()
         with:
@@ -161,6 +220,22 @@ jobs:
           signing-key: ${{ secrets.NIX_CACHE_SIGNING_KEY }}
           aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+  # The backlog (`.beans/`): fails on a link to a bean that does not exist,
+  # e.g. a `blocked_by` left dangling by a deleted or renamed bean. Its own job
+  # rather than a step of `lint-nix` so that it runs on every change, the
+  # backlog-only ones included, where `lint-nix` is skipped. `beans` comes
+  # from nixpkgs's cache, so it builds nothing and pushes nothing.
+  lint-beans:
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/nix
+        with:
+          cache-url: ${{ vars.NIX_CACHE_URL }}
+          public-key: ${{ vars.NIX_CACHE_PUBLIC_KEY }}
+          aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      - run: nix shell --inputs-from . nixpkgs#beans -c beans check
   # The PR title becomes the squash-merge commit, so it is the one that must
   # follow Conventional Commits (commitlint.config.ts), not each commit.
   lint-pr-title:
@@ -173,17 +248,24 @@ jobs:
       - env:
           TITLE: ${{ github.event.pull_request.title }}
         run: printf '%s\n' "$TITLE" | docker run -i --rm -v "$PWD:/app" -w /app commitlint/commitlint
-  # Every commit reachable from this ref, not only the tree: in a public
-  # repository, a secret anywhere in history is published. `.gitleaks.toml`
-  # holds the allowlist for known non-secrets.
+  # Commits, not only the tree: in a public repository, a secret anywhere in
+  # history is published. A PR's run scans only the commits it brings, so it
+  # never fails for a match on someone else's branch. Every other run scans
+  # every branch, as `secret-scan.yml` also does daily: a secret on any pushed
+  # branch is published too, and that branch is where to fix it.
+  # `.gitleaks.toml` holds the allowlist for known non-secrets.
   secret-scan:
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+      # A PR's checkout is the PR merged onto its base, so `HEAD^1..HEAD` is
+      # what merging would add.
       # As the runner user, so git does not refuse a checkout it does not own.
-      - run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo zricethezav/gitleaks:v8.30.1 git --no-banner --redact --exit-code 1 .
+      - run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo zricethezav/gitleaks:v8.30.1 git --no-banner --redact --exit-code 1 --log-opts="$LOG_OPTS" .
+        env:
+          LOG_OPTS: ${{ github.event_name == 'pull_request' && 'HEAD^1..HEAD' || '--full-history --all' }}
   # clippy fully subsumes a plain `cargo build` (it still fails on any compile
   # error) and also covers tests/examples/benches through --all-targets.
   # Running both was a full duplicate compile of the workspace for no extra
@@ -229,6 +311,8 @@ jobs:
   # (`--version`) and names its build (the identity is compiled in). Nix's own caching skips the build when the inputs are
   # unchanged, so this needs no `ci-cached.sh`.
   build-static:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -328,6 +412,9 @@ jobs:
       # this is what proves `libs/lora-link` and the `lora-phy` glue still
       # compile for a real target.
       - run: scripts/ci-cached.sh wl55jc --package wayfinder-wl55jc --manifest-path bins/wayfinder-wl55jc/Cargo.toml -- sh -c 'cd bins/wayfinder-wl55jc && cargo clippy --locked -- -D warnings'
+      # The ESP32-C6, the one Espressif board on an upstream target
+      # (RISC-V). The ESP32/S3 need Espressif's Xtensa fork: `build-xtensa`.
+      - run: scripts/ci-cached.sh esp32c6 --package wayfinder-esp32c6 --manifest-path bins/wayfinder-esp32c6/Cargo.toml -- sh -c 'cd bins/wayfinder-esp32c6 && cargo clippy --locked --all-targets -- -D warnings'
       - run: scripts/ci-cached.sh blue --package blue -- cargo clippy --locked -p blue --no-default-features --features hardware,softdevice-log --target "$BARE_METAL_TARGET" -- -D warnings
       - run: sccache --show-stats
       - uses: actions/cache/save@v4
@@ -356,6 +443,9 @@ jobs:
   # clippy never produces. See `scripts/stack-budget.py` for why the gate is on
   # task polls and not frame size in general (a blanket cap fails the healthy
   # image).
+  #
+  # The same images are measured for their footprint (`scripts/footprint.py`)
+  # and uploaded as the `footprint` artifact, which the `footprint` job checks.
   build-stack-budget:
     needs: image
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
@@ -380,18 +470,127 @@ jobs:
           key: ci-passed-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ci-passed-${{ github.job }}-
       - run: echo "CI_PASS_DIR=$PWD/.ci-passed" >> "$GITHUB_ENV"
+      # Strip the checkout's path from the images (see `_remap` in the
+      # `justfile`). `$PWD`, because a container job's checkout is not at
+      # `github.workspace`.
+      - run: |
+          for triple in THUMBV7EM_NONE_EABIHF THUMBV7EM_NONE_EABI RISCV32IMAC_UNKNOWN_NONE_ELF; do
+            echo "CARGO_TARGET_${triple}_RUSTFLAGS=--remap-path-prefix=$PWD=." >> "$GITHUB_ENV"
+          done
       # The nRF boards' 18% share is argued in the `justfile` next to
       # `stack-budget-nrf52840`; keep the two in step.
-      - run: scripts/ci-cached.sh nrf52840 --package wayfinder-nrf52840 --manifest-path bins/wayfinder-nrf52840/Cargo.toml --extra scripts/stack-budget.py -- sh -c 'cd bins/wayfinder-nrf52840 && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-nrf52840 --memory-x memory.x --chip nrf52840 --task-poll-pct 18'
-      - run: scripts/ci-cached.sh nrf52840-dongle --package wayfinder-nrf52840-dongle --manifest-path bins/wayfinder-nrf52840-dongle/Cargo.toml --extra scripts/stack-budget.py -- sh -c 'cd bins/wayfinder-nrf52840-dongle && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-nrf52840-dongle --memory-x memory.x --chip nrf52840 --task-poll-pct 18'
-      - run: scripts/ci-cached.sh stm32f411 --package wayfinder-stm32f411 --manifest-path bins/wayfinder-stm32f411/Cargo.toml --extra scripts/stack-budget.py -- sh -c 'cd bins/wayfinder-stm32f411 && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-stm32f411 --memory-x memory.x --chip stm32f411re'
+      - run: scripts/ci-cached.sh nrf52840 --keep target/footprint/nrf52840.json --package wayfinder-nrf52840 --manifest-path bins/wayfinder-nrf52840/Cargo.toml --extra scripts/stack-budget.py --extra scripts/footprint.py -- sh -c 'cd bins/wayfinder-nrf52840 && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-nrf52840 --memory-x memory.x --chip nrf52840 --task-poll-pct 18 && python3 ../../scripts/footprint.py measure target/thumbv7em-none-eabihf/release/wayfinder-nrf52840 --board nrf52840 --out ../../target/footprint/nrf52840.json'
+      - run: scripts/ci-cached.sh nrf52840-dongle --keep target/footprint/nrf52840-dongle.json --package wayfinder-nrf52840-dongle --manifest-path bins/wayfinder-nrf52840-dongle/Cargo.toml --extra scripts/stack-budget.py --extra scripts/footprint.py -- sh -c 'cd bins/wayfinder-nrf52840-dongle && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-nrf52840-dongle --memory-x memory.x --chip nrf52840 --task-poll-pct 18 && python3 ../../scripts/footprint.py measure target/thumbv7em-none-eabihf/release/wayfinder-nrf52840-dongle --board nrf52840-dongle --out ../../target/footprint/nrf52840-dongle.json'
+      - run: scripts/ci-cached.sh stm32f411 --keep target/footprint/stm32f411.json --package wayfinder-stm32f411 --manifest-path bins/wayfinder-stm32f411/Cargo.toml --extra scripts/stack-budget.py --extra scripts/footprint.py -- sh -c 'cd bins/wayfinder-stm32f411 && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-stm32f411 --memory-x memory.x --chip stm32f411re && python3 ../../scripts/footprint.py measure target/thumbv7em-none-eabihf/release/wayfinder-stm32f411 --board stm32f411 --out ../../target/footprint/stm32f411.json'
       # `--task-poll-pct 12`: see the `stack-budget-wl55jc` justfile recipe.
-      - run: scripts/ci-cached.sh wl55jc --package wayfinder-wl55jc --manifest-path bins/wayfinder-wl55jc/Cargo.toml --extra scripts/stack-budget.py -- sh -c 'cd bins/wayfinder-wl55jc && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabi/release/wayfinder-wl55jc --memory-x memory.x --chip stm32wl55jc --task-poll-pct 12'
+      - run: scripts/ci-cached.sh wl55jc --keep target/footprint/wl55jc.json --package wayfinder-wl55jc --manifest-path bins/wayfinder-wl55jc/Cargo.toml --extra scripts/stack-budget.py --extra scripts/footprint.py -- sh -c 'cd bins/wayfinder-wl55jc && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabi/release/wayfinder-wl55jc --memory-x memory.x --chip stm32wl55jc --task-poll-pct 12 && python3 ../../scripts/footprint.py measure target/thumbv7em-none-eabi/release/wayfinder-wl55jc --board wl55jc --out ../../target/footprint/wl55jc.json'
+      # No `--memory-x`: an esp-hal image's stack is `linkall.x`'s cpu0 range.
+      - run: scripts/ci-cached.sh esp32c6 --keep target/footprint/esp32c6.json --package wayfinder-esp32c6 --manifest-path bins/wayfinder-esp32c6/Cargo.toml --extra scripts/stack-budget.py --extra scripts/footprint.py -- sh -c 'cd bins/wayfinder-esp32c6 && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/riscv32imac-unknown-none-elf/release/wayfinder-esp32c6 --chip esp32c6 && python3 ../../scripts/footprint.py measure target/riscv32imac-unknown-none-elf/release/wayfinder-esp32c6 --board esp32c6 --out ../../target/footprint/esp32c6.json'
       - run: sccache --show-stats
       - uses: actions/cache/save@v4
         with:
           path: .ci-passed
           key: ci-passed-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+      # The footprint report, from the measurements above (a skipped board's
+      # is restored by `--keep`), for the `footprint` job to check.
+      - run: python3 scripts/footprint.py report target/footprint --out target/footprint.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: footprint
+          path: target/footprint.json
+          retention-days: 90
+  # The two Xtensa boards (the ESP32 and the S3), which `build-embedded` and
+  # `build-stack-budget` cannot build: their compiler is Espressif's rustc
+  # fork, not in the rust-ci image. Nix has it (`nix/esp-toolchain`), and the
+  # toolchain comes from the R2 cache, so this lints and stack-checks each
+  # board in one derivation (`xtensaCheck` in nix/firmware.nix).
+  #
+  # Each board has a runner of its own, so this finishes before the pipeline's
+  # longest jobs. `ci-cached.sh` skips a board whose inputs are unchanged, and
+  # then the toolchain is not downloaded either. It runs on the runner itself,
+  # whose image ships the `cargo` that `ci-input-hash.py` reads manifests with.
+  build-xtensa:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        board: [esp32, esp32s3]
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    env:
+      CI_JOB_NAME: build-xtensa
+      # sccache lives in the rust-ci image, not on the runner.
+      RUSTC_WRAPPER: ""
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache/restore@v4
+        with:
+          path: .ci-passed
+          key: ci-passed-${{ github.job }}-${{ matrix.board }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ci-passed-${{ github.job }}-${{ matrix.board }}-
+      - run: echo "CI_PASS_DIR=$PWD/.ci-passed" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/nix
+        with:
+          cache-url: ${{ vars.NIX_CACHE_URL }}
+          public-key: ${{ vars.NIX_CACHE_PUBLIC_KEY }}
+          aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      - run: >-
+          scripts/ci-cached.sh ${{ matrix.board }} --package wayfinder-${{ matrix.board }} --manifest-path bins/wayfinder-${{ matrix.board }}/Cargo.toml --extra flake.nix --extra flake.lock --extra nix/default.nix --extra nix/firmware.nix --extra nix/esp-toolchain --extra scripts/stack-budget.py -- nix build --no-link --print-build-logs .#firmware-check-${{ matrix.board }}
+      - uses: actions/cache/save@v4
+        with:
+          path: .ci-passed
+          key: ci-passed-${{ github.job }}-${{ matrix.board }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: ./.github/actions/nix-cache-push
+        if: always()
+        with:
+          cache-url: ${{ vars.NIX_CACHE_URL }}
+          signing-key: ${{ secrets.NIX_CACHE_SIGNING_KEY }}
+          aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+  # The footprint gate, on the report `build-stack-budget` measured from the
+  # images it linked: flash, statics and heap per board, held to
+  # `scripts/footprint-budget.toml`. Like the stack gate and unlike a
+  # wall-clock benchmark it is deterministic, so a budget here does not
+  # flake. Its own job so that an over-budget board fails as `footprint`
+  # rather than inside a build log; it needs no build, so it takes seconds
+  # and no container.
+  #
+  # The `footprint` artifact is also the record one commit is compared
+  # against another with (`just footprint-diff`). Here a PR's summary gets
+  # its change against `main`'s run of the commit the PR was merged onto,
+  # and a `main` run gets its change against its parent's. The comparison
+  # comes before the check so an over-budget PR still shows what moved, and
+  # it is informational: no baseline (a first run, an expired artifact) is
+  # not a failure.
+  footprint:
+    needs: build-stack-budget
+    runs-on: ubuntu-latest
+    # `actions: read` finds `main`'s artifact. A job's `permissions` replace
+    # the workflow's, so `contents: read` is repeated.
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      # Depth 2 for `HEAD^1`: a PR's run checks out the PR merged onto
+      # `main`'s tip, and that tip's run is the baseline.
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+      - uses: actions/download-artifact@v4
+        with:
+          name: footprint
+          path: target
+      - name: Compare with main
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/footprint.py baseline --repo "$GITHUB_REPOSITORY" --parent "$(git rev-parse HEAD^1)" --out target/footprint-base.json
+          if [ -f target/footprint-base.json ]; then
+            { echo "## Footprint against main"; echo; python3 scripts/footprint.py diff target/footprint-base.json target/footprint.json; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - run: python3 scripts/footprint.py check target/footprint.json
   # `bins/wayfinder-web` needs its own job: its `default` feature set is empty
   # on purpose (so `build`'s workspace clippy compiles a stub that proves
   # nothing), and its tests sit behind `mock-node`, so the workspace test run
@@ -436,6 +635,49 @@ jobs:
         with:
           path: .ci-passed
           key: ci-passed-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+  # The browser sandbox's wasm module (design 42 §3.6), built the way the site
+  # workflow publishes it: `just sandbox-wasm` compiles it, holds it to its
+  # gzipped size budget, and runs the smoke test and the page's node tests
+  # against it. In the devShell rather than the CI image, which carries neither
+  # `wasm-opt` nor `node`. The recipe is skipped when its inputs match a passing
+  # run: the crate graph, the page, the justfile, and the flake, since the
+  # toolchain comes from the devShell and not the hashed CI image.
+  build-sandbox-wasm:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    env:
+      CI_JOB_NAME: build-sandbox-wasm
+      # The workflow-wide sccache wrapper lives in the CI image, not the
+      # devShell; empty means no wrapper (cargo, and maturin in the shell hook).
+      RUSTC_WRAPPER: ""
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache/restore@v4
+        with:
+          path: .ci-passed
+          key: ci-passed-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ci-passed-${{ github.job }}-
+      - run: echo "CI_PASS_DIR=$PWD/.ci-passed" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/nix
+        with:
+          cache-url: ${{ vars.NIX_CACHE_URL }}
+          public-key: ${{ vars.NIX_CACHE_PUBLIC_KEY }}
+          aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      - run: >-
+          nix develop --command scripts/ci-cached.sh sandbox --package wayfinder-sandbox --extra www/sim/sandbox --extra justfile --extra flake.nix --extra flake.lock -- just sandbox-wasm
+      - uses: actions/cache/save@v4
+        with:
+          path: .ci-passed
+          key: ci-passed-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: ./.github/actions/nix-cache-push
+        if: always()
+        with:
+          cache-url: ${{ vars.NIX_CACHE_URL }}
+          signing-key: ${{ secrets.NIX_CACHE_SIGNING_KEY }}
+          aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
   # Three suites. The workspace; `wayfinder-server`'s `embedded` feature, off
   # by default because a host build must not pull `embedded-io-async`/
   # `embassy-sync`, so `--workspace` compiles neither the module nor its tests
@@ -575,8 +817,9 @@ jobs:
   # test jobs below then substitute their driver instead of each compiling the
   # same workspace in parallel (about 30 minutes each, before this job).
   build-nixos-tests:
+    needs: changes
     if: >-
-      (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.nixos)
+      needs.changes.outputs.code == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.nixos))
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v5
@@ -673,19 +916,26 @@ jobs:
           path: target/criterion/
           retention-days: 30
   # The one check to mark required in branch protection: it fails if any job
-  # it depends on failed or was cancelled, and passes over skipped ones (a PR
-  # skips nothing here, but `lint-pr-title` is skipped off a PR).
+  # it depends on failed or was cancelled, and passes over skipped ones:
+  # `lint-pr-title` off a PR, and every build and test on a backlog-only run
+  # (`changes`). So on such a run on `main` it says only that the backlog
+  # checks passed; a red run of the code before it stays red.
   ci-ok:
     if: always()
     needs:
+      - changes
       - lint-nix
+      - lint-beans
       - lint-pr-title
       - secret-scan
       - build
       - build-static
       - build-embedded
       - build-stack-budget
+      - build-xtensa
+      - footprint
       - build-web
+      - build-sandbox-wasm
       - test-rust
       - test-alloc-gate
       - test-python

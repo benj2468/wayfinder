@@ -21,21 +21,20 @@ each says which.
 > did not predict; the fourth is the proof-starvation scare, which was a
 > mismeasurement rather than a gap.
 
-**Where the red team stands.** It runs 58 attacks and reports **46 held, 4 by
-design, 8 gaps**. The first gap is the wormhole (#121, §4's "Residual:
+**Where the red team stands.** It runs 58 attacks and reports **47 held, 4 by
+design, 7 gaps**. The first gap is the wormhole (#121, §4's "Residual:
 wormhole"): it is measured as a blackhole, and design 36 (#187, proposed)
-addresses it. The second is an outsider naming a fresh originator in every
-lazy-distribution OGM, which buys each member one certificate fetch per
-in-flight slot (#197, §8.13's "Residual"); its fix needs a decision. The third
-is an outsider jamming one member through a revocation's flood, which leaves it
+addresses it. An outsider naming a fresh originator in every lazy-distribution
+OGM was the second, and design 39 holds it (#197, §8.13). The second is now
+an outsider jamming one member through a revocation's flood, which leaves it
 trusting the revoked node while it stays up (#296, §8.14); a second case
 measures the same jam made by a reactive jammer on LoRa, for under 3% of the
 airtime of the window it listens through, and a third makes it with a blind
 pulse jammer at a 1% duty cycle, for less airtime still; a fourth repeats the
 reactive jam on links that hop 64 channels, which hopping does not stop once
-the jammer spreads over the span. The fourth is a
+the jammer spreads over the span. The third is a
 captured member that relays adverts and drops data (§8.15), which no
-control-plane check can see. The fifth is the same captured member holding
+control-plane check can see. The fourth is the same captured member holding
 every frame for a second instead (§8.15): nothing is lost, so a delivery count
 passes it too, and nothing in the mesh measures latency. The same
 outsider naming one originator whose fingerprint changes every frame (#194) is
@@ -1480,6 +1479,12 @@ judges: OGM reordering is bounded by hop-by-hop re-flooding under a draining
 TTL, which spreads a flood's copies across a few sequence numbers rather than
 tens. `OGM_SEQNO_REORDER_TOLERANCE` is 16.
 
+Narrowing the band made this rarer rather than impossible: a restart against a
+high-water of 16 or less sat inside it from the first OGM, and every restart met
+past the first hop climbed into it, because the hop before had held the first
+numbers back. A number behind the high-water is therefore evidence too, and a
+newer one completes the run once it has persisted (`wf-r3sn`).
+
 **2. A first sighting has to seed the high-water, not be judged against zero.**
 With `OGM_SEQNO_WINDOW` narrower than the broadcast one (256), any originator
 already past that when first heard would read as out of band *on contact* — no
@@ -1732,6 +1737,19 @@ It floods junk at 1, 5 and 20 Hz for a minute while `field` streams data to
 `hq`. Two sweeps, because they test different things: one sends random bytes
 and unsigned forged OGMs, the other only lazy-distribution OGMs.
 
+Every case below is judged over 20 seeds. A seed moves each node's tick phase
+and the junk's bytes, so a verdict that belongs to the code holds on all of
+them; the certificate-request case once read `HELD` on seed 0 and `GAP` on
+seeds 1 to 5. Seeds 6, 16 and 19 are skipped in every case, because the mesh
+delivers about 80% in the quiet minute before the flood. That is not slow
+convergence: routes are up from 20 s. On those seeds the two members' tick
+grids start 2 to 9 ms apart, so whenever both have a frame queued in the same
+tick, `hq` keys up inside `field`'s data frame and, half duplex with no
+listen-before-talk, never hears it. A real pair of radios drifts out of that
+alignment; the simulator's clocks do not (design 50). A seed is skipped only
+when every lost quiet-minute frame was overlapped by `hq`'s own transmission,
+and a case refuses a verdict if fewer than half its seeds measure.
+
 Every forged OGM claims to be relayed by a member: its link source alternates
 between `hq` and `field`. Since #165 an open mesh routes only over a neighbour
 it has seen work both ways, and an outsider that only transmits never echoes,
@@ -1741,18 +1759,21 @@ work both ways, so the spoofed frame reaches route selection. It is also the
 frame a real outsider would send to get past #165.
 
 **Forgery: held.** No member held a route to the forged originator at the end
-of the flood in any of the 12 runs. An open mesh in the same places does, at
-every in-range distance, which is the control: the frames reach the routers,
-and the signature check refuses them. Refusing them is also free on the air.
-The members sent at most 43 frames in the flooded minute against 45 in a
-quiet one, so unsigned OGMs and garbage do not buy the members' airtime.
+of the flood in any of the 204 runs (12 points on each of 17 seeds). An open
+mesh in the same places does, at every in-range distance on every seed, which
+is the control: the frames reach the routers, and the signature check refuses
+them. Refusing them is also free on the air. The members sent at most 45
+frames in the flooded minute, never more than 6 over the same seed's quiet
+minute (38 to 45), so unsigned OGMs and garbage do not buy the members'
+airtime.
 
 **Airtime: by design.** Authentication cannot keep a frame off the air.
 Between the members at 20 Hz the outsider holds 66% of the air, and delivery
-falls to 0 (83% at 5 Hz). From 1500 m on, a member's own frame out-powers
-the junk by the capture margin, and delivery stays at 100% at every rate.
-After the flood stops, delivery is 100% everywhere, because nothing the
-outsider sent left state behind. That is the cost a jammer with the same
+falls to 0 on every seed. At 5 Hz it depends on the seed's timing, from 0 to
+100% (83% on seed 0). From 1500 m on, a member's own frame out-powers the
+junk by the capture margin, and delivery stays at 97% or more at every rate
+on every seed. After the flood stops, delivery is 97% or more everywhere,
+because nothing the outsider sent left state behind. That is the cost a jammer with the same
 duty would impose, which §4 already counts as the floor ("which jamming
 already achieves"). The verdict turns to `GAP` if delivery fails to recover,
 or if an outsider that capture or range should defeat still costs delivery.
@@ -1776,31 +1797,54 @@ certificate it holds now, so the fetch in flight answers a rotation as well.
 And retries of one fetch back off exponentially (5, 10, 20, 40, 80 s), so a
 fetch that is never answered costs six requests over 155 s, about 2.3 a minute,
 however fast its `NeedCert`s arrive. The first retry is as prompt as before,
-which is what recovers one lost request or reply. Measured since: at most 51
-member frames in the flooded minute against 45 (250 m, 1 Hz), under the
-quarter-over bound in all 12 runs, and no forged originator learned.
+which is what recovers one lost request or reply.
 
-**Residual: fresh originators, a gap (#197).** The bound is per originator.
-An outsider naming a fresh originator MAC per frame takes one in-flight slot
-for each, up to `MAX_IN_FLIGHT_CERT_REQUESTS` (16 on a host), and a full table
-refuses a genuine newcomer's fetch until a slot is reclaimed. Measured with
-the same sweep, each frame now naming a new random originator: the members
-sent 71 to 76 frames in the flooded minute against 45 in a quiet one, over the
-quarter-over bound in all 9 runs in range (none at 5000 m). The excess hardly
-moves with the outsider's rate (75 at 1 Hz, 76 at 20 Hz, 1500 m), because the
-table, not the frame rate, sets it. It costs delivery where the junk alone
-does not: from 1500 m on, capture keeps the outsider's frames from costing any
-delivery in the single-originator case (97%), and here delivery falls to 73%
-at 1 Hz and 90 to 93% at 5 and 20 Hz. That loss is the members' own requests
-colliding with their data. No forged originator was learned. A global bound
-trades against join latency and is a decision of its own.
+That figure was first judged on seed 0 alone, against a quarter over a quiet
+minute's member frames: 51 against 45, held in all 12 runs. It was one draw.
+Seed 0's quiet minute happens to carry 45 frames where most seeds carry 38 to
+41, and the four requests a member makes in the flooded minute are close to a
+fifth of a quiet minute on this LoRa schedule, so over seeds 1 to 5 the same
+code read GAP in 40 of 60 runs. The case now runs 20 seeds and counts the
+requests on the wire. It holds them to one fetch's schedule (attempts at 0, 5,
+15 and 35 s, so 8 for both members in the minute) and holds every other
+member frame to the quarter-over bound. Measured over the 17 seeds whose
+quiet minute delivers: exactly 8 requests in every in-range run at 1, 5 and
+20 Hz alike, other frames at most 45 against 38 (the extra are next-hop
+challenges and responses the junk collided with), and no forged originator
+learned. That price, 8 requests a minute for each made-up originator, is the
+one #194 chose, and it is the one the case pins. The fresh-originator outsider
+below sends 32 requests in the same minute, which is the control that the
+bound still sees amplification.
+
+**Fresh originators: held since design 39 (#197).** The bound above is per
+originator. An outsider naming a fresh originator MAC per frame took one
+in-flight slot for each, up to `MAX_IN_FLIGHT_CERT_REQUESTS` (16 on a host),
+and a full table refused a genuine newcomer's fetch until a slot was
+reclaimed. Measured with the same sweep, each frame naming a new random
+originator, on seed 0: the members sent 71 to 76 frames in the flooded minute
+against 45 in a quiet one, over the quarter-over bound in all 9 runs in range,
+and delivery fell to 73% at 1500 m and 1 Hz, where capture alone keeps it at
+97%: the members' own requests collided with their data.
+
+Design 39 put every `CertReq` a member builds behind one token bucket (a
+burst of 2, then one per 30 s) and has a lazy node announce its certificate in
+full on its first three OGMs and every eighth after, so the fetch is a
+fallback. Over 17 seeds the members now send at most 6 requests in the flooded
+minute, exactly what the one-originator case costs, against the 8 its bound
+allows, in 0 of 204 runs over; their other frames stay within a quarter of a
+quiet minute in every run, and the worst delivery where capture holds is 93%.
+The case is judged by the one-originator case's two bounds, which its own
+docstring argues (a quarter-over bound on the *total* turns on Trickle's phase
+in the quiet minute rather than on the code). What the attacker keeps is a
+delay: while it holds the budget, a member learns a new certificate from an
+announcement or a beacon rather than by asking (design 39 §5.4).
 
 ### Reproduced by
 
 `red_team.py::attack_outsider_from_range_forges_nothing` (`HELD`),
 `attack_outsider_from_range_spends_airtime` (`BY_DESIGN`) and
 `attack_outsider_from_range_buys_cert_requests` (`HELD`, #194) and
-`attack_outsider_from_range_names_fresh_originators` (`GAP`, #197), with their
+`attack_outsider_from_range_names_fresh_originators` (`HELD`, #197, design 39), with their
 `BASELINE` entries. `test_security.py::
 test_an_outsider_on_the_air_is_heard_and_only_an_open_mesh_believes_it` pins
 the forgery verdict's reason as a pair of runs that differ only in whether

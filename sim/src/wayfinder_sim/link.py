@@ -8,6 +8,7 @@ every member hears every other (per-pair metrics still come from the same
 from __future__ import annotations
 
 import dataclasses
+import math
 
 from .channel import Channel
 from .hopping import Hopping
@@ -18,8 +19,8 @@ from .medium import Medium
 @dataclasses.dataclass
 class Link:
     """`endpoints` names the member `Node`s (by `Node.name`), at least two
-    distinct. `name` defaults to the endpoints joined with `-`, matching
-    `scripts/topology.py`'s deterministic-name convention. `trickle`, if set,
+    distinct. `name` defaults to the endpoints joined with `-`.
+    `trickle`, if set,
     overrides every member's `Node.trickle` for the interface this link
     creates on that node. `tx_keepalive_interval_ms`, if set, likewise
     overrides every member's `Node.tx_keepalive_interval_ms` for that
@@ -32,7 +33,17 @@ class Link:
     `hopping`, if set, makes it a frequency-hopping link instead: its
     passband at any instant is `hopping.band_at` (see `hopping.py`), and a
     link has one or the other, never both. Either shapes jamming only: the
-    link's own path loss comes from `channel`."""
+    link's own path loss comes from `channel`.
+
+    `tx_delay_s` is the most a member's radio waits, once a frame reaches the
+    head of its queue, before putting it on the air: each transmission draws
+    `U(0, tx_delay_s)` (design 50 §3.2). It applies only under
+    `Simulation(timing="arrival")`; tick timing ignores it. The default 10 ms
+    is a de-synchronising value borrowed from BLE's `advDelay`, not a model of
+    any driver here. A scenario standing for a radio that sends at once (both
+    LoRa drivers) sets 0, and so must one whose `medium` has `csma`: its backoff
+    does this job. A link with no `medium` still delays: frames leave
+    in the order they were staged, each waiting for the one before it."""
 
     endpoints: tuple[str, ...]
     channel: Channel
@@ -42,6 +53,7 @@ class Link:
     medium: Medium | None = None
     band: Band | None = None
     hopping: Hopping | None = None
+    tx_delay_s: float = 0.010
 
     def __post_init__(self) -> None:
         if len(set(self.endpoints)) < 2:
@@ -51,6 +63,16 @@ class Link:
         if self.name is None:
             self.name = "-".join(self.endpoints)
         validate_band(self.band, f"link {self.name!r}")
+        if not (math.isfinite(self.tx_delay_s) and self.tx_delay_s >= 0.0):
+            raise ValueError(
+                f"link {self.name!r}: tx_delay_s={self.tx_delay_s} is not a "
+                "finite time >= 0"
+            )
+        if self.tx_delay_s > 0.0 and self.medium is not None and self.medium.csma:
+            raise ValueError(
+                f"link {self.name!r}: set tx_delay_s=0 with csma, whose random "
+                "backoff replaces it"
+            )
         if self.band is not None and self.hopping is not None:
             raise ValueError(
                 f"link {self.name!r}: a link hops or sits on one band, not both"

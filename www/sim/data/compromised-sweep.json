@@ -1,0 +1,179 @@
+{
+ "schema": 1,
+ "slug": "compromised-sweep",
+ "title": "Delivery as more radios are captured",
+ "question": "How much traffic does the mesh lose as more of its radios are captured, and does it matter which ones?",
+ "headlines": [
+  {
+   "value": "10 points",
+   "label": "of delivery lost to 1 captured busiest relay",
+   "detail": "against 8 when captured at random; mean over 20 fields"
+  },
+  {
+   "value": "44%",
+   "label": "delivered with the 4 busiest relays captured",
+   "detail": "61% with 4 random ones; 84% with none"
+  },
+  {
+   "value": "70 points",
+   "label": "of delivery the worst-hit field lost",
+   "detail": "a field whose traffic funnels through a few relays"
+  }
+ ],
+ "summary": "A captured radio that keeps advertising routes but drops the data it relays is never routed around. Its cost depends on where it sits: a random capture is often a leaf, a chosen one carries much of the traffic.",
+ "charts": [
+  {
+   "title": "Delivery between honest radios",
+   "x_label": "radios captured",
+   "y_label": "delivery ratio (mean over fields)",
+   "series": [
+    {
+     "name": "uniform",
+     "x": [
+      0,
+      1,
+      2,
+      3,
+      4
+     ],
+     "y": [
+      0.8394,
+      0.7672,
+      0.7176,
+      0.6561,
+      0.6136
+     ],
+     "kind": "line"
+    },
+    {
+     "name": "central",
+     "x": [
+      0,
+      1,
+      2,
+      3,
+      4
+     ],
+     "y": [
+      0.8394,
+      0.7396,
+      0.6391,
+      0.5379,
+      0.4416
+     ],
+     "kind": "line"
+    }
+   ],
+   "markers": [],
+   "y_range": [
+    0.0,
+    1.0
+   ],
+   "caption": null,
+   "x_log": false,
+   "heatmap": null
+  }
+ ],
+ "params": {
+  "seeds": 20,
+  "behaviour": "selective_forwarding",
+  "onset_s": 20.0,
+  "flows": 8,
+  "stream_rate_hz": 2.0
+ },
+ "method": "Every node runs the real wayfinder router. Each seed draws a whole field: 6 to 24 radios over a 0.4 to 1.5 km square, up to half of them moving, on one shared 2.4 GHz channel without airtime or collisions. From 20 s the captured radios relay routing adverts and drop all data. 'Central' captures the radios on the most start-time best paths; 'uniform' draws them at random. Delivery is the mean over 8 streams between honest radios at 2 packets/s, measured from 25 s; loss is against the same field, streaming the same pairs, with nobody captured.",
+ "table": [
+  [
+   "placement",
+   "captured",
+   "delivered (mean)",
+   "delivered (median)",
+   "lost vs honest (mean)",
+   "lost vs honest (worst seed)"
+  ],
+  [
+   "uniform",
+   0,
+   0.839,
+   0.901,
+   0.0,
+   0.0
+  ],
+  [
+   "uniform",
+   1,
+   0.767,
+   0.8,
+   0.078,
+   0.461
+  ],
+  [
+   "uniform",
+   2,
+   0.718,
+   0.751,
+   0.129,
+   0.609
+  ],
+  [
+   "uniform",
+   3,
+   0.656,
+   0.677,
+   0.191,
+   0.617
+  ],
+  [
+   "uniform",
+   4,
+   0.614,
+   0.619,
+   0.229,
+   0.824
+  ],
+  [
+   "central",
+   0,
+   0.839,
+   0.901,
+   0.0,
+   0.0
+  ],
+  [
+   "central",
+   1,
+   0.74,
+   0.769,
+   0.099,
+   0.461
+  ],
+  [
+   "central",
+   2,
+   0.639,
+   0.666,
+   0.197,
+   0.652
+  ],
+  [
+   "central",
+   3,
+   0.538,
+   0.542,
+   0.286,
+   0.683
+  ],
+  [
+   "central",
+   4,
+   0.442,
+   0.396,
+   0.362,
+   0.703
+  ]
+ ],
+ "category": "security",
+ "scenario": "sim/scenarios/compromised_sweep.py",
+ "setup": null,
+ "sandbox": null
+}

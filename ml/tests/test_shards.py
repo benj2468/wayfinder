@@ -72,6 +72,23 @@ def test_reading_a_future_schema_version_is_refused(tmp_path) -> None:
         shards.read_shard(path)
 
 
+def test_an_etx_priced_shard_is_refused(tmp_path) -> None:
+    """Version 2 shards label and price paths in ETX; version 3 in `-ln p`
+    (wf-92p2). The columns match, so only the version stops a model being
+    trained on the old meaning."""
+    assert schema.SCHEMA_VERSION == 3
+    path = tmp_path / "shard.npz"
+    shards.write_shard(path, _batch())
+
+    with np.load(path) as data:
+        payload = dict(data)
+    payload["schema_version"] = np.asarray(2)
+    np.savez(path, **payload)
+
+    with pytest.raises(ValueError, match="schema version"):
+        shards.read_shard(path)
+
+
 def test_concat_merges_shards() -> None:
     """Training reads a directory of shards as one dataset."""
     a, b = _batch(rows=2), _batch(rows=3)

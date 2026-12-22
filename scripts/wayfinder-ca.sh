@@ -516,10 +516,10 @@ Put the token in $CF_TOKEN_FILE and run '$0 site'."
         return 0
     fi
 
-    info "building the landing page"
-    if ! (cd "$REPO_ROOT" && ./scripts/build-site.sh dist/site); then
+    info "building the landing page and its sandbox module"
+    if ! (cd "$REPO_ROOT" && just sandbox-wasm && ./scripts/build-site.sh dist/site); then
         warn "the landing page did not build, so nothing was published.
-  ./scripts/build-site.sh dist/site"
+  just sandbox-wasm && ./scripts/build-site.sh dist/site"
         return 0
     fi
 

@@ -1,13 +1,13 @@
 ---
 # wf-250
 title: 'feat(www): read-only sandbox page at /sim/sandbox/ (design 42, phase 3)'
-status: todo
+status: completed
 type: feature
 priority: normal
 tags:
     - agent::ml
 created_at: 2026-12-06T21:13:53Z
-updated_at: 2026-12-16T04:20:10Z
+updated_at: 2026-12-17T04:43:15Z
 blocked_by:
     - wf-248
 ---
@@ -23,3 +23,7 @@ Depends on wf-248.
 ---
 
 _Migrated from GitHub issue #250 (deleted after the move to beans, 2026-12-15), opened by benj2468._
+
+## Summary of Changes
+
+The bindings shipped in #356, the presets in #358, and the page and its worker in #368. The deploy half (site workflow, CI job, CSP, "Try it" button, sitemap) shipped with wf-zrqj, which completes the phase.

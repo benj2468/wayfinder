@@ -19,6 +19,8 @@ import {
   nextTarget,
   pathEdges,
   project,
+  rateAxisMax,
+  withinView,
 } from "../../../www/sim/sandbox/model.js";
 
 const PRESET_DIR = fileURLToPath(new URL("../../../www/sim/sandbox/presets/", import.meta.url));
@@ -166,6 +168,48 @@ test("a single node still projects to a finite point", () => {
   assert.ok(Number.isFinite(p.x({ x: 7 })) && Number.isFinite(p.y({ y: 7 })));
 });
 
+test("a point on the view maps back to the metres it came from", () => {
+  // The editor places a node where the pointer is: the inverse of the view.
+  const p = project([{ x: -200, y: 30 }, { x: 900, y: 450 }], 640, 40);
+  for (const q of [{ x: -200, y: 30 }, { x: 0, y: 0 }, { x: 812.5, y: 401 }]) {
+    const back = p.toWorld(p.x(q), p.y(q));
+    assert.ok(Math.abs(back.x - q.x) < 1e-9 && Math.abs(back.y - q.y) < 1e-9, JSON.stringify(q));
+  }
+});
+
+test("an empty field projects to a square of minSpan around the origin", () => {
+  // The blank preset: nothing to fit, but somewhere to place the first node.
+  const p = project([], 640, 40, { minSpan: 700 });
+  assert.equal(p.height, 640);
+  assert.equal(p.x({ x: 0 }), 320);
+  assert.equal(p.y({ y: 0 }), 320);
+  assert.equal(p.scale, (640 - 80) / 700);
+});
+
+test("minSpan widens a small field around its centre and leaves a large one alone", () => {
+  const one = project([{ x: 100, y: 100 }], 640, 40, { minSpan: 700 });
+  assert.equal(one.x({ x: 100 }), 320);
+  assert.equal(one.y({ y: 100 }), 320);
+
+  const pts = [{ x: 0, y: 0 }, { x: 1800, y: 900 }];
+  const wide = project(pts, 640, 40, { minSpan: 700 });
+  const plain = project(pts, 640, 40);
+  assert.equal(wide.height, plain.height);
+  assert.equal(wide.x({ x: 450 }), plain.x({ x: 450 }));
+  assert.equal(wide.y({ y: 450 }), plain.y({ y: 450 }));
+});
+
+test("an edit keeps the frame while every mark still fits in it", () => {
+  // Re-fitting after each placement would slide the field under the
+  // pointer; the editor keeps the frame until something leaves it.
+  const p = project([{ x: 0, y: 0 }], 640, 40, { minSpan: 700 });
+  assert.equal(withinView(p, [{ x: 0, y: 0 }, { x: 300, y: -300 }]), true);
+  assert.equal(withinView(p, [{ x: 0, y: 0 }, { x: 380, y: 0 }]), true, "the pad is still the view");
+  assert.equal(withinView(p, [{ x: 0, y: 0 }, { x: 500, y: 0 }]), false);
+  assert.equal(withinView(p, [{ x: 0, y: -500 }]), false);
+  assert.equal(withinView(p, []), true);
+});
+
 // A snapshot carrying only the nodes' jammed-reception counters.
 function jamSnap(t_ms, jammed, up = jammed.map(() => true)) {
   return {
@@ -217,4 +261,33 @@ test("a dead node is never flagged jammed", () => {
   const w = createJamWatch();
   w.update(jamSnap(0, [0]));
   assert.equal(w.update(jamSnap(100, [5], [false])).size, 0);
+});
+
+// The frames/s chart draws four equal steps from 0 to its top and labels each
+// with a whole number. With a top of 5 the steps fell on 1.25, 2.5 and 3.75,
+// which read as "1", "3" and "4": a gridline labelled with a value it is not
+// at, and the axis 5, 4, 3, 1, 0 that skips 2.
+test("every frames/s gridline sits on the whole number it is labelled", () => {
+  for (const peak of [0, 0.2, 1, 1.5, 3, 4, 4.01, 5, 7, 9.9, 12, 17, 33, 48, 99, 140, 1234]) {
+    const top = rateAxisMax(peak);
+    assert.ok(top >= Math.max(peak, 1), `peak ${peak}: top ${top} is below it`);
+    for (let i = 0; i <= 4; i++) {
+      const v = (top * i) / 4;
+      assert.ok(Number.isInteger(v), `peak ${peak}: gridline ${i} at ${v}`);
+    }
+  }
+});
+
+test("the frames/s axis is no taller than one step size up", () => {
+  // A step of 1, 2 or 5 times a power of ten, so a near-empty field keeps a
+  // low axis rather than one drawn for a busy field.
+  assert.equal(rateAxisMax(0), 4);
+  assert.equal(rateAxisMax(1), 4);
+  assert.equal(rateAxisMax(4), 4);
+  assert.equal(rateAxisMax(4.01), 8);
+  assert.equal(rateAxisMax(5), 8);
+  assert.equal(rateAxisMax(9), 20);
+  assert.equal(rateAxisMax(20), 20);
+  assert.equal(rateAxisMax(21), 40);
+  assert.equal(rateAxisMax(140), 200);
 });
