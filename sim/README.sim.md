@@ -676,6 +676,14 @@ Four primitives for the resilience and capacity scenarios:
   bounds it to 1/n of the traffic but does not raise its price. On a fixed
   channel it pays 0.11 mJ, less still, because the packets dropped for want
   of a route after jammed OGMs cost it nothing.
+  A mesh can also stay on one channel and leave it only when jammed.
+  `Simulation.tune` puts one radio of a contended link on a channel of its own
+  (radios on different channels neither hear nor collide with each other), and
+  `Simulation.on_frame` lets a protocol run beside the router.
+  `wayfinder_sim.agility` uses both for design 52's rule: a radio that stops
+  hearing everyone announces the next channel, leaves, and the rest follow.
+  `sim/scenarios/anti_jam_sweep.py` runs it on 40 fields against jammers on
+  one radio, on the whole field, following the mesh, and on every channel.
   `sim/scenarios/pulse_jam_sweep.py` asks what a duty-cycle limit leaves a
   jammer: an `Adversary` at the EU 868 MHz 1% or 10% duty cycle, pulsing
   0.2 ms to 1 s against a LoRa SF7 or SF9 link. Pulses spaced no wider than
