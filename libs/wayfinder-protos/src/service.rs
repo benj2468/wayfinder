@@ -889,6 +889,8 @@ pub enum AlarmKindData {
     /// Data sent through a neighbour did not arrive, or its reports did not
     /// come back.
     DataNotDelivered,
+    /// This node has no boot epoch, so it does not track its own traffic.
+    DeliveryEpochLost,
 }
 
 /// Who or what an alarm is about.
@@ -1822,6 +1824,7 @@ fn proto_alarm_kind(kind: AlarmKindData) -> AlarmKind {
         AlarmKindData::RevocationNotDurable => AlarmKind::RevocationNotDurable,
         AlarmKindData::MisissuedCertificate => AlarmKind::MisissuedCertificate,
         AlarmKindData::DataNotDelivered => AlarmKind::DataNotDelivered,
+        AlarmKindData::DeliveryEpochLost => AlarmKind::DeliveryEpochLost,
     }
 }
 

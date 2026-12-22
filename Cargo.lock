@@ -5990,6 +5990,7 @@ dependencies = [
  "wayfinder-driver",
  "wayfinder-log",
  "wayfinder-server",
+ "wayfinder-storage",
  "wayfinder-version",
  "zerocopy",
 ]

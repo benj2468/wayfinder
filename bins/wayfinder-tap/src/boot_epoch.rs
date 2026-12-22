@@ -1,3 +1,110 @@
+//! This node's boot epoch: a counter that goes up at every start (design 46
+//! §3.1).
+//!
+//! It numbers the data this node tracks, together with a sequence number that
+//! starts over at each boot. If an epoch were ever used twice under one
+//! identity, a recorded frame or report from the first time would be believed
+//! the second. So it is stored before it is used, with the identity it belongs
+//! to, and a record that cannot be read gives no epoch at all.
+
+use std::path::Path;
+
+use anyhow::Context;
+use anyhow::bail;
+use wayfinder::interfaces::frame::Mac;
+use wayfinder::wayfinder_auth::Keypair;
+use wayfinder_alarm::AlarmKind;
+use wayfinder_alarm::NodeId;
+use wayfinder_alarm::Severity;
+use wayfinder_alarm::Subject;
+use wayfinder_storage::DurableStore;
+use wayfinder_storage::FileStore;
+
+/// The identity's public key, then the epoch, big-endian.
+const RECORD_LEN: usize = 32 + size_of::<u32>();
+
+/// Random starts are below this, which leaves at least as many boots above.
+const RANDOM_START_END: u32 = 1 << 31;
+
+/// Take this boot's epoch from the record at `path`, for the node `mac` whose
+/// identity is `key`. `minted` says that `key` was generated in this same boot.
+///
+/// `None` if there is no safe epoch to use, which raises
+/// [`AlarmKind::DeliveryEpochLost`]. The node then runs as usual and does not
+/// track its own traffic.
+pub fn next(path: &Path, key: &[u8; 32], minted: bool, mac: Mac) -> Option<u32> {
+    let random = || {
+        let [a, b, c, d, ..] = Keypair::generate_seed();
+        u32::from_le_bytes([a, b, c, d])
+    };
+    match advance(&mut FileStore::new(path), key, minted, random) {
+        Ok(epoch) => Some(epoch),
+        Err(e) => {
+            tracing::error!(
+                path = %path.display(),
+                error = %format_args!("{e:#}"),
+                "no boot epoch, so this node will not track the delivery of its own \
+                 traffic. If the file is damaged, delete it and restart"
+            );
+            wayfinder_alarm::alarm!(
+                Severity::Warning,
+                AlarmKind::DeliveryEpochLost,
+                Subject::Node(NodeId::new(&mac.0)),
+                "{e}"
+            );
+            None
+        }
+    }
+}
+
+/// The epoch after the one in `store`, once it is stored.
+fn advance<S: DurableStore<Error = std::io::Error>>(
+    store: &mut S,
+    key: &[u8; 32],
+    minted: bool,
+    random: impl FnOnce() -> u32,
+) -> anyhow::Result<u32> {
+    let random = || (random() % RANDOM_START_END).max(1);
+    let epoch = match load(store)? {
+        Some((_, u32::MAX)) => bail!("boot epochs used up"),
+        Some((owner, last)) if owner == *key => last + 1,
+        // Another identity was installed. This one may have a past on another
+        // disk, as below, and the old one may come back.
+        Some((_, last)) => random().max(last + 1),
+        None if minted => 1,
+        // Either the first start with this version, or the file was lost while
+        // the identity was not. Nothing tells them apart, and a random start is
+        // very unlikely to repeat an epoch in the second case.
+        None => {
+            tracing::info!("no boot epoch recorded for this identity; starting at random");
+            random()
+        }
+    };
+    let mut record = [0; RECORD_LEN];
+    record[..32].copy_from_slice(key);
+    record[32..].copy_from_slice(&epoch.to_be_bytes());
+    store.save(&record).context("boot epoch not stored")?;
+    Ok(epoch)
+}
+
+/// The recorded identity and epoch, or `None` if nothing was ever recorded.
+fn load<S: DurableStore<Error = std::io::Error>>(
+    store: &mut S,
+) -> anyhow::Result<Option<([u8; 32], u32)>> {
+    let mut record = [0; RECORD_LEN];
+    let Some(len) = store.load(&mut record).context("boot epoch unreadable")? else {
+        return Ok(None);
+    };
+    let mut key = [0; 32];
+    key.copy_from_slice(&record[..32]);
+    let mut epoch = [0; 4];
+    epoch.copy_from_slice(&record[32..]);
+    match u32::from_be_bytes(epoch) {
+        epoch if len == RECORD_LEN && epoch != 0 => Ok(Some((key, epoch))),
+        _ => bail!("boot epoch record damaged"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,7 +193,12 @@ mod tests {
 
     #[test]
     fn a_record_it_cannot_read_gives_no_epoch_and_is_left_alone() {
-        for blob in [vec![], vec![0; 35], vec![0; 37], holding(KEY, 0).blob.unwrap()] {
+        for blob in [
+            vec![],
+            vec![0; 35],
+            vec![0; 37],
+            holding(KEY, 0).blob.unwrap(),
+        ] {
             let mut store = MemStore {
                 blob: Some(blob.clone()),
                 broken: false,
