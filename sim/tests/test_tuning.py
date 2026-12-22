@@ -31,9 +31,11 @@ RADIO = FreeSpacePathLoss(
 PROTOCOL = 0x88B5
 
 
-def _sim(
-    names=("a", "b", "c"), *, medium: Medium | None = Medium(phy=FixedRate(50_000))
-):
+#: The shared air most of these tests put their radios on.
+_MEDIUM = Medium(phy=FixedRate(50_000))
+
+
+def _sim(names=("a", "b", "c"), *, medium: Medium | None = _MEDIUM):
     """Radios 100 m apart in a line, all on RED."""
     (link,) = shared_lan(list(names), RADIO)
     link.medium = medium
