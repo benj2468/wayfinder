@@ -161,7 +161,7 @@ invocation from its own directory:
   target), a member of `bins/wayfinder-esp32c6`'s workspace so
   `just clippy-esp32c6` — and so CI's `build-embedded` — lints it, and pulled
   in by path from the Xtensa boards. The C6 owns it because it is the one ESP
-  CI can build; under the S3 it was linted only by hand.
+  on an upstream target, so `just ci` lints it too.
 - `libs/*/fuzz` (`wayfinder`, `batman`, `wayfinder-auth`, `ieee802154`,
   `lora-link`, `blue`, `rylr998`) —
   `cargo-fuzz` targets, not unit tests; run explicitly with `cargo fuzz run`,

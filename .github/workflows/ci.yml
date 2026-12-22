@@ -536,7 +536,7 @@ jobs:
           aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       - run: >-
-          scripts/ci-cached.sh ${{ matrix.board }} --package wayfinder-${{ matrix.board }} --manifest-path bins/wayfinder-${{ matrix.board }}/Cargo.toml --extra nix/firmware.nix --extra nix/esp-toolchain --extra flake.lock --extra scripts/stack-budget.py -- nix build --no-link --print-build-logs .#firmware-check-${{ matrix.board }}
+          scripts/ci-cached.sh ${{ matrix.board }} --package wayfinder-${{ matrix.board }} --manifest-path bins/wayfinder-${{ matrix.board }}/Cargo.toml --extra flake.nix --extra flake.lock --extra nix/default.nix --extra nix/firmware.nix --extra nix/esp-toolchain --extra scripts/stack-budget.py -- nix build --no-link --print-build-logs .#firmware-check-${{ matrix.board }}
       - uses: actions/cache/save@v4
         with:
           path: .ci-passed
