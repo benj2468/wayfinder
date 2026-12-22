@@ -866,4 +866,111 @@ mod tests {
             ))
         );
     }
+
+    /// A module that answers its first `answers` commands and then goes quiet
+    /// with the port still open: a lost reply, or a module that hung.
+    ///
+    /// Every [`connect`](Rylr998Connector::connect) after the first reaches a
+    /// module that answers everything.
+    struct GoesQuiet {
+        answers: usize,
+        attempts: Arc<AtomicUsize>,
+    }
+
+    impl Rylr998Connector for GoesQuiet {
+        type Stream = FromTokio<DuplexStream>;
+
+        async fn connect(&mut self) -> anyhow::Result<Self::Stream> {
+            use tokio::io::AsyncBufReadExt;
+            use tokio::io::AsyncWriteExt;
+
+            let first = self.attempts.fetch_add(1, Ordering::SeqCst) == 0;
+            let answers = if first { self.answers } else { usize::MAX };
+            let (client, module) = tokio::io::duplex(4096);
+            tokio::spawn(async move {
+                let mut module = tokio::io::BufReader::new(module);
+                let mut line = String::new();
+                let mut seen = 0;
+                while module.read_line(&mut line).await.is_ok_and(|n| n > 0) {
+                    line.clear();
+                    if seen < answers {
+                        let _ = module.write_all(b"+OK\r\n").await;
+                    }
+                    seen += 1;
+                }
+            });
+            Ok(FromTokio::new(client))
+        }
+    }
+
+    /// A link at SF7/125 kHz over a [`GoesQuiet`] module.
+    fn link_to_module_answering(
+        answers: usize,
+    ) -> (ReconnectingRylr998Link<GoesQuiet>, Arc<AtomicUsize>) {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let link = ReconnectingRylr998Link {
+            connector: GoesQuiet {
+                answers,
+                attempts: attempts.clone(),
+            },
+            name: "test".into(),
+            address: 1,
+            network_id: 18,
+            spreading_factor: SpreadingFactory::Sf7,
+            bandwidth: Bandwidth::Khz125,
+            coding_rate: CodingRate::Cr45,
+            preamble: 12,
+            inner: None,
+            broken: false,
+            backoff: Backoff::with_bounds(Duration::from_millis(5), Duration::from_millis(20)),
+        };
+        (link, attempts)
+    }
+
+    /// The setup commands `connect` sends before the link can carry anything.
+    const SETUP_COMMANDS: usize = 3;
+
+    /// Send one small frame.
+    async fn send_one(link: &mut ReconnectingRylr998Link<GoesQuiet>) -> Result<usize, LinkError> {
+        link.send(
+            Mac([2, 0, 0, 0, 0, 1]),
+            &LinkFrameData {
+                dst: Mac::BROADCAST,
+                protocol: 0x4305,
+                payload: &[0; 40],
+            },
+        )
+        .await
+    }
+
+    /// A lost reply costs the frame and a reconnect, not the node.
+    ///
+    /// The driver awaits `send` on its own loop, so one that never returns
+    /// stops every other link, every timer and every management write.
+    #[tokio::test(start_paused = true)]
+    async fn send_gives_up_on_a_module_that_stops_answering() {
+        let (mut link, attempts) = link_to_module_answering(SETUP_COMMANDS);
+
+        let sent = tokio::time::timeout(Duration::from_secs(60), send_one(&mut link))
+            .await
+            .expect("send must not wait forever for a reply");
+        assert!(matches!(sent, Err(LinkError::Io)));
+
+        send_one(&mut link)
+            .await
+            .expect("the link reconnects and carries the next frame");
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    }
+
+    /// A module that never answers its setup fails the connect, so the node
+    /// reports it at startup rather than hanging there.
+    #[tokio::test(start_paused = true)]
+    async fn connect_gives_up_on_a_module_that_never_answers() {
+        let (mut link, _attempts) = link_to_module_answering(0);
+
+        let connected = tokio::time::timeout(Duration::from_secs(60), link.connect())
+            .await
+            .expect("connect must not wait forever for a reply");
+        assert!(connected.is_err());
+    }
 }
