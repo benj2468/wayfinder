@@ -148,7 +148,11 @@ the engine itself is unchanged. See `libs/wayfinder` for `OgmAuth`.
    - **Advance** — within `BROADCAST_SEQNO_WINDOW` ahead. Moves the high-water,
      clears any watch.
    - **Duplicate** — at or within `BROADCAST_SEQNO_REORDER_TOLERANCE` behind.
-     The same flood by a second path; dropped, touching nothing.
+     The same flood by a second path; dropped. An exact copy touches nothing.
+     One behind opens a watch as well, and a *newer* one that arrives after the
+     run has persisted completes it. Otherwise an originator that restarts
+     against a high-water inside this band, or climbs into it, is refused until
+     its counter passes the old value (`wf-r3sn`).
    - **Implausible** — anything else. Opens a `SeqnoResyncWatch`, and once that
      run has persisted for `BROADCAST_SEQNO_RESET_PROTECTION` the high-water
      resynchronises **to the seqno that opened the run**, not to whichever

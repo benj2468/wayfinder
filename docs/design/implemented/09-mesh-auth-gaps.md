@@ -1480,6 +1480,12 @@ judges: OGM reordering is bounded by hop-by-hop re-flooding under a draining
 TTL, which spreads a flood's copies across a few sequence numbers rather than
 tens. `OGM_SEQNO_REORDER_TOLERANCE` is 16.
 
+Narrowing the band made this rarer rather than impossible: a restart against a
+high-water of 16 or less sat inside it from the first OGM, and every restart met
+past the first hop climbed into it, because the hop before had held the first
+numbers back. A number behind the high-water is therefore evidence too, and a
+newer one completes the run once it has persisted (`wf-r3sn`).
+
 **2. A first sighting has to seed the high-water, not be judged against zero.**
 With `OGM_SEQNO_WINDOW` narrower than the broadcast one (256), any originator
 already past that when first heard would read as out of band *on contact* — no

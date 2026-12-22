@@ -4309,12 +4309,13 @@ mod tests {
         for (orig, record) in engine.originator_table.iter() {
             assert_ne!(*orig, engine.self_ident, "own ident must never be tracked");
             if let Some(watch) = record.resync_watch {
-                assert_eq!(
-                    crate::SeqnoBands::OGM.classify(record.last_seqno, watch.seqno),
-                    crate::SeqnoVerdict::Implausible,
-                    "a watch only ever holds a number out of band against the \
-                     high-water it is evidence against: anything else would have \
-                     advanced it or been dropped as a stale copy"
+                assert!(
+                    watch.seqno != record.last_seqno
+                        && crate::SeqnoBands::OGM.classify(record.last_seqno, watch.seqno)
+                            != crate::SeqnoVerdict::Advance,
+                    "a watch only ever holds a number that contradicts the \
+                     high-water: a newer one would have advanced it, and an \
+                     exact copy agrees with it"
                 );
             }
             if let Some(hop) = record.best_next_hop {
