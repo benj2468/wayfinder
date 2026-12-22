@@ -163,7 +163,10 @@ fn every_board_passes_and_its_store_offset_is_the_one_it_used_to_hard_code() {
     assert_eq!(check(&parse(F411_MEMORY_X), &STM32F411RE), Ok(vec![]));
     assert_eq!(
         check(&parse(WL55_MEMORY_X), &STM32WL55JC),
-        Ok(vec![(DURABLE_STORE, 256 * 1024 - 2 * 2048)])
+        Ok(vec![
+            (REVOCATION_STORE, 256 * 1024 - 4 * 2048),
+            (DURABLE_STORE, 256 * 1024 - 2 * 2048),
+        ])
     );
 }
 
@@ -739,18 +742,9 @@ fn a_board_with_two_stores_gets_both_offsets() {
 
 #[test]
 fn a_store_offset_is_from_the_parts_flash_origin() {
-    let src = replace_region(
-        WL55_MEMORY_X,
-        FLASH,
-        "FLASH : ORIGIN = 0x08000000, LENGTH = 248K\n  \
-         REVOCATION_STORE : ORIGIN = 0x0803E000, LENGTH = 4K",
-    );
-    let part = Part {
-        stores: &[REVOCATION_STORE, DURABLE_STORE],
-        ..STM32WL55JC
-    };
+    // The WL55's flash starts at 0x08000000, not 0.
     assert_eq!(
-        check(&parse(&src), &part),
+        check(&parse(WL55_MEMORY_X), &STM32WL55JC),
         Ok(vec![
             (REVOCATION_STORE, 0x3_E000),
             (DURABLE_STORE, 0x3_F000)
