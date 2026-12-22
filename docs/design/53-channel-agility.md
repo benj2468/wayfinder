@@ -59,15 +59,15 @@ settled on seeds 0-11; the table is seeds 100-139.
 | weak jammer beside one radio | stay put | 35.2% | 0/40 | 40/40 |
 | | each moves alone | 31.6% | 0/40 | **0/40** |
 | | alone, then search | 33.0% | 0/40 | 31/40 |
-| | **this design** | **59.0%** | **40/40, median 6.5 s, worst 7.5 s** | 40/40 |
+| | **this design** | **59.3%** | **40/40, median 6.5 s, worst 7.0 s** | 40/40 |
 | strong jammer over the whole field, one channel | stay put | 0.1% | 0/40 | 40/40 |
 | | each moves alone | 54.4% | 37/40, median 5.5 s | 37/40 |
-| | **this design** | **53.1%** | **40/40, median 6.5 s, worst 11.5 s** | 40/40 |
+| | **this design** | **53.0%** | **40/40, median 6.5 s, worst 11.5 s** | 40/40 |
 | the same, finding the mesh again every 15 s | stay put | 0.1% | | 40/40 |
 | | each moves alone | 40.3% | | 37/40 |
-| | **this design** | **35.9%** | | 40/40 |
+| | **this design** | **36.2%** | | 40/40 |
 | the same on all sixteen channels | stay put | 0.1% | not possible | 40/40 |
-| | this design | 0.0% | not possible | 35/40 within 55 s; 40/40 within 147 s |
+| | this design | 0.0% | not possible | 40/40, median 11.8 s, worst 54.5 s |
 
 Before each attack the streams deliver about 61%: there are no link-layer
 retries, and these fields are full of marginal links. In the 45 s of jamming, the
@@ -82,7 +82,7 @@ Three things to take from it:
   behind in 3 fields of 40, and nobody can know in advance which attack it is.
 - **Against a jammer on every channel this makes things slightly worse.**
   Staying put needs no regrouping. The rule scatters the mesh and takes a median
-  of 15 s to collect it. That is the cost of not knowing the jammer is everywhere.
+  of 12 s to collect it. That is the cost of not knowing the jammer is everywhere.
 
 Not modelled: moving radios, a jammer over part of the channels, carrier sense
 (§4.7), and forged or malicious moves (§6).
@@ -429,8 +429,8 @@ from `poll_due_all`, so all three shells get it at once. Only the call to
     drown the real neighbours, send short frames under their addresses, and keep
     the alarm from ever going off: worse than jamming, which this design answers.
     That is why §4.2 counts only frames that are proven and current. What is left
-    is relaying live frames from elsewhere (a wormhole), which routing does not
-    defend against either.
+    is relaying live frames from elsewhere (a wormhole), a gap the mesh
+    already has (design 09, "Residual: wormhole").
   - *The whole mesh restarting.* Without a floor, a recording could move it once
     for each epoch it ever reached, and an outsider who followed it through `k`
     moves would learn `plan[1..k]` in clear and replay them to steer it onto
@@ -448,10 +448,7 @@ from `poll_due_all`, so all three shells get it at once. Only the call to
     never met, and it is LoRa-only, which is out of the first phase (§4.7).
 
   **The floor is not in the simulator**, and step (1) of the order of work adds it
-  with the rate limit. The nonce rule is, and §2 is measured with it. It
-  moves no delivery figure there by more than 0.3 points. The cost is in the
-  full-band case: as many meshes are whole again within 55 s, but the median went from 9 s to 15 s and the slowest from 95 s to
-  147 s.
+  with the rate limit. The nonce rule is, and §2 is measured with it.
 
 ### 6.2 Keeping the next channel secret
 
