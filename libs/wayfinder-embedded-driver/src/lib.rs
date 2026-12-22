@@ -729,13 +729,13 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
         // `select_array` reports which link fired; an empty link set (`N == 0`)
         // is pending forever, so the timer arm still drives OGM emission.
         let recv_futs = links.each_mut().map(|link| link.recv());
-        match select(select_array(recv_futs), clock.sleep(due)).await {
+        let woke = select(select_array(recv_futs), clock.sleep(due)).await;
+        // Read the clock again: the wait may have been long, and routes, proofs
+        // and the replay guard all measure from when a frame arrived.
+        let now = clock.now();
+        router.set_auth_time(now, wall.posture(now));
+        match woke {
             Either::First((result, idx)) => {
-                // The wait for this frame may have been long, and the replay
-                // guard bounds how late a frame may be: verify it against its
-                // arrival time, not the pre-sleep `now`.
-                let arrived = clock.now();
-                router.set_auth_time(arrived, wall.posture(arrived));
                 handle_link_result(now, router, idx, result, tx_buffer, fan_out, stage)
             }
             Either::Second(()) => poll_due_all(router, now, tx_buffer, stage),
@@ -1130,11 +1130,12 @@ impl<
         stage.frames.clear();
 
         let recv_futs = links.each_mut().map(|link| link.recv());
-        match select3(select_array(recv_futs), clock.sleep(due), mgmt.recv()).await {
+        let woke = select3(select_array(recv_futs), clock.sleep(due), mgmt.recv()).await;
+        // Same reason as `run_once`: everything below happens after the wait.
+        let now = clock.now();
+        router.set_auth_time(now, wall.posture(now));
+        match woke {
             Either3::First((result, idx)) => {
-                // Same reason as `run_once`: verify at the arrival time.
-                let arrived = clock.now();
-                router.set_auth_time(arrived, wall.posture(arrived));
                 handle_link_result(now, router, idx, result, tx_buffer, fan_out, stage)
             }
             Either3::Second(()) => {
@@ -1532,10 +1533,7 @@ mod tests {
 
     /// A driver on an open mesh, whose one `frame` arrives at `arrives`, after
     /// the loop planned at 30 s.
-    fn open_waking_driver(
-        arrives: Duration,
-        frame: Vec<u8>,
-    ) -> Driver<WakingLink, SharedClock, 1> {
+    fn open_waking_driver(arrives: Duration, frame: Vec<u8>) -> Driver<WakingLink, SharedClock, 1> {
         let time = std::sync::Arc::new(std::sync::Mutex::new(Duration::from_secs(30)));
         let link = WakingLink {
             time: time.clone(),

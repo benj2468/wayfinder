@@ -1336,16 +1336,17 @@ impl<
         // policy read's `&` are live at the same moment.
         let (revocation_rx, enrollment_policy_rx) = authority.split();
 
-        // How long the `select!` below waits, added to `now` when a mesh frame
-        // wakes it. Measured, rather than re-read from `start`, so that a
-        // caller that controls `now` still does.
+        // The time at which an arm of the `select!` below woke. The wait may have
+        // been long, and routes, proofs and the replay guard all measure from
+        // when a frame arrived, so no arm may use the `now` from before it.
+        // Measured, rather than re-read from `start`, so that a caller that
+        // controls `now` still does.
         let waiting_since = tokio::time::Instant::now();
+        let woke_at = || now + waiting_since.elapsed();
 
-        // Each arm reports the clock it planned against alongside its output:
-        // every arm but the periodic one plans at the `now` sampled above,
-        // while that one re-reads the clock after its sleep.  Dispatch must
-        // use the same instant the frames were planned at, or the transmit
-        // gate and auth tagging would judge them against a different one.
+        // Each arm reports the time it planned at alongside its output, because
+        // dispatch must use the same one, or the transmit gate and auth tagging
+        // would judge the frames against a different clock.
         let mut write_came_back = false;
         let (now, output): (Duration, LoopOutput) = {
             tokio::select! {
@@ -1390,11 +1391,8 @@ impl<
                     .then(|| tokio::time::Instant::now() + LINK_ERROR_REST);
                     let mut out = LoopOutput::none();
                     let mut guard = shared.write().await;
-                    // The wait for this frame may have been long, and the
-                    // replay guard bounds how late a frame may be: verify it
-                    // against its arrival time, not the pre-sleep `now`.
-                    let arrived = now + waiting_since.elapsed();
-                    guard.router.set_auth_time(arrived, clock.wall(arrived));
+                    let now = woke_at();
+                    guard.router.set_auth_time(now, clock.wall(now));
                     wayfinder_driver_core::handle_link_result(
                         now, &mut guard.router, idx, result, tx_buffer, fan_out, &mut out,
                     );
@@ -1402,6 +1400,7 @@ impl<
                 },
                 Ok(len) = local.recv(rx_buffer), if check_local => {
                     trace!(len, "host device rx frame");
+                    let now = woke_at();
                     let eth = &rx_buffer[..len];
                     (now, LoopOutput {
                         mesh: plan_host_frame(
@@ -1411,6 +1410,7 @@ impl<
                     })
                 },
                 Some((request, resp_tx)) = query_rx.recv(), if check_server => {
+                    let now = woke_at();
                     // Still served here, and still under the write guard. Reads
                     // reaching this arm are the ones from a transport with no
                     // `RouterHandle` wired (the in-process channel server);
@@ -1451,6 +1451,7 @@ impl<
                     (now, LoopOutput::none())
                 },
                 Some((record, ack)) = recv_revocation(revocation_rx), if check_server => {
+                    let now = woke_at();
                     // The authority signed and persisted this; flooding it is
                     // this loop's half of the act. Acknowledged either way, so
                     // the operator is told whether the revocation was actually
@@ -1474,20 +1475,17 @@ impl<
                     // so this does not have to exclude the management reads.
                     let guard = shared.read().await;
                     let _ = reply.send(build_auth_snapshot(&guard.router, guard.identity_seed));
-                    (now, LoopOutput::none())
+                    (woke_at(), LoopOutput::none())
                 },
                 () = revocation_written(revocations) => {
                     write_came_back = true;
-                    (now, LoopOutput::none())
+                    (woke_at(), LoopOutput::none())
                 },
                 _ = sleep(next_due), if check_periodic => {
-                    // Re-read the clock: `now` was sampled before the `select!`
-                    // and this arm has just slept `next_due` past it, so using
-                    // it here would stamp every schedule, proof and backoff the
-                    // whole sleep in the past.  On a settled mesh that is a
-                    // two-minute error, and it is the same clock the receive
-                    // arm — which does *not* sleep — stamps proofs with, so the
-                    // two would disagree about how old a proof is.
+                    // Re-read the clock rather than use the `now` from before
+                    // the sleep: that would stamp every schedule, proof and
+                    // backoff the whole sleep in the past, which on a settled
+                    // mesh is a two-minute error.
                     let now = start.elapsed();
                     trace!("polling OGMs, keep-alives, next-hop challenges and probes");
                     let mut out = LoopOutput::none();
