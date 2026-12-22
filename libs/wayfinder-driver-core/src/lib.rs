@@ -496,15 +496,13 @@ fn strip_directed<'a, R: RouterOps>(router: &mut R, frame: &'a LinkFrame) -> Opt
 /// `buf` holds the frame body in `buf[..body_len]` and must reserve at least
 /// [`DIRECTED_TRAILER_LEN`] spare bytes after it (`buf.len() >= body_len +
 /// DIRECTED_TRAILER_LEN`) for the tag to be written into; the caller owns the
-/// buffer, so reserving that space is its concern.  Returns the length to
-/// send next to the proof form applied, which `plan_dispatch` needs to know
-/// whether the frame counts toward design 36's delivery ledger:
+/// buffer, so reserving that space is its concern.  Returns:
 ///
-/// * `Some((body_len, RequiredProof::None))` — send the body untagged: auth is
-///   disabled, or [`required_proof`] exempts this sub-type (see its doc for
-///   which ones, and why each either cannot carry a pairwise tag or need not).
-/// * `Some((body_len + trailer_len, proof))` — the trailer was written; send
-///   the body plus trailer.
+/// * `Some(body_len)` — send the body untagged: auth is disabled, or
+///   [`required_proof`] exempts this sub-type (see its doc for which
+///   ones, and why each either cannot carry a pairwise tag or need not).
+/// * `Some(body_len + DIRECTED_TRAILER_LEN)` — the tag was written; send the
+///   body plus trailer.
 /// * `None` — auth is on but the frame can't be tagged (no verified key for
 ///   `dst` yet, or the pairwise counter is exhausted); the caller must **drop**
 ///   it rather than emit it in the clear.
@@ -517,7 +515,7 @@ fn tag_directed_into<R: RouterOps>(
     protocol: u16,
     body_len: usize,
     buf: &mut [u8],
-) -> Option<(usize, RequiredProof)> {
+) -> Option<usize> {
     // The same rule the receiver applies, read off the same field, so the two
     // halves cannot drift: a sub-type `required_proof` would refuse
     // untagged on ingress is never emitted untagged either.
@@ -529,10 +527,10 @@ fn tag_directed_into<R: RouterOps>(
 
     let Some(auth) = router.auth_mut() else {
         // Auth disabled: send the body untagged.
-        return Some((body_len, RequiredProof::None));
+        return Some(body_len);
     };
     match proof {
-        RequiredProof::None => return Some((body_len, RequiredProof::None)),
+        RequiredProof::None => return Some(body_len),
         RequiredProof::Tag | RequiredProof::NonceTag | RequiredProof::Fanout => {}
         // Unreachable from this node's own emitters, which only ever write a
         // form they can prove — but staging one would put an unprovable frame
@@ -567,7 +565,7 @@ fn tag_directed_into<R: RouterOps>(
         RequiredProof::None | RequiredProof::Drop => return None,
     };
     if signed.is_some() {
-        Some((body_len + trailer_len, proof))
+        Some(body_len + trailer_len)
     } else {
         // Auth on but we can't tag this directed frame (no verified key for dst
         // yet, or counter exhausted): the caller drops it rather than emit it in
@@ -1446,7 +1444,7 @@ pub fn plan_dispatch<'a, R: RouterOps>(
     num_interfaces: usize,
 ) -> Option<DispatchPlan<'a>> {
     let () = INTERFACE_SET_FITS_ROUTER;
-    let (send_len, proof) = tag_directed_into(router, now, dst, protocol, body_len, buf)?;
+    let send_len = tag_directed_into(router, now, dst, protocol, body_len, buf)?;
 
     // The BATMAN sub-type of this outgoing frame (its leading payload byte),
     // used to consult each candidate interface's per-link transmit gates
@@ -1511,10 +1509,11 @@ pub fn plan_dispatch<'a, R: RouterOps>(
     // Design 36 §4.2: a pairwise-tagged frame counts as sent toward its next
     // hop only once it has somewhere to go. Counting at tagging time would
     // charge the neighbour for a frame this node dropped on its own transmit
-    // gate or for want of a route. `NonceTag` and `Fanout` are left out, as
-    // the receiving side leaves them out of `accepted`.
-    if proof == RequiredProof::Tag && !targets.is_empty() {
-        note_directed_sent(router, dst);
+    // gate or for want of a route. Only a frame that carries a trailer can
+    // count, so the one comparison below is all an untagged frame (auth off,
+    // or an exempt sub-type) pays; the helper decides the rest.
+    if send_len != body_len && !targets.is_empty() {
+        note_directed_sent(router, dst, protocol, &buf[..body_len]);
     }
 
     Some(DispatchPlan {
@@ -1524,16 +1523,24 @@ pub fn plan_dispatch<'a, R: RouterOps>(
 }
 
 /// Count one committed pairwise-tagged frame toward next hop `dst` in design
-/// 36's delivery ledger.
+/// 36's delivery ledger, given the frame's `protocol` and untagged `body`.
 ///
-/// Kept out of line on purpose. Inlined, the ledger's two table scans made
-/// `plan_dispatch` large enough that the compiler stopped inlining its egress
-/// lookup, and every planned frame paid for that, including frames on a node
-/// with auth off that never reach this call: `tx/unicast_resolved` slowed by
-/// about 17 ns (+35%) against `main`. A call here costs only the tagged frames
-/// that reach it, which already paid for a MAC.
+/// Only the `Tag` form counts. `NonceTag` (a proof response) and `Fanout`
+/// (one transmission, several audiences) are left out, as the receiving side
+/// leaves them out of `accepted`, so the form is re-read from the body here.
+///
+/// Kept out of line, and kept out of `tag_directed_into`'s return value, on
+/// purpose. Inlined, the ledger's table scans made `plan_dispatch` large
+/// enough that the compiler stopped inlining its egress lookup:
+/// `tx/unicast_resolved` slowed by about 17 ns (+35%) against `main`.
+/// Widening `tag_directed_into` to return the proof form instead cost
+/// `host/unicast_forward` about 0.45 µs (+9%) on a node with auth off. As it
+/// stands, a frame that reaches no call here pays one length comparison.
 #[inline(never)]
-fn note_directed_sent<R: RouterOps>(router: &mut R, dst: Mac) {
+fn note_directed_sent<R: RouterOps>(router: &mut R, dst: Mac, protocol: u16, body: &[u8]) {
+    if protocol != DEFAULT_BATMAN_ETHER_TYPE || required_proof(body) != RequiredProof::Tag {
+        return;
+    }
     if let Some(auth) = router.auth_mut() {
         auth.note_directed_sent(dst);
     }
@@ -1901,11 +1908,7 @@ mod tests {
             body.len(),
             &mut buf,
         );
-        assert_eq!(
-            out,
-            Some((body.len(), RequiredProof::None)),
-            "cert-control frame sent untagged"
-        );
+        assert_eq!(out, Some(body.len()), "cert-control frame sent untagged");
     }
 
     /// The full auth round-trip through the shared core: once two nodes have
@@ -3852,7 +3855,7 @@ mod tests {
                 body.len(),
                 &mut buf,
             ),
-            Some((body.len(), RequiredProof::None)),
+            Some(body.len()),
             "a keep-alive carries its own signature, not a pairwise tag"
         );
     }

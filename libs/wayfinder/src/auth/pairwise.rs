@@ -224,14 +224,16 @@ impl<
     /// Returns `false` (drop) if we have no key for `src`, the trailer is
     /// malformed, the tag is invalid, or the counter is a replay or too old.
     pub fn verify_directed(&mut self, src: Mac, frame: &[u8], trailer: &[u8]) -> bool {
-        let Some(counter) = self.verify_directed_tag(src, frame, trailer) else {
+        let Some((counter, ed_pubkey)) = self.verify_directed_tag(src, frame, trailer) else {
             return false;
         };
         match self.accept_recv_counter_windowed(src, counter) {
             CounterVerdict::Accepted => {
                 // Design 36's `accepted`: only here, so a forged, replayed or
-                // too-late frame never counts as delivered.
-                self.note_directed_accepted(src);
+                // too-late frame never counts as delivered. The identity is the
+                // one whose key just checked the tag, so the key table is not
+                // searched a second time (design 36 §4.7).
+                self.note_directed_accepted(src, ed_pubkey);
                 true
             }
             CounterVerdict::Stale => {
@@ -292,7 +294,7 @@ impl<
             tracing::trace!(?src, "auth: nonce-fresh verify asked for a non-proof frame");
             return self.verify_directed(src, frame, trailer);
         }
-        let Some(counter) = self.verify_directed_tag(src, frame, trailer) else {
+        let Some((counter, _)) = self.verify_directed_tag(src, frame, trailer) else {
             // Deliberately leaves any standing candidate alone: this frame
             // never authenticated, so it is not evidence about anything,
             // including about whether an earlier claim is still current.
@@ -344,12 +346,20 @@ impl<
     /// trailer is malformed, or the tag does not verify. Deliberately says
     /// nothing about replay: that is the one decision the two callers make
     /// differently, so it is the one thing this does not decide for them.
-    fn verify_directed_tag(&mut self, src: Mac, frame: &[u8], trailer: &[u8]) -> Option<u64> {
+    fn verify_directed_tag(
+        &mut self,
+        src: Mac,
+        frame: &[u8],
+        trailer: &[u8],
+    ) -> Option<(u64, [u8; 32])> {
         if trailer.len() != DIRECTED_TRAILER_LEN {
             tracing::trace!("auth: dropping directed frame with malformed tag trailer");
             return None;
         }
-        let Some(key) = self.live_neighbor(src).map(|n| n.pairwise_key) else {
+        let Some((key, ed_pubkey)) = self
+            .live_neighbor(src)
+            .map(|n| (n.pairwise_key, n.cert.ed_pubkey))
+        else {
             tracing::trace!("auth: dropping directed frame from an unverified neighbor");
             return None;
         };
@@ -364,7 +374,7 @@ impl<
             tracing::trace!("auth: dropping directed frame with an invalid tag");
             return None;
         }
-        Some(counter)
+        Some((counter, ed_pubkey))
     }
 
     /// Allocate the next outgoing directed-frame counter (starting at 1).

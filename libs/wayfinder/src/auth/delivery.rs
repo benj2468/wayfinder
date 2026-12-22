@@ -84,10 +84,13 @@ impl<
         }
     }
 
-    /// Count one directed frame from `src` as accepted. Called only from
-    /// [`verify_directed`](Self::verify_directed)'s `Accepted` arm.
-    pub(super) fn note_directed_accepted(&mut self, src: Mac) {
-        if let Some(row) = self.live_row(src) {
+    /// Count one directed frame from `src`, under identity `ed_pubkey`, as
+    /// accepted. Called only from [`verify_directed`](Self::verify_directed)'s
+    /// `Accepted` arm, which passes the identity of the live key that checked
+    /// the tag. Taking it from there rather than looking `src` up again keeps
+    /// the receive path at one search of the key table (design 36 §4.7).
+    pub(super) fn note_directed_accepted(&mut self, src: Mac, ed_pubkey: [u8; 32]) {
+        if let Some(row) = self.ledger_row(src, ed_pubkey) {
             row.accepted = row.accepted.wrapping_add(1);
         }
     }
