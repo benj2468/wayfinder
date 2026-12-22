@@ -2188,6 +2188,114 @@ mod route_expiry {
         assert_eq!(r.best_next_hop, Some(mac(3)));
         assert_eq!(r.max_tq, 90);
     }
+
+    /// The Monte Carlo behind design 54's §5 tables: `BatmanEngine` fed by a
+    /// real `TrickleTimer` (1 s to 32 s), on the virtual clock. Not a check,
+    /// so it is `#[ignore]`d; run it with
+    /// `cargo nextest run -p batman --run-ignored only design_54_tables --no-capture`.
+    ///
+    /// For each seed the sender's fire times come from `TrickleTimer::on_emit`,
+    /// the first `heard` are fed to the receiving engine, the next `lost` are
+    /// dropped, and the one after is the arrival that has to find the path
+    /// alive. Today's verdict is the engine's own `next_hop`; the proposed
+    /// rules are evaluated on the `interval_estimate_ms` the engine learned.
+    /// "kept" is the budget a path gets if its neighbour dies right after the
+    /// `heard`th OGM, i.e. how long it is retained.
+    #[test]
+    #[ignore = "design 54 measurement harness, not a check"]
+    fn design_54_tables() {
+        const I_MIN: Duration = Duration::from_secs(1);
+        const I_MAX: Duration = Duration::from_secs(32);
+        const SEEDS: u32 = 20_000;
+        let imax_ms = I_MAX.as_millis() as u32;
+
+        // Σ_{j=1}^{lost+1} min(2·est·2^j, i_max), plus `lead` in front.
+        let ramp = |est: u32, lost: u32, lead: bool| -> u32 {
+            let mut sum = if lead { est } else { 0 };
+            for j in 1..=lost + 1 {
+                let term = est.saturating_mul(2u32 << j).min(imax_ms);
+                sum = sum.saturating_add(term);
+            }
+            sum
+        };
+        let today = |est: u32| est.saturating_mul(MAX_MISSED_OGMS);
+        let rule = |est: u32, lost: u32, lead: bool| today(est).max(ramp(est, lost, lead));
+
+        // (heard, lost, delivery delay ceiling in ms)
+        println!("heard lost delay | today L1 L2 L2+lead | kept: today L1 L2 L2+lead");
+        for &delay_ms in &[0u64, 200] {
+            for heard in [3usize, 4, 5, 6, 8, 10, 12] {
+                for lost in [1usize, 2] {
+                    let mut expired = [0u32; 4];
+                    let mut kept = [0u64; 4];
+                    for seed in 0..SEEDS {
+                        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
+                        engine.configure_interface_ogm(0, I_MIN, I_MAX, Duration::ZERO);
+                        let mut timer =
+                            crate::TrickleTimer::new(I_MIN, I_MAX, Duration::ZERO, seed);
+                        let mut rng_state = seed.wrapping_mul(0x9E37_79B9) | 1;
+                        let mut rng = move || {
+                            rng_state ^= rng_state << 13;
+                            rng_state ^= rng_state >> 17;
+                            rng_state ^= rng_state << 5;
+                            rng_state
+                        };
+                        let mut fires = [Duration::ZERO; 16];
+                        let mut now = Duration::ZERO;
+                        for fire in fires.iter_mut().take(heard + lost + 1) {
+                            now += timer.time_until(now);
+                            timer.on_emit(now);
+                            // Delivery delay, uniform in [0, delay_ms).
+                            let d = if delay_ms == 0 {
+                                0
+                            } else {
+                                u64::from(rng()) % delay_ms
+                            };
+                            *fire = now + Duration::from_millis(d);
+                        }
+                        for (i, &at) in fires.iter().take(heard).enumerate() {
+                            feed_ogm(&mut engine, 9, 2, i as u32 + 1, 255, at);
+                        }
+                        let est = engine.originator_table[&mac(9)].paths[0].interval_estimate_ms;
+                        let last = fires[heard - 1];
+                        let arrival = fires[heard + lost];
+                        let gap_ms = (arrival.as_millis() - last.as_millis()) as u32;
+
+                        assert!(engine.next_hop(last, mac(9)).is_some(), "fed path routes");
+                        let engine_expired = engine.next_hop(arrival, mac(9)).is_none();
+                        assert_eq!(
+                            engine_expired,
+                            gap_ms > today(est),
+                            "today rule: est {est} gap {gap_ms} last {last:?} arrival {arrival:?}"
+                        );
+                        let budgets = [
+                            today(est),
+                            rule(est, 1, false),
+                            rule(est, 2, false),
+                            rule(est, 2, true),
+                        ];
+                        for (k, b) in budgets.iter().enumerate() {
+                            expired[k] += u32::from(gap_ms > *b);
+                            kept[k] += u64::from(*b);
+                        }
+                    }
+                    let pct = |n: u32| 100.0 * f64::from(n) / f64::from(SEEDS);
+                    let mean = |s: u64| s as f64 / f64::from(SEEDS) / 1000.0;
+                    println!(
+                        "{heard} {lost} {delay_ms} | {:.1}% {:.1}% {:.2}% {:.2}% | {:.1} {:.1} {:.1} {:.1}",
+                        pct(expired[0]),
+                        pct(expired[1]),
+                        pct(expired[2]),
+                        pct(expired[3]),
+                        mean(kept[0]),
+                        mean(kept[1]),
+                        mean(kept[2]),
+                        mean(kept[3]),
+                    );
+                }
+            }
+        }
+    }
 }
 
 mod keepalive_deprioritization {
