@@ -161,7 +161,10 @@ fn every_board_passes_and_its_store_offset_is_the_one_it_used_to_hard_code() {
     );
     assert_eq!(
         check(&parse(DONGLE_MEMORY_X), &NRF52840_DONGLE),
-        Ok(vec![(DURABLE_STORE, 0xE_0000 - 2 * 4096)])
+        Ok(vec![
+            (REVOCATION_STORE, 0xE_0000 - 4 * 4096),
+            (DURABLE_STORE, 0xE_0000 - 2 * 4096),
+        ])
     );
     assert_eq!(check(&parse(F411_MEMORY_X), &STM32F411RE), Ok(vec![]));
     assert_eq!(
@@ -387,6 +390,7 @@ const DONGLE_AB: &[&str] = &[
     "BOOTLOADER_STATE : ORIGIN = 0x00007000, LENGTH = 4K",
     "FLASH : ORIGIN = 0x00008000, LENGTH = 420K",
     "DFU : ORIGIN = 0x00071000, LENGTH = 428K",
+    "REVOCATION_STORE : ORIGIN = 0x000DC000, LENGTH = 8K",
     "DURABLE_STORE : ORIGIN = 0x000DE000, LENGTH = 8K",
     "RAM : ORIGIN = 0x20000008, LENGTH = 256K - 8",
 ];
@@ -432,7 +436,10 @@ fn design_31_layouts_pass_and_keep_the_store_where_it_is() {
     );
     assert_eq!(
         check(&parse(&memory(DONGLE_AB)), &NRF52840_DONGLE),
-        Ok(vec![(DURABLE_STORE, 0xD_E000)])
+        Ok(vec![
+            (REVOCATION_STORE, 0xD_C000),
+            (DURABLE_STORE, 0xD_E000)
+        ])
     );
 }
 
@@ -823,14 +830,13 @@ fn a_second_store_is_held_to_the_same_shape_as_the_first() {
 
 #[test]
 fn a_dongle_second_store_may_not_reach_the_open_bootloader() {
-    let mut entries = DONGLE_AB.to_vec();
-    entries.push("REVOCATION_STORE : ORIGIN = 0x000E0000, LENGTH = 8K");
-    let part = Part {
-        stores: &[REVOCATION_STORE, DURABLE_STORE],
-        ..NRF52840_DONGLE
-    };
+    let src = replace_region(
+        DONGLE_MEMORY_X,
+        REVOCATION_STORE,
+        "REVOCATION_STORE : ORIGIN = 0x000E0000, LENGTH = 8K",
+    );
     assert!(matches!(
-        check(&parse(&memory(&entries)), &part),
+        check(&parse(&src), &NRF52840_DONGLE),
         Err(LayoutError::Reserved { name, owner: "Nordic Open Bootloader", .. }) if name == REVOCATION_STORE
     ));
 }
