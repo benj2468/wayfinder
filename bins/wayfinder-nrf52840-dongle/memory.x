@@ -24,11 +24,18 @@ MEMORY
    * corrupts the DFU path that is the only way to reflash without a probe.
    *
    * The two 4 KiB pages below that (0xDE000..0xE0000) are the durable identity
-   * store, DURABLE_STORE below. The app gets what is left: 0xDE000 - 0x1000 =
-   * 884K. `build.rs` derives the firmware's DURABLE_STORE_BASE from that
-   * region, and fails the build if FLASH or the store overlap each other,
-   * leave the part, or reach into the MBR or the bootloader's 128K
-   * (`libs/wayfinder-memory-layout`).
+   * store, DURABLE_STORE below. The two below those (0xDC000..0xDE000) are
+   * REVOCATION_STORE, the revocation list (design 40), so that a reset does
+   * not make this node trust a revoked one again. The app gets what is left:
+   * 0xDC000 - 0x1000 = 876K. `build.rs` derives the firmware's
+   * DURABLE_STORE_BASE and REVOCATION_STORE_BASE from those regions, and fails
+   * the build if any of the three overlap, leave the part, or reach into the
+   * MBR or the bootloader's 128K (`libs/wayfinder-memory-layout`).
+   *
+   * Whether a DFU reflash keeps the two stores depends on how much app data
+   * the dongle's Open Bootloader build preserves below itself, which is not
+   * recorded here. A lost revocation list is relearned from the mesh (design
+   * 40 §3.3).
    *
    * Flashing over SWD and dropping the bootloader entirely frees the top 128K
    * and the MBR both, in which case this can match the DK's layout — see
@@ -50,7 +57,8 @@ MEMORY
    * the S140's 13112-byte reservation put RAM origin far above these 8 bytes.
    *
    * Keep this in sync with RAM_ORIGIN in `main.rs`. */
-  FLASH : ORIGIN = 0x00001000, LENGTH = 884K
+  FLASH : ORIGIN = 0x00001000, LENGTH = 876K
+  REVOCATION_STORE : ORIGIN = 0x000DC000, LENGTH = 8K
   DURABLE_STORE : ORIGIN = 0x000DE000, LENGTH = 8K
   RAM : ORIGIN = 0x20000008, LENGTH = 256K - 8
 }

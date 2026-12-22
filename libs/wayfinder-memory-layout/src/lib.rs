@@ -420,8 +420,6 @@ pub const NRF52840_DONGLE: Part = Part {
         ),
     ],
     boot_origin: 0x1000,
-    // No revocation store yet: design 40 §8 gives the dongle its own change.
-    stores: &[DURABLE_STORE],
     ..NRF52840_DK
 };
 

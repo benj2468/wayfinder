@@ -23,10 +23,10 @@ use tracing::error;
 use tracing::info;
 use wayfinder_nrf::node::Stores;
 
-// `DURABLE_STORE_BASE`: the two 4 KiB pages just below the region reserved for
-// the Open Bootloader, which `build.rs` reads from `memory.x`'s
-// `DURABLE_STORE` region. Unlike the DK's, this cannot sit at the very top of
-// flash — the bootloader's own settings pages live there.
+// `DURABLE_STORE_BASE` and `REVOCATION_STORE_BASE`: two 4 KiB pages each, just
+// below the region reserved for the Open Bootloader, which `build.rs` reads
+// from `memory.x`'s regions of those names. Unlike the DK's, these cannot sit
+// at the very top of flash — the bootloader's own settings pages live there.
 include!(concat!(env!("OUT_DIR"), "/durable_store.rs"));
 
 /// `ORIGIN(RAM)` from `memory.x`, and so the address the stack bottoms out at
@@ -53,6 +53,7 @@ async fn main(spawner: Spawner) {
     let p = wayfinder_nrf::init_platform(RAM_ORIGIN);
     let flash = wayfinder_nrf::flash::share(p.NVMC);
     let identity = wayfinder_nrf::identity::resolve(flash, p.RNG, DURABLE_STORE_BASE);
+    let revocations = wayfinder_nrf::revocations::load(flash, REVOCATION_STORE_BASE);
 
     // LD1 (P0.06, active-low) lit = reached the run loop. The dongle does not
     // route the DK's P0.13. Moved into the task that actually lights it, since
@@ -70,8 +71,7 @@ async fn main(spawner: Spawner) {
     let Ok(task) = wayfinder_nrf::node::run(
         Stores {
             identity,
-            // Not yet: design 40 §8 puts the dongle after the DK.
-            revocations: None,
+            revocations,
         },
         Radio::new(p.RADIO, Irqs),
         p.USBD,
