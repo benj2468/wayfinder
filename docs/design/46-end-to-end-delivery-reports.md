@@ -1183,6 +1183,8 @@ Each is a failing test before its code, per the `tdd` skill:
    interface decides; with no interface at all, the frame is plain `Unicast`
    with no seqno. Turning `track_data` on at runtime starts tracking the next
    frame under the boot's epoch, with no restart.
+   `SetConfig` refuses to turn it on for a node with no boot epoch, which would
+   otherwise accept the setting and measure nothing.
 2b. A tracked frame whose assembled length exceeds the egress link's
    `FanOut::max_frame_len` is not sent, and its seqno is void: it is never
    judged lost, no ratio moves, and the `oversize` counter rises. One that
@@ -1304,6 +1306,10 @@ same verdicts.
   tracked links shows); and
   whether this node is tracking its own traffic at all (`boot_epoch` present,
   seqnos not exhausted).
+  This is `GetDeliveryStatus`, read by `wayfinderctl delivery`, the TUI's
+  Metrics tab and the Prometheus exporter. It gives the node's own boot epoch
+  rather than a yes or no, so that a reader can pair the counts of both ends of
+  a flow.
 - `trace!` on each report sent or received (metadata only, per the logging
   rules). `debug!` on each alarm transition.
 

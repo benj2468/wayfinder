@@ -170,6 +170,8 @@ pub struct FirstHopDelivery {
     /// Share of recent frames received, as 0..=255 for 0..=1. `None` until
     /// enough have been judged; drifts back towards 255 while nothing is.
     pub ratio: Option<u8>,
+    /// How long ago `ratio` last took in new frames. `None` when it has not.
+    pub ratio_age: Option<Duration>,
 }
 
 /// A change in what a source should say about one of its first hops.
@@ -745,6 +747,9 @@ impl<const DESTS: usize> SourceLedger<DESTS> {
                 delivered: slot.delivered,
                 judged: slot.judged,
                 ratio: slot.last_fold.map(|_| u8::MAX - slot.lost_at(now)),
+                ratio_age: slot
+                    .last_fold
+                    .map(|last| Duration::from_millis(now.elapsed_since(last).into())),
             })
         })
     }
@@ -855,6 +860,7 @@ impl ReceiverRow {
 #[derive(Debug)]
 pub struct ReceiverLedger<const SOURCES: usize> {
     rows: Vec<ReceiverRow, SOURCES>,
+    released_idle: u32,
 }
 
 impl<const SOURCES: usize> Default for ReceiverLedger<SOURCES> {
@@ -867,7 +873,16 @@ impl<const SOURCES: usize> ReceiverLedger<SOURCES> {
     /// An empty ledger.
     #[must_use]
     pub const fn new() -> Self {
-        Self { rows: Vec::new() }
+        Self {
+            rows: Vec::new(),
+            released_idle: 0,
+        }
+    }
+
+    /// How many rows have been released because their source went quiet.
+    #[must_use]
+    pub fn released_idle(&self) -> u32 {
+        self.released_idle
     }
 
     /// Sources being counted, out of `SOURCES`.
@@ -979,7 +994,10 @@ impl<const SOURCES: usize> ReceiverLedger<SOURCES> {
     }
 
     fn release_idle(&mut self, now: Millis) {
+        let before = self.rows.len();
         self.rows.retain(|row| row.release_due_ms(now) != Some(0));
+        let released = u32::try_from(before - self.rows.len()).unwrap_or(u32::MAX);
+        self.released_idle = self.released_idle.saturating_add(released);
     }
 }
 

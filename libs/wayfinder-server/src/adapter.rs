@@ -29,6 +29,11 @@ use wayfinder_protos::service::AlarmSeverityData;
 use wayfinder_protos::service::AlarmSubjectData;
 use wayfinder_protos::service::AlarmsData;
 use wayfinder_protos::service::ClockPostureData;
+use wayfinder_protos::service::DeliveryCountersData;
+use wayfinder_protos::service::DeliveryDestinationData;
+use wayfinder_protos::service::DeliveryFirstHopData;
+use wayfinder_protos::service::DeliverySourceData;
+use wayfinder_protos::service::DeliveryStatusData;
 use wayfinder_protos::service::EgressDecisionData;
 use wayfinder_protos::service::EnrollmentPolicyStatusData;
 use wayfinder_protos::service::InterfaceThroughputData;
@@ -850,9 +855,74 @@ impl<
                     rx_data: f.rx_data,
                     tx_keepalive_interval_ms: f.tx_keepalive.map(|k| k.interval_ms),
                     iface_name: self.interface_name(idx),
+                    track_data: f.track_data,
                 }
             })
             .collect()
+    }
+
+    fn delivery_status(&self) -> DeliveryStatusData {
+        let router = self.router;
+        let occupancy = |(used, capacity): (usize, usize)| TableOccupancyData {
+            used: used as u32,
+            capacity: capacity as u32,
+        };
+        let hops_to = |dest: Mac| {
+            router
+                .delivery_by_first_hop(self.now)
+                .filter(move |hop| hop.dest == dest)
+                .map(|hop| DeliveryFirstHopData {
+                    first_hop: hop.first_hop.as_bytes().to_vec(),
+                    first_seqno: hop.first_seqno,
+                    sent: hop.sent,
+                    delivered: hop.delivered,
+                    judged: hop.judged.into(),
+                    ratio: hop.ratio.map(u32::from),
+                    ratio_age_ms: hop
+                        .ratio_age
+                        .map(|age| u64::try_from(age.as_millis()).unwrap_or(u64::MAX)),
+                })
+                .collect()
+        };
+        let counters = router.delivery_counters();
+        DeliveryStatusData {
+            boot_epoch: router.boot_epoch(),
+            seqnos_exhausted: router.delivery_seqnos_exhausted(),
+            tracked_destinations: occupancy(router.tracked_dest_occupancy()),
+            reporting_sources: occupancy(router.reporting_source_occupancy()),
+            destinations: router
+                .untracked_by_dest()
+                .map(|(dest, untracked_frames)| DeliveryDestinationData {
+                    destination: dest.as_bytes().to_vec(),
+                    untracked_frames,
+                    first_hops: hops_to(dest),
+                })
+                .collect(),
+            sources: router
+                .delivery_receipts()
+                .map(|source| DeliverySourceData {
+                    source: source.orig.as_bytes().to_vec(),
+                    epoch: source.epoch,
+                    first_seqno: source.first_seqno,
+                    received: source.received,
+                })
+                .collect(),
+            counters: DeliveryCountersData {
+                data_unverified: counters.data_unverified,
+                data_no_key: counters.data_no_key,
+                data_older_epoch: counters.data_older_epoch,
+                data_no_free_row: counters.data_no_free_row,
+                reports_unverified: counters.reports_unverified,
+                reports_no_key: counters.reports_no_key,
+                reports_wrong_epoch: counters.reports_wrong_epoch,
+                reports_ahead: counters.reports_ahead,
+                reports_no_row: counters.reports_no_row,
+                reports_unsent: counters.reports_unsent,
+                data_oversize: counters.data_oversize,
+                data_sent_untracked: counters.data_sent_untracked,
+            },
+            sources_released: router.reporting_sources_released(),
+        }
     }
 
     fn keepalive_table(&self) -> Vec<KeepAliveEntryData> {
@@ -1335,6 +1405,10 @@ impl<
         self.view().link_features_table()
     }
 
+    fn delivery_status(&self) -> DeliveryStatusData {
+        self.view().delivery_status()
+    }
+
     fn keepalive_table(&self) -> Vec<KeepAliveEntryData> {
         self.view().keepalive_table()
     }
@@ -1794,6 +1868,16 @@ impl<
             }
             if let Some(v) = lf.rx_data {
                 features.rx_data = v;
+            }
+            if let Some(v) = lf.track_data {
+                if v && !self.router.tracks_own_traffic() {
+                    // Refused rather than accepted without effect: the operator
+                    // would believe that deliveries are being measured.
+                    return Err("this node cannot track its traffic: it has no boot epoch \
+                         (a host needs runtime_state_path)"
+                        .to_string());
+                }
+                features.track_data = v;
             }
             if let Some(v) = lf.tx_keepalive {
                 features.tx_keepalive =

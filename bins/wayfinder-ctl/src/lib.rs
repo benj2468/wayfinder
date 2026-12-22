@@ -2,7 +2,7 @@
 //!
 //! Subcommands are grouped by subject, and the groups answer six different
 //! questions:
-//! * **The node you name** — `node-info`, `routes`, `keepalive`, `throughput`,
+//! * **The node you name** — `node-info`, `routes`, `keepalive`, `delivery`, `throughput`,
 //!   `metrics`, `logs`, `resolve`, and the [`link`] and [`auth`] groups. These
 //!   open a [`wayfinder_client::Client`] and ask a node about itself.
 //! * **[`provider`]** asks a *different* node — the mesh's certificate
@@ -111,6 +111,11 @@ pub enum Command {
     Routes,
     /// The per-neighbor keep-alive heartbeat liveness table.
     Keepalive,
+    /// How much of this node's own traffic arrived, per destination and first
+    /// hop, and what it has received from nodes that track theirs. A node
+    /// tracks its traffic on the interfaces that have `track_data` on
+    /// (`link set --track-data true`).
+    Delivery,
     /// Per-interface and node-wide throughput estimates.
     Throughput,
     /// Aggregate node health and topology metrics.
@@ -791,6 +796,7 @@ async fn dispatch_query(
         Command::NodeInfo => output::node_info(&client.node_info().await?, output)?,
         Command::Routes => output::routing_table(&client.routing_table().await?, output)?,
         Command::Keepalive => output::keepalive_table(&client.keepalive_table().await?, output)?,
+        Command::Delivery => output::delivery_status(&client.delivery_status().await?, output)?,
         Command::Throughput => output::throughput(&client.throughput().await?, output)?,
         Command::Metrics => output::node_metrics(&client.node_metrics().await?, output)?,
         // `--follow` never reaches here: `run` intercepts it, since a stream of

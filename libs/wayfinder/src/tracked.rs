@@ -130,7 +130,14 @@ impl<
     /// boot epoch, and room to track with. Which links it does so on is
     /// [`track_data`](crate::features::LinkFeatures::track_data).
     pub fn tracks_own_traffic(&self) -> bool {
-        TRACKED_DESTS != 0 && self.sent_ledger.boot_epoch().is_some()
+        self.boot_epoch().is_some()
+    }
+
+    /// The boot epoch this node numbers its own traffic under, or `None` while
+    /// it cannot track any (see [`tracks_own_traffic`](Self::tracks_own_traffic)).
+    /// A destination counts per epoch, so this pairs the counts of both ends.
+    pub fn boot_epoch(&self) -> Option<u32> {
+        self.sent_ledger.boot_epoch().filter(|_| TRACKED_DESTS != 0)
     }
 
     /// Whether some destination's numbers have run out, so that traffic to it
@@ -160,6 +167,11 @@ impl<
     /// Sources reported to, against the capacity for them.
     pub fn reporting_source_occupancy(&self) -> (usize, usize) {
         (self.received_ledger.occupancy(), REPORTING_SOURCES)
+    }
+
+    /// Sources this node stopped counting because they went quiet.
+    pub fn reporting_sources_released(&self) -> u32 {
+        self.received_ledger.released_idle()
     }
 
     /// Tracked packets that changed neither ledger, by reason.
