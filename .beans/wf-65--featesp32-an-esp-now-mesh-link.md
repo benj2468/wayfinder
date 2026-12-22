@@ -63,7 +63,7 @@ passes its host tests. **It has not run on a board.** What is left is design
 bean's "done when".
 
 Ben has no boards to hand, so those steps wait until some are available. The
-commands are in PR 445's description. No command can send the unicast over 250
+commands are in the pull request's description. No command can send the unicast over 250
 bytes that §10 first asked for: see wf-k7pz.
 
 ---
