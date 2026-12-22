@@ -401,6 +401,9 @@ impl SourceLimiter {
 /// this node will hold. Generous enough that no plausible fleet of operators
 /// and enrolling nodes reaches it, small enough to bound the sockets and tasks
 /// a single hostile peer can pin.
+///
+/// Mesh members stay counted after they authenticate; see
+/// [`PreAuthGuard::credentialed`].
 const MAX_UNCREDENTIALED_CONNECTIONS: usize = 64;
 
 /// How long a peer has to complete the TLS handshake before it is dropped.
@@ -497,7 +500,7 @@ impl PreAuthLimits {
 }
 
 /// A connection's claim on an uncredentialed slot, held from accept until the
-/// connection either proves a credential or ends.
+/// connection either proves a management credential or ends.
 ///
 /// Released early by [`PreAuthGuard::credentialed`], which is what keeps the
 /// cap a bound on *strangers*: an admin's long-lived session must not be
@@ -505,11 +508,12 @@ impl PreAuthLimits {
 pub(crate) struct PreAuthGuard(Option<tokio::sync::OwnedSemaphorePermit>);
 
 impl PreAuthGuard {
-    /// Hand the slot back: this connection has proved a credential and is no
-    /// longer part of the uncredentialed population.
+    /// Hand the slot back: this connection has proved a management credential
+    /// and is no longer part of the population being bounded.
     ///
-    /// The enrollment tier deliberately does *not* call this — a peer admitted
-    /// with no certificate at all is exactly the population being bounded.
+    /// Two tiers deliberately do *not* call this. An enrolling peer was admitted
+    /// with no certificate at all, and a member's certificate is one every node
+    /// on the mesh holds.
     fn credentialed(&mut self) {
         self.0 = None;
     }
@@ -993,21 +997,24 @@ where
         return Ok(());
     }
     tracing::debug!(?decision, "management connection authenticated");
-    // A connection that proved a credential is no longer part of the population
-    // the stranger cap bounds — see `PreAuthGuard`. The enrollment tier
-    // deliberately keeps its slot: a peer admitted with no certificate at all is
-    // precisely what that cap is for.
+    // A management credential is granted to a few chosen holders, so a
+    // connection that proved one leaves the population the stranger cap bounds;
+    // see `PreAuthGuard`. Two tiers keep their slot. An enrolling peer presented
+    // no certificate at all, and is precisely what the cap is for. A member did
+    // present one, but every node on the mesh holds it, its one request
+    // (`GetVpnEnrollment`) is short-lived, and an idle connection outlives a
+    // revocation. Released, one compromised node could hold connections open
+    // without limit.
     //
     // Exhaustive, so that a tier added later has to say which population it is
-    // in. The viewer and member tiers were once missing here, and each of their
-    // connections used up a stranger's slot for as long as it stayed open.
+    // in. The viewer tier was once missing here, and each dashboard used up a
+    // stranger's slot for as long as it stayed open.
     match decision {
-        MgmtAccess::GrantedAdmin
-        | MgmtAccess::GrantedSelfKey
-        | MgmtAccess::GrantedViewer
-        | MgmtAccess::GrantedMember => guard.credentialed(),
+        MgmtAccess::GrantedAdmin | MgmtAccess::GrantedSelfKey | MgmtAccess::GrantedViewer => {
+            guard.credentialed()
+        }
         // `Denied` returned above.
-        MgmtAccess::GrantedEnrollment | MgmtAccess::Denied(_) => {}
+        MgmtAccess::GrantedMember | MgmtAccess::GrantedEnrollment | MgmtAccess::Denied(_) => {}
     }
     // Acknowledge a successful authentication before serving requests.
     send_response(&mut responses, RespKind::Empty(Empty {})).await?;
