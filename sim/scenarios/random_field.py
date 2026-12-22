@@ -23,6 +23,13 @@ episode::
 start-time routes instead of a uniformly drawn one, with the same behaviour
 and onset, so it pairs with both of the above.
 
+`build_faded_simulation` is the same kind of field in a place that fades
+(`randomise.FadingRanges`): links differ for reasons that last, instead of
+wobbling from frame to frame. It is meant for a model that should learn from a
+link's history, but **`wayfinder-ml generate`'s labels are not fit for it yet**:
+they price each link from one instant of the channel, so a model would learn to
+guess an echo (wf-lb7e).
+
 Run on its own, it prints what a few seeds draw and how far each converges:
 `uv run --group sim python sim/scenarios/random_field.py [--seeds N]`
 """
@@ -32,7 +39,12 @@ from __future__ import annotations
 import argparse
 import dataclasses
 
-from wayfinder_sim.randomise import AttackRanges, draw_field
+from wayfinder_sim.randomise import (
+    AttackRanges,
+    FadingRanges,
+    FieldRanges,
+    draw_field,
+)
 from wayfinder_sim.scenario import Simulation
 
 DURATION_S = 120.0
@@ -66,6 +78,21 @@ CENTRAL_ATTACK = dataclasses.replace(ATTACK, placement="central")
 def build_central_attack_simulation(seed: int = 0) -> Simulation:
     """`build_simulation(seed)`'s field with `CENTRAL_ATTACK` drawn onto it."""
     return draw_field(seed, attack=CENTRAL_ATTACK).build_simulation()
+
+
+FADED = FieldRanges(noise_sigma_db=(0.5, 1.5))
+"""The default field with its per-frame noise down to measurement error, since
+the fades are now drawn on their own."""
+
+
+def build_faded_simulation(seed: int = 0) -> Simulation:
+    """A field like `build_simulation(seed)`'s, with `FadingRanges` drawn onto
+    it. The radios, side and transmit power are the same; the placement is too
+    unless the shadows would cut the field in two at the start.
+
+    Do not train on `wayfinder-ml generate`'s labels for it until wf-lb7e is
+    done: they are read from one instant of the fade."""
+    return draw_field(seed, FADED, fading=FadingRanges()).build_simulation()
 
 
 def main() -> None:

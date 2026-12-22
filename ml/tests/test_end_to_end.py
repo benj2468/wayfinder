@@ -180,6 +180,23 @@ def test_random_field_episodes_are_different_topologies() -> None:
     assert episode.batch.rows > 0
 
 
+def test_random_field_has_a_faded_version_of_each_episode() -> None:
+    """`random_field.py:build_faded_simulation` keeps the seed's radios and puts
+    them in a place that fades (design 57)."""
+    clean = scenarios.load(str(SCENARIO_DIR / "random_field.py"))
+    faded = scenarios.load(
+        str(SCENARIO_DIR / "random_field.py") + ":build_faded_simulation"
+    )
+    for seed in range(3):
+        assert faded.build(seed).node_names == clean.build(seed).node_names
+
+    (episode,) = generate.episodes(
+        faded.build, count=1, seed=0, duration_s=30.0, interval_s=5.0
+    )
+    episode.batch.validate()
+    assert episode.batch.rows > 0
+
+
 def test_random_field_has_an_attacked_twin_of_each_episode() -> None:
     """`random_field.py:build_attacked_simulation` captures a radio on the same
     field `build_simulation` draws for that seed, so a clean and an attacked
