@@ -900,6 +900,112 @@ without `--dropped-only`, reports too. No torch.
   average view does not shift; it does not bound a signal local in time or
   to the routers next to the insider, which pooling dilutes.
 
+### Which relay is it? Pooling the whole mesh's delivery counts
+
+The sections above say a data-only insider's signal has to come from the data
+plane. `insider_locate.py` measures how far that signal goes. One source
+cannot tell an insider from a poor link, because honest drawn fields lose
+plenty too. A whole mesh can: every flow through the insider loses more than
+its links explain, and flows over the same links that avoid it do not.
+
+The model has two parts:
+
+1. **`LinkLoss`** learns, on honest meshes, how much a hop loses at each link
+   quality the routers report (ten knots, binomial maximum likelihood).
+   The knot at quality 0 fits lower than the one at 130 (15% against 63%)
+   only because almost no honest hop reports a quality that low, so that
+   knot rests on a handful of counts; it is not a claim that dead links
+   lose less.
+2. **`suspects`** scores each relay by how much better the counts are
+   explained if it also withheld a share of what it was handed (a
+   log-likelihood ratio). One loss scale is fitted per mesh. The top suspect's
+   loss is accounted for before the others are scored, so an honest relay
+   sharing its flows is not blamed for it.
+
+It is ten learned numbers and a likelihood, not a neural network, so it
+trains in seconds on a CPU. The score comes with the relay's name and an
+estimate of the share it drops, which is what an operator would act on.
+
+```bash
+uv run python -m wayfinder_ml.insider_locate --field sharp    # about 9 min on 4 cores
+uv run python -m wayfinder_ml.insider_locate --field default  # about 7 min
+```
+
+Conditions: one selective forwarder or grayhole (dropping 20–80%) on the
+busiest relay from 40 s, judged on the 60 s after. One to three streams drawn
+across the insider and three to eight between random honest radios, 1–5
+packets a second each. Curve fitted on honest seeds 300–339, threshold set on
+honest seeds 340–439 at 5% false alarms, tested on seeds 440–539, attacked and
+honest. `sharp` is `reroute_sweep.py`'s fields (weaker radio, larger square,
+steep waterfall); `default` is `FieldRanges()`, with many half-working links.
+"Raw loss" ranks relays by the share of packets lost on routes through them.
+
+**Both ends asked what they sent and received** (`counts`), insiders that
+withheld at least 20 packets in the minute:
+
+| fields | insider | meshes | model ranks it first | model catches it | honest relay blamed | raw loss ranks it first | raw loss catches it |
+|---|---|---|---|---|---|---|---|
+| sharp | selective forwarding | 45 | 100% | 100% | 11% | 64% | 80% |
+| sharp | grayhole | 39 | 97% | 90% | 3% | 33% | 3% |
+| default | selective forwarding | 43 | 100% | 100% | 9% | 79% | 93% |
+| default | grayhole | 34 | 97% | 88% | 0% | 50% | 9% |
+
+On the honest twins the model raises an alarm in 7% (sharp) and 8% (default)
+of meshes, against the 5% asked for.
+
+**The same runs under weaker evidence**, as ranked first / caught / honest
+relay blamed, by the model:
+
+| evidence | sharp, selective | sharp, grayhole | default, selective | default, grayhole | alarm on honest twins |
+|---|---|---|---|---|---|
+| `counts` | 100 / 100 / 11% | 97 / 90 / 3% | 100 / 100 / 9% | 97 / 88 / 0% | 7%, 8% |
+| `counts`, tables polled every 5 s | 91 / 76 / 11% | 87 / 72 / 3% | 88 / 88 / 35% | 88 / 79 / 18% | 8%, 10% |
+| `counts`, insider names a false next hop | 87 / 84 / 16% | 51 / 41 / 18% | 72 / 70 / 14% | 79 / 76 / 6% | 7%, 8% |
+| `reports` (design 46's source ledger) | 82 / 73 / 24% | 82 / 69 / 13% | 88 / 81 / 44% | 68 / 79 / 38% | 3%, 5% |
+
+- **A grayhole can be found.** It is the insider that "looks like a bad
+  radio", and raw loss catches 4 of the 73. The model catches 65.
+- **Ask both ends.** Under `reports` a lost delivery report reads as lost
+  data, and it is charged to the forward path. That is design 46 §4.2's
+  report-path limit, and it blames an honest relay in 13–44% of attacked
+  meshes. Counts read from both ends have no such error. wf-cnt2 asks whether
+  the router should expose them.
+- **An insider that lies in its own answers costs up to half the grayholes.**
+  It cannot leave the route, because an honest neighbour's table puts it
+  there, nor call its own links poor, because the other end's reading wins.
+  Naming a false next hop does work: the packets' real links are then
+  misread, and the named neighbour shares the blame.
+- **An insider that carries little traffic is not found.** Where it withheld
+  under 20 packets (16 sharp and 23 default meshes) the model caught 6% and
+  13%.
+
+What this does not cover:
+
+- **The router keeps none of these counts today.** Design 46 is proposed, not
+  built. This is a simulator result that says what the counts would buy.
+- **The counts themselves are trusted.** Without design 46 §3.1's end-to-end
+  tag an insider can forward junk in place of the data and keep the receiver's
+  count up. The sources and destinations here are all honest.
+- **One insider at a time**, not two shielding each other, and it either drops
+  steadily or not at all. An insider that turns its dropping on and off was
+  not tried.
+- **The tables above have per-frame noise only.** A shadow that lasts makes an
+  honest relay lose packets for as long as it stands there, which looks more
+  like a grayhole. #485 adds that to the sim. A one-off run on that branch
+  (`sharp`, `FadingRanges()`, `noise_sigma_db=(0.5, 1.5)`, fitted on seeds
+  300–329, threshold from 340–399, tested on 440–499, `counts`) gave:
+
+  | insider | meshes | model ranks it first | model catches it | honest relay blamed | raw loss catches it |
+  |---|---|---|---|---|---|
+  | selective forwarding | 28 | 100% | 86% | 4% | 25% |
+  | grayhole | 24 | 88% | 67% | 0% | 0% |
+
+  The alarm rose on 3% of the honest twins. The ranking holds up better than
+  the alarm: honest meshes now score higher, so the threshold has to be
+  higher too. Polling every 5 s costs more here, catching 64% and 25%. No
+  committed command reproduces these until #485 merges and this module takes
+  a fading option.
+
 ## Status
 
 The chain works end to end: a real simulation of real routers produces valid,
