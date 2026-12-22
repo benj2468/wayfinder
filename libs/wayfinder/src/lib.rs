@@ -202,6 +202,7 @@ pub mod link;
 mod capacity_tests;
 mod link_quality;
 mod routing_table;
+mod tracked;
 
 /// Capacity-erased access to a [`CentralRouter`], so a driver generic over a
 /// router names one type parameter instead of eleven const arguments.
