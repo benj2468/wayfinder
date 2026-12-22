@@ -69,7 +69,17 @@ In `bins/wayfinder-tui/src/ui.rs`, add a row/panel under `render_metrics`
 field off the `Snapshot`/`App` state defined in `bins/wayfinder-tui/src/app.rs`
 — add the fetch to wherever that snapshot gets refreshed.
 
-## 6. Extend the end-to-end smoke test
+## 6. Prometheus exporter
+
+In `bins/wayfinder-ctl/src/prometheus.rs`, render the new field in the page
+`wayfinderctl exporter` serves. A new field on `NodeMetrics` does not compile
+until `render_metrics` handles it; a field anywhere else is yours to remember.
+A new query also needs a `Snapshot` field, and a line in `exporter.rs`'s
+`collect`. Names follow Prometheus's conventions: base units, `_total` on
+counters only, and a value the node does not know is left out rather than
+written as 0.
+
+## 7. Extend the end-to-end smoke test
 
 The real over-the-wire test lives in `bins/wayfinder-ctl/tests/query.rs`, not
 in `wayfinder-tui` (CLAUDE.md's wording there is imprecise about which crate
@@ -83,7 +93,7 @@ owns it). It spins up a real authenticated `serve_tls_server` via the
    `node_info_query_renders_json_from_server` /
    `node_info_query_renders_human_from_server`.
 
-## 7. Unit tests on the router state itself
+## 8. Unit tests on the router state itself
 
 Per the TDD/unit-test conventions (see the `tdd` skill), the new estimator or
 gauge on `CentralRouter` needs its own `#[cfg(test)]` unit tests — edge cases
