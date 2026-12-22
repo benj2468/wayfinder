@@ -925,6 +925,7 @@ mod tests {
             .set_time(at(1), wayfinder_auth::Clocked::At(2_000_000));
         assert!(drain(&mut pair.sink, 5_000).is_empty());
         assert_eq!(pair.sink.delivery_counters().reports_unsent, 1);
-        assert_eq!(pair.sink.next_delivery_after(at(5_000)), None);
+        assert!(drain(&mut pair.sink, 60_000).is_empty());
+        assert_eq!(pair.sink.delivery_counters().reports_unsent, 1);
     }
 }
