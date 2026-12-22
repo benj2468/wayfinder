@@ -5,10 +5,11 @@ much rather it be a 'learned' speed rather than hard coded". Builds on design
 52 and lands after it.
 
 **Scope:** how `CentralRouter` (`libs/wayfinder`) decides the `LinkSpeed` it
-ranks interfaces by. A longer body on the existing next-hop challenge, an
-answer to it on open meshes, and the timing of both. **Not touched:** next-hop
-selection and TQ, the proof's meaning and schedule, and the ranking order of
-design 52 §3.
+ranks interfaces by. A longer body on the existing next-hop challenge, an answer
+to it on open meshes, and the timing of both. Also one optional `LinkT` method
+through which a radio reports what it knows about sending (§9). **Not touched:**
+next-hop selection and TQ, the proof's meaning and schedule, and the ranking
+order of design 52 §3.
 
 ## 1. Motivation
 
@@ -196,7 +197,7 @@ What this says about the method:
   so design 52's behaviour. Nothing is flooded: the type is already known to
   every node.
 - **A neighbour that cannot receive 1,200 bytes**, which is every board today
-  (their frame limit is 512), likewise never answers. See §9.4.
+  (their frame limit is 512), likewise never answers. See §10.4.
 - **A path that drops large frames** gives small answers and no padded ones. If
   the neighbour has answered a padded challenge on that link before, four in a
   row count as a `Slow` verdict, since full-size data is being lost too. If it
@@ -254,7 +255,7 @@ declaration for long is something an operator would want to see in the dashboard
 ## 8. Overloaded links: use the traffic itself (second step)
 
 A busy link needs no probe, because its own traffic shows what it carries.
-Design 36 (accepted, not built) has the neighbour report, in the proof's
+Design 36 (accepted; #476 is its first part) has the neighbour report, in the proof's
 tagged answer, how many of our frames it accepted. Accepted frames over the
 time between two answers, times the average size we sent, is the rate actually
 delivered:
@@ -266,7 +267,145 @@ So probes cover the idle link and counts cover the busy one. This waits for
 design 36. It needs no wire change beyond that design's, and gives nothing on
 an open mesh, whose answers carry no count.
 
-## 9. Open decisions
+## 9. What a link can report itself
+
+Ben asked on 2026-12-22 whether the link API should give more metrics than the
+few on each receive. Yes, a few, and of a different kind. What a link reports
+today (`rssi_dbm`, `snr_db`, `quality`) describes frames coming **in**. Choosing
+a link is about frames going **out**, and a radio that retries and adapts its
+rate already knows how that is going. Nothing carries it to the router.
+
+### 9.1 What each link could say
+
+| link | rate to a neighbour | delivery to a neighbour |
+|---|---|---|
+| ESP-NOW (#455) | fixed at 1 Mbit/s | yes: each unicast ends acknowledged or not. No retry count |
+| Raw L2 on Linux Wi-Fi | yes, if the driver fills it in | yes: sent, retried and failed counts |
+| Raw L2 on Ethernet | port speed only, wrong if a radio is behind the port | no |
+| UDP, raw IP | no | no |
+| 802.15.4 (nRF52840, AT86RF233) | fixed at 250 kbit/s | no, see below |
+| LoRa, BLE advertising | fixed by settings | no: neither format has acknowledgements |
+
+- **Linux** keeps [these per station](https://dyn.manpages.debian.org/testing/linux-manual-4.8/struct_station_info.9.en.html):
+  current bit rate, expected throughput, packets sent, retries, and failures
+  ("retries exceeded, no ACK"). Two conditions limit it. The neighbour must be
+  a station of our own card, which holds in ad-hoc, 802.11s and access-point
+  modes; a Wi-Fi client sees only its access point. And the neighbour's mesh
+  address must be its card's address. A node with an identity key derives its
+  mesh address from the key, so today that needs the card's address set to
+  match (see also wf-r2mc).
+- **ESP-NOW's** result means the other radio's MAC layer took the frame.
+  [Espressif says](https://docs.espressif.com/projects/esp-idf/en/v5.4.4/esp32c6/api-reference/network/esp_now.html)
+  it does not guarantee that the application got it.
+- **802.15.4** has acknowledgements in the standard, but we send every fragment
+  to the broadcast address, which nobody acknowledges. The nRF driver we use
+  reports one thing on sending, that the channel was busy. Getting delivery
+  means addressing frames and handling the acknowledgement and retry
+  ourselves: a change of wire format, not a missing getter.
+
+**So this does not cover a Silvus.** Behind UDP or an Ethernet port, neither
+the kernel nor we can see the radio. The padded challenge stays the answer
+there, unless the radio has an interface of its own to ask (§11).
+
+### 9.2 The method
+
+```rust
+/// What this medium knows about sending to `peer`, or `None` if nothing.
+/// Answers from what the link already holds: it never waits or transmits.
+fn send_report(&self, peer: Mac) -> Option<SendReport> { None }
+
+pub struct SendReport {
+    /// Useful throughput now, in kbit/s: an estimate, not the radio's raw bit rate.
+    pub rate_kbps: Option<u32>,
+    /// Share of recent unicasts acknowledged after the radio's own retries, 0..=255.
+    pub delivery: Option<u8>,
+    /// Share of recent transmissions that were retries, 0..=255.
+    pub retries: Option<u8>,
+}
+```
+
+- **Every field is optional and the default is `None`**, so no existing driver
+  changes. As with `speed` and `fan_out`, an enum or wrapper over links must
+  forward it.
+- **The link does the mapping and the smoothing**, as it does for
+  `LinkMetrics::quality`. A Wi-Fi link gives the kernel's expected throughput,
+  or a third of the bit rate where there is none, as batman-adv does. A report
+  with no unicast in the last 60 s behind it is `None`.
+- **Reading Linux's counters is a kernel round trip**, so that link refreshes
+  them in the background and answers from its copy.
+- **The shell carries it.** `wayfinder-driver-core` has no links. It says which
+  `(interface, neighbour)` pairs are due, every 5 s; the shell asks the link and
+  hands the answer to `CentralRouter::note_send_report`, beside `record_tx`.
+  The simulator has no `LinkT` and calls `note_send_report` itself.
+
+**The minimal-link rule.** Four radio crates' `CLAUDE.md` say the link trait is
+"deliberately minimal and fire-and-forget: no TX-side ACK/retry/CCA feedback in
+the shared trait". This changes the second half of that, so it is Ben's
+decision (§10.7). What the rule protects is kept: `send` still returns nothing
+about delivery, nobody waits for an acknowledgement, no frame is resent because
+of one, and a link that ignores the method is complete. The four files would
+say that instead.
+
+**Not included: queue backlog.** It is only useful once something can decide
+what to hold back or drop, which is traffic classes (wf-wa92). It belongs in
+that design.
+
+### 9.3 How far a report may steer
+
+A MAC-level acknowledgement is not authenticated. Whoever copies a neighbour's
+address can acknowledge its frames and throw them away, and design 38 §7
+already says an ACK is never evidence of delivery. So the rule of §3.4 holds
+here too: **a report may lower a link and never raise it above its
+declaration.**
+
+- **`rate_kbps`** sets the learned speed directly, with §3.3's thresholds and
+  gaps, and stops padded challenges on that link.
+- **`delivery` under a quarter** makes the link count as `Slow`, as a signal
+  below the quality floor does in design 52. It then gets the small challenge
+  every 30 s as a trial, and returns after four in a row are acknowledged.
+  Without the trial it would carry no unicasts and could never recover.
+- **`retries`** is shown to the operator and steers nothing.
+- **Never:** proving a next hop, changing TQ, or counting towards design 36 or
+  41's delivery evidence.
+
+What an attacker gets from that:
+
+| attacker | effect |
+|---|---|
+| Forges acknowledgements | hides loss. The link stays where design 52 has it today |
+| Suppresses them or jams | the link looks bad and traffic leaves it, which jamming does anyway |
+| Forges frames from a neighbour | nothing. A report is about frames we sent |
+
+On an authenticated mesh a lowered link only changes where the proof is offered
+first; the proof still decides where traffic goes. Design 36's count, which is
+tagged, is what catches a forger who acknowledges and discards.
+
+### 9.4 Cost on a board
+
+The numbers sit on the link-quality row, so that an operator can read them on a
+board. By the type sizes on a 32-bit target, a row is 20 bytes today, 24 with
+the learned speed of §3.5, and 28 with a report as well. The WL55 relay has 16
+rows, so 128 bytes of its 64 KB in all, of which this section is 64. An ESP32
+has 32 rows: 256 bytes. Flash is not measured, and the PR must quote it for the
+WL55, where every link answers `None` and most of the code should drop out.
+
+Every board has one interface today, so on a board this is something to observe
+and not something that changes a route.
+
+### 9.5 Showing it
+
+This answers part of wf-213. Per-neighbour delivery and retries reach the
+management API with the rest of the link-quality row, and cover two of
+ESP-NOW's five counters (`unicast_unacked`, `peer_demoted`). The other three
+count what a whole interface received or could not register, and still need
+wf-213's own per-link path.
+
+**Testing without radios.** Design 56 (a draft) gives simulated radios
+acknowledgements and retries, and counts `retries` and `gave_up` per radio.
+Kept per neighbour as well, those are exactly a `SendReport`, so a simulated
+mesh could exercise all of §9.3.
+
+## 10. Open decisions
 
 1. **Pad the existing challenge, or add a probe type?** *Recommended: pad it.*
    Older nodes already ignore it safely, and tagging, pinning and the one-hop
@@ -282,15 +421,26 @@ an open mesh, whose answers carry no count.
    notice and doubles the airtime.
 6. **Build step two with step one?** *Recommended: no.* Step one is useful
    alone and design 36 has its own schedule.
+7. **Add `send_report` to `LinkT`, relaxing the minimal-link rule?**
+   *Recommended: yes*, in §9.2's form. Without it a radio's own knowledge has no
+   way to the router, and wf-213 needs one too.
+8. **What to build first?** *Recommended:* the padded challenge, since it is
+   what covers a Silvus. Then `send_report` with ESP-NOW and the simulator as
+   its sources, once #455 is merged. Then Linux Wi-Fi, when someone runs the
+   mesh directly on it.
 
-## 10. Alternatives
+## 11. Alternatives
 
-- **Ask the radio.** The best answer where it exists, and the only one that
-  could rank two fast links. DLEP ([RFC 8175](https://www.rfc-editor.org/rfc/rfc8175.html))
+- **Ask an external radio.** The best answer where it exists, and with §9 the
+  only one that could rank two fast links. DLEP ([RFC 8175](https://www.rfc-editor.org/rfc/rfc8175.html))
   is a standard for a radio to tell its router the data rate to each
-  destination, and Linux reports it per Wi-Fi peer. I found no public
-  documentation that Silvus offers either, so it needs their manual or a radio
-  to check. It fits this design as another source for the learned speed.
+  destination. I found no public documentation that Silvus supports it or
+  another way to read the rate, so it needs their manual or a radio to check.
+  It would arrive as one more `SendReport`.
+- **More fields on each receive.** `LinkMetrics` describes the incoming
+  direction, and a send result has no received frame to ride on.
+- **Return the result from `send`.** Every caller would have to handle it, and a
+  link that learns it later would have to make the router wait.
 - **What batman-adv does.** B.A.T.M.A.N. V [takes the rate](https://zircon-guest.googlesource.com/third_party/linux/+/refs/heads/linux-6.18.y/net/batman-adv/bat_v_elp.c)
   from an override, then the Wi-Fi driver, then the Ethernet port speed, then a
   default. The last two are wrong behind an external radio. A
@@ -308,7 +458,7 @@ an open mesh, whose answers carry no count.
   another interface, and it returns the padding, doubling the airtime.
 - **Timing the send call.** A UDP send returns before anything is on the air.
 
-## 11. Tests first
+## 12. Tests first
 
 1. A UDP link that falls to 10 kbit/s beside a LoRa link loses the traffic, and
    regains it when it recovers. Two-node harness, open and authenticated. It
@@ -323,16 +473,25 @@ an open mesh, whose answers carry no count.
 7. A forged fast answer on an open mesh never lifts a link past its declaration.
 8. A neighbour that never answers a padded challenge stays at the declaration.
 9. After a change of speed, the next proof is sent at once.
+10. A link that reports a rate is ranked by it and gets no padded challenge.
+11. A link whose unicasts stop being acknowledged loses the traffic, and regains
+    it after four acknowledged trials.
+12. A report better than the declaration changes nothing, and no report ever
+    affects a proof or TQ.
+13. The boxed and enum links forward `send_report`.
 
-## 12. Key files
+## 13. Key files
 
 | file | change |
 |---|---|
-| `libs/wayfinder/src/link.rs` | `LinkT::speed_varies`; `LinkSpeed::Slow`'s documented bound |
-| `libs/wayfinder/src/link_quality.rs` | the learned speed on a row |
+| `libs/wayfinder/src/link.rs` | `LinkT::speed_varies`, `LinkT::send_report`, `SendReport`; `LinkSpeed::Slow`'s documented bound |
+| `libs/wayfinder/src/link_quality.rs` | the learned speed and the last report on a row |
 | `libs/wayfinder/src/speed_check.rs` (new) | the check in progress and §3.3's rule, free of I/O |
 | `libs/wayfinder/src/auth/proof.rs` | `answer_challenge` accepts padding; issue and verify under the check's own nonce |
 | `libs/wayfinder/src/lib.rs` | `handle_next_hop_proof`'s open-mesh answer; `interface_toward`, `challenge_covers` |
 | `libs/batman/src/engine.rs` | make one neighbour's proof due now |
-| `libs/wayfinder-driver-core/src/lib.rs` | `poll_due_speed_checks`, and its deadline in the periodic sleep |
+| `libs/wayfinder-driver-core/src/lib.rs` | `poll_due_speed_checks` and which reports are due, with their deadlines in the periodic sleep |
+| the three driver shells | ask the link, call `note_send_report` |
+| `libs/espnow-link` | the first link to answer, from its peer table |
+| `CLAUDE.md` of `rylr998`, `at86rf233`, `nrf-ieee802154`, `ieee802154` | the minimal-link rule's new wording |
 | `libs/batman/src/wire.rs`, `libs/wayfinder-shark` | the two bodies' documentation and dissection |
