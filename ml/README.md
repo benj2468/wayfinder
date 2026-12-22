@@ -39,7 +39,11 @@ delivers most. That is the minimum sum of `−ln p` over its hops
 (`generate.LABEL_COST`), because nothing on the data path re-sends a lost
 frame per hop, so a path delivers the product of its hops' deliveries. Up to
 schema version 2 the labels were in ETX, which assumes that re-send and so
-labelled a direct link over a relay that delivered more (wf-92p2). Training is then supervised imitation of a
+labelled a direct link over a relay that delivered more (wf-92p2). Two more
+things make a label usable by a running router (schema version 4, wf-1fad): a
+link's `p` is its average over fading, not one frame's draw, and the path may
+only use steps some router already holds, since a router can only be asked to
+forward along those. Training is then supervised imitation of a
 privileged expert — no reward shaping, no environment interaction loop, no RL
 machinery. That is a deliberately boring choice for v1, and it is what makes
 the first result cheap to get and easy to trust.
@@ -65,6 +69,8 @@ oracle.py     privileged labeler, ETX or -ln p (pure; no simulator import)
 features.py   router state -> training rows
 scenarios.py  resolving a `sim/scenarios` module to something buildable
 generate.py   simulation -> shards
+steering.py   a policy choosing the next hops of a running mesh
+link_delivery.py  what a node hears of each link, as evidence of its delivery
 shards.py     the portability seam (.npz)
 train/        model, training loop, ONNX export   [needs only numpy + torch]
 ```
@@ -79,12 +85,11 @@ to, and `--rows N` dumps individual rows sampled evenly across the dataset.
 $ wayfinder-ml generate ../sim/scenarios/random_field.py --episodes 1 --seed 0 --duration 60 --out data/
 $ wayfinder-ml inspect data/
 rows              18360
-labelled          8999 (49.0%)
-  unlabelled      9361 — the true next hop was not among the router's candidates
+labelled          18360 (100.0%)
 with a choice     18358 (100.0%) — rows offering more than one candidate
-baseline agrees   4447 of 8999 (49.4%) where a choice existed — the figure to beat
-                  4447 of 8999 (49.4%) pooled — flattered by single-candidate rows, which cannot be got wrong
-regret (-ln p)    mean 0.189; 4552 rows (50.6%) where the baseline's pick costs more
+baseline agrees   10384 of 18358 (56.6%) where a choice existed — the figure to beat
+                  10386 of 18360 (56.6%) pooled — flattered by single-candidate rows, which cannot be got wrong
+regret (-ln p)    mean 0.106; 7974 rows (43.4%) where the baseline's pick costs more
 ```
 
 Three things deserve emphasis, because they are the ones that decide whether a
@@ -98,42 +103,36 @@ sweep produced anything:
   points.
 - **Regret is the headroom**, and it is what separates a disagreement that
   matters from one that does not. It is in the label's `−ln p`, so a mean of
-  0.189 means the baseline's picks deliver about `exp(−0.189)`, 83%, of the
+  0.106 means the baseline's picks deliver about `exp(−0.106)`, 90%, of the
   oracle's. Two near-equal paths disagreed over cost
   nothing; a pick with no path behind it at all (`dead ends`) is counted
   separately, since infinite regret would swallow the mean.
-- **Half the rows are unlabelled, and `−ln p` labels made it so.** The same
-  18 360 rows are 64.2% labelled under ETX labels (schema version 2) and
-  49.0% under `−ln p`. On the 4 990 rows ETX labels and `−ln p` does not,
-  the `−ln p` path is longer every time (3.4 hops on average against 1.3)
-  and starts on a stronger link (first-hop delivery 0.96 against 0.71): a
-  perfect-ish link costs almost nothing under `−ln p`, so a chain of strong
-  short hops beats one marginal long one. Its first hop is a neighbor the
-  router does not hold as a path to that originator at all: in none of those
-  rows is it a candidate cut off past slot 4, and every one of those
-  originators had four paths or fewer. The candidate set, not the slot
-  limit, is the binding constraint. On the attacked fields below (seeds
-  100–219) the drop is larger, 82.2% to 36.6% of 3 304 290 rows, for the same
-  reason (4.1 hops against 1.0; first hop 0.98 against 0.88). Every
-  agreement and lift figure is computed over labelled rows, so a figure
-  measured under ETX labels and one under `−ln p` are over different rows.
-  (These splits come from relabelling the same router snapshots under both
-  costs in a one-off script, not from a committed command; the `−ln p`
-  shares match `inspect` and the attack baseline's conditions exactly.)
+- **An unlabelled row is one whose candidates all lead nowhere.** The oracle
+  only uses paths some router holds (`generate.held_graphs`), so the best
+  next hop is nearly always among a router's candidates and nearly every row
+  is labelled. Up to schema version 3 it could use any radio link, which left
+  half of these same rows unlabelled and named next hops that did not
+  forward the way the label assumed ("Steering a live mesh", below).
+
+**Figures labelled the old way.** The "On attacked fields: the OGM-only
+baseline" section was measured from labels at schema version 3 and has not
+been re-run. The link-forecast and next-hop-choice sections use their own
+noiseless map, not these labels, so they stand.
 
 `--rows` is the last resort when a number looks wrong — it prints each
 candidate's features, its oracle `−ln p`, and which slot each policy picked:
 
 ```
-row 736   4 candidates   oracle slot 0   batman slot 1
+row 0   4 candidates   oracle slot 3   batman slot 1
   slot            tq  link_quality  link_samples     age_ratio   ...      -ln p
-     0         0.639         0.627         0.287         0.172   ...      0.068  oracle
-     1         0.643         0.663         0.283         0.145   ...      0.274  batman
-     2         0.639         0.600         0.282         0.172   ...      0.752
+     0         0.518         0.475         0.199         3.195   ...      0.814
+     1         0.549         0.522         0.224         1.651   ...      0.598  batman
+     2         0.514         0.514         0.215         0.097   ...      0.445
+     3         0.529         0.757         0.265         0.156   ...      0.224  oracle
 ```
 
-That row is the whole project in miniature: BATMAN takes slot 1 on a 0.004 TQ
-edge, and it is the path that delivers 76% (`exp(−0.274)`) instead of 93%.
+BATMAN takes slot 1 on a 0.02 TQ edge, and it is the path that delivers 55%
+(`exp(−0.598)`) instead of 80%.
 
 The feature tables `inspect` prints alongside are a range check, not
 decoration. Every column is scaled by a hand-written constant that the Rust
@@ -222,6 +221,69 @@ means any target defined by *rank* among candidates ("the second-best TQ") is
 not representable, and training against one converges to garbage rather than
 failing loudly. Cross-candidate reasoning needs an attention block over the
 four slots first.
+
+## Steering a live mesh
+
+Everything above scores a policy offline. `steering_baseline` lets it drive:
+four times a second each router's state becomes the usual feature rows, the
+policy picks a slot, and the router uses that next hop
+(`PyDriver.prefer_next_hop`) for real packets. The mesh then lives with the
+consequences: a steered node advertises the path it now uses, and its
+neighbours re-rank on that.
+
+```bash
+uv run python -m wayfinder_ml.steering_baseline   # about 40 min on 4 cores
+```
+
+Each field runs once per policy with the same radios, movement and streams
+(8 streams at 2 packets/s, 20–80 s). Trained on seeds 0–39 of each kind of
+field (1.08 M rows), measured on seeds 1000–1039. "Change" is the mean change
+per field in the share of packets delivered, in points, with a 95% bootstrap
+interval over the 40 fields. *Default* fields are `FieldRanges()`, *deep*
+ones are three to seven hops, and on *mobile* ones every radio moves.
+
+| policy | default | deep | mobile |
+|---|---|---|---|
+| today's router, delivered | 85.9% | 50.2% | 88.6% |
+| `argmax(tq)`, applied from outside | −0.0 (−0.5 to +0.4) | +0.2 (−0.7 to +1.1) | −0.1 (−0.6 to +0.4) |
+| model | +0.0 (−0.7 to +0.8) | +0.3 (−0.7 to +1.4) | −0.6 (−1.4 to +0.1) |
+| model, trained on lost delivery | +0.0 (−0.8 to +0.8) | −1.0 (−2.4 to +0.4) | −0.6 (−1.5 to +0.3) |
+| … and on states it steered into | −0.2 (−1.2 to +0.6) | −0.2 (−1.3 to +0.9) | +0.1 (−0.5 to +0.7) |
+| design 41, reading true link delivery | **+1.7** (+1.0 to +2.3) | **+5.1** (+4.1 to +6.3) | **+1.5** (+0.8 to +2.2) |
+| counted link, no model | −0.7 (−1.3 to −0.2) | +0.6 (−0.4 to +1.7) | −3.9 (−4.9 to −2.9) |
+| **learned link** | **+1.3** (+0.7 to +1.9) | **+4.6** (+3.8 to +5.6) | **+0.8** (+0.3 to +1.3) |
+| best held path (the ceiling for re-ranking) | +1.7 (+1.0 to +2.4) | +5.7 (+4.6 to +6.8) | +1.8 (+1.1 to +2.6) |
+| best path, held or not (labels before version 4) | −3.7 (−6.3 to −1.3) | +3.6 (+2.5 to +4.7) | −8.2 (−10.9 to −5.5) |
+| the truly best path, delivered | 90.7% | 60.5% | 93.8% |
+
+- **The model does not deliver more than today's router.** It agrees with
+  the oracle on 75% of the training rows, against 58% for `argmax(tq)`, and
+  no version of it moves delivery by an amount these fields can tell from
+  zero. It costs more airtime (2.2–3.0 sends per packet against 1.6), and
+  0.8–4.6% of its packets loop, where the router loops at most 0.1%.
+- **The old labels were wrong in a way only steering shows.** Following them
+  exactly loses 3.7 and 8.2 points on default and mobile fields, because the
+  best path through a neighbour is often one that neighbour does not hold
+  (wf-1fad). Offline agreement with such labels says nothing about delivery.
+- **There is something to win, and it is knowing the links.** Design 41's
+  rule takes nearly the whole ceiling when it is given each link's true
+  delivery. It ranks with one multiplication and no learning.
+- **A model can learn that, from what a node hears.** The *learned link*
+  policy estimates each link's delivery from its signal quality and the share
+  of the neighbour's OGMs that arrived (`link_delivery`, 1,249 parameters),
+  and every node then takes the best held path by those estimates. It gains on
+  all three kinds of field, between 44% and 81% of the ceiling. The same count
+  without the model (*counted link*) does not gain: over about 32 OGMs it is
+  off by 0.135 on average, the model by 0.044 (training fields).
+- **That is still an idealised run.** One program combines all the nodes'
+  estimates at once. On real nodes they would travel in the OGMs, a round per
+  hop, and it has not been compared with design 41 running on real counts.
+  Design 59 says how to find out.
+- **About as much again is out of reach of any re-ranking**: the truly best
+  path beats the best held one by 3 to 5 points, because no router holds it.
+
+The channel is the simulator's default: no obstacles, no lasting fades, no
+contention. The runs are deterministic for a seed.
 
 ## Forecasting a link (wf-9): a baseline
 
@@ -858,9 +920,11 @@ Still to do before this is a pipeline rather than a skeleton:
   for that seed, and its labels avoid the insider from its onset (see "On
   attacked fields" above). Still fixed: terrain and a contended medium.
 - **Rust inference.** No `ort` integration yet — nothing consumes the exported
-  ONNX on a node. The `argmax`-replacement seam in the router is untouched.
-- **The honest baseline question.** On easy topologies BATMAN already agrees
-  with the oracle, so `lift` is near zero and there is nothing to learn. Early
-  effort should go into finding the scenarios where classical TQ is *wrong* —
-  that is where the value is, and whether they are common enough to matter is
-  still an open question, not a settled one.
+  ONNX on a node, and none should yet: steering a live mesh with the model did
+  not deliver more ("Steering a live mesh"). The router's seam for a policy
+  exists (`prefer_next_hop`, feature `steering`), and only `wayfinder-py`
+  turns it on.
+- **The link model inside the router.** Scoring next hops turned out not to
+  deliver more; estimating each link's delivery does ("Steering a live
+  mesh"), so far with one program combining the nodes' estimates. Design 59
+  says how it goes into the router and what it has to beat there (wf-lk59).
