@@ -686,9 +686,9 @@ loop at the moment they are sampled (`mobility_sweep.py`, seeds 0–39):
 | deep, 20 m/s | 0.090% | 0.185% |
 | deep, 20 m/s: next hop out of reach | 1.06% | 0.67% |
 
-A node that leaves a dead path sooner more often picks a neighbour whose own
-route has not caught up yet, so the time saved on gone links (0.39 points) is
-partly paid in short loops (0.10 points). Packets that loop go from 0.09% to
+Next hops that are gone fall by 0.39 points and loops rise by 0.10. A
+hypothesis, not checked: a node that leaves a dead path sooner more often picks
+a neighbour whose own route has not caught up yet. Packets that loop go from 0.09% to
 0.17% on the moving deep fields. `MOVING_LOOP_CEILING` for deep fields was
 raised from 0.10% to 0.25% for this.
 
@@ -702,5 +702,20 @@ Two of §10's predictions for the sweep's 30–40 s window did not hold:
   marginal links.
 
 Across the 58 flows, packets lost before the failure on marginal links go from
-233 to 273 and those lost to fading from 164 to 141. Ranking by reception
-(design 41) is what addresses the first.
+233 to 273 and those lost to fading from 164 to 141.
+
+**Decision for Ben: the two costs.** §9 was accepted on a grid that showed no
+steady cost. The 0.9 points on still deep fields and the extra loops on moving
+ones are new. Design 41 has since been built on top of this rule and measured
+(#502, its §11). With both, still deep fields deliver 53.6%, against 52.6% on
+`main` and 51.8% with this rule alone. Loops do not come back down: they rise
+further, to 0.33% on moving deep fields (wf-l00p).
+
+- **A. Ship this now**, and #502 after it. A dead relay stops costing 5 s today.
+  Until #502 lands, still deep fields deliver 0.9 points less.
+- **B. Hold this until #502 is accepted**, and merge the two back to back. No
+  field is worse off in between, and the 5 s stay until then.
+
+**Recommended: A.** The gain after a failure (48% to 84% over 10 s) is far
+larger than the cost, which falls on one kind of field and which #502 is
+measured to win back. Neither option brings the loops down; that is wf-l00p.

@@ -384,8 +384,8 @@ Measured at `8154e188` (seeds 0-5) and before #289 (`libs/` at `95f43df5`):
 Seeds 0-39 with #289: 0.016% on default fields and 0.090% on deep ones.
 
 The deep ceiling was 0.10% until design 34 (wf-166) made a node leave a
-silent path sooner. It then more often picks a neighbour that has not caught
-up yet: deep fields loop 0.165% on seeds 0-5 (288/174886) and 0.185% on
+silent path sooner. Perhaps it then more often picks a neighbour that has not
+caught up yet (not checked): deep fields loop 0.165% on seeds 0-5 (288/174886) and 0.185% on
 seeds 0-39, while next hops that are out of reach fall from 1.06% to 0.67%.
 
 Each ceiling is 1.5-2.7 times the value it guards, in line with
