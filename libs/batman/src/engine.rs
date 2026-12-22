@@ -4430,6 +4430,99 @@ mod tests {
         );
     }
 
+    // ── a preferred next hop (design 57) ─────────────────────────────────────
+
+    /// Two live paths to originator 3: via 2 at TQ 190 and via 4 at TQ 90.
+    fn two_path_engine() -> BatmanEngine<4> {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        feed(&mut engine, 0, &ogm_via(3, 2, 1, 200));
+        feed(&mut engine, 0, &ogm_via(3, 4, 1, 100));
+        engine
+    }
+
+    /// The preference decides between eligible paths, in forwarding and in
+    /// the reported cache alike, until it is cleared.
+    #[test]
+    fn a_preferred_next_hop_outranks_a_higher_tq() {
+        let now = core::time::Duration::ZERO;
+        let mut engine = two_path_engine();
+        assert_eq!(engine.next_hop(now, mac(3)), Some(mac(2)));
+
+        assert!(engine.prefer_next_hop(now, mac(3), Some(mac(4))));
+        assert_eq!(engine.next_hop(now, mac(3)), Some(mac(4)));
+        assert_eq!(engine.lookup_route(mac(3)), Some(mac(4)));
+        assert_eq!(engine.originator_table[&mac(3)].max_tq, 90);
+
+        assert!(engine.prefer_next_hop(now, mac(3), None));
+        assert_eq!(engine.next_hop(now, mac(3)), Some(mac(2)));
+        assert_eq!(engine.lookup_route(mac(3)), Some(mac(2)));
+    }
+
+    /// The re-flood offers the path this node forwards on, at that path's TQ:
+    /// a steered node must not advertise the better path it is not using.
+    #[test]
+    fn a_reflood_describes_the_preferred_path() {
+        let mut engine = two_path_engine();
+        engine.prefer_next_hop(core::time::Duration::ZERO, mac(3), Some(mac(4)));
+        assert_eq!(
+            reflood_claim(&mut engine, 0, &ogm_via(3, 2, 2, 200)),
+            Some((Some(mac(4)), 90))
+        );
+    }
+
+    /// A preference names a path; it cannot create one, and an originator the
+    /// table does not hold has nowhere to keep it.
+    #[test]
+    fn a_preference_for_an_unknown_path_changes_nothing() {
+        let now = core::time::Duration::ZERO;
+        let mut engine = two_path_engine();
+        assert!(engine.prefer_next_hop(now, mac(3), Some(mac(9))));
+        assert_eq!(engine.next_hop(now, mac(3)), Some(mac(2)));
+        assert!(!engine.prefer_next_hop(now, mac(8), Some(mac(2))));
+        assert_eq!(engine.next_hop(now, mac(8)), None);
+    }
+
+    /// The gates come first: a preferred neighbour that has not proven itself
+    /// is still never forwarded to.
+    #[test]
+    fn a_preference_cannot_select_an_unproven_neighbour() {
+        let now = core::time::Duration::ZERO;
+        let mut engine = proving_engine();
+        engine.note_proven(now, mac(2), 0);
+        feed(&mut engine, 0, &ogm_via(3, 2, 1, 200));
+        feed(&mut engine, 0, &ogm_via(3, 4, 1, 100));
+        engine.prefer_next_hop(now, mac(3), Some(mac(4)));
+        assert_eq!(engine.next_hop(now, mac(3)), Some(mac(2)));
+    }
+
+    /// A preferred path that has aged out loses to a live one.
+    #[test]
+    fn a_preference_does_not_outlive_its_path() {
+        let mut engine = two_path_engine();
+        engine.prefer_next_hop(core::time::Duration::ZERO, mac(3), Some(mac(4)));
+        for (at, seqno) in (2..40).map(|n| (u64::from(n), n)) {
+            feed(&mut engine, at * 10, &ogm_via(3, 2, seqno, 200));
+        }
+        assert_eq!(
+            engine.next_hop(core::time::Duration::from_secs(390), mac(3)),
+            Some(mac(2))
+        );
+    }
+
+    /// A neighbour past its keep-alive budget is known to be silent, and the
+    /// preference does not override that while anything else is alive.
+    #[test]
+    fn a_preference_yields_when_the_neighbour_misses_its_keepalives() {
+        let secs = core::time::Duration::from_secs;
+        let mut engine = two_path_engine();
+        feed(&mut engine, 0, &keepalive_frame(4, 1));
+        feed(&mut engine, 1, &keepalive_frame(4, 1));
+        engine.prefer_next_hop(secs(1), mac(3), Some(mac(4)));
+        assert_eq!(engine.next_hop(secs(1), mac(3)), Some(mac(4)));
+        assert!(engine.keepalive_missed(secs(10), mac(4)));
+        assert_eq!(engine.next_hop(secs(10), mac(3)), Some(mac(2)));
+    }
+
     /// An engine on an authenticated mesh, where a next hop must prove itself.
     fn proving_engine() -> BatmanEngine<4> {
         let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));

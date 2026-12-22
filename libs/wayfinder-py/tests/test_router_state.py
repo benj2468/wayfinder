@@ -192,3 +192,17 @@ def test_multi_interface_node_reports_per_interface_link_quality():
 
     assert by_neighbor[_MAC_B].iface_idx == 0
     assert by_neighbor[_MAC_C].iface_idx == 1
+
+
+def test_prefer_next_hop_steers_between_known_paths_only():
+    """`prefer_next_hop` picks among the paths a router already holds: it
+    answers whether the destination is known, and a neighbour that is not a
+    path to it leaves the route as it was."""
+    a, _ = _converge_pair()
+
+    assert a.prefer_next_hop(_MAC_B, _MAC_B)
+    assert a.originator_table()[0].best_next_hop == _MAC_B
+    assert a.prefer_next_hop(_MAC_B, _MAC_C)
+    assert a.originator_table()[0].best_next_hop == _MAC_B
+    assert a.prefer_next_hop(_MAC_B, None)
+    assert not a.prefer_next_hop(_MAC_C, _MAC_B)
