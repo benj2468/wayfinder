@@ -12,9 +12,13 @@ import json
 import os
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import threading
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -307,6 +311,69 @@ def test_wayfinderctl_reads_a_live_nodes_routes(mesh):
     assert done[0].returncode == 0, done[0].stderr
     known = [bytes(e["destination"]) for e in json.loads(done[0].stdout)["entries"]]
     assert bytes(sim.mac("scout").bytes) in known
+
+
+def scrape(client_args: str) -> str:
+    """The page `wayfinderctl exporter` renders for one node: the command that
+    reads a node's alarms."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        listen = "{}:{}".format(*probe.getsockname())
+    command = [CTL, *shlex.split(client_args), "exporter", "--listen", listen]
+    exporter = subprocess.Popen(
+        command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
+    try:
+        give_up_s = time.monotonic() + 10
+        while True:
+            try:
+                with urllib.request.urlopen(
+                    f"http://{listen}/metrics", timeout=10
+                ) as page:
+                    return page.read().decode()
+            except urllib.error.URLError:  # Not listening yet.
+                if time.monotonic() > give_up_s:
+                    raise
+                time.sleep(0.05)
+    finally:
+        exporter.terminate()
+        exporter.wait()
+
+
+# Skipped in CI, which does not build `wayfinderctl` for the Python job (wf-ctl7).
+@needs_ctl
+def test_a_nodes_alarms_are_its_own():
+    sim = line(mesh=Mesh(root_seed=bytes(32)))
+    stranger = b"\x02\x00\x00\x00\x00\x63"
+    batman, unicast, no_proof = b"\x43\x05", b"\x03", bytes(40)
+    sim.driver("base").push_rx(
+        0, bytes(sim.mac("base").bytes) + stranger + batman + unicast + no_proof
+    )
+    sim.run(until_s=12.0)
+    pages: dict[str, str] = {}
+
+    with ManagementPort(sim, "base") as base, ManagementPort(sim, "relay") as relay:
+        ports = {"base": base, "relay": relay}
+        asking = [
+            threading.Thread(
+                target=lambda n=name, a=port.client_args: pages.update({n: scrape(a)})
+            )
+            for name, port in ports.items()
+        ]
+        for thread in asking:
+            thread.start()
+        LiveRun(sim, {}, management=ports).run(4.0)
+        for thread in asking:
+            thread.join()
+
+    # By its subject: neighbours raise the same kind while they are enrolling.
+    alarm = (
+        'wayfinder_alarm_active{kind="unauthenticated_traffic",severity="info",'
+        'node="02:00:00:00:00:63"}'
+    )
+    assert "wayfinder_up 1" in pages["base"] and "wayfinder_up 1" in pages["relay"]
+    assert alarm in pages["base"]
+    assert alarm not in pages["relay"]
 
 
 needs_tap = pytest.mark.skipif(
