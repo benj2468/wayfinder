@@ -2535,22 +2535,6 @@ impl<
 
         RoutingAction::Consumed // Route unknown, drop packet
     }
-
-    /// Route a BATMAN-protocol frame whose sub-type tag is none of the known
-    /// packet types, treating it as a bare payload addressed by `frame.dst`:
-    /// deliver locally when it is for us, forward toward the best live next hop
-    /// otherwise, or drop when no live path is known.
-    fn route_by_dest(&self, now: core::time::Duration, frame: &LinkFrame) -> RoutingAction {
-        if frame.dst == self.self_ident {
-            RoutingAction::DeliverLocal
-        } else if let Some(next) = self.next_hop(now, frame.dst) {
-            // Forwarding decision dictated dynamically by the current best *live*
-            // path (stale next hops are skipped).
-            RoutingAction::ForwardTo(next)
-        } else {
-            RoutingAction::Consumed // No live path known, drop packet
-        }
-    }
 }
 
 impl<
@@ -2585,9 +2569,7 @@ impl<
         }
 
         // Every BATMAN header puts `version` at byte 1, so one check covers
-        // every sub-type — including one this build does not recognise, which
-        // `route_by_dest` would otherwise route on an inner `dest` it has no
-        // business trusting the offset of.
+        // every sub-type.
         //
         // Dropping rather than guessing is the point: a peer speaking another
         // version disagrees about what the bytes *after* the header mean, and a
@@ -2606,8 +2588,9 @@ impl<
 
         // Dispatch on the BATMAN sub-type tag (first payload byte) to the handler
         // that owns that packet type's routing logic.  A tag this build does not
-        // know (`None`) is not an error — a newer peer may speak a type we don't,
-        // so it falls back to plain destination-based routing.
+        // know (`None`) is not an error, since a newer peer may speak a type we
+        // don't, but it can only be dropped: whatever hop limit it carries sits
+        // in a header we cannot read, and relaying without one loops forever.
         match BatmanPacketType::from_u8(frame.payload[0]) {
             Some(BatmanPacketType::Ogm) => {
                 let action = self.handle_ogm(now, frame, local_quality, reply);
@@ -2671,7 +2654,10 @@ impl<
             Some(BatmanPacketType::NextHopChallenge) | Some(BatmanPacketType::NextHopResponse) => {
                 RoutingAction::Consumed
             }
-            None => self.route_by_dest(now, frame),
+            None => {
+                trace_drop("unknown packet type");
+                RoutingAction::Consumed
+            }
         }
     }
 
