@@ -48,9 +48,6 @@ export CARGO_TARGET_XTENSA_ESP32S3_NONE_ELF_RUSTFLAGS := _remap
 # Browser target for `bins/wayfinder-web`'s hydration bundle.
 wasm_target := "wasm32-unknown-unknown"
 
-# Toolchain image `sim-binaries` builds the docker sim's Linux binaries in.
-sim_builder_image := "wayfinder-sim-builder:latest"
-
 # `nrf-ieee802154` is a root-workspace member that reaches the nRF52840's
 # registers through `nrf-pac`, whose interrupt-vector table is placed with
 # `#[link_section = ".vector_table.interrupts"]` — an ELF section name Mach-O
@@ -284,42 +281,6 @@ build-web-release:
 [doc("Serve the web dashboard with live reload, for local development.")]
 watch-web:
     cargo leptos watch
-
-# ---------------------------------------------------------------------------
-# Docker mesh simulation
-# ---------------------------------------------------------------------------
-#
-# `scripts/topology.py` runs each node from the host-built binaries under
-# `./target`, bind-mounted into a Linux container. On a Linux host a plain
-# `cargo build` is therefore all the sim needs and this recipe is unnecessary.
-# On macOS it is the whole story: `cargo build` there emits Mach-O, which a
-# Linux container cannot exec at all.
-
-# The cargo registry and git checkouts live in named volumes so a rebuild
-# re-resolves nothing, and `target/sim-linux` is on the repo mount rather than
-# in the image, so builds are incremental across runs exactly like host ones.
-# The loop is `just sim-binaries` then `./scripts/topology.py restart`.
-[doc("Build the sim's node binaries for Linux, in a container (macOS hosts).")]
-sim-binaries:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    docker build -f containers/sim-builder.Dockerfile -t {{ sim_builder_image }} .
-    docker run --rm \
-        -v "$PWD":/workspace \
-        -v wayfinder-sim-cargo-registry:/usr/local/cargo/registry \
-        -v wayfinder-sim-cargo-git:/usr/local/cargo/git \
-        -e CARGO_TARGET_DIR=/workspace/target/sim-linux \
-        {{ sim_builder_image }} \
-        bash -c 'cargo build -p wayfinder-tap -p wayfinder-ctl -p wayfinder-tui && \
-            cargo leptos build'
-
-[doc("Bring the docker mesh simulation up (see scripts/topology.py).")]
-sim-up *ARGS:
-    ./scripts/topology.py up {{ ARGS }}
-
-[doc("Tear the docker mesh simulation down.")]
-sim-down:
-    ./scripts/topology.py down
 
 # ---------------------------------------------------------------------------
 # Static (musl) host binaries

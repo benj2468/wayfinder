@@ -23,6 +23,10 @@ and, while it runs, in another terminal:
 
 `--run NODE COMMAND` starts a command on a node when the scout sets off, and
 may be repeated, so a ROS 2 talker and listener need no second terminal.
+
+`--manage` serves each node's management API on this machine, on ports 7700 to
+7702 unless told otherwise, and prints what to pass `wayfinderctl`,
+`wayfinder-tui` or `wayfinder-web` to look inside that node.
 """
 
 from __future__ import annotations
@@ -37,7 +41,7 @@ import sys
 
 from wayfinder_sim.channel import FreeSpacePathLoss, TerrainMasked
 from wayfinder_sim.link import Link
-from wayfinder_sim.live import LiveReport, LiveRun, TapPort
+from wayfinder_sim.live import LiveReport, LiveRun, ManagementPort, TapPort
 from wayfinder_sim.medium import WIFI_6M, FixedRate, Medium
 from wayfinder_sim.mobility import Static, Vec3, Waypoints
 from wayfinder_sim.node import Node
@@ -114,9 +118,11 @@ def run_live(
     cut_relay_s: float | None = None,
     prefix: str = "wf",
     commands: list[tuple[str, str]] | None = None,
+    manage_from: int | None = None,
 ) -> LiveReport:
     """Run the scene for `duration_s` of wall time. `cut_relay_s` counts from
-    the moment the clock goes live, as every printed time does."""
+    the moment the clock goes live, as every printed time does. `manage_from`
+    is the first node's management port, the others taking the next ones."""
     sim = build_simulation(
         seed, cut_relay_s=None if cut_relay_s is None else WARMUP_S + cut_relay_s
     )
@@ -146,12 +152,20 @@ def run_live(
         }
         for name, address in ADDRESSES.items():
             print(f"{name}: {address}, `ip netns exec {prefix}-{name} COMMAND`")
+        management = {}
+        if manage_from is not None:
+            for port, name in enumerate(ADDRESSES, start=manage_from):
+                api = stack.enter_context(
+                    ManagementPort(sim, name, f"127.0.0.1:{port}")
+                )
+                management[name] = api
+                print(f"{name}: `wayfinderctl {api.client_args} routes`", flush=True)
         for node, command in commands or []:
             program = subprocess.Popen(
                 ["ip", "netns", "exec", f"{prefix}-{node}", *shlex.split(command)]
             )
             stack.callback(_stop, program)
-        return LiveRun(sim, ports).run(duration_s)
+        return LiveRun(sim, ports, management=management).run(duration_s)
 
 
 def _stop(program: subprocess.Popen[bytes]) -> None:
@@ -179,6 +193,15 @@ def main() -> None:
         metavar=("NODE", "COMMAND"),
         help="run COMMAND on NODE for the length of the run (repeatable)",
     )
+    parser.add_argument(
+        "--manage",
+        nargs="?",
+        type=int,
+        const=7700,
+        metavar="PORT",
+        help="serve the nodes' management APIs on 127.0.0.1, from PORT up "
+        "(default %(const)s)",
+    )
     args = parser.parse_args()
     for node, _ in args.run or []:
         if node not in ADDRESSES:
@@ -189,6 +212,7 @@ def main() -> None:
         cut_relay_s=args.cut_relay,
         prefix=args.prefix,
         commands=[(node, command) for node, command in args.run or []],
+        manage_from=args.manage,
     )
     print(report.summary())
     if not report.kept_up:
