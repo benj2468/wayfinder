@@ -28,7 +28,7 @@ import wayfinder_py as wf
 
 from . import NoLinkError
 from .adversary import Adversary, CapturedFrame, Wiretap
-from .channel import Channel, ChannelSample, PerfectWire, with_gain
+from .channel import Channel, ChannelSample, PerfectWire, average_delivery, with_gain
 from .insider import Insider
 from .interference import (
     DEFAULT_CAPTURE_DB,
@@ -1558,6 +1558,20 @@ class Simulation:
         t_s = self.env.now / 1000.0
         return link.channel.evaluate(
             self.position(a), self.position(b), t_s, self._probe_rng
+        )
+
+    def average_delivery(self, a: str, b: str) -> float:
+        """The share of frames the link joining `a` and `b` delivers with both
+        where they are now, its per-frame fading averaged out. What an oracle
+        or a chart of link health wants; `sample_channel` is one frame's luck.
+        Never perturbs simulated delivery."""
+        link = self._link_for_pair.get(frozenset((a, b)))
+        if link is None:
+            raise NoLinkError(f"no link between {a!r} and {b!r}")
+        t_s = self.env.now / 1000.0
+        rng = Random(f"{self._seed}:average:{a}:{b}:{t_s}")
+        return average_delivery(
+            link.channel, self.position(a), self.position(b), t_s, rng
         )
 
     def poll_local(self, node: str) -> bytes | None:

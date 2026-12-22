@@ -15,6 +15,7 @@ from __future__ import annotations
 import dataclasses
 import math
 from random import Random
+from statistics import NormalDist
 from typing import Protocol, cast, runtime_checkable
 
 import wayfinder_py as wf
@@ -36,6 +37,7 @@ __all__ = [
     "PerfectWire",
     "RadioModel",
     "TerrainMasked",
+    "average_delivery",
     "knife_edge_loss_db",
     "with_gain",
 ]
@@ -113,6 +115,40 @@ class PerfectWire:
             latency_ms=self.latency_ms,
         )
 
+    def average_delivery(self, tx: Vec3, rx: Vec3) -> float:
+        """Every frame arrives."""
+        return 1.0
+
+
+_NORMAL_QUANTILES = tuple(NormalDist().inv_cdf((i + 0.5) / 32) for i in range(32))
+"""Evenly likely values of a standard normal, for averaging over the jitter."""
+
+AVERAGE_DELIVERY_DRAWS = 256
+"""Draws `average_delivery` averages for a channel with no closed form: a
+standard error of at most 0.03, and far less on a link that is mostly good or
+mostly bad."""
+
+
+def average_delivery(
+    channel: Channel, tx: Vec3, rx: Vec3, t_s: float, rng: Random
+) -> float:
+    """The share of frames `channel` would deliver from `tx` to `rx` at `t_s`.
+
+    `Channel.evaluate` answers for *one* frame, its fade included, so reading a
+    link's worth off a single call mistakes a lucky frame for a good link. A
+    channel that can average itself says so with an `average_delivery(tx, rx)`
+    method; any other is averaged over draws from `rng`."""
+    own = getattr(channel, "average_delivery", None)
+    if own is not None:
+        return own(tx, rx)
+    return (
+        sum(
+            channel.evaluate(tx, rx, t_s, rng).delivery_probability
+            for _ in range(AVERAGE_DELIVERY_DRAWS)
+        )
+        / AVERAGE_DELIVERY_DRAWS
+    )
+
 
 # Ported to the browser sandbox's engine (`libs/wayfinder-sandbox/src/radio.rs`, `path_loss_db` and `Medium`,
 # design 42 §5): a change to this model is a change to the pair, and the
@@ -176,6 +212,19 @@ class FreeSpacePathLoss:
         near its noise floor, rather than a hard range cutoff."""
         midpoint = (self.rssi_floor_dbm + self.rssi_ceiling_dbm) / 2
         return 1.0 / (1.0 + math.exp(-self.delivery_steepness * (rssi_dbm - midpoint)))
+
+    def average_delivery(self, tx: Vec3, rx: Vec3) -> float:
+        """The share of frames that arrive between two fixed positions: the
+        waterfall averaged over the per-frame jitter. Not the waterfall at the
+        mean RSSI, which overstates a good link and understates a poor one."""
+        distance_m = tx.distance_to(rx)
+        if self.max_range_m is not None and distance_m > self.max_range_m:
+            return 0.0
+        mean = self.tx_power_dbm + self.rx_gain_dbi - self.path_loss_db(distance_m)
+        return sum(
+            self.delivery_probability(mean + z * self.noise_sigma_db)
+            for z in _NORMAL_QUANTILES
+        ) / len(_NORMAL_QUANTILES)
 
     def evaluate(self, tx: Vec3, rx: Vec3, t_s: float, rng: Random) -> ChannelSample:
         distance_m = tx.distance_to(rx)

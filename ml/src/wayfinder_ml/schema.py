@@ -27,11 +27,13 @@ import dataclasses
 
 import numpy as np
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 """Bumped whenever the feature columns, their order, their scaling, or what
 the label and `cost` columns mean change. `shards.read_shard` refuses anything
 it does not recognise. Version 3 prices the label and `cost` in `-ln p`
-(`generate.LABEL_COST`); version 2 priced them in ETX (wf-92p2)."""
+(`generate.LABEL_COST`); version 2 priced them in ETX (wf-92p2). Version 4
+prices a link by its average delivery, where 3 read one frame's fade, and a
+path only over steps the routers hold, where 3 used any radio link (wf-1fad)."""
 
 MAX_PATHS = 4
 """Candidate slots per row. Not a tunable: it is the capacity of

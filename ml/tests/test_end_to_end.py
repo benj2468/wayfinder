@@ -21,8 +21,9 @@ pytest.importorskip("simpy")
 pytest.importorskip("wayfinder_py")
 
 from wayfinder_ml import generate, oracle, scenarios, schema, stats
-from wayfinder_sim.channel import PerfectWire
+from wayfinder_sim.channel import FreeSpacePathLoss, PerfectWire
 from wayfinder_sim.insider import Insider
+from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
 from wayfinder_sim.scenario import Simulation
 from wayfinder_sim.topology import diamond, pair, path
@@ -51,6 +52,20 @@ def test_snapshot_of_a_real_router_has_the_learned_originator() -> None:
 def test_channel_graph_of_a_perfect_wire_is_certain_delivery() -> None:
     graph = generate.channel_graph(_converged_pair(), ["a", "b"])
     assert graph == {("a", "b"): 1.0, ("b", "a"): 1.0}
+
+
+def test_channel_graph_reads_a_links_average_not_one_frames_fade() -> None:
+    """With heavy per-frame fading, one draw per link puts the oracle on
+    whichever links were lucky at that instant (wf-1fad)."""
+    radio = FreeSpacePathLoss(noise_sigma_db=6.0)
+    nodes = [Node("a"), Node("b", mobility=Static(Vec3(700.0)))]
+    sim = Simulation(nodes, [pair("a", "b", radio)], seed=0)
+    draws = [sim.sample_channel("a", "b").delivery_probability for _ in range(4000)]
+
+    graph = generate.channel_graph(sim, ["a", "b"])
+
+    assert graph[("a", "b")] == pytest.approx(sum(draws) / len(draws), abs=0.02)
+    assert generate.channel_graph(sim, ["a", "b"]) == graph, "no luck in it"
 
 
 def test_sample_instant_produces_a_valid_labelled_batch() -> None:

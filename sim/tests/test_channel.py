@@ -7,6 +7,7 @@ from wayfinder_sim.channel import (
     FreeSpacePathLoss,
     PerfectWire,
     TerrainMasked,
+    average_delivery,
     knife_edge_loss_db,
 )
 from wayfinder_sim.mobility import EARTH_RADIUS_M, Vec3
@@ -336,3 +337,26 @@ def test_occlusion_leaves_a_clear_path_to_the_base_model():
         .metrics.quality
         == base.evaluate(Vec3(0, 0, 0), at, t_s=0.0, rng=Random(0)).metrics.quality
     )
+
+
+@pytest.mark.parametrize("distance_m", [300.0, 700.0, 1500.0])
+@pytest.mark.parametrize("masked", [False, True])
+def test_average_delivery_is_the_average_frame(distance_m, masked):
+    """Whether the channel averages itself or is averaged over draws, the
+    answer is the share of frames `evaluate` delivers."""
+    channel = FreeSpacePathLoss(noise_sigma_db=4.0)
+    if masked:
+        channel = TerrainMasked(channel, FlatGround())
+    tx, rx = Vec3(0, 0, 30), Vec3(distance_m, 0, 30)
+    rng = Random(1)
+    frames = [
+        channel.evaluate(tx, rx, 0.0, rng).delivery_probability for _ in range(5000)
+    ]
+    assert average_delivery(channel, tx, rx, 0.0, Random(2)) == pytest.approx(
+        sum(frames) / len(frames), abs=0.03
+    )
+
+
+def test_average_delivery_is_zero_past_the_range_limit():
+    channel = FreeSpacePathLoss(max_range_m=100.0)
+    assert average_delivery(channel, Vec3(), Vec3(200.0), 0.0, Random(0)) == 0.0

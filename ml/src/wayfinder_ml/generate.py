@@ -37,7 +37,7 @@ from .features import (
     build_batch,
 )
 from .oracle import Edge, LinkCost, best_next_hops, costs_to, delivery_cost, withhold
-from .schema import FeatureBatch, concat, empty
+from .schema import MAX_PATHS, FeatureBatch, concat, empty
 
 LABEL_COST: LinkCost = delivery_cost
 """The cost the labels and the `cost` column are priced in: `-ln p`, whose sum
@@ -52,9 +52,11 @@ def channel_graph(sim: Any, nodes: Sequence[str]) -> dict[Edge, float]:
     """Ground-truth delivery probability for every linked pair, both
     directions.
 
-    Uses `Simulation.sample_channel`, which evaluates on a dedicated probe RNG
-    stream — so building the answer key never perturbs the simulated deliveries
-    the features are drawn from. Pairs with no link between them are omitted
+    Uses `Simulation.average_delivery`, which averages a link's per-frame
+    fading. One `sample_channel` per pair, which this read up to schema version
+    3, is one frame's fade: the cheapest path over a graph of those is the one
+    whose links happened to be lucky at that instant (wf-1fad). It also never
+    perturbs the simulated deliveries the features are drawn from. Pairs with no link between them are omitted
     rather than recorded as zero: the oracle reads absence as "no link" and a
     zero as "a link that currently delivers nothing", and those differ.
 
@@ -66,11 +68,11 @@ def channel_graph(sim: Any, nodes: Sequence[str]) -> dict[Edge, float]:
     graph: dict[Edge, float] = {}
     for a, b in combinations(nodes, 2):
         try:
-            sample = sim.sample_channel(a, b)
+            delivery = sim.average_delivery(a, b)
         except NoLinkError:
             continue  # not linked
-        graph[(a, b)] = sample.delivery_probability
-        graph[(b, a)] = sample.delivery_probability
+        graph[(a, b)] = delivery
+        graph[(b, a)] = delivery
     return graph
 
 
@@ -199,38 +201,72 @@ def sample_attacked(sim: Any, nodes: Sequence[str] | None = None) -> AttackedRow
     return _sample(sim, nodes, honest=True)
 
 
+def held_graphs(
+    snapshots: Sequence[RouterSnapshot], graph: dict[Edge, float]
+) -> dict[str, dict[Edge, float]]:
+    """Destination -> the part of `graph` a packet for it can travel: the
+    `(node, neighbour)` steps some router holds as a candidate path toward it.
+
+    What the labels are priced over. An oracle free to use any radio link
+    sends packets to a neighbour for a path that neighbour does not hold; it
+    does something else with them, often sending them straight back. Steering a
+    mesh by such labels looped up to a tenth of its packets
+    (`steering_baseline`, wf-1fad)."""
+    held: dict[str, dict[Edge, float]] = {}
+    for s in snapshots:
+        for o in s.originators:
+            steps = held.setdefault(o.originator, {})
+            for path in o.paths[:MAX_PATHS]:
+                step = (s.node, path.neighbor)
+                if step in graph:
+                    steps[step] = graph[step]
+    return held
+
+
+def costs_via(
+    snapshot: RouterSnapshot,
+    graph: dict[Edge, float],
+    onward: dict[str, dict[str, float]],
+) -> dict[tuple[str, str], float]:
+    """`(destination, neighbour)` -> the cost of leaving `snapshot`'s node
+    through each candidate, given `onward[destination][neighbour]`."""
+    return {
+        (o.originator, path.neighbor): LABEL_COST(
+            graph.get((snapshot.node, path.neighbor), 0.0)
+        )
+        + onward.get(o.originator, {}).get(path.neighbor, math.inf)
+        for o in snapshot.originators
+        for path in o.paths
+    }
+
+
 def _sample(sim: Any, nodes: Sequence[str] | None, *, honest: bool) -> AttackedRows:
     names = list(nodes) if nodes is not None else list(sim.node_names)
     channel = channel_graph(sim, names)
     graph = withhold(channel, _losses(sim, names))
+    snapshots = [router_snapshot(sim, node) for node in names]
 
     # One Dijkstra per destination, reused by every node that routes to it.
-    hops_to: dict[str, dict[str, str | None]] = {}
-    honest_hops_to: dict[str, dict[str, str | None]] = {}
-    costs_to_dest: dict[str, dict[str, float]] = {}
-    for dest in names:
-        hops_to[dest] = best_next_hops(graph, dest, LABEL_COST)
-        costs_to_dest[dest] = costs_to(graph, dest, LABEL_COST)
-        if honest:
-            honest_hops_to[dest] = best_next_hops(channel, dest, LABEL_COST)
+    held = held_graphs(snapshots, graph)
+    hops_to = {d: best_next_hops(g, d, LABEL_COST) for d, g in held.items()}
+    onward = {d: costs_to(g, d, LABEL_COST) for d, g in held.items()}
+    honest_hops_to = (
+        {
+            d: best_next_hops(g, d, LABEL_COST)
+            for d, g in held_graphs(snapshots, channel).items()
+        }
+        if honest
+        else {}
+    )
 
     batches = []
     honest_labels = []
-    for node in names:
-        snapshot = router_snapshot(sim, node)
-        cost_via: dict[tuple[str, str], float] = {}
-        for originator in snapshot.originators:
-            costs = costs_to_dest.get(originator.originator)
-            if costs is None:
-                continue
-            for path in originator.paths:
-                hop_cost = LABEL_COST(graph.get((node, path.neighbor), 0.0))
-                onward = costs.get(path.neighbor, math.inf)
-                cost_via[(originator.originator, path.neighbor)] = hop_cost + onward
+    for snapshot in snapshots:
+        cost_via = costs_via(snapshot, graph, onward)
         batches.append(
             build_batch(
                 snapshot,
-                best_next_hop=_hops_from(node, snapshot, hops_to),
+                best_next_hop=_hops_from(snapshot.node, snapshot, hops_to),
                 cost_via=cost_via,
             )
         )
@@ -238,7 +274,7 @@ def _sample(sim: Any, nodes: Sequence[str] | None, *, honest: bool) -> AttackedR
             honest_labels.append(
                 build_batch(
                     snapshot,
-                    best_next_hop=_hops_from(node, snapshot, honest_hops_to),
+                    best_next_hop=_hops_from(snapshot.node, snapshot, honest_hops_to),
                     cost_via=cost_via,
                 ).label
             )

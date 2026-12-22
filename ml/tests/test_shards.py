@@ -76,7 +76,7 @@ def test_an_etx_priced_shard_is_refused(tmp_path) -> None:
     """Version 2 shards label and price paths in ETX; version 3 in `-ln p`
     (wf-92p2). The columns match, so only the version stops a model being
     trained on the old meaning."""
-    assert schema.SCHEMA_VERSION == 3
+    assert schema.SCHEMA_VERSION > 2
     path = tmp_path / "shard.npz"
     shards.write_shard(path, _batch())
 
