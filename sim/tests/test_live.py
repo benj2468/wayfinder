@@ -8,7 +8,9 @@ real kernel interfaces, and skips without root or `/dev/net/tun`.
 
 from __future__ import annotations
 
+import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -21,9 +23,16 @@ pytest.importorskip("simpy")
 
 from wayfinder_sim.channel import PerfectWire
 from wayfinder_sim.link import Link
-from wayfinder_sim.live import HostPort, LiveReport, LiveRun, TapPort
+from wayfinder_sim.live import (
+    HostPort,
+    LiveReport,
+    LiveRun,
+    ManagementPort,
+    TapPort,
+)
 from wayfinder_sim.node import Node
 from wayfinder_sim.scenario import Simulation
+from wayfinder_sim.security import Credential, Mesh
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scenarios"))
 
@@ -32,16 +41,19 @@ import live_mesh
 ETHERTYPE_TEST = b"\x88\xb5"
 
 
-def line(timing: str = "arrival", tx_delay_s: float = 0.001) -> Simulation:
+def line(
+    timing: str = "arrival", tx_delay_s: float = 0.001, mesh: Mesh | None = None
+) -> Simulation:
     """`base — relay — scout` over perfect wires, routes already learned."""
     sim = Simulation(
-        [Node(n) for n in ("base", "relay", "scout")],
+        [Node(n, credential=Credential()) for n in ("base", "relay", "scout")],
         [
             Link(("base", "relay"), PerfectWire(), tx_delay_s=tx_delay_s),
             Link(("relay", "scout"), PerfectWire(), tx_delay_s=tx_delay_s),
         ],
         seed=0,
         timing=timing,
+        mesh=mesh,
     )
     sim.run(until_s=10.0)
     return sim
@@ -93,8 +105,8 @@ def fake_wait(clock: Clock, ports: dict[str, FakePort], slowdown_s: float = 0.0)
         due = [p.start_s + p.outbox[0][0] - clock() for p in ports.values() if p.outbox]
         clock.now_s += max(0.0, min([timeout_s, *due])) + slowdown_s
         return [
-            n
-            for n, p in ports.items()
+            p
+            for p in ports.values()
             if p.outbox and p.start_s + p.outbox[0][0] <= clock()
         ]
 
@@ -192,6 +204,109 @@ def test_tick_timing_is_refused():
 def test_a_port_for_an_unknown_node_is_refused():
     with pytest.raises(KeyError):
         LiveRun(line(), {"nobody": FakePort(Clock())})
+
+
+class FakeOperator:
+    """Someone asking a node something at set wall times."""
+
+    def __init__(self, clock: Clock, asks: list[float]) -> None:
+        self.start_s = clock()
+        self.outbox = [(at_s, b"") for at_s in asks]
+        self.served: list[tuple[int, object]] = []
+        self.refused = 0
+
+    def fileno(self) -> int:
+        return -1
+
+    def serve(self, driver, now_ms: int) -> int:
+        self.outbox.pop(0)
+        self.served.append((now_ms, driver))
+        return 1
+
+    def refuse(self) -> int:
+        self.outbox.pop(0)
+        self.refused += 1
+        return 1
+
+
+def test_a_node_answers_its_operator_when_asked_and_not_while_it_is_off():
+    sim = line()
+    before = sim.driver("base")
+    sim.fail_node("base", at_s=11.0, recover_s=12.0)
+    clock = Clock()
+    operator = FakeOperator(clock, [0.5, 1.5, 2.5])
+    LiveRun(
+        sim,
+        {},
+        management={"base": operator},
+        clock=clock,
+        wait=fake_wait(clock, {"base": operator}),
+    ).run(3.0)
+
+    # Asked 0.5 s, 1.5 s and 2.5 s after the run went live at 10 s.
+    [(first_ms, first), (last_ms, last)] = operator.served
+    assert (first_ms, last_ms) == (10_500, 12_500)
+    assert operator.refused == 1
+    assert first is before
+    assert last is sim.driver("base") and last is not before
+
+
+def test_management_of_an_unknown_node_is_refused():
+    with pytest.raises(KeyError):
+        LiveRun(line(), {}, management={"nobody": FakeOperator(Clock(), [])})
+
+
+def test_a_management_port_lends_its_identity_only_while_it_is_open():
+    sim = line()
+    with ManagementPort(sim, "base") as api:
+        identity = api.identity
+        assert identity.stat().st_mode & 0o077 == 0
+        assert len(identity.read_bytes()) == 32
+        assert api.address in api.client_args and str(identity) in api.client_args
+        with pytest.raises(OSError, match="binding the management API"):
+            ManagementPort(sim, "relay", api.address).__enter__()
+    assert not identity.exists()
+
+
+def test_a_credentialed_node_is_managed_with_its_own_identity():
+    sim = line(mesh=Mesh(root_seed=bytes(32)))
+    with ManagementPort(sim, "base") as api:
+        assert api.identity.read_bytes() == sim.keypair("base").seed
+
+
+REPO = Path(__file__).resolve().parents[2]
+CTL = shutil.which("wayfinderctl") or str(REPO / "target/debug/wayfinder-ctl")
+needs_ctl = pytest.mark.skipif(
+    not os.access(CTL, os.X_OK),
+    reason="needs wayfinderctl (cargo build -p wayfinder-ctl)",
+)
+
+
+@needs_ctl
+@pytest.mark.parametrize(
+    "mesh", [None, Mesh(root_seed=bytes(32))], ids=["open", "auth"]
+)
+def test_wayfinderctl_reads_a_live_nodes_routes(mesh):
+    sim = line(mesh=mesh)
+    done: list[subprocess.CompletedProcess] = []
+
+    def ask(args: str) -> None:
+        command = [CTL, *shlex.split(args), "--output", "json", "routes"]
+        done.append(
+            subprocess.run(
+                command, capture_output=True, text=True, check=False, timeout=20
+            )
+        )
+
+    with ManagementPort(sim, "base") as api:
+        asking = threading.Thread(target=ask, args=(api.client_args,))
+        asking.start()
+        LiveRun(sim, {}, management={"base": api}).run(3.0)
+        asking.join()
+
+    assert done[0].returncode == 0, done[0].stderr
+    known = [bytes(e["destination"]) for e in json.loads(done[0].stdout)["entries"]]
+    assert bytes(sim.mac("scout").bytes) in known
 
 
 needs_tap = pytest.mark.skipif(
