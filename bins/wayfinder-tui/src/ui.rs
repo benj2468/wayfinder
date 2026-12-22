@@ -2430,6 +2430,7 @@ mod tests {
             broadcast_dedup_evictions: 0,
             broadcast_seqno_refusals: 0,
             proofs_swept: 0,
+            unverified_neighbor_count: 3,
             ..Default::default()
         });
         app.snapshot.keepalive = wayfinder_protos::wayfinder::v1alpha::KeepAliveTable {
@@ -2460,6 +2461,10 @@ mod tests {
             "relay-oversize-drops row missing"
         );
         assert!(text.contains("17"), "relay-oversize-drops value missing");
+        assert!(
+            text.contains("Not hearing us back: 3"),
+            "unverified-neighbors row missing"
+        );
         assert!(text.contains("Cert store"), "cert-store row missing");
         assert!(text.contains("5/64"), "cert-store occupancy value missing");
         assert!(text.contains("Cert req rate"), "cert-req-rate row missing");

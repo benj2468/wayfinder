@@ -717,6 +717,7 @@ mod tests {
             metrics: Some(NodeMetrics {
                 uptime_secs: 90,
                 neighbor_count: 2,
+                unverified_neighbor_count: 1,
                 oversize_drops: 3,
                 cert_req_rate: 0.5,
                 originators: Some(TableOccupancy {
@@ -872,6 +873,7 @@ mod tests {
         );
         assert_sample(&page, "wayfinder_uptime_seconds 90");
         assert_sample(&page, "wayfinder_neighbors 2");
+        assert_sample(&page, "wayfinder_unverified_neighbors 1");
         assert_sample(&page, "wayfinder_oversize_drops_total 3");
         assert_sample(&page, "wayfinder_certificate_requests_per_second 0.5");
         assert_sample(&page, r#"wayfinder_table_entries{table="originators"} 2"#);

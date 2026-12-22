@@ -4465,6 +4465,7 @@ mod tests {
                 ogm_tails_malformed: 13,
                 broadcast_dedup_evictions: 14,
                 broadcast_seqno_refusals: 15,
+                unverified_neighbor_count: 2,
                 proofs_swept: 3,
                 unjudged_cert_admissions: 0,
             },
@@ -4497,6 +4498,7 @@ mod tests {
                 assert_eq!(m.ogm_tails_malformed, 13);
                 assert_eq!(m.broadcast_dedup_evictions, 14);
                 assert_eq!(m.broadcast_seqno_refusals, 15);
+                assert_eq!(m.unverified_neighbor_count, 2);
                 assert_eq!(m.proofs_swept, 3);
             }
             other => panic!("expected Metrics, got {:?}", proto_kind_name(&other)),

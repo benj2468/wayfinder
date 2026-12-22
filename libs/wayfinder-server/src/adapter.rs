@@ -2459,6 +2459,28 @@ mod tests {
         );
     }
 
+    /// A neighbour is counted as unheard-back while nothing shows it receives
+    /// this node, and not on a link where this node sends no OGMs to hear.
+    #[test]
+    fn node_metrics_report_neighbors_with_no_evidence_they_hear_us() {
+        let mut router = CentralRouter::new(mac(1));
+        feed_direct_ogm(&mut router, mac(2), 1, 255);
+        let m = RouterAdapter::new(&mut router, Duration::from_secs(1)).node_metrics();
+        assert_eq!(m.unverified_neighbor_count, 1);
+
+        let mut router = CentralRouter::new(mac(1));
+        router.set_link_features(
+            0,
+            wayfinder::features::LinkFeatures {
+                tx_ogm: false,
+                ..Default::default()
+            },
+        );
+        feed_direct_ogm(&mut router, mac(2), 1, 255);
+        let m = RouterAdapter::new(&mut router, Duration::from_secs(1)).node_metrics();
+        assert_eq!(m.unverified_neighbor_count, 0);
+    }
+
     /// The TQ / path-diversity fold reports the true min / mean / max across
     /// originators (not, say, a `tq_min` stuck at its `u32::MAX` seed or a mean
     /// divided by the wrong count).  Direct OGMs at input TQ 255 / 205 / 155 are
