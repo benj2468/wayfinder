@@ -33,6 +33,13 @@ receives() {
   [[ $heard == *"over the mesh"* ]]
 }
 
+# The loss, in percent, of a burst of pings from d1 to r1: `burst <count>
+# <interval>`. Empty if ping printed no summary.
+burst() {
+  ping_r1 -q -c "$1" -i "$2" -W 1 2>/dev/null |
+    sed -nE 's/.* ([0-9.]+)% packet loss.*/\1/p' || true
+}
+
 [ $# -gt 0 ] || set -- fastdds zenoh
 for rmw in "$@"; do
   echo "== $rmw"
@@ -61,9 +68,26 @@ for rmw in "$@"; do
   receives 60 || fail "$rmw: delivery did not resume with the relay"
   echo "ok: delivery resumed"
 
+  # The loss check below measures the shape only if d1 already has its route
+  # back. A ROS message getting through does not show that: Zenoh's TCP can
+  # land a retransmission the moment one frame crosses, long before d1 and r1
+  # have relearned m1, and a route still being relearned while the link loses
+  # 20% of its OGMs drops nearly every ping. So wait for a 5 s burst to cross
+  # the unshaped link without a loss, which spans several OGM rounds.
+  settled=
+  for try in $(seq 20); do
+    if [[ $(burst 50 0.1) == 0 ]]; then
+      settled=$try
+      break
+    fi
+    sleep 1
+  done
+  [ -n "$settled" ] || fail "$rmw: d1's route to r1 never settled after the relay came back"
+  echo "ok: the route settled (burst $settled)"
+
   # 20% each way loses 36% of round trips; 10% is far below chance.
   topology shape m1-r1 --loss 20 --delay 5
-  lost=$(ping_r1 -q -c 200 -i 0.02 | sed -nE 's/.* ([0-9.]+)% packet loss.*/\1/p' || true)
+  lost=$(burst 200 0.02)
   awk -v lost="$lost" 'BEGIN { exit !(lost > 10 && lost < 90) }' ||
     fail "a link shaped to lose 20% each way lost ${lost:-?}% of pings"
   echo "ok: the shaped link lost $lost% of pings"
