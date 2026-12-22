@@ -17,5 +17,5 @@ The next-hop model had only been scored offline, by how often it agrees with the
 
 - `BatmanEngine::prefer_next_hop` (feature `steering`, only `wayfinder-py` enables it), exposed as `PyDriver.prefer_next_hop`.
 - `wayfinder_ml.steering`, `steering_baseline`, `link_delivery` and `train.links`.
-- Result, 40 held-out fields of each kind: the model delivers the same as today's router. Design 41's rule, given each link's true delivery, gains 1.5 to 5.1 points, nearly all there is to gain by re-ranking. A small model that learns each link's delivery from what a node hears gains 0.8 to 4.6. Tables in `ml/README.md`, "Steering a live mesh".
+- Result, 40 held-out fields of each kind: the model delivers the same as today's router. Design 41's rule, given each link's true delivery, gains 1.5 to 5.1 points, nearly all there is to gain by re-ranking. A small model that learns each link's delivery from what a node hears gains 0.7 to 4.8. Tables in `ml/README.md`, "Steering a live mesh".
 - Next step in design 59 and wf-lk59.

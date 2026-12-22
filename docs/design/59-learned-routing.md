@@ -25,7 +25,7 @@ fields of each kind, change in points of packets delivered (95% interval);
 | model | +0.0 (−0.7 to +0.8) | +0.3 (−0.7 to +1.4) | −0.6 (−1.4 to +0.1) |
 | design 41's rule, told each link's true delivery | +1.7 (+1.0 to +2.3) | +5.1 (+4.1 to +6.3) | +1.5 (+0.8 to +2.2) |
 | the best paths the routers hold | +1.7 (+1.0 to +2.4) | +5.7 (+4.6 to +6.8) | +1.8 (+1.1 to +2.6) |
-| **a small model that learns each link's delivery** (§3.2) | **+1.3** (+0.7 to +1.9) | **+4.6** (+3.8 to +5.6) | **+0.8** (+0.3 to +1.3) |
+| **a small model that learns each link's delivery** (§3.2) | **+1.2** (+0.6 to +1.9) | **+4.8** (+3.8 to +5.8) | **+0.7** (+0.2 to +1.2) |
 | the best path the radios allow | +4.8 | +10.3 | +5.2 |
 
 So the obvious next step, a bigger network on the same job, is the wrong one:
@@ -34,7 +34,7 @@ So the obvious next step, a bigger network on the same job, is the wrong one:
   that arrived were, not how many did not. A rule with one multiplication
   reaches the re-ranking ceiling once it has that number. A 1,249-parameter
   network that estimates the number from what the node already hears gets
-  about half to four fifths of the way there.
+  40% to 85% of the way there.
 - **Picks have to agree along a path.** A scorer that is right 75% of the
   time at each node sends packets back and forth (up to 4.6% looped, against
   0.1%). Whatever is learned has to be a quantity the next node can build on,
@@ -87,9 +87,9 @@ of `steering_baseline`): an MLP of 32–32 units, 1,249 parameters, over four
 numbers a node already holds or can count: the link's signal quality, the
 share of the neighbour's last ~32 OGMs that arrived, how many that share is
 out of, and how many frames the quality averages. On the training fields its
-estimate is off by 0.044 on average, where the count alone is off by 0.135,
+estimate is off by 0.044 on average, where the count alone is off by 0.136,
 because a count over a few dozen OGMs is slow and coarse. Steering by the
-count alone gains nothing (−0.7, +0.6 and −3.9 points).
+count alone gains nothing (−0.7, +0.7 and −3.9 points).
 
 **What that measurement leaves out.** The estimates are combined along paths
 by one program that sees every node's at once. On real nodes they travel in

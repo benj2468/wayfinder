@@ -250,8 +250,8 @@ ones are three to seven hops, and on *mobile* ones every radio moves.
 | model, trained on lost delivery | +0.0 (−0.8 to +0.8) | −1.0 (−2.4 to +0.4) | −0.6 (−1.5 to +0.3) |
 | … and on states it steered into | −0.2 (−1.2 to +0.6) | −0.2 (−1.3 to +0.9) | +0.1 (−0.5 to +0.7) |
 | design 41, reading true link delivery | **+1.7** (+1.0 to +2.3) | **+5.1** (+4.1 to +6.3) | **+1.5** (+0.8 to +2.2) |
-| counted link, no model | −0.7 (−1.3 to −0.2) | +0.6 (−0.4 to +1.7) | −3.9 (−4.9 to −2.9) |
-| **learned link** | **+1.3** (+0.7 to +1.9) | **+4.6** (+3.8 to +5.6) | **+0.8** (+0.3 to +1.3) |
+| counted link, no model | −0.7 (−1.3 to −0.2) | +0.7 (−0.4 to +1.8) | −3.9 (−4.9 to −2.9) |
+| **learned link** | **+1.2** (+0.6 to +1.9) | **+4.8** (+3.8 to +5.8) | **+0.7** (+0.2 to +1.2) |
 | best held path (the ceiling for re-ranking) | +1.7 (+1.0 to +2.4) | +5.7 (+4.6 to +6.8) | +1.8 (+1.1 to +2.6) |
 | best path, held or not (labels before version 4) | −3.7 (−6.3 to −1.3) | +3.6 (+2.5 to +4.7) | −8.2 (−10.9 to −5.5) |
 | the truly best path, delivered | 90.7% | 60.5% | 93.8% |
@@ -272,9 +272,9 @@ ones are three to seven hops, and on *mobile* ones every radio moves.
   policy estimates each link's delivery from its signal quality and the share
   of the neighbour's OGMs that arrived (`link_delivery`, 1,249 parameters),
   and every node then takes the best held path by those estimates. It gains on
-  all three kinds of field, between 44% and 81% of the ceiling. The same count
+  all three kinds of field, between 40% and 85% of the ceiling. The same count
   without the model (*counted link*) does not gain: over about 32 OGMs it is
-  off by 0.135 on average, the model by 0.044 (training fields).
+  off by 0.136 on average, the model by 0.044 (training fields).
 - **That is still an idealised run.** One program combines all the nodes'
   estimates at once. On real nodes they would travel in the OGMs, a round per
   hop, and it has not been compared with design 41 running on real counts.
