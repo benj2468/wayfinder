@@ -823,9 +823,9 @@ esp-check:
 # Its own section rather than joining `build-embedded`/`clippy-embedded`: those
 # aggregates are reached by `just ci`, and this board's compiler is not the
 # workspace toolchain but a fork installed out of band by `esp-toolchain` above.
-# Folding it in would make the full local gate — and CI's `build-embedded` job —
-# fail on every machine that has not spent the ~2 GB. Run these explicitly while
-# working on the board; the `no_std` crates it will eventually link are covered
+# Folding it in would make the full local gate fail on every machine that has
+# not spent the ~2 GB. CI checks the board in a job of its own, `build-xtensa`.
+# Run these explicitly while working on the board; the `no_std` crates it will eventually link are covered
 # by the root workspace either way.
 #
 # `esp-cargo` rather than `cargo` throughout, for the reason flake.nix's
@@ -845,8 +845,9 @@ clippy-esp32:
 dummy_firmware_key := "abababababababababababababababababababababababababababababababab"
 
 # The same gate as `stack-budget` above, for the Xtensa image, and outside that
-# aggregate for the reason this section is: CI and `just ci` have no Xtensa
-# toolchain. `--release`, the profile `flash-esp32` flashes. There is no
+# aggregate for the reason this section is: `just ci` has no Xtensa toolchain.
+# CI runs this gate through Nix (`xtensaCheck` in nix/firmware.nix; keep the
+# two in step). `--release`, the profile `flash-esp32` flashes. There is no
 # `memory.x`; the stack is cpu0's, from `linkall.x`'s symbols, which is where
 # `esp-rtos` runs its main task and so every embassy task poll.
 #
