@@ -179,7 +179,7 @@ impl PyDriver {
     /// it, whatever the TQs say; `None` goes back to ranking by TQ. Returns
     /// whether `dest` is known, since a preference is kept with its record.
     ///
-    /// How a policy running outside the router steers it (design 58). It
+    /// How a policy running outside the router steers it (design 59). It
     /// only orders the paths the router already holds and would accept.
     #[pyo3(signature = (dest, neighbor))]
     fn prefer_next_hop(&mut self, dest: PyMac, neighbor: Option<PyMac>) -> bool {
