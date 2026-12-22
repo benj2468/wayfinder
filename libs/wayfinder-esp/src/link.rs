@@ -13,6 +13,7 @@ use wayfinder::interfaces::frame::LinkFrameData;
 use wayfinder::interfaces::frame::Mac;
 use wayfinder::interfaces::link::LinkError;
 use wayfinder::link::FanOut;
+use wayfinder::link::LinkSpeed;
 use wayfinder::link::LinkT;
 use wayfinder::link::Received;
 
@@ -65,6 +66,15 @@ impl LinkT for MeshLink {
         match self {
             MeshLink::EspNow(link) => link.fan_out(),
             MeshLink::Absent => None,
+        }
+    }
+
+    /// Forwarded, never defaulted. An absent radio is slow, so a working link
+    /// is always preferred to it.
+    fn speed(&self) -> LinkSpeed {
+        match self {
+            MeshLink::EspNow(link) => link.speed(),
+            MeshLink::Absent => LinkSpeed::Slow,
         }
     }
 

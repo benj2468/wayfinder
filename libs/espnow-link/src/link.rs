@@ -8,6 +8,7 @@ use tracing::debug;
 use tracing::error;
 use tracing::trace;
 use wayfinder::link::FanOut;
+use wayfinder::link::LinkSpeed;
 use wayfinder::link::LinkT;
 use wayfinder::link::Received;
 
@@ -234,6 +235,12 @@ impl<R: EspNowRadio> EspNowLink<R> {
 impl<R: EspNowRadio> LinkT for EspNowLink<R> {
     fn fan_out(&self) -> Option<FanOut> {
         Some(FanOut::broadcast(MAX_FRAME_LEN))
+    }
+
+    /// ESP-NOW sends at 1 Mbit/s unless a peer is given another rate, and this
+    /// link gives none: faster than LoRa, slower than Wi-Fi proper.
+    fn speed(&self) -> LinkSpeed {
+        LinkSpeed::Medium
     }
 
     /// Unicast to a neighbor that acknowledges, and a broadcast otherwise:
