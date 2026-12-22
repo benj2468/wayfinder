@@ -1,13 +1,13 @@
 ---
 # wf-r3nw
 title: 'fix(auth): a host''s own certificate renewal drops every route it holds'
-status: todo
+status: completed
 type: bug
 priority: normal
 tags:
     - area::auth
 created_at: 2026-12-22T20:18:35Z
-updated_at: 2026-12-22T20:18:35Z
+updated_at: 2026-12-22T23:55:43Z
 ---
 
 A host node that renews its own certificate stops carrying traffic until it has relearned the mesh. The key, address and trust anchor are all unchanged; only the certificate's dates move.
@@ -31,3 +31,29 @@ The test drives the router directly, not a running `wayfinder-tap`. Both pieces 
 **Fix direction.** When the installed credential has the same identity key and the same trust anchor, swap the certificate in place, as `renewal.rs` does, and re-arm the full-certificate announcement. Keep the full reset for a changed key or anchor. Check the rest of what `set_auth` does on install still happens: carried revocations and the self-revocation latch (wf-131), and the nonce session (design 51).
 
 **Test:** the chain above with a renewed relay loses no frame; a changed key or anchor still resets.
+
+## Summary of Changes
+
+`CentralRouter::set_auth` (`libs/wayfinder/src/lib.rs`, the early return at
+the top) now swaps a same-identity credential in place: when the installed
+state has the same identity key, certified address, agreement key and trust
+anchor (`OgmAuth::is_same_identity`, `libs/wayfinder/src/auth/renewal.rs`),
+it takes only the new certificate and renewal authority
+(`OgmAuth::adopt_renewed_credential`), re-arms the full-certificate
+announcement, re-judges a held self-revocation against the new certificate,
+and keeps routes, neighbour keys, proofs, revocations and the nonce session.
+A changed key or anchor, or a node latched under its own revocation, still
+takes the full reset.
+
+Called on a host by the renewer's install, `adapter.set_auth(…)` at
+`libs/wayfinder-driver/src/driver.rs:1987`, which reaches
+`CentralRouter::set_auth` through `RouterAdapter::set_auth`
+(`libs/wayfinder-server/src/adapter.rs`, `self.router.set_auth(auth)`). A
+management `SetAuth` with the same identity, on a host or a board, takes the
+same adapter path.
+
+Tests: `a_relay_renewing_its_own_certificate_keeps_routing` and
+`a_credential_under_another_anchor_still_resets_routing`
+(`libs/wayfinder-test/src/integration_tests.rs`);
+`a_renewal_in_place_keeps_the_generation_and_the_list`
+(`libs/wayfinder/src/auth/revocation.rs`).

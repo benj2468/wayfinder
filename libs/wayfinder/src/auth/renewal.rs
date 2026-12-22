@@ -56,6 +56,56 @@ impl<
         self.renewal_authority = provider_key.map(wayfinder_auth::derive_mac);
     }
 
+    /// Whether `next` holds **this credential renewed** rather than a new
+    /// one: the same identity key, the same certified address and agreement
+    /// key, under the same trust anchor. Only the certificate's dates (and so
+    /// its signature) may differ.
+    ///
+    /// What [`CentralRouter::set_auth`](crate::CentralRouter::set_auth) asks
+    /// before discarding what this node learned (wf-r3nw). Everything that
+    /// state rests on is the identity and the anchor: neighbours' certificates
+    /// verify against the same anchor, pairwise keys derive from the same
+    /// agreement key, and the address the routes were learned for is the same.
+    pub(crate) fn is_same_identity(&self, next: &Self) -> bool {
+        self.keypair.ed_pubkey() == next.keypair.ed_pubkey()
+            && self.anchor == next.anchor
+            && self.cert.node_mac == next.cert.node_mac
+            && self.cert.ed_pubkey == next.cert.ed_pubkey
+            && self.cert.x_pubkey == next.cert.x_pubkey
+    }
+
+    /// Install `next`'s certificate and renewal authority in place, keeping
+    /// every other piece of this state: the neighbour cache, replay windows,
+    /// revocations, proof and nonce state, and the control-plane budgets. A
+    /// held revocation of this node is judged again against the new
+    /// certificate, as a fresh state judges it.
+    ///
+    /// The in-place half of [`is_same_identity`](Self::is_same_identity),
+    /// and the same move a renewal over the mesh makes
+    /// ([`ingest_renew_reply`](Self::ingest_renew_reply)), with two
+    /// differences. The dates are not required to move forward, because this
+    /// is an authenticated operator install, which may legitimately put back
+    /// an earlier certificate. And the renewal authority is taken from `next`,
+    /// because an install replaces the provider record with it (see
+    /// [`set_renewal_authority`](Self::set_renewal_authority)).
+    ///
+    /// A mesh renewal still waiting for its shell to persist it is dropped:
+    /// the install's own shell has just persisted the certificate now in
+    /// force, and writing the pending one after it would leave a certificate
+    /// on disk that is not the one in force.
+    pub(crate) fn adopt_renewed_credential(&mut self, next: &Self) {
+        debug_assert!(self.is_same_identity(next));
+        self.cert = next.cert;
+        self.renewal_authority = next.renewal_authority;
+        self.pending_renewed_cert = None;
+        self.rejudge_self_revocation();
+        self.rearm_cert_announcement();
+        tracing::debug!(
+            not_after = self.cert.not_after.get(),
+            "auth: installed a certificate for the same identity in place"
+        );
+    }
+
     /// The mesh address of the authority this node renews against.
     pub fn renewal_authority(&self) -> Option<Mac> {
         self.renewal_authority

@@ -1247,6 +1247,13 @@ impl<
     /// for one challenge/response round trip immediately after this call, even
     /// to an already-known neighbor.
     ///
+    /// **A renewal is the exception.** When the state being replaced holds
+    /// the same identity key, certified address and trust anchor as `auth`,
+    /// only `auth`'s certificate and renewal authority are taken, in place
+    /// (`OgmAuth::adopt_renewed_credential`), and nothing learned is reset: a
+    /// host renewing its own certificate goes on routing. Except while this
+    /// node is under its own revocation, where the full install below runs.
+    ///
     /// Revocations are carried over from the state being replaced. A router
     /// with no state to carry them from raises
     /// [`take_revocation_restore_needed`](Self::take_revocation_restore_needed)
@@ -1257,6 +1264,19 @@ impl<
         &mut self,
         mut auth: OgmAuth<NEIGHBOR_KEYS, REVOKED, IN_FLIGHT_CERT_REQUESTS, PENDING_REPLIES>,
     ) {
+        // A credential for the identity already installed, under the same
+        // anchor, is a renewal: only the certificate's dates move, and nothing
+        // learned under the old one is stale. Swapped in place, as a renewal
+        // over the mesh is, rather than discarding the mesh's routes, keys and
+        // proofs (wf-r3nw). A latched node takes the full path below, which is
+        // the one that judges and clears the self-revocation latch.
+        if self.self_revocation.is_none()
+            && let Some(prev) = self.auth.as_mut()
+            && prev.is_same_identity(&auth)
+        {
+            prev.adopt_renewed_credential(&auth);
+            return;
+        }
         debug!("updating auth state; resetting learned routing state");
         // Most of what this method discards below is scoped to the credential
         // and is genuinely stale under a new one. Two things are not, and are
