@@ -1,4 +1,818 @@
-//! Design 46 delivery ledgers.
+//! The two delivery ledgers of design 46: what a source knows about its own
+//! unicast traffic, and what a destination owes the sources that send to it.
+//!
+//! - [`SourceLedger`] numbers each frame this node originates, remembers which
+//!   first hop carried it, and judges it once: received if a [`Report`] says
+//!   so, lost if a report denies it or none covers it in time.
+//! - [`ReceiverLedger`] records which numbered frames arrived from each source
+//!   and says when a report is due.
+//!
+//! Both are plain state: they build no frame, check no tag and hold no key.
+//! **The caller verifies before it calls.** On an authenticated mesh, only a
+//! frame whose end-to-end tag verified may reach [`ReceiverLedger::count`],
+//! and only a verified report may reach [`SourceLedger::apply_report`]. That
+//! is what lets the ledgers trust what they are given (design 46 §3.3).
+//!
+//! A capacity of 0 is a valid ledger that tracks nothing, which is what a
+//! relay with no traffic of its own is built with.
+
+use core::time::Duration;
+use heapless::Vec;
+use interfaces::frame::Mac;
+use interfaces::time::Millis;
+
+/// Counted frames after which a destination reports without waiting for its
+/// report period.
+const REPORT_EVERY_FRAMES: u8 = 16;
+/// Shortest report period, in milliseconds.
+const REPORT_MIN_MS: u32 = 2_000;
+/// Longest report period, in milliseconds. Also how long a receiver row lives
+/// once its source has stopped sending anything new.
+const REPORT_MAX_MS: u32 = 120_000;
+/// The report period, in gaps between frames.
+const PERIOD_GAPS: u32 = 4;
+/// Allowance for a report's trip back, on top of two report periods.
+const RTT_MARGIN_MS: u32 = 1_000;
+/// Frames per timeout group: they share one send time, their last.
+const GROUP: u32 = 8;
+/// Frames a source keeps unjudged, and the frames one report covers.
+const RING: u32 = 64;
+/// Timeout groups in the ring.
+const GROUPS: usize = (RING / GROUP) as usize;
+/// First hops one destination row tells apart.
+const FIRST_HOPS: usize = 4;
+/// Verdicts folded into the ratio at a time.
+const MIN_JUDGED: u8 = 8;
+/// Time in which an old verdict loses half its weight, in milliseconds.
+const RATIO_HALF_LIFE_MS: u32 = 60_000;
+
+/// The report period for frames arriving `gap_ms` apart: four gaps, held
+/// between 2 s and 120 s. An unknown gap reads as the floor.
+fn report_period_ms(gap_ms: Option<u32>) -> u32 {
+    gap_ms
+        .unwrap_or(0)
+        .saturating_mul(PERIOD_GAPS)
+        .clamp(REPORT_MIN_MS, REPORT_MAX_MS)
+}
+
+/// Fold a new gap into its moving average, with a weight of 1/8.
+fn fold_gap(average: Option<u32>, sample: u32) -> u32 {
+    let Some(average) = average else {
+        return sample;
+    };
+    let (average, sample) = (i64::from(average), i64::from(sample));
+    // Between the two inputs, so it fits back into a `u32`.
+    (average + (sample - average) / 8) as u32
+}
+
+/// `lost` after `elapsed_ms` of nothing judged: halved every
+/// [`RATIO_HALF_LIFE_MS`].
+///
+/// Integer only, since the core also runs where there is no FPU. Within one
+/// half-life, 2^-r is approximated by 1 - 0.6726r + 0.1726r², which is exact at
+/// both ends and off by less than 0.2% between them.
+fn decay(lost: u8, elapsed_ms: u32) -> u8 {
+    let halvings = elapsed_ms / RATIO_HALF_LIFE_MS;
+    if halvings >= u8::BITS {
+        return 0;
+    }
+    let r = (u64::from(elapsed_ms % RATIO_HALF_LIFE_MS) << 16) / u64::from(RATIO_HALF_LIFE_MS);
+    let factor = 65_536 - ((44_080 * r) >> 16) + ((11_312 * ((r * r) >> 16)) >> 16);
+    ((u64::from(lost) * factor) >> (16 + halvings)) as u8
+}
+
+/// What a destination tells a source: which of its frames arrived.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Report {
+    /// The source's boot epoch that `highest` belongs to.
+    pub epoch: u32,
+    /// The highest seqno the destination has counted in that epoch.
+    pub highest: u32,
+    /// Bit *i* is set if seqno `highest - i` arrived.
+    pub bitmap: u64,
+}
+
+/// The number a tracked frame carries. A source never uses the same pair
+/// twice, across reboots included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stamp {
+    /// The source's boot epoch.
+    pub epoch: u32,
+    /// The frame's place in the stream to its destination.
+    pub seqno: u32,
+}
+
+/// The boot epoch was already set. It is fixed for the life of the router,
+/// because moving it could reuse a [`Stamp`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EpochAlreadySet;
+
+/// Why a source ignored a report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportRefused {
+    /// It names another boot of this node, so it is a replay from before a
+    /// restart.
+    WrongEpoch,
+    /// It claims a frame this node has not sent.
+    AheadOfSource,
+    /// This node is not tracking traffic to the reporter.
+    NoRow,
+}
+
+/// Why a destination did not count a tracked frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Uncounted {
+    /// It is from an earlier boot of its source than the one being counted.
+    OlderEpoch,
+    /// Every row belongs to a source that is still sending.
+    NoFreeRow,
+}
+
+/// What a source knows about its frames to one destination through one first
+/// hop.
+///
+/// "Not delivered" means the data *or the report about it* did not arrive. It
+/// does not say that `first_hop` dropped anything (design 46 §4.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FirstHopDelivery {
+    /// Where the frames were going.
+    pub dest: Mac,
+    /// The neighbour they were handed to.
+    pub first_hop: Mac,
+    /// The seqno at which these counts started. The counts below restart at
+    /// zero whenever it changes.
+    pub first_seqno: u32,
+    /// Frames sent.
+    pub sent: u32,
+    /// Frames the destination confirmed, including those a late report
+    /// confirmed after they had been judged lost.
+    pub delivered: u32,
+    /// Frames judged so far, received or lost. Stops at its maximum.
+    pub judged: u16,
+    /// Share of recent frames received, as 0..=255 for 0..=1. `None` until
+    /// enough have been judged; drifts back towards 255 while nothing is.
+    pub ratio: Option<u8>,
+}
+
+/// What a destination has received from one source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceReceipts {
+    /// The source.
+    pub orig: Mac,
+    /// The source's boot epoch being counted.
+    pub epoch: u32,
+    /// The seqno at which `received` started. Together with `epoch` it shows
+    /// when the count restarted.
+    pub first_seqno: u32,
+    /// Distinct frames counted.
+    pub received: u32,
+}
+
+/// The first hop a slot of a [`SourceRow`] stands for, and its verdicts.
+#[derive(Debug)]
+struct Slot {
+    first_hop: Mac,
+    first_seqno: u32,
+    last_sent: Millis,
+    sent: u32,
+    delivered: u32,
+    judged: u16,
+    /// Share lost, 0..=255: the complement of the public ratio, so that the
+    /// decay towards "unknown" is a decay towards zero.
+    lost: u8,
+    window_judged: u8,
+    window_lost: u8,
+    /// When the ratio last took in a window. `None` until it first has.
+    last_fold: Option<Millis>,
+}
+
+impl Slot {
+    fn new(now: Millis, first_hop: Mac, first_seqno: u32) -> Self {
+        Self {
+            first_hop,
+            first_seqno,
+            last_sent: now,
+            sent: 0,
+            delivered: 0,
+            judged: 0,
+            lost: 0,
+            window_judged: 0,
+            window_lost: 0,
+            last_fold: None,
+        }
+    }
+
+    /// Share lost as of `now`, decayed since the last fold.
+    fn lost_at(&self, now: Millis) -> u8 {
+        self.last_fold
+            .map_or(0, |last| decay(self.lost, now.elapsed_since(last)))
+    }
+
+    fn judge(&mut self, now: Millis, received: bool) {
+        self.judged = self.judged.saturating_add(1);
+        self.delivered += u32::from(received);
+        self.window_judged += 1;
+        self.window_lost += u8::from(!received);
+        if self.window_judged < MIN_JUDGED {
+            return;
+        }
+        let window = u16::from(self.window_lost) * 255 / u16::from(MIN_JUDGED);
+        // The mean of two values of at most 255.
+        self.lost = ((u16::from(self.lost_at(now)) + window) / 2) as u8;
+        self.last_fold = Some(now);
+        self.window_judged = 0;
+        self.window_lost = 0;
+    }
+}
+
+/// One destination this node sends to.
+#[derive(Debug)]
+struct SourceRow {
+    dest: Mac,
+    /// The row's first seqno. A report may name earlier ones, sent before the
+    /// row was evicted and made again; they are not this row's to judge.
+    first_seqno: u32,
+    next_seqno: u32,
+    last_sent: Millis,
+    gap_ms: Option<u32>,
+    slots: Vec<Slot, FIRST_HOPS>,
+    /// Which slot carried each seqno of the ring, as two bit planes. Bit
+    /// `seqno % 64` in all of these.
+    slot_bits: [u64; 2],
+    /// Seqnos with a verdict. Positions never sent count as judged.
+    judged: u64,
+    /// Seqnos whose arrival is already in a slot's `delivered`, or no longer
+    /// belongs to any slot.
+    settled: u64,
+    /// When the last seqno of each timeout group was sent.
+    group_last: [Millis; GROUPS],
+}
+
+impl SourceRow {
+    fn new(now: Millis, dest: Mac, first_seqno: u32) -> Self {
+        Self {
+            dest,
+            first_seqno,
+            next_seqno: first_seqno,
+            last_sent: now,
+            gap_ms: None,
+            slots: Vec::new(),
+            slot_bits: [0; 2],
+            judged: u64::MAX,
+            settled: u64::MAX,
+            group_last: [now; GROUPS],
+        }
+    }
+
+    fn timeout_ms(&self) -> u32 {
+        2 * report_period_ms(self.gap_ms) + RTT_MARGIN_MS
+    }
+
+    /// The seqnos of the ring that slot `slot` carried.
+    fn carried_by(&self, slot: usize) -> u64 {
+        let plane = |i: usize| {
+            if slot >> i & 1 == 1 {
+                self.slot_bits[i]
+            } else {
+                !self.slot_bits[i]
+            }
+        };
+        plane(0) & plane(1)
+    }
+
+    fn slot_at(&mut self, position: u32) -> Option<&mut Slot> {
+        let slot = (self.slot_bits[0] >> position & 1) | (self.slot_bits[1] >> position & 1) << 1;
+        self.slots.get_mut(slot as usize)
+    }
+
+    /// The slot for `first_hop`, taking the least recently used one if none
+    /// stands for it yet and all are in use.
+    fn slot_for(&mut self, now: Millis, first_hop: Mac) -> usize {
+        if let Some(i) = self.slots.iter().position(|s| s.first_hop == first_hop) {
+            return i;
+        }
+        let fresh = Slot::new(now, first_hop, self.next_seqno);
+        let Err(fresh) = self.slots.push(fresh) else {
+            return self.slots.len() - 1;
+        };
+        let oldest = (0..self.slots.len())
+            .max_by_key(|&i| now.elapsed_since(self.slots[i].last_sent))
+            .unwrap_or(0);
+        // What the old first hop still had pending must not be charged to the
+        // one that takes its slot.
+        let carried = self.carried_by(oldest);
+        self.judged |= carried;
+        self.settled |= carried;
+        self.slots[oldest] = fresh;
+        oldest
+    }
+
+    fn send(&mut self, now: Millis, first_hop: Mac) -> u32 {
+        let seqno = self.next_seqno;
+        let position = seqno % RING;
+        // The seqno sent 64 ago leaves the ring. No report can cover it now.
+        self.judge(now, position, false);
+
+        if seqno != self.first_seqno {
+            let gap = now.elapsed_since(self.last_sent);
+            self.gap_ms = Some(fold_gap(self.gap_ms, gap));
+        }
+        let slot = self.slot_for(now, first_hop);
+        self.slots[slot].sent = self.slots[slot].sent.saturating_add(1);
+        self.slots[slot].last_sent = now;
+
+        let bit = 1u64 << position;
+        for (i, plane) in self.slot_bits.iter_mut().enumerate() {
+            *plane = *plane & !bit | ((slot as u64 >> i & 1) << position);
+        }
+        self.judged &= !bit;
+        self.settled &= !bit;
+        self.group_last[(position / GROUP) as usize] = now;
+        self.last_sent = now;
+        self.next_seqno += 1;
+        seqno
+    }
+
+    /// Give the seqno at `position` its verdict, unless it has one. A seqno
+    /// already judged lost can still be confirmed, which corrects the running
+    /// total and leaves the ratio as it was.
+    fn judge(&mut self, now: Millis, position: u32, received: bool) {
+        let bit = 1u64 << position;
+        let judged = self.judged & bit != 0;
+        let settled = self.settled & bit != 0;
+        self.judged |= bit;
+        if received {
+            self.settled |= bit;
+        }
+        let Some(slot) = self.slot_at(position) else {
+            return;
+        };
+        if !judged {
+            slot.judge(now, received);
+        } else if received && !settled {
+            slot.delivered += 1;
+        }
+    }
+
+    fn apply(&mut self, now: Millis, report: Report) {
+        for i in 0..RING {
+            let Some(seqno) = report.highest.checked_sub(i) else {
+                return;
+            };
+            if seqno < self.first_seqno || self.next_seqno - seqno > RING {
+                return;
+            }
+            self.judge(now, seqno % RING, report.bitmap >> i & 1 == 1);
+        }
+    }
+
+    /// The unjudged seqnos of one timeout group.
+    fn pending(&self, group: usize) -> u64 {
+        !self.judged & (0xff << (group as u32 * GROUP))
+    }
+
+    /// Judge every group whose timeout has passed.
+    fn expire(&mut self, now: Millis) {
+        let timeout = self.timeout_ms();
+        for group in 0..GROUPS {
+            let mut pending = self.pending(group);
+            if now.elapsed_since(self.group_last[group]) < timeout {
+                continue;
+            }
+            while pending != 0 {
+                self.judge(now, pending.trailing_zeros(), false);
+                pending &= pending - 1;
+            }
+        }
+    }
+
+    /// Milliseconds until the next group times out.
+    fn next_timeout_ms(&self, now: Millis) -> Option<u32> {
+        (0..GROUPS)
+            .filter(|&group| self.pending(group) != 0)
+            .map(|group| {
+                self.timeout_ms()
+                    .saturating_sub(now.elapsed_since(self.group_last[group]))
+            })
+            .min()
+    }
+}
+
+/// A source's side: every destination it is sending tracked frames to, up to
+/// `DESTS` of them, the least recently used making way.
+///
+/// Tracks nothing until [`set_boot_epoch`](Self::set_boot_epoch) is called.
+#[derive(Debug)]
+pub struct SourceLedger<const DESTS: usize> {
+    boot_epoch: Option<u32>,
+    /// Above every seqno used by a row that is gone. New rows start here, so
+    /// no `(epoch, seqno)` is ever used twice for one destination.
+    /// [`u32::MAX`] is never used, and means the seqnos have run out.
+    seqno_floor: u32,
+    rows: Vec<SourceRow, DESTS>,
+}
+
+impl<const DESTS: usize> Default for SourceLedger<DESTS> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const DESTS: usize> SourceLedger<DESTS> {
+    /// An empty ledger with no boot epoch.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            boot_epoch: None,
+            seqno_floor: 0,
+            rows: Vec::new(),
+        }
+    }
+
+    /// Give this boot its epoch, which starts the tracking.
+    ///
+    /// `epoch` must be above every epoch this identity has used before, and
+    /// already be stored durably: a reused epoch lets old frames and reports
+    /// be replayed.
+    ///
+    /// # Errors
+    ///
+    /// [`EpochAlreadySet`] on a second call, which changes nothing.
+    pub fn set_boot_epoch(&mut self, epoch: u32) -> Result<(), EpochAlreadySet> {
+        if self.boot_epoch.is_some() {
+            return Err(EpochAlreadySet);
+        }
+        self.boot_epoch = Some(epoch);
+        Ok(())
+    }
+
+    /// This boot's epoch, if one was set.
+    #[must_use]
+    pub const fn boot_epoch(&self) -> Option<u32> {
+        self.boot_epoch
+    }
+
+    /// Whether some destination has used up its seqnos. Traffic to it goes
+    /// untracked until the node restarts.
+    #[must_use]
+    pub fn is_exhausted(&self) -> bool {
+        self.seqno_floor == u32::MAX || self.rows.iter().any(|row| row.next_seqno == u32::MAX)
+    }
+
+    /// Destinations being tracked, out of `DESTS`.
+    #[must_use]
+    pub fn occupancy(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Number a frame that is about to be sent to `dest` through `first_hop`.
+    ///
+    /// Call it only for a frame that will be sent: one that is not will be
+    /// judged lost. `None` means the frame must go untracked, because there is
+    /// no boot epoch, no capacity, or no seqno left.
+    #[must_use = "a stamped frame that is not sent is judged lost"]
+    pub fn stamp(&mut self, now: Duration, dest: Mac, first_hop: Mac) -> Option<Stamp> {
+        if DESTS == 0 {
+            return None;
+        }
+        let epoch = self.boot_epoch?;
+        let now = Millis::from_duration(now);
+        let row = match self.rows.iter().position(|row| row.dest == dest) {
+            Some(i) => &mut self.rows[i],
+            None => self.new_row(now, dest)?,
+        };
+        if row.next_seqno == u32::MAX {
+            return None;
+        }
+        let seqno = row.send(now, first_hop);
+        Some(Stamp { epoch, seqno })
+    }
+
+    fn new_row(&mut self, now: Millis, dest: Mac) -> Option<&mut SourceRow> {
+        if self.rows.is_full() {
+            let oldest =
+                (0..self.rows.len()).max_by_key(|&i| now.elapsed_since(self.rows[i].last_sent))?;
+            let floor = self.seqno_floor.max(self.rows[oldest].next_seqno);
+            if floor == u32::MAX {
+                return None;
+            }
+            self.rows.swap_remove(oldest);
+            self.seqno_floor = floor;
+        }
+        if self.seqno_floor == u32::MAX {
+            return None;
+        }
+        self.rows
+            .push(SourceRow::new(now, dest, self.seqno_floor))
+            .ok()?;
+        self.rows.last_mut()
+    }
+
+    /// Judge the frames that `report`, sent by `dest`, covers. On an
+    /// authenticated mesh, only pass a report whose tag verified.
+    ///
+    /// Each frame is judged once, so a replayed report changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`ReportRefused`] for a report that cannot be about this node's
+    /// traffic, which changes nothing.
+    pub fn apply_report(
+        &mut self,
+        now: Duration,
+        dest: Mac,
+        report: Report,
+    ) -> Result<(), ReportRefused> {
+        if DESTS == 0 {
+            return Err(ReportRefused::NoRow);
+        }
+        if self.boot_epoch != Some(report.epoch) {
+            return Err(ReportRefused::WrongEpoch);
+        }
+        let row = self
+            .rows
+            .iter_mut()
+            .find(|row| row.dest == dest)
+            .ok_or(ReportRefused::NoRow)?;
+        if report.highest >= row.next_seqno {
+            return Err(ReportRefused::AheadOfSource);
+        }
+        row.apply(Millis::from_duration(now), report);
+        Ok(())
+    }
+
+    /// Judge as lost every frame whose report is overdue.
+    pub fn poll(&mut self, now: Duration) {
+        let now = Millis::from_duration(now);
+        for row in &mut self.rows {
+            row.expire(now);
+        }
+    }
+
+    /// How long from `now` until [`poll`](Self::poll) next has something to
+    /// judge. `None` while nothing is waiting.
+    #[must_use]
+    pub fn next_deadline(&self, now: Duration) -> Option<Duration> {
+        let now = Millis::from_duration(now);
+        self.rows
+            .iter()
+            .filter_map(|row| row.next_timeout_ms(now))
+            .min()
+            .map(|ms| Duration::from_millis(ms.into()))
+    }
+
+    /// Forget every destination, for when the mesh's trust anchor changes.
+    /// Keeps the boot epoch, and later rows still reuse no seqno.
+    pub fn clear(&mut self) {
+        for row in &self.rows {
+            self.seqno_floor = self.seqno_floor.max(row.next_seqno);
+        }
+        self.rows.clear();
+    }
+
+    /// What is known per destination and first hop, as of `now`.
+    pub fn first_hops(&self, now: Duration) -> impl Iterator<Item = FirstHopDelivery> + '_ {
+        let now = Millis::from_duration(now);
+        self.rows.iter().flat_map(move |row| {
+            row.slots.iter().map(move |slot| FirstHopDelivery {
+                dest: row.dest,
+                first_hop: slot.first_hop,
+                first_seqno: slot.first_seqno,
+                sent: slot.sent,
+                delivered: slot.delivered,
+                judged: slot.judged,
+                ratio: slot.last_fold.map(|_| u8::MAX - slot.lost_at(now)),
+            })
+        })
+    }
+
+    #[cfg(test)]
+    fn assert_invariants(&self) {
+        for row in &self.rows {
+            assert_eq!(row.settled & !row.judged, 0, "settled but not judged");
+            assert!(row.first_seqno <= row.next_seqno);
+            for (i, slot) in row.slots.iter().enumerate() {
+                let pending = (!row.judged & row.carried_by(i)).count_ones();
+                assert_eq!(
+                    slot.sent,
+                    u32::from(slot.judged) + pending,
+                    "every frame is judged once or pending"
+                );
+                assert!(slot.delivered <= u32::from(slot.judged));
+            }
+        }
+    }
+}
+
+/// One source this node receives tracked frames from.
+#[derive(Debug)]
+struct ReceiverRow {
+    orig: Mac,
+    epoch: u32,
+    first_seqno: u32,
+    highest: u32,
+    bitmap: u64,
+    received: u32,
+    /// Frames counted since the last report.
+    unreported: u8,
+    /// When the oldest of those arrived.
+    first_unreported: Millis,
+    /// When `highest` last moved. A replayed frame cannot move it, so only a
+    /// live source keeps its row.
+    last_advanced: Millis,
+    gap_ms: Option<u32>,
+}
+
+impl ReceiverRow {
+    fn new(now: Millis, orig: Mac, epoch: u32, seqno: u32) -> Self {
+        Self {
+            orig,
+            epoch,
+            first_seqno: seqno,
+            highest: seqno,
+            bitmap: 1,
+            received: 1,
+            unreported: 1,
+            first_unreported: now,
+            last_advanced: now,
+            gap_ms: None,
+        }
+    }
+
+    /// Count a frame of the row's own epoch.
+    fn count(&mut self, now: Millis, seqno: u32) {
+        if seqno > self.highest {
+            let ahead = seqno - self.highest;
+            self.bitmap = self.bitmap.checked_shl(ahead).unwrap_or(0) | 1;
+            self.highest = seqno;
+            self.gap_ms = Some(fold_gap(self.gap_ms, now.elapsed_since(self.last_advanced)));
+            self.last_advanced = now;
+        } else {
+            let behind = self.highest - seqno;
+            if behind >= RING || self.bitmap >> behind & 1 == 1 {
+                return;
+            }
+            self.bitmap |= 1 << behind;
+        }
+        if self.unreported == 0 {
+            self.first_unreported = now;
+        }
+        self.unreported = self.unreported.saturating_add(1);
+        self.received = self.received.saturating_add(1);
+    }
+
+    /// Milliseconds until a report is due. `None` with nothing to report.
+    fn report_due_ms(&self, now: Millis) -> Option<u32> {
+        match self.unreported {
+            0 => None,
+            REPORT_EVERY_FRAMES.. => Some(0),
+            _ => Some(
+                report_period_ms(self.gap_ms)
+                    .saturating_sub(now.elapsed_since(self.first_unreported)),
+            ),
+        }
+    }
+
+    /// Whether the source has gone quiet and is owed nothing.
+    fn is_idle(&self, now: Millis) -> bool {
+        self.unreported == 0 && now.elapsed_since(self.last_advanced) >= REPORT_MAX_MS
+    }
+
+    /// Whether a newcomer may take this row: its source has sent nothing new
+    /// for a report period.
+    fn is_evictable(&self, now: Millis) -> bool {
+        now.elapsed_since(self.last_advanced) > report_period_ms(self.gap_ms)
+    }
+}
+
+/// A destination's side: every source it is receiving tracked frames from, up
+/// to `SOURCES` of them. A source that is still sending cannot be displaced.
+#[derive(Debug)]
+pub struct ReceiverLedger<const SOURCES: usize> {
+    rows: Vec<ReceiverRow, SOURCES>,
+}
+
+impl<const SOURCES: usize> Default for ReceiverLedger<SOURCES> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const SOURCES: usize> ReceiverLedger<SOURCES> {
+    /// An empty ledger.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { rows: Vec::new() }
+    }
+
+    /// Sources being counted, out of `SOURCES`.
+    #[must_use]
+    pub fn occupancy(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Record that the frame `(epoch, seqno)` from `orig` arrived. On an
+    /// authenticated mesh, only pass a frame whose tag verified.
+    ///
+    /// A duplicate, or a frame too far behind the newest to be reported, is
+    /// accepted and changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Uncounted`] if the frame could not be recorded. Its source will judge
+    /// it lost.
+    pub fn count(
+        &mut self,
+        now: Duration,
+        orig: Mac,
+        epoch: u32,
+        seqno: u32,
+    ) -> Result<(), Uncounted> {
+        if SOURCES == 0 {
+            return Err(Uncounted::NoFreeRow);
+        }
+        let now = Millis::from_duration(now);
+        self.release_idle(now);
+        if let Some(row) = self.rows.iter_mut().find(|row| row.orig == orig) {
+            if epoch < row.epoch {
+                return Err(Uncounted::OlderEpoch);
+            }
+            if epoch > row.epoch {
+                // The source restarted. Only it can name a newer epoch.
+                *row = ReceiverRow::new(now, orig, epoch, seqno);
+            } else {
+                row.count(now, seqno);
+            }
+            return Ok(());
+        }
+        if self.rows.is_full() {
+            let quietest = (0..self.rows.len())
+                .filter(|&i| self.rows[i].is_evictable(now))
+                .max_by_key(|&i| now.elapsed_since(self.rows[i].last_advanced))
+                .ok_or(Uncounted::NoFreeRow)?;
+            self.rows.swap_remove(quietest);
+        }
+        self.rows
+            .push(ReceiverRow::new(now, orig, epoch, seqno))
+            .map_err(|_| Uncounted::NoFreeRow)
+    }
+
+    /// Take one report that is due, with the source to send it to. Call until
+    /// it returns `None`; each report is handed out once, so one that is not
+    /// sent is lost.
+    #[must_use = "a report that is taken and not sent is lost"]
+    pub fn next_report(&mut self, now: Duration) -> Option<(Mac, Report)> {
+        let now = Millis::from_duration(now);
+        let due = self
+            .rows
+            .iter_mut()
+            .find(|row| row.report_due_ms(now) == Some(0));
+        let Some(row) = due else {
+            self.release_idle(now);
+            return None;
+        };
+        row.unreported = 0;
+        Some((
+            row.orig,
+            Report {
+                epoch: row.epoch,
+                highest: row.highest,
+                bitmap: row.bitmap,
+            },
+        ))
+    }
+
+    /// How long from `now` until [`next_report`](Self::next_report) next has a
+    /// report. `None` while nothing is owed.
+    #[must_use]
+    pub fn next_deadline(&self, now: Duration) -> Option<Duration> {
+        let now = Millis::from_duration(now);
+        self.rows
+            .iter()
+            .filter_map(|row| row.report_due_ms(now))
+            .min()
+            .map(|ms| Duration::from_millis(ms.into()))
+    }
+
+    /// Forget every source, for when the mesh's trust anchor changes.
+    pub fn clear(&mut self) {
+        self.rows.clear();
+    }
+
+    /// What has been received, per source.
+    pub fn sources(&self) -> impl Iterator<Item = SourceReceipts> + '_ {
+        self.rows.iter().map(|row| SourceReceipts {
+            orig: row.orig,
+            epoch: row.epoch,
+            first_seqno: row.first_seqno,
+            received: row.received,
+        })
+    }
+
+    fn release_idle(&mut self, now: Millis) {
+        self.rows.retain(|row| !row.is_idle(now));
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -18,6 +832,10 @@ mod tests {
         let mut ledger = SourceLedger::new();
         ledger.set_boot_epoch(EPOCH).expect("first epoch");
         ledger
+    }
+
+    fn send<const N: usize>(ledger: &mut SourceLedger<N>, now: Duration, dest: Mac, hop: Mac) {
+        assert!(ledger.stamp(now, dest, hop).is_some());
     }
 
     fn report(highest: u32, bitmap: u64) -> Report {
@@ -107,7 +925,7 @@ mod tests {
     fn a_recreated_row_starts_above_every_seqno_used_before() {
         let mut ledger = source::<1>();
         for _ in 0..5 {
-            ledger.stamp(at(0), mac(8), mac(5));
+            send(&mut ledger, at(0), mac(8), mac(5));
         }
         // Capacity one: this evicts 8, and coming back evicts 9.
         assert_eq!(ledger.stamp(at(1), mac(9), mac(5)).expect("9").seqno, 5);
@@ -118,10 +936,10 @@ mod tests {
     #[test]
     fn a_full_source_ledger_evicts_the_least_recently_sent_destination() {
         let mut ledger = source::<2>();
-        ledger.stamp(at(0), mac(7), mac(5));
-        ledger.stamp(at(10), mac(8), mac(5));
-        ledger.stamp(at(20), mac(7), mac(5));
-        ledger.stamp(at(30), mac(9), mac(5));
+        send(&mut ledger, at(0), mac(7), mac(5));
+        send(&mut ledger, at(10), mac(8), mac(5));
+        send(&mut ledger, at(20), mac(7), mac(5));
+        send(&mut ledger, at(30), mac(9), mac(5));
         let mut dests: std::vec::Vec<_> = ledger.first_hops(at(30)).map(|r| r.dest).collect();
         dests.sort_by_key(|m| m.0);
         assert_eq!(dests, [mac(7), mac(9)]);
@@ -131,9 +949,9 @@ mod tests {
     fn clearing_empties_the_rows_and_reuses_no_seqno() {
         let mut ledger = source::<2>();
         for _ in 0..3 {
-            ledger.stamp(at(0), mac(8), mac(5));
+            send(&mut ledger, at(0), mac(8), mac(5));
         }
-        ledger.stamp(at(0), mac(9), mac(5));
+        send(&mut ledger, at(0), mac(9), mac(5));
         ledger.clear();
         assert_eq!(ledger.occupancy(), 0);
         assert_eq!(ledger.boot_epoch(), Some(EPOCH));
@@ -160,7 +978,7 @@ mod tests {
     fn a_report_judges_received_and_lost() {
         let mut ledger = source::<1>();
         for i in 0..8 {
-            ledger.stamp(at(i), mac(9), mac(5));
+            send(&mut ledger, at(i), mac(9), mac(5));
         }
         // 0..=7 covered; 2 and 5 missing.
         ledger
@@ -176,7 +994,7 @@ mod tests {
     fn a_replayed_report_changes_nothing() {
         let mut ledger = source::<1>();
         for i in 0..8 {
-            ledger.stamp(at(i), mac(9), mac(5));
+            send(&mut ledger, at(i), mac(9), mac(5));
         }
         for _ in 0..3 {
             ledger
@@ -190,7 +1008,7 @@ mod tests {
     #[test]
     fn a_report_that_cannot_be_ours_is_refused() {
         let mut ledger = source::<1>();
-        ledger.stamp(at(0), mac(9), mac(5));
+        send(&mut ledger, at(0), mac(9), mac(5));
         let old_boot = Report {
             epoch: EPOCH - 1,
             ..report(0, 1)
@@ -214,10 +1032,10 @@ mod tests {
     fn a_report_for_an_earlier_row_covers_nothing_in_the_new_one() {
         let mut ledger = source::<1>();
         for _ in 0..5 {
-            ledger.stamp(at(0), mac(9), mac(5));
+            send(&mut ledger, at(0), mac(9), mac(5));
         }
         ledger.clear();
-        ledger.stamp(at(1), mac(9), mac(5));
+        send(&mut ledger, at(1), mac(9), mac(5));
         ledger
             .apply_report(at(2), mac(9), report(4, 0x1f))
             .expect("old, harmless");
@@ -231,7 +1049,7 @@ mod tests {
         let mut ledger = source::<1>();
         // Eight sends 100 ms apart: period 2 s, so the timeout is 5 s.
         for i in 0..8 {
-            ledger.stamp(at(i * 100), mac(9), mac(5));
+            send(&mut ledger, at(i * 100), mac(9), mac(5));
         }
         assert_eq!(ledger.next_deadline(at(700)), Some(at(5_000)));
         ledger.poll(at(5_699));
@@ -246,10 +1064,10 @@ mod tests {
     fn a_seqno_that_leaves_the_ring_unjudged_is_lost() {
         let mut ledger = source::<1>();
         for i in 0..64 {
-            ledger.stamp(at(i), mac(9), mac(5));
+            send(&mut ledger, at(i), mac(9), mac(5));
         }
         assert_eq!(only(&ledger, 64).judged, 0);
-        ledger.stamp(at(64), mac(9), mac(5));
+        send(&mut ledger, at(64), mac(9), mac(5));
         assert_eq!(only(&ledger, 64).judged, 1);
     }
 
@@ -259,7 +1077,7 @@ mod tests {
     fn a_late_report_corrects_the_total_but_not_the_ratio() {
         let mut ledger = source::<1>();
         for i in 0..8 {
-            ledger.stamp(at(i), mac(9), mac(5));
+            send(&mut ledger, at(i), mac(9), mac(5));
         }
         ledger.poll(at(10_000));
         let lost = only(&ledger, 10_000);
@@ -278,7 +1096,7 @@ mod tests {
     fn verdicts_land_on_the_first_hop_that_carried_the_frame() {
         let mut ledger = source::<1>();
         for i in 0..16u8 {
-            ledger.stamp(at(0), mac(9), mac(5 + i % 2));
+            send(&mut ledger, at(0), mac(9), mac(5 + i % 2));
         }
         // Even seqnos went through 5 and arrived; odd ones through 6 did not.
         ledger
@@ -298,7 +1116,7 @@ mod tests {
     fn a_fifth_first_hop_replaces_the_oldest_and_inherits_nothing() {
         let mut ledger = source::<1>();
         for (i, hop) in [1, 2, 3, 4, 1, 5].into_iter().enumerate() {
-            ledger.stamp(at(i as u64), mac(9), mac(hop));
+            send(&mut ledger, at(i as u64), mac(9), mac(hop));
         }
         let hops: std::vec::Vec<_> = ledger.first_hops(at(6)).map(|r| r.first_hop).collect();
         assert!(!hops.contains(&mac(2)), "2 was used longest ago: {hops:?}");
@@ -318,7 +1136,7 @@ mod tests {
     fn the_ratio_drifts_back_to_unknown_when_nothing_is_judged() {
         let mut ledger = source::<1>();
         for i in 0..16 {
-            ledger.stamp(at(i), mac(9), mac(5));
+            send(&mut ledger, at(i), mac(9), mac(5));
         }
         ledger.poll(at(10_000));
         let lost_at = |now| 255 - only(&ledger, now).ratio.expect("judged");
@@ -371,9 +1189,7 @@ mod tests {
     fn the_receiver_reports_after_sixteen_frames() {
         let mut ledger = ReceiverLedger::<1>::new();
         for seq in 0..15 {
-            ledger
-                .count(at(0), mac(1), EPOCH, seq)
-                .expect("counted");
+            ledger.count(at(0), mac(1), EPOCH, seq).expect("counted");
             assert_eq!(ledger.next_report(at(0)), None);
         }
         ledger.count(at(0), mac(1), EPOCH, 15).expect("counted");
@@ -412,9 +1228,7 @@ mod tests {
     fn the_bitmap_follows_gaps_reordering_and_jumps() {
         let mut ledger = ReceiverLedger::<1>::new();
         for seq in [10, 13, 11] {
-            ledger
-                .count(at(0), mac(1), EPOCH, seq)
-                .expect("counted");
+            ledger.count(at(0), mac(1), EPOCH, seq).expect("counted");
         }
         assert_eq!(
             ledger.next_report(at(2_000)),
@@ -530,9 +1344,10 @@ mod tests {
         for _ in 0..20_000 {
             now += if rand(500) == 0 { 130_000 } else { rand(300) };
             let dest = mac(9 + rand(5) as u8 / 4);
-            let stamp = source
-                .stamp(at(now), dest, mac(rand(6) as u8))
-                .expect("stamp");
+            // Mostly three first hops, and now and then one of three more, so
+            // that slots are both kept and replaced.
+            let hop = if rand(40) == 0 { 3 + rand(3) } else { rand(3) };
+            let stamp = source.stamp(at(now), dest, mac(hop as u8)).expect("stamp");
             if dest == mac(9) && rand(4) != 0 {
                 receiver
                     .count(at(now), mac(1), stamp.epoch, stamp.seqno)
