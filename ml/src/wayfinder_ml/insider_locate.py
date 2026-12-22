@@ -368,8 +368,7 @@ def corrected_verdicts(
         if not running or highest <= previous:
             continue
         total = sum(at <= t_s and seq <= highest for seq, at in flow.received.items())
-        low = min(covered, default=highest)
-        gap = [q for q, _ in tracked if previous < q < min(low, highest - 63)]
+        gap = [q for q, _ in tracked if previous < q < highest - 63]
         if gap:
             inside = sum(previous < q for q in covered)
             share = min(max((total - counted - inside) / len(gap), 0.0), 1.0)
