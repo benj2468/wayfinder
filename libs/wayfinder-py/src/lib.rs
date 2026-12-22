@@ -1,10 +1,7 @@
 //! PyO3 bindings over wayfinder's tick-based mesh routing driver
 //! (`wayfinder_tick_driver`), for driving simulated wayfinder nodes from
 //! Python — e.g. a game-engine or physics-based radio-propagation
-//! simulation. Distinct from, and complementary to, `sim/`'s docker-compose
-//! multi-container simulator: that drives real `wayfinder-tap` binaries over
-//! virtual networks; this drives the routing core in-process, with no
-//! containers or sockets at all.
+//! simulation. It drives the routing core in-process, not `wayfinder-tap`.
 #![allow(clippy::clone_on_copy)]
 
 use pyo3::prelude::*;

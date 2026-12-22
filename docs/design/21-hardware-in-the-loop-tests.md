@@ -57,7 +57,7 @@ doc claims).
   (`bins/wayfinder-stm32f411/src/main.rs:7-8`) and no `runner` configured, so
   Tier B cannot reach it and Tier A would be greenfield. Out of scope here and
   cheap to add later — §10.
-- **The docker sim, the nix VM tests, `libs/wayfinder-test`.** Unchanged. This
+- **The nix VM tests, `libs/wayfinder-test`.** Unchanged. This
   tier sits beside them, not over them.
 
 ## 2. Motivation
@@ -70,7 +70,7 @@ Four tiers of test exist and none executes an instruction on a microcontroller:
 |---|---|
 | host unit tests | logic, against mocked peripherals and a fake clock |
 | `libs/wayfinder-test` (tick driver) | multi-node routing, virtual clock, synchronous |
-| `libs/wayfinder-shark` pytest, docker sim | wire format, host-binary topologies |
+| `libs/wayfinder-shark` pytest | wire format |
 | nix VM tests | host node deployment |
 
 Plus two static firmware gates, and they are the good kind — `build-embedded`
@@ -579,10 +579,6 @@ part of this runs against a production trust anchor.
   RF, and real flash — the four things a model is least likely to get right,
   and where the two open bugs live. Worth revisiting for *reproducing* a
   failure once found, not for finding one.
-- **Extending the docker sim to drive real boards.** The sim's value is that it
-  runs many nodes in one process with no hardware; giving it a hardware
-  dependency compromises exactly what it is for. It also already assumes host
-  binaries throughout (`scripts/topology.py`).
 - **`defmt-test`, as `CLAUDE.md:100` suggests.** Rejected in §4.1: it would put
   a second logging stack in the workspace whose logging crate exists so there
   is one.
