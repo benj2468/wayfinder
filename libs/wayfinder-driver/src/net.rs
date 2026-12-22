@@ -583,6 +583,95 @@ mod tests {
     const DISCOVERY: SocketAddr =
         SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::BROADCAST), 9999);
 
+    // ── build_udp_link ───────────────────────────────────────────────────────
+
+    /// An open `[dst][src][protocol][payload]` frame, as a peer's `Udp` link
+    /// would put it in a datagram.
+    fn wire_frame(tag: u8) -> Vec<u8> {
+        let mut buf = [0u8; MAX_LINK_FRAME_LEN];
+        let data = LinkFrameData {
+            dst: Mac::BROADCAST,
+            protocol: 0x4305,
+            payload: &[tag; 1000],
+        };
+        let n = frame_into_buf(mac(9), data.protocol, &data, &mut buf).unwrap();
+        buf[..n].to_vec()
+    }
+
+    /// Sending on a link must finish however much is waiting to be received on
+    /// it: the driver awaits each send on its only loop, so a send that waits
+    /// for a receive waits forever, and the node with it.
+    #[tokio::test]
+    async fn a_udp_link_can_send_with_a_receive_backlog() {
+        let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let near = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let near_addr = near.local_addr().unwrap();
+        drop(near);
+        let mut join_set = JoinSet::new();
+        let mut link = build_udp_link(near_addr, peer.local_addr().unwrap(), &mut join_set)
+            .await
+            .unwrap();
+
+        // More than any socket buffer on the way holds, in bursts small enough
+        // that the first of them does not drop it all.
+        for _ in 0..10 {
+            for _ in 0..50 {
+                peer.send_to(&wire_frame(1), near_addr).await.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let data = LinkFrameData {
+            dst: Mac::BROADCAST,
+            protocol: 0x4305,
+            payload: &[2; 1000],
+        };
+        let sends = async {
+            for _ in 0..500 {
+                link.send(mac(1), &data).await.unwrap();
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), sends)
+            .await
+            .expect("a send must not wait for the receive backlog to be read");
+    }
+
+    /// A peer that was down is heard as soon as it is back. While it is down
+    /// every send draws an ICMP port-unreachable, which the socket reports on
+    /// its next call as `ECONNREFUSED`: a stale fact about an earlier
+    /// datagram, not a reason to stop listening.
+    #[tokio::test]
+    async fn a_udp_link_hears_a_peer_that_was_down_when_it_last_sent() {
+        let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let peer_addr = peer.local_addr().unwrap();
+        drop(peer);
+        let near = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let near_addr = near.local_addr().unwrap();
+        drop(near);
+        let mut join_set = JoinSet::new();
+        let mut link = build_udp_link(near_addr, peer_addr, &mut join_set)
+            .await
+            .unwrap();
+
+        let data = LinkFrameData {
+            dst: Mac::BROADCAST,
+            protocol: 0x4305,
+            payload: &[2; 32],
+        };
+        link.send(mac(1), &data).await.unwrap();
+        // The link is receiving, as the driver's always is, when the refusal
+        // arrives.
+        let quiet = tokio::time::timeout(Duration::from_millis(200), link.recv()).await;
+        assert!(quiet.is_err(), "a refused send is not a receive result");
+
+        let peer = UdpSocket::bind(peer_addr).await.unwrap();
+        peer.send_to(&wire_frame(7), near_addr).await.unwrap();
+        let received = tokio::time::timeout(Duration::from_secs(2), link.recv())
+            .await
+            .expect("the returned peer's frame must be heard without sending first")
+            .unwrap();
+        assert_eq!(received.frame.src, mac(9));
+    }
+
     // ── UdpPeerTable ─────────────────────────────────────────────────────────
 
     #[test]

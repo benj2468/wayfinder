@@ -2733,6 +2733,8 @@ async fn send_on_link(
 
 #[cfg(test)]
 mod tests {
+    use interfaces::wire::ETH_HEADER_LEN;
+
     use super::*;
 
     /// The router's wall-clock posture, pinned on both variants.
@@ -4106,6 +4108,91 @@ mod tests {
             "auth clock at {seen:?}, frame arrived at least {:?}",
             now + quiet
         );
+    }
+
+    /// A local device whose every `send` fails the way a kernel TAP does once
+    /// its interface is down, counting the frames it was offered.
+    struct BrokenLocal(Arc<std::sync::atomic::AtomicUsize>);
+
+    #[cfg_attr(feature = "std", async_trait::async_trait)]
+    impl FrameIo for BrokenLocal {
+        async fn recv(&self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            std::future::pending().await
+        }
+        async fn send(&self, _buf: &[u8]) -> std::io::Result<usize> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(std::io::Error::from_raw_os_error(libc::EIO))
+        }
+    }
+
+    /// Run one loop iteration of a node with a [`BrokenLocal`] device that
+    /// receives a mesh broadcast from `mac(2)` carrying `inner`. Returns the
+    /// loop's result and how many frames the local device was offered.
+    async fn run_once_on_broadcast(inner: &[u8]) -> (anyhow::Result<()>, usize) {
+        use wayfinder::batman::wire::BATMAN_VERSION;
+        use wayfinder::batman::wire::BatmanBroadcastPacket;
+        use zerocopy::IntoBytes;
+
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&Mac::BROADCAST.0);
+        frame.extend_from_slice(&mac(2).0);
+        frame.extend_from_slice(&wayfinder::DEFAULT_BATMAN_ETHER_TYPE.to_be_bytes());
+        frame.extend_from_slice(
+            BatmanBroadcastPacket {
+                packet_type: wayfinder::batman::wire::BatmanPacketType::Bcast.as_u8(),
+                version: BATMAN_VERSION,
+                ttl: 1,
+                seqno: 1u32.to_be(),
+                orig: mac(2),
+            }
+            .as_bytes(),
+        );
+        frame.extend_from_slice(inner);
+        let link: Box<DynLinkT<'static>> = DynLinkT::new_box(LateLink {
+            quiet: Duration::ZERO,
+            frame,
+        });
+
+        let offered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (_query_tx, query_rx) = tokio::sync::mpsc::channel(4);
+        let mut driver: Driver<BrokenLocal> = Driver::new(
+            mac(1),
+            BrokenLocal(offered.clone()),
+            vec![link],
+            vec![TrickleConfig::default()],
+            Vec::new(),
+            Vec::new(),
+            query_rx,
+        );
+        let result = driver
+            .run_once(Duration::from_secs(1), false, true, false, false)
+            .await;
+        (result, offered.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// A local device that refuses a frame costs that frame, never the node:
+    /// `run` returns on an error, which ends the process, and an interface an
+    /// operator took down for a moment must not take the mesh's routing with
+    /// it.
+    #[tokio::test]
+    async fn a_failing_local_device_does_not_stop_the_node() {
+        let (result, offered) = run_once_on_broadcast(&[0u8; 60]).await;
+        assert_eq!(offered, 1, "the frame must have reached the local device");
+        assert!(result.is_ok(), "the loop must survive it: {result:?}");
+    }
+
+    /// An inner frame too short to be Ethernet is dropped before the local
+    /// device sees it. A kernel TAP answers one with `EINVAL`, and a broadcast
+    /// carries no proof of membership, so anyone in range can send it.
+    #[tokio::test]
+    async fn an_inner_frame_too_short_for_ethernet_is_not_offered_to_the_host() {
+        for len in [0, 5, ETH_HEADER_LEN - 1] {
+            let (result, offered) = run_once_on_broadcast(&vec![0u8; len]).await;
+            assert_eq!(offered, 0, "a {len}-byte inner frame must be dropped");
+            assert!(result.is_ok(), "{len} bytes: {result:?}");
+        }
+        let (_, offered) = run_once_on_broadcast(&[0u8; ETH_HEADER_LEN]).await;
+        assert_eq!(offered, 1, "a bare Ethernet header is a whole frame");
     }
 
     /// `Driver::new` must warn about a link count past the router's own
