@@ -1103,13 +1103,12 @@ Each is a failing test before its code, per the `tdd` skill:
    dropped through `handle_rx` with no panic, and `libs/batman/fuzz` reaches
    all four: every relay, every board included,
    parses them from the air.
-1b. **An old node**: the unmodified engine on `main`, given a frame whose
-   type byte it does not know, takes `route_by_dest`, which is exactly what
-   an un-upgraded `handle_rx` does with 0x0f and 0x10. Written against `main`
-   with an unassigned byte (no test-only switch in production code), the
-   frame on a relayed hop returns `DeliverLocal` and `inner_offset` gives 0. The test pins that
-   behaviour, so §9.1 describes what a mixed mesh really does for all four
-   new bytes.
+1b. **An old node**: given a frame whose type byte it does not know, the engine
+   drops it, neither relayed nor delivered to the host. `wf-x7un` made that the
+   behaviour and pinned it (`test_unknown_batman_packet_type`,
+   `an_unknown_sub_type_is_never_forwarded` and
+   `an_unknown_sub_type_is_never_delivered_to_the_host`), so this design adds
+   no test of its own. A node built before `wf-x7un` behaves as §9.1 describes.
 2. With tracking on, `handle_local` emits only `UnicastTracked` on a node
    with a trust anchor and only `UnicastTrackedOpen` on one without, with the
    router's `boot_epoch` and consecutive seqnos per destination. In PR A,

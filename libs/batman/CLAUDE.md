@@ -248,3 +248,7 @@ over all four `TvlvType`s — the scanner every OGM tail (multicast, cert,
 signature, revocation records) is parsed through. No seed corpus: it's pure
 structural scanning with no crypto barrier, so libFuzzer explores it fully on
 its own (millions of exec/s locally).
+
+`handle_rx` fuzzes the dispatch every received frame goes through, on an engine
+with one route, and checks what a relay may change: the hop limit and nothing
+else. Add a new type that a relay passes on to its list.
