@@ -26,6 +26,25 @@
 # `bareMetalTarget` in flake.nix.
 bare_metal_target := "thumbv7em-none-eabihf"
 
+# Strip this checkout's path from every board image. `tracing` names each log
+# callsite after its source file, so without this an image stores the absolute
+# path a couple of hundred times: kilobytes of flash, and a size that depends on
+# where the tree was cloned. Log lines and panics then read `./libs/...`; a
+# debugger resolves that when started from the repository root.
+#
+# The per-target variable because Cargo joins it with the `rustflags` in each
+# board's `.cargo/config.toml`, where `RUSTFLAGS` would replace them and drop the
+# linker script. It joins only `[target.<triple>]` flags, never `[build]` ones,
+# so a board must keep its flags in the former. Keep in step with CI's
+# `build-stack-budget` and `nix/firmware.nix`; `scripts/footprint.py measure`
+# fails on an image that missed it.
+_remap := "--remap-path-prefix=" + justfile_directory() + "=."
+export CARGO_TARGET_THUMBV7EM_NONE_EABIHF_RUSTFLAGS := _remap
+export CARGO_TARGET_THUMBV7EM_NONE_EABI_RUSTFLAGS := _remap
+export CARGO_TARGET_RISCV32IMAC_UNKNOWN_NONE_ELF_RUSTFLAGS := _remap
+export CARGO_TARGET_XTENSA_ESP32_NONE_ELF_RUSTFLAGS := _remap
+export CARGO_TARGET_XTENSA_ESP32S3_NONE_ELF_RUSTFLAGS := _remap
+
 # Browser target for `bins/wayfinder-web`'s hydration bundle.
 wasm_target := "wasm32-unknown-unknown"
 
@@ -726,9 +745,8 @@ stack-budget-esp32c6: (_ci-rust "bins/wayfinder-esp32c6" "cargo build --release 
 # does. The report lands in `target/footprint.json`.
 #
 # Local numbers are for finding out where bytes went, by comparing two local
-# builds (`just footprint-diff`). They are not comparable with CI's: panic
-# locations embed the checkout path, which is worth kilobytes of flash. For
-# CI's numbers at a commit, download that run's `footprint` artifact
+# builds (`just footprint-diff`). They are not comparable with CI's:
+# dependencies' panic locations embed `$CARGO_HOME`. For CI's numbers at a commit, download that run's `footprint` artifact
 # (`gh run download <run-id> -n footprint`).
 [doc("Measure every board image's footprint and check it against its budget.")]
 footprint: stack-budget
