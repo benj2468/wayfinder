@@ -59,10 +59,11 @@ flash = 232_448
 statics = 33_792
 heap = 2_048
 
-# ESP32-C6. Raised for ESP-NOW (design 38): the Wi-Fi driver is about 475 KB of
-# flash, and its buffer pools are 64 KiB of the heap. Measured locally at flash
-# 847,444, statics 174,108, of a 3.9 MB `factory` partition and 512 KiB.
+# ESP32-C6. CI measured flash 906,798, statics 175,364, on 2026-12-22 (PR
+# #455). That is ESP-NOW (design 38): it was 334,366 and 82,708 before, and the
+# growth is the Wi-Fi driver plus the 64 KiB its buffer pools add to the heap.
+# Flash is of a 3.9 MB `factory` partition, statics of 512 KiB.
 [boards.esp32c6]
-flash = 932_864
-statics = 192_512
+flash = 998_400
+statics = 193_536
 heap = 98_304

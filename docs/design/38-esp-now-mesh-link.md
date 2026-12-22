@@ -717,5 +717,8 @@ Measured from the linked `--release` images (a local toolchain, not CI's):
 | ESP32-C6 before | 372,738 | 362,636 | 800 | 26,384 (7%) |
 | ESP32-C6 after | 847,444 | 216,692 | 2,688 | 28,432 (13%) |
 
+CI, on its own toolchain, measures the C6 at 906,798 bytes of flash (334,366
+before); `scripts/footprint-budget.toml` holds the board to that number.
+
 The ESP32's chain is overstated by about 8 KB: `stack-budget.py` reads Wi-Fi
 blob code that has no symbol as part of the function before it.
