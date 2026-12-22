@@ -113,6 +113,24 @@ pub enum BatmanPacketType {
     /// [`BatmanOgmEchoPacket`]: "I heard your OGM", sent where no re-flood
     /// will say so.
     OgmEcho = 0x0e,
+    /// A unicast data packet its destination can count (design 46): a
+    /// [`BatmanPacketType::Unicast`] that also names its source and a sequence
+    /// number, under a tag only the two endpoints can make. Sent by a node on an
+    /// authenticated mesh. Header: [`BatmanUnicastTrackedPacket`].
+    UnicastTracked = 0x0f,
+    /// The destination of [`BatmanPacketType::UnicastTracked`] data telling its
+    /// source which of it arrived. Routed hop by hop like a unicast, and
+    /// consumed by the router at the far end, never the host.  Header:
+    /// [`BatmanDeliveryReportPacket`], with no body.
+    DeliveryReport = 0x10,
+    /// [`BatmanPacketType::UnicastTracked`] on an open mesh, where there is no
+    /// key to make a tag with. A type of its own, so a frame parses without
+    /// knowing which kind of mesh its sender was on.  Header:
+    /// [`BatmanUnicastTrackedOpenPacket`].
+    UnicastTrackedOpen = 0x11,
+    /// [`BatmanPacketType::DeliveryReport`] on an open mesh, with no tag.
+    /// Header: [`BatmanDeliveryReportOpenPacket`], with no body.
+    DeliveryReportOpen = 0x12,
 }
 
 impl BatmanPacketType {
@@ -142,6 +160,10 @@ impl BatmanPacketType {
             0x0c => Some(Self::RenewReq),
             0x0d => Some(Self::RenewReply),
             0x0e => Some(Self::OgmEcho),
+            0x0f => Some(Self::UnicastTracked),
+            0x10 => Some(Self::DeliveryReport),
+            0x11 => Some(Self::UnicastTrackedOpen),
+            0x12 => Some(Self::DeliveryReportOpen),
             _ => None,
         }
     }
@@ -714,6 +736,129 @@ pub struct BatmanUnicastPacket {
     pub dest: Mac,
 }
 
+/// Header for a [`BatmanPacketType::UnicastTracked`] data packet. The
+/// encapsulated payload follows it.
+///
+/// Starts with the same fields as [`BatmanUnicastPacket`], as every packet
+/// routed toward a `dest` does, so one relay path carries them all.
+#[derive(Debug, Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout, PartialEq, Eq)]
+#[repr(C, packed)]
+pub struct BatmanUnicastTrackedPacket {
+    /// Always [`BatmanPacketType::UnicastTracked`].
+    pub packet_type: u8,
+    /// Protocol version.
+    pub version: u8,
+    /// Time-to-live, decremented per hop to prevent routing loops.
+    pub ttl: u8,
+    /// The final destination node address in the mesh.
+    pub dest: Mac,
+    /// The node that sent the data, which the destination reports back to.
+    pub orig: Mac,
+    /// The source's boot epoch, big-endian: a counter that rises at every boot,
+    /// so the destination can refuse a frame recorded before the last one.
+    pub epoch: u32,
+    /// The frame's number in the source's stream to `dest`, big-endian. Never
+    /// repeated within an `epoch`.
+    pub seqno: u32,
+    /// End-to-end tag over the fields from `dest` on and the payload, which only
+    /// `orig` and `dest` can make. Zero when `orig` held no key for `dest`.
+    pub tag: [u8; 8],
+}
+
+/// Header for a [`BatmanPacketType::UnicastTrackedOpen`] data packet:
+/// [`BatmanUnicastTrackedPacket`] without the tag. The encapsulated payload
+/// follows it.
+#[derive(Debug, Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout, PartialEq, Eq)]
+#[repr(C, packed)]
+pub struct BatmanUnicastTrackedOpenPacket {
+    /// Always [`BatmanPacketType::UnicastTrackedOpen`].
+    pub packet_type: u8,
+    /// Protocol version.
+    pub version: u8,
+    /// Time-to-live, decremented per hop to prevent routing loops.
+    pub ttl: u8,
+    /// The final destination node address in the mesh.
+    pub dest: Mac,
+    /// The node that sent the data, which the destination reports back to.
+    pub orig: Mac,
+    /// The source's boot epoch, big-endian: a counter that rises at every boot,
+    /// so the destination can refuse a frame recorded before the last one.
+    pub epoch: u32,
+    /// The frame's number in the source's stream to `dest`, big-endian. Never
+    /// repeated within an `epoch`.
+    pub seqno: u32,
+}
+
+/// A [`BatmanPacketType::DeliveryReport`]: which of the last 64 frames from
+/// `dest` reached `orig`. The whole packet; nothing follows it.
+#[derive(Debug, Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout, PartialEq, Eq)]
+#[repr(C, packed)]
+pub struct BatmanDeliveryReportPacket {
+    /// Always [`BatmanPacketType::DeliveryReport`].
+    pub packet_type: u8,
+    /// Protocol version.
+    pub version: u8,
+    /// Time-to-live, decremented per hop to prevent routing loops.
+    pub ttl: u8,
+    /// The data's source, which this report is routed to.
+    pub dest: Mac,
+    /// The data's destination, which sends this report.
+    pub orig: Mac,
+    /// The source's boot epoch that `highest` belongs to, big-endian.
+    pub epoch: u32,
+    /// The highest sequence number that arrived, big-endian.
+    pub highest: u32,
+    /// Big-endian. Bit *i* is set when `highest - i` arrived.
+    pub bitmap: u64,
+    /// End-to-end tag over the fields from `dest` on, which only `orig` and
+    /// `dest` can make.
+    pub tag: [u8; 16],
+}
+
+/// A [`BatmanPacketType::DeliveryReportOpen`]: [`BatmanDeliveryReportPacket`]
+/// without the tag.
+#[derive(Debug, Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout, PartialEq, Eq)]
+#[repr(C, packed)]
+pub struct BatmanDeliveryReportOpenPacket {
+    /// Always [`BatmanPacketType::DeliveryReportOpen`].
+    pub packet_type: u8,
+    /// Protocol version.
+    pub version: u8,
+    /// Time-to-live, decremented per hop to prevent routing loops.
+    pub ttl: u8,
+    /// The data's source, which this report is routed to.
+    pub dest: Mac,
+    /// The data's destination, which sends this report.
+    pub orig: Mac,
+    /// The source's boot epoch that `highest` belongs to, big-endian.
+    pub epoch: u32,
+    /// The highest sequence number that arrived, big-endian.
+    pub highest: u32,
+    /// Big-endian. Bit *i* is set when `highest - i` arrived.
+    pub bitmap: u64,
+}
+
+/// `BatmanEngine::handle_unicast` reads all of these through
+/// [`BatmanUnicastPacket`], so `ttl` and `dest` must sit where they do there.
+macro_rules! assert_unicast_prefix {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            const _: () = assert!(
+                core::mem::offset_of!($ty, ttl) == core::mem::offset_of!(BatmanUnicastPacket, ttl)
+                    && core::mem::offset_of!($ty, dest)
+                        == core::mem::offset_of!(BatmanUnicastPacket, dest)
+            );
+        )+
+    };
+}
+
+assert_unicast_prefix!(
+    BatmanUnicastTrackedPacket,
+    BatmanUnicastTrackedOpenPacket,
+    BatmanDeliveryReportPacket,
+    BatmanDeliveryReportOpenPacket,
+);
+
 /// Header for a [`BatmanPacketType::CertReq`] packet. Structurally a unicast
 /// header: the requester's `MembershipCert` + signature (see the router's cert-request
 /// logic) follows it, and the packet is routed hop by hop toward `dest` — the
@@ -1080,6 +1225,11 @@ mod tests {
         assert_eq!(BatmanPacketType::EchoReply.as_u8(), 0x0b);
         assert_eq!(BatmanPacketType::RenewReq.as_u8(), 0x0c);
         assert_eq!(BatmanPacketType::RenewReply.as_u8(), 0x0d);
+        assert_eq!(BatmanPacketType::OgmEcho.as_u8(), 0x0e);
+        assert_eq!(BatmanPacketType::UnicastTracked.as_u8(), 0x0f);
+        assert_eq!(BatmanPacketType::DeliveryReport.as_u8(), 0x10);
+        assert_eq!(BatmanPacketType::UnicastTrackedOpen.as_u8(), 0x11);
+        assert_eq!(BatmanPacketType::DeliveryReportOpen.as_u8(), 0x12);
     }
 
     /// `from_u8` is the exact inverse of `as_u8` over the known types, and
@@ -1102,13 +1252,84 @@ mod tests {
             BatmanPacketType::RenewReq,
             BatmanPacketType::RenewReply,
             BatmanPacketType::OgmEcho,
+            BatmanPacketType::UnicastTracked,
+            BatmanPacketType::DeliveryReport,
+            BatmanPacketType::UnicastTrackedOpen,
+            BatmanPacketType::DeliveryReportOpen,
         ];
         for ty in all {
             assert_eq!(BatmanPacketType::from_u8(ty.as_u8()), Some(ty));
         }
         assert_eq!(BatmanPacketType::from_u8(0x00), None);
-        assert_eq!(BatmanPacketType::from_u8(0x0f), None);
+        assert_eq!(BatmanPacketType::from_u8(0x13), None);
         assert_eq!(BatmanPacketType::from_u8(0xff), None);
+    }
+
+    /// Design 46 §4.5 test 1: the exact bytes of each header, since a relay, the
+    /// dissector and both ends all read them. The open pair is the tagged pair
+    /// with the tag cut off.
+    #[test]
+    fn delivery_headers_have_the_design_layout() {
+        let data = BatmanUnicastTrackedPacket {
+            packet_type: BatmanPacketType::UnicastTracked.as_u8(),
+            version: BATMAN_VERSION,
+            ttl: 50,
+            dest: mac(2),
+            orig: mac(1),
+            epoch: 7u32.to_be(),
+            seqno: 42u32.to_be(),
+            tag: [0xaa; 8],
+        };
+        let mut want = vec![BatmanPacketType::UnicastTracked.as_u8(), BATMAN_VERSION, 50];
+        want.extend([0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 1]);
+        want.extend([0, 0, 0, 7, 0, 0, 0, 42]);
+        want.extend([0xaa; 8]);
+        assert_eq!(data.as_bytes(), want);
+        assert_eq!(want.len(), 31);
+
+        let open = BatmanUnicastTrackedOpenPacket {
+            packet_type: BatmanPacketType::UnicastTrackedOpen.as_u8(),
+            version: BATMAN_VERSION,
+            ttl: 50,
+            dest: mac(2),
+            orig: mac(1),
+            epoch: 7u32.to_be(),
+            seqno: 42u32.to_be(),
+        };
+        assert_eq!(open.as_bytes().len(), 23);
+        assert_eq!(open.as_bytes()[1..], want[1..23]);
+
+        let report = BatmanDeliveryReportPacket {
+            packet_type: BatmanPacketType::DeliveryReport.as_u8(),
+            version: BATMAN_VERSION,
+            ttl: 50,
+            dest: mac(1),
+            orig: mac(2),
+            epoch: 7u32.to_be(),
+            highest: 42u32.to_be(),
+            bitmap: 0x8000_0000_0000_0001u64.to_be(),
+            tag: [0xbb; 16],
+        };
+        let mut want = vec![BatmanPacketType::DeliveryReport.as_u8(), BATMAN_VERSION, 50];
+        want.extend([0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 2]);
+        want.extend([0, 0, 0, 7, 0, 0, 0, 42]);
+        want.extend([0x80, 0, 0, 0, 0, 0, 0, 1]);
+        want.extend([0xbb; 16]);
+        assert_eq!(report.as_bytes(), want);
+        assert_eq!(want.len(), 47);
+
+        let open = BatmanDeliveryReportOpenPacket {
+            packet_type: BatmanPacketType::DeliveryReportOpen.as_u8(),
+            version: BATMAN_VERSION,
+            ttl: 50,
+            dest: mac(1),
+            orig: mac(2),
+            epoch: 7u32.to_be(),
+            highest: 42u32.to_be(),
+            bitmap: 0x8000_0000_0000_0001u64.to_be(),
+        };
+        assert_eq!(open.as_bytes().len(), 31);
+        assert_eq!(open.as_bytes()[1..], want[1..31]);
     }
 
     /// `BatmanKeepAlivePacket` round-trips through `zerocopy` parsing like

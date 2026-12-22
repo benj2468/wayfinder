@@ -92,6 +92,8 @@ use crate::wire::BATMAN_VERSION;
 use crate::wire::BatmanBroadcastPacket;
 use crate::wire::BatmanCertReplyPacket;
 use crate::wire::BatmanCertReqPacket;
+use crate::wire::BatmanDeliveryReportOpenPacket;
+use crate::wire::BatmanDeliveryReportPacket;
 use crate::wire::BatmanEchoPacket;
 use crate::wire::BatmanOgmEchoPacket;
 use crate::wire::BatmanOgmPacket;
@@ -100,6 +102,8 @@ use crate::wire::BatmanRenewReplyPacket;
 use crate::wire::BatmanRenewReqPacket;
 use crate::wire::BatmanTvlvHdr;
 use crate::wire::BatmanUnicastPacket;
+use crate::wire::BatmanUnicastTrackedOpenPacket;
+use crate::wire::BatmanUnicastTrackedPacket;
 use crate::wire::ETH_P_BATMAN;
 use crate::wire::MCAST_HEADER_LEN;
 use crate::wire::McastAuthForm;
@@ -2176,17 +2180,26 @@ impl<
         RoutingAction::DeliverLocalAndForward(Mac::BROADCAST)
     }
 
-    /// Route an incoming unicast (`BatmanPacketType::Unicast`): deliver locally when it is
-    /// addressed to us, otherwise relay toward the next live hop with a
-    /// decremented TTL (written into `reply`).  Dropped when the TTL is exhausted
-    /// or no live route to the destination is known.
+    /// Route an incoming unicast, tracked unicast or delivery report: deliver
+    /// locally when it is addressed to us, otherwise relay toward the next live
+    /// hop with a decremented TTL (written into `reply`).  Dropped when the TTL is
+    /// exhausted, no live route to the destination is known, or the packet is
+    /// shorter than `header_len`, the size of its own type's header.
+    ///
+    /// One body for all of them, because they share the fields a relay reads
+    /// ([`BatmanUnicastPacket`]'s, pinned in `wire.rs`) and a copy per type is
+    /// flash on every board.
     fn handle_unicast<'rx, 'tx>(
         &mut self,
         now: core::time::Duration,
         frame: &'tx LinkFrame,
         reply: &mut LinkFrameDataMut<'rx>,
+        header_len: usize,
     ) -> RoutingAction {
-        let Ok((unicast_hdr, _)) = BatmanUnicastPacket::read_from_prefix(&frame.payload) else {
+        let Some((unicast_hdr, _)) = (frame.payload.len() >= header_len)
+            .then(|| BatmanUnicastPacket::read_from_prefix(&frame.payload).ok())
+            .flatten()
+        else {
             trace_drop("malformed unicast");
             return RoutingAction::Consumed;
         };
@@ -2611,7 +2624,27 @@ impl<
             }
             Some(BatmanPacketType::OgmEcho) => self.handle_ogm_echo(now, frame),
             Some(BatmanPacketType::Bcast) => self.handle_broadcast(now, frame, reply),
-            Some(BatmanPacketType::Unicast) => self.handle_unicast(now, frame, reply),
+            Some(BatmanPacketType::Unicast) => {
+                self.handle_unicast(now, frame, reply, size_of::<BatmanUnicastPacket>())
+            }
+            Some(BatmanPacketType::UnicastTracked) => {
+                self.handle_unicast(now, frame, reply, size_of::<BatmanUnicastTrackedPacket>())
+            }
+            Some(BatmanPacketType::UnicastTrackedOpen) => self.handle_unicast(
+                now,
+                frame,
+                reply,
+                size_of::<BatmanUnicastTrackedOpenPacket>(),
+            ),
+            Some(BatmanPacketType::DeliveryReport) => {
+                self.handle_unicast(now, frame, reply, size_of::<BatmanDeliveryReportPacket>())
+            }
+            Some(BatmanPacketType::DeliveryReportOpen) => self.handle_unicast(
+                now,
+                frame,
+                reply,
+                size_of::<BatmanDeliveryReportOpenPacket>(),
+            ),
             Some(BatmanPacketType::Mcast) => {
                 // Multicast never uses `reply`: its outgoing frames are
                 // shorter than the one that caused them (the list shrinks at
