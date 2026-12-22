@@ -742,19 +742,40 @@ hundred or more. Readings take more hops instead, which is what the extra data
 frames are. That those frames cost the delivery, on one shared channel, is
 likely and not checked (wf-l0ra).
 
-**Decision for Ben: two costs.** §9 was accepted on 50 looped packets in 197
-seeds, not on loops growing up to ten times on still fields, and with
-contention unmeasured.
+**Where radios share the air and retry (design 56).** The tables above but the
+LoRa one have no contention, and on them a lost frame stays lost. With 6 Mb/s
+Wi-Fi radios (`WIFI_6M`, arrival timing), on `main` at `6d88d6e3`, the last
+column being this design alone:
 
-- **A. Ship this**, with the raised ceilings, and work on wf-l00p after it.
-  A LoRa channel near its limit delivers 1 to 2 points less until wf-l0ra.
-- **B. Hold this until wf-l00p has a fix.** Loops and LoRa stay where design 34
-  leaves them, and marginal links keep winning until then.
+| | main | 34 | 34+41 | 34+41 against 34 |
+|---|---|---|---|---|
+| no failure, 60 default fields | 99.3% | 99.6% | 99.2% | −0.7 to −0.1 |
+| no failure, 60 still deep fields | 92.8% | 91.1% | **89.6%** | **−2.6 to −0.5** |
+| no failure, 12-node grid, 200 seeds | 94.4% | 92.2% | 90.4% | −4.7 to +1.0 |
+| a relay dies, 98 flows: in the 10 s before | 99.5% | 98.6% | 98.4% | −1.6 to +1.4 |
+| … after it | 77.9% | 90.3% | 91.8% | −0.2 to +3.1 |
 
-**Recommended: A.** Delivery counts the looped packets as lost and still rises,
-by 4 points before a failure and 12 after it. The LoRa cost is 1 to 2 points and
-shows only on the slower advert schedule. Fields with many hops and fast movers may lose
-a little too.
+Retries already hide most of a marginal link's losses, so the gain above does
+not appear here, and the steady cost of design 34 roughly doubles. Much of that
+is wf-qbii: neighbours that repeat an advert at the same instant bury each
+other's echoes, and echoes are what this term counts. With every frame held
+back a random 0 to 5 ms, 34+41 against 34 is −0.2 to +0.1 on the grid, −1.1 to
++0.1 on the deep fields and −2.0 to +0.4 after a relay dies: no cost these runs
+can tell from zero, and no gain either.
+
+**Decision for Ben: ship now, or after wf-qbii.** §9 was accepted on 50 looped
+packets in 197 seeds, not on loops growing up to ten times on still fields, and
+with contention unmeasured.
+
+- **A. Ship this now**, with the raised ceilings. Meshes on radios that do not
+  retry gain 4 points before a failure and 6 after it over design 34. Deep
+  Wi-Fi meshes lose about 1.5, and a LoRa channel near its limit 1 to 2.
+- **B. Hold this until the wf-qbii fix merges**, then measure again and decide.
+  Marginal links keep winning until then.
+
+**Recommended: B.** An earlier draft recommended A, before the contended
+medium could be measured. The term reads echoes, and wf-qbii is a known fault
+in the echoes; a fix is being built, so the wait should be short.
 
 **Differences from §10:** one existing test did change.
 `lapsed_evidence_with_a_verified_survivor_does_not_reset_trickle` needs a path
