@@ -55,8 +55,11 @@ once, the nearest forward wins the receiver's capture, and the echo that
 would prove the link works both ways is lost. With adverts every 30 minutes,
 median delivery over seeds 0-9 falls from 1.00 to 0.29 at 4 sensors and from
 1.00 to 0.21 at 6 (at the 10 ms default delay, 0.50 and 0.31: one advert is
-72 ms on air, so 10 ms does not separate the forwards). The answer is the
-router's (a forward jitter, design 50 §7), filed as wf-qbii. `--timing
+72 ms on air, so 10 ms does not separate the forwards). That is the
+simulator's result at a delay read from the driver source, not measured on a
+board, so the check is a RYLR998 node's receive-to-transmit latency on the
+HIL rig; if it holds, the answer is the router's (a forward jitter, design 50
+§7). Filed as wf-qbii. `--timing
 arrival` runs the sweep the new way.
 
 Run: `uv run --group sim python sim/scenarios/crowded_lora.py [--export DIR] [--timing arrival]`
@@ -451,11 +454,8 @@ def showcase(runs: Sequence[ChannelRun]) -> Showcase:
             f"{RADIUS_M / 1000:g} km disc at {TX_POWER_DBM:.0f} dBm. Each point warms up for two advert rounds "
             f"and then measures one hour. Routing and data airtime are split by packet type from a "
             f"wiretap on the channel. Each point is the median-delivery run of {len(SEEDS)} seeds. "
-            "Still on the lab's old timing, where a node sends only on its own tick: with each "
-            "radio sending the moment a frame arrives, as LoRa radios do, every neighbour forwards "
-            "an advert at once and a sensor never hears the gateway echo its own, so routes "
-            "fail to form at slow advert rates. That is the router's to fix, and this page "
-            "moves when it does."
+            "This showcase is still on the lab's older transmit timing, where a node sends only "
+            "on its own tick, and will be re-measured under the new one."
         ),
         charts=[
             Chart(

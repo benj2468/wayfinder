@@ -4,8 +4,10 @@ ceiling, contention short of collapse leaves the advert load at steady state, an
 closed-form ceilings are upper bounds on what the simulation delivers.
 
 It also pins why the scenario is still on tick timing (design 50 §4, PR 2):
-under arrival timing at LoRa's transmit delay of 0, a sensor never hears the
-gateway echo its own advert, so on some fields it never routes at all."""
+§4's criterion itself (arrival timing at LoRa's transmit delay of 0 more than
+halves delivery on the sweep's seeds), and the mechanism behind it (a sensor
+never hears the gateway echo its own advert, so on some fields it never
+routes at all)."""
 
 from __future__ import annotations
 
@@ -62,15 +64,26 @@ def test_the_published_sweep_is_on_tick_timing_at_loras_delay():
     assert all(link.tx_delay_s == LORA_TX_DELAY_S for link in sim.links)
 
 
-def test_arrival_timing_loses_the_gateways_echo_so_the_scenario_is_held():
-    """Two sensors and a gateway, adverts every 15 minutes, seeds 0-9. On tick
-    timing every seed delivers; under arrival timing the gateway and the other
-    sensor forward a sensor's advert at the same instant, the nearer sensor's
-    copy wins the capture, and the gateway's echo (what proves the link works
-    both ways) never arrives. Design 50 §4 holds a scenario back when arrival
-    timing more than halves its delivery; this is the case that does it. When
-    the router jitters its forwards (design 50 §7) this test fails, and the
-    scenario can move."""
+def test_arrival_timing_more_than_halves_delivery_so_the_scenario_is_held():
+    """Design 50 §4's criterion, on the seeds the published sweep uses: a
+    scenario stays on tick timing while arrival timing at its radio's delay
+    more than halves its delivery. Four sensors at 30-minute adverts meet it
+    (1.00 -> 0.25 today). When this fails, §4 no longer holds the scenario back
+    and it can move to arrival timing."""
+    tick = median_run(4, 1800.0)
+    arrival = median_run(4, 1800.0, timing="arrival")
+    assert arrival.delivery < 0.5 * tick.delivery
+
+
+def test_arrival_timing_loses_the_gateways_echo():
+    """The mechanism behind the hold (wf-qbii), not §4's criterion itself. Two
+    sensors and a gateway, adverts every 15 minutes, seeds 0-9. On tick timing
+    every seed delivers; under arrival timing the gateway and the other sensor
+    forward a sensor's advert at the same instant, the nearer sensor's copy
+    wins the capture, and the gateway's echo (what proves the link works both
+    ways) never arrives, so on some fields a sensor never routes at all. The
+    median at this point does not halve; the per-seed failures and seed 3's
+    one-way routes are what pin the cause."""
     tick = [run_point(2, 900.0, seed=s).delivery for s in HELD_SEEDS]
     arrival = [
         run_point(2, 900.0, seed=s, timing="arrival").delivery for s in HELD_SEEDS
