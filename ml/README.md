@@ -116,7 +116,7 @@ sweep produced anything:
 
 **Figures labelled the old way.** The "On attacked fields: the OGM-only
 baseline" section was measured from labels at schema version 3 and has not
-been re-run. The link-forecast and next-hop-choice sections use their own
+been re-run (wf-r4sm). The link-forecast and next-hop-choice sections use their own
 noiseless map, not these labels, so they stand.
 
 `--rows` is the last resort when a number looks wrong — it prints each
@@ -244,6 +244,11 @@ ones are three to seven hops, on *mobile* ones every radio moves, and
 *faded* ones are default fields with shadowing and multipath that last
 (design 57). No model saw a faded field in training.
 
+**Seeds 1000–1039 are the selection set, not a final test.** Every variant in
+the table was compared on them: three next-hop models, the counted link and
+one link model, whose settings were not tuned on them. The second table below
+is on fields no choice was made on.
+
 | policy | default | deep | mobile | faded |
 |---|---|---|---|---|
 | today's router, delivered | 85.9% | 50.2% | 88.6% | 79.0% |
@@ -257,6 +262,16 @@ ones are three to seven hops, on *mobile* ones every radio moves, and
 | best held path (the ceiling for re-ranking) | +1.7 (+1.0 to +2.4) | +5.7 (+4.6 to +6.8) | +1.8 (+1.1 to +2.6) | +4.8 (+3.5 to +6.2) |
 | best path, held or not (labels before version 4) | −3.7 (−6.3 to −1.3) | +3.6 (+2.5 to +4.7) | −8.2 (−10.9 to −5.5) | not run |
 | the truly best path, delivered | 90.7% | 60.5% | 93.8% | 88.6% |
+
+The same link model on seeds 2000–2039, run once, after everything above was
+settled (`--test-seeds 2000:2040 --policies "learned link" "best held path"`):
+
+| policy | default | deep | mobile | faded |
+|---|---|---|---|---|
+| today's router, delivered | 82.6% | 49.1% | 85.6% | 77.1% |
+| **learned link** | **+1.7** (+0.8 to +2.6) | **+4.7** (+3.5 to +5.9) | **+1.1** (+0.5 to +1.8) | **+4.3** (+3.3 to +5.5) |
+| best held path (the ceiling for re-ranking) | +2.7 (+1.7 to +3.7) | +6.7 (+5.7 to +7.8) | +2.3 (+1.4 to +3.3) | +7.0 (+5.6 to +8.5) |
+| the truly best path, delivered | 88.7% | 62.5% | 92.4% | 88.8% |
 
 - **Without lasting fades, the model does not deliver more than today's
   router.** It agrees with the oracle on 75% of the training rows, against
@@ -276,7 +291,8 @@ ones are three to seven hops, on *mobile* ones every radio moves, and
   policy estimates each link's delivery from its signal quality and the share
   of the neighbour's OGMs that arrived (`link_delivery`, 1,249 parameters),
   and every node then takes the best held path by those estimates. It gains on
-  all four kinds of field, between 40% and 85% of the ceiling. The same count
+  all four kinds of field, on both sets of seeds, between 40% and 85% of the
+  ceiling. The same count
   without the model (*counted link*) does not gain: over about 32 OGMs it is
   off by 0.136 on average, the model by 0.044 (training fields).
 - **That is still an idealised run.** One program combines all the nodes'

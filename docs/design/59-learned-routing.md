@@ -1,9 +1,11 @@
 # Design: a learned router that knows its links, not just its candidates
 
 **Status:** Proposed. The steering seam (§3.1) ships with this doc, behind a
-Cargo feature only the simulator's bindings enable. The link
-model of §3.2 is trained and measured in the simulator, combining links
-centrally. Nothing learned runs inside a router yet.
+Cargo feature only the simulator's bindings enable. The link model of §3.2 is
+trained and measured in the simulator, combining links centrally. Nothing
+learned runs inside a router yet.
+Merging accepts the seam and the recommendations in §8. It does not start
+§3.2 inside the router or §3.3: each waits for its test in §4.
 
 **Scope:** `ml/` (model, training, measurement), the seam in `libs/batman`
 and `libs/wayfinder`, and its Python binding. No change to any board image, to
@@ -168,8 +170,8 @@ evidence only.
 **Fields.** Half with fading that lasts (design 57, PR 485) and half without,
 over the first three kinds of field above, with data traffic on them, plus
 contention (design 56) for a quarter. Training seeds 0–999, model selection
-1000–1039 (this doc has already looked at those), final figures 3000–3039,
-read once.
+1000–1039 (§1's table is from those; `ml/README.md` has the link model on
+2000–2039, now read too), final figures 3000–3039, read once.
 
 **Compute.** Producing the data is simulator time on CPU cores, not GPU time.
 Both training rounds for this doc (2.2 M rows, three models) and the data
@@ -203,6 +205,8 @@ that is a good outcome: the simulator will have shown a counter is enough.
 - **Loops.** `p ≤ 1` only lowers an advertised TQ, so design 29's clamp holds
   as it does for design 41, whose order after design 34 applies here too.
   Stage 2 replaces that number, so it must state its own loop argument before it is built.
+  So must anything that steers by preference, as the seam of §3.1 does: a preferred hop outranks
+  TQ, so only two-node loops are refused and longer ones run until their TTL.
 - **A lying neighbour** can already advertise any TQ. Stage 1 adds one lie,
   echoing what it did not hear, which design 41 §6 covers. Stage 2's vector
   is opaque, so a compromised member could push others around in ways nobody
