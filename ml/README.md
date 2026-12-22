@@ -850,6 +850,10 @@ The model has two parts:
 
 1. **`LinkLoss`** learns, on honest meshes, how much a hop loses at each link
    quality the routers report (ten knots, binomial maximum likelihood).
+   The knot at quality 0 fits lower than the one at 130 (15% against 63%)
+   only because almost no honest hop reports a quality that low, so that
+   knot rests on a handful of counts; it is not a claim that dead links
+   lose less.
 2. **`suspects`** scores each relay by how much better the counts are
    explained if it also withheld a share of what it was handed (a
    log-likelihood ratio). One loss scale is fitted per mesh. The top suspect's

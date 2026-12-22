@@ -72,3 +72,4 @@ Still open here:
 - the counts it reads do not exist on a node (wf-cnt2, design 46);
 - a wormhole, Sybil identities and OGM flooding, which it does not look at;
 - an insider that turns its dropping on and off, and colluding insiders.
+- the lasting-fade numbers above (24 of 28, 16 of 24) come from a run no command reproduces yet: once #485 merges, add a `--fading` option to `wayfinder_ml.insider_locate` and rerun them, or remove them from here and from `ml/README.md`.
