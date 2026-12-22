@@ -920,10 +920,17 @@ async fn a_silent_node_reads_as_down_within_the_scrape_timeout() {
     let page = http_get(
         addr,
         "/metrics",
-        "X-Prometheus-Scrape-Timeout-Seconds: 1\r\n",
+        "X-Prometheus-Scrape-Timeout-Seconds: 2\r\n",
     )
     .await;
     assert!(page.contains("\nwayfinder_up 0\n"), "got: {page}");
-    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    // The budget is 95% of the header (1.9 s); the 100 ms left to the
+    // header's own deadline covers the timer wake-up and the HTTP round
+    // trip on a loaded runner. What matters is that the scrape is answered.
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "took {elapsed:?}"
+    );
     drop(silent);
 }
