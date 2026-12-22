@@ -45,6 +45,12 @@ const FIRST_HOPS: usize = 4;
 const MIN_JUDGED: u8 = 8;
 /// Time in which an old verdict loses half its weight, in milliseconds.
 const RATIO_HALF_LIFE_MS: u32 = 60_000;
+/// The oldest a kept stamp is allowed to look, in milliseconds: one day.
+///
+/// [`Millis`] orders two stamps only while they are less than 24.8 days apart,
+/// and reads anything older as "just now". Nothing here tells a day from a
+/// month, so [`SourceLedger::poll`] holds old stamps at this age instead.
+const STAMP_MAX_AGE_MS: u32 = 86_400_000;
 
 /// The report period for frames arriving `gap_ms` apart: four gaps, held
 /// between 2 s and 120 s. An unknown gap reads as the floor.
@@ -53,6 +59,13 @@ fn report_period_ms(gap_ms: Option<u32>) -> u32 {
         .unwrap_or(0)
         .saturating_mul(PERIOD_GAPS)
         .clamp(REPORT_MIN_MS, REPORT_MAX_MS)
+}
+
+/// Keep `stamp` from growing older than [`STAMP_MAX_AGE_MS`].
+fn hold_age(stamp: &mut Millis, now: Millis) {
+    if now.elapsed_since(*stamp) > STAMP_MAX_AGE_MS {
+        *stamp = Millis::from_millis(now.raw().wrapping_sub(STAMP_MAX_AGE_MS));
+    }
 }
 
 /// Fold a new gap into its moving average, with a weight of 1/8.
@@ -386,6 +399,18 @@ impl SourceRow {
         }
     }
 
+    /// Keep every stamp that outlives its group's timeout from growing too old
+    /// to compare.
+    fn hold_ages(&mut self, now: Millis) {
+        hold_age(&mut self.last_sent, now);
+        for slot in &mut self.slots {
+            hold_age(&mut slot.last_sent, now);
+            if let Some(last_fold) = &mut slot.last_fold {
+                hold_age(last_fold, now);
+            }
+        }
+    }
+
     /// Milliseconds until the next group times out.
     fn next_timeout_ms(&self, now: Millis) -> Option<u32> {
         (0..GROUPS)
@@ -542,10 +567,15 @@ impl<const DESTS: usize> SourceLedger<DESTS> {
     }
 
     /// Judge as lost every frame whose report is overdue.
+    ///
+    /// Call it at least once a day even with no
+    /// [`next_deadline`](Self::next_deadline), which a node's own OGM schedule
+    /// does many times over: it also keeps old stamps comparable.
     pub fn poll(&mut self, now: Duration) {
         let now = Millis::from_duration(now);
         for row in &mut self.rows {
             row.expire(now);
+            row.hold_ages(now);
         }
     }
 
@@ -673,9 +703,11 @@ impl ReceiverRow {
         }
     }
 
-    /// Whether the source has gone quiet and is owed nothing.
-    fn is_idle(&self, now: Millis) -> bool {
-        self.unreported == 0 && now.elapsed_since(self.last_advanced) >= REPORT_MAX_MS
+    /// Milliseconds until the row is released, its source having gone quiet.
+    /// `None` while it still owes a report.
+    fn release_due_ms(&self, now: Millis) -> Option<u32> {
+        (self.unreported == 0)
+            .then(|| REPORT_MAX_MS.saturating_sub(now.elapsed_since(self.last_advanced)))
     }
 
     /// Whether a newcomer may take this row: its source has sent nothing new
@@ -782,14 +814,18 @@ impl<const SOURCES: usize> ReceiverLedger<SOURCES> {
         ))
     }
 
-    /// How long from `now` until [`next_report`](Self::next_report) next has a
-    /// report. `None` while nothing is owed.
+    /// How long from `now` until [`next_report`](Self::next_report) next has
+    /// work: a report to hand out, or a quiet source to release. `None` with no
+    /// rows.
+    ///
+    /// The release is included so that a row is gone long before its stamps are
+    /// too old to compare (24.8 days, see [`Millis`]).
     #[must_use]
     pub fn next_deadline(&self, now: Duration) -> Option<Duration> {
         let now = Millis::from_duration(now);
         self.rows
             .iter()
-            .filter_map(|row| row.report_due_ms(now))
+            .filter_map(|row| row.report_due_ms(now).or_else(|| row.release_due_ms(now)))
             .min()
             .map(|ms| Duration::from_millis(ms.into()))
     }
@@ -810,7 +846,7 @@ impl<const SOURCES: usize> ReceiverLedger<SOURCES> {
     }
 
     fn release_idle(&mut self, now: Millis) {
-        self.rows.retain(|row| !row.is_idle(now));
+        self.rows.retain(|row| row.release_due_ms(now) != Some(0));
     }
 }
 
@@ -1146,6 +1182,36 @@ mod tests {
         assert_eq!(lost_at(3_600_000), 0);
     }
 
+    /// A host stays up for months, and [`Millis`] can only order stamps less
+    /// than 24.8 days apart. Past that an old verdict must not read as new.
+    #[test]
+    fn an_old_verdict_never_comes_back() {
+        const DAY: u64 = 86_400_000;
+        let mut ledger = source::<1>();
+        for i in 0..16 {
+            send(&mut ledger, at(i), mac(9), mac(5));
+        }
+        ledger.poll(at(10_000));
+        assert_eq!(only(&ledger, 10_000).ratio, Some(64));
+        for day in 1..=60 {
+            ledger.poll(at(day * DAY));
+            assert_eq!(only(&ledger, day * DAY).ratio, Some(255), "day {day}");
+        }
+    }
+
+    #[test]
+    fn a_destination_left_alone_for_weeks_is_still_the_oldest() {
+        const DAY: u64 = 86_400_000;
+        let mut ledger = source::<2>();
+        send(&mut ledger, at(0), mac(7), mac(5));
+        for day in 1..=30 {
+            send(&mut ledger, at(day * DAY), mac(8), mac(5));
+            ledger.poll(at(day * DAY + 10_000));
+        }
+        send(&mut ledger, at(30 * DAY + 60_000), mac(9), mac(5));
+        assert!(ledger.first_hops(at(30 * DAY)).all(|r| r.dest != mac(7)));
+    }
+
     #[test]
     fn a_lossless_flow_is_judged_entirely_received_at_any_rate() {
         for (gap_ms, frames) in [(50, 400), (100, 200), (1_000, 60), (20_000, 40)] {
@@ -1208,11 +1274,10 @@ mod tests {
         assert_eq!(ledger.next_deadline(at(500)), Some(at(1_500)));
         assert_eq!(ledger.next_report(at(1_999)), None);
         assert_eq!(ledger.next_report(at(2_000)), Some((mac(1), report(3, 1))));
-        assert_eq!(ledger.next_deadline(at(2_000)), None);
         assert_eq!(ledger.next_report(at(60_000)), None);
         // A duplicate is not news.
         ledger.count(at(60_000), mac(1), EPOCH, 3).expect("known");
-        assert_eq!(ledger.next_deadline(at(60_000)), None);
+        assert_eq!(ledger.next_report(at(70_000)), None);
     }
 
     #[test]
@@ -1280,6 +1345,19 @@ mod tests {
             .count(at(120_000), mac(1), EPOCH - 1, 0)
             .expect("fresh row");
         assert_eq!(ledger.sources().next().expect("row").epoch, EPOCH - 1);
+    }
+
+    /// Nothing else would release the row of a source that has gone, and its
+    /// stamps must not grow old enough to read as new (24.8 days).
+    #[test]
+    fn a_quiet_row_asks_to_be_released_in_time() {
+        let mut ledger = ReceiverLedger::<1>::new();
+        ledger.count(at(0), mac(1), EPOCH, 0).expect("counted");
+        ledger.next_report(at(2_000)).expect("report");
+        assert_eq!(ledger.next_deadline(at(2_000)), Some(at(118_000)));
+        assert_eq!(ledger.next_report(at(120_000)), None);
+        assert_eq!(ledger.occupancy(), 0);
+        assert_eq!(ledger.next_deadline(at(120_000)), None);
     }
 
     #[test]

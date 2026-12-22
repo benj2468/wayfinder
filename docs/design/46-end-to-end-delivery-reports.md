@@ -500,13 +500,17 @@ sent_ring       [u2; 64]     per seqno of the last 64: its first_hops slot
 judged          u64          per seqno of the last 64: judged yet
 group_last_ms   [u32; 8]     send time of the *last* seqno sent into each group of 8
 gap_ms          u32          EWMA of this row's inter-send gap (weight 1/8)
+last_sent_ms    u32          for eviction, and for the gap
+settled         u64          per seqno of the last 64: in `delivered` already
 per slot ×4:    ratio u8 (0..=255 = 0..1, 255 also "unknown"),
                 window_n u8, window_rx u8, judged u16, last_fold_ms u32,
-                alarmed bool
+                alarmed bool,
+                last_sent_ms u32,
+                first_seqno u32, sent u32, delivered u32   (running totals, below)
 ```
 
-That is 6 + 4 + 4 + 24 + 16 + 8 + 32 + 4 + 4×10 = 138 bytes per row, so a
-host's 16 rows cost 2,208 bytes; a board has none (§3.1). The router adds
+As built, a row is 248 bytes with its padding, so a host's 16 rows cost
+3,968 bytes; a board has none (§3.1). The router adds
 `boot_epoch` and `seqno_floor` once (8 bytes). The epoch is router-wide, so a
 row has none of its own.
 
@@ -516,6 +520,27 @@ now also takes `seqno = row.next_seqno++`, records the first hop's slot in
 `sent_ring[seqno % 64]`, clears its `judged` bit and sets
 `group_last_ms[(seqno / 8) % 8] = now`. A frame dropped before a next hop is
 chosen (no route) takes no seqno and is not tracked.
+
+**Running totals (added while building).** The ratio answers "is this first hop
+delivering now", and forgets. Finding *which* relay drops traffic needs the
+opposite: how many frames went in and how many came out, summed over many flows
+(`wayfinder_ml.insider_locate`, wf-cnt2). So each slot also counts the frames
+`sent` and `delivered` since `first_seqno`, and each receiver row (§3.3) counts
+the frames `received` since its own `first_seqno`. A count restarts when its
+row or slot is replaced, and the changed `first_seqno` (or epoch) shows it.
+
+| option | cost | what it gives |
+|---|---|---|
+| **counts at both ends (recommended, and built)** | 56 bytes per source row, 8 per receiver row, host only; nothing on the wire or on a board | the best evidence simulated (`ml/README.md`): catches 100% of selective forwarders and 88–90% of grayholes, and blames an honest relay in 0–11% of attacked meshes |
+| the source's counts only | 56 bytes per source row | a lost report reads as lost data: catches 69–81%, and blames an honest relay in 13–44% |
+| none | nothing | the detector has only the ratio, which forgets |
+
+Merging the PR that adds `delivery.rs` accepts the first option.
+
+**Old stamps.** A `Millis` orders two instants only while they are less than
+24.8 days apart, and a host is up for longer. The source ledger holds every kept
+stamp at one day old, past which no rule here tells ages apart; the receiver
+ledger releases a quiet row at 120 s and asks its shell to wake for it.
 
 ### 3.3 The report
 
@@ -532,9 +557,11 @@ since_report       u8    frames counted since the last report
 first_unreported_ms u32  when the oldest of those arrived
 last_advanced_ms   u32   when `highest` last advanced
 gap_ms             u32   EWMA of the inter-arrival gap (weight 1/8)
+first_seqno        u32   the seqno the running total started at (§3.2)
+received           u32   distinct frames counted since
 ```
 
-That is 6 + 4 + 4 + 8 + 1 + 4 + 4 + 4 = 35 bytes per row. Rules:
+As built, a row is 48 bytes with its padding, 1,536 for a host's 32. Rules:
 
 - **A row is created only by a frame whose data tag verifies** (§3.1).
   A spoofed `orig` cannot verify, so it can neither create a row nor displace
@@ -650,6 +677,17 @@ ratio moved toward "unknown" (1.0) with a 60 s half-life
 (`RATIO_HALF_LIFE_MS`) for the time since the last fold. That keeps an old
 verdict from following a neighbour forever once traffic stops flowing through
 it (test 6). An unknown ratio reads as 1.0 everywhere it is used.
+
+The first window folds like any other, from 1.0. The sim reference (§3.5) sets
+the ratio to its first window instead, so it falls one window sooner on a first
+hop that was bad from its first frame. This doc is the rule: wf-mcj9 changes the
+sim to match before it compares the two.
+
+**A late report corrects the running total, never the ratio.** A frame judged
+lost by its timeout may still be covered by a report that comes later. It did
+arrive, so `delivered` counts it, once. The ratio and the alarm keep the first
+verdict. Letting a late report change verdicts was simulated for the detector
+too: it caught more droppers, but raised alarms on 14–16% of honest meshes.
 
 **How long detection takes.** About `timeout` + one group's span + one more
 window, because the EWMA needs a second bad window to fall from 1.0 below 0.5.
@@ -1242,7 +1280,9 @@ same verdicts.
   and the fix (a new identity, or restoring the right record) is the
   operator's.
 - A management read (`add-metric`): per tracked destination, per first hop,
-  the ratio, the judged count and the age of the last verdict. Also the two
+  the ratio, the judged count, the age of the last verdict, and the frames sent
+  and delivered; and per source this node receives from, its epoch and the
+  frames received (§3.2, "Running totals"). Also the two
   ledgers' occupancy as `TableOccupancy`, saturating counters of refused
   reports (bad tag, wrong epoch, ahead of `next_seqno`, no row), of
   uncounted tracked frames (bad tag, no key, older epoch, no free row), of
