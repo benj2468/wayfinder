@@ -36,9 +36,10 @@ would send a radio that does not know the epoch wherever the replayer liked. A
 question therefore carries a random `nonce` and its answer repeats it, and a
 radio that is searching or not `sure` follows nothing but an answer to its own
 last question, within `answer_s`. Hearing anything else worth following, it
-asks. Hearing anybody ends a search, but if nobody there answers within
-`settle_s` it goes on. A settled radio that is `sure` needs none of this: it
-only ever goes forward.
+asks. A settled radio that is `sure` needs none of this: it only ever goes
+forward. Nor does any other `ChannelState` count as hearing its sender, or a
+jammer could play recordings to hold off the alarm. Hearing anybody ends a
+search, but if nobody there answers within `settle_s` it goes on.
 
 **Scouting.** A radio that has moved and is missing neighbours it was hearing
 when it left makes short trips to other channels, nearest first, to ask for
@@ -112,7 +113,7 @@ class ChannelPlan:
 
 _STATE_VERSION = 1
 _STATE_TYPE = 0x0F
-_STATE_LEN = 1 + 1 + 1 + 1 + 4 + 4 + 64
+_STATE_LEN = 1 + 1 + 1 + 1 + 4 + 8 + 64
 """Type, version, flags, group, epoch, nonce and signature (design 53 §4.6)."""
 
 
@@ -134,7 +135,7 @@ class ChannelState:
         """Its bytes on the wire, with the group and signature zeroed."""
         flags = int(self.probe) | int(self.sure) << 1
         head = bytes((_STATE_TYPE, _STATE_VERSION, flags, 0))
-        head += self.epoch.to_bytes(4, "big") + self.nonce.to_bytes(4, "big")
+        head += self.epoch.to_bytes(4, "big") + self.nonce.to_bytes(8, "big")
         return head.ljust(_STATE_LEN, b"\0")
 
     @classmethod
@@ -146,7 +147,7 @@ class ChannelState:
             int.from_bytes(body[4:8], "big"),
             probe=bool(body[2] & 1),
             sure=bool(body[2] & 2),
-            nonce=int.from_bytes(body[8:12], "big"),
+            nonce=int.from_bytes(body[8:16], "big"),
         )
 
 
@@ -306,7 +307,8 @@ class ChannelAgent:
     # --- what it heard ------------------------------------------------------
 
     def heard(self, now_s: float, src: Hashable) -> None:
-        """Any frame from neighbour `src`, on the channel the radio is on."""
+        """A frame that is neighbour `src`'s own and current, on the channel
+        the radio is on. Not a `ChannelState`: those are for `heard_state`."""
         if self.phase is Phase.SCOUTING:
             return  # not a neighbour on our own channel
         if self.phase is Phase.SEARCHING:
@@ -318,19 +320,21 @@ class ChannelAgent:
         self._here[src] = now_s
 
     def heard_state(self, now_s: float, src: Hashable, state: ChannelState) -> None:
-        """A `ChannelState` from `src`. Counts as hearing `src` too."""
+        """A `ChannelState` from `src`. It counts as hearing `src` only if it
+        answers our own question, since any other may be a recording."""
         if not self.policy.announce:
             self.heard(now_s, src)
             return
-        self.heard(now_s, src)
-        current = self._target if self.phase is Phase.LEAVING else self.epoch
-        same_channel = (state.epoch - self.epoch) % len(self.plan) == 0
         answered = (
             not state.probe
             and state.nonce != 0
             and state.nonce == self._question
             and now_s - self._question_s <= self.policy.answer_s
         )
+        if answered:
+            self.heard(now_s, src)
+        current = self._target if self.phase is Phase.LEAVING else self.epoch
+        same_channel = (state.epoch - self.epoch) % len(self.plan) == 0
         lost = not self._told
         self._told |= answered
         surer = state.sure and not self.sure
@@ -387,8 +391,9 @@ class ChannelAgent:
             and now_s >= self._reply_s
         ):
             to = self._target if self.phase is Phase.LEAVING else self.epoch
+            sure = self.sure and self.phase is not Phase.SEARCHING
             for nonce in self._askers:
-                out.append(Send(ChannelState(to, sure=self.sure, nonce=nonce)))
+                out.append(Send(ChannelState(to, sure=sure, nonce=nonce)))
             self._no_reply()
             self._replied_s = now_s
         self.sent += sum(isinstance(a, Send) for a in out)
@@ -399,7 +404,7 @@ class ChannelAgent:
         self._askers = []
 
     def _new_question(self, now_s: float, *, sure: bool) -> ChannelState:
-        self._question, self._question_s = self._rng.randrange(1, 1 << 32), now_s
+        self._question, self._question_s = self._rng.randrange(1, 1 << 64), now_s
         return ChannelState(self.epoch, probe=True, sure=sure, nonce=self._question)
 
     def _poll_settled(self, now_s: float, out: list[Action]) -> None:
@@ -491,6 +496,7 @@ class ChannelAgent:
         self.searches += 1
         self._miss_whoever_is_here()
         self.phase = Phase.SEARCHING
+        self._told = False
         self._target = max(self._target, self.epoch)
         self._itinerary = []
         self._visit_end_s = now_s

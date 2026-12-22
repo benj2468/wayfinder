@@ -131,10 +131,14 @@ and the country.
 
 ### 4.2 The alarm
 
-The router's link-quality table already records when each neighbour was last
-heard on each interface, from every frame that arrives and before any upper
-layer drops it (`last_heard`, served as `ms_since_last_heard`). The alarm reads
-that table; it keeps no neighbour table of its own. A node takes itself to be
+The alarm needs when each neighbour was last *really* heard on each interface.
+**Only a frame that proves its sender and is current counts**: an OGM that passed
+`OgmAuth` and the sequence-number check, or an answer to this node's own probe
+(§4.4). The router makes these checks already. The link-quality table's
+`last_heard` will not do as it is, because it is updated before any of them, so an
+outsider could keep it fresh (§6.1). The table gains one more time per row,
+updated after them; the alarm reads that and keeps no neighbour table of its own.
+A node takes itself to be
 jammed when it held **two or
 more neighbours and has heard none of them for `silence`** (2.5 times the
 link's `i_max`: 5 s at the default 2 s). This is `jam_detect_sweep.py`'s rule
@@ -189,8 +193,8 @@ A probe therefore carries a random nonce, and the answer repeats it. A node that
 is not sure, or that has searched and not been answered since, **follows only an
 answer to its own last probe, within a second of it.** Hearing anything else worth following, it probes.
 It also probes where it boots, or it would sit on the right channel and scout for
-ever. Hearing anybody ends a search, but if nobody there answers within `settle`
-the search goes on. A settled node that is sure needs none of this, because it
+ever. Hearing anybody (§4.2) ends a search, but if nobody there answers within
+`settle` the search goes on. A settled node that is sure needs none of this, because it
 only ever goes forward.
 
 **Booting all at once.** Then nobody is sure and nobody can be told, so every node
@@ -227,13 +231,15 @@ free one; check again when implementing):
 | flags | 1 | bit 0 `probe`, bit 1 `sure` |
 | group | 1 | which radio group this is about (§4.8) |
 | epoch | 4 | big-endian |
-| nonce | 4 | a probe: random and not zero. An answer: the probe's, copied. Otherwise zero |
-| signature | 64 | Ed25519 by the sender's membership key, over `"wf-channel-state-v1"`, the sender's MAC (6 bytes) and the 12 bytes above |
+| nonce | 8 | a probe: random and not zero. An answer: the probe's, copied. Otherwise zero |
+| signature | 64 | Ed25519 by the sender's membership key, over `"wf-channel-state-v1"`, the sender's MAC (6 bytes) and the 16 bytes above |
 
-76 bytes, the same in the simulator, and a 14-byte link header: 0.7 ms at
-1 Mbit/s. Four bytes of nonce are enough, because only a member's signature makes
-an answer: a recording helps only if it happens to hold the very number a node
-has just drawn. The signed message is always 37 bytes, and its domain tag differs from `SIG_DOMAIN` and
+80 bytes, the same in the simulator, and a 14-byte link header: 0.75 ms at
+1 Mbit/s, about 3 ms at 802.15.4's 250 kbit/s. The nonce is 8 bytes and not 4
+because an outsider can collect answers, even ask for them by replaying old
+probes, and look up a nonce when a node draws one. A month's collection of two
+million would match a 4-byte nonce once in about 2,000 probes. The signed message
+is always 41 bytes, and its domain tag differs from `SIG_DOMAIN` and
 `wf-nonce-session-v1`, so no other signature in the mesh can be read as this
 one. It is sent when a node moves, searches or scouts, and to
 answer one; never as a beacon.
@@ -306,8 +312,8 @@ fn channel_count(&self) -> Option<u8> { None }
 
 /// Tune to `channel` (an index into the link's own list) and return once
 /// the radio is listening there. Frames received on the old channel and not
-/// yet returned by `recv` are dropped: a late one would count as hearing
-/// somebody on the new channel, and interrupt a search for `settle`.
+/// yet returned by `recv` are dropped, partial reassemblies included: a
+/// late one would count as hearing somebody on the new channel.
 async fn set_channel(&mut self, channel: u8) -> Result<(), LinkError> {
     Err(LinkError::Unsupported) // new variant
 }
@@ -353,8 +359,8 @@ in that shape on purpose, so its unit tests can be ported as the failing tests
 of the Rust one. State lives in `CentralRouter`, one per interface that reports
 channels. It holds the epoch, the phase, its timers, and a snapshot of the
 neighbours heard when it last left, which scouting (§4.5) compares against; who
-is heard now it reads from the link-quality table (§4.2), so there is one
-answer to "who do I hear" and no second table on a 64 KB board. If it still
+is heard now it reads from the link-quality table (§4.2), so there is no second
+table on a 64 KB board, only one more time per row. If it still
 moves `CentralRouter`'s size, the implementation PR gives the footprint before
 and after. `wayfinder-driver-core` feeds it from `handle_link_result` and polls it
 from `poll_due_all`, so all three shells get it at once. Only the call to
@@ -414,18 +420,17 @@ from `poll_due_all`, so all three shells get it at once. Only the call to
     to follow any sure announcement, one recorded frame would send it to a
     channel of the replayer's choosing and make it sure there. So it
     follows only an **answer** that carries the nonce of its own last probe
-    (§4.4), received within a second of it. In the simulator's agents, on an ideal
-    channel, a node that boots on the mesh's channel is then not moved off it at
-    all by a recording replayed every 5 s (0 s away in 300, 40 runs). One that
-    boots elsewhere and has to search is still delayed if the replayer follows
-    it from channel to channel, by the next point: it is off the
-    mesh's channel for a median of 175 s of the 300, against 44 s left alone, and
-    for all 300 in 10 of 40 runs.
-  - *Faking company.* "Heard" (§4.2) counts any frame, before it is
-    authenticated. An outsider that keeps sending under a neighbour's address can
-    hold off the alarm, or hold a searching node about 5 s on each channel it
-    follows it to, with the effect just given. It has to stay in range and keep transmitting, which is also
-    all it takes to jam the node. Accepted.
+    (§4.4), received within a second of it, and nothing else tells it anything.
+    In the simulator's agents, on an ideal channel, a recording replayed every 5 s
+    at a node that boots, following it from channel to channel, costs it nothing
+    measurable: 0 s off the mesh's channel if it booted there, and otherwise a
+    median of 44 s of 300, against 43 s left alone (40 runs each).
+  - *Faking company.* If any frame counted as hearing its sender, one radio could
+    drown the real neighbours, send short frames under their addresses, and keep
+    the alarm from ever going off: worse than jamming, which this design answers.
+    That is why §4.2 counts only frames that are proven and current. What is left
+    is relaying live frames from elsewhere (a wormhole), which routing does not
+    defend against either.
   - *The whole mesh restarting.* Without a floor, a recording could move it once
     for each epoch it ever reached, and an outsider who followed it through `k`
     moves would learn `plan[1..k]` in clear and replay them to steer it onto
