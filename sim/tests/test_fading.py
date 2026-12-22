@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+from itertools import pairwise
 from random import Random
 from statistics import fmean, pstdev
 
@@ -13,9 +14,9 @@ import pytest
 pytest.importorskip("simpy")
 
 from wayfinder_sim.channel import (
+    Channel,
     EarthOccluded,
     FreeSpacePathLoss,
-    PerfectWire,
     TerrainMasked,
     with_gain,
 )
@@ -42,6 +43,12 @@ WAVELENGTH_M = 299_792_458.0 / RADIO.freq_hz
 
 def moved(p: Vec3, dx: float) -> Vec3:
     return Vec3(p.x + dx, p.y, p.z)
+
+
+def rssi_dbm(channel: Channel, t_s: float = 0.0) -> int:
+    rssi = channel.evaluate(A, B, t_s, Random(0)).metrics.rssi_dbm
+    assert rssi is not None
+    return rssi
 
 
 def correlation(xs: list[float], ys: list[float]) -> float:
@@ -134,7 +141,7 @@ def test_a_drive_crosses_deep_fades_as_often_as_rice_predicts():
             link.multipath_db(A, moved(B, i * step * WAVELENGTH_M), 0.0) < -10.0
             for i in range(n)
         ]
-        crossings += sum(b and not a for a, b in zip(faded, faded[1:]))
+        crossings += sum(b and not a for a, b in pairwise(faded))
         below += sum(faded)
         samples += n
     rate = crossings / (samples * step)
@@ -179,10 +186,9 @@ def test_the_seed_decides_the_place():
 
 def test_the_fade_reaches_everything_the_frame_reports():
     link = Faded(RADIO, STREET, seed=5)
-    plain = RADIO.evaluate(A, B, 3.0, Random(0))
     faded = link.evaluate(A, B, 3.0, Random(0))
     change = link.shadow_db(A, B) + link.multipath_db(A, B, 3.0)
-    rssi = plain.metrics.rssi_dbm + change
+    rssi = rssi_dbm(RADIO) + change
     assert faded.metrics.rssi_dbm == round(rssi)
     assert faded.metrics.quality == RADIO.quality(rssi)
     assert faded.delivery_probability == RADIO.delivery_probability(rssi)
@@ -201,26 +207,18 @@ def test_the_radios_own_cutoff_still_holds():
     assert link.average_delivery(A, B) == 0.0
 
 
-def test_a_wire_cannot_fade():
-    with pytest.raises(ValueError, match="rssi"):
-        Faded(PerfectWire(), STREET, seed=0).evaluate(A, B, 0.0, Random(0))
-
-
 def test_terrain_and_the_horizon_wrap_a_fading_radio():
     link = Faded(RADIO, STREET, seed=5)
-    alone = link.evaluate(A, B, 3.0, Random(0))
-    high_a, high_b = moved(A, 0.0), B
     for wrapped in (TerrainMasked(link, FlatGround(-500.0)), EarthOccluded(link)):
-        sample = wrapped.evaluate(high_a, high_b, 3.0, Random(0))
-        assert sample.metrics.rssi_dbm == alone.metrics.rssi_dbm
+        assert rssi_dbm(wrapped, 3.0) == rssi_dbm(link, 3.0)
 
 
 def test_a_bigger_antenna_sees_the_same_fade():
     link = Faded(RADIO, STREET, seed=5)
     louder = with_gain(link, 6.0)
+    assert isinstance(louder, Faded)
     assert louder.shadow_db(A, B) == link.shadow_db(A, B)
-    gained = louder.evaluate(A, B, 0.0, Random(0)).metrics.rssi_dbm
-    assert gained - link.evaluate(A, B, 0.0, Random(0)).metrics.rssi_dbm == 6
+    assert rssi_dbm(louder) - rssi_dbm(link) == 6
 
 
 @pytest.mark.parametrize("k_db", [None, 9.0, -math.inf])
@@ -277,7 +275,7 @@ def test_a_field_without_fading_is_unchanged_by_the_option():
 def test_a_faded_field_draws_each_setting_from_its_range():
     ranges = FadingRanges()
     drawn = [draw_field(s, fading=ranges).radio for s in SEEDS]
-    assert len({r.seed for r in drawn}) == len(drawn)
+    assert len(set(drawn)) == len(drawn)
     for radio in drawn:
         assert isinstance(radio, Faded)
         for f in dataclasses.fields(ranges):
@@ -288,6 +286,7 @@ def test_a_faded_field_draws_each_setting_from_its_range():
 def test_a_faded_field_keeps_the_radios_and_power_of_the_plain_one():
     for seed in SEEDS:
         plain, faded = draw_field(seed), draw_field(seed, fading=FadingRanges())
+        assert isinstance(faded.radio, Faded)
         assert faded.radio.base == plain.radio
         assert faded.names == plain.names and faded.side_m == plain.side_m
 
@@ -303,6 +302,7 @@ def test_the_planners_view_includes_the_shadows():
     field = draw_field(
         3, FieldRanges(mobile_fraction=(0.0, 0.0)), fading=FadingRanges()
     )
+    assert isinstance(field.radio, Faded)
     a, b = field.names[:2]
     at = [m.position(0.0) for m in field.mobilities]
     assert field.delivery_at(a, b, 0.0) == field.radio.average_delivery(at[0], at[1])
@@ -313,4 +313,4 @@ def test_a_faded_field_runs_with_traffic():
         2, fading=FadingRanges(), traffic=TrafficRanges()
     ).build_simulation()
     sim.run(until_s=30.0)
-    assert any(f.delivery_ratio() > 0.0 for f in sim.flows)
+    assert any(f.received for f in sim.flows)

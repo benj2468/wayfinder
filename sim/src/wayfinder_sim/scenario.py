@@ -2005,11 +2005,11 @@ class Simulation:
         if cached is not None:
             return cached
         others = [n for n in link.endpoints if n != src]
-        max_range = getattr(link.channel, "max_range_m", None)
-        if max_range is None:
-            max_range = getattr(
-                getattr(link.channel, "base", None), "max_range_m", None
-            )
+        channel: object = link.channel
+        max_range = None
+        while channel is not None and max_range is None:
+            max_range = getattr(channel, "max_range_m", None)
+            channel = getattr(channel, "base", None)
         src_mob = self._states[src].node.mobility
         if max_range is not None and isinstance(src_mob, Static):
             src_pos = src_mob.position(0.0)
