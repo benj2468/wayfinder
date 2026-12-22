@@ -55,7 +55,7 @@ pub async fn run_until_shutdown(
 /// Turn a finished background task into the node's exit status.
 ///
 /// Every task in the set is something the node needs for its whole life — a
-/// management listener, a UDP or raw-IP carrier, the certificate authority — so
+/// management listener, the certificate authority — so
 /// there is no such thing as one of them finishing successfully. Returning
 /// `Ok(())` on a clean exit would restore the silent-degradation this module
 /// exists to remove: the process would end with status 0 and systemd would not

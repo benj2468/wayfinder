@@ -7,7 +7,7 @@
 //!   address and connected to a fixed peer over a chosen IP protocol number.  It
 //!   carries our [`LinkFrame`] bytes as the IP payload, so it gets its [`LinkT`]
 //!   behaviour from the [`Link`] adapter.  The kernel prepends the IPv4 header on
-//!   send and (on Linux) *delivers* it on recv, so the bridge strips it back off
+//!   send and (on Linux) *delivers* it on recv, so the link strips it back off
 //!   before handing the frame up.
 //! * **Raw L2** (`RawL2Link`, Linux-only — hence not a link) is a native
 //!   multi-access interface: an
@@ -50,11 +50,15 @@
 // imports; the tests import their own.
 use interfaces::frame::Mac;
 
+/// Longest IPv4 header the 4-bit IHL field can describe (15 words).
+#[cfg_attr(not(feature = "tokio"), allow(dead_code))]
+const MAX_IPV4_HEADER_LEN: usize = 60;
+
 /// Offset of the payload within a raw IPv4 datagram as delivered by an
 /// `AF_INET`/`SOCK_RAW` socket, i.e. the length of the IPv4 header (IHL × 4).
 ///
 /// Linux hands raw-IP receivers the full datagram including the IP header, so
-/// the bridge must skip this many bytes to recover the carried frame.  Returns
+/// the link must skip this many bytes to recover the carried frame.  Returns
 /// `None` if `datagram` is not a well-formed IPv4 header (wrong version, IHL
 /// below the 20-byte minimum, or header longer than the datagram).
 fn ipv4_payload_offset(datagram: &[u8]) -> Option<usize> {
@@ -138,8 +142,6 @@ mod tokio_impl {
     use socket2::Socket;
     use socket2::Type;
     use tokio::io::unix::AsyncFd;
-    use tokio::net::UnixDatagram;
-    use tokio::task::JoinSet;
 
     use crate::transport::FrameIo;
     use crate::transport::Link;
@@ -613,78 +615,61 @@ mod tokio_impl {
         )
     }
 
+    /// A raw-IP socket connected to one peer, as the byte pipe behind
+    /// [`build_raw_ip_link`](super::build_raw_ip_link).
+    struct ConnectedRawIp(AsyncFd<Socket>);
+
+    #[async_trait::async_trait]
+    impl FrameIo for ConnectedRawIp {
+        async fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {
+            // Room for the header as well, so the largest frame still fits.
+            let mut datagram = [0u8; MAX_IPV4_HEADER_LEN + MAX_LINK_FRAME_LEN];
+            loop {
+                let n = async_recv(&self.0, &mut datagram).await?;
+                let Some(off) = ipv4_payload_offset(&datagram[..n]) else {
+                    tracing::trace!(len = n, "drop: raw-ip datagram with a malformed header");
+                    continue;
+                };
+                let len = (n - off).min(buf.len());
+                buf[..len].copy_from_slice(&datagram[off..off + len]);
+                return Ok(len);
+            }
+        }
+
+        async fn send(&self, buf: &[u8]) -> io::Result<usize> {
+            async_send(&self.0, buf).await
+        }
+    }
+
     /// Build a point-to-point mesh link carried over a raw IPv4 socket, type-
     /// erased as a [`LinkT`].
     ///
     /// The mirror image of [`build_udp_link`](crate::build_udp_link): an
     /// `AF_INET`/`SOCK_RAW` socket bound to `bind_addr` and connected to
     /// `remote_addr` over IP protocol number `protocol`, carrying our opaque
-    /// framing as the IP payload.  The router speaks to an in-process
-    /// [`UnixDatagram`]; a spawned bridge copies frames both ways, **stripping
-    /// the IPv4 header** off each received datagram (the kernel delivers it on a
-    /// raw-IP socket) before handing the frame to the [`Link`] adapter.  The
-    /// bridge task is spawned into `join_set` so its lifetime is tied to the
-    /// caller's.
+    /// framing as the IP payload. The link owns the socket directly, for the
+    /// reason given there, and **strips the IPv4 header** off each received
+    /// datagram (the kernel delivers it on a raw-IP socket) before handing the
+    /// frame to the [`Link`] adapter.
     ///
     /// Requires `CAP_NET_RAW` (or root).
     pub async fn build_raw_ip_link(
         bind_addr: IpAddr,
         remote_addr: IpAddr,
         protocol: u8,
-        join_set: &mut JoinSet<anyhow::Result<()>>,
     ) -> anyhow::Result<Box<DynLinkT<'static>>> {
         let domain = match bind_addr {
             IpAddr::V4(_) => Domain::IPV4,
             IpAddr::V6(_) => Domain::IPV6,
         };
         let socket = Socket::new(domain, Type::RAW, Some(Protocol::from(protocol as i32)))?;
-        // Port 0: raw sockets are protocol-, not port-, addressed.
+        // A SocketAddr with port 0 converts to the right sockaddr for either family.
         socket.bind(&std::net::SocketAddr::new(bind_addr, 0).into())?;
         socket.connect(&std::net::SocketAddr::new(remote_addr, 0).into())?;
         socket.set_nonblocking(true)?;
-        let raw_fd = AsyncFd::new(socket)?;
-
-        let (bridge, router_side) = UnixDatagram::pair()?;
-
-        join_set.spawn(async move {
-            let mut rx_buf = [0u8; MAX_LINK_FRAME_LEN];
-            let mut tx_buf = [0u8; MAX_LINK_FRAME_LEN];
-            loop {
-                tokio::select! {
-                    res = async_recv(&raw_fd, &mut rx_buf) => match res {
-                        Ok(n) => {
-                            // Raw-IP recv includes the IPv4 header; skip it so the
-                            // adapter sees only our framing.
-                            if let Some(off) = ipv4_payload_offset(&rx_buf[..n])
-                                && let Err(e) = bridge.send(&rx_buf[off..n]).await
-                            {
-                                tracing::warn!(error = ?e, "raw-ip bridge to in-process socket failed");
-                            }
-                        }
-                        // A recv error here is usually transient (e.g. an ICMP
-                        // error surfaced on a connected raw socket), so keep the
-                        // bridge up and retry rather than tearing the link down.
-                        Err(e) => tracing::warn!(error = ?e, "raw-ip recv failed"),
-                    },
-                    res = bridge.recv(&mut tx_buf) => match res {
-                        // Send the framing verbatim; the kernel prepends the IP header.
-                        Ok(n) => {
-                            if let Err(e) = async_send(&raw_fd, &tx_buf[..n]).await {
-                                tracing::warn!(error = ?e, "raw-ip bridge to off-process socket failed");
-                            }
-                        }
-                        // The router side of the bridge is gone; nothing left to do.
-                        Err(e) => {
-                            tracing::warn!(error = ?e, "raw-ip bridge recv failed; closing bridge");
-                            break;
-                        }
-                    },
-                }
-            }
-            Ok(())
-        });
-
-        Ok(DynLinkT::new_box(Link::new(router_side)))
+        Ok(DynLinkT::new_box(Link::new(ConnectedRawIp(AsyncFd::new(
+            socket,
+        )?))))
     }
 }
 

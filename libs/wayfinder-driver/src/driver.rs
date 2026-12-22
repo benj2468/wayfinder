@@ -71,6 +71,7 @@ use wayfinder::link::LinkT;
 use crate::snoop::McastSnooper;
 use crate::transport::FrameIo;
 use interfaces::engine::FrameSink;
+use interfaces::wire::ETH_HEADER_LEN;
 use wayfinder::link::FanOut;
 
 /// Where the driver's certificate-validity clock comes from.
@@ -2621,8 +2622,7 @@ async fn dispatch<Local: FrameIo, R: RouterOps>(
     output: LoopOutput,
 ) -> anyhow::Result<()> {
     if let Some(inner) = output.local {
-        trace!(len = inner.len(), "local output");
-        local.send(&inner).await?;
+        send_to_host(local, &inner).await;
     }
 
     for OutgoingFrame {
@@ -2706,6 +2706,35 @@ async fn dispatch<Local: FrameIo, R: RouterOps>(
     Ok(())
 }
 
+/// Hand one inner frame to the host device. A device that refuses it costs the
+/// frame, never the loop: `run` returning ends the process, and a TAP that is
+/// down for a moment must not take the node's routing with it.
+///
+/// Too short to be Ethernet is dropped first, because the sender can be anyone
+/// in range — a broadcast proves no membership — and a kernel TAP answers such
+/// a frame with `EINVAL`. Any other failure is this node's own device, so it
+/// raises an alarm, which coalesces, rather than a `warn!` per frame.
+async fn send_to_host<Local: FrameIo>(local: &Local, inner: &[u8]) {
+    if inner.len() < ETH_HEADER_LEN {
+        trace!(
+            len = inner.len(),
+            "drop: inner frame too short for ethernet"
+        );
+        return;
+    }
+    trace!(len = inner.len(), "local output");
+    if let Err(e) = local.send(inner).await {
+        trace!(error = ?e, "drop: host device refused a frame");
+        wayfinder_alarm::alarm!(
+            wayfinder_alarm::Severity::Warning,
+            wayfinder_alarm::AlarmKind::LinkErrors,
+            wayfinder_alarm::Subject::None,
+            "host device: {}",
+            e
+        );
+    }
+}
+
 /// Transmit one frame on `iface`, recording the sent bytes on success.
 ///
 /// A link send error drops this frame and logs a `warn!` — it never
@@ -2733,8 +2762,6 @@ async fn send_on_link(
 
 #[cfg(test)]
 mod tests {
-    use interfaces::wire::ETH_HEADER_LEN;
-
     use super::*;
 
     /// The router's wall-clock posture, pinned on both variants.
