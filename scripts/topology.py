@@ -207,7 +207,7 @@ PROJECT = "wayfinder-sim"
 # `SIM_CA_DIR`. See the write for why it has to be on disk at all.
 NODE_KEYS_FILE = "node-keys.json"
 
-DEFAULT_RUST_LOG = "info"
+DEFAULT_RUST_LOG = "info,batman=debug,wayfinder=debug"
 
 # The mesh every node in this sim belongs to. One value, used both when minting
 # certificates on the host and in the provider node's config — they must agree

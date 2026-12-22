@@ -6,15 +6,8 @@
 # `netem`. A router change does not trigger it; the routing suites cover those.
 name: ros-mesh
 on:
-  pull_request:
-    paths:
-      - .github/workflows/ros-mesh.yml
-      - containers/ros/**
-      - containers/sim.Dockerfile
-      - containers/sim-builder.Dockerfile
-      - scripts/ros-mesh-smoke.sh
-      - scripts/topology.py
-  workflow_dispatch:
+  push:
+    branches: [claude/project-thread-ketojk]
 concurrency:
   group: ros-mesh-${{ github.ref }}
   cancel-in-progress: true
@@ -25,6 +18,10 @@ env:
 jobs:
   smoke:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3, 4]
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
@@ -51,12 +48,9 @@ jobs:
       # `topology.py` runs it on the host, to mint identities and enroll nodes.
       - name: Build wayfinderctl for the host
         run: cargo build -p wayfinder-ctl
-      - run: scripts/ros-mesh-smoke.sh
-      - name: Container logs
-        if: failure()
-        run: |
-          for name in $(docker ps -a --format '{{.Names}}'); do
-            echo "::group::$name"
-            docker logs --tail 80 "$name" 2>&1
-            echo "::endgroup::"
-          done
+      - run: scripts/diag.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evidence-${{ matrix.copy }}
+          path: evidence
