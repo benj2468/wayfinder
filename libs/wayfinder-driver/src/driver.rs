@@ -71,6 +71,7 @@ use wayfinder::link::LinkT;
 use crate::snoop::McastSnooper;
 use crate::transport::FrameIo;
 use interfaces::engine::FrameSink;
+use interfaces::link::LinkError;
 use interfaces::wire::ETH_HEADER_LEN;
 use wayfinder::link::FanOut;
 
@@ -181,6 +182,16 @@ impl AuthClock {
 /// question whose answer changes on the order of minutes. Ten seconds is far
 /// below any credential lifetime and far above the frame rate.
 const CLOCK_RECHECK_INTERVAL: Duration = Duration::from_secs(10);
+
+/// How long a mesh link is left alone after its `recv` fails in a way that may
+/// repeat at once.
+///
+/// A link that is down answers every `recv` immediately — a serial radio
+/// waiting out its reconnect backoff, a Bluetooth daemon that has gone — so
+/// asking again straight away keeps a core busy for nothing. Short enough that
+/// a link recovering from a single fault loses nothing: its carrier buffers
+/// for longer.
+const LINK_ERROR_REST: Duration = Duration::from_millis(100);
 
 /// The certificate-validity time at loop instant `now`, expressed as the offset
 /// [`RouterAdapter::with_epoch_unix`] wants — it adds the loop's `now` back on,
@@ -450,6 +461,13 @@ pub struct Driver<Local: FrameIo, R: RouterOps = CentralRouter> {
     /// about itself while one of its frames is in hand. It is a property of the
     /// medium and fixed once the link is built, so one read is enough.
     fan_out: Vec<Option<FanOut>>,
+    /// The interface polled first for a received frame: the one after whichever
+    /// answered last, so a link that always has something ready cannot keep
+    /// the loop from the others.
+    next_link: usize,
+    /// Until when each interface is left alone after a failed `recv`; see
+    /// [`LINK_ERROR_REST`].
+    link_rest: Vec<Option<tokio::time::Instant>>,
     /// The routing engine for this node, and the identity seed beside it,
     /// behind the lock the management reads share.
     ///
@@ -706,6 +724,8 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
         let (mesh_renewal_tx, mesh_renewal_rx) = tokio::sync::mpsc::channel(8);
         Self {
             local,
+            next_link: 0,
+            link_rest: vec![None; link_count],
             interfaces,
             fan_out,
             shared,
@@ -1265,6 +1285,8 @@ impl<
             local,
             interfaces,
             fan_out,
+            next_link,
+            link_rest,
             shared: _,
             query_rx,
             mac,
@@ -1329,12 +1351,33 @@ impl<
                     if interfaces.is_empty() {
                         std::future::pending().await
                     } else {
-                        select_all(interfaces.iter_mut().enumerate().map(|(i, iface)| {
-                            Box::pin(async move { (i, iface.recv().await) })
-                        }))
-                        .await
+                        let mut receives: Vec<_> = interfaces
+                            .iter_mut()
+                            .zip(link_rest.iter().copied())
+                            .enumerate()
+                            .map(|(i, (iface, rest))| {
+                                Box::pin(async move {
+                                    if let Some(until) = rest {
+                                        tokio::time::sleep_until(until).await;
+                                    }
+                                    (i, iface.recv().await)
+                                })
+                            })
+                            .collect();
+                        // `select_all` takes the first ready future in order.
+                        let first = *next_link % receives.len();
+                        receives.rotate_left(first);
+                        select_all(receives).await
                     }
                 }, if check_mesh => {
+                    *next_link = idx + 1;
+                    // Not on a malformed frame: that is the sender's fault, and
+                    // resting for it would let a stranger mute the link.
+                    link_rest[idx] = matches!(
+                        &result,
+                        Err(LinkError::Io | LinkError::ReceiveFailed)
+                    )
+                    .then(|| tokio::time::Instant::now() + LINK_ERROR_REST);
                     let mut out = LoopOutput::none();
                     let mut guard = shared.write().await;
                     // The wait for this frame may have been long, and the
