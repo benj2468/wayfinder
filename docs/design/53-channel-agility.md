@@ -187,17 +187,19 @@ of 12 tuning fields they had not rejoined 55 s after the jamming stopped.
 so a node that does not know the epoch cannot tell a current one from an old one.
 A probe therefore carries a random nonce, and the answer repeats it. A node that
 is not sure, or that has searched and not been answered since, **follows only an
-answer to its own last probe.** Hearing anything else worth following, it probes.
+answer to its own last probe, within a second of it.** Hearing anything else worth following, it probes.
 It also probes where it boots, or it would sit on the right channel and scout for
 ever. Hearing anybody ends a search, but if nobody there answers within `settle`
 the search goes on. A settled node that is sure needs none of this, because it
 only ever goes forward.
 
-**Booting all at once.** Then nobody is sure and nobody can be told. A node that
-has had company for 300 s without meeting a sure one, long enough to have scouted
-the whole plan, takes its count to be the mesh's, and the rest learn it from that
-node. Until then every node is away scouting for about one second in four. That
-is a poor start, and step (1) of the order of work (§9) should shorten it.
+**Booting all at once.** Then nobody is sure and nobody can be told, so every node
+goes on scouting, away for about one second in four. The mesh works, worse than it
+should. It must not be ended by a node simply deciding that it is sure after a
+while: that was tried, and two groups that had each done so apart, on different
+channels, never found each other again, since neither was looking. A better start
+is part of step (1) of the order of work (§9), and is needed before a node ships
+this.
 
 ### 4.5 Scouting
 
@@ -412,11 +414,17 @@ from `poll_due_all`, so all three shells get it at once. Only the call to
     to follow any sure announcement, one recorded frame would send it to a
     channel of the replayer's choosing and make it sure there. So it
     follows only an **answer** that carries the nonce of its own last probe
-    (§4.4). A replay then costs it one more probe.
+    (§4.4), received within a second of it. In the simulator's agents, on an ideal
+    channel, a node that boots on the mesh's channel is then not moved off it at
+    all by a recording replayed every 5 s (0 s away in 300, 40 runs). One that
+    boots elsewhere and has to search is still delayed if the replayer follows
+    it from channel to channel, by the next point: it is off the
+    mesh's channel for a median of 175 s of the 300, against 44 s left alone, and
+    for all 300 in 10 of 40 runs.
   - *Faking company.* "Heard" (§4.2) counts any frame, before it is
     authenticated. An outsider that keeps sending under a neighbour's address can
     hold off the alarm, or hold a searching node about 5 s on each channel it
-    follows it to. It has to stay in range and keep transmitting, which is also
+    follows it to, with the effect just given. It has to stay in range and keep transmitting, which is also
     all it takes to jam the node. Accepted.
   - *The whole mesh restarting.* Without a floor, a recording could move it once
     for each epoch it ever reached, and an outsider who followed it through `k`

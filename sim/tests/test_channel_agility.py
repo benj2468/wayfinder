@@ -9,6 +9,7 @@ The last few run it on a real simulated mesh.
 from __future__ import annotations
 
 import dataclasses
+import statistics
 from random import Random
 
 import pytest
@@ -375,22 +376,70 @@ def test_a_radio_that_boots_on_the_right_channel_stops_looking_once_told():
     assert _tunes(_drive(agent, 0.5, 200.0, hears="ab")) == []
 
 
-def test_a_mesh_that_boots_all_at_once_comes_to_trust_its_count():
-    # Nobody can tell anybody anything, so the first to have looked over the
-    # whole plan vouches for where it is.
-    agent, them = _guessing(0), ChannelState(0, sure=False)
-    _drive(agent, 0.0, P.vouch_s - 5.0, hears="ab", says=them)
-    assert not agent.sure
-    _drive(agent, P.vouch_s - 5.0, P.vouch_s + 5.0, hears="ab", says=them)
-    assert (agent.epoch, agent.sure) == (0, True)
-    after = _drive(agent, P.vouch_s + 5.0, P.vouch_s + 60.0, hears="ab")
-    assert _tunes(after) == []
+def test_an_answer_is_good_for_a_second():
+    # Or a recording of it would work until the next question.
+    agent = _guessing(5)
+    asked = _question(_drive(agent, 0.0, STEP_S, hears="ab"))
+    agent.heard_state(P.answer_s + 0.1, "a", ChannelState(3, nonce=asked))
+    assert (agent.epoch, agent.sure) == (5, False)
 
 
-def test_a_radio_with_nobody_in_earshot_never_comes_to_trust_its_count():
-    agent = _guessing(0)
-    _drive(agent, 0.0, 2.0 * P.vouch_s)
-    assert not agent.sure
+def _away_s(seed: int, *, boots_at: int, replays: bool) -> float:
+    """Seconds of 300 that a radio which boots on `boots_at`'s channel spends
+    off the channel of a mesh of four, on epoch 5. Every frame arrives. If
+    `replays`, somebody follows it from channel to channel, replaying a
+    recorded announcement of epoch 3 to it every 5 s."""
+    rng = Random(seed)
+    agents = {
+        n: ChannelAgent(PLAN, P, Random(f"{seed}:{n}"), now_s=0.0, epoch=5)
+        for n in "abcd"
+    }
+    agents["late"] = ChannelAgent(
+        PLAN, P, Random(f"{seed}:late"), now_s=0.0, epoch=boots_at, sure=False
+    )
+    on = {n: a.epoch % 16 for n, a in agents.items()}
+    ogm_s = {n: rng.uniform(0.0, 2.0) for n in agents}
+    away = 0
+    for step in range(round(300.0 / STEP_S)):
+        t = step * STEP_S
+        air: list[tuple[str, int, ChannelState | None]] = []
+        for n, agent in agents.items():
+            for action in agent.poll(t):
+                if isinstance(action, Tune):
+                    on[n] = action.epoch % 16
+                else:
+                    air.append((n, on[n], action.state))
+            if t >= ogm_s[n]:
+                air.append((n, on[n], None))
+                ogm_s[n] += rng.uniform(1.5, 2.5)
+        for src, channel, state in air:
+            for n, agent in agents.items():
+                if n == src or on[n] != channel:
+                    continue
+                if state is None:
+                    agent.heard(t, src)
+                else:
+                    agent.heard_state(t, src, state)
+        if replays and step % round(5.0 / STEP_S) == round(1.0 / STEP_S):
+            agents["late"].heard_state(t, "a", ChannelState(3))
+        away += on["late"] != 5
+    assert {agents[n].epoch for n in "abcd"} == {5}  # nobody dragged them off
+    return away * STEP_S
+
+
+def test_a_radio_that_boots_beside_the_mesh_stays_there_whatever_is_replayed():
+    for replays in (False, True):
+        assert max(_away_s(s, boots_at=5, replays=replays) for s in range(40)) == 0.0
+
+
+def test_a_replayer_that_follows_a_booting_radio_can_only_delay_most_of_them():
+    # Design 53 §6.1 quotes these: 44 s off the mesh alone, against 175 s and,
+    # in a quarter of the runs, all 300 s. The delay comes of being heard at all, which
+    # ends a visit's search until nobody has answered for `settle_s`.
+    alone = [_away_s(s, boots_at=0, replays=False) for s in range(40)]
+    followed = [_away_s(s, boots_at=0, replays=True) for s in range(40)]
+    assert statistics.median(alone) < 60.0
+    assert statistics.median(followed) < 200.0
 
 
 def test_a_radio_missing_neighbours_after_a_move_scouts_and_comes_home():
