@@ -3,10 +3,17 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+use tokio::io::AsyncReadExt;
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use wayfinder_auth::Keypair;
+use wayfinder_client::Client;
 use wayfinder_client::Identity;
 use wayfinder_protos::service::AlarmsData;
 use wayfinder_protos::service::AuthorityDataProvider;
@@ -39,6 +46,8 @@ use wayfinder_server::serve_tls_server;
 use wayfinderctl::Command;
 use wayfinderctl::Endpoint;
 use wayfinderctl::auth::AuthCommand;
+use wayfinderctl::exporter;
+use wayfinderctl::exporter::Connector;
 use wayfinderctl::link::LinkCommand;
 use wayfinderctl::output::OutputFormat;
 use wayfinderctl::run_query;
@@ -820,4 +829,101 @@ async fn cancelling_an_unknown_handle_is_not_an_error() {
         .await
         .expect("cancel is not an error");
     assert!(cancelled.session.is_none());
+}
+
+// ── exporter: the same node, scraped over HTTP ──────────────────────────────
+
+/// Serve an exporter whose connections go wherever `target` currently points,
+/// counting them, and return its HTTP address.
+async fn spawn_exporter(target: Arc<Mutex<Endpoint>>) -> (std::net::SocketAddr, Arc<AtomicUsize>) {
+    let connections = Arc::new(AtomicUsize::new(0));
+    let counter = connections.clone();
+    let connect: Connector = Box::new(move || {
+        let endpoint = target.lock().unwrap().clone();
+        counter.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            Client::connect_tls(&endpoint.addr, &endpoint.node_key, &endpoint.identity).await
+        })
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(exporter::serve(listener, connect));
+    (addr, connections)
+}
+
+/// `GET path` with extra header lines, returning the whole raw HTTP response.
+async fn http_get(addr: std::net::SocketAddr, path: &str, headers: &str) -> String {
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let request = format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{headers}\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.unwrap();
+    response
+}
+
+#[tokio::test]
+async fn the_exporter_serves_what_the_node_reports() {
+    let target = Arc::new(Mutex::new(spawn_server().await));
+    let (addr, connections) = spawn_exporter(target).await;
+
+    for _ in 0..3 {
+        let page = http_get(addr, "/metrics", "").await;
+        assert!(page.starts_with("HTTP/1.1 200"), "got: {page}");
+        assert!(page.contains("text/plain; version=0.0.4"), "got: {page}");
+        for sample in [
+            "\nwayfinder_up 1\n",
+            "\nwayfinder_oversize_drops_total 3\n",
+            "\nwayfinder_table_capacity{table=\"cert_store\"} 64\n",
+            "\nwayfinder_neighbor_keepalive_missed{neighbor=\"00:00:00:00:00:02\"} 1\n",
+            "\nwayfinder_peer_revoked{node=\"00:00:00:00:00:03\"} 1\n",
+        ] {
+            assert!(page.contains(sample), "no {sample:?} in: {page}");
+        }
+        assert!(!page.contains("wayfinder_collector_success 0"));
+    }
+    // Held, not reopened: opening a serial port resets an ESP32.
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+}
+
+/// A failed scrape is still an answer. A 5xx would make Prometheus drop the
+/// page, and "the exporter is broken" would look the same as "the node is off".
+#[tokio::test]
+async fn an_unreachable_node_reads_as_down_and_recovers() {
+    let up = spawn_server().await;
+    let mut gone = up.clone();
+    // A port nothing listens on: bound, learned, released.
+    let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    gone.addr = free.local_addr().unwrap().into();
+    drop(free);
+
+    let target = Arc::new(Mutex::new(gone));
+    let (addr, _) = spawn_exporter(target.clone()).await;
+    let page = http_get(addr, "/metrics", "").await;
+    assert!(page.starts_with("HTTP/1.1 200"), "got: {page}");
+    assert!(page.contains("\nwayfinder_up 0\n"), "got: {page}");
+
+    *target.lock().unwrap() = up;
+    let page = http_get(addr, "/metrics", "").await;
+    assert!(page.contains("\nwayfinder_up 1\n"), "got: {page}");
+}
+
+/// A node that accepts and then says nothing must read as down before
+/// Prometheus stops waiting, or the scrape is lost and no one learns why.
+#[tokio::test]
+async fn a_silent_node_reads_as_down_within_the_scrape_timeout() {
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut endpoint = spawn_server().await;
+    endpoint.addr = silent.local_addr().unwrap().into();
+    let (addr, _) = spawn_exporter(Arc::new(Mutex::new(endpoint))).await;
+
+    let started = std::time::Instant::now();
+    let page = http_get(
+        addr,
+        "/metrics",
+        "X-Prometheus-Scrape-Timeout-Seconds: 1\r\n",
+    )
+    .await;
+    assert!(page.contains("\nwayfinder_up 0\n"), "got: {page}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    drop(silent);
 }
