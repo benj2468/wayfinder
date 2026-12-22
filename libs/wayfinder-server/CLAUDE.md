@@ -219,10 +219,12 @@ its slot back (`PreAuthGuard::credentialed`) the moment it earns
 `GrantedAdmin`/`GrantedSelfKey` — never on `GrantedEnrollment`, which is
 precisely the population being bounded. Alongside it: a per-source connection
 rate limit (the same `SourceLimiter` the enrollment tier's `SubmitCsr` uses), a
-handshake timeout, and `MAX_FRAME_LEN` on the **read** half only. That last
-asymmetry is deliberate — a host node's routing table or log page is routinely
-larger than any request, so capping both directions with one number would trade
-a memory bound for a dashboard that cannot load.
+per-source share of the cap (a rate limit alone only sets how long one machine
+takes to fill it), timeouts on the handshake, on the `Authenticate` frame and
+on idling while holding a slot, and `MAX_FRAME_LEN` on the **read** half only.
+That last asymmetry is deliberate — a host node's routing table or log page is
+routinely larger than any request, so capping both directions with one number
+would trade a memory bound for a dashboard that cannot load.
 
 Denials (a cert that failed) return a deliberately generic
 `"authentication denied"` over the wire while the precise reason stays in a
