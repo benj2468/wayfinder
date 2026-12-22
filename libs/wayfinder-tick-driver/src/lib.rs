@@ -284,6 +284,12 @@ impl Driver {
         self.epoch_unix = epoch_unix;
     }
 
+    /// The unix time pinned by [`set_epoch_unix`](Self::set_epoch_unix), or
+    /// `None` on a node with no clock.
+    pub fn epoch_unix(&self) -> Option<u64> {
+        (self.epoch_unix != 0).then_some(self.epoch_unix)
+    }
+
     /// This driver's wall-clock posture at `now`.
     ///
     /// A pinned epoch is a value its caller chose, so it is reported as

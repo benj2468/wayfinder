@@ -69,3 +69,6 @@ wayfinder-server.workspace = true
 # workspace entry because a `[dev-dependencies]` feature is invisible
 # downstream — a board linking this crate must stay free to build without it.
 wayfinder-log = { workspace = true, features = ["ring"] }
+# Test-only: `tests/polled.rs` serves a real router, and installs a certificate
+# into it, through `PolledServer`.
+wayfinder.workspace = true

@@ -19,8 +19,8 @@ from .medium import Medium
 @dataclasses.dataclass
 class Link:
     """`endpoints` names the member `Node`s (by `Node.name`), at least two
-    distinct. `name` defaults to the endpoints joined with `-`, matching
-    `scripts/topology.py`'s deterministic-name convention. `trickle`, if set,
+    distinct. `name` defaults to the endpoints joined with `-`.
+    `trickle`, if set,
     overrides every member's `Node.trickle` for the interface this link
     creates on that node. `tx_keepalive_interval_ms`, if set, likewise
     overrides every member's `Node.tx_keepalive_interval_ms` for that

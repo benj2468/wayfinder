@@ -111,18 +111,18 @@ invocation from its own directory:
   over its management API, `#[ignore]`d so it compiles everywhere and runs only
   where boards are attached — see `docs/design/21-hardware-in-the-loop-tests.md`.
   The two Xtensa boards, `bins/wayfinder-esp32` and `bins/wayfinder-esp32s3`,
-  are the exception to "CI cross-compiles it": their targets build only on
-  Espressif's rustc fork, which the devShell gets from `just esp-toolchain`
-  (out of band, into `$HOME`, ~2 GB). So they are absent from
-  `build-embedded`, from `just ci` and from CI, and have their own
-  `build-esp32`/`-esp32s3` (and `clippy-`, `stack-budget-`) recipes — a change
-  that touches them, or `libs/wayfinder-esp`, is checked by running those for
-  *both* Xtensa boards. Nix does build them (`nix/esp-toolchain` packages the same
-  fork release; `.#firmware-esp32`, `.#firmware-esp32s3`, and the HIL
-  archive's `firmware-hil`) — and so `main`'s `nix flake check` builds both
-  images on x86_64 through `checks.hil-archive-runs`. A PR's CI does not, so
-  a change to `nix/esp-toolchain` is checked by building `firmware-esp32s3`
-  for both `aarch64-linux` and `x86_64-linux` before merge. The RISC-V
+  build only on Espressif's rustc fork, which the devShell gets from
+  `just esp-toolchain` (out of band, into `$HOME`, ~2 GB). So they are absent
+  from `build-embedded` and from `just ci`, and have their own
+  `build-esp32`/`-esp32s3` (and `clippy-`, `stack-budget-`) recipes. CI lints
+  and stack-checks both in its own job, `build-xtensa`, through Nix
+  (`nix/esp-toolchain` packages the same fork release, and the R2 cache holds
+  it). `nix build .#firmware-check-esp32 .#firmware-check-esp32s3` runs the
+  same checks on any Linux machine, with no `just esp-toolchain`. Nix also
+  builds the images themselves (`.#firmware-esp32`, `.#firmware-esp32s3`, and
+  the HIL archive's `firmware-hil`). CI does all of this on x86_64 only, so a
+  change to `nix/esp-toolchain` is also checked by building `firmware-esp32s3`
+  for `aarch64-linux` before merge. The RISC-V
   `bins/wayfinder-esp32c6` is *not* an exception: its target is upstream, so it
   sits in CI's `build-embedded` and `build-stack-budget`, and in `just ci`'s
   build and clippy, like a Cortex-M board.
@@ -161,7 +161,7 @@ invocation from its own directory:
   target), a member of `bins/wayfinder-esp32c6`'s workspace so
   `just clippy-esp32c6` — and so CI's `build-embedded` — lints it, and pulled
   in by path from the Xtensa boards. The C6 owns it because it is the one ESP
-  CI can build; under the S3 it was linted only by hand.
+  on an upstream target, so `just ci` lints it too.
 - `libs/*/fuzz` (`wayfinder`, `batman`, `wayfinder-auth`, `ieee802154`,
   `lora-link`, `blue`, `rylr998`) —
   `cargo-fuzz` targets, not unit tests; run explicitly with `cargo fuzz run`,
@@ -202,10 +202,10 @@ aren't rediscovered:
 - **One test is `ignore`d off Linux**: the per-source rate-limit test needs a
   second loopback address (`127.0.0.2`), which only Linux gives `lo` by
   default. Its doc comment has the `ifconfig lo0 alias` line to run it anyway.
-- **The docker sim needs Linux binaries**, and a macOS `cargo build` produces
-  Mach-O. `just sim-binaries` builds them in a container into
-  `target/sim-linux/`, which `containers/sim.Dockerfile` puts first on the
-  node's `PATH`. See `scripts/topology.py`'s module docstring.
+- **The live simulator's host ports need Linux.** `TapPort`
+  (`sim/src/wayfinder_sim/live.py`) is a Linux network namespace, so running
+  real programs over the simulated radios takes a Linux VM. The rest of the
+  simulator, `ManagementPort` included, runs natively.
 
 One environment quirk, fixed in `flake.nix`'s devShell rather than per-command:
 fenix's darwin `rust-lld` has an unusable rpath for `libLLVM.dylib`, which
@@ -708,7 +708,7 @@ the root workspace" above)
   framing buffers need.
 
   Its stack gate is **`just stack-budget-esp32`**, separate from `just
-  stack-budget` for the same toolchain reason. It has no `memory.x` to read:
+  stack-budget` for the same toolchain reason; CI runs it in `build-xtensa`. It has no `memory.x` to read:
   the stack is cpu0's `_stack_end_cpu0.._stack_start_cpu0` from `linkall.x`,
   which `esp-rtos` hands its main task. `scripts/stack-budget.py` reads the
   Xtensa image with Espressif's GNU objdump: a frame is `entry a1, N` (plus a

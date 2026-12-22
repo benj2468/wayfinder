@@ -48,9 +48,6 @@ export CARGO_TARGET_XTENSA_ESP32S3_NONE_ELF_RUSTFLAGS := _remap
 # Browser target for `bins/wayfinder-web`'s hydration bundle.
 wasm_target := "wasm32-unknown-unknown"
 
-# Toolchain image `sim-binaries` builds the docker sim's Linux binaries in.
-sim_builder_image := "wayfinder-sim-builder:latest"
-
 # `nrf-ieee802154` is a root-workspace member that reaches the nRF52840's
 # registers through `nrf-pac`, whose interrupt-vector table is placed with
 # `#[link_section = ".vector_table.interrupts"]` — an ELF section name Mach-O
@@ -284,42 +281,6 @@ build-web-release:
 [doc("Serve the web dashboard with live reload, for local development.")]
 watch-web:
     cargo leptos watch
-
-# ---------------------------------------------------------------------------
-# Docker mesh simulation
-# ---------------------------------------------------------------------------
-#
-# `scripts/topology.py` runs each node from the host-built binaries under
-# `./target`, bind-mounted into a Linux container. On a Linux host a plain
-# `cargo build` is therefore all the sim needs and this recipe is unnecessary.
-# On macOS it is the whole story: `cargo build` there emits Mach-O, which a
-# Linux container cannot exec at all.
-
-# The cargo registry and git checkouts live in named volumes so a rebuild
-# re-resolves nothing, and `target/sim-linux` is on the repo mount rather than
-# in the image, so builds are incremental across runs exactly like host ones.
-# The loop is `just sim-binaries` then `./scripts/topology.py restart`.
-[doc("Build the sim's node binaries for Linux, in a container (macOS hosts).")]
-sim-binaries:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    docker build -f containers/sim-builder.Dockerfile -t {{ sim_builder_image }} .
-    docker run --rm \
-        -v "$PWD":/workspace \
-        -v wayfinder-sim-cargo-registry:/usr/local/cargo/registry \
-        -v wayfinder-sim-cargo-git:/usr/local/cargo/git \
-        -e CARGO_TARGET_DIR=/workspace/target/sim-linux \
-        {{ sim_builder_image }} \
-        bash -c 'cargo build -p wayfinder-tap -p wayfinder-ctl -p wayfinder-tui && \
-            cargo leptos build'
-
-[doc("Bring the docker mesh simulation up (see scripts/topology.py).")]
-sim-up *ARGS:
-    ./scripts/topology.py up {{ ARGS }}
-
-[doc("Tear the docker mesh simulation down.")]
-sim-down:
-    ./scripts/topology.py down
 
 # ---------------------------------------------------------------------------
 # Static (musl) host binaries
@@ -862,9 +823,9 @@ esp-check:
 # Its own section rather than joining `build-embedded`/`clippy-embedded`: those
 # aggregates are reached by `just ci`, and this board's compiler is not the
 # workspace toolchain but a fork installed out of band by `esp-toolchain` above.
-# Folding it in would make the full local gate — and CI's `build-embedded` job —
-# fail on every machine that has not spent the ~2 GB. Run these explicitly while
-# working on the board; the `no_std` crates it will eventually link are covered
+# Folding it in would make the full local gate fail on every machine that has
+# not spent the ~2 GB. CI checks the board in a job of its own, `build-xtensa`.
+# Run these explicitly while working on the board; the `no_std` crates it will eventually link are covered
 # by the root workspace either way.
 #
 # `esp-cargo` rather than `cargo` throughout, for the reason flake.nix's
@@ -884,8 +845,9 @@ clippy-esp32:
 dummy_firmware_key := "abababababababababababababababababababababababababababababababab"
 
 # The same gate as `stack-budget` above, for the Xtensa image, and outside that
-# aggregate for the reason this section is: CI and `just ci` have no Xtensa
-# toolchain. `--release`, the profile `flash-esp32` flashes. There is no
+# aggregate for the reason this section is: `just ci` has no Xtensa toolchain.
+# CI runs this gate through Nix (`xtensaCheck` in nix/firmware.nix; keep the
+# two in step). `--release`, the profile `flash-esp32` flashes. There is no
 # `memory.x`; the stack is cpu0's, from `linkall.x`'s symbols, which is where
 # `esp-rtos` runs its main task and so every embassy task poll.
 #
