@@ -4340,16 +4340,30 @@ mod overheard_frames {
         );
     }
 
-    /// An unrecognised sub-type is routed by its link `dst` as the end-to-end
-    /// address (`route_by_dest`), which is the forward-compatibility path for a
-    /// newer peer's packet types — so it must not be caught by the drop.
+    /// A sub-type this build does not know carries no hop limit it could read,
+    /// so forwarding one can only loop: on a shared segment every member that
+    /// overhears a copy re-sends it. It is not relayed, whoever it names.
     #[test]
-    fn an_unknown_sub_type_still_routes_by_its_link_dst() {
+    fn an_unknown_sub_type_is_never_forwarded() {
         let mut router = router_with_route_to_5();
-        let bytes = frame_bytes(mac(5), mac(3), &[0x7e, BATMAN_VERSION, 0, 0]);
+        for dst in [mac(5), mac(2), Mac::BROADCAST] {
+            let bytes = frame_bytes(dst, mac(3), &[0x7e, BATMAN_VERSION, 0, 0]);
+            let mut tx = [0u8; 256];
+            assert!(
+                handle(&mut router, &bytes, &mut tx).forward.is_none(),
+                "forwarded one naming {dst:?}"
+            );
+        }
+    }
+
+    /// Nor is it handed to the host: without knowing the header there is no
+    /// inner frame to find, and the whole packet would arrive as Ethernet.
+    #[test]
+    fn an_unknown_sub_type_is_never_delivered_to_the_host() {
+        let mut router = router_with_route_to_5();
+        let bytes = frame_bytes(mac(1), mac(3), &[0x7e, BATMAN_VERSION, 0, 0]);
         let mut tx = [0u8; 256];
-        let outcome = handle(&mut router, &bytes, &mut tx);
-        assert_eq!(outcome.forward.expect("forwarded toward 5").dst, mac(2));
+        assert!(handle(&mut router, &bytes, &mut tx).deliver_local.is_none());
     }
 }
 
