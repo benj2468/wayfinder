@@ -316,8 +316,8 @@ defaults, assumed until a board confirms them. Pair it with
 
 # Ported to the browser sandbox's engine (`libs/wayfinder-sandbox/src/radio.rs`'s `Medium`,
 # design 42 §5): a change to this model is a change to the pair, and the
-# sandbox's scenario files are read here by `wayfinder_sim.sandbox`. `csma` is
-# not ported yet (design 56 §6), and no sandbox file can ask for it.
+# sandbox's scenario files are read here by `wayfinder_sim.sandbox`. `Csma` and
+# its presets are ported in that crate's `csma.rs`.
 @dataclasses.dataclass(frozen=True)
 class Medium:
     """The contention rules of one shared segment (see the module docs)."""

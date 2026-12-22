@@ -13,6 +13,8 @@
 //! - **Medium.** Fixed-rate airtime, one frame at a time per radio with a
 //!   bounded queue, collisions with capture and half-duplex
 //!   (`medium.py`'s `Medium`/`FixedRate`, `scenario.py`'s `_reception_proc`).
+//! - **Listen before talk, with retries**, if the scenario's `radio.csma` asks
+//!   for it (`medium.py`'s `Csma`, design 56).
 //! - **Jammers.** Continuous noise sources in a time window, summed into the
 //!   same capture test (`interference.py`'s `Jammer`).
 //! - **Streams.** Constant-rate, sequence-numbered packets, with the payload
@@ -26,12 +28,13 @@
 //! machine. [`Engine::new`] validates its scenario; nothing after it panics.
 //!
 //! [`trace`] runs a scenario file on the host and prints its state over time
-//! (the `sandbox-trace` binary), for the parity test against the Python
-//! simulator (design 42 §5). [`web`] is the handle the browser page drives
+//! (the `sandbox-trace` binary), to compare with the Python simulator (design 42
+//! §5). [`web`] is the handle the browser page drives
 //! it through, exported to JS by `wasm-bindgen` on `wasm32` (§3.4).
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod csma;
 mod engine;
 mod radio;
 mod rng;
