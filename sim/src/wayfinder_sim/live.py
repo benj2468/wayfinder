@@ -38,11 +38,14 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import wayfinder_py as wf
 
 from .scenario import Simulation
+
+if TYPE_CHECKING:
+    from typing import Self
 
 __all__ = ["HOST_MTU", "HostPort", "LiveReport", "LiveRun", "TapPort"]
 
@@ -252,7 +255,7 @@ class TapPort:
         self._mtu = mtu
         self._fd = -1
 
-    def __enter__(self) -> TapPort:
+    def __enter__(self) -> Self:
         import fcntl
 
         _ip("netns", "add", self.name)
@@ -310,6 +313,6 @@ class TapPort:
 
 
 def _ip(*args: str) -> None:
-    done = subprocess.run(["ip", *args], capture_output=True, text=True)
+    done = subprocess.run(["ip", *args], capture_output=True, text=True, check=False)
     if done.returncode != 0:
         raise OSError(f"ip {' '.join(args)}: {done.stderr.strip()}")

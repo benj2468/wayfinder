@@ -222,6 +222,7 @@ def test_ping_crosses_the_simulated_relay():
                     + ["ping", "-c", "5", "-i", "0.2", "-W", "1", "10.77.0.1"],
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
             )
         )
@@ -230,7 +231,9 @@ def test_ping_crosses_the_simulated_relay():
         ping.join()
 
     assert " 0% packet loss" in out[0].stdout, out[0].stdout + out[0].stderr
-    listed = subprocess.run(["ip", "netns"], capture_output=True, text=True).stdout
+    listed = subprocess.run(
+        ["ip", "netns"], capture_output=True, text=True, check=True
+    ).stdout
     assert names["base"] not in listed and names["scout"] not in listed
 
 
@@ -241,7 +244,9 @@ def test_a_namespace_that_already_exists_is_left_alone():
     with TapPort(name, mac, "10.77.0.1/24"):
         with pytest.raises(OSError, match="exists"):
             TapPort(name, mac, "10.77.0.1/24").__enter__()
-        listed = subprocess.run(["ip", "netns"], capture_output=True, text=True).stdout
+        listed = subprocess.run(
+            ["ip", "netns"], capture_output=True, text=True, check=True
+        ).stdout
         assert name in listed
 
 
