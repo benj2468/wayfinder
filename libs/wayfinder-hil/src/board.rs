@@ -241,6 +241,9 @@ impl Board {
                 self.spec.kind
             );
         }
+        if let Some(reason) = crate::flash::unwritable(self.spec.kind) {
+            anyhow::bail!("board {:?} cannot be flashed: {reason}", self.spec.role);
+        }
         anyhow::ensure!(
             !elves.is_empty(),
             "no images to flash onto board {:?}",
@@ -428,5 +431,20 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("no probe"), "{err}");
+    }
+
+    /// An ESP32-S3 has a probe, but `probe-rs download` has not been shown to
+    /// keep its `partitions.csv`, so nothing here writes one until the rig
+    /// has a write path for it (wf-360). Its probe still resets it.
+    #[test]
+    fn an_esp32s3_is_not_downloaded_to() {
+        let mut s3 = spec(None);
+        s3.kind = BoardKind::Esp32s3;
+        s3.probe = Some("C4:9E:7E:12:B8:08".to_string());
+        let err = Board::new(s3)
+            .download_commands("303a:1001:C4:9E:7E:12:B8:08", &[PathBuf::from("/s/app")])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("wf-360"), "{err}");
     }
 }

@@ -175,6 +175,11 @@ pub enum LinkTransport {
     /// Carry the link natively over a raw L2 packet socket (`AF_PACKET`) bound to
     /// a NIC.  Our frames map directly onto Ethernet frames; multi-access, routed
     /// by destination MAC.  Requires `CAP_NET_RAW`.
+    ///
+    /// An Ethernet card is told to accept this node's mesh address beside its
+    /// own.  A Wi-Fi card cannot be, so give it the mesh address first (`ip link
+    /// set dev <interface> address <mesh address>`), or it drops the data sent
+    /// to this node.
     RawL2 {
         /// Name of the network interface to bind to (e.g. `"eth0"`).
         interface: String,
@@ -282,6 +287,7 @@ impl LinkTransport {
 // layer re-exports the type so `wayfinder::config::LinkFeatures` keeps resolving.
 pub use crate::features::KeepAliveConfig;
 pub use crate::features::LinkFeatures;
+pub use crate::link::LinkSpeed;
 
 /// A single mesh interface: its transport carrier, its per-link OGM backoff
 /// bounds, and its per-link participation [`features`](LinkConfig::features).
@@ -313,6 +319,12 @@ pub struct LinkConfig {
     /// when omitted.
     #[serde(default)]
     pub features: LinkFeatures,
+    /// Overrides how fast this link is taken to be (`slow`, `medium` or
+    /// `fast`) when a neighbour is reachable over more than one. Omit it to use
+    /// what the transport declares; set it when the transport cannot know, such
+    /// as UDP over a satellite modem or raw L2 on a slow radio.
+    #[serde(default)]
+    pub speed: Option<LinkSpeed>,
 }
 
 impl LinkConfig {
@@ -343,6 +355,7 @@ impl LinkConfig {
             },
             ogm: TrickleConfig::default(),
             features: LinkFeatures::default(),
+            speed: None,
         }
     }
 }
@@ -1342,6 +1355,19 @@ features:
 ";
         let f = serde_yaml::from_str::<LinkConfig>(yaml).unwrap().features;
         assert!(!f.tx_ogm && f.rx_ogm && !f.tx_data && f.rx_data);
+    }
+
+    /// `speed` overrides the transport's own declaration, and is absent unless
+    /// an operator sets it.
+    #[test]
+    fn link_speed_override_parses() {
+        let link = |extra: &str| {
+            serde_yaml::from_str::<LinkConfig>(&format!("type: Test\nswitch_name: sw0\n{extra}"))
+        };
+        assert_eq!(link("").unwrap().speed, None);
+        assert_eq!(link("speed: slow\n").unwrap().speed, Some(LinkSpeed::Slow));
+        assert_eq!(link("speed: fast\n").unwrap().speed, Some(LinkSpeed::Fast));
+        assert!(link("speed: quick\n").is_err());
     }
 
     /// A misspelled gate key under `features:` is a hard parse error, not a

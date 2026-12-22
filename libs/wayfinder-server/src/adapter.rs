@@ -1029,6 +1029,7 @@ impl<
         NodeMetricsData {
             uptime_secs: self.now.as_secs(),
             neighbor_count: self.router.neighbor_count() as u32,
+            unverified_neighbor_count: self.router.unverified_neighbor_count() as u32,
             originators: occ(self.router.originator_occupancy()),
             broadcast_dedup: occ(self.router.broadcast_dedup_occupancy()),
             local_mcast_groups: occ(self.router.local_mcast_occupancy()),
@@ -2057,14 +2058,18 @@ mod tests {
         assert!(result.is_ok());
         assert!(RouterAdapter::new(&mut router, Duration::ZERO).runtime_config_active());
 
+        // The policy is in force. What the OGMs then carry is
+        // `wayfinder`'s to pin (`lazy_cert_distribution_switchover`): the
+        // full certificate on the first three, as an announcement (design 39
+        // §4.2), and its fingerprint after.
+        assert!(router.lazy_cert_distribution());
         let mut tx = [0u8; 1500];
         let ogm = router.poll(Duration::ZERO, 0, &mut tx).unwrap().payload;
         let hdr_len = core::mem::size_of::<BatmanOgmPacket>();
         assert!(
-            find_tvlv(&ogm[hdr_len..], TvlvType::Cert).is_none(),
-            "must switch to fingerprint-only emission"
+            find_tvlv(&ogm[hdr_len..], TvlvType::Cert).is_some(),
+            "the first lazy OGM announces the certificate in full"
         );
-        assert!(find_tvlv(&ogm[hdr_len..], TvlvType::CertFp).is_some());
     }
 
     /// `set_config` with a `link_features` update merges the present flags onto
@@ -2457,6 +2462,28 @@ mod tests {
             "and each field from its own accessor: nothing here resynchronised \
              a high-water or swept a proof"
         );
+    }
+
+    /// A neighbour is counted as unheard-back while nothing shows it receives
+    /// this node, and not on a link where this node sends no OGMs to hear.
+    #[test]
+    fn node_metrics_report_neighbors_with_no_evidence_they_hear_us() {
+        let mut router = CentralRouter::new(mac(1));
+        feed_direct_ogm(&mut router, mac(2), 1, 255);
+        let m = RouterAdapter::new(&mut router, Duration::from_secs(1)).node_metrics();
+        assert_eq!(m.unverified_neighbor_count, 1);
+
+        let mut router = CentralRouter::new(mac(1));
+        router.set_link_features(
+            0,
+            wayfinder::features::LinkFeatures {
+                tx_ogm: false,
+                ..Default::default()
+            },
+        );
+        feed_direct_ogm(&mut router, mac(2), 1, 255);
+        let m = RouterAdapter::new(&mut router, Duration::from_secs(1)).node_metrics();
+        assert_eq!(m.unverified_neighbor_count, 0);
     }
 
     /// The TQ / path-diversity fold reports the true min / mean / max across

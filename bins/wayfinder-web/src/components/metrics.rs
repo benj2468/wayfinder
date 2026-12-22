@@ -41,6 +41,10 @@ pub fn Metrics() -> impl IntoView {
                                     <Stat
                                         label="Direct neighbours"
                                         value=m.neighbor_count.to_string()
+                                        detail=format!(
+                                            "{} not hearing us back",
+                                            m.unverified_neighbor_count,
+                                        )
                                     />
                                     <Stat
                                         label="Average link quality"

@@ -642,6 +642,10 @@ async fn read_mesh_report(
 }
 
 impl LinkT for StdBleLink {
+    fn speed(&self) -> wayfinder::link::LinkSpeed {
+        self.inner.speed()
+    }
+
     fn fan_out(&self) -> Option<wayfinder::link::FanOut> {
         self.inner.fan_out()
     }

@@ -43,6 +43,7 @@ use interfaces::frame::LinkFrameData;
 use interfaces::frame::LinkFrameDataMut;
 use interfaces::frame::Mac;
 use interfaces::link::LinkMetrics;
+use interfaces::time::Millis;
 use tracing::debug;
 use tracing::error;
 use tracing::info;
@@ -71,6 +72,7 @@ fn trace_drop(reason: &'static str) {
 }
 
 use crate::auth::OgmAuth;
+use crate::link_quality::EgressLink;
 use crate::link_quality::LinkQualityTable;
 use crate::link_quality::normalize_quality;
 use crate::routing_table::IdentTable;
@@ -762,6 +764,9 @@ pub struct CentralRouter<
     ///
     /// [`LinkFeatures`]: crate::features::LinkFeatures
     link_features: [crate::features::LinkFeatures; INTERFACES],
+    /// How fast each interface is, indexed by interface registration order
+    /// (`iface_idx`). See [`set_link_speed`](CentralRouter::set_link_speed).
+    link_speeds: [crate::link::LinkSpeed; INTERFACES],
     /// Per-interface human-readable names, indexed by interface registration
     /// order (`iface_idx`).  Empty means unnamed.  Purely display metadata for
     /// the management API — no routing decision reads them and they never reach
@@ -862,6 +867,7 @@ impl<
             runtime_config_active: false,
             untaggable_drop_rate: RateEstimator::default(),
             link_features: [crate::features::LinkFeatures::default(); INTERFACES],
+            link_speeds: [crate::link::LinkSpeed::default(); INTERFACES],
             // `InterfaceName` isn't `Copy`, so the array-repeat shorthand the
             // other per-interface banks use doesn't apply here.
             iface_names: core::array::from_fn(|_| InterfaceName::new()),
@@ -927,6 +933,44 @@ impl<
     /// an unconfigured or out-of-range index.
     pub fn link_features(&self, idx: usize) -> crate::features::LinkFeatures {
         self.link_features.get(idx).copied().unwrap_or_default()
+    }
+
+    /// Set how fast interface `idx` is, which decides between two links to the
+    /// same neighbour (design 52). Out-of-range indices are ignored. Call once
+    /// per interface at driver wiring time with what the link declares
+    /// ([`LinkT::speed`](crate::link::LinkT::speed)); an unset interface is
+    /// [`LinkSpeed::Medium`](crate::link::LinkSpeed::Medium).
+    pub fn set_link_speed(&mut self, idx: usize, speed: crate::link::LinkSpeed) {
+        if let Some(slot) = self.link_speeds.get_mut(idx) {
+            *slot = speed;
+        }
+    }
+
+    /// How fast interface `idx` is taken to be; the default for an unset or
+    /// out-of-range index.
+    pub fn link_speed(&self, idx: usize) -> crate::link::LinkSpeed {
+        self.link_speeds.get(idx).copied().unwrap_or_default()
+    }
+
+    /// Whether the challenge just issued to `neighbor` goes out interface
+    /// `idx` (design 52 §4).
+    ///
+    /// The first challenge of a round goes only to the fastest links that carry
+    /// data, and once one has been missed they go to every link. The interface
+    /// a neighbour answers on is the one its traffic takes, so this is what
+    /// makes that the fast one. The choice rests on this node's configuration
+    /// and on `neighbor`'s silence, never on where a frame claiming to be from
+    /// it was heard, which anyone could forge.
+    pub fn challenge_covers(&self, neighbor: Mac, idx: usize) -> bool {
+        let carries = |i: &usize| self.link_may_tx(*i, Some(BatmanPacketType::NextHopChallenge));
+        if !carries(&idx) {
+            return false;
+        }
+        let fastest = (0..self.iface_count)
+            .filter(carries)
+            .map(|i| self.link_speed(i))
+            .max();
+        self.batman.challenge_missed(neighbor) || Some(self.link_speed(idx)) >= fastest
     }
 
     /// Whether interface `idx`'s features permit **transmitting** an outgoing
@@ -1668,8 +1712,7 @@ impl<
 
         // The frame's BATMAN sub-type, decoded once for every gate and demux
         // below.  `None` is a non-BATMAN protocol, an empty payload, or a
-        // sub-type this build does not know — none of which is gated or
-        // specially handled by type; the engine routes those by destination.
+        // sub-type this build does not know. The engine drops all three.
         let packet_type = if protocol == DEFAULT_BATMAN_ETHER_TYPE {
             frame
                 .payload
@@ -1703,7 +1746,7 @@ impl<
         //    ticket existed: accounting here is pre-auth, so a revoked node
         //    that was still transmitting re-created its link-quality row on
         //    every frame, faster than the periodic prune could remove it. It
-        //    also kept biasing `best_interface_for`, which reads this table —
+        //    also kept biasing `best_interface_among`, which reads this table —
         //    a node the operator has ejected must not steer egress.
         //
         //    Narrower than "any sender the routing table does not know", which
@@ -1718,7 +1761,8 @@ impl<
         //    dropped below anyway, so there is no clamp left to preserve.
         if !shunned {
             let quality = normalize_quality(&metrics);
-            self.link_quality.update(frame.src, iface_idx, quality);
+            self.link_quality
+                .update(Millis::from_duration(now), frame.src, iface_idx, quality);
         }
 
         // 0b. Account the frame against this interface's ingress rate before
@@ -1811,14 +1855,10 @@ impl<
         // Exempt: the sub-types meant for every node that hears them —
         // OGMs and broadcasts (which re-flood under the engine's seqno
         // high-water mark) and keep-alives (single-hop) — whose link
-        // `dst` carries no meaning to honour; and an unrecognised
-        // sub-type, which `route_by_dest` deliberately routes by its
-        // link `dst` as the end-to-end address, so a relay is *meant*
-        // to act on one not addressed to it. That is the
-        // forward-compatibility path for a newer peer's packet types.
+        // `dst` carries no meaning to honour.
         let exempt = matches!(
             packet_type,
-            None | Some(BatmanPacketType::Ogm)
+            Some(BatmanPacketType::Ogm)
                 | Some(BatmanPacketType::Keepalive)
                 | Some(BatmanPacketType::Bcast)
         );
@@ -1920,7 +1960,6 @@ impl<
             RoutingAction::Consumed => {
                 self.finish_consumed(now, iface_idx, frame, packet_type, reply)
             }
-            RoutingAction::ForwardTo(next_hop) => Self::forward_to(next_hop, frame, reply),
             RoutingAction::DeliverLocal => {
                 self.finish_local_delivery(now, frame, packet_type, reply)
             }
@@ -2179,27 +2218,6 @@ impl<
         };
         RxOutcome {
             forward,
-            deliver_local: None,
-            pin_egress_iface: None,
-        }
-    }
-
-    /// Re-transmit `frame` to `next_hop`, copying it into `reply`'s buffer.
-    fn forward_to<'rx, 'tx>(
-        next_hop: Mac,
-        frame: &'rx LinkFrame,
-        reply: LinkFrameDataMut<'tx>,
-    ) -> RxOutcome<'rx, 'tx> {
-        // BATMAN told us this packet needs to keep moving.
-        // Re-transmit it out to the designated next-hop neighbor.
-        let len = frame.payload.len().min(reply.payload.len());
-        reply.payload[..len].copy_from_slice(&frame.payload[..len]);
-        RxOutcome {
-            forward: Some(LinkFrameData {
-                dst: next_hop,
-                protocol: DEFAULT_BATMAN_ETHER_TYPE,
-                payload: &reply.payload[..len],
-            }),
             deliver_local: None,
             pin_egress_iface: None,
         }
@@ -2734,6 +2752,7 @@ impl<
         let batman = &self.batman;
         self.link_quality
             .retain_live(|neighbor| batman.originator_table.contains_key(&neighbor));
+        self.link_quality.expire_silent(Millis::from_duration(now));
         if let Some(len) = produced {
             // When auth is enabled, append our cert (or, under lazy cert
             // distribution, just its fingerprint) + OGM signature so peers
@@ -3508,23 +3527,46 @@ impl<
     fn interface_to_neighbor(&self, now: core::time::Duration, neighbor: Mac) -> Option<usize> {
         self.batman
             .proven_interface(now, neighbor)
-            .or_else(|| self.interface_toward(neighbor))
+            .or_else(|| self.interface_toward(now, neighbor))
     }
 
-    /// The best measured interface toward `neighbor`, preferring, on an open
-    /// mesh, those it has shown it hears us on: a stronger signal *from* it on
-    /// another interface says nothing about whether our frames arrive there.
-    fn interface_toward(&self, neighbor: Mac) -> Option<usize> {
+    /// The best interface toward `neighbor` by liveness, speed and signal
+    /// ([`best_interface_among`](LinkQualityTable::best_interface_among)),
+    /// preferring, on an open mesh, those it has shown it hears us on: a
+    /// stronger signal *from* it on another interface says nothing about
+    /// whether our frames arrive there.
+    fn interface_toward(&self, now: core::time::Duration, neighbor: Mac) -> Option<usize> {
         let verified = self.batman.verified_interfaces(neighbor);
+        // With auth on, this answers only for a neighbour that holds no proof,
+        // from a table anyone can write by forging a source address. Speed
+        // would let one forged frame on an unmeasured fast link win outright.
+        let speed = |i| match self.auth {
+            Some(_) => crate::link::LinkSpeed::Slow,
+            None => self.link_speed(i),
+        };
+        let admit =
+            |i: usize| verified == 0 || (i < u16::BITS as usize && verified & (1 << i) != 0);
+        let best =
+            self.link_quality
+                .best_interface_among(Millis::from_duration(now), neighbor, |i| {
+                    admit(i).then(|| EgressLink {
+                        speed: speed(i),
+                        i_max_ms: self
+                            .batman
+                            .ogm_timers
+                            .get(i)
+                            .map_or(batman::DEFAULT_OGM_INTERVAL, |t| t.i_max())
+                            .as_millis()
+                            .try_into()
+                            .unwrap_or(u32::MAX),
+                    })
+                });
         if verified == 0 {
-            return self.link_quality.best_interface_for(neighbor);
+            return best;
         }
-        let admit = |i: usize| i < u16::BITS as usize && verified & (1 << i) != 0;
-        self.link_quality
-            .best_interface_among(neighbor, admit)
-            // Verified where nothing was measured: it hears us on one
-            // interface and we hear it on another.
-            .or(Some(verified.trailing_zeros() as usize))
+        // Verified where nothing was measured: it hears us on one interface and
+        // we hear it on another.
+        best.or(Some(verified.trailing_zeros() as usize))
     }
 
     /// How many neighbours this node hears but has no evidence hear it: the
@@ -4340,16 +4382,30 @@ mod overheard_frames {
         );
     }
 
-    /// An unrecognised sub-type is routed by its link `dst` as the end-to-end
-    /// address (`route_by_dest`), which is the forward-compatibility path for a
-    /// newer peer's packet types — so it must not be caught by the drop.
+    /// A sub-type this build does not know carries no hop limit it could read,
+    /// so forwarding one can only loop: on a shared segment every member that
+    /// overhears a copy re-sends it. It is not relayed, whoever it names.
     #[test]
-    fn an_unknown_sub_type_still_routes_by_its_link_dst() {
+    fn an_unknown_sub_type_is_never_forwarded() {
         let mut router = router_with_route_to_5();
-        let bytes = frame_bytes(mac(5), mac(3), &[0x7e, BATMAN_VERSION, 0, 0]);
+        for dst in [mac(5), mac(2), Mac::BROADCAST] {
+            let bytes = frame_bytes(dst, mac(3), &[0x7e, BATMAN_VERSION, 0, 0]);
+            let mut tx = [0u8; 256];
+            assert!(
+                handle(&mut router, &bytes, &mut tx).forward.is_none(),
+                "forwarded one naming {dst:?}"
+            );
+        }
+    }
+
+    /// Nor is it handed to the host: without knowing the header there is no
+    /// inner frame to find, and the whole packet would arrive as Ethernet.
+    #[test]
+    fn an_unknown_sub_type_is_never_delivered_to_the_host() {
+        let mut router = router_with_route_to_5();
+        let bytes = frame_bytes(mac(1), mac(3), &[0x7e, BATMAN_VERSION, 0, 0]);
         let mut tx = [0u8; 256];
-        let outcome = handle(&mut router, &bytes, &mut tx);
-        assert_eq!(outcome.forward.expect("forwarded toward 5").dst, mac(2));
+        assert!(handle(&mut router, &bytes, &mut tx).deliver_local.is_none());
     }
 }
 
@@ -4679,6 +4735,9 @@ mod cert_responder {
             tvlv_len: 0,
         };
         buf[..ogm_hdr_len].copy_from_slice(ogm.as_bytes());
+        // Past the full-certificate announcement (design 39 §4.2), which a
+        // receiver would verify without a fetch.
+        orig_auth.spend_cert_announcement();
         let len = orig_auth
             .augment_ogm_lazy(0, &mut buf, ogm_hdr_len)
             .unwrap();
@@ -5915,6 +5974,42 @@ mod ogm_auth_integration {
         b.originator_count()
     }
 
+    /// Before a neighbour has proven itself, a frame to it (a certificate
+    /// request, say) leaves by the link-quality table, which anyone can write
+    /// by forging a source address. A forged frame on a fast link that measures
+    /// no signal must not pull that traffic off the link the neighbour is
+    /// really on, so speed counts only on an open mesh (design 52 §4).
+    #[test]
+    fn a_forged_frame_on_a_fast_link_does_not_steer_an_unproven_neighbour() {
+        use crate::link::LinkSpeed;
+
+        let hear = |r: &mut CentralRouter| {
+            r.set_link_speed(0, LinkSpeed::Slow);
+            r.set_link_speed(1, LinkSpeed::Fast);
+            let bytes = link_frame(mac(2), &[0xff]);
+            let frame = LinkFrame::ref_from_bytes(&bytes).unwrap();
+            let mut tx = [0u8; 1500];
+            // Weak on purpose: below the quality at which speed stops counting.
+            let lora = LinkMetrics {
+                quality: Some(10),
+                ..Default::default()
+            };
+            r.handle_frame_with_metrics(Duration::ZERO, 0, frame, lora, &mut tx, &mut ());
+            r.handle_frame(Duration::ZERO, 1, frame, &mut tx, &mut ());
+            r.get_egress_interface(Duration::ZERO, mac(2))
+        };
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        assert_eq!(
+            hear(&mut router_with_auth(&authority, 1)),
+            Some(EgressInterface::Interface(0))
+        );
+        assert_eq!(
+            hear(&mut CentralRouter::new(mac(1))),
+            Some(EgressInterface::Interface(1)),
+            "an open mesh has no proof to wait for, and takes the fast link"
+        );
+    }
+
     /// **Authentication is a property of the frame, never of the link it
     /// arrived on.**
     ///
@@ -6914,12 +7009,14 @@ mod lazy_cert_distribution_switchover {
     }
 
     /// With the flag on, a router's OGMs carry only the 8-byte fingerprint —
-    /// zero cert bytes on the wire.
+    /// zero cert bytes on the wire — once its certificate has been announced
+    /// (design 39 §4.2).
     #[test]
     fn flag_on_emits_fingerprint_only() {
         let authority = Authority::from_seed(&[1; 32], 0xABCD);
         let mut a = router_with_auth(&authority, 1);
         a.set_lazy_cert_distribution(true);
+        a.auth_mut().unwrap().spend_cert_announcement();
         let mut tx = [0u8; 1500];
         let ogm = a
             .poll(core::time::Duration::ZERO, 0, &mut tx)
@@ -6942,6 +7039,8 @@ mod lazy_cert_distribution_switchover {
 
         a.apply_runtime_lazy_cert_distribution(true);
         assert!(a.runtime_config_active());
+        // Past the full-certificate announcement (design 39 §4.2).
+        a.auth_mut().unwrap().spend_cert_announcement();
 
         let mut tx = [0u8; 1500];
         let ogm = a

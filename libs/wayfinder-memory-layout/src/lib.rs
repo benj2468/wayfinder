@@ -1,18 +1,20 @@
 //! A Cortex-M board's flash layout, read from its `memory.x` and checked when
 //! the board is built.
 //!
-//! A board keeps two things in flash: its image, in `memory.x`'s `FLASH`
-//! region, and the durable identity store, two erase pages `FlashStore`
-//! ping-pongs between. Both used to be written down twice — `memory.x` for the
+//! A board keeps its image in flash, in `memory.x`'s `FLASH` region, and beside
+//! it one or more durable stores, each two erase pages `FlashStore` ping-pongs
+//! between: the node's identity, and on a board that keeps one, its revocation
+//! list (design 40). The image and the identity store used to be written down twice — `memory.x` for the
 //! linker, and a hand-computed `DURABLE_STORE_BASE` in the board's Rust — and
 //! nothing compared them. An overlap still built, linked and booted; the
 //! damage came later, when a store write erased code or a reflash wrote over
 //! the node's identity seed.
 //!
-//! Now `memory.x` is the only statement. It names the store as a
-//! `DURABLE_STORE` region, and the board's `build.rs` calls [`build_script`],
-//! which parses the file, checks it against the [`Part`] it describes, and
-//! writes the store's offset into `OUT_DIR` for the firmware to `include!`.
+//! Now `memory.x` is the only statement. It names each store as a region
+//! ([`DURABLE_STORE`], [`REVOCATION_STORE`]), and the board's `build.rs` calls
+//! [`build_script`], which parses the file, checks it against the [`Part`] it
+//! describes, and writes each store's offset into `OUT_DIR` for the firmware to
+//! `include!`.
 //! The two cannot drift apart, and a bad layout fails the build.
 //!
 //! A board laid out for A/B firmware updates (design 31 §3.6) adds three more
@@ -38,6 +40,10 @@ pub const RAM: &str = "RAM";
 /// The `MEMORY` region the durable identity store occupies. The linker never
 /// places anything in it; it exists so `memory.x` states the store.
 pub const DURABLE_STORE: &str = "DURABLE_STORE";
+/// The `MEMORY` region the revocation list occupies (design 40), on a board
+/// that keeps one. A store of its own because the list is written on a
+/// different cadence from the identity, and an A/B store holds one blob.
+pub const REVOCATION_STORE: &str = "REVOCATION_STORE";
 
 /// The `MEMORY` region `embassy-boot` itself occupies, on a board laid out
 /// for A/B updates (design 31 §3.6). The image never runs from it.
@@ -356,9 +362,11 @@ pub struct Part {
     pub flash: Region,
     /// Its flash erase-page size.
     pub page_size: u64,
-    /// Whether the board keeps a durable store (and so must declare
-    /// [`DURABLE_STORE`]) or must not declare one.
-    pub has_store: bool,
+    /// The store regions the board's firmware opens, in address order: it must
+    /// declare every one of these and no other store. Empty on a board that
+    /// keeps nothing. Each name becomes a `<name>_BASE` constant
+    /// ([`store_source`]).
+    pub stores: &'static [&'static str],
     /// Flash that something other than this image owns, by name — the nRF
     /// dongle's MBR and Open Bootloader. Neither image nor store may touch it.
     pub reserved: &'static [(&'static str, Region)],
@@ -383,7 +391,7 @@ pub const NRF52840_DK: Part = Part {
         length: 1024 * K,
     },
     page_size: 4 * K,
-    has_store: true,
+    stores: &[DURABLE_STORE],
     reserved: &[],
     boot_origin: 0,
     update_write_size: Some(4),
@@ -424,7 +432,7 @@ pub const STM32F411RE: Part = Part {
         length: 512 * K,
     },
     page_size: 16 * K,
-    has_store: false,
+    stores: &[],
     reserved: &[],
     boot_origin: 0x0800_0000,
     update_write_size: None,
@@ -437,7 +445,7 @@ pub const STM32WL55JC: Part = Part {
         length: 256 * K,
     },
     page_size: 2 * K,
-    has_store: true,
+    stores: &[DURABLE_STORE],
     reserved: &[],
     boot_origin: 0x0800_0000,
     update_write_size: None,
@@ -448,7 +456,7 @@ pub const STM32WL55JC: Part = Part {
 pub enum LayoutError {
     /// A region this board needs is not declared.
     Missing(&'static str),
-    /// A region the checker does not know, a store on a board with none, or
+    /// A region the checker does not know, a store the board does not keep, or
     /// an update region on a part whose A/B layout is not supported yet.
     Unexpected(String),
     /// A region is empty.
@@ -509,15 +517,19 @@ pub enum LayoutError {
         /// The bytes it needs.
         needed: u64,
     },
-    /// The store does not start on an erase-page boundary.
+    /// A store does not start on an erase-page boundary.
     Misaligned {
+        /// The store's region name.
+        name: String,
         /// The store.
         store: Region,
         /// The part's erase-page size.
         page_size: u64,
     },
-    /// The store is not exactly [`STORE_PAGES`] erase pages.
+    /// A store is not exactly [`STORE_PAGES`] erase pages.
     StoreSize {
+        /// The store's region name.
+        name: String,
         /// The store.
         store: Region,
         /// The size `FlashStore` uses.
@@ -585,13 +597,21 @@ impl fmt::Display for LayoutError {
                 f,
                 "BOOTLOADER_STATE ({state}) needs at least {needed:#x} bytes for the swap progress"
             ),
-            Self::Misaligned { store, page_size } => write!(
+            Self::Misaligned {
+                name,
+                store,
+                page_size,
+            } => write!(
                 f,
-                "DURABLE_STORE ({store}) does not start on a {page_size:#x}-byte erase page"
+                "{name} ({store}) does not start on a {page_size:#x}-byte erase page"
             ),
-            Self::StoreSize { store, expected } => write!(
+            Self::StoreSize {
+                name,
+                store,
+                expected,
+            } => write!(
                 f,
-                "DURABLE_STORE ({store}) must be exactly {expected:#x} bytes ({STORE_PAGES} erase pages)"
+                "{name} ({store}) must be exactly {expected:#x} bytes ({STORE_PAGES} erase pages)"
             ),
             Self::Reserved {
                 name,
@@ -605,9 +625,9 @@ impl fmt::Display for LayoutError {
 
 impl std::error::Error for LayoutError {}
 
-/// Check `map` against `part`, returning the store's offset from the start of
-/// the part's flash — the `base_offset` `FlashStore::new` takes on both HALs
-/// — or `None` on a board with no store.
+/// Check `map` against `part`, returning each store's name and its offset from
+/// the start of the part's flash — the `base_offset` `FlashStore::new` takes on
+/// both HALs — in the order of [`Part::stores`].
 ///
 /// On a part with an [`update_write_size`](Part::update_write_size), `map`
 /// may also lay the board out for `embassy-boot` A/B updates (design 31
@@ -616,12 +636,12 @@ impl std::error::Error for LayoutError {}
 /// ones `embassy-boot` otherwise makes at runtime, on a board, by panicking
 /// in the bootloader: ACTIVE, DFU and STATE are whole erase pages, DFU is at
 /// least a page larger than ACTIVE, and STATE holds the swap progress.
-pub fn check(map: &MemoryMap, part: &Part) -> Result<Option<u32>, LayoutError> {
+pub fn check(map: &MemoryMap, part: &Part) -> Result<Vec<(&'static str, u32)>, LayoutError> {
     const UPDATE: [&str; 3] = [BOOTLOADER, BOOTLOADER_STATE, DFU];
     for (name, _) in map.regions() {
         let known = name == FLASH
             || name == RAM
-            || (name == DURABLE_STORE && part.has_store)
+            || part.stores.contains(&name)
             || (UPDATE.contains(&name) && part.update_write_size.is_some());
         if !known {
             return Err(LayoutError::Unexpected(name.into()));
@@ -630,11 +650,11 @@ pub fn check(map: &MemoryMap, part: &Part) -> Result<Option<u32>, LayoutError> {
     let get = |name: &'static str| map.get(name).ok_or(LayoutError::Missing(name));
     let image = get(FLASH)?;
     get(RAM)?;
-    let store = if part.has_store {
-        Some(get(DURABLE_STORE)?)
-    } else {
-        None
-    };
+    let stores = part
+        .stores
+        .iter()
+        .map(|&name| Ok((name, get(name)?)))
+        .collect::<Result<Vec<_>, LayoutError>>()?;
     // All three or none: a layout with a bootloader and nowhere to stage, or
     // a DFU slot with no bootloader to swap it in, is a half-done edit.
     let update = if UPDATE.iter().any(|n| map.get(n).is_some()) {
@@ -654,9 +674,7 @@ pub fn check(map: &MemoryMap, part: &Part) -> Result<Option<u32>, LayoutError> {
     if let Some((_, _, dfu)) = update {
         in_flash.push((DFU, dfu));
     }
-    if let Some(store) = store {
-        in_flash.push((DURABLE_STORE, store));
-    }
+    in_flash.extend(&stores);
     for &(name, region) in &in_flash {
         if region.length == 0 {
             return Err(LayoutError::Empty(name.into()));
@@ -690,29 +708,33 @@ pub fn check(map: &MemoryMap, part: &Part) -> Result<Option<u32>, LayoutError> {
         });
     }
 
-    let offset = match store {
-        Some(store) => {
-            let offset = store.origin - part.flash.origin;
-            if !offset.is_multiple_of(part.page_size) {
-                return Err(LayoutError::Misaligned {
-                    store,
-                    page_size: part.page_size,
-                });
-            }
-            let expected = STORE_PAGES * part.page_size;
-            if store.length != expected {
-                return Err(LayoutError::StoreSize { store, expected });
-            }
-            // `FlashStore` takes a `u32`; only a part with over 4 GiB of
-            // flash could put a store beyond it.
-            Some(u32::try_from(offset).map_err(|_| LayoutError::OutsidePart {
-                name: DURABLE_STORE.into(),
-                region: store,
-                part: part.flash,
-            })?)
+    let mut offsets = Vec::with_capacity(stores.len());
+    for (name, store) in stores {
+        let offset = store.origin - part.flash.origin;
+        if !offset.is_multiple_of(part.page_size) {
+            return Err(LayoutError::Misaligned {
+                name: name.into(),
+                store,
+                page_size: part.page_size,
+            });
         }
-        None => None,
-    };
+        let expected = STORE_PAGES * part.page_size;
+        if store.length != expected {
+            return Err(LayoutError::StoreSize {
+                name: name.into(),
+                store,
+                expected,
+            });
+        }
+        // `FlashStore` takes a `u32`; only a part with over 4 GiB of flash
+        // could put a store beyond it.
+        let offset = u32::try_from(offset).map_err(|_| LayoutError::OutsidePart {
+            name: name.into(),
+            region: store,
+            part: part.flash,
+        })?;
+        offsets.push((name, offset));
+    }
 
     if let Some((_, state, dfu)) = update {
         let page = part.page_size;
@@ -760,17 +782,23 @@ pub fn check(map: &MemoryMap, part: &Part) -> Result<Option<u32>, LayoutError> {
         }
     }
 
-    Ok(offset)
+    Ok(offsets)
 }
 
-/// The Rust source `build_script` writes for a store at `offset`.
-pub fn store_source(offset: u32) -> String {
-    format!(
-        "/// Flash offset of the durable store's A/B page pair, from the start of the\n\
-         /// part's flash. Derived by `build.rs` from `memory.x`'s `DURABLE_STORE`\n\
-         /// region, which is the only statement of where the store lives.\n\
-         pub const DURABLE_STORE_BASE: u32 = {offset:#010x};\n"
-    )
+/// The Rust source `build_script` writes for the stores [`check`] returned: a
+/// `<name>_BASE` constant each. Empty for a board with none.
+pub fn store_source(stores: &[(&'static str, u32)]) -> String {
+    stores
+        .iter()
+        .map(|(name, offset)| {
+            format!(
+                "/// Flash offset of `{name}`'s A/B page pair, from the start of the part's\n\
+                 /// flash. Derived by `build.rs` from `memory.x`'s `{name}` region, which is\n\
+                 /// the only statement of where that store lives.\n\
+                 pub const {name}_BASE: u32 = {offset:#010x};\n"
+            )
+        })
+        .collect()
 }
 
 /// The linker symbols `embassy-boot`'s `FirmwareUpdaterConfig::from_linkerfile`
@@ -897,8 +925,8 @@ pub fn bootloader_script(
 /// Reads `memory.x` from the crate root, [`check`]s it against `part` and
 /// panics — failing the build — on a layout it cannot read or that is unsafe.
 /// Otherwise copies it into `OUT_DIR` for `cortex-m-rt`'s `link.x` and, on a
-/// board with a store, writes `OUT_DIR/durable_store.rs` defining
-/// `DURABLE_STORE_BASE` for the firmware to `include!`. On a board with an A/B
+/// board with a store, writes `OUT_DIR/durable_store.rs` defining a
+/// `<name>_BASE` per store for the firmware to `include!`. On a board with an A/B
 /// layout it also writes [`linker_symbols`] to `OUT_DIR/bootloader_symbols.x`
 /// and links it with `-T`.
 ///
@@ -936,7 +964,7 @@ pub fn build_script(part: &Part) {
         .unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
     let map = MemoryMap::parse(&src)
         .unwrap_or_else(|e| panic!("{}: cannot read the flash layout: {e}", path.display()));
-    let store = check(&map, part)
+    let stores = check(&map, part)
         .unwrap_or_else(|e| panic!("{}: unsafe flash layout: {e}", path.display()));
 
     write("memory.x", &src);
@@ -945,8 +973,8 @@ pub fn build_script(part: &Part) {
         write("bootloader_symbols.x", &symbols);
         println!("cargo:rustc-link-arg=-Tbootloader_symbols.x");
     }
-    if let Some(offset) = store {
-        write("durable_store.rs", &store_source(offset));
+    if !stores.is_empty() {
+        write("durable_store.rs", &store_source(&stores));
     }
     println!("cargo:rustc-link-search={}", out.display());
 }

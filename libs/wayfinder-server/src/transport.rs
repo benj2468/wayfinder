@@ -8,6 +8,7 @@ use std::net::SocketAddr;
 
 use bytes::Bytes;
 use futures::SinkExt;
+use futures::Stream;
 use futures::StreamExt;
 use prost::Message;
 use tokio::io::AsyncRead;
@@ -20,6 +21,9 @@ use tokio_util::codec::FramedRead;
 use tokio_util::codec::FramedWrite;
 use tokio_util::codec::LengthDelimitedCodec;
 use wayfinder::interfaces::frame::Mac;
+use wayfinder::router_ops::OgmAuthOps;
+use wayfinder::router_ops::RouterOps;
+use wayfinder::wayfinder_auth::Keypair;
 use wayfinder::wayfinder_auth::MembershipCert;
 use wayfinder::wayfinder_auth::RevocationRecord;
 use wayfinder::wayfinder_auth::TrustAnchor;
@@ -401,7 +405,20 @@ impl SourceLimiter {
 /// this node will hold. Generous enough that no plausible fleet of operators
 /// and enrolling nodes reaches it, small enough to bound the sockets and tasks
 /// a single hostile peer can pin.
+///
+/// Mesh members stay counted after they authenticate; see
+/// [`PreAuthGuard::credentialed`].
 const MAX_UNCREDENTIALED_CONNECTIONS: usize = 64;
+
+/// How many of those slots one source address may hold at once.
+///
+/// Without it the connection rate limit only sets how long a lockout takes:
+/// at `CONNECT_REFILL_PER_SEC` one machine fills the whole cap in under half a
+/// minute and then holds it, and nobody else can enroll, sign in or administer
+/// the node. A dashboard signs everyone in from one address, but each of those
+/// connections lasts one exchange, so this many at once is far more than it
+/// needs.
+const MAX_UNCREDENTIALED_PER_SOURCE: usize = 16;
 
 /// How long a peer has to complete the TLS handshake before it is dropped.
 ///
@@ -410,9 +427,30 @@ const MAX_UNCREDENTIALED_CONNECTIONS: usize = 64;
 /// relents — which is not a thing a peer mounting this does.
 const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How long a peer that finished the handshake has to send its `Authenticate`.
+///
+/// The handshake needs only *a* key, so a peer that stops after it has proved
+/// nothing, and [`HANDSHAKE_TIMEOUT`] no longer applies to it. Every client
+/// sends this frame at once.
+const AUTHENTICATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long a connection still holding an uncredentialed slot may sit between
+/// requests before it is dropped.
+///
+/// Every client on these tiers connects, asks and leaves; the enrollment poll
+/// opens a new connection each time. A connection that proved a management
+/// credential has no such limit, since a dashboard may be left open for days.
+const UNCREDENTIALED_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long the listener waits before trying again after `accept` fails.
+///
+/// The usual cause is running out of file descriptors, which fails again
+/// immediately until something closes, so retrying at once would spin.
+const ACCEPT_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// What a peer may consume before it has proved anything: the enrollment-tier
-/// rate limit, the per-source connection rate limit, and the cap on concurrent
-/// uncredentialed connections.
+/// rate limit, the per-source connection rate limit, and the caps on concurrent
+/// uncredentialed connections, in total and per source.
 ///
 /// One instance per listener, shared by every connection it accepts — a
 /// per-connection limiter would track nothing, since the flows these bound open
@@ -447,6 +485,8 @@ pub(crate) struct PreAuthLimits {
     connects: SourceLimiter,
     /// Slots for connections that have not proved a credential.
     uncredentialed: std::sync::Arc<tokio::sync::Semaphore>,
+    /// How many of those slots each source holds.
+    per_source: std::sync::Arc<SourceShares>,
 }
 
 impl PreAuthLimits {
@@ -460,23 +500,28 @@ impl PreAuthLimits {
             uncredentialed: std::sync::Arc::new(tokio::sync::Semaphore::new(
                 MAX_UNCREDENTIALED_CONNECTIONS,
             )),
+            per_source: std::sync::Arc::new(SourceShares::default()),
         }
     }
 
     /// Admit a newly accepted connection from `addr`, or refuse it.
     ///
     /// `None` means the source is connecting too fast, or too many
-    /// uncredentialed connections are already open. The caller drops the
-    /// socket; there is no one to send an error to, since nothing has been
-    /// negotiated yet.
+    /// uncredentialed connections are already open, from it or in total. The
+    /// caller drops the socket; there is no one to send an error to, since
+    /// nothing has been negotiated yet.
     fn admit(&self, addr: std::net::IpAddr, now: std::time::Instant) -> Option<PreAuthGuard> {
         if !self.connects.allow(addr, now) {
             return None;
         }
+        let share = SourceShares::take(&self.per_source, addr)?;
         let permit = std::sync::Arc::clone(&self.uncredentialed)
             .try_acquire_owned()
             .ok()?;
-        Some(PreAuthGuard(Some(permit)))
+        Some(PreAuthGuard(Some(UncredentialedSlot {
+            _permit: permit,
+            _share: share,
+        })))
     }
 
     /// Whether a `SubmitCsr` from `addr` may proceed right now.
@@ -496,22 +541,89 @@ impl PreAuthLimits {
     }
 }
 
+/// How many uncredentialed slots each source holds, bounded per source by
+/// [`MAX_UNCREDENTIALED_PER_SOURCE`].
+///
+/// Lists only sources holding at least one, so it never outgrows the number of
+/// open uncredentialed connections.
+#[derive(Default)]
+struct SourceShares(std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, usize>>);
+
+impl SourceShares {
+    /// The counts. A poisoned lock is recovered: no code panics while holding
+    /// it, and refusing every later connection would be the worse outcome.
+    fn counts(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<std::net::IpAddr, usize>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Take one of `addr`'s slots, or `None` if it already holds its share.
+    fn take(shares: &std::sync::Arc<Self>, addr: std::net::IpAddr) -> Option<SourceShare> {
+        let mut counts = shares.counts();
+        let held = counts.get(&addr).copied().unwrap_or(0);
+        if held >= MAX_UNCREDENTIALED_PER_SOURCE {
+            return None;
+        }
+        counts.insert(addr, held + 1);
+        drop(counts);
+        Some(SourceShare {
+            shares: std::sync::Arc::clone(shares),
+            addr,
+        })
+    }
+}
+
+/// One slot counted against a source, given back when dropped.
+struct SourceShare {
+    shares: std::sync::Arc<SourceShares>,
+    addr: std::net::IpAddr,
+}
+
+impl Drop for SourceShare {
+    fn drop(&mut self) {
+        let mut counts = self.shares.counts();
+        if let Some(held) = counts.get_mut(&self.addr) {
+            *held -= 1;
+            if *held == 0 {
+                counts.remove(&self.addr);
+            }
+        }
+    }
+}
+
+/// An uncredentialed slot: one of the listener's, and one of its source's.
+/// Dropping it frees both.
+struct UncredentialedSlot {
+    _permit: tokio::sync::OwnedSemaphorePermit,
+    _share: SourceShare,
+}
+
 /// A connection's claim on an uncredentialed slot, held from accept until the
-/// connection either proves a credential or ends.
+/// connection either proves a management credential or ends.
 ///
 /// Released early by [`PreAuthGuard::credentialed`], which is what keeps the
 /// cap a bound on *strangers*: an admin's long-lived session must not be
 /// counted against a number a flood of strangers can exhaust.
-pub(crate) struct PreAuthGuard(Option<tokio::sync::OwnedSemaphorePermit>);
+pub(crate) struct PreAuthGuard(Option<UncredentialedSlot>);
 
 impl PreAuthGuard {
-    /// Hand the slot back: this connection has proved a credential and is no
-    /// longer part of the uncredentialed population.
+    /// Hand the slot back: this connection has proved a management credential
+    /// and is no longer part of the population being bounded.
     ///
-    /// The enrollment tier deliberately does *not* call this — a peer admitted
-    /// with no certificate at all is exactly the population being bounded.
+    /// Two tiers deliberately do *not* call this. An enrolling peer was admitted
+    /// with no certificate at all, and a member's certificate is one every node
+    /// on the mesh holds.
     fn credentialed(&mut self) {
         self.0 = None;
+    }
+
+    /// How long this connection may sit between requests, or `None` for as long
+    /// as it likes, which only a connection that gave its slot back may do.
+    fn idle_limit(&self) -> Option<std::time::Duration> {
+        self.0.as_ref().map(|_| UNCREDENTIALED_IDLE_TIMEOUT)
     }
 }
 
@@ -851,6 +963,23 @@ pub struct ServerServices {
     pub router: Option<alloc::sync::Arc<dyn crate::ServeRouterRead>>,
 }
 
+/// The next frame, or `None` if the peer hung up or sent nothing for `limit`.
+async fn next_within<S: Stream + Unpin>(
+    frames: &mut S,
+    limit: Option<std::time::Duration>,
+) -> Option<S::Item> {
+    let Some(limit) = limit else {
+        return frames.next().await;
+    };
+    match tokio::time::timeout(limit, frames.next()).await {
+        Ok(frame) => frame,
+        Err(_) => {
+            tracing::debug!(?limit, "drop: management connection went silent");
+            None
+        }
+    }
+}
+
 /// The grant does not stand for the life of the connection: `gate` re-decides
 /// it before serving a request once its interval has elapsed, and a changed
 /// verdict — revoked, expired, or a rotated identity seed — closes the
@@ -894,8 +1023,9 @@ where
         FramedWrite::new(write_half, LengthDelimitedCodec::new());
 
     // The connection must authenticate before anything else.
-    let Some(frame) = requests.next().await else {
-        // Client disconnected before authenticating; nothing to serve.
+    let Some(frame) = next_within(&mut requests, Some(AUTHENTICATE_TIMEOUT)).await else {
+        // Client disconnected, or went silent, before authenticating; nothing
+        // to serve.
         return Ok(());
     };
     // A framing or protobuf-decode failure on the very first frame is arbitrary
@@ -993,22 +1123,33 @@ where
         return Ok(());
     }
     tracing::debug!(?decision, "management connection authenticated");
-    // A connection that proved a credential is no longer part of the population
-    // the stranger cap bounds — see `PreAuthGuard`. The enrollment tier
-    // deliberately keeps its slot: a peer admitted with no certificate at all is
-    // precisely what that cap is for.
-    if matches!(
-        decision,
-        MgmtAccess::GrantedAdmin | MgmtAccess::GrantedSelfKey
-    ) {
-        guard.credentialed();
+    // A management credential is granted to a few chosen holders, so a
+    // connection that proved one leaves the population the stranger cap bounds;
+    // see `PreAuthGuard`. Two tiers keep their slot. An enrolling peer presented
+    // no certificate at all, and is precisely what the cap is for. A member did
+    // present one, but every node on the mesh holds it, its one request
+    // (`GetVpnEnrollment`) is short-lived, and an idle connection outlives a
+    // revocation. Released, one compromised node could hold connections open
+    // without limit.
+    //
+    // Exhaustive, so that a tier added later has to say which population it is
+    // in. The viewer tier was once missing here, and each dashboard used up a
+    // stranger's slot for as long as it stayed open.
+    match decision {
+        MgmtAccess::GrantedAdmin | MgmtAccess::GrantedSelfKey | MgmtAccess::GrantedViewer => {
+            guard.credentialed()
+        }
+        // `Denied` returned above.
+        MgmtAccess::GrantedMember | MgmtAccess::GrantedEnrollment | MgmtAccess::Denied(_) => {}
     }
     // Acknowledge a successful authentication before serving requests.
     send_response(&mut responses, RespKind::Empty(Empty {})).await?;
 
-    // Authenticated: serve requests until the peer hangs up.
+    // Authenticated: serve requests until the peer hangs up, or goes idle while
+    // holding a slot a stranger could use.
+    let idle_limit = guard.idle_limit();
     let mut decided_at = std::time::Instant::now();
-    while let Some(frame) = requests.next().await {
+    while let Some(frame) = next_within(&mut requests, idle_limit).await {
         // Re-decide before serving, not on a timer racing the loop: an idle
         // connection holding a revoked credential can do nothing with it, and
         // the moment it tries, this runs. A failure to reach the router loop or
@@ -1590,6 +1731,44 @@ pub struct AuthSnapshot {
     pub own_mac: Mac,
 }
 
+impl AuthSnapshot {
+    /// Project `router`'s current authorization state, for a node whose
+    /// identity seed is currently `identity_seed`.
+    ///
+    /// Call it for every request on an [`AuthSnapshotRx`], never once at
+    /// startup: that is what makes a `SetAuth`-installed identity take effect
+    /// on the very next connection.
+    ///
+    /// Without a seed `own_key` is `None`, so the self-key tier is unavailable.
+    /// No listener is configured without a seed, so that warns.
+    pub fn capture<R: RouterOps>(router: &R, identity_seed: Option<[u8; 32]>) -> Self {
+        let own_key = identity_seed.map(|seed| Keypair::from_seed(&seed).ed_pubkey());
+        if own_key.is_none() {
+            tracing::warn!(
+                "auth snapshot requested with no identity seed configured; the self-key tier is unavailable on this node"
+            );
+        }
+        // The node's own mesh address, whether or not it is enrolled: it is what a
+        // self-key management connection's VPN credential is minted for, and the
+        // transport has no other trustworthy source for it.
+        let own_mac = router.self_ident();
+        match router.auth() {
+            Some(auth) => AuthSnapshot {
+                own_key,
+                anchor: Some(*auth.anchor()),
+                revoked: auth.revocations().copied().collect(),
+                own_mac,
+            },
+            None => AuthSnapshot {
+                own_key,
+                anchor: None,
+                revoked: Vec::new(),
+                own_mac,
+            },
+        }
+    }
+}
+
 /// Sender the TLS accept loop uses to ask the router loop for an
 /// [`AuthSnapshot`]; the router replies on the enclosed one-shot.
 pub type AuthSnapshotTx = mpsc::Sender<oneshot::Sender<AuthSnapshot>>;
@@ -1690,7 +1869,7 @@ pub async fn serve_tls_server_with_vpn(
     let limits = std::sync::Arc::new(PreAuthLimits::new());
 
     loop {
-        let (tcp, peer) = listener.accept().await?;
+        let (tcp, peer) = next_connection(|| listener.accept()).await;
         // Bound before spawning: a connection refused here has cost one accept,
         // and one that is not refused holds its slot until it authenticates or
         // ends.
@@ -1729,6 +1908,33 @@ pub async fn serve_tls_server_with_vpn(
                 }
             }
         });
+    }
+}
+
+/// The next connection from a listener's `accept`, however many attempts it
+/// takes.
+///
+/// Never gives up, because the caller has nothing better to do with the error:
+/// the node treats its management listener ending as fatal, so passing one on
+/// would stop it routing over a shortage of file descriptors that clears as
+/// soon as a connection closes.
+async fn next_connection<T, F>(mut accept: impl FnMut() -> F) -> T
+where
+    F: Future<Output = std::io::Result<T>>,
+{
+    let mut failing = false;
+    loop {
+        match accept().await {
+            Ok(connection) => return connection,
+            // Once per run of failures: this repeats every
+            // `ACCEPT_RETRY_DELAY` for as long as the shortage lasts.
+            Err(error) if !failing => {
+                failing = true;
+                tracing::warn!(%error, "cannot accept management connections; retrying");
+            }
+            Err(_) => {}
+        }
+        tokio::time::sleep(ACCEPT_RETRY_DELAY).await;
     }
 }
 
@@ -1870,7 +2076,6 @@ mod tests {
     use tokio::net::TcpStream;
     use tokio::sync::mpsc;
     use tokio_util::codec::Framed;
-    use wayfinder::wayfinder_auth::Keypair;
     use wayfinder_protos::wayfinder::v1alpha::AuthenticateRequest;
     use wayfinder_protos::wayfinder::v1alpha::GetNodeInfoRequest;
     use wayfinder_protos::wayfinder::v1alpha::NodeInfo;
@@ -3619,22 +3824,15 @@ mod tests {
         );
     }
 
-    /// Authenticating hands the uncredentialed slot back on the live serve
-    /// path, not only in the guard's own unit test.
+    /// Fill the listener to its cap, authenticate the last connection admitted
+    /// as `key` presenting `cert` on a node in state `ctx`, and report whether
+    /// that freed a slot for a stranger while the connection is still open.
     ///
-    /// The wiring is the part that rots: a guard that is taken at accept and
-    /// never released early still compiles, still passes every other test here,
-    /// and quietly turns the stranger cap into a cap on everyone.
-    #[tokio::test]
-    async fn an_authenticated_connection_frees_its_slot_on_the_serve_path() {
-        let key = [5u8; 32];
-        let ctx = AuthContext {
-            own_key: Some(key), // bootstrap: a full grant
-            anchor: None,
-            revoked: Vec::new(),
-            own_mac: Mac([2, 0, 0, 0, 0, 1]),
-            now_unix: 100,
-        };
+    /// Drives the live serve path rather than the guard on its own. The wiring
+    /// is the part that rots: a guard that is taken at accept and never released
+    /// early still compiles, still passes the guard's own tests, and quietly
+    /// turns the stranger cap into a cap on everyone.
+    async fn authenticating_frees_a_slot(key: [u8; 32], cert: Vec<u8>, ctx: AuthContext) -> bool {
         let source = |n: usize| std::net::IpAddr::from(std::net::Ipv4Addr::from(n as u32));
         let now = std::time::Instant::now();
         let spare = MAX_UNCREDENTIALED_CONNECTIONS;
@@ -3674,20 +3872,96 @@ mod tests {
 
         client
             .send(encode_request(Request::Authenticate(AuthenticateRequest {
-                cert: Vec::new(),
+                cert,
             })))
             .await
             .unwrap();
         let ack = WayfinderResponse::decode(client.next().await.unwrap().unwrap()).unwrap();
-        assert!(matches!(ack.response, Some(Response::Empty(_))));
-
         assert!(
-            limits.admit(source(spare), now).is_some(),
-            "the authenticated session no longer counts against the stranger cap"
+            matches!(ack.response, Some(Response::Empty(_))),
+            "the connection is admitted at some tier"
         );
 
+        let freed = limits.admit(source(spare), now).is_some();
         drop(client);
         let _ = server.await;
+        freed
+    }
+
+    /// Every tier granted to a few chosen holders hands its slot back, not only
+    /// the two that can administer the node.
+    ///
+    /// The read-only tier is the one that matters most: a dashboard or a metrics
+    /// exporter holds one connection open for days, and each used to take a slot
+    /// away from enrolling nodes and people signing in for all of that time.
+    #[tokio::test]
+    async fn every_management_tier_frees_its_slot_on_the_serve_path() {
+        use wayfinder::wayfinder_auth::Authority;
+        use zerocopy::IntoBytes;
+
+        let authority = Authority::from_seed(&[1u8; 32], 0xABCD);
+        let peer = Keypair::from_seed(&[2u8; 32]);
+        let key = peer.ed_pubkey();
+        let user_cert = |admin| {
+            authority.issue_user_cert(peer.derived_mac(), key, peer.x_pubkey(), 0, 200, admin)
+        };
+        let node = |own_key| AuthContext {
+            own_key: Some(own_key),
+            anchor: Some(authority.trust_anchor()),
+            revoked: Vec::new(),
+            own_mac: Mac([2, 0, 0, 0, 0, 1]),
+            now_unix: 100,
+        };
+        // Not the client's key, so that only the certificate can admit it.
+        let other = [9u8; 32];
+
+        for (tier, cert, ctx) in [
+            ("self-key", Vec::new(), node(key)),
+            ("admin", user_cert(true).as_bytes().to_vec(), node(other)),
+            ("viewer", user_cert(false).as_bytes().to_vec(), node(other)),
+        ] {
+            assert!(
+                authenticating_frees_a_slot(key, cert, ctx).await,
+                "a {tier} connection still counts against the stranger cap"
+            );
+        }
+    }
+
+    /// A stranger admitted to enroll keeps its slot: it presented no credential,
+    /// and it is exactly the population the cap bounds.
+    #[tokio::test]
+    async fn an_enrollment_connection_keeps_its_slot_on_the_serve_path() {
+        let (anchor, ..) = admin_credentials(200);
+        let ctx = AuthContext {
+            own_key: Some([9u8; 32]),
+            anchor: Some(anchor),
+            revoked: Vec::new(),
+            own_mac: Mac([2, 0, 0, 0, 0, 1]),
+            now_unix: 100,
+        };
+        assert!(!authenticating_frees_a_slot([5u8; 32], Vec::new(), ctx).await);
+    }
+
+    /// An enrolled device keeps its slot although it proved a credential: every
+    /// node on the mesh holds one, so releasing it would leave the number of
+    /// connections they can hold open without a bound.
+    #[tokio::test]
+    async fn a_member_connection_keeps_its_slot_on_the_serve_path() {
+        use wayfinder::wayfinder_auth::Authority;
+        use zerocopy::IntoBytes;
+
+        let authority = Authority::from_seed(&[1u8; 32], 0xABCD);
+        let peer = Keypair::from_seed(&[2u8; 32]);
+        let key = peer.ed_pubkey();
+        let cert = authority.issue_cert(peer.derived_mac(), key, peer.x_pubkey(), 0, 200);
+        let ctx = AuthContext {
+            own_key: Some([9u8; 32]),
+            anchor: Some(authority.trust_anchor()),
+            revoked: Vec::new(),
+            own_mac: Mac([2, 0, 0, 0, 0, 1]),
+            now_unix: 100,
+        };
+        assert!(!authenticating_frees_a_slot(key, cert.as_bytes().to_vec(), ctx).await);
     }
 
     /// New connections from one source are rate-limited, so a single flooding
@@ -3722,6 +3996,151 @@ mod tests {
                 .is_some(),
             "and the throttled source recovers as its bucket refills"
         );
+    }
+
+    /// One source may not hold every uncredentialed slot, or a single machine
+    /// that opens connections slowly enough to pass the rate limit locks
+    /// everyone else out for as long as it likes.
+    #[test]
+    fn one_source_cannot_hold_every_uncredentialed_slot() {
+        let limits = PreAuthLimits::new();
+        let start = std::time::Instant::now();
+        let hog: std::net::IpAddr = std::net::Ipv4Addr::new(203, 0, 113, 7).into();
+        let operator: std::net::IpAddr = std::net::Ipv4Addr::new(203, 0, 113, 8).into();
+
+        // One attempt a second is inside the per-source rate limit, so only a
+        // concurrency bound can refuse any of these.
+        let at = |n: usize| start + Duration::from_secs(n as u64);
+        let mut held: Vec<_> = (0..2 * MAX_UNCREDENTIALED_CONNECTIONS)
+            .filter_map(|n| limits.admit(hog, at(n)))
+            .collect();
+        let later = at(2 * MAX_UNCREDENTIALED_CONNECTIONS);
+
+        assert!(
+            limits.admit(operator, later).is_some(),
+            "{} silent connections from one source locked out another",
+            held.len()
+        );
+        assert!(
+            limits.admit(hog, later).is_none(),
+            "the source is at its own share"
+        );
+
+        held[0].credentialed();
+        let reclaimed = limits.admit(hog, later + Duration::from_secs(1));
+        assert!(
+            reclaimed.is_some(),
+            "a connection that proves a credential gives its share back"
+        );
+        held.pop();
+        assert!(
+            limits.admit(hog, later + Duration::from_secs(2)).is_some(),
+            "and so does one that ends"
+        );
+    }
+
+    /// A peer that completes the handshake and never authenticates is dropped.
+    ///
+    /// The handshake timeout covers only the handshake, which any peer can
+    /// finish with a key it just made up.
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_never_authenticates_is_dropped() {
+        let key = [5u8; 32];
+        let ctx = AuthContext {
+            own_key: Some(key),
+            anchor: None,
+            revoked: Vec::new(),
+            own_mac: Mac([2, 0, 0, 0, 0, 1]),
+            now_unix: 100,
+        };
+        let (_silent, server) = spawn_authenticated_server(key, ctx);
+
+        tokio::time::timeout(Duration::from_secs(120), server)
+            .await
+            .expect("a silent peer must not be held")
+            .unwrap()
+            .expect("giving up on a silent peer is not an error");
+    }
+
+    /// A connection admitted only to enroll is dropped once it goes quiet: it
+    /// still holds a slot meant for the next stranger.
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_enrollment_connection_is_dropped() {
+        let (anchor, ..) = admin_credentials(200);
+        let ctx = AuthContext {
+            own_key: Some([9u8; 32]),
+            anchor: Some(anchor),
+            revoked: Vec::new(),
+            own_mac: Mac([2, 0, 0, 0, 0, 1]),
+            now_unix: 100,
+        };
+        let (mut client, server) = spawn_authenticated_server([5u8; 32], ctx);
+        authenticate_with_no_cert(&mut client).await;
+
+        tokio::time::timeout(Duration::from_secs(300), server)
+            .await
+            .expect("an idle stranger must not be held")
+            .unwrap()
+            .expect("giving up on an idle stranger is not an error");
+    }
+
+    /// A connection that proved a credential may idle as long as it likes: a
+    /// dashboard left open overnight still works in the morning.
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_credentialed_connection_is_kept() {
+        let key = [5u8; 32];
+        let ctx = AuthContext {
+            own_key: Some(key),
+            anchor: None,
+            revoked: Vec::new(),
+            own_mac: Mac([2, 0, 0, 0, 0, 1]),
+            now_unix: 100,
+        };
+        let (mut client, server) = spawn_authenticated_server(key, ctx);
+        authenticate_with_no_cert(&mut client).await;
+
+        tokio::time::sleep(Duration::from_secs(24 * 60 * 60)).await;
+        assert!(!server.is_finished(), "an authorized session was dropped");
+        client
+            .send(encode_request(Request::GetNodeInfo(GetNodeInfoRequest {})))
+            .await
+            .unwrap();
+        let reply = WayfinderResponse::decode(client.next().await.unwrap().unwrap()).unwrap();
+        assert!(!matches!(reply.response, Some(Response::Error(_))));
+    }
+
+    /// Authenticate with no certificate and check the node accepted it.
+    async fn authenticate_with_no_cert(
+        client: &mut Framed<tokio::io::DuplexStream, LengthDelimitedCodec>,
+    ) {
+        client
+            .send(encode_request(Request::Authenticate(AuthenticateRequest {
+                cert: Vec::new(),
+            })))
+            .await
+            .unwrap();
+        let ack = WayfinderResponse::decode(client.next().await.unwrap().unwrap()).unwrap();
+        assert!(matches!(ack.response, Some(Response::Empty(_))));
+    }
+
+    /// A failed `accept` costs that attempt, not the listener.
+    ///
+    /// The node treats this task ending as fatal, so an error passed up from
+    /// here — running out of file descriptors, say — stops it routing.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_accept_does_not_end_the_listener() {
+        const EMFILE: i32 = 24;
+        let mut attempts = 0;
+        let accepted = next_connection(|| {
+            attempts += 1;
+            std::future::ready(if attempts <= 3 {
+                Err(std::io::Error::from_raw_os_error(EMFILE))
+            } else {
+                Ok("connection")
+            })
+        })
+        .await;
+        assert_eq!(accepted, "connection");
     }
 
     /// A peer that connects and then says nothing is dropped rather than held.

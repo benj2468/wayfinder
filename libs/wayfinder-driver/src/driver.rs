@@ -42,7 +42,6 @@ use wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN;
 use wayfinder::interfaces::frame::Mac;
 use wayfinder::router_ops::OgmAuthOps;
 use wayfinder::router_ops::RouterOps;
-use wayfinder::wayfinder_auth::Keypair;
 use wayfinder_driver_core::Egress;
 use wayfinder_driver_core::MeshSink;
 use wayfinder_driver_core::RevocationLog;
@@ -66,11 +65,14 @@ use wayfinder_storage::DurableStore;
 use wayfinder_storage::FileStore;
 
 use wayfinder::link::DynLinkT;
+use wayfinder::link::LinkSpeed;
 use wayfinder::link::LinkT;
 
 use crate::snoop::McastSnooper;
 use crate::transport::FrameIo;
 use interfaces::engine::FrameSink;
+use interfaces::link::LinkError;
+use interfaces::wire::ETH_HEADER_LEN;
 use wayfinder::link::FanOut;
 
 /// Where the driver's certificate-validity clock comes from.
@@ -180,6 +182,16 @@ impl AuthClock {
 /// question whose answer changes on the order of minutes. Ten seconds is far
 /// below any credential lifetime and far above the frame rate.
 const CLOCK_RECHECK_INTERVAL: Duration = Duration::from_secs(10);
+
+/// How long a mesh link is left alone after its `recv` fails in a way that may
+/// repeat at once.
+///
+/// A link that is down answers every `recv` immediately — a serial radio
+/// waiting out its reconnect backoff, a Bluetooth daemon that has gone — so
+/// asking again straight away keeps a core busy for nothing. Short enough that
+/// a link recovering from a single fault loses nothing: its carrier buffers
+/// for longer.
+const LINK_ERROR_REST: Duration = Duration::from_millis(100);
 
 /// The certificate-validity time at loop instant `now`, expressed as the offset
 /// [`RouterAdapter::with_epoch_unix`] wants — it adds the loop's `now` back on,
@@ -449,6 +461,13 @@ pub struct Driver<Local: FrameIo, R: RouterOps = CentralRouter> {
     /// about itself while one of its frames is in hand. It is a property of the
     /// medium and fixed once the link is built, so one read is enough.
     fan_out: Vec<Option<FanOut>>,
+    /// The interface polled first for a received frame: the one after whichever
+    /// answered last, so a link that always has something ready cannot keep
+    /// the loop from the others.
+    next_link: usize,
+    /// Until when each interface is left alone after a failed `recv`; see
+    /// [`LINK_ERROR_REST`].
+    link_rest: Vec<Option<tokio::time::Instant>>,
     /// The routing engine for this node, and the identity seed beside it,
     /// behind the lock the management reads share.
     ///
@@ -666,6 +685,7 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
         // here, on a 2 MiB tokio worker or test thread, that overflows the
         // stack. What comes back is a pointer, so nothing on this side ever
         // holds the router by value.
+        let speeds: Vec<LinkSpeed> = interfaces.iter().map(|i| i.speed()).collect();
         let shared = build_off_stack(size_of::<SharedRouter<R>>(), move || {
             let mut router = R::with_capacities(mac);
             // Install each interface's adaptive OGM schedule and participation
@@ -679,6 +699,7 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
                 router.configure_interface_ogm(idx, cfg.i_min(), cfg.i_max(), Duration::ZERO);
                 let link_features = features.get(idx).copied().unwrap_or_default();
                 router.set_link_features(idx, link_features);
+                router.set_link_speed(idx, speeds.get(idx).copied().unwrap_or_default());
                 if let Some(name) = names.get(idx) {
                     router.set_interface_name(idx, name);
                 }
@@ -705,6 +726,8 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
         let (mesh_renewal_tx, mesh_renewal_rx) = tokio::sync::mpsc::channel(8);
         Self {
             local,
+            next_link: 0,
+            link_rest: vec![None; link_count],
             interfaces,
             fan_out,
             shared,
@@ -745,6 +768,13 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
     /// `SetAuth` must carry a whole new one.
     pub async fn set_identity_seed(&mut self, seed: [u8; 32]) {
         self.shared.write().await.identity_seed = Some(seed);
+    }
+
+    /// Take interface `idx` to be `speed` instead of what its link declares,
+    /// for a carrier that cannot see what it runs over. `wayfinder-tap` calls
+    /// this with a link's configured `speed`.
+    pub async fn set_link_speed(&mut self, idx: usize, speed: LinkSpeed) {
+        self.shared.write().await.router.set_link_speed(idx, speed);
     }
 
     /// Wire a certificate-authority task to this driver, returning everything
@@ -1264,6 +1294,8 @@ impl<
             local,
             interfaces,
             fan_out,
+            next_link,
+            link_rest,
             shared: _,
             query_rx,
             mac,
@@ -1303,16 +1335,17 @@ impl<
         // policy read's `&` are live at the same moment.
         let (revocation_rx, enrollment_policy_rx) = authority.split();
 
-        // How long the `select!` below waits, added to `now` when a mesh frame
-        // wakes it. Measured, rather than re-read from `start`, so that a
-        // caller that controls `now` still does.
+        // The time at which an arm of the `select!` below woke. The wait may have
+        // been long, and routes, proofs and the replay guard all measure from
+        // when a frame arrived, so no arm may use the `now` from before it.
+        // Measured, rather than re-read from `start`, so that a caller that
+        // controls `now` still does.
         let waiting_since = tokio::time::Instant::now();
+        let woke_at = || now + waiting_since.elapsed();
 
-        // Each arm reports the clock it planned against alongside its output:
-        // every arm but the periodic one plans at the `now` sampled above,
-        // while that one re-reads the clock after its sleep.  Dispatch must
-        // use the same instant the frames were planned at, or the transmit
-        // gate and auth tagging would judge them against a different one.
+        // Each arm reports the time it planned at alongside its output, because
+        // dispatch must use the same one, or the transmit gate and auth tagging
+        // would judge the frames against a different clock.
         let mut write_came_back = false;
         let (now, output): (Duration, LoopOutput) = {
             tokio::select! {
@@ -1328,19 +1361,37 @@ impl<
                     if interfaces.is_empty() {
                         std::future::pending().await
                     } else {
-                        select_all(interfaces.iter_mut().enumerate().map(|(i, iface)| {
-                            Box::pin(async move { (i, iface.recv().await) })
-                        }))
-                        .await
+                        let mut receives: Vec<_> = interfaces
+                            .iter_mut()
+                            .zip(link_rest.iter().copied())
+                            .enumerate()
+                            .map(|(i, (iface, rest))| {
+                                Box::pin(async move {
+                                    if let Some(until) = rest {
+                                        tokio::time::sleep_until(until).await;
+                                    }
+                                    (i, iface.recv().await)
+                                })
+                            })
+                            .collect();
+                        // `select_all` takes the first ready future in order.
+                        let first = *next_link % receives.len();
+                        receives.rotate_left(first);
+                        select_all(receives).await
                     }
                 }, if check_mesh => {
+                    *next_link = idx + 1;
+                    // Not on a malformed frame: that is the sender's fault, and
+                    // resting for it would let a stranger mute the link.
+                    link_rest[idx] = matches!(
+                        &result,
+                        Err(LinkError::Io | LinkError::ReceiveFailed)
+                    )
+                    .then(|| tokio::time::Instant::now() + LINK_ERROR_REST);
                     let mut out = LoopOutput::none();
                     let mut guard = shared.write().await;
-                    // The wait for this frame may have been long, and the
-                    // replay guard bounds how late a frame may be: verify it
-                    // against its arrival time, not the pre-sleep `now`.
-                    let arrived = now + waiting_since.elapsed();
-                    guard.router.set_auth_time(arrived, clock.wall(arrived));
+                    let now = woke_at();
+                    guard.router.set_auth_time(now, clock.wall(now));
                     wayfinder_driver_core::handle_link_result(
                         now, &mut guard.router, idx, result, tx_buffer, fan_out, &mut out,
                     );
@@ -1348,15 +1399,17 @@ impl<
                 },
                 Ok(len) = local.recv(rx_buffer), if check_local => {
                     trace!(len, "host device rx frame");
+                    let now = woke_at();
                     let eth = &rx_buffer[..len];
+                    let router = &mut shared.write().await.router;
+                    router.set_auth_time(now, clock.wall(now));
                     (now, LoopOutput {
-                        mesh: plan_host_frame(
-                            now, &mut shared.write().await.router, snooper, eth, tx_buffer,
-                        ),
+                        mesh: plan_host_frame(now, router, snooper, eth, tx_buffer),
                         local: None,
                     })
                 },
                 Some((request, resp_tx)) = query_rx.recv(), if check_server => {
+                    let now = woke_at();
                     // Still served here, and still under the write guard. Reads
                     // reaching this arm are the ones from a transport with no
                     // `RouterHandle` wired (the in-process channel server);
@@ -1372,6 +1425,7 @@ impl<
                     let epoch_offset = epoch_offset(*clock, clock_trusted, now);
                     let mut guard = shared.write().await;
                     let SharedRouter { router, identity_seed, renewal_provider } = &mut *guard;
+                    router.set_auth_time(now, clock.wall(now));
                     let mut adapter = RouterAdapter::new(router, now)
                         .with_epoch_unix(epoch_offset)
                         .with_clock_trusted(clock_trusted)
@@ -1397,6 +1451,7 @@ impl<
                     (now, LoopOutput::none())
                 },
                 Some((record, ack)) = recv_revocation(revocation_rx), if check_server => {
+                    let now = woke_at();
                     // The authority signed and persisted this; flooding it is
                     // this loop's half of the act. Acknowledged either way, so
                     // the operator is told whether the revocation was actually
@@ -1406,8 +1461,10 @@ impl<
                     // process. Only `run_until_shutdown` cancels `run_once`,
                     // and every arm of it ends the process, so that window is
                     // not reachable in a running node.
+                    let router = &mut shared.write().await.router;
+                    router.set_auth_time(now, clock.wall(now));
                     ingest_and_report(
-                        &mut shared.write().await.router,
+                        router,
                         &record,
                         now,
                         clock.now_unix(now),
@@ -1419,26 +1476,24 @@ impl<
                     // A *read* guard: projecting the snapshot mutates nothing,
                     // so this does not have to exclude the management reads.
                     let guard = shared.read().await;
-                    let _ = reply.send(build_auth_snapshot(&guard.router, guard.identity_seed));
-                    (now, LoopOutput::none())
+                    let _ = reply.send(AuthSnapshot::capture(&guard.router, guard.identity_seed));
+                    (woke_at(), LoopOutput::none())
                 },
                 () = revocation_written(revocations) => {
                     write_came_back = true;
-                    (now, LoopOutput::none())
+                    (woke_at(), LoopOutput::none())
                 },
                 _ = sleep(next_due), if check_periodic => {
-                    // Re-read the clock: `now` was sampled before the `select!`
-                    // and this arm has just slept `next_due` past it, so using
-                    // it here would stamp every schedule, proof and backoff the
-                    // whole sleep in the past.  On a settled mesh that is a
-                    // two-minute error, and it is the same clock the receive
-                    // arm — which does *not* sleep — stamps proofs with, so the
-                    // two would disagree about how old a proof is.
+                    // Re-read the clock rather than use the `now` from before
+                    // the sleep: that would stamp every schedule, proof and
+                    // backoff the whole sleep in the past, which on a settled
+                    // mesh is a two-minute error.
                     let now = start.elapsed();
                     trace!("polling OGMs, keep-alives, next-hop challenges and probes");
                     let mut out = LoopOutput::none();
                     let mut guard = shared.write().await;
                     let router = &mut guard.router;
+                    router.set_auth_time(now, clock.wall(now));
                     // Spelled out rather than `poll_due_all` because this arm
                     // holds a write guard it must not give up between calls.
                     // Every schedule the sleep above folded into `next_due`
@@ -2183,7 +2238,7 @@ impl<
             {
                 progressed = true;
                 let guard = self.shared.read().await;
-                let snapshot = build_auth_snapshot(&guard.router, guard.identity_seed);
+                let snapshot = AuthSnapshot::capture(&guard.router, guard.identity_seed);
                 drop(guard);
                 let _ = reply.send(snapshot);
             }
@@ -2452,53 +2507,6 @@ fn read_enrollment_policy(
     tx.borrow().clone()
 }
 
-/// Project the router's current authorization-relevant state — this node's own
-/// identity key, trust anchor, and revocations — into an [`AuthSnapshot`] the
-/// management server evaluates a connection against.  Anchor and revocations
-/// are both empty when auth is disabled (un-enrolled), which the server treats
-/// as bootstrap mode.
-///
-/// Called fresh for every connection (never cached), which is what makes a
-/// `SetAuth`-installed identity change take effect immediately: `identity_seed`
-/// is read from the same in-memory slot [`Driver::set_identity_seed`] and
-/// `SetAuth` both write through, so a seed the node has since rotated away
-/// from stops equalling `own_key` on the very next connection rather than only
-/// after a restart.
-///
-/// `own_key` is `None` when no identity seed is configured — a node with no
-/// seed has no own key, so the self-key tier is simply unavailable rather than
-/// resting on a sentinel value nothing can present. That pairing should be
-/// unreachable in production (nothing drives an auth-snapshot request without a
-/// TLS listener, and nothing configures a TLS listener without an identity
-/// seed), so reaching it still warns: it silently disables the bootstrap grant
-/// for this node.
-fn build_auth_snapshot<R: RouterOps>(router: &R, identity_seed: Option<[u8; 32]>) -> AuthSnapshot {
-    let own_key = identity_seed.map(|seed| Keypair::from_seed(&seed).ed_pubkey());
-    if own_key.is_none() {
-        warn!(
-            "auth snapshot requested with no identity seed configured; the self-key tier is unavailable on this node"
-        );
-    }
-    // The node's own mesh address, whether or not it is enrolled: it is what a
-    // self-key management connection's VPN credential is minted for, and the
-    // transport has no other trustworthy source for it.
-    let own_mac = router.self_ident();
-    match router.auth() {
-        Some(auth) => AuthSnapshot {
-            own_key,
-            anchor: Some(*auth.anchor()),
-            revoked: auth.revocations().copied().collect(),
-            own_mac,
-        },
-        None => AuthSnapshot {
-            own_key,
-            anchor: None,
-            revoked: Vec::new(),
-            own_mac,
-        },
-    }
-}
-
 /// Collects the router's multicast destination groups into the owned
 /// `OutgoingFrame`s this shell dispatches.
 ///
@@ -2621,8 +2629,7 @@ async fn dispatch<Local: FrameIo, R: RouterOps>(
     output: LoopOutput,
 ) -> anyhow::Result<()> {
     if let Some(inner) = output.local {
-        trace!(len = inner.len(), "local output");
-        local.send(&inner).await?;
+        send_to_host(local, &inner).await;
     }
 
     for OutgoingFrame {
@@ -2706,6 +2713,35 @@ async fn dispatch<Local: FrameIo, R: RouterOps>(
     Ok(())
 }
 
+/// Hand one inner frame to the host device. A device that refuses it costs the
+/// frame, never the loop: `run` returning ends the process, and a TAP that is
+/// down for a moment must not take the node's routing with it.
+///
+/// Too short to be Ethernet is dropped first, because the sender can be anyone
+/// in range — a broadcast proves no membership — and a kernel TAP answers such
+/// a frame with `EINVAL`. Any other failure is this node's own device, so it
+/// raises an alarm, which coalesces, rather than a `warn!` per frame.
+async fn send_to_host<Local: FrameIo>(local: &Local, inner: &[u8]) {
+    if inner.len() < ETH_HEADER_LEN {
+        trace!(
+            len = inner.len(),
+            "drop: inner frame too short for ethernet"
+        );
+        return;
+    }
+    trace!(len = inner.len(), "local output");
+    if let Err(e) = local.send(inner).await {
+        trace!(error = ?e, "drop: host device refused a frame");
+        wayfinder_alarm::alarm!(
+            wayfinder_alarm::Severity::Warning,
+            wayfinder_alarm::AlarmKind::LinkErrors,
+            wayfinder_alarm::Subject::None,
+            "host device: {}",
+            e
+        );
+    }
+}
+
 /// Transmit one frame on `iface`, recording the sent bytes on success.
 ///
 /// A link send error drops this frame and logs a `warn!` — it never
@@ -2734,6 +2770,8 @@ async fn send_on_link(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use wayfinder::wayfinder_auth::Keypair;
 
     /// The router's wall-clock posture, pinned on both variants.
     ///
@@ -3163,7 +3201,7 @@ mod tests {
         let router = CentralRouter::new(mac(1));
         let seed = [3u8; 32];
 
-        let snapshot = build_auth_snapshot(&router, Some(seed));
+        let snapshot = AuthSnapshot::capture(&router, Some(seed));
 
         assert_eq!(
             snapshot.own_key,
@@ -3185,7 +3223,7 @@ mod tests {
     fn build_auth_snapshot_reports_the_routers_own_mac() {
         let router = CentralRouter::new(mac(1));
 
-        let snapshot = build_auth_snapshot(&router, Some([3u8; 32]));
+        let snapshot = AuthSnapshot::capture(&router, Some([3u8; 32]));
 
         assert_eq!(snapshot.own_mac, mac(1));
     }
@@ -3201,7 +3239,7 @@ mod tests {
     fn build_auth_snapshot_reports_no_own_key_without_an_identity_seed() {
         let router = CentralRouter::new(mac(1));
 
-        let snapshot = build_auth_snapshot(&router, None);
+        let snapshot = AuthSnapshot::capture(&router, None);
 
         assert_eq!(snapshot.own_key, None);
     }
@@ -3221,11 +3259,11 @@ mod tests {
         let new_key = Keypair::from_seed(&new_seed).ed_pubkey();
 
         assert_eq!(
-            build_auth_snapshot(&router, Some(old_seed)).own_key,
+            AuthSnapshot::capture(&router, Some(old_seed)).own_key,
             Some(old_key)
         );
 
-        let snapshot = build_auth_snapshot(&router, Some(new_seed));
+        let snapshot = AuthSnapshot::capture(&router, Some(new_seed));
         assert_eq!(snapshot.own_key, Some(new_key));
         assert_ne!(
             snapshot.own_key,
@@ -4106,6 +4144,240 @@ mod tests {
             "auth clock at {seen:?}, frame arrived at least {:?}",
             now + quiet
         );
+    }
+
+    /// A route is dated from when its OGM arrived, not from when the loop went
+    /// to sleep. Otherwise the wait eats into the time the route may stay
+    /// silent, and distorts the interval learned from the gaps between OGMs.
+    #[tokio::test(start_paused = true)]
+    async fn a_route_is_dated_from_when_its_ogm_arrived() {
+        use wayfinder::batman::wire::BATMAN_VERSION;
+        use wayfinder::batman::wire::BatmanOgmPacket;
+        use wayfinder::batman::wire::BatmanPacketType;
+        use zerocopy::IntoBytes;
+
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&Mac::BROADCAST.0);
+        frame.extend_from_slice(&mac(2).0);
+        frame.extend_from_slice(&wayfinder::DEFAULT_BATMAN_ETHER_TYPE.to_be_bytes());
+        frame.extend_from_slice(
+            BatmanOgmPacket {
+                packet_type: BatmanPacketType::Ogm.as_u8(),
+                version: BATMAN_VERSION,
+                ttl: 50,
+                flags: 0,
+                seqno: 1u32.to_be(),
+                orig: mac(2),
+                reserved: 0,
+                tq: 255,
+                tvlv_len: 0,
+            }
+            .as_bytes(),
+        );
+        let quiet = Duration::from_secs(20);
+        let (mut driver, _) = driver_on(vec![DynLinkT::new_box(LateLink { quiet, frame })]);
+
+        let now = Duration::from_secs(10);
+        #[expect(clippy::unwrap_used, reason = "test")]
+        driver
+            .run_once(now, false, true, false, false)
+            .await
+            .unwrap();
+
+        let heard: Vec<_> = driver
+            .with_router(|r| {
+                r.originator_table()
+                    .flat_map(|record| record.paths.iter().map(|path| path.last_heard))
+                    .collect()
+            })
+            .await;
+        assert_eq!(
+            heard,
+            [interfaces::time::Millis::from_duration(now + quiet)]
+        );
+    }
+
+    /// A local device whose every `send` fails the way a kernel TAP does once
+    /// its interface is down, counting the frames it was offered.
+    struct BrokenLocal(Arc<std::sync::atomic::AtomicUsize>);
+
+    #[cfg_attr(feature = "std", async_trait::async_trait)]
+    impl FrameIo for BrokenLocal {
+        async fn recv(&self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            std::future::pending().await
+        }
+        async fn send(&self, _buf: &[u8]) -> std::io::Result<usize> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(std::io::Error::from_raw_os_error(libc::EIO))
+        }
+    }
+
+    /// A mesh broadcast from `mac(2)` carrying `inner`, for this node alone
+    /// (its TTL is spent, so nothing is re-flooded).
+    fn broadcast_frame(inner: &[u8]) -> Vec<u8> {
+        use wayfinder::batman::wire::BATMAN_VERSION;
+        use wayfinder::batman::wire::BatmanBroadcastPacket;
+        use wayfinder::batman::wire::BatmanPacketType;
+        use zerocopy::IntoBytes;
+
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&Mac::BROADCAST.0);
+        frame.extend_from_slice(&mac(2).0);
+        frame.extend_from_slice(&wayfinder::DEFAULT_BATMAN_ETHER_TYPE.to_be_bytes());
+        frame.extend_from_slice(
+            BatmanBroadcastPacket {
+                packet_type: BatmanPacketType::Bcast.as_u8(),
+                version: BATMAN_VERSION,
+                ttl: 1,
+                seqno: 1u32.to_be(),
+                orig: mac(2),
+            }
+            .as_bytes(),
+        );
+        frame.extend_from_slice(inner);
+        frame
+    }
+
+    /// A node with a [`BrokenLocal`] device on `links`, and the count of
+    /// frames that device was offered.
+    fn driver_on(
+        links: Vec<Box<DynLinkT<'static>>>,
+    ) -> (Driver<BrokenLocal>, Arc<std::sync::atomic::AtomicUsize>) {
+        let offered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (_query_tx, query_rx) = tokio::sync::mpsc::channel(4);
+        let driver = Driver::new(
+            mac(1),
+            BrokenLocal(offered.clone()),
+            links,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            query_rx,
+        );
+        (driver, offered)
+    }
+
+    /// Run one loop iteration of a node that receives [`broadcast_frame`] of
+    /// `inner`. Returns the loop's result and how many frames the local device
+    /// was offered.
+    async fn run_once_on_broadcast(inner: &[u8]) -> (anyhow::Result<()>, usize) {
+        let (mut driver, offered) = driver_on(vec![DynLinkT::new_box(ReadyLink {
+            result: Ok(broadcast_frame(inner)),
+            polls: Default::default(),
+        })]);
+        let result = driver
+            .run_once(Duration::from_secs(1), false, true, false, false)
+            .await;
+        (result, offered.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// A mesh interface whose `recv` never waits: it hands over the same
+    /// frame, or the same error, every time it is asked. Counts the asks.
+    struct ReadyLink {
+        result: Result<Vec<u8>, interfaces::link::LinkError>,
+        polls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl LinkT for ReadyLink {
+        async fn send(
+            &mut self,
+            _origin: Mac,
+            data: &LinkFrameData<'_>,
+        ) -> Result<usize, interfaces::link::LinkError> {
+            Ok(data.payload.len())
+        }
+
+        async fn recv<'a>(
+            &'a mut self,
+        ) -> Result<wayfinder::link::Received<'a>, interfaces::link::LinkError> {
+            self.polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // Give the runtime a turn, as a real carrier's socket does.
+            tokio::task::coop::consume_budget().await;
+            let bytes = self
+                .result
+                .as_ref()
+                .map_err(|_| interfaces::link::LinkError::Io)?;
+            #[expect(clippy::unwrap_used, reason = "test harness: a valid staged frame")]
+            let frame =
+                <wayfinder::interfaces::frame::LinkFrame as zerocopy::FromBytes>::ref_from_bytes(
+                    bytes,
+                )
+                .unwrap();
+            Ok(wayfinder::link::Received {
+                frame,
+                metrics: Default::default(),
+            })
+        }
+    }
+
+    /// Run a node for half a second with `first` ahead of a healthy link that
+    /// always has [`broadcast_frame`] waiting. Returns whether that frame got
+    /// through and how often `first` was asked for one.
+    async fn run_beside(first: Result<Vec<u8>, interfaces::link::LinkError>) -> (bool, usize) {
+        let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (mut driver, offered) = driver_on(vec![
+            DynLinkT::new_box(ReadyLink {
+                result: first,
+                polls: polls.clone(),
+            }),
+            DynLinkT::new_box(ReadyLink {
+                result: Ok(broadcast_frame(&[0u8; 60])),
+                polls: Default::default(),
+            }),
+        ]);
+        let _ = tokio::time::timeout(Duration::from_millis(500), driver.run()).await;
+        (
+            offered.load(std::sync::atomic::Ordering::SeqCst) > 0,
+            polls.load(std::sync::atomic::Ordering::SeqCst),
+        )
+    }
+
+    /// A link that fails every `recv` at once — a LoRa module that has been
+    /// unplugged, waiting out its reconnect backoff — must not keep the node
+    /// from hearing its other links, nor keep a core busy asking it.
+    #[tokio::test]
+    async fn a_dead_link_does_not_silence_the_links_after_it() {
+        let (heard, polls) = run_beside(Err(interfaces::link::LinkError::Io)).await;
+        assert!(heard, "the healthy link's frame must get through");
+        assert!(polls < 50, "a dead link was asked {polls} times in 0.5 s");
+    }
+
+    /// A link with a frame always waiting must not keep the node from hearing
+    /// the slower links behind it.
+    #[tokio::test]
+    async fn a_saturated_link_does_not_silence_the_links_after_it() {
+        // `[dst][src][protocol]`, on a protocol the router drops.
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&mac(1).0);
+        frame.extend_from_slice(&mac(3).0);
+        frame.extend_from_slice(&0x88B5u16.to_be_bytes());
+        let (heard, _) = run_beside(Ok(frame)).await;
+        assert!(heard, "the slower link's frame must get through");
+    }
+
+    /// A local device that refuses a frame costs that frame, never the node:
+    /// `run` returns on an error, which ends the process, and an interface an
+    /// operator took down for a moment must not take the mesh's routing with
+    /// it.
+    #[tokio::test]
+    async fn a_failing_local_device_does_not_stop_the_node() {
+        let (result, offered) = run_once_on_broadcast(&[0u8; 60]).await;
+        assert_eq!(offered, 1, "the frame must have reached the local device");
+        assert!(result.is_ok(), "the loop must survive it: {result:?}");
+    }
+
+    /// An inner frame too short to be Ethernet is dropped before the local
+    /// device sees it. A kernel TAP answers one with `EINVAL`, and a broadcast
+    /// carries no proof of membership, so anyone in range can send it.
+    #[tokio::test]
+    async fn an_inner_frame_too_short_for_ethernet_is_not_offered_to_the_host() {
+        for len in [0, 5, ETH_HEADER_LEN - 1] {
+            let (result, offered) = run_once_on_broadcast(&vec![0u8; len]).await;
+            assert_eq!(offered, 0, "a {len}-byte inner frame must be dropped");
+            assert!(result.is_ok(), "{len} bytes: {result:?}");
+        }
+        let (_, offered) = run_once_on_broadcast(&[0u8; ETH_HEADER_LEN]).await;
+        assert_eq!(offered, 1, "a bare Ethernet header is a whole frame");
     }
 
     /// `Driver::new` must warn about a link count past the router's own

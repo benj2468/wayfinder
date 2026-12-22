@@ -284,6 +284,12 @@ impl Driver {
         self.epoch_unix = epoch_unix;
     }
 
+    /// The unix time pinned by [`set_epoch_unix`](Self::set_epoch_unix), or
+    /// `None` on a node with no clock.
+    pub fn epoch_unix(&self) -> Option<u64> {
+        (self.epoch_unix != 0).then_some(self.epoch_unix)
+    }
+
     /// This driver's wall-clock posture at `now`.
     ///
     /// A pinned epoch is a value its caller chose, so it is reported as
@@ -1021,5 +1027,69 @@ mod tests {
             auth_now, 1_005,
             "the auth clock is the configured epoch plus the tick's monotonic `now`"
         );
+    }
+
+    /// One frame of a packet type nobody knows, sent on a radio channel five
+    /// nodes share. Each overhears it and has a route to the node it names, so
+    /// relaying it would have every copy answered by three more, without end.
+    #[test]
+    fn a_frame_of_an_unknown_type_does_not_multiply_on_a_shared_channel() {
+        const NODES: u8 = 5;
+        const UNKNOWN: u8 = 0x7e;
+        const ROUND: Duration = Duration::from_millis(10);
+
+        let mut nodes: Vec<Driver> = (1..=NODES)
+            .map(|n| {
+                Driver::new(
+                    mac(n),
+                    &[TrickleConfig::default()],
+                    &[LinkFeatures::default()],
+                    &["radio"],
+                )
+            })
+            .collect();
+        let mut now = Duration::ZERO;
+        // Every node hears every frame, whoever its link `dst` names. Returns
+        // what they sent in answer.
+        let mut round = |nodes: &mut [Driver], on_air: Vec<(usize, Vec<u8>)>| {
+            now += ROUND;
+            let mut sent = Vec::new();
+            for (i, node) in nodes.iter_mut().enumerate() {
+                for (_, frame) in on_air.iter().filter(|(from, _)| *from != i) {
+                    node.push_rx(0, LinkMetrics::default(), frame).unwrap();
+                }
+                node.tick(now);
+                while let Some(frame) = node.poll_egress(0) {
+                    sent.push((i, frame));
+                }
+            }
+            sent
+        };
+
+        let mut on_air = Vec::new();
+        for _ in 0..500 {
+            on_air = round(&mut nodes, on_air);
+        }
+        for node in &nodes {
+            assert_eq!(
+                node.router().originator_count(),
+                usize::from(NODES) - 1,
+                "the mesh must have converged, or nothing would be relayed anyway"
+            );
+        }
+
+        let stray = frame_bytes(
+            mac(1),
+            mac(99),
+            DEFAULT_BATMAN_ETHER_TYPE,
+            &[UNKNOWN, BATMAN_VERSION, 0, 0],
+        );
+        on_air.push((usize::MAX, stray));
+
+        for _ in 0..5 {
+            on_air = round(&mut nodes, on_air);
+            let copies = on_air.iter().filter(|(_, f)| f[14] == UNKNOWN).count();
+            assert_eq!(copies, 0, "the stray frame was relayed");
+        }
     }
 }

@@ -1766,7 +1766,16 @@ fn render_node_metrics(frame: &mut Frame, app: &App, area: Rect) {
             };
             vec![
                 field("Uptime", &fmt_uptime(m.uptime_secs)),
-                field("Neighbors (1-hop)", &m.neighbor_count.to_string()),
+                // The second figure is one-way links, seen from this end. Such
+                // a neighbor is never used as a next hop, so this is why a node
+                // that plainly hears others can have no routes.
+                field(
+                    "Neighbors (1-hop)",
+                    &format!(
+                        "{} ({} not hearing us back)",
+                        m.neighbor_count, m.unverified_neighbor_count
+                    ),
+                ),
                 field("Originators (used/cap)", &occ(&m.originators)),
                 field("Broadcast dedup", &occ(&m.broadcast_dedup)),
                 field(
@@ -1840,8 +1849,20 @@ fn render_node_metrics(frame: &mut Frame, app: &App, area: Rect) {
         }
     };
 
-    let para = Paragraph::new(lines).block(block).wrap(Wrap { trim: true });
-    frame.render_widget(para, area);
+    // Two columns once they fit, since one is far taller than the panel and the
+    // fault counters are at the end of the list. The left one is sized for its
+    // widest row, the neighbor count.
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let columns = if inner.width >= 78 { 2 } else { 1 };
+    let left_width = if columns == 2 { 46 } else { inner.width };
+    let cells =
+        Layout::horizontal([Constraint::Length(left_width), Constraint::Min(0)]).split(inner);
+    let per_column = lines.len().div_ceil(columns);
+    for (column, cell) in lines.chunks(per_column).zip(cells.iter()) {
+        let para = Paragraph::new(column.to_vec()).wrap(Wrap { trim: true });
+        frame.render_widget(para, *cell);
+    }
 }
 
 /// Draw the per-interface throughput table: smoothed receive and transmit
@@ -2430,6 +2451,7 @@ mod tests {
             broadcast_dedup_evictions: 0,
             broadcast_seqno_refusals: 0,
             proofs_swept: 0,
+            unverified_neighbor_count: 3,
             ..Default::default()
         });
         app.snapshot.keepalive = wayfinder_protos::wayfinder::v1alpha::KeepAliveTable {
@@ -2460,6 +2482,10 @@ mod tests {
             "relay-oversize-drops row missing"
         );
         assert!(text.contains("17"), "relay-oversize-drops value missing");
+        assert!(
+            text.contains("(3 not hearing us back)"),
+            "unverified-neighbors figure missing"
+        );
         assert!(text.contains("Cert store"), "cert-store row missing");
         assert!(text.contains("5/64"), "cert-store occupancy value missing");
         assert!(text.contains("Cert req rate"), "cert-req-rate row missing");
@@ -2472,6 +2498,58 @@ mod tests {
             "keep-alive panel title missing"
         );
         assert!(text.contains("yes"), "missed keep-alive flag not rendered");
+    }
+
+    /// Every node metric is on screen at 80 columns, the fault counters at the
+    /// end of the list included. One column holds only the first fourteen.
+    #[test]
+    fn metrics_tab_shows_every_node_metric() {
+        let mut app = App::new("test".to_string(), 1000);
+        app.tab = Tab::Metrics;
+        app.snapshot.metrics = Some(wayfinder_protos::wayfinder::v1alpha::NodeMetrics {
+            neighbor_count: 2,
+            unverified_neighbor_count: 3,
+            unjudged_cert_admissions: 9_876_543,
+            ..Default::default()
+        });
+        let mut terminal = Terminal::new(TestBackend::new(80, 40)).expect("terminal");
+        terminal
+            .draw(|frame| render(frame, &mut app))
+            .expect("draw metrics");
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        for label in [
+            "Uptime",
+            "Neighbors (1-hop): 2 (3 not hearing us back)",
+            "Originators (used/cap)",
+            "Broadcast dedup",
+            "Mcast groups / members",
+            "TQ min/mean/max",
+            "Paths mean/max",
+            "Oversize drops",
+            "Relay oversize drops",
+            "Cert store",
+            "In-flight cert requests",
+            "Pending cert replies",
+            "Cert req rate",
+            "Cert reply rate",
+            "Untaggable drops",
+            "Seqno resyncs",
+            "OGM refloods suppressed",
+            "OGM echoes dropped",
+            "OGM tails malformed",
+            "Bcast dedup evictions",
+            "Bcast seqno refusals",
+            "Proofs swept",
+            "Certs admitted undated: 9876543",
+        ] {
+            assert!(text.contains(label), "{label:?} is not on screen");
+        }
     }
 
     /// The Security tab shows the provider CSR panel only when the connected node

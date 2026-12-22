@@ -142,7 +142,9 @@ class FreeSpacePathLoss:
     meaning transmit power at all."""
     rssi_floor_dbm: float = -100.0  # at/below this, quality is 0 (unusable)
     rssi_ceiling_dbm: float = -60.0  # at/above this, quality is 255 (excellent)
-    noise_sigma_db: float = 1.5  # per-sample RSSI jitter, for realism
+    noise_sigma_db: float = 1.5
+    """Per-frame RSSI jitter, independent from one frame to the next. For fades
+    that last, wrap this in `fading.Faded`."""
     delivery_steepness: float = 0.3  # logistic "waterfall" width, in 1/dB
     latency_ms: float = 0.0
     max_range_m: float | None = None
@@ -160,9 +162,12 @@ class FreeSpacePathLoss:
             + 20 * math.log10(4 * math.pi / SPEED_OF_LIGHT_M_S)
         )
 
+    def mean_rssi_dbm(self, distance_m: float) -> float:
+        """The signal at `distance_m` without the per-frame noise."""
+        return self.tx_power_dbm + self.rx_gain_dbi - self.path_loss_db(distance_m)
+
     def rssi_dbm(self, distance_m: float, rng: Random) -> float:
-        ideal = self.tx_power_dbm + self.rx_gain_dbi - self.path_loss_db(distance_m)
-        return ideal + rng.gauss(0.0, self.noise_sigma_db)
+        return self.mean_rssi_dbm(distance_m) + rng.gauss(0.0, self.noise_sigma_db)
 
     def quality(self, rssi_dbm: float) -> int:
         span = self.rssi_ceiling_dbm - self.rssi_floor_dbm
@@ -431,8 +436,8 @@ def with_gain(channel: Channel, gain_db: float) -> Channel:
     a terrain shadow still costs its loss and the horizon still blocks.
 
     Zero returns `channel` itself. Otherwise only `FreeSpacePathLoss`, alone or
-    inside `TerrainMasked` and `EarthOccluded`, can take a gain; any other
-    channel raises `ValueError` rather than ignore it.
+    inside `TerrainMasked`, `EarthOccluded` and `fading.Faded`, can take a gain;
+    any other channel raises `ValueError` rather than ignore it.
     """
     if gain_db == 0.0:
         return channel
@@ -445,7 +450,10 @@ def with_gain(channel: Channel, gain_db: float) -> Channel:
             rx_gain_dbi=channel.rx_gain_dbi + gain_db,
             max_range_m=max_range_m,
         )
-    if isinstance(channel, (TerrainMasked, EarthOccluded)):
+    # Imported here because `fading` builds on this module.
+    from .fading import Faded
+
+    if isinstance(channel, (TerrainMasked, EarthOccluded, Faded)):
         # `with_gain` keeps a radio model a radio model.
         base = cast(RadioModel, with_gain(channel.base, gain_db))
         return dataclasses.replace(channel, base=base)

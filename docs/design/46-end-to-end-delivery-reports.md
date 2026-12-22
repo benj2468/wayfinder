@@ -1411,7 +1411,10 @@ None of this needs a Rust change from the ml lane:
    before turning tracking on, the operator checks every node's build over
    the management API. A version bump is the alternative and drops *all*
    frames between mixed nodes, which is worse during an upgrade than losing
-   tracked data across one old relay. The per-data-frame cost, on a link
+   tracked data across one old relay. (Since `wf-x7un` a node drops a type it
+   does not know instead. One built before it can also relay such a frame it
+   merely overhears, with no hop limit, so on an open shared radio an old node
+   makes these new types a storm rather than a loss.) The per-data-frame cost, on a link
    that tracks, is 22 bytes on an authenticated mesh and 14 on an open one
    (12.4% and 7.9% of a 178-byte rylr998 fragment, and the same off every
    medium's payload ceiling), and about 30% (authenticated) or 21% (open) more

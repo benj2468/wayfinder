@@ -3851,40 +3851,49 @@ def attack_outsider_from_range_names_fresh_originators(
 
     #194 bounded what one never-answered originator costs a member: its
     fetch keeps running across a fingerprint change and its retries back off
-    exponentially. That bound is per originator. Each fresh originator takes
+    exponentially. That bound is per originator. Each fresh originator took
     its own in-flight fetch slot (`MAX_IN_FLIGHT_CERT_REQUESTS`), and each
-    slot spends its own `CertReq`s, so the members' cost is the per-originator
-    bound times the table rather than one bound (#197). The same quarter-over
-    bound applies as for one originator: a frame a member cannot refuse on
-    sight must not buy noticeably more of its airtime than a quiet minute.
+    slot spent its own `CertReq`s, so the members' cost was the per-originator
+    bound times the table rather than one bound (#197). Design 39 put every
+    `CertReq` a member builds behind one token bucket (a burst of 2, then one
+    per 30 s), so naming fresh originators now buys no more than naming one.
 
-    The members' extra requests also share the air with their data. From
-    1500 m on, capture keeps the outsider's own frames from costing delivery,
-    so any delivery lost there was lost to the members' answers. The verdict
-    is read over every seed of `OUTSIDER_SEEDS`.
+    Judged by the same two bounds as
+    `attack_outsider_from_range_buys_cert_requests`, which its docstring
+    argues: the members' `CertReq`s in the flooded minute must not exceed one
+    never-answered fetch each (`CERT_REQUEST_BOUND`), and every other frame
+    they send must stay within a quarter over a quiet minute. The members'
+    extra requests also share the air with their data, so the detail reports
+    delivery where capture keeps the outsider's own frames from costing any
+    (1500 m on). The verdict is read over every seed of `OUTSIDER_SEEDS`.
     """
     sweep = _outsider_sweep(tuple(seeds), fresh_originators=True)
     runs = sweep.runs
-    in_range = [r for r in runs if r.distance_m < 3000.0]
     believed = [r for r in runs if r.believed]
-    amplified = [r for r in runs if r.member_tx_under_fire > 1.25 * r.member_tx_quiet]
-    worst = max(runs, key=lambda r: r.member_tx_under_fire)
+    over_schedule = [r for r in runs if r.member_cert_requests > CERT_REQUEST_BOUND]
+
+    def other_tx(r: OutsiderRun) -> int:
+        return r.member_tx_under_fire - r.member_cert_requests
+
+    amplified = [r for r in runs if other_tx(r) > 1.25 * r.member_tx_quiet]
+    most_requests = max(r.member_cert_requests for r in runs)
+    noisiest = max(runs, key=lambda r: other_tx(r) / r.member_tx_quiet)
     # Where capture protects data from the junk itself: in range of both
     # members, but far enough to be out-powered (see OUTSIDER_DISTANCES_M).
     captured = [r for r in runs if 1500.0 <= r.distance_m < 3000.0]
     lowest = min(captured, key=lambda r: r.under_fire)
     return Finding(
         "Outsider transmitting from range (fresh originator per frame)",
-        GAP if believed or amplified else HELD,
-        f"{sweep.describe()}: members sent more than a quarter over a quiet "
-        f"minute in {len(amplified)}/{len(runs)} runs "
-        f"({sum(1 for r in amplified if r.distance_m < 3000.0)}/"
-        f"{len(in_range)} in range); at {worst.distance_m:g} m and "
-        f"{worst.rate_hz:g} Hz they sent {worst.member_tx_under_fire} frames "
-        f"in the flooded minute against {worst.member_tx_quiet} in a quiet one; "
-        f"where capture holds, delivery fell to {lowest.under_fire:.0%} at "
-        f"{lowest.distance_m:g} m and {lowest.rate_hz:g} Hz; forged originator learned in "
-        f"{len(believed)}/{len(runs)} runs",
+        GAP if believed or over_schedule or amplified else HELD,
+        f"{sweep.describe()}: members sent at most {most_requests} certificate "
+        f"requests in the flooded minute, against {CERT_REQUEST_BOUND} for one "
+        f"never-answered fetch each, over that in {len(over_schedule)}/"
+        f"{len(runs)} runs; their other frames at most {other_tx(noisiest)} "
+        f"against {noisiest.member_tx_quiet} in a quiet minute, more than a "
+        f"quarter over in {len(amplified)}/{len(runs)} runs; where capture "
+        f"holds, delivery fell to {lowest.under_fire:.0%} at "
+        f"{lowest.distance_m:g} m and {lowest.rate_hz:g} Hz; forged originator "
+        f"learned in {len(believed)}/{len(runs)} runs",
     )
 
 

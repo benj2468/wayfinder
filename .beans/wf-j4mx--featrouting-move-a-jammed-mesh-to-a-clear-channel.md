@@ -19,7 +19,7 @@ Done in the simulator: `sim/src/wayfinder_sim/agility.py`, measured by `sim/scen
 
 Left, in design 53 §9's order:
 
-- [ ] Simulate mobile fields, partial and moving jammers, and the limit on how often a captured member can move the mesh.
+- [ ] Simulate mobile fields, partial and moving jammers, the limit on how often a captured member can move the mesh, the epoch floor, and a quicker start for a mesh that boots all at once.
 - [ ] The state machine and the `ChannelState` packet in the router.
 - [ ] `LinkT::set_channel`, for nRF52840 802.15.4 first.
 - [ ] Two boards and a jammer, over cable or in a shielded box (needs Ben).

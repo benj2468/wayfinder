@@ -7,7 +7,7 @@
 //!   address and connected to a fixed peer over a chosen IP protocol number.  It
 //!   carries our [`LinkFrame`] bytes as the IP payload, so it gets its [`LinkT`]
 //!   behaviour from the [`Link`] adapter.  The kernel prepends the IPv4 header on
-//!   send and (on Linux) *delivers* it on recv, so the bridge strips it back off
+//!   send and (on Linux) *delivers* it on recv, so the link strips it back off
 //!   before handing the frame up.
 //! * **Raw L2** (`RawL2Link`, Linux-only — hence not a link) is a native
 //!   multi-access interface: an
@@ -50,11 +50,15 @@
 // imports; the tests import their own.
 use interfaces::frame::Mac;
 
+/// Longest IPv4 header the 4-bit IHL field can describe (15 words).
+#[cfg_attr(not(feature = "tokio"), allow(dead_code))]
+const MAX_IPV4_HEADER_LEN: usize = 60;
+
 /// Offset of the payload within a raw IPv4 datagram as delivered by an
 /// `AF_INET`/`SOCK_RAW` socket, i.e. the length of the IPv4 header (IHL × 4).
 ///
 /// Linux hands raw-IP receivers the full datagram including the IP header, so
-/// the bridge must skip this many bytes to recover the carried frame.  Returns
+/// the link must skip this many bytes to recover the carried frame.  Returns
 /// `None` if `datagram` is not a well-formed IPv4 header (wrong version, IHL
 /// below the 20-byte minimum, or header longer than the datagram).
 fn ipv4_payload_offset(datagram: &[u8]) -> Option<usize> {
@@ -138,8 +142,9 @@ mod tokio_impl {
     use socket2::Socket;
     use socket2::Type;
     use tokio::io::unix::AsyncFd;
-    use tokio::net::UnixDatagram;
-    use tokio::task::JoinSet;
+
+    #[cfg(target_os = "linux")]
+    use anyhow::Context;
 
     use crate::transport::FrameIo;
     use crate::transport::Link;
@@ -381,6 +386,11 @@ mod tokio_impl {
 
     #[cfg(target_os = "linux")]
     impl LinkT for RawL2Link {
+        /// An IP or Ethernet carrier: megabits, unless config says otherwise.
+        fn speed(&self) -> wayfinder::link::LinkSpeed {
+            wayfinder::link::LinkSpeed::Fast
+        }
+
         /// One L2 segment: a directed copy goes to one station, but the
         /// merged frame the fan-out collapse builds is addressed to the
         /// broadcast MAC, which every station on the segment receives. So one
@@ -472,8 +482,74 @@ mod tokio_impl {
         Ok(socket)
     }
 
+    /// Ask interface `ifindex` to accept unicast frames for `addr` as well as
+    /// for its own address, for as long as `socket` is open.
+    ///
+    /// The kernel adds `addr` to the card's filter, or makes the interface
+    /// promiscuous when the card has no filter or no room left in it. Needs no
+    /// privilege beyond the one that opened the socket.
+    #[cfg(target_os = "linux")]
+    fn accept_unicast_for(socket: &Socket, ifindex: u32, addr: Mac) -> io::Result<()> {
+        let mut request = libc::packet_mreq {
+            mr_ifindex: ifindex as libc::c_int,
+            mr_type: libc::PACKET_MR_UNICAST as libc::c_ushort,
+            mr_alen: addr.0.len() as libc::c_ushort,
+            mr_address: [0; 8],
+        };
+        request.mr_address[..addr.0.len()].copy_from_slice(&addr.0);
+        // SAFETY: standard setsockopt with a correctly-sized `packet_mreq` that
+        // outlives the call.
+        let rc = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                SOL_PACKET,
+                libc::PACKET_ADD_MEMBERSHIP,
+                &request as *const _ as *const libc::c_void,
+                size_of::<libc::packet_mreq>() as socklen_t,
+            )
+        };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Warn when `interface` is a Wi-Fi card that will not take `mesh_addr`.
+    ///
+    /// The Linux Wi-Fi stack drops a unicast frame that is not for the card's
+    /// own address before any socket sees it, whatever [`accept_unicast_for`]
+    /// asked for, and even in promiscuous mode. Only the operator can fix that,
+    /// by giving the card the mesh address, so say it at startup: otherwise the
+    /// neighbours look healthy while the data they send is lost.
+    #[cfg(target_os = "linux")]
+    fn warn_if_wifi_drops(interface: &str, mesh_addr: Mac) {
+        let sysfs = std::path::Path::new("/sys/class/net").join(interface);
+        if !sysfs.join("phy80211").exists() {
+            return;
+        }
+        let Ok(card_addr) = std::fs::read_to_string(sysfs.join("address")) else {
+            return;
+        };
+        let card_addr = card_addr.trim();
+        if !card_addr.eq_ignore_ascii_case(&format!("{mesh_addr:?}")) {
+            tracing::warn!(
+                interface,
+                card_addr,
+                ?mesh_addr,
+                "this Wi-Fi card drops data sent to this node: set the card's address to the \
+                 mesh address"
+            );
+        }
+    }
+
     /// Build a native raw-L2 mesh link bound to `interface`, filtering and
     /// stamping `ethertype`, type-erased as a [`LinkT`].
+    ///
+    /// `mesh_addr` is this node's mesh address, which neighbours put in the
+    /// destination of every frame meant for it. It is normally not the card's
+    /// own address, so the card is asked to accept it too; otherwise it would
+    /// drop those frames and pass only broadcasts. A Wi-Fi card cannot be asked
+    /// this, so its own address must be `mesh_addr`; a mismatch is logged.
     ///
     /// `ethertype` is the wire transport label only; the link carries BATMAN and
     /// presents [`DEFAULT_BATMAN_ETHER_TYPE`] to the router on receive, so any
@@ -489,9 +565,13 @@ mod tokio_impl {
     pub fn build_raw_l2_link(
         interface: &str,
         ethertype: u16,
+        mesh_addr: Mac,
     ) -> anyhow::Result<Box<DynLinkT<'static>>> {
         let ifindex = interface_index(interface)?;
         let socket = open_packet_socket(ifindex, ethertype)?;
+        accept_unicast_for(&socket, ifindex, mesh_addr)
+            .with_context(|| format!("asking {interface} to accept the mesh address"))?;
+        warn_if_wifi_drops(interface, mesh_addr);
 
         let link = RawL2Link {
             fd: AsyncFd::new(socket)?,
@@ -594,6 +674,7 @@ mod tokio_impl {
     pub fn build_raw_l2_link(
         _interface: &str,
         _ethertype: u16,
+        _mesh_addr: Mac,
     ) -> anyhow::Result<Box<DynLinkT<'static>>> {
         anyhow::bail!(
             "raw-L2 mesh links are supported on Linux only (they need an \
@@ -613,78 +694,61 @@ mod tokio_impl {
         )
     }
 
+    /// A raw-IP socket connected to one peer, as the byte pipe behind
+    /// [`build_raw_ip_link`](super::build_raw_ip_link).
+    struct ConnectedRawIp(AsyncFd<Socket>);
+
+    #[async_trait::async_trait]
+    impl FrameIo for ConnectedRawIp {
+        async fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {
+            // Room for the header as well, so the largest frame still fits.
+            let mut datagram = [0u8; MAX_IPV4_HEADER_LEN + MAX_LINK_FRAME_LEN];
+            loop {
+                let n = async_recv(&self.0, &mut datagram).await?;
+                let Some(off) = ipv4_payload_offset(&datagram[..n]) else {
+                    tracing::trace!(len = n, "drop: raw-ip datagram with a malformed header");
+                    continue;
+                };
+                let len = (n - off).min(buf.len());
+                buf[..len].copy_from_slice(&datagram[off..off + len]);
+                return Ok(len);
+            }
+        }
+
+        async fn send(&self, buf: &[u8]) -> io::Result<usize> {
+            async_send(&self.0, buf).await
+        }
+    }
+
     /// Build a point-to-point mesh link carried over a raw IPv4 socket, type-
     /// erased as a [`LinkT`].
     ///
     /// The mirror image of [`build_udp_link`](crate::build_udp_link): an
     /// `AF_INET`/`SOCK_RAW` socket bound to `bind_addr` and connected to
     /// `remote_addr` over IP protocol number `protocol`, carrying our opaque
-    /// framing as the IP payload.  The router speaks to an in-process
-    /// [`UnixDatagram`]; a spawned bridge copies frames both ways, **stripping
-    /// the IPv4 header** off each received datagram (the kernel delivers it on a
-    /// raw-IP socket) before handing the frame to the [`Link`] adapter.  The
-    /// bridge task is spawned into `join_set` so its lifetime is tied to the
-    /// caller's.
+    /// framing as the IP payload. The link owns the socket directly, for the
+    /// reason given there, and **strips the IPv4 header** off each received
+    /// datagram (the kernel delivers it on a raw-IP socket) before handing the
+    /// frame to the [`Link`] adapter.
     ///
     /// Requires `CAP_NET_RAW` (or root).
     pub async fn build_raw_ip_link(
         bind_addr: IpAddr,
         remote_addr: IpAddr,
         protocol: u8,
-        join_set: &mut JoinSet<anyhow::Result<()>>,
     ) -> anyhow::Result<Box<DynLinkT<'static>>> {
         let domain = match bind_addr {
             IpAddr::V4(_) => Domain::IPV4,
             IpAddr::V6(_) => Domain::IPV6,
         };
         let socket = Socket::new(domain, Type::RAW, Some(Protocol::from(protocol as i32)))?;
-        // Port 0: raw sockets are protocol-, not port-, addressed.
+        // A SocketAddr with port 0 converts to the right sockaddr for either family.
         socket.bind(&std::net::SocketAddr::new(bind_addr, 0).into())?;
         socket.connect(&std::net::SocketAddr::new(remote_addr, 0).into())?;
         socket.set_nonblocking(true)?;
-        let raw_fd = AsyncFd::new(socket)?;
-
-        let (bridge, router_side) = UnixDatagram::pair()?;
-
-        join_set.spawn(async move {
-            let mut rx_buf = [0u8; MAX_LINK_FRAME_LEN];
-            let mut tx_buf = [0u8; MAX_LINK_FRAME_LEN];
-            loop {
-                tokio::select! {
-                    res = async_recv(&raw_fd, &mut rx_buf) => match res {
-                        Ok(n) => {
-                            // Raw-IP recv includes the IPv4 header; skip it so the
-                            // adapter sees only our framing.
-                            if let Some(off) = ipv4_payload_offset(&rx_buf[..n])
-                                && let Err(e) = bridge.send(&rx_buf[off..n]).await
-                            {
-                                tracing::warn!(error = ?e, "raw-ip bridge to in-process socket failed");
-                            }
-                        }
-                        // A recv error here is usually transient (e.g. an ICMP
-                        // error surfaced on a connected raw socket), so keep the
-                        // bridge up and retry rather than tearing the link down.
-                        Err(e) => tracing::warn!(error = ?e, "raw-ip recv failed"),
-                    },
-                    res = bridge.recv(&mut tx_buf) => match res {
-                        // Send the framing verbatim; the kernel prepends the IP header.
-                        Ok(n) => {
-                            if let Err(e) = async_send(&raw_fd, &tx_buf[..n]).await {
-                                tracing::warn!(error = ?e, "raw-ip bridge to off-process socket failed");
-                            }
-                        }
-                        // The router side of the bridge is gone; nothing left to do.
-                        Err(e) => {
-                            tracing::warn!(error = ?e, "raw-ip bridge recv failed; closing bridge");
-                            break;
-                        }
-                    },
-                }
-            }
-            Ok(())
-        });
-
-        Ok(DynLinkT::new_box(Link::new(router_side)))
+        Ok(DynLinkT::new_box(Link::new(ConnectedRawIp(AsyncFd::new(
+            socket,
+        )?))))
     }
 }
 
@@ -701,6 +765,45 @@ mod tests {
 
     fn mac(n: u8) -> Mac {
         Mac([0, 0, 0, 0, 0, n])
+    }
+
+    /// A card drops unicast frames that are not for its own address, and a
+    /// node's mesh address is not its card's. So opening the link must ask the
+    /// interface to accept the mesh address too, or a node hears its neighbours'
+    /// broadcasts and none of the data they send it (wf-r2mc).
+    ///
+    /// Observed on `lo`, which every host has: it cannot filter by address, so
+    /// the kernel answers the request by making it promiscuous.
+    #[cfg(all(feature = "tokio", target_os = "linux"))]
+    #[tokio::test]
+    async fn a_raw_l2_link_asks_its_interface_for_the_mesh_address() {
+        // SAFETY: a plain `socket` call; the descriptor is closed just below.
+        let probe = unsafe { libc::socket(libc::AF_PACKET, libc::SOCK_RAW, 0) };
+        if probe < 0 {
+            // An unprivileged developer run. CI's container has `CAP_NET_RAW`,
+            // and must not lose this test without anybody noticing.
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "CI cannot open a packet socket: {}",
+                std::io::Error::last_os_error()
+            );
+            return;
+        }
+        // SAFETY: `probe` is the open descriptor from above.
+        unsafe { libc::close(probe) };
+
+        let promiscuous = || {
+            let flags = std::fs::read_to_string("/sys/class/net/lo/flags").unwrap();
+            let flags = u32::from_str_radix(flags.trim().trim_start_matches("0x"), 16).unwrap();
+            flags & libc::IFF_PROMISC as u32 != 0
+        };
+        assert!(!promiscuous(), "`lo` must start out ordinary");
+
+        let link = build_raw_l2_link("lo", 0xfafa, Mac([2, 0, 0, 0, 0, 9])).unwrap();
+        assert!(promiscuous(), "nothing asked `lo` for the mesh address");
+
+        drop(link);
+        assert!(!promiscuous(), "closing the link must give `lo` back");
     }
 
     /// A raw-L2 egress frame is Ethernet-shaped (`[dst][src][ethertype][payload]`,

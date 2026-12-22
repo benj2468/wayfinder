@@ -23,6 +23,7 @@ use wayfinder::config::LinkConfig;
 use wayfinder::config::LinkFeatures;
 use wayfinder::config::LinkTransport;
 use wayfinder::config::TrickleConfig;
+use wayfinder::link::LinkSpeed;
 use wayfinder::ping::ProbeState;
 use zerocopy::FromBytes;
 use zerocopy::IntoBytes;
@@ -379,6 +380,7 @@ fn line_of_three_mid_gated(mid_far_link: LinkFeatures) -> TestHarness {
                     },
                     ogm: TrickleConfig::default(),
                     features: mid_far_link,
+                    speed: None,
                 },
             ],
             ..Default::default()
@@ -458,6 +460,7 @@ fn diamond(i_max_ms: u64) -> TestHarness {
                         i_max_ms,
                     },
                     features: LinkFeatures::default(),
+                    speed: None,
                 })
                 .collect(),
             ..Default::default()
@@ -2863,6 +2866,7 @@ fn real_keepalive_tick_switches_route_when_it_stops() {
             i_max_ms: i_max.as_millis() as u64,
         },
         features: LinkFeatures::default(),
+        speed: None,
     };
     config.machines.push(TestMachineConfig {
         name: "a".into(),
@@ -2991,7 +2995,7 @@ fn real_keepalive_tick_switches_route_when_it_stops() {
     );
 }
 
-/// The default `sim/topology.py` wiring as a test harness: a 4-node diamond
+/// A two-cluster topology as a test harness: a 4-node diamond
 /// (d1..d4) bridged at d4–m1 to a 5-node complete graph (m1..m5), every edge its
 /// own point-to-point link.  Each link's OGM backoff uses a 1 s floor and the
 /// given `i_max_ms` ceiling (a small ceiling keeps the settling test fast while
@@ -3039,6 +3043,7 @@ fn diamond_plus_k5(i_max_ms: u64) -> TestHarness {
                     i_max_ms,
                 },
                 features: LinkFeatures::default(),
+                speed: None,
             })
             .collect();
         config.machines.push(TestMachineConfig {
@@ -3053,7 +3058,7 @@ fn diamond_plus_k5(i_max_ms: u64) -> TestHarness {
 }
 
 /// **Whole-mesh convergence over the production per-interface Trickle path.**
-/// With a fixed topology and no loss, the `sim/topology.py` mesh must quieten:
+/// With a fixed topology and no loss, the [`diamond_plus_k5`] mesh must quieten:
 /// after a warmup every node continuously knows every other (no spurious
 /// purge/flap), and every interface's Trickle backoff climbs to and stays at
 /// `i_max` (steady-state calm).  Driven by [`TestHarness::run_trickle`], so it
@@ -3474,19 +3479,19 @@ fn cert_fetch_round_trip_with_real_responder() {
     assert_eq!(cached_fp, a_own_cert.fingerprint());
 }
 
-/// Phase 5 acceptance criterion: two *fresh* auth nodes, both with
-/// `lazy_cert_distribution` on from their very first OGM, reach mutual
-/// verified routing with zero full certs ever appearing on the wire — only
-/// fingerprints. Both sides start simultaneously cold (neither has the
-/// other's cert, mirroring a freshly-deployed mesh), so this also exercises
-/// the doc's cold-start argument for a direct-neighbor pair: A's reply to
-/// B's `CertReq` parks (A has no route to B yet) until A verifies B's own
-/// next OGM — resolvable specifically because verifying a `CertReq`
-/// caches the requester's cert too (§5.4), so that OGM can be checked as
-/// soon as it arrives — which requires more than one Trickle round, hence
-/// driving several here.
+/// Two *fresh* auth nodes, both with `lazy_cert_distribution` on from their
+/// very first OGM, reach mutual verified routing without a single
+/// `CertReq`: each announces its certificate in full on its first three OGMs
+/// (design 39 §4.2), the other verifies and caches it from one of them, and
+/// every OGM after carries only the fingerprint until the next beacon.
+///
+/// Before design 39 this pinned the opposite, zero full certificates on the
+/// wire, with a cold pair learning each other only by fetching. That is
+/// still how a node that misses every announcement learns
+/// (`authenticated_frame_lengths_on_the_wire_are_pinned` drives it), but
+/// it is no longer the common case, so a fetch budget can stay tight.
 #[test]
-fn two_fresh_lazy_nodes_converge_with_zero_certs_on_the_wire() {
+fn two_fresh_lazy_nodes_converge_from_announcements_without_a_fetch() {
     setup();
     let mut harness = simple_pair();
 
@@ -3508,16 +3513,23 @@ fn two_fresh_lazy_nodes_converge_with_zero_certs_on_the_wire() {
     // carries a full `Cert` record, only `CertFp`.
     let cert_seen = Arc::new(AtomicUsize::new(0));
     let certfp_seen = Arc::new(AtomicUsize::new(0));
+    let cert_req_seen = Arc::new(AtomicUsize::new(0));
     {
         let ogm_hdr_len = core::mem::size_of::<BatmanOgmPacket>();
         let switch1 = harness.switches.get_mut("switch1").unwrap();
         for port in switch1.port_ids() {
             let cert_seen = cert_seen.clone();
             let certfp_seen = certfp_seen.clone();
+            let cert_req_seen = cert_req_seen.clone();
             switch1
                 .add_tap(
                     port,
                     TapConfig::new(move |meta| {
+                        if meta.direction == Direction::ToSwitch
+                            && meta.data.get(14) == Some(&BatmanPacketType::CertReq.as_u8())
+                        {
+                            cert_req_seen.fetch_add(1, Ordering::Relaxed);
+                        }
                         if meta.direction == Direction::ToSwitch && is_ogm_frame(meta.data) {
                             let tail = &meta.data[14 + ogm_hdr_len..];
                             if find_tvlv(tail, TvlvType::Cert).is_some() {
@@ -3534,10 +3546,8 @@ fn two_fresh_lazy_nodes_converge_with_zero_certs_on_the_wire() {
         }
     }
 
-    // Drive several Trickle rounds: round 1 triggers the mutual NeedCert +
-    // CertReq exchange (each side's reply parks, no route yet); a later
-    // round's OGM — now verifiable from the cert cached off the CertReq
-    // itself — installs the route and flushes the parked reply.
+    // Drive several Trickle rounds, past the three-OGM announcement and into
+    // the fingerprints that follow it.
     for round in 1..=6u64 {
         converge_at(&mut harness, Duration::from_secs(round));
     }
@@ -3549,14 +3559,18 @@ fn two_fresh_lazy_nodes_converge_with_zero_certs_on_the_wire() {
             "both nodes must reach mutual verified routing"
         );
     }
-    assert_eq!(
-        cert_seen.load(Ordering::Relaxed),
-        0,
-        "zero full certs must ever appear on the wire"
+    assert!(
+        cert_seen.load(Ordering::Relaxed) > 0,
+        "each node announces its certificate in full"
     );
     assert!(
         certfp_seen.load(Ordering::Relaxed) > 0,
-        "OGMs must carry fingerprints instead"
+        "and carries only the fingerprint after the announcement"
+    );
+    assert_eq!(
+        cert_req_seen.load(Ordering::Relaxed),
+        0,
+        "nobody needed to fetch a certificate"
     );
     assert!(
         harness
@@ -3566,7 +3580,7 @@ fn two_fresh_lazy_nodes_converge_with_zero_certs_on_the_wire() {
             .unwrap()
             .neighbor_cert(m2)
             .is_some(),
-        "machine1 must have fetched machine2's cert"
+        "machine1 must have learned machine2's cert"
     );
     assert!(
         harness
@@ -3576,7 +3590,7 @@ fn two_fresh_lazy_nodes_converge_with_zero_certs_on_the_wire() {
             .unwrap()
             .neighbor_cert(m1)
             .is_some(),
-        "machine2 must have fetched machine1's cert"
+        "machine2 must have learned machine1's cert"
     );
 }
 
@@ -3608,6 +3622,7 @@ fn ping_chain() -> TestHarness {
             i_max_ms: 200,
         },
         features: LinkFeatures::default(),
+        speed: None,
     };
     config.machines.push(TestMachineConfig {
         name: "a".into(),
@@ -4570,6 +4585,61 @@ fn a_relay_that_loses_its_upstream_does_not_fall_back_to_its_downstream() {
     assert_eq!(best_hop(&harness, "r", "hq"), Some(x));
 }
 
+/// Design 39 test 9: an announcement survives a relay. On a lazy line of
+/// three, machine3 hears machine1 only through machine2, which re-floods
+/// machine1's OGMs with their TVLVs intact, so machine1's three announcing
+/// OGMs reach machine3 with the full certificate in them. machine3 then
+/// verifies machine1's OGMs and routes to it, and nobody sends a `CertReq`.
+#[test]
+fn a_relayed_announcement_teaches_the_far_end_without_a_fetch() {
+    setup();
+    let mut harness = line_of_three();
+    let authority = wayfinder_auth::Authority::from_seed(&[1; 32], 0xABCD);
+    for (i, name) in ["machine1", "machine2", "machine3"].iter().enumerate() {
+        enable_auth(harness.get_machine_mut(name), &authority, i);
+        harness
+            .get_machine_mut(name)
+            .router_mut()
+            .set_lazy_cert_distribution(true);
+    }
+    let cert_reqs = Arc::new(AtomicUsize::new(0));
+    for name in ["switch1", "switch2"] {
+        let switch = harness.switches.get_mut(name).unwrap();
+        for port in switch.port_ids() {
+            let cert_reqs = cert_reqs.clone();
+            switch
+                .add_tap(
+                    port,
+                    TapConfig::new(move |meta| {
+                        if meta.direction == Direction::ToSwitch
+                            && meta.data.get(14) == Some(&BatmanPacketType::CertReq.as_u8())
+                        {
+                            cert_reqs.fetch_add(1, Ordering::Relaxed);
+                        }
+                        true
+                    }),
+                )
+                .unwrap();
+        }
+    }
+
+    for round in 1..=8u64 {
+        converge_at(&mut harness, Duration::from_secs(round));
+    }
+
+    let m1 = harness.get_machine("machine1").ident;
+    let far_end = harness.get_machine("machine3").router();
+    assert!(
+        far_end.auth().unwrap().neighbor_cert(m1).is_some(),
+        "machine3 learned machine1's certificate from a relayed announcement"
+    );
+    assert!(
+        far_end.originator_table().any(|r| r.neighbor_ident == m1),
+        "and routes to it"
+    );
+    assert_eq!(cert_reqs.load(Ordering::Relaxed), 0, "without a fetch");
+}
+
 /// The on-air length of every frame an authenticated mesh sends, pinned
 /// because design 27 §10's gate is decided from them: the link-layer SecTAG
 /// adds a fixed 27 B (19 B at version 1) to each, and whether that crosses a
@@ -4616,6 +4686,8 @@ fn authenticated_frame_lengths_on_the_wire_are_pinned() {
             BTreeSet::from([
                 (ogm, 112),
                 (ogm, 122),
+                (ogm, 260),
+                (ogm, 270),
                 (unicast, bridged),
                 (cert_req, 243),
                 (cert_reply, 179),
@@ -4657,14 +4729,26 @@ fn authenticated_frame_lengths_on_the_wire_are_pinned() {
             }
         }
 
-        for round in 1..=8u64 {
+        // A lazy mesh learns certificates from each node's first three OGMs,
+        // which carry the full certificate (design 39 §4.2). machine3 is cut
+        // off for those, so it and its neighbour must fetch each other's
+        // certificate afterwards: that puts the `CertReq`/`CertReply` pair on
+        // the wire, whose lengths are what this test pins.
+        if lazy {
+            harness.fail_link("machine3", 0);
+        }
+        let outage = if lazy { 4 } else { 0 };
+        for round in 1..=8 + outage {
+            if lazy && round == outage + 1 {
+                harness.restore_link("machine3", 0);
+            }
             converge_at(&mut harness, Duration::from_secs(round));
         }
         let m3 = harness.get_machine("machine3").ident;
         harness
             .get_machine_mut("machine1")
             .send_local(m3, &[0u8; BRIDGED_PAYLOAD]);
-        converge_at(&mut harness, Duration::from_secs(9));
+        converge_at(&mut harness, Duration::from_secs(9 + outage));
 
         assert_eq!(*seen.lock().unwrap(), expected, "lazy = {lazy}");
     }
@@ -4729,4 +4813,147 @@ fn renewal_frame_lengths_on_the_wire_are_pinned() {
         *seen.lock().unwrap(),
         BTreeSet::from([(renew_req, 283), (renew_reply, 203)])
     );
+}
+
+// ── a neighbour reached over a slow and a fast link (design 52) ──────────────
+
+/// `slow_and_fast_pair`'s interface on the LoRa-like segment.
+const LORA: usize = 0;
+/// `slow_and_fast_pair`'s interface on the segment that measures no signal.
+const LAN: usize = 1;
+
+/// Two machines that hear each other on two segments: `lora`, a slow radio
+/// that reports signal strength, and `lan`, a fast link that reports none.
+///
+/// The slow link is interface 0, so nothing here is decided by the fast one
+/// merely coming first.
+fn slow_and_fast_pair() -> TestHarness {
+    let mut config = TestConfig::default();
+    for sw in ["lora", "lan"] {
+        config.switches.push(TestSwitchConfig::shared(sw));
+    }
+    for name in ["machine1", "machine2"] {
+        config.machines.push(TestMachineConfig {
+            name: name.into(),
+            wayfinder: Config {
+                links: vec![LinkConfig::test("lora"), LinkConfig::test("lan")],
+                ..Default::default()
+            },
+        });
+    }
+    let mut harness = config.validate().unwrap();
+    for machine in harness.machines.values_mut() {
+        let router = machine.router_mut();
+        router.set_link_speed(LORA, LinkSpeed::Slow);
+        router.set_link_speed(LAN, LinkSpeed::Fast);
+    }
+    harness
+}
+
+/// Have `machine1` hear `machine2` on the LoRa segment at a strong signal. The
+/// switches carry no metrics, so the reading is injected.
+fn hear_strong_lora(harness: &mut TestHarness) {
+    let now = harness.clock;
+    let peer = harness.get_machine("machine2").ident;
+    let frame = build_frame(
+        peer,
+        Mac::BROADCAST,
+        DEFAULT_BATMAN_ETHER_TYPE,
+        BatmanKeepAlivePacket {
+            packet_type: BatmanPacketType::Keepalive.as_u8(),
+            version: BATMAN_VERSION,
+        }
+        .as_bytes(),
+    );
+    harness.get_machine_mut("machine1").receive_with_metrics(
+        now,
+        LORA,
+        &frame,
+        LinkMetrics {
+            rssi_dbm: Some(-40),
+            snr_db: Some(10),
+            quality: None,
+        },
+    );
+}
+
+/// Send one unicast from `machine1` to `machine2`, assert it arrives, and
+/// return the interface it left on.
+fn egress_of_a_delivered_unicast(harness: &mut TestHarness, payload: &[u8]) -> usize {
+    let now = harness.clock;
+    let peer = harness.get_machine("machine2").ident;
+    let me = harness.get_machine("machine1").ident;
+    let egress = match harness
+        .get_machine("machine1")
+        .router()
+        .resolve_route(now, peer)
+    {
+        (hop, Some(EgressInterface::Interface(idx))) if hop == peer => idx,
+        other => panic!("expected a one-hop route to machine2, got {other:?}"),
+    };
+    harness
+        .get_machine_mut("machine1")
+        .send_local(peer, payload);
+    harness.settle();
+    assert_eq!(
+        harness.get_machine("machine2").local_deliveries().last(),
+        Some(&host_frame(peer, me, payload)),
+        "the unicast must arrive over the interface it was sent on"
+    );
+    egress
+}
+
+/// wf-k7rq: a neighbour heard over a strong LoRa link and a fast link that
+/// measures no signal is sent to over the fast one.
+#[test]
+fn a_fast_unmeasured_link_beats_strong_lora_on_an_open_mesh() {
+    setup();
+    let mut harness = slow_and_fast_pair();
+    harness.advance_trickle(Duration::from_secs(120));
+    hear_strong_lora(&mut harness);
+
+    assert_eq!(egress_of_a_delivered_unicast(&mut harness, b"fast"), LAN);
+}
+
+/// The other half of wf-k7rq: when the fast link goes quiet, traffic moves to
+/// the slow link that still works, and moves back when the fast one returns.
+#[test]
+fn a_quiet_fast_link_gives_way_to_lora_on_an_open_mesh() {
+    setup();
+    let mut harness = slow_and_fast_pair();
+    harness.advance_trickle(Duration::from_secs(120));
+    hear_strong_lora(&mut harness);
+    assert_eq!(egress_of_a_delivered_unicast(&mut harness, b"fast"), LAN);
+
+    harness.fail_link("machine2", LAN);
+    // Three of the default 32 s `i_max`, and one more round to notice.
+    harness.advance_trickle(harness.clock + Duration::from_secs(130));
+    assert_eq!(egress_of_a_delivered_unicast(&mut harness, b"slow"), LORA);
+
+    harness.restore_link("machine2", LAN);
+    harness.advance_trickle(harness.clock + Duration::from_secs(40));
+    assert_eq!(egress_of_a_delivered_unicast(&mut harness, b"again"), LAN);
+}
+
+/// The same two outcomes on an authenticated mesh, where the interface comes
+/// from the next-hop proof: the challenge goes out on the fast link first, and
+/// a renewal answered only over LoRa moves the traffic there.
+#[test]
+fn an_authenticated_mesh_uses_the_fast_link_and_falls_back_to_lora() {
+    setup();
+    let mut harness = slow_and_fast_pair();
+    let authority = wayfinder_auth::Authority::from_seed(&[1; 32], 0xABCD);
+    enable_auth(harness.get_machine_mut("machine1"), &authority, 0);
+    enable_auth(harness.get_machine_mut("machine2"), &authority, 1);
+    harness.advance_trickle(Duration::from_secs(120));
+    hear_strong_lora(&mut harness);
+    assert_eq!(egress_of_a_delivered_unicast(&mut harness, b"fast"), LAN);
+
+    harness.fail_link("machine2", LAN);
+    harness.advance_trickle(harness.clock + Duration::from_secs(130));
+    assert_eq!(egress_of_a_delivered_unicast(&mut harness, b"slow"), LORA);
+
+    harness.restore_link("machine2", LAN);
+    harness.advance_trickle(harness.clock + Duration::from_secs(80));
+    assert_eq!(egress_of_a_delivered_unicast(&mut harness, b"again"), LAN);
 }

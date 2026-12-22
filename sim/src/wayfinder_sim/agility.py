@@ -20,25 +20,35 @@ alarm about the same moment.
 
 **Searching.** A radio that hears nobody where it went, or that lost its only
 neighbour, visits the channels around the last one that worked, and one from
-the rest of the plan each time round, starting each round with that last one. On each it first asks (`probe`) and
-listens; only if it is jammed out and still hears nothing does it repeat the
-announcement. It settles wherever it hears anyone.
+the rest of the plan each time round, starting each round with that last one.
+On each it first asks (`probe`) and listens; only if it is jammed out and still
+hears nothing does it repeat the announcement. It settles wherever it hears
+anyone.
 
 **Being sure.** A channel comes round every `N` epochs, so finding the mesh on
 some far channel says where it is but not how often it has moved. Such a radio
 is not `sure`, always gives way to one that is, and scouts until it meets one.
+In a mesh that boots all at once nobody ever is, and every radio goes on
+scouting: safe, and wasteful.
 
-**Scouting.** A radio that has moved and is missing neighbours it was
-hearing when it left makes short trips to other channels, nearest first, to ask for them, so that two groups
-that settled apart find each other. So does one that still hears somebody but
-has lost most of its neighbours at once: a jammer that cannot drown out two
-radios side by side has driven the rest away.
+**Fresh answers.** A recorded `ChannelState` is genuine, so one replayed later
+would send a radio that does not know the epoch wherever the replayer liked. A
+question therefore carries a random `nonce` and its answer repeats it, and a
+radio that is searching or not `sure` follows nothing but an answer to its own
+last question, within `answer_s`. Hearing anything else worth following, it
+asks. A settled radio that is `sure` needs none of this: it only ever goes
+forward. Nor does any other `ChannelState` count as hearing its sender, or a
+jammer could play recordings to hold off the alarm. Hearing anybody ends a
+search, but if nobody there answers within `settle_s` it goes on.
+
+**Scouting.** A radio that has moved and is missing neighbours it was hearing
+when it left makes short trips to other channels, nearest first, to ask for
+them, so that two groups that settled apart find each other. So does one that
+still hears somebody but has lost most of its neighbours at once: a jammer that
+cannot drown out two radios side by side has driven the rest away.
 
 What it does not model: `ChannelState` is taken as authentic. On a real mesh
-it is signed and carries a probe nonce (design 53 §4.6); its size here includes
-both. Nor does it model what design 53 §6.1 adds against forgery and replay: the
-follow rate limit, the epoch floor, and an unsure radio taking its epoch only
-from an answer to its own probe.
+it is signed (its size here includes the signature).
 """
 
 from __future__ import annotations
@@ -102,10 +112,9 @@ class ChannelPlan:
 
 
 _STATE_VERSION = 1
-_STATE_LEN = 6 + 8 + 64
-"""Version, flags and epoch, then room for a probe nonce and a signature: the
-80 bytes of design 53 §4.6 less its type byte (the EtherType carries it here)
-and its group byte (one radio group only)."""
+_STATE_TYPE = 0x0F
+_STATE_LEN = 1 + 1 + 1 + 1 + 4 + 8 + 64
+"""Type, version, flags, group, epoch, nonce and signature (design 53 §4.6)."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -114,25 +123,31 @@ class ChannelState:
     behind it follows; one ahead of it answers with its own. `probe` asks for
     an answer from a receiver at the same epoch too. `sure` is whether the
     sender knows the mesh's epoch. A searcher asking on some channel does not,
-    and nobody who does know follows it."""
+    and nobody who does know follows it. `nonce` is drawn at random in a
+    `probe`, repeated in the answer to it, and 0 in anything else."""
 
     epoch: int
     probe: bool = False
     sure: bool = True
+    nonce: int = 0
 
     def encode(self) -> bytes:
-        """Its bytes on the wire, with the nonce and signature zeroed."""
+        """Its bytes on the wire, with the group and signature zeroed."""
         flags = int(self.probe) | int(self.sure) << 1
-        head = bytes((_STATE_VERSION, flags)) + self.epoch.to_bytes(4, "big")
+        head = bytes((_STATE_TYPE, _STATE_VERSION, flags, 0))
+        head += self.epoch.to_bytes(4, "big") + self.nonce.to_bytes(8, "big")
         return head.ljust(_STATE_LEN, b"\0")
 
     @classmethod
     def decode(cls, body: bytes) -> ChannelState | None:
         """The state in `body`, or `None` if it holds none."""
-        if len(body) != _STATE_LEN or body[0] != _STATE_VERSION:
+        if len(body) != _STATE_LEN or body[:2] != bytes((_STATE_TYPE, _STATE_VERSION)):
             return None
         return cls(
-            int.from_bytes(body[2:6], "big"), bool(body[1] & 1), bool(body[1] & 2)
+            int.from_bytes(body[4:8], "big"),
+            probe=bool(body[2] & 1),
+            sure=bool(body[2] & 2),
+            nonce=int.from_bytes(body[8:16], "big"),
         )
 
 
@@ -173,6 +188,10 @@ class Policy:
     remember_s: float = 120.0
     """How long after a move a radio goes on looking for whom it left
     behind."""
+    answer_s: float = 1.0
+    """How long after a question an answer to it counts."""
+    max_answers: int = 4
+    """The most questions it answers at once. The rest ask again."""
     max_jump: int = 8
     """The most epochs ahead a settled radio follows an announcement."""
     announce: bool = True
@@ -251,8 +270,18 @@ class ChannelAgent:
         heard since it settled on another."""
         self._arrived_s = now_s
         self._moved_s = -math.inf
+        self._told = sure
+        """Whether anyone has answered it since it last had to search."""
         self._reply_s: float | None = None
         self._replied_s = -math.inf
+        self._askers: list[int] = []
+        """The nonces of the questions its next reply answers."""
+        self._ask_s: float | None = None if sure else now_s
+        """When to ask on its own channel what the epoch is."""
+        self._asked_s = -math.inf
+        self._question = 0
+        """The nonce of the last question it asked, and when it last sent it."""
+        self._question_s = -math.inf
         # Leaving.
         self._target = epoch
         self._left = 0
@@ -278,7 +307,8 @@ class ChannelAgent:
     # --- what it heard ------------------------------------------------------
 
     def heard(self, now_s: float, src: Hashable) -> None:
-        """Any frame from neighbour `src`, on the channel the radio is on."""
+        """A frame that is neighbour `src`'s own and current, on the channel
+        the radio is on. Not a `ChannelState`: those are for `heard_state`."""
         if self.phase is Phase.SCOUTING:
             return  # not a neighbour on our own channel
         if self.phase is Phase.SEARCHING:
@@ -290,34 +320,56 @@ class ChannelAgent:
         self._here[src] = now_s
 
     def heard_state(self, now_s: float, src: Hashable, state: ChannelState) -> None:
-        """A `ChannelState` from `src`. Counts as hearing `src` too."""
+        """A `ChannelState` from `src`. It counts as hearing `src` only if it
+        answers our own question, since any other may be a recording."""
         if not self.policy.announce:
             self.heard(now_s, src)
             return
-        found = self.phase is Phase.SEARCHING
-        self.heard(now_s, src)
+        answered = (
+            not state.probe
+            and state.nonce != 0
+            and state.nonce == self._question
+            and now_s - self._question_s <= self.policy.answer_s
+        )
+        if answered:
+            self.heard(now_s, src)
         current = self._target if self.phase is Phase.LEAVING else self.epoch
         same_channel = (state.epoch - self.epoch) % len(self.plan) == 0
-        if state.sure and not self.sure:
-            # It knows and we do not, so ahead or behind does not matter.
-            if self.phase is not Phase.SCOUTING and same_channel:
-                self.epoch = self._target = state.epoch
-                self.sure = True
-            else:
+        lost = not self._told
+        self._told |= answered
+        surer = state.sure and not self.sure
+        if surer or (state.sure == self.sure and state.epoch > current):
+            if (lost or not self.sure) and not answered:
+                self._ask(now_s)  # it may be a recording
+            elif surer and self.phase is Phase.SCOUTING:
                 self._leave(now_s, state.epoch, sure=True)
-        elif state.sure == self.sure and state.epoch > current:
-            if found and same_channel:
-                # The mesh is here, further on than the search had guessed.
+            elif same_channel and (surer or lost):
+                # The mesh is here. Only the count was wrong.
                 self.epoch = self._target = state.epoch
-            elif found or state.epoch - current <= self.policy.max_jump:
-                self._leave(now_s, state.epoch)
-        elif (
-            state.epoch < current or state.probe or self.sure > state.sure
-        ) and self._reply_s is None:
+                self.sure = self.sure or state.sure
+            elif surer or lost or state.epoch - current <= self.policy.max_jump:
+                self._leave(now_s, state.epoch, sure=state.sure)
+        elif state.epoch < current or state.probe or self.sure > state.sure:
+            nonce = state.nonce if state.probe else 0
+            if (
+                nonce not in self._askers
+                and len(self._askers) < self.policy.max_answers
+            ):
+                self._askers.append(nonce)
+            if self._reply_s is None:
+                wait_s = self._rng.uniform(0.0, 0.1)
+                self._reply_s = max(now_s + wait_s, self._replied_s + 0.5)
+        elif state.nonce in self._askers:
+            # Somebody has just said it for us.
+            self._askers.remove(state.nonce)
+            if not self._askers:
+                self._reply_s = None
+
+    def _ask(self, now_s: float) -> None:
+        """Ask on this channel soon, unless it is about to already."""
+        if self._ask_s is None:
             wait_s = self._rng.uniform(0.0, 0.1)
-            self._reply_s = max(now_s + wait_s, self._replied_s + 0.5)
-        elif state == ChannelState(current, sure=self.sure):
-            self._reply_s = None  # somebody has just said it for us
+            self._ask_s = max(now_s + wait_s, self._asked_s + 1.0)
 
     # --- what it does -------------------------------------------------------
 
@@ -338,13 +390,29 @@ class ChannelAgent:
             and self._reply_s is not None
             and now_s >= self._reply_s
         ):
-            self._reply_s, self._replied_s = None, now_s
-            out.append(Send(ChannelState(self.epoch, sure=self.sure)))
+            to = self._target if self.phase is Phase.LEAVING else self.epoch
+            sure = self.sure and self.phase is not Phase.SEARCHING
+            for nonce in self._askers:
+                out.append(Send(ChannelState(to, sure=sure, nonce=nonce)))
+            self._no_reply()
+            self._replied_s = now_s
         self.sent += sum(isinstance(a, Send) for a in out)
         return out
 
+    def _no_reply(self) -> None:
+        self._reply_s = None
+        self._askers = []
+
+    def _new_question(self, now_s: float, *, sure: bool) -> ChannelState:
+        self._question, self._question_s = self._rng.randrange(1, 1 << 64), now_s
+        return ChannelState(self.epoch, probe=True, sure=sure, nonce=self._question)
+
     def _poll_settled(self, now_s: float, out: list[Action]) -> None:
         p = self.policy
+        if self._ask_s is not None and now_s >= self._ask_s:
+            self._ask_s, self._asked_s = None, now_s
+            if p.announce:
+                out.append(Send(self._new_question(now_s, sure=self.sure)))
         if not self._here:
             if now_s - self._arrived_s >= p.settle_s:
                 self._lost(now_s)
@@ -358,6 +426,12 @@ class ChannelAgent:
             else:
                 self._lost(now_s)
             return
+        if not self._told and p.announce:
+            # What it hears may be a recording. Somebody there would answer.
+            if now_s - self._arrived_s >= p.settle_s:
+                self._lost(now_s)
+                return
+            self._ask(now_s)
         # Someone is heard, so a neighbour long silent has gone: forget it, or
         # it would count toward `min_neighbours` for ever.
         for src in [s for s, t in self._here.items() if now_s - t > 4.0 * p.silence_s]:
@@ -404,13 +478,13 @@ class ChannelAgent:
         self.epoch = self._target
         self.moves += 1
         self._miss_whoever_is_here()
-        self._reply_s = None
+        self._no_reply()
         self._arrived_s = self._moved_s = now_s
         self._plan_scout(now_s)
         out.append(Tune(self.epoch))
         if self.policy.announce:
             # So that whoever is already there hears it at once.
-            out.append(Send(ChannelState(self.epoch, probe=True, sure=self.sure)))
+            out.append(Send(self._new_question(now_s, sure=self.sure)))
 
     # Searching
 
@@ -422,6 +496,7 @@ class ChannelAgent:
         self.searches += 1
         self._miss_whoever_is_here()
         self.phase = Phase.SEARCHING
+        self._told = False
         self._target = max(self._target, self.epoch)
         self._itinerary = []
         self._visit_end_s = now_s
@@ -448,10 +523,10 @@ class ChannelAgent:
             stay_s *= self._rng.uniform(0.75, 1.25)
             self._visit_end_s = now_s + stay_s
             self._here.clear()
-            self._reply_s = None
+            self._no_reply()
             out.append(Tune(self.epoch))
             if self.policy.announce:
-                ask = ChannelState(self.epoch, probe=True, sure=False)
+                ask = self._new_question(now_s, sure=False)
                 self._calls = [(now_s, ask), (now_s + stay_s / 4.0, ask)]
                 if self._jammed and at_base:
                     # Nobody answers. Perhaps they do, and it cannot hear.
@@ -460,14 +535,20 @@ class ChannelAgent:
                         (now_s + stay_s * f, call) for f in (0.6, 0.75, 0.9)
                     ]
         while self._calls and now_s >= self._calls[0][0]:
-            out.append(Send(self._calls.pop(0)[1]))
+            call = self._calls.pop(0)[1]
+            if call.probe:
+                self._question_s = now_s
+            out.append(Send(call))
 
     def _settle(self, now_s: float) -> None:
         self.phase = Phase.SETTLED
         self._jammed = False
         # Near the last channel that worked, the epoch is known by counting.
         near = self._base <= self.epoch <= self._target + self.policy.look_ahead
-        self.sure = self.sure and near
+        if self.sure and not near:
+            self.sure = False
+        self._told = False
+        self._ask(now_s)
         self._target = self.epoch
         self._calls = []
         self._arrived_s = self._moved_s = now_s
@@ -510,15 +591,18 @@ class ChannelAgent:
         self.phase = Phase.SCOUTING
         self._fetch = None
         self._visit_end_s = now_s + self.policy.scout_s
-        self._reply_s = None
-        ask = ChannelState(self.epoch, probe=True, sure=self.sure)
+        self._no_reply()
+        ask = self._new_question(now_s, sure=self.sure)
         self._calls = [(now_s, ask), (now_s + self.policy.scout_s / 3.0, ask)]
         out.append(Tune(there))
         self._poll_scouting(now_s, out)
 
     def _poll_scouting(self, now_s: float, out: list[Action]) -> None:
         while self._calls and now_s >= self._calls[0][0]:
-            out.append(Send(self._calls.pop(0)[1]))
+            call = self._calls.pop(0)[1]
+            if call.probe:
+                self._question_s = now_s
+            out.append(Send(call))
         if now_s < self._visit_end_s:
             return
         # Time away is not silence.
@@ -530,6 +614,8 @@ class ChannelAgent:
             # The mesh is there: fetch the rest of this channel.
             target, sure = self._fetch
             self._leave(now_s, target, sure=sure)
+        elif not self.sure:
+            self._ask(now_s)
 
 
 def attach(

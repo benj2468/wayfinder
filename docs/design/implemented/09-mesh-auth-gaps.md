@@ -21,21 +21,20 @@ each says which.
 > did not predict; the fourth is the proof-starvation scare, which was a
 > mismeasurement rather than a gap.
 
-**Where the red team stands.** It runs 58 attacks and reports **46 held, 4 by
-design, 8 gaps**. The first gap is the wormhole (#121, §4's "Residual:
+**Where the red team stands.** It runs 58 attacks and reports **47 held, 4 by
+design, 7 gaps**. The first gap is the wormhole (#121, §4's "Residual:
 wormhole"): it is measured as a blackhole, and design 36 (#187, proposed)
-addresses it. The second is an outsider naming a fresh originator in every
-lazy-distribution OGM, which buys each member one certificate fetch per
-in-flight slot (#197, §8.13's "Residual"); its fix needs a decision. The third
-is an outsider jamming one member through a revocation's flood, which leaves it
+addresses it. An outsider naming a fresh originator in every lazy-distribution
+OGM was the second, and design 39 holds it (#197, §8.13). The second is now
+an outsider jamming one member through a revocation's flood, which leaves it
 trusting the revoked node while it stays up (#296, §8.14); a second case
 measures the same jam made by a reactive jammer on LoRa, for under 3% of the
 airtime of the window it listens through, and a third makes it with a blind
 pulse jammer at a 1% duty cycle, for less airtime still; a fourth repeats the
 reactive jam on links that hop 64 channels, which hopping does not stop once
-the jammer spreads over the span. The fourth is a
+the jammer spreads over the span. The third is a
 captured member that relays adverts and drops data (§8.15), which no
-control-plane check can see. The fifth is the same captured member holding
+control-plane check can see. The fourth is the same captured member holding
 every frame for a second instead (§8.15): nothing is lost, so a delivery count
 passes it too, and nothing in the mesh measures latency. The same
 outsider naming one originator whose fingerprint changes every frame (#194) is
@@ -1480,6 +1479,12 @@ judges: OGM reordering is bounded by hop-by-hop re-flooding under a draining
 TTL, which spreads a flood's copies across a few sequence numbers rather than
 tens. `OGM_SEQNO_REORDER_TOLERANCE` is 16.
 
+Narrowing the band made this rarer rather than impossible: a restart against a
+high-water of 16 or less sat inside it from the first OGM, and every restart met
+past the first hop climbed into it, because the hop before had held the first
+numbers back. A number behind the high-water is therefore evidence too, and a
+newer one completes the run once it has persisted (`wf-r3sn`).
+
 **2. A first sighting has to seed the high-water, not be judged against zero.**
 With `OGM_SEQNO_WINDOW` narrower than the broadcast one (256), any originator
 already past that when first heard would read as out of band *on contact* — no
@@ -1811,30 +1816,35 @@ one #194 chose, and it is the one the case pins. The fresh-originator outsider
 below sends 32 requests in the same minute, which is the control that the
 bound still sees amplification.
 
-**Residual: fresh originators, a gap (#197).** The bound is per originator.
-An outsider naming a fresh originator MAC per frame takes one in-flight slot
-for each, up to `MAX_IN_FLIGHT_CERT_REQUESTS` (16 on a host), and a full table
-refuses a genuine newcomer's fetch until a slot is reclaimed. Measured with
-the same sweep, each frame now naming a new random originator, on seed 0: the
-members sent 71 to 76 frames in the flooded minute against 45 in a quiet one, over the
-quarter-over bound in all 9 runs in range (none at 5000 m). The excess hardly
-moves with the outsider's rate (75 at 1 Hz, 76 at 20 Hz, 1500 m), because the
-table, not the frame rate, sets it. It costs delivery where the junk alone
-does not: from 1500 m on, capture keeps the outsider's frames from costing any
-delivery in the single-originator case (97%), and here delivery falls to 73%
-at 1 Hz and 90 to 93% at 5 and 20 Hz. Over 17 seeds the excess is over the
-bound in every in-range run on every seed (153 of 153), and the delivery
-loss is a seed's draw: at 1500 m and 1 Hz it is 100% on 12 seeds and 60% on
-the worst. That loss is the members' own requests
-colliding with their data. No forged originator was learned. A global bound
-trades against join latency and is a decision of its own.
+**Fresh originators: held since design 39 (#197).** The bound above is per
+originator. An outsider naming a fresh originator MAC per frame took one
+in-flight slot for each, up to `MAX_IN_FLIGHT_CERT_REQUESTS` (16 on a host),
+and a full table refused a genuine newcomer's fetch until a slot was
+reclaimed. Measured with the same sweep, each frame naming a new random
+originator, on seed 0: the members sent 71 to 76 frames in the flooded minute
+against 45 in a quiet one, over the quarter-over bound in all 9 runs in range,
+and delivery fell to 73% at 1500 m and 1 Hz, where capture alone keeps it at
+97%: the members' own requests collided with their data.
+
+Design 39 put every `CertReq` a member builds behind one token bucket (a
+burst of 2, then one per 30 s) and has a lazy node announce its certificate in
+full on its first three OGMs and every eighth after, so the fetch is a
+fallback. Over 17 seeds the members now send at most 6 requests in the flooded
+minute, exactly what the one-originator case costs, against the 8 its bound
+allows, in 0 of 204 runs over; their other frames stay within a quarter of a
+quiet minute in every run, and the worst delivery where capture holds is 93%.
+The case is judged by the one-originator case's two bounds, which its own
+docstring argues (a quarter-over bound on the *total* turns on Trickle's phase
+in the quiet minute rather than on the code). What the attacker keeps is a
+delay: while it holds the budget, a member learns a new certificate from an
+announcement or a beacon rather than by asking (design 39 §5.4).
 
 ### Reproduced by
 
 `red_team.py::attack_outsider_from_range_forges_nothing` (`HELD`),
 `attack_outsider_from_range_spends_airtime` (`BY_DESIGN`) and
 `attack_outsider_from_range_buys_cert_requests` (`HELD`, #194) and
-`attack_outsider_from_range_names_fresh_originators` (`GAP`, #197), with their
+`attack_outsider_from_range_names_fresh_originators` (`HELD`, #197, design 39), with their
 `BASELINE` entries. `test_security.py::
 test_an_outsider_on_the_air_is_heard_and_only_an_open_mesh_believes_it` pins
 the forgery verdict's reason as a pair of runs that differ only in whether

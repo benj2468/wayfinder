@@ -20,10 +20,10 @@ the numbers come from the linked ELF and CI checks them on every run:
   toolchain the same inputs link the same image, so unlike a wall-clock
   benchmark a threshold here does not flake.
 
-**Compare CI's numbers with CI's.** Panic locations embed source paths, and a
-dependency's path includes `$CARGO_HOME`, so the same commit built in another
-directory or on another machine differs by kilobytes: 7,840 B of the F411's
-flash was its 38-character checkout path. A nightly compiler differs again.
+**Compare CI's numbers with CI's.** Log callsites and panic locations embed
+source paths. The checkout's own is stripped at build time, and `measure`
+refuses an image that still names it (`count_paths`), but a dependency's path
+includes `$CARGO_HOME`, and a nightly compiler differs again.
 `just footprint` is for finding out where bytes went locally, not for
 producing numbers to compare with CI's.
 
@@ -44,6 +44,9 @@ from io import BytesIO
 from pathlib import Path
 
 import tomllib
+
+# The checkout this script is part of, whose path no image may contain.
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 SCHEMA = 1
 TOP_SYMBOLS = 25
@@ -272,6 +275,20 @@ def measure(elf):
     }
 
 
+def count_paths(elf, root):
+    """How many times the image's flash names a file under directory `root`.
+
+    `tracing` names every callsite after its source file, so a build that
+    does not remap the checkout's path stores it in flash a couple of hundred
+    times, and the image's size then depends on where the tree was cloned."""
+    needle = str(root).encode() + b"/"
+    return sum(
+        elf.count(needle, s["offset"], s["offset"] + s["size"])
+        for s in _sections(elf)
+        if s["flags"] & SHF_ALLOC and s["type"] != SHT_NOBITS
+    )
+
+
 # --- comparing two reports ---------------------------------------------------
 
 
@@ -483,7 +500,16 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     if args.cmd == "measure":
-        m = {"board": args.board, **measure(Path(args.elf).read_bytes())}
+        elf = Path(args.elf).read_bytes()
+        if paths := count_paths(elf, REPO_ROOT):
+            print(
+                f"FAIL {args.board}: the image names {REPO_ROOT} {paths} times, so "
+                "its size depends on this directory. Build it through `just`, or "
+                f"with --remap-path-prefix={REPO_ROOT}=. in "
+                "CARGO_TARGET_<TRIPLE>_RUSTFLAGS."
+            )
+            return 1
+        m = {"board": args.board, **measure(elf)}
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(json.dumps(m, indent=1) + "\n")
         print(

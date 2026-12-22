@@ -154,16 +154,16 @@ fn every_board_passes_and_its_store_offset_is_the_one_it_used_to_hard_code() {
     // `build.rs` derived them, so moving the statement moved no store.
     assert_eq!(
         check(&parse(DK_MEMORY_X), &NRF52840_DK),
-        Ok(Some(1024 * 1024 - 2 * 4096))
+        Ok(vec![(DURABLE_STORE, 1024 * 1024 - 2 * 4096)])
     );
     assert_eq!(
         check(&parse(DONGLE_MEMORY_X), &NRF52840_DONGLE),
-        Ok(Some(0xE_0000 - 2 * 4096))
+        Ok(vec![(DURABLE_STORE, 0xE_0000 - 2 * 4096)])
     );
-    assert_eq!(check(&parse(F411_MEMORY_X), &STM32F411RE), Ok(None));
+    assert_eq!(check(&parse(F411_MEMORY_X), &STM32F411RE), Ok(vec![]));
     assert_eq!(
         check(&parse(WL55_MEMORY_X), &STM32WL55JC),
-        Ok(Some(256 * 1024 - 2 * 2048))
+        Ok(vec![(DURABLE_STORE, 256 * 1024 - 2 * 2048)])
     );
 }
 
@@ -234,7 +234,7 @@ fn rejects_a_misaligned_store() {
     );
     assert!(matches!(
         check(&parse(&src), &STM32WL55JC),
-        Err(LayoutError::Misaligned { .. })
+        Err(LayoutError::Misaligned { name, .. }) if name == DURABLE_STORE
     ));
 }
 
@@ -248,6 +248,7 @@ fn rejects_a_store_that_is_not_two_pages() {
     assert_eq!(
         check(&parse(&src), &NRF52840_DK),
         Err(LayoutError::StoreSize {
+            name: DURABLE_STORE.into(),
             store: region(0xF_F000, 4096),
             expected: 8192,
         })
@@ -354,8 +355,8 @@ fn rejects_an_empty_image() {
 
 /// The DK's layout under design 31 §3.6, numbers verbatim: a 24 KiB
 /// `embassy-boot` at 0, one STATE page, ACTIVE and DFU, and the durable store
-/// where it is today. (Design 40's revocation store is not accepted yet, so
-/// `0xFC000..0xFE000` is left as a gap.)
+/// where it is today. (`0xFC000..0xFE000` is a gap until the DK declares
+/// design 40's revocation store.)
 const DK_AB: &[&str] = &[
     "BOOTLOADER : ORIGIN = 0x00000000, LENGTH = 24K",
     "BOOTLOADER_STATE : ORIGIN = 0x00006000, LENGTH = 4K",
@@ -419,11 +420,11 @@ fn design_31_layouts_pass_and_keep_the_store_where_it_is() {
     // §3.6: "DURABLE_STORE_BASE is unchanged on both".
     assert_eq!(
         check(&parse(&memory(DK_AB)), &NRF52840_DK),
-        Ok(Some(0xF_E000))
+        Ok(vec![(DURABLE_STORE, 0xF_E000)])
     );
     assert_eq!(
         check(&parse(&memory(DONGLE_AB)), &NRF52840_DONGLE),
-        Ok(Some(0xD_E000))
+        Ok(vec![(DURABLE_STORE, 0xD_E000)])
     );
 }
 
@@ -707,19 +708,164 @@ fn bootloader_script_needs_an_a_b_layout() {
     }
 }
 
+// --- a second store (design 40 §3.6) ---------------------------------------
+
+/// The DK once it keeps a revocation list too.
+const DK_TWO_STORES: Part = Part {
+    stores: &[REVOCATION_STORE, DURABLE_STORE],
+    ..NRF52840_DK
+};
+
+/// The gap design 31 leaves below the DK's identity store, filled.
+const DK_REVOCATION: &str = "REVOCATION_STORE : ORIGIN = 0x000FC000, LENGTH = 8K";
+
+/// [`DK_AB`] with `entry` declaring the revocation store.
+fn dk_with_revocations(entry: &str) -> MemoryMap {
+    let mut entries = DK_AB.to_vec();
+    entries.push(entry);
+    parse(&memory(&entries))
+}
+
+#[test]
+fn a_board_with_two_stores_gets_both_offsets() {
+    assert_eq!(
+        check(&dk_with_revocations(DK_REVOCATION), &DK_TWO_STORES),
+        Ok(vec![
+            (REVOCATION_STORE, 0xF_C000),
+            (DURABLE_STORE, 0xF_E000)
+        ])
+    );
+}
+
+#[test]
+fn a_store_offset_is_from_the_parts_flash_origin() {
+    let src = replace_region(
+        WL55_MEMORY_X,
+        FLASH,
+        "FLASH : ORIGIN = 0x08000000, LENGTH = 248K\n  \
+         REVOCATION_STORE : ORIGIN = 0x0803E000, LENGTH = 4K",
+    );
+    let part = Part {
+        stores: &[REVOCATION_STORE, DURABLE_STORE],
+        ..STM32WL55JC
+    };
+    assert_eq!(
+        check(&parse(&src), &part),
+        Ok(vec![
+            (REVOCATION_STORE, 0x3_E000),
+            (DURABLE_STORE, 0x3_F000)
+        ])
+    );
+}
+
+#[test]
+fn a_board_must_declare_every_store_it_names_and_no_other() {
+    assert_eq!(
+        check(&parse(&memory(DK_AB)), &DK_TWO_STORES),
+        Err(LayoutError::Missing(REVOCATION_STORE))
+    );
+    let one_store = Part {
+        stores: &[DURABLE_STORE],
+        ..NRF52840_DK
+    };
+    assert_eq!(
+        check(&dk_with_revocations(DK_REVOCATION), &one_store),
+        Err(LayoutError::Unexpected(REVOCATION_STORE.into()))
+    );
+}
+
+#[test]
+fn two_stores_may_not_share_flash() {
+    // One page too high: the list's second page is the identity's first.
+    let entry = "REVOCATION_STORE : ORIGIN = 0x000FD000, LENGTH = 8K";
+    assert_eq!(
+        check(&dk_with_revocations(entry), &DK_TWO_STORES),
+        Err(LayoutError::Overlap {
+            a: REVOCATION_STORE.into(),
+            a_region: region(0xF_D000, 8 * 1024),
+            b: DURABLE_STORE.into(),
+            b_region: region(0xF_E000, 8 * 1024),
+        })
+    );
+}
+
+#[test]
+fn a_second_store_may_not_sit_in_the_image_or_the_staging_slot() {
+    for (entry, over) in [
+        ("REVOCATION_STORE : ORIGIN = 0x00080000, LENGTH = 8K", FLASH),
+        ("REVOCATION_STORE : ORIGIN = 0x000FB000, LENGTH = 8K", DFU),
+    ] {
+        assert!(
+            matches!(
+                check(&dk_with_revocations(entry), &DK_TWO_STORES),
+                Err(LayoutError::Overlap { a, b, .. }) if a == over && b == REVOCATION_STORE
+            ),
+            "{entry}"
+        );
+    }
+}
+
+#[test]
+fn a_second_store_is_held_to_the_same_shape_as_the_first() {
+    for (entry, misaligned) in [
+        ("REVOCATION_STORE : ORIGIN = 0x000FC800, LENGTH = 6K", true),
+        ("REVOCATION_STORE : ORIGIN = 0x000FD000, LENGTH = 4K", false),
+    ] {
+        let err = check(&dk_with_revocations(entry), &DK_TWO_STORES).unwrap_err();
+        // The message must name the store at fault, not the identity store.
+        assert!(err.to_string().starts_with(REVOCATION_STORE), "{err}");
+        assert_eq!(
+            matches!(err, LayoutError::Misaligned { .. }),
+            misaligned,
+            "{err}"
+        );
+        assert_eq!(
+            matches!(err, LayoutError::StoreSize { .. }),
+            !misaligned,
+            "{err}"
+        );
+    }
+    let past_the_part = "REVOCATION_STORE : ORIGIN = 0x00100000, LENGTH = 8K";
+    assert!(matches!(
+        check(&dk_with_revocations(past_the_part), &DK_TWO_STORES),
+        Err(LayoutError::OutsidePart { name, .. }) if name == REVOCATION_STORE
+    ));
+}
+
+#[test]
+fn a_dongle_second_store_may_not_reach_the_open_bootloader() {
+    let mut entries = DONGLE_AB.to_vec();
+    entries.push("REVOCATION_STORE : ORIGIN = 0x000E0000, LENGTH = 8K");
+    let part = Part {
+        stores: &[REVOCATION_STORE, DURABLE_STORE],
+        ..NRF52840_DONGLE
+    };
+    assert!(matches!(
+        check(&parse(&memory(&entries)), &part),
+        Err(LayoutError::Reserved { name, owner: "Nordic Open Bootloader", .. }) if name == REVOCATION_STORE
+    ));
+}
+
 // --- generated source ----------------------------------------------------
 
 #[test]
-fn store_source_defines_the_base_in_hex() {
-    let src = store_source(0x0003_F000);
-    assert!(
-        src.contains("pub const DURABLE_STORE_BASE: u32 = 0x0003f000;"),
-        "{src}"
+fn store_source_defines_every_base_in_hex() {
+    let src = store_source(&[
+        (REVOCATION_STORE, 0x0003_E000),
+        (DURABLE_STORE, 0x0003_F000),
+    ]);
+    for line in [
+        "pub const REVOCATION_STORE_BASE: u32 = 0x0003e000;",
+        "pub const DURABLE_STORE_BASE: u32 = 0x0003f000;",
+    ] {
+        assert!(src.contains(line), "{line} missing from:\n{src}");
+    }
+    assert_eq!(
+        src.matches("/// Flash offset").count(),
+        2,
+        "each generated constant is documented: {src}"
     );
-    assert!(
-        src.contains("///"),
-        "the generated constant is documented: {src}"
-    );
+    assert_eq!(store_source(&[]), "");
 }
 
 // --- regions -------------------------------------------------------------

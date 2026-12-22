@@ -208,6 +208,8 @@ let
     firmware-esp32
     firmware-esp32s3
     firmware-esp32c6
+    firmware-check-esp32
+    firmware-check-esp32s3
     firmware-hil
     ;
 
@@ -402,6 +404,8 @@ in
     firmware-esp32
     firmware-esp32s3
     firmware-esp32c6
+    firmware-check-esp32
+    firmware-check-esp32s3
     firmware-hil
     wayfinder-web
     wayfinder-shark

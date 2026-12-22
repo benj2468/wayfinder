@@ -247,6 +247,36 @@ class PyAuthority:
         self, mac: PyMac, not_before: int, not_after: int
     ) -> PyRevocationRecord: ...
 
+class PyManagementServer:
+    """One node's management API on a TCP port, for `wayfinderctl` and the
+    dashboards. Requests wait until `serve` answers them, so a router is only
+    ever touched by the thread that drives it."""
+
+    def __init__(self, keypair: PyKeypair, address: str) -> None:
+        """Listen on `address` (`"127.0.0.1:7700"`; port 0 picks a free one)
+        as the node whose identity is `keypair`, whose holder may make any
+        request. Raises `ValueError` for an address that is not `IP:PORT` and
+        `OSError` for one that cannot be listened on."""
+
+    @property
+    def address(self) -> str:
+        """The `IP:PORT` it listens on."""
+
+    def fileno(self) -> int:
+        """A descriptor that is readable while a request is waiting."""
+
+    def serve(self, driver: PyDriver, now_ms: int) -> int:
+        """Answer every waiting request from `driver`'s router, as of `now_ms`
+        on the clock its ticks use, and return how many there were."""
+
+    def refuse(self) -> int:
+        """Drop the connections with a request waiting, as a node that is
+        powered off does, and return how many there were."""
+
+    def close(self) -> None:
+        """Stop listening and drop every connection. Closing twice is
+        harmless."""
+
 class PyDriver:
     """A tick-based, queue-backed wayfinder router."""
 
@@ -255,6 +285,7 @@ class PyDriver:
         mac: PyMac,
         trickle: list[tuple[int, int]],
         features: list[PyLinkFeatures] | None = None,
+        names: list[str] | None = None,
     ) -> None: ...
     def num_interfaces(self) -> int: ...
     def push_rx(

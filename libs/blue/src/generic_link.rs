@@ -165,6 +165,12 @@ impl<A: BleAdvertiser> BleLink<A> {
 }
 
 impl<A: BleAdvertiser> LinkT for BleLink<A> {
+    /// Each fragment is held for an advertising dwell, which leaves a few
+    /// kbit/s.
+    fn speed(&self) -> wayfinder::link::LinkSpeed {
+        wayfinder::link::LinkSpeed::Slow
+    }
+
     /// A broadcast medium: every `send` reaches every neighbor, whatever
     /// `data.dst` says. See [`wayfinder::link::FanOut::broadcast`].
     fn fan_out(&self) -> Option<wayfinder::link::FanOut> {
@@ -877,8 +883,9 @@ mod tests {
 
     /// A non-connectable advertisement is heard by every scanner in range.
     #[test]
-    fn declares_broadcast_fan_out() {
+    fn declares_broadcast_fan_out_and_slow_speed() {
         let (link, _sink) = BleLink::new(FakeAdvertiser::default(), BleSendMode::Legacy);
+        assert_eq!(link.speed(), wayfinder::link::LinkSpeed::Slow);
         assert_eq!(
             link.fan_out(),
             Some(wayfinder::link::FanOut::broadcast(
