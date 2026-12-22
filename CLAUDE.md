@@ -627,6 +627,10 @@ look at if a duty-cycle-limited radio segment gets crowded.
   one `.wffw` bundle (manifest + image; `--manifest-only` for the bare manifest). `user`, `vpn` and
   `enroll` survive as hidden top-level aliases and `security` as a visible one,
   all folded into their grouped form by `Command::canonical`.
+  `exporter` is the one subcommand that keeps running: a Prometheus scrape
+  target in front of one node, read over the management API so that a board
+  can be watched too. It holds its connection between scrapes because opening
+  a serial port resets an ESP32.
 - **bins/rylr998-cli** — a small host CLI for driving a RYLR998/498 module over
   a real serial port, for bringing up and debugging a LoRa link outside a full
   node. Split lib (`rylr998_cli::run_command`) + thin `clap` binary on purpose,

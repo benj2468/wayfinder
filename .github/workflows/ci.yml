@@ -248,17 +248,24 @@ jobs:
       - env:
           TITLE: ${{ github.event.pull_request.title }}
         run: printf '%s\n' "$TITLE" | docker run -i --rm -v "$PWD:/app" -w /app commitlint/commitlint
-  # Every commit reachable from this ref, not only the tree: in a public
-  # repository, a secret anywhere in history is published. `.gitleaks.toml`
-  # holds the allowlist for known non-secrets.
+  # Commits, not only the tree: in a public repository, a secret anywhere in
+  # history is published. A PR's run scans only the commits it brings, so it
+  # never fails for a match on someone else's branch. Every other run scans
+  # every branch, as `secret-scan.yml` also does daily: a secret on any pushed
+  # branch is published too, and that branch is where to fix it.
+  # `.gitleaks.toml` holds the allowlist for known non-secrets.
   secret-scan:
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+      # A PR's checkout is the PR merged onto its base, so `HEAD^1..HEAD` is
+      # what merging would add.
       # As the runner user, so git does not refuse a checkout it does not own.
-      - run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo zricethezav/gitleaks:v8.30.1 git --no-banner --redact --exit-code 1 .
+      - run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo zricethezav/gitleaks:v8.30.1 git --no-banner --redact --exit-code 1 --log-opts="$LOG_OPTS" .
+        env:
+          LOG_OPTS: ${{ github.event_name == 'pull_request' && 'HEAD^1..HEAD' || '--full-history --all' }}
   # clippy fully subsumes a plain `cargo build` (it still fails on any compile
   # error) and also covers tests/examples/benches through --all-targets.
   # Running both was a full duplicate compile of the workspace for no extra
