@@ -143,6 +143,9 @@ mod tokio_impl {
     use socket2::Type;
     use tokio::io::unix::AsyncFd;
 
+    #[cfg(target_os = "linux")]
+    use anyhow::Context;
+
     use crate::transport::FrameIo;
     use crate::transport::Link;
     use wayfinder::link::DynLinkT;
@@ -479,8 +482,45 @@ mod tokio_impl {
         Ok(socket)
     }
 
+    /// Ask interface `ifindex` to accept unicast frames for `addr` as well as
+    /// for its own address, for as long as `socket` is open.
+    ///
+    /// The kernel adds `addr` to the card's filter, or makes the interface
+    /// promiscuous when the card has no filter or no room left in it. Needs no
+    /// privilege beyond the one that opened the socket.
+    #[cfg(target_os = "linux")]
+    fn accept_unicast_for(socket: &Socket, ifindex: u32, addr: Mac) -> io::Result<()> {
+        let mut request = libc::packet_mreq {
+            mr_ifindex: ifindex as libc::c_int,
+            mr_type: libc::PACKET_MR_UNICAST as libc::c_ushort,
+            mr_alen: addr.0.len() as libc::c_ushort,
+            mr_address: [0; 8],
+        };
+        request.mr_address[..addr.0.len()].copy_from_slice(&addr.0);
+        // SAFETY: standard setsockopt with a correctly-sized `packet_mreq` that
+        // outlives the call.
+        let rc = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                SOL_PACKET,
+                libc::PACKET_ADD_MEMBERSHIP,
+                &request as *const _ as *const libc::c_void,
+                size_of::<libc::packet_mreq>() as socklen_t,
+            )
+        };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     /// Build a native raw-L2 mesh link bound to `interface`, filtering and
     /// stamping `ethertype`, type-erased as a [`LinkT`].
+    ///
+    /// `mesh_addr` is this node's mesh address, which neighbours put in the
+    /// destination of every frame meant for it. It is normally not the card's
+    /// own address, so the card is asked to accept it too; otherwise it would
+    /// drop those frames and pass only broadcasts.
     ///
     /// `ethertype` is the wire transport label only; the link carries BATMAN and
     /// presents [`DEFAULT_BATMAN_ETHER_TYPE`] to the router on receive, so any
@@ -500,7 +540,8 @@ mod tokio_impl {
     ) -> anyhow::Result<Box<DynLinkT<'static>>> {
         let ifindex = interface_index(interface)?;
         let socket = open_packet_socket(ifindex, ethertype)?;
-        let _ = mesh_addr;
+        accept_unicast_for(&socket, ifindex, mesh_addr)
+            .with_context(|| format!("asking {interface} to accept the mesh address"))?;
 
         let link = RawL2Link {
             fd: AsyncFd::new(socket)?,
