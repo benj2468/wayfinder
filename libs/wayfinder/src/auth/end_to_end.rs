@@ -1,3 +1,213 @@
+//! The end-to-end tags of design 46: one over a tracked data frame, made by the
+//! flow's source, and one over a delivery report, made by its destination.
+//!
+//! They answer a different question from the directed trailer in `pairwise.rs`.
+//! That one is remade at every hop under the two neighbours' key, so a captured
+//! relay re-signs whatever it did to the payload. These are made once, under the
+//! key the two *endpoints* share, so no relay between them can make one.
+//!
+//! Both are [`frame_tag`]s. The counter is `(epoch << 32) | seqno`, which the
+//! source never repeats (design 46 §3.1). The context names the role and both
+//! ends, sender first: the pairwise key is the same in both directions, so
+//! without the ends a tag could be sent back to the node that made it.
+
+use super::*;
+use batman::wire::BATMAN_VERSION;
+use wayfinder_auth::verify_frame_tag_prefix;
+
+/// Length in bytes of the tag a tracked data frame carries: a [`frame_tag`] cut
+/// to its first 8 bytes.
+///
+/// Shorter than a report's full [`TAG_LEN`] because it rides every frame, and
+/// no shorter because one forged frame can hold a false "lost" against an honest
+/// neighbour until the certificates change (design 46 §3.1).
+pub const DATA_TAG_LEN: usize = 8;
+
+/// Context prefix of a data tag. If a second tagged packet type ever takes this
+/// role, the type byte has to join the context.
+const DATA_DOMAIN: &[u8; 5] = b"wf-dt";
+/// Context prefix of a report tag.
+const REPORT_DOMAIN: &[u8; 5] = b"wf-dr";
+/// `domain ‖ version ‖ sender ‖ receiver`.
+const CONTEXT_LEN: usize = 5 + 1 + 6 + 6;
+
+/// What checking an end-to-end tag found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndToEndVerdict {
+    /// The named sender made this tag, over exactly these fields.
+    Verified,
+    /// The tag does not match: a forgery, or a frame changed on the way.
+    BadTag,
+    /// No live key is held for the sender, so nothing was checked. Kept apart
+    /// from [`BadTag`](Self::BadTag) because it points at a full key cache or a
+    /// peer not heard yet, not at an attack.
+    NoKey,
+}
+
+impl EndToEndVerdict {
+    /// The verdict of a tag comparison that was made.
+    fn from_match(matches: bool) -> Self {
+        if matches {
+            Self::Verified
+        } else {
+            Self::BadTag
+        }
+    }
+}
+
+/// The context both tags bind: the role, and who sent the frame to whom.
+fn context(domain: &[u8; 5], sender: Mac, receiver: Mac) -> [u8; CONTEXT_LEN] {
+    let mut out = [0u8; CONTEXT_LEN];
+    out[..5].copy_from_slice(domain);
+    out[5] = BATMAN_VERSION;
+    out[6..12].copy_from_slice(&sender.0);
+    out[12..].copy_from_slice(&receiver.0);
+    out
+}
+
+/// The counter both tags bind. `seqno` is a report's `highest`.
+fn counter(epoch: u32, seqno: u32) -> u64 {
+    (u64::from(epoch) << 32) | u64::from(seqno)
+}
+
+/// The tag a data frame from `source` to `destination` carries.
+fn data_tag(
+    key: &[u8; 32],
+    source: Mac,
+    destination: Mac,
+    epoch: u32,
+    seqno: u32,
+    payload: &[u8],
+) -> [u8; DATA_TAG_LEN] {
+    let context = context(DATA_DOMAIN, source, destination);
+    let full = frame_tag(key, counter(epoch, seqno), &context, payload);
+    let mut tag = [0u8; DATA_TAG_LEN];
+    tag.copy_from_slice(&full[..DATA_TAG_LEN]);
+    tag
+}
+
+/// The tag a report from `reporter` to `source` carries.
+fn report_tag(
+    key: &[u8; 32],
+    reporter: Mac,
+    source: Mac,
+    epoch: u32,
+    highest: u32,
+    bitmap: u64,
+) -> [u8; TAG_LEN] {
+    let context = context(REPORT_DOMAIN, reporter, source);
+    frame_tag(
+        key,
+        counter(epoch, highest),
+        &context,
+        &bitmap.to_be_bytes(),
+    )
+}
+
+impl<
+    const MAX_NEIGHBOR_KEYS: usize,
+    const MAX_REVOKED: usize,
+    const MAX_IN_FLIGHT_CERT_REQUESTS: usize,
+    const MAX_PENDING_REPLIES: usize,
+> OgmAuth<MAX_NEIGHBOR_KEYS, MAX_REVOKED, MAX_IN_FLIGHT_CERT_REQUESTS, MAX_PENDING_REPLIES>
+{
+    /// Tag a tracked data frame this node is sending to `destination`, which may
+    /// be any number of hops away.
+    ///
+    /// The caller must never pass the same `(epoch, seqno)` twice for one
+    /// `destination`: the key outlives a reboot, so a repeat would let a
+    /// recorded frame verify again. `None` when no live key is held for
+    /// `destination`.
+    pub fn tag_data(
+        &self,
+        destination: Mac,
+        epoch: u32,
+        seqno: u32,
+        payload: &[u8],
+    ) -> Option<[u8; DATA_TAG_LEN]> {
+        let key = self.live_neighbor(destination)?.pairwise_key;
+        Some(data_tag(
+            &key,
+            Mac(self.cert.node_mac),
+            destination,
+            epoch,
+            seqno,
+            payload,
+        ))
+    }
+
+    /// Check the tag of a tracked data frame that names `source` and is
+    /// addressed to this node.
+    ///
+    /// Says nothing about replay: a recorded frame verifies again, and the
+    /// receiver's ledger refuses it by its epoch and seqno.
+    pub fn verify_data(
+        &self,
+        source: Mac,
+        epoch: u32,
+        seqno: u32,
+        payload: &[u8],
+        tag: &[u8; DATA_TAG_LEN],
+    ) -> EndToEndVerdict {
+        let Some(neighbor) = self.live_neighbor(source) else {
+            return EndToEndVerdict::NoKey;
+        };
+        EndToEndVerdict::from_match(verify_frame_tag_prefix(
+            &neighbor.pairwise_key,
+            counter(epoch, seqno),
+            &context(DATA_DOMAIN, source, Mac(self.cert.node_mac)),
+            payload,
+            tag,
+        ))
+    }
+
+    /// Tag a delivery report this node is sending back to `source`, saying that
+    /// of the 64 frames ending at `(epoch, highest)`, those in `bitmap` arrived.
+    /// `None` when no live key is held for `source`.
+    pub fn tag_report(
+        &self,
+        source: Mac,
+        epoch: u32,
+        highest: u32,
+        bitmap: u64,
+    ) -> Option<[u8; TAG_LEN]> {
+        let key = self.live_neighbor(source)?.pairwise_key;
+        Some(report_tag(
+            &key,
+            Mac(self.cert.node_mac),
+            source,
+            epoch,
+            highest,
+            bitmap,
+        ))
+    }
+
+    /// Check the tag of a delivery report that names `reporter` and is addressed
+    /// to this node.
+    ///
+    /// Says nothing about replay: the source's ledger refuses a report from an
+    /// earlier boot, and judges each frame only once.
+    pub fn verify_report(
+        &self,
+        reporter: Mac,
+        epoch: u32,
+        highest: u32,
+        bitmap: u64,
+        tag: &[u8; TAG_LEN],
+    ) -> EndToEndVerdict {
+        let Some(neighbor) = self.live_neighbor(reporter) else {
+            return EndToEndVerdict::NoKey;
+        };
+        EndToEndVerdict::from_match(verify_frame_tag(
+            &neighbor.pairwise_key,
+            counter(epoch, highest),
+            &context(REPORT_DOMAIN, reporter, Mac(self.cert.node_mac)),
+            &bitmap.to_be_bytes(),
+            tag,
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::testutil::mac;
