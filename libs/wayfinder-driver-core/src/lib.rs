@@ -264,8 +264,9 @@ impl RequiredProof {
 /// attacker picked the branch, but that one branch was no check at all.
 ///
 /// Everything else requires a tag, including a sub-type this build does not
-/// recognise. `BatmanEngine::handle_rx` drops an unknown type anyway, so
-/// failing closed costs nothing.
+/// recognise. `BatmanEngine::handle_rx` relays an unknown type in the routed
+/// range (design 59), so this is what stops an outsider injecting one, and why
+/// every type in that range must use the pairwise tag.
 fn required_proof(payload: &[u8]) -> RequiredProof {
     match payload.first().copied().and_then(BatmanPacketType::from_u8) {
         Some(
@@ -1454,7 +1455,7 @@ pub fn plan_dispatch<'a, R: RouterOps>(
     let pkt_type = (protocol == DEFAULT_BATMAN_ETHER_TYPE)
         .then(|| buf.get(..body_len).and_then(<[u8]>::first).copied())
         .flatten()
-        .and_then(BatmanPacketType::from_u8);
+        .and_then(BatmanPacketType::gated_as);
 
     let mut targets = InterfaceSet::default();
     match egress {

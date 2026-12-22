@@ -145,6 +145,29 @@ impl BatmanPacketType {
             _ => None,
         }
     }
+
+    /// Whether `byte` is in the **routed** range, `0x40` to `0x7f` (design 59).
+    ///
+    /// Every packet in it starts with [`BatmanUnicastPacket`]'s nine bytes
+    /// (type, version, ttl, dest), and a relay changes nothing but `ttl`. That
+    /// promise is what lets a node relay a type newer than itself, so a type
+    /// that needs a relay to do anything more belongs outside the range.
+    pub const fn is_routed_range(byte: u8) -> bool {
+        matches!(byte, 0x40..=0x7f)
+    }
+
+    /// The packet type whose link gates (`tx_ogm`, `tx_data` and their receive
+    /// halves) apply to a packet starting with `byte`, or `None` when none do.
+    ///
+    /// A type this node knows is its own answer. One it does not know but can
+    /// relay is gated as a [`Unicast`](Self::Unicast): it may be data, and a
+    /// link asked to carry none must not be handed it on a guess.
+    pub const fn gated_as(byte: u8) -> Option<Self> {
+        match Self::from_u8(byte) {
+            None if Self::is_routed_range(byte) => Some(Self::Unicast),
+            known => known,
+        }
+    }
 }
 
 /// Originator Message header.  A variable-length TVLV region of `tvlv_len`

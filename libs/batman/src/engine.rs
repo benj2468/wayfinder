@@ -2205,31 +2205,77 @@ impl<
             return RoutingAction::Consumed; // Drop packet, expired
         }
 
-        // Rule 3: We are an intermediate relay node. Look up the next live hop
-        // for the final destination (stale hops are skipped).
-        if let Some(next) = self.next_hop(now, dst) {
-            // Re-write the mutable scratchpad/response buffer with the updated
-            // header and preserve the inner application payload after the header.
-            let mut updated_hdr = unicast_hdr;
+        // Rule 3: We are an intermediate relay node.
+        self.relay_unicast(now, frame, unicast_hdr, reply, "unicast_relay");
+        RoutingAction::Consumed
+    }
+
+    /// Handle a packet whose type this node does not know.
+    ///
+    /// One in the routed range ([`BatmanPacketType::is_routed_range`]) starts
+    /// with a unicast's header, so it can be relayed unread. Two rules differ
+    /// from a unicast's. It is relayed only when its link `dst` is this node,
+    /// because a copy overheard, or broadcast on the link, would be relayed by
+    /// everyone in range. And at its destination it is dropped, because there
+    /// is no inner frame this node could find to give the host.
+    ///
+    /// Any other unknown type is dropped: whatever hop limit it carries sits in
+    /// a header this node cannot read, and relaying without one loops forever.
+    fn handle_unknown<'rx, 'tx>(
+        &mut self,
+        now: core::time::Duration,
+        frame: &'tx LinkFrame,
+        reply: &mut LinkFrameDataMut<'rx>,
+    ) -> RoutingAction {
+        match BatmanUnicastPacket::read_from_prefix(&frame.payload) {
+            Ok((hdr, _))
+                if BatmanPacketType::is_routed_range(hdr.packet_type)
+                    && frame.dst == self.self_ident
+                    && hdr.dest != self.self_ident
+                    && hdr.ttl > 1 =>
+            {
+                trace!(packet_type = hdr.packet_type, dest = ?hdr.dest, ttl = hdr.ttl, "rx unknown routed type");
+                self.relay_unicast(now, frame, hdr, reply, "unknown_type_relay");
+            }
+            _ => trace_drop("unknown packet type"),
+        }
+        RoutingAction::Consumed
+    }
+
+    /// Write `frame` into `reply` for the next live hop toward `hdr.dest`
+    /// (stale hops are skipped), with its hop limit one lower and every byte
+    /// after `hdr` unchanged. Leaves `reply` untouched, which drops the packet,
+    /// when there is no route or it does not fit.
+    ///
+    /// `hdr` is `frame`'s own header, and the caller has checked that its `ttl`
+    /// is above 1.
+    fn relay_unicast<'rx, 'tx>(
+        &mut self,
+        now: core::time::Duration,
+        frame: &'tx LinkFrame,
+        hdr: BatmanUnicastPacket,
+        reply: &mut LinkFrameDataMut<'rx>,
+        what: &'static str,
+    ) {
+        if let Some(next) = self.next_hop(now, hdr.dest) {
+            let mut updated_hdr = hdr;
             updated_hdr.ttl -= 1;
 
             let size = core::mem::size_of::<BatmanUnicastPacket>();
             let inner = frame.payload.get(size..).unwrap_or(&[]);
             let total = size + inner.len();
 
-            // As above: skip the relay rather than panic if it doesn't fit the
-            // reply scratchpad (e.g. relaying toward a smaller-MTU link).
+            // Skip the relay rather than panic if it doesn't fit the reply
+            // scratchpad (e.g. relaying toward a smaller-MTU link).
             if total <= reply.payload.len() {
                 reply.dst = next;
                 reply.protocol = ETH_P_BATMAN;
                 reply.payload[..size].copy_from_slice(updated_hdr.as_bytes());
                 reply.payload[size..total].copy_from_slice(inner);
             } else {
-                self.note_relay_oversize_drop("unicast_relay", total, reply.payload.len());
+                self.note_relay_oversize_drop(what, total, reply.payload.len());
             }
         }
-
-        RoutingAction::Consumed // Route unknown, drop packet
     }
 
     /// Route an incoming multicast frame, which names an **explicit list of
@@ -2596,8 +2642,7 @@ impl<
         // Dispatch on the BATMAN sub-type tag (first payload byte) to the handler
         // that owns that packet type's routing logic.  A tag this build does not
         // know (`None`) is not an error, since a newer peer may speak a type we
-        // don't, but it can only be dropped: whatever hop limit it carries sits
-        // in a header we cannot read, and relaying without one loops forever.
+        // don't.
         match BatmanPacketType::from_u8(frame.payload[0]) {
             Some(BatmanPacketType::Ogm) => {
                 let action = self.handle_ogm(now, frame, local_quality, reply);
@@ -2661,10 +2706,7 @@ impl<
             Some(BatmanPacketType::NextHopChallenge) | Some(BatmanPacketType::NextHopResponse) => {
                 RoutingAction::Consumed
             }
-            None => {
-                trace_drop("unknown packet type");
-                RoutingAction::Consumed
-            }
+            None => self.handle_unknown(now, frame, reply),
         }
     }
 

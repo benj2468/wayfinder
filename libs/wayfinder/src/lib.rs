@@ -979,7 +979,9 @@ impl<
     /// unicast/multicast) require [`tx_data`]; any other sub-type (notably the
     /// lazy-cert control packets, which carry their own signature) is always
     /// permitted, as is `None` — a non-BATMAN frame or a sub-type this build
-    /// does not recognise.  The driver's egress fan-out consults this per
+    /// can neither recognise nor relay.  Derive it from a packet's first byte
+    /// with [`BatmanPacketType::gated_as`], which gates an unknown *routed*
+    /// type as data.  The driver's egress fan-out consults this per
     /// candidate interface so a partially participating link never puts a
     /// suppressed class on the wire.
     ///
@@ -1712,7 +1714,8 @@ impl<
 
         // The frame's BATMAN sub-type, decoded once for every gate and demux
         // below.  `None` is a non-BATMAN protocol, an empty payload, or a
-        // sub-type this build does not know. The engine drops all three.
+        // sub-type this build does not know. The engine drops all three, except
+        // that it relays an unknown sub-type in the routed range (design 59).
         let packet_type = if protocol == DEFAULT_BATMAN_ETHER_TYPE {
             frame
                 .payload
@@ -1876,7 +1879,13 @@ impl<
         // arms below and are never gated here — the auth control plane
         // must keep flowing regardless of data/routing gates.
         let features = self.link_features(iface_idx);
-        match packet_type {
+        let gated_as = packet_type.or_else(|| {
+            (frame.protocol.get() == DEFAULT_BATMAN_ETHER_TYPE)
+                .then(|| frame.payload.first().copied())
+                .flatten()
+                .and_then(BatmanPacketType::gated_as)
+        });
+        match gated_as {
             Some(BatmanPacketType::Ogm) if !features.rx_ogm => {
                 trace_drop("rx_ogm disabled on this link");
                 // Nothing is learned, but the sender may still need to

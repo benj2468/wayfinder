@@ -1086,10 +1086,12 @@ mod tests {
         );
         on_air.push((usize::MAX, stray));
 
-        for _ in 0..5 {
+        // Node 1, which it is addressed to, sends it on to node 5, which drops
+        // it. The three that only overheard it send nothing.
+        for copies_expected in [1, 0, 0, 0, 0] {
             on_air = round(&mut nodes, on_air);
             let copies = on_air.iter().filter(|(_, f)| f[14] == UNKNOWN).count();
-            assert_eq!(copies, 0, "the stray frame was relayed");
+            assert_eq!(copies, copies_expected, "the stray frame multiplied");
         }
     }
 
