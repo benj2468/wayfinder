@@ -57,7 +57,7 @@ def test_the_mesh_routes_around_a_dead_relay_and_the_relay_rejoins(seed):
     assert run.path_after is not None
     assert run.victim not in run.path_after
     assert run.rejoin_s is not None and run.rejoin_s < 10.0
-    healed = FAIL_AT_S + max(run.recovered_s, 10.0)
+    healed = FAIL_AT_S + run.recovered_s
     assert run.flow.delivery_ratio(healed, healed + 10.0) >= 0.9
 
 
