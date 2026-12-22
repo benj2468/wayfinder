@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        copy: [1, 2, 3, 4]
+        copy: [1, 2, 3, 4, 5, 6]
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
@@ -48,9 +48,4 @@ jobs:
       # `topology.py` runs it on the host, to mint identities and enroll nodes.
       - name: Build wayfinderctl for the host
         run: cargo build -p wayfinder-ctl
-      - run: scripts/diag.sh
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: evidence-${{ matrix.copy }}
-          path: evidence
+      - run: scripts/diag.sh ${{ matrix.copy }}
