@@ -11,6 +11,9 @@
 //! offset, size), turned into the binary table the bootloader reads, and
 //! handed to `esp-bootloader-esp-idf`'s own parser and `Ota`, so the checks
 //! are the library's as well as this file's.
+//!
+//! The S3 and C6 take no updates yet, but their tables hold the same two
+//! stores, so the checks on those run against all three files.
 
 use esp_bootloader_esp_idf::ota::Ota;
 use esp_bootloader_esp_idf::partitions::DataPartitionSubType;
@@ -22,7 +25,20 @@ use crate::esp_ota::OtaSlot;
 /// The board's partition table, as committed.
 const CSV: &str = include_str!("../../../bins/wayfinder-esp32/partitions.csv");
 
-/// The ESP32 module this board targets: 4 MiB of flash.
+/// Every ESP board's table, by board.
+const TABLES: [(&str, &str); 3] = [
+    ("esp32", CSV),
+    (
+        "esp32s3",
+        include_str!("../../../bins/wayfinder-esp32s3/partitions.csv"),
+    ),
+    (
+        "esp32c6",
+        include_str!("../../../bins/wayfinder-esp32c6/partitions.csv"),
+    ),
+];
+
+/// The smallest module every ESP board's table is laid out for: 4 MiB of flash.
 const FLASH_LEN: u32 = 4 * 1024 * 1024;
 /// Where the partition table sits; everything below it is the bootloader.
 const TABLE_AT: u32 = 0x8000;
@@ -58,7 +74,11 @@ fn number(field: &str) -> u32 {
 }
 
 fn rows() -> Vec<Row> {
-    CSV.lines()
+    rows_of(CSV)
+}
+
+fn rows_of(csv: &str) -> Vec<Row> {
+    csv.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .map(|l| {
@@ -75,7 +95,11 @@ fn rows() -> Vec<Row> {
 }
 
 fn row(name: &str) -> Row {
-    rows()
+    row_of(CSV, name)
+}
+
+fn row_of(csv: &str, name: &str) -> Row {
+    rows_of(csv)
         .into_iter()
         .find(|r| r.name == name)
         .unwrap_or_else(|| panic!("partitions.csv declares no `{name}`"))
@@ -165,26 +189,52 @@ fn otadata_is_the_two_sectors_the_library_requires() {
 
 #[test]
 fn the_durable_store_keeps_its_offset_and_room_for_its_two_pages() {
-    let store = row("wayfinder");
-    assert_eq!(
-        store.offset, STORE_AT,
-        "moving the store loses the node's identity"
-    );
-    assert!(store.size >= 2 * SECTOR, "FlashStore ping-pongs two pages");
+    for (board, csv) in TABLES {
+        let store = row_of(csv, "wayfinder");
+        assert_eq!(
+            store.offset, STORE_AT,
+            "{board}: moving the store loses the node's identity"
+        );
+        assert!(
+            store.size >= 2 * SECTOR,
+            "{board}: FlashStore ping-pongs two pages"
+        );
+    }
+}
+
+#[test]
+fn every_board_has_a_revocation_store_of_its_own() {
+    // Found by label at runtime; without it the board forgets every
+    // revocation on a reset (design 40 §3.4).
+    for (board, csv) in TABLES {
+        let store = row_of(csv, "wf_revoke");
+        assert_eq!(
+            (store.ty.as_str(), store.subtype.as_str()),
+            ("data", "undefined"),
+            "{board}"
+        );
+        assert!(
+            store.size >= 2 * SECTOR,
+            "{board}: FlashStore ping-pongs two pages"
+        );
+    }
 }
 
 #[test]
 fn every_partition_is_sector_aligned_inside_the_part_and_disjoint() {
-    let mut rows = rows();
-    rows.sort_by_key(|r| r.offset);
-    let mut end = TABLE_END;
-    for r in &rows {
-        assert_eq!(r.offset % SECTOR, 0, "{} is not sector-aligned", r.name);
-        assert_eq!(r.size % SECTOR, 0, "{} is not whole sectors", r.name);
-        assert!(r.offset >= end, "{} overlaps what is below it", r.name);
-        end = r.offset + r.size;
+    for (board, csv) in TABLES {
+        let mut rows = rows_of(csv);
+        rows.sort_by_key(|r| r.offset);
+        let mut end = TABLE_END;
+        for r in &rows {
+            let name = &r.name;
+            assert_eq!(r.offset % SECTOR, 0, "{board}: {name} is not aligned");
+            assert_eq!(r.size % SECTOR, 0, "{board}: {name} is not whole sectors");
+            assert!(r.offset >= end, "{board}: {name} overlaps what is below it");
+            end = r.offset + r.size;
+        }
+        assert!(end <= FLASH_LEN, "{board}: the table runs past 4 MiB");
     }
-    assert!(end <= FLASH_LEN, "the table runs past 4 MiB");
 }
 
 #[test]
