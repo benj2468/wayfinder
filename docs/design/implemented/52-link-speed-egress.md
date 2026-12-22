@@ -72,7 +72,10 @@ added. A rule comparing two links at a time ("three times faster wins unless
 
 The interface still comes from the proof alone. The link-quality table is
 written before a frame is authenticated, so anyone who forges a source address
-can write it, and it must not outrank a proof.
+can write it, and it must not outrank a proof. Until a neighbour has a proof, frames
+to it (a certificate request, for example) still leave by that table, so there
+speed is ignored: otherwise one forged frame on an unmeasured fast link would
+pull them off the link the neighbour is on.
 
 What changes is where the challenge is sent. The first of a round goes only to
 the fastest links that may carry data. If it goes unanswered, the retry, one

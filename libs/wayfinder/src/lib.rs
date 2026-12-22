@@ -3564,13 +3564,20 @@ impl<
     /// whether our frames arrive there.
     fn interface_toward(&self, now: core::time::Duration, neighbor: Mac) -> Option<usize> {
         let verified = self.batman.verified_interfaces(neighbor);
+        // With auth on, this answers only for a neighbour that holds no proof,
+        // from a table anyone can write by forging a source address. Speed
+        // would let one forged frame on an unmeasured fast link win outright.
+        let speed = |i| match self.auth {
+            Some(_) => crate::link::LinkSpeed::Slow,
+            None => self.link_speed(i),
+        };
         let admit =
             |i: usize| verified == 0 || (i < u16::BITS as usize && verified & (1 << i) != 0);
         let best =
             self.link_quality
                 .best_interface_among(Millis::from_duration(now), neighbor, |i| {
                     admit(i).then(|| EgressLink {
-                        speed: self.link_speed(i),
+                        speed: speed(i),
                         i_max_ms: self
                             .batman
                             .ogm_timers
@@ -5975,6 +5982,42 @@ mod ogm_auth_integration {
         let mut tx = [0u8; 1500];
         b.handle_frame(Duration::ZERO, iface, frame, &mut tx, &mut ());
         b.originator_count()
+    }
+
+    /// Before a neighbour has proven itself, a frame to it (a certificate
+    /// request, say) leaves by the link-quality table, which anyone can write
+    /// by forging a source address. A forged frame on a fast link that measures
+    /// no signal must not pull that traffic off the link the neighbour is
+    /// really on, so speed counts only on an open mesh (design 52 §4).
+    #[test]
+    fn a_forged_frame_on_a_fast_link_does_not_steer_an_unproven_neighbour() {
+        use crate::link::LinkSpeed;
+
+        let hear = |r: &mut CentralRouter| {
+            r.set_link_speed(0, LinkSpeed::Slow);
+            r.set_link_speed(1, LinkSpeed::Fast);
+            let bytes = link_frame(mac(2), &[0xff]);
+            let frame = LinkFrame::ref_from_bytes(&bytes).unwrap();
+            let mut tx = [0u8; 1500];
+            // Weak on purpose: below the quality at which speed stops counting.
+            let lora = LinkMetrics {
+                quality: Some(10),
+                ..Default::default()
+            };
+            r.handle_frame_with_metrics(Duration::ZERO, 0, frame, lora, &mut tx, &mut ());
+            r.handle_frame(Duration::ZERO, 1, frame, &mut tx, &mut ());
+            r.get_egress_interface(Duration::ZERO, mac(2))
+        };
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        assert_eq!(
+            hear(&mut router_with_auth(&authority, 1)),
+            Some(EgressInterface::Interface(0))
+        );
+        assert_eq!(
+            hear(&mut CentralRouter::new(mac(1))),
+            Some(EgressInterface::Interface(1)),
+            "an open mesh has no proof to wait for, and takes the fast link"
+        );
     }
 
     /// **Authentication is a property of the frame, never of the link it
