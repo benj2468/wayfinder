@@ -24,5 +24,5 @@ Shipped in three parts:
   them in `CentralRouter`, and every shell sends the reports that fall due. A
   host keeps rows for 16 destinations and 32 sources; a board keeps none.
 
-It stays inert until wf-sjgl adds the per-link setting and wf-ivmm calls
-`set_boot_epoch`.
+It stays inert until wf-ivmm calls
+`set_boot_epoch`. The per-interface setting is wf-sjgl.
