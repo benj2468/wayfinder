@@ -114,6 +114,8 @@
             firmware-esp32
             firmware-esp32s3
             firmware-esp32c6
+            firmware-check-esp32
+            firmware-check-esp32s3
             wayfinder-web
             wayfinder-shark
             wayfinder-tshark
@@ -737,6 +739,8 @@
           # packages. Linux only: that is all the fork's tarballs are pinned for.
           // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
             inherit (nixpkgs) firmware-esp32 firmware-esp32s3;
+            # What CI runs on them (`build-xtensa` in ci.yml).
+            inherit (nixpkgs) firmware-check-esp32 firmware-check-esp32s3;
           };
 
           # Run the HIL tests on the rig from an operator's machine (design 43

@@ -41,7 +41,8 @@ class Link:
     `Simulation(timing="arrival")`; tick timing ignores it. The default 10 ms
     is a de-synchronising value borrowed from BLE's `advDelay`, not a model of
     any driver here. A scenario standing for a radio that sends at once (both
-    LoRa drivers) sets 0. A link with no `medium` still delays: frames leave
+    LoRa drivers) sets 0, and so must one whose `medium` has `csma`: its backoff
+    does this job. A link with no `medium` still delays: frames leave
     in the order they were staged, each waiting for the one before it."""
 
     endpoints: tuple[str, ...]
@@ -66,6 +67,11 @@ class Link:
             raise ValueError(
                 f"link {self.name!r}: tx_delay_s={self.tx_delay_s} is not a "
                 "finite time >= 0"
+            )
+        if self.tx_delay_s > 0.0 and self.medium is not None and self.medium.csma:
+            raise ValueError(
+                f"link {self.name!r}: set tx_delay_s=0 with csma, whose random "
+                "backoff replaces it"
             )
         if self.band is not None and self.hopping is not None:
             raise ValueError(
