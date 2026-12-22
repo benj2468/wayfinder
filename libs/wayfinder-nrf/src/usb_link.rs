@@ -291,6 +291,11 @@ impl UsbNcmLink {
 }
 
 impl LinkT for UsbNcmLink {
+    /// Ethernet over USB, well above the board's 250 kbit/s radio.
+    fn speed(&self) -> wayfinder::link::LinkSpeed {
+        wayfinder::link::LinkSpeed::Fast
+    }
+
     async fn send(&mut self, origin: Mac, data: &LinkFrameData<'_>) -> Result<usize, LinkError> {
         let Some(n) = frame_into_buf(origin, MESH_ETHERTYPE, data, &mut self.tx_buf) else {
             trace!(

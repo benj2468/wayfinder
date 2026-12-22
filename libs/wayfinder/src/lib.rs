@@ -43,6 +43,7 @@ use interfaces::frame::LinkFrameData;
 use interfaces::frame::LinkFrameDataMut;
 use interfaces::frame::Mac;
 use interfaces::link::LinkMetrics;
+use interfaces::time::Millis;
 use tracing::debug;
 use tracing::error;
 use tracing::info;
@@ -71,6 +72,7 @@ fn trace_drop(reason: &'static str) {
 }
 
 use crate::auth::OgmAuth;
+use crate::link_quality::EgressLink;
 use crate::link_quality::LinkQualityTable;
 use crate::link_quality::normalize_quality;
 use crate::routing_table::IdentTable;
@@ -762,6 +764,9 @@ pub struct CentralRouter<
     ///
     /// [`LinkFeatures`]: crate::features::LinkFeatures
     link_features: [crate::features::LinkFeatures; INTERFACES],
+    /// How fast each interface is, indexed by interface registration order
+    /// (`iface_idx`). See [`set_link_speed`](CentralRouter::set_link_speed).
+    link_speeds: [crate::link::LinkSpeed; INTERFACES],
     /// Per-interface human-readable names, indexed by interface registration
     /// order (`iface_idx`).  Empty means unnamed.  Purely display metadata for
     /// the management API — no routing decision reads them and they never reach
@@ -862,6 +867,7 @@ impl<
             runtime_config_active: false,
             untaggable_drop_rate: RateEstimator::default(),
             link_features: [crate::features::LinkFeatures::default(); INTERFACES],
+            link_speeds: [crate::link::LinkSpeed::default(); INTERFACES],
             // `InterfaceName` isn't `Copy`, so the array-repeat shorthand the
             // other per-interface banks use doesn't apply here.
             iface_names: core::array::from_fn(|_| InterfaceName::new()),
@@ -927,6 +933,44 @@ impl<
     /// an unconfigured or out-of-range index.
     pub fn link_features(&self, idx: usize) -> crate::features::LinkFeatures {
         self.link_features.get(idx).copied().unwrap_or_default()
+    }
+
+    /// Set how fast interface `idx` is, which decides between two links to the
+    /// same neighbour (design 52). Out-of-range indices are ignored. Call once
+    /// per interface at driver wiring time with what the link declares
+    /// ([`LinkT::speed`](crate::link::LinkT::speed)); an unset interface is
+    /// [`LinkSpeed::Medium`](crate::link::LinkSpeed::Medium).
+    pub fn set_link_speed(&mut self, idx: usize, speed: crate::link::LinkSpeed) {
+        if let Some(slot) = self.link_speeds.get_mut(idx) {
+            *slot = speed;
+        }
+    }
+
+    /// How fast interface `idx` is taken to be; the default for an unset or
+    /// out-of-range index.
+    pub fn link_speed(&self, idx: usize) -> crate::link::LinkSpeed {
+        self.link_speeds.get(idx).copied().unwrap_or_default()
+    }
+
+    /// Whether the challenge just issued to `neighbor` goes out interface
+    /// `idx` (design 52 §4).
+    ///
+    /// The first challenge of a round goes only to the fastest links that carry
+    /// data, and once one has been missed they go to every link. The interface
+    /// a neighbour answers on is the one its traffic takes, so this is what
+    /// makes that the fast one. The choice rests on this node's configuration
+    /// and on `neighbor`'s silence, never on where a frame claiming to be from
+    /// it was heard, which anyone could forge.
+    pub fn challenge_covers(&self, neighbor: Mac, idx: usize) -> bool {
+        let carries = |i: &usize| self.link_may_tx(*i, Some(BatmanPacketType::NextHopChallenge));
+        if !carries(&idx) {
+            return false;
+        }
+        let fastest = (0..self.iface_count)
+            .filter(carries)
+            .map(|i| self.link_speed(i))
+            .max();
+        self.batman.challenge_missed(neighbor) || Some(self.link_speed(idx)) >= fastest
     }
 
     /// Whether interface `idx`'s features permit **transmitting** an outgoing
@@ -1703,7 +1747,7 @@ impl<
         //    ticket existed: accounting here is pre-auth, so a revoked node
         //    that was still transmitting re-created its link-quality row on
         //    every frame, faster than the periodic prune could remove it. It
-        //    also kept biasing `best_interface_for`, which reads this table —
+        //    also kept biasing `best_interface_among`, which reads this table —
         //    a node the operator has ejected must not steer egress.
         //
         //    Narrower than "any sender the routing table does not know", which
@@ -1718,7 +1762,8 @@ impl<
         //    dropped below anyway, so there is no clamp left to preserve.
         if !shunned {
             let quality = normalize_quality(&metrics);
-            self.link_quality.update(frame.src, iface_idx, quality);
+            self.link_quality
+                .update(Millis::from_duration(now), frame.src, iface_idx, quality);
         }
 
         // 0b. Account the frame against this interface's ingress rate before
@@ -2734,6 +2779,7 @@ impl<
         let batman = &self.batman;
         self.link_quality
             .retain_live(|neighbor| batman.originator_table.contains_key(&neighbor));
+        self.link_quality.expire_silent(Millis::from_duration(now));
         if let Some(len) = produced {
             // When auth is enabled, append our cert (or, under lazy cert
             // distribution, just its fingerprint) + OGM signature so peers
@@ -3508,23 +3554,39 @@ impl<
     fn interface_to_neighbor(&self, now: core::time::Duration, neighbor: Mac) -> Option<usize> {
         self.batman
             .proven_interface(now, neighbor)
-            .or_else(|| self.interface_toward(neighbor))
+            .or_else(|| self.interface_toward(now, neighbor))
     }
 
-    /// The best measured interface toward `neighbor`, preferring, on an open
-    /// mesh, those it has shown it hears us on: a stronger signal *from* it on
-    /// another interface says nothing about whether our frames arrive there.
-    fn interface_toward(&self, neighbor: Mac) -> Option<usize> {
+    /// The best interface toward `neighbor` by liveness, speed and signal
+    /// ([`best_interface_among`](LinkQualityTable::best_interface_among)),
+    /// preferring, on an open mesh, those it has shown it hears us on: a
+    /// stronger signal *from* it on another interface says nothing about
+    /// whether our frames arrive there.
+    fn interface_toward(&self, now: core::time::Duration, neighbor: Mac) -> Option<usize> {
         let verified = self.batman.verified_interfaces(neighbor);
+        let admit =
+            |i: usize| verified == 0 || (i < u16::BITS as usize && verified & (1 << i) != 0);
+        let best =
+            self.link_quality
+                .best_interface_among(Millis::from_duration(now), neighbor, |i| {
+                    admit(i).then(|| EgressLink {
+                        speed: self.link_speed(i),
+                        i_max_ms: self
+                            .batman
+                            .ogm_timers
+                            .get(i)
+                            .map_or(batman::DEFAULT_OGM_INTERVAL, |t| t.i_max())
+                            .as_millis()
+                            .try_into()
+                            .unwrap_or(u32::MAX),
+                    })
+                });
         if verified == 0 {
-            return self.link_quality.best_interface_for(neighbor);
+            return best;
         }
-        let admit = |i: usize| i < u16::BITS as usize && verified & (1 << i) != 0;
-        self.link_quality
-            .best_interface_among(neighbor, admit)
-            // Verified where nothing was measured: it hears us on one
-            // interface and we hear it on another.
-            .or(Some(verified.trailing_zeros() as usize))
+        // Verified where nothing was measured: it hears us on one interface and
+        // we hear it on another.
+        best.or(Some(verified.trailing_zeros() as usize))
     }
 
     /// How many neighbours this node hears but has no evidence hear it: the

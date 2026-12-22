@@ -33,6 +33,7 @@ use tun_rs::DeviceBuilder;
 use tun_rs::Layer;
 use wayfinder::config::Config;
 use wayfinder::config::LinkFeatures;
+use wayfinder::config::LinkSpeed;
 use wayfinder::config::LinkTransport;
 use wayfinder::config::LocalDistributionMechanism;
 use wayfinder::config::ServerConfig;
@@ -675,6 +676,7 @@ async fn main() -> anyhow::Result<()> {
     let mut trickle: Vec<TrickleConfig> = Vec::new();
     let mut features: Vec<LinkFeatures> = Vec::new();
     let mut names: Vec<String> = Vec::new();
+    let mut speeds: Vec<Option<LinkSpeed>> = Vec::new();
     for (idx, link) in config.links.into_iter().enumerate() {
         // Resolve the label before the transport is moved out below; an unnamed
         // link falls back to its transport kind plus this index.
@@ -758,6 +760,7 @@ async fn main() -> anyhow::Result<()> {
                 bail!("test links are only valid in the test harness, not the wayfinder-tap node")
             }
         }
+        speeds.push(link.speed);
         trickle.push(link.ogm);
         features.push(link.features);
     }
@@ -876,6 +879,11 @@ async fn main() -> anyhow::Result<()> {
         names,
         query_rx,
     );
+    for (idx, speed) in speeds.into_iter().enumerate() {
+        if let Some(speed) = speed {
+            driver.set_link_speed(idx, speed).await;
+        }
+    }
     // Where certificate-validity time comes from. Applied before anything can
     // make a dated decision, and reported at startup either way: an operator
     // whose node is silently refusing to issue certificates must be able to see

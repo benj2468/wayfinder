@@ -171,6 +171,11 @@ pub struct UdpMultiLink {
 }
 
 impl LinkT for UdpMultiLink {
+    /// An IP or Ethernet carrier: megabits, unless config says otherwise.
+    fn speed(&self) -> wayfinder::link::LinkSpeed {
+        wayfinder::link::LinkSpeed::Fast
+    }
+
     fn fan_out(&self) -> Option<wayfinder::link::FanOut> {
         self.fan_out
     }
@@ -979,6 +984,7 @@ mod tests {
             .await
             .expect("hub mode is always valid");
         assert_eq!(link.fan_out(), None);
+        assert_eq!(link.speed(), wayfinder::link::LinkSpeed::Fast);
     }
 
     // ── apply_discovery_mode (real sockets) ──────────────────────────────────

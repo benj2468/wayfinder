@@ -380,6 +380,7 @@ fn line_of_three_mid_gated(mid_far_link: LinkFeatures) -> TestHarness {
                     },
                     ogm: TrickleConfig::default(),
                     features: mid_far_link,
+                    speed: None,
                 },
             ],
             ..Default::default()
@@ -459,6 +460,7 @@ fn diamond(i_max_ms: u64) -> TestHarness {
                         i_max_ms,
                     },
                     features: LinkFeatures::default(),
+                    speed: None,
                 })
                 .collect(),
             ..Default::default()
@@ -2864,6 +2866,7 @@ fn real_keepalive_tick_switches_route_when_it_stops() {
             i_max_ms: i_max.as_millis() as u64,
         },
         features: LinkFeatures::default(),
+        speed: None,
     };
     config.machines.push(TestMachineConfig {
         name: "a".into(),
@@ -3040,6 +3043,7 @@ fn diamond_plus_k5(i_max_ms: u64) -> TestHarness {
                     i_max_ms,
                 },
                 features: LinkFeatures::default(),
+                speed: None,
             })
             .collect();
         config.machines.push(TestMachineConfig {
@@ -3609,6 +3613,7 @@ fn ping_chain() -> TestHarness {
             i_max_ms: 200,
         },
         features: LinkFeatures::default(),
+        speed: None,
     };
     config.machines.push(TestMachineConfig {
         name: "a".into(),

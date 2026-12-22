@@ -583,6 +583,13 @@ impl<
         }
     }
 
+    /// Whether `neighbor` has let a challenge go unanswered since it last
+    /// proved itself, not counting the newest one, which may still be in
+    /// flight.
+    pub fn challenge_missed(&self, neighbor: Mac) -> bool {
+        self.challenged.get(&neighbor).is_some_and(|(_, n)| *n > 0)
+    }
+
     /// How long to wait after a challenge that has gone unanswered `misses`
     /// times before trying again: `i_min << misses`, capped at
     /// [`seed_interval`](Self::seed_interval).

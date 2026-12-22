@@ -83,6 +83,11 @@ impl<S> LinkT for RylrClient<S>
 where
     S: Read + Write + Send,
 {
+    /// LoRa carries a few kbit/s at any setting.
+    fn speed(&self) -> wayfinder::link::LinkSpeed {
+        wayfinder::link::LinkSpeed::Slow
+    }
+
     /// A broadcast medium: every `send` reaches every neighbor, whatever
     /// `data.dst` says. See [`wayfinder::link::FanOut::broadcast`].
     fn fan_out(&self) -> Option<wayfinder::link::FanOut> {
@@ -661,8 +666,9 @@ mod tests {
     /// `AT+SEND=0` is the module's broadcast address, so every send reaches
     /// every module on the network id: a broadcast medium, declared as one.
     #[test]
-    fn declares_broadcast_fan_out() {
+    fn declares_broadcast_fan_out_and_slow_speed() {
         let client = RylrClient::new(FakeSerial::new(b"")).unwrap();
+        assert_eq!(client.speed(), wayfinder::link::LinkSpeed::Slow);
         assert_eq!(
             client.fan_out(),
             Some(wayfinder::link::FanOut::broadcast(

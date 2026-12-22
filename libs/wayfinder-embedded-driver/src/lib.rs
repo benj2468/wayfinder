@@ -614,6 +614,7 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
             router.configure_interface_ogm(idx, cfg.i_min, cfg.i_max, Duration::ZERO);
             let link_features = features.get(idx).copied().unwrap_or_default();
             router.set_link_features(idx, link_features);
+            router.set_link_speed(idx, self.links[idx].speed());
             if let Some(name) = names.get(idx) {
                 router.set_interface_name(idx, name);
             }
