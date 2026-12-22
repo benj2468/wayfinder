@@ -87,7 +87,8 @@ class Cell:
 
     t_s: float
     judged: int
-    received: int
+    received: float
+    """How many arrived; a fraction where only a share is known."""
     route: tuple[Hop, ...]
     """The route the polled tables gave at `t_s`, source to destination."""
 
@@ -271,7 +272,7 @@ def raw_loss(cells: Sequence[Cell]) -> list[Suspect]:
     """The comparison without a model: relays by the share of judged packets
     lost on routes through them, `score` being that share."""
     n: dict[str, int] = defaultdict(int)
-    k: dict[str, int] = defaultdict(int)
+    k: dict[str, float] = defaultdict(float)
     for c in cells:
         for v in c.relays:
             n[v] += c.judged
@@ -302,6 +303,8 @@ class Episode:
 CONDITIONS = {
     "counts": "both ends of a flow are asked what they sent and received",
     "reports": "the source's design 46 ledger, whose reports can be lost",
+    "reports, corrected": "that ledger, if a late report may correct a timeout",
+    "reports, running count": "and each report also carries a total received",
     "counts, false next hop": "the insider blames a neighbour (`frame_neighbour`)",
     "counts, 5 s polls": "tables five seconds stale at worst, not one",
 }
@@ -314,7 +317,7 @@ STREAM_START_S = 10.0
 
 
 def cells_of(
-    verdicts: Iterable[tuple[Any, Iterable[tuple[float, bool]]]],
+    verdicts: Iterable[tuple[Any, Iterable[tuple[float, float]]]],
     polls: Sequence[Poll],
     *,
     from_s: float,
@@ -327,7 +330,7 @@ def cells_of(
     times = np.array([p.t_s for p in polls])
     out = []
     for flow, judged in verdicts:
-        tally: dict[int, list[int]] = defaultdict(lambda: [0, 0])
+        tally: dict[int, list[float]] = defaultdict(lambda: [0, 0])
         for t, received in judged:
             i = int(np.searchsorted(times, t, side="right")) - 1
             if i >= 0 and from_s <= t < to_s:
@@ -336,8 +339,44 @@ def cells_of(
         for i, (n, k) in sorted(tally.items()):
             route = polls[i].route(flow.src, flow.dest)
             if route is not None:
-                out.append(Cell(polls[i].t_s, n, k, route))
+                out.append(Cell(polls[i].t_s, int(n), k, route))
     return tuple(out)
+
+
+def corrected_verdicts(
+    flow: Any,
+    arrived: Sequence[tuple[float, int, frozenset[int]]],
+    *,
+    running: bool,
+) -> list[tuple[float, float]]:
+    """`(send time, received)` for every tracked packet of `flow`, given the
+    delivery reports that `arrived` (`delivery.report_times`' triples).
+
+    Design 46 judges a packet once, so one that timed out stays lost however
+    late a report shows it arrived. Here any report that covers a packet
+    settles it. With `running`, a report also carries how many packets the
+    destination has counted in all. That settles the packets no bitmap
+    reaches, between two reports more than 64 packets apart: each is credited
+    the share of them that arrived. A packet past the last report's highest
+    is lost, because nothing tells its source otherwise."""
+    credit: dict[int, float] = {}
+    counted = 0
+    previous = -1
+    tracked = [(seq, t) for seq, t in flow.sent if flow.hops(seq)]
+    for t_s, highest, covered in arrived:
+        credit.update(dict.fromkeys(covered, 1.0))
+        if not running or highest <= previous:
+            continue
+        total = sum(at <= t_s and seq <= highest for seq, at in flow.received.items())
+        low = min(covered, default=highest)
+        gap = [q for q, _ in tracked if previous < q < min(low, highest - 63)]
+        if gap:
+            inside = sum(previous < q for q in covered)
+            share = min(max((total - counted - inside) / len(gap), 0.0), 1.0)
+            for q in gap:
+                credit[q] = max(credit.get(q, 0.0), share)
+        counted, previous = total, highest
+    return [(t, credit.get(seq, 0.0)) for seq, t in tracked]
 
 
 def frame_neighbour(polls: Sequence[Poll], insider: str) -> list[Poll]:
@@ -381,11 +420,12 @@ def run_episode(
     seed: int,
     *,
     ranges: Any,
+    fading: Any = None,
     attacked: bool,
     behaviours: tuple[str, ...] = ("selective_forwarding", "grayhole"),
     window_s: float = 60.0,
 ) -> Episode:
-    """Draw `seed`'s field with one insider on its busiest relay, add three to
+    """Draw `seed`'s field (faded, if given `FadingRanges`) with one insider on its busiest relay, add three to
     eight background streams between honest radios, run it (or its honest
     twin) polling every node each second, and reduce the `window_s` after the
     onset to cells under each of `CONDITIONS`.
@@ -405,6 +445,7 @@ def run_episode(
             onset_s=(ONSET_S, ONSET_S), placement="central", behaviours=behaviours
         ),
         traffic=TrafficRanges(start_s=(STREAM_START_S, STREAM_START_S)),
+        fading=fading,
     )
     (insider,) = drawn.insiders
     sim = (drawn if attacked else honest_twin(drawn)).build_simulation()
@@ -447,11 +488,15 @@ def run_episode(
         (f, [(t, seq in f.received) for seq, t in f.sent if f.hops(seq)])
         for f in sim.flows
     ]
-    reports = []
+    reports, corrected, totalled = [], [], []
     for f in sim.flows:
         sent = dict(f.sent)
-        ledger = delivery.judge(f, report_arrives=partial(report_arrives, f))
+        arrived = [r for r in delivery.report_times(f) if report_arrives(f, r[0])]
+        got = {t for t, _, _ in arrived}
+        ledger = delivery.judge(f, report_arrives=got.__contains__)
         reports.append((f, [(sent[v.seq], v.received) for v in ledger.verdicts]))
+        corrected.append((f, corrected_verdicts(f, arrived, running=False)))
+        totalled.append((f, corrected_verdicts(f, arrived, running=True)))
     framed = frame_neighbour(polls, insider.node) if attacked else polls
     window = partial(cells_of, from_s=ONSET_S, to_s=ONSET_S + window_s)
     withheld = 0
@@ -476,6 +521,8 @@ def run_episode(
                 (
                     window(counts, polls),
                     window(reports, polls),
+                    window(corrected, polls),
+                    window(totalled, polls),
                     window(counts, framed),
                     window(counts, polls[::5]),
                 ),
@@ -550,6 +597,11 @@ def main(argv: list[str] | None = None) -> int:
     attacked and honest meshes neither has seen."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--field", choices=("default", "sharp"), default="sharp")
+    parser.add_argument(
+        "--fading",
+        action="store_true",
+        help="draw shadowing and multipath that last (`FadingRanges`)",
+    )
     parser.add_argument("--fit-seeds", type=_seeds, default=range(300, 340))
     parser.add_argument("--calibrate-seeds", type=_seeds, default=range(340, 440))
     parser.add_argument("--test-seeds", type=_seeds, default=range(440, 540))
@@ -559,9 +611,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--jobs", type=int, default=None)
     args = parser.parse_args(argv)
 
+    from wayfinder_sim.randomise import FadingRanges
+
+    ranges = _ranges(args.field)
+    if args.fading:
+        # The wider default stood in for fading; both would count it twice.
+        ranges = dataclasses.replace(ranges, noise_sigma_db=(0.5, 1.5))
     run = partial(
         run_episode,
-        ranges=_ranges(args.field),
+        ranges=ranges,
+        fading=FadingRanges() if args.fading else None,
         window_s=args.window,
     )
     with ProcessPoolExecutor(args.jobs) as pool:
@@ -572,7 +631,7 @@ def main(argv: list[str] | None = None) -> int:
         attacked = list(pool.map(partial(run, attacked=True), args.test_seeds))
 
     print(
-        f"{args.field} fields: fitted on {len(fit)} honest meshes, threshold from "
+        f"{args.field} fields{', faded' if args.fading else ''}: fitted on {len(fit)} honest meshes, threshold from "
         f"{len(calibrate)} more at {args.false_alarms:.0%} false alarms, tested on "
         f"{len(attacked)} attacked meshes and their {len(clean)} honest twins; "
         f"{args.window:g} s of evidence"
