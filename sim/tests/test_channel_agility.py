@@ -1,5 +1,5 @@
 """The channel-change state machine a mesh uses to leave a jammed channel
-together (`wayfinder_sim.agility`, design 52).
+together (`wayfinder_sim.agility`, design 53).
 
 Each radio runs one `ChannelAgent`: plain owned state, told what it heard and
 when, answering with what to do. These tests drive it on an explicit clock.

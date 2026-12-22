@@ -680,7 +680,7 @@ Four primitives for the resilience and capacity scenarios:
   `Simulation.tune` puts one radio of a contended link on a channel of its own
   (radios on different channels neither hear nor collide with each other), and
   `Simulation.on_frame` lets a protocol run beside the router.
-  `wayfinder_sim.agility` uses both for design 52's rule: a radio that stops
+  `wayfinder_sim.agility` uses both for design 53's rule: a radio that stops
   hearing everyone announces the next channel, leaves, and the rest follow.
   `sim/scenarios/anti_jam_sweep.py` runs it on 40 fields against jammers on
   one radio, on the whole field, following the mesh, and on every channel.

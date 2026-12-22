@@ -1,4 +1,4 @@
-"""Channel agility: a mesh leaving a jammed channel together (design 52).
+"""Channel agility: a mesh leaving a jammed channel together (design 53).
 
 A `ChannelAgent` runs beside one radio's router. It is told what the radio
 heard (`heard`, `heard_state`) and asked what to do (`poll`), and answers with

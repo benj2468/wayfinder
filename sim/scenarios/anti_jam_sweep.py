@@ -1,5 +1,5 @@
 """Anti-jam sweep: does a jammed mesh get to a clear channel, all of it?
-Design 52's measurement.
+Design 53's measurement.
 
 `jam_detect_sweep.py` showed that a jammed radio can tell. This asks what it
 can then do about it with no more than a radio that can change channel. The
@@ -15,7 +15,7 @@ throughout, one of them to the target radio and one from it.
 **Attacks** (`ATTACKS`) start at `EVENT_S`, once routes have settled. Jamming
 lasts `EVENT_FOR_S`. **Responses** (`ARMS`): `fixed` never moves; `alone` moves
 each radio to the next channel on its own alarm; `search` also goes looking when
-it finds nobody there; `together` is design 52's rule, `wayfinder_sim.agility`.
+it finds nobody there; `together` is design 53's rule, `wayfinder_sim.agility`.
 
 **Results.** Seeds 100-139. The rule's timings were settled on seeds 0-11.
 Delivery is about 61% with nothing wrong: a mesh has no link-layer retries here,
@@ -45,7 +45,7 @@ and these fields are full of marginal links. Read the rest against that.
 
 **Not modelled.** Radios that move; a jammer that covers part of the channels or
 moves itself; carrier sense, which on a real radio can stop a jammed node from
-announcing at all (design 52 §4.7); a captured member that moves the mesh out of
+announcing at all (design 53 §4.7); a captured member that moves the mesh out of
 spite. Messages are taken as authentic. A radio in between, jammed enough to lose
 some neighbours but not all, raises no alarm of its own and relies on others'.
 
@@ -124,7 +124,7 @@ ARMS = {
     "together": Policy(),
 }
 """How the radios respond: never moving; each moving on its own alarm and
-nothing else; the same, but searching when it finds nobody; and design 52's
+nothing else; the same, but searching when it finds nobody; and design 53's
 rule."""
 COMPARED = {
     "quiet": ("fixed", "together"),
@@ -138,7 +138,7 @@ COMPARED = {
 another: with no alarm nobody moves alone, and a jammer that silences every
 radio at once leaves nobody behind to search for."""
 SEEDS = tuple(range(100, 140))
-"""Not 0-39: design 52's timings were settled on seeds 0-11."""
+"""Not 0-39: design 53's timings were settled on seeds 0-11."""
 
 
 @dataclasses.dataclass(frozen=True)

@@ -1,4 +1,4 @@
-# 52 — Channel agility: leaving a jammed channel together
+# 53 — Channel agility: leaving a jammed channel together
 
 **Status:** Proposed. The rule in §4 runs in the simulator
 (`sim/src/wayfinder_sim/agility.py`) and is measured in §2. Nothing here is on
