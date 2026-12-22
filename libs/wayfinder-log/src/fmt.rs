@@ -346,29 +346,33 @@ mod tests {
         assert_eq!(render(&Fixed3(-1e300)), "<f64>");
     }
 
-    /// 128-bit integers render in full, including middle chunks that need
-    /// zero-padding, without `u128`'s own formatter.
+    /// 128-bit integers render in hex, every digit kept: the low half is
+    /// zero-padded whenever the high half is printed.
     #[test]
-    fn u128_renders_every_digit() {
+    fn u128_renders_in_hex() {
         for v in [
             0,
             42,
             u128::from(u64::MAX),
             u128::from(u64::MAX) + 1,
-            5 * 10u128.pow(19) + 7,
-            10u128.pow(38) + 3,
+            (7 << 64) | 0xab,
             u128::MAX,
         ] {
-            assert_eq!(render(&Wide128::from(v)), v.to_string(), "{v}");
+            assert_eq!(render(&Wide128::from(v)), format!("{v:#x}"), "{v}");
         }
     }
 
-    /// Signed 128-bit values, including `i128::MIN`, whose magnitude does not
-    /// fit an `i128`.
+    /// Signed 128-bit values render as a sign and a magnitude, not as two's
+    /// complement, including `i128::MIN`, whose magnitude does not fit an
+    /// `i128`.
     #[test]
-    fn i128_renders_every_digit_and_its_sign() {
-        for v in [0, -1, 17, i128::from(i64::MIN) - 1, i128::MIN, i128::MAX] {
-            assert_eq!(render(&Wide128::from(v)), v.to_string(), "{v}");
+    fn i128_renders_its_sign_and_a_hex_magnitude() {
+        for v in [0, 17, i128::MAX] {
+            assert_eq!(render(&Wide128::from(v)), format!("{v:#x}"), "{v}");
+        }
+        for v in [-1, i128::from(i64::MIN) - 1, i128::MIN] {
+            let magnitude = v.unsigned_abs();
+            assert_eq!(render(&Wide128::from(v)), format!("-{magnitude:#x}"), "{v}");
         }
     }
 }
