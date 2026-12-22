@@ -867,6 +867,8 @@ estimate of the share it drops, which is what an operator would act on.
 ```bash
 uv run python -m wayfinder_ml.insider_locate --field sharp    # about 9 min on 4 cores
 uv run python -m wayfinder_ml.insider_locate --field default  # about 7 min
+uv run python -m wayfinder_ml.insider_locate --field sharp --fading \
+    --fit-seeds 300:330 --calibrate-seeds 340:400 --test-seeds 440:500
 ```
 
 Conditions: one selective forwarder or grayhole (dropping 20–80%) on the
@@ -900,6 +902,8 @@ relay blamed, by the model:
 | `counts`, tables polled every 5 s | 91 / 76 / 11% | 87 / 72 / 3% | 88 / 88 / 35% | 88 / 79 / 18% | 8%, 10% |
 | `counts`, insider names a false next hop | 87 / 84 / 16% | 51 / 41 / 18% | 72 / 70 / 14% | 79 / 76 / 6% | 7%, 8% |
 | `reports` (design 46's source ledger) | 82 / 73 / 24% | 82 / 69 / 13% | 88 / 81 / 44% | 68 / 79 / 38% | 3%, 5% |
+| `reports, corrected` (a late report may correct a timeout) | 91 / 93 / 31% | 92 / 79 / 13% | 84 / 98 / 63% | 79 / 91 / 47% | 5%, 16% |
+| `reports, running count` (each report also carries a total received) | 89 / 89 / 24% | 90 / 82 / 8% | 91 / 95 / 42% | 82 / 91 / 32% | 1%, 14% |
 
 - **A grayhole can be found.** It is the insider that "looks like a bad
   radio", and raw loss catches 4 of the 73. The model catches 65.
@@ -908,6 +912,11 @@ relay blamed, by the model:
   report-path limit, and it blames an honest relay in 13–44% of attacked
   meshes. Counts read from both ends have no such error. wf-cnt2 asks whether
   the router should expose them.
+- **Neither change to the reports replaces that.** Design 46 §3.4 judges a
+  packet once, so one that timed out stays lost even when a later report shows
+  it arrived. Correcting it, or adding a running total to each report, catches
+  more insiders. But both still blame an honest relay far more often than
+  `counts`, and on default fields they alarm on 14–16% of honest meshes.
 - **An insider that lies in its own answers costs up to half the grayholes.**
   It cannot leave the route, because an honest neighbour's table puts it
   there, nor call its own links poor, because the other end's reading wins.
@@ -919,8 +928,8 @@ relay blamed, by the model:
 
 What this does not cover:
 
-- **The router keeps none of these counts today.** Design 46 is proposed, not
-  built. This is a simulator result that says what the counts would buy.
+- **No node can be asked for these counts yet.** Design 46 is accepted and
+  being built. This is a simulator result that says what the counts would buy.
 - **The counts themselves are trusted.** Without design 46 §3.1's end-to-end
   tag an insider can forward junk in place of the data and keep the receiver's
   count up. The sources and destinations here are all honest.
@@ -929,20 +938,22 @@ What this does not cover:
   not tried.
 - **The tables above have per-frame noise only.** A shadow that lasts makes an
   honest relay lose packets for as long as it stands there, which looks more
-  like a grayhole. #485 adds that to the sim. A one-off run on that branch
-  (`sharp`, `FadingRanges()`, `noise_sigma_db=(0.5, 1.5)`, fitted on seeds
-  300–329, threshold from 340–399, tested on 440–499, `counts`) gave:
+  like a grayhole. `--fading` adds that (`FadingRanges()`, with
+  `noise_sigma_db` narrowed to 0.5–1.5 dB). The third command above gives, as
+  ranked first / caught / honest relay blamed:
 
-  | insider | meshes | model ranks it first | model catches it | honest relay blamed | raw loss catches it |
-  |---|---|---|---|---|---|
-  | selective forwarding | 28 | 100% | 86% | 4% | 25% |
-  | grayhole | 24 | 88% | 67% | 0% | 0% |
+  | evidence | selective (28 meshes) | grayhole (24 meshes) | alarm on 60 honest twins |
+  |---|---|---|---|
+  | `counts` | 100 / 86 / 4% | 88 / 67 / 0% | 3% |
+  | `counts`, tables polled every 5 s | 86 / 64 / 4% | 75 / 25 / 0% | 0% |
+  | `counts`, insider names a false next hop | 93 / 64 / 4% | 62 / 42 / 0% | 3% |
+  | `reports` | 86 / 75 / 25% | 83 / 67 / 21% | 10% |
+  | `reports, corrected` | 93 / 75 / 18% | 71 / 71 / 21% | 8% |
+  | `reports, running count` | 89 / 86 / 21% | 79 / 67 / 21% | 10% |
 
-  The alarm rose on 3% of the honest twins. The ranking holds up better than
+  Under `counts` raw loss catches 25% and 0%. The ranking holds up better than
   the alarm: honest meshes now score higher, so the threshold has to be
-  higher too. Polling every 5 s costs more here, catching 64% and 25%. No
-  committed command reproduces these until #485 merges and this module takes
-  a fading option.
+  higher too.
 
 ## Status
 

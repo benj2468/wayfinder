@@ -22,8 +22,8 @@ not. This is that comparison, in two parts:
 each node's next hops and link qualities, and for each flow how much of what
 its source sent arrived. `CONDITIONS` names where that last part comes from:
 either both ends are asked (`counts`), or only the source is, and it knows
-what design 46's delivery reports told it (`reports`). The router keeps
-neither today, so this runs on the simulator only.
+what design 46's delivery reports told it (`reports`). No node
+can be asked for either yet, so this runs on the simulator only.
 
 The insider's own answers cannot be trusted. A link's quality is therefore
 the better of what its two ends say, so an insider cannot excuse its losses
