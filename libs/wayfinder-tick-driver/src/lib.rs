@@ -50,6 +50,7 @@ use wayfinder_driver_core::OutgoingFrame;
 use wayfinder_driver_core::handle_mesh_frame;
 use wayfinder_driver_core::plan_dispatch;
 use wayfinder_driver_core::poll_due_challenges;
+use wayfinder_driver_core::poll_due_deliveries;
 use wayfinder_driver_core::poll_due_keepalives;
 use wayfinder_driver_core::poll_due_ogms;
 use wayfinder_driver_core::poll_due_pings;
@@ -461,6 +462,8 @@ impl Driver {
         // caller started, not to a schedule the caller steps. The router paces
         // it from `now`, so ticking often does not mean probing often.
         poll_due_pings(&mut self.router, now, &mut self.tx_buffer, &mut stage);
+        // Likewise a delivery report: it is owed to a source this node heard.
+        poll_due_deliveries(&mut self.router, now, &mut self.tx_buffer, &mut stage);
         // And unconditional again: a renewal is owed to the credential this
         // node holds, not to anything the caller steps. The router paces it at
         // `RENEWAL_POLL_INTERVAL` and answers `None` outside the window, so a

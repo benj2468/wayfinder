@@ -1507,21 +1507,15 @@ impl<
                     // backoff the whole sleep in the past, which on a settled
                     // mesh is a two-minute error.
                     let now = start.elapsed();
-                    trace!("polling OGMs, keep-alives, next-hop challenges and probes");
                     let mut out = LoopOutput::none();
                     let mut guard = shared.write().await;
                     let router = &mut guard.router;
                     router.set_auth_time(now, clock.wall(now));
-                    // Spelled out rather than `poll_due_all` because this arm
-                    // holds a write guard it must not give up between calls.
                     // Every schedule the sleep above folded into `next_due`
-                    // must appear here: one left out is a deadline that wakes
-                    // the loop and is then not serviced, which for a probe
-                    // session is a busy-spin — its deadline stays due forever.
-                    wayfinder_driver_core::poll_due_ogms(router, now, tx_buffer, &mut out);
-                    wayfinder_driver_core::poll_due_keepalives(router, now, tx_buffer, &mut out);
-                    wayfinder_driver_core::poll_due_challenges(router, now, tx_buffer, &mut out);
-                    wayfinder_driver_core::poll_due_pings(router, now, tx_buffer, &mut out);
+                    // must be serviced here: one left out is a deadline that
+                    // wakes the loop and stays due, which is a busy-spin. So
+                    // this is the core's own list, not a copy of it.
+                    wayfinder_driver_core::poll_due_all(router, now, tx_buffer, &mut out);
                     drop(guard);
                     (now, out)
                 }
