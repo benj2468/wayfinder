@@ -222,8 +222,8 @@ mesh and a pair left behind.
 
 ### 4.6 The message
 
-One link-local, single-hop BATMAN packet type, `ChannelState = 0x0f` (the next
-free one; check again when implementing):
+One link-local, single-hop BATMAN packet type, `ChannelState = 0x13` (design 46
+takes `0x0f` to `0x12`; check again when implementing):
 
 | Field | Bytes | |
 |---|---|---|
@@ -245,7 +245,7 @@ one. It is sent when a node moves, searches or scouts, and to
 answer one; never as a beacon.
 
 **Always a link broadcast**, answers included. A build that predates this
-type does not know `0x0f` and routes such a frame by its link destination: a
+type does not know `0x13` and routes such a frame by its link destination: a
 broadcast is dropped, but one addressed to it would be handed up for local
 delivery. So an old node ignores the feature safely, and never moves: it is
 stranded on a jammed channel. With the feature off by default (§9) that is

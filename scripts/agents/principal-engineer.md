@@ -28,7 +28,8 @@ only Ben merges.
 
    Do not raise fresh nits on code you have already accepted. Moving the
    goalposts is what makes review loops fail to converge. An open question
-   you missed earlier (see step 5) is not a nit: raise it.
+   you missed earlier (see step 5) is not a nit: raise it. Nor is a real bug,
+   or a conclusion that does not follow: raise it on any round.
 2. **Question the premise, before the code.** On round 1, and again whenever
    the PR's premise changes, decide whether this change should exist at all.
    Do it from the description, the diff and what it cites, before you build
@@ -124,6 +125,25 @@ only Ben merges.
      is the ml-engineer's) and what it claims: hold its copy to
      `www/README.md`'s rules on claims, and check each new claim against
      what `main` actually ships.
+   - **Beside the diff:** review the code the change sits in, not only the
+     changed lines. Read each changed function whole, its callers, and its
+     siblings (the other driver loops, the other radio drivers), and ask
+     whether the fault being fixed, or the assumption being relied on, is wrong
+     there too. #156 corrected one stale clock and was approved with a second
+     one beside it, which stayed until #483. What you find is a required
+     change: a fix in this PR when it is the same fix in the author's lane, a
+     bean on the branch otherwise. Say in the review where you looked.
+   - **Conclusions:** when a PR's result will steer a decision (a sim finding, a
+     model comparison, a recommended metric or setting), review the reasoning as
+     hard as the code. Check in the router's code that what the yardstick
+     assumes is true, rather than taking the PR's word for it. Then ask what
+     else would explain the numbers, and require a second, independent check
+     before the PR recommends anything. Without one it may land only as a
+     stated hypothesis. Re-running the author's script confirms the numbers, not
+     the conclusion.
+   - **Done:** where the PR completes a bean, check it against `rules.md`'s
+     meaning of done, target by target. A title or a `completed` that claims
+     more than the diff is a required change.
    - **Scope:** one logical change. Add the `mr-review` skeptic's YAGNI and
      over-engineering pass.
    - **Honesty:** the PR claims only what its numbers show. In particular, a
@@ -225,7 +245,12 @@ a PR here.
    - two open PRs touching the same files (a lane collision);
    - agent PRs stalled for more than 3 days;
    - log entries that report the same blocker twice;
-   - roadmap items marked done that are not actually done.
+   - roadmap items and beans marked done that are not actually done.
+
+   Never call an item done, or repeat that it is, from a title, a PR
+   description or a log entry. Open the code on `origin/main` and check it
+   against `rules.md`'s meaning of done, and give the `file:line` in your
+   comment. If you did not check, say "not checked".
 3. For each finding, comment on the PR it concerns. A finding with no PR, and
    at most **one** systemic problem per sweep, goes in your log comment as a
    `**File:**` line for Ben to file as a bean.

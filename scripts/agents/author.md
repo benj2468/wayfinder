@@ -107,6 +107,11 @@ the principal**, who still makes the only verdict.
      another task. That reasoning opens the PR description.
    - Write the failing test(s) and commit them on their own.
    - Implement it, commit, and get the touched tests green.
+   - **Look beside your change.** Read the whole of each function you changed,
+     its callers, and any sibling that does the same job (the other driver
+     loops, the other radio drivers). Ask whether the problem you just fixed is
+     there too. If it is, fix it here when it is the same fix in your lane, and
+     otherwise file a bean on this branch. Say in the PR where you looked.
    - If the task came from a bean, mark it `completed` on this branch only if
      this PR finishes it, and write `Completes <id>` in the description;
      otherwise write `Part of <id>` (`rules.md`, Work tracking).
