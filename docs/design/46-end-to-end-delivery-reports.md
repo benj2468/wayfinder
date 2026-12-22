@@ -686,8 +686,7 @@ sim to match before it compares the two.
 **A late report corrects the running total, never the ratio.** A frame judged
 lost by its timeout may still be covered by a report that comes later. It did
 arrive, so `delivered` counts it, once. The ratio and the alarm keep the first
-verdict. Letting a late report change verdicts was simulated for the detector
-too: it caught more droppers, but raised alarms on 14–16% of honest meshes.
+verdict.
 
 **How long detection takes.** About `timeout` + one group's span + one more
 window, because the EWMA needs a second bad window to fall from 1.0 below 0.5.
