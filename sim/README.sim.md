@@ -181,9 +181,9 @@ Four limits to keep in mind:
 - **The machine has to keep up.** The report counts events handled over 10 ms
   late, and `kept_up` is false when more than 1% were; the delay the programs
   saw was then partly the machine's. A run cannot be slowed down to fit.
-- **The medium has no carrier sense and no link-layer retries**, so two
-  programs talking at once lose more than they would on Wi-Fi. A `tx_delay_s`
-  of a few milliseconds stands in for it, at the price of throughput.
+- **Give the radio its manners.** Two programs talking at once lose most of it
+  on a medium that neither listens first nor resends. `live_mesh.py` sets
+  `Medium(csma=WIFI_6M)` for that (see "A contended medium").
 - **Multicast is always flooded.** A real node also learns which hosts joined
   a group and sends to those alone; no simulated node announces its groups.
 
@@ -705,7 +705,7 @@ Four primitives for the resilience and capacity scenarios:
 * **A contended medium.** A `Link(medium=medium.Medium(...))` makes a segment
   cost airtime (`LoRaPhy` time-on-air or `FixedRate`), sends one frame at a time
   per radio from a bounded queue, loses overlapping receptions that fail a
-  capture margin (pure ALOHA), is half-duplex, and enforces a duty cycle as
+  capture margin (pure ALOHA by default), is half-duplex, and enforces a duty cycle as
   ETSI-style off-time. `radio_stats(name)` counts airtime and each kind of
   loss, and `radio_stats(name, link=...)` one link's radio alone. A node has a
   radio per link, so check a slow link's offered load per link (both ends'
@@ -716,6 +716,16 @@ Four primitives for the resilience and capacity scenarios:
   integrating the symbol sees it, and CR 4/7-4/8 (and the header block,
   always 4/8) correct one lost symbol per interleaver block. Overlapping
   frames are still judged over the whole frame.
+* **Listen before talk, with retries.** `Medium(phy, csma=WIFI_6M)` makes the
+  segment's radios wait for a quiet channel and a random backoff, and resend a
+  unicast frame up to 7 times until it is acknowledged (design 56). Presets:
+  `WIFI_6M` (with `FixedRate(6e6, ...)`) and `ESP_NOW` (with
+  `FixedRate(1e6, ...)`; its attempt limit and thresholds are assumed), or any
+  `Csma(...)`. It needs `tx_delay_s=0` and no duty cycle. Broadcasts, adverts
+  included, are sent once. `radio_stats` adds `retries`, `gave_up` and
+  `duplicates`. An `Adversary` does not listen first, and a loud enough jammer
+  holds these radios silent. Rate adaptation, aggregation and RTS/CTS are not
+  modelled. Off by default, and not in the browser sandbox yet.
 * **Interference.** `add_jammer(interference.Jammer(...))` adds a noise source
   every reception on its links must out-power by the capture margin.
   `jam(adversary, ...)` adds the same noise source with an adversary's
