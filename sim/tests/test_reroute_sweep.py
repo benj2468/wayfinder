@@ -391,6 +391,7 @@ def test_a_reroute_records_why_its_flow_lost_packets_afterwards():
     f = run_failure(d, pick_flow(d), keepalive_ms=None)
     assert f.outcome == "rerouted"
     assert set(f.lost_after) == set(LOSS_CAUSES)
+    # Pins #227 on this field: if design 41 empties it, pick another field.
     assert f.lost_after["marginal_link"] > 0
     assert f.lost_after["to_dead_relay"] == 0
     assert f.detour_bottleneck is not None and f.detour_bottleneck >= 0.95
