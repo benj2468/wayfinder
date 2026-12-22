@@ -274,6 +274,11 @@ impl<C: Rylr998Connector> ReconnectingRylr998Link<C> {
 }
 
 impl<C: Rylr998Connector> LinkT for ReconnectingRylr998Link<C> {
+    /// LoRa carries a few kbit/s at any setting.
+    fn speed(&self) -> wayfinder::link::LinkSpeed {
+        wayfinder::link::LinkSpeed::Slow
+    }
+
     /// The medium's declaration, not the inner client's: the driver reads
     /// this once at construction, usually before the first connect.
     ///
@@ -845,7 +850,7 @@ mod tests {
     /// link is usually not connected yet then — so the declaration must be
     /// the medium's, not delegated to an inner client that may not exist.
     #[test]
-    fn declares_broadcast_fan_out_before_it_has_connected() {
+    fn declares_its_medium_before_it_has_connected() {
         let link = ReconnectingRylr998Link {
             connector: SimConnector::default(),
             name: "test".into(),
@@ -859,6 +864,7 @@ mod tests {
             broken: false,
             backoff: Backoff::with_bounds(Duration::from_millis(5), Duration::from_millis(20)),
         };
+        assert_eq!(link.speed(), wayfinder::link::LinkSpeed::Slow);
         assert_eq!(
             link.fan_out(),
             Some(wayfinder::link::FanOut::broadcast(

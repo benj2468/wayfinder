@@ -66,6 +66,7 @@ use wayfinder_storage::DurableStore;
 use wayfinder_storage::FileStore;
 
 use wayfinder::link::DynLinkT;
+use wayfinder::link::LinkSpeed;
 use wayfinder::link::LinkT;
 
 use crate::snoop::McastSnooper;
@@ -685,6 +686,7 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
         // here, on a 2 MiB tokio worker or test thread, that overflows the
         // stack. What comes back is a pointer, so nothing on this side ever
         // holds the router by value.
+        let speeds: Vec<LinkSpeed> = interfaces.iter().map(|i| i.speed()).collect();
         let shared = build_off_stack(size_of::<SharedRouter<R>>(), move || {
             let mut router = R::with_capacities(mac);
             // Install each interface's adaptive OGM schedule and participation
@@ -698,6 +700,7 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
                 router.configure_interface_ogm(idx, cfg.i_min(), cfg.i_max(), Duration::ZERO);
                 let link_features = features.get(idx).copied().unwrap_or_default();
                 router.set_link_features(idx, link_features);
+                router.set_link_speed(idx, speeds.get(idx).copied().unwrap_or_default());
                 if let Some(name) = names.get(idx) {
                     router.set_interface_name(idx, name);
                 }
@@ -766,6 +769,13 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
     /// `SetAuth` must carry a whole new one.
     pub async fn set_identity_seed(&mut self, seed: [u8; 32]) {
         self.shared.write().await.identity_seed = Some(seed);
+    }
+
+    /// Take interface `idx` to be `speed` instead of what its link declares,
+    /// for a carrier that cannot see what it runs over. `wayfinder-tap` calls
+    /// this with a link's configured `speed`.
+    pub async fn set_link_speed(&mut self, idx: usize, speed: LinkSpeed) {
+        self.shared.write().await.router.set_link_speed(idx, speed);
     }
 
     /// Wire a certificate-authority task to this driver, returning everything

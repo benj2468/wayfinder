@@ -57,6 +57,7 @@ use crate::McastPlan;
 use crate::RxOutcome;
 use crate::auth::OgmAuth;
 use crate::features::LinkFeatures;
+use crate::link::LinkSpeed;
 use interfaces::engine::FrameSink;
 
 /// The operations generic code performs on a router's opt-in authentication
@@ -320,6 +321,11 @@ pub trait RouterOps {
     /// Set this interface's participation gates.
     fn set_link_features(&mut self, idx: usize, features: LinkFeatures);
 
+    /// Set how fast this interface is, from what its link declares or its
+    /// config overrides. Part of the driver surface because only the driver
+    /// holds the links.
+    fn set_link_speed(&mut self, idx: usize, speed: LinkSpeed);
+
     /// Name this interface, for the management API to report it under.  Part of
     /// the driver surface because naming happens at link-wiring time, alongside
     /// the Trickle bounds and participation gates, from the same per-link
@@ -476,6 +482,12 @@ pub trait RouterAuthOps: RouterOps {
         now: Duration,
         tx_buf: &'tx mut [u8],
     ) -> Option<(Mac, LinkFrameData<'tx>)>;
+
+    /// Whether the challenge [`poll_challenge`](Self::poll_challenge) just
+    /// produced for `neighbor` is to be sent on interface `idx`: the fastest
+    /// links first, every link once one has gone unanswered. Includes the
+    /// link's transmit gate.
+    fn challenge_covers(&self, neighbor: Mac, idx: usize) -> bool;
 
     /// Time from `now` until the soonest next-hop proof challenge is due, or
     /// `None` when there is nothing to challenge.
@@ -670,6 +682,10 @@ impl<
         Self::set_link_features(self, idx, features);
     }
 
+    fn set_link_speed(&mut self, idx: usize, speed: LinkSpeed) {
+        Self::set_link_speed(self, idx, speed);
+    }
+
     fn set_interface_name(&mut self, idx: usize, name: &str) {
         Self::set_interface_name(self, idx, name);
     }
@@ -793,6 +809,10 @@ impl<
         tx_buf: &'tx mut [u8],
     ) -> Option<(Mac, LinkFrameData<'tx>)> {
         CentralRouter::poll_challenge(self, now, tx_buf)
+    }
+
+    fn challenge_covers(&self, neighbor: Mac, idx: usize) -> bool {
+        CentralRouter::challenge_covers(self, neighbor, idx)
     }
 
     fn next_challenge_after(&self, now: Duration) -> Option<Duration> {

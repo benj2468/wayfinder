@@ -383,6 +383,11 @@ mod tokio_impl {
 
     #[cfg(target_os = "linux")]
     impl LinkT for RawL2Link {
+        /// An IP or Ethernet carrier: megabits, unless config says otherwise.
+        fn speed(&self) -> wayfinder::link::LinkSpeed {
+            wayfinder::link::LinkSpeed::Fast
+        }
+
         /// One L2 segment: a directed copy goes to one station, but the
         /// merged frame the fan-out collapse builds is addressed to the
         /// broadcast MAC, which every station on the segment receives. So one

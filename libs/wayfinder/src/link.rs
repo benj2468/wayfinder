@@ -16,6 +16,28 @@ use interfaces::frame::Mac;
 use interfaces::link::LinkError;
 use interfaces::link::LinkMetrics;
 
+/// How fast a link carries data, in three coarse classes, so a node that hears
+/// one neighbour on two links can send on the faster one (design 52).
+///
+/// Classes rather than a bit rate: the choice only has to tell a kilobit radio
+/// from a megabit one, and two links of the same class are better told apart by
+/// their signal. The order is the preference: `Slow < Medium < Fast`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "alloc", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "alloc", serde(rename_all = "lowercase"))]
+pub enum LinkSpeed {
+    /// Under about 100 kbit/s: LoRa, and BLE advertising, whose per-fragment
+    /// dwell leaves it a few kbit/s.
+    Slow,
+    /// About 100 kbit/s to 2 Mbit/s: IEEE 802.15.4. Also the default for a link
+    /// that declares nothing, so an undeclared carrier neither beats a wired
+    /// link nor loses to LoRa.
+    #[default]
+    Medium,
+    /// Above about 2 Mbit/s: Ethernet, Wi-Fi, and IP carried over either.
+    Fast,
+}
+
 /// One frame received off a mesh interface, paired with the physical-layer
 /// measurements the carrier observed for it.
 ///
@@ -118,6 +140,20 @@ pub trait LinkT: Send {
         None
     }
 
+    /// How fast this medium carries data, for choosing between two links to the
+    /// same neighbour. Defaults to [`LinkSpeed::Medium`].
+    ///
+    /// Read once, when the driver is built. A property of the medium, so the
+    /// link declares it; a host operator can override it per link in config,
+    /// for a carrier that cannot see what it runs over (UDP over a satellite
+    /// modem, raw L2 on a slow radio).
+    ///
+    /// A wrapper or an enum over links must forward this, as it must
+    /// [`fan_out`](LinkT::fan_out).
+    fn speed(&self) -> LinkSpeed {
+        LinkSpeed::default()
+    }
+
     /// Await the next frame from the interface, with its physical-layer metrics.
     /// The returned [`Received`] borrows the interface's receive buffer and is
     /// invalidated by the next receive.
@@ -210,6 +246,9 @@ mod tests {
                 max_frame_len: 1500,
             })
         }
+        fn speed(&self) -> LinkSpeed {
+            LinkSpeed::Slow
+        }
         async fn send(&mut self, _: Mac, _: &LinkFrameData<'_>) -> Result<usize, LinkError> {
             Ok(0)
         }
@@ -243,5 +282,7 @@ mod tests {
         assert_eq!(plain.fan_out(), None);
         let broadcasting = DynLinkT::new_box(Broadcasting);
         assert_eq!(broadcasting.fan_out(), Broadcasting.fan_out());
+        assert_eq!(plain.speed(), LinkSpeed::Medium);
+        assert_eq!(broadcasting.speed(), LinkSpeed::Slow);
     }
 }
