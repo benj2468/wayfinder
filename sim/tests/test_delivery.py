@@ -133,3 +133,26 @@ def test_the_captured_relay_is_flagged_in_the_simulator(attack_runs):
 
 def test_no_honest_first_hop_is_flagged_in_the_simulator(attack_runs):
     assert not delivery.judge(attack_runs["honest"].flow).alarms
+
+
+def test_a_lost_report_is_covered_by_the_next_one():
+    # A report's bitmap reaches back 64 seqnos, so one lost now and then
+    # costs an honest stream nothing.
+    flow = make_flow(rate_hz=5.0, end_s=60.0)
+    asked: list[float] = []
+
+    def every_third_lost(t_s: float) -> bool:
+        asked.append(t_s)
+        return len(asked) % 3 != 0
+
+    ledger = delivery.judge(flow, report_arrives=every_third_lost)
+    assert ledger.reports == asked
+    # The last packets may have no later report to cover them.
+    lost = [v for v in ledger.verdicts if not v.received and v.seq < 270]
+    assert lost == []
+
+
+def test_with_every_report_lost_an_honest_stream_reads_as_lost():
+    flow = make_flow(rate_hz=5.0, end_s=60.0)
+    ledger = delivery.judge(flow, report_arrives=lambda _: False)
+    assert ledger.verdicts and not any(v.received for v in ledger.verdicts)
