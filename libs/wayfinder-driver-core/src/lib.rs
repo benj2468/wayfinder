@@ -1513,17 +1513,30 @@ pub fn plan_dispatch<'a, R: RouterOps>(
     // charge the neighbour for a frame this node dropped on its own transmit
     // gate or for want of a route. `NonceTag` and `Fanout` are left out, as
     // the receiving side leaves them out of `accepted`.
-    if proof == RequiredProof::Tag
-        && !targets.is_empty()
-        && let Some(auth) = router.auth_mut()
-    {
-        auth.note_directed_sent(dst);
+    if proof == RequiredProof::Tag && !targets.is_empty() {
+        note_directed_sent(router, dst);
     }
 
     Some(DispatchPlan {
         payload: &buf[..send_len],
         targets,
     })
+}
+
+/// Count one committed pairwise-tagged frame toward next hop `dst` in design
+/// 36's delivery ledger.
+///
+/// Kept out of line on purpose. Inlined, the ledger's two table scans made
+/// `plan_dispatch` large enough that the compiler stopped inlining its egress
+/// lookup, and every planned frame paid for that, including frames on a node
+/// with auth off that never reach this call: `tx/unicast_resolved` slowed by
+/// about 17 ns (+35%) against `main`. A call here costs only the tagged frames
+/// that reach it, which already paid for a MAC.
+#[inline(never)]
+fn note_directed_sent<R: RouterOps>(router: &mut R, dst: Mac) {
+    if let Some(auth) = router.auth_mut() {
+        auth.note_directed_sent(dst);
+    }
 }
 
 #[cfg(test)]
