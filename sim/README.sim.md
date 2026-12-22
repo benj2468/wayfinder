@@ -139,6 +139,44 @@ The loader refuses what the sandbox's `Scenario::validate` refuses: unknown
 fields, non-finite numbers and the same bounds. `loads(text)` and
 `parse(dict)` take the document directly.
 
+### Real programs over the simulated radios
+
+`wayfinder_sim.live` runs a scenario at wall-clock speed and gives each node a
+host port, so an unmodified program sends its packets through the real routing
+code and the scenario's radios: airtime, collisions, terrain, movement, jammers
+and failures included. `TapPort` is that port on Linux: a network namespace
+whose only way out is one simulated node.
+
+```python
+sim = Simulation(nodes, links, timing="arrival")   # the only timing it takes
+sim.run(until_s=20)                                # converge first, at full speed
+with (
+    TapPort("wf-base", sim.mac("base"), "10.77.0.1/24") as base,
+    TapPort("wf-scout", sim.mac("scout"), "10.77.0.3/24") as scout,
+):
+    print(LiveRun(sim, {"base": base, "scout": scout}).run(60).summary())
+```
+
+`sim/scenarios/live_mesh.py` is a worked example: a scout drives over a ridge
+and its traffic moves to the relay on the crest. It needs root and iproute2:
+
+```bash
+sudo .venv/bin/python sim/scenarios/live_mesh.py --run scout "ping 10.77.0.1"
+```
+
+Four limits to keep in mind:
+
+- **It does not repeat exactly.** Programs' packets arrive when the kernel
+  schedules them. A number that must be reproducible comes from `stream`.
+- **The machine has to keep up.** The report counts events handled over 10 ms
+  late, and `kept_up` is false when more than 1% were; the delay the programs
+  saw was then partly the machine's. A run cannot be slowed down to fit.
+- **The medium has no carrier sense and no link-layer retries**, so two
+  programs talking at once lose more than they would on Wi-Fi. A `tx_delay_s`
+  of a few milliseconds stands in for it, at the price of throughput.
+- **Multicast is always flooded.** A real node also learns which hosts joined
+  a group and sends to those alone; no simulated node announces its groups.
+
 ### Terrain
 
 `wayfinder_sim.terrain` makes the ground a first-class part of the model, so

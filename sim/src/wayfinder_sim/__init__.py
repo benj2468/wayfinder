@@ -52,6 +52,7 @@ if TYPE_CHECKING:
     )
     from .interactive import Timeline, terrain_scene, track_scene, write_html
     from .link import Link
+    from .live import HostPort, LiveReport, LiveRun, TapPort
     from .mobility import (
         EARTH_RADIUS_M,
         EarthOrbit,
@@ -119,7 +120,11 @@ __all__ = [
     "GreatCircle",
     "Heightmap",
     "ImagePanel",
+    "HostPort",
     "Link",
+    "LiveReport",
+    "LiveRun",
+    "TapPort",
     "Mesh",
     "Mobility",
     "MountainRange",
@@ -187,7 +192,11 @@ _EXPORTS = {
     "Adversary": "adversary",
     "CapturedFrame": "adversary",
     "Wiretap": "adversary",
+    "HostPort": "live",
     "Link": "link",
+    "LiveReport": "live",
+    "LiveRun": "live",
+    "TapPort": "live",
     "Mobility": "mobility",
     "Orbit": "mobility",
     "Static": "mobility",
