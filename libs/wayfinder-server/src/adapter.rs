@@ -2058,14 +2058,18 @@ mod tests {
         assert!(result.is_ok());
         assert!(RouterAdapter::new(&mut router, Duration::ZERO).runtime_config_active());
 
+        // The policy is in force. What the OGMs then carry is
+        // `wayfinder`'s to pin (`lazy_cert_distribution_switchover`): the
+        // full certificate on the first three, as an announcement (design 39
+        // §4.2), and its fingerprint after.
+        assert!(router.lazy_cert_distribution());
         let mut tx = [0u8; 1500];
         let ogm = router.poll(Duration::ZERO, 0, &mut tx).unwrap().payload;
         let hdr_len = core::mem::size_of::<BatmanOgmPacket>();
         assert!(
-            find_tvlv(&ogm[hdr_len..], TvlvType::Cert).is_none(),
-            "must switch to fingerprint-only emission"
+            find_tvlv(&ogm[hdr_len..], TvlvType::Cert).is_some(),
+            "the first lazy OGM announces the certificate in full"
         );
-        assert!(find_tvlv(&ogm[hdr_len..], TvlvType::CertFp).is_some());
     }
 
     /// `set_config` with a `link_features` update merges the present flags onto

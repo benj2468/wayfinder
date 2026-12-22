@@ -4735,6 +4735,9 @@ mod cert_responder {
             tvlv_len: 0,
         };
         buf[..ogm_hdr_len].copy_from_slice(ogm.as_bytes());
+        // Past the full-certificate announcement (design 39 §4.2), which a
+        // receiver would verify without a fetch.
+        orig_auth.spend_cert_announcement();
         let len = orig_auth
             .augment_ogm_lazy(0, &mut buf, ogm_hdr_len)
             .unwrap();
@@ -7006,12 +7009,14 @@ mod lazy_cert_distribution_switchover {
     }
 
     /// With the flag on, a router's OGMs carry only the 8-byte fingerprint —
-    /// zero cert bytes on the wire.
+    /// zero cert bytes on the wire — once its certificate has been announced
+    /// (design 39 §4.2).
     #[test]
     fn flag_on_emits_fingerprint_only() {
         let authority = Authority::from_seed(&[1; 32], 0xABCD);
         let mut a = router_with_auth(&authority, 1);
         a.set_lazy_cert_distribution(true);
+        a.auth_mut().unwrap().spend_cert_announcement();
         let mut tx = [0u8; 1500];
         let ogm = a
             .poll(core::time::Duration::ZERO, 0, &mut tx)
@@ -7034,6 +7039,8 @@ mod lazy_cert_distribution_switchover {
 
         a.apply_runtime_lazy_cert_distribution(true);
         assert!(a.runtime_config_active());
+        // Past the full-certificate announcement (design 39 §4.2).
+        a.auth_mut().unwrap().spend_cert_announcement();
 
         let mut tx = [0u8; 1500];
         let ogm = a

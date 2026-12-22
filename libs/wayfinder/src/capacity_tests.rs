@@ -307,7 +307,7 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// the number is a proxy rather than a board's own — but every byte a table
 /// adds shows up here too. Design 26 widened the identity table's slot index to
 /// `u16` for every profile, which a board pays for (§3.1); anything more should
-/// be a decision someone makes, not a drift. Pinned at 13,760 B: 12,240 after
+/// be a decision someone makes, not a drift. Pinned at 13,832 B: 12,240 after
 /// the `u16` widening, plus 8 for `BatmanEngine`'s out-of-band broadcast seqno
 /// refusal counter (3ee184e), plus 472 for its eviction memory
 /// (`batman::EVICTED_SEQNO_MEMORY`, #104) — 16 entries, sized to what a
@@ -327,13 +327,16 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// of per-boot entropy and an 8 B counter, held by the router while no auth
 /// state is installed (48 with its `Option`), and inside `OgmAuth` with the
 /// 32 B key derived for its keypair (80 more; the unseeded counter's 8 B
-/// stay until wf-bw8g removes the unseeded path).
+/// stay until wf-bw8g removes the unseeded path). Plus 72 for the
+/// certificate-request budget (design 39): 8 for the token bucket, 48 for its
+/// denial-rate estimator, and 16 for each interface's place in the
+/// announce-then-beacon schedule, two `u8`s per interface slot.
 #[test]
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();
     assert!(
-        size <= 13_760,
-        "a board-sized router is {size} B, up from 13,760 B; if that growth is \
+        size <= 13_832,
+        "a board-sized router is {size} B, up from 13,832 B; if that growth is \
          intended, raise this bound and say why in the commit"
     );
 }
