@@ -3106,6 +3106,92 @@ mod tests {
         );
     }
 
+    /// Plan a tagged unicast to the proven neighbour `mac(2)` over one
+    /// interface, returning how many interfaces the plan targets.
+    fn plan_unicast_to_peer(router: &mut CentralRouter) -> usize {
+        let payload = unicast_bytes(mac(2), b"data");
+        let mut buf = payload.clone();
+        buf.resize(payload.len() + DIRECTED_TRAILER_LEN, 0);
+        plan_dispatch(
+            router,
+            Duration::ZERO,
+            mac(2),
+            DEFAULT_BATMAN_ETHER_TYPE,
+            Egress::Auto,
+            payload.len(),
+            &mut buf,
+            1,
+        )
+        .expect("a proven neighbour has a key, so the frame is tagged")
+        .targets()
+        .iter()
+        .count()
+    }
+
+    /// The frames design 36 has said were sent to `mac(2)`.
+    fn sent_to_peer(router: &mut CentralRouter) -> u32 {
+        router
+            .auth_mut()
+            .unwrap()
+            .delivery_counts(mac(2))
+            .map_or(0, |c| c.sent)
+    }
+
+    /// A tagged directed frame with an interface to go out on counts once as
+    /// sent toward its next hop (design 36 §4.2).
+    #[test]
+    fn a_dispatched_directed_frame_counts_as_sent_once() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (mut router, mut peer) = router_with_verified_peer(&authority);
+        prove_peer(&mut router, &mut peer);
+        let before = sent_to_peer(&mut router);
+
+        assert_eq!(plan_unicast_to_peer(&mut router), 1);
+        assert_eq!(sent_to_peer(&mut router), before + 1);
+    }
+
+    /// A tagged frame the transmit gate then drops was never sent toward
+    /// anyone, so it must not count as sent and lost (design 36 §5.4, test
+    /// 10). Counting it would fail an honest neighbour for this node's own
+    /// configuration.
+    #[test]
+    fn a_directed_frame_dropped_on_the_transmit_gate_is_not_counted() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (mut router, mut peer) = router_with_verified_peer(&authority);
+        prove_peer(&mut router, &mut peer);
+        router.set_link_features(
+            0,
+            wayfinder::features::LinkFeatures {
+                tx_data: false,
+                ..Default::default()
+            },
+        );
+        let before = sent_to_peer(&mut router);
+
+        assert_eq!(plan_unicast_to_peer(&mut router), 0, "gated off");
+        assert_eq!(sent_to_peer(&mut router), before);
+    }
+
+    /// The same for a frame with no route: tagged, then planned to nowhere.
+    #[test]
+    fn a_directed_frame_with_no_route_is_not_counted() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        // The peer's OGM goes straight to auth, not through the engine: its
+        // key is cached (so the frame is tagged), but the engine never learned
+        // it as an originator, so there is no route to it.
+        let mut router = CentralRouter::new(mac(1));
+        router.set_auth(member_auth(&authority, 1, mac(1)));
+        let mut peer = member_auth(&authority, 2, mac(2));
+        let ogm = signed_ogm_bytes(&mut peer, mac(2), 1);
+        assert_eq!(
+            router.auth_mut().unwrap().verify_ogm(&ogm),
+            OgmVerdict::Verified
+        );
+
+        assert_eq!(plan_unicast_to_peer(&mut router), 0, "no route");
+        assert_eq!(sent_to_peer(&mut router), 0);
+    }
+
     /// The proof requirement is a property of the BATMAN sub-type: every
     /// packet routed toward an inner `dest` needs one; every one-to-many or
     /// self-authenticating packet cannot have one.

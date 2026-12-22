@@ -228,7 +228,12 @@ impl<
             return false;
         };
         match self.accept_recv_counter_windowed(src, counter) {
-            CounterVerdict::Accepted => true,
+            CounterVerdict::Accepted => {
+                // Design 36's `accepted`: only here, so a forged, replayed or
+                // too-late frame never counts as delivered.
+                self.note_directed_accepted(src);
+                true
+            }
             CounterVerdict::Stale => {
                 tracing::trace!("auth: dropping directed frame with a replayed/stale counter");
                 false
