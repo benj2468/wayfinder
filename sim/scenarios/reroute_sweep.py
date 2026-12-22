@@ -64,6 +64,9 @@ under another), so each setting's own measured set is a different sample of
 fields. The headline numbers use only the fields measured under every
 setting; the per-setting counts of every outcome are reported beside them.
 
+(The figures from here to the keep-alive headline were measured before design
+34 ranked late paths last. wf-r3sw redoes them.)
+
 Many flows are `unhealthy`: 16-23 of 39 deliver under 90% before anything
 fails, although the picked route's weakest noiseless link is 0.96 or better
 on 37 of them. Each run traces every packet (`Flow.fate`) and charges each
