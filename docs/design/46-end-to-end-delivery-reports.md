@@ -1,9 +1,9 @@
 # 46 — End-to-end delivery reports: a data-plane signal for the router
 
-**Status:** Proposed. Roadmap 2.1 (ml lane). §9 has six decisions for Ben, each
-with a recommendation. No Rust until the doc is accepted. This design is
-**detection only**: the signal, the alarm and the ML feature. Ranking routes
-by the signal is not part of it (§3.6). §9.4 names who builds each file and
+**Status:** Accepted, with every recommendation in §9 (Ben, 2026-12-22). Not
+implemented yet; wf-7m5g tracks the PRs of §9.4. Roadmap 2.1 (ml lane). This
+design is **detection only**: the signal, the alarm and the ML feature. Ranking
+routes by the signal is not part of it (§3.6). §9.4 names who builds each file and
 which PRs leave their author's lane. The ml lane builds the sim and model
 halves (§7); the sim reference ships with this doc
 (`sim/src/wayfinder_sim/delivery.py`, `sim/scenarios/delivery_reports.py`).
@@ -1427,6 +1427,8 @@ None of this needs a Rust change from the ml lane:
   bound it only multiplies the price (§4.1); §9.6 keeps it as Ben's call.
 
 ## 9. Decisions for Ben
+
+**Decided (Ben, 2026-12-22):** every recommendation below.
 
 1. **Wire compatibility.** Four new packet types, 0x0f and 0x10 on an
    authenticated mesh and 0x11 and 0x12 on an open one. **What a node

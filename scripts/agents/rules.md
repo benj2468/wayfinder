@@ -93,8 +93,7 @@ around them.
     `Status:` line and the decisions section) in the implementation PR, so do
     not wait for a separate answer. A held design stays `Proposed` until Ben
     removes it from this list.
-    - Held: design 46 (end-to-end delivery reports), its §9 is to be decided
-      separately.
+    - Held: none.
   - Small out-of-lane edits that a task strictly needs, such as tests, benches
     or a workspace member line, are allowed. The PR is reviewed as usual; when
     the principal judges it out of lane, it then waits for Ben (`needs-ben`).
@@ -145,6 +144,15 @@ A bean that was a GitHub issue keeps its number: issue #105 is `wf-105`.
   (`beans update <id> -s completed`) and appends a `## Summary of Changes`
   naming the PR's change. A PR that only advances one says `Part of <id>` in
   its description and leaves the status alone.
+- **Done means it works where the bean says it should**, not that the code for
+  it exists. Before you set a bean `completed`, or say anywhere that an item is
+  done, find the code on the branch or on `origin/main` that *calls* the new
+  behaviour on each target the bean names, and name it (`file:line`) in the
+  summary. A library function no board or binary calls is not done. A PR or
+  bean title is never evidence, and neither is another agent's log. If a part
+  is missing, the bean stays open and says which part.
+- **A title claims only what the PR does.** If the PR adds the mechanism and
+  nothing uses it yet, the title says so.
 
 ## Coordination
 
