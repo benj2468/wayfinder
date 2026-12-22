@@ -240,27 +240,31 @@ Each field runs once per policy with the same radios, movement and streams
 field (1.08 M rows), measured on seeds 1000–1039. "Change" is the mean change
 per field in the share of packets delivered, in points, with a 95% bootstrap
 interval over the 40 fields. *Default* fields are `FieldRanges()`, *deep*
-ones are three to seven hops, and on *mobile* ones every radio moves.
+ones are three to seven hops, on *mobile* ones every radio moves, and
+*faded* ones are default fields with shadowing and multipath that last
+(design 57). No model saw a faded field in training.
 
-| policy | default | deep | mobile |
-|---|---|---|---|
-| today's router, delivered | 85.9% | 50.2% | 88.6% |
-| `argmax(tq)`, applied from outside | −0.0 (−0.5 to +0.4) | +0.2 (−0.7 to +1.1) | −0.1 (−0.6 to +0.4) |
-| model | +0.0 (−0.7 to +0.8) | +0.3 (−0.7 to +1.4) | −0.6 (−1.4 to +0.1) |
-| model, trained on lost delivery | +0.0 (−0.8 to +0.8) | −1.0 (−2.4 to +0.4) | −0.6 (−1.5 to +0.3) |
-| … and on states it steered into | −0.2 (−1.2 to +0.6) | −0.2 (−1.3 to +0.9) | +0.1 (−0.5 to +0.7) |
-| design 41, reading true link delivery | **+1.7** (+1.0 to +2.3) | **+5.1** (+4.1 to +6.3) | **+1.5** (+0.8 to +2.2) |
-| counted link, no model | −0.7 (−1.3 to −0.2) | +0.7 (−0.4 to +1.8) | −3.9 (−4.9 to −2.9) |
-| **learned link** | **+1.2** (+0.6 to +1.9) | **+4.8** (+3.8 to +5.8) | **+0.7** (+0.2 to +1.2) |
-| best held path (the ceiling for re-ranking) | +1.7 (+1.0 to +2.4) | +5.7 (+4.6 to +6.8) | +1.8 (+1.1 to +2.6) |
-| best path, held or not (labels before version 4) | −3.7 (−6.3 to −1.3) | +3.6 (+2.5 to +4.7) | −8.2 (−10.9 to −5.5) |
-| the truly best path, delivered | 90.7% | 60.5% | 93.8% |
+| policy | default | deep | mobile | faded |
+|---|---|---|---|---|
+| today's router, delivered | 85.9% | 50.2% | 88.6% | 79.0% |
+| `argmax(tq)`, applied from outside | −0.0 (−0.5 to +0.4) | +0.2 (−0.7 to +1.1) | −0.1 (−0.6 to +0.4) | +0.4 (−0.1 to +1.1) |
+| model | +0.0 (−0.7 to +0.8) | +0.3 (−0.7 to +1.4) | −0.6 (−1.4 to +0.1) | +1.6 (+0.9 to +2.3) |
+| model, trained on lost delivery | +0.0 (−0.8 to +0.8) | −1.0 (−2.4 to +0.4) | −0.6 (−1.5 to +0.3) | not run |
+| … and on states it steered into | −0.2 (−1.2 to +0.6) | −0.2 (−1.3 to +0.9) | +0.1 (−0.5 to +0.7) | +2.0 (+1.2 to +2.8) |
+| design 41, reading true link delivery | **+1.7** (+1.0 to +2.3) | **+5.1** (+4.1 to +6.3) | **+1.5** (+0.8 to +2.2) | **+4.5** (+3.4 to +5.8) |
+| counted link, no model | −0.7 (−1.3 to −0.2) | +0.7 (−0.4 to +1.8) | −3.9 (−4.9 to −2.9) | +0.6 (−0.2 to +1.5) |
+| **learned link** | **+1.2** (+0.6 to +1.9) | **+4.8** (+3.8 to +5.8) | **+0.7** (+0.2 to +1.2) | **+3.3** (+2.5 to +4.2) |
+| best held path (the ceiling for re-ranking) | +1.7 (+1.0 to +2.4) | +5.7 (+4.6 to +6.8) | +1.8 (+1.1 to +2.6) | +4.8 (+3.5 to +6.2) |
+| best path, held or not (labels before version 4) | −3.7 (−6.3 to −1.3) | +3.6 (+2.5 to +4.7) | −8.2 (−10.9 to −5.5) | not run |
+| the truly best path, delivered | 90.7% | 60.5% | 93.8% | 88.6% |
 
-- **The model does not deliver more than today's router.** It agrees with
-  the oracle on 75% of the training rows, against 58% for `argmax(tq)`, and
-  no version of it moves delivery by an amount these fields can tell from
-  zero. It costs more airtime (2.2–3.0 sends per packet against 1.6), and
-  0.8–4.6% of its packets loop, where the router loops at most 0.1%.
+- **Without lasting fades, the model does not deliver more than today's
+  router.** It agrees with the oracle on 75% of the training rows, against
+  58% for `argmax(tq)`, and on those three kinds of field no version of it
+  moves delivery by an amount they can tell from zero. On faded fields it
+  gains 1.6 to 2.0 points, less than half of what is there. It costs more
+  airtime (1.9–3.0 sends per packet against 1.6), and 0.4–4.6% of its packets
+  loop, where the router loops at most 0.1%.
 - **The old labels were wrong in a way only steering shows.** Following them
   exactly loses 3.7 and 8.2 points on default and mobile fields, because the
   best path through a neighbour is often one that neighbour does not hold
@@ -272,7 +276,7 @@ ones are three to seven hops, and on *mobile* ones every radio moves.
   policy estimates each link's delivery from its signal quality and the share
   of the neighbour's OGMs that arrived (`link_delivery`, 1,249 parameters),
   and every node then takes the best held path by those estimates. It gains on
-  all three kinds of field, between 40% and 85% of the ceiling. The same count
+  all four kinds of field, between 40% and 85% of the ceiling. The same count
   without the model (*counted link*) does not gain: over about 32 OGMs it is
   off by 0.136 on average, the model by 0.044 (training fields).
 - **That is still an idealised run.** One program combines all the nodes'
@@ -282,8 +286,8 @@ ones are three to seven hops, and on *mobile* ones every radio moves.
 - **About as much again is out of reach of any re-ranking**: the truly best
   path beats the best held one by 3 to 5 points, because no router holds it.
 
-The channel is the simulator's default: no obstacles, no lasting fades, no
-contention. The runs are deterministic for a seed.
+Obstacles and contention are not in these runs. The runs are
+deterministic for a seed.
 
 ## Forecasting a link (wf-9): a baseline
 
@@ -1026,11 +1030,11 @@ Still to do before this is a pipeline rather than a skeleton:
   for that seed, and its labels avoid the insider from its onset (see "On
   attacked fields" above). Still fixed: terrain and a contended medium.
 - **Rust inference.** No `ort` integration yet — nothing consumes the exported
-  ONNX on a node, and none should yet: steering a live mesh with the model did
-  not deliver more ("Steering a live mesh"). The router's seam for a policy
+  ONNX on a node, and none should yet: steering a live mesh with the model
+  delivers more only on faded fields ("Steering a live mesh"). The router's seam for a policy
   exists (`prefer_next_hop`, feature `steering`), and only `wayfinder-py`
   turns it on.
-- **The link model inside the router.** Scoring next hops turned out not to
-  deliver more; estimating each link's delivery does ("Steering a live
+- **The link model inside the router.** Estimating each link's delivery
+  delivers more on every kind of field, and more than scoring next hops ("Steering a live
   mesh"), so far with one program combining the nodes' estimates. Design 59
   says how it goes into the router and what it has to beat there (wf-lk59).

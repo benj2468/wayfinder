@@ -15,18 +15,19 @@ it is ever reached, and needs its own design then.
 The existing model (`NextHopScorer`) scores a node's four candidate next hops
 from that node's own table. Offline it agrees with a perfectly informed
 oracle on 75% of choices, where `argmax(tq)` agrees on 58%. Steering a live
-simulated mesh, it delivers **no more than today's router**. 40 held-out
-fields of each kind, change in points of packets delivered (95% interval);
+simulated mesh, it delivers **no more than today's router** unless links have
+lasting fades (*faded*, design 57), and there it gets a third of what is
+available. 40 held-out fields of each kind, change in points of packets delivered (95% interval);
 `ml/README.md`, "Steering a live mesh", has the full table:
 
-| | default | deep (3–7 hops) | mobile |
-|---|---|---|---|
-| today's router, delivered | 85.9% | 50.2% | 88.6% |
-| model | +0.0 (−0.7 to +0.8) | +0.3 (−0.7 to +1.4) | −0.6 (−1.4 to +0.1) |
-| design 41's rule, told each link's true delivery | +1.7 (+1.0 to +2.3) | +5.1 (+4.1 to +6.3) | +1.5 (+0.8 to +2.2) |
-| the best paths the routers hold | +1.7 (+1.0 to +2.4) | +5.7 (+4.6 to +6.8) | +1.8 (+1.1 to +2.6) |
-| **a small model that learns each link's delivery** (§3.2) | **+1.2** (+0.6 to +1.9) | **+4.8** (+3.8 to +5.8) | **+0.7** (+0.2 to +1.2) |
-| the best path the radios allow | +4.8 | +10.3 | +5.2 |
+| | default | deep (3–7 hops) | mobile | faded |
+|---|---|---|---|---|
+| today's router, delivered | 85.9% | 50.2% | 88.6% | 79.0% |
+| model | +0.0 (−0.7 to +0.8) | +0.3 (−0.7 to +1.4) | −0.6 (−1.4 to +0.1) | +1.6 (+0.9 to +2.3) |
+| design 41's rule, told each link's true delivery | +1.7 (+1.0 to +2.3) | +5.1 (+4.1 to +6.3) | +1.5 (+0.8 to +2.2) | +4.5 (+3.4 to +5.8) |
+| the best paths the routers hold | +1.7 (+1.0 to +2.4) | +5.7 (+4.6 to +6.8) | +1.8 (+1.1 to +2.6) | +4.8 (+3.5 to +6.2) |
+| **a small model that learns each link's delivery** (§3.2) | **+1.2** (+0.6 to +1.9) | **+4.8** (+3.8 to +5.8) | **+0.7** (+0.2 to +1.2) | **+3.3** (+2.5 to +4.2) |
+| the best path the radios allow | +4.8 | +10.3 | +5.2 | +9.6 |
 
 So the obvious next step, a bigger network on the same job, is the wrong one:
 
@@ -89,7 +90,10 @@ share of the neighbour's last ~32 OGMs that arrived, how many that share is
 out of, and how many frames the quality averages. On the training fields its
 estimate is off by 0.044 on average, where the count alone is off by 0.136,
 because a count over a few dozen OGMs is slow and coarse. Steering by the
-count alone gains nothing (−0.7, +0.7 and −3.9 points).
+count alone gains nothing (−0.7, +0.7, −3.9 and +0.6 points).
+
+It held up on faded fields, which it never saw in training: +3.3 points of a
+possible 4.8.
 
 **What that measurement leaves out.** The estimates are combined along paths
 by one program that sees every node's at once. On real nodes they travel in
@@ -162,7 +166,7 @@ evidence only.
    `train.loop`'s `regret`), plus stage 1's loss.
 
 **Fields.** Half with fading that lasts (design 57, PR 485) and half without,
-over the three kinds of field above, with data traffic on them, plus
+over the first three kinds of field above, with data traffic on them, plus
 contention (design 56) for a quarter. Training seeds 0–999, model selection
 1000–1039 (this doc has already looked at those), final figures 3000–3039,
 read once.
