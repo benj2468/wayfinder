@@ -879,6 +879,10 @@ build-esp32:
 clippy-esp32:
     cd bins/wayfinder-esp32 && esp-cargo clippy --locked --all-targets -- -D warnings
 
+# Stands in for a firmware signing key where a check needs the update path
+# compiled in and will never verify an image. Any 64 hex digits do.
+dummy_firmware_key := "abababababababababababababababababababababababababababababababab"
+
 # The same gate as `stack-budget` above, for the Xtensa image, and outside that
 # aggregate for the reason this section is: CI and `just ci` have no Xtensa
 # toolchain. `--release`, the profile `flash-esp32` flashes. There is no
@@ -889,17 +893,17 @@ clippy-esp32:
 # `TaskStorage::poll`, carried `Driver::restore`'s ~16 KB `OgmAuth` temporary
 # and `identity::resolve`'s buffers for the node's life. With both kept out
 # of line the poll frame is overhead again, which is what the default share
-# models. Measured off the release image:
+# models. Measured off the release image, with a firmware key:
 #
-#     main task poll frame                896    1% of a 105,616-byte region
-#     deepest chain under it             36,384   34% (default --chain-pct 60)
+#     main task poll frame                896    1% of a 104,248-byte region
+#     deepest chain under it             36,752   35% (default --chain-pct 60)
 #       poll                                896
 #       run_once_with_mgmt closure        4,672
-#       handle_router                    22,240
+#       handle_router                    22,400
 #       verify_signature                  5,376
-#     Driver::restore                    20,384   bring-up only, not on the chain
+#     Driver::restore                    20,544   bring-up only, not on the chain
 #     Driver::init_with_capacities        9,696   bring-up only
-#     identity::resolve                   8,944   bring-up only
+#     identity::resolve                   5,168   bring-up only
 #
 # It was 22,480 and 57,872 (55%) while `restore` and `resolve` inlined into the
 # poll. A poll frame back over 8% most likely means a bring-up call inlined
@@ -907,9 +911,15 @@ clippy-esp32:
 #
 # The chain is the number to watch. Do not raise either percentage to turn
 # this green without re-deriving that table.
+#
+# Built with a firmware key, a dummy one unless the environment names one:
+# without it the update path is compiled out (`FIRMWARE_KEY` in the board's
+# `main.rs`), and the gate would pass an image nobody updates.
 [doc("Check the ESP32 image's stack budget (needs just esp-toolchain).")]
 stack-budget-esp32:
-    cd bins/wayfinder-esp32 && esp-cargo build --locked --release
+    cd bins/wayfinder-esp32 && \
+        WAYFINDER_FIRMWARE_KEY="${WAYFINDER_FIRMWARE_KEY:-{{ dummy_firmware_key }}}" \
+        esp-cargo build --locked --release
     cd bins/wayfinder-esp32 && esp-env python3 ../../scripts/stack-budget.py \
         target/xtensa-esp32-none-elf/release/wayfinder-esp32 --chip esp32
 
