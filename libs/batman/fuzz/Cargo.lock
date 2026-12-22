@@ -26,6 +26,7 @@ dependencies = [
  "batman",
  "interfaces",
  "libfuzzer-sys",
+ "zerocopy",
 ]
 
 [[package]]

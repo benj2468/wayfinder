@@ -1,8 +1,7 @@
 # 56 — Listen before talk, with retries, in the simulator
 
-**Status:** Accepted by Ben on 2026-12-22 in the project chat, with §7's
-recommendations. Step 1 of §6 (the Python engine) is implemented by the PR that
-adds this doc; step 2 (the sandbox) is not. Bean: wf-csma.
+**Status:** Implemented, in the Python engine and then in the sandbox. Accepted by
+Ben on 2026-12-22 in the project chat, with §7's recommendations. Bean: wf-csma.
 
 **Scope:** the radio model in the Python simulator (`Medium` in
 `sim/src/wayfinder_sim/`) and its port in the browser sandbox
@@ -186,7 +185,7 @@ a millisecond, so it resumes up to that much late. Design 53's
 
 1. **Python engine**, presets and tests, plus `live_mesh.py` moved to
    `WIFI_6M`. No published numbers change.
-2. **Sandbox engine**, with scene files that both engines run and the same
+2. **Sandbox engine** (`radio.csma` in a scenario file), with scene files that both engines run and the same
    delivery bands for each. Design 42 §5 describes a parity test, but the repo
    has none, so this is the first.
 

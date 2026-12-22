@@ -686,6 +686,120 @@ mod unicast_forwarding {
     }
 }
 
+/// Design 46's four packet types on a relay, which holds no state for them and
+/// may be a board built with none of the ledger code.
+#[cfg(test)]
+mod delivery_packets {
+    use super::*;
+
+    /// Each type with the length of its header.
+    const TYPES: [(BatmanPacketType, usize); 4] = [
+        (BatmanPacketType::UnicastTracked, 31),
+        (BatmanPacketType::UnicastTrackedOpen, 23),
+        (BatmanPacketType::DeliveryReport, 47),
+        (BatmanPacketType::DeliveryReportOpen, 31),
+    ];
+
+    /// A packet of `ty` for `dest`, `len` bytes long, with every byte past the
+    /// destination distinct so a relay that disturbs one is caught.
+    fn packet(ty: BatmanPacketType, dest: u8, ttl: u8, len: usize) -> Vec<u8> {
+        let mut out = vec![ty.as_u8(), crate::wire::BATMAN_VERSION, ttl];
+        out.extend_from_slice(mac(dest).as_bytes());
+        out.extend((out.len()..len).map(|i| i as u8));
+        out.truncate(len);
+        out
+    }
+
+    /// An engine at node 1 with a route to node 5 through node 2.
+    fn relay() -> BatmanEngine<8> {
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
+        let ogm = make_link_frame(2, 0xff, ETH_P_BATMAN, make_ogm(5, 1, 255, 50));
+        let mut buf = [0u8; 256];
+        let mut reply = LinkFrameDataMut::from(&mut buf[..]);
+        engine.handle_rx(
+            core::time::Duration::ZERO,
+            parse_link_frame(&ogm),
+            None,
+            &mut reply,
+            &mut (),
+        );
+        engine
+    }
+
+    /// Hand `payload` to `engine`, returning its verdict and what it relayed:
+    /// the next hop and the bytes, or `None`.
+    fn rx(
+        engine: &mut BatmanEngine<8>,
+        payload: Vec<u8>,
+    ) -> (RoutingAction, Option<(Mac, Vec<u8>)>) {
+        let len = payload.len();
+        let frame = make_link_frame(3, 1, ETH_P_BATMAN, payload);
+        let mut buf = [0u8; 256];
+        let mut reply = LinkFrameDataMut::from(&mut buf[..]);
+        let action = engine.handle_rx(
+            core::time::Duration::ZERO,
+            parse_link_frame(&frame),
+            None,
+            &mut reply,
+            &mut (),
+        );
+        let relayed = (reply.protocol != 0).then(|| (reply.dst, reply.payload[..len].to_vec()));
+        (action, relayed)
+    }
+
+    /// Test 1: a relay spends one hop and changes nothing else.
+    #[test]
+    fn a_relay_changes_only_the_ttl() {
+        for (ty, header) in TYPES {
+            let sent = packet(ty, 5, 10, header + 20);
+            let (action, relayed) = rx(&mut relay(), sent.clone());
+            assert!(matches!(action, RoutingAction::Consumed), "{ty:?}");
+
+            let mut want = sent;
+            want[2] = 9;
+            assert_eq!(relayed, Some((mac(2), want)), "{ty:?}");
+        }
+    }
+
+    /// The hop limit stops a packet caught in a loop.
+    #[test]
+    fn an_expired_packet_is_dropped() {
+        for (ty, header) in TYPES {
+            let (action, relayed) = rx(&mut relay(), packet(ty, 5, 1, header));
+            assert!(matches!(action, RoutingAction::Consumed), "{ty:?}");
+            assert_eq!(relayed, None, "{ty:?}");
+        }
+    }
+
+    /// The destination's engine hands the packet up and relays nothing.
+    #[test]
+    fn a_packet_for_this_node_is_delivered() {
+        for (ty, header) in TYPES {
+            let (action, relayed) = rx(&mut relay(), packet(ty, 1, 10, header));
+            assert!(matches!(action, RoutingAction::DeliverLocal), "{ty:?}");
+            assert_eq!(relayed, None, "{ty:?}");
+        }
+    }
+
+    /// Test 1: every length short of the full header is dropped, at the
+    /// destination and at a relay, without a panic.
+    #[test]
+    fn a_truncated_header_is_dropped() {
+        for (ty, header) in TYPES {
+            for len in 2..header {
+                for dest in [1, 5] {
+                    let (action, relayed) = rx(&mut relay(), packet(ty, dest, 10, len));
+                    assert!(
+                        matches!(action, RoutingAction::Consumed),
+                        "{ty:?} at {len} bytes"
+                    );
+                    assert_eq!(relayed, None, "{ty:?} at {len} bytes");
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod routing_lookup {
     use super::*;
@@ -3289,6 +3403,10 @@ mod cold_drop_trace {
             (BatmanPacketType::OgmEcho, "malformed OGM echo"),
             (BatmanPacketType::Bcast, "malformed broadcast"),
             (BatmanPacketType::Unicast, "malformed unicast"),
+            (BatmanPacketType::UnicastTracked, "malformed unicast"),
+            (BatmanPacketType::DeliveryReport, "malformed unicast"),
+            (BatmanPacketType::UnicastTrackedOpen, "malformed unicast"),
+            (BatmanPacketType::DeliveryReportOpen, "malformed unicast"),
             (BatmanPacketType::Mcast, "malformed multicast"),
             (BatmanPacketType::EchoRequest, "malformed echo packet"),
         ];
