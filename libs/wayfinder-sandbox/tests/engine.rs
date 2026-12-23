@@ -78,6 +78,7 @@ fn scenario(nodes: Vec<NodeSpec>) -> Scenario {
         jammers: vec![],
         streams: vec![],
         events: vec![],
+        mac_seed: None,
     }
 }
 
