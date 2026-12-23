@@ -48,9 +48,11 @@ pub(crate) struct DeliveryRow {
     sent: u32,
     /// Directed frames accepted from this neighbour. Wrapping, as `sent`.
     accepted: u32,
-    /// The monotonic instant this row was last touched, for least-recently-used
-    /// eviction when the ledger is full.
-    last_used: Duration,
+    /// The monotonic second this row was last touched, for least-recently-used
+    /// eviction when the ledger is full. Whole seconds in a `u32`, not a
+    /// `Duration`: the ledger is part of the router, whose size counts against
+    /// the WL55 stack budget.
+    last_used: u32,
 }
 
 /// A neighbour's delivery counts, as [`OgmAuth::delivery_counts`] reports
@@ -131,7 +133,7 @@ impl<
             ed_pubkey,
             sent: 0,
             accepted: 0,
-            last_used: self.now,
+            last_used: self.now.as_secs() as u32,
         };
         let idx = match self.delivery.iter().position(|r| r.mac == mac) {
             Some(i) => {
@@ -154,7 +156,7 @@ impl<
             },
         };
         let row = &mut self.delivery[idx];
-        row.last_used = self.now;
+        row.last_used = self.now.as_secs() as u32;
         Some(row)
     }
 }
