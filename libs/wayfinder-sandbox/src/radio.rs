@@ -8,7 +8,9 @@
 
 use std::rc::Rc;
 
+use interfaces::frame::MAX_LINK_FRAME_LEN;
 use interfaces::link::LinkMetrics;
+use wayfinder::link::LinkSpeed;
 
 use crate::csma::Countdown;
 use crate::csma::Csma;
@@ -24,6 +26,11 @@ const RSSI_FLOOR_DBM: f64 = -100.0;
 const RSSI_CEILING_DBM: f64 = -60.0;
 /// Speed of light, for free-space path loss.
 const SPEED_OF_LIGHT_M_S: f64 = 299_792_458.0;
+/// Odd constant separating what attackers hear from the delivery stream.
+const ATTACKER_STREAM: u64 = 0x2545_f491_4f6c_dd1d;
+/// Noise that ended this long before the longest frame could have started no
+/// longer matters to anything on the air or listening.
+const NOISE_MEMORY_US: u64 = 1_000_000;
 /// How often a radio held silent by a jammer listens again
 /// (`scenario.py`'s `_NOISE_POLL_MS`).
 const NOISE_POLL_US: u64 = 1000;
@@ -134,15 +141,49 @@ impl RadioState {
     }
 }
 
-/// A jammer, with its received power at each node precomputed.
+/// A jammer, with its received power at each radio precomputed.
 struct Jam {
+    x: f64,
+    y: f64,
+    power_dbm: f64,
     on_us: u64,
     off_us: Option<u64>,
-    /// Its power at node `i`, in milliwatts.
+    /// Its power at radio `i`, in milliwatts.
     at_node_mw: Vec<f64>,
 }
 
 impl Jam {
+    fn new(
+        (x, y): (f64, f64),
+        power_dbm: f64,
+        on_us: u64,
+        off_us: Option<u64>,
+        radios: &[(f64, f64)],
+        freq_hz: f64,
+    ) -> Self {
+        let mut jam = Self {
+            x,
+            y,
+            power_dbm,
+            on_us,
+            off_us,
+            at_node_mw: Vec::new(),
+        };
+        jam.at_node_mw = radios
+            .iter()
+            .map(|&at| jam.received_mw(at, freq_hz))
+            .collect();
+        jam
+    }
+
+    /// Its power at `at`, in milliwatts. A jammer is heard at any distance, as
+    /// `Jammer.received_dbm` is: the cut-off is the node radios' link budget,
+    /// not physics.
+    fn received_mw(&self, (x, y): (f64, f64), freq_hz: f64) -> f64 {
+        let d = libm::hypot(self.x - x, self.y - y);
+        mw(self.power_dbm - path_loss_db(d, freq_hz))
+    }
+
     /// `Jammer.overlaps` for a continuous jammer: on at any point in
     /// `[start, end]`.
     fn overlaps(&self, start_us: u64, end_us: u64) -> bool {
@@ -156,20 +197,39 @@ impl Jam {
     }
 }
 
-/// The shared channel every node is on. See the module docs.
+/// The shared channel every radio is on. See the module docs.
+///
+/// Radios are numbered: the nodes first, in scenario order, then the attackers
+/// in the order they were added.
 pub(crate) struct Medium {
-    tx_power_dbm: f64,
+    /// How many of the radios are nodes.
+    nodes: usize,
+    /// Where each radio is.
+    at: Vec<(f64, f64)>,
+    /// Each radio's transmit power.
+    tx_power_dbm: Vec<f64>,
+    max_range_m: f64,
+    freq_hz: f64,
+    /// Every draw for a reception at an attacker comes from here, never from
+    /// the nodes' stream, so an attacker that only listens changes nothing.
+    attacker_rng: Rng,
     bitrate_bps: f64,
     capture_db: f64,
     noise_sigma_db: f64,
     delivery_steepness: f64,
     csma: Option<Csma>,
-    /// `path_loss[src][dst]`, or `None` beyond `max_range_m`. Nodes never
-    /// move, so this is fixed at construction.
+    /// `path_loss[src][dst]`, or `None` beyond `max_range_m`. Kept up to date
+    /// by [`place`](Self::place), as only attackers move.
     path_loss: Vec<Vec<Option<f64>>>,
     jammers: Vec<Jam>,
     radios: Vec<RadioState>,
     next_id: u64,
+}
+
+/// The path loss from `a` to `b`, or `None` beyond `max_range_m`.
+fn loss_between(a: (f64, f64), b: (f64, f64), max_range_m: f64, freq_hz: f64) -> Option<f64> {
+    let d = libm::hypot(a.0 - b.0, a.1 - b.1);
+    (d <= max_range_m).then(|| path_loss_db(d, freq_hz))
 }
 
 /// Seconds to whole microseconds, saturating (validation bounds every input).
@@ -179,37 +239,35 @@ fn us(seconds: f64) -> u64 {
 
 impl Medium {
     /// A medium for these nodes (indexed as in `nodes`) and jammers.
-    pub(crate) fn new(radio: &Radio, nodes: &[NodeSpec], jammers: &[JammerSpec]) -> Self {
-        let distance = |ax: f64, ay: f64, bx: f64, by: f64| libm::hypot(ax - bx, ay - by);
-        let path_loss = nodes
+    pub(crate) fn new(
+        radio: &Radio,
+        nodes: &[NodeSpec],
+        jammers: &[JammerSpec],
+        seed: u64,
+    ) -> Self {
+        let at: Vec<(f64, f64)> = nodes.iter().map(|n| (n.x, n.y)).collect();
+        let path_loss = at
             .iter()
-            .map(|a| {
-                nodes
-                    .iter()
-                    .map(|b| {
-                        let d = distance(a.x, a.y, b.x, b.y);
-                        (d <= radio.max_range_m).then(|| path_loss_db(d, radio.freq_hz))
-                    })
+            .map(|&a| {
+                at.iter()
+                    .map(|&b| loss_between(a, b, radio.max_range_m, radio.freq_hz))
                     .collect()
             })
             .collect();
         let jammers = jammers
             .iter()
-            .map(|j| Jam {
-                on_us: us(j.on_s),
-                off_us: j.off_s.map(us),
-                // A jammer is heard at any distance, as `Jammer.received_dbm`
-                // is: the cut-off is the node radios' link budget, not physics.
-                at_node_mw: nodes
-                    .iter()
-                    .map(|n| {
-                        mw(j.power_dbm - path_loss_db(distance(j.x, j.y, n.x, n.y), radio.freq_hz))
-                    })
-                    .collect(),
+            .map(|j| {
+                let (on_us, off_us) = (us(j.on_s), j.off_s.map(us));
+                Jam::new((j.x, j.y), j.power_dbm, on_us, off_us, &at, radio.freq_hz)
             })
             .collect();
         Self {
-            tx_power_dbm: radio.tx_power_dbm,
+            nodes: nodes.len(),
+            at,
+            tx_power_dbm: vec![radio.tx_power_dbm; nodes.len()],
+            max_range_m: radio.max_range_m,
+            freq_hz: radio.freq_hz,
+            attacker_rng: Rng::new(seed ^ ATTACKER_STREAM),
             bitrate_bps: radio.bitrate_bps,
             capture_db: radio.capture_db,
             noise_sigma_db: radio.noise_sigma_db,
@@ -219,6 +277,82 @@ impl Medium {
             jammers,
             radios: nodes.iter().map(|_| RadioState::default()).collect(),
             next_id: 0,
+        }
+    }
+
+    /// Add an attacker's radio at `at` and return its number.
+    pub(crate) fn add_attacker(&mut self, at: (f64, f64), power_dbm: f64) -> usize {
+        let radio = self.radios.len();
+        self.at.push(at);
+        self.tx_power_dbm.push(power_dbm);
+        for row in &mut self.path_loss {
+            row.push(None);
+        }
+        self.path_loss.push(vec![None; radio + 1]);
+        for jam in &mut self.jammers {
+            jam.at_node_mw.push(0.0);
+        }
+        self.radios.push(RadioState::default());
+        self.place(radio, at);
+        radio
+    }
+
+    /// Move radio `n` to `at`. A frame already on the air arrives as it was
+    /// sent, and noise already being made stays where it was made.
+    pub(crate) fn place(&mut self, n: usize, at: (f64, f64)) {
+        let Some(slot) = self.at.get_mut(n) else {
+            return;
+        };
+        *slot = at;
+        for (other, &there) in self.at.iter().enumerate() {
+            let loss = loss_between(at, there, self.max_range_m, self.freq_hz);
+            for (src, dst) in [(n, other), (other, n)] {
+                if let Some(cell) = self.path_loss.get_mut(src).and_then(|row| row.get_mut(dst)) {
+                    *cell = loss;
+                }
+            }
+        }
+        for jam in &mut self.jammers {
+            let power_mw = jam.received_mw(at, self.freq_hz);
+            if let Some(cell) = jam.at_node_mw.get_mut(n) {
+                *cell = power_mw;
+            }
+        }
+    }
+
+    /// Radio `n` makes noise where it stands over `[now_us, until_us)`, and
+    /// hears nothing meanwhile.
+    pub(crate) fn jam(&mut self, n: usize, now_us: u64, until_us: u64) {
+        let (Some(&at), Some(&power_dbm)) = (self.at.get(n), self.tx_power_dbm.get(n)) else {
+            return;
+        };
+        let forgotten_us = now_us
+            .saturating_sub(self.airtime_us(MAX_LINK_FRAME_LEN))
+            .saturating_sub(NOISE_MEMORY_US);
+        self.jammers
+            .retain(|j| j.off_us.is_none_or(|off| off >= forgotten_us));
+        self.jammers.push(Jam::new(
+            at,
+            power_dbm,
+            now_us,
+            Some(until_us),
+            &self.at,
+            self.freq_hz,
+        ));
+        if let Some(radio) = self.radios.get_mut(n) {
+            radio.prune(now_us);
+            radio.tx.push((now_us, until_us));
+        }
+    }
+
+    /// How fast its routers are told it is (`Link.speed` in Python).
+    pub(crate) fn speed(&self) -> LinkSpeed {
+        if self.bitrate_bps < 100e3 {
+            LinkSpeed::Slow
+        } else if self.bitrate_bps > 2e6 {
+            LinkSpeed::Fast
+        } else {
+            LinkSpeed::Medium
         }
     }
 
@@ -270,6 +404,7 @@ impl Medium {
         let Some(losses) = self.path_loss.get(src) else {
             return Vec::new();
         };
+        let tx_power_dbm = self.tx_power_dbm.get(src).copied().unwrap_or_default();
         let src_epoch = epochs.get(src).copied().unwrap_or_default();
         let mut opened = Vec::new();
         for (dst, loss) in losses.iter().enumerate() {
@@ -277,7 +412,12 @@ impl Medium {
             if dst == src || !up.get(dst).copied().unwrap_or(false) {
                 continue;
             }
-            let rssi_dbm = self.tx_power_dbm - loss + rng.gauss() * self.noise_sigma_db;
+            let fading = if dst < self.nodes {
+                rng.gauss()
+            } else {
+                self.attacker_rng.gauss()
+            };
+            let rssi_dbm = tx_power_dbm - loss + fading * self.noise_sigma_db;
             let id = self.next_id;
             self.next_id += 1;
             let reception = Reception {
@@ -384,7 +524,14 @@ impl Medium {
         up: &[bool],
         rng: &mut Rng,
     ) -> Outcome {
-        let outcome = self.decide(dst, id, epochs, up, rng);
+        let outcome = if dst < self.nodes {
+            self.decide(dst, id, epochs, up, rng)
+        } else {
+            let mut own = self.attacker_rng.clone();
+            let outcome = self.decide(dst, id, epochs, up, &mut own);
+            self.attacker_rng = own;
+            outcome
+        };
         if let Some(radio) = self.radios.get_mut(dst) {
             if let Some(rec) = radio.rx.iter_mut().find(|r| r.id == id) {
                 rec.settled = true;
@@ -525,7 +672,7 @@ mod tests {
 
     #[test]
     fn airtime_is_bits_over_bitrate() {
-        let m = Medium::new(&radio(), &[node("a", 0.0)], &[]);
+        let m = Medium::new(&radio(), &[node("a", 0.0)], &[], 1);
         // 100 bytes at 250 kb/s is 3.2 ms.
         assert_eq!(m.airtime_us(100), 3_200);
         assert!(m.airtime_us(0) >= 1);
@@ -534,7 +681,7 @@ mod tests {
     #[test]
     fn a_lone_strong_frame_arrives_with_its_metrics() {
         let nodes = [node("s", 0.0), node("r", 50.0)];
-        let mut m = Medium::new(&radio(), &nodes, &[]);
+        let mut m = Medium::new(&radio(), &nodes, &[], 1);
         let (epochs, up, mut rng) = ([0, 0], [true, true], Rng::new(1));
         let opened = m.transmit(0, 0, 1_000, frame(1), &epochs, &up, &mut rng);
         assert_eq!(opened.len(), 1, "only the receiver, never the sender");
@@ -554,7 +701,7 @@ mod tests {
     #[test]
     fn beyond_max_range_nothing_is_heard() {
         let nodes = [node("s", 0.0), node("far", 401.0)];
-        let mut m = Medium::new(&radio(), &nodes, &[]);
+        let mut m = Medium::new(&radio(), &nodes, &[], 1);
         let opened = m.transmit(
             0,
             0,
@@ -571,7 +718,7 @@ mod tests {
     fn capture_lets_the_stronger_of_two_colliding_frames_through() {
         // r hears s from 20 m and w from 280 m: s out-powers w by ~23 dB.
         let nodes = [node("r", 0.0), node("s", 20.0), node("w", -280.0)];
-        let mut m = Medium::new(&radio(), &nodes, &[]);
+        let mut m = Medium::new(&radio(), &nodes, &[], 1);
         let (epochs, up, mut rng) = ([0; 3], [true; 3], Rng::new(1));
         let strong = m.transmit(1, 0, 1_000, frame(1), &epochs, &up, &mut rng);
         let weak = m.transmit(2, 500, 1_000, frame(2), &epochs, &up, &mut rng);
@@ -584,7 +731,7 @@ mod tests {
     #[test]
     fn two_equal_colliding_frames_destroy_each_other() {
         let nodes = [node("r", 0.0), node("a", 100.0), node("b", -100.0)];
-        let mut m = Medium::new(&radio(), &nodes, &[]);
+        let mut m = Medium::new(&radio(), &nodes, &[], 1);
         let (epochs, up, mut rng) = ([0; 3], [true; 3], Rng::new(1));
         let a = m.transmit(1, 0, 1_000, frame(1), &epochs, &up, &mut rng);
         let b = m.transmit(2, 999, 1_000, frame(2), &epochs, &up, &mut rng);
@@ -601,7 +748,7 @@ mod tests {
     #[test]
     fn frames_that_only_touch_do_not_collide() {
         let nodes = [node("r", 0.0), node("a", 100.0), node("b", -100.0)];
-        let mut m = Medium::new(&radio(), &nodes, &[]);
+        let mut m = Medium::new(&radio(), &nodes, &[], 1);
         let (epochs, up, mut rng) = ([0; 3], [true; 3], Rng::new(1));
         let a = m.transmit(1, 0, 1_000, frame(1), &epochs, &up, &mut rng);
         assert_eq!(
@@ -618,7 +765,7 @@ mod tests {
     #[test]
     fn a_radio_transmitting_misses_what_it_would_have_heard() {
         let nodes = [node("r", 0.0), node("s", 50.0), node("far", -350.0)];
-        let mut m = Medium::new(&radio(), &nodes, &[]);
+        let mut m = Medium::new(&radio(), &nodes, &[], 1);
         let (epochs, up, mut rng) = ([0; 3], [true; 3], Rng::new(1));
         let heard = m.transmit(1, 0, 1_000, frame(1), &epochs, &up, &mut rng);
         // r keys up mid-frame (towards a node s cannot reach at all).
@@ -645,7 +792,7 @@ mod tests {
             on_s: 0.0,
             off_s: None,
         };
-        let mut m = Medium::new(&radio(), &nodes, &[jammer]);
+        let mut m = Medium::new(&radio(), &nodes, &[jammer], 1);
         let (epochs, up, mut rng) = ([0; 4], [true; 4], Rng::new(1));
         let near = m.transmit(1, 0, 1_000, frame(1), &epochs, &up, &mut rng);
         let far = m.transmit(3, 0, 1_000, frame(2), &epochs, &up, &mut rng);
@@ -669,7 +816,7 @@ mod tests {
             on_s: 1.0,
             off_s: Some(2.0),
         };
-        let mut m = Medium::new(&radio(), &nodes, &[jammer]);
+        let mut m = Medium::new(&radio(), &nodes, &[jammer], 1);
         let (epochs, up, mut rng) = ([0; 2], [true; 2], Rng::new(1));
         for (start_us, jammed) in [(0, false), (1_500_000, true), (2_000_000, false)] {
             let opened = m.transmit(1, start_us, 1_000, frame(1), &epochs, &up, &mut rng);
@@ -685,7 +832,7 @@ mod tests {
     #[test]
     fn a_frame_is_lost_if_either_end_reboots_during_it() {
         let nodes = [node("r", 0.0), node("s", 50.0)];
-        let mut m = Medium::new(&radio(), &nodes, &[]);
+        let mut m = Medium::new(&radio(), &nodes, &[], 1);
         let mut rng = Rng::new(1);
         let opened = m.transmit(1, 0, 1_000, frame(1), &[0, 0], &[true, true], &mut rng);
         // The sender rebooted mid-frame.
@@ -700,7 +847,7 @@ mod tests {
     #[test]
     fn a_powered_off_node_opens_no_reception() {
         let nodes = [node("r", 0.0), node("s", 50.0)];
-        let mut m = Medium::new(&radio(), &nodes, &[]);
+        let mut m = Medium::new(&radio(), &nodes, &[], 1);
         let opened = m.transmit(
             1,
             0,

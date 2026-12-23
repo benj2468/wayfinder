@@ -2256,7 +2256,7 @@
  },
  "sandbox": {
   "schema": 1,
-  "seed": 1,
+  "seed": 5,
   "duration_s": 180.0,
   "radio": {
    "tx_power_dbm": 24.0,

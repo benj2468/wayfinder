@@ -118,28 +118,20 @@ SHOWCASE_SEED = 6
 It is the run whose victim is n12, on team-n12-n01-hq, which is the relay and
 path the published sandbox scenario kills on its own seed (`SANDBOX_SEED`):
 the page's "Kill a relay" preset is that document, so the lab's story and the
-sandbox's are one. Under arrival timing seeds 1 and 6 of 0-9 kill n12; seed
-6's reroute (5.4 s) sits next to the default setting's median over seeds 0-9
-(4.6 s). The first two headlines are the sweep's, over every seed; the
-rejoin headline, the summary's reroute time and the first two charts are
-this run's."""
+sandbox's are one. Seed 6's reroute (1.8 s) sits next to the default setting's
+median over seeds 0-159 (1.9 s). The first two headlines are the sweep's, over
+every seed; the rejoin headline, the summary's reroute time and the first two
+charts are this run's."""
 
-SANDBOX_SEED = 1
+SANDBOX_SEED = 5
 """The seed the published sandbox scenario runs on, which is not the lab's.
 The sandbox draws its own random numbers, so the lab's seed carries nothing
-across. Measured on seeds 0-9 (design 50's arrival timing, the nodes numbered
-as this simulator numbers them, wf-dfgp, and #500's late-path ranking): the
-stream moves between near-equal paths about once a second, so which relay
-holds it at the kill is close to chance. n12 holds it at 59 s on seeds 0, 1,
-4, 5 and 7. On 4, 5 and 7 the route leaves n12 at the kill and delivery stays
-above 95%; on 0 and 1 delivery is lost for 2 s and comes to 80% in the ten
-seconds after the kill. On the others the dead n12 can still win the route
-back a second or more after it dies (seeds 6, 8 and 9: 80%, 89% and 60% in
-those ten seconds). Seed 1 is the one the sandbox's own engine tests pin the
-story to (`libs/wayfinder-sandbox/tests/presets.rs`, `kill_a_relay`): the
-stream goes team-n12-n01-hq, the kill costs 2 s and delivers 81% in the ten
-seconds after it, and the reroute holds until the revive. The page's "Kill a
-relay" preset is this same scenario (`test_sandbox_presets.py`)."""
+across: on some seeds the sandbox's stream never uses n12 and the kill is a
+bystander. Seed 5 is the one the sandbox's own engine tests pin the story to
+(`libs/wayfinder-sandbox/tests/presets.rs`, `kill_a_relay`): the stream goes
+team-n12-n01-hq, loses packets at the kill and recovers. The
+page's "Kill a relay" preset is this same scenario
+(`test_sandbox_presets.py`)."""
 SANDBOX_BITRATE_BPS = 10e6
 """The sandbox always contends a medium, where the lab's link has no airtime;
 10 Mb/s keeps collisions from swamping the grid (`sandbox_scenario`)."""

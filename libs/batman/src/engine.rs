@@ -278,6 +278,23 @@ impl<
         iface < MAX_INTERFACES && self.verified_interfaces(neighbor) & (1 << iface) != 0
     }
 
+    /// How many of our last OGMs `neighbor` echoed, as `(echoed, sent)`, on the
+    /// interface where that share is highest. At most the last
+    /// [`MAX_MISSED_ECHOES`](crate::MAX_MISSED_ECHOES) count, and the newest
+    /// only once it is echoed.
+    ///
+    /// This is a round trip: our OGM arrived there and the echo arrived here.
+    /// Selection scales the TQ of every path through `neighbor` by its square
+    /// root (design 41). `None` when nothing is known, which ranks as clean,
+    /// and always on an authenticated mesh, where echoes are not counted.
+    pub fn echo_ratio(&self, neighbor: Mac) -> Option<(u8, u8)> {
+        if self.require_proof {
+            None
+        } else {
+            self.symmetry.echo_ratio(neighbor)
+        }
+    }
+
     /// How many neighbours are heard but verified on no interface: a one-way
     /// link, seen from the receiving end. Read from the paths and the evidence
     /// selection itself reads. Zero on an authenticated mesh.
@@ -410,7 +427,7 @@ impl<
             .originator_table
             .get(&orig)
             .and_then(|record| self.select_path(now, record))
-            .map(|p| (p.neighbor_ident, p.last_tq));
+            .map(|p| (p.neighbor_ident, self.effective_tq(now, p)));
         let Some(record) = self.originator_table.get_mut(&orig) else {
             return false;
         };
@@ -721,18 +738,30 @@ impl<
         soonest
     }
 
-    /// `path.last_tq`, hard-zeroed when [`keepalive_missed`](Self::keepalive_missed)
+    /// What `path` ranks at: `path.last_tq` scaled by how well its neighbor
+    /// hears us, and hard-zeroed when [`keepalive_missed`](Self::keepalive_missed)
     /// is true for this path's relaying neighbor — guaranteeing such a path
     /// can never outrank any live alternative with a nonzero TQ, matching the
     /// deprioritization-not-eviction contract unconditionally. A **read-time
     /// overlay** used only for ranking: it never mutates `path.last_tq`, so it
     /// is self-healing the instant a keep-alive resumes and needs no periodic
     /// decay/reset.
-    fn effective_tq(&self, now: core::time::Duration, path: &NeighborStats) -> u8 {
+    ///
+    /// The scale is the square root of [`echo_ratio`](Self::echo_ratio), which
+    /// turns a round trip into one way (exactly so on a symmetric link).
+    /// Without it, a path heard once in a while keeps the TQ of the one OGM
+    /// that got through and outranks one that delivers everything (design 41).
+    pub(crate) fn effective_tq(&self, now: core::time::Duration, path: &NeighborStats) -> u8 {
         if self.keepalive_missed(now, path.neighbor_ident) {
-            0
-        } else {
-            path.last_tq
+            return 0;
+        }
+        match self.echo_ratio(path.neighbor_ident) {
+            None => path.last_tq,
+            Some((echoed, sent)) => {
+                // 0..=256, so a neighbor that echoes everything changes nothing.
+                let scale = ((u32::from(echoed) << 16) / u32::from(sent)).isqrt();
+                ((u32::from(path.last_tq) * scale) >> 8) as u8
+            }
         }
     }
 
@@ -886,6 +915,7 @@ impl<
                 .paths
                 .retain(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms));
         }
+        self.symmetry.realign();
         let lost_next_hop = self.recompute_all_best(now);
 
         // An originator reachable on no live path is gone; drop the record.
@@ -1978,6 +2008,35 @@ impl<
         }
         self.apply_topology_change(now);
         RoutingAction::Consumed
+    }
+
+    /// Write `held`, a re-flood this engine produced earlier, into `out` as it
+    /// should read now, and return its length. `None` if there is no longer a
+    /// route to its originator to offer, or `out` is too small.
+    ///
+    /// The next hop is the one forwarding would use now. So is the TQ, unless
+    /// that path last spoke for some other sequence number: then the held one
+    /// still caps it, or an old copy's TQ would go out as this one's.
+    pub fn refresh_reflood(
+        &self,
+        now: core::time::Duration,
+        held: &[u8],
+        out: &mut [u8],
+    ) -> Option<usize> {
+        let (mut ogm, tail) = BatmanOgmPacket::read_from_prefix(held).ok()?;
+        let path = self.select_path(now, self.originator_table.get(&ogm.orig)?)?;
+        let via_tq = self.effective_tq(now, path);
+        ogm.tq = if path.last_seqno == u32::from_be(ogm.seqno) {
+            via_tq
+        } else {
+            ogm.tq.min(via_tq)
+        };
+        let size = core::mem::size_of::<BatmanOgmPacket>();
+        let tail_len =
+            crate::wire::stamp_prev_sender(tail, out.get_mut(size..)?, path.neighbor_ident)?;
+        ogm.tvlv_len = u16::try_from(tail_len).ok()?.to_be();
+        out.get_mut(..size)?.copy_from_slice(ogm.as_bytes());
+        Some(size + tail_len)
     }
 
     /// Forget the path to `orig` via `neighbor`, which has just echoed back

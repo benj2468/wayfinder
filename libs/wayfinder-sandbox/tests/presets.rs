@@ -155,10 +155,11 @@ mod kill_a_relay {
         let mut e = engine(&s, s.seed);
         let before = at(&mut e, KILL_S - 10);
         let just_before = at(&mut e, KILL_S - 1);
-        assert!(
-            path(&just_before).iter().any(|h| h == VICTIM),
-            "the stream does not use {VICTIM} at the kill: {:?}",
-            path(&just_before)
+        // The path the lab's own run kills too (`failover.py`, `SHOWCASE_SEED`).
+        assert_eq!(
+            path(&just_before),
+            ["team", VICTIM, "n01", "hq"],
+            "the stream does not use {VICTIM} at the kill"
         );
         assert!(
             delivery(&before, &just_before) >= 0.95,
@@ -208,13 +209,14 @@ mod kill_a_relay {
                 "seed {seed}: the stream never recovers from losing {VICTIM}"
             );
         }
-        // On a seed where the stream goes another way at the kill, the kill
-        // hits a relay not in use. The page says so; this bounds how often a
-        // visitor meets that. With the nodes numbered as the simulator numbers
-        // them (wf-dfgp), n12 carries the stream at 59 s on seeds 0, 1, 4, 5
-        // and 7.
+        // On a seed where the stream goes another way the kill is a bystander.
+        // The page says so; this bounds how often a visitor meets that. The
+        // team's three neighbours are about equally good, and since nodes wait
+        // before they re-flood (design 61) none of them wins by being first:
+        // over seeds 0-79 the victim carries the stream on 35. These ten are a
+        // small draw from that, so the bound only keeps the loop above busy.
         assert!(
-            on_path >= 5,
+            on_path >= 2,
             "{VICTIM} carries the stream on only {on_path} of 10 seeds"
         );
     }

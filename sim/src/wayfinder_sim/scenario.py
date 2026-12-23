@@ -28,7 +28,7 @@ import wayfinder_py as wf
 
 from . import NoLinkError
 from .adversary import Adversary, CapturedFrame, Wiretap
-from .channel import Channel, ChannelSample, PerfectWire, with_gain
+from .channel import Channel, ChannelSample, PerfectWire, averaging, with_gain
 from .insider import Insider
 from .interference import (
     DEFAULT_CAPTURE_DB,
@@ -211,6 +211,8 @@ class _NodeState:
     # Bumped on every reboot, so a frame already in flight to the old router
     # is not delivered into the new one's queue as if it had just arrived.
     boot: int = 0
+    # When this node next ticks for a waiting re-flood, if one waits.
+    wake_ms: float | None = None
     # Payloads the router delivered locally that are not stream packets,
     # waiting for `Simulation.poll_local`.
     inbox: deque[bytes] = dataclasses.field(default_factory=deque)
@@ -476,6 +478,8 @@ class Simulation:
         names = [interfaces[i].name or "" for i in range(len(trickle))]
         driver = wf.PyDriver(mac, trickle, features, names)
         driver.seed_session(self._session_entropy(node.name, boot))
+        if self._timing == "arrival":
+            driver.pace_refloods([interfaces[i].speed for i in range(len(trickle))])
         self._install_credential(node, driver, keypair)
         return driver
 
@@ -1594,6 +1598,24 @@ class Simulation:
             self.position(a), self.position(b), t_s, self._probe_rng
         )
 
+    def average_delivery(self, a: str, b: str) -> float:
+        """The share of frames the link joining `a` and `b` delivers in the
+        long run, with the two where they stand now: what lasts (distance,
+        terrain, shadowing) kept, multipath and per-frame noise averaged away
+        (`channel.Averaging`). The same both ways, and drawn from no random
+        stream at all. Where `sample_channel` answers for one frame, this is
+        what a label or a plan should be read from (wf-lb7e).
+
+        Raises `NoLinkError` for a pair with no link, and `TypeError` for a
+        link whose channel cannot average, rather than answer from one
+        sample."""
+        link = self._link_for_pair.get(frozenset((a, b)))
+        if link is None:
+            raise NoLinkError(f"no link between {a!r} and {b!r}")
+        return averaging(link.channel).average_delivery(
+            self.position(a), self.position(b)
+        )
+
     def poll_local(self, node: str) -> bytes | None:
         """Pop the next payload delivered to `node`'s local host, if any —
         see `wf.PyDriver.poll_local`. Packets belonging to a `stream` are
@@ -1648,7 +1670,12 @@ class Simulation:
         state = self._states[name]
         if not state.up:
             return
-        state.driver.tick(int(self.env.now))
+        # Tick timing keeps the whole milliseconds its results were measured on.
+        # A wait before a re-flood is finer than that.
+        paced = self._timing == "arrival"
+        state.driver.tick(self.env.now if paced else int(self.env.now))
+        if paced:
+            self._wake_for_reflood(state, name)
         for iface, link in state.interfaces.items():
             frame = state.driver.poll_egress(iface)
             while frame is not None:
@@ -1662,6 +1689,23 @@ class Simulation:
                         self._send_on(link, name, iface, frame)
                 frame = state.driver.poll_egress(iface)
         self._drain_local(state, name)
+
+    def _wake_for_reflood(self, state: _NodeState, name: str) -> None:
+        """Tick `name` when its next waiting re-flood is due (design 61)."""
+        after_ms = state.driver.next_reflood_ms()
+        if after_ms is None:
+            return
+        at_ms = self.env.now + after_ms
+        if state.wake_ms is None or at_ms < state.wake_ms:
+            state.wake_ms = at_ms
+            self.env.process(self._wake_proc(state, name, at_ms))
+
+    def _wake_proc(self, state: _NodeState, name: str, at_ms: float):
+        yield self.env.timeout(at_ms - self.env.now)
+        # An earlier wake, or a reboot, may have replaced this one.
+        if state.wake_ms == at_ms:
+            state.wake_ms = None
+            self._tick_node(name)
 
     def _withheld(self, name: str, frame: bytes) -> bool:
         entry = self._insiders.get(name)
