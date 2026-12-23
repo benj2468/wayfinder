@@ -2295,9 +2295,9 @@ message DeliveryCounters {
   // Reports this node owed and could not send.
   uint32 reports_unsent = 10;
 
-  // Data this node numbered and then could not send, because it was over
-  // its own link's frame size.
-  uint32 data_oversize = 11;
+  // Data this node numbered and then could not send: over its own
+  // link's frame size, or with no key for the next hop.
+  uint32 data_unsent = 11;
 
   // Data this node sent untracked, because track_data is off on the link it
   // left on.
