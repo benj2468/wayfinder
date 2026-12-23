@@ -77,6 +77,12 @@ pub trait OgmAuthOps {
     /// trailing bytes to write into.
     fn tag_directed(&mut self, dst: Mac, frame: &[u8], trailer: &mut [u8]) -> Option<usize>;
 
+    /// Count one pairwise-tagged directed frame as committed to next hop
+    /// `dst`: call it once the frame has at least one interface to go out on,
+    /// never merely because it was tagged. See
+    /// [`OgmAuth::note_directed_sent`].
+    fn note_directed_sent(&mut self, dst: Mac);
+
     /// Whether `trailer` is a valid pairwise tag from `src` over `frame`.
     ///
     /// `false` for a malformed trailer, an unverified or foreign neighbor, or a
@@ -121,6 +127,10 @@ impl<
 {
     fn tag_directed(&mut self, dst: Mac, frame: &[u8], trailer: &mut [u8]) -> Option<usize> {
         OgmAuth::tag_directed(self, dst, frame, trailer)
+    }
+
+    fn note_directed_sent(&mut self, dst: Mac) {
+        OgmAuth::note_directed_sent(self, dst)
     }
 
     fn verify_directed(&mut self, src: Mac, frame: &[u8], trailer: &[u8]) -> bool {

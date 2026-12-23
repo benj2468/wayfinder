@@ -1168,6 +1168,16 @@ pub struct OgmAuth<
     /// it again. That is the honest reading — each admission is an occasion on
     /// which a window went unchecked.
     unjudged_admissions: u32,
+    /// Design 36's per-neighbour delivery ledger: how many pairwise-tagged
+    /// directed frames this node committed to each neighbour, and how many it
+    /// accepted from it.
+    ///
+    /// A table of its own rather than fields on [`NeighborKeys`], because
+    /// [`cache_neighbor`](Self::cache_neighbor) overwrites a neighbour's entry
+    /// whole on every verified OGM: counts kept there would be reset several
+    /// times per proof window, and a relay repeating the neighbour's genuine
+    /// OGMs would keep resetting them for free (design 36 §4.1).
+    delivery: HVec<delivery::DeliveryRow, MAX_NEIGHBOR_KEYS>,
 }
 
 /// The node's next-hop nonce session: per-boot entropy and the counter
@@ -1204,6 +1214,7 @@ struct KeyedSession {
     key: [u8; 32],
 }
 
+mod delivery;
 mod distribution;
 mod end_to_end;
 mod ogm;
@@ -1214,6 +1225,7 @@ mod renewal;
 mod revocation;
 mod revocation_list;
 
+pub use delivery::DeliveryCounts;
 pub use end_to_end::DATA_TAG_LEN;
 pub use end_to_end::EndToEndVerdict;
 pub use paths::Paths;
@@ -1268,6 +1280,7 @@ impl<
             in_progress: HVec::new(),
             ogm_crypto_ops: 0,
             unjudged_admissions: 0,
+            delivery: HVec::new(),
         }
     }
 
