@@ -1,3 +1,4 @@
+import pytest
 import wayfinder_py as wf
 
 
@@ -79,3 +80,44 @@ def test_keepalive_not_transmitted_when_unconfigured():
                 "no interface has tx_keepalive_interval_ms configured"
             )
             frame = a.poll_egress(0)
+
+
+# The sub-type tag of the answer to an OGM that is not re-flooded.
+_PKT_OGM_ECHO = 0x0E
+
+
+def _echoes(node: wf.PyDriver) -> int:
+    count = 0
+    while (frame := node.poll_egress(0)) is not None:
+        count += frame[14] == _PKT_OGM_ECHO
+    return count
+
+
+def test_a_paced_answer_to_an_ogm_waits_until_it_is_due():
+    a = wf.PyDriver(wf.PyMac(b"\x02\x00\x00\x00\x00\x01"), [(1000, 1000)])
+    b = wf.PyDriver(wf.PyMac(b"\x02\x00\x00\x00\x00\x02"), [(1000, 1000)])
+    b.pace_refloods(["medium"])
+    assert b.next_reflood_ms() is None
+
+    now = 0
+    while b.next_reflood_ms() is None:
+        now += 10
+        assert now < 2000, "a sent no OGM"
+        a.tick(now)
+        _drain_egress(a, b, 0)
+        b.tick(now)
+        assert _echoes(b) == 0
+
+    wait = b.next_reflood_ms()
+    assert 0.0 <= wait <= 40.0
+    b.tick(now + wait + 0.001)
+    assert _echoes(b) == 1
+    assert b.next_reflood_ms() is None
+
+
+def test_an_unknown_speed_or_a_negative_time_is_refused():
+    a = wf.PyDriver(wf.PyMac(b"\x02\x00\x00\x00\x00\x01"), [(50, 500)])
+    with pytest.raises(ValueError, match="speed"):
+        a.pace_refloods(["warp"])
+    with pytest.raises(ValueError, match="now_ms"):
+        a.tick(-1.0)

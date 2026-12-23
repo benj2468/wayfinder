@@ -117,10 +117,11 @@ async fn rylr_fragmented_payload_end_to_end() {
     let mut a = LinkTestRouter::from_links(mac(1), vec![DynLinkT::new_box(ca)], fast_trickle());
     let mut b = LinkTestRouter::from_links(mac(2), vec![DynLinkT::new_box(cb)], fast_trickle());
 
-    // A unicast needs a route first.
-    drive_until(&mut a, &mut b, async |a, b| {
-        a.with_router(|r| r.originator_count()).await == 1
-            && b.with_router(|r| r.originator_count()).await == 1
+    // A unicast needs a route first: hearing node B is not enough, since B has
+    // yet to answer that it hears A too.
+    drive_until(&mut a, &mut b, async |a, _| {
+        a.with_router(|r| r.resolve_route(Duration::ZERO, mac(2)).1.is_some())
+            .await
     })
     .await;
 
