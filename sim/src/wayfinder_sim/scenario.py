@@ -28,7 +28,7 @@ import wayfinder_py as wf
 
 from . import NoLinkError
 from .adversary import Adversary, CapturedFrame, Wiretap
-from .channel import Channel, ChannelSample, PerfectWire, with_gain
+from .channel import Channel, ChannelSample, PerfectWire, averaging, with_gain
 from .insider import Insider
 from .interference import (
     DEFAULT_CAPTURE_DB,
@@ -1601,6 +1601,24 @@ class Simulation:
         t_s = self.env.now / 1000.0
         return link.channel.evaluate(
             self.position(a), self.position(b), t_s, self._probe_rng
+        )
+
+    def average_delivery(self, a: str, b: str) -> float:
+        """The share of frames the link joining `a` and `b` delivers in the
+        long run, with the two where they stand now: what lasts (distance,
+        terrain, shadowing) kept, multipath and per-frame noise averaged away
+        (`channel.Averaging`). The same both ways, and drawn from no random
+        stream at all. Where `sample_channel` answers for one frame, this is
+        what a label or a plan should be read from (wf-lb7e).
+
+        Raises `NoLinkError` for a pair with no link, and `TypeError` for a
+        link whose channel cannot average, rather than answer from one
+        sample."""
+        link = self._link_for_pair.get(frozenset((a, b)))
+        if link is None:
+            raise NoLinkError(f"no link between {a!r} and {b!r}")
+        return averaging(link.channel).average_delivery(
+            self.position(a), self.position(b)
         )
 
     def poll_local(self, node: str) -> bytes | None:
