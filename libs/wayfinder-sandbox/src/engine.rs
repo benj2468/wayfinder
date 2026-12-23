@@ -988,4 +988,18 @@ mod tests {
         assert_eq!(e.nodes[0].stats.tx_frames, sent, "the old wait sent");
         assert_eq!(e.nodes[0].delayed, fresh, "the old wait took the new frame");
     }
+
+    /// wf-dfgp: the nodes take the simulator's automatic MACs, numbered from 1
+    /// in file order (`Simulation.__init__`'s `enumerate(node_list, start=1)`
+    /// in `scenario.py`). A router seeds its Trickle jitter from its MAC alone
+    /// (`batman::engine::jitter_seed`), so a node numbered differently runs a
+    /// different OGM schedule from its twin in the other engine, and does so
+    /// in every seed: the two engines then disagree on any scene whose result
+    /// depends on when OGMs go out, by more than chance.
+    #[test]
+    fn nodes_take_the_simulators_macs() {
+        let e = Engine::new(&busy_pair()).unwrap();
+        let macs: Vec<[u8; 6]> = e.nodes.iter().map(|n| n.mac.0).collect();
+        assert_eq!(macs, [[0x02, 0, 0, 0, 0, 1], [0x02, 0, 0, 0, 0, 2]]);
+    }
 }
