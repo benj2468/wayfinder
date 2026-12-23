@@ -32,7 +32,8 @@ const TICK_MS_RANGE: (u64, u64) = (10, 1000);
 /// Frames a radio holds waiting for the air before it drops (`Medium.queue_limit`).
 const QUEUE_LIMIT: usize = 32;
 /// The locally administered OUI auto-derived MACs use (`scenario.py`'s
-/// `_AUTO_MAC_OUI`); the last byte is the node's index.
+/// `_AUTO_MAC_OUI`); the last byte is the node's place in the file, counting
+/// from 1 as `Simulation` does.
 const AUTO_MAC_OUI: [u8; 5] = [0x02, 0, 0, 0, 0];
 /// A stream packet's payload: this magic, then the flow id (u16) and sequence
 /// number (u32), big-endian — `traffic.py`'s `encode_payload`.
@@ -271,8 +272,11 @@ impl Engine {
         };
         for (idx, spec) in scenario.nodes.iter().enumerate() {
             let [a, b, c, d, e] = AUTO_MAC_OUI;
-            // Validation caps nodes at 64, so the index fits a byte.
-            let mac = Mac([a, b, c, d, e, idx as u8]);
+            // Numbered from 1, as the simulator numbers them: a router's
+            // Trickle jitter is seeded from its MAC, so any other numbering
+            // gives a node a different OGM schedule in each engine (wf-dfgp).
+            // Validation caps nodes at 64, so the number fits a byte.
+            let mac = Mac([a, b, c, d, e, idx as u8 + 1]);
             engine.nodes.push(Node {
                 name: spec.name.clone(),
                 mac,

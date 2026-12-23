@@ -122,16 +122,19 @@ sandbox's are one. Under arrival timing seeds 1 and 6 of 0-9 kill n12; seed
 rejoin headline, the summary's reroute time and the first two charts are
 this run's."""
 
-SANDBOX_SEED = 5
+SANDBOX_SEED = 1
 """The seed the published sandbox scenario runs on, which is not the lab's.
 The sandbox draws its own random numbers, so the lab's seed carries nothing
-across: on some seeds the sandbox's stream never uses n12 and the kill is a
-bystander (seeds 1, 3, 8 and 9 of 0-9, under design 50's arrival timing). Seed
-5 is the one the sandbox's own engine tests pin the story to
+across: on most seeds the sandbox's stream never uses n12 and the kill is a
+bystander (seeds 0, 2, 3, 4, 6, 8 and 9 of 0-9, under design 50's arrival
+timing, with the nodes numbered as this simulator numbers them, wf-dfgp).
+Seed 1 is the one the sandbox's own engine tests pin the story to
 (`libs/wayfinder-sandbox/tests/presets.rs`, `kill_a_relay`): the stream goes
-team-n12-n01-hq and delivers 29% in the ten seconds after the kill. The
-page's "Kill a relay" preset is this same scenario
-(`test_sandbox_presets.py`)."""
+team-n12-n01-hq and delivers 39% in the ten seconds after the kill. Seeds 5
+and 7 also cross n12, but their route already flaps between near-equal paths
+and leaves n12 at the kill, so the outage comes only when the dead relay wins
+the route back several seconds later (wf-166). The page's "Kill a relay"
+preset is this same scenario (`test_sandbox_presets.py`)."""
 SANDBOX_BITRATE_BPS = 10e6
 """The sandbox always contends a medium, where the lab's link has no airtime;
 10 Mb/s keeps collisions from swamping the grid (`sandbox_scenario`)."""
