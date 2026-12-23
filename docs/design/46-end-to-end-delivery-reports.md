@@ -721,9 +721,9 @@ pins its rules. It assumes a lossless report path with a 0.2 s trip. A lost
 report can only turn a verdict into "lost", so *detection* would be no
 slower. The honest-field result is the one that leans on the assumption, so the
 script also reads the real router on the same fields, whose reports cross the
-same lossy links as the data. An adversarial return path would lower those ratios, and §4.2's report-path insider lowers them on
-purpose. Any later ranking proposal's sweep (§3.6) must carry reports over
-the simulated reverse route.
+same lossy links as the data. An adversarial return path would lower those
+ratios, and §4.2's report-path insider lowers them on purpose. Any later ranking
+proposal's sweep (§3.6) must carry reports over the simulated reverse route.
 
 **The simulator's insider only drops.** It does not forward header-only or
 junk frames and does not replay reports, so these numbers say nothing about
