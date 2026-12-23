@@ -1,14 +1,14 @@
 {
-  "about": "Twelve nodes, corner to corner both ways. Now and then a route is lost for seconds (mostly wf-qbii), which piles retries onto that seed, so this scene runs 40: at ten, one bad seed in the Python engine moves the mean past the band. Delivery is still pinned only loosely. The retries are the tight check: 0.177 to 0.185 over 40 seeds before and after designs 34 and 41.",
+  "about": "Twelve nodes, corner to corner both ways. Routes hold because each node waits a random time before it answers an OGM (design 61); without the wait both engines delivered about 0.94. Over 80 seeds they agree: see the bounds, a few standard errors either side.",
   "expect": {
     "seeds": 40,
     "delivered": [
-      0.85,
+      0.97,
       1
     ],
     "retries_per_frame": [
-      0.165,
-      0.195
+      0.11,
+      0.138
     ]
   },
   "scenario": {

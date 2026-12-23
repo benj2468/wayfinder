@@ -109,7 +109,9 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    on, not the one the copy arrived on: `PrevSender` is `next_hop(orig)`, the TQ
    is clamped to that path's, and with no next hop nothing is sent. Naming the
    copy's sender looped two nodes across a one-way link (#120,
-   `docs/design/implemented/29-relay-advertises-its-own-path.md`).
+   `docs/design/implemented/29-relay-advertises-its-own-path.md`). The router
+   then holds the re-flood for a random time, and `refresh_reflood` rewrites
+   those fields as it leaves (design 61).
 
 **Link symmetry** (`symmetry.rs`, open meshes only, i.e. while proof is not
 required): a path is selectable only through a neighbor that has shown it hears

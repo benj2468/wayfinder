@@ -161,6 +161,13 @@ pub trait MeshSink {
     #[must_use = "a refused frame is lost; the caller must fall back or count it"]
     fn emit(&mut self, frame: OutgoingFrame<'_>) -> bool;
 
+    /// Whether [`emit`](Self::emit) would find room for another frame. Asked
+    /// before taking something that could wait for the next pass instead of
+    /// being refused and lost. Defaults to `true`, for staging that grows.
+    fn has_room(&self) -> bool {
+        true
+    }
+
     /// Accept one inner payload bound for the local host device.  Defaults to a
     /// no-op for nodes that route only and have no host device to deliver to.
     fn deliver_local(&mut self, inner: &[u8]) {
@@ -1029,6 +1036,33 @@ pub fn poll_due_ogms<R: RouterOps>(
     }
 }
 
+/// Emit every re-flood and echo whose random wait is over (design 61), each out the one
+/// interface it waited for.
+///
+/// Stops when `sink` has no room. What is left stays due, so a shell that folds
+/// [`RouterOps::next_reflood_after`] into its sleep comes straight back for it.
+pub fn poll_due_refloods<R: RouterOps>(
+    router: &mut R,
+    now: Duration,
+    tx_buffer: &mut [u8],
+    sink: &mut impl MeshSink,
+) {
+    // Each pass sends or drops one waiting re-flood, so the loop terminates.
+    while sink.has_room()
+        && let Some((idx, f)) = router.poll_reflood(now, tx_buffer)
+    {
+        // `poll_reflood` has consulted this link's `tx_ogm`. There is room, so
+        // a refusal is a frame the shell cannot hold at any time, and it logs
+        // that itself.
+        let _ = sink.emit(OutgoingFrame {
+            dst: f.dst,
+            protocol: f.protocol,
+            payload: f.payload,
+            egress: Egress::Iface(idx),
+        });
+    }
+}
+
 /// Emit a keep-alive heartbeat for each interface whose fixed-cadence timer
 /// is due as of `now` (advancing that timer), each addressed to its one
 /// interface via [`Egress::Iface`]. Unlike [`poll_due_ogms`] there is no
@@ -1319,6 +1353,10 @@ pub fn handle_link_result<R: RouterOps>(
 /// Delivery reports are a fifth, [`RouterOps::next_delivery_after`]: one sent
 /// late reaches a source that has already judged its frames lost.
 ///
+/// So are waiting re-floods and echoes, a sixth: [`RouterOps::next_reflood_after`]. They go
+/// last, because on a board with few staging slots they can wait for the next
+/// pass and the others cannot.
+///
 /// Certificate renewal is **deliberately not here**, and that is a safety
 /// property rather than an omission. A renewal has to be made *durable* by the
 /// shell — the `no_std` core can change the credential it runs under, it cannot
@@ -1347,6 +1385,7 @@ pub fn poll_due_all<R: RouterAuthOps>(
     poll_due_challenges(router, now, tx_buffer, sink);
     poll_due_pings(router, now, tx_buffer, sink);
     poll_due_deliveries(router, now, tx_buffer, sink);
+    poll_due_refloods(router, now, tx_buffer, sink);
 }
 
 /// A set of mesh-interface indices, as a bitmask.
@@ -2518,6 +2557,76 @@ mod tests {
             types.contains(&BatmanPacketType::Keepalive.as_u8()),
             "the keep-alive schedule fired in the same call: {types:?}"
         );
+    }
+
+    /// A router whose OGMs from two neighbours have both come in, so that two
+    /// answers wait, and the instant by which both are due.
+    fn router_with_two_waiting() -> (CentralRouter, Duration) {
+        let mut router = router_with_interfaces(1);
+        router.pace_refloods();
+        let mut tx = [0u8; 256];
+        for n in [2, 3] {
+            let raw = frame_bytes(
+                Mac::BROADCAST,
+                mac(n),
+                DEFAULT_BATMAN_ETHER_TYPE,
+                &bare_ogm_bytes(mac(n), 1, 50),
+            );
+            let frame = LinkFrame::ref_from_bytes(&raw).unwrap();
+            let out = router.handle_frame(Duration::ZERO, 0, frame, &mut tx, &mut ());
+            assert!(out.forward.is_none(), "it waits");
+        }
+        let due = router.reflood_window(0);
+        (router, due)
+    }
+
+    /// What waited leaves on the one interface it waited for, and the deadline
+    /// a shell sleeps on is discharged.
+    #[test]
+    fn poll_due_all_sends_what_has_waited() {
+        let (mut router, due) = router_with_two_waiting();
+        let mut tx = [0u8; 256];
+        let mut sink = CaptureSink::default();
+        poll_due_all(&mut router, due, &mut tx, &mut sink);
+
+        let echo = BatmanPacketType::OgmEcho.as_u8();
+        let echoes: Vec<_> = sink
+            .mesh
+            .iter()
+            .filter(|f| f.payload.first() == Some(&echo))
+            .map(|f| (f.dst, f.egress))
+            .collect();
+        assert_eq!(echoes, [(Mac::BROADCAST, Egress::Iface(0)); 2]);
+        assert_eq!(router.next_reflood_after(due), None);
+    }
+
+    /// A sink with one place left, as a board's staging buffer can be.
+    #[derive(Default)]
+    struct OnePlace(CaptureSink);
+
+    impl MeshSink for OnePlace {
+        fn emit(&mut self, frame: OutgoingFrame<'_>) -> bool {
+            self.has_room() && self.0.emit(frame)
+        }
+        fn has_room(&self) -> bool {
+            self.0.mesh.is_empty()
+        }
+    }
+
+    /// What finds no room is kept for the next pass, not lost.
+    #[test]
+    fn a_full_sink_leaves_the_rest_waiting() {
+        let (mut router, due) = router_with_two_waiting();
+        let mut tx = [0u8; 256];
+        let mut sink = OnePlace::default();
+        poll_due_refloods(&mut router, due, &mut tx, &mut sink);
+        assert_eq!(sink.0.mesh.len(), 1);
+        assert_eq!(router.next_reflood_after(due), Some(Duration::ZERO));
+
+        let mut sink = OnePlace::default();
+        poll_due_refloods(&mut router, due, &mut tx, &mut sink);
+        assert_eq!(sink.0.mesh.len(), 1);
+        assert_eq!(router.next_reflood_after(due), None);
     }
 
     /// The periodic arm sends the delivery reports that have fallen due, each

@@ -694,6 +694,8 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
             // armed on every interface regardless of `tx_ogm`; a `tx_ogm`-off link
             // simply has its emission suppressed at poll time, which keeps the
             // features runtime-toggleable without arming/disarming timers.
+            // The periodic arm services what waits.
+            router.pace_refloods();
             for idx in 0..link_count {
                 let cfg = trickle.get(idx).copied().unwrap_or_default();
                 router.configure_interface_ogm(idx, cfg.i_min(), cfg.i_max(), Duration::ZERO);
@@ -1288,6 +1290,13 @@ impl<
                 // out before its turn comes, so a working path would read as
                 // totally lossy.
                 .min(guard.router.next_ping_after(now).unwrap_or(Duration::MAX))
+                // And a re-flood waiting out its random delay.
+                .min(
+                    guard
+                        .router
+                        .next_reflood_after(now)
+                        .unwrap_or(Duration::MAX),
+                )
                 // And a delivery report's: one sent late reaches a source
                 // that has already judged its frames lost.
                 .min(
