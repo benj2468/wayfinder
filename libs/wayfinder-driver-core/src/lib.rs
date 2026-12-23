@@ -2717,7 +2717,7 @@ mod tests {
             .expect("planned")
             .targets()
             .is_empty();
-            (sent, router.delivery_counters().data_oversize)
+            (sent, router.delivery_counters().data_unsent)
         };
         // 23 bytes of header and 4 of data, behind the link header.
         let fits = LINK_FRAME_HEADER_LEN + 27;
@@ -2728,6 +2728,43 @@ mod tests {
             .map(|row| row.sent)
             .sum();
         assert_eq!(sent, 1);
+    }
+
+    /// The other two ways a numbered frame can end here without being sent. A
+    /// neighbour that never saw it must not be charged for it.
+    #[test]
+    fn a_tracked_frame_that_cannot_be_dispatched_is_voided_not_lost() {
+        // No such link, then a next hop this node holds no key for.
+        for (auth, links) in [(false, 0), (true, 1)] {
+            let mut router = tracking_router(mac(1));
+            if auth {
+                let authority = Authority::from_seed(&[1; 32], 0xABCD);
+                router.set_auth(member_auth(&authority, 1, mac(1)));
+            }
+            hear(&mut router, 0, mac(2), mac(1), &[0x7f]);
+            let mut buf = std::vec![0u8; 256];
+            let frame = router
+                .handle_local(Duration::ZERO, mac(2), b"data", &mut buf)
+                .expect("built");
+            let (len, egress) = (frame.payload.len(), Egress::pinned(frame.egress));
+            let plan = plan_dispatch(
+                &mut router,
+                Duration::ZERO,
+                mac(2),
+                DEFAULT_BATMAN_ETHER_TYPE,
+                egress,
+                len,
+                &mut buf,
+                &std::vec![None; links],
+            );
+            assert!(plan.is_none_or(|plan| plan.targets().is_empty()));
+            let sent: u32 = router
+                .delivery_by_first_hop(Duration::ZERO)
+                .map(|row| row.sent)
+                .sum();
+            assert_eq!(sent, 0, "auth {auth}");
+            assert_eq!(router.delivery_counters().data_unsent, 1);
+        }
     }
 
     /// Three nodes in a line, on one lossless link each hop, with a clock.

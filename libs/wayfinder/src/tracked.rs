@@ -65,7 +65,7 @@ pub struct DeliveryCounters {
     pub reports_unsent: u32,
     /// Data this node numbered and then could not send, because it was over its
     /// own link's frame size.
-    pub data_oversize: u32,
+    pub data_unsent: u32,
     /// Data this node sent untracked, because
     /// [`track_data`](crate::features::LinkFeatures::track_data) is off on the
     /// link it left on.
@@ -322,7 +322,7 @@ impl<
         };
         if orig == self.batman.self_ident && self.sent_ledger.void(dest, stamp) {
             note(
-                &mut self.delivery_counters.data_oversize,
+                &mut self.delivery_counters.data_unsent,
                 "tracked data over its link's frame size",
             );
         }
@@ -1060,9 +1060,9 @@ mod tests {
             let mut pair = build();
             let packet = pair.send(0);
             pair.sink.void_tracked(&packet);
-            assert_eq!(pair.sink.delivery_counters().data_oversize, 0);
+            assert_eq!(pair.sink.delivery_counters().data_unsent, 0);
             pair.source.void_tracked(&packet);
-            assert_eq!(pair.source.delivery_counters().data_oversize, 1);
+            assert_eq!(pair.source.delivery_counters().data_unsent, 1);
             assert_eq!(pair.source.next_delivery_after(at(0)), None);
         }
     }
@@ -1098,6 +1098,30 @@ mod tests {
             pair.report(60_100);
         });
         assert!(board.snapshot().alarms.is_empty(), "it delivers again");
+    }
+
+    /// The alarm goes at once: a revoked node is inert, and would never get
+    /// round to it.
+    #[test]
+    fn a_revoked_node_takes_its_delivery_alarms_down() {
+        let board = std::sync::Arc::new(wayfinder_alarm::SharedBoard::new());
+        let authority = Authority::from_seed(&[9; 32], 0xABCD);
+        let mut pair = Pair::authenticated();
+        wayfinder_alarm::with_board(&board, || {
+            for _ in 0..16 {
+                pair.send(0);
+            }
+            drain(&mut pair.source, 60_000);
+            assert_eq!(board.snapshot().alarms.len(), 1);
+            let record = authority.revoke(mac(1), 100, 1_000_000);
+            pair.source.note_self_revoked(record);
+        });
+        let alarms = board.snapshot().alarms;
+        assert!(
+            alarms
+                .iter()
+                .all(|a| a.kind != wayfinder_alarm::AlarmKind::DataNotDelivered)
+        );
     }
 
     #[test]

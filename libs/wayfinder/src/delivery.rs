@@ -1397,6 +1397,61 @@ mod tests {
         );
     }
 
+    /// A verdict the ledger can no longer update must not stay on the board.
+    #[test]
+    fn a_destination_that_makes_way_takes_its_alarm_down() {
+        let mut ledger = source::<1>();
+        lose(&mut ledger, 0, 16, mac(9), mac(5));
+        assert_eq!(alarms(&mut ledger, 60_000).len(), 1);
+        send(&mut ledger, at(60_100), mac(8), mac(6));
+        assert_eq!(
+            alarms(&mut ledger, 60_100)[..],
+            [HopAlarm::Recovered { first_hop: mac(5) }]
+        );
+        assert!(alarms(&mut ledger, 60_100).is_empty(), "already told");
+    }
+
+    /// The same, but another destination's data through that hop is still lost.
+    #[test]
+    fn a_destination_that_makes_way_leaves_an_alarm_others_still_hold() {
+        let mut ledger = source::<2>();
+        lose(&mut ledger, 0, 16, mac(8), mac(5));
+        lose(&mut ledger, 1, 16, mac(9), mac(5));
+        assert_eq!(alarms(&mut ledger, 60_001).len(), 2);
+        send(&mut ledger, at(60_100), mac(7), mac(6));
+        assert!(alarms(&mut ledger, 60_100).is_empty());
+    }
+
+    #[test]
+    fn a_first_hop_that_makes_way_takes_its_alarm_down() {
+        let mut ledger = source::<1>();
+        lose(&mut ledger, 0, 16, mac(9), mac(1));
+        assert_eq!(alarms(&mut ledger, 60_000).len(), 1);
+        for hop in 2..=5 {
+            send(&mut ledger, at(60_100), mac(9), mac(hop));
+        }
+        assert_eq!(
+            alarms(&mut ledger, 60_100)[..],
+            [HopAlarm::Recovered { first_hop: mac(1) }]
+        );
+    }
+
+    #[test]
+    fn clearing_takes_every_alarm_down() {
+        let mut ledger = source::<2>();
+        lose(&mut ledger, 0, 16, mac(8), mac(5));
+        lose(&mut ledger, 0, 16, mac(9), mac(6));
+        assert_eq!(alarms(&mut ledger, 60_000).len(), 2);
+        ledger.clear();
+        let told = alarms(&mut ledger, 60_000);
+        assert_eq!(told.len(), 2);
+        for hop in [5, 6] {
+            assert!(told.contains(&HopAlarm::Recovered {
+                first_hop: mac(hop)
+            }));
+        }
+    }
+
     /// Design 46 test 2b: a frame its own link could not carry says nothing
     /// about the neighbour it was meant for.
     #[test]
