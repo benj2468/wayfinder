@@ -1,13 +1,13 @@
 # Design: a learned router that knows its links, not just its candidates
 
-**Status:** Proposed. The link model of §3.2 is trained and measured in the
-simulator, combining links centrally, on the branch
-`agent/ml/steering-experiment`. Nothing learned runs inside a router.
-Merging accepts the recommendations in §8. It does not start §3.2 inside the
-router or §3.3: each waits for its test in §4.
+**Status:** Accepted; stage 1 and stage 2 are **not built** (§10). Inside the
+router the learned estimate passes §4's second test only by its letter: on
+fresh fields it beats design 41's echo ratio where every node moves and nowhere
+else, a formula on signal quality alone does as well there, and on contended
+Wi-Fi it fails §4's shipping test. Design 41 stays as it is. Nothing learned runs inside a router.
 
-**Scope:** `ml/` (model, training, measurement), and later `effective_tq` in
-`libs/batman`. No change yet to the router, any board image or the wire
+**Scope:** `ml/` (model, training, measurement). `effective_tq` in
+`libs/batman` was stage 1's place and is not changed (§10). No change yet to the router, any board image or the wire
 format. §3.3 would add a TVLV if it is ever reached, and needs its own design
 then.
 
@@ -194,12 +194,12 @@ Ben's yes.**
 Measured with `steering_baseline` (on the branch), 40 or more held-out fields of each kind,
 paired by field, with and without fading:
 
-| step | go if |
-|---|---|
-| Stage 1 is worth trying in the router | the learned estimate, combined centrally, beats today's router with the 95% interval above zero on every kind of field. **Met** (§1) |
-| Stage 1 is worth keeping there | inside the router, it beats design 41's echo ratio with the interval above zero on at least one kind of field and below zero on none |
-| Stage 2 is worth training | the best held path still beats stage 1 by more than 1 point |
-| Either is worth shipping | loops stay under 0.1% of packets, and sends per packet within 10% of design 41's |
+| step | go if | result |
+|---|---|---|
+| Stage 1 is worth trying in the router | the learned estimate, combined centrally, beats today's router with the 95% interval above zero on every kind of field | **Met** (§1) |
+| Stage 1 is worth keeping there | inside the router, it beats design 41's echo ratio with the interval above zero on at least one kind of field and below zero on none | Met by its letter (mobile only), not kept (§10) |
+| Stage 2 is worth training | the best held path still beats stage 1 by more than 1 point | Dropped with stage 1 (§10) |
+| Either is worth shipping | loops stay under 0.1% of packets, and sends per packet within 10% of design 41's | Stage 1 fails on contended Wi-Fi (§10) |
 
 If stage 1 fails the second test, the answer is design 41 as accepted, and
 that is a good outcome: the simulator will have shown a counter is enough.
@@ -243,8 +243,9 @@ and the count disagree.
 1. **Build design 41 in the router first?** Recommended: yes. It is accepted
    (wf-227), it is the baseline stage 1 has to beat, and its echo bits are
    stage 1's evidence. It belongs to the routing-engineer.
-2. **Where stage 1 runs.** Recommended: Rust, hand-written `f32` matrix
-   products, no ONNX runtime. About 1,200 weights do not justify one.
+2. **Where stage 1 runs.** *Superseded by §10: stage 1 is not built.* Was
+   recommended: Rust, hand-written `f32` matrix products, no ONNX runtime.
+   About 1,200 weights do not justify one.
 
 ## 9. File map
 
@@ -254,3 +255,102 @@ and the count disagree.
 - On `agent/ml/steering-experiment`: `steering.py`, `steering_baseline.py`
   (the live test), `link_delivery.py` and `train/links.py` (stage 1 as
   measured).
+
+## 10. Result: stage 1 inside the router (wf-lk59)
+
+**Setup.** Each simulated node estimates its own links from its own evidence:
+§3.2's four numbers plus the echo ratio, whether it is known and how full its
+window is. Four times a second the estimate replaces the root of the echo ratio
+in that node's `effective_tq`, so it travels in the OGMs, a round per hop, as
+on real nodes. The router is today's (designs 34 and 41) with wf-l00p's rule
+(PR 514, not merged when this was measured). Trained on seeds 0–39 of the
+default, deep and mobile fields (1.14 M rows). Simulator only, no real radios.
+
+Script: `ml/src/wayfinder_ml/link_in_router.py` on
+`agent/ml/steering-experiment` (`4ff953fd`), with `wayfinder_py` rebuilt from
+that branch. After training, each block below is one command:
+
+```bash
+alias lir='python -m wayfinder_ml.link_in_router'
+lir train --models M --seeds 0:40
+P="--policies router learned linear quality"
+lir run --models M --seeds 4000:4040 $P                                # fresh fields
+lir run --models M --seeds 1000:1040 $P truth                          # selection fields
+lir run --models M --seeds 1000:1040 --policies router learned --fields wifi-deep wifi-mobile
+lir run --models M --seeds 1000:1040 --policies router learned linear --fields deep mobile --reads-db 6
+lir run --models M --seeds 1000:1040 --policies router learned linear --fields deep mobile --reads-db -6
+```
+
+Retraining from scratch and re-running 92 of the episodes gave the same
+figures, except in four of the *seven weights* ones: that solver depends on the
+number of threads, which moves a weight by up to 0.004 and those four fields by
+0.2 to 1.7 points.
+
+Four estimates: the *network* (`learned`, 32–32 units), *seven weights*
+(`linear`, a logistic regression on the same evidence), *signal only*
+(`quality`, a logistic curve of signal quality) and, on the selection fields,
+the *truth*, each link's real delivery. Change in points of packets
+delivered against the counted echo ratio (`router`), 40 fields each, 95%
+paired-bootstrap interval:
+
+| | default | deep | mobile | faded |
+|---|---|---|---|---|
+| **Fresh fields** (seeds 4000–4039, read once) | | | | |
+| echo ratio, delivered | 81.7% | 50.1% | 84.8% | 74.1% |
+| network | +0.1 (−0.8 to +0.7) | +0.1 (−0.8 to +1.1) | **+1.3** (+0.6 to +2.1) | +0.3 (−0.4 to +0.9) |
+| seven weights | +0.3 (−0.2 to +0.8) | −0.8 (−1.7 to +0.1) | **+1.7** (+1.0 to +2.4) | +0.2 (−0.5 to +1.0) |
+| signal only | +0.1 (−0.4 to +0.6) | −0.5 (−1.7 to +0.7) | **+1.8** (+1.1 to +2.6) | **+0.7** (+0.1 to +1.3) |
+| **Selection fields** (seeds 1000–1039) | | | | |
+| network | +0.3 (−0.2 to +0.7) | +1.3 (+0.3 to +2.3) | +1.6 (+0.7 to +2.6) | +0.9 (+0.2 to +1.5) |
+| seven weights | +0.3 (−0.0 to +0.7) | +1.4 (+0.5 to +2.3) | +1.7 (+1.0 to +2.7) | +1.0 (+0.5 to +1.6) |
+| signal only | +0.4 (+0.1 to +0.7) | +0.5 (−0.4 to +1.5) | +1.8 (+1.0 to +2.6) | +0.8 (+0.2 to +1.4) |
+| truth | +0.5 (+0.1 to +1.0) | +2.0 (+1.0 to +3.0) | +2.0 (+1.3 to +2.8) | +1.8 (+1.1 to +2.5) |
+
+The selection fields were the ones looked at while the model was tuned, so the
+fresh row is the result; on deep fields the gain falls from +1.3 there to +0.1.
+
+**Why not build it, though it passes.** §4 asks for the interval above zero on
+at least one kind of field and below zero on none. The network meets that, on
+mobile fields only. But:
+
+- **It fails the shipping test on busy Wi-Fi with retries** (design 56). On
+  deep fields it delivers +1.1 points (+0.3 to +1.9), but loops go from 0.17%
+  to 0.62% of packets and sends per packet up 14%, where §4's limits are 0.1%
+  and 10%. (The echo ratio is over the loop limit there too; wf-w1f1.) Seeds 1000–1039.
+- **There is little left to gain.** Even the truth adds 0.5 to 2.0 points.
+  Section 1's larger gains were over a router without design 41, with all the
+  estimates combined in one place.
+- **It takes no network.** On moving fields, the one place the network gains on
+  fresh fields, one curve on signal quality does as well.
+- **That curve is the simulator's own.** Here signal quality almost determines
+  delivery: `sim/src/wayfinder_sim/channel.py:200-209` makes quality a straight
+  line in RSSI and delivery a logistic of the same RSSI, up to 1.5 dB of
+  per-frame noise. Real radios read RSSI differently by chip and driver. When
+  every radio *reports* 6 dB more than it receives, with the links and the
+  trained models unchanged, the network's gain on mobile fields (seeds
+  1000–1039) falls from +1.6 to +0.3 (−0.2 to +0.9). At 6 dB less it is +1.2
+  (+0.7 to +1.9), and on deep fields the change is −0.7 (−1.7 to +0.4) with
+  loops up from 0.03% to 0.25% of packets.
+
+An echo count has none of these problems. It measures delivery directly and
+needs no calibration.
+
+**Decision.** Stage 1 is not built, and design 41 stays as accepted. The
+alternative, building it because §4's second test is met as written, would put
+a model in every router for +1.3 points on one kind of field, which a one-line
+formula also gets, and a shipping-test failure on another. Ben accepted §4, so this is his to confirm.
+
+**Stage 2 is dropped with it.** Its gate (§4) measured it against stage 1,
+which now does not exist, and its own cost, a TVLV and a neighbourhood model,
+is larger. Restated against design 41, the truth row above bounds what *any*
+better link estimate can add here (0.5 to 2.0 points), and stage 2 would have
+to clear §4's shipping test on contended Wi-Fi where stage 1 did not. Reopen
+it only with a measurement that a held path's information beats design 41 by
+more than 1 point on fresh fields and passes that test, or with recordings from
+real radios (wf-tru5) that show signal predicting delivery on radios the model
+was not fitted to.
+
+**What it did show.** Counting is slow when nodes move: a ratio over 16 OGMs
+describes where a neighbour was, and that is where the network gained. Signal
+strength changes at once. Using its *change* rather than its value would not
+depend on how a radio scales it; wf-m0vq has that lead.
