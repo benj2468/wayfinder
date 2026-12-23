@@ -1,0 +1,23 @@
+---
+# wf-nhmy
+title: 'fix(firmware): the stack gate under-reports the deepest chain when functions are mutually recursive'
+status: todo
+type: bug
+priority: normal
+tags:
+    - area::embedded
+    - type::test-ci
+    - effort::S
+created_at: 2026-12-23T21:10:17Z
+updated_at: 2026-12-23T21:10:17Z
+---
+
+Found by the 2026-12-23 repo audit and **reproduced** at 166b7d30 by running the function.
+
+**Where.** `scripts/stack-budget.py:712`, `deepest_chain`.
+
+A result cut short by the cycle guard is memoised, then reused on paths where the cycle is not active.
+
+**Case.** `poll(100)->{b,z}`, `b(100)->{a,big}`, `a(3000)->{b}`, `big(20000)`, `z(10)->{a}` gives 20,200. The real chain, poll-z-a-b-big, is 23,210. Whether any current image has such a cycle is unknown.
+
+**Smallest fix.** Don't memoise a result computed while a callee was cut off. Add the graph above as a test.

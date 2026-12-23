@@ -1,0 +1,21 @@
+---
+# wf-u0sa
+title: 'fix(fwupdate): a torn otadata entry makes every later esp32 update report success and never boot'
+status: todo
+type: bug
+priority: normal
+tags:
+    - area::embedded
+created_at: 2026-12-23T21:10:17Z
+updated_at: 2026-12-23T21:10:17Z
+---
+
+Found by the 2026-12-23 repo audit, by reading the code at 166b7d30. **Not reproduced**: start with a failing test.
+
+**Where.** `libs/wayfinder-fwupdate/src/esp_ota.rs`: `selection` (168), `arm` (217), `next_entry` (279).
+
+The bootloader ignores an entry with a bad CRC. Our code and `esp-bootloader-esp-idf` 0.5.0 compare only sequence numbers.
+
+**Case.** Power fails while `arm` rewrites an entry, leaving a high, odd sequence number and a bad CRC. The bootloader boots the other slot, while `arm` believes the staging slot is selected and only sets its state. Each later push succeeds and never boots, until a cable reflash.
+
+**Smallest fix.** Treat an entry whose CRC does not match as erased. Add a torn-entry test: `a_power_loss_inside_arm_never_boots_the_staged_image_confirmed` models only cuts between whole writes.
