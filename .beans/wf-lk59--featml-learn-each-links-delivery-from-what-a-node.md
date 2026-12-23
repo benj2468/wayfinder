@@ -1,7 +1,7 @@
 ---
 # wf-lk59
 title: 'feat(ml): learn each link''s delivery from what a node hears'
-status: completed
+status: scrapped
 type: feature
 priority: normal
 tags:
@@ -15,6 +15,6 @@ Stage 1 of design 59 (§3.2): a small recurrent model that estimates the share o
 
 Needs design 41 in the router first (wf-227): its echo bits are the main input, and it is the baseline to beat.
 
-## Summary of Changes
+## Reasons for Scrapping
 
-Measured inside the simulated router against design 41's echo ratio, and not built. On fresh fields it gains only where every node moves (+1.3 points), a curve on signal quality alone does as well (+1.8), and that curve is the simulator's own definition of signal quality: a radio that reads 6 dB high takes most of the gain away. Design 59 section 10 has the numbers. The code is `link_in_router.py` on `agent/ml/steering-experiment`. wf-m0vq has the lead that came out of it.
+Measured inside the simulated router against design 41's echo ratio, and not built (design 59 section 10). On fresh fields it gains only where every node moves (+1.3 points, +0.6 to +2.1), and nowhere else. On contended Wi-Fi with retries it fails design 59's shipping test (loops 0.62% of packets, sends per packet +14%). Even each link's true delivery adds only 0.5 to 2.0 points over the echo ratio, and the one gain rests on signal quality, which predicts delivery in the simulator far better than a real, uncalibrated radio can be expected to. Stage 2 is dropped with it. The code is `link_in_router.py` on `agent/ml/steering-experiment`; wf-m0vq has the lead that came out of it.
