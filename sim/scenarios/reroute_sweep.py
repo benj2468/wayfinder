@@ -64,50 +64,44 @@ under another), so each setting's own measured set is a different sample of
 fields. The headline numbers use only the fields measured under every
 setting; the per-setting counts of every outcome are reported beside them.
 
-(The figures from here to the keep-alive headline were measured before design
-34 ranked late paths last. wf-r3sw redoes them.)
+The figures from here to the keep-alive headline were measured on `main` at
+5fdb215, after design 34 ranked late paths last and design 41 ranked paths
+by reception, over seeds 0-39 (seed 31 has no flow to measure).
 
-Many flows are `unhealthy`: 16-23 of 39 deliver under 90% before anything
-fails, although the picked route's weakest noiseless link is 0.96 or better
-on 37 of them. Each run traces every packet (`Flow.fate`) and charges each
-one lost in that window to one of `LOSS_CAUSES` (`Failure.lost_before`).
-With adverts alone, over all 39 flows of seeds 0-39, the 291 packets lost
-went: 140 on marginal links (under 0.95 noiseless) the route had moved onto,
-105 to fading on strong links, 46 in one two-radio routing loop (seed 1),
-none at a relay and none at the source. Keep-alives leave the split about
-the same, except that at 500 and 250 ms the loop mostly goes (5 and 6
-packets). In the flows under 90%, two thirds of the hops taken were off the
-probe run's picked path. On the two fields traced through the originator
-table (seed 0's marginal link, seed 1's loop), the cause was a path heard
-only now and then keeping its last TQ and beating the live path (#166). The
-other fields' marginal-link losses have not been traced to that one by one.
+Many flows are `unhealthy`: 7-16 of 39 deliver under 90% before anything
+fails (10 with adverts alone), although the picked route's weakest noiseless
+link is 0.96 or better on 37 of them (seed 28: 0.92; seed 1: 0.49). Each run
+traces every packet (`Flow.fate`) and charges each one lost in that window
+to one of `LOSS_CAUSES` (`Failure.lost_before`). With adverts alone, the 141
+packets lost went: 101 to fading on strong links, 40 on marginal links
+(under 0.95 noiseless) the route had moved onto, none in a loop, none at a
+relay and none at the source. Faster keep-alives put more of them on
+marginal links, not fewer: 65, 98 and 105 at 1000, 500 and 250 ms, with
+fading about the same (106, 115, 104) and at most 7 in loops. Why has not
+been traced (wf-aikq).
 
 Many reroutes do not hold either: about half of them deliver under 90%
 after their first clean 2 s. Each rerouted failure also charges the packets
 lost from the end of that window to `END_S` (`Failure.lost_after`), with one
 more cause, frames still sent to the dead relay, and records the best
-noiseless detour around the victim at `FAIL_AT_S` (`best_detour`). Over
-seeds 0-39, every field, with adverts alone 12 of 18 reroutes did not hold.
-Those 12 lost 655 packets after the window: 538 on marginal links, 59 to
-fading on strong links, 52 to the dead relay and 6 in loops (the 6 that
-held lost 52). One by one: 9 of the 12 lost most of theirs on marginal
-links while a detour with every link at 0.95 or better existed; 2 (seeds 3
-and 29) lost theirs to the dead relay and fading, with no marginal link,
-which is the route going back to a silent neighbour (#166); and 1 (seed 16,
-detour 0.925) had no strong detour. Keep-alives take the dead-relay share
-to zero (a silent neighbour's TQ is zeroed) but not the rest. At 1000 and
-500 ms, 9 and 7 reroutes did not hold, losing 526 and 326 packets, 92% and
-93% of them on marginal links; per reroute, 8 of 9 and 6 of 7 were
-marginal-dominated with a strong detour, the other being seed 16 again. At
-250 ms, 11 did not hold, losing 541 packets, 84% on marginal links; 7 were
-marginal-dominated with a strong detour, 2 had none (seeds 14 and 16), and
-2 lost about as many to fading as to marginal links (seeds 3 and 36). So
-most reroutes that do not hold, 30 of the 39 across the four settings,
-settle onto a marginal link while a strong detour exists. That points at
-path selection in the routing core, not at the field or at detection speed;
-it fits #227 (a path's rank ignores the OGMs it misses, so a lossy link
-outranks a clean one), but these fields have not been traced through the
-originator table to confirm it.
+noiseless detour around the victim at `FAIL_AT_S` (`best_detour`). With
+adverts alone, 16 of 28 reroutes did not hold. Those 16 lost 933 packets
+after the window: 612 on marginal links, 321 to fading on strong links, none
+to the dead relay and none in loops (the 12 that held lost 137). One by one:
+10 of the 16 lost most of theirs on marginal links while a detour with every
+link at 0.95 or better existed, 5 lost most to fading on a strong route, and
+1 (seed 14, detour 0.82) had no strong detour. No setting loses a packet to
+the dead relay, so keep-alives have no such share left to remove. At 1000,
+500 and 250 ms, 19, 11 and 11 reroutes did not hold, losing 1099, 565 and
+579 packets, 68%, 66% and 56% of them on marginal links; per reroute, 9, 6
+and 3 lost most on a marginal link with a strong detour available, 8, 5 and
+6 lost most to fading, and 2, 0 and 2 had no strong detour (seeds 14 and
+28). So across the four settings, 28 of the 57 reroutes that did not hold
+settled onto a marginal link while a strong detour existed, and 24 lost
+most to fading on strong links. The first group points at path selection in
+the routing core rather than at the field or at detection speed, but these
+fields have not been traced through the originator table to confirm it
+(wf-w0xy).
 
 The keep-alive headline is `HEADLINE_KEEPALIVE_MS`, named before the sweep
 ran, never the setting that happened to win: on a dozen paired fields the
@@ -781,8 +775,8 @@ def showcase(failures: Sequence[Failure], *, seeds: int) -> Showcase:
             "reroutes take tens of seconds, and the ranking between the 1000, 500 and 250 ms "
             "settings is unresolved on this many fields; the table shows all three. Many flows "
             "could not be timed at all, because they were already losing more than a tenth of "
-            "their packets before anything failed. Tracing each lost packet says where: mostly on "
-            "weak links the route had moved onto, then to fading on strong links. "
+            "their packets before anything failed. Tracing each lost packet says where: to "
+            "fading on strong links, or on weak links the route had moved onto. "
             f"Under adverts alone, {_causes(every.lost_before)}. "
             f"Where a reroute did not hold, {_after_causes(every.lost_after)}. "
             "Each radio runs the real wayfinder router inside a discrete-event simulation, on one "
