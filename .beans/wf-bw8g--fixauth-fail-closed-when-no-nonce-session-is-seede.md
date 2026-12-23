@@ -20,4 +20,7 @@ Part of wf-qnp6. Until every shell seeds a session, an unseeded OgmAuth falls ba
 - issue_challenge and build_renewal_request return None with no session, and count challenges_refused_unseeded (a pub accessor on OgmAuth, like renewal_requests_sent); poll_challenge still advances the schedule.
 - Design 51 §7 test 4 (unseeded), and the wayfinder-test integration pair: a node restarted mid-run proves its neighbours again with fresh nonces, and a node whose shell does not seed proves none.
 - Seed every test fixture that challenges (the tick driver's lib.rs fixture, testutil::member).
-- Red team: attack_replayed_proof_after_restart in sim/scenarios/red_team.py, HELD only with the assertion design 51 §7 names.
+
+## Progress
+
+- The red-team case is done, ahead of the rest because it judges a node that seeds: `attack_replayed_proof_after_restart` in `sim/scenarios/red_team.py`, HELD, with a control in `sim/tests/test_red_team.py` that reads GAP when every boot gets the same session. The other items still wait for wf-0ovf.
