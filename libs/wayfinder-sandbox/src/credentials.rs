@@ -26,6 +26,9 @@ const SESSION: &[u8] = b"wf-sandbox-session-v1";
 pub(crate) struct Credentials {
     secret: [u8; 32],
     authority: Authority,
+    /// Every `(node, boot)` [`install`](Self::install) has seeded, in order.
+    #[cfg(test)]
+    installed: std::cell::RefCell<Vec<(usize, u32)>>,
 }
 
 impl Credentials {
@@ -33,6 +36,8 @@ impl Credentials {
         Self {
             secret: *secret,
             authority: Authority::from_seed(&derive(secret, ROOT, &[]), MESH_ID),
+            #[cfg(test)]
+            installed: std::cell::RefCell::default(),
         }
     }
 
@@ -55,21 +60,35 @@ impl Credentials {
         driver.set_epoch_unix(EPOCH_UNIX);
         let router = driver.router_mut();
         // A reboot must not repeat its last life's challenge nonces.
-        let mut of = [0u8; 12];
-        of[..8].copy_from_slice(&(n as u64).to_be_bytes());
-        of[8..].copy_from_slice(&boot.to_be_bytes());
-        router.seed_session(SessionEntropy::from_random_bytes(derive(
+        router.seed_session(SessionEntropy::from_random_bytes(session_entropy(
             &self.secret,
-            SESSION,
-            &of,
+            n,
+            boot,
         )));
+        #[cfg(test)]
+        self.installed.borrow_mut().push((n, boot));
         router.set_require_auth(true);
         router.set_auth(OgmAuth::new(keypair, cert, self.authority.trust_anchor()));
+    }
+
+    /// Every `(node, boot)` this has installed, in order.
+    #[cfg(test)]
+    pub(crate) fn installed(&self) -> Vec<(usize, u32)> {
+        self.installed.borrow().clone()
     }
 
     fn keypair(&self, n: usize) -> Keypair {
         Keypair::from_seed(&derive(&self.secret, NODE, &(n as u64).to_be_bytes()))
     }
+}
+
+/// Node `n`'s session entropy in its boot `boot`: distinct for every
+/// `(n, boot)`, so no two lives of a node share challenge nonces.
+fn session_entropy(secret: &[u8; 32], n: usize, boot: u32) -> [u8; 32] {
+    let mut of = [0u8; 12];
+    of[..8].copy_from_slice(&(n as u64).to_be_bytes());
+    of[8..].copy_from_slice(&boot.to_be_bytes());
+    derive(secret, SESSION, &of)
 }
 
 /// 32 bytes from `secret` for one use: two keyed-BLAKE2s tags, as

@@ -148,10 +148,11 @@ fn secret_from_hex(hex: &str) -> Option<[u8; 32]> {
     if digits.len() != 2 * secret.len() {
         return None;
     }
-    for (byte, pair) in secret.iter_mut().zip(digits.chunks_exact(2)) {
+    let (pairs, _) = digits.as_chunks::<2>();
+    for (byte, &[hi, lo]) in secret.iter_mut().zip(pairs) {
         let digit = |c: u8| char::from(c).to_digit(16);
         // Two digits of at most 15 each fit a byte.
-        *byte = (digit(pair[0])? * 16 + digit(pair[1])?) as u8;
+        *byte = (digit(hi)? * 16 + digit(lo)?) as u8;
     }
     Some(secret)
 }

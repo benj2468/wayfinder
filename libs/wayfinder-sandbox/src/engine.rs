@@ -412,9 +412,10 @@ impl Engine {
     /// Move attacker `a`, at once. How fast it may go is the caller's rule.
     pub fn move_attacker(&mut self, a: usize, x: f64, y: f64) -> Result<(), ScenarioError> {
         position("an attacker", x, y)?;
-        if a < self.attackers.len() {
-            self.medium.place(self.nodes.len() + a, (x, y));
+        if a >= self.attackers.len() {
+            return Err(ScenarioError(format!("there is no attacker {a}")));
         }
+        self.medium.place(self.nodes.len() + a, (x, y));
         Ok(())
     }
 
@@ -435,9 +436,11 @@ impl Engine {
     }
 
     /// Attacker `a` makes noise for `duration_us` from now. Returns whether it
-    /// did: not if it was still busy or does not exist.
+    /// did: not if it was still busy, does not exist, or `duration_us` is 0
+    /// (a jam of no time would leave the radio free and still be counted
+    /// against every reception on the air).
     pub fn attacker_jam(&mut self, a: usize, duration_us: u64) -> bool {
-        if self.occupy(a, duration_us).is_none() {
+        if duration_us == 0 || self.occupy(a, duration_us).is_none() {
             return false;
         }
         let radio = self.nodes.len() + a;
