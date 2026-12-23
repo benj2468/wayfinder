@@ -18,7 +18,11 @@ pub mod trickle;
 pub mod wire;
 
 #[cfg(test)]
+mod advertised_tq_tests;
+#[cfg(test)]
 mod capacity_tests;
+#[cfg(test)]
+mod echo_ratio_tests;
 #[cfg(test)]
 mod engine_tests;
 #[cfg(test)]
@@ -44,6 +48,9 @@ use interfaces::frame::Mac;
 use interfaces::time::Millis;
 
 pub use trickle::TrickleTimer;
+
+/// What each hop takes off a path's advertised TQ.
+pub(crate) const HOP_PENALTY: u8 = 10;
 
 /// Maximum number of multicast groups this node's local host can join at once.
 pub const MAX_LOCAL_MCAST: usize = 16;
@@ -769,6 +776,12 @@ pub struct OriginatorRecord {
     /// alongside populated `paths` reads as "being challenged", not "dead
     /// link".
     pub max_tq: u8,
+    /// The highest TQ this node re-flooded [`last_seqno`](Self::last_seqno)
+    /// with, or `None` while it has not re-flooded it. Until the next number
+    /// arrives, neighbours may route through this node on the strength of it,
+    /// so it bounds which paths selection may move to
+    /// ([`BatmanEngine::note_reflooded`]).
+    pub advertised_tq: Option<u8>,
     /// Highest OGM sequence number seen from this originator, compared under
     /// [`SeqnoBands::OGM`] so the counter's wrap past `u32::MAX` reads as a
     /// small step forward rather than a plunge backwards.
@@ -899,6 +912,10 @@ pub struct BatmanEngine<
     /// [`BatmanEngine::keepalive_missed`]). Bounded like `originator_table`;
     /// a newly-heard neighbor evicts the least-recently-heard entry when full.
     pub keepalive: FnvIndexMap<Mac, KeepAliveStats, MAX_ORIGINATORS>,
+    /// Each neighbor's learned delivery, out of 256
+    /// ([`learn_delivery`](Self::learn_delivery)).
+    #[cfg(feature = "steering")]
+    pub(crate) learned_delivery: FnvIndexMap<Mac, u16, MAX_ORIGINATORS>,
     /// When a neighbor last proved itself a legitimate next hop by answering a
     /// challenge, and **which interface the answer arrived on**. Only consulted
     /// while [`require_proof`](Self::require_proof) is set; bounded like
@@ -1074,6 +1091,8 @@ impl<
             mcast_members: HVec::new(),
             ogm_timers: HVec::new(),
             keepalive: FnvIndexMap::new(),
+            #[cfg(feature = "steering")]
+            learned_delivery: FnvIndexMap::new(),
             proven: FnvIndexMap::new(),
             seqno_resyncs: 0,
             ogm_refloods_suppressed: 0,

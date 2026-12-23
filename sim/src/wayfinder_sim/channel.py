@@ -15,7 +15,6 @@ from __future__ import annotations
 import dataclasses
 import math
 from random import Random
-from statistics import NormalDist
 from typing import Protocol, cast, runtime_checkable
 
 import wayfinder_py as wf
@@ -30,6 +29,7 @@ from .terrain import (
 
 __all__ = [
     "SPEED_OF_LIGHT_M_S",
+    "Averaging",
     "Channel",
     "ChannelSample",
     "EarthOccluded",
@@ -37,7 +37,7 @@ __all__ = [
     "PerfectWire",
     "RadioModel",
     "TerrainMasked",
-    "average_delivery",
+    "averaging",
     "knife_edge_loss_db",
     "with_gain",
 ]
@@ -72,6 +72,28 @@ class Channel(Protocol):
 
 
 @runtime_checkable
+class Averaging(Protocol):
+    """A `Channel` that can also say what its link delivers in the long run.
+
+    `evaluate` answers for one frame, and on a faded link that is the
+    multipath of one instant, gone a fraction of a second later. A label, a
+    plan or a connectivity check wants what lasts instead: distance, terrain,
+    the horizon and shadowing kept, multipath averaged over, and the per-frame
+    measurement noise (`FreeSpacePathLoss.noise_sigma_db`) left out. Every
+    channel in this module and `fading.Faded` is one; `Simulation.
+    average_delivery` refuses a channel that is not, rather than fall back on
+    one sample (wf-lb7e).
+    """
+
+    def average_delivery(self, tx: Vec3, rx: Vec3, change_db: float = 0.0) -> float:
+        """The share of frames from `tx` to `rx` delivered, as positioned now,
+        in `[0, 1]`. `change_db` is added to the signal first: how a wrapper
+        such as `TerrainMasked` passes its loss in, so each fade the inner
+        model averages over is taken down by it."""
+        ...
+
+
+@runtime_checkable
 class RadioModel(Protocol):
     """A `Channel` that also exposes its RSSI-domain internals.
 
@@ -99,12 +121,6 @@ class RadioModel(Protocol):
         """P(a frame at this RSSI arrives), in `[0, 1]`."""
         ...
 
-    def average_delivery(self, tx: Vec3, rx: Vec3, loss_db: float = 0.0) -> float:
-        """The share of frames that arrive between two fixed positions with
-        `loss_db` more loss on the path, averaged over what varies from frame
-        to frame."""
-        ...
-
 
 @dataclasses.dataclass(frozen=True)
 class PerfectWire:
@@ -114,47 +130,16 @@ class PerfectWire:
     quality: int = 255
     latency_ms: float = 0.0
 
+    def average_delivery(self, tx: Vec3, rx: Vec3, change_db: float = 0.0) -> float:
+        """Always 1: a wire has no signal for `change_db` to weaken."""
+        return 1.0
+
     def evaluate(self, tx: Vec3, rx: Vec3, t_s: float, rng: Random) -> ChannelSample:
         return ChannelSample(
             metrics=wf.PyLinkMetrics(quality=self.quality),
             delivery_probability=1.0,
             latency_ms=self.latency_ms,
         )
-
-    def average_delivery(self, tx: Vec3, rx: Vec3) -> float:
-        """Every frame arrives."""
-        return 1.0
-
-
-_NORMAL_QUANTILES = tuple(NormalDist().inv_cdf((i + 0.5) / 32) for i in range(32))
-"""Evenly likely values of a standard normal, for averaging over the jitter."""
-
-AVERAGE_DELIVERY_DRAWS = 256
-"""Draws `average_delivery` averages for a channel with no closed form: a
-standard error of at most 0.03, and far less on a link that is mostly good or
-mostly bad."""
-
-
-def average_delivery(
-    channel: Channel, tx: Vec3, rx: Vec3, t_s: float, rng: Random
-) -> float:
-    """The share of frames `channel` would deliver from `tx` to `rx` at `t_s`.
-
-    `Channel.evaluate` answers for *one* frame, its fade included, so reading a
-    link's worth off a single call mistakes a lucky frame for a good link.
-    Every channel here averages itself with an `average_delivery(tx, rx)`
-    method. One that has none is averaged over draws from `rng`, all at `t_s`,
-    so a fade that outlasts a frame needs the method."""
-    own = getattr(channel, "average_delivery", None)
-    if own is not None:
-        return own(tx, rx)
-    return (
-        sum(
-            channel.evaluate(tx, rx, t_s, rng).delivery_probability
-            for _ in range(AVERAGE_DELIVERY_DRAWS)
-        )
-        / AVERAGE_DELIVERY_DRAWS
-    )
 
 
 # Ported to the browser sandbox's engine (`libs/wayfinder-sandbox/src/radio.rs`, `path_loss_db` and `Medium`,
@@ -225,18 +210,14 @@ class FreeSpacePathLoss:
         midpoint = (self.rssi_floor_dbm + self.rssi_ceiling_dbm) / 2
         return 1.0 / (1.0 + math.exp(-self.delivery_steepness * (rssi_dbm - midpoint)))
 
-    def average_delivery(self, tx: Vec3, rx: Vec3, loss_db: float = 0.0) -> float:
-        """The share of frames that arrive between two fixed positions: the
-        waterfall averaged over the per-frame jitter. Not the waterfall at the
-        mean RSSI, which overstates a good link and understates a poor one."""
+    def average_delivery(self, tx: Vec3, rx: Vec3, change_db: float = 0.0) -> float:
+        """Delivery at the mean signal, `change_db` added, and nothing beyond
+        `max_range_m`. The per-frame noise is measurement error, so it is left
+        out, as `fading.Faded` leaves it out."""
         distance_m = tx.distance_to(rx)
         if self.max_range_m is not None and distance_m > self.max_range_m:
             return 0.0
-        mean = self.mean_rssi_dbm(distance_m) - loss_db
-        return sum(
-            self.delivery_probability(mean + z * self.noise_sigma_db)
-            for z in _NORMAL_QUANTILES
-        ) / len(_NORMAL_QUANTILES)
+        return self.delivery_probability(self.mean_rssi_dbm(distance_m) + change_db)
 
     def evaluate(self, tx: Vec3, rx: Vec3, t_s: float, rng: Random) -> ChannelSample:
         distance_m = tx.distance_to(rx)
@@ -361,9 +342,12 @@ class TerrainMasked:
             self._fresnel_cache[key] = v
         return min(knife_edge_loss_db(v), self.max_loss_db)
 
-    def average_delivery(self, tx: Vec3, rx: Vec3) -> float:
-        """The base radio's average with the terrain's loss on the path."""
-        return self.base.average_delivery(tx, rx, self.excess_loss_db(tx, rx))
+    def average_delivery(self, tx: Vec3, rx: Vec3, change_db: float = 0.0) -> float:
+        """`base`'s, with the terrain's loss taken off the signal before any
+        fade `base` averages over."""
+        return averaging(self.base).average_delivery(
+            tx, rx, change_db - self.excess_loss_db(tx, rx)
+        )
 
     def evaluate(self, tx: Vec3, rx: Vec3, t_s: float, rng: Random) -> ChannelSample:
         sample = self.base.evaluate(tx, rx, t_s, rng)
@@ -467,7 +451,7 @@ class EarthOccluded:
         return closest < EARTH_RADIUS_M
 
     def _blocked(self, tx: Vec3, rx: Vec3) -> bool:
-        """Whether the planet or the elevation mask rules this path out."""
+        """Whether the planet, or the elevation mask, stands in the way."""
         # The mask is judged from whichever end is nearer the planet: that is
         # the terminal doing the looking up.
         low, high = sorted(
@@ -480,9 +464,11 @@ class EarthOccluded:
         )
         return masked or self._passes_through_the_earth(tx, rx)
 
-    def average_delivery(self, tx: Vec3, rx: Vec3) -> float:
-        """The base radio's average, or nothing past the horizon."""
-        return 0.0 if self._blocked(tx, rx) else self.base.average_delivery(tx, rx)
+    def average_delivery(self, tx: Vec3, rx: Vec3, change_db: float = 0.0) -> float:
+        """Nothing while the planet or the mask is in the way, else `base`'s."""
+        if self._blocked(tx, rx):
+            return 0.0
+        return averaging(self.base).average_delivery(tx, rx, change_db)
 
     def evaluate(self, tx: Vec3, rx: Vec3, t_s: float, rng: Random) -> ChannelSample:
         if self._blocked(tx, rx):
@@ -492,6 +478,18 @@ class EarthOccluded:
                 latency_ms=0.0,
             )
         return self.base.evaluate(tx, rx, t_s, rng)
+
+
+def averaging(channel: object) -> Averaging:
+    """`channel`, if it can say what it delivers in the long run, or a
+    `TypeError` naming it. Never a fallback on one `evaluate`, which on a
+    faded link is the echo of an instant (wf-lb7e)."""
+    if not isinstance(channel, Averaging):
+        raise TypeError(
+            f"{type(channel).__name__} cannot say what its link delivers in the "
+            "long run: give it an `average_delivery` (see `Averaging`)"
+        )
+    return channel
 
 
 def with_gain(channel: Channel, gain_db: float) -> Channel:

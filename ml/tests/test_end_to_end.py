@@ -22,6 +22,7 @@ pytest.importorskip("wayfinder_py")
 
 from wayfinder_ml import generate, oracle, scenarios, schema, stats
 from wayfinder_sim.channel import FreeSpacePathLoss, PerfectWire
+from wayfinder_sim.fading import Faded, Fading
 from wayfinder_sim.insider import Insider
 from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
@@ -54,18 +55,23 @@ def test_channel_graph_of_a_perfect_wire_is_certain_delivery() -> None:
     assert graph == {("a", "b"): 1.0, ("b", "a"): 1.0}
 
 
-def test_channel_graph_reads_a_links_average_not_one_frames_fade() -> None:
-    """With heavy per-frame fading, one draw per link puts the oracle on
-    whichever links were lucky at that instant (wf-1fad)."""
-    radio = FreeSpacePathLoss(noise_sigma_db=6.0)
-    nodes = [Node("a"), Node("b", mobility=Static(Vec3(700.0)))]
-    sim = Simulation(nodes, [pair("a", "b", radio)], seed=0)
-    draws = [sim.sample_channel("a", "b").delivery_probability for _ in range(4000)]
+def test_channel_graph_of_a_faded_link_does_not_follow_its_echoes() -> None:
+    """wf-lb7e: a label read from one channel sample follows the multipath of
+    that instant. Between two radios that stand still the label must be the
+    same at every instant, and be the link's long-run delivery."""
+    radio = FreeSpacePathLoss(noise_sigma_db=1.5)
+    channel = Faded(radio, Fading(shadow_sigma_db=6.0, rician_k_db=0.0), seed=3)
+    a, b = Vec3(0.0, 0.0, 2.0), Vec3(500.0, 40.0, 2.0)
+    nodes = [Node("a", Static(a)), Node("b", Static(b))]
+    sim = Simulation(nodes, [pair("a", "b", channel)], seed=0)
 
-    graph = generate.channel_graph(sim, ["a", "b"])
+    graphs = []
+    for t_s in (1.0, 1.4, 2.3, 3.1):
+        sim.run(until_s=t_s, sample_interval_ms=50)
+        graphs.append(generate.channel_graph(sim, ["a", "b"]))
 
-    assert graph[("a", "b")] == pytest.approx(sum(draws) / len(draws), abs=0.02)
-    assert generate.channel_graph(sim, ["a", "b"]) == graph, "no luck in it"
+    assert all(g == graphs[0] for g in graphs)
+    assert graphs[0][("a", "b")] == pytest.approx(channel.average_delivery(a, b))
 
 
 def test_sample_instant_produces_a_valid_labelled_batch() -> None:

@@ -40,6 +40,31 @@ if (!sandbox.finished()) fail("runUntil(Infinity) did not finish the run");
 if (after.nodes[1].up) fail("the relay is still up after its kill");
 sandbox.free();
 
+// The same run signed, with an attacker jamming the relay from 4 s to 5 s and
+// sending it junk after. A certificate check, an alarm or a random draw that
+// needs something this target lacks traps here and nowhere else. It is held
+// against the same signed run left alone: a signed and an unsigned run have
+// different addresses, so they draw differently and deliver differently.
+const clean = glue.Sandbox.signed(scenario, "07".repeat(32));
+clean.runUntil(Infinity);
+const unjammed = JSON.parse(clean.snapshot()).streams[0].delivered;
+clean.free();
+const signed = glue.Sandbox.signed(scenario, "07".repeat(32));
+const attacker = signed.addAttacker(200, 20, 20);
+signed.runUntil(4000);
+const heard = JSON.parse(signed.takeHeard(attacker));
+if (heard.length === 0) fail("the attacker heard nothing");
+if (!signed.attackerJam(attacker, 1000)) fail("the attacker could not jam");
+if (signed.attackerSend(attacker, new Uint8Array(20)) !== 0) fail("it sent while jamming");
+signed.runUntil(5000);
+const bytes = Uint8Array.from(heard[0][2].match(/../g), (pair) => parseInt(pair, 16));
+if (signed.attackerSend(attacker, bytes) !== bytes.length * 32) fail("a replay took the wrong airtime");
+signed.moveAttacker(attacker, 0, 0);
+signed.runUntil(Infinity);
+const jammed = JSON.parse(signed.snapshot()).streams[0].delivered;
+if (jammed === 0 || jammed >= unjammed) fail(`${jammed} delivered past the jammer, ${unjammed} without it`);
+signed.free();
+
 let refused = null;
 try {
   new glue.Sandbox("{ not json", undefined);

@@ -17,6 +17,6 @@ Found by letting the labels steer a live mesh (wf-57ml): picking the slot they c
 
 ## Summary of Changes
 
-`Simulation.average_delivery` averages a link's per-frame fading, and labels are priced with it. The oracle only uses steps some router holds as a candidate path (`generate.held_graphs`). Schema version 4.
+The first cause is wf-lb7e's, fixed there by `Simulation.average_delivery` (schema version 4, PR #504). This bean's fix is the second: the oracle prices a label only over steps some router holds as a candidate path (`generate.held_graphs`, called from `generate._sample`, which `sample_instant` runs), so a label never names a neighbour for a path it does not hold. Schema version 5.
 
-Figures in `ml/README.md` measured from `generate`'s labels at version 3 or below were labelled the old way; the README says which.
+The label-derived figures in `ml/README.md` are re-measured at version 5 under wf-6wqg; the README says which are still from version 3.

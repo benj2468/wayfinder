@@ -136,6 +136,8 @@ impl PyOriginatorRecord {
             neighbor_ident,
             best_next_hop,
             max_tq,
+            // What this node last told its neighbours, a bound on selection.
+            advertised_tq: _,
             last_seqno,
             // Re-flood dedup bookkeeping, not routing state a sim inspects.
             resync_watch: _,

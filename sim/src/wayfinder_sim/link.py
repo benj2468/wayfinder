@@ -13,7 +13,7 @@ import math
 from .channel import Channel
 from .hopping import Hopping
 from .interference import Band, validate_band
-from .medium import Medium
+from .medium import LoRaPhy, Medium
 
 
 @dataclasses.dataclass
@@ -77,6 +77,22 @@ class Link:
             raise ValueError(
                 f"link {self.name!r}: a link hops or sits on one band, not both"
             )
+
+    @property
+    def speed(self) -> str:
+        """How fast its routers are told it is: `"slow"`, `"medium"` or
+        `"fast"`, the classes a node's config gives each link (design 52). Read
+        off the medium's bit rate, so a link with no medium is `"medium"`, the
+        config's own default."""
+        phy = self.medium.phy if self.medium is not None else None
+        if isinstance(phy, LoRaPhy):
+            return "slow"
+        bitrate_bps = getattr(phy, "bitrate_bps", None)
+        if bitrate_bps is None:
+            return "medium"
+        if bitrate_bps < 100e3:
+            return "slow"
+        return "fast" if bitrate_bps > 2e6 else "medium"
 
     def band_at(self, t_s: float) -> Band | None:
         """The passband its receivers listen on at `t_s`: the current hop

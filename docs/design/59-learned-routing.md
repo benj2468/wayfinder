@@ -1,16 +1,15 @@
 # Design: a learned router that knows its links, not just its candidates
 
-**Status:** Proposed. The steering seam (§3.1) ships with this doc, behind a
-Cargo feature only the simulator's bindings enable. The link model of §3.2 is
-trained and measured in the simulator, combining links centrally. Nothing
-learned runs inside a router yet.
-Merging accepts the seam and the recommendations in §8. It does not start
-§3.2 inside the router or §3.3: each waits for its test in §4.
+**Status:** Proposed. The link model of §3.2 is trained and measured in the
+simulator, combining links centrally, on the branch
+`agent/ml/steering-experiment`. Nothing learned runs inside a router.
+Merging accepts the recommendations in §8. It does not start §3.2 inside the
+router or §3.3: each waits for its test in §4.
 
-**Scope:** `ml/` (model, training, measurement), the seam in `libs/batman`
-and `libs/wayfinder`, and its Python binding. No change to any board image, to
-the wire format, or to how a node routes by default. §3.3 would add a TVLV if
-it is ever reached, and needs its own design then.
+**Scope:** `ml/` (model, training, measurement), and later `effective_tq` in
+`libs/batman`. No change yet to the router, any board image or the wire
+format. §3.3 would add a TVLV if it is ever reached, and needs its own design
+then.
 
 ## 1. Motivation
 
@@ -19,8 +18,10 @@ from that node's own table. Offline it agrees with a perfectly informed
 oracle on 75% of choices, where `argmax(tq)` agrees on 58%. Steering a live
 simulated mesh, it delivers **no more than today's router** unless links have
 lasting fades (*faded*, design 57), and there it gets a third of what is
-available. 40 held-out fields of each kind, change in points of packets delivered (95% interval);
-`ml/README.md`, "Steering a live mesh", has the full table:
+available. 40 fields of each kind from the selection set (seeds 1000–1039,
+on which every variant was compared), change in points of packets delivered
+(95% interval); `ml/README.md` on `agent/ml/steering-experiment` has every
+table:
 
 | | default | deep (3–7 hops) | mobile | faded |
 |---|---|---|---|---|
@@ -30,6 +31,12 @@ available. 40 held-out fields of each kind, change in points of packets delivere
 | the best paths the routers hold | +1.7 (+1.0 to +2.4) | +5.7 (+4.6 to +6.8) | +1.8 (+1.1 to +2.6) | +4.8 (+3.5 to +6.2) |
 | **a small model that learns each link's delivery** (§3.2) | **+1.2** (+0.6 to +1.9) | **+4.8** (+3.8 to +5.8) | **+0.7** (+0.2 to +1.2) | **+3.3** (+2.5 to +4.2) |
 | the best path the radios allow | +4.8 | +10.3 | +5.2 | +9.6 |
+
+Those are selection-set figures. On fresh fields (seeds 2000–2039, which no
+choice was made on), on the router after #500 (design 34), the link model
+gains +1.3 (+0.5 to
++2.2), +4.9 (+3.7 to +6.1), +1.2 (+0.6 to +1.8) and +4.7 (+3.6 to +5.8), of a
+possible +2.6, +6.6, +2.4 and +7.1.
 
 So the obvious next step, a bigger network on the same job, is the wrong one:
 
@@ -66,27 +73,23 @@ Non-goals:
 
 ## 3. Design
 
-### 3.1 The seam (implemented)
+### 3.1 No hook for a policy in the router
 
-`BatmanEngine::prefer_next_hop(now, destination, Option<neighbour>)`, with a
-pass-through on `CentralRouter` and `PyDriver`, under the Cargo feature
-`steering`. It only orders paths that already pass every gate (fresh, proven,
-two-way), so it cannot create a route. It yields when the preferred neighbour
-misses its keep-alives. The node re-floods the path it now uses at that path's
-TQ, so neighbours see the choice. Only `wayfinder-py` enables the feature, so
-no shipped image carries the field.
-
-This is enough to *test* any policy. It is not how stage 1 would ship: a
-learned link estimate belongs inside `effective_tq`, where design 41 puts its
-ratio.
+The experiment of §1 steered through a hook, `prefer_next_hop`, that puts one
+next hop ahead of every other usable path. It stays on the branch. Stage 1
+does not need it: a learned link estimate belongs inside `effective_tq`, where
+design 41 puts its ratio. On `main` it was only usable behind a Cargo feature,
+since it adds about eight bytes to every originator record, and with that
+feature on only for the simulator, the simulator would run a different router
+from the boards.
 
 ### 3.2 Stage 1: learn each link's delivery
 
 One network, run per neighbour, one output: the probability that a frame sent
 to that neighbour now arrives.
 
-**Measured today** (`link_delivery`, `train.links`, the `learned link` policy
-of `steering_baseline`): an MLP of 32–32 units, 1,249 parameters, over four
+**Measured on the branch** (`link_delivery`, `train.links`, the `learned link`
+policy of `steering_baseline`): an MLP of 32–32 units, 1,249 parameters, over four
 numbers a node already holds or can count: the link's signal quality, the
 share of the neighbour's last ~32 OGMs that arrived, how many that share is
 out of, and how many frames the quality averages. On the training fields its
@@ -156,7 +159,8 @@ Trained centrally on the simulator's truth, run on each node with local
 evidence only.
 
 1. **Stage 1, supervised.** Per link and instant, cross-entropy against
-   `Simulation.average_delivery` (`train.links.fit_links`). The label is exact
+   `Simulation.average_delivery` (`train.links.fit_links`, on
+   `agent/ml/steering-experiment`). The label is exact
    and every link has one, so data is cheap: 120 fields gave 1.05 M rows.
 2. **Rounds on its own states.** Steer training fields with the current
    model, add those rows, refit. Three rounds, or until held-out delivery
@@ -164,16 +168,17 @@ evidence only.
 3. **Stage 2, through the path.** Unroll the flood: replay one recorded
    round of OGMs over the graph and backpropagate through up to eight hops.
    The loss is the delivery lost by a softmax over each node's candidates,
-   priced over the paths the routers hold (`generate.held_graphs`,
-   `train.loop`'s `regret`), plus stage 1's loss.
+   priced over the paths the routers hold (`generate.held_graphs`, and the
+   `regret` objective of `train.loop` on `agent/ml/steering-experiment`),
+   plus stage 1's loss.
 
 **Fields.** Half with fading that lasts (design 57, PR 485) and half without,
 over the first three kinds of field above, with data traffic on them, plus
 contention (design 56) for a quarter. Training seeds 0–999, model selection
-1000–1039 (§1's table is from those; `ml/README.md` has the link model on
-2000–2039, now read too), final figures 3000–3039, read once. Those have
+1000–1039 (§1's table is from those; `ml/README.md` on
+`agent/ml/steering-experiment` has the link model on 2000–2039, now read too), final figures 3000–3039, read once. Those have
 been read once already, for the link model, the ceiling and design 41 during
-the review of PR 497 (`ml/README.md`). The next model's final figures need
+the review of PR 497 (`ml/README.md` on `agent/ml/steering-experiment`). The next model's final figures need
 fresh seeds, 4000–4039.
 
 **Compute.** Producing the data is simulator time on CPU cores, not GPU time.
@@ -186,7 +191,7 @@ Ben's yes.**
 
 ## 4. What decides each stage
 
-Measured with `steering_baseline`, 40 or more held-out fields of each kind,
+Measured with `steering_baseline` (on the branch), 40 or more held-out fields of each kind,
 paired by field, with and without fading:
 
 | step | go if |
@@ -208,8 +213,6 @@ that is a good outcome: the simulator will have shown a counter is enough.
 - **Loops.** `p ≤ 1` only lowers an advertised TQ, so design 29's clamp holds
   as it does for design 41, whose order after design 34 applies here too.
   Stage 2 replaces that number, so it must state its own loop argument before it is built.
-  So must anything that steers by preference, as the seam of §3.1 does: a preferred hop outranks
-  TQ, so only two-node loops are refused and longer ones run until their TTL.
 - **A lying neighbour** can already advertise any TQ. Stage 1 adds one lie,
   echoing what it did not hear, which design 41 §6 covers. Stage 2's vector
   is opaque, so a compromised member could push others around in ways nobody
@@ -245,10 +248,9 @@ and the count disagree.
 
 ## 9. File map
 
-- `libs/batman/src/engine.rs`: `prefer_next_hop`, `select_path`,
-  `effective_tq` (stage 1's place).
+- `libs/batman/src/engine.rs`: `effective_tq`, stage 1's place.
 - `libs/batman/src/symmetry.rs`: the echo evidence.
-- `ml/src/wayfinder_ml/steering.py`, `steering_baseline.py`: the live test.
 - `ml/src/wayfinder_ml/generate.py`: `held_graphs`, the labels.
-- `ml/src/wayfinder_ml/link_delivery.py`, `train/links.py`: stage 1 as
-  measured. Stage 2's model goes beside them.
+- On `agent/ml/steering-experiment`: `steering.py`, `steering_baseline.py`
+  (the live test), `link_delivery.py` and `train/links.py` (stage 1 as
+  measured).

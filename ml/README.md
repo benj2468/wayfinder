@@ -1109,3 +1109,15 @@ Still to do before this is a pipeline rather than a skeleton:
   delivers more on every kind of field, and more than scoring next hops ("Steering a live
   mesh"), so far with one program combining the nodes' estimates. Design 59
   says how it goes into the router and what it has to beat there (wf-lk59).
+
+## A learned link inside the router
+
+`link_in_router` runs design 59 §4's second test: each node's own estimate of
+its links replaces design 41's echo ratio in that node's ranking
+(`PyDriver.learn_delivery`). The result is in design 59 §10 on `main`: not
+worth building.
+
+```bash
+python -m wayfinder_ml.link_in_router train --models DIR
+python -m wayfinder_ml.link_in_router run --models DIR --seeds 1000:1040
+```
