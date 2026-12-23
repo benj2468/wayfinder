@@ -12,10 +12,14 @@ use core::time::Duration;
 use interfaces::frame::LinkFrame;
 use interfaces::frame::Mac;
 use interfaces::link::LinkMetrics;
+use wayfinder_auth::Authority;
+use wayfinder_auth::Clocked;
+use wayfinder_auth::Keypair;
 use zerocopy::FromBytes;
 use zerocopy::IntoBytes;
 
 use crate::CentralRouter;
+use crate::auth::OgmAuth;
 use crate::features::LinkFeatures;
 use crate::link::LinkSpeed;
 use crate::reflood::HELD_ECHOES;
@@ -344,29 +348,136 @@ fn an_echo_waits_too_and_leaves_on_every_interface() {
     assert_eq!(sent, [(0, echo_of(2, 2)), (1, echo_of(2, 2))]);
 }
 
+/// A neighbour on two of this node's interfaces numbers its OGMs across both,
+/// and an echo proves only the interface its number left on. So neither may
+/// push the other out.
 #[test]
-fn a_newer_echo_takes_the_place_of_the_one_waiting() {
+fn two_ogms_from_one_neighbour_are_both_echoed() {
     let mut r = CentralRouter::new(mac(1));
-    r.refloods.enabled = true;
-    r.configure_interface_ogm(0, I_MIN, I_MIN, Duration::ZERO);
-    let hold = |r: &mut CentralRouter, n: u8, seqno: u32| {
-        let echo = BatmanOgmEchoPacket {
-            packet_type: BatmanPacketType::OgmEcho.as_u8(),
-            version: BATMAN_VERSION,
-            orig: mac(n),
-            seqno: seqno.to_be(),
-        };
-        r.refloods.hold_echo(ms(10), echo, 1, &[ms(100); 8])
-    };
-    assert!(hold(&mut r, 2, 1));
-    let due = r.refloods.next_due();
-    assert!(hold(&mut r, 2, 2));
-    assert_eq!(r.refloods.next_due(), due);
-    assert_eq!(drain(&mut r, ms(110)), [(0, echo_of(2, 2))]);
-
-    for n in 0..HELD_ECHOES as u8 {
-        assert!(hold(&mut r, 10 + n, 1));
+    for idx in 0..2 {
+        r.configure_interface_ogm(idx, I_MIN, I_MIN, Duration::ZERO);
+        r.set_link_speed(idx, LinkSpeed::Slow);
     }
-    assert!(!hold(&mut r, 50, 1), "full: it leaves at once");
+    r.pace_refloods();
+    assert_eq!(rx(&mut r, ms(10), 0, &ogm(2, 2, 1, 0, 255, &[])), None);
+    assert_eq!(rx(&mut r, ms(10), 1, &ogm(2, 2, 2, 0, 255, &[])), None);
+    let mut sent = drain(&mut r, ms(400));
+    sent.sort();
+    let [first, second] = [1, 2].map(|seqno| echo_of(2, seqno));
+    let mut both = Vec::from([
+        (0, first.clone()),
+        (1, first),
+        (0, second.clone()),
+        (1, second),
+    ]);
+    both.sort();
+    assert_eq!(sent, both);
+}
+
+#[test]
+fn an_echo_that_finds_no_room_leaves_at_once() {
+    let mut r = CentralRouter::new(mac(1));
+    r.configure_interface_ogm(0, I_MIN, I_MIN, Duration::ZERO);
+    r.set_link_speed(0, LinkSpeed::Slow);
+    r.pace_refloods();
+    for n in 0..HELD_ECHOES as u8 {
+        assert_eq!(
+            rx(&mut r, ms(10), 0, &ogm(10 + n, 10 + n, 1, 0, 255, &[])),
+            None
+        );
+    }
+    let sent = rx(&mut r, ms(10), 0, &ogm(50, 50, 1, 0, 255, &[]));
+    assert_eq!(sent, Some(echo_of(50, 1)));
     assert_eq!(r.refloods_unheld(), 1);
+}
+
+// --- With authentication -----------------------------------------------------
+
+/// Run `test` with room for several routers, which a test thread's stack lacks.
+fn roomy(test: fn()) {
+    std::thread::Builder::new()
+        .stack_size(32 << 20)
+        .spawn(test)
+        .expect("thread")
+        .join()
+        .expect("no panic");
+}
+
+/// Node `n` of `authority`'s mesh. Its address follows from its key.
+fn member(authority: &Authority, n: u8) -> CentralRouter {
+    let kp = Keypair::from_seed(&[n; 32]);
+    let id = kp.derived_mac();
+    let cert = authority.issue_cert(id, kp.ed_pubkey(), kp.x_pubkey(), 0, 1000);
+    let mut auth = OgmAuth::new(kp, cert, authority.trust_anchor());
+    auth.set_time(Duration::from_secs(100), Clocked::At(100));
+    let mut r = CentralRouter::new(id);
+    r.configure_interface_ogm(0, I_MIN, I_MIN, Duration::ZERO);
+    r.set_link_speed(0, LinkSpeed::Slow);
+    r.set_auth(auth);
+    r
+}
+
+/// `payload` in a broadcast frame from `src`.
+fn signed_frame(src: Mac, payload: &[u8]) -> Vec<u8> {
+    let mut f = frame(0, payload);
+    f[6..12].copy_from_slice(src.as_bytes());
+    f
+}
+
+/// The signed OGM `a` sends, announcing `groups` multicast groups.
+fn signed_ogm(a: &mut CentralRouter, groups: u8) -> Vec<u8> {
+    let groups: Vec<_> = (0..groups).map(|n| Mac([1, 0, 0x5e, 0, 0, n])).collect();
+    a.set_local_mcast_groups(ms(10), &groups);
+    let mut tx = [0u8; 2048];
+    a.poll(ms(10), 0, &mut tx).unwrap().payload.to_vec()
+}
+
+/// What a signed re-flood says is still what its originator signed after its
+/// wait: the relay rewrites only its own stamp and the fields outside the
+/// signature. The next node, which drops anything unsigned, learns the route.
+#[test]
+fn a_signed_ogm_with_its_certificate_waits_and_still_verifies() {
+    roomy(|| {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let [mut a, mut b, mut c] = [1, 2, 3].map(|n| member(&authority, n));
+        let (a_mac, b_mac) = (a.self_ident(), b.self_ident());
+        b.pace_refloods();
+        b.batman.note_proven(ms(10), a_mac, 0);
+
+        let sent = signed_ogm(&mut a, 0);
+        assert_eq!(rx(&mut b, ms(10), 0, &signed_frame(a_mac, &sent)), None);
+        assert_eq!(b.refloods_unheld(), 0);
+        let mut out = drain(&mut b, ms(400));
+        let (_, reflood) = out.pop().unwrap();
+        assert!(out.is_empty());
+
+        assert_eq!(header(&reflood).orig, a_mac);
+        rx(&mut c, ms(400), 0, &signed_frame(b_mac, &reflood));
+        assert_eq!(c.originator_count(), 1);
+        // The check above can fail: one changed byte of the signed part does it.
+        let mut forged = reflood;
+        let seqno = core::mem::offset_of!(BatmanOgmPacket, seqno);
+        forged[seqno + 3] ^= 1;
+        let mut d = member(&authority, 4);
+        rx(&mut d, ms(400), 0, &signed_frame(b_mac, &forged));
+        assert_eq!(d.originator_count(), 0);
+    });
+}
+
+/// What fits in [`HELD_OGM_LEN`] beside a certificate and a signature. Design
+/// 61 §4 states these limits.
+#[test]
+fn a_signed_ogm_waits_with_up_to_four_multicast_groups() {
+    roomy(|| {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        for (groups, waits) in [(4, true), (5, false)] {
+            let [mut a, mut b] = [1, 2].map(|n| member(&authority, n));
+            let a_mac = a.self_ident();
+            b.pace_refloods();
+            b.batman.note_proven(ms(10), a_mac, 0);
+            let sent = signed_ogm(&mut a, groups);
+            let now = rx(&mut b, ms(10), 0, &signed_frame(a_mac, &sent));
+            assert_eq!(now.is_none(), waits, "{groups} groups");
+        }
+    });
 }

@@ -37,8 +37,10 @@ def line(
     insider: Insider | None = None,
     medium: Medium | None = None,
     seed: int = 0,
+    others_s: list[float] | None = None,
 ):
-    """`team — relay — hq` over perfect wires, streaming team → hq from 5 s."""
+    """`team — relay — hq` over perfect wires, streaming team → hq from 5 s.
+    `others_s` collects when each frame that is not the stream's lands at hq."""
     nodes = [Node(n) for n in ("hq", "relay", "team")]
     links = [
         Link(("hq", "relay"), PerfectWire(), tx_delay_s=tx_delay_s, medium=medium),
@@ -48,6 +50,14 @@ def line(
     flow = sim.stream("team", "hq", rate_hz=RATE_HZ, start_s=START_S, duration_s=9.0)
     if insider is not None:
         sim.misbehave("relay", insider)
+    if others_s is not None:
+
+        def note(_link: str, frame: bytes) -> bool:
+            if find_payload(frame) is None:
+                others_s.append(sim.env.now / 1000.0)
+            return False
+
+        sim.on_frame("hq", note)
     sim.run(until_s=END_S)
     return sim, flow
 
@@ -60,6 +70,21 @@ def relay_waits(flow) -> list[float]:
         hops = flow.hops(seq)
         assert [h.sender for h in hops] == ["team", "relay"]
         waits.append(hops[1].t_s - hops[0].t_s)
+    return waits
+
+
+def own_waits(flow, others_s: list[float]) -> list[float]:
+    """`arrival_waits` of the packets that found the relay's radio idle.
+
+    `others_s` is when each of the relay's other frames landed at hq. One that
+    landed between a packet's staging and its arrival was ahead of it in the
+    queue, so that packet waited for two delays.
+    """
+    waits = []
+    for seq, received_s in flow.received.items():
+        staged_s = flow.hops(seq)[1].t_s
+        if not any(staged_s <= t < received_s for t in others_s):
+            waits.append(received_s - staged_s)
     return waits
 
 
@@ -125,17 +150,18 @@ def test_under_arrival_timing_with_no_delay_a_relay_forwards_on_arrival():
     "medium", [None, Medium(FixedRate(10e6))], ids=["wire", "medium"]
 )
 def test_each_transmission_waits_a_random_delay_up_to_the_links(medium):
-    _, flow = line("arrival", tx_delay_s=0.010, medium=medium)
+    others_s: list[float] = []
+    _, flow = line("arrival", tx_delay_s=0.010, medium=medium, others_s=others_s)
     assert len(flow.received) == round(9.0 * RATE_HZ)
-    waits = sorted(arrival_waits(flow))
-    # A packet alone in the queue waits its own draw (plus, on a medium, well
-    # under a millisecond of airtime at 10 Mb/s). One staged just after an OGM
-    # waits for that OGM's draw too, so only most packets are bounded by one.
+    waits = own_waits(flow, others_s)
+    assert len(waits) > 0.8 * len(flow.received)
+    # Its own draw, plus, on a medium, well under a millisecond of airtime at
+    # 10 Mb/s.
     airtime_s = 0.0 if medium is None else 0.001
-    assert waits[0] >= 0.0
-    assert waits[len(waits) * 9 // 10] <= 0.010 + airtime_s
+    assert min(waits) >= 0.0
+    assert max(waits) <= 0.010 + airtime_s + 1e-9
     # Drawn per transmission, not fixed: the waits spread over the range.
-    assert waits[-1] - waits[0] > 0.005
+    assert max(waits) - min(waits) > 0.005
 
 
 def test_the_delay_is_drawn_from_the_seed():
@@ -163,12 +189,13 @@ def test_a_captured_node_sends_with_its_own_delay_not_its_links():
 
 def test_a_polite_insider_waits_up_to_its_own_delay():
     insider = Insider(frozenset(), tx_delay_ms=30.0)
-    _, flow = line("arrival", tx_delay_s=0.0, insider=insider)
-    waits = sorted(arrival_waits(flow))
-    # Most, not all: a packet staged just behind an OGM waits for that too.
-    assert waits[0] >= 0.0
-    assert waits[len(waits) * 9 // 10] <= 0.030 + 1e-9
-    assert waits[-1] > 0.010
+    others_s: list[float] = []
+    _, flow = line("arrival", tx_delay_s=0.0, insider=insider, others_s=others_s)
+    waits = own_waits(flow, others_s)
+    assert len(waits) > 0.8 * len(flow.received)
+    assert min(waits) >= 0.0
+    assert max(waits) <= 0.030 + 1e-9
+    assert max(waits) > 0.010
 
 
 def test_a_radio_never_reorders_its_own_frames():

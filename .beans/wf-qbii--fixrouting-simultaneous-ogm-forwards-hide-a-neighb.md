@@ -37,5 +37,5 @@ A node now waits a random time before it answers another node's OGM, by re-flood
 
 - `CentralRouter::pace_refloods`, `poll_reflood` and `next_reflood_after` (`libs/wayfinder/src/lib.rs`) are called by the tokio driver (`libs/wayfinder-driver/src/driver.rs`, build closure and periodic arm), the board driver (`libs/wayfinder-embedded-driver/src/lib.rs`, `configure_interfaces` and both loops) and, for a caller that asks, the tick driver.
 - Same runs as above: 0 of 30 lose the route, no grid flow delivers under 0.9, and with adverts every 30 minutes 2, 4, 6 and 8 LoRa sensors all have a median delivery of 1.00.
-- The latency of a real board was not measured first, as asked above. Ben approved building the wait on 2026-12-22 while his boards are away. If real boards already answer at spread-out times, the wait helps less and costs only a slightly later answer.
+- The latency of a real board was not measured first, as asked above. Ben approved building the wait on 2026-12-22 while his boards are away. If real boards already answer at spread-out times, the wait helps less and costs only a slightly later answer. wf-r7lt tracks that measurement.
 - Left for later: moving `crowded_lora.py` to arrival timing (wf-t1ck) and showing `refloods_unheld` to an operator (wf-unh3).

@@ -18,9 +18,9 @@ use zerocopy::FromBytes;
 /// [`refloods_unheld`](crate::CentralRouter::refloods_unheld).
 pub const HELD_REFLOODS: usize = 4;
 
-/// The longest OGM that can wait, in bytes. Room for a certificate, a signature
-/// and the relay's stamp; an OGM that also carries revocations or many
-/// multicast groups goes out immediately.
+/// The longest OGM that can wait, in bytes. Room for a certificate, a signature,
+/// the relay's stamp and four multicast groups. One that also carries a
+/// revocation goes out immediately (design 61 §4 lists the sizes).
 pub const HELD_OGM_LEN: usize = 288;
 
 /// How many `OgmEcho`s can wait at once. One more goes out immediately, like a
@@ -102,8 +102,9 @@ impl<const INTERFACES: usize> RefloodQueue<INTERFACES> {
         self.count(held)
     }
 
-    /// Hold `echo` in the same way. One already waiting for the same neighbour,
-    /// and not yet started, takes the newer sequence number instead.
+    /// Hold `echo` in the same way. Two for one neighbour both wait: a node
+    /// numbers its OGMs across all its interfaces, so each proves a different
+    /// one.
     pub(crate) fn hold_echo(
         &mut self,
         now: Duration,
@@ -111,14 +112,6 @@ impl<const INTERFACES: usize> RefloodQueue<INTERFACES> {
         interfaces: usize,
         windows: &[Duration; INTERFACES],
     ) -> bool {
-        if let Some(held) = self
-            .echoes
-            .iter_mut()
-            .find(|h| !h.wait.started && h.echo.orig == echo.orig)
-        {
-            held.echo = echo;
-            return true;
-        }
         let wait = Wait::draw(now, interfaces, windows, &mut self.rng);
         let held = self.echoes.push(HeldEcho { echo, wait }).is_ok();
         self.count(held)

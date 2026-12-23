@@ -69,8 +69,26 @@ silence.
   proof.
 - **An echo leaves on every interface**, as before: one that comes back on
   another interface still proves the one the OGM left on.
-- **Two OGMs from one originator both wait.** Each proves a different
-  interface.
+- **Two OGMs from one originator both wait.** A node numbers its OGMs across
+  all its interfaces, so each proves a different one.
+- **On an authenticated mesh the wait changes nothing that is signed.** The
+  signature covers the originator, the sequence number and the certificate; a
+  relay rewrites only the TTL, the TQ and its own stamp.
+
+**Which signed OGMs fit.** Sizes are as re-flooded, against the 288 B limit:
+
+| OGM | Bytes | Waits |
+|---|---|---|
+| Certificate and signature | 256 | yes |
+| The same and 4 multicast groups | 284 | yes |
+| The same and 5 multicast groups | 290 | no |
+| Certificate, signature and 1 revocation | 352 | no |
+| Certificate fingerprint and signature (lazy certificates) | 108 | yes |
+| The same and 1 revocation | 204 | yes |
+| The same and 2 revocations | 300 | no |
+
+So a revocation sent with full certificates floods without the wait, and can
+collide as every OGM did before. Its originator repeats it on its next OGMs.
 
 **A shell has to opt in** with `pace_refloods`, because nothing else sends what
 waits. All three real event loops do, and fold `next_reflood_after` into their
@@ -109,8 +127,8 @@ was higher and harder to beat (wf-166).
 A board image grows by about 1.6 KB of memory and 3 KB of flash, measured on
 the smallest board (NUCLEO-WL55JC1), which stays inside its budgets: 31,904 of
 33,792 B of statics, and its deepest call chain at 58% of the stack, about two
-points of it from the wait, against a limit of 60%. There is no extra traffic: a re-flood that answers a later direct copy
-even saves an echo.
+points of it from the wait, against a limit of 60%. There is no extra traffic:
+a re-flood that answers a later direct copy even saves an echo.
 
 ## 7. Choices for Ben
 
@@ -120,5 +138,5 @@ even saves an echo.
    driver would need the same code three times.
 3. **Not measured on a radio.** The simulated radios answer with no processing
    delay. If a real board already takes a varying time to answer, the wait
-   helps less there, and costs what §5 says. batman-adv's kernel module
+   helps less there, and costs what §5 says. wf-r7lt tracks measuring it. batman-adv's kernel module
    delays its forwards for the same reason.
