@@ -246,10 +246,17 @@ pub(crate) fn report_flood(idx: usize, fps: u32, expected: u32) {
     );
 }
 
+/// The alarms `f` raises.
+#[cfg(test)]
+pub(crate) fn alarms(f: impl FnOnce()) -> std::vec::Vec<wayfinder_alarm::Alarm> {
+    let board = std::sync::Arc::new(wayfinder_alarm::SharedBoard::new());
+    wayfinder_alarm::with_board(&board, f);
+    board.snapshot().alarms
+}
+
 #[cfg(test)]
 mod tests {
     use core::time::Duration;
-    use std::sync::Arc;
     use std::vec::Vec;
 
     use batman::wire::BATMAN_VERSION;
@@ -257,9 +264,7 @@ mod tests {
     use batman::wire::BatmanPacketType;
     use interfaces::frame::LinkFrame;
     use interfaces::frame::Mac;
-    use wayfinder_alarm::Alarm;
     use wayfinder_alarm::AlarmKind;
-    use wayfinder_alarm::SharedBoard;
     use wayfinder_alarm::Subject;
     use zerocopy::FromBytes;
     use zerocopy::IntoBytes;
@@ -276,13 +281,6 @@ mod tests {
 
     fn ms(n: u32) -> Millis {
         Millis::from_millis(n)
-    }
-
-    /// The alarms `f` raises.
-    fn alarms(f: impl FnOnce()) -> Vec<Alarm> {
-        let board = Arc::new(SharedBoard::new());
-        wayfinder_alarm::with_board(&board, f);
-        board.snapshot().alarms
     }
 
     // ── the share ──────────────────────────────────────────────────────────
@@ -558,6 +556,20 @@ mod tests {
         assert_eq!(raised[0].kind, AlarmKind::TableSaturation);
         assert_eq!(raised[0].count, 3);
         assert_eq!(raised[0].detail.as_str(), "table=originators");
+    }
+
+    #[test]
+    fn hearing_more_links_than_fit_raises_an_alarm() {
+        let mut router = router();
+        let capacity = crate::link_quality::LINK_QUALITY_CAPACITY;
+        let mut hear = |n: usize| {
+            ogm(&mut router, Duration::from_secs(1), orig(n), mac(2), 1);
+        };
+        let raised = alarms(|| (0..capacity).for_each(&mut hear));
+        assert!(raised.is_empty(), "{raised:?}");
+        let raised = alarms(|| hear(capacity));
+        assert_eq!(raised[0].kind, AlarmKind::TableSaturation);
+        assert_eq!(raised[0].detail.as_str(), "table=link_quality");
     }
 
     #[test]

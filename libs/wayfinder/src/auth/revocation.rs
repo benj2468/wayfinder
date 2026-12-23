@@ -1462,8 +1462,13 @@ mod durability {
         assert!(auth.ingest_revocation(&authority.revoke(mac(3), 50, 1000)));
         let full = auth.revocations_generation();
 
-        assert!(auth.ingest_revocation(&authority.revoke(mac(4), 50, 1000)));
+        let raised = crate::load::alarms(|| {
+            assert!(auth.ingest_revocation(&authority.revoke(mac(4), 50, 1000)));
+        });
 
+        // A forgotten revocation lets a revoked node back in.
+        assert_eq!(raised.len(), 1, "{raised:?}");
+        assert_eq!(raised[0].detail.as_str(), "table=revocations");
         assert_ne!(auth.revocations_generation(), full);
     }
 
