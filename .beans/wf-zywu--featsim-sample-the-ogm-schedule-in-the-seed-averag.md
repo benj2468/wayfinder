@@ -18,4 +18,4 @@ To do, one result per PR so each move can be read:
 - Signed runs have the same gap: a credentialed node's MAC comes from its key (`Credential.seed` in Python, the run secret in the sandbox), not the run seed.
 - Then consider making `mac_seed` default to `seed`.
 
-Measured so far (README.sim.md, 'A seed does not pick the OGM schedule unless asked'): over 200 seeds of each parity scene no mean moved by more than two standard errors, but the across-seed spread did, both ways (two-way-deaf sd 0.0178 -> 0.0204, grid 0.0181 -> 0.0070).
+Measured so far (README.sim.md, 'A seed does not pick the OGM schedule unless asked'): over 200 seeds of each parity scene no mean moved by more than two standard errors, and neither did the across-seed spread measurably: with four schedule draws and bootstrap intervals, every draw's sd interval overlaps the fixed MACs' on two-way-deaf and the grid, and the grid's sd is set by one or two outlier runs in 200. So expect small moves; a scene that turns on OGM timing may still move more.

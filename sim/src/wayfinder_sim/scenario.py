@@ -79,8 +79,9 @@ def _auto_mac_prefix(mac_seed: int | None) -> tuple[int, ...]:
     wf-k9ff was measured. With one, the first byte stays `0x02` (locally
     administered, unicast) and the next four are drawn from it. A router
     seeds its Trickle jitter from bytes 2-5 of its MAC
-    (`batman::engine::jitter_seed`), so this is what lets a seed choose the
-    OGM schedule. Every node of a run shares the prefix and keeps its number
+    (`batman::engine::jitter_seed`): the last three drawn bytes and the
+    node's number, so the first drawn byte is never read and a seed chooses
+    among 2^24 OGM schedules. Every node of a run shares the prefix and keeps its number
     in the last byte, so the MACs stay distinct."""
     if mac_seed is None:
         return _AUTO_MAC_OUI

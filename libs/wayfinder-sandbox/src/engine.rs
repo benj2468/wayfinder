@@ -59,8 +59,9 @@ const MAC_STREAM: u64 = 0xe703_7ed1_a0b4_28db;
 /// The first five bytes of every unsigned node's MAC: [`AUTO_MAC_OUI`], or,
 /// with a `mac_seed`, `0x02` (locally administered, unicast) and four bytes
 /// drawn from it (`scenario.py`'s `_auto_mac_prefix`). A router's Trickle
-/// jitter reads bytes 2-5 of its MAC, so the drawn bytes are what lets a seed
-/// pick the OGM schedule; the last byte stays the node's number, so the MACs
+/// jitter reads bytes 2-5 of its MAC: the last three drawn bytes and the
+/// node's number, so the first drawn byte is never read and a seed picks one
+/// of 2^24 OGM schedules. The last byte stays the node's number, so the MACs
 /// of one run stay distinct.
 fn auto_mac_prefix(mac_seed: Option<u64>) -> [u8; 5] {
     match mac_seed {
