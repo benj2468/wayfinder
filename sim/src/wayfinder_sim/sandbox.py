@@ -98,6 +98,7 @@ _SCENARIO_FIELDS = {
     "jammers": [],
     "streams": [],
     "events": [],
+    "mac_seed": None,
 }
 _RADIO_FIELDS = {
     "tx_power_dbm": _REQUIRED,
@@ -228,7 +229,13 @@ def parse(doc: Any) -> SandboxRun:
         if len(names) >= 2
         else []
     )
-    sim = Simulation(nodes, links, seed=scenario["seed"], timing="arrival")
+    sim = Simulation(
+        nodes,
+        links,
+        seed=scenario["seed"],
+        timing="arrival",
+        mac_seed=scenario["mac_seed"],
+    )
 
     duration_s = scenario["duration_s"]
     for i, j in enumerate(scenario["jammers"]):
@@ -418,6 +425,8 @@ def _validate(doc: Any) -> dict[str, Any]:
             f"(this loader reads schema {SCHEMA_VERSION})"
         )
     s["seed"] = _integer(s["seed"], "seed", 0, _U64_MAX)
+    if s["mac_seed"] is not None:
+        s["mac_seed"] = _integer(s["mac_seed"], "mac_seed", 0, _U64_MAX)
     s["duration_s"] = _within("duration_s", s["duration_s"], 0.0, MAX_DURATION_S)
     if s["duration_s"] <= 0.0:
         raise _fail("duration_s must be positive")

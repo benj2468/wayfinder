@@ -132,6 +132,55 @@ loops together are what movement costs; on the default fields loops were
 most of it.
 Terrain and a contended medium are not drawn yet.
 
+### A seed does not pick the OGM schedule unless asked
+
+A router seeds its Trickle jitter from bytes 2-5 of its MAC
+(`batman::engine::jitter_seed`), and a node without an explicit or
+credential-derived MAC is `02:00:00:00:00:<n>`, numbered from 1 in file order,
+in every run. So every `seed` of a scenario runs each node on the same OGM
+schedule (wf-k9ff), and a mean over seeds samples one schedule per node: its
+standard error leaves out the schedule's variance. `Simulation(mac_seed=...)`
+numbers those MACs under a prefix drawn from `mac_seed` instead (`0x02`, then
+four drawn bytes, then the number). The jitter reads only the last three drawn
+bytes and the number, so a `mac_seed` picks one of 2^24 schedules. And a sandbox file's optional `mac_seed`
+does the same in both engines, which draw the same MACs from it. Pass
+`mac_seed=seed` for a sweep whose error bars should cover the schedule. It is
+off by default because every published result and pinned preset seed was
+measured with the fixed MACs; `build_simulation()` and the sweeps do not pass
+it yet.
+
+Over seeds 0-199 of each parity scene (`libs/wayfinder-sandbox/tests/parity/`,
+Python engine, on `main` at 166b7d3 plus the `mac_seed` change), mean delivered and its spread across
+seeds, fixed MACs against `mac_seed=seed`:
+
+| scene | fixed: mean (sd) | `mac_seed=seed`: mean (sd) |
+| --- | --- | --- |
+| two-way | 0.9931 (0.0056) | 0.9930 (0.0060) |
+| two-way-deaf | 0.0893 (0.0178) | 0.0921 (0.0204) |
+| two-way-esp-now | 0.9925 (0.0056) | 0.9928 (0.0056) |
+| hidden-senders | 0.9392 (0.0387) | 0.9410 (0.0392) |
+| jammed | 0.7483 (0.0115) | 0.7483 (0.0117) |
+| grid | 0.9913 (0.0181) | 0.9937 (0.0070) |
+
+No mean moves by more than two standard errors on these scenes. The spread
+does not move measurably either. To separate a schedule effect from re-rolling
+the tail, the two scenes whose sd changed most were re-run with three more
+schedule draws (`mac_seed=seed+1000`, `+5000`, `+9000`), each sd with a 95%
+bootstrap interval (2000 resamples of the 200 runs):
+
+| scene | fixed | `seed` | `seed+1000` | `seed+5000` | `seed+9000` |
+| --- | --- | --- | --- | --- | --- |
+| grid, sd | 0.0181 [0.0062, 0.0279] | 0.0070 [0.0054, 0.0087] | 0.0059 [0.0052, 0.0065] | 0.0127 [0.0061, 0.0186] | 0.0059 [0.0052, 0.0065] |
+| grid, lowest run | 0.805 | 0.945 | 0.973 | 0.880 | 0.975 |
+| two-way-deaf, sd | 0.0178 [0.0155, 0.0199] | 0.0204 [0.0172, 0.0234] | 0.0183 [0.0157, 0.0206] | 0.0205 [0.0177, 0.0233] | 0.0200 [0.0171, 0.0228] |
+
+Every sampled draw's interval overlaps the fixed MACs'. On the grid the sd is
+set by one or two outlier runs in 200, and draws differ from each other as much
+as from the fixed schedule, so at this sample size it is unstable rather than
+shifted. So on these scenes the fixed MACs are not measurably biasing either
+the mean or the spread. A scene whose result turns on when OGMs go out can
+still differ, which is why the sweeps should sample the schedule (wf-zywu).
+
 ### A browser-sandbox scenario file
 
 `wayfinder_sim.sandbox.load(path)` reads a scenario file in the format the

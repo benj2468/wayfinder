@@ -52,6 +52,26 @@ const FLOW_MAGIC: &[u8; 6] = b"wfFLOW";
 const FLOW_PAYLOAD_LEN: usize = 12;
 /// Odd constant separating the per-node phase streams from the delivery stream.
 const PHASE_STREAM: u64 = 0xa076_1d64_78bd_642f;
+/// Separates the MAC-prefix draw from the run's other streams; must match
+/// `scenario.py`'s `_MAC_STREAM`, so both engines draw the same prefix.
+const MAC_STREAM: u64 = 0xe703_7ed1_a0b4_28db;
+
+/// The first five bytes of every unsigned node's MAC: [`AUTO_MAC_OUI`], or,
+/// with a `mac_seed`, `0x02` (locally administered, unicast) and four bytes
+/// drawn from it (`scenario.py`'s `_auto_mac_prefix`). A router's Trickle
+/// jitter reads bytes 2-5 of its MAC: the last three drawn bytes and the
+/// node's number, so the first drawn byte is never read and a seed picks one
+/// of 2^24 OGM schedules. The last byte stays the node's number, so the MACs
+/// of one run stay distinct.
+fn auto_mac_prefix(mac_seed: Option<u64>) -> [u8; 5] {
+    match mac_seed {
+        None => AUTO_MAC_OUI,
+        Some(seed) => {
+            let [b, c, d, e] = (Rng::new(seed ^ MAC_STREAM).next_u64() as u32).to_le_bytes();
+            [0x02, b, c, d, e]
+        }
+    }
+}
 
 /// One scheduled happening. The derived order only breaks ties between events
 /// at the same instant *and* insertion number, which never happens; it exists
@@ -334,8 +354,8 @@ impl Engine {
             inserted: 0,
             exchanges: 0,
         };
+        let [a, b, c, d, e] = auto_mac_prefix(scenario.mac_seed);
         for (idx, spec) in scenario.nodes.iter().enumerate() {
-            let [a, b, c, d, e] = AUTO_MAC_OUI;
             // An unsigned node is numbered from 1, as the simulator numbers
             // them: a router's Trickle jitter is seeded from its MAC, so any
             // other numbering gives a node a different OGM schedule in each
@@ -1147,6 +1167,7 @@ mod tests {
                 start_s: 2.0,
             }],
             events: vec![],
+            mac_seed: None,
         }
     }
 
@@ -1208,6 +1229,30 @@ mod tests {
         let e = Engine::new(&busy_pair()).unwrap();
         let macs: Vec<[u8; 6]> = e.nodes.iter().map(|n| n.mac.0).collect();
         assert_eq!(macs, [[0x02, 0, 0, 0, 0, 1], [0x02, 0, 0, 0, 0, 2]]);
+    }
+
+    /// wf-k9ff: with a `mac_seed` every unsigned node takes the simulator's
+    /// prefix for that seed (pinned in `sim/tests/test_mac_seed.py`), still
+    /// numbered from 1, so a run's seed can reach a router's Trickle jitter
+    /// and both engines draw the same OGM schedule for it.
+    #[test]
+    fn a_mac_seed_draws_the_simulators_prefix() {
+        let e = Engine::new(&Scenario {
+            mac_seed: Some(7),
+            ..busy_pair()
+        })
+        .unwrap();
+        let macs: Vec<[u8; 6]> = e.nodes.iter().map(|n| n.mac.0).collect();
+        assert_eq!(
+            macs,
+            [[0x02, 161, 168, 245, 241, 1], [0x02, 161, 168, 245, 241, 2]]
+        );
+        let zero = Engine::new(&Scenario {
+            mac_seed: Some(0),
+            ..busy_pair()
+        })
+        .unwrap();
+        assert_eq!(zero.nodes[0].mac.0, [0x02, 208, 188, 35, 37, 1]);
     }
 
     /// A signed run's every life of a node seeds its session from a boot
