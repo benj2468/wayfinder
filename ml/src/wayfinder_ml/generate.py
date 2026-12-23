@@ -45,32 +45,38 @@ along a path ranks paths by what they deliver when no hop re-sends a lost
 frame, which none on wayfinder's data path does (wf-8vpj). Up to schema version
 2 this was ETX, which labelled a direct link over a relay delivering more
 (wf-92p2); changing it is a schema version bump, since every shard's labels
-and costs mean something else."""
+and costs mean something else. So is changing what each edge's `p` is read
+from (`channel_graph`): version 4 reads it from a link's long-run delivery
+rather than one channel sample (wf-lb7e)."""
 
 
 def channel_graph(sim: Any, nodes: Sequence[str]) -> dict[Edge, float]:
     """Ground-truth delivery probability for every linked pair, both
     directions.
 
-    Uses `Simulation.sample_channel`, which evaluates on a dedicated probe RNG
-    stream — so building the answer key never perturbs the simulated deliveries
-    the features are drawn from. Pairs with no link between them are omitted
-    rather than recorded as zero: the oracle reads absence as "no link" and a
-    zero as "a link that currently delivers nothing", and those differ.
+    Each edge is `Simulation.average_delivery`: what the link delivers in the
+    long run with its ends where they stand now, multipath and per-frame noise
+    averaged away. Not one `sample_channel`, which on a faded field is the
+    echo of an instant, so a model trained on it learns to guess echoes
+    (wf-lb7e). It draws on no random stream, so building the answer key never
+    perturbs the simulated deliveries the features are drawn from. Pairs with
+    no link between them are omitted rather than recorded as zero: the oracle
+    reads absence as "no link" and a zero as "a link that currently delivers
+    nothing", and those differ.
 
-    Catches only `NoLinkError`, not `ValueError` generally — a custom
-    `Channel.evaluate()` that raises `ValueError` for a real bug (a bad
-    parameter, a math-domain error) must propagate as a hard failure, not get
-    silently reinterpreted as "these two nodes aren't linked."
+    Catches only `NoLinkError`, not `ValueError` generally — a channel model
+    that raises `ValueError` for a real bug (a bad parameter, a math-domain
+    error) must propagate as a hard failure, not get silently reinterpreted as
+    "these two nodes aren't linked."
     """
     graph: dict[Edge, float] = {}
     for a, b in combinations(nodes, 2):
         try:
-            sample = sim.sample_channel(a, b)
+            delivery = sim.average_delivery(a, b)
         except NoLinkError:
             continue  # not linked
-        graph[(a, b)] = sample.delivery_probability
-        graph[(b, a)] = sample.delivery_probability
+        graph[(a, b)] = delivery
+        graph[(b, a)] = delivery
     return graph
 
 
