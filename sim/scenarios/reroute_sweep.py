@@ -64,6 +64,9 @@ under another), so each setting's own measured set is a different sample of
 fields. The headline numbers use only the fields measured under every
 setting; the per-setting counts of every outcome are reported beside them.
 
+(The figures from here to the keep-alive headline were measured before design
+34 ranked late paths last. wf-r3sw redoes them.)
+
 Many flows are `unhealthy`: 16-23 of 39 deliver under 90% before anything
 fails, although the picked route's weakest noiseless link is 0.96 or better
 on 37 of them. Each run traces every packet (`Flow.fate`) and charges each
@@ -779,9 +782,7 @@ def showcase(failures: Sequence[Failure], *, seeds: int) -> Showcase:
             "settings is unresolved on this many fields; the table shows all three. Many flows "
             "could not be timed at all, because they were already losing more than a tenth of "
             "their packets before anything failed. Tracing each lost packet says where: mostly on "
-            "weak links the route had moved onto, then to fading on strong links, and on one "
-            "field in a two-radio routing loop. On the fields traced in detail, a path heard only "
-            "now and then kept its last route quality and won over the live one (issue #166). "
+            "weak links the route had moved onto, then to fading on strong links. "
             f"Under adverts alone, {_causes(every.lost_before)}. "
             f"Where a reroute did not hold, {_after_causes(every.lost_after)}. "
             "Each radio runs the real wayfinder router inside a discrete-event simulation, on one "
