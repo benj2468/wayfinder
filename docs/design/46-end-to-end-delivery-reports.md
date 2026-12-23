@@ -23,7 +23,7 @@ halves (§7); the sim reference ships with this doc
   (`tracked_dests`, `reporting_sources`), **optional and 0 when omitted**, so
   no board file and no driver shell's profile changes. Only the host profile
   (`libs/wayfinder/src/lib.rs`) and the tests that need rows set them (§3.2).
-- `libs/wayfinder/src/auth/pairwise.rs`: the data and report tags, both
+- `libs/wayfinder/src/auth/end_to_end.rs`: the data and report tags, both
   `wayfinder_auth::frame_tag` under the existing pairwise key (§3.1, §3.3).
 - `libs/wayfinder-driver-core`: `RequiredProof::Tag` arms for the four types,
   which must land with the wire types (`required_proof` matches every
@@ -566,6 +566,12 @@ As built, a row is 48 bytes with its padding, 1,536 for a host's 32. Rules:
 - **A row is created only by a frame whose data tag verifies** (§3.1).
   A spoofed `orig` cannot verify, so it can neither create a row nor displace
   one.
+- **A destination counts and reports whether or not it tracks anything
+  itself**, with no setting of its own. Tracking is the source's choice, and
+  a source judges "no report" as lost (§3.4), so a destination that stayed
+  silent until configured would make every honest relay on the way look
+  lossy. What a stranger can cost a host on an open mesh is bounded: 32 rows,
+  and at most one 31-byte report per frame it sends.
 - **A row is protected from eviction only while `highest` has advanced
   within its last report period.** Only a frame above `highest` advances it,
   and within a row the live source created, only the live source can send
@@ -807,14 +813,14 @@ frame is built as, and a relay forwards all three regardless of it.
   forwards tracked data (`handle_unicast`: TTL, next hop, `DeliverLocal` at the
   destination). It needs the routing table and nothing
   else, and the engine already has that arm. At the destination,
-  `CentralRouter` hands the `DeliverLocal` to `delivery.rs` in one call, the
+  `CentralRouter` hands the `DeliverLocal` to `tracked.rs` in one call, the
   way the four credential arms are one call each.
-- **Where `delivery.rs` lives.** `libs/wayfinder/CLAUDE.md` puts new
+- **Where `delivery.rs` and `tracked.rs` live.** `libs/wayfinder/CLAUDE.md` puts new
   control-plane exchanges in `auth/` so each builds its own frames. The
   ledgers have to run on an open mesh, where `CentralRouter::auth` is `None`,
-  so `delivery.rs` sits beside `auth/` and follows the same pattern: it builds
-  both headers and reads `K_SD` through a borrowed key view of `OgmAuth` when
-  there is one. The tag computation itself stays in `auth/pairwise.rs`.
+  so both sit beside `auth/`. `delivery.rs` holds the ledgers as plain state.
+  `tracked.rs` follows the pattern of `auth/`: it builds both headers, and
+  makes and checks their tags through `OgmAuth` when there is one. The tag computation itself stays in `auth/end_to_end.rs`.
 - **On an open mesh** the epoch is the same boot counter (§3.1), which needs
   no key; data goes as `UnicastTrackedOpen` and reports as
   `DeliveryReportOpen`, neither with a tag, and the destination counts every
@@ -1431,7 +1437,7 @@ None of this needs a Rust change from the ml lane:
 
 1. **Wire compatibility.** Four new packet types, 0x0f and 0x10 on an
    authenticated mesh and 0x11 and 0x12 on an open one. **What a node
-   built before them does** (test 1b pins it): `BatmanPacketType::from_u8`
+   built before them does** (before `wf-x7un`; test 1b pins what one does now): `BatmanPacketType::from_u8`
    returns `None`, so `handle_rx` routes the frame by its *link* destination
    (`route_by_dest`). On a relayed hop that address is the old relay itself,
    so it returns `DeliverLocal`, and `inner_offset`'s catch-all gives offset
@@ -1546,7 +1552,7 @@ None of this needs a Rust change from the ml lane:
    | PR | files | builder | lane |
    |---|---|---|---|
    | **A.** wire, ledgers, gates | `libs/batman` (wire types, `handle_unicast` and `handle_rx` arms, fuzz), `libs/interfaces` (the two optional profile fields, default 0), `libs/wayfinder` (`delivery.rs`, `link_may_tx`, rx gate, `inner_offset`, `set_boot_epoch`, the host profile's rows, the metric accessor); **out of lane:** `libs/wayfinder-driver-core` (the two `RequiredProof::Tag` arms), the two extra const generics at the twelve impls in `wayfinder-driver`, `wayfinder-server` and `wayfinder-embedded-driver`; tests 1, 1b, 2, 3, 4, 6, 9 | routing | **leaves lane** (driver-core, driver, server; embedded-driver is firmware's): waits for Ben, firmware peer review |
-   | **T.** tags | `libs/wayfinder/src/auth/pairwise.rs`, tests 5, 5b, 5c | security | in lane |
+   | **T.** tags | `libs/wayfinder/src/auth/end_to_end.rs`, tests 5, 5b, 5c | security | in lane |
    | **B.** turning it on | `libs/wayfinder-driver-core` (the `plan_dispatch` size check), `libs/wayfinder-alarm` (two kinds), and in `libs/wayfinder` the per-link `track_data` bit in `LinkFeatures` (startup config), the alarm detectors, and the **egress pinning**: `handle_local` returns the interface it resolved and refuses a gated one (`LocalSendError::TxGated`), with `RouterWrites::handle_local` (`router_ops.rs`) following; **out of lane:** the two shells that call it, `wayfinder-driver/src/driver.rs` and `wayfinder-tick-driver/src/lib.rs`, dispatch a pinned frame as `Egress::Iface(i)`; tests 2b, 2c, 7, 8 | routing | **leaves lane** (driver-core, alarm, driver, tick-driver; the shells' dispatch is a behaviour change): waits for Ben |
    | **C.** host counter | `bins/wayfinder-tap` (the counter file over `FileStore`, `set_boot_epoch`), test 10 | routing | **leaves lane**: waits for Ben |
    | **D.** management read and runtime toggle | protos, `wayfinder-server`, `wayfinder-client`, the TUI (the `add-metric` path, and `track_data` in `LinkFeaturesData` for `SetConfig`) | filed by routing; builder Ben's call | **out of every lane**, and protos: waits for Ben |
@@ -1669,8 +1675,10 @@ Each entry names its PR from §9.4.
   explicit arms (§3.7). `set_boot_epoch`. The host profile sets 16 and 32
   rows. The ledger paths sit behind the const capacities, so a zero-row
   profile links none of them (§3.1).
-- `libs/wayfinder/src/delivery.rs` (A): both ledgers and both frame builders.
-- `libs/wayfinder/src/auth/pairwise.rs` (T): `tag_data`/`verify_data` and
+- `libs/wayfinder/src/delivery.rs` (A): both ledgers.
+- `libs/wayfinder/src/tracked.rs` (A): both frame builders, the tag checks and
+  the metric accessors.
+- `libs/wayfinder/src/auth/end_to_end.rs` (T): `tag_data`/`verify_data` and
   `tag_report`/`verify_report` over `frame_tag` and
   `NeighborKeys::pairwise_key`.
 - `libs/wayfinder-driver-core/src/lib.rs`: `required_proof` gains
