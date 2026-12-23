@@ -68,9 +68,9 @@ A board's executor is cooperative and single-core and its management port is one
 serial connection issuing one request at a time, so there is no concurrency for
 a lock to recover — and the `no_std` half of this crate stays free of one.
 
-## `RouterAdapter` and the eleven const generics
+## `RouterAdapter` and the thirteen const generics
 
-`RouterAdapter` is generic over `CentralRouter`'s eleven capacity parameters, so
+`RouterAdapter` is generic over `CentralRouter`'s thirteen capacity parameters, so
 `adapter.rs` spells them out three times (~40 lines of pure boilerplate). This
 is a known wart, not a pattern to imitate — see the root `CLAUDE.md` capacity
 notes. If you are adding a method, copy the existing generic header verbatim
