@@ -481,3 +481,46 @@ fn a_signed_ogm_waits_with_up_to_four_multicast_groups() {
         }
     });
 }
+
+/// Node 9 through 2, re-flooded, after which 2's path gets worse and 3's copy
+/// of the same OGM arrives, `offered` high. The next hop that leaves node 1.
+fn after_reflood(paced_refloods: bool, offered: u8) -> Option<Mac> {
+    let mut r = paced(&[LinkSpeed::Slow]);
+    r.refloods.enabled = paced_refloods;
+    let at_once = rx(&mut r, ms(10), 0, &ogm(9, 2, 7, 1, 200, &[]));
+    let sent = at_once.unwrap_or_else(|| drain(&mut r, ms(400)).remove(0).1);
+    assert_eq!(header(&sent).tq, 190);
+    rx(&mut r, ms(500), 0, &ogm(9, 2, 7, 1, 100, &[]));
+    rx(&mut r, ms(500), 0, &ogm(9, 3, 7, 3, offered, &[]));
+    r.batman.next_hop(ms(500), mac(9))
+}
+
+/// 3 offered no more than node 1 advertised, so its route may run through
+/// node 1 (design 47 §11).
+#[test]
+fn a_router_holds_to_the_next_hop_it_reflooded() {
+    for paced_refloods in [true, false] {
+        assert_eq!(after_reflood(paced_refloods, 190), Some(mac(2)));
+        assert_eq!(after_reflood(paced_refloods, 191), Some(mac(3)));
+    }
+}
+
+/// While the re-flood waits, nobody has been told anything yet.
+#[test]
+fn a_waiting_reflood_holds_nothing() {
+    let mut r = paced(&[LinkSpeed::Slow]);
+    rx(&mut r, ms(10), 0, &ogm(9, 2, 7, 1, 200, &[]));
+    rx(&mut r, ms(10), 0, &ogm(9, 2, 7, 1, 100, &[]));
+    rx(&mut r, ms(10), 0, &ogm(9, 3, 7, 3, 190, &[]));
+    assert_eq!(r.batman.next_hop(ms(10), mac(9)), Some(mac(3)));
+}
+
+/// The next number is a new round, and the best path is free to change.
+#[test]
+fn a_new_ogm_lets_go_of_the_next_hop() {
+    let mut r = paced(&[LinkSpeed::Slow]);
+    rx(&mut r, ms(10), 0, &ogm(9, 2, 7, 1, 100, &[]));
+    drain(&mut r, ms(400));
+    rx(&mut r, ms(1000), 0, &ogm(9, 3, 8, 3, 120, &[]));
+    assert_eq!(r.batman.next_hop(ms(1000), mac(9)), Some(mac(3)));
+}

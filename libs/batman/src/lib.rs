@@ -18,6 +18,8 @@ pub mod trickle;
 pub mod wire;
 
 #[cfg(test)]
+mod advertised_tq_tests;
+#[cfg(test)]
 mod capacity_tests;
 #[cfg(test)]
 mod echo_ratio_tests;
@@ -771,6 +773,12 @@ pub struct OriginatorRecord {
     /// alongside populated `paths` reads as "being challenged", not "dead
     /// link".
     pub max_tq: u8,
+    /// The highest TQ this node re-flooded [`last_seqno`](Self::last_seqno)
+    /// with, or `None` while it has not re-flooded it. Until the next number
+    /// arrives, neighbours may route through this node on the strength of it,
+    /// so it bounds which paths selection may move to
+    /// ([`BatmanEngine::note_reflooded`]).
+    pub advertised_tq: Option<u8>,
     /// Highest OGM sequence number seen from this originator, compared under
     /// [`SeqnoBands::OGM`] so the counter's wrap past `u32::MAX` reads as a
     /// small step forward rather than a plunge backwards.

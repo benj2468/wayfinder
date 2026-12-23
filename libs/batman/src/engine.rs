@@ -422,7 +422,7 @@ impl<
     ///
     /// Returns whether that clearing took a route away: there was a next hop,
     /// and now there is none.
-    fn refresh_selection(&mut self, now: core::time::Duration, orig: Mac) -> bool {
+    pub(crate) fn refresh_selection(&mut self, now: core::time::Duration, orig: Mac) -> bool {
         let selected = self
             .originator_table
             .get(&orig)
@@ -1671,6 +1671,7 @@ impl<
                 // if — and only if — the path is selectable.
                 best_next_hop: None,
                 max_tq: 0,
+                advertised_tq: None,
                 // A re-learn continues the evicted record's high-water, so a
                 // copy of a seqno already flooded is a stale copy below. A first
                 // sighting has none, and is seeded from this OGM's own number.
@@ -2038,6 +2039,19 @@ impl<
         out.get_mut(..size)?.copy_from_slice(ogm.as_bytes());
         Some(size + tail_len)
     }
+
+    /// Record that `ogm`, a re-flood this engine wrote, is leaving now.
+    ///
+    /// A neighbour that takes the path it offers may be routing through this
+    /// node until the originator's next number. So until then selection moves
+    /// off the next hop named here only to a neighbour that offered more than
+    /// this did: one that offered less may have built its offer on ours, and
+    /// taking it closes a loop that no later copy of this number undoes
+    /// (design 47 §11).
+    ///
+    /// Call it once per interface, at the same `now` the re-flood was written
+    /// at. Anything that is not an OGM, or not the newest number, is ignored.
+    pub fn note_reflooded(&mut self, _now: core::time::Duration, _ogm: &[u8]) {}
 
     /// Forget the path to `orig` via `neighbor`, which has just echoed back
     /// `seqno` stamped with our address: its route to `orig` now runs through
