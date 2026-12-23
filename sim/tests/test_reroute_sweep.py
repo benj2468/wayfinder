@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import math
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -193,19 +194,30 @@ def test_the_showcase_states_what_was_excluded():
     json.dumps(data, allow_nan=False)
 
 
+def _with_and_without_keepalives(seed):
+    draw = draw_field(seed, RANGES)
+    pick = pick_flow(draw)
+    if pick is None:
+        return []
+    return [run_failure(draw, pick, keepalive_ms=ka) for ka in (None, 250)]
+
+
 def test_keepalives_heal_faster_on_the_same_fields():
-    """The gain is a median over fields that each spread from under a second to
-    most of a minute (over seeds 0-199: 4.8 s without keep-alives, 2.0 s with),
-    so a few fields can show either order. These thirteen give ten or so
-    measured pairs. Seeds 0-11 gave five."""
-    failures = []
-    for seed in range(24, 37):
-        draw = draw_field(seed, RANGES)
-        pick = pick_flow(draw)
-        if pick is not None:
-            failures += [run_failure(draw, pick, keepalive_ms=ka) for ka in (None, 250)]
+    """Healing times run from under a second to most of a minute, so the
+    medians need many fields. A dozen are not enough: of eight windows of 12-13
+    seeds between 0 and 99, keep-alives lose on three, and on two with the
+    router before wf-l00p. Seeds 0-49 were taken for their number (29 measured
+    pairs, 3.4 s without keep-alives and 2.8 s with; 0-99 give 3.6 s and 2.6 s).
+    `test_failover.py` pins the worst case on a grid, where the gain is
+    plain."""
+    with ProcessPoolExecutor() as pool:
+        failures = [
+            f
+            for pair_ in pool.map(_with_and_without_keepalives, range(50))
+            for f in pair_
+        ]
     paired = {s.keepalive_ms: s for s in pair(summarise(failures))}
-    assert len(paired[None].failures) >= 8
+    assert len(paired[None].failures) >= 20
     assert paired[250].median_s < paired[None].median_s
 
 

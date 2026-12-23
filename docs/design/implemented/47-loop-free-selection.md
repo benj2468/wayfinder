@@ -380,8 +380,9 @@ Traced on the sweep's fields with every node's table recorded each 100 ms:
    the TQ it carried (`OriginatorRecord::advertised_tq`, by
    `BatmanEngine::note_reflooded`). Until a newer seqno arrives, it moves off
    its next hop only to a path that carries the same seqno and whose neighbour
-   offered *more* than that TQ. Such a neighbour's route does not run back
-   through us, by §3's argument.
+   offered *more* than that TQ. An offer built on our copy of this seqno is
+   always lower, so such a neighbour is not repeating our own route back to
+   us. (One still on an older seqno's path can be; see below.)
 2. A tie keeps the next hop in use.
 
 **What differs from §3 is the way out.** §3 filters every path, the next hop in
@@ -448,8 +449,12 @@ flow and up to 60 s counted:
   goes up**, moving deep from 0.25 % to 0.35 %: on its six seeds loops go from
   0.214 % to 0.253 %, while they fall by a third on forty seeds and by a
   quarter on forty fresh ones.
-- `test_keepalives_heal_faster_on_the_same_fields` compared five measured
-  fields, too few for a median this spread, and now compares about ten.
+- `test_keepalives_heal_faster_on_the_same_fields` compared the medians of
+  about five measured fields, and failed. That is noise: over eight windows of
+  12–13 seeds in 0–99, keep-alives lose on three with this rule (0–11, 12–23,
+  37–49) and on two without it (37–49, 62–73), and over all of 0–99 the medians
+  are 3.6 s against 2.6 s with it and 3.8 s against 2.6 s without. The test now
+  pools seeds 0–49.
 - The sandbox's *kill a relay* demo moves from seed 5 to 8, where the stream
   crosses the relay it kills.
 
