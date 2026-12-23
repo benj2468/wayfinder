@@ -86,28 +86,30 @@ Simulated, `main` against this change:
 | | `main` | with the wait |
 |---|---|---|
 | Live relay scene, runs that lose the route (30 seeds) | 6 | 0 |
-| Same, delivery: mean, worst | 0.981, 0.74 | 1.000, 1.00 |
+| Same, delivery: mean, worst | 0.971, 0.74 | 1.000, 1.00 |
 | Same, first to last node hearing an OGM: median, 95th percentile | 0.16, 0.26 ms | 0.62, 3.75 ms |
-| 12-node grid, flows under 0.9 (80 seeds, 160 flows) | 25 | 0 |
-| Same, mean delivery | 0.953 | 0.997 |
-| Same, first to last node: median, 95th percentile | 1.6, 6.5 ms | 28, 60 ms |
+| 12-node grid, flows under 0.9 (80 seeds, 160 flows) | 36 | 0 |
+| Same, mean delivery | 0.915 | 0.997 |
+| Same, first to last node: median, 95th percentile | 1.6, 6.3 ms | 28, 60 ms |
 | Same, share of OGMs that reach every node | 0.69 | 0.99 |
-| LoRa, OGMs every 30 min, median delivery with 2, 4, 6, 8 sensors | 0.86, 0.29, 0.21, 0.56 | 1.00, 1.00, 0.99, 0.99 |
+| LoRa, OGMs every 30 min, median delivery with 2, 4, 6, 8 sensors | 0.86, 0.29, 0.21, 0.56 | 1.00, 1.00, 1.00, 1.00 |
 
-**One thing gets worse until design 34 lands.** When the relay carrying a
-stream dies, `failover.py` takes 6.4 s on average to recover instead of 4.7 s
-(160 seeds, a link that never loses a frame to collision). This is wf-166: a dead relay's
-last TQ stays in the table and wins until it ages out. Nodes now advertise the
-best path they know rather than the first one they heard, so that frozen TQ is
-higher and harder to beat. With design 34 (PR 500) the same runs take 1.8 s,
-against 1.5 s for design 34 alone.
+Both columns include design 34.
+
+**Recovery after a relay dies is slightly slower.** `failover.py` takes 1.8 s on
+average to recover against 1.5 s without the wait (160 seeds, a link that never
+loses a frame to collision); the slowest run takes 4.0 s against 2.4 s. This
+depends on design 34, which ranks a late path below one still delivering. Before
+it, the wait made recovery worse, 6.4 s against 4.7 s: nodes advertise the best
+path they know rather than the first one they heard, so a dead relay's last TQ
+was higher and harder to beat (wf-166).
 
 ## 6. Cost
 
 A board image grows by about 1.6 KB of memory and 3 KB of flash, measured on
-the smallest board (NUCLEO-WL55JC1), which stays inside its budgets: 31,832 of
-33,792 B of statics, and its deepest call chain at 57% of the stack, up from
-55%, against a limit of 60%. There is no extra traffic: a re-flood that answers a later direct copy
+the smallest board (NUCLEO-WL55JC1), which stays inside its budgets: 31,904 of
+33,792 B of statics, and its deepest call chain at 58% of the stack, about two
+points of it from the wait, against a limit of 60%. There is no extra traffic: a re-flood that answers a later direct copy
 even saves an echo.
 
 ## 7. Choices for Ben

@@ -74,6 +74,8 @@ fn trace_drop(reason: &'static str) {
 }
 
 use crate::auth::OgmAuth;
+use crate::delivery::ReceiverLedger;
+use crate::delivery::SourceLedger;
 use crate::link_quality::EgressLink;
 use crate::link_quality::LinkQualityTable;
 use crate::link_quality::normalize_quality;
@@ -81,6 +83,7 @@ use crate::routing_table::IdentTable;
 use batman::wire::BATMAN_VERSION;
 
 pub use crate::link_quality::LinkQualityRecord;
+pub use crate::tracked::DeliveryCounters;
 
 crate::define_profile! {
     /// The default capacities a `CentralRouter` is built with when no profile is
@@ -128,6 +131,8 @@ crate::define_profile! {
         in_flight_cert_requests: 256,
         pending_replies: 256,
         max_frame_len: 2048,
+        tracked_dests: 16,
+        reporting_sources: 32,
     }
 }
 
@@ -138,7 +143,7 @@ pub use interfaces::define_profile;
 /// Build the concrete [`CentralRouter`] type for a capacity profile declared
 /// with [`define_profile!`].
 ///
-/// `CentralRouter` takes eleven const arguments. Writing them positionally is
+/// `CentralRouter` takes thirteen const arguments. Writing them positionally is
 /// how a router silently ends up with a 16-entry link-quality table and a
 /// 64-entry originator table when the two were meant the other way round, so
 /// the order lives here — in the crate that defines it — and never at a call
@@ -182,6 +187,8 @@ macro_rules! router_for {
             { $($p)::+::REVOKED },
             { $($p)::+::IN_FLIGHT_CERT_REQUESTS },
             { $($p)::+::PENDING_REPLIES },
+            { $($p)::+::TRACKED_DESTS },
+            { $($p)::+::REPORTING_SOURCES },
         >
     };
 }
@@ -205,9 +212,10 @@ pub mod reflood;
 #[cfg(test)]
 mod reflood_tests;
 mod routing_table;
+mod tracked;
 
 /// Capacity-erased access to a [`CentralRouter`], so a driver generic over a
-/// router names one type parameter instead of eleven const arguments.
+/// router names one type parameter instead of thirteen const arguments.
 pub mod ping;
 pub mod router_ops;
 
@@ -643,6 +651,8 @@ pub struct CentralRouter<
     const REVOKED: usize = { crate::auth::MAX_REVOKED },
     const IN_FLIGHT_CERT_REQUESTS: usize = { crate::auth::MAX_IN_FLIGHT_CERT_REQUESTS },
     const PENDING_REPLIES: usize = { crate::auth::MAX_PENDING_REPLIES },
+    const TRACKED_DESTS: usize = { default::TRACKED_DESTS },
+    const REPORTING_SOURCES: usize = { default::REPORTING_SOURCES },
 > {
     /// The Batman routing engine for this router.  Its originator capacity is
     /// [`ORIGINATOR_CAPACITY`] — a power of two, as the `heapless` map requires.
@@ -806,6 +816,12 @@ pub struct CentralRouter<
     /// measured from the wrong send. Handing each session a fresh block instead
     /// makes that collision unreachable within any timeout.
     next_probe_seqno: u16,
+    /// How much of this node's own traffic arrived (design 46).
+    sent_ledger: SourceLedger<TRACKED_DESTS>,
+    /// What this node owes a delivery report for (design 46).
+    received_ledger: ReceiverLedger<REPORTING_SOURCES>,
+    /// Tracked packets that changed neither ledger, by reason.
+    delivery_counters: DeliveryCounters,
 }
 
 impl CentralRouter {
@@ -814,7 +830,7 @@ impl CentralRouter {
     /// Kept on the fully-defaulted type rather than the generic impl below: a
     /// struct's default const parameters do not drive inference in expression
     /// position, so a generic `CentralRouter::new` would force every call site
-    /// to name all eleven capacities (`E0284`). A constrained node builds one
+    /// to name all thirteen capacities (`E0284`). A constrained node builds one
     /// with [`with_capacities`](CentralRouter::with_capacities), usually
     /// through [`router_for!`](crate::router_for).
     pub fn new(self_ident: Mac) -> Self {
@@ -834,6 +850,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 >
     CentralRouter<
         ORIGINATORS,
@@ -847,6 +865,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     >
 {
     /// Create a router for the node with address `self_ident`, with an empty
@@ -889,6 +909,9 @@ impl<
             ping: None,
             next_ping_seq: 1,
             next_probe_seqno: 0,
+            sent_ledger: SourceLedger::new(),
+            received_ledger: ReceiverLedger::new(),
+            delivery_counters: DeliveryCounters::default(),
         }
     }
 
@@ -962,7 +985,7 @@ impl<
     }
 
     /// Make this node's answers to other nodes' OGMs, its re-floods and its
-    /// `OgmEcho`s, wait a short random time (design 60). A driver calls this once at wiring time, and by
+    /// `OgmEcho`s, wait a short random time (design 61). A driver calls this once at wiring time, and by
     /// doing so promises to call [`poll_reflood`](Self::poll_reflood) whenever
     /// [`next_reflood_after`](Self::next_reflood_after) comes due: nothing else
     /// sends what waits. Until it is called every one leaves at once.
@@ -1441,6 +1464,7 @@ impl<
             );
         }
         self.auth = Some(auth);
+        self.forget_deliveries();
         // A next hop must now prove itself before it can be selected. Gated on
         // auth being enabled because proof rests on pairwise keys: requiring it
         // on an unauthenticated mesh would break every route rather than
@@ -1632,6 +1656,7 @@ impl<
     /// counter, rather than restarting it or proving nothing until it reboots
     /// (design 51 §4.3).
     fn drop_auth(&mut self) {
+        self.forget_deliveries();
         if let Some(mut auth) = self.auth.take() {
             self.dropped_revocations_generation = auth.revocations_generation();
             self.nonce_session = auth.take_session();
@@ -2448,10 +2473,11 @@ impl<
                     None => RxOutcome::empty(),
                 }
             }
-            // The router's own, never the host's. Nothing here reads one yet:
-            // this node sends no tracked data, so it is owed no report.
-            Some(BatmanPacketType::DeliveryReport) | Some(BatmanPacketType::DeliveryReportOpen) => {
-                trace_drop("delivery report for a node that tracks nothing");
+            // The router's own, never the host's.
+            Some(
+                kind @ (BatmanPacketType::DeliveryReport | BatmanPacketType::DeliveryReportOpen),
+            ) => {
+                self.ingest_delivery_report(now, kind, &frame.payload);
                 RxOutcome::empty()
             }
             Some(BatmanPacketType::EchoRequest) => self.answer_echo_request(now, frame, reply),
@@ -2460,6 +2486,8 @@ impl<
                 RxOutcome::empty()
             }
             _ => {
+                // Counted or not, tracked data is delivered.
+                self.count_tracked_data(now, packet_type, &frame.payload);
                 // Hand the inner frame up to the local host, stripping
                 // the BATMAN header that carried it here.
                 RxOutcome {
@@ -3601,7 +3629,26 @@ impl<
             trace!(?dest, "drop: route known but no proven next hop");
             return Err(LocalSendError::RouteUnproven);
         };
-        // 2. Build the Unicast Header
+        // 2. A node that tracks its traffic sends a numbered packet instead.
+        if self.tracks_own_traffic() && !dest.is_multicast() {
+            let Some(room) = tx_buf.len().checked_sub(self.tracked_header_len()) else {
+                self.note_oversize_drop();
+                return Err(LocalSendError::BufferTooSmall);
+            };
+            if payload.len() > room {
+                self.note_oversize_drop();
+                return Err(LocalSendError::BufferTooSmall);
+            }
+            // Last, so that no number is spent on a frame that is not sent.
+            if let Some(len) = self.pack_tracked_data(now, dest, next_hop, payload, tx_buf) {
+                return Ok(LinkFrameData {
+                    dst: next_hop,
+                    protocol: ETH_P_BATMAN,
+                    payload: &tx_buf[..len],
+                });
+            }
+        }
+        // 3. Build the Unicast Header
         let header = BatmanUnicastPacket {
             packet_type: BatmanPacketType::Unicast.as_u8(),
             version: BATMAN_VERSION,
@@ -3609,7 +3656,7 @@ impl<
             dest,
         };
 
-        // 3. Allocate a deterministic transmission workspace on the stack
+        // 4. Allocate a deterministic transmission workspace on the stack
         let header_size = core::mem::size_of::<BatmanUnicastPacket>();
         let total_size = header_size + payload.len();
 

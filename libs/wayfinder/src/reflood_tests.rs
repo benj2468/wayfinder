@@ -1,4 +1,4 @@
-//! The wait before a re-flood, seen from outside the router (design 60).
+//! The wait before a re-flood, seen from outside the router (design 61).
 
 use std::vec::Vec;
 

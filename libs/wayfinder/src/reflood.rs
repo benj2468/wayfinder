@@ -1,5 +1,5 @@
 //! This node's answers to other nodes' OGMs, waiting out a random delay before
-//! they go on the air (design 60).
+//! they go on the air (design 61).
 //!
 //! Every neighbour of a node receives its OGM at the same instant. If each
 //! answered at once, with a re-flood or an `OgmEcho`, neighbours that cannot

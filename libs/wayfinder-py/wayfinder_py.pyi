@@ -298,7 +298,7 @@ class PyDriver:
     def pace_refloods(self, speeds: list[str]) -> None:
         """Tell each interface how fast it is (`"slow"`, `"medium"` or
         `"fast"`) and make this node wait a random time before it re-floods
-        another node's OGM, as every real node does (design 60). From then on,
+        another node's OGM, as every real node does (design 61). From then on,
         also `tick` when `next_reflood_ms` comes due."""
 
     def next_reflood_ms(self) -> float | None:

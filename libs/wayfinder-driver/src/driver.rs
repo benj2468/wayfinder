@@ -443,7 +443,7 @@ async fn revocation_written(revocations: &mut Option<HostRevocations>) {
 /// dispatch are expressed against `R` alone; the management-API surface
 /// (`router_handle`, `with_router`/`with_router_mut`, `run`/`run_once`/
 /// `process_pending`) is expressed against a concrete `CentralRouter`
-/// const-generic over its eleven table capacities instead — matching
+/// const-generic over its thirteen table capacities instead — matching
 /// `wayfinder-server`'s `RouterAdapter`/`RouterHandle`, which are themselves
 /// const-generic over those capacities rather than generic over `RouterOps`
 /// (design 26 phase 1 slice 3). So that surface reaches every capacity
@@ -984,9 +984,9 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
 /// The management-API surface: read/mutate the router directly, hand a shared
 /// handle to the TLS server, and run the event loop.
 ///
-/// Const-generic over `CentralRouter`'s eleven table capacities rather than
+/// Const-generic over `CentralRouter`'s thirteen table capacities rather than
 /// generic over `R: RouterOps` (design 26 phase 1 slice 3): `RouterAdapter`
-/// and `RouterHandle` are themselves const-generic over those same eleven
+/// and `RouterHandle` are themselves const-generic over those same thirteen
 /// capacities — same names, same order, same `wayfinder::default` defaults — not
 /// generic over the trait, so a query-handling arm built against them still
 /// cannot be written for an arbitrary `R` today. What this buys is every
@@ -1006,6 +1006,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 >
     Driver<
         Local,
@@ -1021,6 +1023,8 @@ impl<
             REVOKED,
             IN_FLIGHT_CERT_REQUESTS,
             PENDING_REPLIES,
+            TRACKED_DESTS,
+            REPORTING_SOURCES,
         >,
     >
 {
@@ -1045,6 +1049,8 @@ impl<
                 REVOKED,
                 IN_FLIGHT_CERT_REQUESTS,
                 PENDING_REPLIES,
+                TRACKED_DESTS,
+                REPORTING_SOURCES,
             >,
         ) -> T,
     ) -> T {
@@ -1072,6 +1078,8 @@ impl<
                 REVOKED,
                 IN_FLIGHT_CERT_REQUESTS,
                 PENDING_REPLIES,
+                TRACKED_DESTS,
+                REPORTING_SOURCES,
             >,
         ) -> T,
     ) -> T {
@@ -1157,6 +1165,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     > {
         wayfinder_server::RouterHandle::new(Arc::clone(&self.shared), self.start)
             .with_enrollment_policy(Some(self.authority.enrollment_policy_rx()))
@@ -1285,6 +1295,14 @@ impl<
                     guard
                         .router
                         .next_reflood_after(now)
+                        .unwrap_or(Duration::MAX),
+                )
+                // And a delivery report's: one sent late reaches a source
+                // that has already judged its frames lost.
+                .min(
+                    guard
+                        .router
+                        .next_delivery_after(now)
                         .unwrap_or(Duration::MAX),
                 )
         };
@@ -1498,22 +1516,15 @@ impl<
                     // backoff the whole sleep in the past, which on a settled
                     // mesh is a two-minute error.
                     let now = start.elapsed();
-                    trace!("polling OGMs, keep-alives, next-hop challenges and probes");
                     let mut out = LoopOutput::none();
                     let mut guard = shared.write().await;
                     let router = &mut guard.router;
                     router.set_auth_time(now, clock.wall(now));
-                    // Spelled out rather than `poll_due_all` because this arm
-                    // holds a write guard it must not give up between calls.
                     // Every schedule the sleep above folded into `next_due`
-                    // must appear here: one left out is a deadline that wakes
-                    // the loop and is then not serviced, which for a probe
-                    // session is a busy-spin — its deadline stays due forever.
-                    wayfinder_driver_core::poll_due_ogms(router, now, tx_buffer, &mut out);
-                    wayfinder_driver_core::poll_due_keepalives(router, now, tx_buffer, &mut out);
-                    wayfinder_driver_core::poll_due_challenges(router, now, tx_buffer, &mut out);
-                    wayfinder_driver_core::poll_due_pings(router, now, tx_buffer, &mut out);
-                    wayfinder_driver_core::poll_due_refloods(router, now, tx_buffer, &mut out);
+                    // must be serviced here: one left out is a deadline that
+                    // wakes the loop and stays due, which is a busy-spin. So
+                    // this is the core's own list, not a copy of it.
+                    wayfinder_driver_core::poll_due_all(router, now, tx_buffer, &mut out);
                     drop(guard);
                     (now, out)
                 }
@@ -2117,6 +2128,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 >
     Driver<
         Local,
@@ -2132,6 +2145,8 @@ impl<
             REVOKED,
             IN_FLIGHT_CERT_REQUESTS,
             PENDING_REPLIES,
+            TRACKED_DESTS,
+            REPORTING_SOURCES,
         >,
     >
 {
@@ -4456,7 +4471,7 @@ mod tests {
 
     /// The management-API surface (`router_handle`, `with_router*`,
     /// `run`/`run_once`/`process_pending`) reaches every capacity profile, not
-    /// only `default`: it is const-generic over `CentralRouter`'s eleven table
+    /// only `default`: it is const-generic over `CentralRouter`'s thirteen table
     /// capacities, as `RouterAdapter`/`RouterHandle` are. When it lived only on
     /// the default-profile `CentralRouter`, calling `router_handle` on a
     /// `TinyRouter`-backed driver did not compile.
@@ -4617,6 +4632,70 @@ mod tests {
             }
             other => panic!("expected Metrics, got {other:?}"),
         }
+    }
+
+    /// The loop itself sends the delivery reports a host owes (design 46), not
+    /// only the planning core it calls. A schedule that wakes the loop and is
+    /// not serviced there is also a busy-spin, since it stays due.
+    #[tokio::test]
+    async fn the_running_loop_sends_delivery_reports() {
+        use wayfinder::batman::wire::BATMAN_VERSION;
+        use wayfinder::batman::wire::BatmanPacketType;
+        use wayfinder::batman::wire::BatmanUnicastTrackedOpenPacket;
+        use zerocopy::IntoBytes;
+
+        let (node_sock, peer) = tokio::net::UnixDatagram::pair().expect("socketpair");
+        let (_query_tx, query_rx) = tokio::sync::mpsc::channel(1);
+        let mut driver: Driver<NeverIo, HostRouter> = Driver::new(
+            mac(2),
+            NeverIo,
+            vec![DynLinkT::new_box(crate::Link::new(node_sock))],
+            vec![TrickleConfig::default()],
+            vec![LinkFeatures::default()],
+            Vec::new(),
+            query_rx,
+        );
+
+        // As many frames as one report covers.
+        for seqno in 0..16u32 {
+            let header = BatmanUnicastTrackedOpenPacket {
+                packet_type: BatmanPacketType::UnicastTrackedOpen.as_u8(),
+                version: BATMAN_VERSION,
+                ttl: 50,
+                dest: mac(2),
+                orig: mac(1),
+                epoch: 1u32.to_be(),
+                seqno: seqno.to_be(),
+            };
+            let mut raw = Vec::new();
+            raw.extend_from_slice(&mac(2).0);
+            raw.extend_from_slice(&mac(1).0);
+            raw.extend_from_slice(&wayfinder::DEFAULT_BATMAN_ETHER_TYPE.to_be_bytes());
+            raw.extend_from_slice(header.as_bytes());
+            raw.extend_from_slice(b"a host frame");
+            peer.send(&raw).await.expect("sent");
+        }
+
+        let report = async {
+            let mut buf = [0u8; 2048];
+            loop {
+                let len = peer.recv(&mut buf).await.expect("received");
+                if buf[..len].get(14) == Some(&BatmanPacketType::DeliveryReportOpen.as_u8()) {
+                    break;
+                }
+            }
+        };
+        tokio::select! {
+            ended = driver.run() => panic!("the loop ended: {ended:?}"),
+            got = tokio::time::timeout(Duration::from_secs(5), report) => {
+                got.expect("a report within the deadline");
+            }
+        }
+        // Serviced, not merely sent: the deadline that woke the loop is gone.
+        let next = driver
+            .with_router(|r| r.next_delivery_after(Duration::from_secs(5)))
+            .await;
+        assert!(next > Some(Duration::from_secs(1)), "{next:?}");
     }
 
     /// Installing a credential is the other place auth state crosses the stack

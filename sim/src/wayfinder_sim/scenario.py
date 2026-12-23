@@ -1673,7 +1673,7 @@ class Simulation:
         self._drain_local(state, name)
 
     def _wake_for_reflood(self, state: _NodeState, name: str) -> None:
-        """Tick `name` when its next waiting re-flood is due (design 60)."""
+        """Tick `name` when its next waiting re-flood is due (design 61)."""
         after_ms = state.driver.next_reflood_ms()
         if after_ms is None:
             return

@@ -473,7 +473,7 @@ async fn servicing_a_probe_clears_the_deadline_it_woke_on() {
     );
 }
 
-/// An answer to an OGM waits a random time in the router (design 60), and the
+/// An answer to an OGM waits a random time in the router (design 61), and the
 /// periodic arm must send it. The same two ways to go wrong as a probe: waited
 /// on and never serviced, or serviced and never woken for.
 #[tokio::test]

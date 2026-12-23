@@ -40,7 +40,7 @@ pub enum LinkSpeed {
 
 impl LinkSpeed {
     /// The longest a re-flooded OGM waits before it leaves on a link of this
-    /// speed, before the cap of a quarter of the link's `i_min` (design 60 §3).
+    /// speed, before the cap of a quarter of the link's `i_min` (design 61 §3).
     ///
     /// Each is some ten to twenty times what one OGM takes on the air at that
     /// speed, so two neighbours' re-floods seldom overlap.

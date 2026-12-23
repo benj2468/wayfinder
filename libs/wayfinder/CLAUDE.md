@@ -77,10 +77,16 @@ Central router orchestration. `no_std`; the `std` feature enables `DynLinkT`.
   position, so a generic `OgmAuth::new` would make every call site name its
   capacities (`E0284`). A profile-specific node calls `with_capacities` instead.
   Apply the same pattern to any future constructor here.
+- `delivery.rs` / `tracked.rs` — tracking a node's own traffic end to end
+  (design 46). `delivery.rs` is the two ledgers as plain state, with no packet
+  and no key; `tracked.rs` is the router's half, which builds the packets and
+  **checks their tags before a ledger sees them**. Both ledgers have a capacity
+  of 0 unless the profile names one, and nothing is tracked until
+  `set_boot_epoch`, which no shell calls yet.
 - `router_ops.rs` (`RouterOps`, `RouterAuthOps`, `OgmAuthOps`) —
-  `CentralRouter`'s **driver surface with the eleven capacities erased**, so
+  `CentralRouter`'s **driver surface with the thirteen capacities erased**, so
   code that merely *drives* a router writes `R: RouterOps` instead of
-  re-declaring eleven const arguments and re-applying them to the router type.
+  re-declaring thirteen const arguments and re-applying them to the router type.
   Implemented once, blanket, for every profile.
 
   `RouterAuthOps` is a **sibling** carrying the four credential verbs
@@ -153,7 +159,7 @@ Central router orchestration. `no_std`; the `std` feature enables `DynLinkT`.
   quarter of `i_min`. Off until a shell calls `pace_refloods`, which promises to
   call `poll_reflood` and to fold `next_reflood_after` into its sleep; an answer
   that finds the queue full leaves at once and counts in `refloods_unheld`. See
-  `docs/design/implemented/60-random-wait-before-answering-an-ogm.md`.
+  `docs/design/implemented/61-random-wait-before-answering-an-ogm.md`.
 - `config.rs` — per-link Trickle bounds (`i_min_ms`/`i_max_ms`) so a fast LAN
   link and a slow LoRa link back off on different schedules.
 - Observability: `RateEstimator` throughput EWMAs, `TableOccupancy` gauges —

@@ -51,7 +51,7 @@ send the moment they are handed a frame: a transmit delay of 0
 `timing="tick"`. It was held there under design 50 §4, because under arrival
 timing the gateway and the other sensors answered an advert at the same
 instant and the answers collided at the sensor that sent it (wf-qbii). A node
-now waits a random time first, up to 2 s on LoRa (design 60), and arrival
+now waits a random time first, up to 2 s on LoRa (design 61), and arrival
 timing delivers what tick timing does. Moving the published sweep over is
 wf-t1ck. `--timing arrival` runs it the new way.
 

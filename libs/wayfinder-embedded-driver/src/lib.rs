@@ -696,6 +696,12 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
                 self.router
                     .next_reflood_after(now)
                     .unwrap_or(core::time::Duration::MAX),
+            )
+            // A delivery report's. `None` at a relay's zero capacity.
+            .min(
+                self.router
+                    .next_delivery_after(now)
+                    .unwrap_or(core::time::Duration::MAX),
             );
         // **No renewal deadline here, and no renewal poll below.** This loop
         // has no store: it is `run()`, the arm a board takes when it has no
@@ -769,7 +775,7 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
 
 /// The management arm is the one place still spelling the capacities out.
 ///
-/// `wayfinder-server`'s `RouterAdapter` is itself const-generic over all eleven
+/// `wayfinder-server`'s `RouterAdapter` is itself const-generic over all thirteen
 /// (it projects the router's full observability surface onto
 /// `WayfinderDataProvider`), so it cannot accept an opaque `R: RouterOps`. This
 /// `impl` is therefore specialised to a concrete `CentralRouter` rather than
@@ -793,6 +799,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 >
     Driver<
         L,
@@ -811,6 +819,8 @@ impl<
             REVOKED,
             IN_FLIGHT_CERT_REQUESTS,
             PENDING_REPLIES,
+            TRACKED_DESTS,
+            REPORTING_SOURCES,
         >,
     >
 {
@@ -1110,6 +1120,12 @@ impl<
             .min(
                 self.router
                     .next_reflood_after(now)
+                    .unwrap_or(core::time::Duration::MAX),
+            )
+            // A delivery report's. `None` at a relay's zero capacity.
+            .min(
+                self.router
+                    .next_delivery_after(now)
                     .unwrap_or(core::time::Duration::MAX),
             )
             // The renewal check. Folded in here and not in `run_once` because

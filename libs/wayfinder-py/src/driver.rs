@@ -124,7 +124,7 @@ impl PyDriver {
 
     /// Tell each interface how fast it is (`"slow"`, `"medium"` or `"fast"`)
     /// and make this node wait a random time before it re-floods another
-    /// node's OGM, as every real node does (design 60). Off until called.
+    /// node's OGM, as every real node does (design 61). Off until called.
     ///
     /// From then on, also [`tick`](Self::tick) when
     /// [`next_reflood_ms`](Self::next_reflood_ms) comes due. Raises

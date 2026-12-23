@@ -22,6 +22,8 @@ mod capacity_tests;
 #[cfg(test)]
 mod engine_tests;
 #[cfg(test)]
+mod late_path_tests;
+#[cfg(test)]
 mod symmetry_tests;
 
 /// `engine`, with every link taken to be two-way (design 30), for tests about
@@ -79,6 +81,12 @@ pub const MAX_INTERFACES: usize = 8;
 /// long grace, and a chatty one is reclaimed quickly.  Six intervals preserves
 /// the few-consecutive-misses tolerance of the former 60 s/10 s timeout.
 pub const MAX_MISSED_OGMS: u32 = 6;
+
+/// How many sequence numbers behind another path an overdue one must be to
+/// rank below it. Two, because a live path on a lossy link misses one OGM all
+/// the time, and demoting it for that flips the route there and back (design
+/// 34 §4). Signed, for the wrapping comparison it is used in.
+pub const LATE_SEQNO_LAG: i32 = 2;
 
 /// Fallback expected OGM interval used to seed a freshly discovered path's purge
 /// budget before its second OGM provides a real gap to measure, and whenever no

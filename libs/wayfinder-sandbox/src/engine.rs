@@ -48,7 +48,7 @@ const PHASE_STREAM: u64 = 0xa076_1d64_78bd_642f;
 enum Event {
     /// Node `0` ticks its router. `true` keeps its tick chain going.
     Tick(usize, bool),
-    /// Node `0`'s next waiting re-flood is due (design 60).
+    /// Node `0`'s next waiting re-flood is due (design 61).
     Wake(usize),
     /// Node `0`'s transmit delay for its head-of-queue frame is over; it was
     /// in boot epoch `1`.

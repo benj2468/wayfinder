@@ -447,7 +447,7 @@ def test_the_live_scene_moves_to_the_relay_and_loses_the_scout_without_it(seed):
     assert flow.delivery_ratio(end_s=39.0) > 0.95
     # The base and the scout can't hear each other, so repeats of the relay's
     # adverts would collide at it if they did not wait a random time first
-    # (design 60).
+    # (design 61).
     assert flow.delivery_ratio(start_s=56.0, end_s=69.0) > 0.95
     # Not zero: at seven tries a packet, one in a few hundred makes it past
     # the ridge.

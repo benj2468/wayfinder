@@ -1,7 +1,7 @@
 {
-  "about": "Twelve nodes, corner to corner both ways. Routes hold because each node waits a random time before it answers an OGM (design 60); without the wait both engines delivered about 0.94. Over 80 seeds they agree: see the bounds, a few standard errors either side.",
+  "about": "Twelve nodes, corner to corner both ways. Routes hold because each node waits a random time before it answers an OGM (design 61); without the wait both engines delivered about 0.94. Over 80 seeds they agree: see the bounds, a few standard errors either side.",
   "expect": {
-    "seeds": 10,
+    "seeds": 40,
     "delivered": [
       0.97,
       1

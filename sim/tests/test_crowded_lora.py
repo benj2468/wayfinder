@@ -60,7 +60,7 @@ def test_the_published_sweep_is_on_tick_timing_at_loras_delay():
 
 
 def test_arrival_timing_delivers_what_tick_timing_does():
-    """wf-qbii, fixed by design 60. Every neighbour of a sender receives its
+    """wf-qbii, fixed by design 61. Every neighbour of a sender receives its
     advert at the same instant. While each answered at once, the answers
     collided at the sender, it never learned that anyone heard it, and on some
     fields a sensor never routed at all: 4 sensors at 30-minute adverts had a

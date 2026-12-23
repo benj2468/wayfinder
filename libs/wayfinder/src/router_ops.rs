@@ -1,9 +1,9 @@
 //! Capacity-erased access to a [`CentralRouter`](crate::CentralRouter).
 //!
-//! [`CentralRouter`](crate::CentralRouter) is const-generic over eleven table
+//! [`CentralRouter`](crate::CentralRouter) is const-generic over thirteen table
 //! capacities so one routing core serves both a Linux gateway and a
 //! kilobytes-of-RAM MCU. That is right for the *type*, but it is a tax on every
-//! generic function written against it: each has to re-declare all eleven and
+//! generic function written against it: each has to re-declare all thirteen and
 //! then re-apply them to the router type, which buries the arguments that
 //! actually vary under thirty lines of boilerplate.
 //!
@@ -154,7 +154,7 @@ impl<
 /// A mesh router, with its table capacities erased.
 ///
 /// Implemented once for every [`CentralRouter`](crate::CentralRouter) capacity
-/// profile, so a driver writes `R: RouterOps` instead of eleven const
+/// profile, so a driver writes `R: RouterOps` instead of thirteen const
 /// arguments. See the [module docs](self) for scope and rationale.
 pub trait RouterOps {
     /// This router's authentication state type — [`OgmAuth`] at whatever
@@ -287,6 +287,20 @@ pub trait RouterOps {
     /// [`next_broadcast_after`](Self::next_broadcast_after), or a re-flood
     /// waits for whatever wakes the loop next.
     fn next_reflood_after(&self, now: Duration) -> Option<Duration>;
+
+    /// Produce one delivery report this node owes into `tx_buf`, and judge the
+    /// frames whose own report is overdue. Call until it returns `None`. See
+    /// [`CentralRouter::poll_delivery`].
+    fn poll_delivery<'tx>(
+        &mut self,
+        now: Duration,
+        tx_buf: &'tx mut [u8],
+    ) -> Option<LinkFrameData<'tx>>;
+
+    /// Time from `now` until [`poll_delivery`](Self::poll_delivery) next has
+    /// work, or `None` while no tracked traffic is waiting. A shell that sleeps
+    /// must fold this into the same `min` as its siblings.
+    fn next_delivery_after(&self, now: Duration) -> Option<Duration>;
 
     /// Set interface `idx`'s Trickle bounds, so a fast LAN link and a slow LoRa
     /// link back off on their own schedules.
@@ -561,6 +575,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 > RouterOps
     for CentralRouter<
         ORIGINATORS,
@@ -574,6 +590,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     >
 {
     type Auth = OgmAuth<NEIGHBOR_KEYS, REVOKED, IN_FLIGHT_CERT_REQUESTS, PENDING_REPLIES>;
@@ -657,6 +675,18 @@ impl<
 
     fn next_reflood_after(&self, now: Duration) -> Option<Duration> {
         Self::next_reflood_after(self, now)
+    }
+
+    fn poll_delivery<'tx>(
+        &mut self,
+        now: Duration,
+        tx_buf: &'tx mut [u8],
+    ) -> Option<LinkFrameData<'tx>> {
+        Self::poll_delivery(self, now, tx_buf)
+    }
+
+    fn next_delivery_after(&self, now: Duration) -> Option<Duration> {
+        Self::next_delivery_after(self, now)
     }
 
     fn configure_interface_ogm(
@@ -824,6 +854,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 > RouterAuthOps
     for CentralRouter<
         ORIGINATORS,
@@ -837,6 +869,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     >
 {
     fn poll_challenge<'tx>(
@@ -919,7 +953,7 @@ mod tests {
     type TinyRouter = crate::router_for!(tiny);
 
     /// The whole point of the trait: **one** generic signature, naming a single
-    /// type parameter instead of eleven const arguments, drives a router at any
+    /// type parameter instead of thirteen const arguments, drives a router at any
     /// capacity profile.
     ///
     /// Returns the OGM this router emitted, so the caller can assert the
