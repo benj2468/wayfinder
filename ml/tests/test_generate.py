@@ -18,7 +18,6 @@ from fakesim import (
     FakeMac,
     FakePath,
     FakeRecord,
-    FakeSample,
     FakeSim,
 )
 from wayfinder_ml import generate
@@ -29,24 +28,24 @@ ROWS_PER_INSTANT = 2
 
 
 class _FakeChannelSim:
-    """Mimics `Simulation.sample_channel`, including its `NoLinkError` for a
+    """Mimics `Simulation.average_delivery`, including its `NoLinkError` for a
     pair with no link between them."""
 
     def __init__(self, pairs: dict[frozenset[str], float]) -> None:
         self._pairs = pairs
 
-    def sample_channel(self, a: str, b: str) -> FakeSample:
+    def average_delivery(self, a: str, b: str) -> float:
         key = frozenset((a, b))
         if key not in self._pairs:
             raise NoLinkError(f"no link between {a!r} and {b!r}")
-        return FakeSample(self._pairs[key])
+        return self._pairs[key]
 
 
 class _BrokenChannelSim:
     """A `Channel.evaluate()` bug raising plain `ValueError` — must not be
     mistaken for `NoLinkError`'s "not linked"."""
 
-    def sample_channel(self, a: str, b: str) -> FakeSample:
+    def average_delivery(self, a: str, b: str) -> float:
         raise ValueError("tx_power_dbm must be positive")
 
 
@@ -261,8 +260,9 @@ class _Captured:
 
 
 class _DiamondSim(FakeSim):
-    """a reaches d through b (perfect) or c (lossy); only `a` holds router
-    state, knowing d via both. `captured` maps node -> the insider in force."""
+    """a reaches d through b (perfect) or c (lossy), and holds both paths; each
+    relay in `holders` holds its own link to d. `a`'s row comes first.
+    `captured` maps node -> the insider in force."""
 
     PAIRS: ClassVar[dict[frozenset[str], float]] = {
         frozenset(("a", "b")): 1.0,
@@ -271,7 +271,9 @@ class _DiamondSim(FakeSim):
         frozenset(("c", "d")): 0.5,
     }
 
-    def __init__(self, captured: dict[str, _Captured]) -> None:
+    def __init__(
+        self, captured: dict[str, _Captured], holders: tuple[str, ...] = ("b", "c")
+    ) -> None:
         super().__init__()
         self._captured = captured
         macs = {name: FakeMac(name) for name in self.node_names}
@@ -285,16 +287,21 @@ class _DiamondSim(FakeSim):
             ],
             links=[FakeLink(macs["b"]), FakeLink(macs["c"])],
         )
+        for relay in holders:
+            self._drivers[relay] = FakeDriver(
+                [FakeRecord(macs["d"], macs["d"], [FakePath(macs["d"])])],
+                [FakeLink(macs["d"])],
+            )
 
     @property
     def node_names(self) -> tuple[str, ...]:
         return ("a", "b", "c", "d")
 
-    def sample_channel(self, a: str, b: str) -> FakeSample:
+    def average_delivery(self, a: str, b: str) -> float:
         key = frozenset((a, b))
         if key not in self.PAIRS:
             raise NoLinkError(f"no link between {a!r} and {b!r}")
-        return FakeSample(self.PAIRS[key])
+        return self.PAIRS[key]
 
     def insider(self, node: str) -> _Captured | None:
         return self._captured.get(node)
@@ -307,9 +314,18 @@ SLOT_B, SLOT_C = 0, 1
 def test_an_honest_field_labels_the_cheap_relay() -> None:
     batch = generate.sample_instant(_DiamondSim({}))
 
-    assert batch.rows == 1
+    assert batch.rows == 3
     assert batch.label[0] == SLOT_B
     assert batch.cost[0, SLOT_B] == pytest.approx(0.0), "two perfect hops lose nothing"
+
+
+def test_a_path_the_relay_does_not_hold_is_not_labelled() -> None:
+    """b's radio reaches d perfectly, but its router holds no path there, so a
+    packet handed to b goes nowhere: the label is c (wf-1fad)."""
+    batch = generate.sample_instant(_DiamondSim({}, holders=("c",)))
+
+    assert batch.label[0] == SLOT_C
+    assert batch.cost[0, SLOT_B] == float("inf")
 
 
 def test_a_captured_relay_is_not_labelled_best() -> None:
@@ -347,7 +363,7 @@ class _BypassSim(_DiamondSim):
     }
 
     def __init__(self) -> None:
-        super().__init__({})
+        super().__init__({}, holders=("b",))
         macs = {name: FakeMac(name) for name in self.node_names}
         self._drivers["a"] = FakeDriver(
             records=[
@@ -370,7 +386,7 @@ def test_the_label_is_the_path_that_delivers_most_not_the_fewest_transmissions()
     retransmission the relay delivers more, so it is the label."""
     batch = generate.sample_instant(_BypassSim())
 
-    assert batch.rows == 1
+    assert batch.rows == 2
     assert batch.label[0] == SLOT_RELAY
     assert batch.cost[0, SLOT_DIRECT] == pytest.approx(-math.log(0.884), rel=1e-6)
     assert batch.cost[0, SLOT_RELAY] == pytest.approx(-2 * math.log(0.946), rel=1e-6)
@@ -392,9 +408,9 @@ def test_sample_attacked_pairs_each_row_with_its_honest_field_label() -> None:
     what a channel-only oracle names, b — the route the attack poisoned."""
     rows = generate.sample_attacked(_DiamondSim({"b": _Captured(1.0)}))
 
-    assert rows.batch.rows == 1
+    assert rows.batch.rows == 3
     assert rows.batch.label[0] == SLOT_C
-    assert rows.honest_label.tolist() == [SLOT_B]
+    assert rows.honest_label[0] == SLOT_B
 
 
 def test_sample_attacked_matches_sample_instant_on_an_honest_field() -> None:

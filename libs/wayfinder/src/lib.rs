@@ -1065,6 +1065,7 @@ impl<
                         self.refloods.forget(slot);
                         continue;
                     };
+                    self.batman.note_reflooded(now, tx_buf.get(..len)?);
                     len
                 }
                 reflood::Due::Echo(slot, _) => {
@@ -2400,6 +2401,9 @@ impl<
                 {
                     None
                 } else {
+                    if packet_type == Some(BatmanPacketType::Ogm) {
+                        self.batman.note_reflooded(now, payload);
+                    }
                     Some(LinkFrameData {
                         dst: reply.dst,
                         protocol: reply.protocol,
@@ -3850,6 +3854,14 @@ impl<
     /// receiving end of a one-way link. Zero on an authenticated mesh.
     pub fn unverified_neighbor_count(&self) -> usize {
         self.batman.unverified_neighbors()
+    }
+
+    /// How many of this node's last OGMs `neighbor` echoed, as
+    /// `(echoed, sent)`: how well the link to it works both ways, which its
+    /// signal strength does not say. `None` when nothing is known, and always
+    /// on an authenticated mesh. See [`BatmanEngine::echo_ratio`].
+    pub fn echo_ratio(&self, neighbor: Mac) -> Option<(u8, u8)> {
+        self.batman.echo_ratio(neighbor)
     }
 
     /// This node's own mesh address.

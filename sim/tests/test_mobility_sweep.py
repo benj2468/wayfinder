@@ -315,7 +315,7 @@ STILL_LOOP_SEEDS = range(6)
 """Seeds the still-field loop ceiling is checked over: the first six, which
 take 12-35 s for both populations together, depending on the machine."""
 
-STILL_LOOP_CEILING = {"default": 0.0007, "deep": 0.0010}
+STILL_LOOP_CEILING = {"default": 0.0004, "deep": 0.0018}
 """Most of the reachable pair-samples a still field may spend in a loop,
 pooled over `STILL_LOOP_SEEDS`, per population.
 
@@ -335,9 +335,11 @@ Measured at `1a31ad26` (default schedule, judged every `SAMPLE_MS` from
 | default    | 0-29  | 0.013%    | 0.21%                    |
 | deep       | 0-29  | 0.100%    | 0.87%                    |
 
-Each ceiling is about 1.5-2 times its population's value with #289, so a
-change that only reshuffles which seeds loop for a few samples does not
-trip it, and well under the value before #289 (7 and 3.8 times lower)."""
+Design 41 (wf-227) raised these loops to 0.078% (default) and 0.244% (deep) on
+seeds 0-5, because its ranking steps with every OGM and nodes moved after they
+had advertised the old next hop. Since a node holds to the route it advertised
+(wf-l00p, design 47 section 11) it is 0.021% and 0.098% there, and 0.020% and
+0.218% on seeds 0-39. Each ceiling is about 1.8 times its seeds 0-5 value."""
 
 
 @pytest.mark.parametrize("field", sorted(STILL_LOOP_CEILING))
@@ -364,7 +366,7 @@ MOVING_LOOP_SPEED_M_S = 20.0
 """The speed the moving-field loop ceiling is checked at: the sweep's fastest,
 where tables disagree most while a change propagates."""
 
-MOVING_LOOP_CEILING = {"default": 0.0003, "deep": 0.0025}
+MOVING_LOOP_CEILING = {"default": 0.0006, "deep": 0.0035}
 """Most of the reachable pair-samples a field whose movers drive at
 `MOVING_LOOP_SPEED_M_S` may spend in a loop, pooled over `STILL_LOOP_SEEDS`,
 default schedule, per population.
@@ -383,14 +385,15 @@ Measured at `8154e188` (seeds 0-5) and before #289 (`libs/` at `95f43df5`):
 
 Seeds 0-39 with #289: 0.016% on default fields and 0.090% on deep ones.
 
-The deep ceiling was 0.10% until design 34 (wf-166) made a node leave a
-silent path sooner. Perhaps it then more often picks a neighbour that has not
-caught up yet (not checked): deep fields loop 0.165% on seeds 0-5 (288/174886) and 0.185% on
-seeds 0-39, while next hops that are out of reach fall from 1.06% to 0.67%.
+Designs 34 and 41 raised that to 0.126% and 0.214% on seeds 0-5, and 0.069% and
+0.344% on seeds 0-39. Since wf-l00p (design 47 section 11) it is 0.038% and
+0.253% on seeds 0-5, and 0.027% and 0.229% on seeds 0-39.
 
-Each ceiling is 1.5-2.7 times the value it guards, in line with
-`STILL_LOOP_CEILING`'s margins, and five times or more under the value before
-#289."""
+The deep value rose on these six seeds while it fell by a third on forty, and by
+a quarter on seeds 40-79, so six deep moving fields say little about a change
+this size. Their ceiling only catches a return of what #289 fixed; judge a
+router change on the forty seeds. Each ceiling is 1.4-1.6 times its seeds 0-5
+value."""
 
 
 @pytest.mark.parametrize("field", sorted(MOVING_LOOP_CEILING))
