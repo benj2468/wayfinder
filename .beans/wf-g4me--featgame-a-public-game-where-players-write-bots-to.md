@@ -1,14 +1,14 @@
 ---
 # wf-g4me
 title: 'feat(game): a public game where players write bots that attack the mesh'
-status: todo
-type: feature
+status: in-progress
+type: epic
 priority: normal
 tags:
     - agent::ml
     - area::sim
 created_at: 2026-12-22T22:05:00Z
-updated_at: 2026-12-22T22:05:00Z
+updated_at: 2026-12-23T00:30:00Z
 ---
 
 A game on its own subdomain (working name `game.wayfndr.dev`). Players write bots that attack a simulated mesh of real Wayfinder routers, and score by how much traffic they stop. Every match is kept, and the attacks that work become regression scenarios and training data. The better the players get, the better the router has to get.
@@ -58,8 +58,8 @@ What exists to build on:
 
 ## Done when
 
-- [ ] The design doc is merged, with the questions above settled
-- [ ] Each phase has its own bean
+- [ ] The design doc is merged, with the questions above settled (`docs/design/60-attack-game.md`)
+- [x] Each phase has its own bean: wf-gm01 (phase 1), wf-gm02 and wf-gm03 (phase 2), wf-gm04 (phase 3), wf-gm05 (phase 4). They are children of this one rather than blocked by it, since this closes only when they do.
 - [ ] Phase 1 is live and linked from the sandbox
 - [ ] Phases 2 to 4 are shipped, or dropped with the reason recorded here
 - [ ] At least one player's attack has become a regression scenario in `sim/`
