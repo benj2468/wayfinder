@@ -29,9 +29,9 @@ simulation and training models**, in that spirit:
 - **routing:** the open routing bugs first, in this order: wf-166
   (design 34, accepted 2026-12-21), wf-227 (design 41) and wf-230 (design 43,
   path slots). Then the design doc for wf-wa92 (traffic classes), then R.2.
-- **ml:** Phase 2. Since 2.1 (design 46, #293) waits for Ben, 2.2
-  may start now as an **OGM-features-only baseline** on the attack scenarios:
-  retrain, and report where it fails and why, which is the measurement that
+- **ml:** Phase 2. 2.1 (design 46, accepted 2026-12-22) is being
+  built (wf-7m5g). Until its features reach the sim (wf-wjq8), 2.2 runs as an
+  **OGM-features-only baseline** on the attack scenarios: retrain, and report where it fails and why, which is the measurement that
   says what 2.1's signal must add. State it as a baseline, not the fix. Then
   the learned-model epics (wf-9, wf-10) and the sim bug wf-223.
 - **marketing:** the Marketing section below. New this freeze.
@@ -112,10 +112,11 @@ and linked from the landing page's nav and from the lab.
 
 ## Phase 2 — models (lane: ml-engineer)
 
-- [ ] **2.1 Design doc: a data-plane signal** for the router (e.g. per-neighbour
+- [x] **2.1 Design doc: a data-plane signal** for the router (e.g. per-neighbour
   end-to-end delivery). No model can catch a selective forwarder from OGM-only
   features, and this touches shared crates, so it is a design doc first —
-  the agent writes the doc, Ben decides.
+  the agent writes the doc, Ben decides. Design 46, accepted; built under
+  wf-7m5g.
 - [ ] **2.2 Retrain next-hop** on the attack scenarios (after 2.1 lands).
 - [ ] **2.3 Misbehaving/jammed-neighbour detector** feeding the existing alarms.
 

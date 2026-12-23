@@ -1,0 +1,112 @@
+{
+  "about": "Twelve nodes, corner to corner both ways. Now and then a route is lost for seconds (mostly wf-qbii), which piles retries onto that seed, so this scene runs 40: at ten, one bad seed in the Python engine moves the mean past the band. Delivery is still pinned only loosely. The retries are the tight check: 0.177 to 0.185 over 40 seeds before and after designs 34 and 41.",
+  "expect": {
+    "seeds": 40,
+    "delivered": [
+      0.85,
+      1
+    ],
+    "retries_per_frame": [
+      0.165,
+      0.195
+    ]
+  },
+  "scenario": {
+    "schema": 1,
+    "seed": 0,
+    "duration_s": 30,
+    "radio": {
+      "tx_power_dbm": 20,
+      "max_range_m": 300,
+      "freq_hz": 2400000000.0,
+      "bitrate_bps": 1000000.0,
+      "capture_db": 6,
+      "tx_delay_ms": 0,
+      "csma": "wifi-6m"
+    },
+    "router": {
+      "trickle_ms": [
+        1000,
+        2000
+      ]
+    },
+    "nodes": [
+      {
+        "name": "n0",
+        "x": 0,
+        "y": 0
+      },
+      {
+        "name": "n1",
+        "x": 180,
+        "y": 0
+      },
+      {
+        "name": "n2",
+        "x": 360,
+        "y": 0
+      },
+      {
+        "name": "n3",
+        "x": 540,
+        "y": 0
+      },
+      {
+        "name": "n4",
+        "x": 0,
+        "y": 180
+      },
+      {
+        "name": "n5",
+        "x": 180,
+        "y": 180
+      },
+      {
+        "name": "n6",
+        "x": 360,
+        "y": 180
+      },
+      {
+        "name": "n7",
+        "x": 540,
+        "y": 180
+      },
+      {
+        "name": "n8",
+        "x": 0,
+        "y": 360
+      },
+      {
+        "name": "n9",
+        "x": 180,
+        "y": 360
+      },
+      {
+        "name": "n10",
+        "x": 360,
+        "y": 360
+      },
+      {
+        "name": "n11",
+        "x": 540,
+        "y": 360
+      }
+    ],
+    "jammers": [],
+    "streams": [
+      {
+        "src": "n0",
+        "dst": "n11",
+        "rate_hz": 20,
+        "start_s": 20
+      },
+      {
+        "src": "n11",
+        "dst": "n0",
+        "rate_hz": 20,
+        "start_s": 20
+      }
+    ],
+    "events": []
+  }
+}

@@ -92,6 +92,8 @@ use crate::wire::BATMAN_VERSION;
 use crate::wire::BatmanBroadcastPacket;
 use crate::wire::BatmanCertReplyPacket;
 use crate::wire::BatmanCertReqPacket;
+use crate::wire::BatmanDeliveryReportOpenPacket;
+use crate::wire::BatmanDeliveryReportPacket;
 use crate::wire::BatmanEchoPacket;
 use crate::wire::BatmanOgmEchoPacket;
 use crate::wire::BatmanOgmPacket;
@@ -100,6 +102,8 @@ use crate::wire::BatmanRenewReplyPacket;
 use crate::wire::BatmanRenewReqPacket;
 use crate::wire::BatmanTvlvHdr;
 use crate::wire::BatmanUnicastPacket;
+use crate::wire::BatmanUnicastTrackedOpenPacket;
+use crate::wire::BatmanUnicastTrackedPacket;
 use crate::wire::ETH_P_BATMAN;
 use crate::wire::MCAST_HEADER_LEN;
 use crate::wire::McastAuthForm;
@@ -179,32 +183,33 @@ impl<
     ///
     /// Drops paths that are stale, whose neighbor holds no current proof, or
     /// (open mesh) whose neighbor has not shown it hears us,
-    /// then takes the highest [`effective_tq`](Self::effective_tq), a tie going
-    /// to the later path. With the `steering` feature, a path through the
-    /// record's preferred hop comes before any other, unless that neighbor has
-    /// missed its keep-alives.
+    /// then takes the [`best_ranked`](Self::best_ranked) of the rest. With the
+    /// `steering` feature, a path through the record's preferred hop comes
+    /// before any other, unless that neighbor has missed its keep-alives.
     fn select_path<'a>(
         &self,
         now: core::time::Duration,
         record: &'a OriginatorRecord,
     ) -> Option<&'a NeighborStats> {
         let seed_ms = self.seed_interval_ms();
-        record
+        let eligible = record
             .paths
             .iter()
             .filter(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms))
             .filter(|p| self.proof_current(now, p.neighbor_ident))
-            .filter(|p| self.hears_us(p.neighbor_ident))
-            .max_by_key(|p| {
-                let tq = self.effective_tq(now, p);
-                #[cfg(any(test, feature = "steering"))]
-                let tq = (
-                    record.preferred_hop == Some(p.neighbor_ident)
-                        && !self.keepalive_missed(now, p.neighbor_ident),
-                    tq,
-                );
-                tq
-            })
+            .filter(|p| self.hears_us(p.neighbor_ident));
+        #[cfg(any(test, feature = "steering"))]
+        if let Some(hop) = record.preferred_hop
+            && !self.keepalive_missed(now, hop)
+            && let Some(preferred) = self.best_ranked(
+                now,
+                eligible.clone().filter(|p| p.neighbor_ident == hop),
+                seed_ms,
+            )
+        {
+            return Some(preferred);
+        }
+        self.best_ranked(now, eligible, seed_ms)
     }
 
     /// Reach `destination` through `neighbor` whenever a usable path runs
@@ -232,6 +237,59 @@ impl<
             self.refresh_selection(now, destination);
         }
         true
+    }
+
+    /// The best of `eligible`, the one ranking every selection shares: a
+    /// neighbor that has not missed its keep-alives, then a path that is not
+    /// [late](Self::path_late), then the highest
+    /// [`effective_tq`](Self::effective_tq), a tie going to the later path.
+    ///
+    /// Lateness only orders. A late path is still chosen when nothing better
+    /// is left, so it never costs a route (design 34).
+    fn best_ranked<'a>(
+        &self,
+        now: core::time::Duration,
+        eligible: impl Iterator<Item = &'a NeighborStats> + Clone,
+        seed_ms: u32,
+    ) -> Option<&'a NeighborStats> {
+        let now_ms = Millis::from_duration(now);
+        eligible.clone().max_by_key(|p| {
+            (
+                !self.keepalive_missed(now, p.neighbor_ident),
+                !Self::path_late(now_ms, p, eligible.clone(), seed_ms),
+                self.effective_tq(now, p),
+            )
+        })
+    }
+
+    /// Whether `path` has missed two of its rounds while one of `others`
+    /// delivered them: it is overdue by more than one and a half of its own
+    /// intervals, and another path holds a number at least
+    /// [`LATE_SEQNO_LAG`] newer that it heard that much later.
+    ///
+    /// A dead relay's path keeps the TQ of its last OGM until it ages out, and
+    /// would win selection back whenever the live path's TQ dips below that.
+    /// Both halves of the comparison are needed: numbers alone count a
+    /// multi-homed originator's interfaces, not its rounds, and time alone is
+    /// fooled by Trickle's jitter (design 34 §3).
+    ///
+    /// [`LATE_SEQNO_LAG`]: crate::LATE_SEQNO_LAG
+    fn path_late<'a>(
+        now: Millis,
+        path: &NeighborStats,
+        mut others: impl Iterator<Item = &'a NeighborStats>,
+        seed_ms: u32,
+    ) -> bool {
+        let interval_ms = match path.interval_estimate_ms {
+            0 => seed_ms,
+            learned => learned,
+        };
+        let late_ms = interval_ms.saturating_add(interval_ms / 2);
+        now.elapsed_since(path.last_heard) > late_ms
+            && others.any(|q| {
+                q.last_seqno.wrapping_sub(path.last_seqno) as i32 >= crate::LATE_SEQNO_LAG
+                    && q.last_heard.elapsed_since(path.last_heard) > late_ms
+            })
     }
 
     /// Whether the link-symmetry check admits `neighbor`: it has shown it
@@ -421,11 +479,11 @@ impl<
     pub fn next_hop_unproven_ok(&self, now: core::time::Duration, destination: Mac) -> Option<Mac> {
         let seed_ms = self.seed_interval_ms();
         let record = self.originator_table.get(&destination)?;
-        record
+        let eligible = record
             .paths
             .iter()
-            .filter(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms))
-            .max_by_key(|p| self.effective_tq(now, p))
+            .filter(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms));
+        self.best_ranked(now, eligible, seed_ms)
             .map(|p| p.neighbor_ident)
     }
 
@@ -2216,17 +2274,26 @@ impl<
         RoutingAction::DeliverLocalAndForward(Mac::BROADCAST)
     }
 
-    /// Route an incoming unicast (`BatmanPacketType::Unicast`): deliver locally when it is
-    /// addressed to us, otherwise relay toward the next live hop with a
-    /// decremented TTL (written into `reply`).  Dropped when the TTL is exhausted
-    /// or no live route to the destination is known.
+    /// Route an incoming unicast, tracked unicast or delivery report: deliver
+    /// locally when it is addressed to us, otherwise relay toward the next live
+    /// hop with a decremented TTL (written into `reply`).  Dropped when the TTL is
+    /// exhausted, no live route to the destination is known, or the packet is
+    /// shorter than `header_len`, the size of its own type's header.
+    ///
+    /// One body for all of them, because they share the fields a relay reads
+    /// ([`BatmanUnicastPacket`]'s, pinned in `wire.rs`) and a copy per type is
+    /// flash on every board.
     fn handle_unicast<'rx, 'tx>(
         &mut self,
         now: core::time::Duration,
         frame: &'tx LinkFrame,
         reply: &mut LinkFrameDataMut<'rx>,
+        header_len: usize,
     ) -> RoutingAction {
-        let Ok((unicast_hdr, _)) = BatmanUnicastPacket::read_from_prefix(&frame.payload) else {
+        let Some((unicast_hdr, _)) = (frame.payload.len() >= header_len)
+            .then(|| BatmanUnicastPacket::read_from_prefix(&frame.payload).ok())
+            .flatten()
+        else {
             trace_drop("malformed unicast");
             return RoutingAction::Consumed;
         };
@@ -2651,7 +2718,27 @@ impl<
             }
             Some(BatmanPacketType::OgmEcho) => self.handle_ogm_echo(now, frame),
             Some(BatmanPacketType::Bcast) => self.handle_broadcast(now, frame, reply),
-            Some(BatmanPacketType::Unicast) => self.handle_unicast(now, frame, reply),
+            Some(BatmanPacketType::Unicast) => {
+                self.handle_unicast(now, frame, reply, size_of::<BatmanUnicastPacket>())
+            }
+            Some(BatmanPacketType::UnicastTracked) => {
+                self.handle_unicast(now, frame, reply, size_of::<BatmanUnicastTrackedPacket>())
+            }
+            Some(BatmanPacketType::UnicastTrackedOpen) => self.handle_unicast(
+                now,
+                frame,
+                reply,
+                size_of::<BatmanUnicastTrackedOpenPacket>(),
+            ),
+            Some(BatmanPacketType::DeliveryReport) => {
+                self.handle_unicast(now, frame, reply, size_of::<BatmanDeliveryReportPacket>())
+            }
+            Some(BatmanPacketType::DeliveryReportOpen) => self.handle_unicast(
+                now,
+                frame,
+                reply,
+                size_of::<BatmanDeliveryReportOpenPacket>(),
+            ),
             Some(BatmanPacketType::Mcast) => {
                 // Multicast never uses `reply`: its outgoing frames are
                 // shorter than the one that caused them (the list shrinks at
