@@ -21,8 +21,10 @@ pytest.importorskip("simpy")
 pytest.importorskip("wayfinder_py")
 
 from wayfinder_ml import generate, oracle, scenarios, schema, stats
-from wayfinder_sim.channel import PerfectWire
+from wayfinder_sim.channel import FreeSpacePathLoss, PerfectWire
+from wayfinder_sim.fading import Faded, Fading
 from wayfinder_sim.insider import Insider
+from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
 from wayfinder_sim.scenario import Simulation
 from wayfinder_sim.topology import diamond, pair, path
@@ -51,6 +53,25 @@ def test_snapshot_of_a_real_router_has_the_learned_originator() -> None:
 def test_channel_graph_of_a_perfect_wire_is_certain_delivery() -> None:
     graph = generate.channel_graph(_converged_pair(), ["a", "b"])
     assert graph == {("a", "b"): 1.0, ("b", "a"): 1.0}
+
+
+def test_channel_graph_of_a_faded_link_does_not_follow_its_echoes() -> None:
+    """wf-lb7e: a label read from one channel sample follows the multipath of
+    that instant. Between two radios that stand still the label must be the
+    same at every instant, and be the link's long-run delivery."""
+    radio = FreeSpacePathLoss(noise_sigma_db=1.5)
+    channel = Faded(radio, Fading(shadow_sigma_db=6.0, rician_k_db=0.0), seed=3)
+    a, b = Vec3(0.0, 0.0, 2.0), Vec3(500.0, 40.0, 2.0)
+    nodes = [Node("a", Static(a)), Node("b", Static(b))]
+    sim = Simulation(nodes, [pair("a", "b", channel)], seed=0)
+
+    graphs = []
+    for t_s in (1.0, 1.4, 2.3, 3.1):
+        sim.run(until_s=t_s, sample_interval_ms=50)
+        graphs.append(generate.channel_graph(sim, ["a", "b"]))
+
+    assert all(g == graphs[0] for g in graphs)
+    assert graphs[0][("a", "b")] == pytest.approx(channel.average_delivery(a, b))
 
 
 def test_sample_instant_produces_a_valid_labelled_batch() -> None:
@@ -160,6 +181,23 @@ def test_random_field_episodes_are_different_topologies() -> None:
 
     (episode,) = generate.episodes(
         scenario.build, count=1, seed=0, duration_s=20.0, interval_s=5.0
+    )
+    episode.batch.validate()
+    assert episode.batch.rows > 0
+
+
+def test_random_field_has_a_faded_version_of_each_episode() -> None:
+    """`random_field.py:build_faded_simulation` keeps the seed's radios and puts
+    them in a place that fades (design 57)."""
+    clean = scenarios.load(str(SCENARIO_DIR / "random_field.py"))
+    faded = scenarios.load(
+        str(SCENARIO_DIR / "random_field.py") + ":build_faded_simulation"
+    )
+    for seed in range(3):
+        assert faded.build(seed).node_names == clean.build(seed).node_names
+
+    (episode,) = generate.episodes(
+        faded.build, count=1, seed=0, duration_s=30.0, interval_s=5.0
     )
     episode.batch.validate()
     assert episode.batch.rows > 0

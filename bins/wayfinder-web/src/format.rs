@@ -359,6 +359,7 @@ pub fn alarm_title(kind: i32) -> &'static str {
         Ok(AlarmKind::CertNotDurable) => "This node's renewed certificate is not saved",
         Ok(AlarmKind::RevocationNotDurable) => "Revocations are not being saved",
         Ok(AlarmKind::MisissuedCertificate) => "The authority issued an unusable certificate",
+        Ok(AlarmKind::DataNotDelivered) => "Data sent through a neighbour is not arriving",
         // A node newer than this build, holding a condition it has no name for.
         // Named as unrecognised rather than hidden: a dashboard that silently
         // dropped the alarms it did not understand would report a node under
@@ -393,6 +394,7 @@ pub fn alarm_code(kind: i32) -> &'static str {
         Ok(AlarmKind::CertNotDurable) => "cert_not_durable",
         Ok(AlarmKind::RevocationNotDurable) => "revocation_not_durable",
         Ok(AlarmKind::MisissuedCertificate) => "misissued_certificate",
+        Ok(AlarmKind::DataNotDelivered) => "data_not_delivered",
         Ok(AlarmKind::Unspecified) | Err(_) => "unknown",
     }
 }

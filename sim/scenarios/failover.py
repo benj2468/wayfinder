@@ -33,8 +33,10 @@ relearn the mesh. Three numbers come out of one run:
 All three are read off delivered traffic (`Simulation.stream`) and the
 routers' own tables, never inferred from a schedule.
 
-**The trade-off.** Nothing in BATMAN detects a dead neighbour directly: a
-path ages out when the OGMs that kept it alive stop arriving, and how often
+**The trade-off.** Nothing in BATMAN detects a dead neighbour directly. While
+another path still delivers, the dead one is passed over once it has missed
+two rounds that the other delivered (design 34). With no other path to compare
+with, it goes only when it ages out. Both are counted in OGMs, and how often
 they arrive is the Trickle schedule's `i_max`. A faster schedule heals faster
 and costs more airtime on every node, all the time, failure or not. The
 sweep runs the same failure across a range of `i_max` and plots recovery time
@@ -116,20 +118,18 @@ SHOWCASE_SEED = 6
 It is the run whose victim is n12, on team-n12-n01-hq, which is the relay and
 path the published sandbox scenario kills on its own seed (`SANDBOX_SEED`):
 the page's "Kill a relay" preset is that document, so the lab's story and the
-sandbox's are one. Under arrival timing seeds 1 and 6 of 0-9 kill n12; seed
-6's reroute (5.4 s) sits next to the default setting's median over seeds 0-9
-(4.6 s). The first two headlines are the sweep's, over every seed; the
-rejoin headline, the summary's reroute time and the first two charts are
-this run's."""
+sandbox's are one. Seed 6's reroute (1.8 s) sits next to the default setting's
+median over seeds 0-159 (1.9 s). The first two headlines are the sweep's, over
+every seed; the rejoin headline, the summary's reroute time and the first two
+charts are this run's."""
 
-SANDBOX_SEED = 5
+SANDBOX_SEED = 8
 """The seed the published sandbox scenario runs on, which is not the lab's.
 The sandbox draws its own random numbers, so the lab's seed carries nothing
 across: on some seeds the sandbox's stream never uses n12 and the kill is a
-bystander (seeds 1, 3, 8 and 9 of 0-9, under design 50's arrival timing). Seed
-5 is the one the sandbox's own engine tests pin the story to
+bystander. Seed 8 is the one the sandbox's own engine tests pin the story to
 (`libs/wayfinder-sandbox/tests/presets.rs`, `kill_a_relay`): the stream goes
-team-n12-n01-hq and delivers 29% in the ten seconds after the kill. The
+team-n12-n01-hq, loses packets at the kill and recovers. The
 page's "Kill a relay" preset is this same scenario
 (`test_sandbox_presets.py`)."""
 SANDBOX_BITRATE_BPS = 10e6
@@ -641,8 +641,8 @@ def showcase(run: FailoverRun, sweep: Sequence[SweepPoint]) -> Showcase:
                     ),
                 ],
                 caption=(
-                    "Bimodal: instant when another path already looks better, slow when the dead "
-                    "one must age out — up to six advert gaps."
+                    "Fast when another path already looks better, slower when the dead one must "
+                    "first miss two rounds that the other path delivers."
                 ),
             ),
         ],

@@ -51,6 +51,18 @@ channels, a switch summary, and a chart via `wayfinder_sim.plotting`), and
 `sim/tests/` for the engine's own pure-logic + integration tests
 (`uv run pytest sim/tests/`).
 
+### Links that fade
+
+By default a link's signal wobbles independently from frame to frame.
+`wayfinder_sim.fading.Faded(radio, STREET, seed=1)` puts the radio in a place
+instead: shadows that stay where they are and are shared by nearby links, and
+multipath that a quarter-wavelength step or a moment changes, but a resend a
+millisecond later does not. `PRESETS` holds four measured places. It is a fixed
+function of the seed, so `delivery_seed` re-rolls the dice and keeps the place,
+and `Faded.average_delivery` says what a path delivers in the long run. Put it
+innermost: `TerrainMasked(Faded(radio, ...), terrain)`. Design 57 has the sources
+and the limits.
+
 ### A field drawn from a seed
 
 Every showcase scenario fixes its geometry, so its seed varies only the
@@ -85,6 +97,8 @@ which keeps the same streams. `build_simulation(delivery_seed=...)` re-rolls
 only the channel's per-frame draws (fading, drops, transmit jitter) and keeps
 the tick phases, insiders and streams, so the same field on other dice is a
 placebo for such a paired comparison (`ml/src/wayfinder_ml/insider_signal.py`).
+`draw_field(seed, fading=FadingRanges())` puts the field in a place that fades,
+drawn from its own stream of the seed (`random_field.py:build_faded_simulation`).
 `FieldDraw.delivery_at` and `FieldDraw.reaches` answer the planner's questions
 about a drawn field at any time (a link's noiseless delivery; whether two radios
 connect, optionally without some), and `build_simulation(keepalive_ms=...)`
@@ -144,8 +158,8 @@ and failures included. `TapPort` is that port on Linux: a network namespace
 whose only way out is one simulated node.
 
 ```python
-sim = Simulation(nodes, links, timing="arrival")   # the only timing it takes
-sim.run(until_s=20)                                # converge first, at full speed
+sim = Simulation(nodes, links, timing="arrival")  # the only timing it takes
+sim.run(until_s=20)  # converge first, at full speed
 with (
     TapPort("wf-base", sim.mac("base"), "10.77.0.1/24") as base,
     TapPort("wf-scout", sim.mac("scout"), "10.77.0.3/24") as scout,
@@ -315,6 +329,7 @@ def answer(frame: CapturedFrame) -> None:
     if frame.packet_type == forge.PACKET_OGM:
         sim.inject(eve, forged, link="a-b")
 
+
 sim.wiretap("a-b", at=eve, on_hear=answer)
 ```
 
@@ -330,8 +345,14 @@ sends its own frames one at a time, ignores the link's duty cycle and cannot
 hear while sending.
 
 ```python
-sim.flood(eve, lambda: forge.garbage(rng), link="a-b", rate_hz=50,
-          start_s=10.0, duration_s=5.0)
+sim.flood(
+    eve,
+    lambda: forge.garbage(rng),
+    link="a-b",
+    rate_hz=50,
+    start_s=10.0,
+    duration_s=5.0,
+)
 sim.adversary_stats(eve).tx_frames
 ```
 
@@ -356,10 +377,11 @@ the same off-time after each frame that a `Medium` imposes on members.
 `energy_budget_mj` is what it may spend transmitting, priced at `tx_mw`:
 
 ```python
-small = Adversary("small", eve.mobility, duty_cycle=0.1,
-                  tx_mw=150.0, energy_budget_mj=500.0)
+small = Adversary(
+    "small", eve.mobility, duty_cycle=0.1, tx_mw=150.0, energy_budget_mj=500.0
+)
 ...
-sim.adversary_stats(small).budget_drops   # frames it could not afford
+sim.adversary_stats(small).budget_drops  # frames it could not afford
 ```
 
 Both need a `Medium` link, which is what gives a frame an airtime. The budget
@@ -457,16 +479,16 @@ prove nothing either way — leave the victim off the partition.
 ```python
 mesh = Mesh(mesh_id=0xABCD, root_seed=bytes([1]) * 32)
 nodes = [
-    Node("hq", credential=Credential()),                      # a member
-    Node("intruder", credential=Credential(mesh=other_mesh)), # foreign papers
-    Node("outsider"),                                          # no credential
+    Node("hq", credential=Credential()),  # a member
+    Node("intruder", credential=Credential(mesh=other_mesh)),  # foreign papers
+    Node("outsider"),  # no credential
 ]
 sim = Simulation(nodes, links, mesh=mesh)
 sim.run(until_s=30)
 
-sim.admitted("hq")          # peers whose certificate hq verified
+sim.admitted("hq")  # peers whose certificate hq verified
 sim.has_route("hq", "intruder")
-sim.revoke("rogue")         # root-signed purge, pushed to every other member
+sim.revoke("rogue")  # root-signed purge, pushed to every other member
 ```
 
 **`wayfinder_sim.forge`** builds raw frames with no router involved and no
@@ -476,10 +498,12 @@ asking nothing of anyone's routing stack, the way a real attacker works.
 rejecting* a storm does to a mesh that must keep routing through it.
 
 ```python
-sim.inject("eve", forge.link_frame(wf.PyMac.BROADCAST, ghost,
-                                   forge.ogm(orig=ghost, seqno=1)), at_s=1.0)
-sim.flood("eve", lambda: forge.garbage(rng), rate_hz=500,
-          start_s=10.0, duration_s=5.0)
+sim.inject(
+    "eve",
+    forge.link_frame(wf.PyMac.BROADCAST, ghost, forge.ogm(orig=ghost, seqno=1)),
+    at_s=1.0,
+)
+sim.flood("eve", lambda: forge.garbage(rng), rate_hz=500, start_s=10.0, duration_s=5.0)
 ```
 
 **`Simulation.wiretap`** attaches a passive listener to a link. There is no
@@ -489,7 +513,7 @@ in range.
 ```python
 tap = sim.wiretap("hq-field")
 sim.run(until_s=25)
-tap.containing(b"MEETING AT DAWN")   # readable: payloads are never encrypted
+tap.containing(b"MEETING AT DAWN")  # readable: payloads are never encrypted
 ```
 
 **`Simulation.misbehave`** is the insider: a member whose router, certificate
@@ -499,9 +523,9 @@ and keys are genuine, whose firmware withholds some of what the router emits
 
 ```python
 sim.misbehave("n12", Insider.selective_forwarding(), at_s=40.0)
-sim.insider_drops("n12")     # non-zero, or the attack never bit
+sim.insider_drops("n12")  # non-zero, or the attack never bit
 
-sim.misbehave("n12", Insider.delaying(500.0), at_s=40.0)   # data arrives late
+sim.misbehave("n12", Insider.delaying(500.0), at_s=40.0)  # data arrives late
 sim.insider_delays("n12")
 ```
 
@@ -555,7 +579,7 @@ runs = [
         label=result.param,
         params={"relays": 3},
         metrics={"outages": stats.outage_count},
-        headline=stats.connected_fraction,      # what the ranking sorts on
+        headline=stats.connected_fraction,  # what the ranking sorts on
         panels=[ImagePanel(png_path, caption="Coverage"), ScenePanel(scene)],
     )
     for result in sweep_results
@@ -582,12 +606,12 @@ write_red_team_report(
     [
         FindingReport(
             name="CA misissuance",
-            verdict=GAP,               # ranks, colours and tallies by this
+            verdict=GAP,  # ranks, colours and tallies by this
             detail="a cert binding a key to a MAC it does not derive is accepted",
             # (illustrative: this one now reports HELD — see design 09 §5)
-            description=inspect.getdoc(attack),   # what was attempted, and why
+            description=inspect.getdoc(attack),  # what was attempted, and why
         ),
-        ...
+        ...,
     ],
 )
 ```
@@ -711,7 +735,8 @@ Four primitives for the resilience and capacity scenarios:
   included, are sent once. `radio_stats` adds `retries`, `gave_up` and
   `duplicates`. An `Adversary` does not listen first, and a loud enough jammer
   holds these radios silent. Rate adaptation, aggregation and RTS/CTS are not
-  modelled. Off by default, and not in the browser sandbox yet.
+  modelled. Off by default. A sandbox file asks for it with `"csma": "wifi-6m"`
+  or `"esp-now"` in `radio`, and `"tx_delay_ms": 0`.
 * **Interference.** `add_jammer(interference.Jammer(...))` adds a noise source
   every reception on its links must out-power by the capture margin.
   `jam(adversary, ...)` adds the same noise source with an adversary's
@@ -802,9 +827,13 @@ draws from `Insider.tx_delay_ms` instead, default 0, the worst case;
 `Adversary` transmissions never wait. With no delay at all, every neighbour
 of a sender forwards at the same instant and a dense medium collapses. The
 browser sandbox has only arrival timing; the scenarios here move to it
-one by one (design 50 §4). `crowded_lora.py` is held on tick timing: at
-LoRa's delay of 0 a sensor never hears the gateway's echo of its own advert
-(wf-qbii), and its docstring has the numbers. Moved so far: `failover.py`.
+one by one (design 50 §4). Moved so far: `failover.py`. `crowded_lora.py` can
+move now that nothing collides at a delay of 0 (wf-t1ck).
+
+Under arrival timing a node also waits a random time before it answers another
+node's OGM, as every driver shell does (design 61): up to 4 ms, 40 ms or 2 s,
+by `Link.speed`. The browser sandbox does the same. Tick timing leaves the wait
+off, since a wait shorter than a tick would be rounded up to one.
 
 ### Showcase scenarios and the results page
 

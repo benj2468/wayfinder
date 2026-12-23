@@ -370,16 +370,73 @@ so that is where `embassy-boot` goes:
 
 About 93 KiB of headroom over the dongle's 334,692-byte `--release` image (design 40 §5). DFU is one page
 larger than `embassy-boot` needs, because 848 KiB does not split into whole
-pages any other way. **The dongle's one sharp edge is
-interrupt forwarding.** Its `memory.x` explains that the MBR's vector table at
-`0` trampolines every IRQ to a forwarding address held in RAM[0..8], which the
-Open Bootloader points at `0x1000`. With `embassy-boot` at `0x1000` and the
-application at `0x8000`, that address must be moved to `0x8000` before the
-application enables an interrupt. Either the bootloader issues
-`SD_MBR_COMMAND_IRQ_FORWARD_ADDRESS_SET` before jumping, or the application
-does it first thing. Getting it wrong reproduces exactly the
-HardFault-on-first-interrupt that `memory.x` documents, so the dongle goes
-last of the three.
+pages any other way. The dongle goes last of the three because of two sharp
+edges. The first is solved. The second is not yet, and it blocks this layout.
+
+**Interrupt forwarding: solved by `embassy-boot` itself.** The dongle's
+`memory.x` explains that the MBR's vector table at `0` trampolines every IRQ
+to a forwarding address held in RAM[0..8]. The Open Bootloader points that
+address at `0x1000`. An application at `0x8000` behind that trampoline would
+take a HardFault on its first interrupt. But the trampoline is in play only
+while `VTOR` is `0`. `embassy-boot-nrf` 0.11's `BootLoader::load`, built
+without its `softdevice` feature (as the DK's bootloader is), writes
+`VTOR = start` and then jumps (`src/lib.rs:48-52`). So the application's
+interrupts go straight to its own table at `0x8000`, and the MBR's forwarding
+address is never read. Neither side issues
+`SD_MBR_COMMAND_IRQ_FORWARD_ADDRESS_SET`. The bootloader itself takes no
+interrupts (as on the DK, `DefaultHandler` resets).
+
+Both images still keep RAM[0..8] untouched: the application's `RAM` origin
+stays `0x2000_0008`, and the bootloader's 16 KiB comes from that origin, not
+from `0x2000_0000`. The Open Bootloader leans on that word whenever it runs
+again, and keeping it costs 8 bytes.
+
+**The Open Bootloader's application CRC: blocks this layout today.** On each
+reset the Open Bootloader runs before `embassy-boot`. It checks the
+application it installed, bank 0 (`0x1000` up to the image size it recorded),
+against the CRC it stored in its settings page at DFU time. If the CRC does
+not match, it stays in DFU mode and never jumps. The check is skipped only on
+a wake from System OFF. `runner.sh` asks for that check: its `pkg generate`
+passes no `--app-boot-validation`, and nrfutil-nrf5sdk-tools 1.1.0 (the
+devShell's) then writes `VALIDATE_GENERATED_CRC`. Measured: field 10 of
+the init packet decodes to `boot_validation { type: 1 }`, and passing
+`--app-boot-validation NO_VALIDATION` turns it into `type: 0`.
+
+Under this layout, bank 0 is the merged image: `embassy-boot`, STATE and
+ACTIVE. Every update rewrites STATE and ACTIVE. So the first swap leaves a CRC
+mismatch, and the next reset parks the dongle in the Open Bootloader with the
+new image unbooted. So does a reset partway through a swap: the Open
+Bootloader refuses before `embassy-boot` can resume it. A probe-less board
+then needs someone holding a USB cable, which is the failure this design
+exists to remove.
+
+There are three ways out:
+
+- **A. Package with `--app-boot-validation NO_VALIDATION`.** This is a
+  one-flag change to `runner.sh`. It works only if the dongle's Open
+  Bootloader reads the boot-validation setting, which needs settings version 2
+  (nRF5 SDK 15.3 or later). An older one ignores field 10 and checks the CRC
+  anyway. Which build the rig's dongles carry is not known from here, so this
+  needs the HIL step in §7.
+- **B. Rewrite the Open Bootloader's settings page from the application**
+  after a confirmed swap, with a fresh CRC and size. Rejected. That page lies
+  inside the 128 KiB that `libs/wayfinder-memory-layout` reserves for the Open
+  Bootloader, and it carries its own CRC and a backup copy. A wrong write
+  there corrupts the dongle's only probe-free recovery path, the one thing on
+  this board that must never break.
+- **C. Drop the Open Bootloader** (§8). It is rejected there, and if A fails
+  it is the only option left. That would be Ben's call, made with the HIL
+  result in hand.
+
+**Recommendation: A, gated on the HIL step.** The step is cheap.
+
+**If the step shows a version-1 Open Bootloader, keep the dongle single-slot**
+(updated over USB DFU only, as today) rather than take C. C buys OTA on one
+board by removing that board's only probe-free recovery path, and §8 rejects
+it for that reason. A single-slot dongle loses OTA but keeps a recovery path
+that cannot brick, and it costs no new code: the dongle stays exactly as it
+is, and the DK and ESP32 halves of F.3 go ahead without it. Ben confirms this
+fallback; it is not an open question.
 
 The Nordic DFU path still writes at `0x1000`. It therefore becomes the way to
 write a merged bootloader+application image, which keeps it as the probe-free
@@ -590,6 +647,54 @@ rollback enabled (§9).
   - Push one built with `fw-test-fault-on-boot` to exercise probation-reset
     rather than halt.
   - The identity (`GetOwnCert`, MAC) is unchanged across all three.
+  - **Dongle only, and first:** does the Open Bootloader honour
+    `NO_VALIDATION` (§3.6)? Build the dongle application with a
+    `fw-test-dirty-bank0` feature. On boot it reads one word in a page
+    reserved at the end of its own image. If the word is still clean (as the
+    DFU wrote it), it rewrites it, so bank 0 no longer matches the CRC taken
+    at DFU time, then waits 10 s and issues `SCB::sys_reset()`, the
+    `SYSRESETREQ` §3.7's activation issues. If the word is already dirty, it
+    does neither. The dirtied word is the latch: only a DFU makes it clean
+    again, so the self-reset fires on exactly the first boot after each DFU
+    and cannot loop. It deliberately does not key on `RESETREAS`, which is
+    cumulative until written or power-cycled: the Open Bootloader ends a DFU
+    with a system reset and then jumps to the image, so that first boot may
+    already show `SREQ`, and a guard on it would suppress the one reset the
+    step needs. Each DFU therefore sees exactly one `SYSRESETREQ` and then
+    one power cycle, in that order; after the power cycle the word is
+    already dirty, so the image does not reset itself again.
+
+    **Never reset it by pin.** On the PCA10059 a pin reset is how DFU mode is
+    entered, whatever the CRC says, so a pin reset would park control and
+    test alike and read as a false "version 1". The two resets used are the
+    ones the field sees, and neither is a wake from System OFF, so the CRC
+    check runs on both:
+    - the image's own `SYSRESETREQ`, above;
+    - a power cycle of the dongle's hub port (`Board::power_cycle()`, design
+      43 §4.2).
+
+    Run two DFUs:
+    - **Control:** the default package (`VALIDATE_GENERATED_CRC`). Enter DFU
+      mode by hand for this one: hold the button until LD2 pulses red. After
+      the DFU the image boots once, enumerating as the management port, then
+      resets itself. It must come back as the Open Bootloader's DFU device,
+      not as the management port. Then power-cycle the port, and it must
+      still be the DFU device. If it boots at either reset, the bootloader
+      checks no CRC and the test proves nothing. Here `Board::power_cycle()`
+      returns an error, because it waits for `GetNodeInfo` and the
+      management port does not come back; that error is the expected
+      outcome, and "came back as the DFU device" is read from USB
+      enumeration (Nordic's DFU VID:PID), not from the harness.
+    - **Test:** the same image packaged with
+      `--app-boot-validation NO_VALIDATION`. The control left the dongle
+      parked in DFU mode, so this DFU needs no button. After its
+      self-reset, and again after a power cycle, the management port must
+      come back.
+
+    Control parks and test boots, at both resets: option A holds. Both park:
+    the bootloader is version 1, and the dongle stays single-slot (§3.6).
+    Any other mix (one reset parks and the other does not) is not a result:
+    report it and stop, since neither option is then safe to build on.
 - **No board needed for layout bugs.** Following `just stack-budget`'s
   example, a check that reads each board's `memory.x` and bootloader ELF and
   fails if ACTIVE, DFU, STATE and the durable store overlap or violate
@@ -777,6 +882,13 @@ rollback enabled (§9).
   jumps, or the application first thing. The bootloader is cleaner (the app
   stays layout-agnostic). The application is easier to iterate on, because
   the bootloader is the piece not updatable in the field.
+
+  **Answered in §3.6: nobody does.** `embassy-boot-nrf`'s `load` sets `VTOR`
+  to ACTIVE, so the MBR's forwarding address is never read once the
+  application runs.
+- **Whether the dongle's Open Bootloader honours `NO_VALIDATION`** (§3.6).
+  It decides whether the dongle can take A/B at all. The §7 HIL step answers
+  it, and it must be answered before the dongle's bootloader is built.
 - **`PROBATION_SECS`** and the exact health predicate. 60 s and §3.7's list
   are a starting point.
 - **The watchdog timeout,** and where it is fed. It must exceed the longest

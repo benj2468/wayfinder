@@ -266,6 +266,7 @@ impl TestHarness {
             .map(|m| {
                 m.next_broadcast_after(now)
                     .min(m.next_ping_after(now).unwrap_or(Duration::MAX))
+                    .min(m.next_delivery_after(now).unwrap_or(Duration::MAX))
             })
             .min()
             .unwrap_or(Duration::from_secs(1))

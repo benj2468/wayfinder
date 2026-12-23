@@ -117,12 +117,21 @@ pub enum Egress {
     Auto,
     /// Send out exactly one interface by index, bypassing the router's egress
     /// choice — used for per-link OGM emission on each link's own Trickle
-    /// schedule.
+    /// schedule, and for host data whose link the router settled when it built
+    /// the frame ([`pinned`](Self::pinned)).
     ///
     /// Also bypasses the per-link **transmit gate**, deliberately: the emitter
-    /// (`poll_due_ogms`) has already consulted that link's `tx_ogm`, and
-    /// gating again here would be both redundant and wrong.
+    /// (`poll_due_ogms`, `handle_local`) has already consulted that link's
+    /// gate, and gating again here would be both redundant and wrong.
     Iface(usize),
+}
+
+impl Egress {
+    /// The egress of a frame from [`handle_local`](RouterOps::handle_local),
+    /// given its [`egress`](wayfinder::LocalFrame::egress).
+    pub fn pinned(egress: Option<usize>) -> Self {
+        egress.map_or(Self::Auto, Self::Iface)
+    }
 }
 
 /// One frame to put on the mesh, plus how to fan it out.
@@ -160,6 +169,13 @@ pub trait MeshSink {
     /// cannot fail returns `true` unconditionally.
     #[must_use = "a refused frame is lost; the caller must fall back or count it"]
     fn emit(&mut self, frame: OutgoingFrame<'_>) -> bool;
+
+    /// Whether [`emit`](Self::emit) would find room for another frame. Asked
+    /// before taking something that could wait for the next pass instead of
+    /// being refused and lost. Defaults to `true`, for staging that grows.
+    fn has_room(&self) -> bool {
+        true
+    }
 
     /// Accept one inner payload bound for the local host device.  Defaults to a
     /// no-op for nodes that route only and have no host device to deliver to.
@@ -287,6 +303,12 @@ fn required_proof(payload: &[u8]) -> RequiredProof {
         }
         Some(
             BatmanPacketType::Unicast
+            // The tag these carry is made once, by the far end, so it says
+            // nothing about who is on this link.
+            | BatmanPacketType::UnicastTracked
+            | BatmanPacketType::UnicastTrackedOpen
+            | BatmanPacketType::DeliveryReport
+            | BatmanPacketType::DeliveryReportOpen
             | BatmanPacketType::EchoRequest
             | BatmanPacketType::EchoReply
             | BatmanPacketType::NextHopChallenge
@@ -1023,6 +1045,33 @@ pub fn poll_due_ogms<R: RouterOps>(
     }
 }
 
+/// Emit every re-flood and echo whose random wait is over (design 61), each out the one
+/// interface it waited for.
+///
+/// Stops when `sink` has no room. What is left stays due, so a shell that folds
+/// [`RouterOps::next_reflood_after`] into its sleep comes straight back for it.
+pub fn poll_due_refloods<R: RouterOps>(
+    router: &mut R,
+    now: Duration,
+    tx_buffer: &mut [u8],
+    sink: &mut impl MeshSink,
+) {
+    // Each pass sends or drops one waiting re-flood, so the loop terminates.
+    while sink.has_room()
+        && let Some((idx, f)) = router.poll_reflood(now, tx_buffer)
+    {
+        // `poll_reflood` has consulted this link's `tx_ogm`. There is room, so
+        // a refusal is a frame the shell cannot hold at any time, and it logs
+        // that itself.
+        let _ = sink.emit(OutgoingFrame {
+            dst: f.dst,
+            protocol: f.protocol,
+            payload: f.payload,
+            egress: Egress::Iface(idx),
+        });
+    }
+}
+
 /// Emit a keep-alive heartbeat for each interface whose fixed-cadence timer
 /// is due as of `now` (advancing that timer), each addressed to its one
 /// interface via [`Egress::Iface`]. Unlike [`poll_due_ogms`] there is no
@@ -1160,6 +1209,29 @@ pub fn poll_due_pings<R: RouterOps>(
     }
 }
 
+/// Emit every delivery report this node owes at `now` (design 46), letting the
+/// router resolve each one's egress ([`Egress::Auto`]).
+///
+/// Loops, unlike [`poll_due_pings`]: each report answers a different source,
+/// and the router hands each out once.
+pub fn poll_due_deliveries<R: RouterOps>(
+    router: &mut R,
+    now: Duration,
+    tx_buffer: &mut [u8],
+    sink: &mut impl MeshSink,
+) {
+    while let Some(f) = router.poll_delivery(now, tx_buffer) {
+        trace!(dst = ?f.dst, "emitting delivery report");
+        // A report the shell cannot stage is lost, like one lost on the air.
+        let _ = sink.emit(OutgoingFrame {
+            dst: f.dst,
+            protocol: f.protocol,
+            payload: f.payload,
+            egress: Egress::Auto,
+        });
+    }
+}
+
 /// Emit the membership-certificate renewal this node has due at `now`, if any,
 /// letting the router resolve its egress ([`Egress::Auto`]).
 ///
@@ -1265,8 +1337,8 @@ pub fn handle_link_result<R: RouterOps>(
 }
 
 /// Plan the periodic work into `sink` — OGMs and keep-alives on their
-/// independent schedules, plus any next-hop proof or reachability probe that
-/// has fallen due.
+/// independent schedules, plus any next-hop proof, reachability probe or
+/// delivery report that has fallen due.
 ///
 /// The timer arm of every shell's event loop, which sleeps until whichever
 /// schedule fires first and so must service them all on waking. The third
@@ -1287,6 +1359,13 @@ pub fn handle_link_result<R: RouterOps>(
 /// which on a settled mesh is minutes, so every probe would time out and a
 /// working path would read as totally lossy.
 ///
+/// Delivery reports are a fifth, [`RouterOps::next_delivery_after`]: one sent
+/// late reaches a source that has already judged its frames lost.
+///
+/// So are waiting re-floods and echoes, a sixth: [`RouterOps::next_reflood_after`]. They go
+/// last, because on a board with few staging slots they can wait for the next
+/// pass and the others cannot.
+///
 /// Certificate renewal is **deliberately not here**, and that is a safety
 /// property rather than an omission. A renewal has to be made *durable* by the
 /// shell — the `no_std` core can change the credential it runs under, it cannot
@@ -1302,6 +1381,7 @@ pub fn handle_link_result<R: RouterOps>(
 ///
 /// [`RouterAuthOps::next_challenge_after`]: wayfinder::router_ops::RouterAuthOps::next_challenge_after
 /// [`RouterOps::next_ping_after`]: wayfinder::router_ops::RouterOps::next_ping_after
+/// [`RouterOps::next_delivery_after`]: wayfinder::router_ops::RouterOps::next_delivery_after
 pub fn poll_due_all<R: RouterAuthOps>(
     router: &mut R,
     now: Duration,
@@ -1313,6 +1393,8 @@ pub fn poll_due_all<R: RouterAuthOps>(
     poll_due_keepalives(router, now, tx_buffer, sink);
     poll_due_challenges(router, now, tx_buffer, sink);
     poll_due_pings(router, now, tx_buffer, sink);
+    poll_due_deliveries(router, now, tx_buffer, sink);
+    poll_due_refloods(router, now, tx_buffer, sink);
 }
 
 /// A set of mesh-interface indices, as a bitmask.
@@ -1424,8 +1506,10 @@ impl<'a> DispatchPlan<'a> {
 /// `buf` holds the frame body in `buf[..body_len]` and **must** reserve at
 /// least [`DIRECTED_TRAILER_LEN`] spare bytes after it for a tag to be written
 /// into; the caller owns the buffer, so making that room is its concern.
-/// `num_interfaces` is how many mesh interfaces the *driver* actually holds,
-/// which bounds the fan-out independently of the router's capacity.
+/// `fan_out` has one entry per mesh interface the *driver* actually holds, so
+/// its length bounds the fan-out independently of the router's capacity. An
+/// entry's frame size also bounds tracked data (design 46 §4.1): sent and then
+/// refused by the link, it would read as lost by a neighbour that never saw it.
 ///
 /// Returns `None` when the frame must be **dropped**: auth is on but this
 /// directed frame cannot be tagged, and emitting it in the clear would leak an
@@ -1441,10 +1525,14 @@ pub fn plan_dispatch<'a, R: RouterOps>(
     egress: Egress,
     body_len: usize,
     buf: &'a mut [u8],
-    num_interfaces: usize,
+    fan_out: &[Option<FanOut>],
 ) -> Option<DispatchPlan<'a>> {
     let () = INTERFACE_SET_FITS_ROUTER;
-    let send_len = tag_directed_into(router, now, dst, protocol, body_len, buf)?;
+    let num_interfaces = fan_out.len();
+    let Some(send_len) = tag_directed_into(router, now, dst, protocol, body_len, buf) else {
+        router.void_tracked(&buf[..body_len]);
+        return None;
+    };
 
     // The BATMAN sub-type of this outgoing frame (its leading payload byte),
     // used to consult each candidate interface's per-link transmit gates
@@ -1504,6 +1592,22 @@ pub fn plan_dispatch<'a, R: RouterOps>(
             // the frame is planned, then simply never sent.
             None => trace!(?dst, "drop: no route to destination"),
         },
+    }
+
+    if matches!(
+        pkt_type,
+        Some(BatmanPacketType::UnicastTracked | BatmanPacketType::UnicastTrackedOpen)
+    ) {
+        if targets.iter().any(|idx| {
+            fan_out[idx].is_some_and(|link| LINK_FRAME_HEADER_LEN + send_len > link.max_frame_len)
+        }) {
+            trace!(send_len, "drop: tracked data over its link's frame size");
+            targets = InterfaceSet::default();
+        }
+        // It took a number, and its neighbour must not be charged for it.
+        if targets.is_empty() {
+            router.void_tracked(&buf[..body_len]);
+        }
     }
 
     Some(DispatchPlan {
@@ -2486,6 +2590,481 @@ mod tests {
         );
     }
 
+    /// A router whose OGMs from two neighbours have both come in, so that two
+    /// answers wait, and the instant by which both are due.
+    fn router_with_two_waiting() -> (CentralRouter, Duration) {
+        let mut router = router_with_interfaces(1);
+        router.pace_refloods();
+        let mut tx = [0u8; 256];
+        for n in [2, 3] {
+            let raw = frame_bytes(
+                Mac::BROADCAST,
+                mac(n),
+                DEFAULT_BATMAN_ETHER_TYPE,
+                &bare_ogm_bytes(mac(n), 1, 50),
+            );
+            let frame = LinkFrame::ref_from_bytes(&raw).unwrap();
+            let out = router.handle_frame(Duration::ZERO, 0, frame, &mut tx, &mut ());
+            assert!(out.forward.is_none(), "it waits");
+        }
+        let due = router.reflood_window(0);
+        (router, due)
+    }
+
+    /// What waited leaves on the one interface it waited for, and the deadline
+    /// a shell sleeps on is discharged.
+    #[test]
+    fn poll_due_all_sends_what_has_waited() {
+        let (mut router, due) = router_with_two_waiting();
+        let mut tx = [0u8; 256];
+        let mut sink = CaptureSink::default();
+        poll_due_all(&mut router, due, &mut tx, &mut sink);
+
+        let echo = BatmanPacketType::OgmEcho.as_u8();
+        let echoes: Vec<_> = sink
+            .mesh
+            .iter()
+            .filter(|f| f.payload.first() == Some(&echo))
+            .map(|f| (f.dst, f.egress))
+            .collect();
+        assert_eq!(echoes, [(Mac::BROADCAST, Egress::Iface(0)); 2]);
+        assert_eq!(router.next_reflood_after(due), None);
+    }
+
+    /// A sink with one place left, as a board's staging buffer can be.
+    #[derive(Default)]
+    struct OnePlace(CaptureSink);
+
+    impl MeshSink for OnePlace {
+        fn emit(&mut self, frame: OutgoingFrame<'_>) -> bool {
+            self.has_room() && self.0.emit(frame)
+        }
+        fn has_room(&self) -> bool {
+            self.0.mesh.is_empty()
+        }
+    }
+
+    /// What finds no room is kept for the next pass, not lost.
+    #[test]
+    fn a_full_sink_leaves_the_rest_waiting() {
+        let (mut router, due) = router_with_two_waiting();
+        let mut tx = [0u8; 256];
+        let mut sink = OnePlace::default();
+        poll_due_refloods(&mut router, due, &mut tx, &mut sink);
+        assert_eq!(sink.0.mesh.len(), 1);
+        assert_eq!(router.next_reflood_after(due), Some(Duration::ZERO));
+
+        let mut sink = OnePlace::default();
+        poll_due_refloods(&mut router, due, &mut tx, &mut sink);
+        assert_eq!(sink.0.mesh.len(), 1);
+        assert_eq!(router.next_reflood_after(due), None);
+    }
+
+    /// The periodic arm sends the delivery reports that have fallen due, each
+    /// left for the router to route.
+    #[test]
+    fn poll_due_all_sends_due_delivery_reports() {
+        type HostRouter = wayfinder::router_for!(wayfinder::host);
+        // A host-sized router does not fit a test thread's stack.
+        std::thread::Builder::new()
+            .stack_size(32 << 20)
+            .spawn(|| {
+                let mut source = HostRouter::with_capacities(mac(1));
+                source.set_boot_epoch(1).expect("first epoch");
+                source.set_link_features(
+                    0,
+                    LinkFeatures {
+                        track_data: true,
+                        ..Default::default()
+                    },
+                );
+                // Heard once, so that it is known where to send to it.
+                let raw = frame_bytes(mac(1), mac(2), DEFAULT_BATMAN_ETHER_TYPE, &[0x7f]);
+                let frame = LinkFrame::ref_from_bytes(&raw).unwrap();
+                let _ = source.handle_frame(Duration::ZERO, 0, frame, &mut [0u8; 256], &mut ());
+                let mut sink_node = HostRouter::with_capacities(mac(2));
+
+                let mut tx = [0u8; 256];
+                let data = source
+                    .handle_local(Duration::ZERO, mac(2), b"data", &mut tx)
+                    .expect("sent");
+                let raw = frame_bytes(mac(2), mac(1), DEFAULT_BATMAN_ETHER_TYPE, data.payload);
+                let frame = LinkFrame::ref_from_bytes(&raw).unwrap();
+                let mut reply = [0u8; 256];
+                let _ = sink_node.handle_frame(Duration::ZERO, 0, frame, &mut reply, &mut ());
+
+                let due = sink_node
+                    .next_delivery_after(Duration::ZERO)
+                    .expect("a report is owed");
+                let mut sink = CaptureSink::default();
+                poll_due_deliveries(&mut sink_node, Duration::ZERO, &mut tx, &mut sink);
+                assert!(sink.mesh.is_empty(), "not due yet");
+                poll_due_all(&mut sink_node, due, &mut tx, &mut sink);
+                let reports: Vec<&Captured> = sink
+                    .mesh
+                    .iter()
+                    .filter(|f| {
+                        f.payload.first() == Some(&BatmanPacketType::DeliveryReportOpen.as_u8())
+                    })
+                    .collect();
+                assert_eq!(reports.len(), 1);
+                assert_eq!(reports[0].dst, mac(1));
+                assert_eq!(reports[0].egress, Egress::Auto);
+            })
+            .expect("thread")
+            .join()
+            .expect("no panic");
+    }
+
+    wayfinder::define_profile! {
+        /// The default capacities, with room to track.
+        pub tracking {
+            originators: 128,
+            interfaces: 8,
+            mcast_members: 64,
+            local_mcast: 16,
+            ident_table: 128,
+            ident_live: 100,
+            link_quality: 64,
+            neighbor_keys: 64,
+            revoked: 32,
+            in_flight_cert_requests: 16,
+            pending_replies: 16,
+            max_frame_len: 2048,
+            tracked_dests: 2,
+            reporting_sources: 2,
+        }
+    }
+
+    type TrackingRouter = wayfinder::router_for!(tracking);
+
+    /// A router with a boot epoch, tracking on interface 0 only.
+    fn tracking_router(ident: Mac) -> TrackingRouter {
+        let mut router = TrackingRouter::with_capacities(ident);
+        router.set_boot_epoch(1).expect("first epoch");
+        router.set_link_features(
+            0,
+            LinkFeatures {
+                track_data: true,
+                ..Default::default()
+            },
+        );
+        router
+    }
+
+    /// Hand `router` a frame from `from`, which teaches it where `from` is.
+    fn hear(router: &mut TrackingRouter, idx: usize, from: Mac, dst: Mac, payload: &[u8]) {
+        let raw = frame_bytes(dst, from, DEFAULT_BATMAN_ETHER_TYPE, payload);
+        let frame = LinkFrame::ref_from_bytes(&raw).unwrap();
+        let _ = router.handle_frame(Duration::ZERO, idx, frame, &mut [0u8; 256], &mut ());
+    }
+
+    /// Design 46 test 2c: a frame leaves on the link that decided whether it is
+    /// tracked, whatever the router would answer by the time it is dispatched.
+    #[test]
+    fn a_pinned_frame_leaves_on_the_link_it_was_built_for() {
+        let mut router = tracking_router(mac(1));
+        hear(&mut router, 0, mac(2), mac(1), &[0x7f]);
+        let mut buf = std::vec![0u8; 256];
+        let frame = router
+            .handle_local(Duration::ZERO, mac(2), b"data", &mut buf)
+            .expect("sent");
+        let (len, egress) = (frame.payload.len(), Egress::pinned(frame.egress));
+        assert_eq!(egress, Egress::Iface(0));
+
+        // Its neighbour is now better heard on the link that does not track.
+        for _ in 0..50 {
+            let raw = frame_bytes(mac(1), mac(2), DEFAULT_BATMAN_ETHER_TYPE, &[0x7f]);
+            let frame = LinkFrame::ref_from_bytes(&raw).unwrap();
+            for (idx, quality) in [(0, 1), (1, 255)] {
+                let metrics = LinkMetrics {
+                    quality: Some(quality),
+                    ..Default::default()
+                };
+                let _ = router.handle_frame_with_metrics(
+                    Duration::ZERO,
+                    idx,
+                    frame,
+                    metrics,
+                    &mut [0u8; 256],
+                    &mut (),
+                );
+            }
+        }
+        assert_eq!(
+            router.get_egress_interface(Duration::ZERO, mac(2)),
+            Some(EgressInterface::Interface(1)),
+            "precondition: a second lookup would move the frame"
+        );
+        let plan = plan_dispatch(
+            &mut router,
+            Duration::ZERO,
+            mac(2),
+            DEFAULT_BATMAN_ETHER_TYPE,
+            egress,
+            len,
+            &mut buf,
+            &[None, None],
+        )
+        .expect("planned");
+        assert_eq!(plan.targets().iter().collect::<Vec<_>>(), std::vec![0]);
+    }
+
+    /// Design 46 test 2b.
+    #[test]
+    fn a_tracked_frame_over_its_links_cap_is_voided_not_lost() {
+        let mut router = tracking_router(mac(1));
+        hear(&mut router, 0, mac(2), mac(1), &[0x7f]);
+        let mut send = |cap: usize| {
+            let mut buf = std::vec![0u8; 256];
+            let frame = router
+                .handle_local(Duration::ZERO, mac(2), b"data", &mut buf)
+                .expect("sent");
+            let (len, egress) = (frame.payload.len(), Egress::pinned(frame.egress));
+            let sent = !plan_dispatch(
+                &mut router,
+                Duration::ZERO,
+                mac(2),
+                DEFAULT_BATMAN_ETHER_TYPE,
+                egress,
+                len,
+                &mut buf,
+                &[Some(fan_out(2, cap))],
+            )
+            .expect("planned")
+            .targets()
+            .is_empty();
+            (sent, router.delivery_counters().data_unsent)
+        };
+        // 23 bytes of header and 4 of data, behind the link header.
+        let fits = LINK_FRAME_HEADER_LEN + 27;
+        assert_eq!(send(fits), (true, 0));
+        assert_eq!(send(fits - 1), (false, 1));
+        let sent: u32 = router
+            .delivery_by_first_hop(Duration::ZERO)
+            .map(|row| row.sent)
+            .sum();
+        assert_eq!(sent, 1);
+    }
+
+    /// The other two ways a numbered frame can end here without being sent. A
+    /// neighbour that never saw it must not be charged for it.
+    #[test]
+    fn a_tracked_frame_that_cannot_be_dispatched_is_voided_not_lost() {
+        // No such link, then a next hop this node holds no key for.
+        for (auth, links) in [(false, 0), (true, 1)] {
+            let mut router = tracking_router(mac(1));
+            if auth {
+                let authority = Authority::from_seed(&[1; 32], 0xABCD);
+                router.set_auth(member_auth(&authority, 1, mac(1)));
+            }
+            hear(&mut router, 0, mac(2), mac(1), &[0x7f]);
+            let mut buf = std::vec![0u8; 256];
+            let frame = router
+                .handle_local(Duration::ZERO, mac(2), b"data", &mut buf)
+                .expect("built");
+            let (len, egress) = (frame.payload.len(), Egress::pinned(frame.egress));
+            let plan = plan_dispatch(
+                &mut router,
+                Duration::ZERO,
+                mac(2),
+                DEFAULT_BATMAN_ETHER_TYPE,
+                egress,
+                len,
+                &mut buf,
+                &std::vec![None; links],
+            );
+            assert!(plan.is_none_or(|plan| plan.targets().is_empty()));
+            let sent: u32 = router
+                .delivery_by_first_hop(Duration::ZERO)
+                .map(|row| row.sent)
+                .sum();
+            assert_eq!(sent, 0, "auth {auth}");
+            assert_eq!(router.delivery_counters().data_unsent, 1);
+        }
+    }
+
+    /// Three nodes in a line, on one lossless link each hop, with a clock.
+    ///
+    /// Only here because the harness in `wayfinder-test` runs the default
+    /// profile, which has no room to track.
+    struct Line {
+        nodes: Vec<TrackingRouter>,
+        now: Duration,
+        /// The middle node forwards everything but tracked data.
+        withholds: bool,
+        /// Every OGM put on the air, in order, with its sender.
+        ogms: Vec<(usize, Vec<u8>)>,
+        /// Host frames delivered at the far end.
+        delivered: usize,
+    }
+
+    impl Line {
+        fn new(track: bool) -> Self {
+            let nodes = (1..=3)
+                .map(|n| {
+                    let mut router = TrackingRouter::with_capacities(mac(n));
+                    if track {
+                        router = tracking_router(mac(n));
+                    }
+                    router.configure_interface_ogm(
+                        0,
+                        Duration::from_secs(1),
+                        Duration::from_secs(8),
+                        Duration::ZERO,
+                    );
+                    router
+                })
+                .collect();
+            let mut line = Self {
+                nodes,
+                now: Duration::ZERO,
+                withholds: false,
+                ogms: Vec::new(),
+                delivered: 0,
+            };
+            line.run(30_000, false);
+            assert_eq!(
+                line.nodes[0].resolve_route(line.now, mac(3)).0,
+                mac(2),
+                "precondition: the route runs through the middle"
+            );
+            line
+        }
+
+        /// Step to `for_ms` from now, 100 ms at a time, with the first node
+        /// sending to the last each step if `traffic`.
+        fn run(&mut self, for_ms: u64, traffic: bool) {
+            for _ in 0..for_ms / 100 {
+                self.now += Duration::from_millis(100);
+                if traffic {
+                    let mut buf = [0u8; 256];
+                    let frame = self.nodes[0]
+                        .handle_local(self.now, mac(3), b"data", &mut buf)
+                        .expect("sent");
+                    let staged = Captured {
+                        dst: frame.dst,
+                        protocol: frame.protocol,
+                        payload: frame.payload.to_vec(),
+                        egress: Egress::pinned(frame.egress),
+                    };
+                    self.carry(0, std::vec![staged]);
+                }
+                for from in 0..self.nodes.len() {
+                    let mut sink = CaptureSink::default();
+                    poll_due_all(&mut self.nodes[from], self.now, &mut [0u8; 256], &mut sink);
+                    self.carry(from, sink.mesh);
+                }
+            }
+        }
+
+        /// Put `frames` on the air from node `from`, and everything they cause.
+        fn carry(&mut self, from: usize, frames: Vec<Captured>) {
+            for mut frame in frames {
+                let kind = frame.payload.first().copied();
+                if kind == Some(BatmanPacketType::Ogm.as_u8()) {
+                    self.ogms.push((from, frame.payload.clone()));
+                }
+                let tracked = kind == Some(BatmanPacketType::UnicastTrackedOpen.as_u8());
+                if from == 1 && self.withholds && tracked {
+                    continue;
+                }
+                let len = frame.payload.len();
+                frame.payload.resize(len + DIRECTED_TRAILER_LEN, 0);
+                let plan = plan_dispatch(
+                    &mut self.nodes[from],
+                    self.now,
+                    frame.dst,
+                    frame.protocol,
+                    frame.egress,
+                    len,
+                    &mut frame.payload,
+                    &[None],
+                )
+                .expect("an open mesh");
+                if plan.targets().is_empty() {
+                    continue;
+                }
+                let sender = self.nodes[from].self_ident();
+                let raw = frame_bytes(frame.dst, sender, frame.protocol, plan.payload());
+                for to in [from.wrapping_sub(1), from + 1] {
+                    let Some(node) = self.nodes.get_mut(to) else {
+                        continue;
+                    };
+                    if frame.dst != Mac::BROADCAST && frame.dst != node.self_ident() {
+                        continue;
+                    }
+                    let mut sink = CaptureSink::default();
+                    let received = Received {
+                        frame: LinkFrame::ref_from_bytes(&raw).unwrap(),
+                        metrics: LinkMetrics::default(),
+                    };
+                    handle_link_result(
+                        self.now,
+                        node,
+                        0,
+                        Ok(received),
+                        &mut [0u8; 256],
+                        &[None],
+                        &mut sink,
+                    );
+                    if to == 2 {
+                        self.delivered += sink.local.len();
+                    }
+                    self.carry(to, sink.mesh);
+                }
+            }
+        }
+
+        /// The first node's ratio for its first hop.
+        fn ratio(&self) -> Option<u8> {
+            self.nodes[0]
+                .delivery_by_first_hop(self.now)
+                .find(|row| row.dest == mac(3))
+                .and_then(|row| row.ratio)
+        }
+    }
+
+    /// Design 46 test 7: a relay that keeps routing but withholds the data is
+    /// told on, within a timeout and two windows.
+    #[test]
+    fn a_relay_that_withholds_data_raises_the_alarm() {
+        let board = std::sync::Arc::new(wayfinder_alarm::SharedBoard::new());
+        wayfinder_alarm::with_board(&board, || {
+            let mut line = Line::new(true);
+            line.run(10_000, true);
+            assert_eq!(line.delivered, 100);
+            assert_eq!(line.ratio(), Some(255));
+            assert!(board.snapshot().alarms.is_empty(), "nothing is lost yet");
+
+            line.withholds = true;
+            line.run(8_000, true);
+            assert_eq!(line.delivered, 100);
+            assert!(line.ratio().is_some_and(|ratio| ratio < 128));
+        });
+        let alarms = board.snapshot().alarms;
+        assert_eq!(alarms.len(), 1);
+        assert_eq!(alarms[0].kind, AlarmKind::DataNotDelivered);
+        assert_eq!(
+            alarms[0].subject,
+            Subject::Node(NodeId::new(mac(2).as_bytes()))
+        );
+    }
+
+    /// Design 46 test 8: tracking detects, and moves nothing.
+    #[test]
+    fn tracking_changes_no_route_and_no_ogm() {
+        let run = |track: bool| {
+            let mut line = Line::new(track);
+            line.withholds = true;
+            line.run(20_000, true);
+            assert_eq!(line.ratio().is_some(), track);
+            let route = line.nodes[0].resolve_route(line.now, mac(3));
+            (route, line.ogms)
+        };
+        assert_eq!(run(true), run(false));
+    }
+
     /// An empty set yields nothing and claims nothing.
     #[test]
     fn interface_set_empty() {
@@ -2573,7 +3152,7 @@ mod tests {
             Egress::Auto,
             payload.len(),
             &mut buf,
-            num_interfaces,
+            &std::vec![None; num_interfaces],
         )
         .map(|plan| plan.targets().iter().collect())
     }
@@ -2596,7 +3175,7 @@ mod tests {
             Egress::Iface(2),
             payload.len(),
             &mut buf,
-            4,
+            &[None; 4],
         )
         .expect("a per-link OGM is always dispatchable");
 
@@ -2669,7 +3248,7 @@ mod tests {
                 Egress::Auto,
                 payload.len(),
                 &mut buf,
-                2,
+                &[None; 2],
             )
             .is_none(),
             "an untaggable directed frame is dropped, not emitted untagged"
@@ -2693,7 +3272,7 @@ mod tests {
             Egress::Auto,
             payload.len(),
             &mut buf,
-            2,
+            &[None; 2],
         )
         .expect("auth off ⇒ always dispatchable");
 
@@ -3133,6 +3712,12 @@ mod tests {
             // for the authority to spend verification on.
             BatmanPacketType::RenewReq,
             BatmanPacketType::RenewReply,
+            // Design 46: routed hop by hop like a unicast. The tag two of them
+            // carry is end to end, and does not stand in for this one.
+            BatmanPacketType::UnicastTracked,
+            BatmanPacketType::UnicastTrackedOpen,
+            BatmanPacketType::DeliveryReport,
+            BatmanPacketType::DeliveryReportOpen,
         ] {
             assert_eq!(
                 required_proof(&[t.as_u8(), 0xff]),

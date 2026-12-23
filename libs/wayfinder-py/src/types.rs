@@ -111,6 +111,9 @@ impl From<PyLinkFeatures> for LinkFeatures {
             tx_keepalive: f
                 .tx_keepalive_interval_ms
                 .map(|interval_ms| KeepAliveConfig { interval_ms }),
+            // Not offered here yet: it needs a boot epoch, which this binding
+            // does not set (wf-mcj9).
+            track_data: false,
         }
     }
 }

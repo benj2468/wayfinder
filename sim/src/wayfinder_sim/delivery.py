@@ -29,7 +29,7 @@ What it models, per design 46 §3.2-§3.4:
 What it does not model: epochs (a flow is one source row for its whole
 life, with no reboot or eviction, so no epoch change), and the
 report's own path is lossless with a fixed
-`report_delay_s`. Report loss can only turn a "received" into a timeout's
+`report_delay_s` unless `judge` is given `report_arrives`. Report loss can only turn a "received" into a timeout's
 "lost", so this is the generous case for an honest flow and changes nothing
 for an attacked one, whose verdicts are already "lost". The insider is the one
 the simulator has (`wayfinder_sim.insider`): it drops. It does not forge a
@@ -43,7 +43,7 @@ from __future__ import annotations
 
 import dataclasses
 import heapq
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from wayfinder_sim.traffic import Flow
 
@@ -184,10 +184,18 @@ def report_times(flow: Flow) -> list[tuple[float, int, frozenset[int]]]:
     return out
 
 
-def judge(flow: Flow, *, report_delay_s: float = 0.2) -> Ledger:
+def judge(
+    flow: Flow,
+    *,
+    report_delay_s: float = 0.2,
+    report_arrives: Callable[[float], bool] | None = None,
+) -> Ledger:
     """Replay design 46's source and destination ledgers over `flow`.
 
-    `report_delay_s` is the report's trip back to the source. Packets that
+    `report_delay_s` is the report's trip back to the source, and
+    `report_arrives(send_time)` whether the report sent then gets there; by
+    default every one does. It is asked once per report, in send order.
+    `Ledger.reports` lists every report sent, lost ones included. Packets that
     never left the source (`Flow.fate == "not_sent"`) were dropped before a
     first hop was chosen, so they are not tracked.
     """
@@ -205,6 +213,8 @@ def judge(flow: Flow, *, report_delay_s: float = 0.2) -> Ledger:
     events: list[tuple[float, int, str, object]] = []
     for t, highest, covered in report_times(flow):
         ledger.reports.append(t)
+        if report_arrives is not None and not report_arrives(t):
+            continue
         events.append((t + report_delay_s, 0, "report", (highest, covered)))
 
     # The source's group deadlines, timed from each group's last send and the

@@ -18,9 +18,15 @@ pub mod trickle;
 pub mod wire;
 
 #[cfg(test)]
+mod advertised_tq_tests;
+#[cfg(test)]
 mod capacity_tests;
 #[cfg(test)]
+mod echo_ratio_tests;
+#[cfg(test)]
 mod engine_tests;
+#[cfg(test)]
+mod late_path_tests;
 #[cfg(test)]
 mod symmetry_tests;
 
@@ -42,6 +48,9 @@ use interfaces::frame::Mac;
 use interfaces::time::Millis;
 
 pub use trickle::TrickleTimer;
+
+/// What each hop takes off a path's advertised TQ.
+pub(crate) const HOP_PENALTY: u8 = 10;
 
 /// Maximum number of multicast groups this node's local host can join at once.
 pub const MAX_LOCAL_MCAST: usize = 16;
@@ -79,6 +88,12 @@ pub const MAX_INTERFACES: usize = 8;
 /// long grace, and a chatty one is reclaimed quickly.  Six intervals preserves
 /// the few-consecutive-misses tolerance of the former 60 s/10 s timeout.
 pub const MAX_MISSED_OGMS: u32 = 6;
+
+/// How many sequence numbers behind another path an overdue one must be to
+/// rank below it. Two, because a live path on a lossy link misses one OGM all
+/// the time, and demoting it for that flips the route there and back (design
+/// 34 §4). Signed, for the wrapping comparison it is used in.
+pub const LATE_SEQNO_LAG: i32 = 2;
 
 /// Fallback expected OGM interval used to seed a freshly discovered path's purge
 /// budget before its second OGM provides a real gap to measure, and whenever no
@@ -761,6 +776,12 @@ pub struct OriginatorRecord {
     /// alongside populated `paths` reads as "being challenged", not "dead
     /// link".
     pub max_tq: u8,
+    /// The highest TQ this node re-flooded [`last_seqno`](Self::last_seqno)
+    /// with, or `None` while it has not re-flooded it. Until the next number
+    /// arrives, neighbours may route through this node on the strength of it,
+    /// so it bounds which paths selection may move to
+    /// ([`BatmanEngine::note_reflooded`]).
+    pub advertised_tq: Option<u8>,
     /// Highest OGM sequence number seen from this originator, compared under
     /// [`SeqnoBands::OGM`] so the counter's wrap past `u32::MAX` reads as a
     /// small step forward rather than a plunge backwards.

@@ -594,6 +594,10 @@ enum AlarmKind {
   // address it names; only the root can mint one, so it means the authority
   // issued a broken credential. Revoke it and enrol the holder again.
   ALARM_KIND_MISISSUED_CERTIFICATE = 15;
+  // Data this node sent through a neighbour did not arrive, or the reports
+  // about it did not come back. Raised against that neighbour, though the loss
+  // may be further on or on the way back. The node keeps routing through it.
+  ALARM_KIND_DATA_NOT_DELIVERED = 16;
 }
 
 // One latched condition the node is holding.
