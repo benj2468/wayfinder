@@ -129,10 +129,16 @@ neighbour's keep-alives are arriving, meaning a keep-alive record exists and
   that its route onward still works, so paths *through* it age as in Part A.
 - **It can still sink.** Part A's ranking applies, so a neighbour whose OGMs
   no longer arrive directly gives way to a relay with newer news.
+- **It relearns its interval.** When an OGM arrives on a path already past
+  `drop`, `est` goes back to zero, as it would on a path that had been dropped
+  and learned again. Otherwise the long gap becomes the path's interval, and a
+  weak direct link that is heard now and then is never late again (§6.4).
 - **The other filters still apply.** On an open mesh the neighbour must have
   echoed one of our last 16 emissions; on an authenticated one it must hold a
-  current proof. A link that has become one-way is not held up by this.
-- **Bounded.** The exemption ends at `STAMP_AGE_CEILING_MS` (a day), so
+  current proof. A link that has become one-way is not held up by this: on an
+  open mesh the hold lapses once the neighbour's last echo leaves that window,
+  because echoes ride the OGMs that are not arriving.
+- **Bounded.** In any case the exemption ends at `STAMP_AGE_CEILING_MS` (a day), so
   `last_heard` never nears `Millis`'s half-range.
 
 Missed keep-alives keep today's meaning in the engine: after
@@ -189,8 +195,8 @@ Expected on wf-d2rx's case: under 30 s with 5 s keep-alives, against 92 to
 
 A prototype of Parts A and B, run in the Python simulator with arrival timing
 and the default 1 s to 32 s schedule except where stated. The patches and the
-harness are in this PR's first commit, under `docs/design/62-prototype/`, and
-are removed in the next. Part C is not prototyped.
+harness are in commit `0273d3f2` of PR #519, under
+`docs/design/62-prototype/`, and the second version of Part B in `e524075b`. Part C is not prototyped.
 
 *54 alone* is `drop` without the new sinking row. *A* is Part A. *A + B* adds
 Part B.
@@ -221,15 +227,17 @@ Change in the share of packets delivered over the next 120 s, in points
 against today, paired by seed, with 95% intervals; about 600 seeds per row (300
 for the last). "Looped" counts packets that visited a node twice.
 
-| killed at, loss | today | 54 alone | A | looped: today / A |
-|---|---|---|---|---|
-| 12 s, 10% | 70.9% | −2.3 ±0.7 | −0.9 ±0.6 | 35 / 0 |
-| 25 s, 10% | 64.4% | −2.0 ±0.8 | −1.0 ±0.7 | 0 / 0 |
-| 12 s, 20% | 52.9% | −1.2 ±0.9 | 0.0 ±0.9 | 27 / 0 |
-| 25 s, 20% | 50.4% | −3.3 ±1.0 | −1.9 ±0.9 | 10 / 0 |
-| 400 s, none | 63.4% | 0 | – | 0 / – |
+| killed at, loss | today | 54 alone | A | A against 54 alone | looped: today / A |
+|---|---|---|---|---|---|
+| 12 s, 10% | 70.9% | −2.3 ±0.7 | −0.9 ±0.6 | **+1.4 ±0.4** | 35 / 0 |
+| 25 s, 10% | 64.4% | −2.0 ±0.8 | −1.0 ±0.7 | **+1.0 ±0.3** | 0 / 0 |
+| 12 s, 20% | 52.9% | −1.2 ±0.9 | 0.0 ±0.9 | **+1.2 ±0.4** | 27 / 0 |
+| 25 s, 20% | 50.4% | −3.3 ±1.0 | −1.9 ±0.9 | **+1.4 ±0.4** | 10 / 0 |
+| 400 s, none | 63.4% | 0 | – | – | 0 / – |
 
-So Part A wins back between two fifths and all of what the longer wait costs.
+The last difference column is paired by seed like the others, and excludes zero
+in every row: Part A wins back between two fifths and all of what the longer
+wait costs.
 What is left is the case Part A cannot help: the other relay has nothing newer
 yet, because its OGM was lost too. Today the dead path happens to be dropped
 sooner there. We judge the trade worth it: §6.1's outages hit every new link on
@@ -259,7 +267,9 @@ remedies were tried and rejected:
   switch away from a dead relay until the next OGM, which is what keep-alives
   are for.
 
-Delivery does not fall, so this is recorded rather than fixed.
+The rise comes from Part A's longer-lived paths, not from B. Delivery does not
+fall and both remedies cost more, so the recommendation is to accept it
+(decision 6).
 
 ### 6.4 Larger and moving fields
 
@@ -279,11 +289,32 @@ reachable pairs in a loop, pooled.
 | deep, still | 0.5 s | 72.0% | +0.1 ±1.0 | −0.7 ±1.0 | 0.196% / 0.231% / 0.222% |
 | deep, 20 m/s | 0.5 s | 55.9% | +0.5 ±0.7 | +0.5 ±0.7 | 0.310% / 0.330% / 0.282% |
 
-Nothing moves outside its interval, and the loops of the first prototype do not
-appear at scale. The figure to watch is B on still deep fields, −0.7 ±1.0: a
-marginal direct link whose keep-alives get through could be held where a relay
-would serve better. It is not significant on 40 fields, so the Part B PR re-runs
-it on more before merging.
+Nothing moves outside its interval against today, and the loops of the first
+prototype do not appear at scale. The *A + B* column is Part B without §4's
+relearning rule, and its −0.7 on still deep fields was worth chasing. On seeds
+0–199 of that row, as the mean change per field in *working*, in points:
+
+| compared | seeds 0–39 | seeds 40–199 | all 200 |
+|---|---|---|---|
+| A against today | +0.1 ±1.0 | 0.0 ±0.5 | 0.0 ±0.4 |
+| B without relearning, against A | −0.7 ±0.4 | −0.3 ±0.3 | **−0.4 ±0.3** |
+| B with relearning, against A | −0.8 ±0.4 | 0.0 ±0.4 | −0.2 ±0.3 |
+| relearning against not | −0.1 ±0.2 | **+0.2 ±0.2** | **+0.2 ±0.1** |
+
+The cost was real, and all of it was *weak link*: pairs routed over a link that
+delivers under half its frames. Two explanations were tested:
+
+- **A held direct link beats a better relay.** No. Using the held path only when
+  nothing else is selectable gives identical results on every field, because
+  Part A already sinks it below any newer path.
+- **A held path learns its own silence as its interval.** Relearning removes
+  about half the cost over all 200 fields and leaves none on seeds 40–199.
+  Seeds 0–39, where the cost was first noticed, still show it.
+
+§6.1's and §6.2's *A + B* figures are the same with relearning. What is left is
+not distinguishable from zero, but the rule was chosen after seeing these
+fields, so decision 3 carries a test on fresh ones. The default and moving
+fields were not re-run with relearning.
 
 **Not measured:** real radios, contended Wi-Fi with retries (design 56), LoRa
 schedules, and Part C.
@@ -356,11 +387,20 @@ used. Showing each link's keep-alive cadence is wf-rhtj.
    This is the trade: new routes on lossy links stop vanishing, and for a
    relay that dies within about its first minute, delivery over the next two
    minutes is 0 to 1.9 points lower without keep-alives.
-3. **A heard keep-alive keeps the direct route.** Recommended.
-4. **Leave the engine's keep-alive budget at `3 × peak`**, and close wf-djrh
-   with §4's measurement. Recommended.
+3. **A heard keep-alive keeps the direct route**, with relearning.
+   Recommended, on a condition the Part B PR has to meet: on still deep fields
+   200–399 with 0.5 s keep-alives, *working* for A + B against A, paired by
+   field, has a 95% interval that stays above −0.5 points. If it does not,
+   Part B is not built and wf-kah1 comes back to Ben with the numbers.
+4. **Leave the engine's keep-alive budget at `3 × peak`.** Recommended. This
+   declines a bug, wf-djrh: won't fix, by §4's measurement. Jitter can still
+   make one lost keep-alive sink a live neighbour's paths until its next one.
 5. **Part C as design 58 had it**, with the longer `6 × peak` budget.
    Recommended.
+6. **Accept more short loops where keep-alives are on**: at 20% loss, about
+   0.13% of packets loop after a relay dies, up from 0.03% (§6.3).
+   Recommended, because delivery does not fall and both remedies tried cost
+   more or did nothing.
 
 ## 11. Building it
 
@@ -377,11 +417,12 @@ Three PRs, each test-first, in any order after the first:
      on the same number, and is still used when alone;
    - §3.2's two nodes do not pick each other;
    - `drop` never falls below `6 × est`, for `est` up to `u32::MAX`.
-2. **Part B**, completes `wf-kah1`. `select_path`, `purge_stale`. Tests: a
+2. **Part B**, completes `wf-kah1`. `select_path`, `purge_stale`, `handle_ogm`. Tests: a
    direct route outlives `drop` while keep-alives arrive and goes once three
    are missed; a relayed path through the same neighbour is dropped on time; a
    neighbour with no keep-alive record is unaffected; the hold ends at the
-   stamp ceiling; and `next_hop` agrees with `purge_stale` throughout.
+   stamp ceiling; an OGM arriving past `drop` resets the
+   learned interval; and `next_hop` agrees with `purge_stale` throughout.
 3. **Part C**, completes `wf-d2rx`. `libs/wayfinder/src/link_quality.rs`,
    `lib.rs` (`handle_rx`), and design 58 §11's tests: 5 s keep-alives go quiet
    30 s after the last frame; one and two lost keep-alives with jittered gaps
