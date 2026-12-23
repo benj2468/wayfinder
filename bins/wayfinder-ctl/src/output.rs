@@ -420,7 +420,7 @@ pub fn delivery_counters(counters: &DeliveryCounters) -> [(&'static str, u32); 1
         reports_ahead,
         reports_no_row,
         reports_unsent,
-        data_oversize,
+        data_unsent,
         data_sent_untracked,
     } = *counters;
     [
@@ -434,7 +434,7 @@ pub fn delivery_counters(counters: &DeliveryCounters) -> [(&'static str, u32); 1
         ("reports_ahead", reports_ahead),
         ("reports_no_row", reports_no_row),
         ("reports_unsent", reports_unsent),
-        ("data_oversize", data_oversize),
+        ("data_unsent", data_unsent),
         ("data_sent_untracked", data_sent_untracked),
     ]
 }

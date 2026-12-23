@@ -266,8 +266,8 @@ pub struct DeliveryCountersData {
     pub reports_no_row: u32,
     /// Reports this node owed and could not send.
     pub reports_unsent: u32,
-    /// Data this node numbered and then could not send, because it was over its own link's frame size.
-    pub data_oversize: u32,
+    /// Data this node numbered and then could not send: over its own link's frame size, or with no key for the next hop.
+    pub data_unsent: u32,
     /// Data this node sent untracked, because track_data is off on the link it left on.
     pub data_sent_untracked: u32,
 }
@@ -1958,7 +1958,7 @@ fn delivery_status(status: DeliveryStatusData) -> DeliveryStatus {
             reports_ahead: status.counters.reports_ahead,
             reports_no_row: status.counters.reports_no_row,
             reports_unsent: status.counters.reports_unsent,
-            data_oversize: status.counters.data_oversize,
+            data_unsent: status.counters.data_unsent,
             data_sent_untracked: status.counters.data_sent_untracked,
         }),
         sources_released: status.sources_released,

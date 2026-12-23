@@ -918,7 +918,7 @@ impl<
                 reports_ahead: counters.reports_ahead,
                 reports_no_row: counters.reports_no_row,
                 reports_unsent: counters.reports_unsent,
-                data_oversize: counters.data_oversize,
+                data_unsent: counters.data_unsent,
                 data_sent_untracked: counters.data_sent_untracked,
             },
             sources_released: router.reporting_sources_released(),
