@@ -56,6 +56,56 @@ impl<
         self.renewal_authority = provider_key.map(wayfinder_auth::derive_mac);
     }
 
+    /// Whether `next` holds **this credential renewed** rather than a new
+    /// one: the same identity key, the same certified address and agreement
+    /// key, under the same trust anchor. Only the certificate's dates (and so
+    /// its signature) may differ.
+    ///
+    /// What [`CentralRouter::set_auth`](crate::CentralRouter::set_auth) asks
+    /// before discarding what this node learned (wf-r3nw). Everything that
+    /// state rests on is the identity and the anchor: neighbours' certificates
+    /// verify against the same anchor, pairwise keys derive from the same
+    /// agreement key, and the address the routes were learned for is the same.
+    pub(crate) fn is_same_identity(&self, next: &Self) -> bool {
+        self.keypair.ed_pubkey() == next.keypair.ed_pubkey()
+            && self.anchor == next.anchor
+            && self.cert.node_mac == next.cert.node_mac
+            && self.cert.ed_pubkey == next.cert.ed_pubkey
+            && self.cert.x_pubkey == next.cert.x_pubkey
+    }
+
+    /// Install `next`'s certificate and renewal authority in place, keeping
+    /// every other piece of this state: the neighbour cache, replay windows,
+    /// revocations, proof and nonce state, and the control-plane budgets. A
+    /// held revocation of this node is judged again against the new
+    /// certificate, as a fresh state judges it.
+    ///
+    /// The in-place half of [`is_same_identity`](Self::is_same_identity),
+    /// and the same move a renewal over the mesh makes
+    /// ([`ingest_renew_reply`](Self::ingest_renew_reply)), with two
+    /// differences. The dates are not required to move forward, because this
+    /// is an authenticated operator install, which may legitimately put back
+    /// an earlier certificate. And the renewal authority is taken from `next`,
+    /// because an install replaces the provider record with it (see
+    /// [`set_renewal_authority`](Self::set_renewal_authority)).
+    ///
+    /// A mesh renewal still waiting for its shell to persist it is dropped:
+    /// the install's own shell has just persisted the certificate now in
+    /// force, and writing the pending one after it would leave a certificate
+    /// on disk that is not the one in force.
+    pub(crate) fn adopt_renewed_credential(&mut self, next: &Self) {
+        debug_assert!(self.is_same_identity(next));
+        self.cert = next.cert;
+        self.renewal_authority = next.renewal_authority;
+        self.pending_renewed_cert = None;
+        self.rejudge_self_revocation();
+        self.rearm_cert_announcement();
+        tracing::debug!(
+            not_after = self.cert.not_after.get(),
+            "auth: installed a certificate for the same identity in place"
+        );
+    }
+
     /// The mesh address of the authority this node renews against.
     pub fn renewal_authority(&self) -> Option<Mac> {
         self.renewal_authority
@@ -1267,5 +1317,112 @@ mod tests {
             board.next_renewal_after(Duration::ZERO),
             Some(RENEWAL_POLL_INTERVAL)
         );
+    }
+
+    // ── an operator install of the same identity, in place (wf-r3nw) ──────────
+
+    /// A router enrolled as node 1, its certificate valid `[0, 1000]`.
+    fn enrolled_router(authority: &Authority) -> crate::CentralRouter {
+        let mut router = crate::CentralRouter::new(mac(1));
+        router.set_auth(member(authority, 1, mac(1), 1000));
+        router
+    }
+
+    /// Node 1's own identity, certified again `[0, valid_to]`.
+    fn same_identity(authority: &Authority, valid_to: u64) -> OgmAuth {
+        member(authority, 1, mac(1), valid_to)
+    }
+
+    /// On a lazy mesh the first OGM after an in-place renewal carries the full
+    /// new certificate, even though the old one's announcement was spent.
+    /// Without that, neighbours would be sent the fingerprint of a certificate
+    /// none of them holds, and would have to fetch it before verifying this
+    /// node again: the bean's worst case (wf-r3nw).
+    #[test]
+    fn an_in_place_renewal_announces_the_new_certificate_on_a_lazy_mesh() {
+        let authority = Authority::from_seed(&[7; 32], 42);
+        let mut router = enrolled_router(&authority);
+        let auth = router.auth_mut().unwrap();
+        auth.spend_cert_announcement();
+        let (mut buf, len) = bare_ogm(mac(1), 7);
+        let len = auth.augment_ogm_lazy(0, &mut buf, len).unwrap();
+        assert!(
+            find_tvlv(&buf[OGM_HDR..len], TvlvType::Cert).is_none(),
+            "setup: the announcement is spent, so the OGM carries a fingerprint"
+        );
+
+        router.set_auth(same_identity(&authority, 5000));
+
+        let auth = router.auth_mut().unwrap();
+        assert_eq!(auth.cert().not_after.get(), 5000, "renewed in place");
+        let (mut buf, len) = bare_ogm(mac(1), 8);
+        let len = auth.augment_ogm_lazy(0, &mut buf, len).unwrap();
+        assert_eq!(
+            find_tvlv(&buf[OGM_HDR..len], TvlvType::Cert),
+            Some(auth.cert().as_bytes()),
+            "the full new certificate goes out"
+        );
+    }
+
+    /// An in-place install replaces the renewal authority with the one it
+    /// names, and an install naming none records none: a node keeps no
+    /// provider its operator did not give it, which is what
+    /// [`set_renewal_authority`](OgmAuth::set_renewal_authority) promises.
+    #[test]
+    fn an_in_place_renewal_takes_the_renewal_authority_it_names() {
+        let authority = Authority::from_seed(&[7; 32], 42);
+        let old_ca = Keypair::from_seed(&[3; 32]).ed_pubkey();
+        let new_ca = Keypair::from_seed(&[4; 32]).ed_pubkey();
+        let mut router = enrolled_router(&authority);
+        router
+            .auth_mut()
+            .unwrap()
+            .set_renewal_authority(Some(&old_ca));
+        let generation = router.auth().unwrap().revocations_generation();
+
+        let mut renewed = same_identity(&authority, 5000);
+        renewed.set_renewal_authority(Some(&new_ca));
+        router.set_auth(renewed);
+        assert_eq!(
+            router.auth().unwrap().revocations_generation(),
+            generation,
+            "setup: the in-place path, not a full install"
+        );
+        assert_eq!(
+            router.auth().unwrap().renewal_authority(),
+            Some(wayfinder_auth::derive_mac(&new_ca))
+        );
+
+        router.set_auth(same_identity(&authority, 6000));
+        assert_eq!(router.auth().unwrap().renewal_authority(), None);
+    }
+
+    /// A mesh renewal still waiting for its shell to persist it is not handed
+    /// out after an in-place install: the install's shell has just persisted
+    /// the certificate in force, and writing the older pending one after it
+    /// would put a certificate on disk that is not the one in use.
+    #[test]
+    fn an_in_place_renewal_drops_a_pending_mesh_renewal() {
+        let authority = Authority::from_seed(&[7; 32], 42);
+        let ca = Keypair::from_seed(&[3; 32]).ed_pubkey();
+        let kp = Keypair::from_seed(&[1; 32]);
+        let mut router = enrolled_router(&authority);
+        let auth = router.auth_mut().unwrap();
+        auth.set_renewal_authority(Some(&ca));
+        let mut buf = [0u8; 512];
+        auth.build_renewal_request(&mut buf).unwrap();
+        let over_mesh = authority.issue_cert(mac(1), kp.ed_pubkey(), kp.x_pubkey(), 0, 3000);
+        assert!(
+            auth.ingest_renew_reply(over_mesh.as_bytes()),
+            "setup: a mesh renewal is pending persistence"
+        );
+
+        let mut installed = same_identity(&authority, 5000);
+        installed.set_renewal_authority(Some(&ca));
+        router.set_auth(installed);
+
+        let auth = router.auth_mut().unwrap();
+        assert_eq!(auth.cert().not_after.get(), 5000);
+        assert!(auth.take_renewed_cert().is_none());
     }
 }

@@ -30,6 +30,8 @@ use tracing::info;
 use tracing::warn;
 use wayfinder::interfaces::frame::Mac;
 use wayfinder::wayfinder_auth::Keypair;
+use wayfinder::wayfinder_auth::SESSION_ENTROPY_LEN;
+use wayfinder::wayfinder_auth::SessionEntropy;
 use wayfinder_embedded_driver::identity::NodeRecord;
 use wayfinder_embedded_driver::identity::Provisioned;
 use wayfinder_embedded_driver::identity::RECORD_READ_BUF_LEN;
@@ -47,6 +49,10 @@ pub struct Identity {
     /// The durable record, for `Driver::restore`; `None` on the fallback
     /// address, which has nothing to restore.
     pub record: Option<NodeRecord>,
+    /// This boot's challenge-nonce session, for `Driver::seed_session`
+    /// (design 51 §4.4). Drawn fresh on every boot, on the fallback address
+    /// too, and never stored or derived from the seed.
+    pub session: SessionEntropy,
 }
 
 /// A locally-administered unicast address derived from the part's 96-bit
@@ -67,6 +73,15 @@ pub fn from_uid() -> Mac {
 /// that has never held one. Every failure degrades to [`from_uid`] rather
 /// than halting, for the reasons `wayfinder_nrf::identity::resolve` records.
 pub fn resolve(flash: Peri<'static, FLASH>, mut rng: Rng<'static, RNG>) -> Identity {
+    // First, so every path below (the fallback included) carries one. The
+    // blocking `fill_bytes` is where the TRNG's error checks run: on a seed
+    // or clock error flag it resets the peripheral and discards the word
+    // rather than return it (embassy-stm32's `Rng::next_u32`), the same draw
+    // the identity seed is minted through.
+    let mut session = [0u8; SESSION_ENTROPY_LEN];
+    rng.fill_bytes(&mut session);
+    let session = SessionEntropy::from_random_bytes(session);
+
     let mint = || {
         let mut seed = [0u8; Keypair::SEED_LEN];
         rng.fill_bytes(&mut seed);
@@ -80,7 +95,7 @@ pub fn resolve(flash: Peri<'static, FLASH>, mut rng: Rng<'static, RNG>) -> Ident
                 ?e,
                 "durable store misconfigured; routing under the factory id"
             );
-            return fallback();
+            return fallback(session);
         }
     };
 
@@ -104,6 +119,7 @@ pub fn resolve(flash: Peri<'static, FLASH>, mut rng: Rng<'static, RNG>) -> Ident
             Identity {
                 mac,
                 record: Some(record),
+                session,
             }
         }
         // Node-local and permanent for this boot: `error!`.
@@ -112,13 +128,17 @@ pub fn resolve(flash: Peri<'static, FLASH>, mut rng: Rng<'static, RNG>) -> Ident
                 ?e,
                 "durable node record unusable; routing under the factory id"
             );
-            fallback()
+            fallback(session)
         }
     }
 }
 
-fn fallback() -> Identity {
+fn fallback(session: SessionEntropy) -> Identity {
     let mac = from_uid();
     warn!(?mac, "running under the part's factory id with no seed");
-    Identity { mac, record: None }
+    Identity {
+        mac,
+        record: None,
+        session,
+    }
 }
