@@ -1166,6 +1166,29 @@ pub fn poll_due_pings<R: RouterOps>(
     }
 }
 
+/// Emit every delivery report this node owes at `now` (design 46), letting the
+/// router resolve each one's egress ([`Egress::Auto`]).
+///
+/// Loops, unlike [`poll_due_pings`]: each report answers a different source,
+/// and the router hands each out once.
+pub fn poll_due_deliveries<R: RouterOps>(
+    router: &mut R,
+    now: Duration,
+    tx_buffer: &mut [u8],
+    sink: &mut impl MeshSink,
+) {
+    while let Some(f) = router.poll_delivery(now, tx_buffer) {
+        trace!(dst = ?f.dst, "emitting delivery report");
+        // A report the shell cannot stage is lost, like one lost on the air.
+        let _ = sink.emit(OutgoingFrame {
+            dst: f.dst,
+            protocol: f.protocol,
+            payload: f.payload,
+            egress: Egress::Auto,
+        });
+    }
+}
+
 /// Emit the membership-certificate renewal this node has due at `now`, if any,
 /// letting the router resolve its egress ([`Egress::Auto`]).
 ///
@@ -1271,8 +1294,8 @@ pub fn handle_link_result<R: RouterOps>(
 }
 
 /// Plan the periodic work into `sink` — OGMs and keep-alives on their
-/// independent schedules, plus any next-hop proof or reachability probe that
-/// has fallen due.
+/// independent schedules, plus any next-hop proof, reachability probe or
+/// delivery report that has fallen due.
 ///
 /// The timer arm of every shell's event loop, which sleeps until whichever
 /// schedule fires first and so must service them all on waking. The third
@@ -1293,6 +1316,9 @@ pub fn handle_link_result<R: RouterOps>(
 /// which on a settled mesh is minutes, so every probe would time out and a
 /// working path would read as totally lossy.
 ///
+/// Delivery reports are a fifth, [`RouterOps::next_delivery_after`]: one sent
+/// late reaches a source that has already judged its frames lost.
+///
 /// Certificate renewal is **deliberately not here**, and that is a safety
 /// property rather than an omission. A renewal has to be made *durable* by the
 /// shell — the `no_std` core can change the credential it runs under, it cannot
@@ -1308,6 +1334,7 @@ pub fn handle_link_result<R: RouterOps>(
 ///
 /// [`RouterAuthOps::next_challenge_after`]: wayfinder::router_ops::RouterAuthOps::next_challenge_after
 /// [`RouterOps::next_ping_after`]: wayfinder::router_ops::RouterOps::next_ping_after
+/// [`RouterOps::next_delivery_after`]: wayfinder::router_ops::RouterOps::next_delivery_after
 pub fn poll_due_all<R: RouterAuthOps>(
     router: &mut R,
     now: Duration,
@@ -1319,6 +1346,7 @@ pub fn poll_due_all<R: RouterAuthOps>(
     poll_due_keepalives(router, now, tx_buffer, sink);
     poll_due_challenges(router, now, tx_buffer, sink);
     poll_due_pings(router, now, tx_buffer, sink);
+    poll_due_deliveries(router, now, tx_buffer, sink);
 }
 
 /// A set of mesh-interface indices, as a bitmask.
@@ -2490,6 +2518,51 @@ mod tests {
             types.contains(&BatmanPacketType::Keepalive.as_u8()),
             "the keep-alive schedule fired in the same call: {types:?}"
         );
+    }
+
+    /// The periodic arm sends the delivery reports that have fallen due, each
+    /// left for the router to route.
+    #[test]
+    fn poll_due_all_sends_due_delivery_reports() {
+        type HostRouter = wayfinder::router_for!(wayfinder::host);
+        // A host-sized router does not fit a test thread's stack.
+        std::thread::Builder::new()
+            .stack_size(32 << 20)
+            .spawn(|| {
+                let mut source = HostRouter::with_capacities(mac(1));
+                source.set_boot_epoch(1).expect("first epoch");
+                let mut sink_node = HostRouter::with_capacities(mac(2));
+
+                let mut tx = [0u8; 256];
+                let data = source
+                    .handle_local(Duration::ZERO, mac(2), b"data", &mut tx)
+                    .expect("sent");
+                let raw = frame_bytes(mac(2), mac(1), DEFAULT_BATMAN_ETHER_TYPE, data.payload);
+                let frame = LinkFrame::ref_from_bytes(&raw).unwrap();
+                let mut reply = [0u8; 256];
+                let _ = sink_node.handle_frame(Duration::ZERO, 0, frame, &mut reply, &mut ());
+
+                let due = sink_node
+                    .next_delivery_after(Duration::ZERO)
+                    .expect("a report is owed");
+                let mut sink = CaptureSink::default();
+                poll_due_deliveries(&mut sink_node, Duration::ZERO, &mut tx, &mut sink);
+                assert!(sink.mesh.is_empty(), "not due yet");
+                poll_due_all(&mut sink_node, due, &mut tx, &mut sink);
+                let reports: Vec<&Captured> = sink
+                    .mesh
+                    .iter()
+                    .filter(|f| {
+                        f.payload.first() == Some(&BatmanPacketType::DeliveryReportOpen.as_u8())
+                    })
+                    .collect();
+                assert_eq!(reports.len(), 1);
+                assert_eq!(reports[0].dst, mac(1));
+                assert_eq!(reports[0].egress, Egress::Auto);
+            })
+            .expect("thread")
+            .join()
+            .expect("no panic");
     }
 
     /// An empty set yields nothing and claims nothing.

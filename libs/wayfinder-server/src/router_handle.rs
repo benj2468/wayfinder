@@ -112,7 +112,7 @@ impl<R> SharedRouter<R> {
 /// served from this, mutations from the loop" a property of the type rather
 /// than a rule to remember.
 ///
-/// Const-generic over [`CentralRouter`]'s eleven table capacities, matching
+/// Const-generic over [`CentralRouter`]'s thirteen table capacities, matching
 /// [`RouterAdapter`](crate::RouterAdapter)/[`RouterView`](crate::adapter::RouterView)
 /// exactly — same names, same order, same `wayfinder::default` defaults — so a
 /// management read is reachable at any capacity profile, not only the default
@@ -131,6 +131,8 @@ pub struct RouterHandle<
     const REVOKED: usize = { wayfinder::default::REVOKED },
     const IN_FLIGHT_CERT_REQUESTS: usize = { wayfinder::default::IN_FLIGHT_CERT_REQUESTS },
     const PENDING_REPLIES: usize = { wayfinder::default::PENDING_REPLIES },
+    const TRACKED_DESTS: usize = { wayfinder::default::TRACKED_DESTS },
+    const REPORTING_SOURCES: usize = { wayfinder::default::REPORTING_SOURCES },
 > {
     inner: Arc<
         RwLock<
@@ -147,6 +149,8 @@ pub struct RouterHandle<
                     REVOKED,
                     IN_FLIGHT_CERT_REQUESTS,
                     PENDING_REPLIES,
+                    TRACKED_DESTS,
+                    REPORTING_SOURCES,
                 >,
             >,
         >,
@@ -196,6 +200,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 >
     RouterHandle<
         ORIGINATORS,
@@ -209,6 +215,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     >
 {
     /// Build a handle over `inner`, whose router's monotonic clock is measured
@@ -229,6 +237,8 @@ impl<
                         REVOKED,
                         IN_FLIGHT_CERT_REQUESTS,
                         PENDING_REPLIES,
+                        TRACKED_DESTS,
+                        REPORTING_SOURCES,
                     >,
                 >,
             >,
@@ -291,6 +301,8 @@ impl<
                     REVOKED,
                     IN_FLIGHT_CERT_REQUESTS,
                     PENDING_REPLIES,
+                    TRACKED_DESTS,
+                    REPORTING_SOURCES,
                 >,
             >,
         >,
@@ -348,7 +360,7 @@ impl<
 /// transport to hold.
 ///
 /// The TLS server only ever asks a handle to [`serve_read`](RouterHandle::serve_read),
-/// and threading `CentralRouter`'s eleven capacities through every connection
+/// and threading `CentralRouter`'s thirteen capacities through every connection
 /// type to do that would make the transport's types depend on which profile the
 /// binary chose (design 26). A node holds one handle for its lifetime, and a
 /// read already allocates its response, so the boxed future costs nothing that
@@ -374,6 +386,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 > ServeRouterRead
     for RouterHandle<
         ORIGINATORS,
@@ -387,6 +401,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     >
 {
     fn serve_read(
