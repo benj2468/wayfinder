@@ -123,13 +123,13 @@ median over seeds 0-159 (1.9 s). The first two headlines are the sweep's, over
 every seed; the rejoin headline, the summary's reroute time and the first two
 charts are this run's."""
 
-SANDBOX_SEED = 5
+SANDBOX_SEED = 8
 """The seed the published sandbox scenario runs on, which is not the lab's.
 The sandbox draws its own random numbers, so the lab's seed carries nothing
 across: on some seeds the sandbox's stream never uses n12 and the kill is a
-bystander (all of 0-9 but 0 and 5). Seed 5 is the one the sandbox's own engine tests pin the story to
+bystander. Seed 8 is the one the sandbox's own engine tests pin the story to
 (`libs/wayfinder-sandbox/tests/presets.rs`, `kill_a_relay`): the stream goes
-team-n12-n01-hq and delivers 86% in the ten seconds after the kill. The
+team-n12-n01-hq, loses packets at the kill and recovers. The
 page's "Kill a relay" preset is this same scenario
 (`test_sandbox_presets.py`)."""
 SANDBOX_BITRATE_BPS = 10e6

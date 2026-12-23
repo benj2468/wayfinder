@@ -6,6 +6,7 @@
 //! what fading draws and delivery coin-flips need.
 
 /// A SplitMix64 generator.
+#[derive(Clone)]
 pub(crate) struct Rng {
     state: u64,
 }

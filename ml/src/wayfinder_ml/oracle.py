@@ -16,7 +16,7 @@ marginal direct link, a trade a hop-count-flavoured metric gets wrong.
 ETX assumes a lost frame is re-sent until it gets through, which the mesh
 does not do, so `delivery_cost` (`-ln p`) is the cost that ranks paths by
 what they deliver, and the one `generate` labels and prices training rows in
-(`generate.LABEL_COST`, schema version 3). `costs_to` and `best_next_hops`
+(`generate.LABEL_COST`, since schema version 3). `costs_to` and `best_next_hops`
 take either; ETX stays their default argument because the hand-written
 graphs in `tests/test_oracle.py` are stated in it, and
 `hop_choice_baseline --cost etx` still scores against it.

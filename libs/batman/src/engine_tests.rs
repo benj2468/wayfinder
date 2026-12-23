@@ -3255,14 +3255,14 @@ mod reported_next_hop {
     }
 
     /// Two equal paths: the report used to keep the first one heard while
-    /// forwarding took the other.
+    /// forwarding took the other. Both keep the one in use.
     #[test]
     fn equal_paths_report_the_one_forwarded_on() {
         let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         feed_ogm(&mut engine, 9, 2, 1, 255, Duration::ZERO);
         feed_ogm(&mut engine, 9, 3, 1, 255, Duration::ZERO);
 
-        assert_reports(&engine, Duration::ZERO, 9, 3, 245);
+        assert_reports(&engine, Duration::ZERO, 9, 2, 245);
     }
 
     /// The reported hop degrades below an alternate: the report must move with

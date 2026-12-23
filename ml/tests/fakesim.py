@@ -15,14 +15,6 @@ per interval, and never during warmup" is an assertion rather than a guess.
 from __future__ import annotations
 
 
-class FakeSample:
-    """Mimics `wayfinder_sim.channel.Channel.evaluate`'s result, as far as the
-    generator reads it."""
-
-    def __init__(self, probability: float) -> None:
-        self.delivery_probability = probability
-
-
 class FakeMac:
     """A `wf.PyMac` stand-in: opaque, hashable, and comparable — which is all
     `node_for_mac` needs of it."""
@@ -110,7 +102,7 @@ class FakeClock:
 class FakeSim:
     """Two nodes on a perfect link, each already knowing the other.
 
-    Records the clock reading at every `sample_channel` call in `sampled_at`,
+    Records the clock reading at every `average_delivery` call in `sampled_at`,
     since `channel_graph` runs exactly once per sampled instant — that list is
     the sweep's observable schedule.
     """
@@ -139,9 +131,9 @@ class FakeSim:
     def node_for_mac(self, mac) -> str | None:
         return self._macs.get(mac)
 
-    def sample_channel(self, a: str, b: str) -> FakeSample:
+    def average_delivery(self, a: str, b: str) -> float:
         self.sampled_at.append(self.env.now)
-        return FakeSample(1.0)
+        return 1.0
 
     def insider(self, node: str) -> None:
         """No node is captured: `Simulation.insider` for an honest field."""

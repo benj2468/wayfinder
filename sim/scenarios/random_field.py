@@ -26,9 +26,9 @@ and onset, so it pairs with both of the above.
 `build_faded_simulation` is the same kind of field in a place that fades
 (`randomise.FadingRanges`): links differ for reasons that last, instead of
 wobbling from frame to frame. It is meant for a model that should learn from a
-link's history, but **`wayfinder-ml generate`'s labels are not fit for it yet**:
-they price each link from one instant of the channel, so a model would learn to
-guess an echo (wf-lb7e).
+link's history. `wayfinder-ml generate` labels it from each link's long-run
+delivery (`Simulation.average_delivery`), not from one instant of the fade
+(wf-lb7e).
 
 Run on its own, it prints what a few seeds draw and how far each converges:
 `uv run --group sim python sim/scenarios/random_field.py [--seeds N]`
@@ -88,10 +88,7 @@ the fades are now drawn on their own."""
 def build_faded_simulation(seed: int = 0) -> Simulation:
     """A field like `build_simulation(seed)`'s, with `FadingRanges` drawn onto
     it. The radios, side and transmit power are the same; the placement is too
-    unless the shadows would cut the field in two at the start.
-
-    Do not train on `wayfinder-ml generate`'s labels for it until wf-lb7e is
-    done: they are read from one instant of the fade."""
+    unless the shadows would cut the field in two at the start."""
     return draw_field(seed, FADED, fading=FadingRanges()).build_simulation()
 
 
