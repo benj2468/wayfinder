@@ -227,7 +227,7 @@ def _depth_runs() -> list[Convergence]:
         _conv(i, (200, 2000), 0.4, 0.4, diameter=1) for i in range(MIN_MEDIAN_FIELDS)
     ]
     runs += [
-        _conv(10 + i, (200, 2000), 1.6, 1.6, diameter=3)
+        _conv(MIN_MEDIAN_FIELDS + i, (200, 2000), 1.6, 1.6, diameter=3)
         for i in range(MIN_MEDIAN_FIELDS)
     ]
     runs.append(_conv(99, (200, 2000), 4.5, 4.5, diameter=4))
@@ -245,6 +245,22 @@ def test_depth_headline_skips_a_bin_too_small_to_take_a_median_of():
     assert f"1 hop deep ({MIN_MEDIAN_FIELDS} fields)" in depth["label"]
     assert f"3 hops deep ({MIN_MEDIAN_FIELDS} fields)" in depth["label"]
     assert "4 hops" not in depth["label"]
+
+
+@pytest.mark.parametrize("one_hop_fields", [MIN_MEDIAN_FIELDS - 1, MIN_MEDIAN_FIELDS])
+def test_depth_headline_says_so_when_it_has_to_quote_small_bins(one_hop_fields):
+    # With fewer than two depths at the floor there is nothing to compare, so
+    # the headline spans every depth and must not claim small ones are left out.
+    runs = [_conv(i, (200, 2000), 0.4, 0.4, diameter=1) for i in range(one_hop_fields)]
+    runs.append(_conv(99, (200, 2000), 4.5, 4.5, diameter=4))
+    depth = showcase_dict(showcase(runs, seeds=len(runs)))["headlines"][1]
+    assert depth["value"] == "0.4 s → 4.5 s"
+    assert "4 hops deep (1 field)" in depth["label"]
+    assert "in the chart only" not in depth["detail"]
+    assert (
+        f"fewer than two depths had {MIN_MEDIAN_FIELDS} fields, so every depth counts"
+        in depth["detail"]
+    )
 
 
 def test_depth_chart_caption_gives_each_depths_field_count():
