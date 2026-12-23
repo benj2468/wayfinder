@@ -138,8 +138,11 @@ fn an_attacker_plays_through_numbers_and_strings() {
     assert_eq!(sandbox.attacker_send(a, &[0xff; 125]), 4_000.0);
     assert_eq!(sandbox.attacker_send(a, &[0xff; 125]), 0.0);
     sandbox.run_until(1_100.0);
+    // On a free radio: no number that rounds to no time jams.
+    for ms in [f64::NAN, -1.0, 0.0, 0.0005] {
+        assert!(!sandbox.attacker_jam(a, ms), "attackerJam({ms}) jammed");
+    }
     assert!(sandbox.attacker_jam(a, 1.5));
-    assert!(!sandbox.attacker_jam(a, f64::NAN));
     sandbox.move_attacker(a, 0.0, 0.0).unwrap();
     assert!(sandbox.move_attacker(a, f64::NAN, 0.0).is_err());
 }

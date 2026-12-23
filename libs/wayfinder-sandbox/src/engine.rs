@@ -1184,4 +1184,27 @@ mod tests {
         assert_eq!(e.nodes[0].stats.tx_frames, sent, "the old wait sent");
         assert_eq!(e.nodes[0].delayed, fresh, "the old wait took the new frame");
     }
+
+    /// A signed run's every life of a node seeds its session from a boot
+    /// number no earlier life used: a kill then a revive, and a revive of a
+    /// node that is up.
+    #[test]
+    fn every_life_of_a_signed_node_takes_a_new_boot() {
+        let mut e = Engine::signed(&busy_pair(), &[7; 32]).unwrap();
+        e.run_until(500);
+        e.handle(Event::Kill(0));
+        e.handle(Event::Revive(0));
+        e.handle(Event::Revive(0));
+        let boots: Vec<u32> = e
+            .credentials
+            .as_ref()
+            .unwrap()
+            .installed()
+            .into_iter()
+            .filter_map(|(n, boot)| (n == 0).then_some(boot))
+            .collect();
+        assert_eq!(boots.len(), 3, "one install per life: {boots:?}");
+        let distinct: std::collections::BTreeSet<_> = boots.iter().collect();
+        assert_eq!(distinct.len(), boots.len(), "a boot repeated: {boots:?}");
+    }
 }

@@ -89,19 +89,23 @@ mod tests {
     #[test]
     fn no_two_uses_of_the_secret_give_one_key() {
         let secret = [7; 32];
-        let session = |n: u64, boot: u32| {
-            let of = [&n.to_be_bytes()[..], &boot.to_be_bytes()[..]].concat();
-            derive(&secret, SESSION, &of)
-        };
         let keys = [
             derive(&secret, ROOT, &[]),
             derive(&secret, NODE, &0u64.to_be_bytes()),
             derive(&secret, NODE, &1u64.to_be_bytes()),
-            session(0, 0),
-            session(0, 1),
-            session(1, 0),
+            session_entropy(&secret, 0, 0),
+            session_entropy(&secret, 0, 1),
+            session_entropy(&secret, 1, 0),
         ];
         let distinct: std::collections::BTreeSet<_> = keys.iter().collect();
         assert_eq!(distinct.len(), keys.len());
+    }
+
+    #[test]
+    fn install_records_each_boot_it_seeds() {
+        let credentials = Credentials::new(&[7; 32]);
+        let mut driver = Driver::new(credentials.mac(0), &[], &[], &["radio"]);
+        credentials.install(&mut driver, 0, 3);
+        assert_eq!(credentials.installed(), vec![(0, 3)]);
     }
 }

@@ -200,8 +200,30 @@ fn an_attacker_nowhere_is_refused() {
     assert!(engine.add_attacker(0.0, 0.0, 61.0).is_err());
     let a = engine.add_attacker(0.0, 0.0, 20.0).unwrap();
     assert!(engine.move_attacker(a, 0.0, f64::INFINITY).is_err());
+    assert!(engine.move_attacker(a + 1, 0.0, 0.0).is_err());
     for _ in 1..8 {
         engine.add_attacker(0.0, 0.0, 20.0).unwrap();
     }
     assert!(engine.add_attacker(0.0, 0.0, 20.0).is_err());
+}
+
+/// A jam of no time is refused, and asking for one over and over leaves the
+/// run as an attacker that only listens would.
+#[test]
+fn a_jam_of_no_time_is_refused_and_jams_nothing() {
+    let listening = {
+        let mut engine = Engine::new(&line(1)).unwrap();
+        engine.add_attacker(200.0, 50.0, 20.0).unwrap();
+        engine.run_until(9_000);
+        delivered(&engine)
+    };
+    let mut engine = Engine::new(&line(1)).unwrap();
+    let a = engine.add_attacker(200.0, 50.0, 20.0).unwrap();
+    for ms in 0..9_000 {
+        engine.run_until(ms);
+        assert!(!engine.attacker_jam(a, 0), "a jam of no time at {ms} ms");
+    }
+    engine.run_until(9_000);
+    assert_eq!(delivered(&engine), listening);
+    assert!(engine.attacker_jam(a, 1), "the radio was left busy");
 }
