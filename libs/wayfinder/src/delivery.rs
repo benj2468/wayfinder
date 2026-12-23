@@ -31,7 +31,11 @@ const REPORT_MIN_MS: u32 = 2_000;
 const REPORT_MAX_MS: u32 = 120_000;
 /// The report period, in gaps between frames.
 const PERIOD_GAPS: u32 = 4;
-/// Allowance for a report's trip back, on top of two report periods.
+/// Report periods a source waits before it judges a silence as loss. Reports
+/// are lost like any frame, so one or two missing in a row say nothing about
+/// the data.
+const TIMEOUT_PERIODS: u32 = 4;
+/// Allowance for a report's trip back, on top of [`TIMEOUT_PERIODS`].
 const RTT_MARGIN_MS: u32 = 1_000;
 /// Frames per timeout group: they share one send time, their last.
 const GROUP: u32 = 8;
@@ -325,7 +329,7 @@ impl SourceRow {
     }
 
     fn timeout_ms(&self) -> u32 {
-        2 * report_period_ms(self.gap_ms) + RTT_MARGIN_MS
+        TIMEOUT_PERIODS * report_period_ms(self.gap_ms) + RTT_MARGIN_MS
     }
 
     /// The seqnos of the ring that slot `slot` carried.
