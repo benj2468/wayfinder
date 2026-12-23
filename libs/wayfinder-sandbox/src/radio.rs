@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use interfaces::frame::MAX_LINK_FRAME_LEN;
 use interfaces::link::LinkMetrics;
+use wayfinder::link::LinkSpeed;
 
 use crate::csma::Countdown;
 use crate::csma::Csma;
@@ -341,6 +342,17 @@ impl Medium {
         if let Some(radio) = self.radios.get_mut(n) {
             radio.prune(now_us);
             radio.tx.push((now_us, until_us));
+        }
+    }
+
+    /// How fast its routers are told it is (`Link.speed` in Python).
+    pub(crate) fn speed(&self) -> LinkSpeed {
+        if self.bitrate_bps < 100e3 {
+            LinkSpeed::Slow
+        } else if self.bitrate_bps > 2e6 {
+            LinkSpeed::Fast
+        } else {
+            LinkSpeed::Medium
         }
     }
 
