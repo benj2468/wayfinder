@@ -197,7 +197,9 @@ errors:
 The bias is about 1%, too small to change a conclusion, but no number of seeds
 would have averaged it out. Re-rolling only the channel (`delivery_seed`, four
 draws, seeds 0-99, 200-2000 ms) moves that figure by 0.005 at most, so the
-difference is the schedule's.
+difference is the schedule's. That control, used again below, passed
+`delivery_seed=f"placebo-{seed}-{j}"` for j = 0 to 3 to the `Simulation` in
+`run_field`, with `mac_seed` unset; the sweep has no flag for it.
 
 The times did not move measurably: the median time to first full coverage at
 200-2000 ms is 0.5 s under the fixed MACs and every draw, and the mean paired
@@ -207,7 +209,8 @@ does depend on the dice, by about as much for the schedule as for the channel
 3-hop fields of seeds 0-39 is not reproducible: it reads 1.0 to 3.0 s across
 the four schedule draws, 5.1 s with the fixed MACs, and 1.0 to 7.6 s across the
 four channel draws. The sweep's headline therefore quotes only depths with at
-least 15 fields (`MIN_MEDIAN_FIELDS`).
+least 15 fields (`MIN_MEDIAN_FIELDS`). A run too short to give two such depths
+(the default 40 seeds only just does) quotes every depth, and says so.
 
 ### A browser-sandbox scenario file
 

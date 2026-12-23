@@ -326,7 +326,14 @@ def showcase(runs: Sequence[Convergence], *, seeds: int) -> Showcase:
         f"Fields at depth {', '.join(str(r.diameter) for r in at_default)}: "
         f"{', '.join(str(r.runs) for r in at_default)}."
     )
-    medianable = [r for r in at_default if r.runs >= MIN_MEDIAN_FIELDS] or at_default
+    medianable = [r for r in at_default if r.runs >= MIN_MEDIAN_FIELDS]
+    bins = f"depths with fewer than {MIN_MEDIAN_FIELDS} fields are in the chart only"
+    if len(medianable) < 2:  # A short sweep: no two depths to compare.
+        medianable = at_default
+        bins = (
+            f"fewer than two depths had {MIN_MEDIAN_FIELDS} fields, "
+            "so every depth counts"
+        )
     shallow = min(medianable, key=lambda r: r.diameter or 0)
     deepest = max(medianable, key=lambda r: r.diameter or 0)
     return Showcase(
@@ -348,8 +355,7 @@ def showcase(runs: Sequence[Convergence], *, seeds: int) -> Showcase:
             Headline(
                 f"{_fmt(shallow.median_first_full_s)} → {_fmt(deepest.median_first_full_s)}",
                 f"{_depth(shallow)} → {_depth(deepest)}",
-                f"median, {_label(DEFAULT_SCHEDULE_MS)}; depths with fewer than "
-                f"{MIN_MEDIAN_FIELDS} fields are in the chart only",
+                f"median, {_label(DEFAULT_SCHEDULE_MS)}; {bins}",
             ),
             Headline(
                 f"{default.dropped} of {default.runs}",
