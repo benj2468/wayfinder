@@ -6,7 +6,6 @@ type: feature
 priority: normal
 tags:
     - area::sim
-    - type::security
 created_at: 2026-12-23T00:30:00Z
 updated_at: 2026-12-23T00:30:00Z
 parent: wf-g4me
@@ -15,7 +14,7 @@ parent: wf-g4me
 The first half of phase 2 of `docs/design/60-attack-game.md` (§3.2). Useful to the sandbox without the game.
 
 - [ ] An optional `auth` field in the scenario format, in the Rust engine and the Python loader. Absent means today's behaviour, bit for bit.
-- [ ] Each node gets a keypair, its derived MAC, a certificate, an epoch and a session entropy, all from the match seed.
+- [ ] Each node gets a keypair, its derived MAC, a certificate, an epoch and a session entropy, all from a 32-byte match secret in `auth` through a keyed hash with a label per use. Never from the 64-bit scenario seed or `Rng`. Session entropy is keyed per node and boot. A test that changing only the seed changes no key, and that a rebooted node gets new entropy.
 - [ ] `wayfinder_log::uptime_ms` works on `wasm32-unknown-unknown`. Today it reads `std::time::Instant`, which aborts there, so the first alarm an authenticated node raises kills the module. Found by running a prototype under node.
 - [ ] Each node has its own alarm board, so nodes in one process do not share one.
 - [ ] A parity scene that runs signed in both engines, and a wasm test that runs signed to the end.

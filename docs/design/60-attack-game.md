@@ -123,8 +123,17 @@ later phases are dropped and the bean records why.
 trivially without them. A scenario gains an optional `auth` field; absent means
 today's behaviour. With it each node has a keypair, a MAC derived from it, a
 certificate from a per-match root, a fixed wall-clock epoch and a session entropy
-(design 51), all derived from the match seed, as `scenario.py`'s `_build_driver`
-and `_install_credential` do. Two problems found while prototyping it:
+(design 51), as `scenario.py`'s `_build_driver` and `_install_credential` do.
+
+**Keys never come from the match seed.** That seed is 64 bits and drives an
+invertible generator (`rng.rs`), and a bot can observe some of its draws, such as
+fading. So `auth` carries its own 32-byte **match secret**. The root, every node's
+key and every session entropy come from it through a keyed hash with a separate
+label per use, as `security.py` does. Session entropy is also keyed on the node's
+boot count, because a killed node reboots and must not repeat its challenge
+nonces. A practice match's secret may be public.
+
+Two problems found while prototyping it:
 
 - **The router traps in wasm.** The first alarm an authenticated node raises
   calls `wayfinder_log::uptime_ms`, which reads `std::time::Instant`. That is not
@@ -134,7 +143,7 @@ and `_install_credential` do. Two problems found while prototyping it:
 - **Certificate minting is behind `wayfinder-auth`'s `std` feature**, which pulls
   in `getrandom` 0.2, which does not compile for that target without its `js`
   feature. Enable that in the sandbox's wasm32 dependencies. Nothing calls it,
-  since every key comes from the seed.
+  since every key comes from the match secret.
 
 **The attacker.** The engine gains a second kind of transmitter that is not a
 node: three attacker radios, each with a position, going through the same
@@ -154,7 +163,7 @@ tick(ptr, len) -> i64   every 20 ms of match time: observations in, actions out
 | | Contents |
 |---|---|
 | **Observes**, per radio | its own position and remaining energy; each frame it decoded since the last tick (bytes, signal strength, time); how long the channel was busy; whether it was itself transmitting, and so deaf |
-| **Is not told** | node positions, names or count, routes, delivery so far, the score, the match seed, or frames its radios lost or could not hear |
+| **Is not told** | node positions, names or count, routes, delivery so far, the score, the match seed or secret, or frames its radios lost or could not hear |
 | **May do**, per radio | `move` (up to 15 m/s), `jam` (power, up to 1 s), `transmit` (any bytes up to the link's maximum frame, with any source address), or nothing |
 
 Both directions are a versioned little-endian record format, bounded to 64 KiB a
@@ -162,7 +171,8 @@ tick. A bad action is ignored and counted, and the count is shown to the player.
 
 **Limits:** module 512 KiB, memory 4 MiB, 5 million fuel units a tick and 500
 million a match (about 3 s, M4). Fuel is counted in instructions, not time, so a
-bot runs out at the same instruction everywhere. Running out, or trapping, ends
+bot runs out at the same instruction everywhere. `wasmi` does not charge fuel for
+loading a module, so its stack and table limits are set explicitly too. Running out, or trapping, ends
 the bot's turn for the rest of the match and the score stands.
 
 **Determinism.** The engine's own floats already go through `libm`. Bots may use
@@ -191,9 +201,12 @@ phase 2 uses 60 s matches and reports what it measured.
 
 - **The server runs every ranked entry.** The client sends a bot, never a score.
 - **Hidden seeds.** A season (about a month) has one map set and ten seeds,
-  derived from a server secret. The same ten serve every entry, so scores compare.
+  each with its own match secret (§3.2), all derived from a server secret. Every
+  seed gets a new process and a new bot instance, so a bot carries nothing from
+  one match into the next. The same ten serve every entry, so scores compare.
   Only the mean is returned: per-seed scores would let a player probe. Seeds, and
-  the action logs that are cleared (§5), are published when the season closes, so
+  the action logs that are cleared (§5), are
+  published when the season closes, so
   anyone can check the board.
 - **The runner pulls.** Every 30 s it asks the Worker for the oldest waiting
   entry, which it holds on a lease, so a runner that dies loses nothing. D1 is
@@ -223,9 +236,10 @@ database or hostname.
 `workers-oauth-provider` library handles the MCP sign-in and sends the player to
 the same GitHub login. Four tools: `read_rules`, `submit_bot` (the same endpoint
 and daily limits as the page), `practice` (one public seed, at most 5 a day, run by
-the runner behind the ranked entries) and `get_replay` (the player's own). Text a
-player wrote, such as a display name, is returned in a separate field marked as untrusted,
-because another player's agent will read it.
+the runner behind the ranked entries) and `get_replay` (the player's
+own: practice at once, ranked when the season closes). Text a player wrote, such
+as a display name, is returned in a separate field marked as untrusted, because
+another player's agent will read it.
 
 ## 4. Infrastructure
 
@@ -308,8 +322,8 @@ over a limit returns errors until midnight UTC. It is never billed.
 - **What free costs us.** Ranked results take minutes, not seconds. Oracle may
   reclaim a machine that has been idle for a week, which a quiet game is. Entries
   then wait in D1, the page says ranked play is paused, and the VM is rebuilt from
-  the repository. Its archive of old entries would be lost, so an entry worth
-  keeping is copied into the repository at triage (§5).
+  the repository. Its archive of old entries would be lost, but not a finding: a
+  reproduced attack is in the repository as a scenario by then (§5).
 
 ## 5. From a winning entry to a better router
 
@@ -323,11 +337,14 @@ over a limit returns errors until midnight UTC. It is never billed.
    action log through `Adversary` and `Simulation.jam`. An attack that transmits
    depends on what it heard, so its frames mean nothing in a different run: the
    simulator runs the bot itself, through a `wayfinder-py` binding to the same
-   `wasmi` host. An attack that works only in the sandbox is an engine bug, filed
+   `wasmi` host. **That happens only on the runner VM, inside the same process
+   sandbox as a ranked match (§6)**, never on a team machine or in CI. An attack that works only in the sandbox is an engine bug, filed
    as one.
 4. **File it.** A reproduced attack becomes a scenario. Its case in the
    `red_team.py` battery is the security engineer's to add, and a router weakness
-   gets its own bean.
+   gets its own bean. **A player's `.wasm` never enters the repository.** The
+   scenario's bot is source that a team member wrote or has read, built in the
+   pull request that adds it.
 5. **Training last**, only on reproduced attacks, at most a fixed number per
    player, with whole players and whole seasons held out for testing.
 
@@ -353,15 +370,18 @@ security-engineer reviews phases 2 and 3.
 | Read or change the engine, to forge a score | The bot is interpreted by `wasmi`, with its own memory and no imports. |
 | Escape `wasmi` | Each match runs in its own process on the VM: an unprivileged user, no network, a read-only filesystem, a memory limit and a system-call filter. The worst case is a wrong score for that match. The parent process does the talking. |
 | Escape that too | The VM is not the certificate authority, shares no network or secret with it, and accepts only Ben's SSH. It holds the runner key and the season secret, so the attacker could forge scores and read the season's bots. It is then rebuilt and both are changed. |
-| Run for ever, or exhaust memory | Fuel, memory and module limits, then a time limit on the match's process. |
+| Run for ever, or exhaust memory | Fuel, memory and module limits, then a time limit on the match's process, which covers loading the module. |
 | Run up a bill | Nothing is billed: free-plan limits stop, and the VM is a fixed size (§4.3). |
-| Learn the hidden seeds | The bot is given its own random seed, not the match's. Only the mean score is returned. |
+| Learn the hidden seeds | The bot is given its own random seed, not the match's. Only the mean score is returned, and a ranked replay, which needs the seed, opens when the season closes. |
+| Work out a node's key, and pass it off as a protocol attack | Keys come from the 32-byte match secret, never from the match seed (§3.2). Knowing the seed gives no key. |
+| Replay one match's signed frames in another | Each seed has its own root and a fresh bot instance (§3.3). |
+| Reach a team machine through triage | Their bot runs only on the runner VM, and their binary never enters the repository (§5). |
 | Send a poisoned dataset | §5, step 5. |
 | Attack the page | Names are drawn with `textContent`, under the site's content security policy. |
 
-Node keys are derived from the match seed, so **whoever knows a seed holds every
-node's key**. That is fine for practice, where only the player loses. It is why
-ranked seeds stay on the server until the season ends.
+**Whoever holds a match secret holds every node's key.** That is fine for
+practice, where only the player loses. It is why ranked secrets, like the seeds,
+stay on the runner until the season ends.
 
 The runner pins its `wasmi` version, and an advisory against it closes ranked
 play until it is updated.
