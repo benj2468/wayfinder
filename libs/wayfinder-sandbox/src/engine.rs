@@ -52,6 +52,25 @@ const FLOW_MAGIC: &[u8; 6] = b"wfFLOW";
 const FLOW_PAYLOAD_LEN: usize = 12;
 /// Odd constant separating the per-node phase streams from the delivery stream.
 const PHASE_STREAM: u64 = 0xa076_1d64_78bd_642f;
+/// Separates the MAC-prefix draw from the run's other streams; must match
+/// `scenario.py`'s `_MAC_STREAM`, so both engines draw the same prefix.
+const MAC_STREAM: u64 = 0xe703_7ed1_a0b4_28db;
+
+/// The first five bytes of every unsigned node's MAC: [`AUTO_MAC_OUI`], or,
+/// with a `mac_seed`, `0x02` (locally administered, unicast) and four bytes
+/// drawn from it (`scenario.py`'s `_auto_mac_prefix`). A router's Trickle
+/// jitter reads bytes 2-5 of its MAC, so the drawn bytes are what lets a seed
+/// pick the OGM schedule; the last byte stays the node's number, so the MACs
+/// of one run stay distinct.
+fn auto_mac_prefix(mac_seed: Option<u64>) -> [u8; 5] {
+    match mac_seed {
+        None => AUTO_MAC_OUI,
+        Some(seed) => {
+            let [b, c, d, e] = (Rng::new(seed ^ MAC_STREAM).next_u64() as u32).to_le_bytes();
+            [0x02, b, c, d, e]
+        }
+    }
+}
 
 /// One scheduled happening. The derived order only breaks ties between events
 /// at the same instant *and* insertion number, which never happens; it exists
@@ -334,8 +353,8 @@ impl Engine {
             inserted: 0,
             exchanges: 0,
         };
+        let [a, b, c, d, e] = auto_mac_prefix(scenario.mac_seed);
         for (idx, spec) in scenario.nodes.iter().enumerate() {
-            let [a, b, c, d, e] = AUTO_MAC_OUI;
             // An unsigned node is numbered from 1, as the simulator numbers
             // them: a router's Trickle jitter is seeded from its MAC, so any
             // other numbering gives a node a different OGM schedule in each

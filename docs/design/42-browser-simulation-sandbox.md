@@ -195,7 +195,11 @@ the Python simulator:
 Positions are metres on a flat plane. `radio.noise_sigma_db` (per-frame
 Gaussian RSSI jitter, in dB) and `radio.delivery_steepness` (the width of the
 delivery waterfall, in 1/dB) are optional and default to `FreeSpacePathLoss`'s
-own defaults, 1.5 and 0.3; a loader must read them when present. Unknown fields
+own defaults, 1.5 and 0.3; a loader must read them when present. An optional
+top-level `mac_seed` (a u64, absent by default) numbers the unsigned nodes'
+automatic MACs under a prefix drawn from it rather than `02:00:00:00:00`, the
+same in both engines, so that a run's seed can reach the routers' Trickle
+jitter (wf-k9ff, `sim/README.sim.md`). Unknown fields
 are an error (the Python loader must reject them too), so a typo is never
 silently ignored. The format is deliberately the subset of
 the Python `Simulation`'s constructor arguments the sandbox implements. That

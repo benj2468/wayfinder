@@ -132,6 +132,41 @@ loops together are what movement costs; on the default fields loops were
 most of it.
 Terrain and a contended medium are not drawn yet.
 
+### A seed does not pick the OGM schedule unless asked
+
+A router seeds its Trickle jitter from bytes 2-5 of its MAC
+(`batman::engine::jitter_seed`), and a node without an explicit or
+credential-derived MAC is `02:00:00:00:00:<n>`, numbered from 1 in file order,
+in every run. So every `seed` of a scenario runs each node on the same OGM
+schedule (wf-k9ff), and a mean over seeds samples one schedule per node: its
+standard error leaves out the schedule's variance. `Simulation(mac_seed=...)`
+numbers those MACs under a prefix drawn from `mac_seed` instead (`0x02`, then
+four drawn bytes, then the number), and a sandbox file's optional `mac_seed`
+does the same in both engines, which draw the same MACs from it. Pass
+`mac_seed=seed` for a sweep whose error bars should cover the schedule. It is
+off by default because every published result and pinned preset seed was
+measured with the fixed MACs; `build_simulation()` and the sweeps do not pass
+it yet.
+
+Over seeds 0-199 of each parity scene (`libs/wayfinder-sandbox/tests/parity/`,
+Python engine, on `main` at 166b7d3 plus the `mac_seed` change), mean delivered and its spread across
+seeds, fixed MACs against `mac_seed=seed`:
+
+| scene | fixed: mean (sd) | `mac_seed=seed`: mean (sd) |
+| --- | --- | --- |
+| two-way | 0.9931 (0.0056) | 0.9930 (0.0060) |
+| two-way-deaf | 0.0893 (0.0178) | 0.0921 (0.0204) |
+| two-way-esp-now | 0.9925 (0.0056) | 0.9928 (0.0056) |
+| hidden-senders | 0.9392 (0.0387) | 0.9410 (0.0392) |
+| jammed | 0.7483 (0.0115) | 0.7483 (0.0117) |
+| grid | 0.9913 (0.0181) | 0.9937 (0.0070) |
+
+No mean moves by more than two standard errors on these scenes. The spread
+does, in both directions: on two-way-deaf the fixed MACs understate it by
+about an eighth, and on the grid they overstate it (sd 0.018 against 0.007),
+so one schedule's spread is not a stand-in for many. A scene whose result
+turns on when OGMs go out can differ more.
+
 ### A browser-sandbox scenario file
 
 `wayfinder_sim.sandbox.load(path)` reads a scenario file in the format the
