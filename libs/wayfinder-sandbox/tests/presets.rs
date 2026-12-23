@@ -208,12 +208,13 @@ mod kill_a_relay {
                 "seed {seed}: the stream never recovers from losing {VICTIM}"
             );
         }
-        // On a seed where the stream goes another way the kill is a bystander.
-        // The page says so; this bounds how often a visitor meets that. With
-        // the nodes numbered as the simulator numbers them (wf-dfgp), n12
-        // carries the stream on seeds 1, 5 and 7, as on 2 of 10 in the lab.
+        // On a seed where the stream goes another way at the kill, the kill
+        // hits a relay not in use. The page says so; this bounds how often a
+        // visitor meets that. With the nodes numbered as the simulator numbers
+        // them (wf-dfgp), n12 carries the stream at 59 s on seeds 0, 1, 4, 5
+        // and 7.
         assert!(
-            on_path >= 3,
+            on_path >= 5,
             "{VICTIM} carries the stream on only {on_path} of 10 seeds"
         );
     }

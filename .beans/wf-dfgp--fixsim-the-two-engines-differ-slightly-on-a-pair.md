@@ -32,13 +32,19 @@ in the sandbox and 5 in Python. Without those seeds the engines agreed
 
 The sandbox now numbers from 1 (`libs/wayfinder-sandbox/src/engine.rs`,
 `Engine::new`). With the tick phases pinned and the channel noise off, the two
-engines now put the same frames on the air at the same instants, line for
-line, and deliver the same packets. Over seeds 0-79: sandbox 0.0886 ± 0.0025,
-Python 0.0851 ± 0.0020.
+engines put the same frames on the air at the same instants, line for line,
+and deliver the same packets (checked on the branch's first base, 9c576ab).
+
+Re-measured on the branch merged with `main` at 9f69be9 (so with #500's
+late-path ranking), seeds 0-79 of `two-way-deaf`: sandbox 0.0886 ± 0.0025,
+Python 0.0851 ± 0.0020 (standard errors; a freshly rebuilt `wayfinder_py`).
+The gap is 0.0035 against a combined standard error of 0.0032, so about one
+standard error, where it was about four before. #500 changed nothing here: a
+pair has one path each way, so there is no late path to rank.
 
 Ruled out on the way: the router's clock resolution (truncating the sandbox's
 to whole ms moved nothing), the order of `RxEnd` and `TxDone` at one instant,
 and a stale `wayfinder_py` build.
 
 The "Kill a relay" preset's seed had been picked under the old numbering. It
-moves from 5 to 1 (see the PR).
+moves from 5 to 1 (see the PR, #507).

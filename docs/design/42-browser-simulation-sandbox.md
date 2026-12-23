@@ -549,9 +549,9 @@ Decided in phase 5 (wf-252: lab scenarios in the sandbox):
     the lab killed. Two fields differ, because the engines differ. The lab's
     link has no airtime, so the sandbox gets the 10 Mb/s medium. And the
     sandbox draws its own random numbers, so the lab's seed would name a
-    different run: on seed 0 the sandbox's stream goes team–n22–n11–n10–hq,
-    and the kill of n12 has no visible effect. The scenario therefore runs on
-    `failover.SANDBOX_SEED` (1). That is the seed
+    different run: on seed 6, the lab's showcase run, the sandbox's stream
+    goes team–n22–n11–n10–hq at the kill rather than through n12. The
+    scenario therefore runs on `failover.SANDBOX_SEED` (1). That is the seed
     `libs/wayfinder-sandbox/tests/presets.rs` pins the story to. The page
     says the run differs in detail from the lab's.
 25. **The published scenario is the "Kill a relay" preset, so one is pinned
