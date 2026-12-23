@@ -213,7 +213,8 @@ mod kill_a_relay {
         // The page says so; this bounds how often a visitor meets that. The
         // team's three neighbours are about equally good, and since nodes wait
         // before they re-flood (design 61) none of them wins by being first:
-        // over seeds 0-79 the victim carries the stream on 35. These ten are a
+        // over seeds 0-79 the victim carries the stream on 53 (at 78cec435,
+        // with design 47 §11's hold on the advertised next hop). These ten are a
         // small draw from that, so the bound only keeps the loop above busy.
         assert!(
             on_path >= 2,

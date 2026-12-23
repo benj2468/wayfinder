@@ -368,7 +368,7 @@ the live one:
     `wayfinder-stm32f411`; the WL55 has no flash to spare (#75, design 28).
   - **A board that gains local egress** cannot use this design's counter as
     it stands: an A/B `FlashStore` write per boot erases a flash page every
-    boot. It needs its own counter design, filed with that board's work.
+    boot. It needs its own counter design, filed with that board's work (wf-s9gc).
 
 - **Why a persisted counter and not a random per-boot value.** A random epoch
   needs no flash, but the destination cannot tell a new random epoch from an
