@@ -18,12 +18,15 @@ blocked_by:
 
 Phase 3 of `docs/design/60-attack-game.md` (§3.3, §4, §5). Starts only if phase 1 passed its fun test. Needs the security-engineer's review.
 
-- [ ] Measure one signed match on Cloudflare first, and correct §4.3's cost estimate.
-- [ ] `infra/game/`, an OpenTofu root with its own state: D1, R2, the queue and its dead-letter queue.
+It must cost nothing to run (Ben, 2026-12-23).
+
+- [ ] Measure first: one signed match on an `E2.1.Micro`, and sign-in and a 512 KiB upload inside the free Worker's 10 ms. Set the daily cap from the result.
+- [ ] `infra/game/`, an OpenTofu root with its own state: D1 and the runner VM, in a network apart from the certificate authority's, limited to Always Free sizes.
+- [ ] `nix/machines/game-runner`.
 - [ ] GitHub sign-in with no scopes, storing no email address, and account deletion.
-- [ ] The runner Worker: re-runs every entry on the season's hidden seeds and returns only the mean.
-- [ ] The daily caps, enforced before anything is queued.
+- [ ] The runner: pulls entries from the Worker, opens no port, runs each match in its own sandboxed process, re-runs every entry on the season's hidden seeds and returns only the mean.
+- [ ] The daily caps, enforced before an entry is stored.
 - [ ] Entries private by default, the triage list, and the `/status` page.
 - [ ] The simulator runs a stored bot, so a winning attack can be reproduced in `sim/`.
 
-Ben's: Workers Paid and its spending limit, the GitHub OAuth app, the three secrets, `tofu apply`, and the wording of the terms.
+Ben's: `tofu apply` and the VM install, the GitHub OAuth app, the secrets, and the wording of the terms.

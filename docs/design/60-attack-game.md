@@ -7,7 +7,7 @@ every decision in §9.
 strangers' code runs, the Cloudflare infrastructure, and what happens to a
 winning attack. It adds, over time: a page and a Worker under a new `game/`
 directory, attacker support in `libs/wayfinder-sandbox`, a bot runner, a
-`game.yml` workflow and `infra/game/`. **Not touched:** the router, the wire
+`game.yml` workflow, `infra/game/` and one NixOS machine. **Not touched:** the router, the wire
 formats, the existing site and sandbox pages, `infra/oracle/`, and any real
 node. This PR contains no code.
 
@@ -71,7 +71,8 @@ inside the engine's module, ran 120 million fuel units of a bot loop in 0.66 s.
 - Every defending node is the real router; from phase 2, a signed one.
 - A ranked score nobody can forge, from a run anyone can later check.
 - A stranger's code can reach nothing but its own match.
-- A hard ceiling on spend.
+- **It costs nothing to run**, in every phase, and cannot run up a bill (Ben,
+  2026-12-23).
 
 **Non-goals**
 
@@ -159,7 +160,7 @@ tick(ptr, len) -> i64   every 20 ms of match time: observations in, actions out
 Both directions are a versioned little-endian record format, bounded to 64 KiB a
 tick. A bad action is ignored and counted, and the count is shown to the player.
 
-**Limits:** module 1 MiB, memory 4 MiB, 5 million fuel units a tick and 500
+**Limits:** module 512 KiB, memory 4 MiB, 5 million fuel units a tick and 500
 million a match (about 3 s, M4). Fuel is counted in instructions, not time, so a
 bot runs out at the same instruction everywhere. Running out, or trapping, ends
 the bot's turn for the rest of the match and the score stands.
@@ -178,15 +179,14 @@ phase 2 uses 60 s matches and reports what it measured.
 ### 3.3 Phase 3: accounts and ranked runs
 
 ```
- browser ── game.wayfndr.dev ──► Worker "wayfinder-game"
-                                 (page, sign-in, API)
-                                   │  D1: players, entries, results
-                                   │  R2: bots, action logs, engine builds
-                                   ▼
-                                 Queue: one message per entry and seed
-                                   ▼
-                                 Worker "wayfinder-game-runner" (no public address)
-                                   engine wasm ─ wasmi ─ bot
+ browser ── game.wayfndr.dev ──► Worker "wayfinder-game" ── D1 (players,
+                                 page, sign-in, API         entries, results)
+                                   ▲
+                                   │ HTTPS, always opened by the runner:
+                                   │ "next entry?" … "here is its result"
+                                   │
+                                 runner: a second free Oracle VM
+                                   engine (native) ─ wasmi ─ bot
 ```
 
 - **The server runs every ranked entry.** The client sends a bot, never a score.
@@ -195,14 +195,22 @@ phase 2 uses 60 s matches and reports what it measured.
   Only the mean is returned: per-seed scores would let a player probe. Seeds, and
   the action logs that are cleared (§5), are published when the season closes, so
   anyone can check the board.
-- **Limits:** three ranked entries per player per day, 100 a day overall, one
+- **The runner pulls.** Every 30 s it asks the Worker for the oldest waiting
+  entry, which it holds on a lease, so a runner that dies loses nothing. D1 is
+  the queue. The VM opens no port for the game (only SSH, to
+  Ben's address) and holds no Cloudflare credential, only a key for those two
+  endpoints.
+- **Limits:** three ranked entries per player per day, 50 a day overall, one
   running per player. Practice is unlimited because it runs on the player's own
-  machine. The overall cap also bounds spend (§4.3).
+  machine. The 512 KiB module limit keeps an entry
+  inside D1's 2 MB row.
 - **Engine versions.** A season is pinned to one engine build, so a router fix
-  does not move the board mid-season. The runner bundles only that build, because
-  a Worker cannot compile wasm it fetches at run time. Each build is kept in R2
-  under its hash, and an old replay loads its own build in the browser, which can.
-  Builds are kept as long as any stored result refers to them.
+  does not move the board mid-season. The runner has that build natively, and the
+  page has the same source as wasm for replays. Builds are kept as static files,
+  under their hash, as long as any stored result refers to them.
+- **Storage.** D1 keeps the current season's bots and action logs. The runner
+  keeps every entry on its own disk, and the Worker drops the large columns when
+  a season closes, to stay inside D1's 500 MB.
 
 **Sign-in** is GitHub OAuth with no scopes requested. We store the numeric GitHub
 ID and a display name the player picks, never an email address. It is separate
@@ -214,71 +222,94 @@ database or hostname.
 `/mcp` on the same Worker, so an agent can play. Cloudflare's
 `workers-oauth-provider` library handles the MCP sign-in and sends the player to
 the same GitHub login. Four tools: `read_rules`, `submit_bot` (the same endpoint
-and daily limits as the page), `practice` (one public seed, at most 20 a day, as
-this one costs us CPU) and `get_replay` (the player's own). Text a player wrote,
-such as a display name, is returned in a separate field marked as untrusted,
+and daily limits as the page), `practice` (one public seed, at most 5 a day, run by
+the runner behind the ranked entries) and `get_replay` (the player's own). Text a
+player wrote, such as a display name, is returned in a separate field marked as untrusted,
 because another player's agent will read it.
 
 ## 4. Infrastructure
 
 ### 4.1 What each phase needs
 
-| Phase | Cloudflare resources | Plan | Secrets |
+| Phase | Resources | Cost | Secrets |
 |---|---|---|---|
-| 1 | Worker `wayfinder-game` serving only static files, on `game.wayfndr.dev` | Free | none on the Worker |
-| 2 | nothing new | Free | none |
-| 3 | + Worker `wayfinder-game-runner`; a D1 database; a private R2 bucket; a queue and a dead-letter queue | **Workers Paid** ($5 a month) | GitHub client secret, session key, season seed secret |
-| 4 | + a KV namespace for the OAuth library's tokens | Workers Paid | none new |
+| 1 | Worker `wayfinder-game` serving only static files, on `game.wayfndr.dev` | free | none on the Worker |
+| 2 | nothing new | free | none |
+| 3 | + a D1 database, and a second Always Free Oracle VM as the runner | free | Worker: GitHub client secret, session key, runner key. VM: runner key, season seed secret |
+| 4 | + a KV namespace for the OAuth library's tokens | free | none new |
 
 None of it exists yet. The domain's zone is already on Cloudflare, but the
 existing deploys only use Pages.
 
 **Why a Worker and not the existing Pages project:** phase 3 needs an API on the
-same origin, a queue consumer and bindings. Cloudflare's documentation recommends
-Workers with static assets over Pages for full-stack applications, and requests
-for static files are free and unlimited there too. Its own hostname also keeps
-the game's sign-in cookie and content security policy away from the main site.
+same origin. Cloudflare's documentation recommends Workers with static assets
+over Pages for full-stack applications, and requests for static files are free
+and unlimited there too. Its own hostname also keeps the game's sign-in cookie
+and content security policy away from the main site.
 
-**Why the free plan is not enough for phase 3:** it allows 10 ms of CPU per
-request, and one signed match needs about 13 s. The paid plan allows up to 5
-minutes, so each queue message runs one seed with `cpu_ms` set to 120 000.
+**Why matches do not run on the Worker:** the free plan allows 10 ms of CPU per
+request, and one signed match needs about 13 s. Everything the Worker does itself
+(sign-in, storing an entry, reading the board) has to fit in 10 ms. Waiting for
+GitHub or D1 does not count, but phase 3 measures sign-in and a 512 KiB upload
+before building on it.
+
+**Why a second VM and not the one we have:** the existing one is the mesh's
+certificate authority and may not run strangers' code (§6). Oracle's Always Free
+allowance covers two `E2.1.Micro` machines, plus 2 Ampere cores with 12 GB, and
+the authority uses part of it. The runner takes a second `E2.1.Micro` by
+default, since Ampere capacity is often unobtainable (`infra/oracle/README.md`).
 
 ### 4.2 Who owns what, and how it deploys
 
 This follows the split in `infra/oracle/site.tf`: OpenTofu creates the
 containers, `wrangler` fills them.
 
-- **`infra/game/`** is a new OpenTofu root with its own state: D1, R2, queues, KV.
-  Not a file in `infra/oracle/`, because a `tofu apply` for the game should not be
-  able to touch the certificate authority.
-- **`game/wrangler.toml`** declares both Workers, their bindings, the CPU limit
-  and the custom domain, which Cloudflare gives a DNS record when it is attached.
+- **`infra/game/`** is a new OpenTofu root with its own state: D1, KV, and the
+  runner VM in a network of its own, with no route to the authority's. Not a file
+  in `infra/oracle/`, because a `tofu apply` for the game should not be able to
+  touch the certificate authority. Like that root, it refuses any shape or size
+  outside Always Free.
+- **`nix/machines/game-runner`** is the VM, built by `mkCloudSystem` and installed
+  the way the authority is.
+- **`game/wrangler.toml`** declares the Worker, its bindings and the custom
+  domain, which Cloudflare gives a DNS record when it is attached.
 - **`.github/workflows/game.yml`** builds the module and deploys on merges to
   `main`, from a `game` environment limited to that branch. Its API token is new
   and can edit only Workers scripts, D1 and the zone's Workers routes. The `site`
   token stays Pages-only.
 - **Ben does by hand:** create the token and the environment, and in phase 3 run
-  `tofu apply`, move the account to Workers Paid, register the GitHub OAuth app,
-  and set the three secrets with `wrangler secret put`.
+  `tofu apply` and the VM install, register the GitHub OAuth app, and set the
+  secrets.
 
 A preview deploy of the Worker gives each phase a URL to try before the hostname
 points at it.
 
-### 4.3 Cost
+### 4.3 Staying free
 
-Prices as of 2026-12-22, from Cloudflare's pages (§8). The CPU figure is from this
-machine, so phase 3 re-measures it on Cloudflare first.
+Limits as published on 2026-12-22 (sources in §8). On Cloudflare's free plan, going
+over a limit returns errors until midnight UTC. It is never billed.
 
-An entry is ten seeds at about 13.5 s, plus up to 3 s of bot each: 165 CPU
-seconds. Workers Paid includes 30 million CPU-milliseconds a month, about 180
-entries, then charges $0.02 a million, so a further entry costs about $0.0033. At
-the 100-a-day cap that is roughly **$14 a month in total**, including the $5 plan.
-Storage, D1 and queue use at that size sit inside the included amounts.
+| | Free allowance | The game at its caps |
+|---|---|---|
+| Static files | unlimited | the page, the engine, the maps |
+| Worker requests | 100 000 a day | 2 880 from the runner's polling, plus players |
+| D1 | 5 million rows read and 100 000 written a day; 500 MB a database | 50 entries a day |
+| KV | 1 000 writes a day | MCP sign-ins only |
+| Oracle compute | two `E2.1.Micro`, and 2 Ampere cores with 12 GB | the second `E2.1.Micro` |
 
-The daily cap is enforced in D1 when an entry is accepted, before anything is
-queued. Cloudflare's own Workers spending limit is set behind it, at $25. That
-limit is account-wide: reaching it stops every Worker in the account, though not
-static files or the Pages site.
+- **No R2 and no Queues.** R2 bills past its free 10 GB instead of stopping, and
+  D1 already does the queue's job.
+- **Do not move the account to Workers Paid** for this. That is what turns limits
+  into charges.
+- **Capacity.** A native signed match took 4.7 s here. An `E2.1.Micro` is an
+  eighth of a core, so this assumes eight times that: about 40 s a seed, 7 minutes an
+  entry, and 50 entries in 6 hours. Phase 3 measures it first and sets the cap from
+  the result.
+- **What free costs us.** Ranked results take minutes, not seconds. Oracle may
+  reclaim a machine that has been idle for a week, which a quiet game is. Entries
+  then wait in D1, the page says ranked play is paused, and the VM is rebuilt from
+  the repository. Its archive of old entries would be lost, so an entry worth
+  keeping is copied into the repository at triage (§5).
 
 ## 5. From a winning entry to a better router
 
@@ -320,10 +351,10 @@ security-engineer reviews phases 2 and 3.
 | A player might | What stops it |
 |---|---|
 | Read or change the engine, to forge a score | The bot is interpreted by `wasmi`, with its own memory and no imports. |
-| Escape `wasmi` | It lands inside the engine's wasm instance, which itself imports nothing that does I/O. The worst case is a wrong score for that run. |
-| Escape that too | The runner has no public address and holds only the queue, the bucket, the database and the season secret. Sign-in secrets are on the other Worker. |
-| Run for ever, or exhaust memory | Fuel, memory and module limits, then the Worker's CPU limit. |
-| Run up a bill | The daily caps, then the account's spending limit (§4.3). |
+| Escape `wasmi` | Each match runs in its own process on the VM: an unprivileged user, no network, a read-only filesystem, a memory limit and a system-call filter. The worst case is a wrong score for that match. The parent process does the talking. |
+| Escape that too | The VM is not the certificate authority, shares no network or secret with it, and accepts only Ben's SSH. It holds the runner key and the season secret, so the attacker could forge scores and read the season's bots. It is then rebuilt and both are changed. |
+| Run for ever, or exhaust memory | Fuel, memory and module limits, then a time limit on the match's process. |
+| Run up a bill | Nothing is billed: free-plan limits stop, and the VM is a fixed size (§4.3). |
 | Learn the hidden seeds | The bot is given its own random seed, not the match's. Only the mean score is returned. |
 | Send a poisoned dataset | §5, step 5. |
 | Attack the page | Names are drawn with `textContent`, under the site's content security policy. |
@@ -332,33 +363,35 @@ Node keys are derived from the match seed, so **whoever knows a seed holds every
 node's key**. That is fine for practice, where only the player loses. It is why
 ranked seeds stay on the server until the season ends.
 
-Two bugs in one interpreter would be needed to do more than corrupt a score, so
-the runner pins its `wasmi` version, and an advisory against it closes ranked
+The runner pins its `wasmi` version, and an advisory against it closes ranked
 play until it is updated.
 
 ## 7. Observability
 
 The runner records, per run: engine build, CPU time, fuel used, ignored actions
 and how the bot ended. A `/status` page shows queue depth, entries today against
-the cap, and whether ranked play is open. A message that fails three times goes
-to the dead-letter queue and its entry is shown as "could not run", never as a
+the cap, when the runner was last heard from, and whether ranked play is open. An
+entry whose lease expires three times is shown as "could not run", never as a
 score. If a match needs a router signal that does not exist, it goes into
 `CentralRouter` through the `add-metric` skill, not into the game.
 
 ## 8. Alternatives considered
 
-- **Cloudflare Dynamic Workers for bots.** Built for this, and faster, since the
-  bot is compiled. But the limit is CPU time, not instructions, so a slow machine
-  can fail a bot that passed elsewhere, and practice in the browser would be a
-  different runtime. `wasmi` gives one runtime everywhere, and at the budgets in
-  §3.2 speed does not matter.
-- **A container or VM with `wasmtime`.** Native code would cut the signed match
-  from 13 s to about 5 s and has the same fuel idea. Cloudflare Containers charges
-  $0.00002 per vCPU-second, the same as Workers' CPU rate, plus memory, and it is
-  an image to patch. It is the fallback if the runner outgrows Workers' limits.
-  The runner is ordinary Rust, so that is a new shell, not a rewrite.
-- **The Oracle machine that runs the certificate authority.** Free, but it holds
-  the mesh root of trust. Strangers' code does not go there.
+- **Running matches on Cloudflare (Workers Paid).** The first draft of this doc:
+  results in seconds and no machine to look after, for about $14 a month at 100
+  entries a day. Rejected by Ben, who does not want to spend money on it. The
+  runner is ordinary Rust, so moving it there later is a new shell, not a rewrite.
+- **The Oracle machine we already have.** It holds the mesh root of trust, so
+  strangers' code does not go there, however well contained. A second machine is
+  just as free.
+- **A GitHub Actions job as the runner.** Free for a public repository, but it is
+  meant for building this project, not for serving a game, and puts strangers'
+  code beside the repository's workflows.
+- **The players' browsers re-running each other's entries.** No server at all, but
+  the hidden seeds would not be hidden and a score could be forged by agreement.
+- **`wasmtime` in place of `wasmi` on the VM.** Faster, with the same fuel idea,
+  but it does not run in the browser, so practice and ranked play would differ. At
+  the budgets in §3.2 speed does not matter.
 - **JavaScript or Python bots.** Easier to start with, but far harder to bound
   and to make repeatable. Anything that compiles to wasm without imports works.
 - **A new seed set per entry.** Harder to tune against, but scores would no
@@ -369,9 +402,8 @@ score. If a match needs a router signal that does not exist, it goes into
 Sources: [Workers limits](https://developers.cloudflare.com/workers/platform/limits/),
 [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/),
 [static assets billing](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/),
-[spending limits](https://developers.cloudflare.com/workers/platform/spend-management/),
-[Dynamic Workers pricing](https://developers.cloudflare.com/dynamic-workers/pricing/),
-[Containers pricing](https://developers.cloudflare.com/containers/pricing/),
+[D1 limits](https://developers.cloudflare.com/d1/platform/limits/),
+[Oracle Always Free](https://docs.oracle.com/en-us/iaas/Content/FreeTier/resourceref.htm),
 [MCP authorization](https://developers.cloudflare.com/agents/model-context-protocol/protocol/authorization/).
 
 ## 9. Decisions
@@ -379,8 +411,9 @@ Sources: [Workers limits](https://developers.cloudflare.com/workers/platform/lim
 Ben's, each with the recommendation this doc is written to:
 
 1. **Host:** Cloudflare Workers on `game.wayfndr.dev`, from phase 1 (§4.1).
-2. **Spend:** nothing until phase 3, then Workers Paid with a 100-entry daily cap
-   (about $14 a month at the cap) and a $25 spending limit (§4.3).
+2. **Spend: none** (Ben, 2026-12-23). The recommendation that follows from it:
+   ranked matches run on a second Always Free Oracle VM, never on the certificate
+   authority's (§4.1).
 3. **Sign-in:** GitHub only (§3.3).
 4. **The gate:** phases 3 and 4 do not start unless phase 1 passes its fun test
    (§3.1). Phase 2's authenticated nodes may start earlier, since the sandbox can
@@ -411,6 +444,8 @@ For the implementing session:
   `_session_entropy`, `inject`, `jam`.
 - `sim/src/wayfinder_sim/adversary.py`: the attacker being ported.
 - `www/sim/sandbox/`: the editor, playback, sharing and worker phase 1 reuses.
+- `infra/oracle/`, `nix/machines/wayfinder-ca/`, `flake.nix` (`mkCloudSystem`):
+  the patterns for the runner VM.
 - `infra/oracle/site.tf`, `.github/workflows/site.yml`: the patterns `infra/game/`
   and `game.yml` follow. `.github/` is Ben's, so the workflow is proposed in its
   phase's PR for Ben to add.
