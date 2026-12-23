@@ -1039,6 +1039,7 @@ impl<
                         self.refloods.forget(slot);
                         continue;
                     };
+                    self.batman.note_reflooded(now, tx_buf.get(..len)?);
                     len
                 }
                 reflood::Due::Echo(slot, _) => {
@@ -2374,6 +2375,9 @@ impl<
                 {
                     None
                 } else {
+                    if packet_type == Some(BatmanPacketType::Ogm) {
+                        self.batman.note_reflooded(now, payload);
+                    }
                     Some(LinkFrameData {
                         dst: reply.dst,
                         protocol: reply.protocol,

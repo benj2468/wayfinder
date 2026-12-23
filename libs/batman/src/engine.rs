@@ -182,27 +182,52 @@ impl<
     /// does not take (#117).
     ///
     /// Drops paths that are stale, whose neighbor holds no current proof, or
-    /// (open mesh) whose neighbor has not shown it hears us,
-    /// then takes the [`best_ranked`](Self::best_ranked) of the rest.
+    /// (open mesh) whose neighbor has not shown it hears us, then takes the
+    /// [`best_ranked`](Self::best_ranked) of the rest.
+    ///
+    /// Once this node has re-flooded the originator's newest OGM, the rest is
+    /// only the next hop it named and the paths that cannot run back through
+    /// this node ([`note_reflooded`](Self::note_reflooded)). If that next hop
+    /// is no longer usable the bound is dropped, because a loop until the next
+    /// OGM costs less than no route (design 47 §11).
     fn select_path<'a>(
         &self,
         now: core::time::Duration,
         record: &'a OriginatorRecord,
     ) -> Option<&'a NeighborStats> {
         let seed_ms = self.seed_interval_ms();
+        let now_ms = Millis::from_duration(now);
         let eligible = record
             .paths
             .iter()
-            .filter(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms))
+            .filter(|p| !Self::path_stale(now_ms, p, seed_ms))
             .filter(|p| self.proof_current(now, p.neighbor_ident))
             .filter(|p| self.hears_us(p.neighbor_ident));
-        self.best_ranked(now, eligible, seed_ms)
+        let current = record.best_next_hop;
+        let holds = |p: &NeighborStats| {
+            Some(p.neighbor_ident) == current
+                && !self.keepalive_missed(now, p.neighbor_ident)
+                && !Self::path_late(now_ms, p, eligible.clone(), seed_ms)
+        };
+        let bound = record.advertised_tq.filter(|_| eligible.clone().any(holds));
+        let allowed = eligible.clone().filter(|p| {
+            bound.is_none_or(|advertised| {
+                Some(p.neighbor_ident) == current
+                    // At zero the penalty may have taken off less than all of
+                    // itself, so the offer is unknown.
+                    || (p.last_seqno == record.last_seqno
+                        && p.last_tq > 0
+                        && p.last_tq.saturating_add(crate::HOP_PENALTY) > advertised)
+            })
+        });
+        self.best_ranked(now, allowed, current, seed_ms)
     }
 
     /// The best of `eligible`, the one ranking every selection shares: a
     /// neighbor that has not missed its keep-alives, then a path that is not
     /// [late](Self::path_late), then the highest
-    /// [`effective_tq`](Self::effective_tq), a tie going to the later path.
+    /// [`effective_tq`](Self::effective_tq). A tie goes to `current`, the next
+    /// hop in use, and failing that to the later path.
     ///
     /// Lateness only orders. A late path is still chosen when nothing better
     /// is left, so it never costs a route (design 34).
@@ -210,6 +235,7 @@ impl<
         &self,
         now: core::time::Duration,
         eligible: impl Iterator<Item = &'a NeighborStats> + Clone,
+        current: Option<Mac>,
         seed_ms: u32,
     ) -> Option<&'a NeighborStats> {
         let now_ms = Millis::from_duration(now);
@@ -218,6 +244,7 @@ impl<
                 !self.keepalive_missed(now, p.neighbor_ident),
                 !Self::path_late(now_ms, p, eligible.clone(), seed_ms),
                 self.effective_tq(now, p),
+                Some(p.neighbor_ident) == current,
             )
         })
     }
@@ -422,7 +449,7 @@ impl<
     ///
     /// Returns whether that clearing took a route away: there was a next hop,
     /// and now there is none.
-    fn refresh_selection(&mut self, now: core::time::Duration, orig: Mac) -> bool {
+    pub(crate) fn refresh_selection(&mut self, now: core::time::Duration, orig: Mac) -> bool {
         let selected = self
             .originator_table
             .get(&orig)
@@ -460,7 +487,7 @@ impl<
             .paths
             .iter()
             .filter(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms));
-        self.best_ranked(now, eligible, seed_ms)
+        self.best_ranked(now, eligible, record.best_next_hop, seed_ms)
             .map(|p| p.neighbor_ident)
     }
 
@@ -1671,6 +1698,7 @@ impl<
                 // if — and only if — the path is selectable.
                 best_next_hop: None,
                 max_tq: 0,
+                advertised_tq: None,
                 // A re-learn continues the evicted record's high-water, so a
                 // copy of a seqno already flooded is a stale copy below. A first
                 // sighting has none, and is seeded from this OGM's own number.
@@ -1757,6 +1785,9 @@ impl<
             )
         };
         let is_new_seqno = admission.advanced();
+        if admission.high_water_written() {
+            record.advertised_tq = None;
+        }
         if matches!(admission, crate::SeqnoAdmission::Resynchronised { .. }) {
             self.seqno_resyncs = self.seqno_resyncs.saturating_add(1);
         }
@@ -1810,7 +1841,7 @@ impl<
             // cannot make a path look better than the physical link we actually
             // observe to it, which blunts an attacker advertising an inflated TQ
             // to attract traffic.
-            let computed_tq = ogm.tq.saturating_sub(10);
+            let computed_tq = ogm.tq.saturating_sub(crate::HOP_PENALTY);
             let computed_tq = match local_quality {
                 Some(local) => computed_tq.min(local),
                 None => computed_tq,
@@ -1850,8 +1881,8 @@ impl<
                 });
             }
 
-            // Re-select over the paths as they now stand. No hysteresis: the
-            // cache reports what forwarding does, and forwarding has none.
+            // Re-select over the paths as they now stand, by the rule
+            // forwarding uses.
             self.refresh_selection(now, orig_ident);
 
             // Fold this originator's multicast memberships (carried in the OGM's
@@ -2037,6 +2068,34 @@ impl<
         ogm.tvlv_len = u16::try_from(tail_len).ok()?.to_be();
         out.get_mut(..size)?.copy_from_slice(ogm.as_bytes());
         Some(size + tail_len)
+    }
+
+    /// Record that `ogm`, a re-flood this engine wrote, is leaving now.
+    ///
+    /// A neighbour that takes the path it offers may be routing through this
+    /// node until the originator's next number. So until then selection moves
+    /// off the next hop named here only to a neighbour that offered more than
+    /// this did: one that offered less may have built its offer on ours, and
+    /// taking it closes a loop that no later copy of this number undoes
+    /// (design 47 §11).
+    ///
+    /// Call it once per interface, at the same `now` the re-flood was written
+    /// at. Anything that is not an OGM, or not the newest number, is ignored.
+    pub fn note_reflooded(&mut self, now: core::time::Duration, ogm: &[u8]) {
+        let Ok((ogm, _)) = BatmanOgmPacket::read_from_prefix(ogm) else {
+            return;
+        };
+        if ogm.packet_type != BatmanPacketType::Ogm.as_u8() {
+            return;
+        }
+        // Forwarding may have moved since the cache was written. What was
+        // stamped on this OGM is what must be held to.
+        self.refresh_selection(now, ogm.orig);
+        if let Some(record) = self.originator_table.get_mut(&ogm.orig)
+            && record.last_seqno == u32::from_be(ogm.seqno)
+        {
+            record.advertised_tq = record.advertised_tq.max(Some(ogm.tq));
+        }
     }
 
     /// Forget the path to `orig` via `neighbor`, which has just echoed back

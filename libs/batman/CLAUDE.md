@@ -98,7 +98,11 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
 4. Selects the best path: a neighbour that has not missed its keep-alives,
    then a path that is not late (two rounds missed while another path
    delivered them, `docs/design/implemented/34-late-path-ranking.md`), then the
-   highest effective TQ. One selection, with no hysteresis,
+   highest effective TQ, a tie keeping the next hop in use. Once this node has
+   re-flooded the newest seqno (`note_reflooded`, called by the router when
+   the frame leaves), it only moves to a neighbour that offered more for that
+   seqno than it advertised, or a loop can close that nobody hears about
+   (`docs/design/implemented/47-loop-free-selection.md` §11). One selection
    serves both forwarding (`next_hop`) and the reported `best_next_hop`/
    `max_tq` cache; a second rule for either lets a node report a route its
    traffic does not take (#117).
