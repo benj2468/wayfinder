@@ -46,6 +46,15 @@ impl Sandbox {
         Ok(Self { engine })
     }
 
+    /// Build a sandbox whose nodes sign what they send and refuse outsiders
+    /// ([`Engine::signed`]). `secret` is 64 hexadecimal digits.
+    pub fn signed(json: &str, secret: &str) -> Result<Sandbox, String> {
+        let scenario = Scenario::from_json(json).map_err(|e| e.0)?;
+        let secret = secret_from_hex(secret).ok_or("the secret is not 64 hexadecimal digits")?;
+        let engine = Engine::signed(&scenario, &secret).map_err(|e| e.0)?;
+        Ok(Self { engine })
+    }
+
     /// Advance the virtual clock to `t_ms`, truncated to a whole millisecond
     /// and capped at the run's end. Any JS number is safe: `NaN`, a negative
     /// or `-Infinity` is a target in the past and does nothing, and
@@ -54,6 +63,48 @@ impl Sandbox {
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = runUntil))]
     pub fn run_until(&mut self, t_ms: f64) {
         self.engine.run_until(t_ms as u64);
+    }
+
+    /// Add an attacker's radio and return its number
+    /// ([`Engine::add_attacker`]).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = addAttacker))]
+    pub fn add_attacker(&mut self, x: f64, y: f64, power_dbm: f64) -> Result<usize, String> {
+        self.engine.add_attacker(x, y, power_dbm).map_err(|e| e.0)
+    }
+
+    /// Move an attacker, at once ([`Engine::move_attacker`]).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = moveAttacker))]
+    pub fn move_attacker(&mut self, attacker: usize, x: f64, y: f64) -> Result<(), String> {
+        self.engine.move_attacker(attacker, x, y).map_err(|e| e.0)
+    }
+
+    /// Have an attacker send `frame` now, and return its time on the air in
+    /// microseconds, or 0 if it was not sent ([`Engine::attacker_send`]).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = attackerSend))]
+    pub fn attacker_send(&mut self, attacker: usize, frame: &[u8]) -> f64 {
+        self.engine.attacker_send(attacker, frame).unwrap_or(0) as f64
+    }
+
+    /// Have an attacker make noise for `duration_ms` from now, and return
+    /// whether it did ([`Engine::attacker_jam`]).
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = attackerJam))]
+    pub fn attacker_jam(&mut self, attacker: usize, duration_ms: f64) -> bool {
+        self.engine
+            .attacker_jam(attacker, (duration_ms * 1000.0) as u64)
+    }
+
+    /// The frames an attacker has received since this was last asked, oldest
+    /// first, as JSON: `[[at_us, rssi_dbm, "frame in hexadecimal"], …]`.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = takeHeard))]
+    pub fn take_heard(&mut self, attacker: usize) -> String {
+        let heard: Vec<_> = self
+            .engine
+            .take_heard(attacker)
+            .into_iter()
+            .map(|h| (h.at_us, h.rssi_dbm, to_hex(&h.frame)))
+            .collect();
+        // Integers and strings only, as in `snapshot`.
+        serde_json::to_string(&heard).unwrap_or_else(|_| "[]".into())
     }
 
     /// The virtual clock, in milliseconds.
@@ -81,4 +132,26 @@ impl Sandbox {
         // would be a page that draws nothing rather than a trapped worker.
         serde_json::to_string(&self.engine.snapshot()).unwrap_or_else(|_| "null".into())
     }
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .flat_map(|b| [b >> 4, b & 15])
+        .filter_map(|digit| char::from_digit(u32::from(digit), 16))
+        .collect()
+}
+
+fn secret_from_hex(hex: &str) -> Option<[u8; 32]> {
+    let digits = hex.as_bytes();
+    let mut secret = [0u8; 32];
+    if digits.len() != 2 * secret.len() {
+        return None;
+    }
+    for (byte, pair) in secret.iter_mut().zip(digits.chunks_exact(2)) {
+        let digit = |c: u8| char::from(c).to_digit(16);
+        // Two digits of at most 15 each fit a byte.
+        *byte = (digit(pair[0])? * 16 + digit(pair[1])?) as u8;
+    }
+    Some(secret)
 }

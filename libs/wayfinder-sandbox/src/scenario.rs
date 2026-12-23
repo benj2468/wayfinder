@@ -386,7 +386,7 @@ fn fail<T>(message: String) -> Result<T, ScenarioError> {
 }
 
 /// `value` must be finite and in `[lo, hi]`.
-fn within(field: &str, value: f64, lo: f64, hi: f64) -> Result<(), ScenarioError> {
+pub(crate) fn within(field: &str, value: f64, lo: f64, hi: f64) -> Result<(), ScenarioError> {
     if !value.is_finite() {
         return fail(format!("{field} must be a finite number"));
     }
@@ -396,7 +396,7 @@ fn within(field: &str, value: f64, lo: f64, hi: f64) -> Result<(), ScenarioError
     Ok(())
 }
 
-fn position(what: &str, x: f64, y: f64) -> Result<(), ScenarioError> {
+pub(crate) fn position(what: &str, x: f64, y: f64) -> Result<(), ScenarioError> {
     within(&format!("{what}'s x"), x, -MAX_COORD_M, MAX_COORD_M)?;
     within(&format!("{what}'s y"), y, -MAX_COORD_M, MAX_COORD_M)
 }
