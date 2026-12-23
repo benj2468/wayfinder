@@ -598,6 +598,10 @@ enum AlarmKind {
   // about it did not come back. Raised against that neighbour, though the loss
   // may be further on or on the way back. The node keeps routing through it.
   ALARM_KIND_DATA_NOT_DELIVERED = 16;
+  // This node has no boot epoch, because the record of the last one could not
+  // be read or the next could not be stored. It routes as usual, but does not
+  // track the delivery of its own traffic until a restart that can.
+  ALARM_KIND_DELIVERY_EPOCH_LOST = 17;
 }
 
 // One latched condition the node is holding.

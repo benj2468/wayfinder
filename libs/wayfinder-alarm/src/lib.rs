@@ -307,6 +307,14 @@ pub enum AlarmKind {
     /// through it. `Warning`, repeated while it goes on, and cleared once the
     /// data through that neighbour arrives again.
     DataNotDelivered,
+    /// This node has no boot epoch, so it does not track the delivery of its
+    /// own traffic: the record of the last one could not be read, or the next
+    /// could not be stored (design 46 §3.1).
+    ///
+    /// Raised at startup against this node, and it holds until a restart that
+    /// finds the record fixed or gone. The node routes as usual. It says so
+    /// because the silence would otherwise look like all data arriving.
+    DeliveryEpochLost,
 }
 
 impl AlarmKind {
@@ -331,6 +339,7 @@ impl AlarmKind {
             Self::RevocationNotDurable => 14,
             Self::MisissuedCertificate => 15,
             Self::DataNotDelivered => 16,
+            Self::DeliveryEpochLost => 17,
         }
     }
 
@@ -355,6 +364,7 @@ impl AlarmKind {
             Self::RevocationNotDurable => "revocation_not_durable",
             Self::MisissuedCertificate => "misissued_certificate",
             Self::DataNotDelivered => "data_not_delivered",
+            Self::DeliveryEpochLost => "delivery_epoch_lost",
         }
     }
 }
@@ -487,6 +497,7 @@ mod tests {
         AlarmKind::RevocationNotDurable,
         AlarmKind::MisissuedCertificate,
         AlarmKind::DataNotDelivered,
+        AlarmKind::DeliveryEpochLost,
     ];
 
     /// Codes and names are a wire contract: a client renders a row by them, so

@@ -297,11 +297,19 @@ the live one:
   value)`, and at startup the shell:
   1. finds a record bound to this identity's key: it writes `value + 1`, and
      uses it once the write completes;
-  2. finds a record it cannot read, or one bound to another key: it sets no
-     epoch and raises `AlarmKind::DeliveryEpochLost` (§5). It never starts
-     again from 0. The record is left as it is for the operator to look at;
-     the way back is a new identity, which changes every `K_SD`, so no old
-     epoch can be reused under it;
+  2. finds a record it cannot read: it sets no epoch and raises
+     `AlarmKind::DeliveryEpochLost` (§5). It never starts again from 0. The
+     record is left as it is for the operator to look at; the way back is to
+     delete it and restart, which is then case 3;
+     - **A record bound to another key is not lost (changed while building).**
+       It is what installing a new identity leaves behind, which every host
+       that enrolls with a new seed does, so failing closed there would stop
+       tracking on it for good. The shell takes the larger of the recorded
+       value plus one and a random start as in case 3, and binds the record to
+       the new key. So nothing this store handed out comes round again, even
+       if the old identity is installed again, and a new key with a past on
+       another disk is no worse off than in case 3. Merging the PR that adds
+       the counter accepts this;
   3. finds no record: this is a **first boot** for the counter, and what it
      starts at depends on whether a lost record can be told apart from one
      that never existed:
@@ -1116,7 +1124,7 @@ first hop that sends into it. It does not see the loop itself.
   safe, but noisily on a node whose cache is smaller than the set of nodes it
   talks to, so the metric counts untaggable frames and reports separately.
 - **No durable counter, or a lost one.** A shell with no store, whose write
-  fails, or whose record is unreadable or bound to another key sets no epoch,
+  fails, or whose record is unreadable sets no epoch,
   and that node's own data is untracked (§3.1); the last two also raise
   `DeliveryEpochLost`. A shell that passed a value it had not durably written
   would reuse epochs across reboots, and with them replayable frames and
@@ -1259,10 +1267,9 @@ Each is a failing test before its code, per the `tdd` skill:
    for 120 s is released.**
 10. The host's boot counter (`wayfinder-tap`, over `FileStore`): each start
    with a record bound to this identity uses a value strictly above the last,
-   and only after it is written; a write that fails sets no epoch. A record
-   bound to another key, or unreadable, sets no epoch, raises
-   `DeliveryEpochLost` and leaves the record untouched, and is never restarted
-   at 0. No record with a freshly generated identity starts at 1; no record
+   and only after it is written; a write that fails sets no epoch and raises
+   `DeliveryEpochLost`. An unreadable record does the same and is left
+   untouched. A record bound to another key gives a value above it. No record with a freshly generated identity starts at 1; no record
    with a provisioned identity starts in `[1, 2³¹)` from the injected RNG.
    The counter advances at every boot whether or not any link has
    `track_data` on.
@@ -1290,9 +1297,9 @@ same verdicts.
   (§3.5), and an operator wants it.
   #160 covers the dashboards' naming of new kinds.
 - **`AlarmKind::DeliveryEpochLost`**, `Subject::Node` (this node), raised at
-  startup when the boot-counter record is unreadable or bound to another key
+  startup when the boot-counter record is unreadable or cannot be written
   (§3.1). It stays up for the boot: the node is not tracking its own traffic,
-  and the fix (a new identity, or restoring the right record) is the
+  and the fix (deleting a damaged record, or a disk that can be written) is the
   operator's.
 - A management read (`add-metric`): per tracked destination, per first hop,
   the ratio, the judged count, the age of the last verdict, and the frames sent
