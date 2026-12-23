@@ -209,9 +209,11 @@ mod kill_a_relay {
             );
         }
         // On a seed where the stream goes another way the kill is a bystander.
-        // The page says so; this bounds how often a visitor meets that.
+        // The page says so; this bounds how often a visitor meets that. The
+        // team's three neighbours are about equally good, and since nodes wait
+        // before they re-flood (design 60) none of them wins by being first.
         assert!(
-            on_path >= 6,
+            on_path >= 3,
             "{VICTIM} carries the stream on only {on_path} of 10 seeds"
         );
     }

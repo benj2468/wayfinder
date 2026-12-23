@@ -1,14 +1,14 @@
 {
-  "about": "Twelve nodes, corner to corner both ways. Now and then a route is lost for seconds (mostly wf-qbii), so ten seeds pin delivery only loosely: over 80 the engines agree (0.947 and 0.938, standard error 0.012 or less). The retries are the tight check.",
+  "about": "Twelve nodes, corner to corner both ways. Routes hold because each node waits a random time before it answers an OGM (design 60); without the wait both engines delivered about 0.94. Over 80 seeds they agree: see the bounds, a few standard errors either side.",
   "expect": {
     "seeds": 10,
     "delivered": [
-      0.85,
+      0.97,
       1
     ],
     "retries_per_frame": [
-      0.165,
-      0.195
+      0.11,
+      0.138
     ]
   },
   "scenario": {

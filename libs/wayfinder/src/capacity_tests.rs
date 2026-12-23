@@ -330,13 +330,16 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// stay until wf-bw8g removes the unseeded path). Plus 72 for the
 /// certificate-request budget (design 39): 8 for the token bucket, 48 for its
 /// denial-rate estimator, and 16 for each interface's place in the
-/// announce-then-beacon schedule, two `u8`s per interface slot.
+/// announce-then-beacon schedule, two `u8`s per interface slot. Plus 1,728 for
+/// the answers waiting out their random delay (design 60): four re-floods of
+/// up to 288 B, eight echoes, a deadline per interface for each, and the
+/// queue's own few words.
 #[test]
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();
     assert!(
-        size <= 13_832,
-        "a board-sized router is {size} B, up from 13,832 B; if that growth is \
+        size <= 15_560,
+        "a board-sized router is {size} B, up from 15,560 B; if that growth is \
          intended, raise this bound and say why in the commit"
     );
 }
