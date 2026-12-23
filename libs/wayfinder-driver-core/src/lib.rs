@@ -79,6 +79,7 @@ use wayfinder::interfaces::frame::LinkFrame;
 use wayfinder::interfaces::frame::Mac;
 use wayfinder::link::FanOut;
 use wayfinder::link::Received;
+use wayfinder::load::TxDrop;
 use wayfinder::router_ops::OgmAuthOps;
 use wayfinder::router_ops::RouterAuthOps;
 use wayfinder::router_ops::RouterOps;
@@ -1351,15 +1352,67 @@ pub fn note_send_result<R: RouterOps>(
     result: Result<usize, LinkError>,
     now: Duration,
 ) {
-    if let Ok(sent) = result {
-        router.record_tx(idx, sent, now);
+    match result {
+        Ok(sent) => router.record_tx(idx, sent, now),
+        // No radio in this slot: expected on a board whose link array is sized
+        // for hardware it may not have. Recording it would publish an interface
+        // that isn't there.
+        Err(LinkError::NotPresent) => trace!(iface = idx, "drop: no radio on this link"),
+        // Reachable from ambient RF: any neighbour transmitting, or a
+        // co-channel Wi-Fi AP, makes the channel busy. So one is not worth a
+        // word, and only a lasting shortage is.
+        Err(LinkError::TransmitFailed) => {
+            trace!(iface = idx, "drop: medium busy");
+            if router.record_tx_drop(idx, TxDrop::Busy, now) {
+                report_overload(Subject::Interface(idx as u8), "medium busy");
+            }
+        }
+        Err(error) => {
+            trace!(iface = idx, ?error, "drop: link send failed");
+            let persistent = router.record_tx_drop(idx, TxDrop::Failed, now);
+            report_send_error(idx, &error, persistent);
+        }
     }
+}
+
+/// Raise the alarm that this node has more to send than it can.
+#[cold]
+#[inline(never)]
+fn report_overload(subject: Subject, reason: &'static str) {
+    alarm!(
+        Severity::Warning,
+        AlarmKind::Overloaded,
+        subject,
+        "{}",
+        reason
+    );
+}
+
+/// Raise the alarm that interface `idx` failed to send, as a warning once that
+/// is `persistent`.
+#[cold]
+#[inline(never)]
+fn report_send_error(idx: usize, error: &LinkError, persistent: bool) {
+    let severity = if persistent {
+        Severity::Warning
+    } else {
+        Severity::Info
+    };
+    alarm!(
+        severity,
+        AlarmKind::LinkErrors,
+        Subject::Interface(idx as u8),
+        "send: {:?}",
+        error
+    );
 }
 
 /// Record how one pass of a shell with a fixed outgoing buffer went: the frames
 /// it `accepted`, and those it `refused` because the buffer was full.
 pub fn note_staging<R: RouterOps>(router: &mut R, accepted: usize, refused: usize) {
-    router.record_staged(accepted, refused);
+    if router.record_staged(accepted, refused) {
+        report_overload(Subject::None, "outgoing buffer full");
+    }
 }
 
 /// Plan the periodic work into `sink` — OGMs and keep-alives on their

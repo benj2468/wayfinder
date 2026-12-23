@@ -51,6 +51,7 @@ use tracing::error;
 use tracing::info;
 use tracing::trace;
 use tracing::warn;
+use wayfinder_alarm::Severity;
 use wayfinder_auth::MembershipCert;
 use zerocopy::FromBytes;
 use zerocopy::IntoBytes;
@@ -2006,8 +2007,12 @@ impl<
         //    dropped below anyway, so there is no clamp left to preserve.
         if !shunned {
             let quality = normalize_quality(&metrics);
-            self.link_quality
-                .update(Millis::from_duration(now), frame.src, iface_idx, quality);
+            let full =
+                self.link_quality
+                    .update(Millis::from_duration(now), frame.src, iface_idx, quality);
+            if full {
+                load::report_full_table(Severity::Warning, "link_quality");
+            }
         }
 
         // 0b. Account the frame against this interface's ingress rate before
@@ -2018,6 +2023,9 @@ impl<
         //     interface's real load. Excluding it would make the one metric
         //     that could explain a saturated link read zero.
         self.record_rx(iface_idx, link_frame_wire_len(frame.payload.len()), now);
+        if load::is_control(packet_type) {
+            self.note_control_frame(iface_idx, now);
+        }
         // A shunned sender is silenced for everything but the auth control
         // plane, which is deliberately still admitted.  A node the authority
         // re-admitted carries its new certificate only inside an OGM (resolved,
@@ -2200,6 +2208,7 @@ impl<
         let action = self
             .batman
             .handle_rx(now, frame, local_quality, &mut reply, out);
+        self.report_full_table();
         trace!(
             reply_dst = ?reply.dst,
             reply_protocol = %format_args!("0x{:04x}", reply.protocol),
@@ -2878,6 +2887,7 @@ impl<
     /// routers forward the corresponding multicast traffic toward us.
     pub fn set_local_mcast_groups(&mut self, now: core::time::Duration, groups: &[Mac]) {
         self.batman.set_local_mcast_groups(now, groups);
+        self.report_full_table();
     }
 
     /// Wrap host data for a whole set of multicast listeners, emitting one
@@ -4131,6 +4141,7 @@ impl<
     pub fn record_tx(&mut self, idx: usize, bytes: usize, now: Duration) {
         if let Some(e) = self.tx_rates.get_mut(idx) {
             e.observe(now, bytes);
+            self.tx_drops[idx].note(Millis::from_duration(now), None);
             self.touch_iface(idx);
         }
     }
@@ -4161,8 +4172,75 @@ impl<
     ///
     /// Returns whether it now refuses a large share of them.
     pub fn record_staged(&mut self, accepted: usize, refused: usize) -> bool {
-        let _ = (accepted, refused, &mut self.staging_share);
-        false
+        for _ in 0..accepted {
+            self.staging_share.note(false);
+        }
+        for _ in 0..refused {
+            self.staging_share.note(true);
+        }
+        self.staging_drops = self
+            .staging_drops
+            .saturating_add(u32::try_from(refused).unwrap_or(u32::MAX));
+        refused > 0 && self.staging_share.is_high()
+    }
+
+    /// Raise an alarm if one of the engine's tables has run out of room since
+    /// the last call.
+    fn report_full_table(&mut self) {
+        if let Some(table) = self.batman.take_table_full() {
+            let severity = match table {
+                // Costs at worst a repeated broadcast.
+                batman::FullTable::BroadcastDedup => Severity::Info,
+                _ => Severity::Warning,
+            };
+            load::report_full_table(severity, table.name());
+        }
+    }
+
+    /// Count one control frame against interface `idx`, and raise an alarm if
+    /// that closes a window holding more than the mesh's schedule explains.
+    ///
+    /// Out of line so that its locals are gone from the stack before the
+    /// receive path goes deeper.
+    #[inline(never)]
+    fn note_control_frame(&mut self, idx: usize, now: Duration) {
+        let Some((window_ms, frames)) = self
+            .control_rates
+            .get_mut(idx)
+            .and_then(|rate| rate.note(Millis::from_duration(now)))
+        else {
+            return;
+        };
+        // An interface with no schedule says nothing about how often its
+        // neighbours should speak.
+        let Some(i_min) = self
+            .ogm_schedule()
+            .find(|entry| entry.iface_idx == idx)
+            .map(|entry| entry.min_interval)
+        else {
+            return;
+        };
+        // Counted by who is heard here and not by who is routed to, because a
+        // neighbour reached better through another still sends its frames.
+        let neighbors = self
+            .link_quality
+            .records()
+            .iter()
+            .filter(|link| link.iface_idx == idx)
+            .count();
+        let most = load::most_control_frames(
+            window_ms,
+            neighbors,
+            self.originator_count(),
+            Millis::from_duration(i_min).raw(),
+            self.link_features(idx)
+                .tx_keepalive
+                .map(|keepalive| Millis::from_duration(keepalive.interval()).raw()),
+        );
+        if frames > most {
+            let seconds = window_ms / 1000;
+            load::report_flood(idx, frames.div_ceil(seconds), most / seconds);
+        }
     }
 
     /// Frames refused because the outgoing buffer was full, since startup.

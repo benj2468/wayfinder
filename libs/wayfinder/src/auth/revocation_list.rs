@@ -96,6 +96,7 @@ impl<const N: usize> RevocationList<N> {
             *slot = known;
         } else if self.entries.push(known).is_err() {
             tracing::debug!("auth: revocation set full; evicting an entry to admit a new purge");
+            crate::load::report_full_table(wayfinder_alarm::Severity::Warning, "revocations");
             // `min_by_key` orders expired (`false`) before live, then by budget.
             let Some(slot) = self
                 .entries

@@ -688,6 +688,7 @@ impl<
                 // counter's consumer a *reconciliation* rather than an expiry
                 // handler: no clock is involved here at all.
                 self.key_generation = self.key_generation.wrapping_add(1);
+                crate::load::report_full_table(Severity::Warning, "neighbor_keys");
             }
         }
         Cached::Stored

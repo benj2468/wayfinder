@@ -351,13 +351,14 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// Plus 424 for design 36's delivery ledger (wf-121): one 52 B row per
 /// neighbour-key slot (8 on this profile) and the table's length, so a
 /// next-hop proof can be judged on whether the data sent through that
-/// neighbour arrived.
+/// neighbour arrived. Plus 56 for noticing overload: two interfaces' send
+/// failures and control-frame windows, and the outgoing buffer's refusals.
 #[test]
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();
     assert!(
-        size <= 16_072,
-        "a board-sized router is {size} B, up from 16,072 B; if that growth is \
+        size <= 16_128,
+        "a board-sized router is {size} B, up from 16,128 B; if that growth is \
          intended, raise this bound and say why in the commit"
     );
 }

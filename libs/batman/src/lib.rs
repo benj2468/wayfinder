@@ -810,6 +810,33 @@ pub struct OriginatorRecord {
     pub last_echoed: u32,
 }
 
+/// A fixed-capacity table of the engine's that ran out of room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FullTable {
+    /// The routing table: the originator heard from least recently was
+    /// forgotten.
+    Originators,
+    /// The broadcast duplicate table: one source's history was forgotten, so
+    /// at worst one of its broadcasts is flooded twice.
+    BroadcastDedup,
+    /// The groups this node joined: some are not announced to the mesh.
+    LocalMcastGroups,
+    /// The groups other nodes joined: some of their members are not known here.
+    McastMembers,
+}
+
+impl FullTable {
+    /// The table's name, as a stable machine-readable token.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Originators => "originators",
+            Self::BroadcastDedup => "broadcast_dedup",
+            Self::LocalMcastGroups => "local_mcast_groups",
+            Self::McastMembers => "mcast_members",
+        }
+    }
+}
+
 /// A snapshot of one interface's adaptive OGM emission schedule, as paced by
 /// its [`TrickleTimer`].  Reported by [`BatmanEngine::ogm_schedule`] so the
 /// management API can surface the *current* OGM publish rate per link together
@@ -996,6 +1023,9 @@ pub struct BatmanEngine<
     /// certificates are lapsing without renewal, or the neighbour key cache is
     /// churning under pressure — different remedies, but both start here.
     pub(crate) proofs_swept: u32,
+    /// The table that last forgot or refused an entry for want of room, until
+    /// [`take_table_full`](BatmanEngine::take_table_full) collects it.
+    pub(crate) table_full: Option<FullTable>,
     /// Whether a next hop must have proven itself to be selectable.
     ///
     /// Off by default and set by the router when mesh authentication is
@@ -1090,6 +1120,7 @@ impl<
             ogm_echoes_dropped: 0,
             ogm_tails_malformed: 0,
             proofs_swept: 0,
+            table_full: None,
             challenged: FnvIndexMap::new(),
             require_proof: false,
             keepalive_timers: HVec::new(),

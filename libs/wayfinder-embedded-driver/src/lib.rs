@@ -42,7 +42,6 @@ use embassy_futures::select::Either;
 use embassy_futures::select::select;
 use embassy_futures::select::select_array;
 use heapless::Vec as HVec;
-use interfaces::link::LinkError;
 use tracing::trace;
 use tracing::warn;
 use wayfinder::CentralRouter;
@@ -63,6 +62,8 @@ use wayfinder_driver_core::Egress;
 use wayfinder_driver_core::MeshSink;
 use wayfinder_driver_core::OutgoingFrame;
 use wayfinder_driver_core::handle_link_result;
+use wayfinder_driver_core::note_send_result;
+use wayfinder_driver_core::note_staging;
 use wayfinder_driver_core::plan_dispatch;
 use wayfinder_driver_core::poll_due_all;
 use wayfinder_driver_core::poll_due_renewal;
@@ -381,7 +382,10 @@ impl<const STAGE: usize, const FRAME_LEN: usize> MeshSink for StageSink<STAGE, F
             egress: frame.egress,
         };
         if self.frames.push(staged).is_err() {
-            warn!("drop: staging buffer full");
+            // Counted, not warned about: a burst refuses many at once, and
+            // `dispatch` raises an alarm if it keeps happening.
+            trace!("drop: staging buffer full");
+            self.refused = self.refused.saturating_add(1);
             return false;
         }
         true
@@ -1322,6 +1326,9 @@ async fn dispatch<
     now: Duration,
     stage: &mut StageSink<STAGE, FRAME_LEN>,
 ) {
+    if !stage.frames.is_empty() || stage.refused > 0 {
+        note_staging(router, stage.frames.len(), stage.refused);
+    }
     for i in 0..stage.frames.len() {
         let dst = stage.frames[i].dst;
         let protocol = stage.frames[i].protocol;
@@ -1364,8 +1371,8 @@ async fn dispatch<
 }
 
 /// Send one framed datagram out interface `idx`, folding the byte count into the
-/// interface's transmit-rate estimator; a send error is logged and dropped
-/// (fire-and-forget, matching the tokio driver's `LinkError` handling on radios).
+/// interface's transmit-rate estimator; a send error is counted and the frame
+/// dropped (fire-and-forget, matching the tokio driver).
 async fn send_on<L: LinkT, const N: usize, R: RouterOps>(
     links: &mut [L; N],
     router: &mut R,
@@ -1375,28 +1382,8 @@ async fn send_on<L: LinkT, const N: usize, R: RouterOps>(
     now: Duration,
 ) {
     if let Some(link) = links.get_mut(idx) {
-        match link.send(mac, data).await {
-            Ok(sent) => router.record_tx(idx, sent, now),
-            // No radio in this slot: expected on a board whose link array is
-            // sized for hardware it may not have, so not a warning — and
-            // deliberately not recorded, since `record_tx` would touch the
-            // index into the interface table and publish an interface that
-            // physically isn't there.
-            Err(LinkError::NotPresent) => {
-                trace!(iface = idx, "drop: no radio on this link")
-            }
-            // A contended medium is not an operator-actionable event, and it
-            // is reachable from ambient RF: with carrier-sense CCA, any
-            // neighbour transmitting — or a co-channel Wi-Fi AP, or a
-            // microwave — makes `try_send` report the channel busy. `warn!`
-            // here would evict the rest of the bounded log ring, which on a
-            // probe-less board is the only observability there is. The
-            // persistent case is the alarm board's job, not the log's.
-            Err(LinkError::TransmitFailed) => {
-                trace!(iface = idx, "drop: medium busy")
-            }
-            Err(e) => warn!(iface = idx, error = ?e, "drop: link send failed"),
-        }
+        let result = link.send(mac, data).await;
+        note_send_result(router, idx, result, now);
     }
 }
 

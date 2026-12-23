@@ -13,7 +13,12 @@
 //! operating system accepts and then loses was sent, as far as anything here
 //! can tell.
 
+use batman::wire::BatmanPacketType;
 use interfaces::time::Millis;
+use wayfinder_alarm::AlarmKind;
+use wayfinder_alarm::Severity;
+use wayfinder_alarm::Subject;
+use wayfinder_alarm::alarm;
 
 /// Why a link did not send a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,13 +52,17 @@ pub(crate) struct LossShare(u16);
 impl LossShare {
     /// Fold in one event.
     pub(crate) fn note(&mut self, lost: bool) {
-        let _ = lost;
+        // Weight 1/16, rounded away from zero so that neither end sticks short
+        // of its target.
+        let gap = if lost { u16::MAX - self.0 } else { self.0 };
+        let step = gap.div_ceil(16);
+        self.0 = if lost { self.0 + step } else { self.0 - step };
     }
 
     /// Whether enough has gone wrong lately to say so: a quarter. From a clean
     /// start that takes five losses in a row.
     pub(crate) fn is_high(self) -> bool {
-        false
+        self.0 > u16::MAX / 4
     }
 
     /// The share, 0 to 1.
@@ -61,6 +70,9 @@ impl LossShare {
         f64::from(self.0) / f64::from(u16::MAX)
     }
 }
+
+/// How long after the last send its share still counts as recent.
+const RECENT_MS: u32 = 60_000;
 
 /// One interface's send outcomes.
 #[derive(Debug, Clone, Copy, Default)]
@@ -77,17 +89,34 @@ impl TxDrops {
     /// Fold in one outcome, `None` being a frame that was sent. Returns whether
     /// the reason it was dropped for is now a persistent one.
     pub(crate) fn note(&mut self, now: Millis, drop: Option<TxDrop>) -> bool {
-        let _ = (now, drop, self.last);
-        false
+        self.last = now;
+        self.busy_share.note(drop == Some(TxDrop::Busy));
+        self.failed_share.note(drop == Some(TxDrop::Failed));
+        match drop {
+            None => false,
+            Some(TxDrop::Busy) => {
+                self.busy = self.busy.saturating_add(1);
+                self.busy_share.is_high()
+            }
+            Some(TxDrop::Failed) => {
+                self.failed = self.failed.saturating_add(1);
+                self.failed_share.is_high()
+            }
+        }
     }
 
     /// The counts, and the recent share as of `now`.
     pub(crate) fn read(&self, now: Millis) -> InterfaceTxDrops {
-        let _ = now;
+        let recent = now.elapsed_since(self.last) <= RECENT_MS;
         InterfaceTxDrops {
             busy: self.busy,
             failed: self.failed,
-            ratio: self.busy_share.ratio() + self.failed_share.ratio(),
+            ratio: if recent {
+                // Each share rounds on its own, so the sum can pass one.
+                (self.busy_share.ratio() + self.failed_share.ratio()).min(1.0)
+            } else {
+                0.0
+            },
         }
     }
 }
@@ -109,15 +138,27 @@ impl ControlRate {
     /// Count one frame. When that closes a window, returns its length in
     /// milliseconds and how many frames it held, and starts another.
     pub(crate) fn note(&mut self, now: Millis) -> Option<(u32, u32)> {
-        let _ = (now, self.since, self.frames, CONTROL_WINDOW_MS);
-        None
+        if self.frames == 0 {
+            self.since = now;
+        }
+        self.frames = self.frames.saturating_add(1);
+        let elapsed = now.elapsed_since(self.since);
+        if elapsed < CONTROL_WINDOW_MS {
+            return None;
+        }
+        let frames = core::mem::take(&mut self.frames);
+        Some((elapsed, frames))
     }
 }
 
 /// The most control frames an interface should receive in `window_ms`, with
 /// room to spare.
 ///
-/// Assumes the other nodes on the link are configured like this one.
+/// Assumes the other nodes on the link are configured like this one. Each
+/// neighbour then sends its own OGM and re-sends every other node's, at most
+/// once per `i_min_ms`, plus its keep-alives. The factor of four covers the
+/// frames an OGM leads to (an echo, a certificate exchange, a next-hop proof),
+/// and the constant covers a node that is only just joining.
 pub(crate) fn most_control_frames(
     window_ms: u32,
     neighbors: usize,
@@ -125,8 +166,84 @@ pub(crate) fn most_control_frames(
     i_min_ms: u32,
     keepalive_ms: Option<u32>,
 ) -> u32 {
-    let _ = (window_ms, neighbors, originators, i_min_ms, keepalive_ms);
-    u32::MAX
+    let neighbors = u32::try_from(neighbors).unwrap_or(u32::MAX).max(1);
+    let nodes = u32::try_from(originators)
+        .unwrap_or(u32::MAX)
+        .saturating_add(1);
+    let rounds = (window_ms / i_min_ms.max(1)).saturating_add(1);
+    let keepalives = keepalive_ms.map_or(0, |every| (window_ms / every.max(1)).saturating_mul(2));
+    nodes
+        .saturating_mul(rounds)
+        .saturating_mul(4)
+        .saturating_add(keepalives)
+        .saturating_add(20)
+        .saturating_mul(neighbors)
+}
+
+/// Whether a frame of this type is one the mesh sends for itself.
+///
+/// Those go out on a schedule, so too many of them means something is wrong.
+/// Data goes out as fast as somebody has it to send, and so does a ping. A type
+/// this build does not know (`None`) counts as control: nothing here asked for
+/// it.
+pub(crate) const fn is_control(packet_type: Option<BatmanPacketType>) -> bool {
+    use BatmanPacketType as T;
+    match packet_type {
+        Some(
+            T::Bcast
+            | T::Unicast
+            | T::Mcast
+            | T::EchoRequest
+            | T::EchoReply
+            | T::UnicastTracked
+            | T::UnicastTrackedOpen
+            | T::DeliveryReport
+            | T::DeliveryReportOpen,
+        ) => false,
+        Some(
+            T::Ogm
+            | T::OgmEcho
+            | T::Keepalive
+            | T::CertReq
+            | T::CertReply
+            | T::NextHopChallenge
+            | T::NextHopResponse
+            | T::RenewReq
+            | T::RenewReply,
+        )
+        | None => true,
+    }
+}
+
+/// Raise the alarm that `table` had no room for something it was given.
+///
+/// One alarm for the node and not one per table, so a crowded mesh fills one
+/// row of the board. The detail names the table that ran out most recently.
+#[cold]
+#[inline(never)]
+pub(crate) fn report_full_table(severity: Severity, table: &'static str) {
+    alarm!(
+        severity,
+        AlarmKind::TableSaturation,
+        Subject::None,
+        "table={}",
+        table
+    );
+}
+
+/// Raise the alarm that control frames arrive on interface `idx` faster than
+/// expected.
+#[cold]
+#[inline(never)]
+pub(crate) fn report_flood(idx: usize, fps: u32, expected: u32) {
+    alarm!(
+        Severity::Warning,
+        AlarmKind::TrafficFlood,
+        Subject::Interface(idx as u8),
+        "control_fps={} expected<={}",
+        fps,
+        expected
+    );
 }
 
 #[cfg(test)]
@@ -426,7 +543,7 @@ mod tests {
         let mut router = router();
         let raised = alarms(|| {
             for n in 0..ORIGINATOR_CAPACITY {
-                ogm(&mut router, Duration::from_secs(1), orig(n), orig(n), 1);
+                ogm(&mut router, Duration::from_secs(1), mac(2), orig(n), 1);
             }
         });
         assert!(raised.is_empty(), "full is not yet forgetting: {raised:?}");
@@ -434,7 +551,7 @@ mod tests {
         let raised = alarms(|| {
             for n in 0..3 {
                 let new = orig(ORIGINATOR_CAPACITY + n);
-                ogm(&mut router, Duration::from_secs(2), new, new, 1);
+                ogm(&mut router, Duration::from_secs(2), mac(2), new, 1);
             }
         });
         assert_eq!(raised.len(), 1, "{raised:?}");
