@@ -235,6 +235,13 @@ neighbours re-rank on that.
 uv run python -m wayfinder_ml.steering_baseline   # about 40 min on 4 cores
 ```
 
+**The tables below were measured on the router before #500**, which ranks a
+late path below the paths still delivering (design 34). A steered node skips
+that ranking: its preferred hop wins unless it has missed its keep-alives,
+late or not. So the baseline moved under the steered policies, and the link
+model was measured again against today's router (the last table in this
+section).
+
 Each field runs once per policy with the same radios, movement and streams
 (8 streams at 2 packets/s, 20–80 s). Trained on seeds 0–39 of each kind of
 field (1.08 M rows), measured on seeds 1000–1039. "Change" is the mean change
@@ -281,6 +288,22 @@ ceiling of +2.3, +5.3, +2.8 and +6.2 and design 41, reading true delivery,
 at +1.8, +5.3, +2.1 and +6.3. That is 50–77% of the ceiling, the same
 picture as the other two sets.
 
+Seeds 2000–2039 again, on the router after #500 (design 34's lateness
+ranking), with the link estimator retrained on that router (same command, at
+the merge of `main` that brought #500 in). A new router makes it a new
+measurement, so reusing the seeds is not selection:
+
+| policy | default | deep | mobile | faded |
+|---|---|---|---|---|
+| today's router (after #500), delivered | 82.7% | 49.3% | 85.6% | 77.0% |
+| **learned link** | **+1.3** (+0.5 to +2.2) | **+4.9** (+3.7 to +6.1) | **+1.2** (+0.6 to +1.8) | **+4.7** (+3.6 to +5.8) |
+| best held path (the ceiling for re-ranking) | +2.6 (+1.7 to +3.6) | +6.6 (+5.2 to +8.0) | +2.4 (+1.6 to +3.2) | +7.1 (+5.8 to +8.5) |
+| the truly best path, delivered | 88.7% | 62.5% | 92.4% | 88.8% |
+
+Within its interval of the pre-#500 row on every kind of field (+1.7, +4.7,
++1.1, +4.3), so the gain does not come from the late paths #500 now ranks
+down. Design 41 and the other rows were not re-run.
+
 - **Without lasting fades, the model does not deliver more than today's
   router.** It agrees with the oracle on 75% of the training rows, against
   58% for `argmax(tq)`, and on those three kinds of field no version of it
@@ -299,7 +322,7 @@ picture as the other two sets.
   policy estimates each link's delivery from its signal quality and the share
   of the neighbour's OGMs that arrived (`link_delivery`, 1,249 parameters),
   and every node then takes the best held path by those estimates. It gains on
-  all four kinds of field, on both sets of seeds, between 40% and 85% of the
+  all four kinds of field, on all three sets of seeds and on the router after #500, between 40% and 85% of the
   ceiling. The same count
   without the model (*counted link*) does not gain: over about 32 OGMs it is
   off by 0.136 on average, the model by 0.044 (training fields).
