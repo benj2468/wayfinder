@@ -756,26 +756,29 @@ column being this design alone:
 | … after it | 77.9% | 90.3% | 91.8% | −0.2 to +3.1 |
 
 Retries already hide most of a marginal link's losses, so the gain above does
-not appear here, and the steady cost of design 34 roughly doubles. Much of that
-is wf-qbii: neighbours that repeat an advert at the same instant bury each
-other's echoes, and echoes are what this term counts. With every frame held
-back a random 0 to 5 ms, 34+41 against 34 is −0.2 to +0.1 on the grid, −1.1 to
-+0.1 on the deep fields and −2.0 to +0.4 after a relay dies: no cost these runs
-can tell from zero, and no gain either.
+not appear here, and the steady cost of design 34 roughly doubles.
 
-**Decision for Ben: ship now, or after wf-qbii.** §9 was accepted on 50 looped
-packets in 197 seeds, not on loops growing up to ten times on still fields, and
-with contention unmeasured.
+On the grid that is wf-qbii: neighbours that repeat an advert at the same
+instant bury each other's echoes. With a first version of its fix, both designs
+deliver 99.3% there, against 99.2% for the fix alone. **On the deep fields it is
+not.** With that fix in all three, `main` delivers 94.0%, design 34 94.2% and
+both designs 92.6%, so this design still costs 1.6 points (−2.2 to −0.9). The
+extra losses are on links that deliver 10 to 50% of single frames, which this
+term exists to avoid, and the ratio reads far below what a link delivers.
+wf-w1f1 has the figures and three variants tried; none is a clear fix.
+
+**Decision for Ben: ship now, or hold.** §9 was accepted on 50 looped packets
+in 197 seeds, not on loops growing up to ten times on still fields, and with
+contention unmeasured.
 
 - **A. Ship this now**, with the raised ceilings. Meshes on radios that do not
   retry gain 4 points before a failure and 6 after it over design 34. Deep
   Wi-Fi meshes lose about 1.5, and a LoRa channel near its limit 1 to 2.
-- **B. Hold this until the wf-qbii fix merges**, then measure again and decide.
+- **B. Hold this until wf-w1f1 is solved**, measured with the wf-qbii fix in.
   Marginal links keep winning until then.
 
 **Recommended: B.** An earlier draft recommended A, before the contended
-medium could be measured. The term reads echoes, and wf-qbii is a known fault
-in the echoes; a fix is being built, so the wait should be short.
+medium could be measured.
 
 **Differences from §10:** one existing test did change.
 `lapsed_evidence_with_a_verified_survivor_does_not_reset_trickle` needs a path
