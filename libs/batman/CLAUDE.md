@@ -121,9 +121,9 @@ interface. A direct OGM that is not re-flooded is echoed, or two new neighbors
 would each wait for the other. A cold link therefore carries a relayed route
 from the second OGM round. Egress prefers the verified interfaces. See
 `docs/design/implemented/30-open-mesh-link-symmetry.md`. The evidence is a
-bitmap of those emissions, so it also gives `echo_ratio`. A new neighbor starts
-clean; one that lapsed earns its ratio back over a full window, so it takes
-about 16 emissions to win back a route it lost.
+bitmap of those emissions, so it also gives `echo_ratio`. A new neighbor,
+like one that lapsed, starts at the one echo heard and earns its ratio over a
+full window, so either takes about 16 emissions to rank in full.
 
 When authentication is enabled, the router's `OgmAuth::verify_ogm` runs *before*
 the engine sees an incoming OGM (rejecting unsigned/forged/foreign OGMs) and

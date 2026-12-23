@@ -335,16 +335,15 @@ Measured at `1a31ad26` (default schedule, judged every `SAMPLE_MS` from
 | default    | 0-29  | 0.013%    | 0.21%                    |
 | deep       | 0-29  | 0.100%    | 0.87%                    |
 
-Each ceiling is about 1.5-2 times its population's value with #289, so a
-change that only reshuffles which seeds loop for a few samples does not
-trip it, and under the value before #289.
-
-They were 0.07% and 0.10% until design 41 (wf-227), which ranks a path by how
+The ceilings were 0.07% and 0.10%, about 1.5-2 times the values with #289,
+until design 41 (wf-227), which ranks a path by how
 many of our OGMs its neighbour echoes. That share steps with every emission;
 wf-l00p has traces of nodes moving after they advertised the old next hop.
 Still fields loop 0.078% (default) and 0.244% (deep) on seeds 0-5, and 0.076%
 and 0.543% on seeds 0-39, where the share of working routes rises from 93.7%
-to 95.3% and from 62.2% to 71.0%. wf-l00p is about getting the loops back
+to 95.3% and from 62.2% to 71.0%. Each ceiling is 1.4-1.9 times its seeds 0-5
+value. The deep one is barely under the value before #289, so it no longer
+guards that fix on deep fields. wf-l00p is about getting the loops back
 down."""
 
 

@@ -1,7 +1,8 @@
 # Design: rank a path by how much of what we send its neighbour hears
 
 **Status:** Implemented, with every recommendation in §9 (accepted in wf-208,
-2026-12-20). Fixes #227. §11 has the measurements on the shipped code.
+2026-12-20), except the cold start: a neighbour's first echo counts only
+itself, which departs from §3.2 as accepted (wf-w1f1, §11). Fixes #227. §11 has the measurements on the shipped code.
 
 **Scope:** path ranking in `BatmanEngine` (`libs/batman/src/engine.rs`,
 `effective_tq`) and the per-neighbour echo evidence it reads
@@ -381,7 +382,7 @@ Two things here were not the design's aim:
 
 - **A clean link** echoes every emission, so `r = 1`, `sqrt = 1`, and the rank
   is `last_tq` exactly (`(t * 256) >> 8 = t`).
-- **A new neighbour** starts at 1 (§3.2) and falls as it misses. A neighbour
+- **A new neighbour** starts at the one echo heard (§3.2) and climbs. One
   with no entry has never echoed, so on an open mesh it is not selectable
   anyway (design 30). On an authenticated mesh the term does not apply
   (§9.2).
@@ -813,7 +814,8 @@ on still deep fields rises from 62.2% to 71.0%. wf-l00p has them.
 **Decision for Ben: merge, or hold for wf-l00p.** §9 was accepted before loops
 were known to grow. **Recommended: merge.** What is left against it is up to a
 point on a quiet LoRa channel (wf-l0ra), perhaps a point on deep fields that
-move fast, and the loops.
+move fast, the loops, and a new neighbour taking about 16 emissions to rank in
+full, one to four minutes at a LoRa `i_max` of 16 s.
 
 **Differences from §10:** one existing test did change.
 `lapsed_evidence_with_a_verified_survivor_does_not_reset_trickle` needs a path
