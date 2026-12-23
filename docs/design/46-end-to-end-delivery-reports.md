@@ -744,7 +744,7 @@ battery.
 These numbers were measured on 2026-12-23, with the reference starting at 1.0
 as §3.4 says (wf-mcj9). The first version of this section had 16 alarmed fields.
 Most of the drop to 6 comes from routing changes merged since (#500, #502,
-#509, #514): on the day before, without the last three, it was 17.
+#509, #514): the day before, without them, it was 17.
 
 So the signal does what it should on an attack. On an honest field it reports
 the truth, which includes accidental loss. That is useful (§5), and it is one
