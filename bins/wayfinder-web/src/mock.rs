@@ -511,6 +511,7 @@ impl RouterReads for Mock {
             rx_ogm: true,
             tx_data: false,
             rx_data: true,
+            track_data: false,
             tx_keepalive_interval_ms: Some(2000),
             iface_name: "lora0".into(),
         }]

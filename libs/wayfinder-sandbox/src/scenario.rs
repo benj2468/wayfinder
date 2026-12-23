@@ -79,6 +79,13 @@ pub struct Scenario {
     /// Kill and revive events.
     #[serde(default)]
     pub events: Vec<EventSpec>,
+    /// When set, the nodes' automatic MACs take a prefix drawn from it rather
+    /// than `02:00:00:00:00`, as `Simulation(mac_seed=…)` does (wf-k9ff). A
+    /// router seeds its Trickle jitter from its MAC, so this is how a run's
+    /// seed reaches the OGM schedule; absent, every seed of a scene shares
+    /// one schedule per node, which is what the presets were tuned on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac_seed: Option<u64>,
 }
 
 /// The shared channel: a free-space-path-loss radio on a fixed-rate medium.

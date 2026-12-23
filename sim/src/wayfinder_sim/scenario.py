@@ -56,6 +56,45 @@ typically a closure over `Simulation.distance`/`route_via`/`sample_channel`."""
 # auto-derived MACs, so they can never collide with a real vendor OUI.
 _AUTO_MAC_OUI = (0x02, 0x00, 0x00, 0x00, 0x00)
 
+# Separates the MAC-prefix draw from the sandbox's other streams of the same
+# seed (`libs/wayfinder-sandbox/src/engine.rs`'s `MAC_STREAM`, which must
+# match it).
+_MAC_STREAM = 0xE703_7ED1_A0B4_28DB
+_U64 = (1 << 64) - 1
+
+
+def _splitmix64(state: int) -> int:
+    """The first output of a SplitMix64 stream started at `state`: the
+    sandbox's `Rng::next_u64`, so both engines draw the same prefix."""
+    z = (state + 0x9E37_79B9_7F4A_7C15) & _U64
+    z = ((z ^ (z >> 30)) * 0xBF58_476D_1CE4_E5B9) & _U64
+    z = ((z ^ (z >> 27)) * 0x94D0_49BB_1331_11EB) & _U64
+    return z ^ (z >> 31)
+
+
+def _auto_mac_prefix(mac_seed: int | None) -> tuple[int, ...]:
+    """The first five bytes of every automatic MAC in a run.
+
+    Without a `mac_seed` it is `_AUTO_MAC_OUI`, as every result before
+    wf-k9ff was measured. With one, the first byte stays `0x02` (locally
+    administered, unicast) and the next four are drawn from it. A router
+    seeds its Trickle jitter from bytes 2-5 of its MAC
+    (`batman::engine::jitter_seed`): the last three drawn bytes and the
+    node's number, so the first drawn byte is never read and a seed chooses
+    among 2^24 OGM schedules. Every node of a run shares the prefix and keeps its number
+    in the last byte, so the MACs stay distinct."""
+    if mac_seed is None:
+        return _AUTO_MAC_OUI
+    if (
+        isinstance(mac_seed, bool)
+        or not isinstance(mac_seed, int)
+        or not 0 <= mac_seed <= _U64
+    ):
+        raise ValueError(f"mac_seed={mac_seed!r} must be an integer in [0, 2**64)")
+    drawn = (_splitmix64(mac_seed ^ _MAC_STREAM) & 0xFFFF_FFFF).to_bytes(4, "little")
+    return (0x02, *drawn)
+
+
 # Floor and divisor for deriving a node's tick cadence from its fastest
 # Trickle i_min when `Node.tick_interval_ms` isn't set explicitly: fine
 # enough to resolve that node's own timer, no finer.
@@ -232,6 +271,7 @@ class Simulation:
         mesh: Mesh | None = None,
         timing: str = "tick",
         delivery_seed: int | str | None = None,
+        mac_seed: int | None = None,
     ) -> None:
         """`mesh`, when given, makes this an *authenticated* mesh: every node
         carrying a `Credential` is enrolled against that root before the run
@@ -258,7 +298,19 @@ class Simulation:
         else: the tick phases, insiders and adversaries keep `seed`'s
         streams. Re-running a field on other dice this way is a placebo for
         a paired comparison: it shows how far two runs drift apart on noise
-        alone."""
+        alone.
+
+        `mac_seed`, when given, numbers the nodes' automatic MACs under a
+        prefix drawn from it rather than `02:00:00:00:00` (wf-k9ff). A
+        router seeds its Trickle jitter from its MAC, so without it every
+        `seed` of a scenario runs each node on the same OGM schedule, and a
+        mean over seeds samples one schedule per node. A sweep that wants
+        the schedule's variance in its error bars passes `mac_seed=seed`.
+        It must be in `[0, 2**64)`, the sandbox's range, and both engines
+        draw the same MACs from it. Explicit and credential-derived MACs are
+        kept. Off by default because every published result and pinned
+        preset seed was measured with the fixed MACs."""
+        prefix = _auto_mac_prefix(mac_seed)
         if timing not in TIMINGS:
             raise ValueError(f"timing={timing!r} is not one of {TIMINGS!r}")
         self._timing = timing
@@ -374,7 +426,7 @@ class Simulation:
             elif node.mac is not None:
                 mac = node.mac
             else:
-                mac = wf.PyMac(bytes((*_AUTO_MAC_OUI, idx)))
+                mac = wf.PyMac(bytes((*prefix, idx)))
             driver = self._build_driver(
                 node,
                 mac,

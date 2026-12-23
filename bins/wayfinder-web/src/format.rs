@@ -360,6 +360,7 @@ pub fn alarm_title(kind: i32) -> &'static str {
         Ok(AlarmKind::RevocationNotDurable) => "Revocations are not being saved",
         Ok(AlarmKind::MisissuedCertificate) => "The authority issued an unusable certificate",
         Ok(AlarmKind::DataNotDelivered) => "Data sent through a neighbour is not arriving",
+        Ok(AlarmKind::DeliveryEpochLost) => "This node cannot track whether its data arrives",
         // A node newer than this build, holding a condition it has no name for.
         // Named as unrecognised rather than hidden: a dashboard that silently
         // dropped the alarms it did not understand would report a node under
@@ -395,6 +396,7 @@ pub fn alarm_code(kind: i32) -> &'static str {
         Ok(AlarmKind::RevocationNotDurable) => "revocation_not_durable",
         Ok(AlarmKind::MisissuedCertificate) => "misissued_certificate",
         Ok(AlarmKind::DataNotDelivered) => "data_not_delivered",
+        Ok(AlarmKind::DeliveryEpochLost) => "delivery_epoch_lost",
         Ok(AlarmKind::Unspecified) | Err(_) => "unknown",
     }
 }
@@ -685,6 +687,7 @@ mod tests {
             rx_ogm,
             tx_data,
             rx_data,
+            track_data: false,
             tx_keepalive_interval_ms: None,
             iface_name: String::new(),
         }
