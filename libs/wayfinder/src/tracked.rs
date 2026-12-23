@@ -15,22 +15,29 @@ use super::*;
 use crate::auth::EndToEndVerdict;
 use crate::delivery::EpochAlreadySet;
 use crate::delivery::FirstHopDelivery;
+use crate::delivery::HopAlarm;
 use crate::delivery::Report;
 use crate::delivery::ReportRefused;
 use crate::delivery::SourceReceipts;
+use crate::delivery::Stamp;
 use crate::delivery::Uncounted;
 use batman::wire::BatmanDeliveryReportOpenPacket;
 use batman::wire::BatmanDeliveryReportPacket;
 use batman::wire::BatmanUnicastTrackedOpenPacket;
 use batman::wire::BatmanUnicastTrackedPacket;
+use wayfinder_alarm::AlarmKind;
+use wayfinder_alarm::NodeId;
+use wayfinder_alarm::Severity;
+use wayfinder_alarm::Subject;
 
 /// The hop limit a locally originated packet starts with.
 const TTL: u8 = 50;
 
-/// Tracked packets that changed neither ledger, by reason. Each count stops at
-/// its maximum.
+/// What the ledgers do not show: received packets that changed neither, and
+/// data this node sent without tracking it, by reason. Each count stops at its
+/// maximum.
 ///
-/// Data counted here still reached the host. Its source just never hears so,
+/// Received data counted here still reached the host. Its source just never hears so,
 /// and judges it lost.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DeliveryCounters {
@@ -56,6 +63,13 @@ pub struct DeliveryCounters {
     /// Reports this node owed and could not send, for want of a route, a key or
     /// room in the buffer.
     pub reports_unsent: u32,
+    /// Data this node numbered and then could not send: over its own link's
+    /// frame size, or with no key for the next hop.
+    pub data_unsent: u32,
+    /// Data this node sent untracked, because
+    /// [`track_data`](crate::features::LinkFeatures::track_data) is off on the
+    /// link it left on.
+    pub data_sent_untracked: u32,
 }
 
 /// Count one drop, with its reason in the trace.
@@ -95,8 +109,9 @@ impl<
         REPORTING_SOURCES,
     >
 {
-    /// Give this boot its epoch, which starts tracking the unicast traffic this
-    /// node originates.
+    /// Give this boot its epoch. From then on this node tracks the unicast
+    /// traffic it originates onto every link with
+    /// [`track_data`](crate::features::LinkFeatures::track_data) on.
     ///
     /// `epoch` must be above every epoch this node's identity has used before,
     /// and already be stored durably. A reused one lets recorded data and
@@ -111,8 +126,9 @@ impl<
             .inspect_err(|_| error!("the boot epoch is already set; keeping the first"))
     }
 
-    /// Whether the unicast traffic this node originates is being tracked: it
-    /// has a boot epoch, and room to track with.
+    /// Whether this node can track the unicast traffic it originates: it has a
+    /// boot epoch, and room to track with. Which links it does so on is
+    /// [`track_data`](crate::features::LinkFeatures::track_data).
     pub fn tracks_own_traffic(&self) -> bool {
         TRACKED_DESTS != 0 && self.sent_ledger.boot_epoch().is_some()
     }
@@ -182,6 +198,7 @@ impl<
             return None;
         }
         self.sent_ledger.poll(now);
+        self.tell_delivery_alarms(now);
         while let Some((source, report)) = self.received_ledger.next_report(now) {
             if let Some((dst, len)) = self.pack_report(now, source, report, tx_buf) {
                 return Some(LinkFrameData {
@@ -244,6 +261,85 @@ impl<
             ),
         }?;
         Some((next_hop, len))
+    }
+
+    /// Raise or clear the alarm of every first hop whose verdicts changed it.
+    fn tell_delivery_alarms(&mut self, now: Duration) {
+        if TRACKED_DESTS == 0 {
+            return;
+        }
+        let subject = |hop: Mac| Subject::Node(NodeId::new(hop.as_bytes()));
+        self.sent_ledger.take_alarms(now, |alarm| match alarm {
+            HopAlarm::Failing {
+                dest,
+                first_hop,
+                ratio,
+            } => {
+                debug!(?dest, ?first_hop, ratio, "data is not being delivered");
+                wayfinder_alarm::alarm!(
+                    Severity::Warning,
+                    AlarmKind::DataNotDelivered,
+                    subject(first_hop),
+                    "dest={} arrived={}%",
+                    NodeId::new(dest.as_bytes()),
+                    u32::from(ratio) * 100 / 255
+                );
+            }
+            HopAlarm::Recovered { first_hop } => {
+                debug!(?first_hop, "data is being delivered again");
+                wayfinder_alarm::clear(AlarmKind::DataNotDelivered, &subject(first_hop));
+            }
+        });
+    }
+
+    /// Take back `packet`, a tracked data packet that was built and then could
+    /// not be sent. Its destination could
+    /// only have reported it lost, which would blame a neighbour that never saw
+    /// it.
+    ///
+    /// Any packet that is not this node's own tracked data is ignored.
+    pub fn void_tracked(&mut self, packet: &[u8]) {
+        if TRACKED_DESTS == 0 {
+            return;
+        }
+        let (orig, dest, epoch, seqno) =
+            if packet.first() == Some(&BatmanPacketType::UnicastTracked.as_u8()) {
+                let Ok((pkt, _)) = BatmanUnicastTrackedPacket::ref_from_prefix(packet) else {
+                    return;
+                };
+                (pkt.orig, pkt.dest, pkt.epoch, pkt.seqno)
+            } else if packet.first() == Some(&BatmanPacketType::UnicastTrackedOpen.as_u8()) {
+                let Ok((pkt, _)) = BatmanUnicastTrackedOpenPacket::ref_from_prefix(packet) else {
+                    return;
+                };
+                (pkt.orig, pkt.dest, pkt.epoch, pkt.seqno)
+            } else {
+                return;
+            };
+        let stamp = Stamp {
+            epoch: u32::from_be(epoch),
+            seqno: u32::from_be(seqno),
+        };
+        if orig == self.batman.self_ident && self.sent_ledger.void(dest, stamp) {
+            note(
+                &mut self.delivery_counters.data_unsent,
+                "tracked data that could not be sent",
+            );
+        }
+    }
+
+    /// Count data to `dest` that goes untracked because of its link.
+    pub(crate) fn count_untracked(&mut self, dest: Mac) {
+        self.sent_ledger.count_untracked(dest);
+        let count = &mut self.delivery_counters.data_sent_untracked;
+        *count = count.saturating_add(1);
+    }
+
+    /// Per tracked destination, the data that went to it untracked, over links
+    /// with [`track_data`](crate::features::LinkFeatures::track_data) off, since
+    /// tracking of it began.
+    pub fn untracked_by_dest(&self) -> impl Iterator<Item = (Mac, u32)> + '_ {
+        self.sent_ledger.untracked()
     }
 
     /// Length of the header tracked data carries on this mesh.
@@ -427,7 +523,7 @@ impl<
             "delivery report"
         );
         match self.sent_ledger.apply_report(now, reporter, report) {
-            Ok(()) => {}
+            Ok(()) => self.tell_delivery_alarms(now),
             Err(ReportRefused::WrongEpoch) => note(
                 &mut counters.reports_wrong_epoch,
                 "delivery report about another boot",
@@ -460,6 +556,9 @@ impl<
     pub(crate) fn forget_deliveries(&mut self) {
         if TRACKED_DESTS != 0 {
             self.sent_ledger.clear();
+            // At once, because a revoked node never polls again. With no rows
+            // left, the time is not read.
+            self.tell_delivery_alarms(Duration::ZERO);
         }
         if REPORTING_SOURCES != 0 {
             self.received_ledger.clear();
@@ -481,6 +580,7 @@ mod tests {
     use crate::auth::testutil::admit_each_other;
     use crate::auth::testutil::mac;
     use crate::auth::testutil::member;
+    use crate::features::LinkFeatures;
     use wayfinder_auth::Authority;
 
     crate::define_profile! {
@@ -512,6 +612,26 @@ mod tests {
         Duration::from_millis(ms)
     }
 
+    /// Full participation, with delivery tracking on.
+    fn track() -> LinkFeatures {
+        LinkFeatures {
+            track_data: true,
+            ..LinkFeatures::default()
+        }
+    }
+
+    /// Let `router` hear `from` on interface `idx`, so that it knows where to
+    /// reach it.
+    fn hear(router: &mut Router, idx: usize, from: Mac) {
+        let header = BatmanUnicastPacket {
+            packet_type: BatmanPacketType::Unicast.as_u8(),
+            version: BATMAN_VERSION,
+            ttl: TTL,
+            dest: router.self_ident(),
+        };
+        receive_on(router, 0, idx, from, header.as_bytes());
+    }
+
     /// Two routers one hop apart. `source` has a boot epoch and tracks what it
     /// sends to `sink`.
     struct Pair {
@@ -523,6 +643,8 @@ mod tests {
         fn open() -> Self {
             let mut source = Router::with_capacities(mac(1));
             source.set_boot_epoch(EPOCH).expect("first epoch");
+            source.set_link_features(0, track());
+            hear(&mut source, 0, mac(2));
             let sink = Router::with_capacities(mac(2));
             Self { source, sink }
         }
@@ -536,6 +658,8 @@ mod tests {
             admit_each_other(&mut s, mac(1), &mut d, mac(2));
             pair.source.set_auth(s);
             pair.sink.set_auth(d);
+            hear(&mut pair.source, 0, mac(2));
+            hear(&mut pair.source, 0, mac(3));
             pair
         }
 
@@ -568,6 +692,16 @@ mod tests {
     }
 
     fn receive(router: &mut Router, now: u64, from: Mac, packet: &[u8]) -> Option<Vec<u8>> {
+        receive_on(router, now, 0, from, packet)
+    }
+
+    fn receive_on(
+        router: &mut Router,
+        now: u64,
+        idx: usize,
+        from: Mac,
+        packet: &[u8],
+    ) -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&router.self_ident().0);
         bytes.extend_from_slice(&from.0);
@@ -575,7 +709,7 @@ mod tests {
         bytes.extend_from_slice(packet);
         let frame = LinkFrame::ref_from_bytes(&bytes).expect("link frame");
         let mut buf = [0u8; 256];
-        let outcome = router.handle_frame(at(now), 0, frame, &mut buf, &mut ());
+        let outcome = router.handle_frame(at(now), idx, frame, &mut buf, &mut ());
         assert!(outcome.forward.is_none(), "the packet ends here");
         outcome.deliver_local.map(<[u8]>::to_vec)
     }
@@ -819,9 +953,9 @@ mod tests {
     /// A link that takes no data teaches the ledgers nothing either way.
     #[test]
     fn a_link_with_rx_data_off_feeds_neither_ledger() {
-        let off = crate::features::LinkFeatures {
+        let off = LinkFeatures {
             rx_data: false,
-            ..Default::default()
+            ..track()
         };
         let mut pair = Pair::open();
         let packet = pair.send(0);
@@ -837,6 +971,160 @@ mod tests {
         let packet = pair.send(2_000);
         assert_eq!(pair.deliver(2_000, &packet), None);
         assert_eq!(received(&pair.sink), 1);
+    }
+
+    /// Design 46 test 2c.
+    #[test]
+    fn only_a_link_set_to_track_is_tracked() {
+        let mut source = Router::with_capacities(mac(1));
+        source.set_boot_epoch(EPOCH).expect("first epoch");
+        source.set_link_features(0, track());
+        source.set_link_features(1, LinkFeatures::default());
+        hear(&mut source, 0, mac(2));
+        hear(&mut source, 1, mac(3));
+
+        let mut buf = [0u8; 256];
+        let frame = source
+            .handle_local(at(0), mac(2), PAYLOAD, &mut buf)
+            .expect("sent");
+        assert_eq!(
+            (frame.payload[0], frame.egress),
+            (BatmanPacketType::UnicastTrackedOpen.as_u8(), Some(0))
+        );
+        let frame = source
+            .handle_local(at(0), mac(3), PAYLOAD, &mut buf)
+            .expect("sent");
+        assert_eq!(
+            (frame.payload[0], frame.egress),
+            (BatmanPacketType::Unicast.as_u8(), Some(1))
+        );
+        assert_eq!(source.tracked_dest_occupancy(), (1, 2));
+        assert_eq!(source.delivery_counters().data_sent_untracked, 1);
+
+        // Turned on at runtime, under the same epoch.
+        source.set_link_features(1, track());
+        let packet = send(&mut source, 0, mac(3)).expect("sent");
+        assert_eq!(packet[0], BatmanPacketType::UnicastTrackedOpen.as_u8());
+        assert_eq!(source.delivery_counters().data_sent_untracked, 1);
+    }
+
+    #[test]
+    fn a_link_that_carries_no_data_refuses_it_before_it_takes_a_number() {
+        for track_data in [true, false] {
+            let mut pair = Pair::open();
+            let gated = LinkFeatures {
+                tx_data: false,
+                track_data,
+                ..LinkFeatures::default()
+            };
+            pair.source.set_link_features(0, gated);
+            let refused = send(&mut pair.source, 0, mac(2));
+            assert_eq!(refused, Err(LocalSendError::TxGated));
+            assert_eq!(pair.source.tracked_dest_occupancy(), (0, 2));
+        }
+    }
+
+    /// Nothing would send it, so nothing may count on it.
+    #[test]
+    fn data_with_no_interface_to_leave_on_goes_untracked() {
+        let mut pair = Pair::open();
+        let mut buf = [0u8; 256];
+        let frame = pair
+            .source
+            .handle_local(at(0), mac(7), PAYLOAD, &mut buf)
+            .expect("built");
+        assert_eq!(
+            (frame.payload[0], frame.egress),
+            (BatmanPacketType::Unicast.as_u8(), None)
+        );
+        assert_eq!(pair.source.tracked_dest_occupancy(), (0, 2));
+    }
+
+    /// Without an epoch nothing is pinned, so a node that never tracks sends
+    /// exactly as it did.
+    #[test]
+    fn a_node_with_no_epoch_leaves_the_interface_to_its_shell() {
+        let mut router = Router::with_capacities(mac(1));
+        router.set_link_features(0, track());
+        hear(&mut router, 0, mac(2));
+        let mut buf = [0u8; 256];
+        let frame = router
+            .handle_local(at(0), mac(2), PAYLOAD, &mut buf)
+            .expect("sent");
+        assert_eq!(
+            (frame.payload[0], frame.egress),
+            (BatmanPacketType::Unicast.as_u8(), None)
+        );
+    }
+
+    #[test]
+    fn a_frame_too_big_for_its_link_is_voided_at_its_source_only() {
+        for build in [Pair::open, Pair::authenticated] {
+            let mut pair = build();
+            let packet = pair.send(0);
+            pair.sink.void_tracked(&packet);
+            assert_eq!(pair.sink.delivery_counters().data_unsent, 0);
+            pair.source.void_tracked(&packet);
+            assert_eq!(pair.source.delivery_counters().data_unsent, 1);
+            assert_eq!(pair.source.next_delivery_after(at(0)), None);
+        }
+    }
+
+    #[test]
+    fn lost_data_raises_an_alarm_about_the_first_hop() {
+        use wayfinder_alarm::AlarmKind;
+        use wayfinder_alarm::NodeId;
+        use wayfinder_alarm::SharedBoard;
+        use wayfinder_alarm::Subject;
+
+        let board = std::sync::Arc::new(SharedBoard::new());
+        let hop = Subject::Node(NodeId::new(&mac(2).0));
+        let mut pair = Pair::open();
+        wayfinder_alarm::with_board(&board, || {
+            for _ in 0..16 {
+                pair.send(0);
+            }
+            drain(&mut pair.source, 60_000);
+        });
+        let alarms = board.snapshot().alarms;
+        assert_eq!(alarms.len(), 1);
+        assert_eq!(
+            (alarms[0].kind, alarms[0].subject),
+            (AlarmKind::DataNotDelivered, hop)
+        );
+
+        wayfinder_alarm::with_board(&board, || {
+            for _ in 0..32 {
+                let packet = pair.send(60_000);
+                pair.deliver(60_000, &packet);
+            }
+            pair.report(60_100);
+        });
+        assert!(board.snapshot().alarms.is_empty(), "it delivers again");
+    }
+
+    /// The alarm goes at once: a revoked node is inert, and would never get
+    /// round to it.
+    #[test]
+    fn a_revoked_node_takes_its_delivery_alarms_down() {
+        let board = std::sync::Arc::new(wayfinder_alarm::SharedBoard::new());
+        let authority = Authority::from_seed(&[9; 32], 0xABCD);
+        let mut pair = Pair::authenticated();
+        wayfinder_alarm::with_board(&board, || {
+            for _ in 0..16 {
+                pair.send(0);
+            }
+            drain(&mut pair.source, 60_000);
+            assert_eq!(board.snapshot().alarms.len(), 1);
+            let record = authority.revoke(mac(1), 100, 1_000_000);
+            pair.source.note_self_revoked(record);
+        });
+        let alarms = board.snapshot().alarms;
+        assert!(
+            alarms
+                .iter()
+                .all(|a| a.kind != wayfinder_alarm::AlarmKind::DataNotDelivered)
+        );
     }
 
     #[test]
@@ -888,6 +1176,7 @@ mod tests {
         pair.source
             .set_auth(member(&authority, 1, mac(1), 1_000_000));
         pair.sink.set_auth(member(&authority, 2, mac(2), 1_000_000));
+        hear(&mut pair.source, 0, mac(2));
         assert_eq!(pair.source.tracked_dest_occupancy(), (0, 2));
         assert_eq!(pair.sink.reporting_source_occupancy(), (0, 2));
         let packet = pair.send(1);

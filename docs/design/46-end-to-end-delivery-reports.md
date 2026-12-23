@@ -961,7 +961,7 @@ neighbour, for a local MTU problem. So
 `FanOut::max_frame_len`, the check `merged_frame_fits` already makes for a
 multicast merge (#233 is the same failure for an OGM). A tracked frame over
 it is not sent, and the router marks its seqno **void**: judged, neither
-received nor lost, and counted as `oversize` in the §5 metric, beside the
+received nor lost, and counted as unsent in the §5 metric, beside the
 existing oversize counter. The seqno is still consumed, because it was taken
 in `handle_local`, which knows the egress interface but not the link's
 frame cap (that is the shell's `FanOut`); a void bit is exactly what the
@@ -972,6 +972,8 @@ at that relay, and reads as lost against the first hop. That verdict is
 true: data of that size does not arrive along that path, and moving to a
 path that carries it is the right response.
 
+`plan_dispatch` voids the seqno in the same way when it holds no key for the next
+hop, or when the driver does not have the link. The metric counts all three.
 
 ### 4.2 Who can lie
 
@@ -1239,8 +1241,10 @@ Each is a failing test before its code, per the `tdd` skill:
    `boot_epoch` is unchanged. Removing and reinstalling the same anchor in
    one boot reuses no `(epoch, seqno)`.
 6. The ratio decays toward unknown with the half-life when nothing is judged.
-7. In `wayfinder-test`, a three-node line with the relay dropping only
-   `UnicastTracked` (a test-only egress filter): the source's ratio for that
+7. A three-node line (in `wayfinder-driver-core`'s tests, since the
+   `wayfinder-test` harness runs the default profile, which has no rows) with
+   the relay dropping only `UnicastTracked` (a test-only egress filter): the
+   source's ratio for that
    first hop falls below 0.5 within `timeout` + 2 windows, and the alarm is
    raised.
 8. In the same line, the source's route and its re-flooded OGM TQ toward
@@ -1272,7 +1276,13 @@ same verdicts.
 
 - **`AlarmKind::DataNotDelivered`**, `Subject::Node` (the first hop), raised
   when a slot's ratio first falls below 0.5 with at least 16 judged seqnos,
-  and cleared when it rises back above 0.7. Its meaning, and its text, is
+  and cleared when it rises back above 0.7. It is raised again after each
+  further window that leaves the ratio below 0.5, because the board shows
+  a condition nobody repeats as past. One row stands for the first hop, so
+  it clears only when no destination through that hop is failing. It clears
+  too when this node can no longer measure the loss: the traffic stops and the
+  ratio fades (§3.4), the row or its slot makes way for another, or the ledger
+  is emptied (a new trust anchor, or revocation). Its meaning, and its text, is
   "data to D sent via N, **or the reports back**, did not arrive". It does
   not name N as the culprit: the dropper may be past N, or on the reverse
   path and not on N's side at all (§4.2), or a relay that predates 0x0f
@@ -1291,7 +1301,7 @@ same verdicts.
   ledgers' occupancy as `TableOccupancy`, saturating counters of refused
   reports (bad tag, wrong epoch, ahead of `next_seqno`, no row), of
   uncounted tracked frames (bad tag, no key, older epoch, no free row), of
-  tracked frames voided as oversize (§4.1), and of rows released idle; per
+  tracked frames voided unsent (§4.1), and of rows released idle; per
   destination, the frames sent tracked and the frames sent untracked because
   their egress link has `track_data` off (§4.2: how a flow that left its
   tracked links shows); and
@@ -1553,8 +1563,8 @@ None of this needs a Rust change from the ml lane:
    |---|---|---|---|
    | **A.** wire, ledgers, gates | `libs/batman` (wire types, `handle_unicast` and `handle_rx` arms, fuzz), `libs/interfaces` (the two optional profile fields, default 0), `libs/wayfinder` (`delivery.rs`, `link_may_tx`, rx gate, `inner_offset`, `set_boot_epoch`, the host profile's rows, the metric accessor); **out of lane:** `libs/wayfinder-driver-core` (the two `RequiredProof::Tag` arms), the two extra const generics at the twelve impls in `wayfinder-driver`, `wayfinder-server` and `wayfinder-embedded-driver`; tests 1, 1b, 2, 3, 4, 6, 9 | routing | **leaves lane** (driver-core, driver, server; embedded-driver is firmware's): waits for Ben, firmware peer review |
    | **T.** tags | `libs/wayfinder/src/auth/end_to_end.rs`, tests 5, 5b, 5c | security | in lane |
-   | **B.** turning it on | `libs/wayfinder-driver-core` (the `plan_dispatch` size check), `libs/wayfinder-alarm` (two kinds), and in `libs/wayfinder` the per-link `track_data` bit in `LinkFeatures` (startup config), the alarm detectors, and the **egress pinning**: `handle_local` returns the interface it resolved and refuses a gated one (`LocalSendError::TxGated`), with `RouterWrites::handle_local` (`router_ops.rs`) following; **out of lane:** the two shells that call it, `wayfinder-driver/src/driver.rs` and `wayfinder-tick-driver/src/lib.rs`, dispatch a pinned frame as `Egress::Iface(i)`; tests 2b, 2c, 7, 8 | routing | **leaves lane** (driver-core, alarm, driver, tick-driver; the shells' dispatch is a behaviour change): waits for Ben |
-   | **C.** host counter | `bins/wayfinder-tap` (the counter file over `FileStore`, `set_boot_epoch`), test 10 | routing | **leaves lane**: waits for Ben |
+   | **B.** turning it on | `libs/wayfinder-driver-core` (the `plan_dispatch` size check), `libs/wayfinder-alarm` (`DataNotDelivered`), and in `libs/wayfinder` the per-link `track_data` bit in `LinkFeatures` (startup config), the alarm detectors, and the **egress pinning**: `handle_local` returns the interface it resolved and refuses a gated one (`LocalSendError::TxGated`), with `RouterWrites::handle_local` (`router_ops.rs`) following; **out of lane:** the two shells that call it, `wayfinder-driver/src/driver.rs` and `wayfinder-tick-driver/src/lib.rs`, dispatch a pinned frame as `Egress::Iface(i)`; tests 2b, 2c, 7, 8 | routing | **leaves lane** (driver-core, alarm, driver, tick-driver; the shells' dispatch is a behaviour change): waits for Ben |
+   | **C.** host counter | `bins/wayfinder-tap` (the counter file over `FileStore`, `set_boot_epoch`), the `DeliveryEpochLost` alarm it raises, test 10 | routing | **leaves lane**: waits for Ben |
    | **D.** management read and runtime toggle | protos, `wayfinder-server`, `wayfinder-client`, the TUI (the `add-metric` path, and `track_data` in `LinkFeaturesData` for `SetConfig`) | filed by routing; builder Ben's call | **out of every lane**, and protos: waits for Ben |
    | **E.** sim plumbing | `wayfinder-tick-driver` (pass the epoch), `wayfinder-py` (`delivery_ratios()`), `wayfinder-shark` (dissect the four types) | ml | **leaves lane**: waits for Ben |
    | **F.** features, primitives | `sim/`, `ml/` (§7.3, §7.4) | ml | in lane |
@@ -1694,8 +1704,8 @@ Each entry names its PR from §9.4.
   `libs/wayfinder-tick-driver/src/lib.rs` (B): dispatch the frame
   `handle_local` returns as `Egress::Iface(i)` when it names an interface,
   `Egress::Auto` otherwise (§3.1).
-- `libs/wayfinder-alarm` (B): `AlarmKind::DataNotDelivered` and
-  `AlarmKind::DeliveryEpochLost`; `libs/wayfinder/src/features.rs`'s
+- `libs/wayfinder-alarm`: `AlarmKind::DataNotDelivered` (B) and
+  `AlarmKind::DeliveryEpochLost` (C, with the code that raises it); `libs/wayfinder/src/features.rs`'s
   `LinkFeatures` gains `track_data`, default off (B).
 - `bins/wayfinder-tap` (C): the boot-counter file (identity public key +
   `u32`) over `wayfinder-storage`'s `FileStore`, read, bound-checked,

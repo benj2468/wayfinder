@@ -769,7 +769,7 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
 
         // The select's futures are dropped here, freeing `links` to be borrowed
         // mutably again for dispatch.
-        dispatch(links, router, *mac, now, stage).await;
+        dispatch(links, fan_out, router, *mac, now, stage).await;
     }
 }
 
@@ -1275,7 +1275,7 @@ impl<
             }
         };
 
-        dispatch(links, router, *mac, now, stage).await;
+        dispatch(links, fan_out, router, *mac, now, stage).await;
     }
 }
 
@@ -1290,6 +1290,7 @@ async fn dispatch<
     R: RouterOps,
 >(
     links: &mut [L; N],
+    fan_out: &[Option<FanOut>; N],
     router: &mut R,
     mac: Mac,
     now: Duration,
@@ -1319,7 +1320,7 @@ async fn dispatch<
             egress,
             body_len,
             &mut stage.frames[i].payload,
-            N,
+            fan_out,
         ) else {
             continue; // auth on but untaggable — drop rather than emit in clear
         };

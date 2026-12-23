@@ -299,6 +299,14 @@ pub enum AlarmKind {
     /// `Warning`: the refusal already protects the mesh; the holder simply
     /// cannot join until it is re-enrolled.
     MisissuedCertificate,
+    /// Data this node sent through a neighbour did not arrive, or the reports
+    /// about it did not come back (design 46).
+    ///
+    /// Raised against that first hop, which is not to say it dropped anything:
+    /// the loss may be past it, or on the way back. The node keeps routing
+    /// through it. `Warning`, repeated while it goes on, and cleared once the
+    /// data through that neighbour arrives again.
+    DataNotDelivered,
 }
 
 impl AlarmKind {
@@ -322,6 +330,7 @@ impl AlarmKind {
             Self::CertNotDurable => 13,
             Self::RevocationNotDurable => 14,
             Self::MisissuedCertificate => 15,
+            Self::DataNotDelivered => 16,
         }
     }
 
@@ -345,6 +354,7 @@ impl AlarmKind {
             Self::CertNotDurable => "cert_not_durable",
             Self::RevocationNotDurable => "revocation_not_durable",
             Self::MisissuedCertificate => "misissued_certificate",
+            Self::DataNotDelivered => "data_not_delivered",
         }
     }
 }
@@ -476,6 +486,7 @@ mod tests {
         AlarmKind::CertNotDurable,
         AlarmKind::RevocationNotDurable,
         AlarmKind::MisissuedCertificate,
+        AlarmKind::DataNotDelivered,
     ];
 
     /// Codes and names are a wire contract: a client renders a row by them, so

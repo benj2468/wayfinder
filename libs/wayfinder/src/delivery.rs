@@ -45,6 +45,11 @@ const FIRST_HOPS: usize = 4;
 const MIN_JUDGED: u8 = 8;
 /// Time in which an old verdict loses half its weight, in milliseconds.
 const RATIO_HALF_LIFE_MS: u32 = 60_000;
+/// The alarm is raised at this share lost or more: a ratio below 0.5. The first
+/// window alone cannot reach it, so it takes at least two.
+const ALARM_LOST: u8 = 128;
+/// It is cleared at this share lost or less: a ratio above 0.7.
+const ALARM_CLEAR_LOST: u8 = 76;
 /// The oldest a kept stamp is allowed to look, in milliseconds: one day.
 ///
 /// [`Millis`] orders two stamps only while they are less than 24.8 days apart,
@@ -167,6 +172,37 @@ pub struct FirstHopDelivery {
     pub ratio: Option<u8>,
 }
 
+/// A change in what a source should say about one of its first hops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HopAlarm {
+    /// Less than half of what recently went to `dest` through `first_hop` was
+    /// confirmed. Told again after each further window that leaves it so.
+    Failing {
+        /// Where the frames were going.
+        dest: Mac,
+        /// The neighbour they were handed to.
+        first_hop: Mac,
+        /// Share confirmed, as 0..=255 for 0..=1.
+        ratio: u8,
+    },
+    /// Nothing sent through `first_hop` is failing any more.
+    Recovered {
+        /// The neighbour it was about.
+        first_hop: Mac,
+    },
+}
+
+/// Where a slot stands between its verdicts and what was told about them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AlarmState {
+    /// Nothing is wrong, and nothing is owed.
+    Quiet,
+    /// A window has left the ratio below [`ALARM_LOST`], and nobody was told.
+    Due,
+    /// Told, and not yet recovered.
+    Raised,
+}
+
 /// What a destination has received from one source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SourceReceipts {
@@ -195,6 +231,7 @@ struct Slot {
     lost: u8,
     window_judged: u8,
     window_lost: u8,
+    alarm: AlarmState,
     /// When the ratio last took in a window. `None` until it first has.
     last_fold: Option<Millis>,
 }
@@ -211,6 +248,7 @@ impl Slot {
             lost: 0,
             window_judged: 0,
             window_lost: 0,
+            alarm: AlarmState::Quiet,
             last_fold: None,
         }
     }
@@ -233,6 +271,9 @@ impl Slot {
         // The mean of two values of at most 255.
         self.lost = ((u16::from(self.lost_at(now)) + window) / 2) as u8;
         self.last_fold = Some(now);
+        if self.lost >= ALARM_LOST {
+            self.alarm = AlarmState::Due;
+        }
         self.window_judged = 0;
         self.window_lost = 0;
     }
@@ -248,6 +289,9 @@ struct SourceRow {
     next_seqno: u32,
     last_sent: Millis,
     gap_ms: Option<u32>,
+    /// Frames to `dest` sent untracked since the row was made, because they
+    /// left on a link that does not track.
+    untracked: u32,
     slots: Vec<Slot, FIRST_HOPS>,
     /// Which slot carried each seqno of the ring, as two bit planes. Bit
     /// `seqno % 64` in all of these.
@@ -269,6 +313,7 @@ impl SourceRow {
             next_seqno: first_seqno,
             last_sent: now,
             gap_ms: None,
+            untracked: 0,
             slots: Vec::new(),
             slot_bits: [0; 2],
             judged: u64::MAX,
@@ -367,6 +412,25 @@ impl SourceRow {
         }
     }
 
+    /// Take back `seqno`, which was never sent. Returns whether it was still
+    /// waiting for a verdict.
+    fn void(&mut self, seqno: u32) -> bool {
+        if seqno < self.first_seqno || seqno >= self.next_seqno || self.next_seqno - seqno > RING {
+            return false;
+        }
+        let position = seqno % RING;
+        let bit = 1u64 << position;
+        if self.judged & bit != 0 {
+            return false;
+        }
+        self.judged |= bit;
+        self.settled |= bit;
+        if let Some(slot) = self.slot_at(position) {
+            slot.sent = slot.sent.saturating_sub(1);
+        }
+        true
+    }
+
     fn apply(&mut self, now: Millis, report: Report) {
         for i in 0..RING {
             let Some(seqno) = report.highest.checked_sub(i) else {
@@ -435,6 +499,10 @@ pub struct SourceLedger<const DESTS: usize> {
     /// [`u32::MAX`] is never used, and means the seqnos have run out.
     seqno_floor: u32,
     rows: Vec<SourceRow, DESTS>,
+    /// First hops told as failing and not yet as recovered. Kept apart from the
+    /// rows, so that one that goes away still has its alarm taken down. Room for
+    /// every slot of every row.
+    told: [Vec<Mac, FIRST_HOPS>; DESTS],
 }
 
 impl<const DESTS: usize> Default for SourceLedger<DESTS> {
@@ -451,6 +519,7 @@ impl<const DESTS: usize> SourceLedger<DESTS> {
             boot_epoch: None,
             seqno_floor: 0,
             rows: Vec::new(),
+            told: [const { Vec::new() }; DESTS],
         }
     }
 
@@ -564,6 +633,86 @@ impl<const DESTS: usize> SourceLedger<DESTS> {
         }
         row.apply(Millis::from_duration(now), report);
         Ok(())
+    }
+
+    /// Take back a frame that was stamped and then not sent, because its own
+    /// link could not carry it. It gets no verdict, so it is not charged to a
+    /// first hop that never saw it.
+    ///
+    /// Returns whether `stamp` was a frame still waiting for its verdict.
+    /// Anything else changes nothing.
+    pub fn void(&mut self, dest: Mac, stamp: Stamp) -> bool {
+        self.boot_epoch == Some(stamp.epoch)
+            && self
+                .rows
+                .iter_mut()
+                .find(|row| row.dest == dest)
+                .is_some_and(|row| row.void(stamp.seqno))
+    }
+
+    /// Count a frame sent to `dest` untracked because of the link it left on.
+    /// Only for a destination that already has a row: this shows a flow that
+    /// left its tracked links, and a flow never tracked has nothing to show.
+    pub fn count_untracked(&mut self, dest: Mac) {
+        if let Some(row) = self.rows.iter_mut().find(|row| row.dest == dest) {
+            row.untracked = row.untracked.saturating_add(1);
+        }
+    }
+
+    /// Per tracked destination, the frames that went to it untracked since its
+    /// row was made.
+    pub fn untracked(&self) -> impl Iterator<Item = (Mac, u32)> + '_ {
+        self.rows.iter().map(|row| (row.dest, row.untracked))
+    }
+
+    /// Hand `tell` every alarm change since the last call.
+    ///
+    /// A first hop recovers when nothing through it is failing any more. That
+    /// includes a row that was evicted or cleared: this node can no longer
+    /// measure that condition, so it stops claiming it.
+    pub fn take_alarms(&mut self, now: Duration, mut tell: impl FnMut(HopAlarm)) {
+        let now = Millis::from_duration(now);
+        for slot in self.rows.iter_mut().flat_map(|row| &mut row.slots) {
+            if slot.alarm == AlarmState::Raised && slot.lost_at(now) <= ALARM_CLEAR_LOST {
+                slot.alarm = AlarmState::Quiet;
+            }
+        }
+        // Before anything is added, so that there is always room.
+        for i in 0..DESTS {
+            for j in (0..self.told[i].len()).rev() {
+                let first_hop = self.told[i][j];
+                if !self.is_failing(first_hop) {
+                    self.told[i].swap_remove(j);
+                    tell(HopAlarm::Recovered { first_hop });
+                }
+            }
+        }
+        for row in &mut self.rows {
+            for slot in &mut row.slots {
+                if slot.alarm != AlarmState::Due {
+                    continue;
+                }
+                slot.alarm = AlarmState::Raised;
+                let first_hop = slot.first_hop;
+                tell(HopAlarm::Failing {
+                    dest: row.dest,
+                    first_hop,
+                    ratio: u8::MAX - slot.lost_at(now),
+                });
+                if self.told.iter().flatten().all(|told| *told != first_hop)
+                    && let Some(room) = self.told.iter_mut().find(|told| !told.is_full())
+                {
+                    let _ = room.push(first_hop);
+                }
+            }
+        }
+    }
+
+    fn is_failing(&self, first_hop: Mac) -> bool {
+        self.rows
+            .iter()
+            .flat_map(|row| &row.slots)
+            .any(|slot| slot.first_hop == first_hop && slot.alarm != AlarmState::Quiet)
     }
 
     /// Judge as lost every frame whose report is overdue.
@@ -1180,6 +1329,212 @@ mod tests {
         assert!(lost_at(70_000).abs_diff(96) <= 1);
         assert!(lost_at(130_000).abs_diff(48) <= 1);
         assert_eq!(lost_at(3_600_000), 0);
+    }
+
+    /// Every alarm change `ledger` has to tell, as of `now`.
+    fn alarms<const N: usize>(ledger: &mut SourceLedger<N>, now: u64) -> Vec<HopAlarm, 8> {
+        let mut out = Vec::new();
+        ledger.take_alarms(at(now), |alarm| out.push(alarm).expect("room"));
+        out
+    }
+
+    /// Send `n` frames through `hop`, none of which is ever reported.
+    fn lose<const N: usize>(ledger: &mut SourceLedger<N>, now: u64, n: u32, dest: Mac, hop: Mac) {
+        for _ in 0..n {
+            send(ledger, at(now), dest, hop);
+        }
+        ledger.poll(at(now + 60_000));
+    }
+
+    #[test]
+    fn two_lost_windows_raise_the_alarm_once() {
+        let mut ledger = source::<1>();
+        lose(&mut ledger, 0, 8, mac(9), mac(5));
+        assert!(alarms(&mut ledger, 60_000).is_empty(), "one window");
+        lose(&mut ledger, 60_000, 8, mac(9), mac(5));
+        assert_eq!(
+            alarms(&mut ledger, 120_000)[..],
+            [HopAlarm::Failing {
+                dest: mac(9),
+                first_hop: mac(5),
+                ratio: 96,
+            }]
+        );
+        assert!(alarms(&mut ledger, 120_000).is_empty(), "already told");
+    }
+
+    /// The board shows a condition that nobody repeats as past.
+    #[test]
+    fn an_alarm_is_repeated_while_windows_keep_failing() {
+        let mut ledger = source::<1>();
+        lose(&mut ledger, 0, 16, mac(9), mac(5));
+        assert_eq!(alarms(&mut ledger, 60_000).len(), 1);
+        lose(&mut ledger, 60_000, 8, mac(9), mac(5));
+        assert_eq!(alarms(&mut ledger, 120_000).len(), 1);
+    }
+
+    #[test]
+    fn an_alarm_clears_once_the_hop_delivers_again() {
+        let mut ledger = source::<1>();
+        lose(&mut ledger, 0, 16, mac(9), mac(5));
+        assert_eq!(alarms(&mut ledger, 60_000).len(), 1);
+        for _ in 0..32 {
+            send(&mut ledger, at(60_000), mac(9), mac(5));
+        }
+        ledger
+            .apply_report(at(60_100), mac(9), report(47, 0xffff_ffff))
+            .expect("known");
+        assert_eq!(
+            alarms(&mut ledger, 60_100)[..],
+            [HopAlarm::Recovered { first_hop: mac(5) }]
+        );
+        assert!(alarms(&mut ledger, 60_100).is_empty());
+    }
+
+    /// The board holds one row per first hop, so it stays up until nothing
+    /// that goes through that hop is failing.
+    #[test]
+    fn a_hop_recovers_only_when_every_destination_through_it_does() {
+        let mut ledger = source::<2>();
+        lose(&mut ledger, 0, 16, mac(8), mac(5));
+        lose(&mut ledger, 0, 16, mac(9), mac(5));
+        assert_eq!(alarms(&mut ledger, 60_000).len(), 2);
+        for _ in 0..32 {
+            send(&mut ledger, at(60_000), mac(8), mac(5));
+        }
+        ledger
+            .apply_report(at(60_100), mac(8), report(47, 0xffff_ffff))
+            .expect("known");
+        assert!(alarms(&mut ledger, 60_100).is_empty());
+        // With nothing more sent, the old verdict fades.
+        assert_eq!(
+            alarms(&mut ledger, 60_000 + 10 * 60_000)[..],
+            [HopAlarm::Recovered { first_hop: mac(5) }]
+        );
+    }
+
+    /// A verdict the ledger can no longer update must not stay on the board.
+    #[test]
+    fn a_destination_that_makes_way_takes_its_alarm_down() {
+        let mut ledger = source::<1>();
+        lose(&mut ledger, 0, 16, mac(9), mac(5));
+        assert_eq!(alarms(&mut ledger, 60_000).len(), 1);
+        send(&mut ledger, at(60_100), mac(8), mac(6));
+        assert_eq!(
+            alarms(&mut ledger, 60_100)[..],
+            [HopAlarm::Recovered { first_hop: mac(5) }]
+        );
+        assert!(alarms(&mut ledger, 60_100).is_empty(), "already told");
+    }
+
+    /// The same, but another destination's data through that hop is still lost.
+    #[test]
+    fn a_destination_that_makes_way_leaves_an_alarm_others_still_hold() {
+        let mut ledger = source::<2>();
+        lose(&mut ledger, 0, 16, mac(8), mac(5));
+        lose(&mut ledger, 1, 16, mac(9), mac(5));
+        assert_eq!(alarms(&mut ledger, 60_001).len(), 2);
+        send(&mut ledger, at(60_100), mac(7), mac(6));
+        assert!(alarms(&mut ledger, 60_100).is_empty());
+    }
+
+    #[test]
+    fn a_first_hop_that_makes_way_takes_its_alarm_down() {
+        let mut ledger = source::<1>();
+        lose(&mut ledger, 0, 16, mac(9), mac(1));
+        assert_eq!(alarms(&mut ledger, 60_000).len(), 1);
+        for hop in 2..=5 {
+            send(&mut ledger, at(60_100), mac(9), mac(hop));
+        }
+        assert_eq!(
+            alarms(&mut ledger, 60_100)[..],
+            [HopAlarm::Recovered { first_hop: mac(1) }]
+        );
+    }
+
+    #[test]
+    fn clearing_takes_every_alarm_down() {
+        let mut ledger = source::<2>();
+        lose(&mut ledger, 0, 16, mac(8), mac(5));
+        lose(&mut ledger, 0, 16, mac(9), mac(6));
+        assert_eq!(alarms(&mut ledger, 60_000).len(), 2);
+        ledger.clear();
+        let told = alarms(&mut ledger, 60_000);
+        assert_eq!(told.len(), 2);
+        for hop in [5, 6] {
+            assert!(told.contains(&HopAlarm::Recovered {
+                first_hop: mac(hop)
+            }));
+        }
+    }
+
+    /// Design 46 test 2b: a frame its own link could not carry says nothing
+    /// about the neighbour it was meant for.
+    #[test]
+    fn a_void_frame_takes_no_verdict() {
+        let mut ledger = source::<1>();
+        for _ in 0..16 {
+            send(&mut ledger, at(0), mac(9), mac(5));
+        }
+        for seqno in 0..16 {
+            assert!(ledger.void(
+                mac(9),
+                Stamp {
+                    epoch: EPOCH,
+                    seqno
+                }
+            ));
+            assert!(
+                !ledger.void(
+                    mac(9),
+                    Stamp {
+                        epoch: EPOCH,
+                        seqno
+                    }
+                ),
+                "twice"
+            );
+        }
+        assert_eq!(ledger.next_deadline(at(0)), None);
+        ledger.poll(at(60_000));
+        let row = only(&ledger, 60_000);
+        assert_eq!((row.sent, row.judged, row.ratio), (0, 0, None));
+        // Nor can a report give it one.
+        ledger
+            .apply_report(at(60_000), mac(9), report(15, 0xffff))
+            .expect("known");
+        assert_eq!(only(&ledger, 60_000).delivered, 0);
+        ledger.assert_invariants();
+    }
+
+    #[test]
+    fn only_a_pending_frame_can_be_voided() {
+        let mut ledger = source::<1>();
+        for _ in 0..70 {
+            send(&mut ledger, at(0), mac(9), mac(5));
+        }
+        let before = only(&ledger, 0);
+        for (dest, epoch, seqno) in [
+            (mac(8), EPOCH, 69),
+            (mac(9), EPOCH + 1, 69),
+            (mac(9), EPOCH, 70),
+            (mac(9), EPOCH, 5),
+        ] {
+            assert!(!ledger.void(dest, Stamp { epoch, seqno }));
+        }
+        assert_eq!(only(&ledger, 0), before);
+    }
+
+    #[test]
+    fn frames_that_go_untracked_are_counted_for_a_known_destination() {
+        let mut ledger = source::<1>();
+        ledger.count_untracked(mac(9));
+        assert_eq!(ledger.occupancy(), 0, "takes no row");
+        send(&mut ledger, at(0), mac(9), mac(5));
+        ledger.count_untracked(mac(9));
+        ledger.count_untracked(mac(8));
+        assert_eq!(ledger.untracked().next(), Some((mac(9), 1)));
+        assert_eq!(only(&ledger, 0).sent, 1);
     }
 
     /// A host stays up for months, and [`Millis`] can only order stamps less
