@@ -1361,7 +1361,7 @@ pub fn note_send_result<R: RouterOps>(
         // Reachable from ambient RF: any neighbour transmitting, or a
         // co-channel Wi-Fi AP, makes the channel busy. So one is not worth a
         // word, and only a lasting shortage is.
-        Err(LinkError::TransmitFailed) => {
+        Err(LinkError::MediumBusy) => {
             trace!(iface = idx, "drop: medium busy");
             if router.record_tx_drop(idx, TxDrop::Busy, now) {
                 report_overload(Subject::Interface(idx as u8), "medium busy");
@@ -2660,9 +2660,9 @@ mod tests {
     /// counted and say nothing, and then the link is overloaded.
     #[test]
     fn a_link_that_stays_busy_is_overloaded() {
-        assert!(alarms_after_failed_sends(4, || LinkError::TransmitFailed).is_empty());
+        assert!(alarms_after_failed_sends(4, || LinkError::MediumBusy).is_empty());
 
-        let alarms = alarms_after_failed_sends(6, || LinkError::TransmitFailed);
+        let alarms = alarms_after_failed_sends(6, || LinkError::MediumBusy);
         assert_eq!(alarms.len(), 1, "{alarms:?}");
         assert_eq!(alarms[0].kind, AlarmKind::Overloaded);
         assert_eq!(alarms[0].subject, Subject::Interface(1));
@@ -2678,7 +2678,7 @@ mod tests {
         assert_eq!(alarms[0].kind, AlarmKind::LinkErrors);
         assert_eq!(alarms[0].severity, Severity::Info);
 
-        let alarms = alarms_after_failed_sends(5, || LinkError::Io);
+        let alarms = alarms_after_failed_sends(5, || LinkError::TransmitFailed);
         assert_eq!(alarms.len(), 1, "{alarms:?}");
         assert_eq!(alarms[0].kind, AlarmKind::LinkErrors);
         assert_eq!(alarms[0].severity, Severity::Warning);
@@ -2699,7 +2699,7 @@ mod tests {
         let mut router = CentralRouter::new(mac(1));
         let now = Duration::from_secs(1);
         note_send_result(&mut router, 0, Ok(100), now);
-        note_send_result(&mut router, 0, Err(LinkError::TransmitFailed), now);
+        note_send_result(&mut router, 0, Err(LinkError::MediumBusy), now);
         note_send_result(&mut router, 0, Err(LinkError::Io), now);
         note_send_result(&mut router, 0, Err(LinkError::BufferFull), now);
 
@@ -2716,15 +2716,19 @@ mod tests {
     fn an_outgoing_buffer_that_stays_full_is_overloaded() {
         let mut router = router_with_interfaces(2);
         let board = std::sync::Arc::new(wayfinder_alarm::SharedBoard::new());
-        wayfinder_alarm::with_board(&board, || note_staging(&mut router, 4, 1));
-        assert!(board.snapshot().alarms.is_empty(), "one refusal is a burst");
+        wayfinder_alarm::with_board(&board, || note_staging(&mut router, 1, 9));
+        assert!(board.snapshot().alarms.is_empty(), "one pass is a burst");
 
-        wayfinder_alarm::with_board(&board, || note_staging(&mut router, 4, 6));
+        wayfinder_alarm::with_board(&board, || {
+            for _ in 0..4 {
+                note_staging(&mut router, 1, 1);
+            }
+        });
         let alarms = board.snapshot().alarms;
         assert_eq!(alarms.len(), 1, "{alarms:?}");
         assert_eq!(alarms[0].kind, AlarmKind::Overloaded);
         assert_eq!(alarms[0].subject, Subject::None);
-        assert_eq!(router.staging_drops(), 7);
+        assert_eq!(router.staging_drops(), 13);
     }
 
     /// A frame that arrived but did not parse is the *sender's* fault, and the

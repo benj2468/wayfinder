@@ -54,7 +54,7 @@ pub(crate) fn send_error(error: &std::io::Error) -> LinkError {
         || error.raw_os_error() == Some(libc::ENOBUFS);
     if full {
         tracing::trace!("drop: the socket's send queue is full");
-        LinkError::TransmitFailed
+        LinkError::MediumBusy
     } else {
         tracing::warn!(?error, "link send failed");
         LinkError::Io
@@ -202,8 +202,8 @@ mod tests {
     #[test]
     fn a_full_socket_queue_is_a_busy_link() {
         let error = |code| send_error(&std::io::Error::from_raw_os_error(code));
-        assert!(matches!(error(libc::ENOBUFS), LinkError::TransmitFailed));
-        assert!(matches!(error(libc::EAGAIN), LinkError::TransmitFailed));
+        assert!(matches!(error(libc::ENOBUFS), LinkError::MediumBusy));
+        assert!(matches!(error(libc::EAGAIN), LinkError::MediumBusy));
         assert!(matches!(error(libc::ENETUNREACH), LinkError::Io));
     }
     use std::collections::VecDeque;

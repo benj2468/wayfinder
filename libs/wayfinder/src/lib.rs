@@ -698,7 +698,7 @@ pub struct CentralRouter<
     /// Frames a full outgoing buffer refused — see
     /// [`staging_drops`](CentralRouter::staging_drops).
     staging_drops: u32,
-    /// The share of recent frames that buffer refused.
+    /// The share of recent passes in which that buffer refused a frame.
     staging_share: crate::load::LossShare,
     /// Number of interfaces actually in use — the count of distinct indices the
     /// router has seen configured or carrying traffic, capped at
@@ -4164,13 +4164,12 @@ impl<
     /// Record one pass of a driver that stages outgoing frames in a fixed
     /// buffer: how many it `accepted`, and how many it `refused` for being full.
     ///
-    /// Returns whether it now refuses a large share of them.
+    /// Returns whether a large share of recent passes now refuse something.
     pub fn record_staged(&mut self, accepted: usize, refused: usize) -> bool {
-        for _ in 0..accepted {
-            self.staging_share.note(false);
-        }
-        for _ in 0..refused {
-            self.staging_share.note(true);
+        // One event for the pass and not one per frame: a one-radio board has
+        // room for one frame, so a single ordinary burst refuses several.
+        if accepted > 0 || refused > 0 {
+            self.staging_share.note(refused > 0);
         }
         self.staging_drops = self
             .staging_drops

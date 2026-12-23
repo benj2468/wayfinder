@@ -334,9 +334,13 @@ mod tests {
         let mut router = router();
         assert!(!router.record_staged(8, 0));
         assert_eq!(router.staging_drops(), 0);
-        assert!(!router.record_staged(8, 1), "one refusal is a burst");
-        assert!(router.record_staged(8, 8));
-        assert_eq!(router.staging_drops(), 9);
+        // What a one-slot board makes of a single large burst.
+        assert!(!router.record_staged(1, 9), "one pass is a burst");
+        for _ in 0..3 {
+            assert!(!router.record_staged(1, 1));
+        }
+        assert!(router.record_staged(1, 1), "five passes in a row are not");
+        assert_eq!(router.staging_drops(), 13);
     }
 
     fn orig(n: usize) -> Mac {

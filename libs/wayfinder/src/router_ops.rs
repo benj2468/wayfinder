@@ -392,7 +392,7 @@ pub trait RouterOps {
     fn record_tx_drop(&mut self, idx: usize, drop: TxDrop, now: Duration) -> bool;
 
     /// Record how many frames one pass staged and how many a full buffer
-    /// refused, returning whether it now refuses a large share of them.
+    /// refused, returning whether many recent passes now refuse something.
     fn record_staged(&mut self, accepted: usize, refused: usize) -> bool;
 
     /// Number of originators currently in the routing table.

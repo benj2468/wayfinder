@@ -1536,8 +1536,9 @@ mod tests {
     #[test]
     fn a_failed_send_is_counted_on_its_link() {
         let now = Duration::from_secs(30);
-        let cases: [(fn() -> LinkError, _); 2] = [
-            (|| LinkError::TransmitFailed, (1, 0)),
+        let cases: [(fn() -> LinkError, _); 3] = [
+            (|| LinkError::MediumBusy, (1, 0)),
+            (|| LinkError::TransmitFailed, (0, 1)),
             (|| LinkError::Io, (0, 1)),
         ];
         for (error, want) in cases {
