@@ -547,6 +547,30 @@ def test_riscv_li_built_frame_is_counted():
     assert stack_budget.parse_frames(text, "riscv") == [("f", 4)]
 
 
+def test_riscv_shifted_li_frame_is_counted():
+    """A constant too big for `li`'s 12 bits but with nine zero low bits is
+    built with a shift, not a `lui`: `handle_router`'s prologue as CI's stable
+    built it on PR #476, 0x100 + (0x1b << 9) bytes in all."""
+    text = riscv(
+        "handle_router",
+        "addi\tsp, sp, -0x100",
+        "addi\ts0, sp, 0x100",
+        "li\ta3, 0x1b",
+        "slli\ta3, a3, 0x9",
+        "sub\tsp, sp, a3",
+    )
+    assert stack_budget.parse_frames(text, "riscv") == [
+        ("handle_router", 0x100 + (0x1B << 9))
+    ]
+    assert stack_budget.riscv_listing_errors(text) == []
+
+
+def test_riscv_shift_of_an_unknown_register_is_still_an_error():
+    text = riscv("f", "lw\ta3, 0x0(a0)", "slli\ta3, a3, 0x9", "sub\tsp, sp, a3")
+    assert stack_budget.parse_frames(text, "riscv") == []
+    assert len(stack_budget.riscv_listing_errors(text)) == 1
+
+
 def test_riscv_large_epilogue_is_not_a_frame():
     """The same constant added back on the way out."""
     text = riscv(
