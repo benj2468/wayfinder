@@ -1490,7 +1490,10 @@ pub fn plan_dispatch<'a, R: RouterOps>(
 ) -> Option<DispatchPlan<'a>> {
     let () = INTERFACE_SET_FITS_ROUTER;
     let num_interfaces = fan_out.len();
-    let send_len = tag_directed_into(router, now, dst, protocol, body_len, buf)?;
+    let Some(send_len) = tag_directed_into(router, now, dst, protocol, body_len, buf) else {
+        router.void_tracked(&buf[..body_len]);
+        return None;
+    };
 
     // The BATMAN sub-type of this outgoing frame (its leading payload byte),
     // used to consult each candidate interface's per-link transmit gates
@@ -1555,12 +1558,17 @@ pub fn plan_dispatch<'a, R: RouterOps>(
     if matches!(
         pkt_type,
         Some(BatmanPacketType::UnicastTracked | BatmanPacketType::UnicastTrackedOpen)
-    ) && targets.iter().any(|idx| {
-        fan_out[idx].is_some_and(|link| LINK_FRAME_HEADER_LEN + send_len > link.max_frame_len)
-    }) {
-        trace!(send_len, "drop: tracked data over its link's frame size");
-        router.void_tracked(&buf[..body_len]);
-        targets = InterfaceSet::default();
+    ) {
+        if targets.iter().any(|idx| {
+            fan_out[idx].is_some_and(|link| LINK_FRAME_HEADER_LEN + send_len > link.max_frame_len)
+        }) {
+            trace!(send_len, "drop: tracked data over its link's frame size");
+            targets = InterfaceSet::default();
+        }
+        // It took a number, and its neighbour must not be charged for it.
+        if targets.is_empty() {
+            router.void_tracked(&buf[..body_len]);
+        }
     }
 
     Some(DispatchPlan {

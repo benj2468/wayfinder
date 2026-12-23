@@ -63,8 +63,8 @@ pub struct DeliveryCounters {
     /// Reports this node owed and could not send, for want of a route, a key or
     /// room in the buffer.
     pub reports_unsent: u32,
-    /// Data this node numbered and then could not send, because it was over its
-    /// own link's frame size.
+    /// Data this node numbered and then could not send: over its own link's
+    /// frame size, or with no key for the next hop.
     pub data_unsent: u32,
     /// Data this node sent untracked, because
     /// [`track_data`](crate::features::LinkFeatures::track_data) is off on the
@@ -292,8 +292,8 @@ impl<
         });
     }
 
-    /// Take back `packet`, a tracked data packet that was built and then not
-    /// sent because it is over its link's frame size. Its destination could
+    /// Take back `packet`, a tracked data packet that was built and then could
+    /// not be sent. Its destination could
     /// only have reported it lost, which would blame a neighbour that never saw
     /// it.
     ///
@@ -323,7 +323,7 @@ impl<
         if orig == self.batman.self_ident && self.sent_ledger.void(dest, stamp) {
             note(
                 &mut self.delivery_counters.data_unsent,
-                "tracked data over its link's frame size",
+                "tracked data that could not be sent",
             );
         }
     }
@@ -556,6 +556,9 @@ impl<
     pub(crate) fn forget_deliveries(&mut self) {
         if TRACKED_DESTS != 0 {
             self.sent_ledger.clear();
+            // At once, because a revoked node never polls again. With no rows
+            // left, the time is not read.
+            self.tell_delivery_alarms(Duration::ZERO);
         }
         if REPORTING_SOURCES != 0 {
             self.received_ledger.clear();
