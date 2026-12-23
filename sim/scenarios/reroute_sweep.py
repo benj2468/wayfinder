@@ -80,32 +80,33 @@ marginal links, not fewer: 65, 98 and 105 at 1000, 500 and 250 ms, with
 fading about the same (106, 115, 104) and at most 7 in loops. Why has not
 been traced (wf-aikq).
 
-Many reroutes do not hold either: about half of them deliver under 90%
-after their first clean 2 s. Each rerouted failure also charges the packets
-lost from the end of that window to `END_S` (`Failure.lost_after`), with one
-more cause, frames still sent to the dead relay, and records the best
-noiseless detour around the victim at `FAIL_AT_S` (`best_detour`). With
-adverts alone, 16 of 28 reroutes did not hold. Those 16 lost 933 packets
-after the window: 612 on marginal links, 321 to fading on strong links, none
-to the dead relay and none in loops (the 12 that held lost 137). One by one:
-10 of the 16 lost most of theirs on marginal links while a detour with every
-link at 0.95 or better existed, 5 lost most to fading on a strong route, and
-1 (seed 14, detour 0.82) had no strong detour. No setting loses a packet to
-the dead relay, so keep-alives have no such share left to remove. At 1000,
-500 and 250 ms, 19, 11 and 11 reroutes did not hold, losing 1099, 565 and
-579 packets, 68%, 66% and 56% of them on marginal links; per reroute, 9, 6
-and 3 lost most on a marginal link with a strong detour available, 8, 5 and
-6 lost most to fading, and 2, 0 and 2 had no strong detour (seeds 14 and
-28). So across the four settings, 28 of the 57 reroutes that did not hold
-settled onto a marginal link while a strong detour existed, and 24 lost
-most to fading on strong links. The first group points at path selection in
-the routing core rather than at the field or at detection speed, but these
-fields have not been traced through the originator table to confirm it
-(wf-w0xy).
+Many reroutes do not hold either: about half of them deliver under 90% after
+their first clean 2 s. Each rerouted failure also charges the packets lost
+from the end of that window to `END_S` (`Failure.lost_after`), with one more
+cause, frames still sent to the dead relay, and records the best noiseless
+detour around the victim at `FAIL_AT_S` (`best_detour`). With adverts alone,
+16 of 28 reroutes did not hold. Those 16 lost 933 packets after the window:
+612 on marginal links, 321 to fading on strong links, none to the dead relay
+and none in loops (the 12 that held lost 137). One by one: 10 of the 16 lost
+the largest share of theirs on marginal links while a detour with every link
+at 0.95 or better existed, 5 lost the largest share to fading on a strong
+route, and 1 (seed 14, detour 0.82) had no strong detour. No setting loses a
+packet to the dead relay, so keep-alives have no such share left to remove.
+At 1000, 500 and 250 ms, 19, 11 and 11 reroutes did not hold, losing 1099,
+565 and 579 packets, 68%, 66% and 56% of them on marginal links; per reroute,
+9, 6 and 3 lost the largest share on a marginal link with a strong detour
+available, 8, 5 and 6 lost the largest share to fading, and 2, 0 and 2 had no
+strong detour (seeds 14 and 28). So across the four settings, 28 of the 57
+reroutes that did not hold settled onto a marginal link while a strong detour
+existed, and 24 lost the largest share to fading on strong links. The first
+group points at path selection in the routing core rather than at the field
+or at detection speed, but these fields have not been traced through the
+originator table to confirm it (wf-w0xy).
 
 The keep-alive headline is `HEADLINE_KEEPALIVE_MS`, named before the sweep
-ran, never the setting that happened to win: on a dozen paired fields the
-ranking between the three keep-alive settings is not resolved.
+ran, never the setting that happened to win: on the 17 fields measured under
+every setting the ranking between the three keep-alive settings is not
+resolved.
 
 Overhead is every frame sent per radio per second before the stream starts,
 as in `failover.py`.
