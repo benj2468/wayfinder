@@ -1,6 +1,6 @@
 //! Whether this node keeps up with what it is asked to carry: the frames each
-//! link failed to send, the frames a full outgoing buffer refused, and whether
-//! control traffic arrives faster than the mesh's own schedule explains.
+//! link failed to send, the frames a full outgoing buffer refused, and the
+//! entries a full table had no room for.
 //!
 //! The router sees none of this for itself, because it plans frames and a driver
 //! sends them. So the drivers report each outcome
@@ -13,7 +13,6 @@
 //! operating system accepts and then loses was sent, as far as anything here
 //! can tell.
 
-use batman::wire::BatmanPacketType;
 use interfaces::time::Millis;
 use wayfinder_alarm::AlarmKind;
 use wayfinder_alarm::Severity;
@@ -121,100 +120,6 @@ impl TxDrops {
     }
 }
 
-/// Counts one interface's control frames, over windows of at least
-/// [`CONTROL_WINDOW_MS`].
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct ControlRate {
-    /// When the window opened. Meaningless while `frames` is zero.
-    since: Millis,
-    frames: u32,
-}
-
-/// The shortest window a control-frame rate is judged over: long enough that a
-/// burst of answers to one OGM does not look like a flood.
-const CONTROL_WINDOW_MS: u32 = 10_000;
-
-impl ControlRate {
-    /// Count one frame. When that closes a window, returns its length in
-    /// milliseconds and how many frames it held, and starts another.
-    pub(crate) fn note(&mut self, now: Millis) -> Option<(u32, u32)> {
-        if self.frames == 0 {
-            self.since = now;
-        }
-        self.frames = self.frames.saturating_add(1);
-        let elapsed = now.elapsed_since(self.since);
-        if elapsed < CONTROL_WINDOW_MS {
-            return None;
-        }
-        let frames = core::mem::take(&mut self.frames);
-        Some((elapsed, frames))
-    }
-}
-
-/// The most control frames an interface should receive in `window_ms`, with
-/// room to spare.
-///
-/// Assumes the other nodes on the link are configured like this one. Each
-/// neighbour then sends its own OGM and re-sends every other node's, at most
-/// once per `i_min_ms`, plus its keep-alives. The factor of four covers the
-/// frames an OGM leads to (an echo, a certificate exchange, a next-hop proof),
-/// and the constant covers a node that is only just joining.
-pub(crate) fn most_control_frames(
-    window_ms: u32,
-    neighbors: usize,
-    originators: usize,
-    i_min_ms: u32,
-    keepalive_ms: Option<u32>,
-) -> u32 {
-    let neighbors = u32::try_from(neighbors).unwrap_or(u32::MAX).max(1);
-    let nodes = u32::try_from(originators)
-        .unwrap_or(u32::MAX)
-        .saturating_add(1);
-    let rounds = (window_ms / i_min_ms.max(1)).saturating_add(1);
-    let keepalives = keepalive_ms.map_or(0, |every| (window_ms / every.max(1)).saturating_mul(2));
-    nodes
-        .saturating_mul(rounds)
-        .saturating_mul(4)
-        .saturating_add(keepalives)
-        .saturating_add(20)
-        .saturating_mul(neighbors)
-}
-
-/// Whether a frame of this type is one the mesh sends for itself.
-///
-/// Those go out on a schedule, so too many of them means something is wrong.
-/// Data goes out as fast as somebody has it to send, and so does a ping. A type
-/// this build does not know (`None`) counts as control: nothing here asked for
-/// it.
-pub(crate) const fn is_control(packet_type: Option<BatmanPacketType>) -> bool {
-    use BatmanPacketType as T;
-    match packet_type {
-        Some(
-            T::Bcast
-            | T::Unicast
-            | T::Mcast
-            | T::EchoRequest
-            | T::EchoReply
-            | T::UnicastTracked
-            | T::UnicastTrackedOpen
-            | T::DeliveryReport
-            | T::DeliveryReportOpen,
-        ) => false,
-        Some(
-            T::Ogm
-            | T::OgmEcho
-            | T::Keepalive
-            | T::CertReq
-            | T::CertReply
-            | T::NextHopChallenge
-            | T::NextHopResponse
-            | T::RenewReq
-            | T::RenewReply,
-        )
-        | None => true,
-    }
-}
-
 /// Raise the alarm that `table` had no room for something it was given.
 ///
 /// One alarm for the node and not one per table, so a crowded mesh fills one
@@ -228,21 +133,6 @@ pub(crate) fn report_full_table(severity: Severity, table: &'static str) {
         Subject::None,
         "table={}",
         table
-    );
-}
-
-/// Raise the alarm that control frames arrive on interface `idx` faster than
-/// expected.
-#[cold]
-#[inline(never)]
-pub(crate) fn report_flood(idx: usize, fps: u32, expected: u32) {
-    alarm!(
-        Severity::Warning,
-        AlarmKind::TrafficFlood,
-        Subject::Interface(idx as u8),
-        "control_fps={} expected<={}",
-        fps,
-        expected
     );
 }
 
@@ -265,7 +155,6 @@ mod tests {
     use interfaces::frame::LinkFrame;
     use interfaces::frame::Mac;
     use wayfinder_alarm::AlarmKind;
-    use wayfinder_alarm::Subject;
     use zerocopy::FromBytes;
     use zerocopy::IntoBytes;
 
@@ -375,36 +264,6 @@ mod tests {
         assert_eq!((read.busy, read.failed), (u32::MAX, u32::MAX));
     }
 
-    // ── the control rate ───────────────────────────────────────────────────
-
-    #[test]
-    fn a_window_closes_once_and_the_next_starts_empty() {
-        let mut rate = ControlRate::default();
-        assert_eq!(rate.note(ms(5_000)), None);
-        assert_eq!(rate.note(ms(14_999)), None);
-        assert_eq!(rate.note(ms(15_000)), Some((10_000, 3)));
-        assert_eq!(rate.note(ms(15_001)), None);
-        assert_eq!(rate.note(ms(25_001)), Some((10_000, 2)));
-    }
-
-    /// The expected rate grows with everything that makes a mesh louder, and no
-    /// input overflows it.
-    #[test]
-    fn what_is_expected_follows_the_mesh() {
-        let base = most_control_frames(10_000, 2, 5, 1_000, None);
-        assert!(most_control_frames(10_000, 4, 5, 1_000, None) > base);
-        assert!(most_control_frames(10_000, 2, 50, 1_000, None) > base);
-        assert!(most_control_frames(10_000, 2, 5, 100, None) > base);
-        assert!(most_control_frames(10_000, 2, 5, 1_000, Some(100)) > base);
-        assert!(most_control_frames(20_000, 2, 5, 1_000, None) > base);
-        // A node that knows nobody yet still allows for somebody.
-        assert!(most_control_frames(10_000, 0, 0, 1_000, None) > 0);
-        assert_eq!(
-            most_control_frames(u32::MAX, usize::MAX, usize::MAX, 0, Some(0)),
-            u32::MAX
-        );
-    }
-
     // ── on the router ──────────────────────────────────────────────────────
 
     fn router() -> CentralRouter {
@@ -478,58 +337,6 @@ mod tests {
         assert!(!router.record_staged(8, 1), "one refusal is a burst");
         assert!(router.record_staged(8, 8));
         assert_eq!(router.staging_drops(), 9);
-    }
-
-    #[test]
-    fn a_flood_of_ogms_raises_one_alarm_against_its_interface() {
-        let raised = alarms(|| {
-            let mut router = router();
-            // One neighbour repeating itself 100 times a second for 25 s.
-            for i in 0..2_500u32 {
-                let now = Duration::from_millis(u64::from(i) * 10);
-                ogm(&mut router, now, mac(2), mac(2), 1);
-            }
-        });
-        assert_eq!(raised.len(), 1, "{raised:?}");
-        assert_eq!(raised[0].kind, AlarmKind::TrafficFlood);
-        assert_eq!(raised[0].subject, Subject::Interface(0));
-        assert_eq!(raised[0].count, 2, "once for each full window");
-    }
-
-    /// A busy link is not a flood: data arrives as fast as somebody sends it.
-    #[test]
-    fn data_is_never_a_flood() {
-        let raised = alarms(|| {
-            let mut router = router();
-            for i in 0..5_000u32 {
-                let now = Duration::from_millis(u64::from(i) * 5);
-                frame(
-                    &mut router,
-                    now,
-                    mac(2),
-                    &[BatmanPacketType::Unicast as u8; 64],
-                );
-            }
-        });
-        assert!(raised.is_empty(), "{raised:?}");
-    }
-
-    /// The busiest a healthy link gets: every neighbour re-sends every
-    /// originator's OGM, as often as the schedule ever allows.
-    #[test]
-    fn a_crowded_healthy_link_is_not_a_flood() {
-        let raised = alarms(|| {
-            let mut router = router();
-            for second in 0..30u32 {
-                for orig in 2..22 {
-                    for src in 2..22 {
-                        let now = Duration::from_millis(u64::from(second) * 1000);
-                        ogm(&mut router, now, mac(src), mac(orig), second + 1);
-                    }
-                }
-            }
-        });
-        assert!(raised.is_empty(), "{raised:?}");
     }
 
     fn orig(n: usize) -> Mac {

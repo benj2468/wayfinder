@@ -156,12 +156,8 @@ pub enum AlarmKind {
     /// Frames are arriving from a source that fails authentication, in volume.
     /// One malformed frame is a `trace!`; a sustained stream of them is this.
     UnauthenticatedTraffic,
-    /// An interface is receiving control frames (route advertisements and the
-    /// like) far faster than this mesh's configured cadence explains.
-    ///
-    /// Data frames do not count. Nothing says how fast data should arrive, and
-    /// a node that cannot keep up with it raises
-    /// [`Overloaded`](Self::Overloaded).
+    /// A source or interface is offering frames far faster than this mesh's
+    /// configured cadence explains.
     TrafficFlood,
     /// Repeated management-API authentication failures — the mesh's
     /// administrative front door being tried.

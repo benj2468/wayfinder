@@ -522,8 +522,8 @@ enum AlarmKind {
   // Frames are arriving from a source that fails authentication, in volume.
   ALARM_KIND_UNAUTHENTICATED_TRAFFIC = 1;
 
-  // An interface is receiving control frames far faster than this mesh's
-  // configured cadence explains.  Data frames do not count towards it.
+  // A source or interface is offering frames far faster than this mesh's
+  // configured cadence explains.
   ALARM_KIND_TRAFFIC_FLOOD = 2;
 
   // Repeated management-API authentication failures — the mesh's

@@ -700,9 +700,6 @@ pub struct CentralRouter<
     staging_drops: u32,
     /// The share of recent frames that buffer refused.
     staging_share: crate::load::LossShare,
-    /// How fast control frames arrive on each interface, indexed like
-    /// `rx_rates`.
-    control_rates: [crate::load::ControlRate; INTERFACES],
     /// Number of interfaces actually in use — the count of distinct indices the
     /// router has seen configured or carrying traffic, capped at
     /// `INTERFACES`.  Bounds the slice [`interface_throughput`] reports so
@@ -920,7 +917,6 @@ impl<
             tx_drops: [crate::load::TxDrops::default(); INTERFACES],
             staging_drops: 0,
             staging_share: crate::load::LossShare::default(),
-            control_rates: [crate::load::ControlRate::default(); INTERFACES],
             iface_count: 0,
             auth: None,
             swept_key_generation: 0,
@@ -2023,9 +2019,6 @@ impl<
         //     interface's real load. Excluding it would make the one metric
         //     that could explain a saturated link read zero.
         self.record_rx(iface_idx, link_frame_wire_len(frame.payload.len()), now);
-        if load::is_control(packet_type) {
-            self.note_control_frame(iface_idx, now);
-        }
         // A shunned sender is silenced for everything but the auth control
         // plane, which is deliberately still admitted.  A node the authority
         // re-admitted carries its new certificate only inside an OGM (resolved,
@@ -4194,52 +4187,6 @@ impl<
                 _ => Severity::Warning,
             };
             load::report_full_table(severity, table.name());
-        }
-    }
-
-    /// Count one control frame against interface `idx`, and raise an alarm if
-    /// that closes a window holding more than the mesh's schedule explains.
-    ///
-    /// Out of line so that its locals are gone from the stack before the
-    /// receive path goes deeper.
-    #[inline(never)]
-    fn note_control_frame(&mut self, idx: usize, now: Duration) {
-        let Some((window_ms, frames)) = self
-            .control_rates
-            .get_mut(idx)
-            .and_then(|rate| rate.note(Millis::from_duration(now)))
-        else {
-            return;
-        };
-        // An interface with no schedule says nothing about how often its
-        // neighbours should speak.
-        let Some(i_min) = self
-            .ogm_schedule()
-            .find(|entry| entry.iface_idx == idx)
-            .map(|entry| entry.min_interval)
-        else {
-            return;
-        };
-        // Counted by who is heard here and not by who is routed to, because a
-        // neighbour reached better through another still sends its frames.
-        let neighbors = self
-            .link_quality
-            .records()
-            .iter()
-            .filter(|link| link.iface_idx == idx)
-            .count();
-        let most = load::most_control_frames(
-            window_ms,
-            neighbors,
-            self.originator_count(),
-            Millis::from_duration(i_min).raw(),
-            self.link_features(idx)
-                .tx_keepalive
-                .map(|keepalive| Millis::from_duration(keepalive.interval()).raw()),
-        );
-        if frames > most {
-            let seconds = window_ms / 1000;
-            load::report_flood(idx, frames.div_ceil(seconds), most / seconds);
         }
     }
 
