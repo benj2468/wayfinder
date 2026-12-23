@@ -674,9 +674,9 @@ The crate name `espnow-link`, alongside `lora-link`, is taken as written.
 - `libs/lora-link/src/link.rs`: the shape to copy for a chip-free `LinkT`.
 - `justfile`, the comment above `stack-budget-esp32`: its table, re-derived
   in PR 2 (out of lane).
-- Root `CLAUDE.md`: the ESP32 paragraph ("has no mesh medium yet", and the
-  32 KiB heap counted in its statics) and the radio-drivers map get updated
-  in PR 2.
+- `bins/wayfinder-esp32/CLAUDE.md` ("has no mesh medium yet", and the 32 KiB
+  heap counted in its statics) and the root `CLAUDE.md` (the board's entry and
+  the radio-drivers map) get updated in PR 2.
 - `esp-radio` 1.0.0-beta.1 `src/esp_now/mod.rs`: `RECEIVE_QUEUE_SIZE` (10),
   `SendFuture`'s drop rule and its global `ESP_NOW_SEND_CB_INVOKED`, and
   `ReceivedData`'s `Box`.

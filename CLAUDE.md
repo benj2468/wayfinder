@@ -220,9 +220,9 @@ wasm32-unknown-unknown` outside the devShell will still fail.
 
 Match the model to the phase of work:
 
-- **Planning / design** — use **Opus** (`claude-opus-4-8`). Architecture,
+- **Planning / design** — use **Opus**. Architecture,
   decomposing a task, weighing trade-offs, drafting an implementation plan.
-- **Coding / implementation** — use **Sonnet** (`claude-sonnet-5`). Writing the
+- **Coding / implementation** — use **Sonnet**. Writing the
   code once the plan is settled: the fast, high-volume phase.
 - **Reviewing** — use **Opus** again. Second-opinion diff review (`mr-review`),
   security-sensitive changes, judging whether a design holds up.
@@ -666,92 +666,19 @@ the root workspace" above)
   forwarded to the Espressif crates — **no chip `cfg` in its own code**, which
   is what lets one board's clippy stand for all of them. Push a peripheral
   difference into the board binary rather than `cfg` it in here.
-- **bins/wayfinder-esp32** — the original ESP32 (Xtensa LX6). Runs the same
-  `wayfinder_embedded_driver::Driver` the other boards do, on `esp-rtos`'s
-  embassy executor, at its own capacity profile — but **has no mesh medium
-  yet**: ESP-NOW is a separate ticket, so every interface is `MeshLink::Absent`
-  and the node routes over nothing while still pacing its timers and ageing its
-  tables. It does serve the management API, over UART0 — the part has no USB
-  peripheral at all, so a dev board's USB socket is an external CP2102/CH340
-  bridge and `wayfinderctl --serial` is the only way in. **That UART carries
-  the management API and no console of ours**: one sharing it would
-  desynchronise the framing, so this board selects no `wayfinder-log` text sink
-  and its records are read back over the same port with `wayfinderctl logs`.
-  Two things still write there and neither can be stopped from the application
-  — the ROM and second-stage bootloaders on every reset, which is why
-  `connect_serial` drains before its first frame, and `esp-backtrace` rendering
-  a panic.
-
-  Its identity and credential are durable: a seed minted once from the SAR-ADC
-  TRNG (the bare `Rng` on this part is *pseudo*-random without the RF subsystem)
-  and kept in a flash partition. **`partitions.csv` is this board's `memory.x`**
-  — the only statement of where anything lives, since there is no linker script
-  to carve a store out of. `identity.rs` reads that table back at runtime and
-  asks for its partition by label rather than repeating an offset, so the two
-  cannot drift apart. (That code, like the link and the serve loop, lives in
-  `libs/wayfinder-esp`.)
-  Xtensa has no usable upstream LLVM backend (stock nightly lists the target
-  but cannot compile `compiler_builtins` for it), so the Xtensa boards are the
-  ones whose compiler fenix cannot supply — see the `esp-toolchain` section of
-  the justfile, `espupWrapped` in `flake.nix` and `nix/esp-toolchain`. Flashed
-  over its ROM serial bootloader with `espflash` (`just flash-esp32`), not a
-  debug probe.
-
-  Two numbers worth knowing before sizing anything here. `esp-hal` gives the
-  application `0x3ffb0000..0x3ffe0000` — **192 KB of DRAM**, not the part's
-  headline 320 KB, the rest being ROM and Bluetooth reservations — and statics
-  and stack share it, so a `.stack` of ~190 KB in a near-empty image is the
-  linker handing out the remainder rather than a cost (194,684 bytes, i.e.
-  ~190 KiB — every other DRAM figure here is bytes or KiB, so read it that
-  way). The image uses 90,992 bytes of statics in `--release` and leaves
-  105,616 for stack — 32 KiB of those statics is the heap the management API's
-  framing buffers need.
-
-  Its stack gate is **`just stack-budget-esp32`**, separate from `just
-  stack-budget` for the same toolchain reason; CI runs it in `build-xtensa`. It has no `memory.x` to read:
-  the stack is cpu0's `_stack_end_cpu0.._stack_start_cpu0` from `linkall.x`,
-  which `esp-rtos` hands its main task. `scripts/stack-budget.py` reads the
-  Xtensa image with Espressif's GNU objdump: a frame is `entry a1, N` (plus a
-  `movsp` past 32,760 bytes), and a call is almost always `callx8` through a
-  register loaded by `l32r`, so the chain follows the literal. The deepest
-  chain sits at 34% of a 60% limit.
-- **bins/wayfinder-esp32s3** — the ESP32-S3 (Xtensa LX7, so **still the
-  fork**), the same node as the ESP32 with one structural difference: its
-  management API rides the **on-die USB-Serial-JTAG**, a CDC-ACM port with no
-  bridge chip. `espflash` flashes through that same CDC-ACM port (resetting
-  the part into its ROM download mode), and the controller's JTAG half is what
-  `probe-rs` attaches through, so one cable flashes, debugs and manages it,
-  and UART0 is free (it carries only `esp-backtrace`, pinned
-  to `esp-println`'s `uart` feature so a panic is not written into a
-  management frame by choice). Two things that are easy to get wrong: an
-  async write to that port **blocks until the host reads**, so a client that
-  vanishes mid-reply parks the serve loop (not the router — they are
-  `join`ed) until the next one drains the leftover; and its `linkall.x` makes
-  the flash `.text` segment `RWE`, which is a link-script artifact silenced by
-  `--no-warn-rwx-segments` in `.cargo/config.toml`, not a fault. Same capacity
-  profile as the ESP32 on purpose, with 241 KiB of stack against the ESP32's
-  ~103 KiB (246,656 and 105,616 bytes in today's release images) (`just stack-budget-esp32s3`: deepest chain 15%). No mesh medium yet
-  either.
-- **bins/wayfinder-esp32c6** — the ESP32-C6: the S3's node (management API on
-  the on-die USB-Serial-JTAG, ring-only logs, the same profile and
-  `partitions.csv`) on a **RISC-V** core, the one Espressif part on an
-  **upstream target** (`riscv32imac-unknown-none-elf`, from fenix), so it is
-  built, linted and stack-gated in CI like a Cortex-M board, and its workspace
-  owns `libs/wayfinder-esp`. **Do not copy it to a C3 and expect it to link**:
-  the `A` in `imac` is what supplies the atomic CAS `tracing-core` needs, and
-  the C3 has none (see `.cargo/config.toml`, wf-dq4i). `stack-budget.py` reads
-  it with a RISC-V parser that fails rather than guesses when it cannot
-  resolve a frame or a call. No mesh medium yet.
-- **bins/wayfinder-wl55jc** — NUCLEO-WL55JC1 (STM32WL55JC), a LoRa relay on
-  the **on-die sub-GHz radio**: `lora-phy` over the `SUBGHZSPI` peripheral,
-  with `libs/lora-link`'s wire format and no external module. Two things about
-  it differ from every other board here, and each is a silent failure if copied
-  wrong: its Cortex-M4 has **no FPU** (so `thumbv7em-none-eabi`, not `eabihf`),
-  and it has **64 KB of SRAM** and gets all of it only because the Cortex-M0+
-  is never released. Like the Cortex-M boards it builds at `opt-level = "z"`
-  with fat LTO, and here that is required to fit 256 KB of flash rather than a
-  preference. The relay has no management port and no log ring (it does not fit
-  yet — see `docs/design/25-stm32wl55-subghz-node.md`).
+- **bins/wayfinder-esp32** → the original ESP32 (Xtensa LX6, Espressif's rustc
+  fork). Serves the management API over UART0, which must carry no console of
+  ours. No mesh medium yet. `partitions.csv` is its `memory.x`.
+- **bins/wayfinder-esp32s3** → the ESP32-S3 (Xtensa LX7, still the fork): the
+  ESP32's node with its management API on the on-die USB-Serial-JTAG. No mesh
+  medium yet.
+- **bins/wayfinder-esp32c6** → the ESP32-C6: the S3's node on a RISC-V core and
+  an upstream target, so CI treats it like a Cortex-M board. Its workspace owns
+  `libs/wayfinder-esp`. Do not copy it to a C3: that part has no atomic CAS. No
+  mesh medium yet.
+- **bins/wayfinder-wl55jc** → NUCLEO-WL55JC1 (STM32WL55JC), a LoRa relay on the
+  on-die sub-GHz radio with `libs/lora-link`'s wire format. No FPU (so
+  `thumbv7em-none-eabi`), 64 KB of SRAM, and no management port or log ring.
 
 **Deployment targets** — the same `wayfinder-tap` binary, four ways
 - **nix/modules/wayfinder.nix** — the NixOS service module every host
