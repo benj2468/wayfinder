@@ -89,6 +89,8 @@ pub struct RouterAdapter<
     const REVOKED: usize = { wayfinder::default::REVOKED },
     const IN_FLIGHT_CERT_REQUESTS: usize = { wayfinder::default::IN_FLIGHT_CERT_REQUESTS },
     const PENDING_REPLIES: usize = { wayfinder::default::PENDING_REPLIES },
+    const TRACKED_DESTS: usize = { wayfinder::default::TRACKED_DESTS },
+    const REPORTING_SOURCES: usize = { wayfinder::default::REPORTING_SOURCES },
 > {
     router: &'a mut CentralRouter<
         ORIGINATORS,
@@ -102,6 +104,8 @@ pub struct RouterAdapter<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     >,
     epoch_unix: Duration,
     now: Duration,
@@ -187,6 +191,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 >
     RouterAdapter<
         'a,
@@ -201,6 +207,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     >
 {
     /// Wrap a borrowed router so its state can be served through the management
@@ -221,6 +229,8 @@ impl<
             REVOKED,
             IN_FLIGHT_CERT_REQUESTS,
             PENDING_REPLIES,
+            TRACKED_DESTS,
+            REPORTING_SOURCES,
         >,
         now: Duration,
     ) -> Self {
@@ -527,6 +537,8 @@ pub struct RouterView<
     const REVOKED: usize = { wayfinder::default::REVOKED },
     const IN_FLIGHT_CERT_REQUESTS: usize = { wayfinder::default::IN_FLIGHT_CERT_REQUESTS },
     const PENDING_REPLIES: usize = { wayfinder::default::PENDING_REPLIES },
+    const TRACKED_DESTS: usize = { wayfinder::default::TRACKED_DESTS },
+    const REPORTING_SOURCES: usize = { wayfinder::default::REPORTING_SOURCES },
 > {
     router: &'a CentralRouter<
         ORIGINATORS,
@@ -540,6 +552,8 @@ pub struct RouterView<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     >,
     now: Duration,
     /// Whether the host's clock is disciplined enough to make credential
@@ -578,6 +592,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 >
     RouterView<
         '_,
@@ -592,6 +608,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     >
 {
     /// Wrap a borrowed router for reading, evaluating time-varying metrics as
@@ -610,6 +628,8 @@ impl<
             REVOKED,
             IN_FLIGHT_CERT_REQUESTS,
             PENDING_REPLIES,
+            TRACKED_DESTS,
+            REPORTING_SOURCES,
         >,
         now: Duration,
     ) -> RouterView<
@@ -625,6 +645,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     > {
         RouterView {
             router,
@@ -740,6 +762,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 > RouterReads
     for RouterView<
         '_,
@@ -754,6 +778,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     >
 {
     fn node_id(&self) -> Vec<u8> {
@@ -1200,6 +1226,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 >
     RouterAdapter<
         '_,
@@ -1214,6 +1242,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     >
 {
     /// A read-only view of this adapter's router, for answering the [`RouterReads`]
@@ -1236,6 +1266,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     > {
         RouterView::new(self.router, self.now)
             .with_clock_trusted(self.clock_trusted)
@@ -1257,6 +1289,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 > RouterReads
     for RouterAdapter<
         '_,
@@ -1271,6 +1305,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     >
 {
     fn node_id(&self) -> Vec<u8> {
@@ -1427,6 +1463,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 > RouterWrites
     for RouterAdapter<
         '_,
@@ -1441,6 +1479,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     >
 {
     fn set_auth(

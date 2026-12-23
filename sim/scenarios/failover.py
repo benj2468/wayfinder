@@ -33,8 +33,10 @@ relearn the mesh. Three numbers come out of one run:
 All three are read off delivered traffic (`Simulation.stream`) and the
 routers' own tables, never inferred from a schedule.
 
-**The trade-off.** Nothing in BATMAN detects a dead neighbour directly: a
-path ages out when the OGMs that kept it alive stop arriving, and how often
+**The trade-off.** Nothing in BATMAN detects a dead neighbour directly. While
+another path still delivers, the dead one is passed over once it has missed
+two rounds that the other delivered (design 34). With no other path to compare
+with, it goes only when it ages out. Both are counted in OGMs, and how often
 they arrive is the Trickle schedule's `i_max`. A faster schedule heals faster
 and costs more airtime on every node, all the time, failure or not. The
 sweep runs the same failure across a range of `i_max` and plots recovery time
@@ -644,8 +646,8 @@ def showcase(run: FailoverRun, sweep: Sequence[SweepPoint]) -> Showcase:
                     ),
                 ],
                 caption=(
-                    "Bimodal: instant when another path already looks better, slow when the dead "
-                    "one must age out — up to six advert gaps."
+                    "Fast when another path already looks better, slower when the dead one must "
+                    "first miss two rounds that the other path delivers."
                 ),
             ),
         ],
