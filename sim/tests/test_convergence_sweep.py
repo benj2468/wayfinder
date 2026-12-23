@@ -134,6 +134,37 @@ def test_the_same_seed_and_schedule_measure_the_same():
     )
 
 
+def test_run_field_passes_its_mac_seed_to_the_routers_schedule():
+    draw = draw_field(1, RANGES)
+    fixed = run_field(draw, (200, 2000), end_s=10.0)
+    drawn = [
+        run_field(draw, (200, 2000), end_s=10.0, mac_seed=m) for m in (1, 1001, 5001)
+    ]
+    # Same field, same channel seed: only the OGM schedule differs.
+    assert any(d != fixed for d in drawn)
+
+
+def test_the_sweep_draws_each_seeds_ogm_schedule_from_that_seed():
+    # wf-zywu: with the fixed MACs every seed ran each node on one schedule.
+    schedule = (200, 2000)
+    runs, _ = run_sweep(seeds=range(3), schedules=(schedule,), end_s=10.0)
+    assert runs == [
+        run_field(draw_field(s, RANGES), schedule, end_s=10.0, mac_seed=s)
+        for s in range(3)
+    ]
+
+
+def test_mac_offset_picks_another_schedule_for_every_seed():
+    schedule = (200, 2000)
+    runs, _ = run_sweep(
+        seeds=range(2), schedules=(schedule,), end_s=10.0, mac_offset=1000
+    )
+    assert runs == [
+        run_field(draw_field(s, RANGES), schedule, end_s=10.0, mac_seed=s + 1000)
+        for s in range(2)
+    ]
+
+
 def _conv(seed: int, trickle, first, settled, diameter=1) -> Convergence:
     return Convergence(
         seed=seed,
