@@ -7,7 +7,10 @@ This asks it of fields drawn from a seed (`randomise.draw_field` over
 `RANGES`: 6 to 24 static radios over 0.4 to 1.5 km, on a drawn 2.4 GHz
 channel), at three Trickle schedules a decade apart (`SCHEDULES_MS`), so the
 answer is about a population of topologies and how it moves with the
-schedule. Every field runs once per schedule, from the same seed.
+schedule. Every field runs once per schedule, from the same seed, which also
+draws the radios' Trickle jitter (`mac_seed`), so the seeds sample many OGM
+schedules rather than one. `--mac-offset N` draws other jitter for the same
+fields.
 
 **Coverage, not traffic.** Every `SAMPLE_MS` the run asks each radio's router
 whether it holds a route to each other radio (`Simulation.has_route`), and
@@ -42,11 +45,11 @@ least `CONNECTED_DELIVERY` noiseless delivery. A route across d hops needs
 at least d advert relays, and each relay waits for its own Trickle interval,
 so first full coverage is expected to grow with depth and with `i_min`.
 
-Results (seeds 0-39, `END_S` = 60 s) are in the PR that added this file and
-on the page it exports.
+What drawing the jitter moved is in `sim/README.sim.md`, "A seed does not pick
+the OGM schedule unless asked".
 
 Run: `uv run --group sim python sim/scenarios/convergence_sweep.py [--seeds N]
-[--export DIR]`
+[--mac-offset N] [--export DIR]`
 """
 
 from __future__ import annotations
@@ -89,9 +92,12 @@ is twice the fastest schedule's `i_min`, so that schedule's times sit at the
 sampling floor: they bound its convergence from above, they do not resolve
 it."""
 
-MIN_MEDIAN_FIELDS = 5
+MIN_MEDIAN_FIELDS = 15
 """The fewest fields a depth bin needs before the headline quotes its median.
-Deep fields are rare in the drawn population, and a bin of one is one run."""
+Deep fields are rare in the drawn population, and their times vary most: over
+seeds 0-39 the seven 3-hop fields' median first-full time read 1.0 to 7.6 s
+across re-rolls of the schedule or the channel alone, while the 15 and 17
+fields at 1 and 2 hops moved by 0.1 s at most (sim/README.sim.md)."""
 
 SEEDS = tuple(range(40))
 
@@ -137,15 +143,25 @@ def coverage_times(
 
 
 def run_field(
-    draw: FieldDraw, trickle_ms: tuple[int, int], *, end_s: float = END_S
+    draw: FieldDraw,
+    trickle_ms: tuple[int, int],
+    *,
+    end_s: float = END_S,
+    mac_seed: int | None = None,
 ) -> Convergence:
     """Power on `draw` with every radio on `trickle_ms`, run to `end_s` with
-    no traffic, and time its route coverage."""
+    no traffic, and time its route coverage. `mac_seed` draws the radios' OGM
+    schedule (`Simulation`'s parameter of that name)."""
     nodes = [
         Node(n, mobility=m, trickle=trickle_ms)
         for n, m in zip(draw.names, draw.mobilities)
     ]
-    sim = Simulation(nodes, shared_lan(list(draw.names), draw.radio), seed=draw.seed)
+    sim = Simulation(
+        nodes,
+        shared_lan(list(draw.names), draw.radio),
+        seed=draw.seed,
+        mac_seed=mac_seed,
+    )
     pairs = list(itertools.permutations(draw.names, 2))
     sim.record(
         "coverage",
@@ -237,8 +253,11 @@ def run_sweep(
     schedules: Sequence[tuple[int, int]] = SCHEDULES_MS,
     *,
     end_s: float = END_S,
+    mac_offset: int = 0,
 ) -> tuple[list[Convergence], list[int]]:
-    """Every seed under every schedule. Returns the runs and the seeds whose
+    """Every seed under every schedule, each seed on OGM jitter of its own
+    (`mac_seed = seed + mac_offset`): another `mac_offset` is another draw of
+    the jitter over the same fields. Returns the runs and the seeds whose
     field could not be drawn (`draw_field` found no connected placement)."""
     runs: list[Convergence] = []
     skipped: list[int] = []
@@ -248,7 +267,10 @@ def run_sweep(
         except ValueError:
             skipped.append(seed)
             continue
-        runs.extend(run_field(draw, t, end_s=end_s) for t in schedules)
+        runs.extend(
+            run_field(draw, t, end_s=end_s, mac_seed=seed + mac_offset)
+            for t in schedules
+        )
     return runs, skipped
 
 
@@ -304,7 +326,14 @@ def showcase(runs: Sequence[Convergence], *, seeds: int) -> Showcase:
         f"Fields at depth {', '.join(str(r.diameter) for r in at_default)}: "
         f"{', '.join(str(r.runs) for r in at_default)}."
     )
-    medianable = [r for r in at_default if r.runs >= MIN_MEDIAN_FIELDS] or at_default
+    medianable = [r for r in at_default if r.runs >= MIN_MEDIAN_FIELDS]
+    bins = f"depths with fewer than {MIN_MEDIAN_FIELDS} fields are in the chart only"
+    if len(medianable) < 2:  # A short sweep: no two depths to compare.
+        medianable = at_default
+        bins = (
+            f"fewer than two depths had {MIN_MEDIAN_FIELDS} fields, "
+            "so every depth counts"
+        )
     shallow = min(medianable, key=lambda r: r.diameter or 0)
     deepest = max(medianable, key=lambda r: r.diameter or 0)
     return Showcase(
@@ -326,8 +355,7 @@ def showcase(runs: Sequence[Convergence], *, seeds: int) -> Showcase:
             Headline(
                 f"{_fmt(shallow.median_first_full_s)} → {_fmt(deepest.median_first_full_s)}",
                 f"{_depth(shallow)} → {_depth(deepest)}",
-                f"median, {_label(DEFAULT_SCHEDULE_MS)}; depths with fewer than "
-                f"{MIN_MEDIAN_FIELDS} fields are in the chart only",
+                f"median, {_label(DEFAULT_SCHEDULE_MS)}; {bins}",
             ),
             Headline(
                 f"{default.dropped} of {default.runs}",
@@ -432,12 +460,18 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
     parser.add_argument("--seeds", type=int, default=len(SEEDS))
     parser.add_argument(
+        "--mac-offset",
+        type=int,
+        default=0,
+        help="draw every seed's OGM jitter from seed + this, over the same fields",
+    )
+    parser.add_argument(
         "--export", type=Path, help="write showcase JSON into this directory"
     )
     args = parser.parse_args(argv)
     wf.init_tracing()
 
-    runs, skipped = run_sweep(seeds=range(args.seeds))
+    runs, skipped = run_sweep(seeds=range(args.seeds), mac_offset=args.mac_offset)
     print_summary(runs, skipped)
     for r in runs:
         print(

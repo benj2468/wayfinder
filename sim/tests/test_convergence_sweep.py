@@ -134,6 +134,37 @@ def test_the_same_seed_and_schedule_measure_the_same():
     )
 
 
+def test_run_field_passes_its_mac_seed_to_the_routers_schedule():
+    draw = draw_field(1, RANGES)
+    fixed = run_field(draw, (200, 2000), end_s=10.0)
+    drawn = [
+        run_field(draw, (200, 2000), end_s=10.0, mac_seed=m) for m in (1, 1001, 5001)
+    ]
+    # Same field, same channel seed: only the OGM schedule differs.
+    assert any(d != fixed for d in drawn)
+
+
+def test_the_sweep_draws_each_seeds_ogm_schedule_from_that_seed():
+    # wf-zywu: with the fixed MACs every seed ran each node on one schedule.
+    schedule = (200, 2000)
+    runs, _ = run_sweep(seeds=range(3), schedules=(schedule,), end_s=10.0)
+    assert runs == [
+        run_field(draw_field(s, RANGES), schedule, end_s=10.0, mac_seed=s)
+        for s in range(3)
+    ]
+
+
+def test_mac_offset_picks_another_schedule_for_every_seed():
+    schedule = (200, 2000)
+    runs, _ = run_sweep(
+        seeds=range(2), schedules=(schedule,), end_s=10.0, mac_offset=1000
+    )
+    assert runs == [
+        run_field(draw_field(s, RANGES), schedule, end_s=10.0, mac_seed=s + 1000)
+        for s in range(2)
+    ]
+
+
 def _conv(seed: int, trickle, first, settled, diameter=1) -> Convergence:
     return Convergence(
         seed=seed,
@@ -196,7 +227,7 @@ def _depth_runs() -> list[Convergence]:
         _conv(i, (200, 2000), 0.4, 0.4, diameter=1) for i in range(MIN_MEDIAN_FIELDS)
     ]
     runs += [
-        _conv(10 + i, (200, 2000), 1.6, 1.6, diameter=3)
+        _conv(MIN_MEDIAN_FIELDS + i, (200, 2000), 1.6, 1.6, diameter=3)
         for i in range(MIN_MEDIAN_FIELDS)
     ]
     runs.append(_conv(99, (200, 2000), 4.5, 4.5, diameter=4))
@@ -214,6 +245,22 @@ def test_depth_headline_skips_a_bin_too_small_to_take_a_median_of():
     assert f"1 hop deep ({MIN_MEDIAN_FIELDS} fields)" in depth["label"]
     assert f"3 hops deep ({MIN_MEDIAN_FIELDS} fields)" in depth["label"]
     assert "4 hops" not in depth["label"]
+
+
+@pytest.mark.parametrize("one_hop_fields", [MIN_MEDIAN_FIELDS - 1, MIN_MEDIAN_FIELDS])
+def test_depth_headline_says_so_when_it_has_to_quote_small_bins(one_hop_fields):
+    # With fewer than two depths at the floor there is nothing to compare, so
+    # the headline spans every depth and must not claim small ones are left out.
+    runs = [_conv(i, (200, 2000), 0.4, 0.4, diameter=1) for i in range(one_hop_fields)]
+    runs.append(_conv(99, (200, 2000), 4.5, 4.5, diameter=4))
+    depth = showcase_dict(showcase(runs, seeds=len(runs)))["headlines"][1]
+    assert depth["value"] == "0.4 s → 4.5 s"
+    assert "4 hops deep (1 field)" in depth["label"]
+    assert "in the chart only" not in depth["detail"]
+    assert (
+        f"fewer than two depths had {MIN_MEDIAN_FIELDS} fields, so every depth counts"
+        in depth["detail"]
+    )
 
 
 def test_depth_chart_caption_gives_each_depths_field_count():
