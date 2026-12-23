@@ -1252,14 +1252,19 @@ impl<
     /// only `auth`'s certificate and renewal authority are taken, in place
     /// (`OgmAuth::adopt_renewed_credential`), and nothing learned is reset: a
     /// host renewing its own certificate goes on routing. Except while this
-    /// node is under its own revocation, where the full install below runs.
+    /// node is under its own revocation, where the full install below runs:
+    /// a latched node can hold auth state, after an install of a certificate
+    /// the record still cancels, and only the full install judges and clears
+    /// the latch.
     ///
     /// Revocations are carried over from the state being replaced. A router
     /// with no state to carry them from raises
     /// [`take_revocation_restore_needed`](Self::take_revocation_restore_needed)
-    /// instead. Either way the new state's
+    /// instead. Either way a full install's
     /// [`revocations_generation`](auth::OgmAuth::revocations_generation) is
-    /// past every value this router has reported before.
+    /// past every value this router has reported before. A renewal in place
+    /// leaves the generation, and the list, as they were: nothing about them
+    /// changed, so a shell has nothing new to save.
     pub fn set_auth(
         &mut self,
         mut auth: OgmAuth<NEIGHBOR_KEYS, REVOKED, IN_FLIGHT_CERT_REQUESTS, PENDING_REPLIES>,
@@ -1269,7 +1274,9 @@ impl<
         // learned under the old one is stale. Swapped in place, as a renewal
         // over the mesh is, rather than discarding the mesh's routes, keys and
         // proofs (wf-r3nw). A latched node takes the full path below, which is
-        // the one that judges and clears the self-revocation latch.
+        // the one that judges and clears the self-revocation latch. It can hold
+        // auth state here: an install the record still cancels sets `auth`
+        // and leaves the latch on.
         if self.self_revocation.is_none()
             && let Some(prev) = self.auth.as_mut()
             && prev.is_same_identity(&auth)
@@ -7886,6 +7893,39 @@ mod self_revocation {
         );
         router.set_auth(auth::OgmAuth::new(kp, same_era, authority.trust_anchor()));
         assert!(router.auth_locked(), "still inert");
+    }
+
+    /// A latched node holding a certificate the record still cancels is
+    /// unlocked by a later install of the same identity that survives it.
+    ///
+    /// The cancelled install above leaves this node with auth state *and* the
+    /// latch, so the next install for the same key and anchor would match the
+    /// in-place renewal path. That path does not judge the router's latch,
+    /// so it must not be taken: the node would stay inert holding a
+    /// certificate its peers accept.
+    #[test]
+    fn a_re_admission_after_a_cancelled_install_unlocks_the_node() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut router = enrolled(&authority, 2, mac(2), 0, 700);
+        let record = authority.revoke(mac(2), 500, 100_000);
+        router.ingest_revocation(&record, core::time::Duration::from_secs(1));
+        let kp = Keypair::from_seed(&[2; 32]);
+        let same_era = authority.issue_cert(mac(2), kp.ed_pubkey(), kp.x_pubkey(), 100, 100_000);
+        router.set_auth(auth::OgmAuth::new(kp, same_era, authority.trust_anchor()));
+        assert!(
+            router.auth().is_some() && router.self_revoked(),
+            "setup: auth installed while still latched"
+        );
+
+        let kp = Keypair::from_seed(&[2; 32]);
+        let readmitted = authority.issue_cert(mac(2), kp.ed_pubkey(), kp.x_pubkey(), 600, 100_000);
+        router.set_auth(auth::OgmAuth::new(kp, readmitted, authority.trust_anchor()));
+
+        assert!(
+            !router.self_revoked(),
+            "the latch is cleared by re-admission"
+        );
+        assert!(!router.auth_locked());
     }
 
     /// The path that actually happens in the field: the record arrives in a
