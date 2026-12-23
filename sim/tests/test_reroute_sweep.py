@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 import math
 import sys
-from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -210,15 +209,24 @@ def test_keepalives_heal_faster_on_the_same_fields():
     pairs, 3.4 s without keep-alives and 2.8 s with; 0-99 give 3.6 s and 2.6 s).
     `test_failover.py` pins the worst case on a grid, where the gain is
     plain."""
-    with ProcessPoolExecutor() as pool:
-        failures = [
-            f
-            for pair_ in pool.map(_with_and_without_keepalives, range(50))
-            for f in pair_
-        ]
+    # Sequential: a process pool's workers cannot import this module under
+    # pytest's rootdir layout, and the machine running it may be small.
+    # About 3.5 minutes.
+    failures = [f for seed in range(50) for f in _with_and_without_keepalives(seed)]
     paired = {s.keepalive_ms: s for s in pair(summarise(failures))}
     assert len(paired[None].failures) >= 20
     assert paired[250].median_s < paired[None].median_s
+
+    # The paired count is steadier than two medians: on 0-49, keep-alives
+    # heal faster on 16 fields and slower on 11 (16 and 8 before wf-l00p).
+    def heal_s(f):
+        return f.restored_s if f.outcome == "rerouted" else math.inf
+
+    plain = {f.seed: heal_s(f) for f in paired[None].failures}
+    kept = {f.seed: heal_s(f) for f in paired[250].failures}
+    assert sum(kept[s] < plain[s] for s in plain) > sum(
+        kept[s] > plain[s] for s in plain
+    )
 
 
 def test_a_reroute_reports_how_well_delivery_held_afterwards():

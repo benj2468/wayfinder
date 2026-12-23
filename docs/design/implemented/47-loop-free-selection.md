@@ -454,7 +454,8 @@ flow and up to 60 s counted:
   12–13 seeds in 0–99, keep-alives lose on three with this rule (0–11, 12–23,
   37–49) and on two without it (37–49, 62–73), and over all of 0–99 the medians
   are 3.6 s against 2.6 s with it and 3.8 s against 2.6 s without. The test now
-  pools seeds 0–49.
+  pools seeds 0–49, and also asserts that keep-alives heal faster on more of
+  them than slower (16 against 11; 16 against 8 without the rule).
 - The sandbox's *kill a relay* demo moves from seed 5 to 8, where the stream
   crosses the relay it kills.
 
