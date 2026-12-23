@@ -18,8 +18,10 @@ from that node's own table. Offline it agrees with a perfectly informed
 oracle on 75% of choices, where `argmax(tq)` agrees on 58%. Steering a live
 simulated mesh, it delivers **no more than today's router** unless links have
 lasting fades (*faded*, design 57), and there it gets a third of what is
-available. 40 held-out fields of each kind, change in points of packets delivered (95% interval);
-`ml/README.md` on the branch has every table:
+available. 40 fields of each kind from the selection set (seeds 1000–1039,
+on which every variant was compared), change in points of packets delivered
+(95% interval); `ml/README.md` on `agent/ml/steering-experiment` has every
+table:
 
 | | default | deep (3–7 hops) | mobile | faded |
 |---|---|---|---|---|
@@ -30,8 +32,9 @@ available. 40 held-out fields of each kind, change in points of packets delivere
 | **a small model that learns each link's delivery** (§3.2) | **+1.2** (+0.6 to +1.9) | **+4.8** (+3.8 to +5.8) | **+0.7** (+0.2 to +1.2) | **+3.3** (+2.5 to +4.2) |
 | the best path the radios allow | +4.8 | +10.3 | +5.2 | +9.6 |
 
-Those are from the seeds the policies were compared on. On fresh fields, and
-on the router after #500 (design 34), the link model gains +1.3 (+0.5 to
+Those are selection-set figures. On fresh fields (seeds 2000–2039, which no
+choice was made on), on the router after #500 (design 34), the link model
+gains +1.3 (+0.5 to
 +2.2), +4.9 (+3.7 to +6.1), +1.2 (+0.6 to +1.8) and +4.7 (+3.6 to +5.8), of a
 possible +2.6, +6.6, +2.4 and +7.1.
 
@@ -156,7 +159,8 @@ Trained centrally on the simulator's truth, run on each node with local
 evidence only.
 
 1. **Stage 1, supervised.** Per link and instant, cross-entropy against
-   `Simulation.average_delivery` (`train.links.fit_links`). The label is exact
+   `Simulation.average_delivery` (`train.links.fit_links`, on
+   `agent/ml/steering-experiment`). The label is exact
    and every link has one, so data is cheap: 120 fields gave 1.05 M rows.
 2. **Rounds on its own states.** Steer training fields with the current
    model, add those rows, refit. Three rounds, or until held-out delivery
@@ -164,16 +168,17 @@ evidence only.
 3. **Stage 2, through the path.** Unroll the flood: replay one recorded
    round of OGMs over the graph and backpropagate through up to eight hops.
    The loss is the delivery lost by a softmax over each node's candidates,
-   priced over the paths the routers hold (`generate.held_graphs`,
-   `train.loop`'s `regret`), plus stage 1's loss.
+   priced over the paths the routers hold (`generate.held_graphs`, and the
+   `regret` objective of `train.loop` on `agent/ml/steering-experiment`),
+   plus stage 1's loss.
 
 **Fields.** Half with fading that lasts (design 57, PR 485) and half without,
 over the first three kinds of field above, with data traffic on them, plus
 contention (design 56) for a quarter. Training seeds 0–999, model selection
-1000–1039 (§1's table is from those; `ml/README.md` has the link model on
-2000–2039, now read too), final figures 3000–3039, read once. Those have
+1000–1039 (§1's table is from those; `ml/README.md` on
+`agent/ml/steering-experiment` has the link model on 2000–2039, now read too), final figures 3000–3039, read once. Those have
 been read once already, for the link model, the ceiling and design 41 during
-the review of PR 497 (`ml/README.md`). The next model's final figures need
+the review of PR 497 (`ml/README.md` on `agent/ml/steering-experiment`). The next model's final figures need
 fresh seeds, 4000–4039.
 
 **Compute.** Producing the data is simulator time on CPU cores, not GPU time.

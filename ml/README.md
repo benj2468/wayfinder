@@ -88,9 +88,9 @@ $ wayfinder-ml inspect data/
 rows              18360
 labelled          18360 (100.0%)
 with a choice     18358 (100.0%) — rows offering more than one candidate
-baseline agrees   10384 of 18358 (56.6%) where a choice existed — the figure to beat
-                  10386 of 18360 (56.6%) pooled — flattered by single-candidate rows, which cannot be got wrong
-regret (-ln p)    mean 0.106; 7974 rows (43.4%) where the baseline's pick costs more
+baseline agrees   10337 of 18358 (56.3%) where a choice existed — the figure to beat
+                  10339 of 18360 (56.3%) pooled — flattered by single-candidate rows, which cannot be got wrong
+regret (-ln p)    mean 0.117; 8021 rows (43.7%) where the baseline's pick costs more
 ```
 
 Three things deserve emphasis, because they are the ones that decide whether a
@@ -104,7 +104,7 @@ sweep produced anything:
   points.
 - **Regret is the headroom**, and it is what separates a disagreement that
   matters from one that does not. It is in the label's `−ln p`, so a mean of
-  0.106 means the baseline's picks deliver about `exp(−0.106)`, 90%, of the
+  0.117 means the baseline's picks deliver about `exp(−0.117)`, 89%, of the
   oracle's. Two near-equal paths disagreed over cost
   nothing; a pick with no path behind it at all (`dead ends`) is counted
   separately, since infinite regret would swallow the mean.
@@ -115,9 +115,10 @@ sweep produced anything:
   half of these same rows unlabelled and named next hops that did not
   forward the way the label assumed ("Steering a live mesh", below).
 
-**Figures labelled the old way.** The figures this section quotes and the
-"On attacked fields: the OGM-only baseline" section were measured from labels
-at schema version 3 and have not been re-run (wf-6wqg). The link-forecast and next-hop-choice sections use their own
+**Figures labelled the old way.** The `inspect` output above is at schema
+version 5. The "On attacked fields: the OGM-only baseline" section and the
+other label-derived figures named in wf-6wqg were measured from labels at
+schema version 3 and have not been re-run. The link-forecast and next-hop-choice sections use their own
 noiseless map, not these labels, so they stand.
 
 `--rows` is the last resort when a number looks wrong — it prints each
