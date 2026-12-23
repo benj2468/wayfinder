@@ -1147,6 +1147,7 @@ mod tests {
                 start_s: 2.0,
             }],
             events: vec![],
+            mac_seed: None,
         }
     }
 
@@ -1208,6 +1209,30 @@ mod tests {
         let e = Engine::new(&busy_pair()).unwrap();
         let macs: Vec<[u8; 6]> = e.nodes.iter().map(|n| n.mac.0).collect();
         assert_eq!(macs, [[0x02, 0, 0, 0, 0, 1], [0x02, 0, 0, 0, 0, 2]]);
+    }
+
+    /// wf-k9ff: with a `mac_seed` every unsigned node takes the simulator's
+    /// prefix for that seed (pinned in `sim/tests/test_mac_seed.py`), still
+    /// numbered from 1, so a run's seed can reach a router's Trickle jitter
+    /// and both engines draw the same OGM schedule for it.
+    #[test]
+    fn a_mac_seed_draws_the_simulators_prefix() {
+        let e = Engine::new(&Scenario {
+            mac_seed: Some(7),
+            ..busy_pair()
+        })
+        .unwrap();
+        let macs: Vec<[u8; 6]> = e.nodes.iter().map(|n| n.mac.0).collect();
+        assert_eq!(
+            macs,
+            [[0x02, 161, 168, 245, 241, 1], [0x02, 161, 168, 245, 241, 2]]
+        );
+        let zero = Engine::new(&Scenario {
+            mac_seed: Some(0),
+            ..busy_pair()
+        })
+        .unwrap();
+        assert_eq!(zero.nodes[0].mac.0, [0x02, 208, 188, 35, 37, 1]);
     }
 
     /// A signed run's every life of a node seeds its session from a boot
