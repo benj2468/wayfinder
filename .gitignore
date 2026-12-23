@@ -31,9 +31,10 @@ coverage.xml
 # Python
 __pycache__
 .pytest_cache
-.sim-compose.gen.yml
-# Mesh identities minted for the docker sim (scripts/topology.py).
+# Left behind by the docker mesh simulation this repository used to have. The
+# folder holds private keys.
 .sim-ca/
+.sim-compose.gen.yml
 
 # Training datasets generated from the simulator (ml/) — regenerable, and
 # large enough that they belong in object storage rather than git.

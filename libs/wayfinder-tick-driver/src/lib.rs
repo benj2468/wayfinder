@@ -43,6 +43,8 @@ use wayfinder::interfaces::frame::LinkFrame;
 use wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN;
 use wayfinder::interfaces::frame::Mac;
 use wayfinder::link::FanOut;
+use wayfinder::link::LinkSpeed;
+use wayfinder::router_ops::RouterAuthOps;
 use wayfinder::wayfinder_auth::MembershipCert;
 use wayfinder_driver_core::Egress;
 use wayfinder_driver_core::MeshSink;
@@ -50,9 +52,11 @@ use wayfinder_driver_core::OutgoingFrame;
 use wayfinder_driver_core::handle_mesh_frame;
 use wayfinder_driver_core::plan_dispatch;
 use wayfinder_driver_core::poll_due_challenges;
+use wayfinder_driver_core::poll_due_deliveries;
 use wayfinder_driver_core::poll_due_keepalives;
 use wayfinder_driver_core::poll_due_ogms;
 use wayfinder_driver_core::poll_due_pings;
+use wayfinder_driver_core::poll_due_refloods;
 use wayfinder_driver_core::poll_due_renewal;
 use zerocopy::FromBytes;
 use zerocopy::IntoBytes;
@@ -177,6 +181,35 @@ pub struct Driver {
     epoch_unix: u64,
 }
 
+/// Build every frame that falls due by the router's own clock rather than on a
+/// schedule the caller steps. The router paces each of these from `now`, so
+/// ticking often does not mean sending often.
+///
+/// Generic, unlike [`Driver`], so that a router with delivery rows can be
+/// tested here: the driver's own has none (`TRACKED_DESTS` is 0).
+fn poll_unstepped<R: RouterAuthOps>(
+    router: &mut R,
+    now: Duration,
+    tx_buffer: &mut [u8],
+    stage: &mut StageSink,
+) {
+    // A next-hop challenge is owed to whichever neighbours are unproven, with
+    // retries spaced per neighbour.
+    poll_due_challenges(router, now, tx_buffer, stage);
+    // A probe is owed to a session the caller started.
+    poll_due_pings(router, now, tx_buffer, stage);
+    // A delivery report is owed to a source this node heard.
+    poll_due_deliveries(router, now, tx_buffer, stage);
+    // An answer waits only if the caller asked for waiting (`pace_refloods`),
+    // which obliges it to tick when one is due.
+    poll_due_refloods(router, now, tx_buffer, stage);
+    // A renewal is owed to the credential this node holds. The router paces it
+    // at `RENEWAL_POLL_INTERVAL` and answers `None` outside the window, so a
+    // node with no credential, which is most of a simulation, pays two
+    // comparisons per tick.
+    poll_due_renewal(router, now, tx_buffer, stage);
+}
+
 impl Driver {
     /// Build a driver for node `mac` with `trickle.len()` interfaces, or
     /// [`MAX_INTERFACES`] of them if that is fewer — a surplus is dropped with
@@ -255,6 +288,26 @@ impl Driver {
         }
     }
 
+    /// Tell each interface how fast it is, `speeds[idx]` for interface `idx`,
+    /// and make re-floods wait a random time suited to it, as every real shell
+    /// does (design 61).
+    ///
+    /// Off until called, because a caller that ticks on a fixed grid would
+    /// round every wait up to it. One that does call this should also tick when
+    /// [`next_reflood_after`](Self::next_reflood_after) comes due.
+    pub fn pace_refloods(&mut self, speeds: &[LinkSpeed]) {
+        for (idx, speed) in speeds.iter().enumerate() {
+            self.router.set_link_speed(idx, *speed);
+        }
+        self.router.pace_refloods();
+    }
+
+    /// Time from `now` until the next waiting re-flood is due, or `None` when
+    /// none waits.
+    pub fn next_reflood_after(&self, now: Duration) -> Option<Duration> {
+        self.router.next_reflood_after(now)
+    }
+
     /// The number of mesh interfaces this driver was constructed with.
     pub fn num_interfaces(&self) -> usize {
         self.egress.len()
@@ -282,6 +335,12 @@ impl Driver {
     /// and judges no validity window.
     pub fn set_epoch_unix(&mut self, epoch_unix: u64) {
         self.epoch_unix = epoch_unix;
+    }
+
+    /// The unix time pinned by [`set_epoch_unix`](Self::set_epoch_unix), or
+    /// `None` on a node with no clock.
+    pub fn epoch_unix(&self) -> Option<u64> {
+        (self.epoch_unix != 0).then_some(self.epoch_unix)
     }
 
     /// This driver's wall-clock posture at `now`.
@@ -429,7 +488,7 @@ impl Driver {
                         dst: f.dst,
                         protocol: f.protocol,
                         payload: f.payload,
-                        egress: Egress::Auto,
+                        egress: Egress::pinned(f.egress),
                     });
                 }
                 // As in the multicast arm above, and for the same reason the
@@ -446,21 +505,7 @@ impl Driver {
         if keepalives {
             poll_due_keepalives(&mut self.router, now, &mut self.tx_buffer, &mut stage);
         }
-        // Unconditional, unlike the two schedules above: a next-hop challenge
-        // is not on a timer the caller steps, it is owed to whichever
-        // neighbours are currently unproven. The router spaces retries per
-        // neighbour, so ticking often does not mean challenging often.
-        poll_due_challenges(&mut self.router, now, &mut self.tx_buffer, &mut stage);
-        // Unconditional for the same reason: a probe is owed to a session the
-        // caller started, not to a schedule the caller steps. The router paces
-        // it from `now`, so ticking often does not mean probing often.
-        poll_due_pings(&mut self.router, now, &mut self.tx_buffer, &mut stage);
-        // And unconditional again: a renewal is owed to the credential this
-        // node holds, not to anything the caller steps. The router paces it at
-        // `RENEWAL_POLL_INTERVAL` and answers `None` outside the window, so a
-        // node with no credential — which is most of a simulation — pays two
-        // comparisons per tick.
-        poll_due_renewal(&mut self.router, now, &mut self.tx_buffer, &mut stage);
+        poll_unstepped(&mut self.router, now, &mut self.tx_buffer, &mut stage);
 
         for staged in stage.frames.drain(..) {
             self.dispatch_one(now, staged);
@@ -529,7 +574,6 @@ impl Driver {
     fn dispatch_one(&mut self, now: Duration, mut staged: StagedFrame) {
         let body_len = staged.payload.len();
         staged.payload.resize(body_len + MAX_TRAILER_LEN, 0);
-        let num_interfaces = self.egress.len();
         let Some(plan) = plan_dispatch(
             &mut self.router,
             now,
@@ -538,7 +582,7 @@ impl Driver {
             staged.egress,
             body_len,
             &mut staged.payload,
-            num_interfaces,
+            &self.fan_out,
         ) else {
             return; // auth on but untaggable — drop rather than emit in the clear
         };
@@ -621,6 +665,60 @@ mod tests {
             tvlv_len: 0,
         };
         ogm.as_bytes().to_vec()
+    }
+
+    wayfinder::define_profile! {
+        /// Small tables, with room to report to one source.
+        pub reporting {
+            originators: 8,
+            interfaces: 2,
+            mcast_members: 4,
+            local_mcast: 4,
+            ident_table: 128,
+            ident_live: 100,
+            link_quality: 8,
+            neighbor_keys: 4,
+            revoked: 4,
+            in_flight_cert_requests: 4,
+            pending_replies: 4,
+            max_frame_len: 2048,
+            tracked_dests: 1,
+            reporting_sources: 1,
+        }
+    }
+
+    /// A tick sends the delivery report a node owes, and then owes it no more.
+    /// A caller steps to the next deadline, so one left standing would hold its
+    /// clock still.
+    #[test]
+    fn a_tick_sends_a_due_delivery_report() {
+        use wayfinder::batman::wire::BatmanUnicastTrackedOpenPacket;
+
+        let mut router = <wayfinder::router_for!(reporting)>::with_capacities(mac(2));
+        let header = BatmanUnicastTrackedOpenPacket {
+            packet_type: BatmanPacketType::UnicastTrackedOpen.as_u8(),
+            version: BATMAN_VERSION,
+            ttl: 50,
+            dest: mac(2),
+            orig: mac(1),
+            epoch: 1u32.to_be(),
+            seqno: 0u32.to_be(),
+        };
+        let mut payload = header.as_bytes().to_vec();
+        payload.extend_from_slice(b"a host frame");
+        let raw = frame_bytes(mac(2), mac(1), DEFAULT_BATMAN_ETHER_TYPE, &payload);
+        let frame = LinkFrame::ref_from_bytes(&raw).expect("link frame");
+        let mut tx = [0u8; 256];
+        router.handle_frame(Duration::ZERO, 0, frame, &mut tx, &mut ());
+
+        let due = router
+            .next_delivery_after(Duration::ZERO)
+            .expect("a report is owed");
+        let mut stage = StageSink::default();
+        poll_unstepped(&mut router, due, &mut tx, &mut stage);
+        let types: Vec<u8> = stage.frames.iter().map(|f| f.payload[0]).collect();
+        assert_eq!(types, [BatmanPacketType::DeliveryReportOpen.as_u8()]);
+        assert_ne!(router.next_delivery_after(due), Some(Duration::ZERO));
     }
 
     /// More interfaces than the router can hold must not leave the driver
@@ -973,6 +1071,38 @@ mod tests {
             !types.contains(&BatmanPacketType::Ogm.as_u8()),
             "and did not re-run the OGM schedule: {types:?}"
         );
+    }
+
+    /// By default an answer to an OGM leaves in the tick that heard it. With
+    /// `pace_refloods` it waits, and the caller is told until when.
+    #[test]
+    fn a_paced_answer_leaves_when_it_is_due() {
+        let echo = BatmanPacketType::OgmEcho.as_u8();
+        let hear = |driver: &mut Driver| {
+            let raw = frame_bytes(
+                Mac::BROADCAST,
+                mac(2),
+                DEFAULT_BATMAN_ETHER_TYPE,
+                &bare_ogm_bytes(mac(2), 1, 50),
+            );
+            driver.push_rx(0, LinkMetrics::default(), &raw).unwrap();
+            driver.tick(Duration::ZERO);
+            drain_packet_types(driver).contains(&echo)
+        };
+        let trickle = [TrickleConfig::default()];
+
+        let mut driver = Driver::new(mac(1), &trickle, &[], &[]);
+        assert!(hear(&mut driver));
+        assert_eq!(driver.next_reflood_after(Duration::ZERO), None);
+
+        let mut driver = Driver::new(mac(1), &trickle, &[], &[]);
+        driver.pace_refloods(&[LinkSpeed::Fast]);
+        assert_eq!(driver.router().link_speed(0), LinkSpeed::Fast);
+        assert!(!hear(&mut driver));
+        let due = driver.next_reflood_after(Duration::ZERO).expect("it waits");
+        driver.tick(due);
+        assert!(drain_packet_types(&mut driver).contains(&echo));
+        assert_eq!(driver.next_reflood_after(due), None);
     }
 
     /// Drain interface 0's egress queue, returning each frame's BATMAN

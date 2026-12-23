@@ -5,8 +5,18 @@
 # cannot lower a float constant, so it fails inside `compiler_builtins` before
 # reaching a line of ours. The RISC-V parts (C3/C6/H2) are the upstream ones.
 target = "xtensa-esp32s3-none-elf"
+
+# The fork ships no precompiled `core` for the Xtensa bare-metal targets, so
+# the sysroot is compiled from `rust-src` — and `alloc` with it, because
+# `tracing-core` does an unconditional `extern crate alloc`. See
+# `bins/wayfinder-esp32/.cargo/config.toml` for the failure each one prevents.
+[unstable]
+build-std = ["core", "alloc"]
+
+[target.xtensa-esp32s3-none-elf]
 # `-nostartfiles` because `esp-hal`'s runtime, not the C library's, owns the
-# reset vector and the entry point.
+# reset vector and the entry point. Here rather than under `[build]`, whose
+# flags Cargo ignores once the `justfile` adds its own for this target.
 #
 # `--no-warn-rwx-segments` for one segment, and only because it is an artifact:
 # `esp-hal`'s S3 `linkall.x` puts a `.rotext_dummy` placeholder in front of
@@ -21,15 +31,6 @@ rustflags = [
     "-C",
     "link-arg=-Wl,--no-warn-rwx-segments",
 ]
-
-# The fork ships no precompiled `core` for the Xtensa bare-metal targets, so
-# the sysroot is compiled from `rust-src` — and `alloc` with it, because
-# `tracing-core` does an unconditional `extern crate alloc`. See
-# `bins/wayfinder-esp32/.cargo/config.toml` for the failure each one prevents.
-[unstable]
-build-std = ["core", "alloc"]
-
-[target.xtensa-esp32s3-none-elf]
 # Over the on-die USB-Serial-JTAG: `espflash` resets the part into its ROM
 # download mode through the same CDC-ACM port the firmware later serves the
 # management API on, so one cable does both, with no bridge and no boot button.

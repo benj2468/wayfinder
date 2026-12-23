@@ -1,16 +1,20 @@
 # 39 — A budget for certificate requests, and certificates announced in full
 
-**Status:** Proposed. Closes the `GAP` in design 09 §8.13 ("Residual: fresh
-originators", #197). It can be built from this doc once Ben settles §9.
-**Depends on #215** (abandon a fetch nothing prompts again): without it, an
-in-flight entry an attacker opens is never reclaimed, and §5.2, §5.3 and the
-board case in §4.1 do not hold. The implementation PR is cut from a `main`
-that has #215.
+**Status:** Implemented. Closes the `GAP` in design 09 §8.13 ("Residual:
+fresh originators", #197). Accepted by merging #218 with §9's three
+recommendations (Ben, wf-208, 2026-12-20): A and B ship together, a burst of 2
+refilled every 30 s, and a beacon on every 8th OGM. One change from §4.2,
+made in the implementation: the announce-and-beacon counters are kept **per
+interface** (16 B on every profile, not 2), because each interface runs its
+own Trickle timer and two on the same timing emit alternately, so one shared
+count would put every beacon on the same link. A full-certificate record that
+does not fit the link's buffer falls back to the fingerprint and stays owed,
+rather than suppressing the OGM.
 
 **Scope:** `libs/wayfinder/src/auth/` only (`OgmAuth`): a token bucket in
 front of `build_cert_request` (`distribution.rs`), a full-certificate
 announcement schedule in `augment_ogm_lazy` (`ogm.rs`), and one rate metric.
-`sim/scenarios/red_team.py`'s verdict and `BASELINE` flip with it. It grows the board router by about 56 B (§4.1, "State"). **Not
+`sim/scenarios/red_team.py`'s verdict and `BASELINE` flip with it. It grows the board router by 72 B (§4.1, "State"). **Not
 touched:** any wire format (both TVLV records already exist and every receiver
 accepts either), the BATMAN engine, `CentralRouter`'s capacity profiles (no new
 const generic), the `CertReq`/`CertReply` responder side, and design 27.
@@ -64,7 +68,7 @@ its request. It does not change the cost above.
    neighbours without a fetch in the common case, so a tight budget costs
    honest nodes little.
 3. Neither change adds a const generic, and together they grow `CentralRouter`
-   on the board profile by about 56 B (§4.1), recorded in the size pin.
+   on the board profile by 72 B (§4.1), recorded in the size pin.
 
 **Non-goals.**
 
@@ -156,7 +160,7 @@ u32` whole seconds of the monotonic clock: a 30 s refill needs no finer
 resolution, and a `u32` of seconds lasts 136 years of uptime. Part B's two
 `u8` counters (§4.2) sit beside `tokens`, so the bucket and counters together
 take 8 B. The denial metric (§7) is a `RateEstimator`, 48 B on the host. The
-board router grows by about 56 B, so `embedded_router_size_is_pinned`
+board router grows by 72 B (8 + 48, plus 16 for the per-interface counters the Status line records), so `embedded_router_size_is_pinned`
 (`capacity_tests.rs`) moves: the implementation PR raises its bound by the
 measured growth and adds the line to the pin's comment, as every earlier
 growth did. A `Duration` for `last_refill` would cost 8 B more for nothing.
@@ -423,6 +427,10 @@ the verdict stays `GAP` and the PR says by how much.
 
 ## 9. Decisions for Ben
 
+**Decided** (Ben, wf-208, 2026-12-20): accepted as recommended. 1: A and B in
+one PR. 2: a burst of 2, refilled every 30 s. 3: a beacon on every 8th OGM.
+The options as they were put follow.
+
 1. **Ship A and B together (recommended), or A alone.** A alone closes the
    gap, but stretches a cold start (§5.5) and starves renewals during an
    attack (§5.4). B alone does not bound anything. Recommendation: one PR with
@@ -457,8 +465,8 @@ the verdict stays `GAP` and the PR says by how much.
   whose augmentation succeeded. The `None` path in `CentralRouter::poll`
   suppresses the OGM, and counting it would spend an announcement that never
   went out (test 6b).
-- Raise `embedded_router_size_is_pinned`'s bound by the measured growth (about
-  56 B, §4.1) and add the line to its comment.
+- Raise `embedded_router_size_is_pinned`'s bound by the measured growth (72 B,
+  §4.1) and add the line to its comment.
 
 ## 11. Key file map
 
@@ -469,6 +477,6 @@ the verdict stays `GAP` and the PR says by how much.
 | `libs/wayfinder/src/auth/ogm.rs` | `augment_ogm_lazy` picks the record per §4.2. Tests 6–8. |
 | `libs/wayfinder/src/auth/renewal.rs` | Re-arm `announce_remaining` where a renewal installs (`self.cert = installed`). |
 | `libs/wayfinder-test/src/integration_tests.rs` | Tests 9–10 (out of lane: needs Ben's sign-off on the file). |
-| `libs/wayfinder/src/capacity_tests.rs` | The board profile's pinned size, raised by about 56 B (§4.1). |
+| `libs/wayfinder/src/capacity_tests.rs` | The board profile's pinned size, raised by 72 B (§4.1). |
 | `sim/scenarios/red_team.py`, `sim/tests/test_red_team.py`, `docs/design/implemented/09-mesh-auth-gaps.md` §8.13 | Verdict, `BASELINE` and write-up, per §6. |
 | the metric path (`add-metric`) | `cert_req_budget_denied_rate`, alongside `cert_req_tx_rate`. |

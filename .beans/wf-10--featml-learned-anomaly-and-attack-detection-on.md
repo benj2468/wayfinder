@@ -1,14 +1,14 @@
 ---
 # wf-10
 title: 'feat(ml): learned anomaly and attack detection on mesh topology'
-status: todo
+status: in-progress
 type: feature
 priority: low
 tags:
     - 'area::ml'
     - 'effort::L'
 created_at: 2026-09-28T04:39:34Z
-updated_at: 2026-10-18T23:21:14Z
+updated_at: 2026-12-22T19:20:00Z
 ---
 
 > Imported from GitLab wf-8, opened 2026-08-06.
@@ -62,3 +62,13 @@ Blocker update, 2026-10-18: wf-8 (projecting router state into Python for featur
 ---
 
 _Migrated from GitHub issue #10 (deleted after the move to beans, 2026-12-15), opened by benj2468._
+
+## Progress: locating a data-dropping relay (2026-12-22)
+
+`wayfinder_ml.insider_locate` pools every flow's delivery counts over the mesh and names the relay that loses more than its links explain. On held-out simulated fields it catches 88 of 88 selective forwarders and 65 of 73 grayholes that withheld at least 20 packets in a minute, with alarms on 7-8% of honest meshes. With lasting fades (`--fading`) it catches 24 of 28 and 16 of 24. The numbers and their limits are in `ml/README.md` ("Which relay is it?").
+
+Still open here:
+
+- the counts it reads cannot be asked of a node yet (wf-cnt2, design 46);
+- a wormhole, Sybil identities and OGM flooding, which it does not look at;
+- an insider that turns its dropping on and off, and colluding insiders.

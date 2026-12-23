@@ -1,17 +1,14 @@
-# Wayfinder mesh simulation (docker-compose)
+# The Wayfinder mesh simulator
 
-A throwaway multi-node mesh you can stand up locally to watch BATMAN routing
-converge and inspect it with the `wayfinder-tui` dashboard.
+A [SimPy](https://simpy.readthedocs.io)-scheduled harness that drives the real
+routing code (`wayfinder-py`'s `PyDriver`) against models of radios, terrain and
+movement. A scenario describes the topology, the channels and what to record.
+The scenarios are in [`sim/scenarios/`](./scenarios/) and the package is
+[`sim/src/wayfinder_sim/`](./src/wayfinder_sim/).
 
-For a physics-driven, single-process simulation instead of real containers
-and sockets — e.g. modeling a moving node's radio link quality as a function
-of distance and watching BATMAN's next-hop selection react — see
-[`sim/scenarios/`](./scenarios/), built on the `wayfinder-sim` package in
-[`sim/src/wayfinder_sim/`](./src/wayfinder_sim/): a small SimPy-scheduled
-harness that drives real `wayfinder-py` `PyDriver`s (the PyO3 binding over
-the tick-based mesh driver) against Python-side `Mobility`/`Channel` models,
-so a scenario only has to describe topology, channel tuning, and what to
-record — not tick/delivery bookkeeping.
+It runs as fast as the machine allows for measurements, or
+[at wall-clock speed](#real-programs-over-the-simulated-radios) to carry real
+programs and answer [`wayfinderctl` and the dashboards](#managing-a-simulated-node).
 
 `wayfinder-sim` is a uv workspace member and a dependency of the root
 `wayfinder-dev` project, so a plain `uv sync` installs it (editable) and
@@ -28,8 +25,7 @@ uv run --group sim python sim/scenarios/drone_relay.py
 ### Writing a scenario
 
 A scenario builds a `Node`/`Link` topology (via `wayfinder_sim.topology`'s
-`pair`/`path`/`complete_graph`/`shared_lan`/`diamond`/`star`, mirroring
-`scripts/topology.py`'s docker-topology vocabulary), wires it into a
+`pair`/`path`/`complete_graph`/`shared_lan`/`diamond`/`star`), wires it into a
 `Simulation`, registers what to record, and runs it:
 
 ```python
@@ -54,6 +50,18 @@ See `sim/scenarios/drone_relay.py` for a full example (mobility, multiple
 channels, a switch summary, and a chart via `wayfinder_sim.plotting`), and
 `sim/tests/` for the engine's own pure-logic + integration tests
 (`uv run pytest sim/tests/`).
+
+### Links that fade
+
+By default a link's signal wobbles independently from frame to frame.
+`wayfinder_sim.fading.Faded(radio, STREET, seed=1)` puts the radio in a place
+instead: shadows that stay where they are and are shared by nearby links, and
+multipath that a quarter-wavelength step or a moment changes, but a resend a
+millisecond later does not. `PRESETS` holds four measured places. It is a fixed
+function of the seed, so `delivery_seed` re-rolls the dice and keeps the place,
+and `Faded.average_delivery` says what a path delivers in the long run. Put it
+innermost: `TerrainMasked(Faded(radio, ...), terrain)`. Design 57 has the sources
+and the limits.
 
 ### A field drawn from a seed
 
@@ -89,13 +97,14 @@ which keeps the same streams. `build_simulation(delivery_seed=...)` re-rolls
 only the channel's per-frame draws (fading, drops, transmit jitter) and keeps
 the tick phases, insiders and streams, so the same field on other dice is a
 placebo for such a paired comparison (`ml/src/wayfinder_ml/insider_signal.py`).
+`draw_field(seed, fading=FadingRanges())` puts the field in a place that fades,
+drawn from its own stream of the seed (`random_field.py:build_faded_simulation`).
 `FieldDraw.delivery_at` and `FieldDraw.reaches` answer the planner's questions
 about a drawn field at any time (a link's noiseless delivery; whether two radios
 connect, optionally without some), and `build_simulation(keepalive_ms=...)`
 gives every radio a keep-alive heartbeat. `sim/scenarios/reroute_sweep.py`
 uses all three to kill the relay a flow is crossing on each of 40 fields and
 time the reroute, comparing keep-alive settings on the fields measured under
-every one. 
 every one. It charges every packet lost before the failure, and after each
 reroute's first clean 2 s, to a cause (a loop, a marginal or a strong link,
 the dead relay), and records the best noiseless detour around the victim, so
@@ -148,8 +157,8 @@ and failures included. `TapPort` is that port on Linux: a network namespace
 whose only way out is one simulated node.
 
 ```python
-sim = Simulation(nodes, links, timing="arrival")   # the only timing it takes
-sim.run(until_s=20)                                # converge first, at full speed
+sim = Simulation(nodes, links, timing="arrival")  # the only timing it takes
+sim.run(until_s=20)  # converge first, at full speed
 with (
     TapPort("wf-base", sim.mac("base"), "10.77.0.1/24") as base,
     TapPort("wf-scout", sim.mac("scout"), "10.77.0.3/24") as scout,
@@ -171,11 +180,46 @@ Four limits to keep in mind:
 - **The machine has to keep up.** The report counts events handled over 10 ms
   late, and `kept_up` is false when more than 1% were; the delay the programs
   saw was then partly the machine's. A run cannot be slowed down to fit.
-- **The medium has no carrier sense and no link-layer retries**, so two
-  programs talking at once lose more than they would on Wi-Fi. A `tx_delay_s`
-  of a few milliseconds stands in for it, at the price of throughput.
+- **Give the radio its manners.** Two programs talking at once lose most of it
+  on a medium that neither listens first nor resends. `live_mesh.py` sets
+  `Medium(csma=WIFI_6M)` for that (see "A contended medium").
 - **Multicast is always flooded.** A real node also learns which hosts joined
   a group and sends to those alone; no simulated node announces its groups.
+
+### Managing a simulated node
+
+A live node answers the management API a real one serves, so `wayfinderctl`,
+`wayfinder-tui` and `wayfinder-web` work on it. `live_mesh.py --manage` serves
+every node on this machine from port 7700 up and prints the arguments to pass:
+
+```bash
+sudo .venv/bin/python sim/scenarios/live_mesh.py --manage
+# base: `wayfinderctl --connect 127.0.0.1:7700 --identity /tmp/…/base.seed routes`
+```
+
+In your own scenario, `ManagementPort` is that listener. It needs neither root
+nor Linux namespaces, and `LiveRun` may have no host ports at all:
+
+```python
+with ManagementPort(sim, "base", "127.0.0.1:7700") as api:
+    print(api.client_args)
+    LiveRun(sim, {}, management={"base": api}).run(600)
+```
+
+Requests are answered from the node's router at that moment, so changes count
+too: `link disable --iface 0` silences the simulated radio. A powered-off node drops its
+clients, and a rebooted one has forgotten what they changed. The exception is a
+new identity seed installed with `SetAuth`: the management port keeps expecting
+it, while the rebooted node is back on its old one.
+
+What a simulated node cannot answer:
+
+- **It is never a certificate authority**, so there are no accounts, sign-ins,
+  enrollment queue or VPN peers. Run a real `wayfinder-tap` for those.
+- **Its logs are empty.** All the nodes share one process, and so one log.
+- **A certificate can be installed (`csr install`) only on a node the scenario
+  gave a `Credential`**, enrolled or not. Its dates are judged by the
+  simulation's clock (`Mesh(epoch_unix=…)`).
 
 ### Terrain
 
@@ -284,6 +328,7 @@ def answer(frame: CapturedFrame) -> None:
     if frame.packet_type == forge.PACKET_OGM:
         sim.inject(eve, forged, link="a-b")
 
+
 sim.wiretap("a-b", at=eve, on_hear=answer)
 ```
 
@@ -299,8 +344,14 @@ sends its own frames one at a time, ignores the link's duty cycle and cannot
 hear while sending.
 
 ```python
-sim.flood(eve, lambda: forge.garbage(rng), link="a-b", rate_hz=50,
-          start_s=10.0, duration_s=5.0)
+sim.flood(
+    eve,
+    lambda: forge.garbage(rng),
+    link="a-b",
+    rate_hz=50,
+    start_s=10.0,
+    duration_s=5.0,
+)
 sim.adversary_stats(eve).tx_frames
 ```
 
@@ -325,10 +376,11 @@ the same off-time after each frame that a `Medium` imposes on members.
 `energy_budget_mj` is what it may spend transmitting, priced at `tx_mw`:
 
 ```python
-small = Adversary("small", eve.mobility, duty_cycle=0.1,
-                  tx_mw=150.0, energy_budget_mj=500.0)
+small = Adversary(
+    "small", eve.mobility, duty_cycle=0.1, tx_mw=150.0, energy_budget_mj=500.0
+)
 ...
-sim.adversary_stats(small).budget_drops   # frames it could not afford
+sim.adversary_stats(small).budget_drops  # frames it could not afford
 ```
 
 Both need a `Medium` link, which is what gives a frame an airtime. The budget
@@ -426,16 +478,16 @@ prove nothing either way — leave the victim off the partition.
 ```python
 mesh = Mesh(mesh_id=0xABCD, root_seed=bytes([1]) * 32)
 nodes = [
-    Node("hq", credential=Credential()),                      # a member
-    Node("intruder", credential=Credential(mesh=other_mesh)), # foreign papers
-    Node("outsider"),                                          # no credential
+    Node("hq", credential=Credential()),  # a member
+    Node("intruder", credential=Credential(mesh=other_mesh)),  # foreign papers
+    Node("outsider"),  # no credential
 ]
 sim = Simulation(nodes, links, mesh=mesh)
 sim.run(until_s=30)
 
-sim.admitted("hq")          # peers whose certificate hq verified
+sim.admitted("hq")  # peers whose certificate hq verified
 sim.has_route("hq", "intruder")
-sim.revoke("rogue")         # root-signed purge, pushed to every other member
+sim.revoke("rogue")  # root-signed purge, pushed to every other member
 ```
 
 **`wayfinder_sim.forge`** builds raw frames with no router involved and no
@@ -445,10 +497,12 @@ asking nothing of anyone's routing stack, the way a real attacker works.
 rejecting* a storm does to a mesh that must keep routing through it.
 
 ```python
-sim.inject("eve", forge.link_frame(wf.PyMac.BROADCAST, ghost,
-                                   forge.ogm(orig=ghost, seqno=1)), at_s=1.0)
-sim.flood("eve", lambda: forge.garbage(rng), rate_hz=500,
-          start_s=10.0, duration_s=5.0)
+sim.inject(
+    "eve",
+    forge.link_frame(wf.PyMac.BROADCAST, ghost, forge.ogm(orig=ghost, seqno=1)),
+    at_s=1.0,
+)
+sim.flood("eve", lambda: forge.garbage(rng), rate_hz=500, start_s=10.0, duration_s=5.0)
 ```
 
 **`Simulation.wiretap`** attaches a passive listener to a link. There is no
@@ -458,7 +512,7 @@ in range.
 ```python
 tap = sim.wiretap("hq-field")
 sim.run(until_s=25)
-tap.containing(b"MEETING AT DAWN")   # readable: payloads are never encrypted
+tap.containing(b"MEETING AT DAWN")  # readable: payloads are never encrypted
 ```
 
 **`Simulation.misbehave`** is the insider: a member whose router, certificate
@@ -468,9 +522,9 @@ and keys are genuine, whose firmware withholds some of what the router emits
 
 ```python
 sim.misbehave("n12", Insider.selective_forwarding(), at_s=40.0)
-sim.insider_drops("n12")     # non-zero, or the attack never bit
+sim.insider_drops("n12")  # non-zero, or the attack never bit
 
-sim.misbehave("n12", Insider.delaying(500.0), at_s=40.0)   # data arrives late
+sim.misbehave("n12", Insider.delaying(500.0), at_s=40.0)  # data arrives late
 sim.insider_delays("n12")
 ```
 
@@ -524,7 +578,7 @@ runs = [
         label=result.param,
         params={"relays": 3},
         metrics={"outages": stats.outage_count},
-        headline=stats.connected_fraction,      # what the ranking sorts on
+        headline=stats.connected_fraction,  # what the ranking sorts on
         panels=[ImagePanel(png_path, caption="Coverage"), ScenePanel(scene)],
     )
     for result in sweep_results
@@ -551,12 +605,12 @@ write_red_team_report(
     [
         FindingReport(
             name="CA misissuance",
-            verdict=GAP,               # ranks, colours and tallies by this
+            verdict=GAP,  # ranks, colours and tallies by this
             detail="a cert binding a key to a MAC it does not derive is accepted",
             # (illustrative: this one now reports HELD — see design 09 §5)
-            description=inspect.getdoc(attack),   # what was attempted, and why
+            description=inspect.getdoc(attack),  # what was attempted, and why
         ),
-        ...
+        ...,
     ],
 )
 ```
@@ -660,7 +714,7 @@ Four primitives for the resilience and capacity scenarios:
 * **A contended medium.** A `Link(medium=medium.Medium(...))` makes a segment
   cost airtime (`LoRaPhy` time-on-air or `FixedRate`), sends one frame at a time
   per radio from a bounded queue, loses overlapping receptions that fail a
-  capture margin (pure ALOHA), is half-duplex, and enforces a duty cycle as
+  capture margin (pure ALOHA by default), is half-duplex, and enforces a duty cycle as
   ETSI-style off-time. `radio_stats(name)` counts airtime and each kind of
   loss, and `radio_stats(name, link=...)` one link's radio alone. A node has a
   radio per link, so check a slow link's offered load per link (both ends'
@@ -671,6 +725,17 @@ Four primitives for the resilience and capacity scenarios:
   integrating the symbol sees it, and CR 4/7-4/8 (and the header block,
   always 4/8) correct one lost symbol per interleaver block. Overlapping
   frames are still judged over the whole frame.
+* **Listen before talk, with retries.** `Medium(phy, csma=WIFI_6M)` makes the
+  segment's radios wait for a quiet channel and a random backoff, and resend a
+  unicast frame up to 7 times until it is acknowledged (design 56). Presets:
+  `WIFI_6M` (with `FixedRate(6e6, ...)`) and `ESP_NOW` (with
+  `FixedRate(1e6, ...)`; its attempt limit and thresholds are assumed), or any
+  `Csma(...)`. It needs `tx_delay_s=0` and no duty cycle. Broadcasts, adverts
+  included, are sent once. `radio_stats` adds `retries`, `gave_up` and
+  `duplicates`. An `Adversary` does not listen first, and a loud enough jammer
+  holds these radios silent. Rate adaptation, aggregation and RTS/CTS are not
+  modelled. Off by default. A sandbox file asks for it with `"csma": "wifi-6m"`
+  or `"esp-now"` in `radio`, and `"tx_delay_ms": 0`.
 * **Interference.** `add_jammer(interference.Jammer(...))` adds a noise source
   every reception on its links must out-power by the capture margin.
   `jam(adversary, ...)` adds the same noise source with an adversary's
@@ -761,7 +826,13 @@ draws from `Insider.tx_delay_ms` instead, default 0, the worst case;
 `Adversary` transmissions never wait. With no delay at all, every neighbour
 of a sender forwards at the same instant and a dense medium collapses. The
 browser sandbox has only arrival timing; the scenarios here move to it
-one by one (design 50 §4). Moved so far: `failover.py`.
+one by one (design 50 §4). Moved so far: `failover.py`. `crowded_lora.py` can
+move now that nothing collides at a delay of 0 (wf-t1ck).
+
+Under arrival timing a node also waits a random time before it answers another
+node's OGM, as every driver shell does (design 61): up to 4 ms, 40 ms or 2 s,
+by `Link.speed`. The browser sandbox does the same. Tick timing leaves the wait
+off, since a wait shorter than a tick would be rounded up to one.
 
 ### Showcase scenarios and the results page
 
@@ -778,186 +849,15 @@ table takes minutes to simulate).
 page's range-and-terrain section; with it they write the JSON and skip their
 own charts and HTML reports.
 
-## Topology
+## Running real nodes
 
-The default is a **4-node diamond bolted onto a 5-node complete-graph mesh**,
-joined by a single link (`d4 ⇄ m1`):
+Everything above runs the routing code inside the simulator, not the
+`wayfinder-tap` program around it. For what only the program has:
 
-```
-        d2                 m2───m3
-       /  \               /│ ╳ │\
-   d1 ┤    ├ d4 ──── m1 ──┤ ╳   ╳ ├ (every m_i ⇄ m_j)
-       \  /               \│ ╳ │/
-        d3                 m4───m5
-   diamond (2 disjoint     K5 mesh (10 links,
-   2-hop paths d1⇒d4)      every pair direct)
-```
-
-* The **diamond** (`d1..d4`) gives two disjoint 2-hop paths between `d1` and
-  `d4`, so you can watch failover when a path is cut.
-* The **mesh** (`m1..m5`) is a complete graph K5 — every pair of mesh nodes is
-  joined by its own point-to-point link, so each is a distinct interface the
-  router paces independently.
-* `d4 ⇄ m1` is the **only** bridge between the two clusters, so traffic from the
-  diamond into the deep mesh (e.g. `d1 → m5`) must cross the diamond, hop the
-  bridge, then route through the mesh — a multi-hop path the TUI visualises.
-
-Every docker network is a **separate** bridge — its own isolated L2 segment
-carrying raw mesh frames (EtherType `0x4305`). A node hears only the nodes it
-shares a segment with; everything else is reached by BATMAN forwarding.
-
-## Editing the topology
-
-The topology is **generated** by [`scripts/topology.py`](../scripts/topology.py) — the
-sim image derives each node's config from the NICs docker attaches, so the
-compose wiring *is* the topology. Edit `build_links()` (or the helpers
-`diamond`, `complete_graph`, `path`, `shared_lan`) and re-run; nothing else
-changes.
-
-```bash
-python scripts/topology.py graph             # ASCII adjacency summary
-python scripts/topology.py print             # the generated compose YAML
-python scripts/topology.py up                # write ephemeral file + compose up --build -d
-python scripts/topology.py logs d1 m5        # follow specific nodes
-python scripts/topology.py down              # tear it down (removes networks)
-python scripts/topology.py write             # refresh the committed docker-compose.yml
-```
-
-`up`/`down`/`logs` operate on an ephemeral, gitignored file
-(`.sim-compose.gen.yml`) under the fixed project name `wayfinder-sim`.
-
-> **`write` with no path targets `docker-compose.yml`, which is no longer a
-> topology snapshot.** That file is now the *deployment* compose (release images
-> from `containers/Dockerfile`), so `topology.py write` with no argument
-> overwrites it with a simulation topology. Pass an explicit path.
-
-## Shaping a link
-
-A docker bridge is a perfect wire. `shape` makes one behave more like a radio
-link, in both directions, while traffic is crossing it:
-
-```bash
-python scripts/topology.py shape m1-r1 --rate 2mbit --delay 10 --jitter 3 --loss 5
-python scripts/topology.py shape m1-r1       # no options: a perfect wire again
-python scripts/topology.py shape all --rate 5mbit
-```
-
-* `--delay` and `--jitter` are milliseconds one way and `--loss` is a percent of
-  frames, so a round trip pays each twice.
-* A link over its `--rate` holds a frame for up to 100 ms and then drops it.
-* `--loss` and `--delay` need the docker host's kernel to have `netem`
-  (`modprobe sch_netem`; some Ubuntu kernels ship it in a separate
-  `linux-modules-extra-$(uname -r)` package).
-  `--rate` alone does not.
-* Restarting a node returns its links to perfect.
-
-This shapes each sender on its own. Radios contending for one channel, range and
-interference are what the simulator above models.
-
-## Dashboards
-
-Every node gets its own `wayfinder-web` container beside it, published on
-loopback: `8080` for the first node in the topology, `8081` for the second, and
-so on. `up` prints the table, and `graph` repeats it per node.
-
-```bash
-cargo build --workspace     # the nodes
-cargo leptos build          # the dashboard — see below, a plain build is not enough
-python scripts/topology.py up
-# → dashboards:
-#     d1     http://127.0.0.1:8080
-#     d2     http://127.0.0.1:8081
-#     …
-```
-
-`wayfinder-web` is the one binary a plain `cargo build` does **not** produce
-usably: the crate's default feature set is deliberately empty, so it compiles to
-a stub, and the wasm half that makes the page interactive is not built at all.
-`cargo leptos build` produces both. Skip it and the container says so at startup
-rather than serving a dashboard that silently never updates.
-
-The dashboards authenticate with a shared **operator** identity minted alongside
-the node certificates — an enrolled node refuses any management connection that
-cannot present a certificate carrying the admin capability, so a node's own
-member cert is deliberately not enough.
-
-## Identity, and what this sim does not exercise
-
-`scripts/topology.py` mints the mesh root, one plain **member** certificate per
-node, and one **admin** operator certificate on the host *before* the stack
-starts. Each node mounts only its own at `/secrets` and is a mesh member from
-its first instant — which also makes its MAC (derived from that seed)
-reproducible across runs.
-
-Nothing enrols at runtime. An earlier version had each node generate a key at
-startup and enroll against the provider over the management API; once that API
-required an authenticated TLS handshake, that stopped being possible — a node
-with no certificate cannot open the connection it would use to request one. So
-**online enrollment and the CSR-approval flow are not exercised here**, even
-though the provider still serves those RPCs for a CSR submitted by hand
-(`--require-approval` still gates those).
-
-## Stress-testing the flood path
-
-`blast` floods broadcast traffic from one node into a **running** stack, to see
-how the mesh and the application hold up under a storm of flooded frames. It
-`docker compose exec`s `ping` at the subnet broadcast address, so every frame
-goes to the all-ones MAC and the router floods it out *every* mesh interface
-(the `BatmanPacketType::Bcast` path). Egress is pinned to the host TAP with `ping -I
-wayfinder0`, so the traffic enters the mesh through the node — it never leaks
-straight onto the `eth*` segment NICs.
-
-```bash
-python scripts/topology.py up                                  # stack must be up first
-python scripts/topology.py blast m1 --rate 200 --size 1000 --duration 30
-python scripts/topology.py blast d1 --rate 0 --size 1400       # --rate 0 = flood as fast as possible
-python scripts/topology.py blast                               # first node, 100 fps × 1000 B for 10 s
-```
-
-* `--rate` is frames/second (`0` uses `ping -f` to flood as fast as the kernel
-  accepts); `--size` is the **total IP packet size** in bytes; `--duration` is
-  how long to run (`0` runs until you Ctrl-C).
-* The origin `NODE` defaults to the first node in the topology; pass any node
-  name to blast from there instead.
-* Watch the fallout in another terminal: `python scripts/topology.py logs` for OGM/
-  forwarding churn, or `docker exec -it wf-<node> wayfinder-tui` to see whether
-  routing stays converged under load.
-
-A link with **2 members** is a point-to-point segment; a link with **more**
-members is a single shared LAN where everyone hears everyone (swap
-`complete_graph("m", 5)` for `shared_lan([...])` if you want the mesh on one
-wire instead of 10).
-
-## How it works
-
-* `sim.Dockerfile` builds `wayfinder-tap` **and** `wayfinder-tui` onto a
-  `debian-slim` base (the production `Dockerfile` is distroless and tap-only).
-* The image's entrypoint generates the node config at start: it discovers every
-  `eth*` NIC docker attached and emits one `RawL2` link per NIC. It also enables
-  the management API on TCP `0.0.0.0:7700`.
-* Per-link **OGM backoff** (the adaptive Trickle interval) defaults to 1 s → 64 s.
-  Set `OGM_I_MIN_MS` / `OGM_I_MAX_MS` on a node (via `build_nodes()` in the
-  script, or `environment:` in compose) to pin that node's bounds on every link —
-  e.g. a slow-radio node that should chatter less.
-* Each node creates a kernel TAP (`wayfinder0`) for host-facing traffic; its MAC
-  becomes the node's mesh identifier. This needs `NET_ADMIN` + `/dev/net/tun`,
-  and the `AF_PACKET` RawL2 sockets need `NET_RAW` — both granted in the compose
-  file.
-
-## Inspecting it
-
-Containers are named `wf-<node>`, so these work whichever way the stack was
-started (the script uses the project name `wayfinder-sim`):
-
-```bash
-docker exec -it wf-d1 wayfinder-tui       # d1's routing tree (reaches the mesh via d4→m1)
-docker exec -it wf-m3 wayfinder-tui       # a mesh node: m1,m2,m4,m5 direct; diamond multi-hop
-python scripts/topology.py logs d4            # the bridge node: watch OGM/route activity
-```
-
-In the TUI, the **Routing Table** tab is the interesting one: direct (1-hop)
-originators versus those reached via a next-hop neighbor. Use the number keys or
-`←/→` to switch tabs, `↑/↓` to select an originator and see its per-neighbor path
-breakdown, and `q` to quit. The TUI defaults to `127.0.0.1:7700`, which each
-node's server listens on, so `docker exec -it wf-<node> wayfinder-tui` just
-works with no arguments.
+- **One real node and its dashboard**: `docker compose up --build` at the root
+  of the repository.
+- **A certificate authority, enrollment and the tunnel**, across several
+  machines: the NixOS VM tests in [`nix/tests`](../nix/tests), which CI runs on
+  `main`.
+- **Every dashboard tab, the provider's included**, on made-up data: the
+  `mock-node` feature of `bins/wayfinder-web`.

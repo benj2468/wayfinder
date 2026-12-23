@@ -107,6 +107,19 @@ impl<
         self.ingest_quietly(record, RESTORE_FLOOD_BUDGET)
     }
 
+    /// Offer a held revocation of this node again, against the certificate
+    /// now in force: kept only if it still cancels it, so a certificate issued
+    /// after the record's instant sheds it.
+    ///
+    /// What [`adopt_revocations`](Self::adopt_revocations) does for a fresh
+    /// state, for a certificate swapped into this one in place
+    /// ([`adopt_renewed_credential`](Self::adopt_renewed_credential)).
+    pub(crate) fn rejudge_self_revocation(&mut self) {
+        if let Some(record) = self.self_revocation.take() {
+            self.ingest_quietly(&record, 0);
+        }
+    }
+
     /// Ingest a record this node already held, leaving any pending Trickle
     /// reset as it was.
     fn ingest_quietly(&mut self, record: &RevocationRecord, floods_left: u8) -> bool {
@@ -1457,19 +1470,36 @@ mod durability {
     /// A count restarted by a new `OgmAuth` could equal the last one saved
     /// while the list differs, here after a move to another mesh.
     #[test]
-    fn every_certificate_install_advances_the_generation() {
+    fn every_new_credential_install_advances_the_generation() {
         let authority = authority();
         let other = Authority::from_seed(&[7; 32], 0x1234);
         let mut router = enrolled(&authority);
         assert!(router.ingest_revocation(&authority.revoke(mac(3), 50, 1000), NOW));
         let saved = generation(&router);
 
-        router.set_auth(member(&authority, 2, mac(2), 100_000));
-        let renewed = generation(&router);
-        assert_ne!(renewed, saved);
-
         router.set_auth(member(&other, 2, mac(2), 100_000));
-        assert_ne!(generation(&router), renewed);
+        let moved = generation(&router);
+        assert_ne!(moved, saved);
+
+        router.set_auth(member(&authority, 2, mac(2), 100_000));
+        assert_ne!(generation(&router), moved);
+    }
+
+    /// A renewal of the same identity keeps its `OgmAuth` (wf-r3nw), so its
+    /// count does not restart and the list is unchanged: nothing for the shell
+    /// to save again.
+    #[test]
+    fn a_renewal_in_place_keeps_the_generation_and_the_list() {
+        let authority = authority();
+        let mut router = enrolled(&authority);
+        assert!(router.ingest_revocation(&authority.revoke(mac(3), 50, 1000), NOW));
+        let saved = generation(&router);
+
+        router.set_auth(member(&authority, 2, mac(2), 200_000));
+
+        assert_eq!(generation(&router), saved);
+        assert_eq!(router.auth().unwrap().cert().not_after.get(), 200_000);
+        assert!(router.auth().unwrap().revoked_macs().any(|m| m == mac(3)));
     }
 
     /// Going inert drops the `OgmAuth` and its count with it.

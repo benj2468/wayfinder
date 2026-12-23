@@ -55,7 +55,7 @@ from typing import Any
 from wayfinder_sim.channel import FreeSpacePathLoss
 from wayfinder_sim.interference import Jammer
 from wayfinder_sim.link import Link
-from wayfinder_sim.medium import FixedRate, Medium
+from wayfinder_sim.medium import ESP_NOW, WIFI_6M, FixedRate, Medium
 from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
 from wayfinder_sim.recorder import Recorder
@@ -108,7 +108,10 @@ _RADIO_FIELDS = {
     "noise_sigma_db": 1.5,
     "delivery_steepness": 0.3,
     "tx_delay_ms": 10.0,
+    "csma": None,
 }
+_CSMA = {"wifi-6m": WIFI_6M, "esp-now": ESP_NOW}
+"""`radio.csma`'s names (the engine's `CsmaPreset`)."""
 _ROUTER_FIELDS = {"trickle_ms": _REQUIRED, "keepalive_ms": None}
 _NODE_FIELDS = {"name": _REQUIRED, "x": _REQUIRED, "y": _REQUIRED}
 _JAMMER_FIELDS = {
@@ -198,6 +201,7 @@ def parse(doc: Any) -> SandboxRun:
         capture_db=radio["capture_db"],
         duty_cycle=1.0,
         queue_limit=QUEUE_LIMIT,
+        csma=_CSMA[radio["csma"]] if radio["csma"] is not None else None,
     )
     trickle = (router["trickle_ms"][0], router["trickle_ms"][1])
     nodes = [
@@ -523,6 +527,14 @@ def _radio(obj: Any) -> dict[str, Any]:
     r["tx_delay_ms"] = _within(
         "radio tx_delay_ms", r["tx_delay_ms"], 0.0, MAX_TX_DELAY_MS
     )
+    if r["csma"] is not None:
+        if r["csma"] not in tuple(_CSMA):
+            raise _fail(f"radio csma {r['csma']!r} is not one of {tuple(_CSMA)!r}")
+        if r["tx_delay_ms"] > 0.0:
+            raise _fail(
+                "radio tx_delay_ms must be 0 with csma, whose random backoff "
+                "replaces it"
+            )
     if r["max_range_m"] <= 0.0 or r["delivery_steepness"] <= 0.0:
         raise _fail("radio max_range_m and delivery_steepness must be positive")
     return r

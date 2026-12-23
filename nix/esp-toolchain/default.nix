@@ -11,8 +11,8 @@
 #
 # Two derivations matching what `espup` lays down, plus one checked-in file:
 #
-# - `rust`: the fork's `rustc` + `cargo` + the host's `rust-std` (for build
-#   scripts and proc macros), plus `rust-src`, which `-Zbuild-std` compiles the
+# - `rust`: the fork's `rustc` + `cargo` + `clippy` + the host's `rust-std`
+#   (for build scripts and proc macros), plus `rust-src`, which `-Zbuild-std` compiles the
 #   Xtensa sysroot from — the fork ships no prebuilt `core` for these targets.
 # - `gcc`: `xtensa-esp-elf`, the GCC/binutils the fork's target specs name as
 #   their linker (`xtensa-esp32s3-elf-gcc` and friends).
@@ -85,8 +85,8 @@ in
     pname = "esp-rust";
     inherit version;
     # Unpacked by hand in `installPhase`: the toolchain tarball also carries
-    # docs, clippy, rustfmt and rust-analyzer, ~1 GB unpacked that nothing here
-    # installs, so only the installer and the three components are extracted.
+    # docs, rustfmt and rust-analyzer, ~1 GB unpacked that nothing here
+    # installs, so only the installer and the four components are extracted.
     dontUnpack = true;
 
     nativeBuildInputs = [ pkgs.autoPatchelfHook ];
@@ -108,14 +108,15 @@ in
 
       # rust-installer bundles, whose top directories are
       # `rust-nightly-<host>` and `rust-src-nightly` whatever the release is
-      # called. Only the components a build needs: no docs, rustfmt or clippy
-      # (linting runs in the devShell). `components` is rewritten to name just
-      # those, since the installer installs everything it lists.
+      # called. Only the components a build and CI's lint need: no docs or
+      # rustfmt. `components` is rewritten to name just those, since the
+      # installer installs everything it lists.
       bundle=rust-nightly-${host.rustTriple}
       tar -xf ${rustTarball} \
         "$bundle/install.sh" "$bundle/rust-installer-version" \
-        "$bundle/rustc" "$bundle/cargo" "$bundle/rust-std-${host.rustTriple}"
-      printf '%s\n' rustc cargo rust-std-${host.rustTriple} > "$bundle/components"
+        "$bundle/rustc" "$bundle/cargo" "$bundle/clippy-preview" \
+        "$bundle/rust-std-${host.rustTriple}"
+      printf '%s\n' rustc cargo clippy-preview rust-std-${host.rustTriple} > "$bundle/components"
       tar -xf ${rustSrcTarball}
 
       patchShebangs "$bundle/install.sh" rust-src-nightly/install.sh

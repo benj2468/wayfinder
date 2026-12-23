@@ -26,6 +26,10 @@
 //! touches it, so re-caching cannot be used to reset the counts. A different
 //! identity at the same address starts a fresh row.
 //!
+//! Not to be confused with [`crate::delivery`], design 46's end-to-end ledgers
+//! keyed by `(destination, first hop)` for the insider case; this one is
+//! per-neighbour, for the outsider wormhole (design 46 §6).
+//!
 //! This is the ledger only. The response that carries the count, and the check
 //! that judges it, build on it (design 36 §4.3-§4.5).
 

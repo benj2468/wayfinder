@@ -63,7 +63,10 @@ Protocol constants: `ETH_P_BATMAN` (0x4305) and the `BatmanPacketType`
 `#[repr(u8)]` enum — `Ogm` (0x01), `Bcast` (0x02), `Unicast` (0x03), `Mcast`
 (0x04), `CertReq` (0x05), `CertReply` (0x06), `Keepalive` (0x07),
 `NextHopChallenge` (0x08), `NextHopResponse` (0x09), `EchoRequest` (0x0a),
-`EchoReply` (0x0b), `RenewReq` (0x0c), `RenewReply` (0x0d), `OgmEcho` (0x0e).
+`EchoReply` (0x0b), `RenewReq` (0x0c), `RenewReply` (0x0d), `OgmEcho` (0x0e),
+`UnicastTracked` (0x0f), `DeliveryReport` (0x10), `UnicastTrackedOpen` (0x11),
+`DeliveryReportOpen` (0x12); the last four are design 46's, relayed like a
+unicast.
 Modelled as an
 enum (not free consts) so the compiler guarantees the type bytes are unique;
 `as_u8()` is the wire byte, `from_u8()` decodes a received one (`None` = a type
@@ -86,8 +89,20 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    originator's interfaces share one counter, so a later number heard directly
    can overtake a relayed earlier one every round. Re-flooding and membership
    freshness still follow the high-water.
-3. Computes path quality (TQ −= 10 per hop).
-4. Selects the best path (highest TQ). One selection, with no hysteresis,
+3. Computes path quality (TQ −= 10 per hop). On an open mesh, ranking, the
+   re-flood and `max_tq` all read `effective_tq`, which scales a path's TQ by
+   the square root of the share of our own OGMs its neighbour echoes. TQ alone
+   describes only the frames that arrived, so a link losing four in five
+   ranked like a clean one (#227,
+   `docs/design/implemented/41-path-reception-ratio.md`).
+4. Selects the best path: a neighbour that has not missed its keep-alives,
+   then a path that is not late (two rounds missed while another path
+   delivered them, `docs/design/implemented/34-late-path-ranking.md`), then the
+   highest effective TQ, a tie keeping the next hop in use. Once this node has
+   re-flooded the newest seqno (`note_reflooded`, called by the router when
+   the frame leaves), it only moves to a neighbour that offered more for that
+   seqno than it advertised, or a loop can close that nobody hears about
+   (`docs/design/implemented/47-loop-free-selection.md` §11). One selection
    serves both forwarding (`next_hop`) and the reported `best_next_hop`/
    `max_tq` cache; a second rule for either lets a node report a route its
    traffic does not take (#117).
@@ -98,7 +113,9 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    on, not the one the copy arrived on: `PrevSender` is `next_hop(orig)`, the TQ
    is clamped to that path's, and with no next hop nothing is sent. Naming the
    copy's sender looped two nodes across a one-way link (#120,
-   `docs/design/implemented/29-relay-advertises-its-own-path.md`).
+   `docs/design/implemented/29-relay-advertises-its-own-path.md`). The router
+   then holds the re-flood for a random time, and `refresh_reflood` rewrites
+   those fields as it leaves (design 61).
 
 **Link symmetry** (`symmetry.rs`, open meshes only, i.e. while proof is not
 required): a path is selectable only through a neighbor that has shown it hears
@@ -107,7 +124,10 @@ with an `OgmEcho`, within the last `MAX_MISSED_ECHOES` emissions on an
 interface. A direct OGM that is not re-flooded is echoed, or two new neighbors
 would each wait for the other. A cold link therefore carries a relayed route
 from the second OGM round. Egress prefers the verified interfaces. See
-`docs/design/implemented/30-open-mesh-link-symmetry.md`.
+`docs/design/implemented/30-open-mesh-link-symmetry.md`. The evidence is a
+bitmap of those emissions, so it also gives `echo_ratio`. A new neighbor,
+like one that lapsed, starts at the one echo heard and earns its ratio over a
+full window, so either takes about 16 emissions to rank in full.
 
 When authentication is enabled, the router's `OgmAuth::verify_ogm` runs *before*
 the engine sees an incoming OGM (rejecting unsigned/forged/foreign OGMs) and
@@ -245,3 +265,7 @@ over all four `TvlvType`s — the scanner every OGM tail (multicast, cert,
 signature, revocation records) is parsed through. No seed corpus: it's pure
 structural scanning with no crypto barrier, so libFuzzer explores it fully on
 its own (millions of exec/s locally).
+
+`handle_rx` fuzzes the dispatch every received frame goes through, on an engine
+with one route, and checks what a relay may change: the hop limit and nothing
+else. Add a new type that a relay passes on to its list.

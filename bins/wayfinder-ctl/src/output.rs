@@ -409,7 +409,7 @@ pub fn node_metrics(v: &NodeMetrics, fmt: OutputFormat) -> anyhow::Result<String
             None => "-".to_string(),
         };
         format!(
-            "uptime: {}s\nneighbors: {}\noriginators: {}\nbroadcast_dedup: {}\n\
+            "uptime: {}s\nneighbors: {}\nunverified_neighbors: {}\noriginators: {}\nbroadcast_dedup: {}\n\
              local_mcast_groups: {}\nmcast_memberships: {}\n\
              tq (min/mean/max): {}/{:.1}/{}\npaths (mean/max): {:.2}/{}\n\
              oversize_drops: {}\nrelay_oversize_drops: {}\n\
@@ -422,6 +422,7 @@ pub fn node_metrics(v: &NodeMetrics, fmt: OutputFormat) -> anyhow::Result<String
              proofs_swept: {}",
             v.uptime_secs,
             v.neighbor_count,
+            v.unverified_neighbor_count,
             occ(&v.originators),
             occ(&v.broadcast_dedup),
             occ(&v.local_mcast_groups),

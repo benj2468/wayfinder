@@ -294,6 +294,12 @@ impl TestRouter {
         self.router().next_ping_after(now)
     }
 
+    /// Time until this node next owes or gives up on a delivery report, if it
+    /// tracks any traffic.
+    pub fn next_delivery_after(&self, now: Duration) -> Option<Duration> {
+        self.router().next_delivery_after(now)
+    }
+
     /// Time until this node's soonest interface is next due to emit a
     /// keep-alive, as of `now`.
     pub fn next_keepalive_after(&self, now: Duration) -> Duration {

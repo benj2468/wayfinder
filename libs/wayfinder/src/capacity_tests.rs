@@ -1,7 +1,7 @@
 //! Capacity-profile tests for the router and its tables.
 //!
 //! [`CentralRouter`] aggregates every fixed-capacity table in the routing core,
-//! so fully parameterizing it takes eleven const arguments. Nobody should write
+//! so fully parameterizing it takes thirteen const arguments. Nobody should write
 //! that positionally: [`define_profile!`](crate::define_profile) declares the
 //! capacities as named fields and [`router_for!`](crate::router_for) applies
 //! them, keeping the argument order owned by the crate that defines it.
@@ -264,6 +264,17 @@ fn the_host_profile_pins_design_26s_capacities() {
     assert_eq!(host::IN_FLIGHT_CERT_REQUESTS, 256);
     assert_eq!(host::PENDING_REPLIES, 256);
     assert_eq!(host::MAX_FRAME_LEN, crate::default::MAX_FRAME_LEN);
+    // Design 46 §3.2 and §3.3.
+    assert_eq!(host::TRACKED_DESTS, 16);
+    assert_eq!(host::REPORTING_SOURCES, 32);
+}
+
+/// A profile that does not name the two delivery ledgers has none, so a relay
+/// board never pays for them (design 46 §3.1).
+#[test]
+fn a_profile_that_omits_the_delivery_ledgers_has_none() {
+    assert_eq!(embedded::TRACKED_DESTS, 0);
+    assert_eq!(embedded::REPORTING_SOURCES, 0);
 }
 
 /// Every `host` table must be at least the `default` one: a host node is the
@@ -307,7 +318,7 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// the number is a proxy rather than a board's own — but every byte a table
 /// adds shows up here too. Design 26 widened the identity table's slot index to
 /// `u16` for every profile, which a board pays for (§3.1); anything more should
-/// be a decision someone makes, not a drift. Pinned at 14,280 B: 12,240 after
+/// be a decision someone makes, not a drift. Pinned at 16,160 B: 12,240 after
 /// the `u16` widening, plus 8 for `BatmanEngine`'s out-of-band broadcast seqno
 /// refusal counter (3ee184e), plus 472 for its eviction memory
 /// (`batman::EVICTED_SEQNO_MEMORY`, #104) — 16 entries, sized to what a
@@ -327,16 +338,26 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// of per-boot entropy and an 8 B counter, held by the router while no auth
 /// state is installed (48 with its `Option`), and inside `OgmAuth` with the
 /// 32 B key derived for its keypair (80 more; the unseeded counter's 8 B
-/// stay until wf-bw8g removes the unseeded path). Plus 520 for design 36's
-/// delivery ledger (wf-121): one 64 B row per neighbour-key slot (8 on this
-/// profile) and the table's length, so a next-hop proof can be judged on
-/// whether the data sent through that neighbour arrived.
+/// stay until wf-bw8g removes the unseeded path). Plus 72 for the
+/// certificate-request budget (design 39): 8 for the token bucket, 48 for its
+/// denial-rate estimator, and 16 for each interface's place in the
+/// announce-then-beacon schedule, two `u8`s per interface slot. Plus 72 for
+/// delivery tracking (design 46) at a board's zero capacity: its ten drop
+/// counters, the boot epoch, the next free number and two empty tables. Plus 8
+/// for the two counters its per-link setting added. Plus 1,728 for the answers
+/// waiting out their random delay (design 61): four re-floods of up to 288 B,
+/// eight echoes, a deadline per interface for each, and the queue's own few
+/// words.
+/// Plus 520 for design 36's delivery ledger (wf-121): one 64 B row per
+/// neighbour-key slot (8 on this profile) and the table's length, so a
+/// next-hop proof can be judged on whether the data sent through that
+/// neighbour arrived.
 #[test]
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();
     assert!(
-        size <= 14_280,
-        "a board-sized router is {size} B, up from 14,280 B; if that growth is \
+        size <= 16_160,
+        "a board-sized router is {size} B, up from 16,160 B; if that growth is \
          intended, raise this bound and say why in the commit"
     );
 }

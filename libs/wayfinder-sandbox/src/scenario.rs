@@ -15,6 +15,8 @@ use core::fmt;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::csma::CsmaPreset;
+
 /// The only schema version this engine reads.
 pub const SCHEMA_VERSION: u32 = 1;
 /// Most nodes a scenario may place (§3.4).
@@ -112,6 +114,12 @@ pub struct Radio {
     /// neighbour of a sender forward at the same instant.
     #[serde(default = "Radio::default_tx_delay_ms")]
     pub tx_delay_ms: f64,
+    /// Whether the radios listen before talking and resend what is not
+    /// acknowledged, and by which radio's rules (design 56). `null`, the
+    /// default, does neither. Its random backoff replaces `tx_delay_ms`, which
+    /// must be 0 with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub csma: Option<CsmaPreset>,
 }
 
 impl Radio {
@@ -341,6 +349,11 @@ impl Radio {
             10.0,
         )?;
         within("radio tx_delay_ms", self.tx_delay_ms, 0.0, MAX_TX_DELAY_MS)?;
+        if self.csma.is_some() && self.tx_delay_ms > 0.0 {
+            return fail(
+                "radio tx_delay_ms must be 0 with csma, whose random backoff replaces it".into(),
+            );
+        }
         if self.max_range_m <= 0.0 || self.delivery_steepness <= 0.0 {
             return fail("radio max_range_m and delivery_steepness must be positive".into());
         }
@@ -373,7 +386,7 @@ fn fail<T>(message: String) -> Result<T, ScenarioError> {
 }
 
 /// `value` must be finite and in `[lo, hi]`.
-fn within(field: &str, value: f64, lo: f64, hi: f64) -> Result<(), ScenarioError> {
+pub(crate) fn within(field: &str, value: f64, lo: f64, hi: f64) -> Result<(), ScenarioError> {
     if !value.is_finite() {
         return fail(format!("{field} must be a finite number"));
     }
@@ -383,7 +396,7 @@ fn within(field: &str, value: f64, lo: f64, hi: f64) -> Result<(), ScenarioError
     Ok(())
 }
 
-fn position(what: &str, x: f64, y: f64) -> Result<(), ScenarioError> {
+pub(crate) fn position(what: &str, x: f64, y: f64) -> Result<(), ScenarioError> {
     within(&format!("{what}'s x"), x, -MAX_COORD_M, MAX_COORD_M)?;
     within(&format!("{what}'s y"), y, -MAX_COORD_M, MAX_COORD_M)
 }

@@ -9,14 +9,15 @@
 # - `heap`: the allocator's backing array (`HEAP_MEM`, or `HEAP` on the ESP
 #   boards). It is part of `statics` as well.
 #
-# **These are CI's numbers, on CI's toolchain and checkout path.** Panic
-# locations embed source paths, so the same commit built elsewhere differs by
-# kilobytes (7,840 B of the F411's flash was a 38-character checkout path).
+# **These are CI's numbers, on CI's toolchain.** The checkout's own path is
+# stripped from every image, but dependencies' panic locations embed
+# `$CARGO_HOME`, so the same commit built elsewhere still differs.
 # Compare a local build only with another local build.
 #
 # The gate covers the five images `build-stack-budget` links. The ESP32 and
-# ESP32-S3 need Espressif's Xtensa compiler, which CI does not have, and CI
-# only lints the DK's bootloader, so it links no image of it to measure.
+# ESP32-S3 are linked in a job of their own (`build-xtensa`), which does not
+# measure them, and CI only lints the DK's bootloader, so it links no image of
+# it to measure.
 #
 # Each budget was set at the size CI measured on 2026-12-18 (PR #386's first
 # run) plus about 10%, rounded up to a KiB. That is a tripwire, not a

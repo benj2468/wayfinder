@@ -1,8 +1,5 @@
 [build]
 target = "xtensa-esp32-none-elf"
-# `-nostartfiles` because `esp-hal`'s runtime, not the C library's, owns the
-# reset vector and the entry point.
-rustflags = ["-C", "link-arg=-nostartfiles"]
 
 # The fork ships no precompiled `core` for the Xtensa bare-metal targets — only
 # `rust-src` — so every build compiles the sysroot from source. Without this a
@@ -18,6 +15,10 @@ rustflags = ["-C", "link-arg=-nostartfiles"]
 build-std = ["core", "alloc"]
 
 [target.xtensa-esp32-none-elf]
+# `-nostartfiles` because `esp-hal`'s runtime, not the C library's, owns the
+# reset vector and the entry point. Here rather than under `[build]`, whose
+# flags Cargo ignores once the `justfile` adds its own for this target.
+rustflags = ["-C", "link-arg=-nostartfiles"]
 # An ESP32 is flashed over its serial bootloader in ROM, so bring-up needs a USB
 # cable rather than a debug probe: no `probe-rs run --chip ...` like the Cortex-M
 # boards. `--monitor` then stays attached to the same UART the firmware prints

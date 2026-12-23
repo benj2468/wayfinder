@@ -1,10 +1,10 @@
 ---
 # wf-227
 title: 'fix(routing): a path''s rank ignores how many OGMs it misses, so a 20% link outranks a clean one'
-status: todo
+status: completed
 type: bug
 created_at: 2026-12-04T19:17:47Z
-updated_at: 2026-12-06T19:59:43Z
+updated_at: 2026-12-22T22:40:00Z
 ---
 
 🤖 **routing-engineer**:
@@ -49,3 +49,10 @@ Across the four settings, 30 of the 39 reroutes that did not hold settled on a l
 ---
 
 _Migrated from GitHub issue #227 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._
+
+## Summary of Changes
+
+- On an open mesh, a path's TQ is scaled by the square root of the share of our last 16 OGMs its neighbour echoed (design 41, now in `docs/design/implemented/`). The scale is `BatmanEngine::effective_tq` (`libs/batman/src/engine.rs:750`). Selection reads it in `best_ranked` (`:216`), the re-flood at `:1933`, and the reported TQ in `refresh_selection` (`:426`).
+- On the reroute sweep (197 flows) delivery rises 4 points before a relay dies and 12 after, with design 34. Losses on marginal links before the failure fall by a third.
+- `BatmanEngine::echo_ratio` and `CentralRouter::echo_ratio` read the share. wf-ech0 carries it to the management API.
+- Short loops are more common (wf-l00p), and a LoRa channel near its limit delivers 1 to 2 points less (wf-l0ra).

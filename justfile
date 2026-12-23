@@ -26,11 +26,27 @@
 # `bareMetalTarget` in flake.nix.
 bare_metal_target := "thumbv7em-none-eabihf"
 
+# Strip this checkout's path from every board image. `tracing` names each log
+# callsite after its source file, so without this an image stores the absolute
+# path a couple of hundred times: kilobytes of flash, and a size that depends on
+# where the tree was cloned. Log lines and panics then read `./libs/...`; a
+# debugger resolves that when started from the repository root.
+#
+# The per-target variable because Cargo joins it with the `rustflags` in each
+# board's `.cargo/config.toml`, where `RUSTFLAGS` would replace them and drop the
+# linker script. It joins only `[target.<triple>]` flags, never `[build]` ones,
+# so a board must keep its flags in the former. Keep in step with CI's
+# `build-stack-budget` and `nix/firmware.nix`; `scripts/footprint.py measure`
+# fails on an image that missed it.
+_remap := "--remap-path-prefix=" + justfile_directory() + "=."
+export CARGO_TARGET_THUMBV7EM_NONE_EABIHF_RUSTFLAGS := _remap
+export CARGO_TARGET_THUMBV7EM_NONE_EABI_RUSTFLAGS := _remap
+export CARGO_TARGET_RISCV32IMAC_UNKNOWN_NONE_ELF_RUSTFLAGS := _remap
+export CARGO_TARGET_XTENSA_ESP32_NONE_ELF_RUSTFLAGS := _remap
+export CARGO_TARGET_XTENSA_ESP32S3_NONE_ELF_RUSTFLAGS := _remap
+
 # Browser target for `bins/wayfinder-web`'s hydration bundle.
 wasm_target := "wasm32-unknown-unknown"
-
-# Toolchain image `sim-binaries` builds the docker sim's Linux binaries in.
-sim_builder_image := "wayfinder-sim-builder:latest"
 
 # `nrf-ieee802154` is a root-workspace member that reaches the nRF52840's
 # registers through `nrf-pac`, whose interrupt-vector table is placed with
@@ -265,42 +281,6 @@ build-web-release:
 [doc("Serve the web dashboard with live reload, for local development.")]
 watch-web:
     cargo leptos watch
-
-# ---------------------------------------------------------------------------
-# Docker mesh simulation
-# ---------------------------------------------------------------------------
-#
-# `scripts/topology.py` runs each node from the host-built binaries under
-# `./target`, bind-mounted into a Linux container. On a Linux host a plain
-# `cargo build` is therefore all the sim needs and this recipe is unnecessary.
-# On macOS it is the whole story: `cargo build` there emits Mach-O, which a
-# Linux container cannot exec at all.
-
-# The cargo registry and git checkouts live in named volumes so a rebuild
-# re-resolves nothing, and `target/sim-linux` is on the repo mount rather than
-# in the image, so builds are incremental across runs exactly like host ones.
-# The loop is `just sim-binaries` then `./scripts/topology.py restart`.
-[doc("Build the sim's node binaries for Linux, in a container (macOS hosts).")]
-sim-binaries:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    docker build -f containers/sim-builder.Dockerfile -t {{ sim_builder_image }} .
-    docker run --rm \
-        -v "$PWD":/workspace \
-        -v wayfinder-sim-cargo-registry:/usr/local/cargo/registry \
-        -v wayfinder-sim-cargo-git:/usr/local/cargo/git \
-        -e CARGO_TARGET_DIR=/workspace/target/sim-linux \
-        {{ sim_builder_image }} \
-        bash -c 'cargo build -p wayfinder-tap -p wayfinder-ctl -p wayfinder-tui && \
-            cargo leptos build'
-
-[doc("Bring the docker mesh simulation up (see scripts/topology.py).")]
-sim-up *ARGS:
-    ./scripts/topology.py up {{ ARGS }}
-
-[doc("Tear the docker mesh simulation down.")]
-sim-down:
-    ./scripts/topology.py down
 
 # ---------------------------------------------------------------------------
 # Static (musl) host binaries
@@ -726,9 +706,8 @@ stack-budget-esp32c6: (_ci-rust "bins/wayfinder-esp32c6" "cargo build --release 
 # does. The report lands in `target/footprint.json`.
 #
 # Local numbers are for finding out where bytes went, by comparing two local
-# builds (`just footprint-diff`). They are not comparable with CI's: panic
-# locations embed the checkout path, which is worth kilobytes of flash. For
-# CI's numbers at a commit, download that run's `footprint` artifact
+# builds (`just footprint-diff`). They are not comparable with CI's:
+# dependencies' panic locations embed `$CARGO_HOME`. For CI's numbers at a commit, download that run's `footprint` artifact
 # (`gh run download <run-id> -n footprint`).
 [doc("Measure every board image's footprint and check it against its budget.")]
 footprint: stack-budget
@@ -844,9 +823,9 @@ esp-check:
 # Its own section rather than joining `build-embedded`/`clippy-embedded`: those
 # aggregates are reached by `just ci`, and this board's compiler is not the
 # workspace toolchain but a fork installed out of band by `esp-toolchain` above.
-# Folding it in would make the full local gate — and CI's `build-embedded` job —
-# fail on every machine that has not spent the ~2 GB. Run these explicitly while
-# working on the board; the `no_std` crates it will eventually link are covered
+# Folding it in would make the full local gate fail on every machine that has
+# not spent the ~2 GB. CI checks the board in a job of its own, `build-xtensa`.
+# Run these explicitly while working on the board; the `no_std` crates it will eventually link are covered
 # by the root workspace either way.
 #
 # `esp-cargo` rather than `cargo` throughout, for the reason flake.nix's
@@ -861,9 +840,14 @@ build-esp32:
 clippy-esp32:
     cd bins/wayfinder-esp32 && esp-cargo clippy --locked --all-targets -- -D warnings
 
+# Stands in for a firmware signing key where a check needs the update path
+# compiled in and will never verify an image. Any 64 hex digits do.
+dummy_firmware_key := "abababababababababababababababababababababababababababababababab"
+
 # The same gate as `stack-budget` above, for the Xtensa image, and outside that
-# aggregate for the reason this section is: CI and `just ci` have no Xtensa
-# toolchain. `--release`, the profile `flash-esp32` flashes. There is no
+# aggregate for the reason this section is: `just ci` has no Xtensa toolchain.
+# CI runs this gate through Nix (`xtensaCheck` in nix/firmware.nix; keep the
+# two in step). `--release`, the profile `flash-esp32` flashes. There is no
 # `memory.x`; the stack is cpu0's, from `linkall.x`'s symbols, which is where
 # `esp-rtos` runs its main task and so every embassy task poll.
 #
@@ -871,17 +855,17 @@ clippy-esp32:
 # `TaskStorage::poll`, carried `Driver::restore`'s ~16 KB `OgmAuth` temporary
 # and `identity::resolve`'s buffers for the node's life. With both kept out
 # of line the poll frame is overhead again, which is what the default share
-# models. Measured off the release image:
+# models. Measured off the release image, with a firmware key:
 #
-#     main task poll frame                896    1% of a 105,616-byte region
-#     deepest chain under it             36,384   34% (default --chain-pct 60)
+#     main task poll frame                896    1% of a 104,248-byte region
+#     deepest chain under it             36,752   35% (default --chain-pct 60)
 #       poll                                896
 #       run_once_with_mgmt closure        4,672
-#       handle_router                    22,240
+#       handle_router                    22,400
 #       verify_signature                  5,376
-#     Driver::restore                    20,384   bring-up only, not on the chain
+#     Driver::restore                    20,544   bring-up only, not on the chain
 #     Driver::init_with_capacities        9,696   bring-up only
-#     identity::resolve                   8,944   bring-up only
+#     identity::resolve                   5,168   bring-up only
 #
 # It was 22,480 and 57,872 (55%) while `restore` and `resolve` inlined into the
 # poll. A poll frame back over 8% most likely means a bring-up call inlined
@@ -889,9 +873,15 @@ clippy-esp32:
 #
 # The chain is the number to watch. Do not raise either percentage to turn
 # this green without re-deriving that table.
+#
+# Built with a firmware key, a dummy one unless the environment names one:
+# without it the update path is compiled out (`FIRMWARE_KEY` in the board's
+# `main.rs`), and the gate would pass an image nobody updates.
 [doc("Check the ESP32 image's stack budget (needs just esp-toolchain).")]
 stack-budget-esp32:
-    cd bins/wayfinder-esp32 && esp-cargo build --locked --release
+    cd bins/wayfinder-esp32 && \
+        WAYFINDER_FIRMWARE_KEY="${WAYFINDER_FIRMWARE_KEY:-{{ dummy_firmware_key }}}" \
+        esp-cargo build --locked --release
     cd bins/wayfinder-esp32 && esp-env python3 ../../scripts/stack-budget.py \
         target/xtensa-esp32-none-elf/release/wayfinder-esp32 --chip esp32
 

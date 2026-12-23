@@ -1,13 +1,13 @@
 ---
 # wf-8a3m
 title: 'fix(esp32): an image built with a firmware key fails the stack gate on main (64% of 60%)'
-status: todo
+status: completed
 type: bug
 priority: normal
 tags:
     - area::embedded
 created_at: 2026-12-17T05:56:10Z
-updated_at: 2026-12-17T05:56:10Z
+updated_at: 2026-12-22T03:00:00Z
 ---
 
 🤖 **firmware-engineer**: found while measuring the probation fatal-reset change.
@@ -21,3 +21,7 @@ updated_at: 2026-12-17T05:56:10Z
 Measured with a dummy key (`ab` x 32), `--release`, Espressif's rustc fork from `just esp-toolchain`.
 
 To do: confirm the dalek frame is real (a 24-32 KB frame for 29-bit-limb scalar arithmetic is suspicious, so it may be the gate's `movsp` handling), then either shrink the chain (`handle_router`'s 22 KB frame is the other big term) or have the recipe build with a key so it gates the image that is flashed.
+
+## Summary of Changes
+
+The dalek frame was not real. It was the literal pool after a 24-byte function, which objdump decodes as code and lists under that function; some of curve25519's constants read as `entry a1, N`. `scripts/stack-budget.py` now ends each Xtensa function at its symbol's size. The keyed image's real chain is 36,752 B, 35% of cpu0's stack. `just stack-budget-esp32` now builds with a key, so it checks the image that takes updates.

@@ -29,6 +29,7 @@ from .terrain import (
 
 __all__ = [
     "SPEED_OF_LIGHT_M_S",
+    "Averaging",
     "Channel",
     "ChannelSample",
     "EarthOccluded",
@@ -36,6 +37,7 @@ __all__ = [
     "PerfectWire",
     "RadioModel",
     "TerrainMasked",
+    "averaging",
     "knife_edge_loss_db",
     "with_gain",
 ]
@@ -66,6 +68,28 @@ class Channel(Protocol):
         `rng` and their own (frozen) parameters, since the engine also calls
         this off a separate probe RNG for charting without affecting the
         simulated delivery outcome."""
+        ...
+
+
+@runtime_checkable
+class Averaging(Protocol):
+    """A `Channel` that can also say what its link delivers in the long run.
+
+    `evaluate` answers for one frame, and on a faded link that is the
+    multipath of one instant, gone a fraction of a second later. A label, a
+    plan or a connectivity check wants what lasts instead: distance, terrain,
+    the horizon and shadowing kept, multipath averaged over, and the per-frame
+    measurement noise (`FreeSpacePathLoss.noise_sigma_db`) left out. Every
+    channel in this module and `fading.Faded` is one; `Simulation.
+    average_delivery` refuses a channel that is not, rather than fall back on
+    one sample (wf-lb7e).
+    """
+
+    def average_delivery(self, tx: Vec3, rx: Vec3, change_db: float = 0.0) -> float:
+        """The share of frames from `tx` to `rx` delivered, as positioned now,
+        in `[0, 1]`. `change_db` is added to the signal first: how a wrapper
+        such as `TerrainMasked` passes its loss in, so each fade the inner
+        model averages over is taken down by it."""
         ...
 
 
@@ -106,6 +130,10 @@ class PerfectWire:
     quality: int = 255
     latency_ms: float = 0.0
 
+    def average_delivery(self, tx: Vec3, rx: Vec3, change_db: float = 0.0) -> float:
+        """Always 1: a wire has no signal for `change_db` to weaken."""
+        return 1.0
+
     def evaluate(self, tx: Vec3, rx: Vec3, t_s: float, rng: Random) -> ChannelSample:
         return ChannelSample(
             metrics=wf.PyLinkMetrics(quality=self.quality),
@@ -142,7 +170,9 @@ class FreeSpacePathLoss:
     meaning transmit power at all."""
     rssi_floor_dbm: float = -100.0  # at/below this, quality is 0 (unusable)
     rssi_ceiling_dbm: float = -60.0  # at/above this, quality is 255 (excellent)
-    noise_sigma_db: float = 1.5  # per-sample RSSI jitter, for realism
+    noise_sigma_db: float = 1.5
+    """Per-frame RSSI jitter, independent from one frame to the next. For fades
+    that last, wrap this in `fading.Faded`."""
     delivery_steepness: float = 0.3  # logistic "waterfall" width, in 1/dB
     latency_ms: float = 0.0
     max_range_m: float | None = None
@@ -160,9 +190,12 @@ class FreeSpacePathLoss:
             + 20 * math.log10(4 * math.pi / SPEED_OF_LIGHT_M_S)
         )
 
+    def mean_rssi_dbm(self, distance_m: float) -> float:
+        """The signal at `distance_m` without the per-frame noise."""
+        return self.tx_power_dbm + self.rx_gain_dbi - self.path_loss_db(distance_m)
+
     def rssi_dbm(self, distance_m: float, rng: Random) -> float:
-        ideal = self.tx_power_dbm + self.rx_gain_dbi - self.path_loss_db(distance_m)
-        return ideal + rng.gauss(0.0, self.noise_sigma_db)
+        return self.mean_rssi_dbm(distance_m) + rng.gauss(0.0, self.noise_sigma_db)
 
     def quality(self, rssi_dbm: float) -> int:
         span = self.rssi_ceiling_dbm - self.rssi_floor_dbm
@@ -176,6 +209,15 @@ class FreeSpacePathLoss:
         near its noise floor, rather than a hard range cutoff."""
         midpoint = (self.rssi_floor_dbm + self.rssi_ceiling_dbm) / 2
         return 1.0 / (1.0 + math.exp(-self.delivery_steepness * (rssi_dbm - midpoint)))
+
+    def average_delivery(self, tx: Vec3, rx: Vec3, change_db: float = 0.0) -> float:
+        """Delivery at the mean signal, `change_db` added, and nothing beyond
+        `max_range_m`. The per-frame noise is measurement error, so it is left
+        out, as `fading.Faded` leaves it out."""
+        distance_m = tx.distance_to(rx)
+        if self.max_range_m is not None and distance_m > self.max_range_m:
+            return 0.0
+        return self.delivery_probability(self.mean_rssi_dbm(distance_m) + change_db)
 
     def evaluate(self, tx: Vec3, rx: Vec3, t_s: float, rng: Random) -> ChannelSample:
         distance_m = tx.distance_to(rx)
@@ -300,6 +342,13 @@ class TerrainMasked:
             self._fresnel_cache[key] = v
         return min(knife_edge_loss_db(v), self.max_loss_db)
 
+    def average_delivery(self, tx: Vec3, rx: Vec3, change_db: float = 0.0) -> float:
+        """`base`'s, with the terrain's loss taken off the signal before any
+        fade `base` averages over."""
+        return averaging(self.base).average_delivery(
+            tx, rx, change_db - self.excess_loss_db(tx, rx)
+        )
+
     def evaluate(self, tx: Vec3, rx: Vec3, t_s: float, rng: Random) -> ChannelSample:
         sample = self.base.evaluate(tx, rx, t_s, rng)
         if sample.delivery_probability == 0.0:
@@ -401,7 +450,8 @@ class EarthOccluded:
         closest = math.sqrt(sum((ac + s * dc) ** 2 for ac, dc in zip(a, d)))
         return closest < EARTH_RADIUS_M
 
-    def evaluate(self, tx: Vec3, rx: Vec3, t_s: float, rng: Random) -> ChannelSample:
+    def _blocked(self, tx: Vec3, rx: Vec3) -> bool:
+        """Whether the planet, or the elevation mask, stands in the way."""
         # The mask is judged from whichever end is nearer the planet: that is
         # the terminal doing the looking up.
         low, high = sorted(
@@ -412,13 +462,34 @@ class EarthOccluded:
             self.min_elevation_deg is not None
             and self._elevation_deg(low, high) < self.min_elevation_deg
         )
-        if masked or self._passes_through_the_earth(tx, rx):
+        return masked or self._passes_through_the_earth(tx, rx)
+
+    def average_delivery(self, tx: Vec3, rx: Vec3, change_db: float = 0.0) -> float:
+        """Nothing while the planet or the mask is in the way, else `base`'s."""
+        if self._blocked(tx, rx):
+            return 0.0
+        return averaging(self.base).average_delivery(tx, rx, change_db)
+
+    def evaluate(self, tx: Vec3, rx: Vec3, t_s: float, rng: Random) -> ChannelSample:
+        if self._blocked(tx, rx):
             return ChannelSample(
                 metrics=wf.PyLinkMetrics(quality=0),
                 delivery_probability=0.0,
                 latency_ms=0.0,
             )
         return self.base.evaluate(tx, rx, t_s, rng)
+
+
+def averaging(channel: object) -> Averaging:
+    """`channel`, if it can say what it delivers in the long run, or a
+    `TypeError` naming it. Never a fallback on one `evaluate`, which on a
+    faded link is the echo of an instant (wf-lb7e)."""
+    if not isinstance(channel, Averaging):
+        raise TypeError(
+            f"{type(channel).__name__} cannot say what its link delivers in the "
+            "long run: give it an `average_delivery` (see `Averaging`)"
+        )
+    return channel
 
 
 def with_gain(channel: Channel, gain_db: float) -> Channel:
@@ -431,8 +502,8 @@ def with_gain(channel: Channel, gain_db: float) -> Channel:
     a terrain shadow still costs its loss and the horizon still blocks.
 
     Zero returns `channel` itself. Otherwise only `FreeSpacePathLoss`, alone or
-    inside `TerrainMasked` and `EarthOccluded`, can take a gain; any other
-    channel raises `ValueError` rather than ignore it.
+    inside `TerrainMasked`, `EarthOccluded` and `fading.Faded`, can take a gain;
+    any other channel raises `ValueError` rather than ignore it.
     """
     if gain_db == 0.0:
         return channel
@@ -445,7 +516,10 @@ def with_gain(channel: Channel, gain_db: float) -> Channel:
             rx_gain_dbi=channel.rx_gain_dbi + gain_db,
             max_range_m=max_range_m,
         )
-    if isinstance(channel, (TerrainMasked, EarthOccluded)):
+    # Imported here because `fading` builds on this module.
+    from .fading import Faded
+
+    if isinstance(channel, (TerrainMasked, EarthOccluded, Faded)):
         # `with_gain` keeps a radio model a radio model.
         base = cast(RadioModel, with_gain(channel.base, gain_db))
         return dataclasses.replace(channel, base=base)

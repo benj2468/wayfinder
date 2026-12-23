@@ -1,9 +1,9 @@
 //! Capacity-erased access to a [`CentralRouter`](crate::CentralRouter).
 //!
-//! [`CentralRouter`](crate::CentralRouter) is const-generic over eleven table
+//! [`CentralRouter`](crate::CentralRouter) is const-generic over thirteen table
 //! capacities so one routing core serves both a Linux gateway and a
 //! kilobytes-of-RAM MCU. That is right for the *type*, but it is a tax on every
-//! generic function written against it: each has to re-declare all eleven and
+//! generic function written against it: each has to re-declare all thirteen and
 //! then re-apply them to the router type, which buries the arguments that
 //! actually vary under thirty lines of boilerplate.
 //!
@@ -52,6 +52,7 @@ use interfaces::link::LinkMetrics;
 
 use crate::CentralRouter;
 use crate::EgressInterface;
+use crate::LocalFrame;
 use crate::LocalSendError;
 use crate::McastPlan;
 use crate::RxOutcome;
@@ -164,7 +165,7 @@ impl<
 /// A mesh router, with its table capacities erased.
 ///
 /// Implemented once for every [`CentralRouter`](crate::CentralRouter) capacity
-/// profile, so a driver writes `R: RouterOps` instead of eleven const
+/// profile, so a driver writes `R: RouterOps` instead of thirteen const
 /// arguments. See the [module docs](self) for scope and rationale.
 pub trait RouterOps {
     /// This router's authentication state type — [`OgmAuth`] at whatever
@@ -278,6 +279,44 @@ pub trait RouterOps {
     /// `i_max` on a settled mesh, by which time it has timed out.
     fn next_ping_after(&self, now: Duration) -> Option<Duration>;
 
+    /// Make re-floods wait a random time. The caller must then service
+    /// [`poll_reflood`](Self::poll_reflood). See
+    /// [`CentralRouter::pace_refloods`](crate::CentralRouter::pace_refloods).
+    fn pace_refloods(&mut self);
+
+    /// Produce the next re-flood due by `now` into `tx_buf`, with the interface
+    /// it leaves on. See
+    /// [`CentralRouter::poll_reflood`](crate::CentralRouter::poll_reflood).
+    fn poll_reflood<'tx>(
+        &mut self,
+        now: Duration,
+        tx_buf: &'tx mut [u8],
+    ) -> Option<(usize, LinkFrameData<'tx>)>;
+
+    /// Time from `now` until the next waiting re-flood is due, or `None` when
+    /// none waits. A shell that sleeps must fold this into the same `min` as
+    /// [`next_broadcast_after`](Self::next_broadcast_after), or a re-flood
+    /// waits for whatever wakes the loop next.
+    fn next_reflood_after(&self, now: Duration) -> Option<Duration>;
+
+    /// Produce one delivery report this node owes into `tx_buf`, and judge the
+    /// frames whose own report is overdue. Call until it returns `None`. See
+    /// [`CentralRouter::poll_delivery`].
+    fn poll_delivery<'tx>(
+        &mut self,
+        now: Duration,
+        tx_buf: &'tx mut [u8],
+    ) -> Option<LinkFrameData<'tx>>;
+
+    /// Take back tracked data that was built and then not sent.
+    /// See [`CentralRouter::void_tracked`].
+    fn void_tracked(&mut self, packet: &[u8]);
+
+    /// Time from `now` until [`poll_delivery`](Self::poll_delivery) next has
+    /// work, or `None` while no tracked traffic is waiting. A shell that sleeps
+    /// must fold this into the same `min` as its siblings.
+    fn next_delivery_after(&self, now: Duration) -> Option<Duration>;
+
     /// Set interface `idx`'s Trickle bounds, so a fast LAN link and a slow LoRa
     /// link back off on their own schedules.
     fn configure_interface_ogm(
@@ -375,7 +414,7 @@ pub trait RouterOps {
         dest: Mac,
         payload: &[u8],
         tx_buf: &'tx mut [u8],
-    ) -> Result<LinkFrameData<'tx>, LocalSendError>;
+    ) -> Result<LocalFrame<'tx>, LocalSendError>;
 
     /// Wrap host data for a whole set of multicast listeners, emitting one
     /// frame per next hop into `out`. See [`CentralRouter::handle_local_mcast`].
@@ -551,6 +590,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 > RouterOps
     for CentralRouter<
         ORIGINATORS,
@@ -564,6 +605,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     >
 {
     type Auth = OgmAuth<NEIGHBOR_KEYS, REVOKED, IN_FLIGHT_CERT_REQUESTS, PENDING_REPLIES>;
@@ -631,6 +674,38 @@ impl<
 
     fn next_ping_after(&self, now: Duration) -> Option<Duration> {
         Self::next_ping_after(self, now)
+    }
+
+    fn pace_refloods(&mut self) {
+        Self::pace_refloods(self);
+    }
+
+    fn poll_reflood<'tx>(
+        &mut self,
+        now: Duration,
+        tx_buf: &'tx mut [u8],
+    ) -> Option<(usize, LinkFrameData<'tx>)> {
+        Self::poll_reflood(self, now, tx_buf)
+    }
+
+    fn next_reflood_after(&self, now: Duration) -> Option<Duration> {
+        Self::next_reflood_after(self, now)
+    }
+
+    fn poll_delivery<'tx>(
+        &mut self,
+        now: Duration,
+        tx_buf: &'tx mut [u8],
+    ) -> Option<LinkFrameData<'tx>> {
+        Self::poll_delivery(self, now, tx_buf)
+    }
+
+    fn void_tracked(&mut self, packet: &[u8]) {
+        Self::void_tracked(self, packet);
+    }
+
+    fn next_delivery_after(&self, now: Duration) -> Option<Duration> {
+        Self::next_delivery_after(self, now)
     }
 
     fn configure_interface_ogm(
@@ -730,7 +805,7 @@ impl<
         dest: Mac,
         payload: &[u8],
         tx_buf: &'tx mut [u8],
-    ) -> Result<LinkFrameData<'tx>, LocalSendError> {
+    ) -> Result<LocalFrame<'tx>, LocalSendError> {
         Self::handle_local(self, now, dest, payload, tx_buf)
     }
 
@@ -798,6 +873,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 > RouterAuthOps
     for CentralRouter<
         ORIGINATORS,
@@ -811,6 +888,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     >
 {
     fn poll_challenge<'tx>(
@@ -893,7 +972,7 @@ mod tests {
     type TinyRouter = crate::router_for!(tiny);
 
     /// The whole point of the trait: **one** generic signature, naming a single
-    /// type parameter instead of eleven const arguments, drives a router at any
+    /// type parameter instead of thirteen const arguments, drives a router at any
     /// capacity profile.
     ///
     /// Returns the OGM this router emitted, so the caller can assert the

@@ -459,6 +459,7 @@ def parse_calls(disassembly, arch="arm"):
 
 # Xtensa, windowed ABI, as GNU `objdump -d --no-show-raw-insn` prints it:
 # `400f3f6c:\tentry\ta1, 0x57d0`.
+ADDRESS_RE = re.compile(r"^\s*([0-9a-f]+):")
 INSN_RE = re.compile(r"^\s*[0-9a-f]+:\s+([a-z][\w.]*)\s*(.*)$")
 # `l32r a8, <literal address> [<sym>] (<value> [<sym>])`: the value loaded, and
 # the symbol objdump names it by when it is an address.
@@ -473,6 +474,40 @@ XT_NO_DEST_RE = re.compile(
 )
 
 
+def function_sizes(nm_listing):
+    """`{address: size}` for every sized symbol in `nm -S` output. Aliases of
+    one address keep the longest size; a symbol with no size (hand-written
+    assembly) is left out."""
+    sizes = {}
+    for line in nm_listing.splitlines():
+        parts = line.split(maxsplit=3)
+        if len(parts) == 4 and len(parts[2]) == 1:
+            address, size = int(parts[0], 16), int(parts[1], 16)
+            sizes[address] = max(size, sizes.get(address, 0))
+    return sizes
+
+
+def drop_literal_pools(disassembly, sizes):
+    """The listing without the lines past the end of each function.
+
+    Xtensa literal pools sit in `.text` between functions, and objdump decodes
+    them as code listed under the function before. A constant that happens to
+    read as `entry a1, N` then becomes part of that function's frame: 32 KB of
+    one, on a 24-byte function, in an ESP32 image with curve25519's constants.
+    A function `sizes` has no size for is kept whole."""
+    kept, end = [], None
+    for line in disassembly.splitlines():
+        if SYMBOL_RE.match(line):
+            start = int(line.split(maxsplit=1)[0], 16)
+            size = sizes.get(start, 0)
+            end = start + size if size else None
+        elif end is not None and (at := ADDRESS_RE.match(line)):
+            if int(at.group(1), 16) >= end:
+                continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
 def parse_xtensa(disassembly):
     """Every function in an Xtensa listing as `{symbol: (frame bytes, callees)}`.
 
@@ -481,8 +516,8 @@ def parse_xtensa(disassembly):
     out at 32,760, so a larger frame enters with 32 and then moves `sp` itself:
     `l32r aT, <N>; sub aT, a1, aT; movsp a1, aT`. Both are added, which
     over-states by the 32: the safe direction. A `movsp a1` whose amount was
-    not loaded in that shape is not counted; the image has those only where a
-    literal pool is decoded as code.
+    not loaded in that shape is not counted. Literal pools, which decode as
+    code, are taken out of the listing first (`drop_literal_pools`).
 
     **The callees** are `callN <sym>` and `j <sym>` targets, and `callxN aR`
     where `aR` was last written by an `l32r` of a symbol's address: almost
@@ -771,6 +806,9 @@ def main():
 
     budget = int(region * args.task_poll_pct / 100)
     listing = run_tool(objdump, "-d", "--no-show-raw-insn", args.elf)
+    if arch == "xtensa":
+        sizes = function_sizes(run_tool(nm, "-S", args.elf))
+        listing = drop_literal_pools(listing, sizes)
     if arch == "riscv" and (listing_errors := riscv_listing_errors(listing)):
         print("FAIL: this listing cannot be measured:")
         for error in listing_errors:
