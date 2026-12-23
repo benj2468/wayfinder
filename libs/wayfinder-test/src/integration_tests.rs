@@ -433,6 +433,46 @@ fn two_paths_unequal_length() -> TestHarness {
     config.validate().unwrap()
 }
 
+/// A lossy direct link loses to a clean two-hop path (design 41, #227). By TQ
+/// alone `a` keeps the direct hop: the OGMs that get through it carry the
+/// higher TQ, and the ones that do not leave no trace.
+#[test]
+fn a_lossy_direct_link_loses_to_a_clean_detour() {
+    setup();
+    let mut config = TestConfig::default();
+    for sw in ["ab", "ac", "bc"] {
+        config.switches.push(TestSwitchConfig::shared(sw));
+    }
+    for (name, links) in [
+        ("a", ["ab", "ac"]),
+        ("b", ["ab", "bc"]),
+        ("c", ["ac", "bc"]),
+    ] {
+        config.machines.push(TestMachineConfig {
+            name: name.into(),
+            wayfinder: Config {
+                links: links.iter().map(|s| LinkConfig::test(*s)).collect(),
+                ..Default::default()
+            },
+        });
+    }
+    let mut harness = config.validate().unwrap();
+    harness.set_link_loss("a", 0, 0.5, 0.5);
+    harness.advance_trickle(Duration::from_secs(300));
+
+    let c = harness.get_machine("c").ident;
+    assert_eq!(best_hop(&harness, "a", "b"), Some(c));
+
+    harness.set_link_loss("a", 0, 0.0, 0.0);
+    harness.advance_trickle(Duration::from_secs(1500));
+    let b = harness.get_machine("b").ident;
+    assert_eq!(
+        best_hop(&harness, "a", "b"),
+        Some(b),
+        "clean again, so direct"
+    );
+}
+
 /// Four nodes wired as a diamond: `a` fans out to `b` and `c`, which both
 /// rejoin at `d` — two *equal*-length (2-hop) paths from `a` to `d`, unlike
 /// [`two_paths_unequal_length`]'s deliberately asymmetric pair. Machine
@@ -1937,7 +1977,9 @@ fn best_hop_reclaims_preferred_path_after_reconnect() {
 
     // `b` returns; its shorter, higher-TQ path must be reclaimed as preferred.
     harness.reconnect_machine("b");
-    for secs in (700..=1200).step_by(100) {
+    // A returning neighbour earns its echo ratio back over a full window of 16
+    // emissions (design 41 §9.3), so the reclaim takes that long.
+    for secs in (700..=2300).step_by(100) {
         converge_at(&mut harness, Duration::from_secs(secs));
     }
     assert_eq!(
@@ -2218,7 +2260,9 @@ fn link_down_triggers_failover_then_restore_reclaims() {
 
     // Restore the wire; a re-hears b's higher-TQ OGMs and reclaims the short path.
     harness.restore_link("a", 0);
-    for secs in (700..=1200).step_by(100) {
+    // A returning neighbour earns its echo ratio back over a full window of 16
+    // emissions (design 41 §9.3), so the reclaim takes that long.
+    for secs in (700..=2300).step_by(100) {
         converge_at(&mut harness, Duration::from_secs(secs));
     }
     assert_eq!(

@@ -20,6 +20,8 @@ pub mod wire;
 #[cfg(test)]
 mod capacity_tests;
 #[cfg(test)]
+mod echo_ratio_tests;
+#[cfg(test)]
 mod engine_tests;
 #[cfg(test)]
 mod late_path_tests;
