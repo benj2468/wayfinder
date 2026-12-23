@@ -42,7 +42,9 @@ const QUEUE_LIMIT: usize = 32;
 /// Most attacker radios one run may have.
 const MAX_ATTACKERS: usize = 8;
 /// The locally administered OUI auto-derived MACs use (`scenario.py`'s
-/// `_AUTO_MAC_OUI`); the last byte is the node's index.
+/// `_AUTO_MAC_OUI`) in an unsigned run; the last byte is the node's place in
+/// the file, counting from 1 as `Simulation` does. A signed run takes each MAC
+/// from the node's certificate instead (`Credentials::mac`).
 const AUTO_MAC_OUI: [u8; 5] = [0x02, 0, 0, 0, 0];
 /// A stream packet's payload: this magic, then the flow id (u16) and sequence
 /// number (u32), big-endian — `traffic.py`'s `encode_payload`.
@@ -334,10 +336,16 @@ impl Engine {
         };
         for (idx, spec) in scenario.nodes.iter().enumerate() {
             let [a, b, c, d, e] = AUTO_MAC_OUI;
-            // Validation caps nodes at 64, so the index fits a byte.
+            // An unsigned node is numbered from 1, as the simulator numbers
+            // them: a router's Trickle jitter is seeded from its MAC, so any
+            // other numbering gives a node a different OGM schedule in each
+            // engine (wf-dfgp). A signed node's MAC is the one its key's
+            // certificate names, so numbering does not apply there, and the
+            // Python simulator has no signed twin to keep parity with.
+            // Validation caps nodes at 64, so the number fits a byte.
             let mac = match &engine.credentials {
                 Some(credentials) => credentials.mac(idx),
-                None => Mac([a, b, c, d, e, idx as u8]),
+                None => Mac([a, b, c, d, e, idx as u8 + 1]),
             };
             engine.nodes.push(Node {
                 name: spec.name.clone(),
@@ -1186,6 +1194,20 @@ mod tests {
         e.handle(Event::TxStart(0, old_epoch));
         assert_eq!(e.nodes[0].stats.tx_frames, sent, "the old wait sent");
         assert_eq!(e.nodes[0].delayed, fresh, "the old wait took the new frame");
+    }
+
+    /// wf-dfgp: the nodes take the simulator's automatic MACs, numbered from 1
+    /// in file order (`Simulation.__init__`'s `enumerate(node_list, start=1)`
+    /// in `scenario.py`). A router seeds its Trickle jitter from its MAC alone
+    /// (`batman::engine::jitter_seed`), so a node numbered differently runs a
+    /// different OGM schedule from its twin in the other engine, and does so
+    /// in every seed: the two engines then disagree on any scene whose result
+    /// depends on when OGMs go out, by more than chance.
+    #[test]
+    fn nodes_take_the_simulators_macs() {
+        let e = Engine::new(&busy_pair()).unwrap();
+        let macs: Vec<[u8; 6]> = e.nodes.iter().map(|n| n.mac.0).collect();
+        assert_eq!(macs, [[0x02, 0, 0, 0, 0, 1], [0x02, 0, 0, 0, 0, 2]]);
     }
 
     /// A signed run's every life of a node seeds its session from a boot
