@@ -27,10 +27,12 @@ import dataclasses
 
 import numpy as np
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 """Bumped whenever the feature columns, their order, their scaling, or what
 the label and `cost` columns mean change. `shards.read_shard` refuses anything
-it does not recognise. Version 4 reads each link's `p` from its long-run
+it does not recognise. Version 5 prices a path only over steps some router
+holds (`generate.held_graphs`); version 4 used any radio link, so a label could
+name a neighbour that does not hold the path it assumed (wf-1fad). Version 4 reads each link's `p` from its long-run
 delivery (`Simulation.average_delivery`); version 3 read it from one channel
 sample, which on a faded field is one instant's echo (wf-lb7e). Since version
 3 the label and `cost` are priced in `-ln p` (`generate.LABEL_COST`); version
