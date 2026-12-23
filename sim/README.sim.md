@@ -817,9 +817,13 @@ draws from `Insider.tx_delay_ms` instead, default 0, the worst case;
 `Adversary` transmissions never wait. With no delay at all, every neighbour
 of a sender forwards at the same instant and a dense medium collapses. The
 browser sandbox has only arrival timing; the scenarios here move to it
-one by one (design 50 §4). `crowded_lora.py` is held on tick timing: at
-LoRa's delay of 0 a sensor never hears the gateway's echo of its own advert
-(wf-qbii), and its docstring has the numbers. Moved so far: `failover.py`.
+one by one (design 50 §4). Moved so far: `failover.py`. `crowded_lora.py` can
+move now that nothing collides at a delay of 0 (wf-t1ck).
+
+Under arrival timing a node also waits a random time before it answers another
+node's OGM, as every driver shell does (design 60): up to 4 ms, 40 ms or 2 s,
+by `Link.speed`. The browser sandbox does the same. Tick timing leaves the wait
+off, since a wait shorter than a tick would be rounded up to one.
 
 ### Showcase scenarios and the results page
 

@@ -48,6 +48,8 @@ const PHASE_STREAM: u64 = 0xa076_1d64_78bd_642f;
 enum Event {
     /// Node `0` ticks its router. `true` keeps its tick chain going.
     Tick(usize, bool),
+    /// Node `0`'s next waiting re-flood is due (design 60).
+    Wake(usize),
     /// Node `0`'s transmit delay for its head-of-queue frame is over; it was
     /// in boot epoch `1`.
     TxStart(usize, u32),
@@ -107,6 +109,8 @@ struct Node {
     /// life are recognised as lost.
     epoch: u32,
     tick_us: u64,
+    /// When it next ticks for a waiting re-flood, if one waits.
+    wake_us: Option<u64>,
     /// Frames waiting for the air behind the one being sent.
     queue: VecDeque<Vec<u8>>,
     /// The frame at the head of the queue, waiting out its transmit delay.
@@ -280,6 +284,7 @@ impl Engine {
                 up: true,
                 epoch: 0,
                 tick_us,
+                wake_us: None,
                 queue: VecDeque::new(),
                 delayed: None,
                 exchange: None,
@@ -457,7 +462,9 @@ impl Engine {
     }
 
     fn fresh_driver(&self, mac: Mac) -> Driver {
-        Driver::new(mac, &[self.trickle], &[self.features], &["radio"])
+        let mut driver = Driver::new(mac, &[self.trickle], &[self.features], &["radio"]);
+        driver.pace_refloods(&[self.medium.speed()]);
+        driver
     }
 
     /// Queue `event` at `at_us`, unless that is past the end of the run.
@@ -477,6 +484,15 @@ impl Engine {
                     self.schedule(next, Event::Tick(n, true));
                 }
                 self.tick(n);
+            }
+            Event::Wake(n) => {
+                // An earlier wake may have replaced this one.
+                if let Some(node) = self.nodes.get_mut(n)
+                    && node.wake_us == Some(self.now_us)
+                {
+                    node.wake_us = None;
+                    self.tick(n);
+                }
             }
             Event::TxStart(n, epoch) => self.tx_start(n, epoch),
             Event::TxDone(n, epoch) => self.tx_done(n, epoch),
@@ -533,6 +549,15 @@ impl Engine {
             return;
         }
         node.driver.tick(now);
+        // Rounded up, so the re-flood is due when the wake runs.
+        let wake_us = node
+            .driver
+            .next_reflood_after(now)
+            .map(|after| self.now_us + after.as_nanos().div_ceil(1000) as u64)
+            .filter(|&at_us| node.wake_us.is_none_or(|next_us| at_us < next_us));
+        if wake_us.is_some() {
+            node.wake_us = wake_us;
+        }
         let mut frames = Vec::new();
         while let Some(frame) = node.driver.poll_egress(0) {
             frames.push(frame);
@@ -540,6 +565,9 @@ impl Engine {
         let mut payloads = Vec::new();
         while let Some(payload) = node.driver.poll_local() {
             payloads.push(payload);
+        }
+        if let Some(at_us) = wake_us {
+            self.schedule(at_us, Event::Wake(n));
         }
         for frame in frames {
             self.enqueue(n, frame);

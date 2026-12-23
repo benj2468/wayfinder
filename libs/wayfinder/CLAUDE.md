@@ -146,6 +146,14 @@ Central router orchestration. `no_std`; the `std` feature enables `DynLinkT`.
   wake on. Because the node owns the session, **a client that merely exits
   leaves it running**; `wayfinderctl ping` cancels on Ctrl+C and the TUI binds
   `c` for it.
+- `reflood.rs` — the random wait before this node answers another node's OGM,
+  by re-flood or `OgmEcho`. Every neighbour hears an OGM at the same instant, so
+  answering at once collides at its originator, which then never learns that it
+  is heard (wf-qbii). Up to 4 ms, 40 ms or 2 s by `LinkSpeed`, and at most a
+  quarter of `i_min`. Off until a shell calls `pace_refloods`, which promises to
+  call `poll_reflood` and to fold `next_reflood_after` into its sleep; an answer
+  that finds the queue full leaves at once and counts in `refloods_unheld`. See
+  `docs/design/implemented/60-random-wait-before-answering-an-ogm.md`.
 - `config.rs` — per-link Trickle bounds (`i_min_ms`/`i_max_ms`) so a fast LAN
   link and a slow LoRa link back off on different schedules.
 - Observability: `RateEstimator` throughput EWMAs, `TableOccupancy` gauges —

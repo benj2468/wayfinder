@@ -1,13 +1,13 @@
 ---
 # wf-qbii
 title: 'fix(routing): simultaneous ogm forwards hide a neighbour''s echo on a lora segment'
-status: todo
+status: completed
 type: bug
 priority: normal
 tags:
     - area::routing
 created_at: 2026-12-21T23:46:57Z
-updated_at: 2026-12-21T23:46:57Z
+updated_at: 2026-12-23T01:00:00Z
 ---
 
 🤖 **ml-engineer**: found moving `sim/scenarios/crowded_lora.py` to design 50's arrival timing (held back under §4; see that scenario's docstring).
@@ -30,3 +30,12 @@ updated_at: 2026-12-21T23:46:57Z
 - On that grid the lost route often shows as a routing loop, not a gap: over seeds 0-9 in the Python engine, 140 of the 258 packets lost by the five flows under 0.9 circled until their TTL ran out (a sender repeats in the packet's hop list). Seed 5, n11 to n0: next hops to n0 ran n6, n7, n10, n5 and back to n6 from 19.60 s to 20.88 s, then n6, n7, n10 until 22.35 s, although n5 hears n0 directly. That cycle formed before any data was sent, at 19.6 s.
 
 The same caveat applies: simulated nodes re-flood with no processing delay, and an advert is only about 0.1 ms on this radio, so a real host's scheduling jitter may spread them enough. Not measured.
+
+## Summary of Changes
+
+A node now waits a random time before it answers another node's OGM, by re-flood or by `OgmEcho`: up to 4 ms on a fast link, 40 ms on a medium one and 2 s on LoRa. The echoes mattered as much as the re-floods, since while a mesh forms every answer is an echo. Design 60 (`docs/design/implemented/60-random-wait-before-answering-an-ogm.md`) has the mechanism and the numbers.
+
+- `CentralRouter::pace_refloods`, `poll_reflood` and `next_reflood_after` (`libs/wayfinder/src/lib.rs`) are called by the tokio driver (`libs/wayfinder-driver/src/driver.rs`, build closure and periodic arm), the board driver (`libs/wayfinder-embedded-driver/src/lib.rs`, `configure_interfaces` and both loops) and, for a caller that asks, the tick driver.
+- Same runs as above: 0 of 30 lose the route, no grid flow delivers under 0.9, and with adverts every 30 minutes 2, 4, 6 and 8 LoRa sensors have a median delivery of 1.00, 1.00, 0.99 and 0.99.
+- The latency of a real board was not measured first, as asked above. Ben approved building the wait on 2026-12-22 while his boards are away. If real boards already answer at spread-out times, the wait helps less and costs only a slightly later answer.
+- Left for later: moving `crowded_lora.py` to arrival timing (wf-t1ck) and showing `refloods_unheld` to an operator (wf-unh3).

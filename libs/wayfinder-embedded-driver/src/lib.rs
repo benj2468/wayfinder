@@ -375,6 +375,10 @@ impl<const STAGE: usize, const FRAME_LEN: usize> MeshSink for StageSink<STAGE, F
         }
         true
     }
+
+    fn has_room(&self) -> bool {
+        !self.frames.is_full()
+    }
     // `deliver_local` keeps its default no-op: a radio relay has no host device.
 }
 
@@ -609,6 +613,8 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
         names: &[&str],
     ) {
         let router = &mut self.router;
+        // Both loops service the waiting re-floods through `poll_due_all`.
+        router.pace_refloods();
         for idx in 0..N {
             let cfg = trickle.get(idx).copied().unwrap_or_default();
             router.configure_interface_ogm(idx, cfg.i_min, cfg.i_max, Duration::ZERO);
@@ -683,6 +689,12 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
             .min(
                 self.router
                     .next_ping_after(now)
+                    .unwrap_or(core::time::Duration::MAX),
+            )
+            // A re-flood waiting out its random delay.
+            .min(
+                self.router
+                    .next_reflood_after(now)
                     .unwrap_or(core::time::Duration::MAX),
             );
         // **No renewal deadline here, and no renewal poll below.** This loop
@@ -1075,7 +1087,7 @@ impl<
         }
 
         let now = self.clock.now();
-        // Same five deadlines as `run_once`, and for the same reasons.
+        // Same deadlines as `run_once`, and for the same reasons.
         let due = self
             .router
             .next_broadcast_after(now)
@@ -1092,6 +1104,12 @@ impl<
             .min(
                 self.router
                     .next_ping_after(now)
+                    .unwrap_or(core::time::Duration::MAX),
+            )
+            // A re-flood waiting out its random delay.
+            .min(
+                self.router
+                    .next_reflood_after(now)
                     .unwrap_or(core::time::Duration::MAX),
             )
             // The renewal check. Folded in here and not in `run_once` because
@@ -1694,6 +1712,54 @@ mod tests {
         });
     }
 
+    /// An answer to an OGM waits a random time in the router, so a pass must
+    /// wake for it and send it: nothing else would, until the next OGM is due.
+    fn check_a_waiting_answer_is_sent(
+        mut pass: impl FnMut(&mut Driver<FakeLink, SleepingClock, 1>),
+    ) {
+        let start = Duration::from_secs(30);
+        let clock = SleepingClock(std::sync::Mutex::new(start));
+        let trickle = [TrickleParams::default()];
+        let mut driver = Driver::new(mac(1), [FakeLink::default()], clock, &trickle, &[], &[]);
+        let ogm = ogm_frame();
+        let frame = LinkFrame::ref_from_bytes(&ogm).unwrap();
+        let mut tx = [0u8; 256];
+        let out = driver
+            .router
+            .handle_frame(start, 0, frame, &mut tx, &mut ());
+        assert!(out.forward.is_none(), "it waits");
+        let due = start + driver.router.next_reflood_after(start).expect("it waits");
+
+        while driver.clock.now() < due {
+            pass(&mut driver);
+        }
+        assert_eq!(driver.clock.now(), due, "slept past it");
+        pass(&mut driver);
+        let echo = wayfinder::batman::wire::BatmanPacketType::OgmEcho.as_u8();
+        assert!(
+            driver.links[0]
+                .sent
+                .iter()
+                .any(|(_, _, payload)| payload.first() == Some(&echo))
+        );
+        assert_eq!(driver.router.next_reflood_after(due), None);
+    }
+
+    #[test]
+    fn a_pass_wakes_for_a_waiting_answer() {
+        check_a_waiting_answer_is_sent(|driver| futures::executor::block_on(driver.run_once()));
+    }
+
+    /// The same for the loop that also serves the management API.
+    #[test]
+    fn a_pass_wakes_for_a_waiting_answer_with_mgmt() {
+        let channel = wayfinder_server::EmbeddedQueryChannel::new();
+        let (_tx, rx) = channel.split();
+        check_a_waiting_answer_is_sent(|driver| {
+            futures::executor::block_on(driver.run_once_with_mgmt(&rx, &mut NullStore::default()));
+        });
+    }
+
     /// One sync as the spy saw it: the instant it was given, and the router's
     /// auth clock at that moment.
     type SeenSync = (Duration, Option<Duration>);
@@ -1765,11 +1831,12 @@ mod tests {
         assert_eq!(*protocol, wayfinder::DEFAULT_BATMAN_ETHER_TYPE);
     }
 
-    /// A received OGM re-floods onto **both** interfaces, the ingress one
-    /// included, across the full recv → handle → stage → dispatch path. The
-    /// echo out interface 0 is deliberate; see `driver_core::Egress::Auto`.
+    /// A received OGM is answered on **both** interfaces, the ingress one
+    /// included, across the full recv → handle → wait → stage → dispatch path.
+    /// The answer out interface 0 is deliberate; see
+    /// `driver_core::Egress::Auto`.
     #[test]
-    fn run_once_reforwards_received_ogm_onto_every_interface() {
+    fn a_received_ogm_is_answered_on_every_interface() {
         let ogm = link_frame_bytes(
             Mac::BROADCAST,
             mac(2),
@@ -1781,28 +1848,40 @@ mod tests {
             ..Default::default()
         };
         let link1 = FakeLink::default();
-        // `RecvClock` keeps the OGM timer from firing, so the ready recv wins.
-        let clock = RecvClock {
-            now: Duration::from_secs(1),
-        };
+        let clock = SleepingClock(std::sync::Mutex::new(Duration::from_secs(1)));
         let trickle = [TrickleParams::default(), TrickleParams::default()];
         let mut driver = Driver::new(mac(1), [link0, link1], clock, &trickle, &[], &[]);
 
         futures::executor::block_on(driver.run_once());
+        assert!(
+            driver
+                .router
+                .next_reflood_after(driver.clock.now())
+                .is_some(),
+            "the answer waits"
+        );
+        driver.links[0].to_recv = None;
+        while driver
+            .router
+            .next_reflood_after(driver.clock.now())
+            .is_some()
+        {
+            futures::executor::block_on(driver.run_once());
+        }
 
-        assert_eq!(
-            driver.links[0].sent.len(),
-            1,
-            "the re-flood returns out the ingress interface too"
-        );
-        assert_eq!(
-            driver.links[1].sent.len(),
-            1,
-            "the OGM is re-flooded out the other interface"
-        );
-        let (dst, protocol, _payload) = &driver.links[1].sent[0];
-        assert_eq!(*dst, Mac::BROADCAST);
-        assert_eq!(*protocol, wayfinder::DEFAULT_BATMAN_ETHER_TYPE);
+        let echo = wayfinder::batman::wire::BatmanPacketType::OgmEcho.as_u8();
+        for link in &driver.links {
+            let answers: Vec<_> = link
+                .sent
+                .iter()
+                .filter(|(_, _, payload)| payload.first() == Some(&echo))
+                .map(|(dst, protocol, _)| (*dst, *protocol))
+                .collect();
+            assert_eq!(
+                answers,
+                [(Mac::BROADCAST, wayfinder::DEFAULT_BATMAN_ETHER_TYPE)]
+            );
+        }
     }
 
     /// A management query forwarded over the channel while neither the OGM timer

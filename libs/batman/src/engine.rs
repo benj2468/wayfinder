@@ -1928,6 +1928,35 @@ impl<
         RoutingAction::Consumed
     }
 
+    /// Write `held`, a re-flood this engine produced earlier, into `out` as it
+    /// should read now, and return its length. `None` if there is no longer a
+    /// route to its originator to offer, or `out` is too small.
+    ///
+    /// The next hop is the one forwarding would use now. So is the TQ, unless
+    /// that path last spoke for some other sequence number: then the held one
+    /// still caps it, or an old copy's TQ would go out as this one's.
+    pub fn refresh_reflood(
+        &self,
+        now: core::time::Duration,
+        held: &[u8],
+        out: &mut [u8],
+    ) -> Option<usize> {
+        let (mut ogm, tail) = BatmanOgmPacket::read_from_prefix(held).ok()?;
+        let path = self.select_path(now, self.originator_table.get(&ogm.orig)?)?;
+        let via_tq = self.effective_tq(now, path);
+        ogm.tq = if path.last_seqno == u32::from_be(ogm.seqno) {
+            via_tq
+        } else {
+            ogm.tq.min(via_tq)
+        };
+        let size = core::mem::size_of::<BatmanOgmPacket>();
+        let tail_len =
+            crate::wire::stamp_prev_sender(tail, out.get_mut(size..)?, path.neighbor_ident)?;
+        ogm.tvlv_len = u16::try_from(tail_len).ok()?.to_be();
+        out.get_mut(..size)?.copy_from_slice(ogm.as_bytes());
+        Some(size + tail_len)
+    }
+
     /// Forget the path to `orig` via `neighbor`, which has just echoed back
     /// `seqno` stamped with our address: its route to `orig` now runs through
     /// us (#286).

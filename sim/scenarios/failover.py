@@ -116,9 +116,8 @@ SHOWCASE_SEED = 6
 It is the run whose victim is n12, on team-n12-n01-hq, which is the relay and
 path the published sandbox scenario kills on its own seed (`SANDBOX_SEED`):
 the page's "Kill a relay" preset is that document, so the lab's story and the
-sandbox's are one. Under arrival timing seeds 1 and 6 of 0-9 kill n12; seed
-6's reroute (5.4 s) sits next to the default setting's median over seeds 0-9
-(4.6 s). The first two headlines are the sweep's, over every seed; the
+sandbox's are one. Seed 6's reroute (7.9 s) is the default setting's median over
+seeds 0-159. The first two headlines are the sweep's, over every seed; the
 rejoin headline, the summary's reroute time and the first two charts are
 this run's."""
 
@@ -126,10 +125,10 @@ SANDBOX_SEED = 5
 """The seed the published sandbox scenario runs on, which is not the lab's.
 The sandbox draws its own random numbers, so the lab's seed carries nothing
 across: on some seeds the sandbox's stream never uses n12 and the kill is a
-bystander (seeds 1, 3, 8 and 9 of 0-9, under design 50's arrival timing). Seed
+bystander (all of 0-9 but 0, 2 and 5). Seed
 5 is the one the sandbox's own engine tests pin the story to
 (`libs/wayfinder-sandbox/tests/presets.rs`, `kill_a_relay`): the stream goes
-team-n12-n01-hq and delivers 29% in the ten seconds after the kill. The
+team-n12-n01-hq and delivers 51% in the ten seconds after the kill. The
 page's "Kill a relay" preset is this same scenario
 (`test_sandbox_presets.py`)."""
 SANDBOX_BITRATE_BPS = 10e6
