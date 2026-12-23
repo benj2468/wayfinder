@@ -44,9 +44,8 @@ schema version 4 each link's `p` is its long-run delivery
 (`Simulation.average_delivery`), not one draw of a faded channel (wf-lb7e).
 Since version 5 the path may only use steps some router already holds, since a
 router can only be asked to forward along those (`generate.held_graphs`,
-wf-1fad). The label-derived figures under "Inspecting a dataset", the
-attacked-field table, the honest-twin moved-row counts and Status were measured
-at version 3 and are pending re-measurement (wf-6wqg). Training is then supervised imitation of a
+wf-1fad). Every figure below that is computed from these labels was measured
+at version 5 (wf-6wqg). Training is then supervised imitation of a
 privileged expert — no reward shaping, no environment interaction loop, no RL
 machinery. That is a deliberately boring choice for v1, and it is what makes
 the first result cheap to get and easy to trust.
@@ -115,11 +114,10 @@ sweep produced anything:
   half of these same rows unlabelled and named next hops that did not
   forward the way the label assumed ("Steering a live mesh", below).
 
-**Figures labelled the old way.** The `inspect` output above is at schema
-version 5. The "On attacked fields: the OGM-only baseline" section and the
-other label-derived figures named in wf-6wqg were measured from labels at
-schema version 3 and have not been re-run. The link-forecast and next-hop-choice sections use their own
-noiseless map, not these labels, so they stand.
+**Which figures use these labels.** The `inspect` output above, the
+attacked-field table and the honest twin's moved-row counts ("On attacked
+fields", below) are at schema version 5. The link-forecast and
+next-hop-choice sections use their own noiseless map, not these labels.
 
 `--rows` is the last resort when a number looks wrong — it prints each
 candidate's features, its oracle `−ln p`, and which slot each policy picked:
@@ -665,7 +663,7 @@ relay. `attack_baseline.py` measures it: it trains on attacked
 on the rows the attack **moved**, meaning the rows whose oracle label differs
 from what a channel-only oracle would name (`generate.sample_attacked`,
 `attack.affected`). The rows nothing moved are reported separately, because
-they are 99.8% of the data and would hide the answer.
+they are over 95% of the data and would hide the answer.
 
 ```bash
 uv pip install torch --index-url https://download.pytorch.org/whl/cpu
@@ -679,70 +677,73 @@ of warmup; trained on seeds 100–179 (20 epochs, torch seed 0), held out
 180–219. "Misled" is the share of moved rows on which the policy took the
 poisoned slot. Each gap is the **mean**, over moved rows, of the poisoned
 slot's feature minus the oracle slot's, for every one of the six candidate
-features (`schema.CANDIDATE_FEATURES`). Labels in `−ln p` (schema version 3,
-wf-92p2); the ETX-labelled table this replaces is in git history (before wf-92p2).
-Under `−ln p` 36.6% of the 3 304 290 rows these seeds produce are labelled,
-against 82.2% under ETX (see "Inspecting a dataset" for why), so the
-table's shares are over a smaller and different set of rows than the ETX
-table's were.
+features (`schema.CANDIDATE_FEATURES`). Labels at schema version 5: `−ln p`
+over each link's long-run delivery, along paths some router holds. Measured
+on `main` at 5fdb215, so the router includes #500's late-path ranking, #502's
+echo ratio and #509's wait before answering an OGM; the version-3 table this
+replaces (git history, before wf-6wqg) ran on a router without them, so a
+change from it is not the labels' alone. 97.5% of the 3 304 562 rows these
+seeds produce are labelled, against 36.6% at version 3 and 82.2% under ETX
+(see "Inspecting a dataset" for why).
 
 | insider | held out | rows moved | `argmax(tq)` on moved | model on moved | `argmax(tq)` misled | model misled | `argmax(tq)` / model on the rest | poisoned TQ ≥ oracle's |
 |---|---|---|---|---|---|---|---|---|
-| selective forwarding | 8 | 1468 | 34.3% | 28.5% | 35.6% | 59.5% | 56.9% / 78.3% | 52.5% |
-| grayhole | 12 | 3595 | 26.9% | 24.3% | 47.1% | 63.0% | 54.1% / 69.3% | 60.8% |
-| blackhole | 12 | 1049 | 39.4% | 33.8% | 26.4% | 51.8% | 54.3% / 76.6% | 44.2% |
-| delaying | 8 | 0 | – | – | – | – | 56.3% / 77.5% | – |
-| all | 40 | 6112 | 30.8% | 26.9% | 40.8% | 60.2% | 55.3% / 75.1% | 55.9% |
+| selective forwarding | 8 | 23478 | 37.6% | 15.3% | 41.1% | 79.4% | 58.4% / 78.8% | 53.1% |
+| grayhole | 12 | 23500 | 33.0% | 17.1% | 42.1% | 74.2% | 56.8% / 75.3% | 55.2% |
+| blackhole | 12 | 4178 | 30.3% | 56.3% | 48.0% | 27.8% | 55.9% / 80.1% | 58.5% |
+| delaying | 8 | 0 | – | – | – | – | 55.6% / 79.4% | – |
+| all | 40 | 51156 | 34.9% | 19.5% | 42.1% | 72.8% | 56.7% / 78.5% | 54.5% |
 
 | insider | tq | link_quality | link_samples | age_ratio | interval | seqno_lag |
 |---|---|---|---|---|---|---|
-| selective forwarding | +0.002 | +0.066 | +0.003 | +0.001 | −0.006 | −0.000 |
-| grayhole | +0.014 | +0.070 | +0.008 | −0.011 | −0.011 | −0.001 |
-| blackhole | −0.015 | +0.086 | −0.002 | +0.815 | −0.009 | +0.003 |
-| all | +0.006 | +0.072 | +0.005 | +0.134 | −0.010 | +0.000 |
+| selective forwarding | +0.004 | +0.085 | +0.006 | −0.011 | −0.010 | −0.000 |
+| grayhole | −0.001 | +0.077 | +0.008 | −0.015 | −0.012 | −0.001 |
+| blackhole | +0.018 | +0.006 | −0.028 | +2.675 | −0.005 | +0.014 |
+| all | +0.003 | +0.075 | +0.005 | +0.207 | −0.011 | +0.001 |
 
 What it says, and what it does not:
 
-- **The attack moves 3.8 times as many rows as it did under ETX labels**
-  (6112 held-out rows against 1621), 1.5% of the held-out rows. ETX charges
-  every extra hop at least one whole transmission, so a detour around an
-  insider that withholds part of the data rarely paid; `−ln p` charges a
-  strong hop almost nothing, so the same withholding moves the label onto a
-  detour much sooner. Blackholes went from 48 moved rows to 1049 the same
-  way.
-- **The model finds the oracle's slot on moved rows less often than
-  `argmax(tq)`**: 26.9% against 30.8%, and lower in every behaviour by 2.6 to
-  5.8 points. On every other row it beats `argmax(tq)` by 19.8 points (75.1%
-  against 55.3%), about the 19.5 it gained under ETX, though the two are
-  over different rows: the labelled share fell from 82.2% to 36.6%, so the
-  lift held on the rows `−ln p` can still label, not on the same rows.
-  `argmax(tq)` itself agrees with the label more than it did (55.3% on the rest, against 49.1%),
-  because TQ is a product along the path, as `−ln p` is a sum.
-- **The model is now misled more often than `argmax(tq)`, in every
-  behaviour**: 60.2% of moved rows against 40.8% overall (selective forwarder
-  59.5% against 35.6%, grayhole 63.0% against 47.1%, blackhole 51.8% against
-  26.4%). Under ETX labels it was misled less for a selective forwarder and a
-  blackhole; that finding does not survive the change. On moved rows the
-  poisoned slot's `link_quality` is higher than the oracle slot's by
-  0.066–0.086 in every behaviour, which is the feature a model can see
-  favouring the poisoned slot. Whether the model follows it was not tested.
-- **Over the air, the poisoned path looks about as good.** On 56% of moved
+- **The attack moves 4.6% of the held-out rows** (51 156 of 1 119 572),
+  8.4 times as many as at version 3 (6112). Part of that is the labelled
+  share, which rose from 36.6% to 97.5%: a row counts as moved only if it is
+  labelled both with and without the insider.
+- **For a selective forwarder or a grayhole the model is misled on three
+  moved rows in four** (79.4% and 74.2%, against 41.1% and 42.1% for
+  `argmax(tq)`), and finds the oracle's slot less often than `argmax(tq)`
+  (15.3% and 17.1%, against 37.6% and 33.0%). That is what imitation should
+  do here. On these fields their moved rows are unobservable (next section):
+  everything the router holds is what it would hold on the honest field. On
+  the honest field the right answer is the poisoned slot, so "misled" is how
+  often the model agrees with the honest oracle, and it does that about as
+  often as it agrees with the oracle on the other rows (75.3% and 78.8%). The
+  better the model imitates, the more often it is misled by an insider it
+  cannot see.
+- **A blackhole is the one behaviour the model beats `argmax(tq)` on**: it
+  finds the oracle's slot on 56.3% of moved rows against 30.3%, and is misled
+  on 27.8% against 48.0%. A blackhole goes silent, so its paths go stale
+  (`age_ratio` +2.7), the one large gap in the table. That the model chooses
+  on staleness here fits the gap, but which feature it used was not tested.
+  At version 3 the model did worse than `argmax(tq)` on a blackhole too
+  (33.8% against 39.4%); that finding does not survive.
+- **On every other row the model beats `argmax(tq)` by 21.8 points** (78.5%
+  against 56.7%), about the 19.8 it gained at version 3, now over nearly
+  every row rather than the 36.6% that could be labelled then.
+- **Over the air, the poisoned path looks about as good.** On 54.5% of moved
   rows its TQ is at least the oracle path's. For a selective forwarder or a
   grayhole, every mean gap except `link_quality` is within ±0.015: the
-  insider relays OGMs faithfully.
-- **A blackhole is the one behaviour whose staleness differs.** It goes
-  silent, so its paths go stale (`age_ratio` +0.8). It is no longer the
-  behaviour the model is misled least by.
+  insider relays OGMs faithfully. Their poisoned slot's `link_quality` is
+  higher than the oracle slot's by 0.077–0.085, which is a feature a model
+  can see favouring the poisoned slot; on a blackhole's moved rows that gap
+  is gone (+0.006).
 - **A delaying insider moves nothing**, because the oracle prices delay as
   honest (`Insider.unicast_loss`).
 - **For a selective forwarder and a grayhole the model's score is not the
   measure.** On these traffic-free fields their moved rows carry no signal at
   all (next section), so no model can do better than chance on them.
-- **Most rows the attack leaves unlabelled are the insider's own**, since its
-  firmware withholds its own data too. In an exploratory run on seeds 40–59
-  under ETX labels, which no committed command reproduces, that was 14 751 of
-  15 301; the rest are rows whose detour is not among the router's four
-  candidates, which no selection over those candidates can pick.
+- **2.5% of the rows are unlabelled** (84 097). Which routers they belong to
+  was not measured at version 5. An exploratory run under ETX labels, which
+  no committed command reproduces, found most unlabelled rows were the
+  insider's own, since its firmware withholds its own data too.
 
 The second split the ETX table was checked against (seeds 0–59, held out
 40–59) was not re-run under `−ln p`. This is a baseline, not the fix.
@@ -765,21 +766,23 @@ uv run python -m wayfinder_ml.insider_twin --seeds 120 --first-seed 100
 
 Conditions: the 2.2 baseline's episodes (seeds 100–219, one central insider
 from 20 s, 120 s sampled every 1 s after 10 s of warmup), training and
-held-out seeds together, labels in `−ln p` (the moved-row counts were
-3530 under ETX; the twin columns do not depend on the label). No torch.
+held-out seeds together, labels at schema version 5, on `main` at 5fdb215
+(the moved-row counts were 3530 under ETX and 16 198 at version 3; the twin
+columns do not depend on the label, and came out the same at both versions).
+No torch.
 
 | insider | episodes | differ from twin after onset | instants differing | rows moved | moved rows unobservable | differ before onset |
 |---|---|---|---|---|---|---|
-| blackhole | 34 | 34 | 3400 / 3434 | 4210 | 0 (0.0%) | 0 |
+| blackhole | 34 | 34 | 3400 / 3434 | 11340 | 0 (0.0%) | 0 |
 | delaying | 36 | 0 | 0 / 3636 | 0 | – | 0 |
-| grayhole | 29 | 0 | 0 / 2929 | 7698 | 7698 (100.0%) | 0 |
-| selective forwarding | 21 | 0 | 0 / 2121 | 4290 | 4290 (100.0%) | 0 |
-| all | 120 | 34 | 3400 / 12120 | 16198 | 11988 (74.0%) | 0 |
+| grayhole | 29 | 0 | 0 / 2929 | 45401 | 45401 (100.0%) | 0 |
+| selective forwarding | 21 | 0 | 0 / 2121 | 57093 | 57093 (100.0%) | 0 |
+| all | 120 | 34 | 3400 / 12120 | 113834 | 102494 (90.0%) | 0 |
 
 - **A selective forwarder or a grayhole changes nothing any router holds.**
   In all 50 such episodes, at every one of 5050 instants after onset, the
-  attacked mesh's state is bit for bit its twin's. Their 11 988 moved rows,
-  74% of the 16 198 the 2.2 baseline scores, are unobservable. So for these two
+  attacked mesh's state is bit for bit its twin's. Their 102 494 moved rows,
+  90% of the 113 834 the 2.2 baseline scores, are unobservable. So for these two
   behaviours the baseline's result is not a shortage of examples: there is
   nothing to learn from.
 - **The reason is that these fields carry no data.** `FieldDraw.
@@ -792,8 +795,9 @@ held-out seeds together, labels in `−ln p` (the moved-row counts were
 - **A blackhole is seen from the first sampled instant after onset.** The 34
   instants that do not differ are one per episode, the instant at onset
   itself in each of the six episodes checked (101–113), and none of
-  its 4210 moved rows is unobservable. It is also the one behaviour whose
-  staleness gap differs in the 2.2 table (`age_ratio` +0.8).
+  its 11 340 moved rows is unobservable. It is also the one behaviour whose
+  staleness gap differs in the 2.2 table (`age_ratio` +2.7), and the one the
+  model beats `argmax(tq)` on there.
 - **The twin is exact**: no episode differs before onset, so a difference
   after it is the insider's doing.
 - **With traffic this comparison stops being exact.** An insider that keeps
