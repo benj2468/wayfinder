@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import itertools
 import math
+from typing import Any
 
 import numpy as np
 import pytest
@@ -18,11 +19,14 @@ from wayfinder_ml.insider_locate import (
     Suspect,
     alarm_threshold,
     cells_of,
+    corrected_verdicts,
     evaluate,
     frame_neighbour,
     raw_loss,
     suspects,
 )
+from wayfinder_sim.traffic import Flow
+from wayfinder_sim.traffic import Hop as Hop_
 
 GOOD, POOR = 200.0, 150.0
 
@@ -152,6 +156,38 @@ def test_verdicts_join_the_latest_poll_before_the_send():
     ]
 
 
+def _reported(received: set[int], sent: int) -> Any:
+    """A flow of `sent` packets, one a second, `received` of which arrived."""
+    flow = Flow(src="s", dest="d", flow_id=0)
+    for seq in range(sent):
+        flow.record_sent(seq, float(seq))
+        flow.record_hop(seq, Hop_(float(seq), "s", "r"))
+        if seq in received:
+            flow.record_received(seq, seq + 0.1)
+    return flow
+
+
+def test_a_later_report_corrects_what_a_lost_one_left_unknown():
+    flow = _reported(set(range(10)) - {3}, 12)
+    report = (9.5, 9, frozenset(range(10)) - {3})
+    verdicts = dict(corrected_verdicts(flow, [report], running=False))
+    assert verdicts[3.0] == 0 and verdicts[4.0] == 1
+    # Nothing covers what was sent after the last report to arrive.
+    assert verdicts[10.0] == verdicts[11.0] == 0
+
+
+def test_a_running_count_reaches_behind_the_bitmap():
+    # 200 packets, the first 100 half lost, and only the last report arrives.
+    got = {q for q in range(200) if q >= 100 or q % 2}
+    flow = _reported(got, 200)
+    report = (199.5, 199, frozenset(q for q in got if q > 199 - 64))
+    bitmap_only = [r for _, r in corrected_verdicts(flow, [report], running=False)]
+    counted = [r for _, r in corrected_verdicts(flow, [report], running=True)]
+    assert sum(bitmap_only) == 64
+    assert sum(counted) == pytest.approx(len(got))
+    assert all(0 <= r <= 1 for r in counted)
+
+
 def test_the_threshold_lets_through_the_share_of_false_alarms_asked_for():
     tops = [float(i) for i in range(100)]
     threshold = alarm_threshold(tops, 0.05)
@@ -191,5 +227,8 @@ def test_an_episode_and_its_twin_differ_only_by_what_the_insider_withheld():
     assert got_bad / sent_bad < got_clean / sent_clean - 0.2
     # Lost reports can only turn "received" into "lost".
     for e in (bad, clean):
-        received = [sum(c.received for c in e.cells[k]) for k in ("counts", "reports")]
-        assert received[1] <= received[0]
+        received = [
+            sum(c.received for c in e.cells[k])
+            for k in ("counts", "reports", "reports, corrected")
+        ]
+        assert received[1] <= received[2] <= received[0]
