@@ -809,7 +809,8 @@ Loops still grow (seeds 0–39, share of reachable pairs):
 | deep, still / 20 m/s | 0.160% / 0.185% | 0.431% / 0.333% | 0.543% / 0.344% |
 
 They are inside the delivery figures above, and the share of working routes
-on still deep fields rises from 62.2% to 71.0%. wf-l00p has them.
+on still deep fields rises from 62.2% to 71.0%. wf-l00p has since cut them to
+0.020% / 0.027% and 0.218% / 0.229% (design 47 §11).
 
 **Decision for Ben: merge, or hold for wf-l00p.** §9 was accepted before loops
 were known to grow. **Recommended: merge.** What is left against it is up to a

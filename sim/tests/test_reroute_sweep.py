@@ -194,14 +194,18 @@ def test_the_showcase_states_what_was_excluded():
 
 
 def test_keepalives_heal_faster_on_the_same_fields():
+    """The gain is a median over fields that each spread from under a second to
+    most of a minute (over seeds 0-199: 4.8 s without keep-alives, 2.0 s with),
+    so a few fields can show either order. These thirteen give ten or so
+    measured pairs. Seeds 0-11 gave five."""
     failures = []
-    for seed in range(12):
+    for seed in range(24, 37):
         draw = draw_field(seed, RANGES)
         pick = pick_flow(draw)
         if pick is not None:
             failures += [run_failure(draw, pick, keepalive_ms=ka) for ka in (None, 250)]
     paired = {s.keepalive_ms: s for s in pair(summarise(failures))}
-    assert len(paired[None].failures) >= 3
+    assert len(paired[None].failures) >= 8
     assert paired[250].median_s < paired[None].median_s
 
 

@@ -49,6 +49,9 @@ use interfaces::time::Millis;
 
 pub use trickle::TrickleTimer;
 
+/// What each hop takes off a path's advertised TQ.
+pub(crate) const HOP_PENALTY: u8 = 10;
+
 /// Maximum number of multicast groups this node's local host can join at once.
 pub const MAX_LOCAL_MCAST: usize = 16;
 /// Maximum number of `(group, listener-originator)` memberships tracked across
