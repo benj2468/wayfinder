@@ -156,8 +156,12 @@ pub enum AlarmKind {
     /// Frames are arriving from a source that fails authentication, in volume.
     /// One malformed frame is a `trace!`; a sustained stream of them is this.
     UnauthenticatedTraffic,
-    /// A source or interface is offering frames far faster than this mesh's
-    /// configured cadence explains.
+    /// An interface is receiving control frames (route advertisements and the
+    /// like) far faster than this mesh's configured cadence explains.
+    ///
+    /// Data frames do not count. Nothing says how fast data should arrive, and
+    /// a node that cannot keep up with it raises
+    /// [`Overloaded`](Self::Overloaded).
     TrafficFlood,
     /// Repeated management-API authentication failures — the mesh's
     /// administrative front door being tried.
@@ -167,8 +171,9 @@ pub enum AlarmKind {
     OgmReplay,
     /// Traffic from a peer holding a certificate this node knows to be revoked.
     RevokedPeer,
-    /// A link is failing I/O persistently rather than transiently — the radio
-    /// or its transport is not merely busy.
+    /// A link is failing I/O — the radio or its transport is not merely busy.
+    /// `Info` for a failure that may be passing, `Warning` once a link fails a
+    /// large share of what it is given to send.
     LinkErrors,
     /// A bounded table is at capacity and evicting, so the node is now
     /// forgetting state it would otherwise have kept.
@@ -315,6 +320,18 @@ pub enum AlarmKind {
     /// finds the record fixed or gone. The node routes as usual. It says so
     /// because the silence would otherwise look like all data arriving.
     DeliveryEpochLost,
+    /// This node is being asked to send more than it can, so it is dropping
+    /// frames: a link's medium was too busy to take them, or a board's outgoing
+    /// buffer was full.
+    ///
+    /// Raised against the link for the first and against the node for the
+    /// second, since one buffer serves every link. Only frames this node threw
+    /// away itself count: what a radio module or an operating system drops
+    /// after accepting it is invisible here.
+    ///
+    /// Distinct from [`LinkErrors`](Self::LinkErrors), which is a link that is
+    /// broken. This one works, and there is too much for it.
+    Overloaded,
 }
 
 impl AlarmKind {
@@ -340,6 +357,7 @@ impl AlarmKind {
             Self::MisissuedCertificate => 15,
             Self::DataNotDelivered => 16,
             Self::DeliveryEpochLost => 17,
+            Self::Overloaded => 18,
         }
     }
 
@@ -365,6 +383,7 @@ impl AlarmKind {
             Self::MisissuedCertificate => "misissued_certificate",
             Self::DataNotDelivered => "data_not_delivered",
             Self::DeliveryEpochLost => "delivery_epoch_lost",
+            Self::Overloaded => "overloaded",
         }
     }
 }
@@ -498,6 +517,7 @@ mod tests {
         AlarmKind::MisissuedCertificate,
         AlarmKind::DataNotDelivered,
         AlarmKind::DeliveryEpochLost,
+        AlarmKind::Overloaded,
     ];
 
     /// Codes and names are a wire contract: a client renders a row by them, so

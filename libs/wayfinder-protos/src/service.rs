@@ -999,6 +999,8 @@ pub enum AlarmKindData {
     DataNotDelivered,
     /// This node has no boot epoch, so it does not track its own traffic.
     DeliveryEpochLost,
+    /// A link or the outgoing buffer has more to send than it can take.
+    Overloaded,
 }
 
 /// Who or what an alarm is about.
@@ -2002,6 +2004,7 @@ fn proto_alarm_kind(kind: AlarmKindData) -> AlarmKind {
         AlarmKindData::MisissuedCertificate => AlarmKind::MisissuedCertificate,
         AlarmKindData::DataNotDelivered => AlarmKind::DataNotDelivered,
         AlarmKindData::DeliveryEpochLost => AlarmKind::DeliveryEpochLost,
+        AlarmKindData::Overloaded => AlarmKind::Overloaded,
     }
 }
 

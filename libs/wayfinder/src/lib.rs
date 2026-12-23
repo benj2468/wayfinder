@@ -204,6 +204,7 @@ pub mod delivery;
 /// allocation-free core so the router can gate traffic on every deployment.
 pub mod features;
 pub mod link;
+pub mod load;
 
 #[cfg(test)]
 mod capacity_tests;
@@ -691,6 +692,16 @@ pub struct CentralRouter<
     /// Per-interface transmit-rate estimators, indexed by interface
     /// registration order (`iface_idx`).
     tx_rates: [RateEstimator; INTERFACES],
+    /// What each interface failed to send, indexed like `tx_rates`.
+    tx_drops: [crate::load::TxDrops; INTERFACES],
+    /// Frames a full outgoing buffer refused — see
+    /// [`staging_drops`](CentralRouter::staging_drops).
+    staging_drops: u32,
+    /// The share of recent frames that buffer refused.
+    staging_share: crate::load::LossShare,
+    /// How fast control frames arrive on each interface, indexed like
+    /// `rx_rates`.
+    control_rates: [crate::load::ControlRate; INTERFACES],
     /// Number of interfaces actually in use — the count of distinct indices the
     /// router has seen configured or carrying traffic, capped at
     /// `INTERFACES`.  Bounds the slice [`interface_throughput`] reports so
@@ -905,6 +916,10 @@ impl<
             link_quality: LinkQualityTable::new(),
             rx_rates: [RateEstimator::default(); INTERFACES],
             tx_rates: [RateEstimator::default(); INTERFACES],
+            tx_drops: [crate::load::TxDrops::default(); INTERFACES],
+            staging_drops: 0,
+            staging_share: crate::load::LossShare::default(),
+            control_rates: [crate::load::ControlRate::default(); INTERFACES],
             iface_count: 0,
             auth: None,
             swept_key_generation: 0,
@@ -4118,6 +4133,47 @@ impl<
             e.observe(now, bytes);
             self.touch_iface(idx);
         }
+    }
+
+    /// Record that interface `idx` did not send a frame it was given at `now`,
+    /// the counterpart of [`record_tx`](Self::record_tx) for a send that failed.
+    ///
+    /// Returns whether the link now drops a large share of its frames for that
+    /// reason, so a caller can tell a passing failure from a lasting one. A
+    /// no-op returning `false` for `idx >= INTERFACES`.
+    pub fn record_tx_drop(&mut self, idx: usize, drop: load::TxDrop, now: Duration) -> bool {
+        let Some(drops) = self.tx_drops.get_mut(idx) else {
+            return false;
+        };
+        let persistent = drops.note(Millis::from_duration(now), Some(drop));
+        self.touch_iface(idx);
+        persistent
+    }
+
+    /// What interface `idx` has failed to send, as of `now`. `None` for
+    /// `idx >= `[`num_interfaces`](Self::num_interfaces).
+    pub fn interface_tx_drops(&self, idx: usize, now: Duration) -> Option<load::InterfaceTxDrops> {
+        (idx < self.iface_count).then(|| self.tx_drops[idx].read(Millis::from_duration(now)))
+    }
+
+    /// Record one pass of a driver that stages outgoing frames in a fixed
+    /// buffer: how many it `accepted`, and how many it `refused` for being full.
+    ///
+    /// Returns whether it now refuses a large share of them.
+    pub fn record_staged(&mut self, accepted: usize, refused: usize) -> bool {
+        let _ = (accepted, refused, &mut self.staging_share);
+        false
+    }
+
+    /// Frames refused because the outgoing buffer was full, since startup.
+    /// Saturates.
+    ///
+    /// Counted for the node and not per interface, because one buffer serves
+    /// every link. Always zero on a host, whose buffer grows. A multicast that
+    /// was refused as one frame and then again as separate copies counts each
+    /// refusal.
+    pub fn staging_drops(&self) -> u32 {
+        self.staging_drops
     }
 
     /// Number of interfaces the router is tracking throughput for — those

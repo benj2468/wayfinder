@@ -59,6 +59,7 @@ use crate::RxOutcome;
 use crate::auth::OgmAuth;
 use crate::features::LinkFeatures;
 use crate::link::LinkSpeed;
+use crate::load::TxDrop;
 use interfaces::engine::FrameSink;
 
 /// The operations generic code performs on a router's opt-in authentication
@@ -385,6 +386,14 @@ pub trait RouterOps {
 
     /// Fold `bytes` transmitted on interface `idx` into its rate estimator.
     fn record_tx(&mut self, idx: usize, bytes: usize, now: Duration);
+
+    /// Record a frame interface `idx` did not send, returning whether that is
+    /// now happening to a large share of its frames.
+    fn record_tx_drop(&mut self, idx: usize, drop: TxDrop, now: Duration) -> bool;
+
+    /// Record how many frames one pass staged and how many a full buffer
+    /// refused, returning whether it now refuses a large share of them.
+    fn record_staged(&mut self, accepted: usize, refused: usize) -> bool;
 
     /// Number of originators currently in the routing table.
     fn originator_count(&self) -> usize;
@@ -777,6 +786,14 @@ impl<
 
     fn record_tx(&mut self, idx: usize, bytes: usize, now: Duration) {
         Self::record_tx(self, idx, bytes, now);
+    }
+
+    fn record_tx_drop(&mut self, idx: usize, drop: TxDrop, now: Duration) -> bool {
+        Self::record_tx_drop(self, idx, drop, now)
+    }
+
+    fn record_staged(&mut self, accepted: usize, refused: usize) -> bool {
+        Self::record_staged(self, accepted, refused)
     }
 
     fn originator_count(&self) -> usize {

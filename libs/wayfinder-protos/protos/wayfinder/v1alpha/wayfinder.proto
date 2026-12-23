@@ -522,8 +522,8 @@ enum AlarmKind {
   // Frames are arriving from a source that fails authentication, in volume.
   ALARM_KIND_UNAUTHENTICATED_TRAFFIC = 1;
 
-  // A source or interface is offering frames far faster than this mesh's
-  // configured cadence explains.
+  // An interface is receiving control frames far faster than this mesh's
+  // configured cadence explains.  Data frames do not count towards it.
   ALARM_KIND_TRAFFIC_FLOOD = 2;
 
   // Repeated management-API authentication failures — the mesh's
@@ -537,8 +537,8 @@ enum AlarmKind {
   // Traffic from a peer holding a certificate this node knows to be revoked.
   ALARM_KIND_REVOKED_PEER = 5;
 
-  // A link is failing I/O persistently rather than transiently — the radio or
-  // its transport is not merely busy.
+  // A link is failing I/O — the radio or its transport is not merely busy.  A
+  // warning once it fails a large share of what it is given to send.
   ALARM_KIND_LINK_ERRORS = 6;
 
   // A bounded table is at capacity and evicting, so the node is now forgetting
@@ -606,6 +606,11 @@ enum AlarmKind {
   // be read or the next could not be stored. It routes as usual, but does not
   // track the delivery of its own traffic until a restart that can.
   ALARM_KIND_DELIVERY_EPOCH_LOST = 17;
+  // This node is being asked to send more than it can, so it is dropping
+  // frames. Raised against an interface whose medium is too busy to take them,
+  // and with no subject when a board's outgoing buffer is full. The link works:
+  // a broken one is ALARM_KIND_LINK_ERRORS.
+  ALARM_KIND_OVERLOADED = 18;
 }
 
 // One latched condition the node is holding.
