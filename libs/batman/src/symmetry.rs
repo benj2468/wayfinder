@@ -89,8 +89,7 @@ impl<const N: usize, const IFS: usize> LinkSymmetry<N, IFS> {
     }
 
     /// The interfaces it echoed an emission on that is still inside the window.
-    /// The newest bit set is always a real echo ([`echo`](Self::echo)), so this
-    /// lapses when the last of those leaves the window.
+    /// It lapses when the last echo leaves the window.
     fn echoed_mask(&self, e: &Evidence<IFS>) -> u16 {
         let mut mask = 0;
         for iface in 0..IFS {
@@ -112,9 +111,9 @@ impl<const N: usize, const IFS: usize> LinkSymmetry<N, IFS> {
     /// `neighbor` echoed our `seqno`. Ignored unless that number is still in a
     /// window, which also names the interface it proves.
     ///
-    /// The first echo on an interface counts every older emission as heard: the
-    /// neighbour was not known then, and unknown is not bad. Newer ones are
-    /// left unheard, so the newest bit set is always a real echo.
+    /// Only that number counts as heard, on a first echo too. Taking the older
+    /// ones as heard as well ranks a weak link, heard once by luck, as a clean
+    /// one for a whole window (wf-w1f1).
     pub(crate) fn echo(&mut self, neighbor: Mac, seqno: u32, has_path: impl Fn(Mac) -> bool) {
         let Some((iface, back)) = self
             .ring
@@ -128,12 +127,7 @@ impl<const N: usize, const IFS: usize> LinkSymmetry<N, IFS> {
         let Some(e) = self.entry(neighbor, has_path) else {
             return;
         };
-        let heard = if e.held & (1 << iface) == 0 {
-            u16::MAX << back
-        } else {
-            1 << back
-        };
-        e.bits[iface] = shifted(e.bits[iface], count, e.at[iface]) | heard;
+        e.bits[iface] = shifted(e.bits[iface], count, e.at[iface]) | 1 << back;
         e.at[iface] = count;
         e.held |= 1 << iface;
     }

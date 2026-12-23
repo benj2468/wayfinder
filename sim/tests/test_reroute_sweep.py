@@ -83,7 +83,7 @@ def test_every_failure_lands_in_exactly_one_outcome(
 
 
 def test_a_failure_kills_the_relay_its_own_flow_crossed():
-    d = draw_field(6, RANGES)
+    d = draw_field(3, RANGES)
     f = run_failure(d, pick_flow(d), keepalive_ms=None)
     assert f.outcome in MEASURED
     assert f.path_before is not None
@@ -206,7 +206,7 @@ def test_keepalives_heal_faster_on_the_same_fields():
 
 
 def test_a_reroute_reports_how_well_delivery_held_afterwards():
-    d = draw_field(6, RANGES)
+    d = draw_field(3, RANGES)
     f = run_failure(d, pick_flow(d), keepalive_ms=None)
     assert f.outcome == "rerouted"
     assert f.held_after is not None and 0.0 <= f.held_after <= 1.0

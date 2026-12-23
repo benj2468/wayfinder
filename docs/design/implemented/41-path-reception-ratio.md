@@ -105,12 +105,13 @@ per interface, advanced in `emitted`.
   the newest: shift `bits` left by `count - at` (zero past 16), set bit `k`,
   set `at = count`. Alignment is lazy, so an emission costs nothing per
   neighbour.
-- **The first echo on an interface** (its `held` bit not yet set) also sets
-  every bit *older* than `k`. Emissions before the neighbour was known count as
-  heard, so a new neighbour starts at 1 and earns its ratio from there. Bits
-  newer than `k` are not set, so the newest set bit is always a real echo.
+- **The first echo on an interface is not special.** It sets bit `k` only, so
+  a new neighbour starts near 1/16 of a full window and climbs with each
+  echo. As accepted, it also set every *older* bit, so that a new neighbour
+  started at 1. That ranked a weak link, heard once by luck, as a clean one
+  for a whole window, and wf-w1f1 removed it (§11).
 - **Verification** (design 30) is `held` and any bit set inside the ring's
-  current window. Because of the previous rule, that is true exactly when the
+  current window. Every set bit is a real echo, so that is true exactly when the
   latest real echo is still in the window, which is today's test. `seqno` is
   no longer needed.
 - **The sweep re-aligns a lapsed entry.** `count - at` is a wrapping `u16`.
@@ -126,9 +127,8 @@ per interface, advanced in `emitted`.
   the engine reads can wrap. This is the same precondition as
   `STAMP_AGE_CEILING_MS`: it holds because every shell calls `purge_stale` on
   its periodic tick, and a test pins it (§10, test 6).
-- **A neighbour that lapses and comes back keeps its history.** The cold-start
-  fill is for the first echo only (`held` unset), and the sweep above leaves
-  `held` set. A neighbour unheard for a whole window returns at 1/16 and
+- **A neighbour that lapses and comes back keeps its history.** The sweep
+  above leaves `held` set. A neighbour unheard for a whole window returns at 1/16 and
   climbs 1/16 per echoed emission, so a clean return ranks at a scale of 0.5
   after 4 emissions and 0.87 after 12 (§5).
 
@@ -386,13 +386,10 @@ Two things here were not the design's aim:
   anyway (design 30). On an authenticated mesh the term does not apply
   (§9.2).
 - **A neighbour that lapses and comes back** keeps its history (§3.2): it
-  returns at 1/16 and climbs 1/16 per echoed emission, while a brand-new
-  neighbour starts at 1. That asymmetry is chosen. A new neighbour has given
-  no evidence either way; a returning one has just missed a whole window. The
-  alternative, a reset on lapse, refills the bitmap on the first echo after
-  any 16 misses, so a link that echoes less than once in 16 emissions would
-  read as clean every time it scraped through, and the worst links would rank
-  best. The cost is recovery time. A clean return reaches a scale of 0.5
+  returns at 1/16 and climbs 1/16 per echoed emission. So does a brand-new
+  one, since wf-w1f1 (§11). Starting either at 1 would read a link that
+  echoes less than once in 16 emissions as clean every time it scraped
+  through, and the worst links would rank best. The cost is recovery time. A clean return reaches a scale of 0.5
   after 4 emissions and 0.87 after 12, which is 8 s and 24 s at `i_max` 2 s,
   and one to three minutes at a LoRa `i_max` of 16 s. A returning neighbour is
   usually a topology change that resets Trickle to `i_min`, so the emissions
@@ -618,8 +615,8 @@ In `libs/batman/src/symmetry_tests.rs`:
 1. A neighbour that echoes every emission has ratio 16/16.
 2. One that echoes every other emission over a full window has 8/16.
 3. The newest emission, not yet echoed, does not count; once echoed it does.
-4. The first echo on an interface counts the older emissions as heard and no
-   newer ones; verification lapses on the same emission it does today
+4. The first echo on an interface counts only itself (changed by wf-w1f1; as
+   accepted, it counted the older emissions as heard too); verification lapses on the same emission it does today
    (design 30's existing tests stay green unchanged).
 5. Alignment: an echo after emissions with no echo shifts the old bits out,
    including a shift of 16 or more; the per-interface counter wraps.
@@ -676,7 +673,9 @@ Files:
 
 `main` is `0084d01a`; **34** adds design 34; **34+41** adds this design on top.
 Changes are against `main`, paired by seed, with 95% bootstrap intervals over
-fields. Open mesh throughout.
+fields. Open mesh throughout. The
+tables down to "After wf-w1f1" are from the code as first built, whose first echo
+filled every older bit; that section has the figures for the code as it is.
 
 **The reroute sweep**, seeds 0–199 (197 flows, picked by `main`), adverts only.
 §4's figures are from an older `main` and another draw of the simulator's
@@ -765,20 +764,56 @@ not.** With that fix in all three, `main` delivers 94.0%, design 34 94.2% and
 both designs 92.6%, so this design still costs 1.6 points (−2.2 to −0.9). The
 extra losses are on links that deliver 10 to 50% of single frames, which this
 term exists to avoid, and the ratio reads far below what a link delivers.
-wf-w1f1 has the figures and three variants tried; none is a clear fix.
+That was wf-w1f1.
 
-**Decision for Ben: ship now, or hold.** §9 was accepted on 50 looped packets
-in 197 seeds, not on loops growing up to ten times on still fields, and with
-contention unmeasured.
+### After wf-w1f1
 
-- **A. Ship this now**, with the raised ceilings. Meshes on radios that do not
-  retry gain 4 points before a failure and 6 after it over design 34. Deep
-  Wi-Fi meshes lose about 1.5, and a LoRa channel near its limit 1 to 2.
-- **B. Hold this until wf-w1f1 is solved**, measured with the wf-qbii fix in.
-  Marginal links keep winning until then.
+The cause was the cold start. The first echo filled every older bit, so a weak
+link heard once by luck ranked as a clean one for a window. Now it counts only
+itself (§3.2). Measured with design 61 (the wf-qbii fix) in every column and
+paired by seed; the last column is the change this design makes to `main`,
+which has design 34. Without contention the middle columns are changes in
+points too:
 
-**Recommended: B.** An earlier draft recommended A, before the contended
-medium could be measured.
+| | `main` | 41, as first built | 41 now | now against `main` |
+|---|---|---|---|---|
+| **Wi-Fi with retries** | | | | |
+| still deep fields, seeds 0–59 | 94.1% | 92.5% | 94.1% | −0.8 to +0.6 |
+| still deep fields, fresh seeds 60–119 | 93.7% | 91.6% | 93.2% | −1.1 to +0.1 |
+| 12-node grid, 200 seeds | 99.3% | 99.1% | 99.1% | −0.5 to +0.1 |
+| default fields | 99.5% | 99.4% | 99.5% | −0.1 to +0.1 |
+| a relay dies, 98 flows: before / after | 99.2 / 94.3% | 99.8 / 94.0% | 99.7 / 93.7% | −0.3 to +1.5 / −1.6 to +0.5 |
+| **No contention, no retries** | | | | |
+| reroute sweep before the failure | | +4.1 | **+5.4** | +3.8 to +7.0 |
+| … after it | | +5.7 | **+6.7** | +4.8 to +8.6 |
+| deep fields, still | | +1.8 | **+2.9** | +2.2 to +3.6 |
+| deep fields, movers at 20 m/s | | −0.8 | −0.9 | −2.0 to +0.2 |
+| the sweep's fields, no failure | | +4.7 | **+5.5** | +4.5 to +6.6 |
+| lasting fades | | +1.0 | +1.0 | +0.3 to +1.7 |
+| **Slow LoRa** (`crowded_lora.py`, 30 seeds) | | | | |
+| 300 s, 4 / 8 sensors | 98.3 / 94.2% | 97.5 / 92.2% | 97.8 / 93.3% | −1.0 to −0.1 / −1.7 to −0.1 |
+| 300 s, 14 sensors | 78.3% | 77.3% | 77.3% | −2.4 to +0.5 |
+| 60 s, 4 / 8 / 14 sensors | 81.0 / 22.9 / 7.6% | 81.3 / 23.8 / 7.5% | 81.7 / 24.3 / 7.9% | −0.9 to +2.3 / +0.1 to +2.7 / −0.2 to +0.8 |
+
+The fresh seeds were read once, after the change was chosen. So on Wi-Fi with
+retries this design now neither helps nor measurably hurts, and where a lost
+frame stays lost it gains more than before. **It needs design 61**: without it,
+the change costs 4.0 points (0.8 to 7.3) on the contended grid.
+
+Loops still grow (seeds 0–39, share of reachable pairs):
+
+| | `main` | 41, as first built | 41 now |
+|---|---|---|---|
+| default, still / 20 m/s | 0.012% / 0.018% | 0.104% / 0.060% | 0.076% / 0.069% |
+| deep, still / 20 m/s | 0.160% / 0.185% | 0.431% / 0.333% | 0.543% / 0.344% |
+
+They are inside the delivery figures above, and the share of working routes
+on still deep fields rises from 62.2% to 71.0%. wf-l00p has them.
+
+**Decision for Ben: merge, or hold for wf-l00p.** §9 was accepted before loops
+were known to grow. **Recommended: merge.** What is left against it is up to a
+point on a quiet LoRa channel (wf-l0ra), perhaps a point on deep fields that
+move fast, and the loops.
 
 **Differences from §10:** one existing test did change.
 `lapsed_evidence_with_a_verified_survivor_does_not_reset_trickle` needs a path

@@ -1,7 +1,7 @@
 ---
 # wf-w1f1
 title: 'fix(routing): the echo ratio picks weak links on contended wi-fi'
-status: todo
+status: completed
 type: bug
 priority: normal
 tags:
@@ -26,3 +26,7 @@ Tried, one change at a time, against the shipped rule:
 | re-flood the unscaled TQ, scale only our own ranking | −7.8 (−9.4 to −6.2), looped packets 12% | not run |
 
 The first is the only lead. Its loss on the grid may be wf-qbii, so measure it again once that fix merges. It moves loops both ways (still default 0.104% to 0.076%, still deep 0.431% to 0.543%), so it is not the answer to wf-l00p.
+
+## Summary of Changes
+
+The first row, now that wf-qbii is fixed (design 61). A first echo counts only itself. With design 61 in, still deep Wi-Fi fields deliver the same as without design 41 (−0.8 to +0.6, and −1.1 to +0.1 on fresh seeds, against −1.6 and −2.1 before), and the grid loses nothing measurable (−0.5 to +0.1). Without contention design 41 gains more than it did. Design 41 §11, "After wf-w1f1", has every table.

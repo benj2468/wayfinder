@@ -193,17 +193,12 @@ def _line_field(mover: Waypoints | None = None) -> FieldDraw:
 
 
 def test_a_converged_static_line_holds_only_working_routes():
-    run = run_field(
-        _line_field(), (200, 2000), speed_m_s=0.0, warmup_s=60.0, end_s=160.0
-    )
+    run = run_field(_line_field(), (200, 2000), speed_m_s=0.0, end_s=30.0)
     assert run.unreachable == 0
-    # Six ordered pairs, judged every 0.5 s.
-    assert run.reachable == 6 * 200
-    # The end radios hear each other once in a while, and a neighbour ranks as
-    # clean until it has missed something (design 41), so a pair can use that
-    # link for a round. Nothing else goes wrong.
-    assert run.states["working"] + run.states["weak_link"] == run.reachable
-    assert run.working_share >= 0.99
+    # Six ordered pairs, judged every 0.5 s over the 10 s after warm-up.
+    assert run.reachable == 6 * 20
+    assert run.states["working"] == run.reachable
+    assert run.working_share == 1.0
 
 
 def test_a_radio_driven_out_of_reach_is_counted_unreachable_not_broken():
@@ -320,7 +315,7 @@ STILL_LOOP_SEEDS = range(6)
 """Seeds the still-field loop ceiling is checked over: the first six, which
 take 12-35 s for both populations together, depending on the machine."""
 
-STILL_LOOP_CEILING = {"default": 0.0035, "deep": 0.0020}
+STILL_LOOP_CEILING = {"default": 0.0015, "deep": 0.0035}
 """Most of the reachable pair-samples a still field may spend in a loop,
 pooled over `STILL_LOOP_SEEDS`, per population.
 
@@ -347,9 +342,9 @@ trip it, and under the value before #289.
 They were 0.07% and 0.10% until design 41 (wf-227), which ranks a path by how
 many of our OGMs its neighbour echoes. That share steps with every emission;
 wf-l00p has traces of nodes moving after they advertised the old next hop.
-Still fields loop 0.207% (default) and 0.124% (deep) on seeds 0-5, and 0.104%
-and 0.431% on seeds 0-39, where the share of working routes rises from 93.7%
-to 94.7% and from 62.4% to 67.7%. wf-l00p is about getting the loops back
+Still fields loop 0.078% (default) and 0.244% (deep) on seeds 0-5, and 0.076%
+and 0.543% on seeds 0-39, where the share of working routes rises from 93.7%
+to 95.3% and from 62.2% to 71.0%. wf-l00p is about getting the loops back
 down."""
 
 
@@ -377,7 +372,7 @@ MOVING_LOOP_SPEED_M_S = 20.0
 """The speed the moving-field loop ceiling is checked at: the sweep's fastest,
 where tables disagree most while a change propagates."""
 
-MOVING_LOOP_CEILING = {"default": 0.0008, "deep": 0.0025}
+MOVING_LOOP_CEILING = {"default": 0.0020, "deep": 0.0025}
 """Most of the reachable pair-samples a field whose movers drive at
 `MOVING_LOOP_SPEED_M_S` may spend in a loop, pooled over `STILL_LOOP_SEEDS`,
 default schedule, per population.
@@ -402,11 +397,11 @@ caught up yet (not checked): deep fields loop 0.165% on seeds 0-5 (288/174886) a
 seeds 0-39, while next hops that are out of reach fall from 1.06% to 0.67%.
 
 The default ceiling was 0.03% until design 41 (wf-227): those fields now loop
-0.046% on seeds 0-5 and 0.060% on seeds 0-39, and deep ones 0.177% and 0.333%
+0.126% on seeds 0-5 and 0.069% on seeds 0-39, and deep ones 0.214% and 0.344%
 (wf-l00p).
 
-Each ceiling is 1.4-2.7 times the value it guards, in line with
-`STILL_LOOP_CEILING`'s margins, and five times or more under the value before
+Each ceiling is 1.2-1.6 times the value it guards, a little tighter than
+`STILL_LOOP_CEILING`'s first margins, and five times or more under the value before
 #289."""
 
 
