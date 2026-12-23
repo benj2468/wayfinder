@@ -1,12 +1,14 @@
-# 62 — Sink a silent route first, drop it later, and let keep-alives speak for both
+# 62 — Sink a silent route first, drop it later, and let a link's keep-alives move its traffic
 
 **Status:** Proposed. Meant to replace design 54 (PR #484) and design 58
 (PR #488), neither of which has merged. Nothing here is implemented. Merging
 this accepts §10.
 
 **Scope:** when silence lowers a route's rank, drops it, or moves traffic off a
-link. `libs/batman` (path ageing and ranking, Parts A and B) and
-`libs/wayfinder` (`link_quality.rs`, Part C). **Not touched:** the wire, the
+link. `libs/batman` (path ageing and ranking, Part A) and
+`libs/wayfinder` (`link_quality.rs`, Part C). Part B, letting a heard
+keep-alive hold a direct route, failed the test decision 3 set for it and is
+not built (§6.4). **Not touched:** the wire, the
 Trickle and keep-alive timers, the learned-interval estimate, the next-hop
 proof schedule, and every driver.
 
@@ -58,8 +60,8 @@ longer (§6.2). Sinking it first takes much of that back.
   backoff.
 - A silent route is used only while no path with newer news exists.
 - Nothing is dropped sooner than today.
-- Where keep-alives run, hearing them keeps a direct route, and missing them
-  on one link moves traffic off that link.
+- Where keep-alives run, missing them on one link moves traffic off that
+  link.
 - **Not here:** making a sender repeat its OGM when a route is lost (§9), the
   authenticated mesh's proof-driven egress (wf-9o5t), and turning keep-alives
   on by default.
@@ -118,7 +120,13 @@ newer number wins, and an old number is never a reason to move.
 It also keeps the rule honest. If nobody has heard anything newer, the
 destination is silent for everyone and moving gains nothing.
 
-## 4. Part B: a heard keep-alive keeps a direct route
+## 4. Part B, not built: a heard keep-alive keeps a direct route
+
+Recorded so that it is not proposed again without an answer to §6.4's cost:
+with relearning it still costs working routes on fresh still deep fields, so
+by decision 3's own condition it is not built, and wf-kah1 goes back to
+`draft` with the numbers.
+
 
 A path whose neighbour **is** the destination is not dropped while that
 neighbour's keep-alives are arriving, meaning a keep-alive record exists and
@@ -172,7 +180,7 @@ min(3 × i_max, 2 × 3 × keepalive_gap_ms)      otherwise
 - **Why `2 ×`.** A gap is drawn from `[I/2, I)`, so twice the peak bounds the
   sender's interval and two lost keep-alives in a row never trip it. Here a
   false alarm moves traffic to the slow radio, and the wait it is compared
-  with is 96 s, so the longer budget is worth it where it is not in Part B.
+  with is 96 s, so the longer budget is worth it where it is not in the engine (§4).
 - **When keep-alives stop but the link works.** Any frame arriving more than
   the keep-alive budget after the last keep-alive resets `keepalive_gap_ms` to
   `0` before it is counted (and then counts as the first one, if it is a
@@ -311,10 +319,31 @@ delivers under half its frames. Two explanations were tested:
   about half the cost over all 200 fields and leaves none on seeds 40–199.
   Seeds 0–39, where the cost was first noticed, still show it.
 
-§6.1's and §6.2's *A + B* figures are the same with relearning. What is left is
-not distinguishable from zero, but the rule was chosen after seeing these
-fields, so decision 3 carries a test on fresh ones. The default and moving
-fields were not re-run with relearning.
+§6.1's and §6.2's *A + B* figures are the same with relearning. The rule was
+chosen after seeing these fields, so decision 3 set a test on fresh ones:
+seeds 200–399, *A + B* with relearning against A, paired by field, with a 95%
+interval that stays above −0.5 points. In review round 2 it was run, from
+`a-and-b-relearn.patch` in `e524075b` (the same harness reproduces every
+0–199 figure above to the digit):
+
+| compared, still deep fields, 0.5 s keep-alives | seeds 200–399 | all 400 |
+|---|---|---|
+| A against today | −0.1 ±0.5 | −0.1 ±0.3 |
+| B without relearning, against A | −0.4 ±0.3 | −0.4 ±0.2 |
+| B with relearning, against A | **−0.4 ±0.3** | **−0.3 ±0.2** |
+| relearning against not | +0.1 ±0.2 | +0.1 ±0.1 |
+
+On the fresh fields B with relearning is −0.38 ±0.30, an interval of −0.68 to
+−0.08: it reaches below −0.5 and it excludes zero. **Part B fails its test and
+is not built** (decision 3). As before, the lost pairs become *weak link*
+(34.85% → 35.27% of pairs on those fields). The default and moving fields were
+not re-run with relearning; it would not change the outcome.
+
+What remains unexplained is why a held direct route leaves pairs on weak
+links when no better path is in the table to beat it. One hypothesis, not
+measured: the drop is what repairs those routes, since losing a route resets
+this node's Trickle timer (design 33) and the fresh round lets a relay's path
+be learned. wf-kah1 records it as the question a new proposal must answer.
 
 **Not measured:** real radios, contended Wi-Fi with retries (design 56), LoRa
 schedules, and Part C.
@@ -350,10 +379,7 @@ need nothing.
 
 **Security.** Dropping a young route by jamming now takes three lost OGMs, not
 one. Sinking a path takes a newer OGM, which on an authenticated mesh must
-verify. Keep-alives are verified there too (`verify_keepalive`), so only the
-neighbour itself can hold its own route up, and the proof filter still decides
-whether traffic may use it. On an open mesh anyone can forge a keep-alive, as
-they can forge an OGM today. Part C counts frames before authentication, like
+verify. On an open mesh anyone can forge an OGM, as today. Part C counts frames before authentication, like
 the rest of its table; a burst of forged keep-alives can mark one link quiet
 until its next OGM.
 
@@ -379,6 +405,10 @@ used. Showing each link's keep-alive cadence is wf-rhtj.
   separate design if §6.1's remaining outages turn out to matter.
 - **Per-interface keep-alives in the engine** instead of Part C. Puts a
   per-link question in a table sized by originators.
+- **Part B, with or without relearning** (§4, §6.4). With 5 s keep-alives it
+  cuts new lossy links that lose their route from 5.8% to 0.8%, and it costs
+  0.3 to 0.4 points of working routes on still deep fields. Holding the path
+  only as a last resort changed nothing.
 
 ## 10. Decisions (merging accepts the recommendations)
 
@@ -387,11 +417,14 @@ used. Showing each link's keep-alive cadence is wf-rhtj.
    This is the trade: new routes on lossy links stop vanishing, and for a
    relay that dies within about its first minute, delivery over the next two
    minutes is 0 to 1.9 points lower without keep-alives.
-3. **A heard keep-alive keeps the direct route**, with relearning.
-   Recommended, on a condition the Part B PR has to meet: on still deep fields
-   200–399 with 0.5 s keep-alives, *working* for A + B against A, paired by
-   field, has a 95% interval that stays above −0.5 points. If it does not,
-   Part B is not built and wf-kah1 comes back to Ben with the numbers.
+3. **Do not build Part B** (a heard keep-alive keeps the direct route).
+   Recommended. It was offered on a condition: on still deep fields 200–399
+   with 0.5 s keep-alives, *working* for A + B against A, paired by field, has
+   a 95% interval that stays above −0.5 points. Run in review round 2, it is
+   −0.38 ±0.30 (§6.4), so it fails. wf-kah1 goes back to `draft` with the
+   numbers, for Ben. What is given up: with 5 s keep-alives, new lossy links
+   that lose their route stay at Part A's 5.8% (35% loss) and 15.8% (50%)
+   instead of 0.8% and 5.5% (§6.1).
 4. **Leave the engine's keep-alive budget at `3 × peak`.** Recommended. This
    declines a bug, wf-djrh: won't fix, by §4's measurement. Jitter can still
    make one lost keep-alive sink a live neighbour's paths until its next one.
@@ -404,7 +437,7 @@ used. Showing each link's keep-alive cadence is wf-rhtj.
 
 ## 11. Building it
 
-Three PRs, each test-first, in any order after the first:
+Two PRs, each test-first, in either order:
 
 1. **Part A**, completes `wf-q7ne`. `libs/batman/src/engine.rs` (`path_late`,
    `path_stale`, `is_stale`, the docs of `blend_interval_ms`), `lib.rs`
@@ -417,13 +450,7 @@ Three PRs, each test-first, in any order after the first:
      on the same number, and is still used when alone;
    - §3.2's two nodes do not pick each other;
    - `drop` never falls below `6 × est`, for `est` up to `u32::MAX`.
-2. **Part B**, completes `wf-kah1`. `select_path`, `purge_stale`, `handle_ogm`. Tests: a
-   direct route outlives `drop` while keep-alives arrive and goes once three
-   are missed; a relayed path through the same neighbour is dropped on time; a
-   neighbour with no keep-alive record is unaffected; the hold ends at the
-   stamp ceiling; an OGM arriving past `drop` resets the
-   learned interval; and `next_hop` agrees with `purge_stale` throughout.
-3. **Part C**, completes `wf-d2rx`. `libs/wayfinder/src/link_quality.rs`,
+2. **Part C**, completes `wf-d2rx`. `libs/wayfinder/src/link_quality.rs`,
    `lib.rs` (`handle_rx`), and design 58 §11's tests: 5 s keep-alives go quiet
    30 s after the last frame; one and two lost keep-alives with jittered gaps
    stay heard; keep-alives that stop while OGMs continue cost one quiet
@@ -432,7 +459,7 @@ Three PRs, each test-first, in any order after the first:
    `a_quiet_fast_link_gives_way_to_lora_on_an_open_mesh`, traffic leaves a
    dead fast link within 31 s and returns when it recovers.
 
-The prototype of A and B passes `libs/batman`'s 320 existing tests unchanged.
+The prototype of A passes `libs/batman`'s 320 existing tests unchanged.
 
 Every part runs `just bench-alloc`, quotes the forwarding benches, and builds
 `thumbv7em-none-eabihf`. Part C also measures the WL55 image and runs
