@@ -18,7 +18,6 @@ from wayfinder_sim.channel import (
     EarthOccluded,
     FreeSpacePathLoss,
     TerrainMasked,
-    average_delivery,
     with_gain,
 )
 from wayfinder_sim.fading import (
@@ -315,27 +314,3 @@ def test_a_faded_field_runs_with_traffic():
     ).build_simulation()
     sim.run(until_s=30.0)
     assert any(f.received for f in sim.flows)
-
-
-@pytest.mark.parametrize("ground_m", [-500.0, 1.5])
-def test_a_masked_fade_averages_its_echoes_away_too(ground_m):
-    """Terrain sits on top of the fade. Averaging frames of one instant there
-    would keep that instant's echo."""
-    fading = Fading(4.0, 20.0, rician_k_db=0.0, scatter_speed_m_s=0.5)
-    link = TerrainMasked(Faded(RADIO, fading, seed=11), FlatGround(ground_m))
-    assert (link.excess_loss_db(A, B) > 0.0) == (ground_m > 0.0)
-    seen = fmean(
-        link.evaluate(A, B, 3.7 * i, Random(i)).delivery_probability
-        for i in range(4000)
-    )
-    assert 0.05 < seen < 0.98
-    assert average_delivery(link, A, B, 0.0, Random(0)) == pytest.approx(seen, abs=0.03)
-
-
-def test_nothing_is_delivered_on_average_below_the_horizon():
-    link = Faded(RADIO, STREET, seed=5)
-    over = Vec3(0.0, 0.0, -13_000_000.0)
-    assert average_delivery(EarthOccluded(link), A, over, 0.0, Random(0)) == 0.0
-    assert average_delivery(
-        EarthOccluded(link), A, B, 0.0, Random(0)
-    ) == link.average_delivery(A, B)

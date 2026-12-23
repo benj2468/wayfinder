@@ -26,7 +26,9 @@ and onset, so it pairs with both of the above.
 `build_faded_simulation` is the same kind of field in a place that fades
 (`randomise.FadingRanges`): links differ for reasons that last, instead of
 wobbling from frame to frame. It is meant for a model that should learn from a
-link's history.
+link's history. `wayfinder-ml generate` labels it from each link's long-run
+delivery (`Simulation.average_delivery`), not from one instant of the fade
+(wf-lb7e).
 
 Run on its own, it prints what a few seeds draw and how far each converges:
 `uv run --group sim python sim/scenarios/random_field.py [--seeds N]`

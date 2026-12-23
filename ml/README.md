@@ -39,11 +39,14 @@ delivers most. That is the minimum sum of `−ln p` over its hops
 (`generate.LABEL_COST`), because nothing on the data path re-sends a lost
 frame per hop, so a path delivers the product of its hops' deliveries. Up to
 schema version 2 the labels were in ETX, which assumes that re-send and so
-labelled a direct link over a relay that delivered more (wf-92p2). Two more
-things make a label usable by a running router (schema version 4, wf-1fad): a
-link's `p` is its average over fading, not one frame's draw, and the path may
-only use steps some router already holds, since a router can only be asked to
-forward along those. Training is then supervised imitation of a
+labelled a direct link over a relay that delivered more (wf-92p2). Since
+schema version 4 each link's `p` is its long-run delivery
+(`Simulation.average_delivery`), not one draw of a faded channel (wf-lb7e).
+Since version 5 the path may only use steps some router already holds, since a
+router can only be asked to forward along those (`generate.held_graphs`,
+wf-1fad). The label-derived figures under "Inspecting a dataset", the
+attacked-field table, the honest-twin moved-row counts and Status were measured
+at version 3 and are pending re-measurement (wf-6wqg). Training is then supervised imitation of a
 privileged expert — no reward shaping, no environment interaction loop, no RL
 machinery. That is a deliberately boring choice for v1, and it is what makes
 the first result cheap to get and easy to trust.
@@ -108,13 +111,13 @@ sweep produced anything:
 - **An unlabelled row is one whose candidates all lead nowhere.** The oracle
   only uses paths some router holds (`generate.held_graphs`), so the best
   next hop is nearly always among a router's candidates and nearly every row
-  is labelled. Up to schema version 3 it could use any radio link, which left
+  is labelled. Up to schema version 4 it could use any radio link, which left
   half of these same rows unlabelled and named next hops that did not
   forward the way the label assumed ("Steering a live mesh", below).
 
-**Figures labelled the old way.** The "On attacked fields: the OGM-only
-baseline" section was measured from labels at schema version 3 and has not
-been re-run (wf-r4sm). The link-forecast and next-hop-choice sections use their own
+**Figures labelled the old way.** The figures this section quotes and the
+"On attacked fields: the OGM-only baseline" section were measured from labels
+at schema version 3 and have not been re-run (wf-6wqg). The link-forecast and next-hop-choice sections use their own
 noiseless map, not these labels, so they stand.
 
 `--rows` is the last resort when a number looks wrong — it prints each
@@ -232,18 +235,21 @@ where this section of this file has every table, and
 uv run python -m wayfinder_ml.steering_baseline   # about 40 min on 4 cores
 ```
 
-reproduces them. What it found, on 40 held-out fields of each kind:
+reproduces them. What it found, on 40 fields of each kind (seeds 1000–1039,
+the selection set every variant was compared on, unless a point says
+otherwise):
 
 - **The next-hop model does not deliver more than today's router**, except on
   fields with lasting fades (+1.6 points), although it agrees with the oracle
   on 75% of choices against 58% for `argmax(tq)`.
-- **The labels before schema version 4 were wrong in a way only steering
+- **The labels up to schema version 3 were wrong in a way only steering
   shows.** Following them exactly loses 3.7 and 8.2 points on default and
   mobile fields, because the best path through a neighbour is often one that
   neighbour does not hold (wf-1fad).
 - **What is missing is how much each link delivers.** A model with 1,249
   parameters that estimates it from what a node already hears gains 1.3 to 4.9
-  points on every kind of field. That run is idealised: one program combines
+  points on every kind of field, on seeds 2000–2039, which no choice was made
+  on (run once, and once more on the router after #500). That run is idealised: one program combines
   all the nodes' estimates at once.
 
 Design 59 has the main figures and says what comes next.

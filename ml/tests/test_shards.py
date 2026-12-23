@@ -76,13 +76,31 @@ def test_an_etx_priced_shard_is_refused(tmp_path) -> None:
     """Version 2 shards label and price paths in ETX; version 3 in `-ln p`
     (wf-92p2). The columns match, so only the version stops a model being
     trained on the old meaning."""
-    assert schema.SCHEMA_VERSION > 2
+    assert schema.SCHEMA_VERSION == 4
     path = tmp_path / "shard.npz"
     shards.write_shard(path, _batch())
 
     with np.load(path) as data:
         payload = dict(data)
     payload["schema_version"] = np.asarray(2)
+    np.savez(path, **payload)
+
+    with pytest.raises(ValueError, match="schema version"):
+        shards.read_shard(path)
+
+
+def test_a_shard_labelled_from_one_instant_of_the_channel_is_refused(
+    tmp_path,
+) -> None:
+    """Version 3 shards took each label from one channel sample, which on a
+    faded field is the echo of an instant; version 4 labels from the link's
+    long-run delivery (wf-lb7e)."""
+    path = tmp_path / "shard.npz"
+    shards.write_shard(path, _batch())
+
+    with np.load(path) as data:
+        payload = dict(data)
+    payload["schema_version"] = np.asarray(3)
     np.savez(path, **payload)
 
     with pytest.raises(ValueError, match="schema version"):
