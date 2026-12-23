@@ -379,6 +379,9 @@ pub fn alarm_title(kind: i32) -> &'static str {
         Ok(AlarmKind::DataNotDelivered) => "Data sent through a neighbour is not arriving",
         Ok(AlarmKind::DeliveryEpochLost) => "This node cannot track whether its data arrives",
         Ok(AlarmKind::Overloaded) => "Too much to send: messages are being dropped",
+        Ok(AlarmKind::RevocationForgotten) => {
+            "Too many removed devices to remember: one of them could rejoin"
+        }
         // A node newer than this build, holding a condition it has no name for.
         // Named as unrecognised rather than hidden: a dashboard that silently
         // dropped the alarms it did not understand would report a node under
@@ -416,6 +419,7 @@ pub fn alarm_code(kind: i32) -> &'static str {
         Ok(AlarmKind::DataNotDelivered) => "data_not_delivered",
         Ok(AlarmKind::DeliveryEpochLost) => "delivery_epoch_lost",
         Ok(AlarmKind::Overloaded) => "overloaded",
+        Ok(AlarmKind::RevocationForgotten) => "revocation_forgotten",
         Ok(AlarmKind::Unspecified) | Err(_) => "unknown",
     }
 }

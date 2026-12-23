@@ -2007,7 +2007,8 @@ impl<
                 self.link_quality
                     .update(Millis::from_duration(now), frame.src, iface_idx, quality);
             if full {
-                load::report_full_table(Severity::Warning, "link_quality");
+                // `Info`, since anyone in range can cause it.
+                load::report_full_table(Severity::Info, "link_quality");
             }
         }
 

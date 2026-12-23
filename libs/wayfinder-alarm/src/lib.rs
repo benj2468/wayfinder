@@ -328,6 +328,14 @@ pub enum AlarmKind {
     /// Distinct from [`LinkErrors`](Self::LinkErrors), which is a link that is
     /// broken. This one works, and there is too much for it.
     Overloaded,
+    /// This node forgot a revocation that was still in force, because its list of
+    /// them was full. The node it revoked can rejoin through here until its
+    /// certificate expires.
+    ///
+    /// Distinct from [`TableSaturation`](Self::TableSaturation), which anyone in
+    /// range can cause and which costs the node routes or traffic, not
+    /// enforcement.
+    RevocationForgotten,
 }
 
 impl AlarmKind {
@@ -354,6 +362,7 @@ impl AlarmKind {
             Self::DataNotDelivered => 16,
             Self::DeliveryEpochLost => 17,
             Self::Overloaded => 18,
+            Self::RevocationForgotten => 19,
         }
     }
 
@@ -380,6 +389,7 @@ impl AlarmKind {
             Self::DataNotDelivered => "data_not_delivered",
             Self::DeliveryEpochLost => "delivery_epoch_lost",
             Self::Overloaded => "overloaded",
+            Self::RevocationForgotten => "revocation_forgotten",
         }
     }
 }
@@ -514,6 +524,7 @@ mod tests {
         AlarmKind::DataNotDelivered,
         AlarmKind::DeliveryEpochLost,
         AlarmKind::Overloaded,
+        AlarmKind::RevocationForgotten,
     ];
 
     /// Codes and names are a wire contract: a client renders a row by them, so

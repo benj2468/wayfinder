@@ -611,6 +611,10 @@ enum AlarmKind {
   // and with no subject when a board's outgoing buffer is full. The link works:
   // a broken one is ALARM_KIND_LINK_ERRORS.
   ALARM_KIND_OVERLOADED = 18;
+  // This node forgot a revocation that was still in force, because its list of
+  // them was full. The node it revoked can rejoin through here until its
+  // certificate expires.
+  ALARM_KIND_REVOCATION_FORGOTTEN = 19;
 }
 
 // One latched condition the node is holding.

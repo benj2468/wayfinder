@@ -640,6 +640,7 @@ fn alarm_kind_name(kind: i32) -> &'static str {
         Ok(AlarmKind::DataNotDelivered) => "data_not_delivered",
         Ok(AlarmKind::DeliveryEpochLost) => "delivery_epoch_lost",
         Ok(AlarmKind::Overloaded) => "overloaded",
+        Ok(AlarmKind::RevocationForgotten) => "revocation forgotten",
         // A node newer than this build, holding a condition it has no name for.
         // Shown as unknown rather than dropped: an alarm this client cannot name
         // is still an alarm.

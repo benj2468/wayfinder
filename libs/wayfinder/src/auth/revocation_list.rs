@@ -96,7 +96,6 @@ impl<const N: usize> RevocationList<N> {
             *slot = known;
         } else if self.entries.push(known).is_err() {
             tracing::debug!("auth: revocation set full; evicting an entry to admit a new purge");
-            crate::load::report_full_table(wayfinder_alarm::Severity::Warning, "revocations");
             // `min_by_key` orders expired (`false`) before live, then by budget.
             let Some(slot) = self
                 .entries
@@ -105,6 +104,11 @@ impl<const N: usize> RevocationList<N> {
             else {
                 return;
             };
+            // An expired record costs nothing: the certificate it revokes has
+            // expired with it.
+            if slot.record.not_after.get() > now_unix {
+                report_forgotten(slot.record.node_mac);
+            }
             *slot = known;
         }
         self.note_changed();
@@ -123,6 +127,23 @@ impl<const N: usize> RevocationList<N> {
     fn note_changed(&mut self) {
         self.generation = self.generation.wrapping_add(1);
     }
+}
+
+/// Raise the alarm that a revocation still in force was forgotten.
+///
+/// Its own kind, and not `TableSaturation`: anyone in range can fill the
+/// link-quality table, and would then hold the row this one has to be seen on.
+/// One row for the node, so a run of these cannot fill the board.
+#[cold]
+#[inline(never)]
+fn report_forgotten(mac: [u8; 6]) {
+    wayfinder_alarm::alarm!(
+        wayfinder_alarm::Severity::Critical,
+        wayfinder_alarm::AlarmKind::RevocationForgotten,
+        wayfinder_alarm::Subject::None,
+        "node={}",
+        wayfinder_alarm::NodeId::new(&mac)
+    );
 }
 
 #[cfg(test)]

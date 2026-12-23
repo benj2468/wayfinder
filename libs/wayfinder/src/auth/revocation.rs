@@ -1353,6 +1353,8 @@ mod durability {
     use crate::CentralRouter;
     use crate::DEFAULT_BATMAN_ETHER_TYPE;
     use interfaces::frame::LinkFrame;
+    use wayfinder_alarm::AlarmKind;
+    use wayfinder_alarm::Severity;
     use wayfinder_auth::Authority;
     use zerocopy::FromBytes;
 
@@ -1466,10 +1468,56 @@ mod durability {
             assert!(auth.ingest_revocation(&authority.revoke(mac(4), 50, 1000)));
         });
 
-        // A forgotten revocation lets a revoked node back in.
+        // The forgotten node can come back while its certificate is valid.
         assert_eq!(raised.len(), 1, "{raised:?}");
-        assert_eq!(raised[0].detail.as_str(), "table=revocations");
+        assert_eq!(raised[0].kind, AlarmKind::RevocationForgotten);
+        assert_eq!(raised[0].severity, Severity::Critical);
         assert_ne!(auth.revocations_generation(), full);
+    }
+
+    /// An expired record goes first and costs nothing, so it is no alarm.
+    #[test]
+    fn evicting_an_expired_revocation_raises_nothing() {
+        let authority = authority();
+        let mut list = RevocationList::<1>::new();
+        let raised = crate::load::alarms(|| {
+            list.upsert(authority.revoke(mac(3), 50, 1000), 0, 1000);
+            list.upsert(authority.revoke(mac(4), 50, 2000), 0, 1000);
+        });
+        assert!(raised.is_empty(), "{raised:?}");
+    }
+
+    /// Anyone in range can fill the link-quality table with made-up source
+    /// addresses. That must not hide a forgotten revocation, before or after.
+    #[test]
+    fn junk_from_an_outsider_does_not_hide_a_forgotten_revocation() {
+        fn junk(router: &mut CentralRouter) {
+            for n in 0..=crate::link_quality::LINK_QUALITY_CAPACITY as u8 {
+                let mut raw = [0u8; 20];
+                raw[..6].copy_from_slice(&[0xff; 6]);
+                raw[6..12].copy_from_slice(&[2, 0, 0, 0, 1, n]);
+                raw[12..14].copy_from_slice(&[0x12, 0x34]);
+                let frame = LinkFrame::ref_from_bytes(&raw).expect("a frame");
+                router.handle_frame(NOW, 0, frame, &mut [0; 1500], &mut ());
+            }
+        }
+
+        let authority = authority();
+        let mut router = enrolled(&authority);
+        let raised = crate::load::alarms(|| {
+            junk(&mut router);
+            for n in 0..=MAX_REVOKED as u8 {
+                router.ingest_revocation(&authority.revoke(mac(100 + n), 50, 1000), NOW);
+            }
+            junk(&mut router);
+        });
+
+        let find = |kind| raised.iter().find(|alarm| alarm.kind == kind);
+        let table = find(AlarmKind::TableSaturation).expect("the junk filled a table");
+        assert_eq!(table.severity, Severity::Info);
+        let forgotten = find(AlarmKind::RevocationForgotten).expect("still on the board");
+        assert_eq!(forgotten.severity, Severity::Critical);
+        assert_eq!(forgotten.count, 1);
     }
 
     /// A count restarted by a new `OgmAuth` could equal the last one saved

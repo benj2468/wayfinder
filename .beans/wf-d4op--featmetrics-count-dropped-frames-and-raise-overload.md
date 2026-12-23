@@ -17,6 +17,7 @@ A node that cannot send everything it is given only said so in its log. Nothing 
 - Per link: frames dropped because it was busy, frames dropped because it failed, and the share of recent sends dropped. For the node: frames a board's full outgoing buffer refused. All of it is in the router, so boards have it, and it reaches the API, `wayfinderctl`, both dashboards and the Prometheus exporter.
 - New `Overloaded` alarm, once a quarter of recent frames are dropped for want of room. `LinkErrors` now also covers failed sends.
 - `TableSaturation` is raised when a full table forgets or refuses an entry.
+- New `RevocationForgotten` alarm, critical, when a full list drops a revocation still in force.
 
 Where each target calls it:
 

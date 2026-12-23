@@ -1010,6 +1010,8 @@ pub enum AlarmKindData {
     DeliveryEpochLost,
     /// A link or the outgoing buffer has more to send than it can take.
     Overloaded,
+    /// A revocation still in force was forgotten for want of room.
+    RevocationForgotten,
 }
 
 /// Who or what an alarm is about.
@@ -2014,6 +2016,7 @@ fn proto_alarm_kind(kind: AlarmKindData) -> AlarmKind {
         AlarmKindData::DataNotDelivered => AlarmKind::DataNotDelivered,
         AlarmKindData::DeliveryEpochLost => AlarmKind::DeliveryEpochLost,
         AlarmKindData::Overloaded => AlarmKind::Overloaded,
+        AlarmKindData::RevocationForgotten => AlarmKind::RevocationForgotten,
     }
 }
 
