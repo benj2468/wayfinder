@@ -1,4 +1,4 @@
-"""Design 59 §4, stage 1's second test: does a learned link delivery, used
+r"""Design 59 §4, stage 1's second test: does a learned link delivery, used
 *inside* the router in place of design 41's counted echo ratio, deliver more?
 
 Each node reads only its own evidence about its own links (`EVIDENCE`), a small
@@ -9,8 +9,23 @@ travel in the OGMs, a round per hop, as they would on real nodes.
     python -m wayfinder_ml.link_in_router train --models DIR
     python -m wayfinder_ml.link_in_router run --models DIR --seeds 1000:1040
 
-Policies: `router` counts echoes (today's), `learned` uses the network, `truth`
-the link's true average delivery, which bounds what any estimate can gain here.
+Policies: `router` counts echoes (today's), `learned` uses the network,
+`linear` a logistic regression on the same evidence, `quality` one on signal
+quality alone, and `truth` the link's true average delivery, which bounds what
+any estimate can gain here.
+
+Design 59 §10's tables, after `train --models DIR` on the default seeds:
+
+    # fresh fields (read once; do not choose anything on them again)
+    run --models DIR --seeds 4000:4040 --policies router learned linear quality
+    # selection fields
+    run --models DIR --seeds 1000:1040 \
+        --policies router learned linear quality truth
+    # every radio reads 6 dB high, then low
+    run --models DIR --seeds 1000:1040 --fields deep mobile --reads-db 6
+    run --models DIR --seeds 1000:1040 --fields deep mobile --reads-db -6
+    # contended Wi-Fi with retries
+    run --models DIR --seeds 1000:1040 --fields wifi-deep wifi-mobile
 """
 
 from __future__ import annotations
@@ -24,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from wayfinder_sim.channel import FreeSpacePathLoss
 
 from . import steering_baseline as sb
 from .generate import labelling_graph, router_snapshot
@@ -37,6 +53,8 @@ known, as the router ranks it), whether it is known, and how much of the
 16-OGM window it is out of."""
 
 PERIOD_S = 0.25
+
+_QUALITY = FreeSpacePathLoss.quality
 
 
 class Evidence:
@@ -153,10 +171,13 @@ def fit(x: np.ndarray, y: np.ndarray, out: Path, *, epochs: int = 8) -> None:
     )
 
 
-def fit_linear(x: np.ndarray, y: np.ndarray, out: Path) -> None:
-    """A logistic regression on the same evidence: is a network needed?"""
+def fit_linear(
+    x: np.ndarray, y: np.ndarray, out: Path, *, columns: tuple[str, ...] = EVIDENCE
+) -> None:
+    """A logistic regression on `columns` of the evidence: is a network needed?"""
     import torch
 
+    x = np.where([c in columns for c in EVIDENCE], x, np.float32(0.0))
     w = torch.zeros(x.shape[1], requires_grad=True)
     b = torch.zeros(1, requires_grad=True)
     tx, ty = torch.from_numpy(x), torch.from_numpy(y)
@@ -194,8 +215,20 @@ def wifi(field: str, seed: int) -> Any:
     return sim
 
 
-def episode(field: str, policy: str, seed: int, models: Path) -> tuple[Any, ...]:
+def _misread(reads_db: float) -> None:
+    """Have every radio in this process report the signal `reads_db` stronger
+    than it is. Only the reading moves: what a link delivers does not change,
+    and the models keep what they learned from radios that read true."""
+    FreeSpacePathLoss.quality = lambda self, rssi_dbm: _QUALITY(
+        self, rssi_dbm + reads_db
+    )
+
+
+def episode(
+    field: str, policy: str, seed: int, models: Path, reads_db: float = 0.0
+) -> tuple[Any, ...]:
     """Delivery, looped share and sends per packet of one field."""
+    _misread(reads_db)
     if field.startswith("wifi-"):
         sim = wifi(field.removeprefix("wifi-"), seed)
     else:
@@ -247,6 +280,7 @@ def main() -> None:
     ap.add_argument("--seeds", default="0:40")
     ap.add_argument("--fields", nargs="+", default=list(sb.FIELDS))
     ap.add_argument("--policies", nargs="+", default=["router", "learned", "truth"])
+    ap.add_argument("--reads-db", type=float, default=0.0)
     ap.add_argument("--out", type=Path)
     a = ap.parse_args()
     seeds = range(*map(int, a.seeds.split(":")))
@@ -259,6 +293,8 @@ def main() -> None:
             y = np.concatenate([p[1] for p in parts])
             np.savez_compressed(a.models / "rows.npz", x=x, y=y)
             fit(x, y, a.models / "learned.npz")
+            fit_linear(x, y, a.models / "linear.npz")
+            fit_linear(x, y, a.models / "quality.npz", columns=("quality",))
             p = load(a.models / "learned.npz")(x)
             echo = x[:, EVIDENCE.index("echo_root")]
             print(
@@ -270,7 +306,10 @@ def main() -> None:
             )
             return
         jobs = [
-            (f, p, s, a.models) for f in a.fields for p in a.policies for s in seeds
+            (f, p, s, a.models, a.reads_db)
+            for f in a.fields
+            for p in a.policies
+            for s in seeds
         ]
         rows = list(pool.map(episode, *zip(*jobs, strict=True)))
     if a.out:
