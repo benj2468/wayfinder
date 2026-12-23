@@ -42,3 +42,7 @@ The outage lasts until the sender's next OGM, because only the node that lost th
 The budget has to cover the lost OGMs *and* the doubling. Options: a budget computed from the doubling sequence, the sender advertising its current interval in the OGM, or a node that loses a route asking its neighbours to send again. A larger budget keeps dead paths longer, which is wf-166's problem, so weigh them together. Also related: wf-227 (loss stretches the learned interval).
 
 First step: a failing test in `engine_tests.rs`'s `route_expiry` module that backs a `TrickleTimer` off, drops one OGM, and asserts `next_hop` still answers.
+
+## Design (2026-12-23)
+
+Design 62 Part A (`docs/design/62-fading-silent-routes-and-links.md`), once merged, is the spec for this.
