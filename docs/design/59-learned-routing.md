@@ -1,10 +1,11 @@
 # Design: a learned router that knows its links, not just its candidates
 
-**Status:** Proposed. The link model of §3.2 is trained and measured in the
-simulator, combining links centrally, on the branch
-`agent/ml/steering-experiment`. Nothing learned runs inside a router.
-Merging accepts the recommendations in §8. It does not start §3.2 inside the
-router or §3.3: each waits for its test in §4.
+**Status:** Accepted, and stage 1 is **not built** (§10). Inside the router the
+learned estimate passes §4's second test only by its letter: on fresh fields it
+beats design 41's echo ratio where every node moves and nowhere else, a formula
+on signal quality alone does as well, and the gain leans on how the simulator
+defines signal quality. Design 41 stays as it is. Nothing learned runs inside a
+router.
 
 **Scope:** `ml/` (model, training, measurement), and later `effective_tq` in
 `libs/batman`. No change yet to the router, any board image or the wire
@@ -254,3 +255,62 @@ and the count disagree.
 - On `agent/ml/steering-experiment`: `steering.py`, `steering_baseline.py`
   (the live test), `link_delivery.py` and `train/links.py` (stage 1 as
   measured).
+
+## 10. Result: stage 1 inside the router (wf-lk59)
+
+**Setup.** Each simulated node estimates its own links from its own evidence:
+§3.2's four numbers plus the echo ratio, whether it is known and how full its
+window is. Four times a second the estimate replaces the root of the echo ratio
+in that node's `effective_tq`, so it travels in the OGMs, a round per hop, as
+on real nodes. The router is today's (designs 34 and 41) with wf-l00p's rule
+(PR 514). Trained on seeds 0–39 of the default, deep and mobile fields (1.14 M
+rows). Script: `ml/src/wayfinder_ml/link_in_router.py` on
+`agent/ml/steering-experiment`.
+
+Four estimates: the *network* (32–32 units), *seven weights* (a logistic
+regression on the same evidence), *signal only* (a logistic curve of signal
+quality), and on the selection fields the *truth*, each link's real delivery.
+Change in points of packets delivered against the counted echo ratio, 40 fields
+each, 95% interval:
+
+| | default | deep | mobile | faded |
+|---|---|---|---|---|
+| **Fresh fields** (seeds 4000–4039, read once) | | | | |
+| echo ratio, delivered | 81.7% | 50.1% | 84.8% | 74.1% |
+| network | +0.1 (−0.8 to +0.7) | +0.1 (−0.8 to +1.1) | **+1.3** (+0.6 to +2.1) | +0.3 (−0.4 to +0.9) |
+| seven weights | +0.3 (−0.2 to +0.8) | −0.8 (−1.7 to +0.1) | **+1.7** (+1.0 to +2.4) | +0.2 (−0.5 to +1.0) |
+| signal only | +0.1 (−0.4 to +0.6) | −0.5 (−1.7 to +0.7) | **+1.8** (+1.1 to +2.6) | **+0.7** (+0.1 to +1.3) |
+| **Selection fields** (seeds 1000–1039) | | | | |
+| network | +0.3 (−0.2 to +0.7) | +1.3 (+0.3 to +2.3) | +1.6 (+0.7 to +2.6) | +0.9 (+0.2 to +1.5) |
+| seven weights | +0.3 (−0.0 to +0.7) | +1.4 (+0.5 to +2.3) | +1.7 (+1.0 to +2.7) | +1.0 (+0.5 to +1.6) |
+| signal only | +0.4 (+0.1 to +0.7) | +0.5 (−0.4 to +1.5) | +1.8 (+1.0 to +2.6) | +0.8 (+0.2 to +1.4) |
+| truth | +0.5 (+0.1 to +1.0) | +2.0 (+1.0 to +3.0) | +2.0 (+1.3 to +2.8) | +1.8 (+1.1 to +2.5) |
+
+**Why not build it, though it passes.** §4 asks for the interval above zero on
+at least one kind of field and below zero on none. The network meets that. But:
+
+- **There is little left to gain.** Even the truth adds 0.5 to 2.0 points.
+  Section 1's larger gains were over a router without design 41, with all the
+  estimates combined in one place.
+- **It takes no network.** Where fresh fields gain, one curve on signal quality
+  gets all of it. The network learned that curve.
+- **The curve is the simulator's own.** `FreeSpacePathLoss` makes quality a
+  straight line in signal strength and delivery a logistic curve of it, so
+  quality predicts delivery exactly. Real radios differ by chip and by driver.
+  When every radio reads 6 dB high, the network's gain on mobile fields (seeds
+  1000–1039) falls from +1.6 to +0.3 (−0.2 to +0.9). At 6 dB low it is +1.2
+  (+0.7 to +1.9), and on deep fields the change is −0.7 (−1.7 to +0.4) with
+  loops up from 0.03% to 0.25% of packets.
+- **On busy Wi-Fi with retries** (design 56) it would fail §4's shipping test:
+  on deep fields +1.1 points (+0.3 to +1.9), but loops go from 0.17% to 0.62%
+  of packets and sends per packet up 14%, where the limits are 0.1% and 10%.
+  (The echo ratio is over the loop limit there too.)
+
+An echo count has none of these problems. It measures delivery and needs no
+calibration.
+
+**What it did show.** Counting is slow when nodes move: a ratio over 16 OGMs
+describes where a neighbour was. Signal strength changes at once. Using its
+*change* rather than its value would need no calibration of the radio's scale;
+wf-m0vq has that. Stage 2 (§3.3) is not started: its gate assumed stage 1, and
+what it could add should first be measured against this router.
