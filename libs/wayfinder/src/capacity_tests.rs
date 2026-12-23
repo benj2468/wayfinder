@@ -344,13 +344,16 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// announce-then-beacon schedule, two `u8`s per interface slot. Plus 72 for
 /// delivery tracking (design 46) at a board's zero capacity: its ten drop
 /// counters, the boot epoch, the next free number and two empty tables. Plus 8
-/// for the two counters its per-link setting added.
+/// for the two counters its per-link setting added. Plus 1,728 for the answers
+/// waiting out their random delay (design 61): four re-floods of up to 288 B,
+/// eight echoes, a deadline per interface for each, and the queue's own few
+/// words.
 #[test]
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();
     assert!(
-        size <= 13_912,
-        "a board-sized router is {size} B, up from 13,912 B; if that growth is \
+        size <= 15_640,
+        "a board-sized router is {size} B, up from 15,640 B; if that growth is \
          intended, raise this bound and say why in the commit"
     );
 }
