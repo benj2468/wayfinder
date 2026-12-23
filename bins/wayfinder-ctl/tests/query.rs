@@ -138,7 +138,13 @@ impl RouterReads for Mock {
     }
 
     fn throughput(&self) -> Vec<InterfaceThroughputData> {
-        vec![]
+        vec![InterfaceThroughputData {
+            iface_name: "lora0".into(),
+            tx_busy_drops: 4,
+            tx_failed_drops: 5,
+            tx_drop_ratio: 0.25,
+            ..Default::default()
+        }]
     }
 
     fn node_metrics(&self) -> NodeMetricsData {
@@ -172,6 +178,7 @@ impl RouterReads for Mock {
             cert_reply_rate: 1.5,
             untaggable_drop_rate: 2.25,
             seqno_resyncs: 7,
+            staging_drops: 9,
             ogm_refloods_suppressed: 11,
             ogm_echoes_dropped: 13,
             ogm_tails_malformed: 5,
@@ -667,8 +674,28 @@ async fn metrics_query_renders_human_from_server() {
     assert!(out.contains("unverified_neighbors: 4"), "got: {out}");
     assert!(out.contains("untaggable_drop_rate: 2.25"), "got: {out}");
     assert!(out.contains("seqno_resyncs: 7"), "got: {out}");
+    assert!(out.contains("staging_drops: 9"), "got: {out}");
     assert!(out.contains("ogm_refloods_suppressed: 11"), "got: {out}");
     assert!(out.contains("proofs_swept: 3"), "got: {out}");
+}
+
+#[tokio::test]
+async fn throughput_query_shows_what_each_link_dropped() {
+    let endpoint = spawn_server().await;
+    let out = run_query(Command::Throughput, &endpoint, OutputFormat::Json)
+        .await
+        .expect("query succeeds");
+    let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(parsed["interfaces"][0]["tx_busy_drops"], 4);
+    assert_eq!(parsed["interfaces"][0]["tx_failed_drops"], 5);
+    assert_eq!(parsed["interfaces"][0]["tx_drop_ratio"], 0.25);
+
+    let out = run_query(Command::Throughput, &endpoint, OutputFormat::Human)
+        .await
+        .expect("query succeeds");
+    let row = out.lines().nth(1).expect("one interface");
+    let cells: Vec<&str> = row.split_whitespace().collect();
+    assert_eq!(cells[cells.len() - 3..], ["4", "5", "25%"], "got: {out}");
 }
 
 #[tokio::test]

@@ -77,6 +77,23 @@ pub fn fps(fps: f64) -> String {
     }
 }
 
+/// Render the frames a link did not send: how many, why, and the share of recent
+/// ones when it is still happening. The reasons are spelled out because they
+/// call for different fixes: less to send, or a link to repair.
+pub fn tx_drops(busy: u32, failed: u32, ratio: f64) -> String {
+    let counts = match (busy, failed) {
+        (0, 0) => return "none".into(),
+        (busy, 0) => format!("{busy} busy"),
+        (0, failed) => format!("{failed} failed"),
+        (busy, failed) => format!("{busy} busy, {failed} failed"),
+    };
+    if ratio >= 0.005 {
+        format!("{counts} ({:.0}% now)", ratio * 100.0)
+    } else {
+        counts
+    }
+}
+
 /// Render a millisecond interval compactly: sub-second values in `ms`,
 /// everything else in seconds with one decimal.
 pub fn interval(ms: u32) -> String {
@@ -680,6 +697,14 @@ pub fn firmware_staged(staged_len: u32, image_len: u32, armed: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drops_say_why_and_whether_they_continue() {
+        assert_eq!(tx_drops(0, 0, 0.0), "none");
+        assert_eq!(tx_drops(3, 0, 0.0), "3 busy");
+        assert_eq!(tx_drops(0, 2, 0.5), "2 failed (50% now)");
+        assert_eq!(tx_drops(3, 2, 0.004), "3 busy, 2 failed");
+    }
 
     /// A `LinkFeaturesEntry` with all four gates set as given.
     fn entry(tx_ogm: bool, rx_ogm: bool, tx_data: bool, rx_data: bool) -> LinkFeaturesEntry {

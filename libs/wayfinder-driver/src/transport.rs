@@ -44,6 +44,23 @@ pub trait FrameIo: Send + Sync {
     async fn send(&self, buf: &[u8]) -> std::io::Result<usize>;
 }
 
+/// What a failed socket send means for the link: a full queue in the kernel is a
+/// link with too much to send, and anything else is a link that is not working.
+///
+/// Only the second is worth a line in the log each time. The router counts both,
+/// and raises an alarm if either lasts.
+pub(crate) fn send_error(error: &std::io::Error) -> LinkError {
+    let full = error.kind() == std::io::ErrorKind::WouldBlock
+        || error.raw_os_error() == Some(libc::ENOBUFS);
+    if full {
+        tracing::trace!("drop: the socket's send queue is full");
+        LinkError::TransmitFailed
+    } else {
+        tracing::warn!(?error, "link send failed");
+        LinkError::Io
+    }
+}
+
 /// A local host-facing egress that carries nothing: `recv` parks forever and
 /// `send` accepts and discards.
 ///
@@ -151,10 +168,10 @@ impl<Io: FrameIo> LinkT for Link<Io> {
             );
             return Ok(0);
         };
-        self.socket.send(&self.buffer[..idx]).await.map_err(|e| {
-            tracing::warn!(error = ?e, "link send failed");
-            LinkError::Io
-        })?;
+        self.socket
+            .send(&self.buffer[..idx])
+            .await
+            .map_err(|e| send_error(&e))?;
         Ok(idx)
     }
 
@@ -179,6 +196,16 @@ impl<Io: FrameIo> LinkT for Link<Io> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A full queue is this node having too much to send, and must not be
+    /// reported as a broken link.
+    #[test]
+    fn a_full_socket_queue_is_a_busy_link() {
+        let error = |code| send_error(&std::io::Error::from_raw_os_error(code));
+        assert!(matches!(error(libc::ENOBUFS), LinkError::TransmitFailed));
+        assert!(matches!(error(libc::EAGAIN), LinkError::TransmitFailed));
+        assert!(matches!(error(libc::ENETUNREACH), LinkError::Io));
+    }
     use std::collections::VecDeque;
     use std::sync::Arc;
     use std::sync::Mutex;

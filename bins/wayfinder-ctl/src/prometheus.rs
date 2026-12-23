@@ -201,6 +201,7 @@ fn render_metrics(page: &mut Page, metrics: &NodeMetrics) {
         broadcast_seqno_refusals,
         proofs_swept,
         unjudged_cert_admissions,
+        staging_drops,
     } = metrics;
 
     page.gauge(
@@ -299,6 +300,11 @@ fn render_metrics(page: &mut Page, metrics: &NodeMetrics) {
             "Certificates admitted without checking their validity window, for want of a clock.",
             unjudged_cert_admissions,
         ),
+        (
+            "wayfinder_staging_drops_total",
+            "Frames dropped because the board's outgoing buffer was full. Climbing means it has more to send than it can.",
+            staging_drops,
+        ),
     ] {
         page.counter(name, help, [(Labels::new(), value)]);
     }
@@ -324,8 +330,8 @@ fn render_metrics(page: &mut Page, metrics: &NodeMetrics) {
     }
 }
 
-/// Per-interface rates. They are gauges because the node reports a smoothed
-/// rate, not a running total: graph them directly, without `rate()`.
+/// Per-interface rates and drops. The rates are gauges because the node reports
+/// a smoothed rate, not a running total: graph them directly, without `rate()`.
 fn render_throughput(page: &mut Page, throughput: &Throughput) {
     let rows = || {
         throughput
@@ -352,6 +358,21 @@ fn render_throughput(page: &mut Page, throughput: &Throughput) {
         "wayfinder_interface_transmit_frames_per_second",
         "Smoothed transmit rate in link frames.",
         rows().map(|(labels, i)| (labels, i.tx_fps)),
+    );
+    page.counter(
+        "wayfinder_interface_transmit_drops_total",
+        "Frames this node did not send: busy means no room on the medium, failed means the link did not work.",
+        rows().flat_map(|(labels, i)| {
+            [
+                (labels.clone().with("reason", "busy"), i.tx_busy_drops),
+                (labels.with("reason", "failed"), i.tx_failed_drops),
+            ]
+        }),
+    );
+    page.gauge(
+        "wayfinder_interface_transmit_drop_ratio",
+        "Share of recent frames that were not sent, 0 to 1.",
+        rows().map(|(labels, i)| (labels, i.tx_drop_ratio)),
     );
 }
 
@@ -820,6 +841,9 @@ mod tests {
                         iface_idx: 0,
                         rx_bps: 1.5,
                         iface_name: "lora0".into(),
+                        tx_busy_drops: 4,
+                        tx_failed_drops: 5,
+                        tx_drop_ratio: 0.25,
                         ..Default::default()
                     },
                     InterfaceThroughput {
@@ -1010,6 +1034,18 @@ mod tests {
         assert_sample(
             &page,
             r#"wayfinder_interface_receive_bytes_per_second{interface="lora0",interface_index="0"} 1.5"#,
+        );
+        assert_sample(
+            &page,
+            r#"wayfinder_interface_transmit_drops_total{interface="lora0",interface_index="0",reason="busy"} 4"#,
+        );
+        assert_sample(
+            &page,
+            r#"wayfinder_interface_transmit_drops_total{interface="lora0",interface_index="0",reason="failed"} 5"#,
+        );
+        assert_sample(
+            &page,
+            r#"wayfinder_interface_transmit_drop_ratio{interface="lora0",interface_index="0"} 0.25"#,
         );
         // Unnamed: the index alone, since an empty label is no label.
         assert_sample(

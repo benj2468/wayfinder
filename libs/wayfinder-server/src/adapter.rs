@@ -959,16 +959,19 @@ impl<
         // rather than a stale rate.
         (0..self.router.num_interfaces())
             .filter_map(|idx| {
-                self.router
-                    .interface_throughput(idx, self.now)
-                    .map(|t| InterfaceThroughputData {
-                        iface_idx: idx as u32,
-                        rx_bps: t.rx_bps,
-                        rx_fps: t.rx_fps,
-                        tx_bps: t.tx_bps,
-                        tx_fps: t.tx_fps,
-                        iface_name: self.interface_name(idx),
-                    })
+                let rates = self.router.interface_throughput(idx, self.now)?;
+                let drops = self.router.interface_tx_drops(idx, self.now)?;
+                Some(InterfaceThroughputData {
+                    iface_idx: idx as u32,
+                    rx_bps: rates.rx_bps,
+                    rx_fps: rates.rx_fps,
+                    tx_bps: rates.tx_bps,
+                    tx_fps: rates.tx_fps,
+                    iface_name: self.interface_name(idx),
+                    tx_busy_drops: drops.busy,
+                    tx_failed_drops: drops.failed,
+                    tx_drop_ratio: drops.ratio,
+                })
             })
             .collect()
     }
@@ -1157,6 +1160,7 @@ impl<
             broadcast_seqno_refusals: self.router.broadcast_seqno_refusals(),
             proofs_swept: self.router.proofs_swept(),
             unjudged_cert_admissions: self.router.unjudged_cert_admissions(),
+            staging_drops: self.router.staging_drops(),
         }
     }
 
@@ -2104,6 +2108,29 @@ mod tests {
         let tp = adapter.throughput();
         assert_eq!(tp[0].iface_name, "lora-roof");
         assert_eq!(tp[1].iface_name, "");
+    }
+
+    /// A client has to be able to tell a busy link from a broken one, and which
+    /// link it is.
+    #[test]
+    fn dropped_frames_are_reported_per_interface_and_per_reason() {
+        use wayfinder::load::TxDrop;
+
+        let now = Duration::from_secs(1);
+        let mut router = CentralRouter::new(mac(1));
+        router.record_tx(0, 100, now);
+        router.record_tx_drop(1, TxDrop::Busy, now);
+        router.record_tx_drop(1, TxDrop::Busy, now);
+        router.record_tx_drop(1, TxDrop::Failed, now);
+        router.record_staged(1, 4);
+
+        let adapter = RouterAdapter::new(&mut router, now);
+        let rows = adapter.throughput();
+        assert_eq!((rows[0].tx_busy_drops, rows[0].tx_failed_drops), (0, 0));
+        assert_eq!(rows[0].tx_drop_ratio, 0.0);
+        assert_eq!((rows[1].tx_busy_drops, rows[1].tx_failed_drops), (2, 1));
+        assert!(rows[1].tx_drop_ratio > 0.0);
+        assert_eq!(adapter.node_metrics().staging_drops, 4);
     }
 
     /// A router with interface 0 already registered (as startup wiring would
