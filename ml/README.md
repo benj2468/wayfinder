@@ -111,7 +111,7 @@ sweep produced anything:
 - **An unlabelled row is one whose candidates all lead nowhere.** The oracle
   only uses paths some router holds (`generate.held_graphs`), so the best
   next hop is nearly always among a router's candidates and nearly every row
-  is labelled. Up to schema version 4 it could use any radio link, which left
+  is labelled. Up to schema version 4 it could use any radio link, and at version 3 that left
   half of these same rows unlabelled and named next hops that did not
   forward the way the label assumed ("Steering a live mesh", below).
 
