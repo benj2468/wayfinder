@@ -9,6 +9,8 @@ use serde::Serialize;
 use wayfinder_protos::wayfinder::v1alpha::BuildInfo;
 use wayfinder_protos::wayfinder::v1alpha::BuildSource;
 use wayfinder_protos::wayfinder::v1alpha::ClockPosture;
+use wayfinder_protos::wayfinder::v1alpha::DeliveryCounters;
+use wayfinder_protos::wayfinder::v1alpha::DeliveryStatus;
 use wayfinder_protos::wayfinder::v1alpha::FirmwareAttemptOutcome;
 use wayfinder_protos::wayfinder::v1alpha::FirmwareImageState;
 use wayfinder_protos::wayfinder::v1alpha::FirmwareManifest;
@@ -306,7 +308,7 @@ pub fn link_features_table(v: &LinkFeaturesTable, fmt: OutputFormat) -> anyhow::
             return "no interfaces configured".to_string();
         }
         let mut out = String::from(
-            "IFACE  NAME              TX_OGM  RX_OGM  TX_DATA  RX_DATA  KEEPALIVE_MS  STATUS",
+            "IFACE  NAME              TX_OGM  RX_OGM  TX_DATA  RX_DATA  TRACK  KEEPALIVE_MS  STATUS",
         );
         for e in &v.entries {
             let all_on = e.tx_ogm && e.rx_ogm && e.tx_data && e.rx_data;
@@ -319,13 +321,14 @@ pub fn link_features_table(v: &LinkFeaturesTable, fmt: OutputFormat) -> anyhow::
                 "mixed"
             };
             out.push_str(&format!(
-                "\n{:>5}  {:<16}  {:>6}  {:>6}  {:>7}  {:>7}  {:>12}  {:>6}",
+                "\n{:>5}  {:<16}  {:>6}  {:>6}  {:>7}  {:>7}  {:>5}  {:>12}  {:>6}",
                 e.iface_idx,
                 format_iface_name(&e.iface_name),
                 e.tx_ogm,
                 e.rx_ogm,
                 e.tx_data,
                 e.rx_data,
+                e.track_data,
                 e.tx_keepalive_interval_ms
                     .map(|ms| ms.to_string())
                     .unwrap_or_else(|| "off".to_string()),
@@ -334,6 +337,106 @@ pub fn link_features_table(v: &LinkFeaturesTable, fmt: OutputFormat) -> anyhow::
         }
         out
     })
+}
+
+/// Render the [`DeliveryStatus`]: this node's own traffic, then what it has
+/// received from nodes that track theirs. The reasons for missing counts are
+/// listed only when there are any.
+pub fn delivery_status(v: &DeliveryStatus, fmt: OutputFormat) -> anyhow::Result<String> {
+    render(v, fmt, |v| {
+        let mut out = match v.boot_epoch {
+            Some(epoch) => format!("tracking own traffic: yes (epoch {epoch})"),
+            None => "tracking own traffic: no (this node has no boot epoch)".to_string(),
+        };
+        if v.seqnos_exhausted {
+            out.push_str("\nsome destinations are untracked until this node restarts");
+        }
+        if !v.destinations.is_empty() {
+            out.push_str(
+                "\n\nDESTINATION        FIRST HOP          ARRIVED  JUDGED AGO        SENT   CONFIRMED",
+            );
+        }
+        for dest in &v.destinations {
+            for hop in &dest.first_hops {
+                out.push_str(&format!(
+                    "\n{:<17}  {:<17}  {:>7}  {:>10}  {:>10}  {:>10}",
+                    format_mac(&dest.destination),
+                    format_mac(&hop.first_hop),
+                    hop.ratio
+                        .map_or_else(|| "-".to_string(), |r| format!("{}%", r * 100 / 255)),
+                    hop.ratio_age_ms
+                        .map_or_else(|| "-".to_string(), |ms| format!("{}s", ms / 1000)),
+                    hop.sent,
+                    hop.delivered,
+                ));
+            }
+            if dest.untracked_frames > 0 {
+                out.push_str(&format!(
+                    "\n{:<17}  {} frames sent untracked",
+                    format_mac(&dest.destination),
+                    dest.untracked_frames,
+                ));
+            }
+        }
+        if !v.sources.is_empty() {
+            out.push_str("\n\nSOURCE                  EPOCH    RECEIVED");
+        }
+        for source in &v.sources {
+            out.push_str(&format!(
+                "\n{:<17}  {:>10}  {:>10}",
+                format_mac(&source.source),
+                source.epoch,
+                source.received,
+            ));
+        }
+        let missing: Vec<String> = v
+            .counters
+            .iter()
+            .flat_map(delivery_counters)
+            .filter(|(_, count)| *count > 0)
+            .map(|(reason, count)| format!("\n  {reason}: {count}"))
+            .collect();
+        if !missing.is_empty() {
+            out.push_str("\n\nmissing from the counts:");
+            out.extend(missing);
+        }
+        out
+    })
+}
+
+/// Every reason tracked traffic can be missing from the counts, by its field
+/// name.
+pub fn delivery_counters(counters: &DeliveryCounters) -> [(&'static str, u32); 12] {
+    // Destructured so that a reason added to the API does not compile until it
+    // is listed here.
+    let DeliveryCounters {
+        data_unverified,
+        data_no_key,
+        data_older_epoch,
+        data_no_free_row,
+        reports_unverified,
+        reports_no_key,
+        reports_wrong_epoch,
+        reports_ahead,
+        reports_no_row,
+        reports_unsent,
+        data_unsent,
+        data_sent_untracked,
+    } = *counters;
+    [
+        ("data_unverified", data_unverified),
+        ("data_no_key", data_no_key),
+        ("data_older_epoch", data_older_epoch),
+        ("data_no_free_row", data_no_free_row),
+        ("reports_unverified", reports_unverified),
+        ("reports_no_key", reports_no_key),
+        ("reports_wrong_epoch", reports_wrong_epoch),
+        ("reports_ahead", reports_ahead),
+        ("reports_no_row", reports_no_row),
+        ("reports_unsent", reports_unsent),
+        ("data_unsent", data_unsent),
+        ("data_sent_untracked", data_sent_untracked),
+    ]
 }
 
 /// Render the [`KeepAliveTable`].

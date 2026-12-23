@@ -14,6 +14,11 @@ use crate::wayfinder::v1alpha::CreateUserResponse;
 use crate::wayfinder::v1alpha::CsrIssued;
 use crate::wayfinder::v1alpha::CsrPending;
 use crate::wayfinder::v1alpha::CsrRejected;
+use crate::wayfinder::v1alpha::DeliveryCounters;
+use crate::wayfinder::v1alpha::DeliveryDestination;
+use crate::wayfinder::v1alpha::DeliveryFirstHop;
+use crate::wayfinder::v1alpha::DeliverySource;
+use crate::wayfinder::v1alpha::DeliveryStatus;
 use crate::wayfinder::v1alpha::Empty;
 use crate::wayfinder::v1alpha::EnrollmentPolicy;
 use crate::wayfinder::v1alpha::EnrollmentPolicyStatus;
@@ -150,6 +155,9 @@ pub struct LinkFeaturesEntryData {
     pub tx_keepalive_interval_ms: Option<u64>,
     /// Human-readable name of this interface; empty when it was never named.
     pub iface_name: String,
+    /// Whether the data this node originates onto this link is numbered for
+    /// delivery tracking.
+    pub track_data: bool,
 }
 
 /// Intermediate representation of one row in the keep-alive liveness table,
@@ -165,6 +173,103 @@ pub struct KeepAliveEntryData {
     pub interval_estimate_ms: u64,
     /// Whether this neighbor has missed its keep-alive budget.
     pub missed: bool,
+}
+
+/// What a node knows about the delivery of tracked traffic, returned by
+/// [`RouterReads::delivery_status`]. The default is a node that tracks nothing.
+#[derive(Clone, Default)]
+pub struct DeliveryStatusData {
+    /// The boot epoch this node numbers its own traffic under, or `None` while
+    /// it tracks none of it.
+    pub boot_epoch: Option<u32>,
+    /// Whether some destination's numbers have run out.
+    pub seqnos_exhausted: bool,
+    /// Destinations tracked, against the room for them.
+    pub tracked_destinations: TableOccupancyData,
+    /// Sources counted, against the room for them.
+    pub reporting_sources: TableOccupancyData,
+    /// One entry per destination this node tracks its traffic to.
+    pub destinations: Vec<DeliveryDestinationData>,
+    /// One entry per source this node counts traffic from.
+    pub sources: Vec<DeliverySourceData>,
+    /// Tracked traffic that is missing from the counts, by reason.
+    pub counters: DeliveryCountersData,
+    /// Sources dropped because they went quiet.
+    pub sources_released: u32,
+}
+
+/// One destination of a [`DeliveryStatusData`].
+#[derive(Clone, Default)]
+pub struct DeliveryDestinationData {
+    /// Raw bytes of the destination.
+    pub destination: Vec<u8>,
+    /// Frames sent to it untracked since tracking of it began.
+    pub untracked_frames: u32,
+    /// One entry per neighbor its frames were recently handed to.
+    pub first_hops: Vec<DeliveryFirstHopData>,
+}
+
+/// What became of the frames to one destination through one neighbor.
+#[derive(Clone, Default)]
+pub struct DeliveryFirstHopData {
+    /// Raw bytes of the neighbor.
+    pub first_hop: Vec<u8>,
+    /// The number of the first frame counted. The counts restart when it
+    /// changes.
+    pub first_seqno: u32,
+    /// Frames sent.
+    pub sent: u32,
+    /// Frames the destination confirmed.
+    pub delivered: u32,
+    /// Frames judged so far, confirmed or lost.
+    pub judged: u32,
+    /// Share of recent frames confirmed, 0..=255, or `None` until enough have
+    /// been judged.
+    pub ratio: Option<u32>,
+    /// Milliseconds since `ratio` last took in new frames.
+    pub ratio_age_ms: Option<u64>,
+}
+
+/// What a node has received from one source that tracks its traffic.
+#[derive(Clone, Default)]
+pub struct DeliverySourceData {
+    /// Raw bytes of the source.
+    pub source: Vec<u8>,
+    /// The source's boot epoch being counted.
+    pub epoch: u32,
+    /// The number of the first frame counted.
+    pub first_seqno: u32,
+    /// Distinct frames received.
+    pub received: u32,
+}
+
+/// Tracked traffic that is missing from the counts, by reason. Each saturates.
+#[derive(Clone, Default)]
+pub struct DeliveryCountersData {
+    /// Data that could not be shown to come from the source it names.
+    pub data_unverified: u32,
+    /// Data whose source this node holds no live key for.
+    pub data_no_key: u32,
+    /// Data from an earlier boot of its source than the one being counted.
+    pub data_older_epoch: u32,
+    /// Data from a new source while the table of sources was full.
+    pub data_no_free_row: u32,
+    /// Reports that could not be shown to come from the node they name.
+    pub reports_unverified: u32,
+    /// Reports from a node this one holds no live key for.
+    pub reports_no_key: u32,
+    /// Reports about another boot of this node.
+    pub reports_wrong_epoch: u32,
+    /// Reports that claim a frame this node has not sent.
+    pub reports_ahead: u32,
+    /// Reports from a node whose traffic is not being tracked.
+    pub reports_no_row: u32,
+    /// Reports this node owed and could not send.
+    pub reports_unsent: u32,
+    /// Data this node numbered and then could not send: over its own link's frame size, or with no key for the next hop.
+    pub data_unsent: u32,
+    /// Data this node sent untracked, because track_data is off on the link it left on.
+    pub data_sent_untracked: u32,
 }
 
 /// Intermediate representation of one interface's adaptive OGM emission
@@ -225,6 +330,9 @@ pub struct LinkFeaturesData {
     /// transmission, `Some(interval_ms)` arms (or re-arms) it at that
     /// cadence.
     pub tx_keepalive: Option<Option<u64>>,
+    /// Number the data this node originates onto this link for delivery
+    /// tracking, if present. `Some(true)` is refused without a boot epoch.
+    pub track_data: Option<bool>,
 }
 
 /// Intermediate representation of a partial runtime-configuration update,
@@ -986,6 +1094,11 @@ pub trait RouterReads {
     /// [`set_config`](WayfinderDataProvider::set_config), or the interface's
     /// startup default).
     fn link_features_table(&self) -> Vec<LinkFeaturesEntryData>;
+    /// How much of this node's tracked traffic arrived, and what it counts for
+    /// the nodes that track theirs. The default is a node that tracks nothing.
+    fn delivery_status(&self) -> DeliveryStatusData {
+        DeliveryStatusData::default()
+    }
     /// Snapshot of the per-neighbor keep-alive heartbeat liveness table,
     /// evaluated as of the moment of the call.
     fn keepalive_table(&self) -> Vec<KeepAliveEntryData>;
@@ -1788,6 +1901,70 @@ pub struct EnrollData {
     pub trust_anchor: Vec<u8>,
 }
 
+/// Marshal a [`TableOccupancyData`] into its proto message.
+fn table_occupancy(occupancy: TableOccupancyData) -> TableOccupancy {
+    TableOccupancy {
+        used: occupancy.used,
+        capacity: occupancy.capacity,
+    }
+}
+
+/// Marshal a [`DeliveryStatusData`] into its proto message.
+fn delivery_status(status: DeliveryStatusData) -> DeliveryStatus {
+    DeliveryStatus {
+        boot_epoch: status.boot_epoch,
+        seqnos_exhausted: status.seqnos_exhausted,
+        tracked_destinations: Some(table_occupancy(status.tracked_destinations)),
+        reporting_sources: Some(table_occupancy(status.reporting_sources)),
+        destinations: status
+            .destinations
+            .into_iter()
+            .map(|d| DeliveryDestination {
+                destination: d.destination,
+                untracked_frames: d.untracked_frames,
+                first_hops: d
+                    .first_hops
+                    .into_iter()
+                    .map(|h| DeliveryFirstHop {
+                        first_hop: h.first_hop,
+                        first_seqno: h.first_seqno,
+                        sent: h.sent,
+                        delivered: h.delivered,
+                        judged: h.judged,
+                        ratio: h.ratio,
+                        ratio_age_ms: h.ratio_age_ms,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        sources: status
+            .sources
+            .into_iter()
+            .map(|s| DeliverySource {
+                source: s.source,
+                epoch: s.epoch,
+                first_seqno: s.first_seqno,
+                received: s.received,
+            })
+            .collect(),
+        counters: Some(DeliveryCounters {
+            data_unverified: status.counters.data_unverified,
+            data_no_key: status.counters.data_no_key,
+            data_older_epoch: status.counters.data_older_epoch,
+            data_no_free_row: status.counters.data_no_free_row,
+            reports_unverified: status.counters.reports_unverified,
+            reports_no_key: status.counters.reports_no_key,
+            reports_wrong_epoch: status.counters.reports_wrong_epoch,
+            reports_ahead: status.counters.reports_ahead,
+            reports_no_row: status.counters.reports_no_row,
+            reports_unsent: status.counters.reports_unsent,
+            data_unsent: status.counters.data_unsent,
+            data_sent_untracked: status.counters.data_sent_untracked,
+        }),
+        sources_released: status.sources_released,
+    }
+}
+
 /// Map a provider's log level onto the proto enum.  Total, and deliberately
 /// never producing `LOG_LEVEL_UNSPECIFIED`: that value exists only to satisfy
 /// proto3's zero-value rule, and a node emitting it would be reporting a record
@@ -2035,6 +2212,9 @@ pub fn handle_router_read<P: RouterReads + ?Sized>(
                 .collect();
             ResponseKind::LinkQualityTable(LinkQualityTable { entries })
         }
+        Some(RequestKind::GetDeliveryStatus(_)) => {
+            ResponseKind::DeliveryStatus(delivery_status(provider.delivery_status()))
+        }
         Some(RequestKind::GetLinkFeaturesTable(_)) => {
             let entries = provider
                 .link_features_table()
@@ -2047,6 +2227,7 @@ pub fn handle_router_read<P: RouterReads + ?Sized>(
                     rx_data: e.rx_data,
                     tx_keepalive_interval_ms: e.tx_keepalive_interval_ms,
                     iface_name: e.iface_name,
+                    track_data: e.track_data,
                 })
                 .collect();
             ResponseKind::LinkFeaturesTable(LinkFeaturesTable { entries })
@@ -2156,12 +2337,7 @@ pub fn handle_router_read<P: RouterReads + ?Sized>(
         }
         Some(RequestKind::GetMetrics(_)) => {
             let m = provider.node_metrics();
-            let occ = |o: TableOccupancyData| {
-                Some(TableOccupancy {
-                    used: o.used,
-                    capacity: o.capacity,
-                })
-            };
+            let occ = |o| Some(table_occupancy(o));
             ResponseKind::Metrics(NodeMetrics {
                 uptime_secs: m.uptime_secs,
                 neighbor_count: m.neighbor_count,
@@ -2399,6 +2575,7 @@ pub fn handle_router_write<P: RouterWrites + ?Sized>(
                         rx_ogm: f.rx_ogm,
                         tx_data: f.tx_data,
                         rx_data: f.rx_data,
+                        track_data: f.track_data,
                         tx_keepalive: f.tx_keepalive_update.map(|u| match u {
                             crate::wayfinder::v1alpha::link_features::TxKeepaliveUpdate::TxKeepaliveDisabled(_) => None,
                             crate::wayfinder::v1alpha::link_features::TxKeepaliveUpdate::TxKeepaliveIntervalMs(ms) => {
@@ -2832,6 +3009,7 @@ impl<P: WayfinderDataProvider> WayfinderService<P> {
 mod tests {
     use super::*;
     use crate::wayfinder::v1alpha::AuthenticateRequest;
+    use crate::wayfinder::v1alpha::GetDeliveryStatusRequest;
     use crate::wayfinder::v1alpha::GetLinkFeaturesTableRequest;
     use crate::wayfinder::v1alpha::GetLinkQualityTableRequest;
     use crate::wayfinder::v1alpha::GetMetricsRequest;
@@ -2860,6 +3038,7 @@ mod tests {
     struct MockProvider {
         link_quality: Vec<LinkQualityEntryData>,
         link_features: Vec<LinkFeaturesEntryData>,
+        delivery: DeliveryStatusData,
         keepalive: Vec<KeepAliveEntryData>,
         ogm_schedule: Vec<OgmScheduleEntryData>,
         throughput: Vec<InterfaceThroughputData>,
@@ -2937,6 +3116,10 @@ mod tests {
 
         fn link_features_table(&self) -> Vec<LinkFeaturesEntryData> {
             self.link_features.clone()
+        }
+
+        fn delivery_status(&self) -> DeliveryStatusData {
+            self.delivery.clone()
         }
 
         fn keepalive_table(&self) -> Vec<KeepAliveEntryData> {
@@ -3516,6 +3699,58 @@ mod tests {
     }
 
     #[test]
+    fn delivery_request_returns_the_providers_status() {
+        let provider = MockProvider {
+            delivery: DeliveryStatusData {
+                boot_epoch: Some(7),
+                reporting_sources: TableOccupancyData {
+                    used: 1,
+                    capacity: 2,
+                },
+                destinations: vec![DeliveryDestinationData {
+                    destination: vec![2],
+                    untracked_frames: 5,
+                    first_hops: vec![DeliveryFirstHopData {
+                        first_hop: vec![3],
+                        first_seqno: 9,
+                        sent: 40,
+                        delivered: 30,
+                        judged: 32,
+                        ratio: Some(191),
+                        ratio_age_ms: Some(1_500),
+                    }],
+                }],
+                sources: vec![DeliverySourceData {
+                    source: vec![4],
+                    epoch: 8,
+                    first_seqno: 1,
+                    received: 12,
+                }],
+                counters: DeliveryCountersData {
+                    reports_ahead: 6,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let ResponseKind::DeliveryStatus(status) = handle(
+            provider,
+            RequestKind::GetDeliveryStatus(GetDeliveryStatusRequest {}),
+        ) else {
+            panic!("expected DeliveryStatus");
+        };
+        assert_eq!(status.boot_epoch, Some(7));
+        assert_eq!(status.reporting_sources.unwrap().capacity, 2);
+        assert_eq!(status.destinations[0].untracked_frames, 5);
+        let hop = &status.destinations[0].first_hops[0];
+        assert_eq!((hop.sent, hop.delivered, hop.judged), (40, 30, 32));
+        assert_eq!((hop.ratio, hop.ratio_age_ms), (Some(191), Some(1_500)));
+        assert_eq!(status.sources[0].received, 12);
+        assert_eq!(status.counters.unwrap().reports_ahead, 6);
+    }
+
+    #[test]
     fn link_features_request_returns_entries() {
         let provider = MockProvider {
             link_features: vec![
@@ -3525,6 +3760,7 @@ mod tests {
                     rx_ogm: true,
                     tx_data: true,
                     rx_data: true,
+                    track_data: false,
                     tx_keepalive_interval_ms: Some(3000),
                     iface_name: "lora0".into(),
                 },
@@ -3534,6 +3770,7 @@ mod tests {
                     rx_ogm: true,
                     tx_data: true,
                     rx_data: true,
+                    track_data: false,
                     tx_keepalive_interval_ms: None,
                     // An interface nobody named stays empty on the wire.
                     iface_name: String::new(),
@@ -4705,6 +4942,7 @@ mod tests {
             ResponseKind::RoutingTable(_) => "RoutingTable",
             ResponseKind::LinkQualityTable(_) => "LinkQualityTable",
             ResponseKind::LinkFeaturesTable(_) => "LinkFeaturesTable",
+            ResponseKind::DeliveryStatus(_) => "DeliveryStatus",
             ResponseKind::KeepaliveTable(_) => "KeepaliveTable",
             ResponseKind::ResolveRoute(_) => "ResolveRoute",
             ResponseKind::Ping(_) => "Ping",

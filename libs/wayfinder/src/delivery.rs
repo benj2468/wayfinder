@@ -170,6 +170,8 @@ pub struct FirstHopDelivery {
     /// Share of recent frames received, as 0..=255 for 0..=1. `None` until
     /// enough have been judged; drifts back towards 255 while nothing is.
     pub ratio: Option<u8>,
+    /// How long ago `ratio` last took in new frames. `None` when it has not.
+    pub ratio_age: Option<Duration>,
 }
 
 /// A change in what a source should say about one of its first hops.
@@ -761,6 +763,9 @@ impl<const DESTS: usize> SourceLedger<DESTS> {
                 delivered: slot.delivered,
                 judged: slot.judged,
                 ratio: slot.last_fold.map(|_| u8::MAX - slot.lost_at(now)),
+                ratio_age: slot
+                    .last_fold
+                    .map(|last| Duration::from_millis(now.elapsed_since(last).into())),
             })
         })
     }
@@ -871,6 +876,7 @@ impl ReceiverRow {
 #[derive(Debug)]
 pub struct ReceiverLedger<const SOURCES: usize> {
     rows: Vec<ReceiverRow, SOURCES>,
+    released_idle: u32,
 }
 
 impl<const SOURCES: usize> Default for ReceiverLedger<SOURCES> {
@@ -883,7 +889,16 @@ impl<const SOURCES: usize> ReceiverLedger<SOURCES> {
     /// An empty ledger.
     #[must_use]
     pub const fn new() -> Self {
-        Self { rows: Vec::new() }
+        Self {
+            rows: Vec::new(),
+            released_idle: 0,
+        }
+    }
+
+    /// How many rows have been released because their source went quiet.
+    #[must_use]
+    pub fn released_idle(&self) -> u32 {
+        self.released_idle
     }
 
     /// Sources being counted, out of `SOURCES`.
@@ -995,7 +1010,10 @@ impl<const SOURCES: usize> ReceiverLedger<SOURCES> {
     }
 
     fn release_idle(&mut self, now: Millis) {
+        let before = self.rows.len();
         self.rows.retain(|row| row.release_due_ms(now) != Some(0));
+        let released = u32::try_from(before - self.rows.len()).unwrap_or(u32::MAX);
+        self.released_idle = self.released_idle.saturating_add(released);
     }
 }
 
@@ -1254,6 +1272,24 @@ mod tests {
         assert_eq!(only(&ledger, 64).judged, 0);
         send(&mut ledger, at(64), mac(9), mac(5));
         assert_eq!(only(&ledger, 64).judged, 1);
+    }
+
+    /// The ratio drifts back to 1 while nothing is judged, so a reader needs to
+    /// know how old it is.
+    #[test]
+    fn a_ratio_says_how_long_ago_it_was_judged() {
+        let mut ledger = source::<1>();
+        for i in 0..32 {
+            send(&mut ledger, at(i), mac(9), mac(5));
+        }
+        let fresh = only(&ledger, 32);
+        assert_eq!((fresh.ratio, fresh.ratio_age), (None, None));
+        ledger
+            .apply_report(at(100), mac(9), report(31, u64::from(u32::MAX)))
+            .expect("applied");
+        let row = only(&ledger, 5_100);
+        assert_eq!(row.ratio, Some(255));
+        assert_eq!(row.ratio_age, Some(at(5_000)));
     }
 
     /// The running total answers "how many arrived", which a late report can
@@ -1710,8 +1746,10 @@ mod tests {
         ledger.count(at(0), mac(1), EPOCH, 0).expect("counted");
         ledger.next_report(at(2_000)).expect("report");
         assert_eq!(ledger.next_deadline(at(2_000)), Some(at(118_000)));
+        assert_eq!(ledger.released_idle(), 0);
         assert_eq!(ledger.next_report(at(120_000)), None);
         assert_eq!(ledger.occupancy(), 0);
+        assert_eq!(ledger.released_idle(), 1);
         assert_eq!(ledger.next_deadline(at(120_000)), None);
     }
 

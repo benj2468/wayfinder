@@ -68,11 +68,13 @@ use wayfinder_protos::wayfinder::v1alpha::CompleteUserRegistrationRequest;
 use wayfinder_protos::wayfinder::v1alpha::CreateUserInviteRequest;
 use wayfinder_protos::wayfinder::v1alpha::CreateUserInviteResponse;
 use wayfinder_protos::wayfinder::v1alpha::CreateUserRequest;
+use wayfinder_protos::wayfinder::v1alpha::DeliveryStatus;
 use wayfinder_protos::wayfinder::v1alpha::DenyCsrRequest;
 use wayfinder_protos::wayfinder::v1alpha::EnrollmentPolicy;
 use wayfinder_protos::wayfinder::v1alpha::FinishFirmwareUpdateRequest;
 use wayfinder_protos::wayfinder::v1alpha::FirmwareManifest;
 use wayfinder_protos::wayfinder::v1alpha::GetAlarmsRequest;
+use wayfinder_protos::wayfinder::v1alpha::GetDeliveryStatusRequest;
 use wayfinder_protos::wayfinder::v1alpha::GetFirmwareStatusRequest;
 use wayfinder_protos::wayfinder::v1alpha::GetFirmwareStatusResponse;
 use wayfinder_protos::wayfinder::v1alpha::GetKeepAliveTableRequest;
@@ -717,6 +719,18 @@ impl Client {
         {
             ResponseKind::LinkFeaturesTable(table) => Ok(table),
             other => Err(unexpected("LinkFeaturesTable", &other)),
+        }
+    }
+
+    /// Query how much of the node's tracked traffic arrived, and what it counts
+    /// for the nodes that track theirs.
+    pub async fn delivery_status(&mut self) -> anyhow::Result<DeliveryStatus> {
+        match self
+            .request(RequestKind::GetDeliveryStatus(GetDeliveryStatusRequest {}))
+            .await?
+        {
+            ResponseKind::DeliveryStatus(status) => Ok(status),
+            other => Err(unexpected("DeliveryStatus", &other)),
         }
     }
 
@@ -1716,6 +1730,7 @@ fn unexpected(want: &str, got: &ResponseKind) -> anyhow::Error {
         ResponseKind::RoutingTable(_) => "RoutingTable",
         ResponseKind::LinkQualityTable(_) => "LinkQualityTable",
         ResponseKind::LinkFeaturesTable(_) => "LinkFeaturesTable",
+        ResponseKind::DeliveryStatus(_) => "DeliveryStatus",
         ResponseKind::KeepaliveTable(_) => "KeepaliveTable",
         ResponseKind::ResolveRoute(_) => "ResolveRoute",
         ResponseKind::Ping(_) => "Ping",

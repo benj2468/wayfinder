@@ -687,6 +687,7 @@ mod tests {
             rx_ogm,
             tx_data,
             rx_data,
+            track_data: false,
             tx_keepalive_interval_ms: None,
             iface_name: String::new(),
         }
