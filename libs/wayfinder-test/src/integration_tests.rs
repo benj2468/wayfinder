@@ -733,6 +733,127 @@ fn an_unanchored_mesh_still_routes_and_tags() {
     }
 }
 
+/// Install a certificate on machine `index` through `CentralRouter::set_auth`,
+/// the path a host takes when it renews its own certificate (design 24's
+/// socket renewal ends in `RouterWrites::set_auth`): the same key and anchor as
+/// [`enable_auth`], only later dates.
+fn renew_own_cert(
+    node: &mut TestRouter,
+    authority: &wayfinder_auth::Authority,
+    index: usize,
+) -> wayfinder_auth::MembershipCert {
+    let kp = crate::driver::machine_keypair(index);
+    let cert = authority.issue_cert(
+        kp.derived_mac(),
+        kp.ed_pubkey(),
+        kp.x_pubkey(),
+        500,
+        2_000_000,
+    );
+    node.router_mut().set_auth(wayfinder::auth::OgmAuth::new(
+        kp,
+        cert,
+        authority.trust_anchor(),
+    ));
+    cert
+}
+
+/// Authenticated `line_of_three`, converged, with one frame proving the
+/// two-hop data path works before anything is changed.
+fn authed_line_of_three(authority: &wayfinder_auth::Authority) -> TestHarness {
+    let mut harness = line_of_three();
+    for (index, name) in ["machine1", "machine2", "machine3"].iter().enumerate() {
+        enable_auth(harness.get_machine_mut(name), authority, index);
+    }
+    // Several rounds, as in `a_healthy_authed_mesh_raises_no_alarms`: the
+    // relayed originators and the next-hop proofs need more than one.
+    for secs in 1..=4 {
+        converge_at(&mut harness, Duration::from_secs(secs * 40));
+    }
+    for router in harness.machines.values() {
+        assert_eq!(router.router().originator_count(), 2);
+    }
+    let m1 = harness.get_machine("machine1").ident;
+    let m3 = harness.get_machine("machine3").ident;
+    harness
+        .get_machine_mut("machine1")
+        .send_local(m3, b"before renewal");
+    harness.tick();
+    harness.tick();
+    harness.tick();
+    assert_eq!(
+        harness.get_machine("machine3").local_deliveries(),
+        vec![host_frame(m3, m1, b"before renewal")],
+        "the fixture's two-hop data path works before anything changes"
+    );
+    harness
+}
+
+/// wf-r3nw: a relay that renews its own certificate keeps carrying traffic.
+///
+/// Its key, address and trust anchor are unchanged, so nothing it learned is
+/// stale: neighbours' certificates and keys, routes, next-hop proofs. Before the
+/// fix `set_auth` treated the renewal as a new credential, reset the engine and
+/// emptied the neighbour cache, and the next frame through the relay was
+/// dropped for want of a route. Sent straight after the install, with no OGM
+/// round in between, so only state that survived the install can carry it.
+#[test]
+fn a_relay_renewing_its_own_certificate_keeps_routing() {
+    setup();
+    let authority = wayfinder_auth::Authority::from_seed(&[1; 32], 0xABCD);
+    let mut harness = authed_line_of_three(&authority);
+    let m1 = harness.get_machine("machine1").ident;
+    let m3 = harness.get_machine("machine3").ident;
+
+    let renewed = renew_own_cert(harness.get_machine_mut("machine2"), &authority, 1);
+
+    let relay = harness.get_machine("machine2").router();
+    assert_eq!(
+        relay.auth().map(|a| a.cert().as_bytes().to_vec()),
+        Some(renewed.as_bytes().to_vec()),
+        "the renewed certificate is the one in force"
+    );
+    assert_eq!(
+        relay.originator_count(),
+        2,
+        "the relay keeps the routes it learned under the same identity"
+    );
+
+    harness
+        .get_machine_mut("machine1")
+        .send_local(m3, b"after renewal");
+    harness.tick();
+    harness.tick();
+    harness.tick();
+    assert_eq!(
+        harness.get_machine("machine3").local_deliveries(),
+        vec![
+            host_frame(m3, m1, b"before renewal"),
+            host_frame(m3, m1, b"after renewal")
+        ],
+        "a frame sent straight after the relay's renewal is delivered"
+    );
+}
+
+/// The other half of wf-r3nw's fix: a credential under a **different trust
+/// anchor** is a new mesh, so everything learned under the old one is still
+/// discarded. (Same key, so only the anchor differs.)
+#[test]
+fn a_credential_under_another_anchor_still_resets_routing() {
+    setup();
+    let authority = wayfinder_auth::Authority::from_seed(&[1; 32], 0xABCD);
+    let mut harness = authed_line_of_three(&authority);
+
+    let other = wayfinder_auth::Authority::from_seed(&[2; 32], 0xABCD);
+    enable_auth(harness.get_machine_mut("machine2"), &other, 1);
+
+    assert_eq!(
+        harness.get_machine("machine2").router().originator_count(),
+        0,
+        "routes learned under the old anchor are dropped"
+    );
+}
+
 /// A healthy, fully-enrolled mesh raises **no** alarms at all.
 ///
 /// The regression test for design 09 §8.12, and the one this suite could not
