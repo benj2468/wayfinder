@@ -127,14 +127,14 @@ candidate's features, its oracle `−ln p`, and which slot each policy picked:
 ```
 row 0   4 candidates   oracle slot 3   batman slot 1
   slot            tq  link_quality  link_samples     age_ratio   ...      -ln p
-     0         0.518         0.475         0.199         3.195   ...      0.814
-     1         0.549         0.522         0.224         1.651   ...      0.598  batman
-     2         0.514         0.514         0.215         0.097   ...      0.445
-     3         0.529         0.757         0.265         0.156   ...      0.224  oracle
+     0         0.518         0.475         0.199         3.195   ...      0.830
+     1         0.549         0.522         0.224         1.651   ...      0.584  batman
+     2         0.514         0.514         0.215         0.097   ...      0.415
+     3         0.529         0.757         0.265         0.156   ...      0.188  oracle
 ```
 
-BATMAN takes slot 1 on a 0.02 TQ edge, and it is the path that delivers 55%
-(`exp(−0.598)`) instead of 80%.
+BATMAN takes slot 1 on a 0.02 TQ edge, and it is the path that delivers 56%
+(`exp(−0.584)`) instead of 83%.
 
 The feature tables `inspect` prints alongside are a range check, not
 decoration. Every column is scaled by a hand-written constant that the Rust
