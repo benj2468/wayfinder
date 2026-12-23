@@ -211,7 +211,7 @@ def held_graphs(
     sends packets to a neighbour for a path that neighbour does not hold; it
     does something else with them, often sending them straight back. Steering a
     mesh by such labels looped up to a tenth of its packets
-    (`steering_baseline`, wf-1fad)."""
+    (wf-1fad)."""
     held: dict[str, dict[Edge, float]] = {}
     for s in snapshots:
         for o in s.originators:

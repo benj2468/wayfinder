@@ -3766,19 +3766,6 @@ impl<
         self.batman.originator_table.values()
     }
 
-    /// Reach `destination` through `neighbor` whenever a usable path runs
-    /// through it; `None` goes back to ranking by TQ. Returns whether
-    /// `destination` is known. See [`batman::BatmanEngine::prefer_next_hop`].
-    #[cfg(feature = "steering")]
-    pub fn prefer_next_hop(
-        &mut self,
-        now: Duration,
-        destination: Mac,
-        neighbor: Option<Mac>,
-    ) -> bool {
-        self.batman.prefer_next_hop(now, destination, neighbor)
-    }
-
     /// The number of originators currently known — O(1).
     pub fn originator_count(&self) -> usize {
         self.batman.originator_table.len()

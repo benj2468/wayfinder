@@ -344,10 +344,6 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// announce-then-beacon schedule, two `u8`s per interface slot. Plus 72 for
 /// delivery tracking (design 46) at a board's zero capacity: its ten drop
 /// counters, the boot epoch, the next free number and two empty tables.
-///
-/// Not under `steering`, which no board turns on: it adds a preferred hop to
-/// every originator record.
-#[cfg(not(feature = "steering"))]
 #[test]
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();

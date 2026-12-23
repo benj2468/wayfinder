@@ -305,12 +305,6 @@ class PyDriver:
     def link_quality_records(self) -> list[PyLinkQualityRecord]:
         """Per-`(neighbor, interface)` local link-quality estimates."""
 
-    def prefer_next_hop(self, dest: PyMac, neighbor: PyMac | None) -> bool:
-        """Reach `dest` through `neighbor` whenever a usable path runs through
-        it, whatever the TQs say; `None` goes back to ranking by TQ. Returns
-        whether `dest` is known. It orders the paths the router already holds
-        and would accept, and never adds one."""
-
     def neighbor_count(self) -> int: ...
     def originator_occupancy(self) -> tuple[int, int]: ...
     def get_egress_interface(self, dest: PyMac) -> PyEgressInterface | None:

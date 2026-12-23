@@ -55,20 +55,6 @@ def pick_device() -> torch.device:
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
-OBJECTIVES = ("choice", "regret")
-"""What `train` minimises: `"choice"` is cross-entropy against the oracle's
-next hop, `"regret"` the delivery the pick is expected to lose
-(`lost_delivery`)."""
-
-
-def lost_delivery(batch: FeatureBatch) -> np.ndarray:
-    """`(n, MAX_PATHS)` float32: the delivery probability each slot gives up
-    against the row's best slot, `exp(-min cost) - exp(-cost)`. An empty slot
-    delivers nothing, so it gives up all of it."""
-    delivers = np.exp(-batch.cost)
-    return (delivers.max(axis=1, keepdims=True) - delivers).astype(np.float32)
-
-
 def train(
     batch: FeatureBatch,
     *,
@@ -77,32 +63,22 @@ def train(
     lr: float = 1e-3,
     device: torch.device | None = None,
     seed: int = 0,
-    objective: str = "choice",
 ) -> NextHopScorer:
-    """Fit a `NextHopScorer` on `batch`, towards one of `OBJECTIVES`.
+    """Fit a `NextHopScorer` on `batch`'s labelled rows.
 
-    Under `"choice"`, unlabelled rows (`NO_LABEL` — the oracle's hop was not a
-    candidate) are dropped from the loss: they have no correct slot, so any
-    target would be noise. They are still worth generating, and `evaluate`
-    counts them, since their frequency is how you tell "the model is wrong"
-    apart from "the router never had the right option".
-
-    Under `"regret"`, a row is dropped only when its candidates all lose the
-    same: the best of the candidates is a target whether or not the oracle's
-    hop is among them, and a near tie costs next to nothing to get wrong.
+    Unlabelled rows (`NO_LABEL` — the oracle's hop was not a candidate) are
+    dropped from the loss: they have no correct slot, so any target would be
+    noise. They are still worth generating, and `evaluate` counts them, since
+    their frequency is how you tell "the model is wrong" apart from "the
+    router never had the right option".
     """
-    if objective not in OBJECTIVES:
-        raise ValueError(f"objective={objective!r} not in {OBJECTIVES}")
     torch.manual_seed(seed)
     device = device or pick_device()
     model = NextHopScorer().to(device)
 
-    lost = lost_delivery(batch)
-    teaches = lost.max(axis=1) > 0 if objective == "regret" else batch.label != NO_LABEL
-    keep = np.flatnonzero(teaches)
+    keep = np.flatnonzero(batch.label != NO_LABEL)
     if keep.size == 0:
-        what = "labelled rows" if objective == "choice" else "rows with a choice"
-        raise ValueError(f"no {what} to train on")
+        raise ValueError("no labelled rows to train on")
     labelled = FeatureBatch(
         candidates=batch.candidates[keep],
         mask=batch.mask[keep],
@@ -113,8 +89,7 @@ def train(
 
     candidates, mask, context, label = _tensors(labelled, device)
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
-    lost_t = torch.from_numpy(lost[keep]).to(device)
-    cross_entropy = nn.CrossEntropyLoss()
+    loss_fn = nn.CrossEntropyLoss()
 
     model.train()
     for epoch in range(epochs):
@@ -123,10 +98,7 @@ def train(
             idx = order[start : start + batch_size]
             optimizer.zero_grad()
             logits = model(candidates[idx], mask[idx], context[idx])
-            if objective == "regret":
-                loss = (logits.softmax(dim=1) * lost_t[idx]).sum(dim=1).mean()
-            else:
-                loss = cross_entropy(logits, label[idx])
+            loss = loss_fn(logits, label[idx])
             if not torch.isfinite(loss):
                 raise RuntimeError(
                     f"training diverged: non-finite loss at epoch {epoch}, "

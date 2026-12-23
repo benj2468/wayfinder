@@ -46,7 +46,6 @@ fn node(paths: &[NeighborStats]) -> BatmanEngine<8> {
         resync_watch: None,
         paths: paths.iter().cloned().collect(),
         last_echoed: 0,
-        preferred_hop: None,
     };
     engine.originator_table.insert(mac(DEST), record).unwrap();
     engine
@@ -95,15 +94,6 @@ fn two_behind_but_not_overdue_is_not_late() {
 fn a_copy_heard_soon_after_never_makes_a_path_late() {
     let engine = node(&[path(2, 200, 10, 10_000), path(3, 100, 12, 11_500)]);
     assert_eq!(next_hop(&engine, 13_000), Some(mac(2)));
-}
-
-#[test]
-fn a_preferred_path_is_used_even_when_it_is_late() {
-    let mut engine = node(&[path(2, 200, 10, 10_000), path(3, 100, 12, 12_000)]);
-    assert!(engine.prefer_next_hop(at(12_000), mac(DEST), Some(mac(2))));
-    assert_eq!(next_hop(&engine, 12_000), Some(mac(2)));
-    engine.prefer_next_hop(at(12_000), mac(DEST), None);
-    assert_eq!(next_hop(&engine, 12_000), Some(mac(3)));
 }
 
 #[test]

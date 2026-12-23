@@ -183,9 +183,7 @@ impl<
     ///
     /// Drops paths that are stale, whose neighbor holds no current proof, or
     /// (open mesh) whose neighbor has not shown it hears us,
-    /// then takes the [`best_ranked`](Self::best_ranked) of the rest. With the
-    /// `steering` feature, a path through the record's preferred hop comes
-    /// before any other, unless that neighbor has missed its keep-alives.
+    /// then takes the [`best_ranked`](Self::best_ranked) of the rest.
     fn select_path<'a>(
         &self,
         now: core::time::Duration,
@@ -198,45 +196,7 @@ impl<
             .filter(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms))
             .filter(|p| self.proof_current(now, p.neighbor_ident))
             .filter(|p| self.hears_us(p.neighbor_ident));
-        #[cfg(any(test, feature = "steering"))]
-        if let Some(hop) = record.preferred_hop
-            && !self.keepalive_missed(now, hop)
-            && let Some(preferred) = self.best_ranked(
-                now,
-                eligible.clone().filter(|p| p.neighbor_ident == hop),
-                seed_ms,
-            )
-        {
-            return Some(preferred);
-        }
         self.best_ranked(now, eligible, seed_ms)
-    }
-
-    /// Reach `destination` through `neighbor` whenever a usable path runs
-    /// through it, whatever the TQs say; `None` goes back to ranking by TQ.
-    /// Returns whether `destination` is known: there is nowhere to keep a
-    /// preference for one that is not.
-    ///
-    /// The seam a learned policy steers by (design 59). It orders the paths
-    /// that already pass every gate (fresh, proven, two-way) and creates none,
-    /// so a wrong preference costs a worse path, never an unchecked one. This
-    /// node re-floods the path it now uses at that path's TQ, so its neighbors
-    /// see the choice.
-    #[cfg(any(test, feature = "steering"))]
-    pub fn prefer_next_hop(
-        &mut self,
-        now: core::time::Duration,
-        destination: Mac,
-        neighbor: Option<Mac>,
-    ) -> bool {
-        let Some(record) = self.originator_table.get_mut(&destination) else {
-            return false;
-        };
-        if record.preferred_hop != neighbor {
-            record.preferred_hop = neighbor;
-            self.refresh_selection(now, destination);
-        }
-        true
     }
 
     /// The best of `eligible`, the one ranking every selection shares: a
@@ -1688,8 +1648,6 @@ impl<
                 resync_watch: restored.and_then(|r| r.resync_watch),
                 paths: heapless::Vec::new(),
                 last_echoed: 0,
-                #[cfg(any(test, feature = "steering"))]
-                preferred_hop: None,
             };
             // Past capacity the same originators are evicted and re-learned
             // every round, which must not be an `info!` line per OGM.
@@ -4555,102 +4513,6 @@ mod tests {
             reflood_claim(&mut engine, 10, &ogm_via(3, 2, 1, 255)),
             Some((Some(mac(2)), 0))
         );
-    }
-
-    // ── a preferred next hop (design 59) ─────────────────────────────────────
-
-    /// Two live paths to originator 3: via 2 at TQ 190 and via 4 at TQ 90.
-    fn two_path_engine() -> BatmanEngine<4> {
-        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
-        feed(&mut engine, 0, &ogm_via(3, 2, 1, 200));
-        feed(&mut engine, 0, &ogm_via(3, 4, 1, 100));
-        engine
-    }
-
-    /// The preference decides between eligible paths, in forwarding and in
-    /// the reported cache alike, until it is cleared.
-    #[test]
-    fn a_preferred_next_hop_outranks_a_higher_tq() {
-        let now = core::time::Duration::ZERO;
-        let mut engine = two_path_engine();
-        assert_eq!(engine.next_hop(now, mac(3)), Some(mac(2)));
-
-        assert!(engine.prefer_next_hop(now, mac(3), Some(mac(4))));
-        assert_eq!(engine.next_hop(now, mac(3)), Some(mac(4)));
-        assert_eq!(engine.lookup_route(mac(3)), Some(mac(4)));
-        assert_eq!(engine.originator_table[&mac(3)].max_tq, 90);
-
-        assert!(engine.prefer_next_hop(now, mac(3), None));
-        assert_eq!(engine.next_hop(now, mac(3)), Some(mac(2)));
-        assert_eq!(engine.lookup_route(mac(3)), Some(mac(2)));
-    }
-
-    /// The re-flood offers the path this node forwards on, at that path's TQ:
-    /// a steered node must not advertise the better path it is not using.
-    #[test]
-    fn a_reflood_describes_the_preferred_path() {
-        let mut engine = two_path_engine();
-        engine.prefer_next_hop(core::time::Duration::ZERO, mac(3), Some(mac(4)));
-        assert_eq!(
-            reflood_claim(&mut engine, 0, &ogm_via(3, 2, 2, 200)),
-            Some((Some(mac(4)), 90))
-        );
-    }
-
-    /// A preference names a path; it cannot create one, and an originator the
-    /// table does not hold has nowhere to keep it.
-    #[test]
-    fn a_preference_for_an_unknown_path_changes_nothing() {
-        let now = core::time::Duration::ZERO;
-        let mut engine = two_path_engine();
-        assert!(engine.prefer_next_hop(now, mac(3), Some(mac(9))));
-        assert_eq!(engine.next_hop(now, mac(3)), Some(mac(2)));
-        assert!(!engine.prefer_next_hop(now, mac(8), Some(mac(2))));
-        assert_eq!(engine.next_hop(now, mac(8)), None);
-    }
-
-    /// The gates come first: a preferred neighbour that has not proven itself
-    /// is still never forwarded to.
-    #[test]
-    fn a_preference_cannot_select_an_unproven_neighbour() {
-        let now = core::time::Duration::ZERO;
-        let mut engine = proving_engine();
-        engine.note_proven(now, mac(2), 0);
-        feed(&mut engine, 0, &ogm_via(3, 2, 1, 200));
-        feed(&mut engine, 0, &ogm_via(3, 4, 1, 100));
-        engine.prefer_next_hop(now, mac(3), Some(mac(4)));
-        assert_eq!(engine.next_hop(now, mac(3)), Some(mac(2)));
-    }
-
-    /// A preferred path that has aged out loses to a live one.
-    #[test]
-    fn a_preference_does_not_outlive_its_path() {
-        let mut engine = two_path_engine();
-        engine.prefer_next_hop(core::time::Duration::ZERO, mac(3), Some(mac(4)));
-        for (at, seqno) in (2..40).map(|n| (u64::from(n), n)) {
-            feed(&mut engine, at * 10, &ogm_via(3, 2, seqno, 200));
-        }
-        assert_eq!(
-            engine.next_hop(core::time::Duration::from_secs(390), mac(3)),
-            Some(mac(2))
-        );
-    }
-
-    /// A neighbour past its keep-alive budget is known to be silent, and the
-    /// preference does not override that while anything else is alive.
-    #[test]
-    fn a_preference_yields_when_the_neighbour_misses_its_keepalives() {
-        let secs = core::time::Duration::from_secs;
-        let mut engine = two_path_engine();
-        // A keep-alive counts only from a neighbor its own OGM has introduced.
-        feed(&mut engine, 0, &ogm_via(4, 4, 1, 200));
-        feed(&mut engine, 0, &keepalive_frame(4, 1));
-        feed(&mut engine, 1, &keepalive_frame(4, 1));
-        engine.prefer_next_hop(secs(1), mac(3), Some(mac(4)));
-        assert_eq!(engine.next_hop(secs(1), mac(3)), Some(mac(4)));
-        // Three missed heartbeats, and both paths still inside their six OGMs.
-        assert!(engine.keepalive_missed(secs(5), mac(4)));
-        assert_eq!(engine.next_hop(secs(5), mac(3)), Some(mac(2)));
     }
 
     /// An engine on an authenticated mesh, where a next hop must prove itself.

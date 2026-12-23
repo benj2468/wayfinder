@@ -795,11 +795,6 @@ pub struct OriginatorRecord {
     /// is answered once. Zero before the first, which a counter that starts at
     /// one reaches only by wrapping.
     pub last_echoed: u32,
-    /// The neighbor a caller's policy wants this originator reached through
-    /// ([`BatmanEngine::prefer_next_hop`]), or `None` to rank by TQ alone. It
-    /// lives and dies with the record, so an evicted originator forgets it.
-    #[cfg(any(test, feature = "steering"))]
-    pub preferred_hop: Option<Mac>,
 }
 
 /// A snapshot of one interface's adaptive OGM emission schedule, as paced by

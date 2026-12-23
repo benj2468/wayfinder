@@ -142,8 +142,6 @@ impl PyOriginatorRecord {
             paths,
             // Echo dedup bookkeeping (design 30), the same.
             last_echoed: _,
-            // What the caller itself set, through `prefer_next_hop`.
-            preferred_hop: _,
         } = record;
         Self {
             originator: PyMac(*neighbor_ident),

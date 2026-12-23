@@ -7,8 +7,6 @@ generates data.
 
 from __future__ import annotations
 
-import dataclasses
-
 import numpy as np
 import pytest
 
@@ -16,7 +14,6 @@ torch = pytest.importorskip("torch")
 
 from wayfinder_ml import schema
 from wayfinder_ml.train import NextHopScorer, choose, evaluate, train
-from wayfinder_ml.train.loop import lost_delivery
 
 
 def _learnable_batch(rows: int = 512) -> schema.FeatureBatch:
@@ -133,27 +130,3 @@ def test_choose_returns_the_slot_evaluate_scores() -> None:
 
     batch.mask[0] = False
     assert choose(model, batch, device=torch.device("cpu"))[0] == schema.NO_LABEL
-
-
-def test_the_regret_objective_learns_from_rows_the_oracle_cannot_label() -> None:
-    """Half of a real dataset has no label, because the best next hop is not a
-    candidate. Its costs still say which candidate loses least."""
-    learnable = _learnable_batch()
-    batch = dataclasses.replace(
-        learnable,
-        label=np.full(learnable.rows, schema.NO_LABEL, dtype=np.int8),
-        cost=1.0 - learnable.candidates[:, :, 1],
-    )
-    with pytest.raises(ValueError, match="no labelled rows"):
-        train(batch, epochs=1)
-
-    model = train(batch, epochs=60, objective="regret")
-    picked = choose(model, batch)
-    assert (picked == learnable.label).mean() > 0.9
-
-
-def test_lost_delivery_is_measured_from_the_best_candidate() -> None:
-    batch = _learnable_batch(rows=1)
-    batch.cost[0] = [0.0, np.log(2), np.inf, 0.0]
-    lost = lost_delivery(batch)
-    assert lost[0].tolist() == pytest.approx([0.0, 0.5, 1.0, 0.0])

@@ -154,12 +154,7 @@ fn a_board_profile_engine_fits_a_board() {
     // The `nrf52840` profile exactly: 32 originators and -- since the LoRa link
     // came out -- **two** interfaces. The second parameter is `MAX_INTERFACES`,
     // so a `3` here would measure a shape no board is built at.
-    //
-    // Less the preferred hop, which every record carries under test but no
-    // board does: only the `steering` feature adds it. It is seven bytes, and
-    // eight once the record is padded back to its alignment.
-    let preferred = size_of::<Option<Mac>>().next_multiple_of(align_of::<u64>());
-    let engine = size_of::<BatmanEngine<32, 2, 16, 4>>() - 32 * preferred;
+    let engine = size_of::<BatmanEngine<32, 2, 16, 4>>();
     assert!(
         engine <= 10_000,
         "a 32-originator engine is {engine} B; the equivalent three-interface \
