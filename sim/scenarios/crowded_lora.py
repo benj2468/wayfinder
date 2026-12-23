@@ -48,19 +48,12 @@ arithmetic checks the simulation.
 module (`libs/rylr998`) or a raw SX126x (`libs/lora-link`), both of which
 send the moment they are handed a frame: a transmit delay of 0
 (`LORA_TX_DELAY_S`, design 50 §3.2). The published sweep still runs on
-`timing="tick"`, held back under design 50 §4: under arrival timing a sensor
-never hears the gateway echo its own advert. The gateway and the other
-sensors finish receiving that advert at the same instant and forward it at
-once, the nearest forward wins the receiver's capture, and the echo that
-would prove the link works both ways is lost. With adverts every 30 minutes,
-median delivery over seeds 0-9 falls from 1.00 to 0.29 at 4 sensors and from
-1.00 to 0.21 at 6 (at the 10 ms default delay, 0.50 and 0.31: one advert is
-72 ms on air, so 10 ms does not separate the forwards). That is the
-simulator's result at a delay read from the driver source, not measured on a
-board, so the check is a RYLR998 node's receive-to-transmit latency on the
-HIL rig; if it holds, the answer is the router's (a forward jitter, design 50
-§7). Filed as wf-qbii. `--timing
-arrival` runs the sweep the new way.
+`timing="tick"`. It was held there under design 50 §4, because under arrival
+timing the gateway and the other sensors answered an advert at the same
+instant and the answers collided at the sensor that sent it (wf-qbii). A node
+now waits a random time first, up to 2 s on LoRa (design 61), and arrival
+timing delivers what tick timing does. Moving the published sweep over is
+wf-t1ck. `--timing arrival` runs it the new way.
 
 Run: `uv run --group sim python sim/scenarios/crowded_lora.py [--export DIR] [--timing arrival]`
 """
