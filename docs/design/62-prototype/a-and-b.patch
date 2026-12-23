@@ -1,0 +1,64 @@
+diff --git a/libs/batman/src/engine.rs b/libs/batman/src/engine.rs
+index 8a5e940..925b865 100644
+--- a/libs/batman/src/engine.rs
++++ b/libs/batman/src/engine.rs
+@@ -200,7 +200,7 @@ impl<
+         let eligible = record
+             .paths
+             .iter()
+-            .filter(|p| !Self::path_stale(now_ms, p, seed_ms))
++            .filter(|p| !Self::path_stale(now_ms, p, seed_ms) || (p.neighbor_ident == record.neighbor_ident && self.keepalive.contains_key(&p.neighbor_ident) && !self.keepalive_missed(now, p.neighbor_ident)))
+             .filter(|p| self.proof_current(now, p.neighbor_ident))
+             .filter(|p| self.hears_us(p.neighbor_ident));
+         let current = record.best_next_hop;
+@@ -264,7 +264,7 @@ impl<
+     fn path_late<'a>(
+         now: Millis,
+         path: &NeighborStats,
+-        mut others: impl Iterator<Item = &'a NeighborStats>,
++        mut others: impl Iterator<Item = &'a NeighborStats> + Clone,
+         seed_ms: u32,
+     ) -> bool {
+         let interval_ms = match path.interval_estimate_ms {
+@@ -272,6 +272,8 @@ impl<
+             learned => learned,
+         };
+         let late_ms = interval_ms.saturating_add(interval_ms / 2);
++        let others_newer = others.clone().any(|q| (q.last_seqno.wrapping_sub(path.last_seqno) as i32) > 0);
++        if others_newer && now.elapsed_since(path.last_heard) > interval_ms.saturating_mul(crate::MAX_MISSED_OGMS) { return true; }
+         now.elapsed_since(path.last_heard) > late_ms
+             && others.any(|q| {
+                 q.last_seqno.wrapping_sub(path.last_seqno) as i32 >= crate::LATE_SEQNO_LAG
+@@ -824,13 +826,10 @@ impl<
+     ///
+     /// [`MAX_MISSED_OGMS`]: crate::MAX_MISSED_OGMS
+     fn path_stale(now: Millis, path: &NeighborStats, seed_ms: u32) -> bool {
+-        Self::is_stale(
+-            now,
+-            path.last_heard,
+-            path.interval_estimate_ms,
+-            seed_ms,
+-            crate::MAX_MISSED_OGMS,
+-        )
++        let est = if path.interval_estimate_ms == 0 { seed_ms } else { path.interval_estimate_ms };
++        let mut ramp = 0u32;
++        for j in 1..=3u32 { ramp = ramp.saturating_add(est.saturating_mul(2 << j).min(seed_ms)); }
++        now.elapsed_since(path.last_heard) > est.saturating_mul(crate::MAX_MISSED_OGMS).max(ramp)
+     }
+ 
+     /// The interval to seed a freshly-heard neighbor's keep-alive miss budget
+@@ -937,10 +936,13 @@ impl<
+         let seed_ms = self.seed_interval_ms();
+         let before = self.originator_table.len();
+ 
++        let ka = &self.keepalive;
++        let ks = self.keepalive_seed_interval_ms();
+         for record in self.originator_table.values_mut() {
++            let o = record.neighbor_ident;
+             record
+                 .paths
+-                .retain(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms));
++                .retain(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms) || (p.neighbor_ident == o && ka.get(&o).is_some_and(|k| !Self::is_stale(Millis::from_duration(now), k.last_heard, k.interval_estimate_ms, ks, crate::MAX_MISSED_KEEPALIVES))));
+         }
+         self.symmetry.realign();
+         let lost_next_hop = self.recompute_all_best(now);
