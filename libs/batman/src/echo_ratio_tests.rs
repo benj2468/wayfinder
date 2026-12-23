@@ -102,14 +102,15 @@ fn the_newest_emission_counts_only_once_echoed() {
 }
 
 #[test]
-fn a_first_echo_counts_only_older_emissions_as_heard() {
+fn a_first_echo_counts_only_itself() {
     let mut l = Links::new();
     l.round(0, 9, false);
     let heard = l.emit(0);
     l.round(0, 3, false);
     l.echo(heard);
-    // Thirteen emissions, the newest not counted: ten heard, two not.
-    assert_eq!(l.ratio(), Some((10, 12)));
+    // Thirteen emissions, the newest not counted: one heard by luck is no
+    // evidence for the others.
+    assert_eq!(l.ratio(), Some((1, 12)));
     // `heard` is three back; it leaves the window with the thirteenth more.
     l.round(0, MAX_MISSED_ECHOES - 4, false);
     assert_eq!(l.verified(), 1);
