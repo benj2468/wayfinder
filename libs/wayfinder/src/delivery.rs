@@ -1267,17 +1267,38 @@ mod tests {
     #[test]
     fn a_group_times_out_after_its_last_send_and_no_earlier() {
         let mut ledger = source::<1>();
-        // Eight sends 100 ms apart: period 2 s, so the timeout is 5 s.
+        // Eight sends 100 ms apart: period 2 s, so the timeout is 9 s.
         for i in 0..8 {
             send(&mut ledger, at(i * 100), mac(9), mac(5));
         }
-        assert_eq!(ledger.next_deadline(at(700)), Some(at(5_000)));
-        ledger.poll(at(5_699));
-        assert_eq!(only(&ledger, 5_699).judged, 0);
-        ledger.poll(at(5_700));
-        let row = only(&ledger, 5_700);
+        assert_eq!(ledger.next_deadline(at(700)), Some(at(9_000)));
+        ledger.poll(at(9_699));
+        assert_eq!(only(&ledger, 9_699).judged, 0);
+        ledger.poll(at(9_700));
+        let row = only(&ledger, 9_700);
         assert_eq!((row.judged, row.delivered), (8, 0));
-        assert_eq!(ledger.next_deadline(at(5_700)), None);
+        assert_eq!(ledger.next_deadline(at(9_700)), None);
+    }
+
+    /// Reports cross the same lossy air as the data. A flow whose frames all
+    /// arrive must not read as failing because three reports in a row did not.
+    #[test]
+    fn three_lost_reports_in_a_row_judge_nothing_lost() {
+        let mut ledger = source::<1>();
+        for i in 0..100 {
+            let now = i * 200;
+            ledger.poll(at(now));
+            send(&mut ledger, at(now), mac(9), mac(5));
+            // Every 2 s, but for the ones at 6 s, 8 s and 10 s.
+            if i % 10 == 0 && !(30..=50).contains(&i) {
+                ledger
+                    .apply_report(at(now), mac(9), report(i as u32, u64::MAX))
+                    .expect("applied");
+            }
+            let ratio = only(&ledger, now).ratio;
+            assert!(ratio.is_none_or(|r| r == 255), "{ratio:?} at {now} ms");
+        }
+        assert_eq!(only(&ledger, 19_800).judged, 91);
     }
 
     #[test]
@@ -1635,11 +1656,11 @@ mod tests {
         }
     }
 
-    /// Design 46 §3.4: at 10 pkt/s a dropper shows within about 6.5 s, at
-    /// 1 pkt/s within about 24 s.
+    /// Design 46 §3.4: at 10 pkt/s a dropper shows within about 8 s, at
+    /// 1 pkt/s within about 32 s.
     #[test]
     fn a_dropper_pulls_the_ratio_under_half_in_the_time_the_design_says() {
-        for (gap_ms, onset, budget_ms) in [(100, 200, 7_000), (1_000, 40, 26_000)] {
+        for (gap_ms, onset, budget_ms) in [(100, 200, 8_500), (1_000, 40, 34_000)] {
             let (_, _, ratios) = run(gap_ms, onset + 100, 200, |seq| seq < onset);
             let start = u64::from(onset) * gap_ms;
             let (seen, _) = ratios
