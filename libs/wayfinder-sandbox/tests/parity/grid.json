@@ -1,7 +1,7 @@
 {
-  "about": "Twelve nodes, corner to corner both ways. Now and then a route is lost for seconds (mostly wf-qbii), so ten seeds pin delivery only loosely: over 80 the engines agree (0.947 and 0.938, standard error 0.012 or less). The retries are the tight check.",
+  "about": "Twelve nodes, corner to corner both ways. Now and then a route is lost for seconds (mostly wf-qbii), which piles retries onto that seed, so this scene runs 40: at ten, one bad seed in the Python engine moves the mean past the band. Delivery is still pinned only loosely. The retries are the tight check: 0.177 to 0.185 over 40 seeds before and after designs 34 and 41.",
   "expect": {
-    "seeds": 10,
+    "seeds": 40,
     "delivered": [
       0.85,
       1
