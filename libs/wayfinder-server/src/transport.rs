@@ -1401,12 +1401,15 @@ where
         // authority would send an operator looking for CA state on a machine
         // that has none.
         //
-        // One request kind pair, because the enrollment tier has exactly one
-        // mutation. Anything added to that tier in `rpc_table!` that names a
-        // MAC needs a line here.
+        // A login names one too, as the address its session key derives: that
+        // key is a free field, and the authority's is public. Anything added to
+        // the enrollment tier in `rpc_table!` that names a MAC or a key needs a
+        // line here.
         let names_own_mac = match &request.request {
             Some(ReqKind::SubmitCsr(csr)) => csr.node_mac == own_mac.0,
             Some(ReqKind::ApproveCsr(approve)) => approve.node_mac == own_mac.0,
+            Some(ReqKind::AuthenticateUser(login)) => <&[u8; 32]>::try_from(&login.ed_pubkey[..])
+                .is_ok_and(|ed| wayfinder_auth::derive_mac(ed) == own_mac),
             _ => false,
         };
         if names_own_mac && authority_tx.is_some() {
@@ -1420,7 +1423,7 @@ where
                 key = ?peer_key,
                 %peer_addr,
                 ?own_mac,
-                "drop: refusing a CSR naming this node, which is the authority"
+                "drop: refusing a CSR or login naming this node, which is the authority"
             );
             send_response(
                 &mut responses,
@@ -4989,6 +4992,52 @@ mod tests {
             matches!(&resp.response, Some(Response::Error(_))),
             "approving a queued CSR for the authority's own MAC was allowed: {resp:?}"
         );
+
+        drop(client);
+        let _ = server.await;
+    }
+
+    /// The same rule for a login, whose address is the one its session key
+    /// derives. Any account could name the authority's key, which clients pin
+    /// and so is public; ending that "session" would revoke the authority.
+    #[tokio::test]
+    async fn a_login_naming_the_authoritys_own_key_is_refused() {
+        let (own_node, _cert, anchor, ca_own) = enrolled_device(1);
+        let (mut client, server) = spawn_authenticated_server(
+            ca_own,
+            AuthContext {
+                own_key: Some(ca_own),
+                anchor: Some(anchor),
+                revoked: Vec::new(),
+                own_mac: own_node.derived_mac(),
+                now_unix: 100,
+            },
+        );
+        client
+            .send(encode_request(Request::Authenticate(AuthenticateRequest {
+                cert: Vec::new(),
+            })))
+            .await
+            .unwrap();
+        let _ack = client.next().await.unwrap().unwrap();
+
+        for (ed_pubkey, refused) in [(own_node.ed_pubkey().to_vec(), true), (vec![7; 32], false)] {
+            client
+                .send(encode_request(Request::AuthenticateUser(
+                    wayfinder_protos::wayfinder::v1alpha::AuthenticateUserRequest {
+                        ed_pubkey,
+                        ..Default::default()
+                    },
+                )))
+                .await
+                .unwrap();
+            let resp = WayfinderResponse::decode(client.next().await.unwrap().unwrap()).unwrap();
+            assert_eq!(
+                matches!(&resp.response, Some(Response::Error(e)) if e.message.contains("certificate authority")),
+                refused,
+                "{resp:?}"
+            );
+        }
 
         drop(client);
         let _ = server.await;

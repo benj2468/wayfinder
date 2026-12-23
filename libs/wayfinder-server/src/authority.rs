@@ -787,11 +787,16 @@ impl CertAuthority {
     /// expression byte-for-byte twice, which is exactly the shape that drifts:
     /// a later change tightening one door and not the other would leave the
     /// looser one as the way in.
+    ///
+    /// A signed-in person's session is not a holder: nobody approved its key as
+    /// a device. A revoked one still counts, so its key is parked for approval
+    /// rather than signed under `auto_approve`.
     fn live_holder(&self, mac: Mac, ed: &[u8; 32]) -> Option<(bool, bool, u64)> {
         self.log
             .issued()
             .iter()
             .find(|c| c.node_mac == mac.0 && self.now_unix() <= c.not_after)
+            .filter(|c| !c.user || c.revoked)
             .map(|c| {
                 (
                     c.ed_pubkey == *ed,
@@ -799,6 +804,16 @@ impl CertAuthority {
                     c.not_after.saturating_sub(c.not_before),
                 )
             })
+    }
+
+    /// Whether `mac` is a signed-in person's live session. A device certificate
+    /// must not be issued over one: that row is the only record of whose session
+    /// it is, so ending the account's access would miss it.
+    fn is_live_session(&self, mac: Mac) -> bool {
+        self.log
+            .issued()
+            .iter()
+            .any(|c| c.node_mac == mac.0 && c.user && !c.revoked && self.now_unix() <= c.not_after)
     }
 
     /// Re-issue for a holder that asked **over the mesh** (design 24).
@@ -1338,9 +1353,9 @@ impl CertAuthority {
             // The certificate's *own* expiry, not this authority's
             // `cert_ttl_secs`. A session's lifetime belongs to the account that
             // holds it and may be longer than the authority's, in which case
-            // the conservative guess `Self::revoke` makes for a device would
-            // stop being enforced while the certificate it cancels still
-            // verified — a revocation with a hole at the end of it.
+            // the revocation would stop being enforced while the certificate it
+            // cancels still verified — a revocation with a hole at the end of
+            // it.
             .map(|(mac, not_after)| self.authority.revoke(*mac, self.now_unix(), *not_after))
             .collect();
         let macs: Vec<Mac> = sessions.iter().map(|(mac, _)| *mac).collect();
@@ -2089,6 +2104,10 @@ fn mark_revoked(issued: &mut [IssuedCertData], macs: &[Mac]) {
     }
 }
 
+/// Why a signed-in session's key gets no device certificate.
+const SESSION_KEY_NOT_ENROLLABLE: &str =
+    "this key belongs to a signed-in session; enroll the device with a key of its own";
+
 impl MeshAuthority for CertAuthority {
     fn trust_anchor_bytes(&self) -> Vec<u8> {
         self.authority.trust_anchor().to_bytes().to_vec()
@@ -2160,11 +2179,25 @@ impl MeshAuthority for CertAuthority {
         // may grant a shift or a minute, but not a decade, whatever lifetime
         // the mesh's *devices* are admitted for.
         check_session_ttl(ttl_secs, self.allow_unbounded_cert_ttl)?;
-        // A user's MAC is derived from the session key it just presented, so it
-        // is fresh on every login and can never contend with a device's:
-        // `submit_csr`'s impersonation guard is about MACs a client *names*,
-        // and this one is not named by anybody.
         let mac = wayfinder_auth::derive_mac(&ed);
+        // An honest client logs in with a key it just generated, but the key is
+        // a free field of the request and nothing proves the caller holds it.
+        // So it must not name a row that is not this account's: replacing a
+        // device's would clear its revocation, or end its real certificate with
+        // the session. A lapsed row counts too, being a device's history.
+        // Checked after the credentials, so only an account holder learns that
+        // a key is on file.
+        if self
+            .log
+            .issued()
+            .iter()
+            .any(|c| c.node_mac == mac.0 && !(c.user && account.matches(&c.account_id)))
+        {
+            tracing::warn!(%username, node_mac = ?mac, "drop: login naming a key already on file");
+            return Err("this key is already on file with this authority; sign in \
+                        with a newly generated one"
+                .to_string());
+        }
         // The account id read above is durable by now: the `mutate_users` this
         // path already performs persists the whole state, ids included, before
         // the `mutate_issued` below records the certificate. That ordering is
@@ -2254,6 +2287,9 @@ impl MeshAuthority for CertAuthority {
         if let Err(why) = check_mac_derives_from(mac, &ed, false) {
             return Ok(CsrOutcome::Rejected(why));
         }
+        if self.is_live_session(mac) {
+            return Ok(CsrOutcome::Rejected(SESSION_KEY_NOT_ENROLLABLE.to_string()));
+        }
 
         // A MAC that already holds a certificate inside its validity window is handled off
         // `issued` (not `held`, which is evicted at pending_ttl) so protection outlives the
@@ -2275,9 +2311,8 @@ impl MeshAuthority for CertAuthority {
         // honoured mesh-wide: revocation defeated by the act of revoking.
         //
         // This lock used to be only as long-lived as the *issued record*, which
-        // is a narrower thing than the revocation: `revoke` stamps its
-        // `RevocationRecord` `not_after` at `now + cert_ttl_secs`, so it
-        // outlives the certificate it cancels, and this log row does not.
+        // is a narrower thing than the revocation: a `RevocationRecord` can
+        // outlive the certificate it cancels, and this log row does not.
         // Between the row expiring and the revocation expiring the MAC was free
         // again — issue #39, and a stranger issued in that window got a
         // certificate post-dating the revocation and honoured mesh-wide.
@@ -2494,6 +2529,10 @@ impl MeshAuthority for CertAuthority {
         // The X25519 key, for the same reason (issue #103): a row parked before
         // low-order keys were refused would otherwise be signed here.
         x25519_pubkey_of(&x)?;
+        // The key may have signed in since the request was parked.
+        if self.is_live_session(mac) {
+            return Err(SESSION_KEY_NOT_ENROLLABLE.to_string());
+        }
         // Sign now (stamping the current clock) and stash the bytes; the node
         // collects them on its next poll.  Restart the entry's TTL clock so the
         // node gets a full pending-TTL window to collect from the approval.
@@ -2646,9 +2685,18 @@ impl MeshAuthority for CertAuthority {
             );
         }
         let mac = node_mac_of(node_mac)?;
-        // The revocation must outlive any cert we issued for the node, so reuse
-        // the same ttl window from now; passive expiry then takes over.
-        let not_after = self.now_unix().saturating_add(self.cert_ttl_secs);
+        // The revocation must outlive any cert we issued for the node; passive
+        // expiry then takes over. That is not always this authority's default
+        // window: an approval can grant a longer one. An earlier revocation's
+        // end counts as well, because a node holds one record per address and
+        // this one replaces it.
+        let on_file = self.log.issued().iter();
+        let on_file = on_file.filter(|c| c.node_mac == mac.0).map(|c| c.not_after);
+        let revoked = self.log.revocations().iter();
+        let revoked = revoked.filter(|r| r.node_mac == mac.0);
+        let not_after = on_file
+            .chain(revoked.map(|r| r.not_after.get()))
+            .fold(self.now_unix().saturating_add(self.cert_ttl_secs), u64::max);
         let record = self.authority.revoke(mac, self.now_unix(), not_after);
 
         // Mark the issued entry revoked (retained for ListCerts observability),
@@ -4505,6 +4553,150 @@ mod tests {
             ca.submit_csr(&mac, &ed, &x, "").unwrap(),
             CsrOutcome::Pending
         ));
+    }
+
+    /// An approval-gated CA with a Viewer account, and the account's TOTP
+    /// secret: the least privilege a login can be attempted with.
+    fn approval_ca_with_viewer() -> (CertAuthority, Vec<u8>) {
+        let mut ca = approval_ca();
+        let user = UserRecord::new("ops", "hunter2", UserRole::Viewer, 900).unwrap();
+        let secret = user.totp_secret.clone().unwrap();
+        ca.add_user(user).unwrap();
+        (ca, secret)
+    }
+
+    /// The session key is a free field of the login request, so a login can
+    /// name a device's. Replacing the device's row with a session's would clear
+    /// its revocation, and hand its address to whoever's account it was.
+    #[test]
+    fn a_login_naming_a_devices_key_is_refused_and_leaves_its_record_alone() {
+        for revoke in [false, true] {
+            let (mut ca, secret) = approval_ca_with_viewer();
+            let (ed, x) = node_keys(2);
+            let mac = node_mac(2);
+            ca.submit_csr(&mac, &ed, &x, "").unwrap();
+            ca.approve_csr(&mac, None).unwrap();
+            if revoke {
+                ca.revoke(&mac).unwrap();
+            }
+            // The fields a session row would change.
+            let row = |ca: &CertAuthority| {
+                let certs = ca.list_certs();
+                assert_eq!(certs.len(), 1);
+                (certs[0].user, certs[0].revoked, certs[0].not_after)
+            };
+            let before = row(&ca);
+
+            // Inside the certificate's window, then after it has lapsed.
+            for now in [200, 100_000] {
+                ca.set_now_unix(now);
+                let code = live_code(&secret, now);
+                assert!(
+                    ca.authenticate_user("ops", "hunter2", &code, &ed, &x)
+                        .is_err()
+                );
+                assert_eq!(row(&ca), before, "revoked: {revoke}, at {now}");
+            }
+        }
+    }
+
+    /// One account's login must not take over another's session row: the row's
+    /// account is what disabling the first account revokes by.
+    #[test]
+    fn a_login_naming_another_accounts_session_key_is_refused() {
+        let (mut ca, secret) = approval_ca_with_viewer();
+        let other = UserRecord::new("eve", "hunter3", UserRole::Viewer, 900).unwrap();
+        let other_secret = other.totp_secret.clone().unwrap();
+        ca.add_user(other).unwrap();
+        let (ed, x) = node_keys(7);
+        ca.authenticate_user("ops", "hunter2", &live_code(&secret, 100), &ed, &x)
+            .unwrap();
+
+        let code = live_code(&other_secret, 100);
+        assert!(
+            ca.authenticate_user("eve", "hunter3", &code, &ed, &x)
+                .is_err()
+        );
+        assert_eq!(ca.revoke_user_sessions("ops").unwrap().len(), 1);
+    }
+
+    /// A signed-in person is not an enrolled device, and enrolling their key
+    /// would replace the session's row, the only record of whose it is: ending
+    /// the account's access would then miss it.
+    #[test]
+    fn a_live_sessions_key_cannot_be_enrolled_or_renewed() {
+        for auto_approve in [false, true] {
+            let mut ca = CertAuthority::new(&[1; 32], 0xABCD, 1000, None, auto_approve);
+            ca.set_now_unix(100);
+            let user = UserRecord::new("ops", "hunter2", UserRole::Admin, 900).unwrap();
+            let secret = user.totp_secret.clone().unwrap();
+            ca.add_user(user).unwrap();
+            let (ed, x) = node_keys(7);
+            let mac = node_mac(7);
+            ca.authenticate_user("ops", "hunter2", &live_code(&secret, 100), &ed, &x)
+                .unwrap();
+
+            assert!(matches!(
+                ca.renew_holder(&mac, &ed, &x).unwrap(),
+                RenewalOutcome::Refused(_)
+            ));
+            assert!(matches!(
+                ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+                CsrOutcome::Rejected(_)
+            ));
+            assert_eq!(ca.revoke_user_sessions("ops").unwrap().len(), 1);
+        }
+    }
+
+    /// The same, for a request parked before the key was used to sign in.
+    #[test]
+    fn approving_a_request_whose_key_has_since_signed_in_is_refused() {
+        let (mut ca, secret) = approval_ca_with_viewer();
+        let (ed, x) = node_keys(7);
+        let mac = node_mac(7);
+        ca.submit_csr(&mac, &ed, &x, "").unwrap();
+        ca.authenticate_user("ops", "hunter2", &live_code(&secret, 100), &ed, &x)
+            .unwrap();
+
+        assert!(ca.approve_csr(&mac, None).is_err());
+        assert_eq!(ca.revoke_user_sessions("ops").unwrap().len(), 1);
+    }
+
+    /// Ending a session holds for its key even where approval is automatic.
+    #[test]
+    fn a_revoked_session_key_is_not_auto_approved_as_a_device() {
+        let (mut ca, secret) = ca_with_user(UserRole::Viewer, 900);
+        let (ed, x) = node_keys(7);
+        ca.authenticate_user("ops", "hunter2", &live_code(&secret, 100), &ed, &x)
+            .unwrap();
+        ca.revoke_user_sessions("ops").unwrap();
+
+        assert!(matches!(
+            ca.submit_csr(&node_mac(7), &ed, &x, "").unwrap(),
+            CsrOutcome::Pending
+        ));
+    }
+
+    /// A revocation that expires first readmits the device it ejected. The
+    /// second one matters too: a node holds one record per address, so a later,
+    /// shorter revocation would replace the one still covering the old
+    /// certificate.
+    #[test]
+    fn a_revocation_outlives_every_certificate_it_cancels() {
+        let mut ca = approval_ca();
+        let (ed, x) = node_keys(2);
+        let mac = node_mac(2);
+        ca.submit_csr(&mac, &ed, &x, "").unwrap();
+        ca.approve_csr(&mac, Some(500_000)).unwrap();
+        let cert_end = ca.list_certs()[0].not_after;
+        assert!(ca.revoke(&mac).unwrap().not_after.get() >= cert_end);
+
+        // Past the held request's lifetime, so this is a new one.
+        ca.set_now_unix(100_000);
+        ca.submit_csr(&mac, &ed, &x, "").unwrap();
+        ca.approve_csr(&mac, None).unwrap();
+        assert!(ca.list_certs()[0].not_after < cert_end, "a shorter window");
+        assert!(ca.revoke(&mac).unwrap().not_after.get() >= cert_end);
     }
 
     /// Revoking a MAC must not hand it to the next caller that asks for it.
