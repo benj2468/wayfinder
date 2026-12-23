@@ -42,6 +42,7 @@ use wayfinder::interfaces::frame::LinkFrame;
 use wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN;
 use wayfinder::interfaces::frame::Mac;
 use wayfinder::link::FanOut;
+use wayfinder::link::LinkSpeed;
 use wayfinder::wayfinder_auth::MembershipCert;
 use wayfinder_driver_core::Egress;
 use wayfinder_driver_core::MeshSink;
@@ -53,6 +54,7 @@ use wayfinder_driver_core::poll_due_deliveries;
 use wayfinder_driver_core::poll_due_keepalives;
 use wayfinder_driver_core::poll_due_ogms;
 use wayfinder_driver_core::poll_due_pings;
+use wayfinder_driver_core::poll_due_refloods;
 use wayfinder_driver_core::poll_due_renewal;
 use zerocopy::FromBytes;
 use zerocopy::IntoBytes;
@@ -213,6 +215,9 @@ fn poll_unstepped(router: &mut Router, now: Duration, tx_buffer: &mut [u8], stag
     poll_due_pings(router, now, tx_buffer, stage);
     // A delivery report is owed to a source this node heard.
     poll_due_deliveries(router, now, tx_buffer, stage);
+    // An answer waits only if the caller asked for waiting (`pace_refloods`),
+    // which obliges it to tick when one is due.
+    poll_due_refloods(router, now, tx_buffer, stage);
     // A renewal is owed to the credential this node holds. The router paces it
     // at `RENEWAL_POLL_INTERVAL` and answers `None` outside the window, so a
     // node with no credential, which is most of a simulation, pays two
@@ -296,6 +301,26 @@ impl Driver {
         if let Some(slot) = self.fan_out.get_mut(idx) {
             *slot = fan_out;
         }
+    }
+
+    /// Tell each interface how fast it is, `speeds[idx]` for interface `idx`,
+    /// and make re-floods wait a random time suited to it, as every real shell
+    /// does (design 61).
+    ///
+    /// Off until called, because a caller that ticks on a fixed grid would
+    /// round every wait up to it. One that does call this should also tick when
+    /// [`next_reflood_after`](Self::next_reflood_after) comes due.
+    pub fn pace_refloods(&mut self, speeds: &[LinkSpeed]) {
+        for (idx, speed) in speeds.iter().enumerate() {
+            self.router.set_link_speed(idx, *speed);
+        }
+        self.router.pace_refloods();
+    }
+
+    /// Time from `now` until the next waiting re-flood is due, or `None` when
+    /// none waits.
+    pub fn next_reflood_after(&self, now: Duration) -> Option<Duration> {
+        self.router.next_reflood_after(now)
     }
 
     /// The number of mesh interfaces this driver was constructed with.
@@ -1058,6 +1083,38 @@ mod tests {
             !types.contains(&BatmanPacketType::Ogm.as_u8()),
             "and did not re-run the OGM schedule: {types:?}"
         );
+    }
+
+    /// By default an answer to an OGM leaves in the tick that heard it. With
+    /// `pace_refloods` it waits, and the caller is told until when.
+    #[test]
+    fn a_paced_answer_leaves_when_it_is_due() {
+        let echo = BatmanPacketType::OgmEcho.as_u8();
+        let hear = |driver: &mut Driver| {
+            let raw = frame_bytes(
+                Mac::BROADCAST,
+                mac(2),
+                DEFAULT_BATMAN_ETHER_TYPE,
+                &bare_ogm_bytes(mac(2), 1, 50),
+            );
+            driver.push_rx(0, LinkMetrics::default(), &raw).unwrap();
+            driver.tick(Duration::ZERO);
+            drain_packet_types(driver).contains(&echo)
+        };
+        let trickle = [TrickleConfig::default()];
+
+        let mut driver = Driver::new(mac(1), &trickle, &[], &[]);
+        assert!(hear(&mut driver));
+        assert_eq!(driver.next_reflood_after(Duration::ZERO), None);
+
+        let mut driver = Driver::new(mac(1), &trickle, &[], &[]);
+        driver.pace_refloods(&[LinkSpeed::Fast]);
+        assert_eq!(driver.router().link_speed(0), LinkSpeed::Fast);
+        assert!(!hear(&mut driver));
+        let due = driver.next_reflood_after(Duration::ZERO).expect("it waits");
+        driver.tick(due);
+        assert!(drain_packet_types(&mut driver).contains(&echo));
+        assert_eq!(driver.next_reflood_after(due), None);
     }
 
     /// Drain interface 0's egress queue, returning each frame's BATMAN

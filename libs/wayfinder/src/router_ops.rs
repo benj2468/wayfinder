@@ -269,6 +269,26 @@ pub trait RouterOps {
     /// `i_max` on a settled mesh, by which time it has timed out.
     fn next_ping_after(&self, now: Duration) -> Option<Duration>;
 
+    /// Make re-floods wait a random time. The caller must then service
+    /// [`poll_reflood`](Self::poll_reflood). See
+    /// [`CentralRouter::pace_refloods`](crate::CentralRouter::pace_refloods).
+    fn pace_refloods(&mut self);
+
+    /// Produce the next re-flood due by `now` into `tx_buf`, with the interface
+    /// it leaves on. See
+    /// [`CentralRouter::poll_reflood`](crate::CentralRouter::poll_reflood).
+    fn poll_reflood<'tx>(
+        &mut self,
+        now: Duration,
+        tx_buf: &'tx mut [u8],
+    ) -> Option<(usize, LinkFrameData<'tx>)>;
+
+    /// Time from `now` until the next waiting re-flood is due, or `None` when
+    /// none waits. A shell that sleeps must fold this into the same `min` as
+    /// [`next_broadcast_after`](Self::next_broadcast_after), or a re-flood
+    /// waits for whatever wakes the loop next.
+    fn next_reflood_after(&self, now: Duration) -> Option<Duration>;
+
     /// Produce one delivery report this node owes into `tx_buf`, and judge the
     /// frames whose own report is overdue. Call until it returns `None`. See
     /// [`CentralRouter::poll_delivery`].
@@ -644,6 +664,22 @@ impl<
 
     fn next_ping_after(&self, now: Duration) -> Option<Duration> {
         Self::next_ping_after(self, now)
+    }
+
+    fn pace_refloods(&mut self) {
+        Self::pace_refloods(self);
+    }
+
+    fn poll_reflood<'tx>(
+        &mut self,
+        now: Duration,
+        tx_buf: &'tx mut [u8],
+    ) -> Option<(usize, LinkFrameData<'tx>)> {
+        Self::poll_reflood(self, now, tx_buf)
+    }
+
+    fn next_reflood_after(&self, now: Duration) -> Option<Duration> {
+        Self::next_reflood_after(self, now)
     }
 
     fn poll_delivery<'tx>(

@@ -1,14 +1,14 @@
 ---
 # wf-g4me
 title: 'feat(game): a public game where players write bots that attack the mesh'
-status: todo
+status: scrapped
 type: feature
 priority: normal
 tags:
     - agent::ml
     - area::sim
 created_at: 2026-12-22T22:05:00Z
-updated_at: 2026-12-22T22:05:00Z
+updated_at: 2026-12-23T01:45:00Z
 ---
 
 A game on its own subdomain (working name `game.wayfndr.dev`). Players write bots that attack a simulated mesh of real Wayfinder routers, and score by how much traffic they stop. Every match is kept, and the attacks that work become regression scenarios and training data. The better the players get, the better the router has to get.
@@ -63,3 +63,7 @@ What exists to build on:
 - [ ] Phase 1 is live and linked from the sandbox
 - [ ] Phases 2 to 4 are shipped, or dropped with the reason recorded here
 - [ ] At least one player's attack has become a regression scenario in `sim/`
+
+## Reasons for Scrapping
+
+Moved, not dropped. On 2026-12-23 Ben decided to build the game as a side project in its own repository, `benj2468/wayfinder-game`, without a design doc (#506, closed). The simulator engine stays here, and the game pins a commit of it. The engine work that bots will need is wf-gm02.

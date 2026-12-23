@@ -208,6 +208,9 @@ pub mod link;
 #[cfg(test)]
 mod capacity_tests;
 mod link_quality;
+pub mod reflood;
+#[cfg(test)]
+mod reflood_tests;
 mod routing_table;
 mod tracked;
 
@@ -806,6 +809,9 @@ pub struct CentralRouter<
     /// How fast each interface is, indexed by interface registration order
     /// (`iface_idx`). See [`set_link_speed`](CentralRouter::set_link_speed).
     link_speeds: [crate::link::LinkSpeed; INTERFACES],
+    /// Other nodes' OGMs waiting to be re-flooded. See
+    /// [`pace_refloods`](CentralRouter::pace_refloods).
+    refloods: crate::reflood::RefloodQueue<INTERFACES>,
     /// Per-interface human-readable names, indexed by interface registration
     /// order (`iface_idx`).  Empty means unnamed.  Purely display metadata for
     /// the management API — no routing decision reads them and they never reach
@@ -917,6 +923,12 @@ impl<
             untaggable_drop_rate: RateEstimator::default(),
             link_features: [crate::features::LinkFeatures::default(); INTERFACES],
             link_speeds: [crate::link::LinkSpeed::default(); INTERFACES],
+            refloods: crate::reflood::RefloodQueue::new(u32::from_le_bytes([
+                self_ident.0[2],
+                self_ident.0[3],
+                self_ident.0[4],
+                self_ident.0[5],
+            ])),
             // `InterfaceName` isn't `Copy`, so the array-repeat shorthand the
             // other per-interface banks use doesn't apply here.
             iface_names: core::array::from_fn(|_| InterfaceName::new()),
@@ -995,6 +1007,132 @@ impl<
     pub fn set_link_speed(&mut self, idx: usize, speed: crate::link::LinkSpeed) {
         if let Some(slot) = self.link_speeds.get_mut(idx) {
             *slot = speed;
+        }
+    }
+
+    /// Make this node's answers to other nodes' OGMs, its re-floods and its
+    /// `OgmEcho`s, wait a short random time (design 61). A driver calls this once at wiring time, and by
+    /// doing so promises to call [`poll_reflood`](Self::poll_reflood) whenever
+    /// [`next_reflood_after`](Self::next_reflood_after) comes due: nothing else
+    /// sends what waits. Until it is called every one leaves at once.
+    pub fn pace_refloods(&mut self) {
+        self.refloods.enabled = true;
+    }
+
+    /// The longest a re-flood or an echo waits on interface `idx`: the
+    /// [window of its speed](crate::link::LinkSpeed::reflood_window), but at
+    /// most a quarter of its `i_min`, so that a wait stays short beside the gap
+    /// between two OGMs. Zero for an interface with no OGM schedule.
+    pub fn reflood_window(&self, idx: usize) -> Duration {
+        let i_min = self.batman.ogm_timers.get(idx).map(|t| t.i_min());
+        let speed = self.link_speed(idx).reflood_window();
+        i_min.map_or(Duration::ZERO, |i_min| speed.min(i_min / 4))
+    }
+
+    /// Time from `now` until the next waiting re-flood or echo leaves, or `None` when
+    /// none waits. A driver that sleeps must wake for it.
+    pub fn next_reflood_after(&self, now: Duration) -> Option<Duration> {
+        self.refloods.next_due().map(|at| at.saturating_sub(now))
+    }
+
+    /// Write the next re-flood or echo due by `now` into `tx_buf`, with the interface
+    /// it leaves on. Call until it returns `None`.
+    ///
+    /// A re-flood describes the route this node has now, not the one it had when the
+    /// OGM arrived, and is dropped if that route is gone. The interface's
+    /// `tx_ogm` gate has been consulted.
+    pub fn poll_reflood<'tx>(
+        &mut self,
+        now: Duration,
+        tx_buf: &'tx mut [u8],
+    ) -> Option<(usize, LinkFrameData<'tx>)> {
+        if self.auth_locked() {
+            self.refloods.clear();
+            return None;
+        }
+        while let Some(due) = self.refloods.due(now) {
+            let (reflood::Due::Reflood(_, idx) | reflood::Due::Echo(_, idx)) = due;
+            // An echo is gated by the same `tx_ogm`.
+            if !self.link_may_tx(idx, Some(BatmanPacketType::Ogm)) {
+                self.refloods.sent(due);
+                continue;
+            }
+            let len = match due {
+                reflood::Due::Reflood(slot, _) => {
+                    let ogm = self.refloods.ogm(slot);
+                    let Some(len) = self.batman.refresh_reflood(now, ogm, tx_buf) else {
+                        trace_drop("route gone while its OGM waited to be re-flooded");
+                        self.refloods.forget(slot);
+                        continue;
+                    };
+                    len
+                }
+                reflood::Due::Echo(slot, _) => {
+                    let echo = self.refloods.echo(slot)?;
+                    tx_buf
+                        .get_mut(..OGM_ECHO_LEN)?
+                        .copy_from_slice(echo.as_bytes());
+                    OGM_ECHO_LEN
+                }
+            };
+            self.refloods.sent(due);
+            return Some((
+                idx,
+                LinkFrameData {
+                    dst: Mac::BROADCAST,
+                    protocol: ETH_P_BATMAN,
+                    payload: tx_buf.get(..len)?,
+                },
+            ));
+        }
+        None
+    }
+
+    /// How many re-floods and echoes left without their random wait because
+    /// [`HELD_REFLOODS`](crate::reflood::HELD_REFLOODS) or
+    /// [`HELD_ECHOES`](crate::reflood::HELD_ECHOES) were already waiting, or
+    /// because the OGM was over
+    /// [`HELD_OGM_LEN`](crate::reflood::HELD_OGM_LEN). A fast climb means more
+    /// OGMs arrive within one wait than this node can hold, and its neighbours'
+    /// re-floods may collide again.
+    pub fn refloods_unheld(&self) -> u32 {
+        self.refloods.unheld()
+    }
+
+    /// Keep `reply`, what the engine answered the OGM in `frame` with, off the
+    /// air for now: a re-flood by holding it, an `OgmEcho` by letting a held
+    /// re-flood do its job, or by holding it if there is none. `false` if it must be sent at once.
+    fn pace_reflood(
+        &mut self,
+        now: Duration,
+        iface_idx: usize,
+        frame: &LinkFrame,
+        reply: &[u8],
+    ) -> bool {
+        if !self.refloods.enabled {
+            return false;
+        }
+        let windows = core::array::from_fn(|idx| self.reflood_window(idx));
+        match reply.first().copied().and_then(BatmanPacketType::from_u8) {
+            Some(BatmanPacketType::Ogm) => {
+                self.refloods.hold(now, reply, self.iface_count, &windows)
+            }
+            Some(BatmanPacketType::OgmEcho) => {
+                // The re-flood only answers where it will be sent.
+                let reflooded = self.link_features(iface_idx).tx_ogm
+                    && batman::wire::BatmanOgmPacket::ref_from_prefix(&frame.payload)
+                        .is_ok_and(|(ogm, _)| self.refloods.absorb(ogm));
+                // An echo goes out everywhere: one that comes back on another
+                // interface still proves the one the OGM left on.
+                reflooded
+                    || batman::wire::BatmanOgmEchoPacket::read_from_prefix(reply).is_ok_and(
+                        |(echo, _)| {
+                            self.refloods
+                                .hold_echo(now, echo, self.iface_count, &windows)
+                        },
+                    )
+            }
+            _ => false,
         }
     }
 
@@ -1359,6 +1497,7 @@ impl<
         // securing anything. See `docs/design/implemented/09-mesh-auth-gaps.md`
         // §4.
         self.batman.set_require_proof(true);
+        self.refloods.clear();
         // Routes, link-quality, ident mappings, and broadcast-dedup state were
         // all learned under the previous (or no) auth regime and are stale the
         // instant this node's identity/anchor changes — drop them so the node
@@ -1607,6 +1746,7 @@ impl<
         self.drop_auth();
         self.self_revocation = Some(record);
         self.pending_self_revocation = Some(record);
+        self.refloods.clear();
         self.batman.reset();
         self.ident_table.clear();
         self.link_quality.clear();
@@ -2238,6 +2378,7 @@ impl<
                 trace_drop("not re-advertising an OGM learned on a tx_data-off link");
                 // No re-flood, so the originator gets an echo.
                 self.ogm_echo(frame, reply)
+                    .filter(|echo| !self.pace_reflood(now, iface_idx, frame, echo.payload))
             } else {
                 // An OGM states its own length exactly (fixed
                 // header + `tvlv_len`), and a forwarded one is
@@ -2253,11 +2394,18 @@ impl<
                 // then never fire.
                 let len = reply_ogm_wire_len(&reply)
                     .unwrap_or_else(|| frame.payload.len().min(reply.payload.len()));
-                Some(LinkFrameData {
-                    dst: reply.dst,
-                    protocol: reply.protocol,
-                    payload: &reply.payload[..len],
-                })
+                let payload = &reply.payload[..len];
+                if packet_type == Some(BatmanPacketType::Ogm)
+                    && self.pace_reflood(now, iface_idx, frame, payload)
+                {
+                    None
+                } else {
+                    Some(LinkFrameData {
+                        dst: reply.dst,
+                        protocol: reply.protocol,
+                        payload,
+                    })
+                }
             }
         } else if packet_type == Some(BatmanPacketType::Ogm)
             && let Ok((ogm, _)) = batman::wire::BatmanOgmPacket::ref_from_prefix(&frame.payload)
