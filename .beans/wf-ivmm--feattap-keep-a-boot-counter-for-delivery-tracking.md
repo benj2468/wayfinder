@@ -17,8 +17,8 @@ PR C of design 46 §9.4: the counter file over `FileStore`, bound to the node's 
 ## Summary of Changes
 
 - `bins/wayfinder-tap/src/boot_epoch.rs` keeps the counter in
-  `<runtime_state_path>.boot-epoch`, stored before it is used, and hands it to
-  `set_boot_epoch`. A node with no `runtime_state_path` or no identity key
+  `<runtime_state_path>.boot-epoch`, stored and flushed before it is used, and
+  hands it to `set_boot_epoch` (`main.rs:929`). A node with no `runtime_state_path` or no identity key
   gets none.
 - A record bound to another key carries on above it instead of failing closed,
   because installing a new identity leaves exactly that. Design 46 §3.1 says
