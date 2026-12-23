@@ -969,7 +969,7 @@ neighbour, for a local MTU problem. So
 `FanOut::max_frame_len`, the check `merged_frame_fits` already makes for a
 multicast merge (#233 is the same failure for an OGM). A tracked frame over
 it is not sent, and the router marks its seqno **void**: judged, neither
-received nor lost, and counted as `oversize` in the §5 metric, beside the
+received nor lost, and counted as unsent in the §5 metric, beside the
 existing oversize counter. The seqno is still consumed, because it was taken
 in `handle_local`, which knows the egress interface but not the link's
 frame cap (that is the shell's `FanOut`); a void bit is exactly what the
@@ -980,6 +980,8 @@ at that relay, and reads as lost against the first hop. That verdict is
 true: data of that size does not arrive along that path, and moving to a
 path that carries it is the right response.
 
+`plan_dispatch` voids the seqno in the same way when it holds no key for the next
+hop, or when the driver does not have the link. The metric counts all three.
 
 ### 4.2 Who can lie
 
@@ -1282,10 +1284,12 @@ same verdicts.
 - **`AlarmKind::DataNotDelivered`**, `Subject::Node` (the first hop), raised
   when a slot's ratio first falls below 0.5 with at least 16 judged seqnos,
   and cleared when it rises back above 0.7. It is raised again after each
-  further window that leaves the ratio below 0.5, because the board stops
-  asserting a condition nobody repeats. One row stands for the first hop, so
-  it clears only when no destination through that hop is failing, and it
-  clears too when the traffic stops and the ratio fades (§3.4). Its meaning, and its text, is
+  further window that leaves the ratio below 0.5, because the board shows
+  a condition nobody repeats as past. One row stands for the first hop, so
+  it clears only when no destination through that hop is failing. It clears
+  too when this node can no longer measure the loss: the traffic stops and the
+  ratio fades (§3.4), the row or its slot makes way for another, or the ledger
+  is emptied (a new trust anchor, or revocation). Its meaning, and its text, is
   "data to D sent via N, **or the reports back**, did not arrive". It does
   not name N as the culprit: the dropper may be past N, or on the reverse
   path and not on N's side at all (§4.2), or a relay that predates 0x0f
@@ -1304,7 +1308,7 @@ same verdicts.
   ledgers' occupancy as `TableOccupancy`, saturating counters of refused
   reports (bad tag, wrong epoch, ahead of `next_seqno`, no row), of
   uncounted tracked frames (bad tag, no key, older epoch, no free row), of
-  tracked frames voided as oversize (§4.1), and of rows released idle; per
+  tracked frames voided unsent (§4.1), and of rows released idle; per
   destination, the frames sent tracked and the frames sent untracked because
   their egress link has `track_data` off (§4.2: how a flow that left its
   tracked links shows); and

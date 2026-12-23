@@ -278,7 +278,7 @@ pub trait RouterOps {
         tx_buf: &'tx mut [u8],
     ) -> Option<LinkFrameData<'tx>>;
 
-    /// Take back tracked data that was built and then not sent for its size.
+    /// Take back tracked data that was built and then not sent.
     /// See [`CentralRouter::void_tracked`].
     fn void_tracked(&mut self, packet: &[u8]);
 

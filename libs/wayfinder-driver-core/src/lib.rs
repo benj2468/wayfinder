@@ -1490,7 +1490,10 @@ pub fn plan_dispatch<'a, R: RouterOps>(
 ) -> Option<DispatchPlan<'a>> {
     let () = INTERFACE_SET_FITS_ROUTER;
     let num_interfaces = fan_out.len();
-    let send_len = tag_directed_into(router, now, dst, protocol, body_len, buf)?;
+    let Some(send_len) = tag_directed_into(router, now, dst, protocol, body_len, buf) else {
+        router.void_tracked(&buf[..body_len]);
+        return None;
+    };
 
     // The BATMAN sub-type of this outgoing frame (its leading payload byte),
     // used to consult each candidate interface's per-link transmit gates
@@ -1555,12 +1558,17 @@ pub fn plan_dispatch<'a, R: RouterOps>(
     if matches!(
         pkt_type,
         Some(BatmanPacketType::UnicastTracked | BatmanPacketType::UnicastTrackedOpen)
-    ) && targets.iter().any(|idx| {
-        fan_out[idx].is_some_and(|link| LINK_FRAME_HEADER_LEN + send_len > link.max_frame_len)
-    }) {
-        trace!(send_len, "drop: tracked data over its link's frame size");
-        router.void_tracked(&buf[..body_len]);
-        targets = InterfaceSet::default();
+    ) {
+        if targets.iter().any(|idx| {
+            fan_out[idx].is_some_and(|link| LINK_FRAME_HEADER_LEN + send_len > link.max_frame_len)
+        }) {
+            trace!(send_len, "drop: tracked data over its link's frame size");
+            targets = InterfaceSet::default();
+        }
+        // It took a number, and its neighbour must not be charged for it.
+        if targets.is_empty() {
+            router.void_tracked(&buf[..body_len]);
+        }
     }
 
     Some(DispatchPlan {
@@ -2717,7 +2725,7 @@ mod tests {
             .expect("planned")
             .targets()
             .is_empty();
-            (sent, router.delivery_counters().data_oversize)
+            (sent, router.delivery_counters().data_unsent)
         };
         // 23 bytes of header and 4 of data, behind the link header.
         let fits = LINK_FRAME_HEADER_LEN + 27;
@@ -2728,6 +2736,43 @@ mod tests {
             .map(|row| row.sent)
             .sum();
         assert_eq!(sent, 1);
+    }
+
+    /// The other two ways a numbered frame can end here without being sent. A
+    /// neighbour that never saw it must not be charged for it.
+    #[test]
+    fn a_tracked_frame_that_cannot_be_dispatched_is_voided_not_lost() {
+        // No such link, then a next hop this node holds no key for.
+        for (auth, links) in [(false, 0), (true, 1)] {
+            let mut router = tracking_router(mac(1));
+            if auth {
+                let authority = Authority::from_seed(&[1; 32], 0xABCD);
+                router.set_auth(member_auth(&authority, 1, mac(1)));
+            }
+            hear(&mut router, 0, mac(2), mac(1), &[0x7f]);
+            let mut buf = std::vec![0u8; 256];
+            let frame = router
+                .handle_local(Duration::ZERO, mac(2), b"data", &mut buf)
+                .expect("built");
+            let (len, egress) = (frame.payload.len(), Egress::pinned(frame.egress));
+            let plan = plan_dispatch(
+                &mut router,
+                Duration::ZERO,
+                mac(2),
+                DEFAULT_BATMAN_ETHER_TYPE,
+                egress,
+                len,
+                &mut buf,
+                &std::vec![None; links],
+            );
+            assert!(plan.is_none_or(|plan| plan.targets().is_empty()));
+            let sent: u32 = router
+                .delivery_by_first_hop(Duration::ZERO)
+                .map(|row| row.sent)
+                .sum();
+            assert_eq!(sent, 0, "auth {auth}");
+            assert_eq!(router.delivery_counters().data_unsent, 1);
+        }
     }
 
     /// Three nodes in a line, on one lossless link each hop, with a clock.

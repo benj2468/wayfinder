@@ -499,6 +499,10 @@ pub struct SourceLedger<const DESTS: usize> {
     /// [`u32::MAX`] is never used, and means the seqnos have run out.
     seqno_floor: u32,
     rows: Vec<SourceRow, DESTS>,
+    /// First hops told as failing and not yet as recovered. Kept apart from the
+    /// rows, so that one that goes away still has its alarm taken down. Room for
+    /// every slot of every row.
+    told: [Vec<Mac, FIRST_HOPS>; DESTS],
 }
 
 impl<const DESTS: usize> Default for SourceLedger<DESTS> {
@@ -515,6 +519,7 @@ impl<const DESTS: usize> SourceLedger<DESTS> {
             boot_epoch: None,
             seqno_floor: 0,
             rows: Vec::new(),
+            told: [const { Vec::new() }; DESTS],
         }
     }
 
@@ -662,31 +667,42 @@ impl<const DESTS: usize> SourceLedger<DESTS> {
 
     /// Hand `tell` every alarm change since the last call.
     ///
-    /// A row that is evicted or cleared takes its alarm with it untold. The
-    /// alarm board stops asserting a condition nobody repeats.
+    /// A first hop recovers when nothing through it is failing any more. That
+    /// includes a row that was evicted or cleared: this node can no longer
+    /// measure that condition, so it stops claiming it.
     pub fn take_alarms(&mut self, now: Duration, mut tell: impl FnMut(HopAlarm)) {
         let now = Millis::from_duration(now);
-        for i in 0..self.rows.len() {
-            for j in 0..self.rows[i].slots.len() {
-                let dest = self.rows[i].dest;
-                let slot = &mut self.rows[i].slots[j];
-                let (first_hop, lost) = (slot.first_hop, slot.lost_at(now));
-                match slot.alarm {
-                    AlarmState::Due => {
-                        slot.alarm = AlarmState::Raised;
-                        tell(HopAlarm::Failing {
-                            dest,
-                            first_hop,
-                            ratio: u8::MAX - lost,
-                        });
-                    }
-                    AlarmState::Raised if lost <= ALARM_CLEAR_LOST => {
-                        slot.alarm = AlarmState::Quiet;
-                        if !self.is_failing(first_hop) {
-                            tell(HopAlarm::Recovered { first_hop });
-                        }
-                    }
-                    AlarmState::Quiet | AlarmState::Raised => {}
+        for slot in self.rows.iter_mut().flat_map(|row| &mut row.slots) {
+            if slot.alarm == AlarmState::Raised && slot.lost_at(now) <= ALARM_CLEAR_LOST {
+                slot.alarm = AlarmState::Quiet;
+            }
+        }
+        // Before anything is added, so that there is always room.
+        for i in 0..DESTS {
+            for j in (0..self.told[i].len()).rev() {
+                let first_hop = self.told[i][j];
+                if !self.is_failing(first_hop) {
+                    self.told[i].swap_remove(j);
+                    tell(HopAlarm::Recovered { first_hop });
+                }
+            }
+        }
+        for row in &mut self.rows {
+            for slot in &mut row.slots {
+                if slot.alarm != AlarmState::Due {
+                    continue;
+                }
+                slot.alarm = AlarmState::Raised;
+                let first_hop = slot.first_hop;
+                tell(HopAlarm::Failing {
+                    dest: row.dest,
+                    first_hop,
+                    ratio: u8::MAX - slot.lost_at(now),
+                });
+                if self.told.iter().flatten().all(|told| *told != first_hop)
+                    && let Some(room) = self.told.iter_mut().find(|told| !told.is_full())
+                {
+                    let _ = room.push(first_hop);
                 }
             }
         }
@@ -1347,7 +1363,7 @@ mod tests {
         assert!(alarms(&mut ledger, 120_000).is_empty(), "already told");
     }
 
-    /// The board forgets a condition that nobody repeats.
+    /// The board shows a condition that nobody repeats as past.
     #[test]
     fn an_alarm_is_repeated_while_windows_keep_failing() {
         let mut ledger = source::<1>();
@@ -1395,6 +1411,61 @@ mod tests {
             alarms(&mut ledger, 60_000 + 10 * 60_000)[..],
             [HopAlarm::Recovered { first_hop: mac(5) }]
         );
+    }
+
+    /// A verdict the ledger can no longer update must not stay on the board.
+    #[test]
+    fn a_destination_that_makes_way_takes_its_alarm_down() {
+        let mut ledger = source::<1>();
+        lose(&mut ledger, 0, 16, mac(9), mac(5));
+        assert_eq!(alarms(&mut ledger, 60_000).len(), 1);
+        send(&mut ledger, at(60_100), mac(8), mac(6));
+        assert_eq!(
+            alarms(&mut ledger, 60_100)[..],
+            [HopAlarm::Recovered { first_hop: mac(5) }]
+        );
+        assert!(alarms(&mut ledger, 60_100).is_empty(), "already told");
+    }
+
+    /// The same, but another destination's data through that hop is still lost.
+    #[test]
+    fn a_destination_that_makes_way_leaves_an_alarm_others_still_hold() {
+        let mut ledger = source::<2>();
+        lose(&mut ledger, 0, 16, mac(8), mac(5));
+        lose(&mut ledger, 1, 16, mac(9), mac(5));
+        assert_eq!(alarms(&mut ledger, 60_001).len(), 2);
+        send(&mut ledger, at(60_100), mac(7), mac(6));
+        assert!(alarms(&mut ledger, 60_100).is_empty());
+    }
+
+    #[test]
+    fn a_first_hop_that_makes_way_takes_its_alarm_down() {
+        let mut ledger = source::<1>();
+        lose(&mut ledger, 0, 16, mac(9), mac(1));
+        assert_eq!(alarms(&mut ledger, 60_000).len(), 1);
+        for hop in 2..=5 {
+            send(&mut ledger, at(60_100), mac(9), mac(hop));
+        }
+        assert_eq!(
+            alarms(&mut ledger, 60_100)[..],
+            [HopAlarm::Recovered { first_hop: mac(1) }]
+        );
+    }
+
+    #[test]
+    fn clearing_takes_every_alarm_down() {
+        let mut ledger = source::<2>();
+        lose(&mut ledger, 0, 16, mac(8), mac(5));
+        lose(&mut ledger, 0, 16, mac(9), mac(6));
+        assert_eq!(alarms(&mut ledger, 60_000).len(), 2);
+        ledger.clear();
+        let told = alarms(&mut ledger, 60_000);
+        assert_eq!(told.len(), 2);
+        for hop in [5, 6] {
+            assert!(told.contains(&HopAlarm::Recovered {
+                first_hop: mac(hop)
+            }));
+        }
     }
 
     /// Design 46 test 2b: a frame its own link could not carry says nothing
