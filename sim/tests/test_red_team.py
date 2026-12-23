@@ -86,6 +86,7 @@ BASELINE = {
     "attack_forged_response_reaches_proof_handler": red_team.HELD,
     "attack_challenge_nonce_is_unpredictable": red_team.HELD,
     "attack_captured_challenge_replayed": red_team.HELD,
+    "attack_replayed_proof_after_restart": red_team.HELD,  # design 51 (wf-qnp6)
     "attack_proof_survives_key_eviction_window": red_team.HELD,
     # --- 2026-08 sweep: revocation as a weapon ---
     "attack_forged_self_revocation_killswitch": red_team.HELD,
@@ -366,6 +367,31 @@ def test_a_higher_coding_rate_does_not_save_the_flood_from_the_pulse(cr):
     assert not pulsed["victim_knows"], pulsed
     assert pulsed["victim_admits"], pulsed
     assert pulsed["victim_jammed"] > 0, pulsed
+
+
+# --- a recorded proof, replayed across a restart (design 51) ----------------
+
+
+def test_a_recorded_proof_lands_when_a_reboot_repeats_its_nonces(monkeypatch):
+    """The control for `attack_replayed_proof_after_restart`. Give every boot
+    the same nonce session, which is what wf-qnp6 was, and the same attacker
+    with the same recordings must get through. Otherwise the case's HELD would
+    say only that this attacker cannot win, not that fresh nonces stop it."""
+    derive = red_team.Simulation._session_entropy
+    monkeypatch.setattr(
+        red_team.Simulation,
+        "_session_entropy",
+        lambda self, name, boot: derive(self, name, 0),
+    )
+    finding = red_team.attack_replayed_proof_after_restart()
+    assert finding.verdict == red_team.GAP, finding.detail
+
+
+@pytest.mark.parametrize("seed", range(1, 6))
+def test_the_replayed_proof_verdict_is_not_one_seeds_draw(seed):
+    """Another seed moves the tick phases and the nonces, not the defence."""
+    finding = red_team.attack_replayed_proof_after_restart(seed=seed)
+    assert finding.verdict == red_team.HELD, finding.detail
 
 
 # --- the outsider's certificate requests, judged over seeds -----------------

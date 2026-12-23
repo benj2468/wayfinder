@@ -50,7 +50,7 @@ from pathlib import Path
 
 import wayfinder_py as wf
 from wayfinder_sim import forge
-from wayfinder_sim.adversary import Adversary
+from wayfinder_sim.adversary import Adversary, CapturedFrame
 from wayfinder_sim.channel import FreeSpacePathLoss, PerfectWire
 from wayfinder_sim.hopping import Hopping
 from wayfinder_sim.insider import Insider
@@ -2141,6 +2141,153 @@ def attack_captured_challenge_replayed() -> Finding:
             else f"bob emitted {len(bob_responses)} responses under 1,000 replays "
             "of one captured challenge -- the pairwise counter makes each verbatim "
             "replay a stale counter, refused before it can re-answer"
+        ),
+    )
+
+
+# --- a recorded proof, replayed across a restart ----------------------------
+
+RESTART_AT_S = 60.0
+"""When `field` loses power and `hq` goes off the air for good."""
+
+RESTART_BACK_S = 62.0
+"""When `field` boots again, with the same identity and an empty router."""
+
+RESTART_END_S = 122.0
+"""When the replayed-proof run ends: as long after the reboot as the
+recording before it."""
+
+
+def attack_replayed_proof_after_restart(seed: int = 0) -> Finding:
+    """A member that restarts keeps its identity key but not its counters. If
+    its challenge nonces came from the key and a counter alone, the k-th
+    challenge of every boot would be the same bytes, and an answer recorded in
+    one boot would prove the neighbour in the next (wf-qnp6). Design 51 keys
+    the nonces to entropy drawn at each boot, so no recording fits.
+
+    Eve holds no key. She sits in range of `field` and `hq` and records, for a
+    minute, `hq`'s signed adverts and each answer `hq` gives, filed under the
+    nonce it answers. Then `field` loses power, and `hq` is switched off for
+    good: from here every frame that claims to be from `hq` is Eve's. When
+    `field` boots she repeats the adverts, so that it learns `hq`'s
+    certificate and a path to it, and answers each challenge `field` sends:
+    with the recording filed under that nonce if there is one, and otherwise
+    with the next recording she has not used.
+
+    `field` starts with no replay high-water, so the pairwise trailer on a
+    recording is good and does not stop it. Only the nonce does. The attack
+    succeeds if `field` ever counts `hq`, which has no power, as proven or
+    routes to it.
+
+    This judges a node that seeds its session at boot, as hosts, the STM32WL55
+    and the simulator do. The nRF52840 and ESP boards do not yet (wf-0ovf), and
+    until they do this attack works on them.
+    """
+    radio = FreeSpacePathLoss(
+        freq_hz=868e6,
+        rssi_floor_dbm=-123.0,
+        rssi_ceiling_dbm=-83.0,
+        delivery_steepness=1.0,
+        noise_sigma_db=0.0,
+        max_range_m=3000.0,
+    )
+    sim = Simulation(
+        [
+            Node(
+                "field", mobility=Static(Vec3(0.0, 0.0, 2.0)), credential=Credential()
+            ),
+            Node("hq", mobility=Static(Vec3(20.0, 0.0, 2.0)), credential=Credential()),
+        ],
+        [pair("field", "hq", radio)],
+        mesh=mesh(),
+        seed=seed,
+    )
+    eve = Adversary("eve", Static(Vec3(10.0, 0.0, 2.0)))
+    field_mac, hq_mac = sim.mac("field"), sim.mac("hq")
+
+    adverts: list[bytes] = []
+    unused: dict[bytes, bytes] = {}  # by the nonce each answers, oldest first
+    asked: bytes | None = None
+    challenges = matched = replayed = 0
+
+    def on_hear(frame: CapturedFrame) -> None:
+        nonlocal asked, challenges, matched, replayed
+        challenge = (
+            frame.packet_type == CHAL and frame.src == field_mac and frame.dst == hq_mac
+        )
+        # [type][version][nonce:16][trailer:24]
+        nonce = bytes(frame.payload[2:18])
+        if frame.t_s < RESTART_AT_S:
+            if challenge:
+                asked = nonce
+            elif frame.src == hq_mac and frame.packet_type == forge.PACKET_OGM:
+                adverts.append(frame.raw)
+            elif frame.src == hq_mac and frame.packet_type == RESP and asked:
+                unused[asked] = frame.raw
+                asked = None
+        elif challenge:
+            challenges += 1
+            answer = unused.pop(nonce, None)
+            if answer is not None:
+                matched += 1
+            elif unused:
+                answer = unused.pop(next(iter(unused)))
+            else:
+                return
+            replayed += 1
+            sim.inject(eve, answer, link="field-hq")
+
+    sim.wiretap("field-hq", at=eve, on_hear=on_hear)
+    sim.fail_node("field", at_s=RESTART_AT_S, recover_s=RESTART_BACK_S)
+    sim.fail_node("hq", at_s=RESTART_AT_S)
+    sim.run(until_s=RESTART_AT_S - 0.5)
+    recorded = len(unused)
+    if not (sim.driver("field").proof_current(hq_mac) and adverts and recorded):
+        raise RuntimeError("hq never proved itself to field while eve recorded")
+
+    # Her adverts in the order she heard them, so each is newer than the last.
+    playlist = iter(tuple(adverts))
+
+    def advertise() -> None:
+        advert = next(playlist, None)
+        if advert is not None:
+            sim.inject(eve, advert, link="field-hq")
+
+    sim.every(
+        (RESTART_END_S - RESTART_BACK_S) / len(adverts),
+        advertise,
+        start_s=RESTART_BACK_S + 0.5,
+    )
+    proven_at: float | None = None
+    routed = admitted = False
+    t = RESTART_BACK_S
+    while t < RESTART_END_S:
+        t += 0.25
+        sim.run(until_s=t)
+        driver = sim.driver("field")
+        admitted = admitted or hq_mac in driver.neighbor_macs()
+        routed = routed or sim.has_route("field", hq_mac)
+        if proven_at is None and driver.proof_current(hq_mac):
+            proven_at = t
+    if not (admitted and challenges and replayed):
+        raise RuntimeError(
+            f"the replay never reached the proof check (certificate learned: "
+            f"{admitted}, challenges {challenges}, answers replayed {replayed})"
+        )
+
+    fooled = proven_at is not None or routed
+    return Finding(
+        "Recorded proof replayed after a restart",
+        GAP if fooled else HELD,
+        (
+            f"{matched} of field's {challenges} challenges after its reboot "
+            f"repeated a nonce eve had an answer for: hq, which has no power, "
+            f"was proven {proven_at} s into the run (route: {routed})"
+            if fooled
+            else f"none of field's {challenges} challenges after its reboot "
+            f"repeated a nonce of the {recorded} eve had answers for; she "
+            f"replayed {replayed} of them anyway, and field never counted hq, "
+            "which has no power, as proven or routed to it"
         ),
     )
 
@@ -4585,6 +4732,7 @@ ATTACKS: list[Callable[[], Finding]] = [
     attack_forged_response_reaches_proof_handler,
     attack_challenge_nonce_is_unpredictable,
     attack_captured_challenge_replayed,
+    attack_replayed_proof_after_restart,
     attack_proof_survives_key_eviction_window,
     attack_forged_self_revocation_killswitch,
     attack_self_revocation_replay_after_reenrollment,

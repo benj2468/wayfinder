@@ -652,6 +652,12 @@ monotonic counter keyed by this node's pairwise key *with itself* — a
 Diffie-Hellman against its own public key, which only the holder of its secret
 can compute. No RNG to plumb through every board.
 
+*Corrected later (wf-qnp6):* that key is the same after every restart, and the
+counter began again at 0, so nonces repeated and a recorded answer proved a
+neighbour again. The key now mixes in entropy drawn at each boot
+(`docs/design/51-challenge-nonce-session.md`), on every node that seeds it.
+`attack_replayed_proof_after_restart` in `sim/scenarios/red_team.py` judges it.
+
 **Domain separation is load-bearing.** A challenge response is a `frame_tag`
 under the same pairwise key `tag_directed` uses, so the two could collide. The
 response's `context` is `CHALLENGE_RESP_DOMAIN ‖ responder_mac` while

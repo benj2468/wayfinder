@@ -5,8 +5,8 @@ every §9 recommendation (Ben's §8 F question answered there: one draw per
 boot). For wf-qnp6. Blocks design 36's implementation, whose responder epoch
 needs the same per-session value (§6). Built in three steps, so no board
 loses its proofs in between (§4.6): the core with the host and simulator
-seeding it, then the boards (wf-0ovf), then fail-closed and the red-team case
-(wf-bw8g).
+seeding it, then the boards (wf-0ovf), then fail-closed (wf-bw8g). The red-team
+case landed ahead of the last two: it judges a node that seeds.
 
 **Scope:** `libs/wayfinder-auth` (a `SessionEntropy` type and its `std`
 constructor), `libs/wayfinder/src/auth/` (`proof.rs`, `renewal.rs`, `mod.rs`:
@@ -291,8 +291,9 @@ board PR merged. The order is:
 1. The core (`SessionEntropy`, the session and its moves), seeded by the
    host node and the simulator. Fixes wf-qnp6 on hosts and in the sim.
 2. The boards (wf-0ovf): §4.4's draws and seeding calls.
-3. Fail-closed, `challenges_refused_unseeded`, §7's test 4 and integration
-   pair, and the red-team case (wf-bw8g). `CentralRouter::nonce_session_seeded`
+3. Fail-closed, `challenges_refused_unseeded`, and §7's test 4 and
+   integration pair (wf-bw8g). The red-team case needed only step 1 and landed
+   before this. `CentralRouter::nonce_session_seeded`
    is the check that 2 is complete.
 
 **The key is two `frame_tag`s.** `frame_tag` gives 16 bytes and the nonce
@@ -404,17 +405,21 @@ so no bean is filed for one:
   `NextHopResponse` frames and `field`'s challenges, and the callback keys each
   response by the nonce in the challenge it answers.
 - **Replaying:** the same `on_hear` callback hears each new challenge from
-  `field` and, on a nonce in the dictionary, `Simulation.inject`s the recorded
-  response from `eve`, as `attack_directed_unicast_replay` already injects a
-  captured frame.
-- **Making `field` hear `hq` directly:** after the reboot, `fail_link` takes
-  `hq`'s own link to `field` down, and `eve` re-floods `hq`'s captured signed
-  OGM at `field` with `Simulation.flood`, as `attack_ogm_replay` does.
+  `field` and `Simulation.inject`s the recorded response filed under its nonce
+  or, when there is none, the next unused recording, so that a wrong answer
+  still reaches the proof check.
+- **Making `field` hear `hq` directly:** `hq` is switched off for good when
+  `field` loses power (this doc first proposed cutting only their link), so
+  every later frame from `hq` is a recording. `eve` repeats the signed OGMs
+  she captured, in order.
 
-On `main`, where a reboot repeats the nonce sequence, `field` credits `hq` as a proven next hop through `eve`. After the
-change, `field`'s nonces after the reboot are new, no recorded response
-matches, and `hq` stays unproven over that path. The case is **HELD** only
-with that assertion, per the role's red-team rule.
+A node whose reboot repeats the nonce sequence credits `hq` as a proven next
+hop, and routes to it, although it has no power. With a session per boot,
+`field`'s nonces after the reboot are new, no recorded response matches, and
+`hq` stays unproven. The case is **HELD** only with that assertion, per the
+role's red-team rule. `test_a_recorded_proof_lands_when_a_reboot_repeats_its_nonces`
+(`sim/tests/test_red_team.py`) is its control: with every boot given the same
+session, the same attack reads GAP.
 
 ## 8. Alternatives considered
 
