@@ -792,6 +792,7 @@ mod tests {
     use super::*;
 
     use super::super::testutil::*;
+    use beans_rs::known_bug;
     use wayfinder_auth::Authority;
 
     /// **Gap 3.** Certificate expiry is the mesh's *passive* revocation
@@ -2042,6 +2043,28 @@ mod tests {
             responder.verify_cert_request(&genuine[..genuine_len]),
             Some(mac(2)),
             "the refused request must not have consumed the member's slot"
+        );
+    }
+
+    /// The replay-counter rows of members that have left must not keep a
+    /// member that arrives later from being heard. None of the senders here is
+    /// in the neighbour cache, which is what a member that left looks like.
+    #[known_bug("wf-0gqn", expected = "a new neighbour's frame was dropped")]
+    #[test]
+    fn a_new_neighbor_is_heard_after_as_many_departed_ones_as_there_are_rows() {
+        let authority = Authority::from_seed(&[7u8; 32], 42);
+        let mut auth = member(&authority, 1, mac(1), 1000);
+        for n in 0..MAX_NEIGHBOR_KEYS {
+            let departed = Mac([2, 0, 0, 0, 1, n as u8]);
+            assert_eq!(
+                auth.accept_recv_counter(departed, 1),
+                CounterVerdict::Accepted
+            );
+        }
+        assert_eq!(
+            auth.accept_recv_counter(Mac([2, 0, 0, 0, 2, 0]), 1),
+            CounterVerdict::Accepted,
+            "a new neighbour's frame was dropped"
         );
     }
 }

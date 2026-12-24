@@ -1,0 +1,75 @@
+"""Properties of `.github/workflows/ci.yml` that no run of it reports."""
+
+import fnmatch
+import importlib.util
+import re
+import shlex
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+WORKFLOW = (ROOT / ".github/workflows/ci.yml").read_text()
+
+_SPEC = importlib.util.spec_from_file_location(
+    "ci_input_hash", ROOT / "scripts/ci-input-hash.py"
+)
+ci_input_hash = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(ci_input_hash)
+
+
+def hashed_paths(step):
+    """The pathspecs `ci-cached.sh <step>` hashes: its `--extra` ones, and the
+    directory of every crate its package reaches."""
+    args = shlex.split(re.search(rf"ci-cached\.sh {step} (.*?) -- ", WORKFLOW)[1])
+    options = list(zip(args[::2], args[1::2], strict=True))
+    named = dict(options)
+    crates, _ = ci_input_hash.crate_closure(
+        ROOT / named.get("--manifest-path", "Cargo.toml"), named["--package"]
+    )
+    extra = [value for name, value in options if name == "--extra"]
+    return extra + [str(crate.relative_to(ROOT)) for crate in crates]
+
+
+# What the step's tests read, by the file that reads it.
+@pytest.mark.parametrize(
+    ("step", "read"),
+    [
+        pytest.param("python", "sim/tests/test_sandbox_presets.py", id="control"),
+        *(
+            pytest.param(
+                step,
+                read,
+                marks=pytest.mark.known_bug("wf-rddt", raises=AssertionError),
+            )
+            for step, read in [
+                ("python", "www/sim/sandbox/presets"),
+                ("python", "www/sim/data"),
+                ("python", "libs/wayfinder-sandbox/tests/parity"),
+                ("web", "assets/logo"),
+            ]
+        ),
+    ],
+)
+def test_a_skippable_step_hashes_what_its_tests_read(step, read):
+    assert (ROOT / read).exists(), "moved: update this list"
+    assert any(
+        read == spec or read.startswith(f"{spec}/") or fnmatch.fnmatch(read, spec)
+        for spec in hashed_paths(step)
+    )
+
+
+@pytest.mark.known_bug("wf-fe99", raises=AssertionError)
+def test_deploys_of_two_commits_do_not_share_a_concurrency_group():
+    """GitHub keeps one pending job per group and cancels the others, and
+    deploys do not queue in merge order, so a shared group can drop the newer."""
+    deploy = WORKFLOW.split("\n  deploy:\n", 1)[1]
+    group = re.search(r"concurrency:\n\s+group: (.*)", deploy)[1]
+    older, newer = (
+        group.replace("${{ github.ref }}", "refs/heads/main").replace(
+            "${{ github.sha }}", sha
+        )
+        for sha in ("aaaa", "bbbb")
+    )
+    assert "${{" not in older, "this test does not know that expression"
+    assert older != newer

@@ -644,6 +644,7 @@ impl Driver {
 
 #[cfg(test)]
 mod tests {
+    use beans_rs::known_bug;
     use wayfinder::DEFAULT_BATMAN_ETHER_TYPE;
     use wayfinder::batman::wire::BATMAN_VERSION;
     use wayfinder::batman::wire::BatmanOgmPacket;
@@ -1226,6 +1227,40 @@ mod tests {
             on_air = round(&mut nodes, on_air);
             let copies = on_air.iter().filter(|(_, f)| f[14] == UNKNOWN).count();
             assert_eq!(copies, 0, "the stray frame was relayed");
+        }
+    }
+
+    /// A node that has gone quiet leaves the routing table whether or not this
+    /// node sends OGMs of its own. The first case shows the wait is long enough.
+    #[known_bug(
+        "wf-1vyt",
+        expected = "tx_ogm false: the departed node is still routed"
+    )]
+    #[test]
+    fn a_departed_node_ages_out_with_tx_ogm_off() {
+        for tx_ogm in [true, false] {
+            let features = [LinkFeatures {
+                tx_ogm,
+                ..Default::default()
+            }];
+            let mut driver = Driver::new(mac(1), &[TrickleConfig::default()], &features, &[]);
+            let ogm = bare_ogm_bytes(mac(2), 1, 50);
+            let wire = frame_bytes(Mac::BROADCAST, mac(2), DEFAULT_BATMAN_ETHER_TYPE, &ogm);
+            driver
+                .push_rx(0, LinkMetrics::default(), &wire)
+                .expect("well-formed frame");
+            driver.tick(Duration::ZERO);
+            assert_eq!(driver.router().originator_count(), 1);
+
+            for s in 1..=2 * 60 * 60 {
+                driver.tick(Duration::from_secs(s));
+                while driver.poll_egress(0).is_some() {}
+            }
+            assert_eq!(
+                driver.router().originator_count(),
+                0,
+                "tx_ogm {tx_ogm}: the departed node is still routed"
+            );
         }
     }
 }
