@@ -22,6 +22,7 @@ reconsider — not before.
 | `sim/`                      | The simulation lab (`/sim/`): `index.html`, `lab.css`, `lab.js`, and `data/*.json` exported by the scenarios. |
 | `fonts/`                    | Inter, JetBrains Mono and Space Grotesk, self-hosted (see below), with their OFL licences. |
 | `_headers`                  | Cloudflare Pages security headers + cache policy.                                                     |
+| `404.html`                  | Served, with a 404 status, for any address that does not exist. Without this file Cloudflare Pages answers those with `index.html` and a 200. |
 | `robots.txt`, `sitemap.xml` | Standard.                                                                                             |
 
 The logo is **not** in this directory. `assets/logo/` is the repo's single
