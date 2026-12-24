@@ -63,3 +63,23 @@ def test_deploys_of_two_commits_do_not_share_a_concurrency_group():
     )
     assert "${{" not in older, "this test does not know that expression"
     assert older != newer
+
+
+def job_needs(job):
+    """The jobs `job` waits for, however its `needs` is written."""
+    body = re.split(
+        r"\n  [\w-]+:\n", WORKFLOW.split(f"\n  {job}:\n", 1)[1], maxsplit=1
+    )[0]
+    needs = re.search(r"^    needs:(.*(?:\n      - .*)*)", body, re.MULTILINE)
+    return set(re.findall(r"[\w-]*\w", needs[1])) if needs else set()
+
+
+def test_the_required_check_sees_every_job_its_jobs_wait_for():
+    """GitHub skips a job when one it needs fails, and `ci-ok` lets a skipped
+    job pass. So a failure it does not list reads as green with nothing run."""
+    required = job_needs("ci-ok")
+    assert {"test-rust", "test-python"} <= required, "the parser found the list"
+    unseen = {
+        need for job in required for need in job_needs(job) if need not in required
+    }
+    assert not unseen
