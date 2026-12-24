@@ -60,8 +60,13 @@ flash = 232_448
 statics = 33_792
 heap = 2_048
 
-# ESP32-C6. CI measured flash 334,366, statics 82,708.
+# ESP32-C6. Measured flash 418,320, statics 86,452 on Rust 1.101 (locally).
+# 1.96 made it 349,702 on the same tree by dropping code the board will need:
+# its only link is `MeshLink::Absent`, whose `recv` never returns, and 1.96
+# proved from that that no frame arrives and left most of the router's receive
+# path out. Newer compilers, the nightly this image was flashed from included,
+# keep it.
 [boards.esp32c6]
-flash = 368_640
+flash = 460_800
 statics = 91_136
 heap = 32_768

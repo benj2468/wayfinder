@@ -491,7 +491,7 @@ clippy-embedded: clippy-nrf52840 clippy-nrf52840-boot clippy-nrf52840-dongle cli
 # property of the compiler: on one tree the devShell's nightly put the WL55's
 # deepest chain at 49% of its stack and CI's 1.96 put it at 67%, so a local
 # pass meant nothing. `_ci-rust` runs each recipe below on the toolchain CI's
-# image carries -- kept in step with `FROM rust:1.96-slim` and its `rustup`
+# image carries -- kept in step with `FROM rust:1.101-slim` and its `rustup`
 # lines in `containers/testenv.Dockerfile` -- and the recipes repeat CI's
 # `build-stack-budget` commands rather than depending on the devShell's
 # `build-*` ones.
@@ -499,13 +499,12 @@ clippy-embedded: clippy-nrf52840 clippy-nrf52840-boot clippy-nrf52840-dongle cli
 stack-budget: stack-budget-nrf52840 stack-budget-nrf52840-dongle stack-budget-stm32f411 stack-budget-wl55jc stack-budget-esp32c6
 
 # Runs `cmd` in `dir` with CI's stable Rust first on `PATH`: the same channel as
-# `containers/testenv.Dockerfile`'s `FROM rust:1.96-slim`, with the
+# `containers/testenv.Dockerfile`'s `FROM rust:1.101-slim`, with the
 # bare-metal targets and `llvm-tools-preview` it adds (`scripts/stack-budget.py`
 # finds `llvm-objdump` through `rustc --print sysroot`). Built from the flake's
 # locked `fenix` input on first use and cached in the store after, rather than
 # put in the devShell, so a shell does not download a second toolchain it may
-# never use. Bump `channel` and `sha256` together when the image moves
-# (`nix-prefetch-url https://static.rust-lang.org/dist/channel-rust-<v>.toml`).
+# never use. The release is `nix/rust-manifest.nix`'s.
 [private]
 [positional-arguments]
 _ci-rust dir cmd:
@@ -514,16 +513,13 @@ _ci-rust dir cmd:
     toolchain="$(nix build --impure --no-link --print-out-paths --expr '
       let
         fenix = (builtins.getFlake "{{justfile_directory()}}").inputs.fenix.packages.${builtins.currentSystem};
-        channel = {
-          channel = "1.96.1";
-          sha256 = "sha256-h+t2xTBz5yt2YIO+1VMIIGlCU7gyp2LYOFvaV1nwOXU=";
-        };
+        manifest = import "{{justfile_directory()}}/nix/rust-manifest.nix";
       in
       fenix.combine [
-        ((fenix.toolchainOf channel).withComponents [ "cargo" "rustc" "llvm-tools-preview" ])
-        (fenix.targets.thumbv7em-none-eabihf.toolchainOf channel).rust-std
-        (fenix.targets.thumbv7em-none-eabi.toolchainOf channel).rust-std
-        (fenix.targets.riscv32imac-unknown-none-elf.toolchainOf channel).rust-std
+        ((fenix.fromManifestFile manifest).withComponents [ "cargo" "rustc" "llvm-tools-preview" ])
+        (fenix.targets.thumbv7em-none-eabihf.fromManifestFile manifest).rust-std
+        (fenix.targets.thumbv7em-none-eabi.fromManifestFile manifest).rust-std
+        (fenix.targets.riscv32imac-unknown-none-elf.fromManifestFile manifest).rust-std
       ]')"
     cd "$1"
     PATH="$toolchain/bin:$PATH" sh -c "$2"

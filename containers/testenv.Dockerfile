@@ -1,5 +1,5 @@
-# Choose your required Rust version
-FROM rust:1.96-slim
+# Bump together with `nix/rust-manifest.nix` and `containers/Dockerfile`.
+FROM rust:1.101-slim
 
 # Install system dependencies (including protoc)
 RUN apt-get update \
