@@ -33,6 +33,7 @@ from mobility_sweep import (
     classify_pair,
     draw_at_speed,
     run_field,
+    run_sweep,
     showcase,
     static_twin,
     summarise,
@@ -237,6 +238,43 @@ def test_the_deep_population_draws_deeper_fields_than_the_default():
 def test_a_seed_draws_its_field_from_the_population_it_names():
     assert draw_at_speed(3, 10.0) == draw_at_speed(3, 10.0, field="default")
     assert draw_at_speed(3, 10.0, field="deep") != draw_at_speed(3, 10.0)
+
+
+@pytest.mark.parametrize("mac_offset", [0, 1000])
+def test_the_sweep_draws_each_seeds_ogm_schedule_from_that_seed(mac_offset):
+    # wf-zywu: with the fixed MACs every seed ran each node on one schedule.
+    # Every speed of a seed shares its schedule, so a speed is still compared
+    # with the static twin on the same dice.
+    runs, _ = run_sweep(
+        seeds=(0, 1),
+        speeds=(0.0, 20.0),
+        schedules=((200, 2000),),
+        fields=("deep",),
+        end_s=30.0,
+        mac_offset=mac_offset,
+    )
+    assert runs == [
+        run_field(
+            draw_at_speed(seed, speed, field="deep"),
+            (200, 2000),
+            speed_m_s=speed,
+            field="deep",
+            end_s=30.0,
+            mac_seed=seed + mac_offset,
+        )
+        for seed in (0, 1)
+        for speed in (0.0, 20.0)
+    ]
+
+
+def test_a_mac_seed_changes_what_a_field_does():
+    def run(**kw):
+        draw = draw_at_speed(0, 20.0, field="deep")
+        return run_field(draw, (200, 2000), speed_m_s=20.0, end_s=30.0, **kw)
+
+    assert run(mac_seed=0) == run(mac_seed=0)
+    assert run(mac_seed=0) != run()
+    assert run(mac_seed=0) != run(mac_seed=1000)
 
 
 def _mobile(speed: float, working: int, dead: int, seed: int = 0) -> Mobile:
