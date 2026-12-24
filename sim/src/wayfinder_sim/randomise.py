@@ -409,6 +409,7 @@ class FieldDraw:
         *,
         keepalive_ms: int | None = None,
         delivery_seed: int | str | None = None,
+        mac_seed: int | None = None,
         track_data: bool = False,
     ) -> Simulation:
         """A fresh `Simulation` of this field, seeded with the draw's seed,
@@ -420,7 +421,9 @@ class FieldDraw:
         default sends none. `track_data` has every radio track whether its own
         traffic arrives (`Node.track_data`). `delivery_seed` re-rolls only the channel's
         per-frame draws (`Simulation`'s parameter of that name); left unset
-        they come from the draw's seed."""
+        they come from the draw's seed. `mac_seed` draws the radios' OGM
+        schedule (likewise `Simulation`'s); left unset, every field runs each
+        node on the same one."""
         nodes = [
             Node(
                 n,
@@ -435,6 +438,7 @@ class FieldDraw:
             shared_lan(list(self.names), self.radio),
             seed=self.seed,
             delivery_seed=delivery_seed,
+            mac_seed=mac_seed,
         )
         for i in self.insiders:
             sim.misbehave(i.node, i.insider, at_s=i.at_s)
