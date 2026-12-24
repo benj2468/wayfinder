@@ -42,6 +42,7 @@ from reroute_sweep import (
     summarise,
 )
 from wayfinder_sim.randomise import CONNECTED_DELIVERY, draw_field
+from wayfinder_sim.scenario import FIXED_MACS
 from wayfinder_sim.showcase import showcase_dict
 from wayfinder_sim.traffic import Flow, Hop
 
@@ -102,7 +103,7 @@ def test_a_failure_is_deterministic_for_its_seed():
 def test_a_failure_runs_on_the_schedule_its_mac_seed_draws():
     d = draw_field(3, RANGES)
     p = pick_flow(d)
-    fixed = run_failure(d, p, keepalive_ms=None)
+    fixed = run_failure(d, p, keepalive_ms=None, mac_seed=FIXED_MACS)
     drawn = [run_failure(d, p, keepalive_ms=None, mac_seed=m) for m in (3, 1003)]
     # Same field, flow and channel seed: only the OGM schedule differs.
     assert any(f != fixed for f in drawn)
@@ -443,14 +444,15 @@ def test_the_best_detour_is_the_widest_path_around_the_victim():
 
 
 def test_a_reroute_records_why_its_flow_lost_packets_afterwards():
-    # Seed 6's flow, with adverts alone, reroutes and then settles on a marginal
+    # Seed 22's flow, with adverts alone, reroutes and then settles on a marginal
     # link although a strong detour exists (#227). It never goes back to its
     # dead relay, which a frozen TQ used to make such flows do (#166).
-    d = draw_field(6, RANGES)
+    d = draw_field(22, RANGES)
     f = run_failure(d, pick_flow(d), keepalive_ms=None)
     assert f.outcome == "rerouted"
     assert set(f.lost_after) == set(LOSS_CAUSES)
-    # Pins #227 on this field: if design 41 empties it, pick another field.
+    # Pins #227 on this field: if a routing fix empties it, pick another field.
+    # Design 43 emptied seed 6's.
     assert f.lost_after["marginal_link"] > 0
     assert f.lost_after["to_dead_relay"] == 0
     assert f.detour_bottleneck is not None and f.detour_bottleneck >= 0.95

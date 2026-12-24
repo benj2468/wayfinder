@@ -132,27 +132,29 @@ loops together are what movement costs: nothing measurable on the default
 fields, and on the deep ones mostly gone links (figures in its docstring).
 Terrain and a contended medium are not drawn yet.
 
-### A seed does not pick the OGM schedule unless asked
+### A seed picks the OGM schedule too
 
 A router seeds its Trickle jitter from bytes 2-5 of its MAC
-(`batman::engine::jitter_seed`), and a node without an explicit or
-credential-derived MAC is `02:00:00:00:00:<n>`, numbered from 1 in file order,
-in every run. So every `seed` of a scenario runs each node on the same OGM
-schedule (wf-k9ff), and a mean over seeds samples one schedule per node: its
-standard error leaves out the schedule's variance. The largest error found so
-far was in `pulse_jam_sweep.py`, which now draws its schedules: one cost read
-13.6 points and is 8 to 9 (figures with that sweep, below). `Simulation(mac_seed=...)`
-numbers those MACs under a prefix drawn from `mac_seed` instead (`0x02`, then
-four drawn bytes, then the number). The jitter reads only the last three drawn
-bytes and the number, so a `mac_seed` picks one of 2^24 schedules. And a sandbox file's optional `mac_seed`
-does the same in both engines, which draw the same MACs from it. Pass
-`mac_seed=seed` for a sweep whose error bars should cover the schedule, as
-`mobility_sweep.py` does (figures below). It is
-off by default because every published result and pinned preset seed was
-measured with the fixed MACs. `convergence_sweep.py`, `mobility_sweep.py`,
-`pulse_jam_sweep.py` and `reroute_sweep.py` (in `sim/scenarios/`) pass it, the
-last through `FieldDraw.build_simulation(mac_seed=...)`; the other sweeps do
-not yet (wf-zywu).
+(`batman::engine::jitter_seed`). `Simulation` numbers automatic MACs under a
+prefix drawn from the run's seed (`0x02`, then four drawn bytes, then the
+node's number), so each `seed` runs its nodes on an OGM schedule of its own and
+a mean over seeds covers the schedule's variance (wf-k9ff). The jitter reads
+only the last three drawn bytes and the number, so there are 2^24 schedules.
+
+- `mac_seed=N` draws another schedule for the same seed. Every sweep takes
+  `--mac-offset N`, which draws all its seeds' schedules from `seed + N`.
+- `mac_seed=FIXED_MACS` numbers MACs `02:00:00:00:00:<n>` whatever the seed. Every run
+  did that before, so all the seeds of a sweep shared one schedule. "Fixed
+  MACs" below means that.
+- A sandbox file with no `mac_seed` runs on the fixed MACs in both engines,
+  because the sandbox's own engine numbers them that way.
+- An explicit or credential-derived MAC is kept, so a signed node's schedule
+  still does not follow the seed (wf-zywu).
+
+Do not quote one schedule as a result: on a grid of 132 radios, delivery to HQ was
+99.5% on the fixed MACs and 90 to 96% on five drawn schedules
+(`scale.py`), and in `pulse_jam_sweep.py` one cost read 13.6 points and is 8 to
+9.
 
 Over seeds 0-199 of each parity scene (`libs/wayfinder-sandbox/tests/parity/`,
 Python engine, on `main` at 166b7d3 plus the `mac_seed` change), mean delivered and its spread across
@@ -309,6 +311,20 @@ against 2.5 s, read as a gain that one run cannot support. The fixed MACs did
 overstate what the faster keep-alive settings send before the stream starts, by
 0.12 frames/s/radio at 500 ms (SE 0.05) and 0.16 at 250 ms (SE 0.04), under 1%
 of either.
+
+### What the sweeps share
+
+`wayfinder_sim.sweep` holds what every population sweep does the same way, so a
+new `sim/scenarios/*_sweep.py` writes only its experiment:
+
+- `run_over(run, items, jobs=)` runs `run(item)` for each seed over several
+  processes, keeps the order, and returns the items `run` skipped.
+- `arguments(__doc__, seeds=)` is the command line: `--seeds`, `--mac-offset`,
+  `--jobs` (one process per core unless told) and `--export`.
+
+`FieldDraw.build_simulation` builds the run, with `trickle_ms=` and
+`keepalive_ms=` for a sweep over either. `sweep.run_sweep` is the other kind of
+sweep: one scenario over values of one parameter.
 
 ### A browser-sandbox scenario file
 
@@ -952,10 +968,10 @@ Four primitives for the resilience and capacity scenarios:
   for a continuous and a reactive jammer, parked on one channel or spread
   over the band, counting over a whole number of hop cycles at every hop
   count. The continuous parked jammer pays n times more per denial. The
-  reactive one pays 0.25-0.29 mJ per denial at every hop count from 2 to 128,
+  reactive one pays 0.25-0.31 mJ per denial at every hop count from 2 to 128,
   because it transmits only when it hears a frame on its channel: hopping
   bounds it to 1/n of the traffic but does not raise its price. On a fixed
-  channel it pays 0.11 mJ, less still, because the packets dropped for want
+  channel it pays 0.12-0.13 mJ, less still, because the packets dropped for want
   of a route after jammed OGMs cost it nothing.
   A mesh can also stay on one channel and leave it only when jammed.
   `Simulation.tune` puts one radio of a contended link on a channel of its own

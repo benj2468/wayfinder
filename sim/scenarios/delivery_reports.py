@@ -17,6 +17,12 @@ Two populations, replayed through `wayfinder_sim.delivery.judge`:
   with tracking on, and the source's own router is read every `SAMPLE_MS`: its
   reports cross the same lossy links as the data.
 
+Design 46's honest-field figures were measured on one OGM schedule
+(`FIXED_MACS`). On two drawn ones (`mac_seed` = seed, what this script runs, and
+seed + 1000), 45 and 76 of about 1,905 windows were low, on 13 and 10 of 39
+fields; the reference alarmed on 6 and 7 and the router on 8 and 7 (design 46:
+4). No field that delivered at least 90% was alarmed by either, on either draw.
+
 The simulator's insider only drops. It does not forward header-only frames or
 replay reports, which design 46's end-to-end tags exist to refuse; nothing
 here measures those.

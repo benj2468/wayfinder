@@ -112,22 +112,22 @@ moment it receives it, after its radio's transmit delay. The grid stands for
 no particular radio, so its links keep `Link`'s 10 ms default, the same value
 the sandbox preset names (`SANDBOX_TX_DELAY_MS`)."""
 
-SHOWCASE_SEED = 6
+SHOWCASE_SEED = 17
 """The seed of the single run the results page draws (`run_failover`'s).
 
 It is the run whose victim is n12, on team-n12-n01-hq, which is the relay and
 path the published sandbox scenario kills on its own seed (`SANDBOX_SEED`):
 the page's "Kill a relay" preset is that document, so the lab's story and the
-sandbox's are one. Seed 6's reroute (1.8 s) sits next to the default setting's
-median over seeds 0-159 (1.9 s). The first two headlines are the sweep's, over
+sandbox's are one. Seed 17's reroute (1.7 s) is the default setting's median over
+seeds 0-159. The first two headlines are the sweep's, over
 every seed; the rejoin headline, the summary's reroute time and the first two
 charts are this run's."""
 
-SANDBOX_SEED = 8
+SANDBOX_SEED = 4
 """The seed the published sandbox scenario runs on, which is not the lab's.
 The sandbox draws its own random numbers, so the lab's seed carries nothing
 across: on some seeds the sandbox's stream never uses n12 and the kill is a
-bystander. Seed 8 is the one the sandbox's own engine tests pin the story to
+bystander. Seed 4 is the one the sandbox's own engine tests pin the story to
 (`libs/wayfinder-sandbox/tests/presets.rs`, `kill_a_relay`): the stream goes
 team-n12-n01-hq, loses packets at the kill and recovers. The
 page's "Kill a relay" preset is this same scenario

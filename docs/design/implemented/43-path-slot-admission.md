@@ -393,7 +393,9 @@ reachable pairs:
 
 (The loop intervals are for the change, in points.)
 
-**Still fields loop more.** Part of the rise on deep ones is the scorer, which
+**Still fields loop more.** Judged for the sweep's full 120 s (forty seeds, one
+draw), deep ones go from 0.130% to 0.406% ([+0.171, +0.390]) and the default
+rise is not resolved (0.020% to 0.038%, [−0.007, +0.050]). Part of the rise on deep ones is the scorer, which
 stops a walk at its first bad link and so never sees a loop behind it. Counting
 loops whatever the links are, still deep fields go from 0.284% to 0.444% of
 routes ([+0.049, +0.261]) and moving ones from 0.562% to 0.427%

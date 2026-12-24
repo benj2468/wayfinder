@@ -12,13 +12,13 @@ updated_at: 2026-12-23T16:15:28Z
 
 🤖 **ml-engineer**: follow-up to wf-k9ff. `Simulation(mac_seed=...)` and the sandbox's optional `mac_seed` let a run's seed reach a router's Trickle jitter, but nothing passes it yet, so every published seed-averaged result still samples one OGM schedule per node.
 
-To do, one result per PR so each move can be read:
+To do (one result per PR at first; the last six sweeps and the default moved together in one PR, because the shared code and the default change them all at once):
 - Give `randomise.build_simulation()` a `mac_seed` argument and have the sweeps that average over seeds (reroute, jammer, jam-detect, convergence, mobility, the ml dataset generator) pass `mac_seed=seed`; re-run each and correct its README/www/sim numbers.
-- Decide per preset/showcase whether its pinned seed (e.g. `failover.SANDBOX_SEED`) keeps fixed MACs or moves: a preset tuned on one schedule may lose the effect it shows.
+- Done (see Progress): decide per preset/showcase whether its pinned seed (e.g. `failover.SANDBOX_SEED`) keeps fixed MACs or moves: a preset tuned on one schedule may lose the effect it shows.
 - Signed runs have the same gap: a credentialed node's MAC comes from its key (`Credential.seed` in Python, the run secret in the sandbox), not the run seed.
-- Then consider making `mac_seed` default to `seed`.
+- Done (see Progress): make `mac_seed` default to `seed`.
 
-Measured so far (README.sim.md, 'A seed does not pick the OGM schedule unless asked'): over 200 seeds of each parity scene no mean moved by more than two standard errors, and neither did the across-seed spread measurably: with four schedule draws and bootstrap intervals, every draw's sd interval overlaps the fixed MACs' on two-way-deaf and the grid, and the grid's sd is set by one or two outlier runs in 200. So expect small moves; a scene that turns on OGM timing may still move more.
+Measured so far (README.sim.md, 'A seed picks the OGM schedule too'): over 200 seeds of each parity scene no mean moved by more than two standard errors, and neither did the across-seed spread measurably: with four schedule draws and bootstrap intervals, every draw's sd interval overlaps the fixed MACs' on two-way-deaf and the grid, and the grid's sd is set by one or two outlier runs in 200. So expect small moves; a scene that turns on OGM timing may still move more.
 
 ## Progress
 
@@ -27,5 +27,9 @@ Measured so far (README.sim.md, 'A seed does not pick the OGM schedule unless as
 - Not listed above, found while doing it: `compromised_sweep.py`, `fading_sweep.py`, `anti_jam_sweep.py` and `hopping_sweep.py` also average over seeds on the fixed MACs.
 - `convergence_sweep.py` is done: `run_sweep` passes `mac_seed=seed + mac_offset`. The fixed MACs biased its advert cost by about 1% (+0.13 frames/s/radio at 200-2000 ms, SE 0.01) and no time measurably. Numbers are in `sim/README.sim.md`. Its headline now needs 15 fields per depth, because a 7-field median moved from 1.0 to 7.6 s on re-rolled dice.
 - `build_simulation(mac_seed=)` and `reroute_sweep.py` are done (`run_sweep` passes `mac_seed=seed + mac_offset` to the flow pick and every run). No reroute time was measurably biased, but one 40-seed run moves its medians by seconds on any re-roll, and the gain of its headlined 1000 ms keep-alive over adverts alone is not resolved even over eight draws. On the four schedule draws alone only 250 ms is shown to heal sooner; 500 ms needs the channel draws pooled in. Numbers are in `sim/README.sim.md`.
-- `delivery_reports.py`'s honest fields share the reroute sweep's flow pick and still use the fixed MACs.
-- Still to do: jammer, jam-detect, delivery-reports, the sweeps listed above and the `ml` dataset generator, the presets' pinned seeds, signed runs, and the default. For each sweep, compare several schedule draws, not one, and check its small bins against a `delivery_seed` re-roll.
+- The default is done: `Simulation` draws each run's schedule from its `seed` unless given a `mac_seed`, so no sweep has to ask. `FIXED_MACS` is the old behaviour, which a sandbox file without a `mac_seed` keeps, so both engines and every preset still match. All ten sweeps share `sweep.run_over` and `sweep.arguments`, and each takes `--mac-offset`.
+- Presets and showcases: sandbox files keep the fixed MACs, so every preset shows what it was tuned to show. The showcases run on drawn schedules; `failover.SHOWCASE_SEED` was re-pinned to 17, and the single-run headlines that moved are wf-1s7d.
+- Re-measured with it, conclusions unchanged: hopping, compromised, jam-detect (four draws each), jammer (three) and `delivery_reports.py`'s honest fields (two), with the numbers in each script's docstring; fading, in design 57. Jam-detect's false-alarm rate at 2 records is withdrawn as unresolved.
+- Anti-jam is re-measured only for one radio jammed, on two draws: the rule still gets all 40 fields to a clear channel, and moving alone is still worse than staying put.
+- Found on the way: past the originator table, delivery to HQ depends on the schedule (wf-4s5x).
+- Still to do: the rest of `anti_jam_sweep.py` (the other five attacks, `search`, and what happens after the jamming stops; about 26 minutes a draw); signed runs, whose MACs come from `Credential.seed` (`captured_device.py`, `selective_forwarding.py`, `delivery_reports.py`'s attack table), and re-measuring the `ml` results on data generated with drawn schedules.

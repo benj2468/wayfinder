@@ -2010,9 +2010,14 @@ impl<
         //    dropped below anyway, so there is no clamp left to preserve.
         if !shunned {
             let quality = normalize_quality(&metrics);
-            let full =
+            let now_ms = Millis::from_duration(now);
+            let full = self
+                .link_quality
+                .update(now_ms, frame.src, iface_idx, quality);
+            if packet_type == Some(BatmanPacketType::Keepalive) {
                 self.link_quality
-                    .update(Millis::from_duration(now), frame.src, iface_idx, quality);
+                    .note_keepalive(now_ms, frame.src, iface_idx);
+            }
             if full {
                 // `Info`, since anyone in range can cause it.
                 load::report_full_table(Severity::Info, "link_quality");

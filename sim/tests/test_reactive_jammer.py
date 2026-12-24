@@ -19,7 +19,7 @@ from wayfinder_sim.interference import Jammer, ReactiveJammer
 from wayfinder_sim.medium import FixedRate, Medium
 from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
-from wayfinder_sim.scenario import Simulation
+from wayfinder_sim.scenario import FIXED_MACS, Simulation
 from wayfinder_sim.topology import pair, shared_lan
 
 TRICKLE = (200, 2000)
@@ -116,7 +116,7 @@ def _run_pair(jammer, medium: Medium | None = SLOW):
         Node("b", mobility=Static(Vec3(200.0, 0.0, 0.0)), trickle=TRICKLE),
     ]
     links = shared_lan(["a", "b"], RADIO, medium=medium)
-    sim = Simulation(nodes, links, seed=0)
+    sim = Simulation(nodes, links, seed=0, mac_seed=FIXED_MACS)
     flow = sim.stream("a", "b", rate_hz=2, start_s=3.0, duration_s=10.0)
     sim.add_jammer(jammer)
     sim.run(until_s=14.0)
@@ -217,7 +217,7 @@ def test_it_hears_only_the_links_it_targets():
     on_cd = ReactiveJammer(
         "cd", mobility=BESIDE_B, power_dbm=20.0, active=WINDOW, links=("c-d",)
     )
-    sim = Simulation(nodes, links, seed=0)
+    sim = Simulation(nodes, links, seed=0, mac_seed=FIXED_MACS)
     sim.stream("a", "b", rate_hz=2, start_s=3.0, duration_s=10.0)
     sim.stream("c", "d", rate_hz=2, start_s=3.0, duration_s=10.0)
     sim.add_jammer(on_ab)
@@ -240,7 +240,7 @@ def test_on_a_link_with_no_rssi_it_hears_nothing_and_radiates_nothing():
     j = ReactiveJammer(
         "r", mobility=BESIDE_B, power_dbm=20.0, active=WINDOW, hold_s=1.0
     )
-    sim = Simulation(nodes, links, seed=0)
+    sim = Simulation(nodes, links, seed=0, mac_seed=FIXED_MACS)
     flow = sim.stream("a", "b", rate_hz=50, start_s=3.0, duration_s=10.0)
     sim.add_jammer(j)
     sim.run(until_s=14.0)

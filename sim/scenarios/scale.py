@@ -27,9 +27,12 @@ timer at `i_min`, and collapsed the channel in both directions (6x the control
 traffic and 36% delivery at 144 nodes). The router now remembers the
 sequence-number state of originators it evicted for room and treats the
 re-learn as a continuation, so control traffic stays flat across the edge and
-delivery degrades only by what the table genuinely cannot hold: a router can
-route to at most 128 others. A mesh meant to run past the default profile
-still needs the host profile (4,096) on every node.
+delivery degrades instead of collapsing: a router can route to at most 128
+others. At 132 nodes, 90 to 96% reaches HQ over five draws of the OGM schedule,
+and 99.5% on the fixed MACs. Our hypothesis, not measured, is that the schedule
+decides who is evicted when, and so whether a relay still holds HQ (wf-4s5x).
+A mesh meant to run past the default profile still needs the host profile
+(4,096) on every node.
 
 Run: `uv run --group sim python sim/scenarios/scale.py [--export DIR]`
 """
