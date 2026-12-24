@@ -149,10 +149,10 @@ does the same in both engines, which draw the same MACs from it. Pass
 `mac_seed=seed` for a sweep whose error bars should cover the schedule, as
 `mobility_sweep.py` does (figures below). It is
 off by default because every published result and pinned preset seed was
-measured with the fixed MACs. `sim/scenarios/convergence_sweep.py` and
-`reroute_sweep.py` pass it, the second through
-`FieldDraw.build_simulation(mac_seed=...)`; the other sweeps do not yet
-(wf-zywu).
+measured with the fixed MACs. `convergence_sweep.py`, `mobility_sweep.py`,
+`pulse_jam_sweep.py` and `reroute_sweep.py` (in `sim/scenarios/`) pass it, the
+last through `FieldDraw.build_simulation(mac_seed=...)`; the other sweeps do
+not yet (wf-zywu).
 
 Over seeds 0-199 of each parity scene (`libs/wayfinder-sandbox/tests/parity/`,
 Python engine, on `main` at 166b7d3 plus the `mac_seed` change), mean delivered and its spread across

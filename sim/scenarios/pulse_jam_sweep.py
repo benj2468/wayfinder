@@ -71,7 +71,7 @@ it loses 8 to 9 (seeds 0-49, standard error under 1).
 
 **Results.** Seeds 0-9 on each of four draws of the schedule (`--mac-offset` 0,
 1000, 5000, 9000), with a 7 ms tick (`TICK_MS`), on `main` at 9ce29cc (offset 0
-is identical at 13d3486). A range is over the four draws. Everything up to the
+reads the same at 449e8b1). A range is over the four draws. Everything up to the
 coding-rate paragraph is at CR 4/5, the sim's default. A pulsed jammer denies
 the whole link, on every seed, once its pulses come at least once per frame
 airtime (`airtime_s`: about 78 ms at SF7 and 260 ms at SF9, OGMs and stream
