@@ -1927,6 +1927,9 @@ impl<
     /// authority re-admitted carries its new certificate only inside those, and
     /// caching it is the one thing that clears the shun.
     ///
+    /// A frame whose link source is this node's own address is dropped after
+    /// its throughput is counted, whatever it carries: no neighbor sent it.
+    ///
     /// [`auth_locked`]: CentralRouter::auth_locked
     /// [`OgmAuth::is_shunned`]: crate::auth::OgmAuth::is_shunned
     pub fn handle_frame_with_metrics<'rx, 'tx>(
@@ -1987,6 +1990,9 @@ impl<
         // reaches the frames no pairwise tag can cover — broadcasts — which is
         // the class a revoked node on a shared segment actually floods.
         let shunned = self.auth.as_ref().is_some_and(|auth| auth.is_shunned(src));
+        // Our own frame, heard back on another interface of the same segment,
+        // or a forgery. Dropped below, once the wire is accounted.
+        let own = src == self.self_ident();
 
         // 0. Update the link-quality table for the sender, keyed on the
         //    interface this frame arrived on.  Done before any further
@@ -2012,7 +2018,7 @@ impl<
         //    before the demux is what makes the clamp bite on the frame being
         //    clamped; a shunned sender is exempt only because its frames are
         //    dropped below anyway, so there is no clamp left to preserve.
-        if !shunned {
+        if !shunned && !own {
             let quality = normalize_quality(&metrics);
             let now_ms = Millis::from_duration(now);
             // The configured speeds even with auth on, unlike
@@ -2045,6 +2051,10 @@ impl<
         //     interface's real load. Excluding it would make the one metric
         //     that could explain a saturated link read zero.
         self.record_rx(iface_idx, link_frame_wire_len(frame.payload.len()), now);
+        if own {
+            trace_drop("frame from our own address");
+            return RxOutcome::empty();
+        }
         // A shunned sender is silenced for everything but the auth control
         // plane, which is deliberately still admitted.  A node the authority
         // re-admitted carries its new certificate only inside an OGM (resolved,
