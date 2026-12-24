@@ -916,4 +916,35 @@ mod tests {
         assert_eq!(ipv4_payload_offset(&[0x44]), None); // IHL 4 words = 16 < 20
         assert_eq!(ipv4_payload_offset(&[0x45, 0, 0]), None); // header longer than datagram
     }
+
+    /// Linux delivers a raw IPv6 datagram without its header, so what arrives
+    /// is the frame. A Unix datagram pair stands in for the two raw sockets,
+    /// which need privileges and a host with IPv6.
+    #[cfg(feature = "tokio")]
+    #[tokio::test]
+    async fn a_raw_ip_link_skips_only_an_ipv4_header() {
+        use std::net::IpAddr;
+        use std::net::Ipv4Addr;
+        use std::net::Ipv6Addr;
+
+        let frame = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 2, 0, 0, 0, 0, 1];
+        let mut v4_datagram = [0u8; 20 + 12];
+        v4_datagram[0] = 0x45;
+        v4_datagram[20..].copy_from_slice(&frame);
+        for (local, datagram) in [
+            (IpAddr::V4(Ipv4Addr::LOCALHOST), &v4_datagram[..]),
+            (IpAddr::V6(Ipv6Addr::LOCALHOST), &frame[..]),
+        ] {
+            let (peer, socket) = std::os::unix::net::UnixDatagram::pair().unwrap();
+            socket.set_nonblocking(true).unwrap();
+            let link =
+                ConnectedRawIp::new(std::os::fd::OwnedFd::from(socket).into(), local).unwrap();
+            peer.send(datagram).unwrap();
+            let mut buf = [0u8; 64];
+            let received =
+                tokio::time::timeout(std::time::Duration::from_secs(5), link.recv(&mut buf));
+            let n = received.await.expect("the frame was dropped").unwrap();
+            assert_eq!(buf[..n], frame, "over {local}");
+        }
+    }
 }

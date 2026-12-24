@@ -268,6 +268,39 @@ mod tests {
         std::fs::remove_file(&path).ok();
     }
 
+    /// The rename, not only the contents, has to outlast a power cut: until the
+    /// directory is flushed the previous blob can come back.
+    #[test]
+    fn a_save_flushes_the_directory_once_the_file_is_in_place() {
+        let path = unique_path("dir-sync");
+        let mut flushed = Vec::new();
+        save_via_tmp(&path.with_extension("tmp"), &path, b"new", None, |dir| {
+            flushed.push((dir.to_path_buf(), std::fs::read(&path)?));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(flushed, [(std::env::temp_dir(), b"new".to_vec())]);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_save_whose_directory_was_not_flushed_is_an_error() {
+        let path = unique_path("dir-sync-fails");
+        let fails = |_: &Path| Err(io::Error::other("no"));
+        save_via_tmp(&path.with_extension("tmp"), &path, b"new", None, fails).unwrap_err();
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// A blob may be configured by a bare file name.
+    #[test]
+    fn the_directory_of_any_path_can_be_flushed() {
+        for path in [Path::new("bare-name"), &unique_path("absolute")] {
+            sync_dir(dir_of(path)).unwrap();
+        }
+        #[cfg(unix)]
+        sync_dir(dir_of(Path::new("/no/such/directory/x"))).unwrap_err();
+    }
+
     /// A store carrying a secret must land on disk already restricted: the
     /// mode is applied to the `.tmp` file *before* the rename, since the
     /// rename carries the temporary file's permissions onto the target. A
