@@ -860,7 +860,7 @@ dummy_firmware_key := "ababababababababababababababababababababababababababababa
 #     deepest chain under it             37,200   34% (default --chain-pct 60)
 #       poll                              2,800
 #       run_once_with_mgmt closure       24,736   handle_router inlined into it
-#       set_auth                          1,200
+#       handle_batman_frame               1,200
 #       verify_signature                  5,376
 #     Driver::restore                    21,872   bring-up only, not on the chain
 #     Driver::init_with_capacities        9,328   bring-up only
