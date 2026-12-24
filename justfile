@@ -491,7 +491,7 @@ clippy-embedded: clippy-nrf52840 clippy-nrf52840-boot clippy-nrf52840-dongle cli
 # property of the compiler: on one tree the devShell's nightly put the WL55's
 # deepest chain at 49% of its stack and CI's 1.96 put it at 67%, so a local
 # pass meant nothing. `_ci-rust` runs each recipe below on the toolchain CI's
-# image carries -- kept in step with `FROM rust:1.101-slim` and its `rustup`
+# image carries -- kept in step with `FROM rust:1.101.0-slim` and its `rustup`
 # lines in `containers/testenv.Dockerfile` -- and the recipes repeat CI's
 # `build-stack-budget` commands rather than depending on the devShell's
 # `build-*` ones.
@@ -499,7 +499,7 @@ clippy-embedded: clippy-nrf52840 clippy-nrf52840-boot clippy-nrf52840-dongle cli
 stack-budget: stack-budget-nrf52840 stack-budget-nrf52840-dongle stack-budget-stm32f411 stack-budget-wl55jc stack-budget-esp32c6
 
 # Runs `cmd` in `dir` with CI's stable Rust first on `PATH`: the same channel as
-# `containers/testenv.Dockerfile`'s `FROM rust:1.101-slim`, with the
+# `containers/testenv.Dockerfile`'s `FROM rust:1.101.0-slim`, with the
 # bare-metal targets and `llvm-tools-preview` it adds (`scripts/stack-budget.py`
 # finds `llvm-objdump` through `rustc --print sysroot`). Built from the flake's
 # locked `fenix` input on first use and cached in the store after, rather than
