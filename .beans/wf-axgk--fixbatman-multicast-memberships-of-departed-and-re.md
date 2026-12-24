@@ -10,7 +10,7 @@ created_at: 2026-12-23T21:10:17Z
 updated_at: 2026-12-23T21:10:17Z
 ---
 
-Found by the 2026-12-23 repo audit, by reading the code at 166b7d30. **Not reproduced**: start with a failing test.
+Found by the 2026-12-23 repo audit, by reading the code at 166b7d30. **Reproduced** by `a_departed_node_is_no_longer_a_multicast_listener` in `libs/batman/src/engine.rs`.
 
 **Where.** `libs/batman/src/engine.rs:936`, `purge_stale`; `mcast_members` changes only in `update_mcast_membership` and `reset`.
 

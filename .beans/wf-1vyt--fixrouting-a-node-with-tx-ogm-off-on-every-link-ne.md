@@ -11,7 +11,7 @@ created_at: 2026-12-23T21:10:17Z
 updated_at: 2026-12-23T21:10:17Z
 ---
 
-Found by the 2026-12-23 repo audit, by reading the code at 166b7d30. **Not reproduced**: start with a failing test.
+Found by the 2026-12-23 repo audit, by reading the code at 166b7d30. **Reproduced** by `a_departed_node_ages_out_with_tx_ogm_off` in `libs/wayfinder-tick-driver/src/lib.rs`.
 
 **Where.** `libs/wayfinder-driver-core/src/lib.rs:1031`, `poll_due_ogms`.
 

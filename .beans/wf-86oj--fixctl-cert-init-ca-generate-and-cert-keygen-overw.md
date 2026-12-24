@@ -11,7 +11,7 @@ created_at: 2026-12-23T21:10:17Z
 updated_at: 2026-12-23T21:10:17Z
 ---
 
-Found by the 2026-12-23 repo audit, by reading the code at 166b7d30. **Not reproduced**: start with a failing test.
+Found by the 2026-12-23 repo audit, by reading the code at 166b7d30. **Reproduced** by `init_ca_generate_keeps_an_existing_root_seed` and `keygen_keeps_an_existing_identity_seed` in `bins/wayfinder-ctl/src/cert.rs`. They cover the overwriting, not the file mode.
 
 **Where.** `bins/wayfinder-ctl/src/cert.rs:670`, `write_secret`, called by `init_ca` and `keygen`.
 

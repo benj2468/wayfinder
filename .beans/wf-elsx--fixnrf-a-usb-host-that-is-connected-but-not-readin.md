@@ -11,7 +11,7 @@ created_at: 2026-12-23T21:10:17Z
 updated_at: 2026-12-23T21:10:17Z
 ---
 
-Found by the 2026-12-23 repo audit, by reading the code at 166b7d30. **Not reproduced**: start with a failing test.
+Found by the 2026-12-23 repo audit, by reading the code at 166b7d30. **Not reproduced.** No failing test: `libs/wayfinder-nrf` builds only for the board, so this needs a dongle.
 
 **Where.** `libs/wayfinder-nrf/src/usb_link.rs:307`, `UsbNcmLink::send`.
 

@@ -8,7 +8,7 @@ created_at: 2026-12-23T21:10:17Z
 updated_at: 2026-12-23T21:10:17Z
 ---
 
-Found by the 2026-12-23 repo audit, by reading the code at 166b7d30. **Not reproduced**: start with a failing test.
+Found by the 2026-12-23 repo audit, by reading the code at 166b7d30. **Not reproduced.** No failing tests here: an item gets its own when it is split out.
 
 Split out whichever are worth doing; scrap the rest.
 

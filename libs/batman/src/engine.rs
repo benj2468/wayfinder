@@ -3016,6 +3016,8 @@ credential_control_header!(
 
 #[cfg(test)]
 mod tests {
+    use beans_rs::known_bug;
+
     use super::*;
 
     fn mac(n: u8) -> Mac {
@@ -6575,5 +6577,47 @@ mod tests {
 
         assert!(matches!(action, RoutingAction::Consumed));
         assert_eq!(reply.protocol, 0, "an expired renewal is not relayed");
+    }
+
+    /// A node that has left is no listener: naming it keeps frames going to
+    /// its address, and holds a membership slot a new listener needs.
+    #[known_bug("wf-axgk", expected = "the departed node is still a listener")]
+    #[test]
+    fn a_departed_node_is_no_longer_a_multicast_listener() {
+        let mut engine = purge_engine();
+        let group = mcast_group(6);
+        rx_at(&mut engine, 0, &ogm_frame_with_mcast(2, 1, 1, &[group]));
+        assert_eq!(engine.mcast_listeners(group).count(), 1);
+
+        engine.purge_stale(core::time::Duration::from_secs(3600));
+        assert!(!engine.originator_table.contains_key(&mac(2)));
+        assert_eq!(
+            engine.mcast_listeners(group).count(),
+            0,
+            "the departed node is still a listener"
+        );
+    }
+
+    /// Keep-alives can be switched off at run time, so a neighbour whose OGMs
+    /// keep arriving must not count as failing for the rest of the day.
+    #[known_bug("wf-oejs", expected = "still counted as failing")]
+    #[test]
+    fn a_neighbor_that_switched_keepalives_off_is_not_failing_for_good() {
+        let secs = core::time::Duration::from_secs;
+        let mut engine = purge_engine();
+        feed(&mut engine, 0, &ogm_frame(2, 1, 1));
+        feed(&mut engine, 0, &keepalive_frame(2, 1));
+        feed(&mut engine, 5, &keepalive_frame(2, 1));
+
+        for n in 1..=360u32 {
+            let now = u64::from(n) * 10;
+            feed(&mut engine, now, &ogm_frame(2, 1, n + 1));
+            engine.purge_stale(secs(now));
+        }
+        assert!(engine.originator_table.contains_key(&mac(2)));
+        assert!(
+            !engine.keepalive_missed(secs(3600), mac(2)),
+            "an hour of OGMs later, the neighbour is still counted as failing"
+        );
     }
 }

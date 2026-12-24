@@ -11,7 +11,7 @@ created_at: 2026-12-23T21:10:17Z
 updated_at: 2026-12-23T21:10:17Z
 ---
 
-Found by the 2026-12-23 repo audit, by reading the code at 166b7d30. **Not reproduced**: start with a failing test.
+Found by the 2026-12-23 repo audit, by reading the code at 166b7d30. **Reproduced** by `a_new_neighbor_is_heard_after_as_many_departed_ones_as_there_are_rows` in `libs/wayfinder/src/auth/pairwise.rs`.
 
 **Where.** `libs/wayfinder/src/auth/pairwise.rs:430`, `accept_recv_counter_windowed`.
 

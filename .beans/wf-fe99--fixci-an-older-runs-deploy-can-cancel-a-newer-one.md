@@ -19,3 +19,5 @@ A deploy joins the group when its run's tests finish, not in merge order, and Gi
 **Seen on 2026-12-23.** Run 51372642312 (166b7d30) had its deploy cancelled at 16:01:08Z, while run 51372561428 (its parent, 9c9ccdd7) went on to deploy.
 
 **Smallest fix**, both parts: group by `github.sha`, and tag `nightly` only when `git ls-remote origin refs/heads/main` still equals `$GITHUB_SHA`.
+
+**Reproduced** by `test_deploys_of_two_commits_do_not_share_a_concurrency_group` in `scripts/tests/test_ci_workflow.py`. It covers the concurrency group, not the `nightly` tag.

@@ -10,7 +10,7 @@ created_at: 2026-12-23T21:10:17Z
 updated_at: 2026-12-23T21:10:17Z
 ---
 
-Found by the 2026-12-23 repo audit, by reading the code at 166b7d30. **Not reproduced**: start with a failing test.
+Found by the 2026-12-23 repo audit, by reading the code at 166b7d30. **Reproduced** by `a_neighbor_that_switched_keepalives_off_is_not_failing_for_good` in `libs/batman/src/engine.rs`.
 
 **Where.** `libs/batman/src/engine.rs:866`, `keepalive_missed`.
 

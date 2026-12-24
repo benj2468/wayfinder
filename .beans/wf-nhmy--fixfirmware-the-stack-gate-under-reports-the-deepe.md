@@ -21,3 +21,5 @@ A result cut short by the cycle guard is memoised, then reused on paths where th
 **Case.** `poll(100)->{b,z}`, `b(100)->{a,big}`, `a(3000)->{b}`, `big(20000)`, `z(10)->{a}` gives 20,200. The real chain, poll-z-a-b-big, is 23,210. Whether any current image has such a cycle is unknown.
 
 **Smallest fix.** Don't memoise a result computed while a callee was cut off. Add the graph above as a test.
+
+**Reproduced** by `test_chain_through_mutual_recursion_is_not_cut_short` in `scripts/tests/test_stack_budget.py`.
