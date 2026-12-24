@@ -20,6 +20,8 @@ To do, one result per PR so each move can be read:
 
 Measured so far (README.sim.md, 'A seed does not pick the OGM schedule unless asked'): over 200 seeds of each parity scene no mean moved by more than two standard errors, and neither did the across-seed spread measurably: with four schedule draws and bootstrap intervals, every draw's sd interval overlaps the fixed MACs' on two-way-deaf and the grid, and the grid's sd is set by one or two outlier runs in 200. So expect small moves; a scene that turns on OGM timing may still move more.
 
+`pulse_jam_sweep.py` is done: `run_sweep` passes `mac_seed=seed + mac_offset`. Here the fixed MACs did bias a figure: CR 4/7's cost at SF9 with no jammer read 13.6 points and is 8 to 9 on four schedule draws (seeds 0-49). No conclusion under the jammer changed. Numbers are in `sim/README.sim.md`.
+
 ## Progress
 
 - `convergence_sweep.py` is done: `run_sweep` passes `mac_seed=seed + mac_offset`. The fixed MACs biased its advert cost by about 1% (+0.13 frames/s/radio at 200-2000 ms, SE 0.01) and no time measurably. Numbers are in `sim/README.sim.md`. Its headline now needs 15 fields per depth, because a 7-field median moved from 1.0 to 7.6 s on re-rolled dice.

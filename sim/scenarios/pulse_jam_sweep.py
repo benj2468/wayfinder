@@ -63,76 +63,80 @@ processing gain (it demodulates down to about -7.5 dB SNR at SF7 and
 pulses: "half a symbol denies all of SF7" holds within this threshold, not
 for every jammer of that power.
 
-**Results.** Seeds 0-9, with a 7 ms tick (`TICK_MS`). Everything up to
-the coding-rate paragraph is at CR 4/5, the sim's default. A pulsed jammer
-denies the whole link, on every seed, once its pulses come at least once per frame airtime (`airtime_s`:
-about 78 ms at SF7 and 260 ms at SF9, OGMs and stream frames alike), so no
-gap between two pulses is long enough for a frame to cross, and each pulse
-is long enough to cost a symbol. It then kills the route as a continuous
-jammer does (89% of SF7's denials and 92% of SF9's are packets the source
-never sent: `b` never hears `a`'s OGMs, so `a` never sees the link as
-bidirectional), for its duty cycle's share of the energy. At SF7 a
-continuous jammer pays 35 mJ per denied packet, a 10% one 3.5 mJ and a 1%
-one 0.35 mJ; at SF9, 57 and 5.7 mJ (continuous and 10%).
+**The schedule.** A seed also draws both radios' Trickle jitter (`mac_seed`),
+the same in a run and its twin. What this link loses with no jammer is its own
+adverts, so it depends on when they go out: with the fixed MACs, one schedule
+for every seed, SF9 seemed to lose 13.6 points by going from CR 4/5 to 4/7, and
+it loses 8 to 9 (seeds 0-49, standard error under 1).
 
-At 10%, pulses from half a symbol up deny everything: 0.5 to 5 ms every 5
-to 50 ms at SF7, 2 to 20 ms every 20 to 200 ms at SF9. At 1% the duty
-cycle squeezes the pulse: to come once per frame it may be at most 0.78 ms
-long at SF7 and 2.6 ms at SF9, under a symbol either way. At SF7, 0.5 ms
-every 50 ms (0.49 symbols) still costs nearly every frame a symbol and
-denies 99.7% (98.6% on the worst seed); 0.2 ms (0.2 symbols) denies
-nothing. At SF9 no pulse denies it all: the pulses short enough to come
-once per frame (0.2-1 ms, at most 0.24 symbols) deny nothing, and the best,
-2 ms every 200 ms (0.49 symbols), denies 90% on average (88% on the worst
-seed) at 0.63 mJ per denial. Its frames are a little longer than the
-period, so about three in four meet only one pulse, and those whose pulse
-lands in the header block survive it. The
-judgement that every instant of interference lost a frame, which this sweep
-used before, scored those cells 100%.
+**Results.** Seeds 0-9 on each of four draws of the schedule (`--mac-offset` 0,
+1000, 5000, 9000), with a 7 ms tick (`TICK_MS`), on `main` at 9ce29cc. A range
+is over the four draws. Everything up to the coding-rate paragraph is at CR
+4/5, the sim's default. A pulsed jammer denies the whole link, on every seed,
+once its pulses come at least once per frame airtime (`airtime_s`: about 78 ms
+at SF7 and 260 ms at SF9, OGMs and stream frames alike), so no gap between two
+pulses is long enough for a frame to cross, and each pulse is long enough to
+cost a symbol. It then kills the route as a continuous jammer does (88-89% of
+SF7's denials and 89-92% of SF9's are packets the source never sent: `b` never
+hears `a`'s OGMs, so `a` never sees the link as bidirectional), for its duty
+cycle's share of the energy. At SF7 a continuous jammer pays 35-37 mJ per
+denied packet, a 10% one 3.5-3.7 mJ and a 1% one 0.36-0.37 mJ; at SF9, 57-61
+and 5.7-6.1 mJ (continuous and 10%).
 
-Pulses spaced far wider than a frame deny about (pulse + airtime) / period
-of the traffic, little more than their duty share (0.8-2.4% at 1% for
-pulses of 0.2 s or longer, 10-17% at 10% for 1 s pulses), at from about a
-third of a continuous jammer's price per denial up to roughly the same:
-16.7-50 mJ. The 1% cells among them rest on one to three denials a seed, so
-their prices (16.7, 20.9 or 50.2 mJ) count denials rather than
-measure a price. So a duty-cycle limit does not bound what a jammer denies;
-the frame airtime does, and a longer airtime (a higher spreading factor) is
-an easier target, not a harder one, except where the limit forces pulses
-too short to cost a symbol, as at SF9 and 1%.
+At 10%, pulses from half a symbol up deny everything: 0.5 to 5 ms every 5 to 50
+ms at SF7, 2 to 20 ms every 20 to 200 ms at SF9. At 1% the duty cycle squeezes
+the pulse: to come once per frame it may be at most 0.78 ms long at SF7 and 2.6
+ms at SF9, under a symbol either way. At SF7, 0.5 ms every 50 ms (0.49 symbols)
+still costs nearly every frame a symbol and denies 99.6% (97.8% on the worst
+seed); 0.2 ms (0.2 symbols) denies nothing. At SF9 no pulse denies it all: the
+pulses short enough to come once per frame (0.2-1 ms, at most 0.24 symbols)
+deny nothing, and the best, 2 ms every 200 ms (0.49 symbols), denies 89-91% on
+average (82% on the worst seed) at 0.66-0.67 mJ per denial. Its frames are a
+little longer than the period, so about three in four meet only one pulse, and
+those whose pulse lands in the header block survive it. The judgement that
+every instant of interference lost a frame, which this sweep used before,
+scored those cells 100%.
 
-**The coding rate.** A slower code is judged by what the link keeps under
-the jammer's best pulse (`worst_delivered`): the share of all packets sent
-that arrive, which charges the code for its longer frames (SF7 78 to
-112 ms, SF9 260 to 360 ms from 4/5 to 4/8) as well as crediting what it
-corrects. At 1%, CR 4/7 is the best code at both SFs. At SF7 it turns the
-half-symbol pulse that denied 99.7% into one that denies 25%, and the
-jammer's best shape becomes 1-2 ms every 100-200 ms, which leaves 45% of
-all packets sent where CR 4/5 left 0.3%. At SF9 the best pulse leaves 24%
-(5 ms every 500 ms) where CR 4/5's left 11%. CR 4/8 corrects no more than
-4/7 in this model and is longer, so it leaves less: 39% and 22%. That is
-the code the boards run: CR 4/5 is only the sim's default, and the WL55 and
-F411 relays are configured at 4/8, which by this model leaves 39% at SF7 and
-22% at SF9 under the best 1% pulse, against 45% and 24% at 4/7. CR 4/6
-corrects nothing and only lengthens the frame: at SF9 its best 1% pulse
-denies 98.6% to CR 4/5's 90%.
+Pulses spaced far wider than a frame deny about (pulse + airtime) / period of
+the traffic, little more than their duty share (0.9-4.1% at 1% for pulses of
+0.2 s or longer, 11-16% at 10% for 1 s pulses), at from about a third of a
+continuous jammer's price per denial up to roughly the same: 12.6-50 mJ. The 1%
+cells among them rest on 0 to 5 denials a seed (one seed in 40 had 19), so
+their prices count denials rather than measure a price. So a duty-cycle limit
+does not bound what a jammer denies; the frame airtime does, and a longer
+airtime (a higher spreading factor) is an easier target, not a harder one,
+except where the limit forces pulses too short to cost a symbol, as at SF9 and
+1%.
 
-The price is paid with no jammer at all: the jammer-free link delivers 82%
-at SF7 CR 4/5 and 78% at 4/7, 50% at SF9 4/5 and 38% at 4/7. That loss is
-this model's: with no carrier sense, a longer frame lands on more of the
-link's own adverts, and a radio that listens before it talks would pay
-less. The denied share overstates what a slower code loses to the
-jammer's longer pulses at SF9: the jammed run loses packets its twin
-delivered while delivering others its twin lost, which on a link that
-already loses most of its packets to its own adverts is most of the
-"denial". In delivered terms, 20 ms every 2 s at 1% takes SF9 at CR 4/5
-from 49.7% to 46.4% of packets sent (3.3 points) and at 4/8 from 34.8% to
-30.4% (4.4 points), though their denied shares are 15% and 55%. A 10% jammer is
-untouched by any code: its best pulse leaves 0% at every SF and coding
-rate, since it puts several pulses in each block.
+**The coding rate.** A slower code is judged by what the link keeps under the
+jammer's best pulse (`worst_delivered`): the share of all packets sent that
+arrive, which charges the code for its longer frames (SF7 78 to 112 ms, SF9 260
+to 360 ms from 4/5 to 4/8) as well as crediting what it corrects. At 1%, CR 4/7
+is the best code at both SFs, on every draw. At SF7 it turns the half-symbol
+pulse that denied 99.6% into one that denies 24-26%, and the jammer's best
+shape becomes 1-2 ms every 100-200 ms, which leaves 43-44% of all packets sent
+where CR 4/5 left under 1%. At SF9 the best pulse leaves 24-26% (5 ms every 500
+ms) where CR 4/5's left 9-10%. CR 4/8 corrects no more than 4/7 in this model
+and is longer, so it leaves less: 37-39% and 20-22%. That is the code the
+boards run: CR 4/5 is only the sim's default, and the WL55 and F411 relays are
+configured at 4/8. CR 4/6 corrects nothing and only lengthens the frame: at SF9
+its best 1% pulse denies 98-99% to CR 4/5's 89-91%.
+
+The price is paid with no jammer at all (seeds 0-49): the jammer-free link
+delivers 81-82% at SF7 CR 4/5 and 76% at 4/7, 48-49% at SF9 4/5 and 39-40% at
+4/7. That loss is this model's: with no carrier sense, a longer frame lands on
+more of the link's own adverts, and a radio that listens before it talks would
+pay less. The denied share overstates what a slower code loses to the jammer's
+longer pulses at SF9: the jammed run loses packets its twin delivered while
+delivering others its twin lost, which on a link that already loses most of its
+packets to its own adverts is most of the "denial". In delivered terms, 20 ms
+every 2 s at 1% costs SF9 4 to 5 points of packets sent at CR 4/5 and 3 to 6 at
+4/8, though the denied shares are 14-21% and 45-52%. A 10% jammer is untouched
+by any code: its best pulse leaves 0% at every SF and coding rate, since it
+puts several pulses in each block.
 
 Run: `uv run --group sim python sim/scenarios/pulse_jam_sweep.py [--seeds N]
-[--export DIR]`
+[--mac-offset N] [--export DIR]`
 """
 
 from __future__ import annotations
@@ -320,16 +324,26 @@ class PulseRun:
 
 
 def _simulate(
-    sf: int, seed: int, jam: tuple[float, float | None] | None, cr: int = 1
+    sf: int,
+    seed: int,
+    jam: tuple[float, float | None] | None,
+    cr: int = 1,
+    mac_seed: int | None = None,
 ) -> tuple[Flow, float]:
     """Stream `a` to `b` at `sf` and `cr` with the jammer `jam`
-    (`(duty, on_s)`) on, if any; returns the flow and the jammer's time on."""
+    (`(duty, on_s)`) on, if any; returns the flow and the jammer's time on.
+    `mac_seed` is `Simulation`'s parameter of that name."""
     nodes = [
         Node("a", mobility=_A, trickle=TRICKLE, tick_interval_ms=TICK_MS),
         Node("b", mobility=_B, trickle=TRICKLE, tick_interval_ms=TICK_MS),
     ]
     medium = Medium(phy=phy(sf, cr), capture_db=6.0)
-    sim = Simulation(nodes, shared_lan(["a", "b"], _RADIO, medium=medium), seed=seed)
+    sim = Simulation(
+        nodes,
+        shared_lan(["a", "b"], _RADIO, medium=medium),
+        seed=seed,
+        mac_seed=mac_seed,
+    )
     start_s = STREAM_START_S + random.Random(seed).random() / RATE_HZ
     flow = sim.stream(
         "a",
@@ -355,21 +369,30 @@ def _simulate(
 
 
 @functools.cache
-def _twin_delivered(sf: int, seed: int, cr: int = 1) -> frozenset[int]:
-    """What the jammer-free run of `sf`, `cr` and `seed` delivered: the same
-    for every cell, so run once."""
-    flow, _ = _simulate(sf, seed, None, cr)
+def _twin_delivered(
+    sf: int, seed: int, cr: int = 1, mac_seed: int | None = None
+) -> frozenset[int]:
+    """What the jammer-free run of `sf`, `cr`, `seed` and `mac_seed` delivered:
+    the same for every cell, so run once."""
+    flow, _ = _simulate(sf, seed, None, cr, mac_seed)
     return frozenset(flow.received)
 
 
 def run_case(
-    sf: int, duty: float, on_s: float | None, *, seed: int, cr: int = 1
+    sf: int,
+    duty: float,
+    on_s: float | None,
+    *,
+    seed: int,
+    cr: int = 1,
+    mac_seed: int | None = None,
 ) -> PulseRun:
     """Run a jammer at `duty` pulsing `on_s` (`None` and `duty` 1:
     continuous) against the link at `sf` and coding rate `cr`, and count it
-    against the same seed's jammer-free twin at that coding rate."""
-    flow, jam_s = _simulate(sf, seed, (duty, on_s), cr)
-    twin = _twin_delivered(sf, seed, cr)
+    against the same seed's jammer-free twin at that coding rate. `mac_seed`
+    draws both radios' OGM schedule, the same in the run and its twin."""
+    flow, jam_s = _simulate(sf, seed, (duty, on_s), cr, mac_seed)
+    twin = _twin_delivered(sf, seed, cr, mac_seed)
     lo, hi = COUNTED_WINDOW
     counted = [seq for seq, t in flow.sent if lo <= t < hi]
     denied = [seq for seq in counted if seq in twin and seq not in flow.received]
@@ -405,10 +428,12 @@ def cells(
     ]
 
 
-def run_sweep(seeds: Iterable[int] = SEEDS) -> list[PulseRun]:
-    """Every cell, on each seed."""
+def run_sweep(seeds: Iterable[int] = SEEDS, *, mac_offset: int = 0) -> list[PulseRun]:
+    """Every cell, on each seed, each seed on an OGM schedule of its own
+    (`mac_seed = seed + mac_offset`): another `mac_offset` is another draw of
+    the schedules for the same seeds."""
     return [
-        run_case(sf, duty, on, seed=seed, cr=cr)
+        run_case(sf, duty, on, seed=seed, cr=cr, mac_seed=seed + mac_offset)
         for seed in seeds
         for sf, cr, duty, on in cells()
     ]
@@ -726,7 +751,8 @@ def showcase(runs: Sequence[PulseRun], *, seeds: int) -> Showcase:
             f"SF {', '.join(map(str, sfs))}, 125 kHz, CR "
             f"{', '.join(cr_name(cr) for cr in crs)} on a contended "
             f"medium with 6 dB capture, streaming at {RATE_HZ:.2f} packets/s "
-            "from a seed-drawn start, each frame leaving on its radio's next "
+            "from a seed-drawn start, with each seed also drawing the radios' "
+            "random advert timing, each frame leaving on its radio's next "
             f"{TICK_MS} ms tick (a grid sharing no factor with any pulse "
             "period, so frames meet the pulses at every phase). A jammer "
             f"200 m past the receiver at {POWER_DBM:g} dBm (its noise as strong as the signal there) is on "
@@ -821,12 +847,18 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
     parser.add_argument("--seeds", type=int, default=len(SEEDS))
     parser.add_argument(
+        "--mac-offset",
+        type=int,
+        default=0,
+        help="draw every seed's OGM schedule from seed + this",
+    )
+    parser.add_argument(
         "--export", type=Path, help="write showcase JSON into this directory"
     )
     args = parser.parse_args(argv)
     wf.init_tracing()
 
-    runs = run_sweep(range(args.seeds))
+    runs = run_sweep(range(args.seeds), mac_offset=args.mac_offset)
     print_summary(runs)
     if args.export and runs:
         print(f"wrote {write_showcase(showcase(runs, seeds=args.seeds), args.export)}")
