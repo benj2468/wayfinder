@@ -55,13 +55,15 @@ class PyLinkFeatures:
     participation. `tx_keepalive_interval_ms` defaults to `None` (keep-alive
     transmission off — opt-in, since it's a new traffic class rather than
     part of the historical baseline). Reception of keep-alives is always
-    accepted regardless of this setting."""
+    accepted regardless of this setting. `track_data` defaults to `False`, and
+    does nothing until `PyDriver.set_boot_epoch`."""
 
     tx_ogm: bool
     rx_ogm: bool
     tx_data: bool
     rx_data: bool
     tx_keepalive_interval_ms: int | None
+    track_data: bool
 
     def __init__(
         self,
@@ -70,6 +72,7 @@ class PyLinkFeatures:
         tx_data: bool = True,
         rx_data: bool = True,
         tx_keepalive_interval_ms: int | None = None,
+        track_data: bool = False,
     ) -> None: ...
 
 class PyLinkMetrics:
@@ -314,6 +317,16 @@ class PyDriver:
 
     def link_quality_records(self) -> list[PyLinkQualityRecord]:
         """Per-`(neighbor, interface)` local link-quality estimates."""
+
+    def set_boot_epoch(self, epoch: int) -> None:
+        """Give this boot its epoch, which starts delivery tracking on every
+        interface with `track_data` on. Use a higher one at every reboot of the
+        same node. Raises `ValueError` on a second call."""
+
+    def delivery_ratios(self) -> list[tuple[PyMac, PyMac, float | None, int]]:
+        """`(dest, neighbour, ratio, judged)` for each destination this node
+        tracks and the neighbour its frames were handed to. `ratio` is `None`
+        until enough frames have been judged."""
 
     def neighbor_count(self) -> int: ...
     def originator_occupancy(self) -> tuple[int, int]: ...

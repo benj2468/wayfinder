@@ -57,6 +57,13 @@ def test_a_first_hop_that_drops_everything_raises_the_alarm_within_the_timeout()
     assert raised - 20.0 <= delivery.timeout_s(0.1) + 1.5
 
 
+def test_the_first_window_folds_from_one_like_any_other():
+    # Design 46 §3.4: an unjudged first hop reads 1.0, so its first window
+    # counts for half.
+    flow = make_flow(rate_hz=10.0, end_s=60.0, dropped=lambda t: True)
+    assert [w.ratio for w in delivery.judge(flow).windows[:1]] == [0.5]
+
+
 def test_only_the_dropping_first_hop_is_alarmed():
     # Alternate first hops; only frames through "bad" are dropped.
     def hop(seq: int) -> str:

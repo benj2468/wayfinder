@@ -433,13 +433,16 @@ impl SourceRow {
         true
     }
 
+    /// Judge what `report` covers, oldest first: the ratio weighs the newest
+    /// window most, so the order of the frames has to be the order of the
+    /// verdicts.
     fn apply(&mut self, now: Millis, report: Report) {
-        for i in 0..RING {
+        for i in (0..RING).rev() {
             let Some(seqno) = report.highest.checked_sub(i) else {
-                return;
+                continue;
             };
             if seqno < self.first_seqno || self.next_seqno - seqno > RING {
-                return;
+                continue;
             }
             self.judge(now, seqno % RING, report.bitmap >> i & 1 == 1);
         }
@@ -1191,6 +1194,20 @@ mod tests {
         assert_eq!((row.sent, row.delivered, row.judged), (8, 6, 8));
         // 1.0 / 2 + 0.75 / 2
         assert_eq!(row.ratio, Some(224));
+    }
+
+    #[test]
+    fn a_report_is_judged_in_the_order_the_frames_were_sent() {
+        let mut ledger = source::<1>();
+        for i in 0..16 {
+            send(&mut ledger, at(i), mac(9), mac(5));
+        }
+        // 0..=7 lost, then 8..=15 received: the recovery is the newer window.
+        ledger
+            .apply_report(at(100), mac(9), report(15, 0x00ff))
+            .expect("applied");
+        // 1.0 -> 0.5 -> 0.75
+        assert_eq!(only(&ledger, 100).ratio, Some(192));
     }
 
     #[test]

@@ -129,9 +129,37 @@ impl PolledServer {
     /// `epoch_unix` is the unix second `now == 0` stands for, which a
     /// certificate being installed is judged by. `None` is a node with no
     /// clock, which judges no dates.
-    pub fn serve(
+    pub fn serve<
+        const ORIGINATORS: usize,
+        const INTERFACES: usize,
+        const MCAST_MEMBERS: usize,
+        const LOCAL_MCAST: usize,
+        const IDENT_TABLE: usize,
+        const IDENT_LIVE: usize,
+        const LINK_QUALITY: usize,
+        const NEIGHBOR_KEYS: usize,
+        const REVOKED: usize,
+        const IN_FLIGHT_CERT_REQUESTS: usize,
+        const PENDING_REPLIES: usize,
+        const TRACKED_DESTS: usize,
+        const REPORTING_SOURCES: usize,
+    >(
         &mut self,
-        router: &mut CentralRouter,
+        router: &mut CentralRouter<
+            ORIGINATORS,
+            INTERFACES,
+            MCAST_MEMBERS,
+            LOCAL_MCAST,
+            IDENT_TABLE,
+            IDENT_LIVE,
+            LINK_QUALITY,
+            NEIGHBOR_KEYS,
+            REVOKED,
+            IN_FLIGHT_CERT_REQUESTS,
+            PENDING_REPLIES,
+            TRACKED_DESTS,
+            REPORTING_SOURCES,
+        >,
         now: Duration,
         epoch_unix: Option<u64>,
     ) -> usize {

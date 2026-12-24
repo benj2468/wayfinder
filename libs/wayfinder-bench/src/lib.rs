@@ -664,7 +664,7 @@ impl AuthedLine {
     }
 
     /// B's router, mutably — the node under measurement.
-    pub fn router_mut(&mut self) -> &mut CentralRouter {
+    pub fn router_mut(&mut self) -> &mut wayfinder_tick_driver::Router {
         self.harness.get_machine_mut("machine2").router_mut()
     }
 

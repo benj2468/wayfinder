@@ -82,7 +82,7 @@ received frames. Don't call `Instant::now()` inside it — a metric read at a
 different clock than the frames it describes is how throughput graphs go
 subtly wrong.
 
-The sixteen reads do not actually live on `RouterAdapter`: they are implemented
+The reads do not actually live on `RouterAdapter`: they are implemented
 once on `RouterView`, which holds a shared `&CentralRouter`, and the adapter
 delegates to a view it builds from its own `&mut`. That is what lets a
 connection task answer them without the `&mut` the adapter requires. Add a read
