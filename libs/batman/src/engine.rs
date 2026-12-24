@@ -2091,13 +2091,13 @@ impl<
             // looking new (wf-m16s). One that has shown it hears us has nothing
             // new to learn from us, so it does not count either. The proof
             // stands in for that evidence where proof is required.
-            let hears_us = if self.require_proof {
+            let shown_to_hear_us = if self.require_proof {
                 self.proof_current(now, frame.src)
             } else {
                 self.symmetry.verified_mask(frame.src) != 0
             };
             let is_new_neighbor =
-                orig_ident == frame.src && !is_relearn && !(evicted_for_room && hears_us);
+                orig_ident == frame.src && !is_relearn && !(evicted_for_room && shown_to_hear_us);
             let is_first_sighting = !is_relearn && !evicted_for_room;
             if is_new_orig && (is_first_sighting || is_new_neighbor) {
                 self.topology_changed = true;
