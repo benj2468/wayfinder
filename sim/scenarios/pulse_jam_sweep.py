@@ -70,18 +70,18 @@ for every seed, SF9 seemed to lose 13.6 points by going from CR 4/5 to 4/7, and
 it loses 8 to 9 (seeds 0-49, standard error under 1).
 
 **Results.** Seeds 0-9 on each of four draws of the schedule (`--mac-offset` 0,
-1000, 5000, 9000), with a 7 ms tick (`TICK_MS`), on `main` at 9ce29cc. A range
-is over the four draws. Everything up to the coding-rate paragraph is at CR
-4/5, the sim's default. A pulsed jammer denies the whole link, on every seed,
-once its pulses come at least once per frame airtime (`airtime_s`: about 78 ms
-at SF7 and 260 ms at SF9, OGMs and stream frames alike), so no gap between two
-pulses is long enough for a frame to cross, and each pulse is long enough to
-cost a symbol. It then kills the route as a continuous jammer does (88-89% of
-SF7's denials and 89-92% of SF9's are packets the source never sent: `b` never
-hears `a`'s OGMs, so `a` never sees the link as bidirectional), for its duty
-cycle's share of the energy. At SF7 a continuous jammer pays 35-37 mJ per
-denied packet, a 10% one 3.5-3.7 mJ and a 1% one 0.36-0.37 mJ; at SF9, 57-61
-and 5.7-6.1 mJ (continuous and 10%).
+1000, 5000, 9000), with a 7 ms tick (`TICK_MS`), on `main` at 9ce29cc (offset 0
+is identical at 13d3486). A range is over the four draws. Everything up to the
+coding-rate paragraph is at CR 4/5, the sim's default. A pulsed jammer denies
+the whole link, on every seed, once its pulses come at least once per frame
+airtime (`airtime_s`: about 78 ms at SF7 and 260 ms at SF9, OGMs and stream
+frames alike), so no gap between two pulses is long enough for a frame to
+cross, and each pulse is long enough to cost a symbol. It then kills the route
+as a continuous jammer does (88-89% of SF7's denials and 89-92% of SF9's are
+packets the source never sent: `b` never hears `a`'s OGMs, so `a` never sees
+the link as bidirectional), for its duty cycle's share of the energy. At SF7 a
+continuous jammer pays 35-37 mJ per denied packet, a 10% one 3.5-3.7 mJ and a
+1% one 0.36-0.37 mJ; at SF9, 57-61 and 5.7-6.1 mJ (continuous and 10%).
 
 At 10%, pulses from half a symbol up deny everything: 0.5 to 5 ms every 5 to 50
 ms at SF7, 2 to 20 ms every 20 to 200 ms at SF9. At 1% the duty cycle squeezes
