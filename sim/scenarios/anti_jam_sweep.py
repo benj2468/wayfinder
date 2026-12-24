@@ -21,6 +21,14 @@ it finds nobody there; `together` is design 53's rule, `wayfinder_sim.agility`.
 Delivery is about 61% with nothing wrong: a mesh has no link-layer retries here,
 and these fields are full of marginal links. Read the rest against that.
 
+These figures were measured with every seed on one OGM schedule (`FIXED_MACS`).
+Only `spot`'s `fixed`, `alone` and `together` have been re-measured on drawn
+ones, on two draws (`--mac-offset` 0 and 1000, stopping at 90 s): `together`
+escapes in all 40 fields on both (6.5 s, worst 7.0 s) and delivers 61.0-61.5%
+while the jammer is on, against 36.3-38.2% for staying put and 32.8-33.1% for
+`alone`. The other attacks, `search` and everything after the jamming stops
+are still to do (wf-zywu).
+
 - *One radio jammed* (`spot`). `together` has every radio on a clear channel
   in all 40 fields, 6.5 s after the jammer starts (worst 7.0 s), and delivers
   59.3% while it is on, against 35.2% for staying put. Moving `alone` is worse

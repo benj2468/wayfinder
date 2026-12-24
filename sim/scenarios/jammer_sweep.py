@@ -35,21 +35,25 @@ stand-off reach: the farthest of `STANDOFFS_M` at which the jammer still
 denied half the traffic (`reach_m`).
 
 **Results.** Seeds 0-19 of `RANGES`, at `POWERS_DBM` (5 and 20 dBm; the
-field's radios transmit 14 to 18 dBm). No placement tried did worse than
-beside the gateway, on any field at either power: it kept at most 0.25% of
-the traffic. At 20 dBm many other spots tie it, so "worst" there means
+field's radios transmit 14 to 18 dBm), on each of three draws of the OGM
+schedule (`--mac-offset` 0, 1000, 5000). A range is over the three draws. The
+grid was run on the first only: on all three the gateway placement kept under
+`TIE` of the traffic, so no other could have been worse by more. No placement
+tried did worse than beside the gateway, on any field at either power: it kept
+at most 1% of the traffic. At 20 dBm many other spots tie it, so "worst" there means
 "no better". The busiest relay towards the gateway carried a median 43% of
-the field's flows. A 5 dBm jammer beside it kept a median 46% (under half on
-11 of 20 fields): roughly the flows that never crossed the relay, and on
+the field's flows. A 5 dBm jammer beside it kept a median 52-62% (under half on
+8 to 10 of 20 fields): roughly the flows that never crossed the relay, and on
 several fields less, because the jammer also deafens the relay's
-neighbours. Only on 6 of 20 did clearly more survive than missed the relay
+neighbours. Only on 6 to 9 of 20 did clearly more survive than missed the relay
 (`relay_rerouted`), so the mesh routing around the relay is the exception
 here, not the rule. A 20 dBm one kept a median 0% from the same spot and
 under half on all 20. The stand-offs show what power buys: reach. A 5 dBm
-jammer 100 m off the gateway halved traffic on 17 of 20 fields, at 200 m on
+jammer 100 m off the gateway halved traffic on 15 or 16 of 20 fields, at 200 m on
 4 and at 400 m on none. A 20 dBm one did so at 400 m on all 20 and at 800 m
-on 17. Median kept by stand-off (0, 100, 200, 400, 800 m): 5 dBm 0.00, 0.19,
-0.76, 0.99, 1.00; 20 dBm 0.00, 0.00, 0.00, 0.02, 0.27. With no jammer at all
+on 16 or 17. Median kept by stand-off on the second and third draws (0, 100,
+200, 400, 800 m): 5 dBm 0.00, 0.20-0.39, 0.88-0.90, 1.00-1.01, 0.99-1.01;
+20 dBm 0.00, 0.00, 0.00, 0.02-0.03, 0.30. With no jammer at all
 `kept` stays within about 8% of 1, far from these numbers. So on a
 single-gateway mesh what decides the damage is how close to the gateway a
 jammer gets: the busiest relay costs a weak jammer about half the traffic,
