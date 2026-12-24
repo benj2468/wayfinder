@@ -1,0 +1,181 @@
+# 63 — Which route a full table drops: rank by demand, not by quality
+
+**Status:** Proposed. Merging accepts the recommendations in §7.
+
+**Scope:** which row `libs/batman`'s originator (routing) table gives up when it
+is full and a new originator arrives. PR #564 (`wf-4s5x`) already implements the
+rule recommended here. **Not touched:** which next hop a route uses, when a
+silent route sinks or is dropped (design 62), the wire, and every timer.
+
+---
+
+## 1. Motivation
+
+A node remembers a fixed number of others. When the table is full, admitting one
+more means forgetting one. `main` forgets the originator heard longest ago, even
+if every packet goes there. PR #564 drops silent originators first, then the one
+that has gone longest without traffic.
+
+Ben asked (2026-12-24) for a more critical look at that metric. His candidates:
+the best hop for the most neighbours, the most throughput, the most recently
+used, and the fastest, probably combined into one score, dropping the lowest.
+
+| build | slots |
+|---|---|
+| STM32F411, STM32WL55 | 16 |
+| nRF52840, ESP32, S3, C6 | 32 |
+| `default` profile (simulator, tests) | 128 |
+| `wayfinder-tap` (`host` profile) | 4,096 |
+
+So this is a question about boards. A Linux node does not fill its table until a
+mesh passes 4,096 radios. The simulator's 128 is a stand-in no product ships.
+
+## 2. What the score should mean
+
+Dropping a row costs the packets that need it before it is learned again. A good
+score estimates that loss: **how much is this destination wanted, and is it still
+there?** That separates the candidates before any measurement:
+
+| candidate | what it says about that loss | already stored? |
+|---|---|---|
+| recently used | wanted now | one byte (#564) |
+| throughput | how much is lost per second without it | one more byte |
+| neighbours that send through us to it | how many depend on it | one or two bytes |
+| rows that use it as their next hop | nothing: forwarding *through* a neighbour does not read that neighbour's row, only its proof, echoes and keep-alives | computed from the table |
+| fastest, best quality | how good the route is, not whether anyone wants it | yes (`max_tq`) |
+| silent (design 62) | whether it is still there | yes |
+
+## 3. What was measured
+
+One simulator build with the rule chosen at run time, so every rule met the same
+meshes, seeds and traffic. Square grids 450 m apart, 1 to 10 s adverts, open
+mesh, a radio with no airtime limit. Most runs are 40 radios with 32 slots, the
+ESP and nRF size, over 8 seeds. "Fastest" is route quality (TQ); link bit rate
+was not tried. Every rule except `main` drops silent rows first.
+
+**Share of packets delivered, %, 40 radios, 32 slots**
+
+| rule: drop the row with the… | all to HQ | HQ to all | reports to HQ, mixed with heavy flows | the heavy flows | random pairs, 0.5/s |
+|---|---|---|---|---|---|
+| oldest advert (`main`) | 76.4 | 77.3 | 76.5 | 79.5 | 81.0 |
+| **longest without traffic (#564)** | **99.2** | **81.6** | **99.7** | **99.3** | **99.9** |
+| least throughput | 99.2 | 82.4 | 99.7 | 99.3 | 99.9 |
+| fewest neighbours sending through us | 99.2 | 81.3 | 99.6 | 99.3 | 99.9 |
+| fewest rows using it as next hop | 73.9 | 75.8 | 73.8 | 77.2 | 78.8 |
+| lowest quality | 57.1 | 79.1 | 60.1 | 78.9 | 85.6 |
+| weighted sum of all five | 88.1 | 76.0 | 78.8 | 96.3 | 95.3 |
+| #564, ties broken by quality | 87.9 | 76.2 | 79.2 | 96.2 | 95.3 |
+
+The 32 slots cap "HQ to all" at 32/39 = 82%, so three rules are already at the
+limit there.
+
+1. **Every demand signal works, and they tie.** Used recently, used a lot and
+   used by many neighbours pick nearly the same rows.
+2. **Quality makes any score worse.** Even as a tie-breaker it cost 11 points of
+   traffic to HQ (4 to 18 across the 8 seeds). The likely reason is that quality
+   falls with every hop, so it drops the far destinations, and HQ is far away
+   for exactly the relays that need it.
+3. **The combined score loses to its own best part**, because of quality, by 11
+   to 21 points on traffic to HQ. Equal weights gave the same result.
+
+At 144 radios and 128 slots (2 seeds) the order holds: to HQ, 85.0% on `main`,
+99.4% with #564, 99.6% by throughput, 86.8% combined.
+
+## 4. Where the demand signals differ
+
+**Throughput favours busy routes when everything is in use.** With HQ sending to
+each radio at 0.5, 2 or 8 packets/s, it delivered 98.8% of the 2/s flows against
+96.0%, but left more flows with nothing (5.9 a run against 1.4).
+
+**Throughput can be bought.** One member sending 4 packets/s to every address
+fills the tables with busy rows. Others' traffic to HQ:
+
+| rule | nobody hogging (§3) | 0.5/s to each | 4/s to each |
+|---|---|---|---|
+| `main` | 76.4 | 76.8 | 76.6 |
+| #564 | 99.2 | 97.3 | 94.0 |
+| throughput | 99.2 | 94.0 | 87.6 (worst seed 28 points below #564) |
+| neighbours sending through us | 99.2 | 97.5 | 95.2 |
+
+**Counting neighbours resists that best**, by about a point. It also returned
+faster after 4 of 40 radios left at once: 63/90/90% from HQ over three 15 s
+windows, against 59/86/91% for #564 and 73/87/87% on `main`. The gain is within
+the spread between seeds for the first window. As a tie-breaker under #564's
+order it changed nothing there and gained a point against the hog.
+
+Other rules tried, none better: folding silence into the score instead of
+dropping silent rows first; remembering which missing destinations were wanted
+(it spreads the loss over more destinations, and cost 12 points from HQ in the
+mixed traffic); throughput weighted by quality.
+
+## 5. Must a new route beat the lowest score to get in?
+
+No. It should always be admitted, for a reason particular to this engine: a node
+re-floods an advert only if it holds a route to its originator, so refusing a row
+would also hide that originator from every node behind this one.
+
+It does not churn the rows that matter. A new row has carried nothing, so it is
+the next to go, and newcomers take turns in the few idle slots. A new destination
+that gets traffic keeps its place from its first packet.
+
+One member inventing 40 radios, on a 30-radio mesh that otherwise fits, shows it
+(6 seeds, to HQ): 54.0% on `main`, 97.5% with #564, and 95.4% if the attacker
+also sends traffic to its inventions. An authenticated mesh rejects invented
+radios outright.
+
+## 6. What matters more than the score
+
+**The number of slots.** With a demand rule, what is lost is what does not fit:
+
+| radios | slots | to HQ | from HQ | most that could fit from HQ |
+|---|---|---|---|---|
+| 64 | 32 | 94.8 | 48.6 | 51 |
+| 64 | 64 | 99.7 | 99.7 | 100 |
+| 144 | 128 | 99.4 | 87.9 | 90 |
+| 144 | 256 | 99.5 | 99.5 | 100 |
+
+(The first row has the fix below; without it, 92.7 and 20.0.) Going from 32 to
+64 slots adds 8.4 KB to the engine, measured on a 64-bit host.
+
+**The memory of what was dropped.** A node keeps the sequence numbers of the last
+16 originators it dropped, so it does not re-flood their old adverts
+(`EVICTED_SEQNO_MEMORY`, #104). Once more than 16 are outside the table, that
+fails and adverts multiply:
+
+| radios | slots | frames/s per node, 16 remembered | 64 remembered |
+|---|---|---|---|
+| 64 | 32 | 76 to 369 | 11 |
+| 169 | 128 | 200 | 28 |
+
+This happens with every rule, `main` included. With 32 slots, 49
+radios sent 9 frames/s per node, 50 sent 20 and 52 sent 54, so the edge is
+exactly slots + 16 others: 50 radios for an ESP or nRF board and, by the same
+sum, 34 for an STM32. The simulated radio had no airtime limit; a
+real one would probably be swamped. Remembering 64 costs 1.3 KB (28 bytes
+each). Filed as `wf-m16s`.
+
+## 7. Decisions
+
+1. **Keep #564's order as the score.** It is one number already: whether the
+   originator is live, then how recently it carried traffic, and the lowest goes.
+   It uses one byte, does as well as any combination tried, and a busy sender
+   cannot buy more than a tie.
+2. **Do not put quality or speed in it.** They choose between *paths to one
+   destination*, where they belong. That is also why the neighbour-link table
+   (#559) should keep its own order: its rows are alternatives for reaching the
+   same neighbour, so there the slower one is the right one to lose. The two
+   tables share only the first step, silent rows first.
+3. **Do not count throughput**, because one sender can inflate it.
+4. **Keep "how many neighbours send through us" in reserve.** Add it as a
+   tie-breaker if a real mesh shows one member crowding out others.
+5. **Fix the eviction memory next** (`wf-m16s`), before any further tuning.
+
+## 8. Limits
+
+- #564's known cost stands. After many radios leave at once, delivery from HQ is
+  14 points below `main` for the first 15 s, level by 30 s and 3 above after
+  that. After three busy relays die it is ahead of `main` at 40 radios; at 144
+  the first 15 s to HQ were worse (42% against 66%, 2 seeds) and the rest better.
+- Grids only, nothing moving, no board. Two seeds at 144 and 169 radios.
+- A second, weaker radio on every node changed nothing between #564 and the
+  next-hop count (6 seeds).
