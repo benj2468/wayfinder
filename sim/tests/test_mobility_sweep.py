@@ -42,6 +42,7 @@ from mobility_sweep import (
 from wayfinder_sim.channel import FreeSpacePathLoss
 from wayfinder_sim.mobility import Static, Vec3, Waypoints
 from wayfinder_sim.randomise import FieldDraw
+from wayfinder_sim.scenario import FIXED_MACS
 from wayfinder_sim.showcase import showcase_dict
 
 
@@ -194,7 +195,13 @@ def _line_field(mover: Waypoints | None = None) -> FieldDraw:
 
 
 def test_a_converged_static_line_holds_only_working_routes():
-    run = run_field(_line_field(), (200, 2000), speed_m_s=0.0, end_s=30.0)
+    run = run_field(
+        _line_field(),
+        (200, 2000),
+        speed_m_s=0.0,
+        end_s=30.0,
+        mac_seed=FIXED_MACS,
+    )
     assert run.unreachable == 0
     # Six ordered pairs, judged every 0.5 s over the 10 s after warm-up.
     assert run.reachable == 6 * 20
@@ -273,7 +280,7 @@ def test_a_mac_seed_changes_what_a_field_does():
         return run_field(draw, (200, 2000), speed_m_s=20.0, end_s=30.0, **kw)
 
     assert run(mac_seed=0) == run(mac_seed=0)
-    assert run(mac_seed=0) != run()
+    assert run(mac_seed=0) == run()  # the field's own seed is the default
     assert run(mac_seed=0) != run(mac_seed=1000)
 
 
@@ -395,6 +402,7 @@ def test_a_still_field_loops_no_more_than_it_did_with_289(field):
             (200, 2000),
             speed_m_s=0.0,
             field=field,
+            mac_seed=FIXED_MACS,  # what the ceilings were measured on
         )
         for seed in STILL_LOOP_SEEDS
     ]
@@ -449,6 +457,7 @@ def test_a_moving_field_loops_no_more_than_it_did_with_289(field):
             (200, 2000),
             speed_m_s=MOVING_LOOP_SPEED_M_S,
             field=field,
+            mac_seed=FIXED_MACS,  # what the ceilings were measured on
         )
         for seed in STILL_LOOP_SEEDS
     ]

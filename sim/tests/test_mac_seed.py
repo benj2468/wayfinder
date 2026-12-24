@@ -10,13 +10,13 @@ import pytest
 from wayfinder_sim.channel import PerfectWire
 from wayfinder_sim.node import Node
 from wayfinder_sim.sandbox import parse
-from wayfinder_sim.scenario import Simulation
+from wayfinder_sim.scenario import FIXED_MACS, Simulation
 from wayfinder_sim.topology import pair
 
 
 def _pair(**kwargs) -> Simulation:
     nodes = [Node("a"), Node("b")]
-    return Simulation(nodes, [pair("a", "b", PerfectWire())], seed=1, **kwargs)
+    return Simulation(nodes, [pair("a", "b", PerfectWire())], **{"seed": 1, **kwargs})
 
 
 def _ogm_times(sim: Simulation) -> list[float]:
@@ -29,8 +29,20 @@ def _bytes(sim: Simulation, node: str) -> bytes:
     return bytes(sim.mac(node).bytes)
 
 
-def test_without_a_mac_seed_the_macs_are_numbered_from_one():
-    sim = _pair()
+def test_without_a_mac_seed_a_run_draws_its_seeds_schedule():
+    drawn = {seed: _pair(seed=seed) for seed in (1, 2)}
+    for seed, sim in drawn.items():
+        assert _bytes(sim, "a") == _bytes(_pair(seed=9, mac_seed=seed), "a")
+    assert _ogm_times(drawn[1]) != _ogm_times(drawn[2])
+
+
+def test_any_integer_seed_draws_a_schedule():
+    # `Simulation` takes seeds a `mac_seed` may not be; they wrap into range.
+    assert _bytes(_pair(seed=-1), "a") == _bytes(_pair(mac_seed=2**64 - 1), "a")
+
+
+def test_fixed_macs_are_numbered_from_one():
+    sim = _pair(mac_seed=FIXED_MACS)
     assert _bytes(sim, "a") == bytes((2, 0, 0, 0, 0, 1))
     assert _bytes(sim, "b") == bytes((2, 0, 0, 0, 0, 2))
 
@@ -70,8 +82,8 @@ def test_an_explicit_mac_is_kept_under_a_mac_seed():
 
 
 def test_the_mac_seed_moves_the_ogm_schedule_and_repeats_it():
-    fixed = _ogm_times(_pair())
-    assert fixed == _ogm_times(_pair()), "the default is deterministic"
+    fixed = _ogm_times(_pair(mac_seed=FIXED_MACS))
+    assert fixed == _ogm_times(_pair(mac_seed=FIXED_MACS)), "fixed MACs repeat"
     one = _ogm_times(_pair(mac_seed=1))
     assert one == _ogm_times(_pair(mac_seed=1)), "a mac_seed is deterministic"
     two = _ogm_times(_pair(mac_seed=2))
