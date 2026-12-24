@@ -94,6 +94,15 @@ pub struct LinkQualityRecord<Ident> {
     pub sample_count: u32,
     /// When a frame from this neighbor last arrived on this interface.
     pub last_heard: Millis,
+    /// When a keep-alive from this neighbor last arrived on this interface.
+    /// Meaningful only while [`keepalive_gap_ms`](Self::keepalive_gap_ms) is
+    /// not zero.
+    pub last_keepalive: Millis,
+    /// The longest recent gap between this neighbor's keep-alives on this
+    /// interface, in milliseconds: each new one shrinks the held value by an
+    /// eighth unless its own gap is longer. `0` means none was heard here, and
+    /// `u32::MAX` that one was and there is no gap yet.
+    pub keepalive_gap_ms: u32,
 }
 
 /// Fixed-capacity table of per-(neighbor, interface) link-quality estimates.
@@ -201,6 +210,8 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
             ewma_quality: sample,
             sample_count: 1,
             last_heard: now,
+            last_keepalive: now,
+            keepalive_gap_ms: 0,
         };
 
         let full = self.entries.push(new_entry).is_err();
@@ -218,6 +229,10 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
         }
         full
     }
+
+    /// Count the frame just folded in by [`update`](Self::update) as one of
+    /// `neighbor`'s keep-alives.
+    pub fn note_keepalive(&mut self, _now: Millis, _neighbor: Ident, _iface_idx: usize) {}
 
     /// The interface to reach `neighbor` on, among those `link` describes, or
     /// `None` if it has been heard on none of them. `link` returning `None`
@@ -454,6 +469,136 @@ mod tests {
         let only_slow = |i| (i == 0).then(|| link(LinkSpeed::Slow));
         assert_eq!(table.best_interface_among(secs(0), 5, only_slow), Some(0));
         assert_eq!(table.best_interface_among(secs(0), 5, |_| None), None);
+    }
+
+    // ── a link that sends keep-alives (design 62, Part C) ─────────────────
+
+    /// A keep-alive from neighbour 5 on the fast link at `ms`.
+    fn keepalive(table: &mut LinkQualityTable<u8>, ms: u32) {
+        let now = Millis::from_millis(ms);
+        table.update(now, 5, 1, None);
+        table.note_keepalive(now, 5, 1);
+    }
+
+    /// Whether the fast link to neighbour 5 counts as heard at `ms`, against a
+    /// slow link that always does. The interfaces' `i_max` is 32 s, so without
+    /// keep-alives a link is quiet after 96 s.
+    fn fast_link_is_heard(table: &mut LinkQualityTable<u8>, ms: u32) -> bool {
+        let now = Millis::from_millis(ms);
+        table.update(now, 5, 0, Some(200));
+        let link = |iface| {
+            slow_then_fast(iface).map(|link| EgressLink {
+                i_max_ms: 32_000,
+                ..link
+            })
+        };
+        table.best_interface_among(now, 5, link) == Some(1)
+    }
+
+    /// The budget is six of the longest gap heard: three keep-alives missed,
+    /// each allowed twice the gap because the sender draws it from `[I/2, I)`.
+    #[test]
+    fn a_link_with_keepalives_is_quiet_after_six_of_their_gaps() {
+        let mut table = LinkQualityTable::<u8>::new();
+        keepalive(&mut table, 0);
+        keepalive(&mut table, 5_000);
+        assert!(fast_link_is_heard(&mut table, 35_000));
+        assert!(!fast_link_is_heard(&mut table, 35_001));
+        table.assert_invariants();
+    }
+
+    #[test]
+    fn two_lost_keepalives_do_not_quiet_a_link() {
+        let mut table = LinkQualityTable::<u8>::new();
+        for at in [0, 3_000, 6_200, 9_300] {
+            keepalive(&mut table, at);
+        }
+        // One lost, then two: the sender's own gaps are below 5 s each.
+        assert!(fast_link_is_heard(&mut table, 9_300 + 9_800));
+        assert!(fast_link_is_heard(&mut table, 9_300 + 14_900));
+    }
+
+    /// Keep-alives only ever shorten the wait.
+    #[test]
+    fn slow_keepalives_do_not_extend_the_wait() {
+        let mut table = LinkQualityTable::<u8>::new();
+        keepalive(&mut table, 0);
+        keepalive(&mut table, 60_000);
+        assert!(fast_link_is_heard(&mut table, 60_000 + 96_000));
+        assert!(!fast_link_is_heard(&mut table, 60_000 + 96_001));
+    }
+
+    /// Keep-alives can be switched off while the link works. That looks like a
+    /// dead link until the next frame, and must not look like one again.
+    #[test]
+    fn keepalives_that_stop_on_a_working_link_quiet_it_once() {
+        let mut table = LinkQualityTable::<u8>::new();
+        for n in 0..=4 {
+            keepalive(&mut table, n * 5_000);
+        }
+        assert!(fast_link_is_heard(&mut table, 50_000));
+        assert!(!fast_link_is_heard(&mut table, 51_000));
+        for ogm in 0..10 {
+            let at = 52_000 + ogm * 32_000;
+            table.update(Millis::from_millis(at), 5, 1, None);
+            for later in [0, 10_000, 31_999] {
+                assert!(
+                    fast_link_is_heard(&mut table, at + later),
+                    "quiet again {later} ms after OGM {ogm}"
+                );
+            }
+        }
+    }
+
+    /// The silence of a link that died and came back is not a keep-alive gap.
+    #[test]
+    fn a_link_that_comes_back_relearns_its_keepalives() {
+        let mut table = LinkQualityTable::<u8>::new();
+        keepalive(&mut table, 0);
+        keepalive(&mut table, 5_000);
+        // Overdue, so the cadence is forgotten: the longer wait applies again.
+        keepalive(&mut table, 65_000);
+        assert!(fast_link_is_heard(&mut table, 65_000 + 96_000));
+
+        let mut table = LinkQualityTable::<u8>::new();
+        for at in [0, 5_000, 65_000, 67_000] {
+            keepalive(&mut table, at);
+        }
+        assert!(fast_link_is_heard(&mut table, 67_000 + 12_000));
+        assert!(!fast_link_is_heard(&mut table, 67_000 + 12_001));
+    }
+
+    /// One keep-alive has no gap, and two in the same millisecond have a gap
+    /// that says nothing.
+    #[test]
+    fn without_a_keepalive_gap_the_ogm_wait_applies() {
+        for keepalives in [&[1_000][..], &[1_000, 1_000]] {
+            let mut table = LinkQualityTable::<u8>::new();
+            for at in keepalives {
+                keepalive(&mut table, *at);
+            }
+            assert!(fast_link_is_heard(&mut table, 97_000));
+            assert!(!fast_link_is_heard(&mut table, 97_001));
+        }
+    }
+
+    /// A gap can be so long that its row is never overdue, so the stamp is
+    /// kept from wrapping here instead.
+    #[test]
+    fn a_day_old_keepalive_is_forgotten() {
+        const DAY: u32 = 24 * 60 * 60;
+        let mut table = LinkQualityTable::<u8>::new();
+        table.update(secs(0), 5, 1, None);
+        table.note_keepalive(secs(0), 5, 1);
+        table.update(secs(DAY / 2), 5, 1, None);
+        table.note_keepalive(secs(DAY / 2), 5, 1);
+        assert_ne!(table.records()[0].keepalive_gap_ms, 0);
+
+        let now = secs(DAY / 2 + DAY);
+        table.update(now, 5, 1, None);
+        table.expire_silent(now);
+        assert_eq!(table.records().len(), 1, "the link itself is still heard");
+        assert_eq!(table.records()[0].keepalive_gap_ms, 0);
     }
 
     /// Past 24.8 days a stamp would read as just heard, so a row is dropped
