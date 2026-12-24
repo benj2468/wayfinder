@@ -477,6 +477,62 @@ fn a_lossy_direct_link_loses_to_a_clean_detour() {
     );
 }
 
+/// `a` reaches `d` the long way through `r1` to `r4`, which fill the four path
+/// slots it has for `d`. Then `r5`'s link to `d` comes up, one hop shorter. No
+/// frame is lost, so no slot ever comes free: the better path has to displace
+/// one of the four to be used (design 43, #230).
+#[test]
+fn a_shorter_route_heard_fifth_is_used() {
+    setup();
+    let long = ["r1", "r2", "r3", "r4"];
+    let mut cables = vec![
+        ("a".into(), "r5".into()),
+        ("m".into(), "d".into()),
+        ("r5".into(), "d".into()),
+    ];
+    for r in long {
+        cables.push(("a".to_string(), r.to_string()));
+        cables.push((r.to_string(), "m".to_string()));
+    }
+    let mut config = TestConfig::default();
+    for (x, y) in &cables {
+        let switch = TestSwitchConfig::shared(format!("{x}-{y}"));
+        config.switches.push(switch);
+    }
+    for name in ["a", "d", "m", "r5"].into_iter().chain(long) {
+        let links = cables.iter().filter(|(x, y)| x == name || y == name);
+        config.machines.push(TestMachineConfig {
+            name: name.into(),
+            wayfinder: Config {
+                links: links
+                    .map(|(x, y)| LinkConfig::test(format!("{x}-{y}")))
+                    .collect(),
+                ..Default::default()
+            },
+        });
+    }
+    let mut harness = config.validate().unwrap();
+    let r5 = harness.get_machine("r5").ident;
+    let d = harness.get_machine("d").ident;
+    harness.fail_link("r5", 1);
+    harness.advance_trickle(Duration::from_secs(300));
+
+    let router = harness.get_machine("a").router();
+    let record = router.originator_table().find(|r| r.neighbor_ident == d);
+    let via: Vec<Mac> = record
+        .unwrap()
+        .paths
+        .iter()
+        .map(|p| p.neighbor_ident)
+        .collect();
+    assert_eq!(via.len(), 4, "the long routes fill the record");
+    assert!(!via.contains(&r5));
+
+    harness.restore_link("r5", 1);
+    harness.advance_trickle(Duration::from_secs(1500));
+    assert_eq!(best_hop(&harness, "a", "d"), Some(r5));
+}
+
 /// Four nodes wired as a diamond: `a` fans out to `b` and `c`, which both
 /// rejoin at `d` — two *equal*-length (2-hop) paths from `a` to `d`, unlike
 /// [`two_paths_unequal_length`]'s deliberately asymmetric pair. Machine

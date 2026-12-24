@@ -28,6 +28,8 @@ mod engine_tests;
 #[cfg(test)]
 mod late_path_tests;
 #[cfg(test)]
+mod path_slot_tests;
+#[cfg(test)]
 mod silence_tests;
 #[cfg(test)]
 mod symmetry_tests;
@@ -1014,6 +1016,9 @@ pub struct BatmanEngine<
     /// common case and carries no information — only for a frame refused while
     /// a resync watch is open.
     pub(crate) ogm_refloods_suppressed: u32,
+    /// How many paths gave up their slot in a full record to a better one:
+    /// see [`BatmanEngine::path_displacements`].
+    pub(crate) path_displacements: u32,
     /// How many OGMs this node dropped because a neighbour echoed back a
     /// re-flood this node had itself forwarded — see
     /// [`BatmanEngine::ogm_echoes_dropped`].
@@ -1131,6 +1136,7 @@ impl<
             proven: FnvIndexMap::new(),
             seqno_resyncs: 0,
             ogm_refloods_suppressed: 0,
+            path_displacements: 0,
             broadcast_dedup_evictions: 0,
             broadcast_seqno_refusals: 0,
             ogm_echoes_dropped: 0,

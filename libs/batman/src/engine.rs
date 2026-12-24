@@ -1119,6 +1119,16 @@ impl<
         self.ogm_refloods_suppressed
     }
 
+    /// How many times a better path took the slot of one a full record already
+    /// held ([`OriginatorRecord::paths`] keeps four).
+    ///
+    /// A sustained climb means this node hears more than four routes to its
+    /// originators. It never means the next hop moved: the path in use keeps
+    /// its slot.
+    pub fn path_displacements(&self) -> u32 {
+        self.path_displacements
+    }
+
     /// How many OGMs this node dropped as its own re-flood echoed back by a
     /// neighbour — a `PrevSender` record naming this node (see
     /// [`crate::wire::TvlvType::PrevSender`]).
