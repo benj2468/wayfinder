@@ -1,0 +1,70 @@
+diff --git a/libs/batman/src/engine.rs b/libs/batman/src/engine.rs
+index 8a5e940..0e45eff 100644
+--- a/libs/batman/src/engine.rs
++++ b/libs/batman/src/engine.rs
+@@ -264,7 +264,7 @@ impl<
+     fn path_late<'a>(
+         now: Millis,
+         path: &NeighborStats,
+-        mut others: impl Iterator<Item = &'a NeighborStats>,
++        mut others: impl Iterator<Item = &'a NeighborStats> + Clone,
+         seed_ms: u32,
+     ) -> bool {
+         let interval_ms = match path.interval_estimate_ms {
+@@ -272,6 +272,8 @@ impl<
+             learned => learned,
+         };
+         let late_ms = interval_ms.saturating_add(interval_ms / 2);
++        let others_newer = others.clone().any(|q| (q.last_seqno.wrapping_sub(path.last_seqno) as i32) > 0);
++        if others_newer && now.elapsed_since(path.last_heard) > interval_ms.saturating_mul(3) { return true; }
+         now.elapsed_since(path.last_heard) > late_ms
+             && others.any(|q| {
+                 q.last_seqno.wrapping_sub(path.last_seqno) as i32 >= crate::LATE_SEQNO_LAG
+@@ -824,13 +826,10 @@ impl<
+     ///
+     /// [`MAX_MISSED_OGMS`]: crate::MAX_MISSED_OGMS
+     fn path_stale(now: Millis, path: &NeighborStats, seed_ms: u32) -> bool {
+-        Self::is_stale(
+-            now,
+-            path.last_heard,
+-            path.interval_estimate_ms,
+-            seed_ms,
+-            crate::MAX_MISSED_OGMS,
+-        )
++        let est = if path.interval_estimate_ms == 0 { seed_ms } else { path.interval_estimate_ms };
++        let mut ramp = 0u32;
++        for j in 1..=3u32 { ramp = ramp.saturating_add(est.saturating_mul(2 << j).min(seed_ms)); }
++        now.elapsed_since(path.last_heard) > est.saturating_mul(crate::MAX_MISSED_OGMS).max(ramp)
+     }
+ 
+     /// The interval to seed a freshly-heard neighbor's keep-alive miss budget
+@@ -2359,6 +2358,20 @@ impl<
+     /// One body for all of them, because they share the fields a relay reads
+     /// ([`BatmanUnicastPacket`]'s, pinned in `wire.rs`) and a copy per type is
+     /// flash on every board.
++    fn next_hop_not_back(&self, now: core::time::Duration, dst: Mac, from: Mac) -> Option<Mac> {
++        let next = self.next_hop(now, dst)?;
++        if next != from { return Some(next); }
++        let seed_ms = self.seed_interval_ms();
++        let now_ms = Millis::from_duration(now);
++        let record = self.originator_table.get(&dst)?;
++        let eligible = record.paths.iter()
++            .filter(|p| p.neighbor_ident != from)
++            .filter(|p| !Self::path_stale(now_ms, p, seed_ms))
++            .filter(|p| self.proof_current(now, p.neighbor_ident))
++            .filter(|p| self.hears_us(p.neighbor_ident));
++        self.best_ranked(now, eligible, record.best_next_hop, seed_ms).map(|p| p.neighbor_ident)
++    }
++
+     fn handle_unicast<'rx, 'tx>(
+         &mut self,
+         now: core::time::Duration,
+@@ -2390,7 +2403,7 @@ impl<
+ 
+         // Rule 3: We are an intermediate relay node. Look up the next live hop
+         // for the final destination (stale hops are skipped).
+-        if let Some(next) = self.next_hop(now, dst) {
++        if let Some(next) = self.next_hop_not_back(now, dst, frame.src) {
+             // Re-write the mutable scratchpad/response buffer with the updated
+             // header and preserve the inner application payload after the header.
+             let mut updated_hdr = unicast_hdr;
