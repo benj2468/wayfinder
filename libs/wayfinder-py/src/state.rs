@@ -144,6 +144,8 @@ impl PyOriginatorRecord {
             paths,
             // Echo dedup bookkeeping (design 30), the same.
             last_echoed: _,
+            // Eviction order in a full table, the same.
+            idle_rounds: _,
         } = record;
         Self {
             originator: PyMac(*neighbor_ident),

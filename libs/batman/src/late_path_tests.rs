@@ -47,6 +47,7 @@ fn node(paths: &[NeighborStats]) -> BatmanEngine<8> {
         resync_watch: None,
         paths: paths.iter().cloned().collect(),
         last_echoed: 0,
+        idle_rounds: crate::NEVER_USED,
     };
     engine.originator_table.insert(mac(DEST), record).unwrap();
     engine

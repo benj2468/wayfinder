@@ -1,13 +1,13 @@
 ---
 # wf-4s5x
 title: 'fix(routing): a mesh just past the originator table loses 4 to 10% of its traffic to one node'
-status: todo
+status: completed
 type: bug
 priority: normal
 tags:
     - area::routing
 created_at: 2026-12-24T17:08:43Z
-updated_at: 2026-12-24T17:08:43Z
+updated_at: 2026-12-24T19:44:07Z
 ---
 
 🤖 **ml-engineer**: found while drawing each run's OGM schedule from its seed (wf-zywu).
@@ -30,3 +30,16 @@ The fixed MACs, the only schedule measured until now, were the lucky case. HQ's 
 If it holds, a rule that prefers to keep originators with recent traffic would be a change to the engine's eviction policy. A mesh meant to run past 128 others can use the `host` profile (4,096) today.
 
 `sim/tests/test_scale.py` bounds delivery to HQ at 0.85 here because of this; tighten it with the fix.
+
+## Summary of Changes
+
+The hypothesis held. On the worst schedule (`mac_seed=3`), 145 of the packets lost on the way to HQ in 20 s were dropped by a relay: 59 had no route to HQ, and the rest had one the relay did not use. With the fix no packet to HQ is dropped by a relay on any of the six schedules.
+
+A full table now evicts the originator that has gone longest without traffic (`OriginatorRecord::idle_rounds`, read at `libs/batman/src/engine.rs:1822`), and among equals the one heard longest ago. Use is noted for relayed packets in `relay_next_hop` (`libs/batman/src/engine.rs:260`) and for the node's own in `handle_local` (`libs/wayfinder/src/lib.rs:3729`).
+
+| nodes | to HQ before | to HQ after | from HQ before | from HQ after |
+| --- | --- | --- | --- | --- |
+| 132, six schedules | 89.9 to 99.5% | 99.2 to 99.7% | 92.6 to 93.3% | 96.7 to 97.2% |
+| 169, one schedule, 15 s | 17.5% | 91.3% | 12.6% | 25.1% |
+
+What is left from HQ is the table's size: HQ sends to 131 nodes and can hold 128. A node with more destinations in use than its table holds still loses the ones that do not fit, and now it is the same few rather than a changing set.

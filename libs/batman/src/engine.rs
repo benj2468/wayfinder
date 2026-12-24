@@ -231,6 +231,15 @@ impl<
         self.best_ranked(now, allowed, current, seed_ms)
     }
 
+    /// Note that this node has a packet to send toward `destination`, its own
+    /// or one it relays, which keeps the route when the table is full
+    /// ([`OriginatorRecord::idle_rounds`]). Does nothing for an unknown one.
+    pub fn note_used(&mut self, destination: Mac) {
+        if let Some(record) = self.originator_table.get_mut(&destination) {
+            record.idle_rounds = 0;
+        }
+    }
+
     /// The next hop toward `destination` for a packet relayed on behalf of
     /// `from`, the neighbor that handed it over: [`next_hop`](Self::next_hop),
     /// but never `from` itself.
@@ -243,11 +252,12 @@ impl<
     /// Every relay goes through this. A packet this node originates uses
     /// [`next_hop`](Self::next_hop).
     fn relay_next_hop(
-        &self,
+        &mut self,
         now: core::time::Duration,
         destination: Mac,
         from: Mac,
     ) -> Option<Mac> {
+        self.note_used(destination);
         let record = self.originator_table.get(&destination)?;
         let best = self.select_path(now, record, None)?.neighbor_ident;
         if best != from {
@@ -1799,20 +1809,22 @@ impl<
         let mut restored: Option<EvictedSeqno> = None;
         if is_new_orig {
             restored = self.take_evicted(orig_ident);
-            // Table full: evict the least-recently-heard originator to make room
-            // rather than dropping this newly heard one.
-            // Least-recently-heard is the *largest* elapsed, not the smallest
-            // stamp -- see `note_proven` and `interfaces::time`.
+            // Table full: make room rather than dropping this newly heard one.
+            // The victim is the originator that has gone longest without
+            // carrying traffic, so a route in use is not given up for one
+            // nobody sends to. Among equals it is the least recently heard,
+            // which is the *largest* elapsed, not the smallest stamp -- see
+            // `note_proven` and `interfaces::time`.
             if self.originator_table.len() >= MAX_ORIGINATORS
-                && let Some(oldest) = self
+                && let Some(victim) = self
                     .originator_table
                     .values()
-                    .max_by_key(|r| now_ms.elapsed_since(r.last_heard))
+                    .max_by_key(|r| (r.idle_rounds, now_ms.elapsed_since(r.last_heard)))
                     .map(|r| r.neighbor_ident)
             {
-                trace!(orig = ?oldest, "originator table full, evicting least-recently-heard");
-                if let Some(evicted) = self.originator_table.remove(&oldest) {
-                    self.remember_evicted(oldest, &evicted, now_ms);
+                trace!(orig = ?victim, "originator table full, evicting least-recently-used");
+                if let Some(evicted) = self.originator_table.remove(&victim) {
+                    self.remember_evicted(victim, &evicted, now_ms);
                 }
                 evicted_for_room = true;
                 self.table_full = Some(FullTable::Originators);
@@ -1834,6 +1846,7 @@ impl<
                 resync_watch: restored.and_then(|r| r.resync_watch),
                 paths: heapless::Vec::new(),
                 last_echoed: 0,
+                idle_rounds: crate::NEVER_USED,
             };
             // Past capacity the same originators are evicted and re-learned
             // every round, which must not be an `info!` line per OGM.
@@ -1913,6 +1926,9 @@ impl<
             )
         };
         let is_new_seqno = admission.advanced();
+        if is_new_seqno {
+            record.idle_rounds = record.idle_rounds.saturating_add(1);
+        }
         if admission.high_water_written() {
             record.advertised_tq = None;
         }
@@ -2058,7 +2074,7 @@ impl<
             //   which resets the timers directly.
             //
             // * An originator learned into a *full* table (#104). Past capacity
-            //   a node evicts the least-recently-heard originator to make room
+            //   a node evicts an originator to make room
             //   and hears it again a round later; counting each re-learn as
             //   new reset every churning node, pinned the whole mesh at
             //   `i_min`, and collapsed it — 6x the control traffic and 36%
@@ -3333,9 +3349,8 @@ mod tests {
         }
     }
 
-    /// **#104.** Past the originator table's capacity a node evicts the
-    /// least-recently-heard originator to make room, then hears it again a
-    /// round later. Treating that re-learn as a new originator reset Trickle on
+    /// **#104.** Past the originator table's capacity a node evicts an
+    /// originator to make room, then hears it again a round later. Treating that re-learn as a new originator reset Trickle on
     /// every node that churned, which pinned the whole mesh at `i_min`: the sim
     /// measured 6x the control traffic and 36% delivery at 144 nodes against a
     /// 128-entry table. Capacity churn tells our neighbors nothing new about

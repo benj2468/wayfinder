@@ -243,8 +243,8 @@ impl PyDriver {
     }
 
     /// `(used, capacity)` of the originator table. At capacity the
-    /// least-recently-heard originator is evicted to admit a new one, so a
-    /// saturated table changes what the candidate set means.
+    /// originator that has gone longest without carrying traffic is evicted to
+    /// admit a new one, so a saturated table changes what the candidate set means.
     fn originator_occupancy(&self) -> (usize, usize) {
         self.inner.router().originator_occupancy()
     }

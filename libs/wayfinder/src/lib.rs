@@ -3726,6 +3726,7 @@ impl<
         }
 
         // 1. Query BATMAN for the next-hop physical address
+        self.batman.note_used(dest);
         let Some(next_hop) = self.resolve_next_hop(now, dest) else {
             trace!(?dest, "drop: route known but no proven next hop");
             return Err(LocalSendError::RouteUnproven);
@@ -4051,8 +4052,8 @@ impl<
     }
 
     /// `(used, capacity)` of the originator (routing) table — how full the
-    /// fixed-capacity routing table is.  At capacity the least-recently-heard
-    /// originator is evicted to admit a new one.
+    /// fixed-capacity routing table is.  At capacity the originator that
+    /// has gone longest without carrying traffic is evicted to admit a new one.
     ///
     /// The capacity is **this router's** `ORIGINATORS`, not
     /// [`ORIGINATOR_CAPACITY`]. It used to be the latter, which made every
