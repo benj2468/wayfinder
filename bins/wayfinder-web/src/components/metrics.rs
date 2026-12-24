@@ -7,6 +7,7 @@
 //! first continuously and the second when something is going wrong.
 
 use leptos::prelude::*;
+use wayfinder_protos::wayfinder::v1alpha::DeliveryStatus;
 use wayfinder_protos::wayfinder::v1alpha::TableOccupancy;
 
 use crate::components::chart::ThroughputChart;
@@ -186,8 +187,131 @@ pub fn Metrics() -> impl IntoView {
                     }}
                 </Panel>
             </div>
+
+            <Panel title="Delivery" subtitle="how much of this node's own data arrived">
+                {move || {
+                    dash.snapshot
+                        .with(|s| {
+                            let Some(s) = s.as_ref() else {
+                                return view! { <Empty message="Waiting for the node…" /> }
+                                    .into_any();
+                            };
+                            let switched_on = s.link_features.entries.iter().any(|e| e.track_data);
+                            view! { <Delivery status=s.delivery.clone() switched_on /> }.into_any()
+                        })
+                }}
+            </Panel>
         </div>
     }
+}
+
+/// What became of the data this node sent, per destination and the neighbour it
+/// was handed to, the worst first.
+#[component]
+fn Delivery(
+    /// The node's delivery counts.
+    status: DeliveryStatus,
+    /// Whether any interface tracks deliveries. Decides only what an empty table
+    /// tells the reader to do.
+    switched_on: bool,
+) -> impl IntoView {
+    let mut rows: Vec<_> = status
+        .destinations
+        .into_iter()
+        .flat_map(|dest| {
+            dest.first_hops
+                .into_iter()
+                .map(move |hop| (format::id(&dest.destination), hop))
+        })
+        .collect();
+    if rows.is_empty() {
+        let message = if status.boot_epoch.is_none() {
+            "This node does not track whether its data arrives."
+        } else if switched_on {
+            "No tracked traffic yet. This fills in once this node sends data to another."
+        } else {
+            "Tracking is off. Switch on “Track delivery” for an interface on the Links tab."
+        };
+        return view! { <Empty message=message /> }.into_any();
+    }
+    // Not measured yet sorts last: it is not a bad result.
+    rows.sort_by_key(|(_, hop)| hop.ratio.unwrap_or(u32::MAX));
+
+    view! {
+        <p class="wf-note">
+            "A lost confirmation counts as lost data, and the loss can be anywhere on the way, "
+            "not only at the neighbour named."
+        </p>
+        {status
+            .seqnos_exhausted
+            .then(|| {
+                view! {
+                    <p class="wf-note wf-status-mixed">
+                        "Data to some destinations is not tracked until this node restarts."
+                    </p>
+                }
+            })}
+        <div class="wf-table-scroll">
+            <table class="wf-table">
+                <thead>
+                    <tr>
+                        <th>"Destination"</th>
+                        <th>"Sent through"</th>
+                        <th class="wf-num">"Arrived"</th>
+                        <th class="wf-num">"Measured"</th>
+                        <th class="wf-num">"Frames sent"</th>
+                        <th class="wf-num">"Confirmed"</th>
+                        <RowMoreHeader />
+                    </tr>
+                </thead>
+                <tbody>
+                    {rows
+                        .into_iter()
+                        .map(|(destination, hop)| {
+                            let unknown = || "—".to_string();
+                            view! {
+                                <tr>
+                                    <td class="wf-mono" data-label="Destination">
+                                        {destination}
+                                    </td>
+                                    <td class="wf-mono" data-label="Sent through">
+                                        {format::id(&hop.first_hop)}
+                                    </td>
+                                    <td class="wf-num" data-label="Arrived">
+                                        {hop
+                                            .ratio
+                                            .map_or_else(
+                                                unknown,
+                                                |r| format!("{}%", format::tq_percent(r)),
+                                            )}
+                                    </td>
+                                    // Kept in view, not folded: the share drifts
+                                    // back towards 100% while nothing is measured,
+                                    // so an old one must not pass for a good one.
+                                    <td class="wf-num" data-label="Measured">
+                                        {hop
+                                            .ratio_age_ms
+                                            .map_or_else(
+                                                unknown,
+                                                |ms| format::alarm_age(ms, 0),
+                                            )}
+                                    </td>
+                                    <td class="wf-num wf-cell-detail" data-label="Frames sent">
+                                        {hop.sent.to_string()}
+                                    </td>
+                                    <td class="wf-num wf-cell-detail" data-label="Confirmed">
+                                        {hop.delivered.to_string()}
+                                    </td>
+                                    <RowMore />
+                                </tr>
+                            }
+                        })
+                        .collect_view()}
+                </tbody>
+            </table>
+        </div>
+    }
+    .into_any()
 }
 
 /// One `used / capacity` row with a fill bar.

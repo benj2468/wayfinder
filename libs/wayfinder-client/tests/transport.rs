@@ -11,7 +11,6 @@
 
 use std::net::SocketAddr;
 
-use beans_rs::known_bug;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use wayfinder_client::Client;
@@ -982,7 +981,6 @@ async fn firmware_requests_against_a_host_are_unsupported() {
 /// connect, as [`request_against_a_node_that_never_answers_fails_rather_than_hanging`]
 /// has it for a request. The kernel accepts into the backlog, so nothing here
 /// has to. The clock is paused, so the minute costs nothing.
-#[known_bug("wf-q0wn", expected = "connect_tls is still waiting after a minute")]
 #[tokio::test(start_paused = true)]
 async fn connecting_to_a_node_that_never_answers_fails_rather_than_hanging() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1000,4 +998,12 @@ async fn connecting_to_a_node_that_never_answers_fails_rather_than_hanging() {
     .await
     .expect("connect_tls is still waiting after a minute");
     assert!(connected.is_err());
+
+    let probed = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        wayfinder_client::probe_node_key(&node_addr),
+    )
+    .await
+    .expect("probe_node_key is still waiting after a minute");
+    assert!(probed.is_err());
 }

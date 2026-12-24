@@ -41,6 +41,7 @@ use wayfinder_bench::CountingSink;
 use wayfinder_bench::HOST_ORIGINATOR_COUNTS;
 use wayfinder_bench::NO_FAN_OUT;
 use wayfinder_bench::PEER_MAC;
+use wayfinder_bench::UPSTREAM_MAC;
 use wayfinder_bench::WarmHostRouter;
 use wayfinder_bench::ogm_frame;
 use wayfinder_bench::ogm_payload;
@@ -103,7 +104,7 @@ fn unicast_forward(c: &mut Criterion) {
         let mut warm = warm_host_router(n);
         let dest = wide_mac(n - 1);
         warm.assert_route_to(dest);
-        let raw = unicast_frame(mac(PEER_MAC), mac(wayfinder_bench::SELF_MAC), dest, 512);
+        let raw = unicast_frame(mac(UPSTREAM_MAC), mac(wayfinder_bench::SELF_MAC), dest, 512);
         // Prove the frame is forwarded, not dropped, before timing it.
         let mut probe = CountingSink::default();
         recv(&mut warm, &raw, &mut probe);

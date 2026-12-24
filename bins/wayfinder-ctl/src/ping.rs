@@ -21,8 +21,10 @@
 //! thing that sends; here it takes an explicit cancel on the way out.
 
 use std::collections::HashSet;
+use std::pin::pin;
 use std::time::Duration;
 
+use anyhow::Context;
 use anyhow::bail;
 use wayfinder_client::Client;
 use wayfinder_protos::wayfinder::v1alpha::PingProbeState;
@@ -61,6 +63,20 @@ pub async fn run(
     output: OutputFormat,
     stream: bool,
 ) -> anyhow::Result<String> {
+    // One listener for the whole run, installed before the node is asked to
+    // probe. `ctrl_c()` replaces the default handler on its first poll, and
+    // from then on a signal that arrives while nothing polls this future is
+    // still seen on its next poll.
+    let mut interrupt = pin!(tokio::signal::ctrl_c());
+    tokio::select! {
+        biased;
+        early = &mut interrupt => {
+            early.context("cannot listen for Ctrl+C")?;
+            bail!("interrupted");
+        }
+        () = std::future::ready(()) => {}
+    }
+
     let started = client
         .ping(
             destination.clone(),
@@ -101,15 +117,9 @@ pub async fn run(
     let mut last: Option<PingSession> = None;
 
     loop {
-        // Race the poll against Ctrl+C so an interrupt is handled here, where
-        // the session handle is, rather than by the default handler killing the
-        // process and leaving the node probing.
-        let status = tokio::select! {
-            status = client.ping_status(started.session_seq) => status?,
-            _ = tokio::signal::ctrl_c() => {
-                return cancel(client, started.session_seq, output, stream).await;
-            }
-        };
+        // Not raced against Ctrl+C: dropping a request half-way leaves its
+        // reply on the connection, and `cancel` would read that as its own.
+        let status = client.ping_status(started.session_seq).await?;
         let Some(session) = status.session else {
             // The node is no longer running our session. If we never saw it at
             // all, something displaced it before the first poll; if we did, we
@@ -171,7 +181,16 @@ pub async fn run(
                 started.count,
             );
         }
-        tokio::time::sleep(poll).await;
+        // Handled here, where the session handle is, rather than by the default
+        // handler killing the process and leaving the node probing. A signal
+        // that arrived during the request above is seen here at once.
+        tokio::select! {
+            biased;
+            _ = &mut interrupt => {
+                return cancel(client, started.session_seq, output, stream).await;
+            }
+            () = tokio::time::sleep(poll) => {}
+        }
     }
 }
 

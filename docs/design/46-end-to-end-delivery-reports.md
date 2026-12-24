@@ -1329,8 +1329,8 @@ same verdicts.
   tracked links shows); and
   whether this node is tracking its own traffic at all (`boot_epoch` present,
   seqnos not exhausted).
-  This is `GetDeliveryStatus`, read by `wayfinderctl delivery`, the TUI's
-  Metrics tab and the Prometheus exporter. It gives the node's own boot epoch
+  This is `GetDeliveryStatus`, read by `wayfinderctl delivery`, the TUI's and
+  the web dashboard's Metrics tabs, and the Prometheus exporter. It gives the node's own boot epoch
   rather than a yes or no, so that a reader can pair the counts of both ends of
   a flow.
 - `trace!` on each report sent or received (metadata only, per the logging

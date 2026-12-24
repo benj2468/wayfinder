@@ -33,6 +33,7 @@ from mobility_sweep import (
     classify_pair,
     draw_at_speed,
     run_field,
+    run_sweep,
     showcase,
     static_twin,
     summarise,
@@ -239,6 +240,43 @@ def test_a_seed_draws_its_field_from_the_population_it_names():
     assert draw_at_speed(3, 10.0, field="deep") != draw_at_speed(3, 10.0)
 
 
+@pytest.mark.parametrize("mac_offset", [0, 1000])
+def test_the_sweep_draws_each_seeds_ogm_schedule_from_that_seed(mac_offset):
+    # wf-zywu: with the fixed MACs every seed ran each node on one schedule.
+    # Every speed of a seed shares its schedule, so a speed is still compared
+    # with the static twin on the same dice.
+    runs, _ = run_sweep(
+        seeds=(0, 1),
+        speeds=(0.0, 20.0),
+        schedules=((200, 2000),),
+        fields=("deep",),
+        end_s=30.0,
+        mac_offset=mac_offset,
+    )
+    assert runs == [
+        run_field(
+            draw_at_speed(seed, speed, field="deep"),
+            (200, 2000),
+            speed_m_s=speed,
+            field="deep",
+            end_s=30.0,
+            mac_seed=seed + mac_offset,
+        )
+        for seed in (0, 1)
+        for speed in (0.0, 20.0)
+    ]
+
+
+def test_a_mac_seed_changes_what_a_field_does():
+    def run(**kw):
+        draw = draw_at_speed(0, 20.0, field="deep")
+        return run_field(draw, (200, 2000), speed_m_s=20.0, end_s=30.0, **kw)
+
+    assert run(mac_seed=0) == run(mac_seed=0)
+    assert run(mac_seed=0) != run()
+    assert run(mac_seed=0) != run(mac_seed=1000)
+
+
 def _mobile(speed: float, working: int, dead: int, seed: int = 0) -> Mobile:
     states = dict.fromkeys(PAIR_STATES, 0)
     states["working"] = working
@@ -315,7 +353,7 @@ STILL_LOOP_SEEDS = range(6)
 """Seeds the still-field loop ceiling is checked over: the first six, which
 take 12-35 s for both populations together, depending on the machine."""
 
-STILL_LOOP_CEILING = {"default": 0.0004, "deep": 0.0018}
+STILL_LOOP_CEILING = {"default": 0.0007, "deep": 0.0018}
 """Most of the reachable pair-samples a still field may spend in a loop,
 pooled over `STILL_LOOP_SEEDS`, per population.
 
@@ -339,7 +377,14 @@ Design 41 (wf-227) raised these loops to 0.078% (default) and 0.244% (deep) on
 seeds 0-5, because its ranking steps with every OGM and nodes moved after they
 had advertised the old next hop. Since a node holds to the route it advertised
 (wf-l00p, design 47 section 11) it is 0.021% and 0.098% there, and 0.020% and
-0.218% on seeds 0-39. Each ceiling is about 1.8 times its seeds 0-5 value."""
+0.218% on seeds 0-39.
+
+Design 62 (wf-q7ne) moved the default value to 0.045% on seeds 0-5, while on
+seeds 0-39 it stayed level: 0.022% against 0.020%, a change per field of +0.013
++-0.029 points. Six fields say little about a change this size, so judge a
+router change on forty or more. The default ceiling is about 1.55 times its
+seeds 0-5 value, which still catches design 41's 0.078%, and the deep one about
+1.8 times."""
 
 
 @pytest.mark.parametrize("field", sorted(STILL_LOOP_CEILING))

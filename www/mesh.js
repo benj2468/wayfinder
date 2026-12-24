@@ -248,42 +248,27 @@
   const SPEED = 108; // viewBox units per second
   const DWELL = 170; // ms a node holds the frame while it picks its next hop
 
-  /* Everything below runs on this clock, which only `frame` advances, so
-   * pausing is not asking for another frame: no timer fires behind it. */
-  let clock = 0; // ms
-  let last = 0;
-  let raf = 0; // the pending frame, or 0 while paused
-  let timers = [];
-  const after = (ms, fn) => timers.push({ due: clock + ms, fn });
-
   let dwellUntil = 0;
-  let pulseStart = -Infinity;
-
-  function frame(now) {
-    const dt = last ? Math.min(now - last, 50) : 0; // clamp after a tab switch
-    last = now;
-    clock += dt;
-
-    const due = timers.filter((t) => t.due <= clock);
-    timers = timers.filter((t) => t.due > clock);
-    due.forEach((t) => t.fn());
-
-    step(dt / 1000);
-    drawPulse();
-    raf = requestAnimationFrame(frame);
-  }
+  let last = 0;
 
   /* A ring at whichever node is currently deciding. */
   function pulse(i) {
     halo.setAttribute("cx", nodes[i].x);
     halo.setAttribute("cy", nodes[i].y);
-    pulseStart = clock;
-  }
-
-  function drawPulse() {
-    const p = Math.min((clock - pulseStart) / 620, 1);
-    halo.setAttribute("r", 9 + p * 20);
-    halo.setAttribute("opacity", 0.9 * (1 - p));
+    halo.setAttribute("opacity", 0.9);
+    halo.setAttribute("r", 9);
+    const t0 = performance.now();
+    const ring = (now) => {
+      const p = (now - t0) / 620;
+      if (p >= 1) {
+        halo.setAttribute("opacity", 0);
+        return;
+      }
+      halo.setAttribute("r", 9 + p * 20);
+      halo.setAttribute("opacity", 0.9 * (1 - p));
+      requestAnimationFrame(ring);
+    };
+    requestAnimationFrame(ring);
   }
 
   function placePacket(x, y) {
@@ -292,9 +277,14 @@
     packet.setAttribute("opacity", 1);
   }
 
-  function step(dt) {
-    if (to === null || clock < dwellUntil) {
+  function step(now) {
+    if (!last) last = now;
+    const dt = Math.min((now - last) / 1000, 0.05); // clamp after a tab switch
+    last = now;
+
+    if (to === null || now < dwellUntil) {
       drawTrail();
+      requestAnimationFrame(step);
       return;
     }
 
@@ -316,7 +306,8 @@
         drawTrail();
         packet.setAttribute("opacity", 0);
         setStatus("delivered", false);
-        after(900, emit);
+        setTimeout(emit, 900);
+        requestAnimationFrame(step);
         return;
       }
 
@@ -325,10 +316,11 @@
         /* The guards in dropLink should make this unreachable; do not leave the
          * frame parked forever if they ever stop holding. */
         packet.setAttribute("opacity", 0);
-        after(900, emit);
+        setTimeout(emit, 900);
+        requestAnimationFrame(step);
         return;
       }
-      dwellUntil = clock + DWELL;
+      dwellUntil = now + DWELL;
       pulse(at);
     } else {
       placePacket(
@@ -338,6 +330,7 @@
     }
 
     drawTrail();
+    requestAnimationFrame(step);
   }
 
   function emit() {
@@ -345,7 +338,7 @@
     at = SRC;
     legProgress = 0;
     to = nextHop(SRC);
-    dwellUntil = clock + DWELL;
+    dwellUntil = performance.now() + DWELL;
     placePacket(nodes[SRC].x, nodes[SRC].y);
     setStatus("forwarding", false);
     pulse(SRC);
@@ -389,44 +382,25 @@
       legProgress = 0;
       placePacket(nodes[at].x, nodes[at].y);
       pulse(at);
-      dwellUntil = clock + DWELL;
+      dwellUntil = performance.now() + DWELL;
     }
 
     to = nextHop(at);
-    if (to === null && at !== DST) after(900, emit);
+    if (to === null && at !== DST) setTimeout(emit, 900);
     drawTrail();
 
     setStatus("link lost", true);
-    after(700, () => setStatus("re-routing", true));
-    after(1900, () => setStatus("forwarding", false));
+    setTimeout(() => setStatus("re-routing", true), 700);
+    setTimeout(() => setStatus("forwarding", false), 1900);
   }
 
   emit();
-  raf = requestAnimationFrame(frame);
+  requestAnimationFrame(step);
 
   /* The failure is the whole point of the diagram, so land the first one while
    * the visitor is still watching rather than a full interval in. */
-  const failLoop = () => {
+  setTimeout(() => {
     dropLink();
-    after(6200, failLoop);
-  };
-  after(2500, failLoop);
-
-  /* The loop never ends on its own, so it needs a way to stop (WCAG 2.2.2).
-   * The button is `hidden` in the markup: without this script, or with reduced
-   * motion, there is nothing to pause. */
-  const toggle = document.getElementById("mesh-toggle");
-  if (toggle) {
-    toggle.hidden = false;
-    toggle.addEventListener("click", () => {
-      if (raf) {
-        cancelAnimationFrame(raf);
-        raf = 0;
-      } else {
-        last = 0;
-        raf = requestAnimationFrame(frame);
-      }
-      toggle.textContent = raf ? "Pause" : "Play";
-    });
-  }
+    setInterval(dropLink, 6200);
+  }, 2500);
 })();

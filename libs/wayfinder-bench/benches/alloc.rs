@@ -40,6 +40,7 @@ use wayfinder_bench::NO_FAN_OUT;
 use wayfinder_bench::PEER_MAC;
 use wayfinder_bench::REMOTE_MAC;
 use wayfinder_bench::SELF_MAC;
+use wayfinder_bench::UPSTREAM_MAC;
 use wayfinder_bench::unicast_frame;
 use wayfinder_bench::warm_router;
 use wayfinder_driver_core::Egress;
@@ -125,7 +126,7 @@ fn main() {
 fn rx_unicast_forward(bencher: Bencher) {
     let mut warm = warm_router(1, 1);
     warm.assert_route_to(mac(REMOTE_MAC));
-    let raw = unicast_frame(mac(PEER_MAC), mac(SELF_MAC), mac(REMOTE_MAC), 512);
+    let raw = unicast_frame(mac(UPSTREAM_MAC), mac(SELF_MAC), mac(REMOTE_MAC), 512);
     let mut sink = CountingSink::default();
 
     let mut recv = || {

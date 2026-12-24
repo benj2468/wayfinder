@@ -16,6 +16,7 @@ mod common;
 
 use common::serve_mock_node;
 use common::serve_mock_provider_node;
+use wayfinder_web::api::Gate;
 use wayfinder_web::snapshot::PollScope;
 use wayfinder_web::snapshot::build_snapshot;
 
@@ -53,6 +54,10 @@ async fn snapshot_reads_every_table_from_a_real_node() {
         snap.link_features.entries[0].tx_keepalive_interval_ms,
         Some(2000)
     );
+
+    assert_eq!(snap.delivery.boot_epoch, Some(7));
+    assert_eq!(snap.delivery.destinations.len(), 1);
+    assert_eq!(snap.delivery.destinations[0].first_hops[0].sent, 1234);
 
     assert_eq!(snap.keepalive.entries.len(), 1);
     assert!(snap.keepalive.entries[0].missed);
@@ -211,6 +216,27 @@ async fn a_security_setting_changed_through_the_api_shows_up_on_the_next_poll() 
         !after.require_auth,
         "the next poll reports the node's new state, not the old one"
     );
+}
+
+/// The tracking switch reaches the field it names, and the next poll shows it.
+#[tokio::test]
+async fn delivery_tracking_switched_on_shows_up_on_the_next_poll() {
+    let conn = serve_mock_node().await;
+    let tracks = async || {
+        build_snapshot(&conn, 0, PollScope::Administrator)
+            .await
+            .unwrap()
+            .link_features
+            .entries[0]
+            .track_data
+    };
+    assert!(!tracks().await, "the mock node starts with it off");
+
+    let change = Gate::TrackData.set(0, true);
+    conn.run(async |client| client.set_link_features(change).await)
+        .await
+        .expect("the node accepted the change");
+    assert!(tracks().await);
 }
 
 /// Clearing the enrollment token opens enrollment, and the node reports that

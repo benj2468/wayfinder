@@ -97,7 +97,9 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    `docs/design/implemented/41-path-reception-ratio.md`).
 4. Selects the best path: a neighbour that has not missed its keep-alives,
    then a path that is not late (two rounds missed while another path
-   delivered them, `docs/design/implemented/34-late-path-ranking.md`), then the
+   delivered them, `docs/design/implemented/34-late-path-ranking.md`; or silent
+   for `SINK_AFTER_OGMS` of its intervals while another path holds a newer
+   number, `docs/design/62-fading-silent-routes-and-links.md`), then the
    highest effective TQ, a tie keeping the next hop in use. Once this node has
    re-flooded the newest seqno (`note_reflooded`, called by the router when
    the frame leaves), it only moves to a neighbour that offered more for that
@@ -116,6 +118,16 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    `docs/design/implemented/29-relay-advertises-its-own-path.md`). The router
    then holds the re-flood for a random time, and `refresh_reflood` rewrites
    those fields as it leaves (design 61).
+
+**Silence** (`path_late`, `path_stale`): a route sinks first and is dropped
+later. The drop waits for `MAX_MISSED_OGMS` learned intervals, or for as long as
+two lost OGMs take while the sender is still backing off, whichever is longer.
+
+**Relays never send a packet back** (`relay_next_hop`): unicast, probes,
+credential packets and multicast skip the neighbour that handed the packet over,
+take the next best usable path, and drop the packet when there is none. A new
+relayed packet type must ask `relay_next_hop`, not `next_hop`; only packets this
+node originates use the latter (design 62).
 
 **Link symmetry** (`symmetry.rs`, open meshes only, i.e. while proof is not
 required): a path is selectable only through a neighbor that has shown it hears

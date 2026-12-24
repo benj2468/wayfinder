@@ -3018,6 +3018,9 @@ impl<
         // until a valid membership cert is installed.
         if self.auth_locked() {
             trace_drop("auth locked, suppressing OGM emission");
+            // It hears nothing either, so what it held still has to age out.
+            self.batman.age_out(now);
+            self.prune_link_quality(now);
             return None;
         }
         // 3. Handle BATMAN outgoing maintenance ticks
@@ -3028,14 +3031,7 @@ impl<
             .batman
             .produce_periodic_broadcast(now, tx_buf)
             .map(|p| p.len());
-        // The engine may just have purged neighbors that stopped refreshing
-        // their routes; drop their link-quality rows too so an inspection API
-        // (e.g. the management API's link-quality RPC) can never keep
-        // reporting a neighbor the routing table has already forgotten.
-        let batman = &self.batman;
-        self.link_quality
-            .retain_live(|neighbor| batman.originator_table.contains_key(&neighbor));
-        self.link_quality.expire_silent(Millis::from_duration(now));
+        self.prune_link_quality(now);
         if let Some(len) = produced {
             // When auth is enabled, append our cert (or, under lazy cert
             // distribution, just its fingerprint) + OGM signature so peers
@@ -3084,6 +3080,27 @@ impl<
             });
         }
         None
+    }
+
+    /// Everything [`poll`](Self::poll) does besides sending: act on a held
+    /// self-revocation, and forget neighbors and routes that have gone quiet.
+    ///
+    /// For an interface that is due but whose `tx_ogm` is off. A node that only
+    /// listens would otherwise never forget anything it heard.
+    pub fn poll_silently(&mut self, now: core::time::Duration) {
+        self.apply_self_revocation();
+        self.batman.age_out(now);
+        self.prune_link_quality(now);
+    }
+
+    /// Drop the link-quality rows of neighbors the engine has just purged, so an
+    /// inspection API (e.g. the management API's link-quality RPC) can never
+    /// keep reporting a neighbor the routing table has already forgotten.
+    fn prune_link_quality(&mut self, now: core::time::Duration) {
+        let batman = &self.batman;
+        self.link_quality
+            .retain_live(|neighbor| batman.originator_table.contains_key(&neighbor));
+        self.link_quality.expire_silent(Millis::from_duration(now));
     }
 
     /// Build a keep-alive heartbeat to emit into `tx_buf`, or `None` if
@@ -6776,6 +6793,35 @@ mod ogm_auth_integration {
         assert!(
             outcome.deliver_local.is_none(),
             "a locked node delivers nothing locally"
+        );
+    }
+
+    /// A node that loses its membership hears nothing more, so what it held has
+    /// to age out while it is locked. Otherwise the management API would report
+    /// those routes and links for good.
+    #[test]
+    fn a_locked_router_still_forgets_what_it_heard() {
+        let mut peer = CentralRouter::new(mac(1));
+        let ogm = poll_ogm_bytes(&mut peer);
+        let mut node = CentralRouter::new(mac(2));
+        assert_eq!(feed(&mut node, mac(1), &ogm), 1);
+        assert!(!node.link_quality.records().is_empty());
+
+        node.set_require_auth(true);
+        assert!(node.auth_locked());
+        let mut tx = [0u8; 1500];
+        assert!(
+            node.poll(Duration::from_secs(3600), 0, &mut tx).is_none(),
+            "a locked node still emits nothing"
+        );
+
+        assert!(
+            node.batman.originator_table.is_empty(),
+            "the route is still held an hour later"
+        );
+        assert!(
+            node.link_quality.records().is_empty(),
+            "the link-quality row is still held an hour later"
         );
     }
 

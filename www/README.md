@@ -22,6 +22,7 @@ reconsider — not before.
 | `sim/`                      | The simulation lab (`/sim/`): `index.html`, `lab.css`, `lab.js`, and `data/*.json` exported by the scenarios. |
 | `fonts/`                    | Inter, JetBrains Mono and Space Grotesk, self-hosted (see below), with their OFL licences. |
 | `_headers`                  | Cloudflare Pages security headers + cache policy.                                                     |
+| `404.html`                  | Served, with a 404 status, for any address that does not exist. Without this file Cloudflare Pages answers those with `index.html` and a 200. |
 | `robots.txt`, `sitemap.xml` | Standard.                                                                                             |
 
 The logo is **not** in this directory. `assets/logo/` is the repo's single
@@ -77,10 +78,8 @@ editing:
 The hero diagram runs a real Dijkstra over a real link graph rather than
 replaying a scripted animation, because the failure sequence would otherwise
 have to be authored per edge — more code, not less. It respects
-`prefers-reduced-motion` by rendering the converged graph and stopping, and a
-Pause button stops it for everyone else (WCAG 2.2.2). Pausing works because
-the diagram's timers all run on the frame clock: use `after()` in `mesh.js`,
-not `setTimeout`.
+`prefers-reduced-motion` by rendering the converged graph and stopping. The
+hero animation has no pause button; that is Ben's decision (#547).
 
 ### Regenerating the social card
 

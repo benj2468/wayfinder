@@ -36,19 +36,10 @@ def hashed_paths(step):
     ("step", "read"),
     [
         pytest.param("python", "sim/tests/test_sandbox_presets.py", id="control"),
-        *(
-            pytest.param(
-                step,
-                read,
-                marks=pytest.mark.known_bug("wf-rddt", raises=AssertionError),
-            )
-            for step, read in [
-                ("python", "www/sim/sandbox/presets"),
-                ("python", "www/sim/data"),
-                ("python", "libs/wayfinder-sandbox/tests/parity"),
-                ("web", "assets/logo"),
-            ]
-        ),
+        ("python", "www/sim/sandbox/presets"),
+        ("python", "www/sim/data"),
+        ("python", "libs/wayfinder-sandbox/tests/parity"),
+        ("web", "assets/logo"),
     ],
 )
 def test_a_skippable_step_hashes_what_its_tests_read(step, read):
@@ -59,7 +50,6 @@ def test_a_skippable_step_hashes_what_its_tests_read(step, read):
     )
 
 
-@pytest.mark.known_bug("wf-fe99", raises=AssertionError)
 def test_deploys_of_two_commits_do_not_share_a_concurrency_group():
     """GitHub keeps one pending job per group and cancels the others, and
     deploys do not queue in merge order, so a shared group can drop the newer."""
