@@ -27,3 +27,7 @@ When the links report no signal metrics and the dead radio is interface 0, nothi
 **Why keep-alives do not help.** They are tracked per neighbour, not per neighbour and interface (`libs/batman`). A neighbour still heard on the good radio counts as alive, and nothing records that its keep-alives stopped arriving on the other. PR 457 waits three `i_max` before it calls an interface quiet, whatever the keep-alive rate.
 
 **A likely fix.** Once PR 457 has merged, let keep-alives count per interface: where a neighbour sends them on a link, a few missed ones mark that link quiet. A 5 s keep-alive could then move traffic within about 15 s. Merging PR 457 already takes most of the outage away.
+
+## Design (2026-12-23)
+
+Design 62 Part C (`docs/design/62-fading-silent-routes-and-links.md`), once merged, is the spec for this.
