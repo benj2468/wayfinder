@@ -22,5 +22,7 @@ Measured so far (README.sim.md, 'A seed does not pick the OGM schedule unless as
 
 ## Progress
 
+- `mobility_sweep.py` is done: `run_sweep` passes `mac_seed=seed + mac_offset`. The fixed MACs biased only its advert cost, by about 0.5%; no route share moved measurably. Numbers are in `sim/README.sim.md`.
+- Not listed above, found while doing it: `compromised_sweep.py`, `fading_sweep.py`, `anti_jam_sweep.py`, `hopping_sweep.py` and `pulse_jam_sweep.py` also average over seeds on the fixed MACs.
 - `convergence_sweep.py` is done: `run_sweep` passes `mac_seed=seed + mac_offset`. The fixed MACs biased its advert cost by about 1% (+0.13 frames/s/radio at 200-2000 ms, SE 0.01) and no time measurably. Numbers are in `sim/README.sim.md`. Its headline now needs 15 fields per depth, because a 7-field median moved from 1.0 to 7.6 s on re-rolled dice.
 - Still to do: `build_simulation(mac_seed=)`, then reroute, jammer, jam-detect, mobility and the `ml` dataset generator, the presets' pinned seeds, signed runs, and the default. For each sweep, compare several schedule draws, not one, and check its small bins against a `delivery_seed` re-roll.
