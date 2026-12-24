@@ -19,7 +19,8 @@ What it models, per design 46 §3.2-§3.4:
 - **Judging.** The source judges a seqno at the first report that covers it, or
   as lost when its group of 8 is still uncovered `timeout` after the group's
   *last* send (so a group errs late, never early), or as lost when it leaves
-  the 64-entry send ring unjudged. `timeout = 2 * period + RTT_MARGIN_MS`, with
+  the 64-entry send ring unjudged.
+  `timeout = TIMEOUT_PERIODS * period + RTT_MARGIN_MS`, with
   `period` from the source's own inter-send gap.
 - **Ratio.** Per first hop, every `MIN_JUDGED` verdicts fold into an EWMA
   (`ratio/2 + window/2`) that starts at 1.0, and which decays toward "unknown" (1.0) with
@@ -51,6 +52,7 @@ REPORT_EVERY_FRAMES = 16
 REPORT_MIN_MS = 2_000
 REPORT_MAX_MS = 120_000
 PERIOD_GAPS = 4
+TIMEOUT_PERIODS = 4
 RTT_MARGIN_MS = 1_000
 GROUP = 8
 RING = 64
@@ -74,7 +76,7 @@ def report_period_s(gap_s: float | None) -> float:
 
 def timeout_s(gap_s: float | None) -> float:
     """How long the source waits for a report before judging a group lost."""
-    return 2 * report_period_s(gap_s) + RTT_MARGIN_MS / 1000
+    return TIMEOUT_PERIODS * report_period_s(gap_s) + RTT_MARGIN_MS / 1000
 
 
 def _ewma(prev: float | None, sample: float) -> float:

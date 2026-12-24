@@ -941,6 +941,18 @@ relay blamed, by the model:
 | `reports, corrected` (a late report may correct a timeout) | 91 / 93 / 31% | 92 / 79 / 13% | 84 / 98 / 63% | 79 / 91 / 47% | 5%, 16% |
 | `reports, running count` (each report also carries a total received) | 89 / 89 / 24% | 90 / 82 / 8% | 91 / 95 / 42% | 82 / 91 / 32% | 1%, 14% |
 
+These tables predate two changes: routing changes merged on 2026-12-22 and 23,
+and design 46's timeout going from two report periods to four (wf-qn7w), which
+only the `reports` row uses. In a rerun with both on 2026-12-23, `counts` still
+blames far fewer honest relays than `reports`. The comparison between the three
+`reports` rows below is from the older run, and no longer holds on sharp fields.
+As ranked first / caught / honest relay blamed:
+
+| evidence | sharp, selective | sharp, grayhole | default, selective | default, grayhole | alarm on honest twins |
+|---|---|---|---|---|---|
+| `counts` | 100 / 100 / 2% | 98 / 93 / 10% | 98 / 95 / 9% | 100 / 92 / 3% | 5%, 7% |
+| `reports` | 98 / 98 / 34% | 90 / 88 / 26% | 86 / 93 / 43% | 73 / 84 / 49% | 4%, 7% |
+
 - **A grayhole can be found.** It is the insider that "looks like a bad
   radio", and raw loss catches 4 of the 73. The model catches 65.
 - **Ask both ends.** Under `reports` a lost delivery report reads as lost
