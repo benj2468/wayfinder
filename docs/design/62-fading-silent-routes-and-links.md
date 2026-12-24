@@ -16,9 +16,11 @@ proof schedule, and every driver.
 
 ## 1. Motivation
 
-A router hears two clocks from a neighbour: OGMs, on a Trickle schedule that
-backs off to 32 s, and optional keep-alives, every 5 s where an operator turns
-them on. Designs 54 and 58 each fixed one place where silence on one of them is
+A router hears two clocks from a neighbour: OGMs, on a Trickle schedule, and
+optional keep-alives, where an operator turns them on. Both rates are the
+*neighbour's* configuration, which this node is never told: it learns them from
+the gaps it hears. The figures below use the defaults, a 1 s to 32 s schedule
+and 5 s keep-alives, on every node; §7 covers a neighbour set differently. Designs 54 and 58 each fixed one place where silence on one of them is
 misread. They are one question: **what should silence do to a route?**
 
 Ben's answer (2026-12-23) sets the direction. How a route comes back matters
@@ -367,9 +369,25 @@ schedules, and Part C.
   numbers.
 - **No interface configured** (most engine unit tests): `i_max` is 1 s, `ramp`
   is at most 3 s, and today's term wins for any `est` of 0.5 s or more.
-- **A neighbour with a different `i_max`.** Larger: `ramp` underestimates and
-  the `max` falls back to today's wait. Smaller: the wait is longer than
-  needed, by at most the figures above.
+- **A neighbour on a different schedule.** `est` is learned from the neighbour,
+  so the sinking rules and the `6 × est` floor follow its schedule. The cap in
+  `ramp` does not: it is *our* longest `i_max`. A faster neighbour gets all of
+  the benefit. A slower one gets less, because its gaps keep doubling past our
+  cap, and there the wait falls back to today's. It is never shorter than
+  today. §6.1's setup without keep-alives, our `i_max` at 32 s, 2 packets/s,
+  400 seeds, new links that lose their route for more than a packet:
+
+  | neighbour's `i_max` | 20% loss: today / A | 35% loss: today / A |
+  |---|---|---|
+  | 8 s | 8.2% / 0 | 14.8% / 0.2% |
+  | 32 s | 21.0% / 1.8% | 31.8% / 6.0% |
+  | 64 s | 24.8% / 7.8% | 40.8% / 15.8% |
+  | 128 s | 31.8% / 17.0% | 51.5% / 29.8% |
+
+  Part C keeps design 52's `3 × i_max`, which is ours too: a link to a
+  neighbour more than about three times slower can be called quiet between two
+  of its OGMs, today and after this. Closing both gaps takes the neighbour
+  telling us its schedule (§9).
 - **Overflow.** All arithmetic saturates in `u32`.
 
 ## 8. Migration, security, observability
@@ -398,8 +416,10 @@ used. Showing each link's keep-alive cadence is wf-rhtj.
   192 s, and it costs slightly more than 54 after a relay dies.
 - **Raise `MAX_MISSED_OGMS`.** Makes every mature dead path last longer to fix
   a fault confined to young ones.
-- **Put the sender's interval in the OGM.** Exact, but a wire change that
-  helps nobody until both ends are upgraded.
+- **Put the sender's interval in the OGM.** Exact, and the real fix for
+  neighbours on slower schedules (§7). It is a wire change, so it gets its own
+  design (wf-ogmi) rather than holding this one up. This design needs nothing
+  from the sender and stays the fallback for one that does not say.
 - **Ask neighbours to repeat an OGM when a route is lost.** The way to shorten
   §1's second fault for routes that really were lost. A new packet, so a
   separate design if §6.1's remaining outages turn out to matter.
