@@ -73,6 +73,16 @@ pub struct History {
 }
 
 impl History {
+    /// [`ingest_logs`](Self::ingest_logs), for a poll that asked from
+    /// `since_seq`. A poll slower than the interval overlaps the next, and the
+    /// reply that comes second repeats what the first brought: it is dropped,
+    /// and the following poll asks from the right place.
+    pub fn ingest_reply(&mut self, since_seq: u64, batch: LogRecords) {
+        if since_seq == self.next_seq {
+            self.ingest_logs(batch);
+        }
+    }
+
     /// Fold one poll's log batch into the scrollback and advance the cursor.
     ///
     /// A reported drop count becomes a [`LogEntry::Gap`] in stream position,

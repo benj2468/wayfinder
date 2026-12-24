@@ -127,7 +127,8 @@ const REGISTRATION_HANDLE_LABEL: &[u8] = b"wayfinder-registration-handle-v1";
 /// source address the way a per-IP bucket alone would allow.
 pub(crate) const LOCKOUT_THRESHOLD: u32 = 5;
 
-/// How long an account stays locked after [`LOCKOUT_THRESHOLD`] failures.
+/// How long an account stays locked after [`LOCKOUT_THRESHOLD`] failures. The
+/// count then starts over.
 pub(crate) const LOCKOUT_SECS: u64 = 900;
 
 /// Default validity window for a session certificate when an admin does not
@@ -572,16 +573,23 @@ impl UserRecord {
     /// lockout that resets on restart, which is a lockout an attacker can
     /// trigger away.
     ///
-    /// Order matters. The lockout is checked *first* and short-circuits before
-    /// the Argon2 verification, so a locked account cannot be used to make the
-    /// CA spend [`ARGON2_MEMORY_KIB`] per guess. The password is then checked
-    /// before the code, and a wrong password does not reveal whether the code
-    /// was right, because both failures return the same thing.
+    /// A locked or disabled account is refused only after the Argon2 work an
+    /// ordinary refusal costs, or the time taken would say what
+    /// [`AuthOutcome`] does not. What that lets a peer spend is bounded as it is
+    /// for an unknown name, by the listener's per-source login limit. The
+    /// password is checked before the code, and a wrong password does not
+    /// reveal whether the code was right, because both failures return the same
+    /// thing.
     pub fn authenticate(&mut self, password: &str, totp_code: &str, now_unix: u64) -> AuthOutcome {
+        let password_ok = verify_password(&self.password_hash, password);
         if self.disabled || self.is_locked(now_unix) {
             return AuthOutcome::Rejected;
         }
-        let password_ok = verify_password(&self.password_hash, password);
+        if self.locked_until != 0 {
+            // The lock has run out, and the failures behind it with it.
+            self.failed_attempts = 0;
+            self.locked_until = 0;
+        }
         let step = match (&self.totp_secret, password_ok) {
             // An account with no second factor: the password is the whole
             // check, and there is no step to remember.
@@ -1090,7 +1098,7 @@ mod tests {
     fn a_locked_or_disabled_account_costs_what_any_other_refusal_does() {
         let now = 1_700_000_000u64;
         let mut user = UserRecord::new("ops", "hunter2", UserRole::Admin, 3600).unwrap();
-        let mut refusal = |user: &mut UserRecord| {
+        let refusal = |user: &mut UserRecord| {
             let start = std::time::Instant::now();
             assert_eq!(user.authenticate("wrong", "", now), AuthOutcome::Rejected);
             start.elapsed()

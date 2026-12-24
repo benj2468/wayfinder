@@ -1387,7 +1387,7 @@ async fn a_signed_in_session_may_upload_past_the_default_body_limit() {
 /// scanner on the dashboard's network.
 #[tokio::test]
 async fn a_viewer_session_cannot_make_the_server_connect_elsewhere() {
-    let app = login_router().await;
+    let app = common::login_router().await;
     let target = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     target.set_nonblocking(true).unwrap();
     let body = format!(
