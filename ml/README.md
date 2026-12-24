@@ -943,9 +943,10 @@ relay blamed, by the model:
 
 These tables predate two changes: routing changes merged on 2026-12-22 and 23,
 and design 46's timeout going from two report periods to four (wf-qn7w), which
-the three `reports` rows use. A rerun with both on 2026-12-23 keeps the
-conclusion below. As ranked first / caught / honest relay blamed, it does not
-say which change moved what:
+only the `reports` row uses. In a rerun with both on 2026-12-23, `counts` still
+blames far fewer honest relays than `reports`. The comparison between the three
+`reports` rows below is from the older run, and no longer holds on sharp fields.
+As ranked first / caught / honest relay blamed:
 
 | evidence | sharp, selective | sharp, grayhole | default, selective | default, grayhole | alarm on honest twins |
 |---|---|---|---|---|---|
