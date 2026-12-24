@@ -161,6 +161,19 @@ mod tests {
         assert!(matches!(history.entries[1], LogEntry::Gap(8)));
     }
 
+    /// A poll slower than the interval overlaps the next, so two replies answer
+    /// from the same place in the log.
+    #[test]
+    fn overlapping_polls_show_each_line_once() {
+        let mut history = History::default();
+        history.ingest_reply(0, batch(&[0, 1], 0));
+        history.ingest_reply(0, batch(&[0, 1, 2], 0));
+        assert_eq!(history.entries.len(), 2);
+        assert_eq!(history.next_seq, 2);
+        history.ingest_reply(2, batch(&[2], 0));
+        assert_eq!(history.entries.len(), 3);
+    }
+
     #[test]
     fn ingest_suppresses_the_gap_on_the_priming_poll() {
         // The first poll asks from seq 0, so a long-running node reports

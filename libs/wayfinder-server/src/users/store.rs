@@ -1084,6 +1084,46 @@ mod tests {
         assert_eq!(user.failed_attempts, 0);
     }
 
+    /// Refusing a locked or disabled account at once would tell it apart from an
+    /// unknown name, which is charged for a full verification.
+    #[test]
+    fn a_locked_or_disabled_account_costs_what_any_other_refusal_does() {
+        let now = 1_700_000_000u64;
+        let mut user = UserRecord::new("ops", "hunter2", UserRole::Admin, 3600).unwrap();
+        let mut refusal = |user: &mut UserRecord| {
+            let start = std::time::Instant::now();
+            assert_eq!(user.authenticate("wrong", "", now), AuthOutcome::Rejected);
+            start.elapsed()
+        };
+        // The fastest of three, so a pause elsewhere on the machine cannot
+        // raise the bar. The shortcut was thousands of times faster.
+        let ordinary = (0..3).map(|_| refusal(&mut user)).min().unwrap();
+
+        user.locked_until = now + 1;
+        assert!(refusal(&mut user) > ordinary / 4, "locked");
+        user.locked_until = 0;
+        user.disabled = true;
+        assert!(refusal(&mut user) > ordinary / 4, "disabled");
+    }
+
+    /// A lock that has run out takes its count with it: one typo afterwards is
+    /// one failure, not another lockout.
+    #[test]
+    fn an_expired_lock_forgives_its_failures() {
+        let now = 1_700_000_000u64;
+        let mut user = UserRecord::new("ops", "hunter2", UserRole::Admin, 3600).unwrap();
+        for _ in 0..LOCKOUT_THRESHOLD {
+            user.authenticate("wrong", "", now);
+        }
+        let later = now + LOCKOUT_SECS;
+        for _ in 1..LOCKOUT_THRESHOLD {
+            user.authenticate("wrong", "", later);
+            assert!(!user.is_locked(later));
+        }
+        user.authenticate("wrong", "", later);
+        assert!(user.is_locked(later));
+    }
+
     /// An account explicitly created without a second factor authenticates on
     /// the password alone, and is not accidentally reachable with an empty code
     /// when it *does* have one.
