@@ -86,6 +86,12 @@ loop, and at most one elsewhere. Keep-alives put more of them on marginal
 links, not fewer: 1.8 a flow with adverts alone against 2.1, 2.9 and 2.4 at
 1000, 500 and 250 ms. Why has not been traced (wf-aikq).
 
+Keep-alive runs also lose packets in routing loops in that window: 0-5 a draw
+at 1000 ms, 0-6 at 500 ms and 0-35 at 250 ms. The 35 are all seed 1 at the
+default offset (which also gives the 2 lost at 1000 ms there), on a field whose
+picked route is weak and where four of ten radios move. The rest are seeds 2,
+18 and 28 at other offsets, 1 to 6 packets a run (wf-wkph).
+
 Many reroutes do not hold either: about half of them deliver under 90% after
 their first clean 2 s. Each rerouted failure also charges the packets lost
 from the end of that window to `END_S` (`Failure.lost_after`), with one more

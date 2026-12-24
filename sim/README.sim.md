@@ -230,23 +230,48 @@ are the control above, in the probe that picks the flow as well as in the runs:
 
 Part of that is the flow: the sweep times the strongest multi-hop flow on each
 field, many are nearly as strong, and a re-roll of either kind keeps the fixed
-MACs' choice on only 8 to 15 of the 39 fields. Pooling the eight draws (137
-field-draws, 95% bootstrap interval resampling whole fields) gives what a
-single run cannot:
+MACs' choice on only 8 to 15 of the 39 fields. So the draws have to be pooled.
+The tables below compare each setting with adverts alone two ways, in seconds:
 
-| against adverts only | median reroute (s) | faster / slower | marginal-link losses before the failure, packets a flow |
+- **Difference of medians**: the setting's median minus adverts' median, over
+  the same field-draws. This is the gap between two rows of the table above.
+- **Median paired difference**: the setting minus adverts on each field-draw,
+  then the median of those. It is what a typical flow gains.
+
+A flow that never came back counts as an infinite time, not as 60 s and not
+left out. If both sides of a pair never came back, the pair is a tie. That is
+11 of the 548 times in all (on 5 of the 69 schedule field-draws and 4 of the
+68 channel ones), and no median or interval end is infinite. Brackets are 95%
+bootstrap intervals (4000 resamples of whole fields, all draws of a field
+together).
+
+The four schedule draws alone, which is the sweep as it now runs (69
+field-draws):
+
+| against adverts only | difference of medians | median paired difference | faster / slower / tied |
 | --- | --- | --- | --- |
-| keep-alive 1000 ms | -0.8 [-1.4, +0.6] | 75 / 51 | +0.4 [+0.0, +0.8] |
-| keep-alive 500 ms | -1.8 [-2.6, -1.0] | 91 / 40 | +0.8 [+0.4, +1.3] |
-| keep-alive 250 ms | -2.4 [-3.0, -1.2] | 99 / 36 | +0.7 [+0.3, +1.2] |
+| keep-alive 1000 ms | -0.4 [-1.2, +1.9] | 0.0 [-0.4, +0.2] | 34 / 29 / 6 |
+| keep-alive 500 ms | -1.6 [-2.6, 0.0] | -0.6 [-1.2, 0.0] | 44 / 21 / 4 |
+| keep-alive 250 ms | -1.6 [-2.8, -0.7] | -1.6 [-2.4, -1.2] | 48 / 20 / 1 |
 
-So 500 and 250 ms keep-alives do heal a flow sooner, while the 1000 ms setting
-the sweep headlines is not shown to: its fixed-MAC figures, 3.2 s against
-2.5 s, read as a gain that one run cannot support. Four of these eight draws
-use the fixed MACs; the four schedule draws alone agree in sign, with wider
-intervals. The fixed MACs did overstate what the faster keep-alive settings
-send before the stream starts, by 0.12 frames/s/radio at 500 ms (SE 0.05) and
-0.16 at 250 ms (SE 0.04), under 1% of either.
+All eight draws, half of them channel re-rolls on the fixed MACs (137
+field-draws):
+
+| against adverts only | difference of medians | median paired difference | faster / slower / tied | marginal-link losses before the failure, packets a flow |
+| --- | --- | --- | --- | --- |
+| keep-alive 1000 ms | -0.8 [-1.4, +0.6] | -0.4 [-0.8, 0.0] | 75 / 51 / 11 | +0.4 [+0.0, +0.8] |
+| keep-alive 500 ms | -1.8 [-2.5, -1.0] | -1.0 [-1.4, -0.6] | 91 / 40 / 6 | +0.8 [+0.4, +1.3] |
+| keep-alive 250 ms | -2.4 [-3.0, -1.2] | -1.8 [-2.5, -1.4] | 99 / 36 / 2 | +0.7 [+0.3, +1.2] |
+
+So only the 250 ms setting is shown to heal a flow sooner on the sweep as it
+now runs. At 500 ms the gain is shown only on the pooled draws: on the
+schedule draws alone both intervals reach zero, and the default run by itself
+reads 3.6 s against 3.4 s for adverts alone. The 1000 ms setting the sweep
+headlines is not shown to help on either set: its fixed-MAC figures, 3.2 s
+against 2.5 s, read as a gain that one run cannot support. The fixed MACs did
+overstate what the faster keep-alive settings send before the stream starts, by
+0.12 frames/s/radio at 500 ms (SE 0.05) and 0.16 at 250 ms (SE 0.04), under 1%
+of either.
 
 ### A browser-sandbox scenario file
 
