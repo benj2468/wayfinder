@@ -137,8 +137,8 @@ each radio at 0.5, 2 or 8 packets/s, it delivered 98.8% of the 2/s flows against
 96.0%, but left more flows with nothing (5.9 a run against 1.4).
 
 **Throughput can be bought.** One member sending 4 packets/s to every address
-fills the tables with busy rows. Others' traffic to HQ, in the first build (its
-published commit does not include this workload, so these cannot be rerun):
+fills the tables with busy rows. Others' traffic to HQ, in the first build
+(workloads `pin` and `pinhard` in its `design-63/run.py`):
 
 | rule | nobody hogging (§3) | 0.5/s to each | 4/s to each |
 |---|---|---|---|
