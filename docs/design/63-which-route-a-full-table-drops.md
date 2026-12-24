@@ -104,6 +104,32 @@ limit there.
 At 144 radios and 128 slots (2 seeds) the order holds: to HQ, 85.0% on `main`,
 99.4% with #564, 99.6% by throughput, 86.8% combined.
 
+**A second build**, written without seeing the first, checks this. It is
+`9aa6a52e` on `agent/routing/route-keep-score-prototype`, not for merging; the
+docstring of `sim/scenarios/keep_rule.py` has the commands. Same grid, radio,
+adverts and size, 8 seeds. Each flow is 0.5 packets/s, starts at 60 s, and is
+counted from then for 60 s. With 128 slots, so that everything fits, it delivers
+99.8% to HQ and 99.7% from it.
+
+| rule | all to HQ | HQ to all | random pairs |
+|---|---|---|---|
+| `main` | 79.5 | 77.5 | 81.2 |
+| **#564** | **98.5** | **82.4** | **99.2** |
+| least throughput | 98.5 | 83.8 | 99.2 |
+| fewest neighbours sending through us | 98.5 | 82.6 | 99.2 |
+| fewest rows using it as next hop | 77.3 | 75.5 | 79.1 |
+| lowest quality | 57.9 | 80.0 | 79.5 |
+| equal sum of all five | 95.3 | 77.8 | 93.5 |
+| #564, ties broken by quality | 95.3 | 77.8 | 93.5 |
+
+- **Same order, smaller gap.** The quality tie-breaker cost 3 points to HQ, not 9
+  to 11, and was ahead on 2 of 8 seeds. On random pairs it cost 6 and lost on
+  every seed.
+- **Same cause.** Under the tie-breaker HQ's row was dropped 20 times a run,
+  always before its first use, and never under #564. If that is the whole cause,
+  traffic from power-on, before tables fill, should remove the loss. It does:
+  99.8% under both rules.
+
 ## 4. Where the demand signals differ
 
 **Throughput favours busy routes when everything is in use.** With HQ sending to
@@ -111,7 +137,8 @@ each radio at 0.5, 2 or 8 packets/s, it delivered 98.8% of the 2/s flows against
 96.0%, but left more flows with nothing (5.9 a run against 1.4).
 
 **Throughput can be bought.** One member sending 4 packets/s to every address
-fills the tables with busy rows. Others' traffic to HQ:
+fills the tables with busy rows. Others' traffic to HQ, in the first build (its
+published commit does not include this workload, so these cannot be rerun):
 
 | rule | nobody hogging (§3) | 0.5/s to each | 4/s to each |
 |---|---|---|---|
@@ -120,11 +147,27 @@ fills the tables with busy rows. Others' traffic to HQ:
 | throughput | 99.2 | 94.0 | 87.6 (worst seed 28 points below #564) |
 | neighbours sending through us | 99.2 | 97.5 | 95.2 |
 
-**Counting neighbours resists that best**, by about a point. It also returned
+In the second build it depends on where that member sits. At 4/s to each address,
+mean of 8 seeds (worst seed):
+
+| rule | next to HQ | mid-grid | far corner |
+|---|---|---|---|
+| #564 | 90.5 (79.6) | 98.5 (96.1) | 98.5 (95.9) |
+| throughput | 92.5 (58.0) | 98.4 (95.6) | 98.5 (95.7) |
+| neighbours sending through us | 98.6 (95.9) | 98.5 (95.9) | 98.5 (96.0) |
+| #564, ties broken by neighbours | 97.4 (91.6) | 98.5 (96.1) | 98.5 (95.9) |
+
+So #564 is not immune: a member next to HQ cost it 8 points. Throughput was no
+worse on average, but has the worst seed.
+
+**Counting neighbours resists that best** in both builds, by about a point in the
+first and 8 next to HQ in the second. In the first build it also returned
 faster after 4 of 40 radios left at once: 63/90/90% from HQ over three 15 s
 windows, against 59/86/91% for #564 and 73/87/87% on `main`. The gain is within
 the spread between seeds for the first window. As a tie-breaker under #564's
-order it changed nothing there and gained a point against the hog.
+order it changed nothing there and gained a point against the hog, 7 next to HQ in
+the second build. Only the hog was measured twice; the rest of this section, and
+the numbers in §5, §6 and §8, come from the first build alone.
 
 Other rules tried, none better: folding silence into the score instead of
 dropping silent rows first; remembering which missing destinations were wanted
@@ -180,16 +223,19 @@ simulated radio had no airtime limit; a real one would probably be swamped.
 
 1. **Keep #564's order as the score.** It is one number already: whether the
    originator is live, then how recently it carried traffic, and the lowest goes.
-   It uses one byte, does as well as any combination tried, and a busy sender
-   cannot buy more than a tie.
-2. **Do not put quality or speed in it.** They choose between *paths to one
+   It uses one byte and no combination tried beat it on ordinary traffic. A busy
+   sender can buy a tie, which next to HQ costs others up to 20 points (§4).
+2. **Do not put quality or speed in it.** Quality lowered delivery in both builds;
+   link bit rate was not measured. They choose between *paths to one
    destination*, where they belong. That is also why the neighbour-link table
    (#559) should keep its own order: its rows are alternatives for reaching the
    same neighbour, so there the slower one is the right one to lose. The two
    tables share only the first step, silent rows first.
-3. **Do not count throughput**, because one sender can inflate it.
-4. **Keep "how many neighbours send through us" in reserve.** Add it as a
-   tie-breaker if a real mesh shows one member crowding out others.
+3. **Do not count throughput.** It gains nothing to HQ or on random pairs, costs
+   another byte, and had the worst seed against a busy member in both builds.
+4. **Leave "how many neighbours send through us" out of #564**, and follow up in
+   `wf-l485`: as a tie-breaker it recovered 7 of the 8 points lost to a member next to
+   HQ. The bean asks for a rerun and a one or two byte count before any code.
 5. **Fix the advert storm** (`wf-m16s`) before any further tuning. How is being
    worked out in #568, and accepting this design does not accept that.
 
