@@ -21,3 +21,5 @@ When `LinkQualityTable::update` (`libs/wayfinder/src/link_quality.rs`) needs a s
 ## Summary of Changes
 
 A full link-quality table now drops the row an egress decision would want last: gone quiet, then the slower link, then the lower quality, and of equals the one silent longest. The new row is always admitted, because its quality clamps the TQ of the frame being received.
+
+The caller is `CentralRouter::handle_frame` (`libs/wayfinder/src/lib.rs:2029`, `LinkQualityTable::observe`), which every shell's received frames go through.
