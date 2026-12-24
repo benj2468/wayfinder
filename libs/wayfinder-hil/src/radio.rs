@@ -27,7 +27,7 @@ const BAUD: u32 = 115_200;
 
 /// How long the module may take to answer the whole setup. Generous: `AT+BAND`
 /// writes flash on some firmware revisions.
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
+const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The PHY every radio test on this rig uses, which the WL55 images match:
 /// SF7, 125 kHz, CR 4/8 and an 8-symbol preamble
@@ -100,7 +100,7 @@ impl Radio {
             .map_err(|e| anyhow::anyhow!("radio {:?}: {e:?}", self.spec.role))?;
 
         let role = &self.spec.role;
-        within(COMMAND_TIMEOUT, async {
+        within(SETUP_TIMEOUT, async {
             let context =
                 |step: &'static str| move |e: rylr998::LoraError| anyhow::anyhow!("{step}: {e:?}");
             client.ping().await.map_err(context("AT"))?;

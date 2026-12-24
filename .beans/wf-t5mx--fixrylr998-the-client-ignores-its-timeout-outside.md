@@ -24,3 +24,9 @@ updated_at: 2026-12-24T19:31:17Z
 ## Summary of Changes
 
 The client has no timer, so `set_timeout` is gone and each caller bounds its own wait. The STM32F411 relay wraps its link in `wayfinder_embedded_driver::SendTimeout` and gives setup 3 s; `rylr998-cli --timeout-secs` works; the HIL radio bounds its setup and sends. The airtime rule the Linux node used is now `rylr998::send_limit`, shared by all of them. Not run on a board.
+
+Called from:
+
+- `bins/wayfinder-stm32f411/src/main.rs:214` wraps the link in `SendTimeout`, and `:252` hands it to the driver loop.
+- `bins/rylr998-cli/src/main.rs:28` runs the command within `--timeout-secs`.
+- `libs/wayfinder-hil/src/radio.rs:103` bounds the setup, and `:139` a send.
