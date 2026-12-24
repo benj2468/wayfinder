@@ -11,9 +11,11 @@ use std::time::Duration;
 use embedded_io_adapters::tokio_1::FromTokio;
 use rylr998::Bandwidth;
 use rylr998::CodingRate;
+use rylr998::REPLY_ALLOWANCE;
 use rylr998::ReceivedPacket;
 use rylr998::RylrClient;
 use rylr998::SpreadingFactory;
+use rylr998::max_airtime;
 use tokio_serial::SerialPortBuilderExt;
 use tokio_serial::SerialStream;
 
@@ -23,9 +25,9 @@ use crate::usb;
 /// The module's UART rate, its factory default.
 const BAUD: u32 = 115_200;
 
-/// How long one AT command may take to answer. Generous: `AT+BAND` writes
-/// flash on some firmware revisions.
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long the module may take to answer the whole setup. Generous: `AT+BAND`
+/// writes flash on some firmware revisions.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The PHY every radio test on this rig uses, which the WL55 images match:
 /// SF7, 125 kHz, CR 4/8 and an 8-symbol preamble
@@ -42,6 +44,16 @@ const PREAMBLE_SYMBOLS: u8 = 8;
 /// The module's factory network id, measured to hear the LoRa private sync
 /// word the WL55 images use (`rylr998::air`'s module docs).
 const NETWORK_ID: u8 = 18;
+
+/// Fail `exchange` if the module has not answered all of it within `limit`.
+async fn within(
+    limit: Duration,
+    exchange: impl Future<Output = anyhow::Result<()>>,
+) -> anyhow::Result<()> {
+    tokio::time::timeout(limit, exchange)
+        .await
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("no answer within {limit:?}")))
+}
 
 /// One attached radio module, addressed the way the inventory describes it.
 #[derive(Debug, Clone)]
@@ -86,29 +98,31 @@ impl Radio {
             })?;
         let mut client = RylrClient::new(FromTokio::new(stream))
             .map_err(|e| anyhow::anyhow!("radio {:?}: {e:?}", self.spec.role))?;
-        client.set_timeout(COMMAND_TIMEOUT);
 
         let role = &self.spec.role;
-        let context = |step: &'static str| {
-            move |e: rylr998::LoraError| anyhow::anyhow!("radio {role:?}: {step}: {e:?}")
-        };
-        client.ping().await.map_err(context("AT"))?;
-        client
-            .set_rf_frequency(self.spec.frequency_hz, false)
-            .await
-            .map_err(context("AT+BAND"))?;
-        client
-            .set_parameters(SPREADING_FACTOR, BANDWIDTH, CODING_RATE, PREAMBLE_SYMBOLS)
-            .await
-            .map_err(context("AT+PARAMETER"))?;
-        client
-            .set_network_id(NETWORK_ID)
-            .await
-            .map_err(context("AT+NETWORKID"))?;
-        client
-            .set_address(address)
-            .await
-            .map_err(context("AT+ADDRESS"))?;
+        within(COMMAND_TIMEOUT, async {
+            let context =
+                |step: &'static str| move |e: rylr998::LoraError| anyhow::anyhow!("{step}: {e:?}");
+            client.ping().await.map_err(context("AT"))?;
+            client
+                .set_rf_frequency(self.spec.frequency_hz, false)
+                .await
+                .map_err(context("AT+BAND"))?;
+            client
+                .set_parameters(SPREADING_FACTOR, BANDWIDTH, CODING_RATE, PREAMBLE_SYMBOLS)
+                .await
+                .map_err(context("AT+PARAMETER"))?;
+            client
+                .set_network_id(NETWORK_ID)
+                .await
+                .map_err(context("AT+NETWORKID"))?;
+            client
+                .set_address(address)
+                .await
+                .map_err(context("AT+ADDRESS"))
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("radio {role:?}: {e}"))?;
         Ok(RadioLink { client })
     }
 }
@@ -121,10 +135,13 @@ pub struct RadioLink {
 impl RadioLink {
     /// `AT+SEND` `payload` to `address` (`0` broadcasts).
     pub async fn send(&mut self, address: u16, payload: &str) -> anyhow::Result<()> {
-        self.client
-            .send_data(address, payload)
-            .await
-            .map_err(|e| anyhow::anyhow!("AT+SEND to {address:#06x}: {e:?}"))
+        let airtime = max_airtime(SPREADING_FACTOR, BANDWIDTH, CODING_RATE, PREAMBLE_SYMBOLS);
+        within(REPLY_ALLOWANCE + airtime, async {
+            let sent = self.client.send_data(address, payload).await;
+            sent.map_err(|e| anyhow::anyhow!("{e:?}"))
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("AT+SEND to {address:#06x}: {e}"))
     }
 
     /// The next packet the module delivers within `window`, or `None` if it

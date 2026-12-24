@@ -9,7 +9,7 @@ use clap::Parser;
 use embedded_io_adapters::tokio_1::FromTokio;
 use rylr998::RylrClient;
 use rylr998_cli::Cli;
-use rylr998_cli::run_command;
+use rylr998_cli::run_command_within;
 use tokio_serial::SerialPortBuilderExt;
 use tracing_subscriber::EnvFilter;
 
@@ -23,8 +23,8 @@ async fn main() -> anyhow::Result<()> {
 
     let stream = tokio_serial::new(&cli.port, cli.baud).open_native_async()?;
     let mut client = RylrClient::new(FromTokio::new(stream))?;
-    client.set_timeout(Duration::from_secs(cli.timeout_secs));
 
-    run_command(&mut client, &cli.command).await?;
+    let timeout = Duration::from_secs(cli.timeout_secs);
+    run_command_within(&mut client, &cli.command, timeout).await?;
     Ok(())
 }

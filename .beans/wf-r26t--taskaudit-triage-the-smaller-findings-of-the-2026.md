@@ -21,4 +21,4 @@ Split out whichever are worth doing; scrap the rest.
 - [ ] **Unpinned CI code** (`.github/`): `cachix/install-nix-action@v31`, the docker actions and `wrangler@4` run by movable tag in jobs that hold publishing secrets.
 - [ ] **`just ci` gap** (`justfile`, `test-workspace`): it omits CI's `-p wayfinder-server --features embedded` run.
 - [ ] **Dead script**: `scripts/ci-nix-record-built.sh` has no reference in the tree.
-- [ ] **Dead enum**: `rylr998::EmcCertificationMode` is used nowhere.
+- [x] **Dead enum**: `rylr998::EmcCertificationMode` is used nowhere.

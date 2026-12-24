@@ -34,13 +34,19 @@ impl<L: LinkT, C: Clock> SendTimeout<L, C> {
     pub fn new(link: L, clock: C, limit: Duration) -> Self {
         Self { link, clock, limit }
     }
+
+    /// The wrapped link, for setting it up. A board wraps the link first and
+    /// configures it in place, since moving one again costs its size in stack.
+    pub fn link_mut(&mut self) -> &mut L {
+        &mut self.link
+    }
 }
 
 impl<L: LinkT, C: Clock + Send> LinkT for SendTimeout<L, C> {
     async fn send(&mut self, origin: Mac, data: &LinkFrameData<'_>) -> Result<usize, LinkError> {
         match select(self.link.send(origin, data), self.clock.sleep(self.limit)).await {
             Either::First(result) => result,
-            Either::Second(()) => todo!(),
+            Either::Second(()) => Err(LinkError::Io),
         }
     }
 
@@ -109,7 +115,7 @@ mod tests {
         let mut link = SendTimeout::new(Module { answers: false }, clock, LIMIT);
         assert!(matches!(send(&mut link), Err(LinkError::Io)));
         // And the link still works once the module does.
-        link.link.answers = true;
+        link.link_mut().answers = true;
         assert_eq!(send(&mut link).unwrap(), 3);
     }
 
