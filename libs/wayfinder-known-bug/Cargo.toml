@@ -1,0 +1,19 @@
+[package]
+name = "wayfinder-known-bug"
+version = "0.1.0"
+edition = "2024"
+description = "Marks a Rust test that fails because of a bug tracked as an open bean"
+
+[lib]
+proc-macro = true
+
+[lints]
+workspace = true
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }
+
+[dev-dependencies]
+tokio = { workspace = true }

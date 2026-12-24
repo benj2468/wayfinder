@@ -30,6 +30,7 @@ members = [
     "libs/wayfinder-bench",
     "libs/wayfinder-client",
     "libs/wayfinder-hil",
+    "libs/wayfinder-known-bug",
     "libs/wayfinder-memory-layout",
     "libs/wayfinder-fwupdate",
     "bins/wayfinder-tap",
@@ -109,6 +110,7 @@ wayfinder-driver-core = { path = "./libs/wayfinder-driver-core" }
 wayfinder-driver = { path = "./libs/wayfinder-driver" }
 wayfinder-embedded-driver = { path = "./libs/wayfinder-embedded-driver" }
 wayfinder-client = { path = "./libs/wayfinder-client" }
+wayfinder-known-bug = { path = "./libs/wayfinder-known-bug" }
 # **No features here, and that is deliberate.** Cargo features are additive and
 # unify across the graph, so anything this shared entry turns on can never be
 # turned off by a crate downstream of it. Naming `ring` here looked like the fix
