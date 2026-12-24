@@ -39,6 +39,7 @@ use wayfinder_bench::PAYLOAD_SIZES;
 use wayfinder_bench::PEER_MAC;
 use wayfinder_bench::REMOTE_MAC;
 use wayfinder_bench::SELF_MAC;
+use wayfinder_bench::UPSTREAM_MAC;
 use wayfinder_bench::WarmRouter;
 use wayfinder_bench::authed_line;
 use wayfinder_bench::ogm_frame;
@@ -79,7 +80,7 @@ fn unicast_forward(c: &mut Criterion) {
     for len in PAYLOAD_SIZES {
         let mut warm = warm_router(1, 1);
         warm.assert_route_to(mac(REMOTE_MAC));
-        let raw = unicast_frame(mac(PEER_MAC), mac(SELF_MAC), mac(REMOTE_MAC), len);
+        let raw = unicast_frame(mac(UPSTREAM_MAC), mac(SELF_MAC), mac(REMOTE_MAC), len);
 
         // Both, deliberately: Elements gives packets/sec (the per-frame cost
         // that dominates small frames), Bytes gives B/s (the per-byte cost that

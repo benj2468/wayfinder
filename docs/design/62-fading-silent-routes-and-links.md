@@ -1,8 +1,8 @@
 # 62 — Sink a silent route first, drop it later, and let a link's keep-alives move its traffic
 
-**Status:** Proposed. Meant to replace design 54 (PR #484) and design 58
-(PR #488), neither of which has merged. Nothing here is implemented. Merging
-this accepts §10.
+**Status:** Accepted (merged in PR #519). Part A is implemented (`wf-q7ne`).
+Part C is not yet (`wf-d2rx`). Replaces designs 54 (PR #484) and 58 (PR #488),
+which were closed unmerged.
 
 **Scope:** when silence lowers a route's rank, drops it, or moves traffic off a
 link. `libs/batman` (path ageing and ranking, and one rule for relays, Part A) and
