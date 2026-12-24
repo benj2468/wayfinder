@@ -348,7 +348,7 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// sources released. Plus 1,728 for the answers waiting out their random delay
 /// (design 61): four re-floods of up to 288 B, eight echoes, a deadline per
 /// interface for each, and the queue's own few words.
-/// Plus 424 for design 36's delivery ledger (wf-121): one 52 B row per
+/// Plus 264 for design 36's delivery ledger (wf-121): one 32 B row per
 /// neighbour-key slot (8 on this profile) and the table's length, so a
 /// next-hop proof can be judged on whether the data sent through that
 /// neighbour arrived. Plus 40 for noticing overload: two interfaces' send
@@ -357,8 +357,8 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();
     assert!(
-        size <= 16_112,
-        "a board-sized router is {size} B, up from 16,112 B; if that growth is \
+        size <= 15_952,
+        "a board-sized router is {size} B, up from 15,952 B; if that growth is \
          intended, raise this bound and say why in the commit"
     );
 }

@@ -238,6 +238,19 @@ const NONCE_PRF_DOMAIN: &[u8] = b"wf-nexthop-nonce-v1";
 /// the same byte string, whatever counter or payload an attacker chooses.
 const CHALLENGE_RESP_DOMAIN: &[u8] = b"wf-nexthop-resp-v1";
 
+/// Domain-separation prefix for a delivery row's epoch, drawn from the same
+/// PRF and counter as the nonces so that the two can never collide (design 36
+/// §4.3).
+const DELIVERY_EPOCH_DOMAIN: &[u8] = b"wf-delivery-epoch-v1";
+
+/// Length of what a proof response reports ahead of its tag: the responder's
+/// delivery-row epoch and its accepted count, each a little-endian `u32`.
+const DELIVERY_REPORT_LEN: usize = 8;
+
+/// Length of a next-hop proof response's body: `[epoch: u32 LE][accepted: u32
+/// LE][tag]`, with the tag over the nonce and both numbers (design 36 §4.3).
+pub const CHALLENGE_RESPONSE_LEN: usize = DELIVERY_REPORT_LEN + TAG_LEN;
+
 /// Length of a challenge response's `context`: the domain plus a 6-byte MAC.
 const RESP_CONTEXT_LEN: usize = CHALLENGE_RESP_DOMAIN.len() + 6;
 
