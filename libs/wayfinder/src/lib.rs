@@ -4377,6 +4377,33 @@ mod route_report_matches_dispatch {
         }
     }
 
+    /// The listeners a node multicasts to keep their routes as well: the source
+    /// of a multicast is using each listener's route (wf-4s5x).
+    #[test]
+    fn a_full_table_keeps_the_listeners_we_multicast_to() {
+        let far = |n: u8| Mac([0, 0, 0, 0, 1, n]);
+        for idle in [0, 127] {
+            let mut router: CentralRouter = CentralRouter::new(mac(1));
+            for n in 0..128 {
+                learn_route_via(&mut router, 0, far(n), mac(2));
+            }
+            assert_eq!(router.batman.originator_table.len(), 128, "full");
+            let listeners: Vec<Mac> = (0..128).filter(|&n| n != idle).map(far).collect();
+            let mut tx = [0u8; 256];
+            for dests in listeners.chunks(MAX_MCAST_DESTS) {
+                let mut out = crate::mcast_forwarding::Collect::default();
+                router
+                    .handle_local_mcast(core::time::Duration::ZERO, dests, b"hi", &mut tx, &mut out)
+                    .unwrap();
+            }
+
+            learn_route_via(&mut router, 0, far(200), mac(2));
+
+            assert!(!router.batman.originator_table.contains_key(&far(idle)));
+            assert_eq!(router.batman.originator_table.len(), 128);
+        }
+    }
+
     /// `resolve_route` (the management API's `ResolveRoute`, and the sim's
     /// `route_via`) must name the interface dispatch actually sends on. On an
     /// authenticated mesh that is the interface the next hop *proved* itself
