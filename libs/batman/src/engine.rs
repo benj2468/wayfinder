@@ -235,6 +235,13 @@ impl<
     /// or one it relays, which keeps the route when the table is full
     /// ([`OriginatorRecord::idle_rounds`]). Does nothing for an unknown one.
     pub fn note_used(&mut self, destination: Mac) {
+        self.note_used_by(destination, None);
+    }
+
+    /// Measurement build: [`note_used`](Self::note_used), naming the neighbour
+    /// that handed the packet over.
+    fn note_used_by(&mut self, destination: Mac, from: Option<Mac>) {
+        self.demands.used(destination, from);
         if let Some(record) = self.originator_table.get_mut(&destination) {
             record.idle_rounds = 0;
         }
@@ -257,7 +264,7 @@ impl<
         destination: Mac,
         from: Mac,
     ) -> Option<Mac> {
-        self.note_used(destination);
+        self.note_used_by(destination, Some(from));
         let record = self.originator_table.get(&destination)?;
         let best = self.select_path(now, record, None)?.neighbor_ident;
         if best != from {
@@ -1827,18 +1834,13 @@ impl<
             // which is the *largest* elapsed, not the smallest stamp -- see
             // `note_proven` and `interfaces::time`.
             let seed_ms = self.seed_interval_ms();
-            if self.originator_table.len() >= MAX_ORIGINATORS
-                && let Some(victim) = self
-                    .originator_table
-                    .values()
-                    .max_by_key(|r| {
-                        (
-                            Self::silent(now_ms, r, seed_ms),
-                            r.idle_rounds,
-                            now_ms.elapsed_since(r.last_heard),
-                        )
-                    })
-                    .map(|r| r.neighbor_ident)
+            if self.originator_table.len() >= crate::keep_rule::slots(MAX_ORIGINATORS)
+                && let Some(victim) = self.demands.victim(
+                    self.self_ident,
+                    now_ms,
+                    self.originator_table.values(),
+                    |r| Self::silent(now_ms, r, seed_ms),
+                )
             {
                 trace!(orig = ?victim, "originator table full, evicting least-recently-used");
                 if let Some(evicted) = self.originator_table.remove(&victim) {
@@ -1874,6 +1876,7 @@ impl<
                 info!(orig = ?orig_ident, "discovered new originator");
             }
             let _ = self.originator_table.insert(orig_ident, new_record);
+            self.demands.admitted(orig_ident, now_ms);
         }
 
         // `orig_ident` is now guaranteed present: either it already existed
@@ -1946,6 +1949,7 @@ impl<
         let is_new_seqno = admission.advanced();
         if is_new_seqno {
             record.idle_rounds = record.idle_rounds.saturating_add(1);
+            self.demands.round(orig_ident);
         }
         if admission.high_water_written() {
             record.advertised_tq = None;

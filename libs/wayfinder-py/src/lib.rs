@@ -33,6 +33,27 @@ pub use types::PyLinkFeatures;
 pub use types::PyLinkMetrics;
 pub use types::PyMac;
 
+/// Measurement build for design 63: every eviction for room since the last
+/// call, as `(node, at_ms, victim, silent, idle_rounds, used, held_ms)`.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn take_evictions() -> Vec<(Vec<u8>, u32, Vec<u8>, bool, u8, bool, u32)> {
+    wayfinder::batman::keep_rule::take_evictions()
+        .into_iter()
+        .map(|e| {
+            (
+                e.node.0.to_vec(),
+                e.at_ms,
+                e.victim.0.to_vec(),
+                e.silent,
+                e.idle_rounds,
+                e.used,
+                e.held_ms,
+            )
+        })
+        .collect()
+}
+
 /// `wayfinder_py` module init.
 #[pymodule]
 fn wayfinder_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -57,6 +78,7 @@ fn wayfinder_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // battery reporting HELD because nothing it sent was ever parsed.
     m.add("BATMAN_VERSION", wayfinder::batman::wire::BATMAN_VERSION)?;
     m.add_function(wrap_pyfunction!(init_tracing, m)?)?;
+    m.add_function(wrap_pyfunction!(take_evictions, m)?)?;
     m.add("WayfinderError", m.py().get_type::<WayfinderError>())?;
     m.add(
         "MalformedFrameError",

@@ -11,6 +11,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 mod engine;
+pub mod keep_rule;
 mod symmetry;
 pub mod trickle;
 /// On-wire BATMAN packet formats (OGM, unicast, broadcast, multicast, TVLV) and
@@ -1056,6 +1057,8 @@ pub struct BatmanEngine<
     /// The table that last forgot or refused an entry for want of room, until
     /// [`take_table_full`](BatmanEngine::take_table_full) collects it.
     pub(crate) table_full: Option<FullTable>,
+    /// Measurement build: what each row was asked for ([`keep_rule`]).
+    pub(crate) demands: keep_rule::Demands,
     /// Whether a next hop must have proven itself to be selectable.
     ///
     /// Off by default and set by the router when mesh authentication is
@@ -1151,6 +1154,7 @@ impl<
             ogm_tails_malformed: 0,
             proofs_swept: 0,
             table_full: None,
+            demands: keep_rule::Demands::default(),
             challenged: FnvIndexMap::new(),
             require_proof: false,
             keepalive_timers: HVec::new(),
