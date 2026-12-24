@@ -86,9 +86,11 @@ three 15 s windows after:
 | 64 × 1 | 62 / 90 / 100 | 44 / 90 / 99 |
 
 Three matches four on average; single seeds differ by up to 24 points either way
-in the first window. Two is where it starts to hurt. With adverts every 10 s, on
-grids, with lossy links and with a third of the radios moving, even two and one
-matched four.
+in the first window. Two is where it starts to hurt. Three was run only in this
+case. The easier ones compared four, two and one, on grids of 64 radios. When
+nothing dies, two and one deliver what four do, also with lossy links or moving
+radios. When relays die under faster adverts, two still matches four and one
+loses 18 points towards HQ in the first 15 s.
 
 ## 6. Decisions
 
@@ -105,7 +107,7 @@ matched four.
   20, and naming the neighbour by a one-byte index 5 more. Worth doing if 128
   radios on an nRF or ESP board is wanted, but every reader of those fields
   changes.
-- **128 radios on an nRF or ESP board.** By the same sums about +11 KB. It fits
+- **128 radios on an nRF or ESP board.** By the same sums about +9 KB. It fits
   the parts, not today's budgets. Better decided when a mesh needs it.
 - **A default route**, sending unknown destinations towards a Linux node that
   knows more. It needs no table, but it is a protocol change that can loop, and
