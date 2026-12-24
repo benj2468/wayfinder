@@ -348,6 +348,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "beans-rs"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "tokio",
+]
+
+[[package]]
 name = "bitfield"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5644,6 +5654,7 @@ name = "wayfinder"
 version = "0.1.0"
 dependencies = [
  "batman",
+ "beans-rs",
  "dynosaur",
  "embedded-io-async 0.7.0",
  "heapless",
