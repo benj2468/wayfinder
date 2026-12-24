@@ -17,10 +17,10 @@ use crate::DurableStore;
 /// original write error returned, since a lingering `.tmp` costs disk space
 /// rather than correctness.
 ///
-/// Deliberately not `fsync`ed at the parent-directory level: the rename's own
-/// metadata is not flushed, so a power loss immediately after one could still
-/// lose it on some filesystems. Accepted, and carried forward unchanged from
-/// the `save_atomic` this was extracted from.
+/// On Unix the directory is flushed too, so a `save` that returned `Ok` also
+/// outlasts a power cut, unless the filesystem has no way to flush a directory.
+/// If that flush fails, `save` returns the error with the new blob already in
+/// place.
 pub struct FileStore {
     path: PathBuf,
     /// Unix permission bits to stamp on the file, when the blob is sensitive
@@ -89,7 +89,7 @@ impl DurableStore for FileStore {
 
     fn save(&mut self, data: &[u8]) -> Result<(), Self::Error> {
         let tmp_path = self.tmp_path();
-        let result = save_via_tmp(&tmp_path, &self.path, data, self.mode);
+        let result = save_via_tmp(&tmp_path, &self.path, data, self.mode, sync_dir);
         if let Err(write_err) = &result
             && let Err(cleanup_err) = std::fs::remove_file(&tmp_path)
             && cleanup_err.kind() != io::ErrorKind::NotFound
@@ -119,7 +119,10 @@ impl DurableStore for FileStore {
     /// identity seed, that stray file is exactly the superseded readable copy
     /// [`DurableStore::scrub`] exists to remove.
     fn scrub(&mut self) -> Result<(), Self::Error> {
-        remove_if_present(&self.tmp_path())
+        if remove_if_present(&self.tmp_path())? {
+            sync_dir(dir_of(&self.path))?;
+        }
+        Ok(())
     }
 
     /// Removes the file, and any `.tmp` sibling with it — see
@@ -128,33 +131,79 @@ impl DurableStore for FileStore {
     /// A missing file is success, not `NotFound`: the store is already in the
     /// state this asks for.
     fn erase(&mut self) -> Result<(), Self::Error> {
-        remove_if_present(&self.path)?;
-        remove_if_present(&self.tmp_path())
+        let removed = remove_if_present(&self.path)?;
+        if remove_if_present(&self.tmp_path())? || removed {
+            sync_dir(dir_of(&self.path))?;
+        }
+        Ok(())
     }
 }
 
-/// Remove `path`, treating "it was not there" as success.
-fn remove_if_present(path: &Path) -> io::Result<()> {
+/// Remove `path`, treating "it was not there" as success. Returns whether it
+/// was.
+fn remove_if_present(path: &Path) -> io::Result<bool> {
     match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
 }
 
-/// Write `data` to `tmp_path`, flush it, then rename it over `path`.
+/// The directory holding `path`, which may be a bare file name.
+fn dir_of(path: &Path) -> &Path {
+    match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    }
+}
+
+/// Flush the directory `dir`, making renames and removals in it durable.
+///
+/// Some network and FUSE filesystems cannot flush a directory and say
+/// `EINVAL` or "unsupported". That is not an error here: nothing better is to
+/// be had there, and failing would refuse every save.
+#[cfg(unix)]
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    match std::fs::File::open(dir)?.sync_all() {
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+            ) =>
+        {
+            tracing::debug!(dir = %dir.display(), error = %e, "filesystem cannot flush a directory");
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+/// Elsewhere a directory cannot be opened as a file.
+#[cfg(not(unix))]
+fn sync_dir(_dir: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// Write `data` to `tmp_path`, flush it, rename it over `path`, then make that
+/// durable with `sync_dir`.
 /// Factored out of [`DurableStore::save`] so the `.tmp`-cleanup-on-failure
 /// step in the caller has a single fallible operation to wrap.
 ///
 /// `mode`, when set, is on the temporary file before any of the blob is, so
 /// the blob is restricted for as long as it exists, under either name (see
 /// [`FileStore::with_mode`]).
-fn save_via_tmp(tmp_path: &Path, path: &Path, data: &[u8], mode: Option<u32>) -> io::Result<()> {
+fn save_via_tmp(
+    tmp_path: &Path,
+    path: &Path,
+    data: &[u8],
+    mode: Option<u32>,
+    sync_dir: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     let mut tmp = create_tmp(tmp_path, mode)?;
     tmp.write_all(data)?;
     tmp.sync_all()?;
     std::fs::rename(tmp_path, path)?;
-    Ok(())
+    sync_dir(dir_of(path))
 }
 
 /// Create `tmp_path` empty, or empty one an interrupted save left there, with
@@ -266,6 +315,39 @@ mod tests {
             "a successful save must rename its .tmp file away, not leave a copy"
         );
         std::fs::remove_file(&path).ok();
+    }
+
+    /// The rename, not only the contents, has to outlast a power cut: until the
+    /// directory is flushed the previous blob can come back.
+    #[test]
+    fn a_save_flushes_the_directory_once_the_file_is_in_place() {
+        let path = unique_path("dir-sync");
+        let mut flushed = Vec::new();
+        save_via_tmp(&path.with_extension("tmp"), &path, b"new", None, |dir| {
+            flushed.push((dir.to_path_buf(), std::fs::read(&path)?));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(flushed, [(std::env::temp_dir(), b"new".to_vec())]);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_save_whose_directory_was_not_flushed_is_an_error() {
+        let path = unique_path("dir-sync-fails");
+        let fails = |_: &Path| Err(io::Error::other("no"));
+        save_via_tmp(&path.with_extension("tmp"), &path, b"new", None, fails).unwrap_err();
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// A blob may be configured by a bare file name.
+    #[test]
+    fn the_directory_of_any_path_can_be_flushed() {
+        for path in [Path::new("bare-name"), &unique_path("absolute")] {
+            sync_dir(dir_of(path)).unwrap();
+        }
+        #[cfg(unix)]
+        sync_dir(dir_of(Path::new("/no/such/directory/x"))).unwrap_err();
     }
 
     /// A store carrying a secret must land on disk already restricted: the

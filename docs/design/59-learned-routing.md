@@ -150,7 +150,7 @@ message becomes a learned vector.
   further on.
 
 Which paths a node keeps at all is design 43's job (path slot admission,
-`43-path-slot-admission.md`). If the measured gap is mostly there, a learned
+`implemented/43-path-slot-admission.md`). If the measured gap is mostly there, a learned
 value is a better admission rule before it is a better ranking.
 
 ### 3.4 Training

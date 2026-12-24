@@ -167,7 +167,7 @@ fn link_quality_table_caps_at_the_profile_bound() {
     let mut table: LinkQualityTable<u8, 16> = LinkQualityTable::new();
 
     for n in 0..20u8 {
-        table.update(interfaces::time::Millis::ZERO, n, 0, Some(200));
+        table.observe(interfaces::time::Millis::ZERO, n, 0, Some(200), |_| None);
     }
 
     assert_eq!(table.records().len(), 16);
@@ -356,12 +356,13 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// keep-alive cadence (design 62, Part C): 8 B per link-quality slot.
 /// Plus 152 for the OGMs flooded for forgotten originators (wf-m16s): 32
 /// fingerprints of 4 B each, and the queue's own few words.
+/// Plus 8 for the count of displaced paths (design 43): a `u32` and padding.
 #[test]
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();
     assert!(
-        size <= 16_232,
-        "a board-sized router is {size} B, up from 16,232 B; if that growth is \
+        size <= 16_240,
+        "a board-sized router is {size} B, up from 16,240 B; if that growth is \
          intended, raise this bound and say why in the commit"
     );
 }

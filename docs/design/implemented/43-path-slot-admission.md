@@ -1,7 +1,8 @@
 # Design: keep the best four paths, not the first four
 
-**Status:** Accepted, as §9's option A (wf-208, 2026-12-20). Fixes #230. Not
-implemented yet; it lands after design 34's implementation (§9).
+**Status:** Implemented, as §9's option A (accepted in wf-208, 2026-12-20).
+Fixes #230. §11 says where the code departs from §3 and has the measurements on
+the shipped code.
 
 **Scope:** path admission in `BatmanEngine::handle_ogm`
 (`libs/batman/src/engine.rs`). No wire change, no new per-path or
@@ -215,8 +216,9 @@ on every OGM. They never change the next hop by themselves (§3, step 4).
   stays out. That is today's behaviour for every full record, so this design
   does not make it worse, and it is the one case eligibility-first does not
   fix.
-- **Stale copies** are dropped before admission, exactly as today, so a
-  replayed old OGM cannot displace anything.
+- **Old copies** displace nothing: only a current OGM does (§11). As accepted,
+  this said they were dropped before admission, which is true only for a
+  neighbour that already holds a path.
 - **Selection key changes later.** `rank` is the function `select_path`
   maximises, not a copy of it. An implementation that factors the two into
   one key function keeps them in step (§10).
@@ -339,3 +341,86 @@ Files:
 - `libs/batman/src/lib.rs`: the `paths` field's doc says which four are kept.
 - `libs/wayfinder/src/lib.rs`: the `path_displacements` accessor.
 - `docs/design/implemented/`: this doc, on landing.
+
+## 11. As implemented
+
+`BatmanEngine::displace_weakest`, called from `handle_ogm` when a new path finds
+the record full. `rank` is the one key it and `best_ranked` share.
+
+Three points differ from §3 or settle what it left open:
+
+- **Only a current OGM displaces**: one that advances the originator's
+  high-water, or an exact copy of the newest. §5 claimed old copies never got
+  this far. They do, because the stale check looks at the path the sender
+  already holds and a newcomer holds none. Without the rule a recorded old OGM
+  could push out a live backup. A free slot still takes an old copy (#164).
+- **The next hop is re-selected before the victim is picked**, so the slot that
+  is protected is the one in use now. The cached hop may have aged out since
+  the last OGM.
+- **The newcomer counts when the held paths are judged late** (design 34, and
+  design 62 since), as it would with a fifth slot. Leaving it out measured the
+  same.
+
+### Measurements
+
+`main` at `b41b0e57` against the implementation. Each run has the same field,
+flow and OGM schedule on both. Intervals are 95% bootstraps over seeds.
+
+Reroute sweep, adverts only, seeds 0–199 on two schedule draws (`--mac-offset` 0
+and 1000), 394 runs a side:
+
+| | `main` | this design |
+|---|---|---|
+| delivered, 10 s before the relay dies | 0.901 | 0.906 (+0.005 [−0.003, +0.012]) |
+| delivered, failure to the end | 0.749 | 0.808 (**+0.059 [+0.048, +0.070]**) |
+| reroutes that held 0.9 | 128 | 173 |
+| median time to sustained delivery, runs that recovered | 5.1 s | 3.2 s |
+| packets lost in loops, before and after | 20, 115 | 2, 39 |
+| frames per radio per second | 12.97 | 12.97 |
+
+The gain is the size §4 predicted under designs 34 and 41, on top of designs
+47, 61 and 62, which came later.
+
+Mobility sweep, seeds 0–39 on the same two draws, judged to 60 s, share of
+reachable pairs:
+
+| field, speed | working | in a loop |
+|---|---|---|
+| default, still | 95.5% → 97.2% | 0.028% → 0.047% [−0.011, +0.053] |
+| default, 20 m/s | 94.1% → 97.1% | 0.029% → 0.019% [−0.042, +0.013] |
+| deep, still | 71.5% → 77.9% | 0.160% → 0.371% [+0.133, +0.292] |
+| deep, 20 m/s | 57.8% → 74.0% | 0.198% → 0.262% [−0.009, +0.127] |
+
+(The loop intervals are for the change, in points.)
+
+**Still fields loop more.** Judged for the sweep's full 120 s (forty seeds, one
+draw), deep ones go from 0.130% to 0.406% ([+0.171, +0.390]) and the default
+rise is not resolved (0.020% to 0.038%, [−0.007, +0.050]). Part of the rise on deep ones is the scorer, which
+stops a walk at its first bad link and so never sees a loop behind it. Counting
+loops whatever the links are, still deep fields go from 0.284% to 0.444% of
+routes ([+0.049, +0.261]) and moving ones from 0.562% to 0.427%
+([−0.249, −0.029]). The added loops are two nodes naming each other for up to
+2 s, which `main` almost never shows. In the tables traced, a new round had
+moved one of them onto the other's offer from the round before. That can
+happen on `main` too, but there two strong neighbours seldom both have a slot
+for the other. Closing it is a change to selection, not admission, and is
+wf-cims.
+
+**Captured relays cost more.** This is the largest cost measured. The
+ml-engineer ran `compromised_sweep.py`'s episodes in the peer review of #563, on
+`main` (`dabd549e`) and this design (`4922602e`), paired on fields, captured
+radios, flows and schedules. A captured radio keeps relaying adverts and drops
+every data frame. Seeds 0–19, `--mac-offset` 0 and 1000:
+
+| captured radios | delivered under attack | change | change in delivery lost to the capture |
+|---|---|---|---|
+| 1, random | 0.764 → 0.773 | +0.009 [−0.029, +0.039] | +0.024 [−0.000, +0.054] |
+| 4, random | 0.565 → 0.526 | −0.039 [−0.089, +0.006] | +0.067 [+0.021, +0.115] |
+| 1, busiest relay | 0.730 → 0.694 | −0.036 [−0.084, +0.008] | **+0.070 [+0.032, +0.114]** |
+| 4, busiest relays | 0.450 → 0.350 | **−0.100 [−0.148, −0.056]** | **+0.130 [+0.087, +0.177]** |
+
+The likely cause is a guess that nobody has traced: these radios keep a good TQ,
+and first-come admission used to shut some of them out by accident. Routing
+cannot see a relay that re-floods adverts and drops data, with or without this
+design, so the recommendation is to accept the cost here. Seeing it takes
+evidence that data arrived, which is design 46's subject. wf-an5z tracks it.

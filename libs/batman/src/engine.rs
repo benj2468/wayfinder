@@ -1,3 +1,5 @@
+use core::cmp::Reverse;
+
 use interfaces::engine::FrameSink;
 use interfaces::engine::MeshRoutingEngine;
 use interfaces::engine::RoutingAction;
@@ -209,8 +211,7 @@ impl<
             .iter()
             .filter(|p| Some(p.neighbor_ident) != not_via)
             .filter(|p| !Self::path_stale(now_ms, p, seed_ms))
-            .filter(|p| self.proof_current(now, p.neighbor_ident))
-            .filter(|p| self.hears_us(p.neighbor_ident));
+            .filter(|p| self.selectable(now, p.neighbor_ident));
         let current = record.best_next_hop;
         let holds = |p: &NeighborStats| {
             Some(p.neighbor_ident) == current
@@ -275,15 +276,82 @@ impl<
         current: Option<Mac>,
         seed_ms: u32,
     ) -> Option<&'a NeighborStats> {
-        let now_ms = Millis::from_duration(now);
         eligible.clone().max_by_key(|p| {
             (
-                !self.keepalive_missed(now, p.neighbor_ident),
-                !Self::path_late(now_ms, p, eligible.clone(), seed_ms),
-                self.effective_tq(now, p),
+                self.rank(now, p, eligible.clone(), seed_ms),
                 Some(p.neighbor_ident) == current,
             )
         })
+    }
+
+    /// Where `path` ranks among `others`, highest best: the key
+    /// [`best_ranked`](Self::best_ranked) selects by and
+    /// [`displace_weakest`](Self::displace_weakest) admits by.
+    fn rank<'a>(
+        &self,
+        now: core::time::Duration,
+        path: &NeighborStats,
+        others: impl Iterator<Item = &'a NeighborStats>,
+        seed_ms: u32,
+    ) -> (bool, bool, u8) {
+        (
+            !self.keepalive_missed(now, path.neighbor_ident),
+            !Self::path_late(Millis::from_duration(now), path, others, seed_ms),
+            self.effective_tq(now, path),
+        )
+    }
+
+    /// Give `newcomer` the slot of the weakest path in `orig`'s full record, if
+    /// selection would rank it above that path were there room for five
+    /// (design 43 §3). Otherwise nothing changes.
+    ///
+    /// The next hop in use never loses its slot, so this cannot move traffic by
+    /// itself. A path selection could not use at all goes before any it could,
+    /// so an unproven sender cannot push out a proven backup.
+    fn displace_weakest(&mut self, now: core::time::Duration, orig: Mac, newcomer: NeighborStats) {
+        // The cache must name the hop in use as of now to protect it: the one
+        // it names may have aged out since the last OGM.
+        self.refresh_selection(now, orig);
+        let seed_ms = self.seed_interval_ms();
+        let now_ms = Millis::from_duration(now);
+        let Some(record) = self.originator_table.get(&orig) else {
+            return;
+        };
+        let fresh = |p: &NeighborStats| !Self::path_stale(now_ms, p, seed_ms);
+        let usable = record
+            .paths
+            .iter()
+            .chain(core::iter::once(&newcomer))
+            .filter(|p| fresh(p) && self.selectable(now, p.neighbor_ident));
+        let worth = |p: &NeighborStats| {
+            (
+                fresh(p),
+                self.selectable(now, p.neighbor_ident),
+                self.rank(now, p, usable.clone(), seed_ms),
+            )
+        };
+        let weakest = record
+            .paths
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| Some(p.neighbor_ident) != record.best_next_hop)
+            .map(|(slot, p)| (worth(p), Reverse(now_ms.elapsed_since(p.last_heard)), slot))
+            .min();
+        let Some((weakest_worth, _, slot)) = weakest else {
+            return;
+        };
+        if worth(&newcomer) <= weakest_worth {
+            return;
+        }
+        if let Some(path) = self
+            .originator_table
+            .get_mut(&orig)
+            .and_then(|record| record.paths.get_mut(slot))
+        {
+            trace!(?orig, displaced = ?path.neighbor_ident, by = ?newcomer.neighbor_ident, "path slot taken");
+            *path = newcomer;
+            self.path_displacements = self.path_displacements.saturating_add(1);
+        }
     }
 
     /// Whether `path` is overdue while one of `others` has newer news, so that
@@ -325,6 +393,12 @@ impl<
                     || (ahead >= crate::LATE_SEQNO_LAG
                         && q.last_heard.elapsed_since(path.last_heard) > late_ms)
             })
+    }
+
+    /// Whether selection may use a path through `neighbor` at all: it holds a
+    /// current proof, or on an open mesh has shown it hears us.
+    fn selectable(&self, now: core::time::Duration, neighbor: Mac) -> bool {
+        self.proof_current(now, neighbor) && self.hears_us(neighbor)
     }
 
     /// Whether the link-symmetry check admits `neighbor`: it has shown it
@@ -1119,6 +1193,16 @@ impl<
         self.ogm_refloods_suppressed
     }
 
+    /// How many times a better path took the slot of one a full record already
+    /// held ([`OriginatorRecord::paths`] keeps four).
+    ///
+    /// A sustained climb means this node hears more than four routes to its
+    /// originators. It never means the next hop moved: the path in use keeps
+    /// its slot.
+    pub fn path_displacements(&self) -> u32 {
+        self.path_displacements
+    }
+
     /// How many OGMs this node dropped as its own re-flood echoed back by a
     /// neighbour — a `PrevSender` record naming this node (see
     /// [`crate::wire::TvlvType::PrevSender`]).
@@ -1724,6 +1808,12 @@ impl<
             "rx OGM"
         );
 
+        // Our own frame heard back: a path through this node leads nowhere.
+        if frame.src == self.self_ident {
+            trace_drop("OGM from our own address");
+            return RoutingAction::Consumed;
+        }
+
         let orig_ident = ogm.orig;
 
         // Rule 1: Drop our own looped back OGMs
@@ -2012,8 +2102,8 @@ impl<
                 path.last_tq = computed_tq;
                 path.last_seqno = incoming_seqno;
                 path.last_heard = now_ms;
-            } else if record.paths.len() < 4 {
-                let _ = record.paths.push(NeighborStats {
+            } else {
+                let newcomer = NeighborStats {
                     neighbor_ident: frame.src,
                     last_tq: computed_tq,
                     last_seqno: incoming_seqno,
@@ -2021,7 +2111,14 @@ impl<
                     // Unsampled until a second OGM gives a gap to measure; the
                     // seed budget covers the gap (see `path_stale`).
                     interval_estimate_ms: 0,
-                });
+                };
+                // Only a current OGM displaces, or a recording of an old one
+                // could push out live backups.
+                if let Err(newcomer) = record.paths.push(newcomer)
+                    && admission.contents_are_current()
+                {
+                    self.displace_weakest(now, orig_ident, newcomer);
+                }
             }
 
             // Re-select over the paths as they now stand, by the rule
