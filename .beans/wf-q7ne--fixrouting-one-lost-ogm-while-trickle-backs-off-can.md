@@ -1,13 +1,13 @@
 ---
 # wf-q7ne
 title: 'fix(routing): one lost OGM while Trickle backs off can expire a working route'
-status: todo
+status: completed
 type: bug
 priority: high
 tags:
     - 'area::routing'
 created_at: 2026-12-22T01:20:00Z
-updated_at: 2026-12-22T01:20:00Z
+updated_at: 2026-12-24T04:00:00Z
 ---
 
 🤖 **ml-engineer**: found while tracing lost pings on the docker mesh.
@@ -46,3 +46,11 @@ First step: a failing test in `engine_tests.rs`'s `route_expiry` module that bac
 ## Design (2026-12-23)
 
 Design 62 Part A (`docs/design/62-fading-silent-routes-and-links.md`), once merged, is the spec for this.
+
+## Summary of Changes
+
+Design 62's Part A, in `libs/batman`:
+
+- A path silent for more than three learned intervals (`SINK_AFTER_OGMS`) ranks below any path with a newer OGM number.
+- It is dropped after six intervals, as before, or after as long as two lost OGMs can take while the sender backs off, whichever is longer. Settled paths are dropped exactly when they were.
+- All four relays go through `relay_next_hop`, which never picks the neighbour the packet came from.

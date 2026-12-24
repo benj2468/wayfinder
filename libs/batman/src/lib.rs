@@ -89,7 +89,21 @@ pub const MAX_INTERFACES: usize = 8;
 /// that has quietened into a long Trickle interval is given a correspondingly
 /// long grace, and a chatty one is reclaimed quickly.  Six intervals preserves
 /// the few-consecutive-misses tolerance of the former 60 s/10 s timeout.
+///
+/// That is a floor.  While a sender is still backing off, its next gaps are
+/// longer than any this node has measured, so a young path is kept for as long
+/// as two lost OGMs can take (design 62 §3.1).  Traffic leaves a silent path
+/// much sooner, after [`SINK_AFTER_OGMS`].
 pub const MAX_MISSED_OGMS: u32 = 6;
+
+/// How many expected OGM intervals a path may be silent before it ranks below
+/// any path holding a newer sequence number. It is still used when it is all
+/// there is.
+///
+/// Three is the smallest value that cost nothing in simulation while everything
+/// works: two moved traffic off healthy relays, and larger ones took longer to
+/// leave a dead one (design 62 §6.5).
+pub const SINK_AFTER_OGMS: u32 = 3;
 
 /// How many sequence numbers behind another path an overdue one must be to
 /// rank below it. Two, because a live path on a lossy link misses one OGM all
@@ -714,8 +728,8 @@ pub struct NeighborStats {
     pub last_seqno: u32,
     /// Monotonic engine clock (the `now` passed to `handle_rx`) at the moment
     /// the most recent OGM refreshed this path.  A path is stale once `now` has
-    /// advanced more than [`MAX_MISSED_OGMS`] × [`interval_estimate_ms`]
-    /// beyond this stamp: its neighbor has gone quiet relative to the cadence
+    /// advanced at least [`MAX_MISSED_OGMS`] × [`interval_estimate_ms`]
+    /// beyond this stamp, longer while its sender is backing off: its neighbor has gone quiet relative to the cadence
     /// we learned for it, so it is skipped when selecting a next hop and
     /// pruned by [`BatmanEngine::purge_stale`].
     ///

@@ -9,7 +9,6 @@ use interfaces::link::LinkMetrics;
 use tracing_subscriber::EnvFilter;
 use wayfinder::DEFAULT_BATMAN_ETHER_TYPE;
 use wayfinder::EgressInterface;
-use wayfinder::batman::MAX_MISSED_OGMS;
 use wayfinder::batman::wire::BatmanCertReplyPacket;
 use wayfinder::batman::wire::BatmanCertReqPacket;
 use wayfinder::batman::wire::BatmanKeepAlivePacket;
@@ -204,16 +203,18 @@ fn converge_at(h: &mut TestHarness, at: Duration) {
 
 /// Age out routes that have stopped being refreshed by advancing the virtual
 /// clock past the purge budget on the production Trickle drive
-/// ([`TestHarness::advance_trickle`]).  A path ages out once `MAX_MISSED_OGMS` of
-/// its learned emission interval elapse without a refresh, and the longest a
-/// live path's budget can be is `MAX_MISSED_OGMS ×` the slowest OGM interval the
-/// mesh has currently backed off to.  Advancing just past that (with margin)
+/// ([`TestHarness::advance_trickle`]).  A path that learned its interval while the
+/// sender was still backing off is kept for the next three gaps, at most 4, 8
+/// and 16 times what it learned (design 62 §3.1), and what it learned is at most
+/// the slowest OGM interval the mesh has currently backed off to.  Advancing just
+/// past that (with margin)
 /// ages out a node that has gone silent while the survivors keep emitting and
 /// stay live — and, by keying off the *current* backoff rather than `i_max`,
 /// keeps the clock jump small after a brief convergence (so later absolute-time
 /// reconnect convergences still move forward).
 fn age_out(h: &mut TestHarness) {
-    h.advance_trickle(h.clock + slowest_ogm_interval(h) * (MAX_MISSED_OGMS + 2));
+    const YOUNG_PATH_INTERVALS: u32 = 4 + 8 + 16;
+    h.advance_trickle(h.clock + slowest_ogm_interval(h) * (YOUNG_PATH_INTERVALS + 2));
 }
 
 /// The slowest OGM interval any interface in the mesh has currently backed off
@@ -1907,7 +1908,7 @@ fn traffic_fails_over_when_best_next_hop_disconnects() {
 /// A direct neighbor that goes offline and later returns must be re-learned,
 /// restoring end-to-end traffic.  Two nodes share a switch; once converged each
 /// knows the other directly.  When machine2 powers off, its route ages out of
-/// machine1's table (no refresh for `MAX_MISSED_OGMS` of machine1's OGM rounds).
+/// machine1's table (see [`age_out`]).
 /// When the *same* node (same identity, empty tables) comes back, both must
 /// rediscover each other and a unicast must flow again.
 #[test]
@@ -1944,7 +1945,7 @@ fn route_restored_after_neighbor_reconnects() {
 
     // machine2 returns with its original identity but empty tables.
     harness.reconnect_machine("machine2");
-    converge_at(&mut harness, Duration::from_secs(160));
+    reconverge(&mut harness);
     assert_eq!(
         harness.get_machine("machine1").router().originator_count(),
         1,

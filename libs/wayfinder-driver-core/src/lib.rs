@@ -4517,14 +4517,34 @@ mod tests {
             &mut sink,
         );
 
+        // A second neighbour, to hand the router a packet it may relay to
+        // `mac(2)`: one from `mac(2)` itself would never be sent back there.
+        let mut upstream = member_auth(&authority, 4, mac(4));
+        let ogm = signed_ogm_bytes(&mut upstream, mac(4), 1);
+        let link = frame_bytes(Mac::BROADCAST, mac(4), DEFAULT_BATMAN_ETHER_TYPE, &ogm);
+        handle_mesh_frame(
+            Duration::ZERO,
+            &mut router,
+            0,
+            LinkFrame::ref_from_bytes(&link).unwrap(),
+            LinkMetrics::default(),
+            &mut tx,
+            &[],
+            &mut CaptureSink::default(),
+        );
+        let router_ogm = signed_ogm_bytes(router.auth_mut().unwrap(), mac(1), 2);
+        assert_eq!(upstream.verify_ogm(&router_ogm), OgmVerdict::Verified);
+
         // Control: the same packet, honestly addressed and genuinely tagged by
-        // `mac(2)`, *is* relayed toward `mac(3)`.
+        // `mac(4)`, *is* relayed toward `mac(3)`.
         let inner = unicast_bytes(mac(3), b"HONEST");
         let mut body = inner.clone();
         body.resize(inner.len() + DIRECTED_TRAILER_LEN, 0);
         let (f, trailer) = body.split_at_mut(inner.len());
-        peer.tag_directed(mac(1), f, trailer).expect("peer tags");
-        let honest = frame_bytes(mac(1), mac(2), DEFAULT_BATMAN_ETHER_TYPE, &body);
+        upstream
+            .tag_directed(mac(1), f, trailer)
+            .expect("upstream tags");
+        let honest = frame_bytes(mac(1), mac(4), DEFAULT_BATMAN_ETHER_TYPE, &body);
         let mut sink = CaptureSink::default();
         handle_mesh_frame(
             Duration::ZERO,

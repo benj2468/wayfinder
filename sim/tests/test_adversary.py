@@ -105,8 +105,11 @@ def test_injected_frames_reach_the_other_end_of_a_link():
 
     Also pins the shape of the resulting hijack: the forged route appears on
     the first injected OGM and *lapses* once the attacker goes quiet, because
-    nothing refreshes it. A route hijack has to be maintained, which is what
-    makes it audible — an attacker holding one is transmitting continuously.
+    nothing refreshes it. That takes up to 14 s here: a young route is kept for
+    as long as two lost OGMs could explain, 28 times the 0.5 s cadence the
+    attacker taught (design 62). A route hijack has to be maintained, which is
+    what makes it audible — an attacker holding one is transmitting
+    continuously.
 
     The frames claim the attacker's own address as their sender: an open victim
     routes only through a neighbour that has echoed its OGMs (design 30), which
@@ -126,7 +129,7 @@ def test_injected_frames_reach_the_other_end_of_a_link():
             at_s=2.0 + seqno * 0.5,
         )
     sim.record("hijacked", lambda s: s.has_route("victim", ghost))
-    rec = sim.run(until_s=10.0)
+    rec = sim.run(until_s=25.0)
 
     hijacked = rec.column("hijacked")
     assert any(hijacked), "an open victim routes to a node the attacker invented"

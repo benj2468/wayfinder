@@ -81,9 +81,15 @@ pub const GOOD_METRICS: LinkMetrics = LinkMetrics {
 /// The node under measurement. Benchmarks always drive this MAC's router.
 pub const SELF_MAC: u8 = 1;
 
-/// The neighbour every benchmarked frame arrives from, and the next hop every
-/// route resolves through.
+/// The next hop every route resolves through, and the neighbour every
+/// benchmarked frame arrives from unless it is to be forwarded.
 pub const PEER_MAC: u8 = 2;
+
+/// The neighbour a frame to be *forwarded* arrives from. Not [`PEER_MAC`],
+/// because a relay never sends a packet back to the neighbour that handed it
+/// over: from there every one would be dropped, and a benchmark would measure
+/// the drop path.
+pub const UPSTREAM_MAC: u8 = 250;
 
 /// A far-side originator reachable only via [`PEER_MAC`] — the destination for
 /// the forwarding benchmarks, chosen so the frame is genuinely *forwarded*
@@ -863,7 +869,14 @@ pub fn warm_tick_driver(batch_size: usize, payload_len: usize) -> WarmTickDriver
     );
 
     let batch = (0..batch_size)
-        .map(|_| unicast_frame(mac(PEER_MAC), mac(SELF_MAC), mac(REMOTE_MAC), payload_len))
+        .map(|_| {
+            unicast_frame(
+                mac(UPSTREAM_MAC),
+                mac(SELF_MAC),
+                mac(REMOTE_MAC),
+                payload_len,
+            )
+        })
         .collect();
 
     WarmTickDriver {
@@ -938,7 +951,7 @@ mod tests {
     fn counting_sink_records_what_was_planned() {
         let mut warm = warm_router(1, 1);
         warm.assert_route_to(mac(REMOTE_MAC));
-        let raw = unicast_frame(mac(PEER_MAC), mac(SELF_MAC), mac(REMOTE_MAC), 64);
+        let raw = unicast_frame(mac(UPSTREAM_MAC), mac(SELF_MAC), mac(REMOTE_MAC), 64);
         let mut sink = CountingSink::default();
         let now = warm.now;
         feed(&mut warm.router, &raw, now, &mut warm.tx, &mut sink);
