@@ -37,9 +37,7 @@ pub fn next(path: &Path, key: &[u8; 32], minted: bool, mac: Mac) -> Option<u32> 
         let [a, b, c, d, ..] = Keypair::generate_seed();
         u32::from_le_bytes([a, b, c, d])
     };
-    let epoch = advance(&mut FileStore::new(path), key, minted, random)
-        .and_then(|epoch| sync_dir_of(path).map(|()| epoch));
-    match epoch {
+    match advance(&mut FileStore::new(path), key, minted, random) {
         Ok(epoch) => Some(epoch),
         Err(e) => {
             tracing::error!(
@@ -57,19 +55,6 @@ pub fn next(path: &Path, key: &[u8; 32], minted: bool, mac: Mac) -> Option<u32> 
             None
         }
     }
-}
-
-/// Flush the directory holding `path`. [`FileStore`] replaces the file with a
-/// rename and does not flush that, so a power cut soon after could bring back
-/// the old record, and with it an epoch that was already used.
-fn sync_dir_of(path: &Path) -> anyhow::Result<()> {
-    let dir = match path.parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => dir,
-        _ => Path::new("."),
-    };
-    std::fs::File::open(dir)
-        .and_then(|dir| dir.sync_all())
-        .context("boot epoch not flushed to disk")
 }
 
 /// The epoch after the one in `store`, once it is stored.
@@ -248,14 +233,6 @@ mod tests {
             assert_eq!(epoch, expected);
         }
         std::fs::remove_file(&path).expect("written");
-    }
-
-    /// `runtime_state_path` may be a bare file name.
-    #[test]
-    fn the_directory_of_any_path_can_be_flushed() {
-        sync_dir_of(Path::new("node.json.boot-epoch")).expect("current directory");
-        sync_dir_of(&std::env::temp_dir().join("x")).expect("absolute");
-        assert!(sync_dir_of(Path::new("/no/such/directory/x")).is_err());
     }
 
     #[test]
