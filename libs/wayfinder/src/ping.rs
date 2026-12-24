@@ -823,6 +823,46 @@ mod tests {
         assert_invariants(&s);
     }
 
+    /// Probes every 50 ms over a path with a 3 s round trip leave far more than
+    /// a ring of them in flight. The session slows down rather than giving up
+    /// on a probe whose reply is still on its way.
+    #[test]
+    fn a_fast_ping_over_a_slow_path_loses_nothing() {
+        let rtt = secs(3);
+        let mut s = PingSession::new(
+            1,
+            mac(9),
+            PingConfig {
+                count: 40,
+                interval: MIN_PING_INTERVAL,
+                timeout: secs(5),
+                payload_len: 16,
+            },
+            0,
+            Duration::ZERO,
+        );
+        let mut now = Duration::ZERO;
+        let mut in_flight = std::collections::VecDeque::new();
+        while s.active() {
+            assert!(now < secs(60), "the session never finished");
+            if in_flight.front().is_some_and(|(at, _)| *at <= now)
+                && let Some((_, seqno)) = in_flight.pop_front()
+            {
+                s.record_reply(now, mac(9), seqno, 1, 1);
+            }
+            s.expire(now);
+            if s.due(now) {
+                in_flight.push_back((now + rtt, s.record_sent(now)));
+            }
+            assert_invariants(&s);
+            if let Some(wait) = s.next_due_after(now) {
+                assert!(!wait.is_zero(), "a sleeping driver would spin");
+            }
+            now += Duration::from_millis(10);
+        }
+        assert_eq!((s.received(), s.lost()), (40, 0));
+    }
+
     /// The deadline a sleeping driver needs: whichever of "next probe due" and
     /// "soonest outstanding timeout" comes first, and nothing once the session
     /// is done.

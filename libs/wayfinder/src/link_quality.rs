@@ -391,8 +391,6 @@ pub fn normalize_quality(metrics: &LinkMetrics) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use beans_rs::known_bug;
-
     use super::*;
 
     impl<Ident: MeshIdentifier> LinkQualityTable<Ident> {
@@ -408,6 +406,11 @@ mod tests {
                     );
                 }
             }
+        }
+
+        /// [`observe`](Self::observe) where the interfaces' speeds do not matter.
+        fn update(&mut self, now: Millis, neighbor: Ident, iface: usize, sample: Option<u8>) -> bool {
+            self.observe(now, neighbor, iface, sample, |_| Some(link(LinkSpeed::Slow)))
         }
 
         /// The choice between links that differ in nothing but quality: one
@@ -919,24 +922,49 @@ mod tests {
         table.assert_invariants();
     }
 
-    /// Every other row is a barely working radio link that has been silent
-    /// longer, so whatever the eviction rule weighs, it should take one of those.
-    #[known_bug("wf-e7q2", expected = "the fast link's row was evicted")]
+    /// Neighbours `0..LINK_QUALITY_CAPACITY` each heard on the slow link, except
+    /// where `row` says otherwise, then one more arrives.
+    fn evicted(row: impl Fn(u8) -> (Millis, usize, Option<u8>), now: Millis) -> Vec<u8> {
+        let mut table = LinkQualityTable::<u8>::new();
+        let filled = 0..LINK_QUALITY_CAPACITY as u8;
+        for n in filled.clone() {
+            let (heard, iface, quality) = row(n);
+            table.observe(heard, n, iface, quality, slow_then_fast);
+        }
+        assert!(table.observe(now, 200, 0, Some(1), slow_then_fast));
+        table.assert_invariants();
+        assert!(table.records().iter().any(|e| e.neighbor == 200));
+        filled
+            .filter(|n| !table.records().iter().any(|e| e.neighbor == *n))
+            .collect()
+    }
+
     #[test]
     fn capacity_eviction_keeps_a_link_that_measures_no_signal() {
-        let mut table = LinkQualityTable::<u8>::new();
-        for n in 1..(LINK_QUALITY_CAPACITY as u16) {
-            table.update(Millis::ZERO, n as u8, 0, Some(10));
-        }
-        table.update(Millis::from_millis(1_000), 0, 1, None);
-        assert_eq!(table.entries.len(), LINK_QUALITY_CAPACITY);
+        let row = |n| match n {
+            0 => (secs(1), 1, None),
+            7 => (secs(1), 0, Some(40)),
+            _ => (secs(1), 0, Some(200)),
+        };
+        assert_eq!(evicted(row, secs(1)), [7]);
+    }
 
-        table.update(Millis::from_millis(1_000), 200, 0, Some(10));
-        assert!(
-            table.records().iter().any(|e| e.neighbor == 0),
-            "the fast link's row was evicted"
-        );
-        table.assert_invariants();
+    /// A link that went quiet goes first, however good it was.
+    #[test]
+    fn capacity_eviction_takes_a_quiet_link_first() {
+        let row = |n| match n {
+            0 => (secs(0), 1, Some(255)),
+            _ => (secs(40), 0, Some(10)),
+        };
+        assert_eq!(evicted(row, secs(40)), [0]);
+    }
+
+    /// Equal links go by silence, so a table of wired neighbours does not
+    /// always sacrifice the same one.
+    #[test]
+    fn capacity_eviction_among_equals_takes_the_longest_silent() {
+        let row = |n| (secs(if n == 9 { 1 } else { 2 }), 1, None);
+        assert_eq!(evicted(row, secs(3)), [9]);
     }
 
     // ── normalize_quality curve ───────────────────────────────────────────

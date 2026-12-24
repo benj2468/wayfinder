@@ -7289,6 +7289,31 @@ mod ogm_auth_integration {
         );
     }
 
+    /// The same, for a revocation that arrives over the air instead of from an
+    /// operator.
+    #[test]
+    fn a_flooded_revocation_drops_the_link_quality_row_at_once() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = router_with_auth(&authority, 1);
+        let mut relay = router_with_auth(&authority, 2);
+        let revoked = mac(9);
+        let ogm = poll_ogm_bytes(&mut router_with_auth(&authority, 9));
+        feed(&mut node, revoked, &ogm);
+        assert!(has_link_quality_row(&node, revoked));
+
+        let record = authority.revoke(revoked, 50, 1_000_000);
+        assert!(relay.ingest_revocation(&record, Duration::ZERO));
+        let ogm = poll_ogm_bytes(&mut relay);
+        feed(&mut node, mac(2), &ogm);
+
+        assert!(
+            !node.batman.originator_table.contains_key(&revoked),
+            "the revocation did not arrive, so this proves nothing"
+        );
+        assert!(!has_link_quality_row(&node, revoked));
+        assert!(has_link_quality_row(&node, mac(2)));
+    }
+
     /// A node the authority re-admitted is accepted again, row and all.
     ///
     /// The gate above keys on the *link source*, before anything verifies the
