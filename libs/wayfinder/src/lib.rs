@@ -4336,6 +4336,70 @@ mod route_report_matches_dispatch {
         Mac([0, 0, 0, 0, 0, n])
     }
 
+    /// A node with two interfaces on one segment hears its own frames. They
+    /// must not take a neighbor's place in a full link-quality table (wf-wisb).
+    #[test]
+    fn hearing_our_own_frame_evicts_no_neighbor() {
+        let mut router: CentralRouter = CentralRouter::new(mac(1));
+        let full = link_quality::LINK_QUALITY_CAPACITY;
+        for n in 0..full {
+            learn_route_via(&mut router, 0, mac(2 + n as u8), mac(2 + n as u8));
+        }
+        assert_eq!(router.link_quality_records().len(), full, "full");
+
+        let mut tx = [0u8; 256];
+        let sent = router
+            .handle_local(core::time::Duration::ZERO, Mac::BROADCAST, b"hi", &mut tx)
+            .unwrap();
+        let echo = frame_bytes(sent.dst, mac(1), sent.payload);
+        let frame = LinkFrame::ref_from_bytes(&echo).unwrap();
+        let mut tx = [0u8; 256];
+        router.handle_frame(core::time::Duration::ZERO, 1, frame, &mut tx, &mut ());
+
+        let rows = router.link_quality_records();
+        assert!(rows.iter().all(|r| r.neighbor != mac(1)), "a row for us");
+        assert_eq!(rows.len(), full, "a neighbor lost its row");
+        let (_, rx_fps) = router.rx_rates[1].rate(core::time::Duration::from_secs(1));
+        assert!(rx_fps > 0.0, "it still used the air");
+    }
+
+    /// A frame stamped with our own address did not come from a neighbor, so
+    /// nothing in it reaches the host or is sent on.
+    #[test]
+    fn a_frame_stamped_with_our_own_address_is_dropped() {
+        let mut sender: CentralRouter = CentralRouter::new(mac(2));
+        for dest in [mac(1), Mac::BROADCAST] {
+            let mut tx = [0u8; 256];
+            let sent = sender
+                .handle_local(core::time::Duration::ZERO, dest, b"hi", &mut tx)
+                .unwrap();
+            for (src, accepted) in [(mac(2), true), (mac(1), false)] {
+                let mut router: CentralRouter = CentralRouter::new(mac(1));
+                let bytes = frame_bytes(sent.dst, src, sent.payload);
+                let frame = LinkFrame::ref_from_bytes(&bytes).unwrap();
+                let mut tx = [0u8; 256];
+                let rx =
+                    router.handle_frame(core::time::Duration::ZERO, 0, frame, &mut tx, &mut ());
+                assert_eq!(
+                    rx.deliver_local.is_some(),
+                    accepted,
+                    "{dest:?} from {src:?}"
+                );
+                assert!(accepted || rx.forward.is_none(), "{dest:?} sent on");
+            }
+        }
+    }
+
+    /// `[dst][src][proto BE][payload]`, as a link hands it over.
+    fn frame_bytes(dst: Mac, src: Mac, payload: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(dst.as_bytes());
+        bytes.extend_from_slice(src.as_bytes());
+        bytes.extend_from_slice(&ETH_P_BATMAN.to_be_bytes());
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+
     /// Feed `router`, on `iface`, an OGM originated by `orig` and relayed by
     /// `via`, so `via` becomes the next hop toward `orig`.
     fn learn_route_via(router: &mut CentralRouter, iface: usize, orig: Mac, via: Mac) {
