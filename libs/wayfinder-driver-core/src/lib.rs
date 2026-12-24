@@ -1028,10 +1028,10 @@ pub fn poll_due_ogms<R: RouterOps>(
         // without re-arming a timer), so this poll-time check is the actual
         // suppression: it skips the emission while `on_interface_emitted` below
         // still advances the timer unconditionally, so the due-set shrinks and
-        // the loop terminates.
-        if router.link_features(idx).tx_ogm
-            && let Some(f) = router.poll(now, idx, tx_buffer)
-        {
+        // the loop terminates. What the node has heard still has to age.
+        if !router.link_features(idx).tx_ogm {
+            router.poll_silently(now);
+        } else if let Some(f) = router.poll(now, idx, tx_buffer) {
             // Fire-and-forget: a refusal here is the shell's own staging
             // limit, which the shell logs. Only multicast has a fallback to
             // take, and it checks the return value where it matters.

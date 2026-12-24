@@ -943,6 +943,7 @@ impl<
                 .paths
                 .retain(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms));
         }
+        self.forget_disabled_keepalives(seed_ms);
         self.symmetry.realign();
         let lost_next_hop = self.recompute_all_best(now);
 
@@ -951,6 +952,10 @@ impl<
         let table = &self.originator_table;
         self.symmetry
             .retain_exempt(|m| has_path_through(table.values(), m));
+        // Its multicast memberships go with it: a listener that left would
+        // otherwise be sent every frame for its groups, hold a slot a new one
+        // needs, and count towards the fan-out that turns a send into a flood.
+        self.mcast_members.retain(|(_, m)| table.contains_key(m));
 
         // And forget an evicted originator once it has been gone as long as a
         // record whose interval was never learned would survive (#104). Not a
@@ -979,6 +984,53 @@ impl<
         self.proven.retain(|_, (last, _)| recent(last));
         self.challenged.retain(|_, (last, _)| recent(last));
         self.keepalive.retain(|_, s| recent(&s.last_heard));
+    }
+
+    /// Drop routing state that has aged out as of `now`, as
+    /// [`purge_stale`](Self::purge_stale) does, and if that lost a route, reset
+    /// the Trickle timers so this node re-announces promptly.
+    ///
+    /// The periodic tick does this itself while producing an OGM. A shell calls
+    /// it for an interface that is due but sends none.
+    pub fn age_out(&mut self, now: core::time::Duration) {
+        self.purge_stale(now);
+        self.apply_topology_change(now);
+    }
+
+    /// Forget the keep-alives of a neighbor that has stopped sending them while
+    /// its OGMs still arrive: they were switched off, so their absence no longer
+    /// says anything about the link.
+    ///
+    /// The evidence is an OGM heard from it after more silence than would drop a
+    /// path. A neighbor that died sends no such OGM, so
+    /// [`keepalive_missed`](Self::keepalive_missed) holds until its paths age
+    /// out. The path's budget is at least the unlearned one, and the keep-alives'
+    /// own has to be spent too: a neighbor may send them more slowly than its
+    /// OGMs, and forgetting it between two would keep their interval from ever
+    /// being learned.
+    fn forget_disabled_keepalives(&mut self, ogm_seed_ms: u32) {
+        let keepalive_seed_ms = self.keepalive_seed_interval_ms();
+        let originators = &self.originator_table;
+        self.keepalive.retain(|neighbor, heartbeat| {
+            let mut paths = originators.values().flat_map(|r| r.paths.iter());
+            !paths.any(|p| {
+                p.neighbor_ident == *neighbor
+                    && Self::is_stale(
+                        p.last_heard,
+                        heartbeat.last_heard,
+                        p.interval_estimate_ms.max(ogm_seed_ms),
+                        ogm_seed_ms,
+                        crate::MAX_MISSED_OGMS,
+                    )
+                    && Self::is_stale(
+                        p.last_heard,
+                        heartbeat.last_heard,
+                        heartbeat.interval_estimate_ms,
+                        keepalive_seed_ms,
+                        crate::MAX_MISSED_KEEPALIVES,
+                    )
+            })
+        });
     }
 
     /// How many sequence-number high-waters this node has resynchronised,
@@ -2892,8 +2944,7 @@ impl<
         // periodic tick — off the receive hot path — so a stale next hop is
         // never left in the table for long.  A route lost here is a topology
         // change, so reset the Trickle timers to re-announce promptly.
-        self.purge_stale(now);
-        self.apply_topology_change(now);
+        self.age_out(now);
 
         // Increment sequence allocation for this ticker frame
         self.sequence_number = self.sequence_number.wrapping_add(1);
@@ -3016,8 +3067,6 @@ credential_control_header!(
 
 #[cfg(test)]
 mod tests {
-    use beans_rs::known_bug;
-
     use super::*;
 
     fn mac(n: u8) -> Mac {
@@ -6581,7 +6630,6 @@ mod tests {
 
     /// A node that has left is no listener: naming it keeps frames going to
     /// its address, and holds a membership slot a new listener needs.
-    #[known_bug("wf-axgk", expected = "the departed node is still a listener")]
     #[test]
     fn a_departed_node_is_no_longer_a_multicast_listener() {
         let mut engine = purge_engine();
@@ -6600,7 +6648,6 @@ mod tests {
 
     /// Keep-alives can be switched off at run time, so a neighbour whose OGMs
     /// keep arriving must not count as failing for the rest of the day.
-    #[known_bug("wf-oejs", expected = "still counted as failing")]
     #[test]
     fn a_neighbor_that_switched_keepalives_off_is_not_failing_for_good() {
         let secs = core::time::Duration::from_secs;
@@ -6619,5 +6666,53 @@ mod tests {
             !engine.keepalive_missed(secs(3600), mac(2)),
             "an hour of OGMs later, the neighbour is still counted as failing"
         );
+    }
+
+    /// Forgetting switched-off keep-alives must not forgive a neighbour that
+    /// went silent altogether: it counts as failing for as long as a path
+    /// through it is left.
+    #[test]
+    fn a_dead_neighbor_is_failing_until_its_paths_are_gone() {
+        let secs = core::time::Duration::from_secs;
+        let mut engine = purge_engine();
+        for n in 0..=60u32 {
+            let now = u64::from(n) * 5;
+            feed(&mut engine, now, &ogm_frame(2, 1, n + 1));
+            feed(&mut engine, now, &keepalive_frame(2, 1));
+        }
+
+        let mut now = 300 + 60;
+        loop {
+            engine.purge_stale(secs(now));
+            if !engine.originator_table.contains_key(&mac(2)) {
+                break;
+            }
+            assert!(engine.keepalive_missed(secs(now), mac(2)), "at {now} s");
+            now += 1;
+            assert!(now < 3600, "its paths never aged out");
+        }
+    }
+
+    /// Keep-alives far slower than the OGMs are slow, not switched off, and
+    /// their cadence must still be learned.
+    #[test]
+    fn keepalives_slower_than_the_ogms_are_still_counted() {
+        let secs = core::time::Duration::from_secs;
+        let mut engine = purge_engine();
+        for now in 0..=3600u32 {
+            feed(&mut engine, now.into(), &ogm_frame(2, 1, now + 1));
+            if now % 30 == 0 {
+                feed(&mut engine, now.into(), &keepalive_frame(2, 1));
+            }
+            engine.purge_stale(secs(now.into()));
+        }
+        assert_eq!(
+            engine
+                .keepalive
+                .get(&mac(2))
+                .map(|k| k.interval_estimate_ms),
+            Some(30_000)
+        );
+        assert!(!engine.keepalive_missed(secs(3600), mac(2)));
     }
 }

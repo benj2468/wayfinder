@@ -3028,14 +3028,7 @@ impl<
             .batman
             .produce_periodic_broadcast(now, tx_buf)
             .map(|p| p.len());
-        // The engine may just have purged neighbors that stopped refreshing
-        // their routes; drop their link-quality rows too so an inspection API
-        // (e.g. the management API's link-quality RPC) can never keep
-        // reporting a neighbor the routing table has already forgotten.
-        let batman = &self.batman;
-        self.link_quality
-            .retain_live(|neighbor| batman.originator_table.contains_key(&neighbor));
-        self.link_quality.expire_silent(Millis::from_duration(now));
+        self.prune_link_quality(now);
         if let Some(len) = produced {
             // When auth is enabled, append our cert (or, under lazy cert
             // distribution, just its fingerprint) + OGM signature so peers
@@ -3084,6 +3077,27 @@ impl<
             });
         }
         None
+    }
+
+    /// Everything [`poll`](Self::poll) does besides sending: act on a held
+    /// self-revocation, and forget neighbors and routes that have gone quiet.
+    ///
+    /// For an interface that is due but whose `tx_ogm` is off. A node that only
+    /// listens would otherwise never forget anything it heard.
+    pub fn poll_silently(&mut self, now: core::time::Duration) {
+        self.apply_self_revocation();
+        self.batman.age_out(now);
+        self.prune_link_quality(now);
+    }
+
+    /// Drop the link-quality rows of neighbors the engine has just purged, so an
+    /// inspection API (e.g. the management API's link-quality RPC) can never
+    /// keep reporting a neighbor the routing table has already forgotten.
+    fn prune_link_quality(&mut self, now: core::time::Duration) {
+        let batman = &self.batman;
+        self.link_quality
+            .retain_live(|neighbor| batman.originator_table.contains_key(&neighbor));
+        self.link_quality.expire_silent(Millis::from_duration(now));
     }
 
     /// Build a keep-alive heartbeat to emit into `tx_buf`, or `None` if
