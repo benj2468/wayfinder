@@ -1558,6 +1558,9 @@ impl<
             self.proven.remove(&revoked_mac);
             self.challenged.remove(&revoked_mac);
             self.symmetry.forget(revoked_mac);
+            // Nor is it a listener any more: until the next purge it would
+            // still be sent its groups, and could stop them being flooded.
+            self.mcast_members.retain(|(_, m)| revoked_mac != *m);
         }
     }
 
@@ -6643,6 +6646,24 @@ mod tests {
             engine.mcast_listeners(group).count(),
             0,
             "the departed node is still a listener"
+        );
+    }
+
+    /// A revoked node is no listener from the moment it is revoked, not from the
+    /// next purge. Other listeners of the group stay.
+    #[test]
+    fn a_revoked_node_is_no_longer_a_multicast_listener() {
+        let mut engine = purge_engine();
+        let group = mcast_group(6);
+        rx_at(&mut engine, 0, &ogm_frame_with_mcast(2, 1, 1, &[group]));
+        rx_at(&mut engine, 0, &ogm_frame_with_mcast(3, 1, 1, &[group]));
+        assert_eq!(engine.mcast_listeners(group).count(), 2);
+
+        engine.revoke_originators(core::iter::once(mac(2)));
+
+        assert!(
+            engine.mcast_listeners(group).eq([mac(3)]),
+            "only the node that was not revoked is still a listener"
         );
     }
 

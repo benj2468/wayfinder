@@ -3018,6 +3018,9 @@ impl<
         // until a valid membership cert is installed.
         if self.auth_locked() {
             trace_drop("auth locked, suppressing OGM emission");
+            // It hears nothing either, so what it held still has to age out.
+            self.batman.age_out(now);
+            self.prune_link_quality(now);
             return None;
         }
         // 3. Handle BATMAN outgoing maintenance ticks
@@ -6790,6 +6793,35 @@ mod ogm_auth_integration {
         assert!(
             outcome.deliver_local.is_none(),
             "a locked node delivers nothing locally"
+        );
+    }
+
+    /// A node that loses its membership hears nothing more, so what it held has
+    /// to age out while it is locked. Otherwise the management API would report
+    /// those routes and links for good.
+    #[test]
+    fn a_locked_router_still_forgets_what_it_heard() {
+        let mut peer = CentralRouter::new(mac(1));
+        let ogm = poll_ogm_bytes(&mut peer);
+        let mut node = CentralRouter::new(mac(2));
+        assert_eq!(feed(&mut node, mac(1), &ogm), 1);
+        assert!(!node.link_quality.records().is_empty());
+
+        node.set_require_auth(true);
+        assert!(node.auth_locked());
+        let mut tx = [0u8; 1500];
+        assert!(
+            node.poll(Duration::from_secs(3600), 0, &mut tx).is_none(),
+            "a locked node still emits nothing"
+        );
+
+        assert!(
+            node.batman.originator_table.is_empty(),
+            "the route is still held an hour later"
+        );
+        assert!(
+            node.link_quality.records().is_empty(),
+            "the link-quality row is still held an hour later"
         );
     }
 
