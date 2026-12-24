@@ -57,6 +57,6 @@ Design 62's Part A, in `libs/batman`:
 
 Where the shipped paths reach it, in `libs/batman/src/engine.rs`. Every node calls these through `BatmanEngine::handle_rx` and `next_hop`, on every target:
 
-- `path_stale` (drops): `select_path` (`engine.rs:211`) and `purge_stale` (`engine.rs:1007`).
+- `path_stale` (drops): `select_path` (`engine.rs:211`), `next_hop_unproven_ok` (`engine.rs:537`, certificates only) and `purge_stale` (`engine.rs:1007`).
 - `path_late` (sinks): `select_path` (`engine.rs:218`) and `best_ranked` (`engine.rs:282`), which `select_path` ends in.
 - `relay_next_hop`: `handle_unicast` (`engine.rs:2468`), `handle_mcast` (`engine.rs:2582`), `handle_credential_control` (`engine.rs:2709`) and `handle_echo` (`engine.rs:2775`).
