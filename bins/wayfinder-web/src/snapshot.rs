@@ -4,7 +4,7 @@
 //! mirrors `wayfinder-tui`'s `fetch`: the TUI also reads every table each tick
 //! regardless of which tab is showing, so switching tabs presents data that is
 //! already there instead of a blank panel and a round trip. Here it buys one
-//! more thing — ten management-API requests behind a single browser request,
+//! more thing — a dozen management-API requests behind a single browser request,
 //! and a single lock on the shared connection.
 //!
 //! [`build_snapshot`] is a plain async function rather than living inside the
@@ -14,6 +14,7 @@
 use serde::Deserialize;
 use serde::Serialize;
 use wayfinder_protos::wayfinder::v1alpha::Alarms;
+use wayfinder_protos::wayfinder::v1alpha::DeliveryStatus;
 use wayfinder_protos::wayfinder::v1alpha::GetSecurityStatusResponse;
 use wayfinder_protos::wayfinder::v1alpha::KeepAliveTable;
 use wayfinder_protos::wayfinder::v1alpha::LinkFeaturesTable;
@@ -54,6 +55,10 @@ pub struct NodeSnapshot {
     pub link_quality: LinkQualityTable,
     /// Per-interface participation gates.
     pub link_features: LinkFeaturesTable,
+    /// How much of this node's own tracked traffic arrived. The default, which
+    /// is also what a node too old to be asked reads as, is a node that tracks
+    /// nothing.
+    pub delivery: DeliveryStatus,
     /// Per-neighbor keep-alive liveness.
     pub keepalive: KeepAliveTable,
     /// Per-interface adaptive OGM emission schedule.
@@ -124,7 +129,10 @@ pub enum PollScope {
 /// stale response as the answer to the next request (see
 /// [`NodeConnection::run`]).
 ///
-/// The one deliberate exception is the enrollment RPC: a node that is not a
+/// `GetDeliveryStatus` is newer than some nodes, so a refusal of it reads as a
+/// node that tracks nothing ([`or_older_node`]).
+///
+/// The other deliberate exception is the enrollment RPC: a node that is not a
 /// certificate-authority provider answers it with a clean server-side error
 /// ([`is_missing_provider`]), which is a fact about the node rather than a
 /// fault. That is recorded as "no provider data" and the rest of the poll
@@ -158,6 +166,7 @@ pub async fn build_snapshot(
             routing: client.routing_table().await?,
             link_quality: client.link_quality_table().await?,
             link_features: client.link_features_table().await?,
+            delivery: or_older_node(client.delivery_status().await)?,
             keepalive: client.keepalive_table().await?,
             ogm_schedule: client.ogm_schedule().await?,
             throughput: client.throughput().await?,
@@ -197,6 +206,16 @@ pub async fn build_snapshot(
         })
     })
     .await
+}
+
+/// The answer to a request that an older node does not know, with that node's
+/// refusal read as the default. A failure of the connection is still a failure.
+#[cfg(feature = "ssr")]
+fn or_older_node<T: Default>(result: anyhow::Result<T>) -> anyhow::Result<T> {
+    match result {
+        Err(e) if e.is::<wayfinder_client::ServerError>() => Ok(T::default()),
+        other => other,
+    }
 }
 
 /// True for the one recognized "this node is not a certificate-authority
