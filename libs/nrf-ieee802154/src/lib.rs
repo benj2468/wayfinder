@@ -293,13 +293,13 @@ impl Ieee802154Link {
 /// collision, or anyone on the channel can produce one, so it must not raise
 /// the interface's `LinkErrors` alarm — and
 /// [`RadioError::ChannelInUse`] (clear-channel assessment found the channel
-/// busy, from [`Radio::try_send`]) maps to [`LinkError::TransmitFailed`]. All
+/// busy, from [`Radio::try_send`]) maps to [`LinkError::MediumBusy`]. All
 /// other variants — including any added later, since [`RadioError`] is
 /// `#[non_exhaustive]` — map to [`LinkError::Io`].
 fn map_err(err: RadioError) -> LinkError {
     match err {
         RadioError::CrcFailed(_) => LinkError::MalformedFrame,
-        RadioError::ChannelInUse => LinkError::TransmitFailed,
+        RadioError::ChannelInUse => LinkError::MediumBusy,
         _ => LinkError::Io,
     }
 }
@@ -404,7 +404,7 @@ fn capture(packet: &Packet) -> Option<RxFragment> {
 /// The nRF52840 radio has no software-controlled retry/ack and no SNR
 /// concept: `send` performs hardware clear-channel assessment before
 /// transmitting each fragment and reports a busy channel as
-/// [`LinkError::TransmitFailed`]; `recv` reports an IEEE 802.15.4 LQI as
+/// [`LinkError::MediumBusy`]; `recv` reports an IEEE 802.15.4 LQI as
 /// [`LinkMetrics::quality`], leaving `rssi_dbm` and `snr_db` as `None`.
 ///
 /// # The LQI is scaled, and has to be
@@ -629,7 +629,7 @@ mod tests {
         ));
         assert!(matches!(
             map_err(RadioError::ChannelInUse),
-            LinkError::TransmitFailed
+            LinkError::MediumBusy
         ));
         assert!(matches!(map_err(RadioError::BufferTooLong), LinkError::Io));
     }

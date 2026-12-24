@@ -688,6 +688,7 @@ impl<
                 // counter's consumer a *reconciliation* rather than an expiry
                 // handler: no clock is involved here at all.
                 self.key_generation = self.key_generation.wrapping_add(1);
+                crate::load::report_full_table(Severity::Warning, "neighbor_keys");
             }
         }
         Cached::Stored
@@ -1479,7 +1480,13 @@ mod tests {
         let mut over = member(&authority, 200, mac(200), 1_000_000);
         let (mut buf, len) = bare_ogm(mac(200), 1);
         let len = over.augment_ogm(0, &mut buf, len).unwrap();
-        assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
+        let raised = crate::load::alarms(|| {
+            assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
+        });
+        // The evicted member may be live, and its traffic stops: an operator
+        // has to be able to see why.
+        assert_eq!(raised.len(), 1, "{raised:?}");
+        assert_eq!(raised[0].detail.as_str(), "table=neighbor_keys");
 
         assert!(
             b.neighbor_cert(mac(1)).is_none(),

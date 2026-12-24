@@ -23,6 +23,7 @@ use crate::raw::interface_index;
 use crate::raw::interface_ipv4;
 use crate::transport::FrameIo;
 use crate::transport::Link;
+use crate::transport::send_error;
 use interfaces::wire::frame_into_buf;
 
 /// Maximum distinct peers [`UdpPeerTable`] tracks at once, evicting the
@@ -204,10 +205,7 @@ impl LinkT for UdpMultiLink {
                 self.socket
                     .send_to(&self.wire_buf[..n], addr)
                     .await
-                    .map_err(|e| {
-                        tracing::warn!(error = ?e, "udp-multi send failed");
-                        LinkError::Io
-                    })?;
+                    .map_err(|e| send_error(&e))?;
                 Ok(n)
             }
             SendTarget::FanOut => {
@@ -217,6 +215,7 @@ impl LinkT for UdpMultiLink {
                     return Ok(0);
                 }
                 let mut any_sent = false;
+                let mut last_error = LinkError::Io;
                 for addr in targets {
                     match self.socket.send_to(&self.wire_buf[..n], addr).await {
                         Ok(_) => any_sent = true,
@@ -224,11 +223,12 @@ impl LinkT for UdpMultiLink {
                         // reaching the rest — a departed spoke isn't reason to
                         // silently withhold an OGM from every other one.
                         Err(e) => {
-                            tracing::warn!(error = ?e, ?addr, "udp-multi fan-out send failed")
+                            tracing::trace!(?addr, "udp-multi fan-out send failed");
+                            last_error = send_error(&e);
                         }
                     }
                 }
-                if any_sent { Ok(n) } else { Err(LinkError::Io) }
+                if any_sent { Ok(n) } else { Err(last_error) }
             }
         }
     }

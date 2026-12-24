@@ -97,6 +97,7 @@ pub fn Metrics() -> impl IntoView {
                                             <th class="wf-num">"Sent"</th>
                                             <th class="wf-num">"Frames in"</th>
                                             <th class="wf-num">"Frames out"</th>
+                                            <th class="wf-num">"Dropped"</th>
                                             <RowMoreHeader />
                                         </tr>
                                     </thead>
@@ -135,6 +136,13 @@ pub fn Metrics() -> impl IntoView {
                                                             data-label="Frames out"
                                                         >
                                                             {format::fps(t.tx_fps)}
+                                                        </td>
+                                                        <td class="wf-num" data-label="Dropped">
+                                                            {format::tx_drops(
+                                                                t.tx_busy_drops,
+                                                                t.tx_failed_drops,
+                                                                t.tx_drop_ratio,
+                                                            )}
                                                         </td>
                                                         <RowMore />
                                                     </tr>

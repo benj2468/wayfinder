@@ -264,6 +264,14 @@ async fn send_error_on_one_link_does_not_block_others() {
         "the healthy link transmitted, so its bytes must reach the router's \
          throughput counters: got {healthy_iface:?}"
     );
+
+    // The frame the other link lost is counted too, on that link alone.
+    let failed = tr
+        .with_router(|router| {
+            [0, 1].map(|idx| router.interface_tx_drops(idx, now).map(|d| d.failed))
+        })
+        .await;
+    assert_eq!(failed, [Some(1), Some(0)]);
 }
 
 /// A `recv` error must neither wedge nor kill the loop iteration — with only

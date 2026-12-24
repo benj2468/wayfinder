@@ -83,6 +83,7 @@ use crate::BatmanEngine;
 use crate::BroadcastSeqnoEntry;
 use crate::EMIT_TTL;
 use crate::EvictedSeqno;
+use crate::FullTable;
 use crate::KeepAliveStats;
 use crate::MAX_MCAST_DESTS;
 use crate::NeighborStats;
@@ -1070,6 +1071,12 @@ impl<
         self.broadcast_dedup_evictions
     }
 
+    /// The table that ran out of room since the last call, if one did, so the
+    /// router can raise an alarm about it. Only the latest is kept.
+    pub fn take_table_full(&mut self) -> Option<FullTable> {
+        self.table_full.take()
+    }
+
     /// How many flooded broadcasts this node refused because their seqno sat
     /// out of band against the originator's dedup high-water — a resync watch
     /// opening or continuing, or a completed resync that still did not admit
@@ -1120,6 +1127,7 @@ impl<
         self.local_mcast.clear();
         for g in groups {
             if self.local_mcast.push(*g).is_err() {
+                self.table_full = Some(FullTable::LocalMcastGroups);
                 break; // table full; drop the rest
             }
         }
@@ -1202,6 +1210,7 @@ impl<
         if let Some(value) = find_tvlv(tail, TvlvType::Mcast) {
             for chunk in value.as_chunks::<6>().0 {
                 if self.mcast_members.push((Mac(*chunk), orig)).is_err() {
+                    self.table_full = Some(FullTable::McastMembers);
                     break; // table full; drop the rest
                 }
             }
@@ -1688,6 +1697,7 @@ impl<
                     self.remember_evicted(oldest, &evicted, now_ms);
                 }
                 evicted_for_room = true;
+                self.table_full = Some(FullTable::Originators);
             }
             let new_record = OriginatorRecord {
                 last_heard: now_ms,
@@ -2299,6 +2309,7 @@ impl<
                 trace!(orig = ?evicted, "broadcast dedup table full, evicting least-recently-updated");
                 self.broadcast_seqno.remove(&evicted);
                 self.broadcast_dedup_evictions = self.broadcast_dedup_evictions.saturating_add(1);
+                self.table_full = Some(FullTable::BroadcastDedup);
             }
             // Infallible: the eviction above guarantees a free slot, and
             // `MAX_ORIGINATORS` is a non-zero power of two (a `heapless` map

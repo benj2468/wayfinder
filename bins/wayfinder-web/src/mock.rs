@@ -544,6 +544,9 @@ impl RouterReads for Mock {
             tx_bps: 800.0,
             tx_fps: 6.0,
             iface_name: "lora0".into(),
+            tx_busy_drops: 3,
+            tx_failed_drops: 1,
+            tx_drop_ratio: 0.125,
         }]
     }
 
@@ -591,6 +594,7 @@ impl RouterReads for Mock {
             cert_reply_rate: 0.75,
             untaggable_drop_rate: 0.0,
             seqno_resyncs: 0,
+            staging_drops: 0,
             ogm_refloods_suppressed: 0,
             ogm_echoes_dropped: 0,
             ogm_tails_malformed: 0,

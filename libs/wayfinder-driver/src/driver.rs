@@ -2722,18 +2722,22 @@ async fn dispatch<Local: FrameIo, R: RouterOps>(
         // Collected rather than recorded as they go, so the lock is taken once
         // per frame instead of once per interface — and, more importantly, only
         // after every send has finished.
-        let mut sent = Vec::new();
+        let mut results = Vec::new();
         for idx in plan.targets().iter() {
-            if let Some(iface) = interfaces.get_mut(idx)
-                && let Some(bytes) = send_on_link(iface, idx, mac, &data).await
-            {
-                sent.push((idx, bytes));
+            // A failed send drops this frame and never propagates out of the
+            // event loop. Link errors are transient by contract (a reconnecting
+            // transport returns `Io` until a later call succeeds), so stopping
+            // here would kill the node before the link's own recovery ever ran;
+            // the mesh's own redundancy (OGM cadence, retransmits) covers the
+            // lost frame.
+            if let Some(iface) = interfaces.get_mut(idx) {
+                results.push((idx, iface.send(mac, &data).await));
             }
         }
-        if !sent.is_empty() {
+        if !results.is_empty() {
             let mut guard = shared.write().await;
-            for (idx, bytes) in sent {
-                guard.router.record_tx(idx, bytes, now);
+            for (idx, result) in results {
+                wayfinder_driver_core::note_send_result(&mut guard.router, idx, result, now);
             }
         }
     }
@@ -2767,31 +2771,6 @@ async fn send_to_host<Local: FrameIo>(local: &Local, inner: &[u8]) {
             "host device: {}",
             e
         );
-    }
-}
-
-/// Transmit one frame on `iface`, recording the sent bytes on success.
-///
-/// A link send error drops this frame and logs a `warn!` — it never
-/// propagates out of the event loop. Link errors are transient by contract
-/// (a reconnecting transport returns `Io` until a later call succeeds), so
-/// crashing here would kill the node before the link's own recovery ever ran;
-/// the mesh's own redundancy (OGM cadence, retransmits) covers the lost frame.
-async fn send_on_link(
-    iface: &mut DynLinkT<'static>,
-    iface_idx: usize,
-    mac: Mac,
-    data: &LinkFrameData<'_>,
-) -> Option<usize> {
-    match iface.send(mac, data).await {
-        // Returned rather than recorded here: the caller holds no router lock
-        // while this runs, and taking one inside a send loop is exactly what
-        // this signature exists to prevent.
-        Ok(sent) => Some(sent),
-        Err(e) => {
-            warn!(iface_idx, error = ?e, "link send failed; frame dropped");
-            None
-        }
     }
 }
 
