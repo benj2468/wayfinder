@@ -79,6 +79,7 @@ use wayfinder::interfaces::frame::LinkFrame;
 use wayfinder::interfaces::frame::Mac;
 use wayfinder::link::FanOut;
 use wayfinder::link::Received;
+use wayfinder::load::TxDrop;
 use wayfinder::router_ops::OgmAuthOps;
 use wayfinder::router_ops::RouterAuthOps;
 use wayfinder::router_ops::RouterOps;
@@ -1336,6 +1337,84 @@ pub fn handle_link_result<R: RouterOps>(
     }
 }
 
+/// Record what became of one frame handed to link `idx`: the bytes it sent, or
+/// why it sent none.
+///
+/// Every shell calls this once per send, so the counts and alarms behind it
+/// mean the same thing on a board and on a host. A failure costs the frame and
+/// nothing else.
+///
+/// The log stays at `trace!`: a busy medium is something any transmitter in
+/// range can cause, and the alarm already logs once when the condition starts.
+pub fn note_send_result<R: RouterOps>(
+    router: &mut R,
+    idx: usize,
+    result: Result<usize, LinkError>,
+    now: Duration,
+) {
+    match result {
+        Ok(sent) => router.record_tx(idx, sent, now),
+        // No radio in this slot: expected on a board whose link array is sized
+        // for hardware it may not have. Recording it would publish an interface
+        // that isn't there.
+        Err(LinkError::NotPresent) => trace!(iface = idx, "drop: no radio on this link"),
+        // Reachable from ambient RF: any neighbour transmitting, or a
+        // co-channel Wi-Fi AP, makes the channel busy. So one is not worth a
+        // word, and only a lasting shortage is.
+        Err(LinkError::MediumBusy) => {
+            trace!(iface = idx, "drop: medium busy");
+            if router.record_tx_drop(idx, TxDrop::Busy, now) {
+                report_overload(Subject::Interface(idx as u8), "medium busy");
+            }
+        }
+        Err(error) => {
+            trace!(iface = idx, ?error, "drop: link send failed");
+            let persistent = router.record_tx_drop(idx, TxDrop::Failed, now);
+            report_send_error(idx, &error, persistent);
+        }
+    }
+}
+
+/// Raise the alarm that this node has more to send than it can.
+#[cold]
+#[inline(never)]
+fn report_overload(subject: Subject, reason: &'static str) {
+    alarm!(
+        Severity::Warning,
+        AlarmKind::Overloaded,
+        subject,
+        "{}",
+        reason
+    );
+}
+
+/// Raise the alarm that interface `idx` failed to send, as a warning once that
+/// is `persistent`.
+#[cold]
+#[inline(never)]
+fn report_send_error(idx: usize, error: &LinkError, persistent: bool) {
+    let severity = if persistent {
+        Severity::Warning
+    } else {
+        Severity::Info
+    };
+    alarm!(
+        severity,
+        AlarmKind::LinkErrors,
+        Subject::Interface(idx as u8),
+        "send: {:?}",
+        error
+    );
+}
+
+/// Record how one pass of a shell with a fixed outgoing buffer went: the frames
+/// it `accepted`, and those it `refused` because the buffer was full.
+pub fn note_staging<R: RouterOps>(router: &mut R, accepted: usize, refused: usize) {
+    if router.record_staged(accepted, refused) {
+        report_overload(Subject::None, "outgoing buffer full");
+    }
+}
+
 /// Plan the periodic work into `sink` — OGMs and keep-alives on their
 /// independent schedules, plus any next-hop proof, reachability probe or
 /// delivery report that has fallen due.
@@ -2560,6 +2639,96 @@ mod tests {
         assert_eq!(raised.kind, AlarmKind::LinkErrors);
         assert_eq!(raised.subject, Subject::Interface(1));
         assert_eq!(raised.count, 3);
+    }
+
+    /// Report `n` failed sends on interface 1 and return what that raised.
+    fn alarms_after_failed_sends(
+        n: usize,
+        error: fn() -> LinkError,
+    ) -> std::vec::Vec<wayfinder_alarm::Alarm> {
+        let mut router = router_with_interfaces(2);
+        let board = std::sync::Arc::new(wayfinder_alarm::SharedBoard::new());
+        wayfinder_alarm::with_board(&board, || {
+            for _ in 0..n {
+                note_send_result(&mut router, 1, Err(error()), Duration::from_secs(1));
+            }
+        });
+        board.snapshot().alarms
+    }
+
+    /// A busy medium is ordinary until it lasts: the first few drops are
+    /// counted and say nothing, and then the link is overloaded.
+    #[test]
+    fn a_link_that_stays_busy_is_overloaded() {
+        assert!(alarms_after_failed_sends(4, || LinkError::MediumBusy).is_empty());
+
+        let alarms = alarms_after_failed_sends(6, || LinkError::MediumBusy);
+        assert_eq!(alarms.len(), 1, "{alarms:?}");
+        assert_eq!(alarms[0].kind, AlarmKind::Overloaded);
+        assert_eq!(alarms[0].subject, Subject::Interface(1));
+        assert_eq!(alarms[0].severity, Severity::Warning);
+    }
+
+    /// A link that fails outright is broken, not overloaded. It says so at
+    /// once, and more loudly when it keeps failing.
+    #[test]
+    fn a_failed_send_is_a_link_error_that_escalates() {
+        let alarms = alarms_after_failed_sends(1, || LinkError::Io);
+        assert_eq!(alarms.len(), 1, "{alarms:?}");
+        assert_eq!(alarms[0].kind, AlarmKind::LinkErrors);
+        assert_eq!(alarms[0].severity, Severity::Info);
+
+        let alarms = alarms_after_failed_sends(5, || LinkError::TransmitFailed);
+        assert_eq!(alarms.len(), 1, "{alarms:?}");
+        assert_eq!(alarms[0].kind, AlarmKind::LinkErrors);
+        assert_eq!(alarms[0].severity, Severity::Warning);
+    }
+
+    /// A slot with no radio drops nothing, because it was never a link.
+    #[test]
+    fn an_absent_link_neither_counts_nor_alarms() {
+        assert!(alarms_after_failed_sends(50, || LinkError::NotPresent).is_empty());
+        let mut router = CentralRouter::new(mac(1));
+        let now = Duration::from_secs(1);
+        note_send_result(&mut router, 0, Err(LinkError::NotPresent), now);
+        assert_eq!(router.num_interfaces(), 0);
+    }
+
+    #[test]
+    fn send_results_reach_the_routers_counts() {
+        let mut router = CentralRouter::new(mac(1));
+        let now = Duration::from_secs(1);
+        note_send_result(&mut router, 0, Ok(100), now);
+        note_send_result(&mut router, 0, Err(LinkError::MediumBusy), now);
+        note_send_result(&mut router, 0, Err(LinkError::Io), now);
+        note_send_result(&mut router, 0, Err(LinkError::BufferFull), now);
+
+        let drops = router.interface_tx_drops(0, now).unwrap();
+        assert_eq!((drops.busy, drops.failed), (1, 2));
+        let sent = router
+            .interface_throughput(0, now + Duration::from_secs(1))
+            .unwrap();
+        assert!(sent.tx_bps > 0.0);
+    }
+
+    /// The outgoing buffer serves every link, so its alarm names the node.
+    #[test]
+    fn an_outgoing_buffer_that_stays_full_is_overloaded() {
+        let mut router = router_with_interfaces(2);
+        let board = std::sync::Arc::new(wayfinder_alarm::SharedBoard::new());
+        wayfinder_alarm::with_board(&board, || note_staging(&mut router, 1, 9));
+        assert!(board.snapshot().alarms.is_empty(), "one pass is a burst");
+
+        wayfinder_alarm::with_board(&board, || {
+            for _ in 0..4 {
+                note_staging(&mut router, 1, 1);
+            }
+        });
+        let alarms = board.snapshot().alarms;
+        assert_eq!(alarms.len(), 1, "{alarms:?}");
+        assert_eq!(alarms[0].kind, AlarmKind::Overloaded);
+        assert_eq!(alarms[0].subject, Subject::None);
+        assert_eq!(router.staging_drops(), 13);
     }
 
     /// A frame that arrived but did not parse is the *sender's* fault, and the

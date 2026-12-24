@@ -62,6 +62,7 @@ async fn snapshot_reads_every_table_from_a_real_node() {
 
     assert_eq!(snap.throughput.interfaces.len(), 1);
     assert_eq!(snap.throughput.interfaces[0].rx_bps, 1500.0);
+    assert_eq!(snap.throughput.interfaces[0].tx_busy_drops, 3);
     assert_eq!(snap.throughput.total_tx_fps, 6.0);
 
     let metrics = snap.metrics.expect("metrics were fetched");

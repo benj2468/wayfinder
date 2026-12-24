@@ -29,10 +29,10 @@ use interfaces::frame::LinkFrame;
 use interfaces::frame::MAX_LINK_FRAME_LEN;
 use interfaces::frame::Mac;
 use interfaces::link::LinkMetrics;
-use wayfinder::CentralRouter;
 use wayfinder::config::TrickleConfig;
 use wayfinder_alarm::SharedBoard;
 use wayfinder_tick_driver::Driver;
+use wayfinder_tick_driver::Router;
 use zerocopy::FromBytes;
 use zerocopy::IntoBytes;
 
@@ -157,13 +157,13 @@ impl TestRouter {
 
     /// The underlying router, for inspecting routing state (originator tables,
     /// route resolution).
-    pub fn router(&self) -> &CentralRouter {
+    pub fn router(&self) -> &Router {
         self.driver.router()
     }
 
     /// The underlying router, mutably — for the metric-driven egress queries
     /// (`get_egress_interface`) and crafted-frame injection.
-    pub fn router_mut(&mut self) -> &mut CentralRouter {
+    pub fn router_mut(&mut self) -> &mut Router {
         self.driver.router_mut()
     }
 

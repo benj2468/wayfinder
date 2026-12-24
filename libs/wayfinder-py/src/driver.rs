@@ -210,6 +210,32 @@ impl PyDriver {
             .collect()
     }
 
+    /// Give this boot its epoch, which starts delivery tracking on every
+    /// interface with `track_data` on (design 46). Use a higher one at every
+    /// reboot of the same node: a destination refuses an older one. Raises
+    /// `ValueError` on a second call.
+    fn set_boot_epoch(&mut self, epoch: u32) -> PyResult<()> {
+        self.inner
+            .router_mut()
+            .set_boot_epoch(epoch)
+            .map_err(|_| PyValueError::new_err("the boot epoch is already set"))
+    }
+
+    /// What this node knows about whether its own traffic arrives, as
+    /// `(dest, neighbour, ratio, judged)` for each destination and the
+    /// neighbour its frames were handed to. `ratio` is the share of recent
+    /// frames confirmed, `None` until enough have been judged.
+    fn delivery_ratios(&self) -> Vec<(PyMac, PyMac, Option<f64>, u16)> {
+        self.inner
+            .router()
+            .delivery_by_first_hop(self.last_now)
+            .map(|hop| {
+                let ratio = hop.ratio.map(|r| f64::from(r) / f64::from(u8::MAX));
+                (PyMac(hop.dest), PyMac(hop.first_hop), ratio, hop.judged)
+            })
+            .collect()
+    }
+
     /// How many originators are reachable directly (best next hop is the
     /// destination itself), as opposed to through a relay.
     fn neighbor_count(&self) -> usize {

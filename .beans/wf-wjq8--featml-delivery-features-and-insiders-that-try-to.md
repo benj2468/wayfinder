@@ -13,4 +13,4 @@ blocked_by:
     - wf-mcj9
 ---
 
-PR F of design 46 §9.4: the schema v3 columns and the attack primitives of §7.3 and §7.4, and the four packet types in `forge.py` and `insider.py`.
+PR F of design 46 §9.4: the schema v3 columns and the attack primitives of §7.3 and §7.4. The packet types are already in `forge.py` and `insider.py` (wf-mcj9).

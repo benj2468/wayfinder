@@ -490,8 +490,8 @@ pub struct EnrollmentPolicyStatusData {
 /// Intermediate representation of one interface's smoothed throughput,
 /// returned by [`WayfinderDataProvider::throughput`].  Rates are bytes/sec and
 /// frames/sec in each direction, evaluated at the moment the snapshot was
-/// taken; not cumulative counters.
-#[derive(Clone)]
+/// taken; the drops are counts.
+#[derive(Clone, Default)]
 pub struct InterfaceThroughputData {
     /// Physical-interface index this row describes, in registration order.
     pub iface_idx: u32,
@@ -505,6 +505,12 @@ pub struct InterfaceThroughputData {
     pub tx_fps: f64,
     /// Human-readable name of this interface; empty when it was never named.
     pub iface_name: String,
+    /// Frames dropped because the medium was busy, since the node started.
+    pub tx_busy_drops: u32,
+    /// Frames dropped because the link failed, since the node started.
+    pub tx_failed_drops: u32,
+    /// Share of recent sends dropped for either reason, 0 to 1.
+    pub tx_drop_ratio: f64,
 }
 
 /// Intermediate representation of one fixed-capacity table's occupancy.
@@ -611,6 +617,9 @@ pub struct NodeMetricsData {
     /// — how much passive revocation-by-expiry this node is not enforcing.
     /// Zero when auth is disabled.
     pub unjudged_cert_admissions: u32,
+    /// Count of frames dropped because a board's outgoing buffer, which every
+    /// link shares, was full. Always zero on a host.
+    pub staging_drops: u32,
 }
 
 /// Egress decision a router would make for a destination.  Mirrors
@@ -999,6 +1008,10 @@ pub enum AlarmKindData {
     DataNotDelivered,
     /// This node has no boot epoch, so it does not track its own traffic.
     DeliveryEpochLost,
+    /// A link or the outgoing buffer has more to send than it can take.
+    Overloaded,
+    /// A revocation still in force was forgotten for want of room.
+    RevocationForgotten,
 }
 
 /// Who or what an alarm is about.
@@ -2002,6 +2015,8 @@ fn proto_alarm_kind(kind: AlarmKindData) -> AlarmKind {
         AlarmKindData::MisissuedCertificate => AlarmKind::MisissuedCertificate,
         AlarmKindData::DataNotDelivered => AlarmKind::DataNotDelivered,
         AlarmKindData::DeliveryEpochLost => AlarmKind::DeliveryEpochLost,
+        AlarmKindData::Overloaded => AlarmKind::Overloaded,
+        AlarmKindData::RevocationForgotten => AlarmKind::RevocationForgotten,
     }
 }
 
@@ -2324,6 +2339,9 @@ pub fn handle_router_read<P: RouterReads + ?Sized>(
                         tx_bps: e.tx_bps,
                         tx_fps: e.tx_fps,
                         iface_name: e.iface_name,
+                        tx_busy_drops: e.tx_busy_drops,
+                        tx_failed_drops: e.tx_failed_drops,
+                        tx_drop_ratio: e.tx_drop_ratio,
                     }
                 })
                 .collect();
@@ -2367,6 +2385,7 @@ pub fn handle_router_read<P: RouterReads + ?Sized>(
                 broadcast_seqno_refusals: m.broadcast_seqno_refusals,
                 proofs_swept: m.proofs_swept,
                 unjudged_cert_admissions: m.unjudged_cert_admissions,
+                staging_drops: m.staging_drops,
             })
         }
         Some(RequestKind::GetSecurityStatus(_)) => {
@@ -4616,6 +4635,7 @@ mod tests {
                     tx_bps: 500.0,
                     tx_fps: 5.0,
                     iface_name: "lora0".into(),
+                    ..Default::default()
                 },
                 InterfaceThroughputData {
                     iface_idx: 1,
@@ -4624,6 +4644,9 @@ mod tests {
                     tx_bps: 100.0,
                     tx_fps: 1.0,
                     iface_name: "udp1".into(),
+                    tx_busy_drops: 4,
+                    tx_failed_drops: 5,
+                    tx_drop_ratio: 0.25,
                 },
             ],
             ..Default::default()
@@ -4639,6 +4662,10 @@ mod tests {
                 assert_eq!(tp.interfaces[0].iface_name, "lora0");
                 assert_eq!(tp.interfaces[1].rx_bps, 250.0);
                 assert_eq!(tp.interfaces[1].iface_name, "udp1");
+                assert_eq!(tp.interfaces[0].tx_busy_drops, 0);
+                assert_eq!(tp.interfaces[1].tx_busy_drops, 4);
+                assert_eq!(tp.interfaces[1].tx_failed_drops, 5);
+                assert_eq!(tp.interfaces[1].tx_drop_ratio, 0.25);
                 // Totals are the per-interface sums.
                 assert_eq!(tp.total_rx_bps, 1250.0);
                 assert_eq!(tp.total_rx_fps, 12.0);
@@ -4717,6 +4744,7 @@ mod tests {
                 unverified_neighbor_count: 2,
                 proofs_swept: 3,
                 unjudged_cert_admissions: 0,
+                staging_drops: 16,
             },
             ..Default::default()
         };
@@ -4749,6 +4777,7 @@ mod tests {
                 assert_eq!(m.broadcast_seqno_refusals, 15);
                 assert_eq!(m.unverified_neighbor_count, 2);
                 assert_eq!(m.proofs_swept, 3);
+                assert_eq!(m.staging_drops, 16);
             }
             other => panic!("expected Metrics, got {:?}", proto_kind_name(&other)),
         }

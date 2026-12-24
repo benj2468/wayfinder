@@ -418,10 +418,7 @@ mod tokio_impl {
             let addr = link_sockaddr(self.ifindex, self.ethertype, Some(data.dst));
             async_send_to(&self.fd, &self.wire_buf[..n], &addr)
                 .await
-                .map_err(|e| {
-                    tracing::warn!(error = ?e, "raw-l2 send failed");
-                    LinkError::Io
-                })?;
+                .map_err(|e| crate::transport::send_error(&e))?;
             Ok(n)
         }
 

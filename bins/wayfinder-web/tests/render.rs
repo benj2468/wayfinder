@@ -132,6 +132,9 @@ fn seeded_snapshot() -> NodeSnapshot {
         tx_bps: 800.0,
         tx_fps: 6.0,
         iface_name: "lora0".into(),
+        tx_busy_drops: 3,
+        tx_failed_drops: 1,
+        tx_drop_ratio: 0.125,
     });
     snap.throughput.total_rx_bps = 1500.0;
     snap.throughput.total_tx_bps = 800.0;

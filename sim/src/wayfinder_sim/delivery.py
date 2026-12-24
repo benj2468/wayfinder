@@ -6,8 +6,8 @@ the source judge each seqno once, per first hop, from those reports or a
 timeout. This module is that judgement replayed over what the simulator
 recorded: the send time and first hop of every packet (`Flow.sent`,
 `Flow.hops`) and its arrival time (`Flow.received`). It is the reference the
-Rust ledger is checked against once it exists (design 46 §7.1), and the source
-of the numbers in §3.5.
+router's own ledger is checked against (design 46 §7.1,
+`sim/tests/test_delivery_parity.py`), and the source of the numbers in §3.5.
 
 What it models, per design 46 §3.2-§3.4:
 
@@ -22,7 +22,7 @@ What it models, per design 46 §3.2-§3.4:
   the 64-entry send ring unjudged. `timeout = 2 * period + RTT_MARGIN_MS`, with
   `period` from the source's own inter-send gap.
 - **Ratio.** Per first hop, every `MIN_JUDGED` verdicts fold into an EWMA
-  (`ratio/2 + window/2`), which decays toward "unknown" (1.0) with
+  (`ratio/2 + window/2`) that starts at 1.0, and which decays toward "unknown" (1.0) with
   `RATIO_HALF_LIFE_MS`. The alarm rises below `ALARM_BELOW` with at least
   `ALARM_MIN_JUDGED` verdicts, and clears above `ALARM_CLEAR`.
 
@@ -270,8 +270,8 @@ def judge(
 @dataclasses.dataclass
 class _Slot:
     hop: str
-    ratio: float | None = None
-    last_fold_s: float | None = None
+    ratio: float = 1.0
+    last_fold_s: float = 0.0
     pending: list[bool] = dataclasses.field(default_factory=list)
     judged: int = 0
     alarmed: bool = False
@@ -283,13 +283,9 @@ class _Slot:
             return
         window = sum(self.pending) / len(self.pending)
         self.pending.clear()
-        if self.ratio is None:
-            self.ratio = window
-        else:
-            assert self.last_fold_s is not None
-            decay = 0.5 ** ((t - self.last_fold_s) * 1000 / RATIO_HALF_LIFE_MS)
-            decayed = 1.0 - (1.0 - self.ratio) * decay
-            self.ratio = decayed / 2 + window / 2
+        decay = 0.5 ** ((t - self.last_fold_s) * 1000 / RATIO_HALF_LIFE_MS)
+        decayed = 1.0 - (1.0 - self.ratio) * decay
+        self.ratio = decayed / 2 + window / 2
         self.last_fold_s = t
         ledger.windows.append(Window(self.hop, t, window, self.ratio, self.judged))
         if (

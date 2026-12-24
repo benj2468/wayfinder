@@ -6,9 +6,18 @@ pub enum LinkError {
     /// A lower-level I/O operation on the link failed.
     #[error("IO error")]
     Io,
-    /// The frame could not be transmitted onto the medium.
+    /// The frame could not be transmitted onto the medium, because the radio or
+    /// module failed to. If it only had no room, that is
+    /// [`Self::MediumBusy`].
     #[error("transmit failed")]
     TransmitFailed,
+    /// The frame was not sent because there was no room for it: the channel was
+    /// in use, or the queue in front of the medium was full. The link works.
+    ///
+    /// Return it only when that is known. An operator is told that the node has
+    /// too much to send, and a link that reports a fault this way looks healthy.
+    #[error("medium busy")]
+    MediumBusy,
     /// There is no radio behind this link, so nothing was — or ever will be —
     /// transmitted.
     ///

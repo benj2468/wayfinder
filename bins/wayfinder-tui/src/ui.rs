@@ -639,6 +639,8 @@ fn alarm_kind_name(kind: i32) -> &'static str {
         Ok(AlarmKind::MisissuedCertificate) => "misissued_certificate",
         Ok(AlarmKind::DataNotDelivered) => "data_not_delivered",
         Ok(AlarmKind::DeliveryEpochLost) => "delivery_epoch_lost",
+        Ok(AlarmKind::Overloaded) => "overloaded",
+        Ok(AlarmKind::RevocationForgotten) => "revocation forgotten",
         // A node newer than this build, holding a condition it has no name for.
         // Shown as unknown rather than dropped: an alarm this client cannot name
         // is still an alarm.
@@ -1871,6 +1873,8 @@ fn render_node_metrics(frame: &mut Frame, app: &App, area: Rect) {
                 ),
                 field("Oversize drops", &m.oversize_drops.to_string()),
                 field("Relay oversize drops", &m.relay_oversize_drops.to_string()),
+                // Only a board can count these: a host's buffer grows.
+                field("Send buffer drops", &m.staging_drops.to_string()),
                 field("Cert store", &occ(&m.cert_store)),
                 field("In-flight cert requests", &occ(&m.in_flight_cert_requests)),
                 field("Pending cert replies", &occ(&m.pending_cert_replies)),
@@ -1941,12 +1945,15 @@ fn render_node_metrics(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 /// Draw the per-interface throughput table: smoothed receive and transmit
-/// rates (bytes/sec and frames/sec) for each interface, with the node-wide
+/// rates (bytes/sec and frames/sec) for each interface and the frames it did not
+/// send (because it was busy or failed, and the recent share), with the node-wide
 /// totals in the block title so the whole-application throughput is visible
 /// alongside the per-interface breakdown.
 fn render_throughput(frame: &mut Frame, app: &mut App, area: Rect) {
-    let header = Row::new(["Iface", "RX rate", "RX fps", "TX rate", "TX fps"])
-        .style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD));
+    let header = Row::new([
+        "Iface", "RX rate", "RX fps", "TX rate", "TX fps", "Busy", "Failed", "Drop%",
+    ])
+    .style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD));
 
     let rows: Vec<Row> = app
         .snapshot
@@ -1966,6 +1973,9 @@ fn render_throughput(frame: &mut Frame, app: &mut App, area: Rect) {
                     Style::default().fg(Color::Cyan),
                 )),
                 Cell::from(fmt_fps(e.tx_fps)),
+                Cell::from(e.tx_busy_drops.to_string()),
+                Cell::from(e.tx_failed_drops.to_string()),
+                Cell::from(format!("{:.0}%", e.tx_drop_ratio * 100.0)),
             ])
         })
         .collect();
@@ -1980,10 +1990,13 @@ fn render_throughput(frame: &mut Frame, app: &mut App, area: Rect) {
         rows,
         [
             Constraint::Length(14),
-            Constraint::Min(12),
-            Constraint::Length(10),
-            Constraint::Min(12),
-            Constraint::Length(10),
+            Constraint::Min(11),
+            Constraint::Length(7),
+            Constraint::Min(11),
+            Constraint::Length(7),
+            Constraint::Length(6),
+            Constraint::Length(6),
+            Constraint::Length(5),
         ],
     )
     .header(header)
@@ -2519,6 +2532,7 @@ mod tests {
             cert_reply_rate: 1.5,
             untaggable_drop_rate: 0.0,
             seqno_resyncs: 0,
+            staging_drops: 0,
             unjudged_cert_admissions: 0,
             ogm_refloods_suppressed: 0,
             ogm_echoes_dropped: 0,
@@ -2587,6 +2601,17 @@ mod tests {
             unjudged_cert_admissions: 9_876_543,
             ..Default::default()
         });
+        app.snapshot.throughput.interfaces.push(
+            wayfinder_protos::wayfinder::v1alpha::InterfaceThroughput {
+                iface_name: "lora0".into(),
+                rx_bps: 1500.0,
+                tx_bps: 800.0,
+                tx_busy_drops: 4321,
+                tx_failed_drops: 87,
+                tx_drop_ratio: 0.25,
+                ..Default::default()
+            },
+        );
         let mut terminal = Terminal::new(TestBackend::new(80, 40)).expect("terminal");
         terminal
             .draw(|frame| render(frame, &mut app))
@@ -2608,6 +2633,7 @@ mod tests {
             "Paths mean/max",
             "Oversize drops",
             "Relay oversize drops",
+            "Send buffer drops",
             "Cert store",
             "In-flight cert requests",
             "Pending cert replies",
@@ -2622,6 +2648,12 @@ mod tests {
             "Bcast seqno refusals",
             "Proofs swept",
             "Certs admitted undated: 9876543",
+            "Busy",
+            "Failed",
+            "Drop%",
+            "4321",
+            "87",
+            "25%",
         ] {
             assert!(text.contains(label), "{label:?} is not on screen");
         }

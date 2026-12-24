@@ -537,8 +537,8 @@ enum AlarmKind {
   // Traffic from a peer holding a certificate this node knows to be revoked.
   ALARM_KIND_REVOKED_PEER = 5;
 
-  // A link is failing I/O persistently rather than transiently — the radio or
-  // its transport is not merely busy.
+  // A link is failing I/O — the radio or its transport is not merely busy.  A
+  // warning once it fails a large share of what it is given to send.
   ALARM_KIND_LINK_ERRORS = 6;
 
   // A bounded table is at capacity and evicting, so the node is now forgetting
@@ -606,6 +606,15 @@ enum AlarmKind {
   // be read or the next could not be stored. It routes as usual, but does not
   // track the delivery of its own traffic until a restart that can.
   ALARM_KIND_DELIVERY_EPOCH_LOST = 17;
+  // This node is being asked to send more than it can, so it is dropping
+  // frames. Raised against an interface whose medium is too busy to take them,
+  // and with no subject when a board's outgoing buffer is full. The link works:
+  // a broken one is ALARM_KIND_LINK_ERRORS.
+  ALARM_KIND_OVERLOADED = 18;
+  // This node forgot a revocation that was still in force, because its list of
+  // them was full. The node it revoked can rejoin through here until its
+  // certificate expires.
+  ALARM_KIND_REVOCATION_FORGOTTEN = 19;
 }
 
 // One latched condition the node is holding.
@@ -2111,7 +2120,9 @@ message OgmSchedule {
 // rates are exponentially-weighted moving averages evaluated at the instant of
 // the request — bytes and frames per second flowing in and out — rather than
 // cumulative counters, so they stay bounded for an arbitrarily long-lived node
-// and decay back toward zero when an interface goes quiet.
+// and decay back toward zero when an interface goes quiet.  The two drop counts
+// are the exception: a link can lose one frame an hour, which a rate would show
+// as zero.
 message InterfaceThroughput {
   // Index of the interface these rates describe, in registration order.
   // Matches the iface_idx used in LinkQualityEntry and OgmScheduleEntry.
@@ -2134,6 +2145,21 @@ message InterfaceThroughput {
   // Human-readable name of this interface, as configured on the node.  Same
   // encoding and empty-means-unnamed contract as LinkQualityEntry.iface_name.
   string iface_name = 6;
+
+  // Frames this node did not send because the medium, or the queue in front of
+  // it, had no room: too much to send, or a crowded channel.  Counted since the
+  // node started; saturates.  A frame that a radio module or an operating
+  // system accepts and then loses is not counted, here or in tx_failed_drops.
+  uint32 tx_busy_drops = 7;
+
+  // Frames this node did not send because the link failed, or could not carry
+  // them.  Counted since the node started; saturates.
+  uint32 tx_failed_drops = 8;
+
+  // The share of recent sends that were dropped for either reason, from 0 to 1.
+  // Smoothed over about the last 16 frames, and 0 once nothing has been sent
+  // for a minute.  A quarter or more also raises an alarm.
+  double tx_drop_ratio = 9;
 }
 
 // Snapshot of per-interface throughput plus the node-wide totals at the time of
@@ -2512,6 +2538,12 @@ message NodeMetrics {
   // same check, and for a neighbour heard on an interface where this node sends
   // no OGMs, since there is nothing for it to echo.
   uint32 unverified_neighbor_count = 28;
+
+  // Frames dropped before any link saw them, because the buffer that holds
+  // outgoing frames was full.  Counted for the node and not per interface,
+  // because one buffer serves every link.  Always zero on a host, whose buffer
+  // grows.  Counted since the node started; saturates.
+  uint32 staging_drops = 29;
 }
 
 // Marker payload indicating the router would flood a packet out of every

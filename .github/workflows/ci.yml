@@ -221,7 +221,9 @@ jobs:
           aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
   # The backlog (`.beans/`): fails on a link to a bean that does not exist,
-  # e.g. a `blocked_by` left dangling by a deleted or renamed bean. Its own job
+  # e.g. a `blocked_by` left dangling by a deleted or renamed bean, and on a
+  # test still marked failing for a bean that is completed or scrapped
+  # (`scripts/bean-tests.py`, which reads the source and builds nothing). Its own job
   # rather than a step of `lint-nix` so that it runs on every change, the
   # backlog-only ones included, where `lint-nix` is skipped. `beans` comes
   # from nixpkgs's cache, so it builds nothing and pushes nothing.
@@ -236,6 +238,7 @@ jobs:
           aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       - run: nix shell --inputs-from . nixpkgs#beans -c beans check
+      - run: python3 scripts/bean-tests.py check
   # The PR title becomes the squash-merge commit, so it is the one that must
   # follow Conventional Commits (commitlint.config.ts), not each commit.
   lint-pr-title:
