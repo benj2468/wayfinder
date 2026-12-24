@@ -1,13 +1,13 @@
 ---
 # wf-d2rx
 title: 'fix(routing): notice a dead radio sooner when a neighbour is still heard on another'
-status: todo
+status: in-progress
 type: bug
 priority: high
 tags:
     - area::routing
 created_at: 2026-12-22T05:00:00Z
-updated_at: 2026-12-22T05:00:00Z
+updated_at: 2026-12-24T16:03:45Z
 ---
 
 🤖 **routing-engineer**: measured on a bug hunt for Ben. Builds on PR 457 (wf-k7rq).
