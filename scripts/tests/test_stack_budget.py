@@ -822,7 +822,6 @@ def test_every_esp_chip_has_a_parser_arch():
     assert all("FLASH" not in stack_budget.CHIPS[chip] for chip in stack_budget.ARCHES)
 
 
-@pytest.mark.known_bug("wf-nhmy", raises=AssertionError)
 def test_chain_through_mutual_recursion_is_not_cut_short():
     """`b` is first reached through `a`, where `a` is already on the path. What
     it costs there must not be reused where `a` is not."""

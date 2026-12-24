@@ -25,7 +25,9 @@
 //!
 //! All `otadata` reads and writes go through `esp-bootloader-esp-idf`'s own
 //! [`Ota`], not a copy of its format. The host tests run against that same
-//! code, with the library's `std` feature.
+//! code, with the library's `std` feature. The library compares sequence
+//! numbers without checking an entry's CRC, which the bootloader does, so it
+//! reads the flash through [`HideTorn`].
 //!
 //! [`boot_outcome`]: EspOtaHandshake::boot_outcome
 
@@ -169,7 +171,8 @@ impl<'p> EspOtaHandshake<'p> {
         &self,
         flash: &mut F,
     ) -> Result<Option<(OtaSlot, OtaImageState)>, Error> {
-        let mut ota = ota(self.otadata, flash)?;
+        let mut flash = HideTorn::new(flash, self.otadata);
+        let mut ota = ota(self.otadata, &mut flash)?;
         let state = match ota.current_ota_state() {
             Ok(state) => state,
             Err(Error::InvalidState) => return Ok(None),
@@ -216,7 +219,9 @@ impl<F: embedded_storage::Storage> Handshake<F> for EspOtaHandshake<'_> {
     /// (after a revert) writes no new sequence number, only its state.
     fn arm(&mut self, flash: &mut F) -> Result<(), Error> {
         let staging = self.staging();
-        match self.selection(flash)? {
+        let selection = self.selection(flash)?;
+        let flash = &mut HideTorn::new(flash, self.otadata);
+        match selection {
             Some((slot, _)) if slot == staging => {
                 return ota(self.otadata, flash)?.set_current_ota_state(OtaImageState::New);
             }
@@ -242,7 +247,8 @@ impl<F: embedded_storage::Storage> Handshake<F> for EspOtaHandshake<'_> {
     fn confirm(&mut self, flash: &mut F) -> Result<(), Error> {
         match self.selection(flash)? {
             Some((slot, state)) if slot == self.booted && on_trial(state) => {
-                ota(self.otadata, flash)?.set_current_ota_state(OtaImageState::Valid)
+                ota(self.otadata, &mut HideTorn::new(flash, self.otadata))?
+                    .set_current_ota_state(OtaImageState::Valid)
             }
             _ => Ok(()),
         }
@@ -267,8 +273,78 @@ const ENTRIES: [u32; 2] = [0x0000, 0x1000];
 const ENTRY_LEN: usize = 32;
 /// Where `ota_state` sits in an entry.
 const STATE_AT: usize = 24;
+/// Where the CRC of `ota_seq` sits in an entry.
+const CRC_AT: usize = 28;
 /// An erased entry's sequence number: no selection.
 const ERASED_SEQ: u32 = u32::MAX;
+
+/// The flash, with an `otadata` entry whose CRC does not match read as erased.
+///
+/// Such an entry is what a power loss in the middle of writing it leaves. The
+/// bootloader ignores it, but the library goes by its sequence number: `arm`
+/// would find the staging slot already selected, or number its own entry after
+/// one the bootloader never sees, and no update would ever boot.
+///
+/// Only a read of a whole entry is checked, which is how the library and this
+/// module read them.
+struct HideTorn<'f, F> {
+    flash: &'f mut F,
+    /// The entries' absolute addresses.
+    entries: [u32; 2],
+}
+
+impl<'f, F> HideTorn<'f, F> {
+    fn new(flash: &'f mut F, otadata: PartitionEntry<'_>) -> Self {
+        Self {
+            flash,
+            entries: ENTRIES.map(|at| otadata.offset() + at),
+        }
+    }
+}
+
+impl<F: ReadStorage> ReadStorage for HideTorn<'_, F> {
+    type Error = F::Error;
+
+    fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), Self::Error> {
+        self.flash.read(offset, bytes)?;
+        if self.entries.contains(&offset)
+            && let Ok(entry) = <&mut [u8; ENTRY_LEN]>::try_from(bytes)
+            && torn(entry)
+        {
+            entry.fill(0xFF);
+        }
+        Ok(())
+    }
+
+    fn capacity(&self) -> usize {
+        self.flash.capacity()
+    }
+}
+
+impl<F: Storage> Storage for HideTorn<'_, F> {
+    fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error> {
+        self.flash.write(offset, bytes)
+    }
+}
+
+/// Whether `entry` holds a sequence number its CRC does not match. An erased
+/// number selects nothing, whatever the rest says: `arm` leaves an entry so
+/// between its two writes, with the state already in it.
+fn torn(entry: &[u8; ENTRY_LEN]) -> bool {
+    let word = |at: usize| u32::from_le_bytes([0, 1, 2, 3].map(|i| entry[at + i]));
+    let seq = word(0);
+    seq != ERASED_SEQ && word(CRC_AT) != seq_crc(seq)
+}
+
+/// The CRC the bootloader checks a sequence number with: `esp_rom_crc32_le`
+/// seeded with `u32::MAX`. The library's own is private.
+fn seq_crc(seq: u32) -> u32 {
+    !seq.to_le_bytes().iter().fold(0, |crc, byte| {
+        (0..8).fold(crc ^ u32::from(*byte), |crc: u32, _| {
+            (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg())
+        })
+    })
+}
 
 /// The offset of the entry `set_current_app_partition` writes when it
 /// changes the selection: the one *not* holding the highest sequence number,
@@ -277,11 +353,11 @@ const ERASED_SEQ: u32 = u32::MAX;
 /// test `a_power_loss_inside_arm_never_boots_the_staged_image_confirmed`
 /// fails if the two ever disagree.
 fn next_entry<S: embedded_storage::Storage<Error = Error>>(region: &mut S) -> Result<u32, Error> {
-    let mut seq = [[0u8; 4]; 2];
-    for (at, buf) in ENTRIES.iter().zip(seq.iter_mut()) {
+    let mut entries = [[0u8; ENTRY_LEN]; 2];
+    for (at, buf) in ENTRIES.iter().zip(entries.iter_mut()) {
         region.read(*at, buf)?;
     }
-    let [s0, s1] = seq.map(u32::from_le_bytes);
+    let [s0, s1] = entries.map(|e| u32::from_le_bytes([e[0], e[1], e[2], e[3]]));
     // The current entry is the one the library reads the selection from.
     let current_is_0 = match (s0, s1) {
         (ERASED_SEQ, ERASED_SEQ) => return Ok(ENTRIES[0]),

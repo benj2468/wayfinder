@@ -11,7 +11,6 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use beans_rs::known_bug;
 use embedded_storage::nor_flash::ErrorType;
 use embedded_storage::nor_flash::NorFlash;
 use embedded_storage::nor_flash::NorFlashError;
@@ -545,22 +544,32 @@ fn bootloader_selects(flash: &Flash) -> Option<OtaSlot> {
 /// leave a new sequence number with a CRC that does not match. The bootloader
 /// ignores that entry, so an update pushed afterwards must not take it as
 /// already selecting the staging slot.
-#[known_bug("wf-u0sa", expected = "the bootloader never tries the update")]
+///
+/// Each history tears another entry: a never-used one, one a previous image
+/// confirmed, and the `Aborted` one a revert left.
 #[test]
 fn an_update_after_a_torn_otadata_entry_is_booted() {
-    let (flash, booted) = history(1, false);
-    assert_eq!(booted, OtaSlot::Ota1);
-    assert_eq!(flash.seqs(), [1, 2]);
-    assert_eq!(bootloader_selects(&flash), Some(booted));
+    for (updates, revert) in [(1, false), (2, false), (3, false), (1, true)] {
+        let case = format!("{updates} updates, revert {revert}");
+        let (flash, booted) = history(updates, revert);
+        let [seq_0, seq_1] = flash.seqs();
+        // The booted slot's entry holds an odd number for `ota_0`.
+        let booted_is_0 = (seq_0 % 2 == 1) == (booted == OtaSlot::Ota0);
+        let torn = if booted_is_0 { ENTRY_1 } else { ENTRY_0 };
 
-    // `arm` was writing sequence 3 over entry 0, and only the number landed.
-    flash.0.borrow_mut()[ENTRY_0..ENTRY_0 + 4].copy_from_slice(&3u32.to_le_bytes());
-    assert_eq!(bootloader_selects(&flash), Some(booted));
+        // `arm` was writing the staging slot's next number, and only the
+        // number landed.
+        let next = seq_0.max(seq_1) + if revert { 2 } else { 1 };
+        flash.0.borrow_mut()[torn..torn + 4].copy_from_slice(&next.to_le_bytes());
+        assert_eq!(bootloader_selects(&flash), Some(booted), "{case}");
+        assert_eq!(outcome(&flash, booted), BootOutcome::Confirmed, "{case}");
 
-    push(&flash, booted);
-    assert_eq!(
-        bootloader_selects(&flash),
-        Some(booted.other()),
-        "the bootloader never tries the update"
-    );
+        push(&flash, booted);
+        assert_eq!(
+            bootloader_selects(&flash),
+            Some(booted.other()),
+            "{case}: the bootloader never tries the update"
+        );
+        assert_eq!(selected_state(&flash), OtaImageState::New, "{case}");
+    }
 }

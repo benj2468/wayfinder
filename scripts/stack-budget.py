@@ -711,6 +711,33 @@ def riscv_listing_errors(disassembly):
 PARSERS = {"xtensa": parse_xtensa, "riscv": parse_riscv}
 
 
+def cycles(functions):
+    """`{symbol: the symbols it is mutually recursive with, itself included}`:
+    the call graph's strongly connected components (Tarjan's algorithm)."""
+    index, low, stack, component = {}, {}, [], {}
+
+    def visit(name):
+        index[name] = low[name] = len(index)
+        stack.append(name)
+        for callee in functions[name][1]:
+            if callee not in functions:
+                continue
+            if callee not in index:
+                visit(callee)
+                low[name] = min(low[name], low[callee])
+            elif callee not in component:
+                low[name] = min(low[name], index[callee])
+        if low[name] == index[name]:
+            members = frozenset(stack[stack.index(name) :])
+            del stack[-len(members) :]
+            component.update(dict.fromkeys(members, members))
+
+    for name in functions:
+        if name not in index:
+            visit(name)
+    return component
+
+
 def deepest_chain(functions, root):
     """The deepest direct-call path from `root`, as `(bytes, [(symbol, frame)])`.
 
@@ -718,13 +745,18 @@ def deepest_chain(functions, root):
     register (`dyn`, wakers, `core::fmt`) are not followed, recursion is counted
     once round, and interrupt frames land on top of whatever this says.
     """
+    cycle = cycles(functions)
     memo, active = {}, set()
 
     def walk(name):
-        if name in memo:
-            return memo[name]
         if name in active or name not in functions:
             return 0, []
+        # What `name` costs depends on which functions of its own cycle are
+        # already on the path, since the walk stops at those, and on nothing
+        # else that is: a caller outside the cycle cannot be reached again.
+        key = name, cycle[name] & active
+        if key in memo:
+            return memo[key]
         active.add(name)
         frame, callees = functions[name]
         depth, path = max(
@@ -733,8 +765,8 @@ def deepest_chain(functions, root):
             default=(0, []),
         )
         active.discard(name)
-        memo[name] = (frame + depth, [(name, frame), *path])
-        return memo[name]
+        memo[key] = (frame + depth, [(name, frame), *path])
+        return memo[key]
 
     return walk(root)
 
