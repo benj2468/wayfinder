@@ -8,8 +8,6 @@ import os
 import subprocess
 from pathlib import Path
 
-import pytest
-
 SCRIPT = Path(__file__).resolve().parent.parent / "wayfinder-ca.sh"
 
 # Drop the options and the `root@host`, and run what is left.
@@ -56,7 +54,6 @@ def test_secrets_succeeds_when_the_ca_starts(tmp_path):
     assert "wayfinder.service restarted" in result.stdout
 
 
-@pytest.mark.known_bug("wf-5dpa", raises=AssertionError)
 def test_secrets_fails_when_the_ca_does_not_start(tmp_path):
     result = run_secrets(tmp_path, '[ "$1" != is-active ]')
     assert result.returncode != 0, result.stdout
