@@ -64,55 +64,52 @@ under another), so each setting's own measured set is a different sample of
 fields. The headline numbers use only the fields measured under every
 setting; the per-setting counts of every outcome are reported beside them.
 
-The figures from here to the keep-alive headline were measured on `main` at
-5fdb215, after design 34 ranked late paths last and design 41 ranked paths
-by reception, over seeds 0-39 (seed 31 has no flow to measure).
+**A seed also draws the radios' Trickle jitter** (`mac_seed`), so the seeds
+sample many OGM schedules rather than one, and `--mac-offset N` draws other
+jitter for the same fields. The dice matter here: re-rolling only the jitter,
+or only the channel, changes which flow `pick_flow` finds strongest on about
+two fields in three, and moves the medians by seconds.
 
-Many flows are `unhealthy`: 7-16 of 39 deliver under 90% before anything
-fails (10 with adverts alone), although the picked route's weakest noiseless
-link is 0.96 or better on 37 of them (seed 28: 0.92; seed 1: 0.49). Each run
-traces every packet (`Flow.fate`) and charges each one lost in that window
-to one of `LOSS_CAUSES` (`Failure.lost_before`). With adverts alone, the 141
-packets lost went: 101 to fading on strong links, 40 on marginal links
-(under 0.95 noiseless) the route had moved onto, none in a loop, none at a
-relay and none at the source. Faster keep-alives put more of them on
-marginal links, not fewer: 65, 98 and 105 at 1000, 500 and 250 ms, with
-fading about the same (106, 115, 104) and at most 7 in loops. Why has not
-been traced (wf-aikq).
+The figures below are ranges over four draws of the jitter (`--mac-offset`
+0, 1000, 5000, 9000) on seeds 0-39, on `main` at dca87e0 (seed 31 has no flow
+to measure). `sim/README.sim.md`, "A seed does not pick the OGM schedule
+unless asked", has the medians and the channel control.
+
+Many flows are `unhealthy`: 10-15 of 39 deliver under 90% before anything
+fails (10-14 with adverts alone), although the picked route's weakest
+noiseless link is 0.96 or better on 37 of them (seed 28: 0.92; seed 1: 0.49
+to 0.69). Each run traces every packet (`Flow.fate`) and charges each one lost
+in that window to one of `LOSS_CAUSES` (`Failure.lost_before`). With adverts
+alone, the 165-190 packets lost went: 98-118 to fading on strong links, 59-84
+on marginal links (under 0.95 noiseless) the route had moved onto, none in a
+loop, and at most one elsewhere. Keep-alives put more of them on marginal
+links, not fewer: 1.8 a flow with adverts alone against 2.1, 2.9 and 2.4 at
+1000, 500 and 250 ms. Why has not been traced (wf-aikq).
 
 Many reroutes do not hold either: about half of them deliver under 90% after
 their first clean 2 s. Each rerouted failure also charges the packets lost
 from the end of that window to `END_S` (`Failure.lost_after`), with one more
 cause, frames still sent to the dead relay, and records the best noiseless
-detour around the victim at `FAIL_AT_S` (`best_detour`). With adverts alone,
-16 of 28 reroutes did not hold. Those 16 lost 933 packets after the window:
-612 on marginal links, 321 to fading on strong links, none to the dead relay
-and none in loops (the 12 that held lost 137). One by one: 10 of the 16 lost
-the largest share of theirs on marginal links while a detour with every link
-at 0.95 or better existed, 5 lost the largest share to fading on a strong
-route, and 1 (seed 14, detour 0.82) had no strong detour. No setting loses a
-packet to the dead relay, so keep-alives have no such share left to remove.
-At 1000, 500 and 250 ms, 19, 11 and 11 reroutes did not hold, losing 1099,
-565 and 579 packets, 68%, 66% and 56% of them on marginal links; per reroute,
-9, 6 and 3 lost the largest share on a marginal link with a strong detour
-available, 8, 5 and 6 lost the largest share to fading, and 2, 0 and 2 had no
-strong detour (seeds 14 and 28). So across the four settings, 28 of the 57
-reroutes that did not hold settled onto a marginal link while a strong detour
-existed, and 24 lost the largest share to fading on strong links. The first
-group points at path selection in the routing core rather than at the field
-or at detection speed, but these fields have not been traced through the
-originator table to confirm it (wf-w0xy).
+detour around the victim at `FAIL_AT_S` (`best_detour`). Over the four
+settings and four draws, 193 reroutes did not hold: 95 lost the largest share
+of their packets on marginal links while a detour with every link at 0.95 or
+better existed, 81 lost the largest share to fading on strong links, and 17
+had no strong detour. No setting loses a packet to the dead relay, so
+keep-alives have no such share left to remove. The first group points at path
+selection in the routing core rather than at the field or at detection speed,
+but these fields have not been traced through the originator table to confirm
+it (wf-w0xy).
 
 The keep-alive headline is `HEADLINE_KEEPALIVE_MS`, named before the sweep
-ran, never the setting that happened to win: on the 17 fields measured under
-every setting the ranking between the three keep-alive settings is not
-resolved.
+ran, never the setting that happened to win. One run of the sweep (15-20
+fields measured under every setting) does not resolve whether that setting
+beats adverts alone, nor the ranking between the three keep-alive settings.
 
 Overhead is every frame sent per radio per second before the stream starts,
 as in `failover.py`.
 
 Run: `uv run --group sim python sim/scenarios/reroute_sweep.py [--seeds N]
-[--export DIR]`
+[--mac-offset N] [--export DIR]`
 """
 
 from __future__ import annotations
@@ -361,11 +358,12 @@ def classify(
     return "rerouted" if restored_s is not None else "not_restored"
 
 
-def pick_flow(draw: FieldDraw) -> FlowPick | None:
+def pick_flow(draw: FieldDraw, *, mac_seed: int | None = None) -> FlowPick | None:
     """The flow to measure on `draw`, or `None` if it has none that fits
     (module docstring, step 1). Ties on the weakest link go to the shorter
-    route, then to the first pair in name order."""
-    sim = draw.build_simulation()
+    route, then to the first pair in name order. `mac_seed` draws the probe
+    run's OGM schedule (`FieldDraw.build_simulation`)."""
+    sim = draw.build_simulation(mac_seed=mac_seed)
     sim.run(until_s=FAIL_AT_S)
     best: tuple[tuple[float, int], FlowPick] | None = None
     for src, dst in itertools.permutations(draw.names, 2):
@@ -386,11 +384,16 @@ def pick_flow(draw: FieldDraw) -> FlowPick | None:
 
 
 def run_failure(
-    draw: FieldDraw, pick: FlowPick, *, keepalive_ms: int | None
+    draw: FieldDraw,
+    pick: FlowPick,
+    *,
+    keepalive_ms: int | None,
+    mac_seed: int | None = None,
 ) -> Failure:
     """Stream `pick`'s pair on a fresh run of `draw`, kill the relay its
-    route crosses at `FAIL_AT_S`, and classify what happened."""
-    sim = draw.build_simulation(keepalive_ms=keepalive_ms)
+    route crosses at `FAIL_AT_S`, and classify what happened. `mac_seed`
+    draws the run's OGM schedule (`FieldDraw.build_simulation`)."""
+    sim = draw.build_simulation(keepalive_ms=keepalive_ms, mac_seed=mac_seed)
     flow = sim.stream(
         pick.src,
         pick.dst,
@@ -585,18 +588,26 @@ def pair(settings: Sequence[Setting]) -> list[Setting]:
 def run_sweep(
     seeds: Sequence[int] = SEEDS,
     settings: Sequence[int | None] = KEEPALIVE_MS,
+    *,
+    mac_offset: int = 0,
 ) -> tuple[list[Failure], list[int]]:
-    """Every seed's flow failed under every setting. Returns the failures
+    """Every seed's flow failed under every setting, each seed on OGM jitter
+    of its own (`mac_seed = seed + mac_offset`): another `mac_offset` is
+    another draw of the jitter over the same fields. Returns the failures
     and the seeds whose field had no flow to measure."""
     failures: list[Failure] = []
     skipped: list[int] = []
     for seed in seeds:
         draw = draw_field(seed, RANGES)
-        pick = pick_flow(draw)
+        mac_seed = seed + mac_offset
+        pick = pick_flow(draw, mac_seed=mac_seed)
         if pick is None:
             skipped.append(seed)
             continue
-        failures.extend(run_failure(draw, pick, keepalive_ms=ka) for ka in settings)
+        failures.extend(
+            run_failure(draw, pick, keepalive_ms=ka, mac_seed=mac_seed)
+            for ka in settings
+        )
     return failures, skipped
 
 
@@ -760,11 +771,11 @@ def showcase(failures: Sequence[Failure], *, seeds: int) -> Showcase:
             ),
         ],
         summary=(
-            f"On {fields} fields, adverts alone rerouted in a median {_fmt(plain.median_s)} s; "
-            f"{HEADLINE_KEEPALIVE_MS} ms keep-alives took {_fmt(named.median_s)} s; only "
-            f"{plain.held} of {plain.counts['rerouted']} and {named.held} of "
-            f"{named.counts['rerouted']} reroutes held 90% afterwards. The tail is not capped; "
-            "the 1000/500/250 ms ranking is unresolved."
+            f"Median reroute on {fields} fields: {_fmt(plain.median_s)} s with adverts "
+            f"alone, {_fmt(named.median_s)} s with {HEADLINE_KEEPALIVE_MS} ms keep-alives; "
+            f"{plain.held}/{plain.counts['rerouted']} and "
+            f"{named.held}/{named.counts['rerouted']} then held 90%. The tail is not capped; "
+            "that gap and the keep-alive ranking are unresolved."
         ),
         method=(
             f"Each of {seeds} seeds draws a different field: 6 to 24 radios over 0.8 to 1.5 km, "
@@ -774,7 +785,9 @@ def showcase(failures: Sequence[Failure], *, seeds: int) -> Showcase:
             "they kept doing so. Keep-alives every "
             f"{HEADLINE_KEEPALIVE_MS} ms are the cheapest setting, named in advance. Some "
             "reroutes take tens of seconds, and the ranking between the 1000, 500 and 250 ms "
-            "settings is unresolved on this many fields; the table shows all three. Many flows "
+            "settings is unresolved on this many fields; the table shows all three. Re-rolling only "
+            "the radios' random advert timing, or only the channel's fading, moves these "
+            "medians by seconds. Many flows "
             "could not be timed at all, because they were already losing more than a tenth of "
             "their packets before anything failed. Tracing each lost packet says where: to "
             "fading on strong links, or on weak links the route had moved onto. "
@@ -871,12 +884,18 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
     parser.add_argument("--seeds", type=int, default=len(SEEDS))
     parser.add_argument(
+        "--mac-offset",
+        type=int,
+        default=0,
+        help="draw every seed's OGM jitter from seed + this, over the same fields",
+    )
+    parser.add_argument(
         "--export", type=Path, help="write showcase JSON into this directory"
     )
     args = parser.parse_args(argv)
     wf.init_tracing()
 
-    failures, skipped = run_sweep(seeds=range(args.seeds))
+    failures, skipped = run_sweep(seeds=range(args.seeds), mac_offset=args.mac_offset)
     print_summary(failures, skipped)
     for f in failures:
         print(

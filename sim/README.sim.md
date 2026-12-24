@@ -146,8 +146,10 @@ bytes and the number, so a `mac_seed` picks one of 2^24 schedules. And a sandbox
 does the same in both engines, which draw the same MACs from it. Pass
 `mac_seed=seed` for a sweep whose error bars should cover the schedule. It is
 off by default because every published result and pinned preset seed was
-measured with the fixed MACs. `sim/scenarios/convergence_sweep.py` passes it;
-`FieldDraw.build_simulation()` and the other sweeps do not yet (wf-zywu).
+measured with the fixed MACs. `sim/scenarios/convergence_sweep.py` and
+`reroute_sweep.py` pass it, the second through
+`FieldDraw.build_simulation(mac_seed=...)`; the other sweeps do not yet
+(wf-zywu).
 
 Over seeds 0-199 of each parity scene (`libs/wayfinder-sandbox/tests/parity/`,
 Python engine, on `main` at 166b7d3 plus the `mac_seed` change), mean delivered and its spread across
@@ -211,6 +213,40 @@ the four schedule draws, 5.1 s with the fixed MACs, and 1.0 to 7.6 s across the
 four channel draws. The sweep's headline therefore quotes only depths with at
 least 15 fields (`MIN_MEDIAN_FIELDS`). A run too short to give two such depths
 (the default 40 seeds only just does) quotes every depth, and says so.
+
+`reroute_sweep.py` is the second. The fixed MACs did not measurably bias its
+reroute times, but one run of it cannot be trusted to a second. Over seeds
+0-39 on `main` at dca87e0, the median seconds to the first clean 2 s after the
+relay dies, on the 15 to 20 fields each run times under every setting. The
+schedule draws are `--mac-offset` 0, 1000, 5000 and 9000. The channel draws
+are the control above, in the probe that picks the flow as well as in the runs:
+
+| detection | fixed | schedule draws | channel draws |
+| --- | --- | --- | --- |
+| adverts only | 3.2 | 3.4, 2.9, 4.0, 3.4 | 3.4, 3.6, 3.2, 8.4 |
+| + keep-alive 1000 ms | 2.5 | 3.0, 5.0, 3.2, 2.6 | 2.2, 2.8, 2.4, 2.8 |
+| + keep-alive 500 ms | 2.5 | 3.6, 1.5, 1.4, 8.2 | 1.6, 1.6, 1.6, 3.2 |
+| + keep-alive 250 ms | 2.7 | 1.2, 1.2, 2.0, 2.6 | 0.8, 1.0, 1.2, 1.2 |
+
+Part of that is the flow: the sweep times the strongest multi-hop flow on each
+field, many are nearly as strong, and a re-roll of either kind keeps the fixed
+MACs' choice on only 8 to 15 of the 39 fields. Pooling the eight draws (137
+field-draws, 95% bootstrap interval resampling whole fields) gives what a
+single run cannot:
+
+| against adverts only | median reroute (s) | faster / slower | marginal-link losses before the failure, packets a flow |
+| --- | --- | --- | --- |
+| keep-alive 1000 ms | -0.8 [-1.4, +0.6] | 75 / 51 | +0.4 [+0.0, +0.8] |
+| keep-alive 500 ms | -1.8 [-2.6, -1.0] | 91 / 40 | +0.8 [+0.4, +1.3] |
+| keep-alive 250 ms | -2.4 [-3.0, -1.2] | 99 / 36 | +0.7 [+0.3, +1.2] |
+
+So 500 and 250 ms keep-alives do heal a flow sooner, while the 1000 ms setting
+the sweep headlines is not shown to: its fixed-MAC figures, 3.2 s against
+2.5 s, read as a gain that one run cannot support. Four of these eight draws
+use the fixed MACs; the four schedule draws alone agree in sign, with wider
+intervals. The fixed MACs did overstate what the faster keep-alive settings
+send before the stream starts, by 0.12 frames/s/radio at 500 ms (SE 0.05) and
+0.16 at 250 ms (SE 0.04), under 1% of either.
 
 ### A browser-sandbox scenario file
 

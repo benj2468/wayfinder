@@ -23,4 +23,6 @@ Measured so far (README.sim.md, 'A seed does not pick the OGM schedule unless as
 ## Progress
 
 - `convergence_sweep.py` is done: `run_sweep` passes `mac_seed=seed + mac_offset`. The fixed MACs biased its advert cost by about 1% (+0.13 frames/s/radio at 200-2000 ms, SE 0.01) and no time measurably. Numbers are in `sim/README.sim.md`. Its headline now needs 15 fields per depth, because a 7-field median moved from 1.0 to 7.6 s on re-rolled dice.
-- Still to do: `build_simulation(mac_seed=)`, then reroute, jammer, jam-detect, mobility and the `ml` dataset generator, the presets' pinned seeds, signed runs, and the default. For each sweep, compare several schedule draws, not one, and check its small bins against a `delivery_seed` re-roll.
+- `build_simulation(mac_seed=)` and `reroute_sweep.py` are done (`run_sweep` passes `mac_seed=seed + mac_offset` to the flow pick and every run). No reroute time was measurably biased, but one 40-seed run moves its medians by seconds on any re-roll, and the gain of its headlined 1000 ms keep-alive over adverts alone is not resolved even over eight draws. Numbers are in `sim/README.sim.md`.
+- `delivery_reports.py`'s honest fields share the reroute sweep's flow pick and still use the fixed MACs.
+- Still to do: jammer, jam-detect, mobility, delivery-reports and the `ml` dataset generator, the presets' pinned seeds, signed runs, and the default. For each sweep, compare several schedule draws, not one, and check its small bins against a `delivery_seed` re-roll.
