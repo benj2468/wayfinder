@@ -792,7 +792,6 @@ mod tests {
     use super::*;
 
     use super::super::testutil::*;
-    use beans_rs::known_bug;
     use wayfinder_auth::Authority;
 
     /// **Gap 3.** Certificate expiry is the mesh's *passive* revocation
@@ -2049,7 +2048,6 @@ mod tests {
     /// The replay-counter rows of members that have left must not keep a
     /// member that arrives later from being heard. None of the senders here is
     /// in the neighbour cache, which is what a member that left looks like.
-    #[known_bug("wf-0gqn", expected = "a new neighbour's frame was dropped")]
     #[test]
     fn a_new_neighbor_is_heard_after_as_many_departed_ones_as_there_are_rows() {
         let authority = Authority::from_seed(&[7u8; 32], 42);
@@ -2066,5 +2064,85 @@ mod tests {
             CounterVerdict::Accepted,
             "a new neighbour's frame was dropped"
         );
+    }
+
+    /// The same through the public path, on a node with two rows: the member
+    /// that takes a row over is heard, and the row it takes is the one whose
+    /// key is gone. The other row is the older of the two, but its member's key
+    /// is still cached, so dropping it would let a recorded frame in again.
+    #[test]
+    fn a_reused_row_never_belongs_to_a_neighbor_whose_key_is_cached() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let kp = Keypair::from_seed(&[9; 32]);
+        let cert = authority.issue_cert(mac(9), kp.ed_pubkey(), kp.x_pubkey(), 0, 1000);
+        let mut node: OgmAuth<2, 4, 2, 2> =
+            OgmAuth::with_capacities(kp, cert, authority.trust_anchor());
+        node.set_time(Duration::from_secs(100), Clocked::At(100));
+
+        // A member's verified OGM caches its key; its tagged frame takes a row.
+        let admit = |node: &mut OgmAuth<2, 4, 2, 2>, n: u8| {
+            let mut peer = member(&authority, n, mac(n), 1000);
+            let (mut buf, len) = bare_ogm(mac(n), 1);
+            let len = peer.augment_ogm(0, &mut buf, len).expect("augment");
+            assert_eq!(node.verify_ogm(&buf[..len]), OgmVerdict::Verified);
+            let node_cert = authority
+                .trust_anchor()
+                .verify_cert(&node.cert, Clocked::At(100))
+                .expect("the node's own certificate is valid");
+            let key = peer
+                .keypair
+                .pairwise_key(&node_cert.x_pubkey)
+                .expect("a seeded test key is contributory");
+            let mut trailer = [0u8; DIRECTED_TRAILER_LEN];
+            trailer[..8].copy_from_slice(&1u64.to_be_bytes());
+            trailer[8..].copy_from_slice(&frame_tag(&key, 1, &mac(n).0, b"frame"));
+            trailer
+        };
+        let from_1 = admit(&mut node, 1);
+        let from_2 = admit(&mut node, 2);
+        assert!(node.verify_directed(mac(2), b"frame", &from_2));
+        node.set_time(Duration::from_secs(110), Clocked::At(110));
+        assert!(node.verify_directed(mac(1), b"frame", &from_1));
+
+        // The third member's key displaces the first cached, member 1's.
+        let from_3 = admit(&mut node, 3);
+        assert!(!node.has_live_key(mac(1)) && node.has_live_key(mac(2)));
+
+        assert!(
+            node.verify_directed(mac(3), b"frame", &from_3),
+            "the new neighbour is heard"
+        );
+        assert!(
+            !node.verify_directed(mac(2), b"frame", &from_2),
+            "a frame already accepted from a cached neighbour stays refused"
+        );
+        assert!(
+            !node.verify_directed(mac(3), b"frame", &from_3),
+            "the reused row guards its new owner"
+        );
+    }
+
+    /// Among rows whose key is gone, the one silent for longest is reused. A
+    /// member still on the air whose key was displaced keeps its record.
+    #[test]
+    fn the_row_silent_for_longest_is_reused_first() {
+        let authority = Authority::from_seed(&[7u8; 32], 42);
+        let mut auth = member(&authority, 1, mac(1), 1000);
+        let departed = |n: usize| Mac([2, 0, 0, 0, 1, n as u8]);
+        for n in 0..MAX_NEIGHBOR_KEYS {
+            let _ = auth.accept_recv_counter(departed(n), 1);
+        }
+        auth.set_time(Duration::from_secs(110), Clocked::At(110));
+        assert_eq!(
+            auth.accept_recv_counter(departed(0), 2),
+            CounterVerdict::Accepted
+        );
+
+        assert_eq!(
+            auth.accept_recv_counter(Mac([2, 0, 0, 0, 2, 0]), 1),
+            CounterVerdict::Accepted
+        );
+        assert_eq!(auth.recv_high_water(departed(0)), 2, "heard most recently");
+        assert_eq!(auth.recv_high_water(departed(1)), 0, "its row was reused");
     }
 }
