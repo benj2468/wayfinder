@@ -139,7 +139,9 @@ A router seeds its Trickle jitter from bytes 2-5 of its MAC
 credential-derived MAC is `02:00:00:00:00:<n>`, numbered from 1 in file order,
 in every run. So every `seed` of a scenario runs each node on the same OGM
 schedule (wf-k9ff), and a mean over seeds samples one schedule per node: its
-standard error leaves out the schedule's variance. `Simulation(mac_seed=...)`
+standard error leaves out the schedule's variance. The largest error found so
+far was in `pulse_jam_sweep.py`, which now draws its schedules: one cost read
+13.6 points and is 8 to 9 (figures with that sweep, below). `Simulation(mac_seed=...)`
 numbers those MACs under a prefix drawn from `mac_seed` instead (`0x02`, then
 four drawn bytes, then the number). The jitter reads only the last three drawn
 bytes and the number, so a `mac_seed` picks one of 2^24 schedules. And a sandbox file's optional `mac_seed`
@@ -147,10 +149,10 @@ does the same in both engines, which draw the same MACs from it. Pass
 `mac_seed=seed` for a sweep whose error bars should cover the schedule, as
 `mobility_sweep.py` does (figures below). It is
 off by default because every published result and pinned preset seed was
-measured with the fixed MACs. `sim/scenarios/convergence_sweep.py` and
-`reroute_sweep.py` pass it, the second through
-`FieldDraw.build_simulation(mac_seed=...)`; the other sweeps do not yet
-(wf-zywu).
+measured with the fixed MACs. `convergence_sweep.py`, `mobility_sweep.py`,
+`pulse_jam_sweep.py` and `reroute_sweep.py` (in `sim/scenarios/`) pass it, the
+last through `FieldDraw.build_simulation(mac_seed=...)`; the other sweeps do
+not yet (wf-zywu).
 
 Over seeds 0-199 of each parity scene (`libs/wayfinder-sandbox/tests/parity/`,
 Python engine, on `main` at 166b7d3 plus the `mac_seed` change), mean delivered and its spread across
@@ -975,13 +977,25 @@ Four primitives for the resilience and capacity scenarios:
   margin; LoRa's processing gain against plain noise (about -7.5 dB SNR at
   SF7, -12.5 dB at SF9) would leave an equal-power noise source denying
   less. The same sweep runs every coding rate from 4/5 to 4/8: at 1%, CR
-  4/7 (one lost symbol corrected per block) leaves the link 45% of its
-  packets at SF7 and 24% at SF9 under the jammer's best pulse, where CR 4/5
-  left 0.3% and 11%, at the cost of jammer-free delivery from its longer
-  frames (4 points at SF7, 12 at SF9). CR 4/5 is the sim's default; the
-  WL55 and F411 relays are configured at 4/8, which by this model leaves 39%
-  at SF7 and 22% at SF9 under the best 1% pulse, against 45% and 24% at 4/7.
-  No code helps against 10%.
+  4/7 (one lost symbol corrected per block) leaves the link 43-44% of its
+  packets at SF7 and 24-26% at SF9 under the jammer's best pulse, where CR 4/5
+  left under 1% and 9-10%, at the cost of jammer-free delivery from its longer
+  frames (5 points at SF7, 8 to 9 at SF9). CR 4/5 is the sim's default; the
+  WL55 and F411 relays are configured at 4/8, which by this model leaves
+  37-39% at SF7 and 20-22% at SF9 under the best 1% pulse. No code helps
+  against 10%. Ranges are over four draws of the radios' OGM schedule
+  (`--mac-offset` 0, 1000, 5000, 9000; seeds 0-9 each). The jammer-free
+  figures come from seeds 0-49, because the fixed MACs had biased them at SF9:
+
+  | SF9, no jammer, delivered | fixed MACs | drawn schedules | paired difference (SE) |
+  | --- | --- | --- | --- |
+  | CR 4/5 | 49.8% | 47.6 to 48.6% | -1.7 points (0.4) |
+  | CR 4/7 | 36.2% | 38.7 to 40.0% | +3.4 points (0.5) |
+  | CR 4/8 | 35.0% | 36.4 to 37.1% | +1.8 points (0.5) |
+  | cost of 4/7 over 4/5 | 13.6 points | 8.0 to 9.2 points | |
+
+  At SF7 no such figure moved measurably. Under the jammer's best 1% pulse CR
+  4/7 keeps the most, and 4/8 the next most, on the fixed MACs and every draw.
 
 Static nodes behind a channel with a hard `max_range_m` are pruned from each
 other's receiver sets once, which is what makes 150-node grids tractable.

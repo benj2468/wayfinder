@@ -22,9 +22,10 @@ Measured so far (README.sim.md, 'A seed does not pick the OGM schedule unless as
 
 ## Progress
 
+- `pulse_jam_sweep.py` is done: `run_sweep` passes `mac_seed=seed + mac_offset`. Here the fixed MACs did bias a figure: CR 4/7's cost at SF9 with no jammer read 13.6 points and is 8 to 9 on four schedule draws (seeds 0-49). No conclusion under the jammer changed. Numbers are in `sim/README.sim.md`.
 - `mobility_sweep.py` is done: `run_sweep` passes `mac_seed=seed + mac_offset`. The fixed MACs biased only its advert cost, by about 0.5%; no route share moved measurably. Numbers are in `sim/README.sim.md`.
-- Not listed above, found while doing it: `compromised_sweep.py`, `fading_sweep.py`, `anti_jam_sweep.py`, `hopping_sweep.py` and `pulse_jam_sweep.py` also average over seeds on the fixed MACs.
+- Not listed above, found while doing it: `compromised_sweep.py`, `fading_sweep.py`, `anti_jam_sweep.py` and `hopping_sweep.py` also average over seeds on the fixed MACs.
 - `convergence_sweep.py` is done: `run_sweep` passes `mac_seed=seed + mac_offset`. The fixed MACs biased its advert cost by about 1% (+0.13 frames/s/radio at 200-2000 ms, SE 0.01) and no time measurably. Numbers are in `sim/README.sim.md`. Its headline now needs 15 fields per depth, because a 7-field median moved from 1.0 to 7.6 s on re-rolled dice.
 - `build_simulation(mac_seed=)` and `reroute_sweep.py` are done (`run_sweep` passes `mac_seed=seed + mac_offset` to the flow pick and every run). No reroute time was measurably biased, but one 40-seed run moves its medians by seconds on any re-roll, and the gain of its headlined 1000 ms keep-alive over adverts alone is not resolved even over eight draws. On the four schedule draws alone only 250 ms is shown to heal sooner; 500 ms needs the channel draws pooled in. Numbers are in `sim/README.sim.md`.
 - `delivery_reports.py`'s honest fields share the reroute sweep's flow pick and still use the fixed MACs.
-- Still to do: jammer, jam-detect, mobility, delivery-reports and the `ml` dataset generator, the presets' pinned seeds, signed runs, and the default. For each sweep, compare several schedule draws, not one, and check its small bins against a `delivery_seed` re-roll.
+- Still to do: jammer, jam-detect, delivery-reports, the sweeps listed above and the `ml` dataset generator, the presets' pinned seeds, signed runs, and the default. For each sweep, compare several schedule draws, not one, and check its small bins against a `delivery_seed` re-roll.

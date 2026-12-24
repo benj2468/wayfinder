@@ -20,6 +20,7 @@ pytest.importorskip("simpy")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scenarios"))
 
+import pulse_jam_sweep
 from pulse_jam_sweep import (
     COUNTED_WINDOW,
     CRS,
@@ -34,6 +35,7 @@ from pulse_jam_sweep import (
     airtime_s,
     cells,
     run_case,
+    run_sweep,
     showcase,
     summarise,
     symbol_s,
@@ -268,3 +270,30 @@ def test_the_showcase_reports_the_coding_rate_defence():
     assert any(h["value"] == "CR 4/7" for h in data["headlines"])
     assert data["table"][0][:2] == ["SF", "CR"]
     assert any("coding rate" in c["title"] for c in data["charts"])
+
+
+@pytest.mark.parametrize("mac_offset", [0, 1000])
+def test_the_sweep_draws_each_seeds_ogm_schedule_from_that_seed(
+    monkeypatch, mac_offset
+):
+    # wf-zywu: with the fixed MACs every seed ran both radios on one schedule,
+    # and what this link loses with no jammer is its own adverts.
+    grid = [(7, 1, 1.0, None), (7, 3, 0.01, 0.001)]
+    monkeypatch.setattr(pulse_jam_sweep, "cells", lambda: grid)
+    assert run_sweep((0, 1), mac_offset=mac_offset) == [
+        run_case(sf, duty, on, seed=seed, cr=cr, mac_seed=seed + mac_offset)
+        for seed in (0, 1)
+        for sf, cr, duty, on in grid
+    ]
+
+
+def test_a_mac_seed_reaches_the_jammed_run_and_its_twin():
+    def run(**kw):
+        return run_case(9, 0.01, 0.05, seed=0, **kw)
+
+    drawn = run(mac_seed=0)
+    assert drawn == run(mac_seed=0)
+    # The twin's losses are the link's own adverts, so another schedule moves
+    # them: a twin left on the fixed MACs would count them as the jammer's.
+    assert drawn.baseline_lost != run().baseline_lost
+    assert drawn != run(mac_seed=1000)
