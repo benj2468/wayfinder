@@ -16,6 +16,7 @@ use wayfinder::batman::wire::BatmanKeepAlivePacket;
 use wayfinder::batman::wire::BatmanOgmPacket;
 use wayfinder::batman::wire::BatmanPacketType;
 use wayfinder::batman::wire::BatmanTvlvHdr;
+use wayfinder::batman::wire::BatmanUnicastPacket;
 use wayfinder::batman::wire::TvlvType;
 use wayfinder::batman::wire::find_tvlv;
 use wayfinder::config::Config;
@@ -30,7 +31,9 @@ use zerocopy::IntoBytes;
 
 use crate::Direction;
 use crate::prelude::*;
+use crate::switch::PortComms;
 use crate::switch::TapConfig;
+use crate::test_router::parse_frame;
 use wayfinder::batman::wire::BATMAN_VERSION;
 
 /// True if `frame` is an on-the-wire BATMAN OGM: a `LinkFrame` whose protocol
@@ -3024,6 +3027,73 @@ fn keepalive_miss_switches_route_before_ogm_staleness_would() {
             .find(|r| r.neighbor_ident == mac(100))
             .is_some_and(|r| r.paths.iter().any(|p| p.neighbor_ident == mac(2))),
         "the missed-keepalive path must still exist, just deprioritized"
+    );
+}
+
+/// Two relays survive a third, and each has just missed the keep-alives of its
+/// own next hop toward `mac(100)`: `a` those of the dead relay 3, `c` those of
+/// the destination itself. Both hold copies of the same OGM, so each now ranks
+/// the other first, and a packet would bounce between them until its TTL ran
+/// out (design 62 §6.3). `c` must instead use its own path to the destination.
+#[test]
+fn two_relays_that_missed_keepalives_do_not_bounce_a_packet() {
+    const A: u8 = 1;
+    const DEAD: u8 = 3;
+    const C: u8 = 4;
+    const DEST: u8 = 100;
+
+    // Relay `me`, which heard one OGM of `DEST` via `silent`, whose keep-alives
+    // then stopped, and another copy via `other`, the surviving relay.
+    let relay = |me: u8, silent: u8, other: u8| {
+        let (port, switch_side) = PortComms::pair(16);
+        let mut node = TestRouter::new(mac(me), vec![port], vec![TrickleConfig::default()]);
+        // Hand-fed OGMs, nothing to echo them: not about link symmetry (design 30).
+        node.router_mut().set_link_features(
+            0,
+            LinkFeatures {
+                tx_ogm: false,
+                ..Default::default()
+            },
+        );
+        for (secs, frame) in [
+            (0, build_relayed_ogm_wire_frame(silent, silent, 255, 1)),
+            (0, build_relayed_ogm_wire_frame(silent, DEST, 255, 1)),
+            (0, build_relayed_ogm_wire_frame(other, DEST, 200, 1)),
+            (0, build_keepalive_wire_frame(silent)),
+            (1, build_keepalive_wire_frame(silent)),
+        ] {
+            node.receive_with_metrics(Duration::from_secs(secs), 0, &frame, LinkMetrics::default());
+        }
+        (node, switch_side)
+    };
+    let now = Duration::from_secs(5);
+    let (a, _) = relay(A, DEAD, C);
+    let (mut c, c_link) = relay(C, DEST, A);
+    let route = |node: &TestRouter| node.router().resolve_route(now, mac(DEST)).0;
+    assert_eq!(route(&a), mac(C), "a has left the dead relay for c");
+    assert_eq!(route(&c), mac(A), "and c would send its own traffic to a");
+
+    let packet = BatmanUnicastPacket {
+        packet_type: BatmanPacketType::Unicast.as_u8(),
+        version: BATMAN_VERSION,
+        ttl: 50,
+        dest: mac(DEST),
+    };
+    let from_a = build_frame(mac(A), mac(C), DEFAULT_BATMAN_ETHER_TYPE, packet.as_bytes());
+    c_link.egress.try_send(from_a).unwrap();
+    c.drain_all(now);
+
+    let mut c_link = c_link;
+    let mut relayed_to = Vec::new();
+    while let Ok(frame) = c_link.ingress.try_recv() {
+        if parse_frame(&frame).payload.first() == Some(&BatmanPacketType::Unicast.as_u8()) {
+            relayed_to.push(parse_frame(&frame).dst);
+        }
+    }
+    assert_eq!(
+        relayed_to,
+        [mac(DEST)],
+        "c must not hand the packet back to a"
     );
 }
 
