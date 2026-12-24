@@ -49,17 +49,15 @@ spite. Messages are taken as authentic. A radio in between, jammed enough to los
 some neighbours but not all, raises no alarm of its own and relies on others'.
 
 Run: `uv run python sim/scenarios/anti_jam_sweep.py [--seeds N] [--attack NAME]
-[--end-s S] [--jobs N]`. All forty fields take about 26 minutes on four cores.
+[--end-s S] [--mac-offset N] [--jobs N]`. All forty fields take about 26 minutes on four cores.
 """
 
 from __future__ import annotations
 
-import argparse
 import dataclasses
-import os
+import functools
 import statistics
 from collections.abc import Sequence
-from concurrent.futures import ProcessPoolExecutor
 from random import Random
 
 from jam_detect_sweep import RANGES, target_of
@@ -77,7 +75,8 @@ from wayfinder_sim.medium import FixedRate, Medium
 from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
 from wayfinder_sim.randomise import ANTENNA_HEIGHT_M, FieldDraw, draw_field
-from wayfinder_sim.scenario import Simulation
+from wayfinder_sim.scenario import MacSeed, Simulation
+from wayfinder_sim.sweep import arguments, run_over
 from wayfinder_sim.topology import shared_lan
 from wayfinder_sim.traffic import Flow
 
@@ -242,15 +241,23 @@ def _streams(sim: Simulation, draw: FieldDraw, end_s: float) -> list[Flow]:
     ]
 
 
-def run_field(seed: int, attack: str, arm: str, *, end_s: float = END_S) -> Run:
+def run_field(
+    seed: int,
+    attack: str,
+    arm: str,
+    *,
+    end_s: float = END_S,
+    mac_seed: MacSeed = None,
+) -> Run:
     """Run field `seed` once under `attack` with the radios responding as
-    `arm`, until `end_s`."""
+    `arm`, until `end_s`. `mac_seed` draws the run's OGM schedule
+    (`Simulation`'s parameter of that name)."""
     draw = draw_field(seed, RANGES)
     plan = plan_for(seed)
     (link,) = shared_lan(list(draw.names), draw.radio)
     link.name, link.medium, link.band = "air", MEDIUM, plan.band(0)
     nodes = [Node(n, mobility=m) for n, m in zip(draw.names, draw.mobilities)]
-    sim = Simulation(nodes, [link], seed=seed, timing="arrival")
+    sim = Simulation(nodes, [link], seed=seed, timing="arrival", mac_seed=mac_seed)
     policy = ARMS[arm]
     agents: dict[str, ChannelAgent] = (
         attach(sim, "air", plan, policy, retune_s=RETUNE_S)
@@ -317,9 +324,9 @@ def run_field(seed: int, attack: str, arm: str, *, end_s: float = END_S) -> Run:
     )
 
 
-def _run(job: tuple[int, str, str, float]) -> Run:
-    seed, attack, arm, end_s = job
-    return run_field(seed, attack, arm, end_s=end_s)
+def _run_cell(cell: tuple[str, str, int], end_s: float, mac_offset: int) -> list[Run]:
+    attack, arm, seed = cell
+    return [run_field(seed, attack, arm, end_s=end_s, mac_seed=seed + mac_offset)]
 
 
 def run_sweep(
@@ -327,19 +334,23 @@ def run_sweep(
     *,
     attacks: Sequence[str] = tuple(COMPARED),
     end_s: float = END_S,
-    jobs: int | None = None,
+    mac_offset: int = 0,
+    jobs: int = 1,
 ) -> list[Run]:
     """Each of `attacks` with its responses in `COMPARED`, on every field in
-    `seeds`, over `jobs` processes (one per core by default). The order, and the
-    result, do not depend on `jobs`."""
-    todo = [
-        (seed, attack, arm, end_s)
-        for attack in attacks
-        for arm in COMPARED[attack]
-        for seed in seeds
-    ]
-    with ProcessPoolExecutor(jobs or os.cpu_count()) as pool:
-        return list(pool.map(_run, todo))
+    `seeds`, each seed on an OGM schedule of its own (`mac_seed = seed +
+    mac_offset`)."""
+    runs, _ = run_over(
+        functools.partial(_run_cell, end_s=end_s, mac_offset=mac_offset),
+        [
+            (attack, arm, seed)
+            for attack in attacks
+            for arm in COMPARED[attack]
+            for seed in seeds
+        ],
+        jobs=jobs,
+    )
+    return runs
 
 
 @dataclasses.dataclass(frozen=True)
@@ -420,17 +431,16 @@ def print_summary(runs: Sequence[Run]) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n", 1)[0])
-    parser.add_argument("--seeds", type=int, default=len(SEEDS))
+    parser = arguments(__doc__, seeds=len(SEEDS), export=False)
     parser.add_argument("--attack", choices=tuple(COMPARED), action="append")
     parser.add_argument("--end-s", type=float, default=END_S)
-    parser.add_argument("--jobs", type=int, default=None)
     args = parser.parse_args()
     print_summary(
         run_sweep(
             range(SEEDS[0], SEEDS[0] + args.seeds),
             attacks=args.attack or tuple(COMPARED),
             end_s=args.end_s,
+            mac_offset=args.mac_offset,
             jobs=args.jobs,
         )
     )

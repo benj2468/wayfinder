@@ -89,31 +89,29 @@ router's path choice, which a still field makes as well.
 second over the measured window (`Mobile.frames_per_radio_s`).
 
 Run: `uv run --group sim python sim/scenarios/mobility_sweep.py [--seeds N]
-[--mac-offset N] [--export DIR]`
+[--mac-offset N] [--jobs N] [--export DIR]`
 """
 
 from __future__ import annotations
 
-import argparse
 import dataclasses
+import functools
 import itertools
 import statistics
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from pathlib import Path
 
 import wayfinder_py as wf
 from wayfinder_sim.mobility import Static
-from wayfinder_sim.node import Node
 from wayfinder_sim.randomise import (
     CONNECTED_DELIVERY,
     FieldDraw,
     FieldRanges,
     draw_field,
 )
-from wayfinder_sim.scenario import Simulation
+from wayfinder_sim.scenario import MacSeed, Simulation
 from wayfinder_sim.showcase import Chart, Headline, Series, Showcase, write_showcase
-from wayfinder_sim.topology import shared_lan
+from wayfinder_sim.sweep import arguments, run_over
 
 MOBILE_FRACTION = 0.5
 """Share of each field's radios that move: the top of `FieldRanges`' default
@@ -309,7 +307,7 @@ def run_field(
     field: str = "default",
     end_s: float = END_S,
     warmup_s: float = WARMUP_S,
-    mac_seed: int | None = None,
+    mac_seed: MacSeed = None,
 ) -> Mobile:
     """Run `draw` with every radio on `trickle_ms` and no traffic, and judge
     every pair's route every `SAMPLE_MS` from `warmup_s` to `end_s`.
@@ -317,12 +315,7 @@ def run_field(
     are what move. `mac_seed` draws the radios' OGM schedule (`Simulation`'s
     parameter of that name)."""
     names = list(draw.names)
-    nodes = [
-        Node(n, mobility=m, trickle=trickle_ms) for n, m in zip(names, draw.mobilities)
-    ]
-    sim = Simulation(
-        nodes, shared_lan(names, draw.radio), seed=draw.seed, mac_seed=mac_seed
-    )
+    sim = draw.build_simulation(trickle_ms=trickle_ms, mac_seed=mac_seed)
     totals: Counter = Counter(dict.fromkeys((*PAIR_STATES, "unreachable"), 0))
     frames_at: list[tuple[float, int]] = []
 
@@ -436,6 +429,32 @@ def summarise(runs: Sequence[Mobile]) -> list[SpeedRow]:
     return rows
 
 
+def _run_seed(
+    item: tuple[str, int],
+    speeds: Sequence[float],
+    schedules: Sequence[tuple[int, int]],
+    end_s: float,
+    mac_offset: int,
+) -> list[Mobile] | None:
+    field, seed = item
+    try:
+        draws = {s: draw_at_speed(seed, s, field=field) for s in speeds}
+    except ValueError:
+        return None
+    return [
+        run_field(
+            d,
+            trickle,
+            speed_m_s=s,
+            field=field,
+            end_s=end_s,
+            mac_seed=seed + mac_offset,
+        )
+        for trickle in schedules
+        for s, d in draws.items()
+    ]
+
+
 def run_sweep(
     seeds: Iterable[int] = SEEDS,
     speeds: Sequence[float] = SPEEDS_M_S,
@@ -444,34 +463,21 @@ def run_sweep(
     *,
     end_s: float = END_S,
     mac_offset: int = 0,
+    jobs: int = 1,
 ) -> tuple[list[Mobile], list[tuple[str, int]]]:
     """Every seed of every field population at every speed under every
     schedule, each seed on OGM jitter of its own (`mac_seed = seed +
     mac_offset`): another `mac_offset` is another draw of the jitter over the
     same fields. Returns the runs and the `(field, seed)`s that could not be
     drawn."""
-    runs: list[Mobile] = []
-    skipped: list[tuple[str, int]] = []
-    for field in fields:
-        for seed in seeds:
-            try:
-                draws = {s: draw_at_speed(seed, s, field=field) for s in speeds}
-            except ValueError:
-                skipped.append((field, seed))
-                continue
-            for trickle in schedules:
-                runs.extend(
-                    run_field(
-                        d,
-                        trickle,
-                        speed_m_s=s,
-                        field=field,
-                        end_s=end_s,
-                        mac_seed=seed + mac_offset,
-                    )
-                    for s, d in draws.items()
-                )
-    return runs, skipped
+    run = functools.partial(
+        _run_seed,
+        speeds=speeds,
+        schedules=schedules,
+        end_s=end_s,
+        mac_offset=mac_offset,
+    )
+    return run_over(run, itertools.product(fields, seeds), jobs=jobs)
 
 
 def _label(trickle_ms: tuple[int, int]) -> str:
@@ -667,21 +673,12 @@ def showcase(runs: Sequence[Mobile], *, seeds: int) -> Showcase:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
-    parser.add_argument("--seeds", type=int, default=len(SEEDS))
-    parser.add_argument(
-        "--mac-offset",
-        type=int,
-        default=0,
-        help="draw every seed's OGM jitter from seed + this, over the same fields",
-    )
-    parser.add_argument(
-        "--export", type=Path, help="write showcase JSON into this directory"
-    )
-    args = parser.parse_args(argv)
+    args = arguments(__doc__, seeds=len(SEEDS)).parse_args(argv)
     wf.init_tracing()
 
-    runs, skipped = run_sweep(seeds=range(args.seeds), mac_offset=args.mac_offset)
+    runs, skipped = run_sweep(
+        seeds=range(args.seeds), mac_offset=args.mac_offset, jobs=args.jobs
+    )
     print_summary(runs, skipped)
     for r in runs:
         print(

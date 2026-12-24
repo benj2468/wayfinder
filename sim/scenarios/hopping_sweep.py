@@ -63,17 +63,16 @@ bound on a jammer parked on one channel, and a spread jammer that has to be
 23.2 dB stronger.
 
 Run: `uv run --group sim python sim/scenarios/hopping_sweep.py [--seeds N]
-[--export DIR]`
+[--mac-offset N] [--jobs N] [--export DIR]`
 """
 
 from __future__ import annotations
 
-import argparse
 import dataclasses
+import functools
 import math
 import statistics
 from collections.abc import Iterable, Sequence
-from pathlib import Path
 
 import wayfinder_py as wf
 from wayfinder_sim.channel import FreeSpacePathLoss
@@ -82,7 +81,7 @@ from wayfinder_sim.interference import Band, Jammer, ReactiveJammer
 from wayfinder_sim.medium import FixedRate, Medium
 from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
-from wayfinder_sim.scenario import Simulation
+from wayfinder_sim.scenario import MacSeed, Simulation
 from wayfinder_sim.showcase import (
     Chart,
     Headline,
@@ -90,6 +89,7 @@ from wayfinder_sim.showcase import (
     Showcase,
     write_showcase,
 )
+from wayfinder_sim.sweep import arguments, run_over
 from wayfinder_sim.topology import shared_lan
 from wayfinder_sim.traffic import Flow
 
@@ -228,10 +228,15 @@ def _jammer(strategy: str, band: Band, power_dbm: float) -> Jammer | ReactiveJam
 
 
 def _simulate(
-    hops: Hopping | None, band: Band, seed: int, jammer: Jammer | ReactiveJammer | None
+    hops: Hopping | None,
+    band: Band,
+    seed: int,
+    jammer: Jammer | ReactiveJammer | None,
+    mac_seed: MacSeed = None,
 ) -> Flow:
     """Stream `a` to `b` over `hops` (or the fixed `band`) with `jammer`
-    added, if any; returns the flow."""
+    added, if any; returns the flow. `mac_seed` is `Simulation`'s parameter of
+    that name."""
     nodes = [
         Node("a", mobility=_A, trickle=TRICKLE),
         Node("b", mobility=_B, trickle=TRICKLE),
@@ -243,7 +248,7 @@ def _simulate(
         band=band if hops is None else None,
         hopping=hops,
     )
-    sim = Simulation(nodes, links, seed=seed)
+    sim = Simulation(nodes, links, seed=seed, mac_seed=mac_seed)
     flow = sim.stream(
         "a",
         "b",
@@ -258,7 +263,12 @@ def _simulate(
 
 
 def run_case(
-    n: int, strategy: str, *, seed: int, power_dbm: float = POWER_DBM
+    n: int,
+    strategy: str,
+    *,
+    seed: int,
+    power_dbm: float = POWER_DBM,
+    mac_seed: MacSeed = None,
 ) -> HopRun:
     """Run `strategy` against a link over `n` channels. A parked jammer sits
     on the hop set's first channel (or the fixed link's one). `power_dbm` is
@@ -267,14 +277,15 @@ def run_case(
     The same seed is run again without the jammer, and a denial is a packet
     that twin delivered and this run did not. On some seeds the receiver's
     OGMs fall on stream frames and lose about 6% of them to half-duplex,
-    jammer or not; those are `baseline_lost`, not the jammer's."""
+    jammer or not; those are `baseline_lost`, not the jammer's. `mac_seed`
+    draws both radios' OGM schedule, the same in the run and its twin."""
     if strategy not in STRATEGIES:
         raise ValueError(f"unknown strategy {strategy!r}")
     hops = hop_set(n, seed=seed)
     band = fixed_band() if hops is None else hops.channels[0]
     jammer = _jammer(strategy, band, power_dbm)
-    flow = _simulate(hops, band, seed, jammer)
-    twin = _simulate(hops, band, seed, None)
+    flow = _simulate(hops, band, seed, jammer, mac_seed)
+    twin = _simulate(hops, band, seed, None, mac_seed)
 
     lo, hi = COUNTED_WINDOW
     counted = [seq for seq, t in flow.sent if lo <= t <= hi]
@@ -292,16 +303,26 @@ def run_case(
     )
 
 
-def run_sweep(
-    seeds: Iterable[int] = SEEDS, hop_counts: Sequence[int] = HOP_COUNTS
-) -> list[HopRun]:
-    """Every strategy against every hop count, on each seed."""
+def _run_seed(seed: int, hop_counts: Sequence[int], mac_offset: int) -> list[HopRun]:
     return [
-        run_case(n, strategy, seed=seed)
-        for seed in seeds
+        run_case(n, strategy, seed=seed, mac_seed=seed + mac_offset)
         for strategy in STRATEGIES
         for n in hop_counts
     ]
+
+
+def run_sweep(
+    seeds: Iterable[int] = SEEDS,
+    hop_counts: Sequence[int] = HOP_COUNTS,
+    *,
+    mac_offset: int = 0,
+    jobs: int = 1,
+) -> list[HopRun]:
+    """Every strategy against every hop count, on each seed, each seed on an
+    OGM schedule of its own (`mac_seed = seed + mac_offset`)."""
+    run = functools.partial(_run_seed, hop_counts=hop_counts, mac_offset=mac_offset)
+    runs, _ = run_over(run, seeds, jobs=jobs)
+    return runs
 
 
 @dataclasses.dataclass(frozen=True)
@@ -491,15 +512,10 @@ def showcase(runs: Sequence[HopRun], *, seeds: int) -> Showcase:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
-    parser.add_argument("--seeds", type=int, default=len(SEEDS))
-    parser.add_argument(
-        "--export", type=Path, help="write showcase JSON into this directory"
-    )
-    args = parser.parse_args(argv)
+    args = arguments(__doc__, seeds=len(SEEDS)).parse_args(argv)
     wf.init_tracing()
 
-    runs = run_sweep(range(args.seeds))
+    runs = run_sweep(range(args.seeds), mac_offset=args.mac_offset, jobs=args.jobs)
     print_summary(runs)
     if args.export and runs:
         print(f"wrote {write_showcase(showcase(runs, seeds=args.seeds), args.export)}")

@@ -57,17 +57,16 @@ the gateway costs it all of it. A second gateway is the defence this points at;
 the sweep does not model one.
 
 Run: `uv run --group sim python sim/scenarios/jammer_sweep.py [--seeds N]
-[--export DIR]`
+[--mac-offset N] [--jobs N] [--export DIR]`
 """
 
 from __future__ import annotations
 
-import argparse
 import dataclasses
+import functools
 import math
 import statistics
 from collections.abc import Sequence
-from pathlib import Path
 
 import wayfinder_py as wf
 from wayfinder_sim.interference import Jammer
@@ -79,7 +78,9 @@ from wayfinder_sim.randomise import (
     draw_field,
     relay_load,
 )
+from wayfinder_sim.scenario import MacSeed
 from wayfinder_sim.showcase import Chart, Headline, Series, Showcase, write_showcase
+from wayfinder_sim.sweep import arguments, run_over
 
 RANGES = FieldRanges(
     tx_power_dbm=(14.0, 18.0),
@@ -288,12 +289,17 @@ def placements(draw: FieldDraw) -> list[Placement]:
 
 
 def run_placement(
-    draw: FieldDraw, placement: Placement | None, power_dbm: float
+    draw: FieldDraw,
+    placement: Placement | None,
+    power_dbm: float,
+    *,
+    mac_seed: MacSeed = None,
 ) -> JamRun:
     """Stream every radio to the gateway on a fresh run of `draw`, switch a
     jammer on at `placement` (none if `None`), and measure delivery before
-    and during."""
-    sim = draw.build_simulation()
+    and during. `mac_seed` draws the run's OGM schedule
+    (`FieldDraw.build_simulation`)."""
+    sim = draw.build_simulation(mac_seed=mac_seed)
     flows = [
         sim.stream(
             n,
@@ -335,22 +341,35 @@ def run_placement(
     )
 
 
-def run_field(draw: FieldDraw, power_dbm: float) -> FieldResult:
-    """Every placement on `draw` at `power_dbm`."""
+def run_field(
+    draw: FieldDraw, power_dbm: float, *, mac_seed: MacSeed = None
+) -> FieldResult:
+    """Every placement on `draw` at `power_dbm`, all on the OGM schedule
+    `mac_seed` draws."""
     return FieldResult(
         seed=draw.seed,
         power_dbm=power_dbm,
-        runs=tuple(run_placement(draw, p, power_dbm) for p in placements(draw)),
+        runs=tuple(
+            run_placement(draw, p, power_dbm, mac_seed=mac_seed)
+            for p in placements(draw)
+        ),
     )
 
 
-def run_sweep(seeds: Sequence[int] = SEEDS) -> list[FieldResult]:
-    """Every field of `seeds` at every power of `POWERS_DBM`."""
-    out = []
-    for seed in seeds:
-        draw = draw_field(seed, RANGES)
-        out += [run_field(draw, p) for p in POWERS_DBM]
-    return out
+def _run_seed(seed: int, mac_offset: int) -> list[FieldResult]:
+    draw = draw_field(seed, RANGES)
+    return [run_field(draw, p, mac_seed=seed + mac_offset) for p in POWERS_DBM]
+
+
+def run_sweep(
+    seeds: Sequence[int] = SEEDS, *, mac_offset: int = 0, jobs: int = 1
+) -> list[FieldResult]:
+    """Every field of `seeds` at every power of `POWERS_DBM`, each on an OGM
+    schedule of its own (`mac_seed = seed + mac_offset`)."""
+    results, _ = run_over(
+        functools.partial(_run_seed, mac_offset=mac_offset), seeds, jobs=jobs
+    )
+    return results
 
 
 def _at(results: Sequence[FieldResult], power_dbm: float) -> list[FieldResult]:
@@ -531,15 +550,10 @@ def showcase(results: Sequence[FieldResult], *, seeds: int) -> Showcase:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
-    parser.add_argument("--seeds", type=int, default=len(SEEDS))
-    parser.add_argument(
-        "--export", type=Path, help="write showcase JSON into this directory"
-    )
-    args = parser.parse_args(argv)
+    args = arguments(__doc__, seeds=len(SEEDS)).parse_args(argv)
     wf.init_tracing()
 
-    results = run_sweep(range(args.seeds))
+    results = run_sweep(range(args.seeds), mac_offset=args.mac_offset, jobs=args.jobs)
     print_summary(results)
     if args.export and results:
         print(

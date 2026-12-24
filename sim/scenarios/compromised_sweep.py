@@ -38,21 +38,22 @@ how much any relay can matter; the result is a statement about such fields.
 Seeds `SEEDS` unless narrowed.
 
 Run: `uv run --group sim python sim/scenarios/compromised_sweep.py
-[--seeds N] [--quick] [--export DIR]`
+[--seeds N] [--quick] [--mac-offset N] [--jobs N] [--export DIR]`
 """
 
 from __future__ import annotations
 
-import argparse
+import functools
 import statistics
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from random import Random
 
 import wayfinder_py as wf
 from wayfinder_sim.randomise import PLACEMENTS, AttackRanges, draw_field
+from wayfinder_sim.scenario import MacSeed
 from wayfinder_sim.showcase import Chart, Headline, Series, Showcase, write_showcase
+from wayfinder_sim.sweep import arguments, run_over
 
 COUNTS = (0, 1, 2, 3, 4)
 """How many radios are captured. Four leaves the smallest default field (six
@@ -129,13 +130,17 @@ def run_episode(
     insiders: int,
     placement: str,
     flows: Sequence[tuple[str, str]] | None = None,
+    *,
+    mac_seed: MacSeed = None,
 ) -> Episode:
     """Draw `seed`'s field, capture `insiders` radios by `placement`, stream
     between honest radios and measure what arrives.
 
     `flows` overrides the seed's shuffled pairs and must avoid every captured
     radio (`ValueError` otherwise). With insiders, the same flows are also run
-    on the honest field to give the episode its `honest_delivery`."""
+    on the honest field to give the episode its `honest_delivery`, on the same
+    OGM schedule. `mac_seed` draws that schedule
+    (`FieldDraw.build_simulation`)."""
     attack = AttackRanges(
         insiders=(insiders, insiders),
         behaviours=(BEHAVIOUR,),
@@ -143,7 +148,7 @@ def run_episode(
         placement=placement,
     )
     field = draw_field(seed, attack=attack)
-    sim = field.build_simulation()
+    sim = field.build_simulation(mac_seed=mac_seed)
     captured = tuple(i.node for i in field.insiders)
 
     if flows is None:
@@ -176,7 +181,7 @@ def run_episode(
     honest_delivery = (
         delivery
         if insiders == 0
-        else run_episode(seed, 0, placement, flows=chosen).delivery
+        else run_episode(seed, 0, placement, flows=chosen, mac_seed=mac_seed).delivery
     )
     return Episode(
         seed=seed,
@@ -197,17 +202,39 @@ placements' count-0 entries are the same honest runs; each attacked episode
 carries its own same-flows honest baseline."""
 
 
-def run_sweep(seeds: Sequence[int] = SEEDS, counts: Sequence[int] = COUNTS) -> Sweep:
-    """Every count and placement over every seed. The honest field is run
-    once per seed and shared by both placements."""
-    sweep: dict[tuple[str, int], list[Episode]] = {}
-    honest = [run_episode(s, 0, PLACEMENTS[0]) for s in seeds] if 0 in counts else []
-    for placement in PLACEMENTS:
-        for k in counts:
-            sweep[placement, k] = (
-                honest if k == 0 else [run_episode(s, k, placement) for s in seeds]
-            )
-    return sweep
+def _run_cell(cell: tuple[str, int, int], mac_offset: int) -> list[Episode]:
+    placement, insiders, seed = cell
+    return [run_episode(seed, insiders, placement, mac_seed=seed + mac_offset)]
+
+
+def run_sweep(
+    seeds: Sequence[int] = SEEDS,
+    counts: Sequence[int] = COUNTS,
+    *,
+    mac_offset: int = 0,
+    jobs: int = 1,
+) -> Sweep:
+    """Every count and placement over every seed, each seed on an OGM schedule
+    of its own (`mac_seed = seed + mac_offset`). The honest field is run once
+    per seed and shared by both placements."""
+    cells = [
+        (placement, k)
+        for placement in PLACEMENTS
+        for k in counts
+        if k > 0 or placement == PLACEMENTS[0]
+    ]
+    episodes, _ = run_over(
+        functools.partial(_run_cell, mac_offset=mac_offset),
+        [(placement, k, seed) for placement, k in cells for seed in seeds],
+        jobs=jobs,
+    )
+    each = iter(episodes)
+    ran = {cell: [next(each) for _ in seeds] for cell in cells}
+    return {
+        (placement, k): ran[placement if k > 0 else PLACEMENTS[0], k]
+        for placement in PLACEMENTS
+        for k in counts
+    }
 
 
 @dataclass(frozen=True)
@@ -352,16 +379,16 @@ def showcase(sweep: Sweep) -> Showcase:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
-    parser.add_argument("--seeds", type=int, default=len(SEEDS))
+    parser = arguments(__doc__, seeds=len(SEEDS))
     parser.add_argument("--quick", action="store_true", help="three seeds")
-    parser.add_argument(
-        "--export", type=Path, help="write showcase JSON into this directory"
-    )
     args = parser.parse_args(argv)
     wf.init_tracing()
 
-    sweep = run_sweep(range(3 if args.quick else args.seeds))
+    sweep = run_sweep(
+        range(3 if args.quick else args.seeds),
+        mac_offset=args.mac_offset,
+        jobs=args.jobs,
+    )
     print("Compromised-count sweep — selective forwarders, uniform vs central")
     print("  " + " | ".join(TABLE_HEADER))
     for row in table(summarise(sweep)):

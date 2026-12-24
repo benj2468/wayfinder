@@ -115,18 +115,17 @@ Overhead is every frame sent per radio per second before the stream starts,
 as in `failover.py`.
 
 Run: `uv run --group sim python sim/scenarios/reroute_sweep.py [--seeds N]
-[--mac-offset N] [--export DIR]`
+[--mac-offset N] [--jobs N] [--export DIR]`
 """
 
 from __future__ import annotations
 
-import argparse
 import dataclasses
+import functools
 import itertools
 import math
 import statistics
 from collections.abc import Collection, Sequence
-from pathlib import Path
 from typing import Protocol
 
 import wayfinder_py as wf
@@ -136,7 +135,9 @@ from wayfinder_sim.randomise import (
     FieldRanges,
     draw_field,
 )
+from wayfinder_sim.scenario import MacSeed
 from wayfinder_sim.showcase import Chart, Headline, Series, Showcase, write_showcase
+from wayfinder_sim.sweep import arguments, run_over
 from wayfinder_sim.traffic import Flow
 
 RANGES = FieldRanges(
@@ -364,7 +365,7 @@ def classify(
     return "rerouted" if restored_s is not None else "not_restored"
 
 
-def pick_flow(draw: FieldDraw, *, mac_seed: int | None = None) -> FlowPick | None:
+def pick_flow(draw: FieldDraw, *, mac_seed: MacSeed = None) -> FlowPick | None:
     """The flow to measure on `draw`, or `None` if it has none that fits
     (module docstring, step 1). Ties on the weakest link go to the shorter
     route, then to the first pair in name order. `mac_seed` draws the probe
@@ -394,7 +395,7 @@ def run_failure(
     pick: FlowPick,
     *,
     keepalive_ms: int | None,
-    mac_seed: int | None = None,
+    mac_seed: MacSeed = None,
 ) -> Failure:
     """Stream `pick`'s pair on a fresh run of `draw`, kill the relay its
     route crosses at `FAIL_AT_S`, and classify what happened. `mac_seed`
@@ -591,30 +592,32 @@ def pair(settings: Sequence[Setting]) -> list[Setting]:
     ]
 
 
+def _run_seed(
+    seed: int, settings: Sequence[int | None], mac_offset: int
+) -> list[Failure] | None:
+    draw = draw_field(seed, RANGES)
+    mac_seed = seed + mac_offset
+    pick = pick_flow(draw, mac_seed=mac_seed)
+    if pick is None:
+        return None
+    return [
+        run_failure(draw, pick, keepalive_ms=ka, mac_seed=mac_seed) for ka in settings
+    ]
+
+
 def run_sweep(
     seeds: Sequence[int] = SEEDS,
     settings: Sequence[int | None] = KEEPALIVE_MS,
     *,
     mac_offset: int = 0,
+    jobs: int = 1,
 ) -> tuple[list[Failure], list[int]]:
     """Every seed's flow failed under every setting, each seed on OGM jitter
     of its own (`mac_seed = seed + mac_offset`): another `mac_offset` is
     another draw of the jitter over the same fields. Returns the failures
     and the seeds whose field had no flow to measure."""
-    failures: list[Failure] = []
-    skipped: list[int] = []
-    for seed in seeds:
-        draw = draw_field(seed, RANGES)
-        mac_seed = seed + mac_offset
-        pick = pick_flow(draw, mac_seed=mac_seed)
-        if pick is None:
-            skipped.append(seed)
-            continue
-        failures.extend(
-            run_failure(draw, pick, keepalive_ms=ka, mac_seed=mac_seed)
-            for ka in settings
-        )
-    return failures, skipped
+    run = functools.partial(_run_seed, settings=settings, mac_offset=mac_offset)
+    return run_over(run, seeds, jobs=jobs)
 
 
 def _label(keepalive_ms: int | None) -> str:
@@ -887,21 +890,12 @@ def showcase(failures: Sequence[Failure], *, seeds: int) -> Showcase:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
-    parser.add_argument("--seeds", type=int, default=len(SEEDS))
-    parser.add_argument(
-        "--mac-offset",
-        type=int,
-        default=0,
-        help="draw every seed's OGM jitter from seed + this, over the same fields",
-    )
-    parser.add_argument(
-        "--export", type=Path, help="write showcase JSON into this directory"
-    )
-    args = parser.parse_args(argv)
+    args = arguments(__doc__, seeds=len(SEEDS)).parse_args(argv)
     wf.init_tracing()
 
-    failures, skipped = run_sweep(seeds=range(args.seeds), mac_offset=args.mac_offset)
+    failures, skipped = run_sweep(
+        seeds=range(args.seeds), mac_offset=args.mac_offset, jobs=args.jobs
+    )
     print_summary(failures, skipped)
     for f in failures:
         print(

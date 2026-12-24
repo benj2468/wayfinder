@@ -100,25 +100,25 @@ by construction it is also where one neighbour powering off is most
 likely to look like jamming.
 
 Run: `uv run --group sim python sim/scenarios/jam_detect_sweep.py [--seeds N]
-[--export DIR]`
+[--mac-offset N] [--jobs N] [--export DIR]`
 """
 
 from __future__ import annotations
 
-import argparse
 import dataclasses
+import functools
 import statistics
 from collections import Counter
 from collections.abc import Sequence
-from pathlib import Path
 from random import Random
 
 import wayfinder_py as wf
 from wayfinder_sim.interference import DEFAULT_CAPTURE_DB, Jammer
 from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.randomise import ANTENNA_HEIGHT_M, FieldDraw, FieldRanges, draw_field
-from wayfinder_sim.scenario import Simulation
+from wayfinder_sim.scenario import MacSeed, Simulation
 from wayfinder_sim.showcase import Headline, Showcase, write_showcase
+from wayfinder_sim.sweep import arguments, run_over
 
 RANGES = FieldRanges(
     tx_power_dbm=(14.0, 18.0),
@@ -285,13 +285,14 @@ def _observe(sim: Simulation, draw: FieldDraw, kind: str, target: str) -> list[S
     return out
 
 
-def run_field(draw: FieldDraw, kind: str) -> list[Sample]:
+def run_field(draw: FieldDraw, kind: str, *, mac_seed: MacSeed = None) -> list[Sample]:
     """Run `draw` once as `kind` (one of `KINDS`) and sample every radio
-    that is up, every `SAMPLE_MS` from `WARMUP_S` to `END_S`."""
+    that is up, every `SAMPLE_MS` from `WARMUP_S` to `END_S`. `mac_seed`
+    draws the run's OGM schedule (`FieldDraw.build_simulation`)."""
     if kind not in KINDS:
         raise ValueError(f"unknown kind {kind!r}")
     target = target_of(draw)
-    sim = draw.build_simulation()
+    sim = draw.build_simulation(mac_seed=mac_seed)
     if kind == "fail":
         sim.fail_node(target, at_s=EVENT_S)
     elif kind == "jam":
@@ -469,13 +470,23 @@ def target_hold(
     return sum(held) / len(held) if held else 0.0
 
 
-def run_sweep(seeds: Sequence[int] = SEEDS) -> list[Sample]:
-    """Every kind of run on every field in `seeds`."""
-    samples = []
-    for seed in seeds:
-        draw = draw_field(seed, RANGES)
-        for kind in KINDS:
-            samples.extend(run_field(draw, kind))
+def _run_seed(seed: int, mac_offset: int) -> list[Sample]:
+    draw = draw_field(seed, RANGES)
+    return [
+        sample
+        for kind in KINDS
+        for sample in run_field(draw, kind, mac_seed=seed + mac_offset)
+    ]
+
+
+def run_sweep(
+    seeds: Sequence[int] = SEEDS, *, mac_offset: int = 0, jobs: int = 1
+) -> list[Sample]:
+    """Every kind of run on every field in `seeds`, each field on an OGM
+    schedule of its own (`mac_seed = seed + mac_offset`)."""
+    samples, _ = run_over(
+        functools.partial(_run_seed, mac_offset=mac_offset), seeds, jobs=jobs
+    )
     return samples
 
 
@@ -702,15 +713,10 @@ def showcase(samples: Sequence[Sample], *, seeds: int) -> Showcase:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
-    parser.add_argument("--seeds", type=int, default=len(SEEDS))
-    parser.add_argument(
-        "--export", type=Path, help="write showcase JSON into this directory"
-    )
-    args = parser.parse_args(argv)
+    args = arguments(__doc__, seeds=len(SEEDS)).parse_args(argv)
     wf.init_tracing()
 
-    samples = run_sweep(range(args.seeds))
+    samples = run_sweep(range(args.seeds), mac_offset=args.mac_offset, jobs=args.jobs)
     print_summary(samples)
     if args.export:
         path = write_showcase(showcase(samples, seeds=args.seeds), args.export)
