@@ -383,6 +383,23 @@ def test_a_field_can_be_rerun_on_other_channel_dice():
     assert _receptions(runs["default"]) != _receptions(runs["other"])
 
 
+def test_a_field_can_be_rerun_on_another_ogm_schedule():
+    """wf-k9ff: with the fixed MACs every seed ran each node on one schedule."""
+    d = draw_field(2)
+    runs = {
+        "default": d.build_simulation(),
+        "drawn": d.build_simulation(mac_seed=d.seed),
+        "again": d.build_simulation(mac_seed=d.seed),
+        "other": d.build_simulation(mac_seed=d.seed + 1000),
+    }
+    for sim in runs.values():
+        sim.run(until_s=20.0)
+    heard = {k: _receptions(sim) for k, sim in runs.items()}
+    assert heard["drawn"] == heard["again"]
+    assert heard["drawn"] != heard["default"]
+    assert heard["drawn"] != heard["other"]
+
+
 # --- Data traffic across the insider (wf-ef7w) ------------------------------
 #
 # A drawn field carried no data stream, so a selective forwarder or a grayhole
