@@ -27,11 +27,13 @@ env:
   minFreeGb: 6
   # The agents' permission deny list, layered over .claude/settings.json.
   settings: scripts/agents/settings.json
-  # Incremental caches only grow (17 GB in two days once); losing them costs
-  # one slower build. Board workspaces keep their own target/.
+  # Build caches only grow, and most of it is not incremental state: the shared
+  # target/debug reached 31 GB in three days, 26 GB of it in debug/build,
+  # and filled the disk. Losing it costs one full debug build. Board
+  # workspaces keep their own target/, less its incremental caches.
   prune:
     belowGb: 15
-    dirs: ["target/*/incremental", "bins/*/target/*/*/incremental"]
+    dirs: ["target/debug", "target/*/incremental", "bins/*/target/*/*/incremental"]
   # One target/ for every role's worktree (a symlink to the state dir's
   # shared/target): dependencies compile and sit on disk once, not once per
   # role (~31 GB for five worktrees). Safe because runs hold one lock. Only the

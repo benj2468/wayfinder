@@ -2,7 +2,7 @@
 flag a captured relay that drops data, and does it stay quiet on honest
 fields? The numbers in design 46 §3.5 come from this script.
 
-Two populations, both replayed through `wayfinder_sim.delivery.judge`:
+Two populations, replayed through `wayfinder_sim.delivery.judge`:
 
 - **Attack.** `selective_forwarding.py`'s twelve-radio authenticated grid,
   team → HQ at 10 pkt/s, the relay carrying it captured at t = 40 s, every
@@ -13,6 +13,9 @@ Two populations, both replayed through `wayfinder_sim.delivery.judge`:
   `FIELD_SEEDS`, streamed at 5 pkt/s from 20 s to 100 s with adverts only and
   nothing failed. Reported: windows whose own ratio fell under the alarm
   threshold, alarms, and whether the field delivered at least 90% overall.
+  The reference assumes that every report gets back. So each field is also run
+  with tracking on, and the source's own router is read every `SAMPLE_MS`: its
+  reports cross the same lossy links as the data.
 
 The simulator's insider only drops. It does not forward header-only frames or
 replay reports, which design 46's end-to-end tags exist to refuse; nothing
@@ -28,15 +31,18 @@ import dataclasses
 from collections.abc import Sequence
 
 from reroute_sweep import END_S as FIELD_END_S
-from reroute_sweep import RANGES, STREAM_START_S, pick_flow
+from reroute_sweep import RANGES, STREAM_START_S, FlowPick, pick_flow
 from reroute_sweep import RATE_HZ as FIELD_RATE_HZ
 from selective_forwarding import ATTACK_AT_S, BEHAVIOURS, run_attack
 from wayfinder_sim import delivery
-from wayfinder_sim.randomise import draw_field
+from wayfinder_sim.randomise import FieldDraw, draw_field
+from wayfinder_sim.scenario import Simulation
+from wayfinder_sim.traffic import Flow
 
 ATTACK_SEEDS = tuple(range(10))
 FIELD_SEEDS = tuple(range(40))
 FIELD_HEALTHY = 0.9
+SAMPLE_MS = 100
 
 
 @dataclasses.dataclass(frozen=True)
@@ -59,6 +65,9 @@ class FieldResult:
     low_windows: int
     windows: int
     alarmed: frozenset[str]
+    router_delivered: float
+    """Of the same stream with tracking on, whose reports are traffic too."""
+    router_alarmed: frozenset[str]
 
 
 def attack(seeds: Sequence[int] = ATTACK_SEEDS) -> list[AttackResult]:
@@ -88,15 +97,8 @@ def honest_fields(seeds: Sequence[int] = FIELD_SEEDS) -> list[FieldResult]:
         pick = pick_flow(draw)
         if pick is None:
             continue
-        sim = draw.build_simulation(keepalive_ms=None)
-        flow = sim.stream(
-            pick.src,
-            pick.dst,
-            rate_hz=FIELD_RATE_HZ,
-            start_s=STREAM_START_S,
-            duration_s=FIELD_END_S - STREAM_START_S,
-        )
-        sim.run(until_s=FIELD_END_S)
+        flow, _ = stream_field(draw, pick, track_data=False)
+        tracked, router_alarmed = stream_field(draw, pick, track_data=True)
         ledger = delivery.judge(flow)
         out.append(
             FieldResult(
@@ -105,9 +107,43 @@ def honest_fields(seeds: Sequence[int] = FIELD_SEEDS) -> list[FieldResult]:
                 len(ledger.low_windows()),
                 len(ledger.windows),
                 frozenset(ledger.alarmed()),
+                tracked.delivery_ratio() or 0.0,
+                router_alarmed,
             )
         )
     return out
+
+
+def stream_field(
+    draw: FieldDraw, pick: FlowPick, *, track_data: bool
+) -> tuple[Flow, frozenset[str]]:
+    """Stream `pick`'s pair over `draw`. Returns the stream, and the first hops
+    whose ratio the source's own router put under the alarm threshold."""
+    sim = draw.build_simulation(keepalive_ms=None, track_data=track_data)
+    flow = sim.stream(
+        pick.src,
+        pick.dst,
+        rate_hz=FIELD_RATE_HZ,
+        start_s=STREAM_START_S,
+        duration_s=FIELD_END_S - STREAM_START_S,
+    )
+    names = {bytes(sim.mac(n).bytes): n for n in sim.node_names}
+    alarmed: set[str] = set()
+
+    def sample(sim: Simulation) -> int:
+        alarmed.update(
+            names[bytes(hop.bytes)]
+            for _, hop, ratio, judged in sim.driver(pick.src).delivery_ratios()
+            if ratio is not None
+            and ratio < delivery.ALARM_BELOW
+            and judged >= delivery.ALARM_MIN_JUDGED
+        )
+        return len(alarmed)
+
+    if track_data:
+        sim.record("alarmed", sample)
+    sim.run(until_s=FIELD_END_S, sample_interval_ms=SAMPLE_MS)
+    return flow, frozenset(alarmed)
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -139,11 +175,20 @@ def main(argv: Sequence[str] | None = None) -> None:
         f"of which with a low window: {sum(1 for f in healthy if f.low_windows)}, "
         f"alarmed: {sum(1 for f in healthy if f.alarmed)}"
     )
+    healthy = [f for f in fields if f.router_delivered >= FIELD_HEALTHY]
+    print("the router itself, on the same fields, its reports as lossy as its data:")
+    print(f"  fields alarmed: {sum(1 for f in fields if f.router_alarmed)}")
+    print(
+        f"  fields delivering >= {FIELD_HEALTHY:.0%}: {len(healthy)}, "
+        f"alarmed: {sum(1 for f in healthy if f.router_alarmed)}"
+    )
     for f in fields:
-        if f.low_windows or f.alarmed:
+        if f.low_windows or f.alarmed or f.router_alarmed:
             print(
                 f"    seed {f.seed:2}: delivered {f.delivered:.3f}, "
-                f"{f.low_windows}/{f.windows} low, alarmed {sorted(f.alarmed)}"
+                f"{f.low_windows}/{f.windows} low, alarmed {sorted(f.alarmed)}; "
+                f"router: delivered {f.router_delivered:.3f}, "
+                f"alarmed {sorted(f.router_alarmed)}"
             )
 
 

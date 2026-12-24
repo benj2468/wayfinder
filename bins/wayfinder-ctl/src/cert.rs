@@ -693,6 +693,8 @@ pub(crate) fn parse_u32(s: &str) -> Result<u32, std::num::ParseIntError> {
 
 #[cfg(test)]
 mod tests {
+    use beans_rs::known_bug;
+
     use super::*;
 
     /// Offline issuance refuses an X25519 key on a low-order point, for the
@@ -1201,5 +1203,43 @@ mod tests {
         let err = check_mesh_match(&cert, &theirs.trust_anchor()).unwrap_err();
         assert!(err.to_string().contains("mesh_id"), "got: {err}");
         check_mesh_match(&cert, &ours.trust_anchor()).expect("a matched pair must pass");
+    }
+
+    /// Running `cert init-ca --generate` again must not replace the mesh's root
+    /// key: without a backup, every certificate it issued is then orphaned.
+    #[known_bug("wf-86oj", expected = "the root seed was replaced")]
+    #[test]
+    fn init_ca_generate_keeps_an_existing_root_seed() {
+        let dir = tempfile::tempdir().unwrap();
+        let seed = dir.path().join("root.seed");
+        let anchor = dir.path().join("anchor");
+        init_ca(1, None, true, Some(seed.clone()), &anchor).unwrap();
+        let first = std::fs::read(&seed).unwrap();
+
+        let again = init_ca(1, None, true, Some(seed.clone()), &anchor);
+        assert_eq!(
+            std::fs::read(&seed).unwrap(),
+            first,
+            "the root seed was replaced"
+        );
+        assert!(again.is_err(), "and the operator is told why");
+    }
+
+    /// The same for a node's identity seed.
+    #[known_bug("wf-86oj", expected = "the identity seed was replaced")]
+    #[test]
+    fn keygen_keeps_an_existing_identity_seed() {
+        let dir = tempfile::tempdir().unwrap();
+        let seed = Some(dir.path().join("identity.seed"));
+        keygen(&seed).unwrap();
+        let first = std::fs::read(seed.as_ref().unwrap()).unwrap();
+
+        let again = keygen(&seed);
+        assert_eq!(
+            std::fs::read(seed.as_ref().unwrap()).unwrap(),
+            first,
+            "the identity seed was replaced"
+        );
+        assert!(again.is_err(), "and the operator is told why");
     }
 }

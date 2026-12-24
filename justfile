@@ -970,13 +970,24 @@ fmt-check:
     nix --extra-experimental-features "nix-command flakes" flake check
 
 [doc("Run every non-Rust lint.")]
-lint: lint-protos
+lint: lint-protos lint-beans
 
 # The `COMMENTS` rule is what enforces CLAUDE.md's "every message, field, oneof
 # and enum value is documented".
 [doc("Lint the management-API protobuf definitions.")]
 lint-protos:
     cd libs/wayfinder-protos && buf lint
+
+# The second half fails when a test is still marked failing (`known_bug`) for a
+# bean that is completed or scrapped.
+[doc("Lint the backlog: links between beans, and tests marked as known bugs.")]
+lint-beans:
+    beans check
+    python3 scripts/bean-tests.py check
+
+[doc("List the open beans that have tests marked as known bugs.")]
+bean-tests:
+    @python3 scripts/bean-tests.py list
 
 # ---------------------------------------------------------------------------
 # Fuzzing

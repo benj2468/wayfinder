@@ -9,6 +9,8 @@ emits.
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 # `stack-budget.py` is a script with a hyphenated name, not a module.
 _SPEC = importlib.util.spec_from_file_location(
     "stack_budget", Path(__file__).resolve().parent.parent / "stack-budget.py"
@@ -818,3 +820,20 @@ def test_every_esp_chip_has_a_parser_arch():
     is decided by `ARCHES`, not by "anything that is not ARM"."""
     assert set(stack_budget.ARCHES) == {"esp32", "esp32s3", "esp32c6"}
     assert all("FLASH" not in stack_budget.CHIPS[chip] for chip in stack_budget.ARCHES)
+
+
+@pytest.mark.known_bug("wf-nhmy", raises=AssertionError)
+def test_chain_through_mutual_recursion_is_not_cut_short():
+    """`b` is first reached through `a`, where `a` is already on the path. What
+    it costs there must not be reused where `a` is not."""
+    functions = {
+        "poll": (100, {"b", "z"}),
+        "b": (100, {"a", "big"}),
+        "a": (3000, {"b"}),
+        "big": (20000, set()),
+        "z": (10, {"a"}),
+    }
+    assert (
+        stack_budget.deepest_chain(functions, "poll")[0]
+        == 100 + 10 + 3000 + 100 + 20000
+    )

@@ -219,6 +219,10 @@ mutations near a structurally valid cert/signature reach much deeper into
   once (lazily, `std::sync::OnceLock`) to get a valid trust anchor, but
   constructs a fresh `OgmAuth` per input so a crash stays reproducible from
   the input alone, independent of fuzzing history.
+- `proof_response` — fuzzes the next-hop proof's two remote inputs,
+  `OgmAuth::answer_challenge` and `OgmAuth::verify_challenge_response`, and
+  asserts that only the genuine answer proves the neighbour. No seed corpus: it
+  patches a genuine response itself.
 - To add another target: `cargo fuzz add <name>` from `fuzz/`, then add a
   `seeds/<name>/` directory if a valid-structured seed would meaningfully
   help (it isn't required to get started).
