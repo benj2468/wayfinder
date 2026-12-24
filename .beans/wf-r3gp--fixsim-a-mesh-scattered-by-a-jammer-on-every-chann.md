@@ -1,6 +1,6 @@
 ---
 # wf-r3gp
-title: 'fix(sim): a mesh scattered by a jammer on every channel regroups slower than design 53 measured'
+title: 'fix(sim): a mesh scattered by a jammer on every channel misses the 55 s design 53 measured in 3 or 4 fields of 40'
 status: todo
 type: bug
 priority: normal
