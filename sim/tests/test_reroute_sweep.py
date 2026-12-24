@@ -362,7 +362,7 @@ def test_a_failure_records_why_its_flow_lost_packets_before_the_failure():
     # 0-199 loops cost these flows 18 packets now and 4 before, and pooled over
     # 40 fields the loop share is level (`STILL_LOOP_CEILING` in
     # `test_mobility_sweep.py`). So this only guards against the first loop's
-    # return.
+    # return: the bound is half of its 46 packets.
     d = draw_field(1, RANGES)
     f = run_failure(d, pick_flow(d), keepalive_ms=None)
     assert set(f.lost_before) == set(LOSS_CAUSES)
