@@ -235,8 +235,50 @@ impl<
     /// or one it relays, which keeps the route when the table is full
     /// ([`OriginatorRecord::idle_rounds`]). Does nothing for an unknown one.
     pub fn note_used(&mut self, destination: Mac) {
+        self.note_used_from(destination, None)
+    }
+    /// proto
+    pub fn note_used_from(&mut self, destination: Mac, from: Option<Mac>) {
         if let Some(record) = self.originator_table.get_mut(&destination) {
             record.idle_rounds = 0;
+            record.rate += 1.0;
+            let b = from.map_or(0, |m| m.0.iter().fold(7u8,|a,x|a.wrapping_mul(31).wrapping_add(*x)) % 8);
+            record.srcs[0] |= 1 << b;
+        } else if crate::knobs().0 == 10 && !self.wanted.iter().any(|m| *m == destination) {
+            if self.wanted.is_full() { let _ = self.wanted.pop_front(); }
+            let _ = self.wanted.push_back(destination);
+        }
+    }
+    /// proto: lower goes first
+    fn keep_score(&self, r: &OriginatorRecord, now: Millis, seed_ms: u32) -> f32 {
+        let missed = r.paths.iter().map(|p| now.elapsed_since(p.last_heard) as f32 / Self::expected_interval_ms(p.interval_estimate_ms, seed_ms).max(1) as f32).fold(99.0f32, f32::min);
+        let alive = { let m = missed - 1.0; if m <= 0.0 { 1.0 } else { 1.0 / ((1u64 << (m as u32).min(30)) as f32 * (1.0 + (m - (m as u32) as f32))) } };
+        let deps = || self.originator_table.values().filter(|q| q.best_next_hop == Some(r.neighbor_ident) && q.neighbor_ident != r.neighbor_ident).count() as f32;
+        let used_deps = || self.originator_table.values().filter(|q| q.best_next_hop == Some(r.neighbor_ident)).map(|q| q.idle_rounds).min().unwrap_or(255);
+        let breadth = || (r.srcs[0] | r.srcs[1]).count_ones() as f32;
+        let tq = f32::from(r.max_tq) / 255.0;
+        let idle = f32::from(r.idle_rounds);
+        match crate::knobs().0 {
+            0 => 0.0,
+            1 | 10 => -idle,
+            2 => r.rate,
+            3 => tq,
+            4 => deps(),
+            5 => breadth(),
+            6 => { let d = deps(); 0.3 / (1.0 + idle) + 0.2 * r.rate / (r.rate + 5.0) + 0.2 * breadth() / 8.0 + 0.15 * d / (d + 4.0) + 0.15 * tq }
+            7 => r.rate * tq,
+            8 => -f32::from(r.idle_rounds.min(used_deps())),
+            9 => -idle + tq * 0.99,
+            11 => -idle + r.rate / (r.rate + 5.0) * 0.99,
+            12 => { let d = deps(); 0.2 / (1.0 + idle) + 0.2 * r.rate / (r.rate + 5.0) + 0.2 * breadth() / 8.0 + 0.2 * d / (d + 4.0) + 0.2 * tq }
+            13 => r.rate * alive,
+            14 => r.rate * alive * tq,
+            15 => r.rate * alive * breadth(),
+            16 => -idle - 4.0 * (missed - 1.0).max(0.0),
+            17 => -idle + breadth() / 9.0,
+            18 => -idle + (breadth() + r.rate / (r.rate + 5.0) * 0.99) / 10.0,
+            19 => -idle - (4.0 * (missed - 1.0).max(0.0)).min(200.0) as u8 as f32 + breadth() / 9.0,
+            _ => 0.0,
         }
     }
 
@@ -257,7 +299,7 @@ impl<
         destination: Mac,
         from: Mac,
     ) -> Option<Mac> {
-        self.note_used(destination);
+        self.note_used_from(destination, Some(from));
         let record = self.originator_table.get(&destination)?;
         let best = self.select_path(now, record, None)?.neighbor_ident;
         if best != from {
@@ -1650,6 +1692,9 @@ impl<
     /// Remember the sequence-number state of an originator evicted for room,
     /// dropping the oldest remembered one when the memory is full (#104).
     fn remember_evicted(&mut self, orig: Mac, record: &OriginatorRecord, now: Millis) {
+        while self.evicted_seqnos.len() >= crate::knobs().2 {
+            if self.evicted_seqnos.pop_front().is_none() { return; }
+        }
         if self.evicted_seqnos.is_full() {
             let _ = self.evicted_seqnos.pop_front();
         }
@@ -1827,21 +1872,22 @@ impl<
             // which is the *largest* elapsed, not the smallest stamp -- see
             // `note_proven` and `interfaces::time`.
             let seed_ms = self.seed_interval_ms();
-            if self.originator_table.len() >= MAX_ORIGINATORS
+            if self.originator_table.len() >= crate::knobs().1.min(MAX_ORIGINATORS)
                 && let Some(victim) = self
                     .originator_table
                     .values()
-                    .max_by_key(|r| {
-                        (
-                            Self::silent(now_ms, r, seed_ms),
-                            r.idle_rounds,
-                            now_ms.elapsed_since(r.last_heard),
-                        )
+                    .max_by(|a, b| {
+                        let k = |r: &OriginatorRecord| (!matches!(crate::knobs().0, 0 | 13..=16 | 19) && Self::silent(now_ms, r, seed_ms), -self.keep_score(r, now_ms, seed_ms), now_ms.elapsed_since(r.last_heard));
+                        let (a, b) = (k(a), k(b));
+                        a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2))
                     })
                     .map(|r| r.neighbor_ident)
             {
                 trace!(orig = ?victim, "originator table full, evicting least-recently-used");
                 if let Some(evicted) = self.originator_table.remove(&victim) {
+                    if crate::log_rows() {
+                        std::eprintln!("evict {} {:?} {:?} {}", std::format!("{now_ms:?}"), self.self_ident, victim, evicted.idle_rounds);
+                    }
                     self.remember_evicted(victim, &evicted, now_ms);
                 }
                 evicted_for_room = true;
@@ -1864,7 +1910,9 @@ impl<
                 resync_watch: restored.and_then(|r| r.resync_watch),
                 paths: heapless::Vec::new(),
                 last_echoed: 0,
-                idle_rounds: crate::NEVER_USED,
+                idle_rounds: if crate::knobs().0 == 10 && self.wanted.iter().any(|m| *m == orig_ident) { 0 } else { crate::NEVER_USED },
+                rate: 0.0,
+                srcs: [0; 2],
             };
             // Past capacity the same originators are evicted and re-learned
             // every round, which must not be an `info!` line per OGM.
@@ -1946,6 +1994,8 @@ impl<
         let is_new_seqno = admission.advanced();
         if is_new_seqno {
             record.idle_rounds = record.idle_rounds.saturating_add(1);
+            record.rate *= 0.75;
+            if incoming_seqno % 4 == 0 { record.srcs = [0, record.srcs[0]]; }
         }
         if admission.high_water_written() {
             record.advertised_tq = None;

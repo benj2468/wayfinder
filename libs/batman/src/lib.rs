@@ -346,7 +346,7 @@ pub struct BroadcastSeqnoEntry {
 /// its profile than that degrades to the old behaviour for the excess, never
 /// worse. Fixed rather than a capacity-profile parameter, and kept small
 /// because every board pays it: at 28 bytes an entry it is ~0.45 KiB.
-pub const EVICTED_SEQNO_MEMORY: usize = 16;
+pub const EVICTED_SEQNO_MEMORY: usize = 512;
 
 /// The OGM sequence-number state of an originator evicted for room, kept so a
 /// re-learn continues it (see [`EVICTED_SEQNO_MEMORY`]).
@@ -834,8 +834,17 @@ pub struct OriginatorRecord {
     ///
     /// Counted in OGMs rather than time because one byte then holds it.
     pub idle_rounds: u8,
+    /// proto
+    pub rate: f32,
+    /// proto
+    pub srcs: [u8;2],
 }
 
+extern crate std;
+/// proto
+pub fn knob(name:&'static str, d:usize)->usize{ std::env::var(name).ok().and_then(|v|v.parse().ok()).unwrap_or(d) }
+/// proto
+pub fn knobs()->&'static (usize,usize,usize){ static K:std::sync::OnceLock<(usize,usize,usize)>=std::sync::OnceLock::new(); K.get_or_init(||(knob("WF_POLICY",1),knob("WF_CAP",128),knob("WF_MEM",16))) }
 /// [`OriginatorRecord::idle_rounds`] of an originator this node has not sent
 /// anything toward.
 pub const NEVER_USED: u8 = u8::MAX;
@@ -928,6 +937,9 @@ pub struct BatmanEngine<
     /// Sequence-number state of the originators most recently evicted from
     /// [`Self::originator_table`] to make room, oldest first, so re-learning
     /// one continues its high-water (#104, [`EVICTED_SEQNO_MEMORY`]).
+    /// proto
+    pub wanted: heapless::Deque<Mac, 16>,
+    /// proto
     pub evicted_seqnos: heapless::Deque<EvictedSeqno, EVICTED_SEQNO_MEMORY>,
     /// Highest broadcast sequence number seen per originator, used to drop
     /// duplicate flooded broadcasts.  Broadcast and OGM sequence numbers are
@@ -1137,6 +1149,7 @@ impl<
             broadcast_sequence_number: 0,
             originator_table: FnvIndexMap::new(),
             evicted_seqnos: heapless::Deque::new(),
+            wanted: heapless::Deque::new(),
             broadcast_seqno: FnvIndexMap::new(),
             local_mcast: HVec::new(),
             mcast_members: HVec::new(),
@@ -1196,4 +1209,10 @@ impl<
     pub fn mcast_emit_overflows(&self) -> u32 {
         self.mcast_emit_overflows
     }
+}
+
+/// proto: print each row dropped for room (`WF_LOG=1`): time, node, row, rounds since used
+pub fn log_rows() -> bool {
+    static K: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *K.get_or_init(|| knob("WF_LOG", 0) == 1)
 }

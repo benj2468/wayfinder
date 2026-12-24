@@ -146,6 +146,8 @@ impl PyOriginatorRecord {
             last_echoed: _,
             // Eviction order in a full table, the same.
             idle_rounds: _,
+            rate: _,
+            srcs: _,
         } = record;
         Self {
             originator: PyMac(*neighbor_ident),

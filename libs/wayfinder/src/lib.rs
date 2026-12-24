@@ -94,11 +94,11 @@ crate::define_profile! {
     /// must match the router's name this rather than repeating the literals;
     /// `router_defaults_preserve_todays_capacities` pins the two together.
     pub default {
-        originators: 128,
+        originators: 512,
         interfaces: 8,
         mcast_members: 64,
         local_mcast: 16,
-        ident_table: 128,
+        ident_table: 512,
         ident_live: 100,
         link_quality: 64,
         neighbor_keys: 64,
@@ -344,7 +344,7 @@ pub const MIN_KEEPALIVE_INTERVAL: core::time::Duration = core::time::Duration::f
 /// (a `heapless` map requirement) and is also the bound on the broadcast-dedup
 /// table; 128 leaves headroom over a typical mesh.  Exposed so the management
 /// API can report how close the table is to saturation.
-pub const ORIGINATOR_CAPACITY: usize = 128;
+pub const ORIGINATOR_CAPACITY: usize = 512;
 
 /// Time constant of the throughput EWMA, in microseconds.  An idle interface's
 /// estimated rate decays to ~37% of its prior value over this window, so it is
