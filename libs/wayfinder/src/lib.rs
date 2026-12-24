@@ -1343,6 +1343,13 @@ impl<
         self.batman.ogm_refloods_suppressed()
     }
 
+    /// How many times a better path took the slot of one a full record already
+    /// held, across every originator: see
+    /// [`batman::BatmanEngine::path_displacements`].
+    pub fn path_displacements(&self) -> u32 {
+        self.batman.path_displacements()
+    }
+
     /// How many OGMs this node dropped as its own re-flood, echoed back by a
     /// neighbour — see [`batman::BatmanEngine::ogm_echoes_dropped`].
     pub fn ogm_echoes_dropped(&self) -> u32 {
