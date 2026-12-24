@@ -61,8 +61,9 @@ def test_run_sweep_builds_an_independent_simulation_per_value():
     assert fast_final_distance > slow_final_distance
 
 
-def _odd_only(n: int) -> list[int] | None:
-    return [n, 10 * n] if n % 2 else None
+_odd_only = {n: [n, 10 * n] for n in (1, 3, 5)}.get
+"""Results for odd items, `None` for the rest. A dict's `get`, because a worker
+process cannot import a function defined in a test module."""
 
 
 @pytest.mark.parametrize("jobs", [1, 3])
