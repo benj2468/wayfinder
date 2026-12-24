@@ -37,6 +37,7 @@ from reroute_sweep import (
     pick_flow,
     print_summary,
     run_failure,
+    run_sweep,
     showcase,
     summarise,
 )
@@ -96,6 +97,29 @@ def test_a_failure_is_deterministic_for_its_seed():
     d = draw_field(3, RANGES)
     p = pick_flow(d)
     assert run_failure(d, p, keepalive_ms=None) == run_failure(d, p, keepalive_ms=None)
+
+
+def test_a_failure_runs_on_the_schedule_its_mac_seed_draws():
+    d = draw_field(3, RANGES)
+    p = pick_flow(d)
+    fixed = run_failure(d, p, keepalive_ms=None)
+    drawn = [run_failure(d, p, keepalive_ms=None, mac_seed=m) for m in (3, 1003)]
+    # Same field, flow and channel seed: only the OGM schedule differs.
+    assert any(f != fixed for f in drawn)
+
+
+@pytest.mark.parametrize("mac_offset", [0, 1000])
+def test_the_sweep_draws_each_seeds_ogm_schedule_from_that_seed(mac_offset):
+    # wf-zywu: the probe that picks the flow and every setting's run share it.
+    failures, _ = run_sweep(seeds=(3, 4), settings=(None,), mac_offset=mac_offset)
+    expected = []
+    for seed in (3, 4):
+        d = draw_field(seed, RANGES)
+        p = pick_flow(d, mac_seed=seed + mac_offset)
+        expected.append(
+            run_failure(d, p, keepalive_ms=None, mac_seed=seed + mac_offset)
+        )
+    assert failures == expected
 
 
 def _synthetic(

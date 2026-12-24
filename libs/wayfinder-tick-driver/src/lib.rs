@@ -644,7 +644,6 @@ impl Driver {
 
 #[cfg(test)]
 mod tests {
-    use beans_rs::known_bug;
     use wayfinder::DEFAULT_BATMAN_ETHER_TYPE;
     use wayfinder::batman::wire::BATMAN_VERSION;
     use wayfinder::batman::wire::BatmanOgmPacket;
@@ -1232,10 +1231,6 @@ mod tests {
 
     /// A node that has gone quiet leaves the routing table whether or not this
     /// node sends OGMs of its own. The first case shows the wait is long enough.
-    #[known_bug(
-        "wf-1vyt",
-        expected = "tx_ogm false: the departed node is still routed"
-    )]
     #[test]
     fn a_departed_node_ages_out_with_tx_ogm_off() {
         for tx_ogm in [true, false] {

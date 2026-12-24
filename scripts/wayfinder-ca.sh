@@ -343,6 +343,7 @@ cmd_secrets() {
     # script just copied, and the node has no variable holding it.
     # shellcheck disable=SC2029
     ssh "root@$ip" "
+        set -e
         chown wayfinder:wayfinder $remote
         chmod 0400 $remote
         systemctl restart wayfinder.service
@@ -353,7 +354,8 @@ cmd_secrets() {
         # non-fatal, since a deployment without selfJoin has no such unit.
         # '\$0 verify' is what reports a real failure here, with somewhere to
         # go next.
-        systemctl restart wayfinder-headscale-selfjoin.service || true"
+        systemctl restart wayfinder-headscale-selfjoin.service || true" \
+        || die "the CA did not take this trust material, or did not start on it: ssh root@$ip systemctl status wayfinder.service"
     info "trust material in place; wayfinder.service restarted"
 }
 

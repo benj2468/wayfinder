@@ -23,6 +23,9 @@ use wayfinder_protos::service::AlarmSeverityData;
 use wayfinder_protos::service::AlarmSubjectData;
 use wayfinder_protos::service::AlarmsData;
 use wayfinder_protos::service::AuthorityDataProvider;
+use wayfinder_protos::service::DeliveryDestinationData;
+use wayfinder_protos::service::DeliveryFirstHopData;
+use wayfinder_protos::service::DeliveryStatusData;
 use wayfinder_protos::service::EgressDecisionData;
 use wayfinder_protos::service::EnrollmentPolicyStatusData;
 use wayfinder_protos::service::InterfaceThroughputData;
@@ -129,6 +132,9 @@ pub struct Mock {
     /// convincingly. [`Mock::raising`] is the other half — it composes onto any
     /// flavor, so the two states can be compared without a second node.
     alarms: AlarmsData,
+    /// Whether the one interface tracks deliveries, as changed through
+    /// `SetConfig`.
+    track_data: bool,
 }
 
 impl Default for Mock {
@@ -176,6 +182,7 @@ impl Default for Mock {
             pending_csrs: None,
             ca: None,
             alarms: AlarmsData::default(),
+            track_data: false,
         }
     }
 }
@@ -220,6 +227,7 @@ impl Mock {
             pending_csrs: None,
             ca: None,
             alarms: AlarmsData::default(),
+            track_data: false,
         }
     }
 
@@ -247,6 +255,7 @@ impl Mock {
             }]),
             ca: None,
             alarms: AlarmsData::default(),
+            track_data: false,
         }
     }
 
@@ -280,6 +289,7 @@ impl Mock {
             pending_csrs: None,
             ca: Some(ca),
             alarms: AlarmsData::default(),
+            track_data: false,
         }
     }
 
@@ -339,6 +349,7 @@ impl Mock {
             pending_csrs: None,
             ca: Some(ca),
             alarms: AlarmsData::default(),
+            track_data: false,
         }
     }
 
@@ -511,10 +522,30 @@ impl RouterReads for Mock {
             rx_ogm: true,
             tx_data: false,
             rx_data: true,
-            track_data: false,
+            track_data: self.track_data,
             tx_keepalive_interval_ms: Some(2000),
             iface_name: "lora0".into(),
         }]
+    }
+
+    fn delivery_status(&self) -> DeliveryStatusData {
+        DeliveryStatusData {
+            boot_epoch: Some(7),
+            destinations: vec![DeliveryDestinationData {
+                destination: vec![0, 0, 0, 0, 0, 2],
+                untracked_frames: 0,
+                first_hops: vec![DeliveryFirstHopData {
+                    first_hop: vec![0, 0, 0, 0, 0, 3],
+                    first_seqno: 0,
+                    sent: 1234,
+                    delivered: 987,
+                    judged: 1200,
+                    ratio: Some(204),
+                    ratio_age_ms: Some(1500),
+                }],
+            }],
+            ..Default::default()
+        }
     }
 
     fn keepalive_table(&self) -> Vec<KeepAliveEntryData> {
@@ -682,6 +713,9 @@ impl RouterWrites for Mock {
         }
         if let Some(lazy) = config.lazy_cert_distribution {
             self.security.lazy_cert_distribution = lazy;
+        }
+        if let Some(track) = config.link_features.and_then(|lf| lf.track_data) {
+            self.track_data = track;
         }
         if config.enrollment.is_some() {
             // Mirrors `RouterAdapter::set_config`. The authority's state lives

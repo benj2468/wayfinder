@@ -34,7 +34,8 @@
 //! minting one from a pseudo-random source would be a real weakness rather than
 //! a quality question, and these boards have no radio running to supply the
 //! other condition.
-//! [`TrngSource`] enables the ADC path for exactly as long as the mint takes.
+//! [`TrngSource`] enables the ADC path for as long as [`resolve`] runs, which
+//! also draws this boot's nonce session from it.
 //!
 //! **A write stalls execution, because the flash being written is the flash the
 //! code runs from.** `esp-storage` disables the cache and runs the erase/write
@@ -53,6 +54,8 @@ use tracing::info;
 use tracing::warn;
 use wayfinder::interfaces::frame::Mac;
 use wayfinder::wayfinder_auth::Keypair;
+use wayfinder::wayfinder_auth::SESSION_ENTROPY_LEN;
+use wayfinder::wayfinder_auth::SessionEntropy;
 use wayfinder_embedded_driver::NodeStore;
 use wayfinder_embedded_driver::NullStore;
 use wayfinder_embedded_driver::identity::IdentityError;
@@ -120,6 +123,8 @@ pub enum Identity {
         record: NodeRecord,
         /// The settings store the management API writes through.
         store: BoardStore,
+        /// This boot's nonce session; see [`Identity::take_session`].
+        session: Option<SessionEntropy>,
     },
     /// No usable durable medium. The board routes under its [`from_efuse`]
     /// address with **no seed**, so it cannot hold a credential.
@@ -133,6 +138,8 @@ pub enum Identity {
         mac: Mac,
         /// A store that refuses every write, with a reason.
         store: NullStore,
+        /// This boot's nonce session; see [`Identity::take_session`].
+        session: Option<SessionEntropy>,
     },
 }
 
@@ -150,6 +157,21 @@ impl Identity {
         match self {
             Identity::Durable { record, .. } => Some(record),
             Identity::Ephemeral { .. } => None,
+        }
+    }
+
+    /// Take this boot's challenge-nonce session, for `Driver::seed_session`
+    /// (design 51 §4.4). Drawn from the chip's random source on every boot,
+    /// with or without a durable store, and never stored or derived from the
+    /// seed.
+    ///
+    /// `None` once taken, or on a boot with no true random source, where a
+    /// session would be a guess.
+    pub fn take_session(&mut self) -> Option<SessionEntropy> {
+        match self {
+            Identity::Durable { session, .. } | Identity::Ephemeral { session, .. } => {
+                session.take()
+            }
         }
     }
 
@@ -223,37 +245,8 @@ fn store_partition(flash: &mut BoardFlash) -> Option<(u32, u32)> {
 /// stack-budget-esp32`).
 #[inline(never)]
 pub fn resolve(mut flash: BoardFlash, rng: RNG<'static>, adc1: ADC1<'static>) -> Identity {
-    let Some((offset, len)) = store_partition(&mut flash) else {
-        return ephemeral();
-    };
-
-    // `FlashStore::new` bounds its two pages against the whole chip, which is
-    // not the question — the store must fit the partition *declared for it*, or
-    // it would happily write past the end into whatever follows. Checked here
-    // because only this function knows which partition was asked for.
-    let needed = 2 * BoardFlash::SECTOR_SIZE;
-    if len < needed {
-        error!(
-            partition = STORE_PARTITION,
-            len, needed, "the store partition is too small for two erase pages"
-        );
-        return ephemeral();
-    }
-    let store = match FlashStore::new(flash, offset) {
-        Ok(store) => store,
-        Err(e) => {
-            error!(
-                ?e,
-                offset, "durable store misconfigured; this node cannot hold a credential"
-            );
-            return ephemeral();
-        }
-    };
-
-    // The ADC entropy source, held for exactly as long as a mint could need it
-    // — see the module docs for why the bare `Rng` will not do here. Enabling
-    // it costs nothing on a boot that loads an existing record; `mint` is only
-    // called when there is no seed to load.
+    // The ADC entropy source, held for exactly as long as a draw could need it
+    // — see the module docs for why the bare `Rng` will not do here.
     let _trng_source = TrngSource::new(rng, adc1);
     // Taken *before* the store is consulted, because `load_or_init_record`'s
     // mint cannot fail: a closure that logged and returned its zeroed buffer
@@ -266,9 +259,43 @@ pub fn resolve(mut flash: BoardFlash, rng: RNG<'static>, adc1: ADC1<'static>) ->
         Ok(trng) => trng,
         Err(e) => {
             error!(?e, "no true random source; refusing to mint a seed");
-            return ephemeral();
+            return ephemeral(None);
         }
     };
+
+    // Ahead of the store, so every path below (the fallback included) carries
+    // one.
+    let mut session = [0u8; SESSION_ENTROPY_LEN];
+    trng.read(&mut session);
+    let session = Some(SessionEntropy::from_random_bytes(session));
+
+    let Some((offset, len)) = store_partition(&mut flash) else {
+        return ephemeral(session);
+    };
+
+    // `FlashStore::new` bounds its two pages against the whole chip, which is
+    // not the question — the store must fit the partition *declared for it*, or
+    // it would happily write past the end into whatever follows. Checked here
+    // because only this function knows which partition was asked for.
+    let needed = 2 * BoardFlash::SECTOR_SIZE;
+    if len < needed {
+        error!(
+            partition = STORE_PARTITION,
+            len, needed, "the store partition is too small for two erase pages"
+        );
+        return ephemeral(session);
+    }
+    let store = match FlashStore::new(flash, offset) {
+        Ok(store) => store,
+        Err(e) => {
+            error!(
+                ?e,
+                offset, "durable store misconfigured; this node cannot hold a credential"
+            );
+            return ephemeral(session);
+        }
+    };
+
     let mint = || {
         let mut seed = [0u8; Keypair::SEED_LEN];
         trng.read(&mut seed);
@@ -299,6 +326,7 @@ pub fn resolve(mut flash: BoardFlash, rng: RNG<'static>, adc1: ADC1<'static>) ->
             Identity::Durable {
                 record,
                 store: RecordSettings::new(persisted),
+                session,
             }
         }
         Err(IdentityError::Decode { error, repaired }) => {
@@ -316,20 +344,20 @@ pub fn resolve(mut flash: BoardFlash, rng: RNG<'static>, adc1: ADC1<'static>) ->
                      until its flash is erased"
                 );
             }
-            ephemeral()
+            ephemeral(session)
         }
         Err(e) => {
             error!(
                 ?e,
                 "this node's durable record could not be read; it cannot hold a credential"
             );
-            ephemeral()
+            ephemeral(session)
         }
     }
 }
 
 /// The no-store posture: an eFuse address and nothing durable behind it.
-fn ephemeral() -> Identity {
+fn ephemeral(session: Option<SessionEntropy>) -> Identity {
     let mac = from_efuse();
     warn!(
         ?mac,
@@ -338,5 +366,6 @@ fn ephemeral() -> Identity {
     Identity::Ephemeral {
         mac,
         store: NullStore::default(),
+        session,
     }
 }

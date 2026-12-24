@@ -462,6 +462,21 @@ pub fn parse_key32(s: &str) -> anyhow::Result<[u8; 32]> {
 /// as a stall rather than a hang.
 const RESPONSE_DEADLINE: Duration = Duration::from_secs(10);
 
+/// Run `connect`, everything between dialling `addr` and having a usable
+/// connection, under one [`RESPONSE_DEADLINE`].
+///
+/// A port forward or a container's port proxy accepts the connection whatever
+/// the far end is doing, so a hung node shows up as a handshake that never
+/// finishes rather than as a refused dial.
+async fn within_connect_deadline<T>(
+    addr: &NodeAddr,
+    connect: impl Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    timeout(RESPONSE_DEADLINE, connect).await.map_err(|_| {
+        anyhow!("tls://{addr} did not finish connecting within {RESPONSE_DEADLINE:?}")
+    })?
+}
+
 /// A connected management-API client over a single transport.
 pub struct Client {
     conn: Conn,
@@ -476,8 +491,18 @@ impl Client {
     /// handshake it sends its membership certificate (`identity.cert`; empty to
     /// bootstrap an un-enrolled node), which the node binds to the handshake key
     /// and authorizes via `decide_access`. Returns once authentication succeeds;
-    /// a rejection surfaces as an error.
+    /// a rejection surfaces as an error, and so does a node that has not
+    /// finished answering within ten seconds.
     pub async fn connect_tls(
+        addr: &NodeAddr,
+        node_key: &[u8; 32],
+        identity: &Identity,
+    ) -> anyhow::Result<Self> {
+        within_connect_deadline(addr, Self::connect_tls_unbounded(addr, node_key, identity)).await
+    }
+
+    /// [`connect_tls`](Self::connect_tls) without its deadline.
+    async fn connect_tls_unbounded(
         addr: &NodeAddr,
         node_key: &[u8; 32],
         identity: &Identity,
@@ -1694,7 +1719,14 @@ impl Client {
 /// and the caller must confirm the value with a person before using it as a
 /// pin. A programmatic caller that skips that confirmation has built an
 /// unauthenticated management client.
+///
+/// Fails if the node has not finished the handshake within ten seconds.
 pub async fn probe_node_key(addr: &NodeAddr) -> anyhow::Result<[u8; 32]> {
+    within_connect_deadline(addr, probe_node_key_unbounded(addr)).await
+}
+
+/// [`probe_node_key`] without its deadline.
+async fn probe_node_key_unbounded(addr: &NodeAddr) -> anyhow::Result<[u8; 32]> {
     // An ephemeral identity: this connection issues no request, so what it
     // presents is never authorized against anything, and minting a throwaway
     // key avoids reaching for a real one to do it.
