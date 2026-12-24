@@ -210,7 +210,8 @@ implementer starts from something rather than nothing:
 - **`CaLog`'s directory-fsync gap**: explicitly *not* something this
   refactor should fix incidentally — call it out if a future session wants
   to close it, but don't let a mechanical extraction quietly change
-  durability guarantees CaLog's own design already accepted.
+  durability guarantees CaLog's own design already accepted. **Closed since**
+  (wf-j8et): `FileStore` flushes the directory after the rename.
 
 ## 5. Security considerations
 

@@ -371,3 +371,13 @@ fn a_multicast_destination_that_leads_back_leaves_the_list() {
     );
     assert_eq!(engine.mcast_unroutable_dests, before + 1);
 }
+
+/// Our own frame heard back (a repeater, or a forged source) carries no path:
+/// a next hop that is this node leads nowhere.
+#[test]
+fn an_ogm_from_our_own_address_is_not_a_path() {
+    let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(ME)));
+    feed_ogm(&mut engine, ME, 1, Duration::ZERO);
+    assert!(!engine.originator_table.contains_key(&mac(DEST)));
+    assert_eq!(engine.next_hop(Duration::ZERO, mac(DEST)), None);
+}

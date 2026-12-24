@@ -87,7 +87,10 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    learned even when its seqno is behind the originator's high-water, as long
    as it is newer than what that neighbor's own path holds (#164): an
    originator's interfaces share one counter, so a later number heard directly
-   can overtake a relayed earlier one every round. Re-flooding and membership
+   can overtake a relayed earlier one every round. A full record gives its
+   weakest path's slot to a new one that ranks above it, never the next hop's,
+   and only on a current OGM (`displace_weakest`,
+   `docs/design/implemented/43-path-slot-admission.md`). Re-flooding and membership
    freshness still follow the high-water.
 3. Computes path quality (TQ −= 10 per hop). On an open mesh, ranking, the
    re-flood and `max_tq` all read `effective_tq`, which scales a path's TQ by

@@ -17,38 +17,35 @@ lasts `EVENT_FOR_S`. **Responses** (`ARMS`): `fixed` never moves; `alone` moves
 each radio to the next channel on its own alarm; `search` also goes looking when
 it finds nobody there; `together` is design 53's rule, `wayfinder_sim.agility`.
 
-**Results.** Seeds 100-139. The rule's timings were settled on seeds 0-11.
-Delivery is about 61% with nothing wrong: a mesh has no link-layer retries here,
-and these fields are full of marginal links. Read the rest against that.
-
-These figures were measured with every seed on one OGM schedule (`FIXED_MACS`).
-Only `spot`'s `fixed`, `alone` and `together` have been re-measured on drawn
-ones, on two draws (`--mac-offset` 0 and 1000, stopping at 90 s): `together`
-escapes in all 40 fields on both (6.5 s, worst 7.0 s) and delivers 61.0-61.5%
-while the jammer is on, against 36.3-38.2% for staying put and 32.8-33.1% for
-`alone`. The other attacks, `search` and everything after the jamming stops
-are still to do (wf-zywu).
+**Results.** Seeds 100-139 on each of two draws of the OGM schedule
+(`--mac-offset` 0 and 1000); a range is over the two. The rule's timings were
+settled on seeds 0-11. Delivery is about 64% with nothing wrong: a mesh has no
+link-layer retries here, and these fields are full of marginal links. Read the
+rest against that.
 
 - *One radio jammed* (`spot`). `together` has every radio on a clear channel
   in all 40 fields, 6.5 s after the jammer starts (worst 7.0 s), and delivers
-  59.3% while it is on, against 35.2% for staying put. Moving `alone` is worse
-  than not moving (31.6%): the jammed radio leaves, nobody follows, and it is
-  still gone once the jamming is over (34.3% delivered then). `search` brings it
-  back in 31 fields, but only after the jamming stops.
+  61-62% while it is on, against 36-38% for staying put. Moving `alone` is worse
+  than not moving (33%): the jammed radio leaves, nobody follows, and it is
+  still gone once the jamming is over (35-36% delivered then). `search` brings it
+  back in 32 to 33 fields, but only after the jamming stops.
 - *Every radio jammed on one channel* (`blanket`). Staying put delivers
   nothing. `together` escapes in all 40 fields (6.5 s, worst 11.5 s) and
-  delivers 53.0%. `alone` does nearly as well here, since every alarm goes
-  off at once: 37 fields, 54.4%. The other three leave radios behind.
+  delivers 55%. `alone` does nearly as well here, since every alarm goes
+  off at once: 38 to 39 fields, 56%. The others leave radios behind.
 - *A jammer that follows*, finding the mesh again every 15 s. Delivery falls to
-  36.2%: each time it comes back costs the mesh about 6 s of its 15. It never
-  splits it for good: all 40 fields are whole at the end.
+  37%: each time it comes back costs the mesh about 6 s of its 15. It never
+  splits it for good: all 40 fields are whole at the end, the slowest 19 s after
+  the jamming stops.
 - *Every channel jammed.* Nothing gets through, whatever the radios do. What the
   rule has to do is undo its own scattering afterwards, and staying put is
-  better at that by having nothing to undo. With `together` all 40 fields are
-  whole again within the 55 s left of the run (median 11.8 s, worst 54.5 s).
+  better at that by having nothing to undo. With `together` 37 of 40 fields are
+  whole again within the 55 s left of the run (median 11-16 s, worst 54 s).
+  With `--end-s 260` all 40 are, the slowest 68 s after the jamming stops on one
+  draw and 95 s on the other.
 - *Nothing wrong, or a radio powers off.* No radio moved with the mesh or went
   searching in any field. A few sent a handful of messages, scouting for
-  neighbours lost to fading: at most 0.02% of the airtime.
+  neighbours lost to fading: about 0.01% of the airtime.
 
 **Not modelled.** Radios that move; a jammer that covers part of the channels or
 moves itself; carrier sense, which on a real radio can stop a jammed node from

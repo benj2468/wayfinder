@@ -516,6 +516,16 @@ pub struct InterfaceThroughput {
     pub tx_fps: f64,
 }
 
+/// The `i_max` of an interface's OGM schedule in milliseconds, or the default
+/// one's where none is configured.
+fn i_max_ms(timer: Option<&batman::TrickleTimer>) -> u32 {
+    timer
+        .map_or(batman::DEFAULT_OGM_INTERVAL, |t| t.i_max())
+        .as_millis()
+        .try_into()
+        .unwrap_or(u32::MAX)
+}
+
 /// Wire length of a link frame carrying a `payload_len`-byte payload: the
 /// Ethernet-shaped header `[dst: Mac][src: Mac][protocol: u16]` plus the
 /// payload.  The receive path measures throughput in these whole-frame bytes so
@@ -1333,6 +1343,13 @@ impl<
         self.batman.ogm_refloods_suppressed()
     }
 
+    /// How many times a better path took the slot of one a full record already
+    /// held, across every originator: see
+    /// [`batman::BatmanEngine::path_displacements`].
+    pub fn path_displacements(&self) -> u32 {
+        self.batman.path_displacements()
+    }
+
     /// How many OGMs this node dropped as its own re-flood, echoed back by a
     /// neighbour — see [`batman::BatmanEngine::ogm_echoes_dropped`].
     pub fn ogm_echoes_dropped(&self) -> u32 {
@@ -1836,9 +1853,10 @@ impl<
         // tick prunes on the same predicate, but a management read landing
         // between the two would still show the node an operator was just told
         // is gone — which is exactly what it looked like from the dashboard.
-        let batman = &self.batman;
+        // By the shun rather than by the routing table: a new neighbour whose
+        // OGM brought the revocation is measured already and not yet routed.
         self.link_quality
-            .retain_live(|neighbor| batman.originator_table.contains_key(&neighbor));
+            .retain_live(|neighbor| !auth.is_shunned(neighbor));
     }
 
     /// Give back revocation records this node stored before a restart, and
@@ -2004,9 +2022,18 @@ impl<
         if !shunned {
             let quality = normalize_quality(&metrics);
             let now_ms = Millis::from_duration(now);
+            // The configured speeds even with auth on, unlike
+            // `interface_toward`: which row is dropped decides no route.
+            let (speeds, timers) = (&self.link_speeds, &self.batman.ogm_timers);
+            let link = |i| {
+                Some(EgressLink {
+                    speed: speeds.get(i).copied().unwrap_or_default(),
+                    i_max_ms: i_max_ms(timers.get(i)),
+                })
+            };
             let full = self
                 .link_quality
-                .update(now_ms, frame.src, iface_idx, quality);
+                .observe(now_ms, frame.src, iface_idx, quality, link);
             if packet_type == Some(BatmanPacketType::Keepalive) {
                 self.link_quality
                     .note_keepalive(now_ms, frame.src, iface_idx);
@@ -2388,8 +2415,7 @@ impl<
             && auth.take_trickle_reset_hint()
         {
             self.batman.reset_ogm_timers(now);
-            self.batman.revoke_originators(auth.macs_to_purge());
-            self.batman.purge_stale(now);
+            self.purge_revoked(now);
         }
         false
     }
@@ -3902,14 +3928,7 @@ impl<
                 .best_interface_among(Millis::from_duration(now), neighbor, |i| {
                     admit(i).then(|| EgressLink {
                         speed: speed(i),
-                        i_max_ms: self
-                            .batman
-                            .ogm_timers
-                            .get(i)
-                            .map_or(batman::DEFAULT_OGM_INTERVAL, |t| t.i_max())
-                            .as_millis()
-                            .try_into()
-                            .unwrap_or(u32::MAX),
+                        i_max_ms: i_max_ms(self.batman.ogm_timers.get(i)),
                     })
                 });
         if verified == 0 {
@@ -7343,6 +7362,31 @@ mod ogm_auth_integration {
             !has_link_quality_row(&node, revoked),
             "a frame from a revoked sender must not re-create its link-quality row"
         );
+    }
+
+    /// The same, for a revocation that arrives over the air instead of from an
+    /// operator.
+    #[test]
+    fn a_flooded_revocation_drops_the_link_quality_row_at_once() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = router_with_auth(&authority, 1);
+        let mut relay = router_with_auth(&authority, 2);
+        let revoked = mac(9);
+        let ogm = poll_ogm_bytes(&mut router_with_auth(&authority, 9));
+        feed(&mut node, revoked, &ogm);
+        assert!(has_link_quality_row(&node, revoked));
+
+        let record = authority.revoke(revoked, 50, 1_000_000);
+        assert!(relay.ingest_revocation(&record, Duration::ZERO));
+        let ogm = poll_ogm_bytes(&mut relay);
+        feed(&mut node, mac(2), &ogm);
+
+        assert!(
+            !node.batman.originator_table.contains_key(&revoked),
+            "the revocation did not arrive, so this proves nothing"
+        );
+        assert!(!has_link_quality_row(&node, revoked));
+        assert!(has_link_quality_row(&node, mac(2)));
     }
 
     /// A node the authority re-admitted is accepted again, row and all.

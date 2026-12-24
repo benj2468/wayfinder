@@ -73,6 +73,16 @@ pub struct History {
 }
 
 impl History {
+    /// [`ingest_logs`](Self::ingest_logs), for a poll that asked from
+    /// `since_seq`. A poll slower than the interval overlaps the next, and the
+    /// reply that comes second repeats what the first brought: it is dropped,
+    /// and the following poll asks from the right place.
+    pub fn ingest_reply(&mut self, since_seq: u64, batch: LogRecords) {
+        if since_seq == self.next_seq {
+            self.ingest_logs(batch);
+        }
+    }
+
     /// Fold one poll's log batch into the scrollback and advance the cursor.
     ///
     /// A reported drop count becomes a [`LogEntry::Gap`] in stream position,
@@ -159,6 +169,19 @@ mod tests {
 
         assert_eq!(history.entries.len(), 3);
         assert!(matches!(history.entries[1], LogEntry::Gap(8)));
+    }
+
+    /// A poll slower than the interval overlaps the next, so two replies answer
+    /// from the same place in the log.
+    #[test]
+    fn overlapping_polls_show_each_line_once() {
+        let mut history = History::default();
+        history.ingest_reply(0, batch(&[0, 1], 0));
+        history.ingest_reply(0, batch(&[0, 1, 2], 0));
+        assert_eq!(history.entries.len(), 2);
+        assert_eq!(history.next_seq, 2);
+        history.ingest_reply(2, batch(&[2], 0));
+        assert_eq!(history.entries.len(), 3);
     }
 
     #[test]
