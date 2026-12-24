@@ -254,6 +254,7 @@ fn node(paths: &[NeighborStats], heard: &[(u8, u32)]) -> Engine {
         resync_watch: None,
         paths: paths.iter().cloned().collect(),
         last_echoed: 0,
+        idle_rounds: crate::NEVER_USED,
     };
     engine.originator_table.insert(mac(DEST), record).unwrap();
     for _ in 0..16 {

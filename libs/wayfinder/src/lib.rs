@@ -2957,6 +2957,7 @@ impl<
             if dest == self.self_ident() {
                 continue;
             }
+            self.batman.note_used(dest);
             let Some(next) = self.resolve_next_hop(now, dest) else {
                 // The quiet failure of the whole scheme, and worse here than on
                 // a relay: this node is the source, so the loss is total rather
@@ -3752,6 +3753,7 @@ impl<
         }
 
         // 1. Query BATMAN for the next-hop physical address
+        self.batman.note_used(dest);
         let Some(next_hop) = self.resolve_next_hop(now, dest) else {
             trace!(?dest, "drop: route known but no proven next hop");
             return Err(LocalSendError::RouteUnproven);
@@ -4070,8 +4072,8 @@ impl<
     }
 
     /// `(used, capacity)` of the originator (routing) table — how full the
-    /// fixed-capacity routing table is.  At capacity the least-recently-heard
-    /// originator is evicted to admit a new one.
+    /// fixed-capacity routing table is.  At capacity the originator that
+    /// has gone longest without carrying traffic is evicted to admit a new one.
     ///
     /// The capacity is **this router's** `ORIGINATORS`, not
     /// [`ORIGINATOR_CAPACITY`]. It used to be the latter, which made every
@@ -4366,6 +4368,60 @@ mod route_report_matches_dispatch {
         let mut tx = [0u8; 256];
         router.batman.note_exempt(via, iface);
         router.handle_frame(core::time::Duration::ZERO, iface, frame, &mut tx, &mut ());
+    }
+
+    /// A node's own packets keep a route in a full table, as relayed ones do
+    /// (wf-4s5x): the one node it has not sent to makes room.
+    #[test]
+    fn a_full_table_keeps_the_routes_we_send_on() {
+        let far = |n: u8| Mac([0, 0, 0, 0, 1, n]);
+        // Every row is heard at the same moment, so two different idle nodes
+        // show that being idle decides, not the table's order.
+        for idle in [0, 127] {
+            let mut router: CentralRouter = CentralRouter::new(mac(1));
+            for n in 0..128 {
+                learn_route_via(&mut router, 0, far(n), mac(2));
+            }
+            assert_eq!(router.batman.originator_table.len(), 128, "full");
+            let mut tx = [0u8; 256];
+            for n in (0..128).filter(|&n| n != idle) {
+                router
+                    .handle_local(core::time::Duration::ZERO, far(n), b"hi", &mut tx)
+                    .unwrap();
+            }
+
+            learn_route_via(&mut router, 0, far(200), mac(2));
+
+            assert!(!router.batman.originator_table.contains_key(&far(idle)));
+            assert_eq!(router.batman.originator_table.len(), 128);
+        }
+    }
+
+    /// The listeners a node multicasts to keep their routes as well: the source
+    /// of a multicast is using each listener's route (wf-4s5x).
+    #[test]
+    fn a_full_table_keeps_the_listeners_we_multicast_to() {
+        let far = |n: u8| Mac([0, 0, 0, 0, 1, n]);
+        for idle in [0, 127] {
+            let mut router: CentralRouter = CentralRouter::new(mac(1));
+            for n in 0..128 {
+                learn_route_via(&mut router, 0, far(n), mac(2));
+            }
+            assert_eq!(router.batman.originator_table.len(), 128, "full");
+            let listeners: Vec<Mac> = (0..128).filter(|&n| n != idle).map(far).collect();
+            let mut tx = [0u8; 256];
+            for dests in listeners.chunks(MAX_MCAST_DESTS) {
+                let mut out = crate::mcast_forwarding::Collect::default();
+                router
+                    .handle_local_mcast(core::time::Duration::ZERO, dests, b"hi", &mut tx, &mut out)
+                    .unwrap();
+            }
+
+            learn_route_via(&mut router, 0, far(200), mac(2));
+
+            assert!(!router.batman.originator_table.contains_key(&far(idle)));
+            assert_eq!(router.batman.originator_table.len(), 128);
+        }
     }
 
     /// `resolve_route` (the management API's `ResolveRoute`, and the sim's
