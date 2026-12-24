@@ -2931,6 +2931,7 @@ impl<
             if dest == self.self_ident() {
                 continue;
             }
+            self.batman.note_used(dest);
             let Some(next) = self.resolve_next_hop(now, dest) else {
                 // The quiet failure of the whole scheme, and worse here than on
                 // a relay: this node is the source, so the loss is total rather

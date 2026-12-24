@@ -35,7 +35,7 @@ If it holds, a rule that prefers to keep originators with recent traffic would b
 
 The hypothesis held. On the worst schedule (`mac_seed=3`), 145 of the packets lost on the way to HQ in 20 s were dropped by a relay: 59 had no route to HQ, and the rest had one the relay did not use. With the fix no packet to HQ is dropped by a relay on any of the six schedules.
 
-A full table now evicts, in this order (`libs/batman/src/engine.rs:1836`): an originator silent for more than three of its intervals, design 62's threshold, however busy; then the one that has gone longest without traffic (`OriginatorRecord::idle_rounds`); then the one heard longest ago. Use is noted for relayed packets in `relay_next_hop` (`libs/batman/src/engine.rs:260`) and for the node's own in `handle_local` (`libs/wayfinder/src/lib.rs:3729`). Ageing is untouched: nothing in it reads the count.
+A full table now evicts, in this order (`libs/batman/src/engine.rs:1836`): an originator silent for more than three of its intervals, design 62's threshold, however busy; then the one that has gone longest without traffic (`OriginatorRecord::idle_rounds`); then the one heard longest ago. Use is noted for relayed packets in `relay_next_hop` (`libs/batman/src/engine.rs:260`) and for the node's own in `handle_local` (`libs/wayfinder/src/lib.rs:3730`) and `handle_local_mcast` (`libs/wayfinder/src/lib.rs:2934`). Ageing is untouched: nothing in it reads the count.
 
 | nodes | to HQ before | to HQ after | from HQ before | from HQ after |
 | --- | --- | --- | --- | --- |
