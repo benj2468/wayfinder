@@ -1822,6 +1822,16 @@ one #194 chose, and it is the one the case pins. The fresh-originator outsider
 below sends 32 requests in the same minute, which is the control that the
 bound still sees amplification.
 
+Those challenges and responses are now held to their own schedule too, in both
+certificate-request cases. A member re-proves its neighbour once per `i_max`
+and retries a proof the junk destroyed after 10, 20 and 40 s, so both members
+send at most 6 challenges in the minute, whatever the outsider's rate. Left in
+the quarter-over bound, they put `main` at 47 frames against a limit of 47.5,
+and design 36's 8 bytes in the response moved one run in 204 past it (seed 10,
+250 m, 5 Hz). Over 92 of 100 seeds and both cases (2,208 runs), no run sends
+more than 6 challenges, and the remaining frames are at most 12% over the quiet
+minute.
+
 **Fresh originators: held since design 39 (#197).** The bound above is per
 originator. An outsider naming a fresh originator MAC per frame took one
 in-flight slot for each, up to `MAX_IN_FLIGHT_CERT_REQUESTS` (16 on a host),
@@ -1839,7 +1849,7 @@ fallback. Over 17 seeds the members now send at most 6 requests in the flooded
 minute, exactly what the one-originator case costs, against the 8 its bound
 allows, in 0 of 204 runs over; their other frames stay within a quarter of a
 quiet minute in every run, and the worst delivery where capture holds is 93%.
-The case is judged by the one-originator case's two bounds, which its own
+The case is judged by the one-originator case's bounds, which its own
 docstring argues (a quarter-over bound on the *total* turns on Trickle's phase
 in the quiet minute rather than on the code). What the attacker keeps is a
 delay: while it holds the budget, a member learns a new certificate from an
