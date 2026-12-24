@@ -1715,6 +1715,12 @@ impl<
             "rx OGM"
         );
 
+        // Our own frame heard back: a path through this node leads nowhere.
+        if frame.src == self.self_ident {
+            trace_drop("OGM from our own address");
+            return RoutingAction::Consumed;
+        }
+
         let orig_ident = ogm.orig;
 
         // Rule 1: Drop our own looped back OGMs
