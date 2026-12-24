@@ -73,6 +73,7 @@ fn add_route(engine: &mut BatmanEngine<8>, dest: u8, paths: &[NeighborStats]) {
         resync_watch: None,
         paths: paths.iter().cloned().collect(),
         last_echoed: 0,
+        idle_rounds: crate::NEVER_USED,
     };
     engine.originator_table.insert(mac(dest), record).unwrap();
 }

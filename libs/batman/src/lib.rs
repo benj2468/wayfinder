@@ -336,8 +336,8 @@ pub struct BroadcastSeqnoEntry {
 /// How many originators evicted *for room* the engine remembers the OGM
 /// sequence-number state of (#104).
 ///
-/// Past the originator table's capacity a node evicts the least-recently-heard
-/// originator to admit another, and hears the evicted one again within a round.
+/// Past the originator table's capacity a node evicts an originator
+/// ([`OriginatorRecord::idle_rounds`]) to admit another, and hears the evicted one again within a round.
 /// Remembering its high-water lets that re-learn continue where the record left
 /// off, so a copy of a sequence number this node already flooded is recognised
 /// as stale rather than flooded again.
@@ -756,8 +756,9 @@ pub struct NeighborStats {
 pub struct OriginatorRecord {
     /// Monotonic engine clock when the most recent OGM for this originator was
     /// accepted via *any* path (the freshest of its
-    /// [`NeighborStats::last_heard`]).  Used to evict the least-recently-heard
-    /// originator when the table is full; per-path ageing
+    /// [`NeighborStats::last_heard`]).  Settles which originator a full table
+    /// evicts among those equally idle ([`idle_rounds`](Self::idle_rounds));
+    /// per-path ageing
     /// ([`BatmanEngine::purge_stale`]) drives the actual staleness decision.
     pub last_heard: Millis,
     /// This originator's own address — the *destination* this record
@@ -825,18 +826,33 @@ pub struct OriginatorRecord {
     /// The four are the best heard, not the first: a full record gives the
     /// weakest path's slot to a new one that ranks above it, though never the
     /// slot of [`best_next_hop`](Self::best_next_hop) (design 43).
-    pub paths: HVec<NeighborStats, 4>,
+    ///
+    /// Its length is one byte, not a `usize`: every node holds a table of these
+    /// records.
+    pub paths: HVec<NeighborStats, 4, u8>,
     /// The last sequence number answered with an `OgmEcho`, so one direct copy
     /// is answered once. Zero before the first, which a counter that starts at
     /// one reaches only by wrapping.
     pub last_echoed: u32,
+    /// How many OGMs this originator has sent since this node last had a packet
+    /// for it, saturating at [`NEVER_USED`], where a new record starts. A full
+    /// table evicts the highest first, so a route that carries traffic outlives
+    /// those that carry none. An originator that has gone silent goes before
+    /// any of them: its count stands still, since it sends no OGMs.
+    ///
+    /// Counted in OGMs rather than time because one byte then holds it.
+    pub idle_rounds: u8,
 }
+
+/// [`OriginatorRecord::idle_rounds`] of an originator this node has not sent
+/// anything toward.
+pub const NEVER_USED: u8 = u8::MAX;
 
 /// A fixed-capacity table of the engine's that ran out of room.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FullTable {
-    /// The routing table: the originator heard from least recently was
-    /// forgotten.
+    /// The routing table: the originator that had gone longest without
+    /// carrying traffic was forgotten.
     Originators,
     /// The broadcast duplicate table: one source's history was forgotten, so
     /// at worst one of its broadcasts is flooded twice.

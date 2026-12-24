@@ -232,6 +232,15 @@ impl<
         self.best_ranked(now, allowed, current, seed_ms)
     }
 
+    /// Note that this node has a packet to send toward `destination`, its own
+    /// or one it relays, which keeps the route when the table is full
+    /// ([`OriginatorRecord::idle_rounds`]). Does nothing for an unknown one.
+    pub fn note_used(&mut self, destination: Mac) {
+        if let Some(record) = self.originator_table.get_mut(&destination) {
+            record.idle_rounds = 0;
+        }
+    }
+
     /// The next hop toward `destination` for a packet relayed on behalf of
     /// `from`, the neighbor that handed it over: [`next_hop`](Self::next_hop),
     /// but never `from` itself.
@@ -244,11 +253,12 @@ impl<
     /// Every relay goes through this. A packet this node originates uses
     /// [`next_hop`](Self::next_hop).
     fn relay_next_hop(
-        &self,
+        &mut self,
         now: core::time::Duration,
         destination: Mac,
         from: Mac,
     ) -> Option<Mac> {
+        self.note_used(destination);
         let record = self.originator_table.get(&destination)?;
         let best = self.select_path(now, record, None)?.neighbor_ident;
         if best != from {
@@ -969,6 +979,16 @@ impl<
             .saturating_mul(crate::MAX_MISSED_OGMS)
             .max(backoff_ms);
         now.elapsed_since(path.last_heard) > budget_ms
+    }
+
+    /// Whether nothing has been heard of an originator for longer than
+    /// [`SINK_AFTER_OGMS`](crate::SINK_AFTER_OGMS) intervals on any of its
+    /// paths: the silence after which design 62 stops preferring a path.
+    fn silent(now: Millis, record: &OriginatorRecord, seed_ms: u32) -> bool {
+        record.paths.iter().all(|p| {
+            let interval_ms = Self::expected_interval_ms(p.interval_estimate_ms, seed_ms);
+            now.elapsed_since(p.last_heard) > interval_ms.saturating_mul(crate::SINK_AFTER_OGMS)
+        })
     }
 
     /// The interval to seed a freshly-heard neighbor's keep-alive miss budget
@@ -1889,20 +1909,30 @@ impl<
         let mut restored: Option<EvictedSeqno> = None;
         if is_new_orig {
             restored = self.take_evicted(orig_ident);
-            // Table full: evict the least-recently-heard originator to make room
-            // rather than dropping this newly heard one.
-            // Least-recently-heard is the *largest* elapsed, not the smallest
-            // stamp -- see `note_proven` and `interfaces::time`.
+            // Table full: make room rather than dropping this newly heard one.
+            // A silent originator goes first, however busy: it may be dead, and
+            // `path_stale` is about to drop it. Then the one that has gone
+            // longest without carrying traffic, so a live route in use is not
+            // given up for one nobody sends to. Among equals it is the least recently heard,
+            // which is the *largest* elapsed, not the smallest stamp -- see
+            // `note_proven` and `interfaces::time`.
+            let seed_ms = self.seed_interval_ms();
             if self.originator_table.len() >= MAX_ORIGINATORS
-                && let Some(oldest) = self
+                && let Some(victim) = self
                     .originator_table
                     .values()
-                    .max_by_key(|r| now_ms.elapsed_since(r.last_heard))
+                    .max_by_key(|r| {
+                        (
+                            Self::silent(now_ms, r, seed_ms),
+                            r.idle_rounds,
+                            now_ms.elapsed_since(r.last_heard),
+                        )
+                    })
                     .map(|r| r.neighbor_ident)
             {
-                trace!(orig = ?oldest, "originator table full, evicting least-recently-heard");
-                if let Some(evicted) = self.originator_table.remove(&oldest) {
-                    self.remember_evicted(oldest, &evicted, now_ms);
+                trace!(orig = ?victim, "originator table full, evicting least-recently-used");
+                if let Some(evicted) = self.originator_table.remove(&victim) {
+                    self.remember_evicted(victim, &evicted, now_ms);
                 }
                 evicted_for_room = true;
                 self.table_full = Some(FullTable::Originators);
@@ -1924,6 +1954,7 @@ impl<
                 resync_watch: restored.and_then(|r| r.resync_watch),
                 paths: heapless::Vec::new(),
                 last_echoed: 0,
+                idle_rounds: crate::NEVER_USED,
             };
             // Past capacity the same originators are evicted and re-learned
             // every round, which must not be an `info!` line per OGM.
@@ -2003,6 +2034,9 @@ impl<
             )
         };
         let is_new_seqno = admission.advanced();
+        if is_new_seqno {
+            record.idle_rounds = record.idle_rounds.saturating_add(1);
+        }
         if admission.high_water_written() {
             record.advertised_tq = None;
         }
@@ -2155,7 +2189,7 @@ impl<
             //   which resets the timers directly.
             //
             // * An originator learned into a *full* table (#104). Past capacity
-            //   a node evicts the least-recently-heard originator to make room
+            //   a node evicts an originator to make room
             //   and hears it again a round later; counting each re-learn as
             //   new reset every churning node, pinned the whole mesh at
             //   `i_min`, and collapsed it — 6x the control traffic and 36%
@@ -3355,9 +3389,155 @@ mod tests {
         100
     }
 
-    /// **#104.** Past the originator table's capacity a node evicts the
-    /// least-recently-heard originator to make room, then hears it again a
-    /// round later. Treating that re-learn as a new originator reset Trickle on
+    /// Hand `engine` a unicast packet for `dest` to relay, from neighbor `via`.
+    fn relay_unicast<const N: usize>(
+        engine: &mut BatmanEngine<N>,
+        at_ms: u64,
+        via: u8,
+        dest: u8,
+    ) -> bool {
+        let packet = BatmanUnicastPacket {
+            packet_type: BatmanPacketType::Unicast.as_u8(),
+            version: BATMAN_VERSION,
+            ttl: 5,
+            dest: mac(dest),
+        };
+        let mut data = Vec::new();
+        data.extend_from_slice(mac(1).as_bytes());
+        data.extend_from_slice(mac(via).as_bytes());
+        data.extend_from_slice(&ETH_P_BATMAN.to_be_bytes());
+        data.extend_from_slice(packet.as_bytes());
+        rx_at(engine, at_ms, &data)
+    }
+
+    /// **wf-4s5x.** A relay with a full table gave up its route to the node all
+    /// traffic went to, because that node happened to be heard longest ago, and
+    /// kept ones nobody sent to. A 132-node mesh lost up to 10% of its packets
+    /// that way.
+    #[test]
+    fn a_full_table_keeps_a_route_that_carries_traffic() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        let t = full_table(&mut engine);
+        assert!(
+            relay_unicast(&mut engine, t + 1, 3, 10),
+            "10 was relayed to"
+        );
+
+        rx_at(&mut engine, t + 10, &relayed_ogm_frame(13, 2, 1, 1));
+
+        assert!(
+            engine.originator_table.contains_key(&mac(10)),
+            "10 is heard longest ago but in use"
+        );
+        assert!(
+            !engine.originator_table.contains_key(&mac(11)),
+            "11, the oldest of the idle ones, makes room"
+        );
+        assert!(engine.originator_table.contains_key(&mac(13)));
+    }
+
+    /// Traffic does not hold a slot for a destination that has gone quiet. It
+    /// may be dead, and its route is on the way out (design 62), so it makes
+    /// room before any live one, however idle.
+    #[test]
+    fn a_silent_destination_gives_way_even_while_traffic_is_sent_to_it() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        // Everyone but 10 keeps announcing itself, once a second.
+        full_table(&mut engine);
+        let i_max_ms = I_MAX.as_millis() as u64;
+        let mut t = 100;
+        let silent_for = i_max_ms * u64::from(crate::SINK_AFTER_OGMS) + 1_000;
+        let mut seqno = 3;
+        while t < silent_for {
+            t += 1_000;
+            rx_at(&mut engine, t, &ogm_frame(2, 1, seqno));
+            for orig in [11, 12] {
+                rx_at(&mut engine, t, &relayed_ogm_frame(orig, 2, 1, seqno));
+            }
+            relay_unicast(&mut engine, t, 3, 10);
+            seqno += 1;
+        }
+        assert!(
+            engine.originator_table.contains_key(&mac(10)),
+            "10 has not aged out by itself"
+        );
+
+        rx_at(&mut engine, t + 10, &relayed_ogm_frame(13, 2, 1, 1));
+
+        assert!(!engine.originator_table.contains_key(&mac(10)));
+        for kept in [2, 11, 12] {
+            assert!(engine.originator_table.contains_key(&mac(kept)));
+        }
+    }
+
+    /// A flood of invented originators cannot push out a route in use, which it
+    /// could when the one heard longest ago went first. It still takes the
+    /// slots of idle ones, as before.
+    #[test]
+    fn a_flood_of_invented_originators_does_not_evict_a_route_in_use() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        let t = full_table(&mut engine);
+        relay_unicast(&mut engine, t, 3, 10);
+
+        for fake in 20..=250 {
+            let at = t + u64::from(fake);
+            rx_at(&mut engine, at, &relayed_ogm_frame(fake, 2, 1, 1));
+        }
+
+        assert!(engine.originator_table.contains_key(&mac(10)));
+    }
+
+    /// Traffic does not delay ageing: a dead destination's route is dropped at
+    /// the same moment whether or not packets are still sent to it.
+    #[test]
+    fn traffic_does_not_keep_a_dead_route_from_ageing_out() {
+        let dropped_at = |send: bool| {
+            let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+            full_table(&mut engine);
+            (1..10_000u64)
+                .map(|n| n * 100)
+                .find(|&t| {
+                    if send {
+                        relay_unicast(&mut engine, t, 3, 10);
+                    }
+                    engine.purge_stale(core::time::Duration::from_millis(t));
+                    !engine.originator_table.contains_key(&mac(10))
+                })
+                .expect("a dead route is dropped")
+        };
+        assert_eq!(dropped_at(true), dropped_at(false));
+    }
+
+    /// Use fades: a route that carried a packet once does not hold its slot
+    /// against ones in use now, however recently its originator was heard.
+    #[test]
+    fn a_route_no_longer_used_gives_way_to_those_that_are() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        let t = full_table(&mut engine);
+        for dest in [2, 10, 11, 12] {
+            relay_unicast(&mut engine, t + 1, 3, dest);
+        }
+        for (i, seqno) in (2u32..5).enumerate() {
+            rx_at(
+                &mut engine,
+                t + 10 * (i as u64 + 1),
+                &relayed_ogm_frame(10, 2, 1, seqno),
+            );
+        }
+
+        rx_at(&mut engine, t + 100, &relayed_ogm_frame(13, 2, 1, 1));
+
+        assert!(
+            !engine.originator_table.contains_key(&mac(10)),
+            "10 has announced itself three times since its last packet"
+        );
+        for kept in [2, 11, 12] {
+            assert!(engine.originator_table.contains_key(&mac(kept)));
+        }
+    }
+
+    /// **#104.** Past the originator table's capacity a node evicts an
+    /// originator to make room, then hears it again a round later. Treating that re-learn as a new originator reset Trickle on
     /// every node that churned, which pinned the whole mesh at `i_min`: the sim
     /// measured 6x the control traffic and 36% delivery at 144 nodes against a
     /// 128-entry table. Capacity churn tells our neighbors nothing new about
