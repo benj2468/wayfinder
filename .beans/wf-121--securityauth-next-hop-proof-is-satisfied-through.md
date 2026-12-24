@@ -43,3 +43,14 @@ _Migrated from GitHub issue #121 (deleted after the move to beans, 2026-12-15), 
 ## Unblocked (2026-12-20)
 
 Design 36 is accepted with every recommendation in its §9 (Ben, on wf-208), so this no longer waits for a decision.
+
+## Progress
+
+- Design 36 §4.1-§4.2 (#476): each node counts what it sends each neighbour and
+  what it accepts from it.
+- Design 36 §4.3: the next-hop proof response reports the accepted count and the
+  epoch it belongs to, under the pairwise tag. Nothing judges the report yet, so
+  the wormhole is still open.
+- Left: the check, the quarantine, the sole-path rule and the alarm (§4.4-§4.6,
+  §6), with the false-positive measurements of §5.4 tests 13-16 that decide the
+  floor. The alarm and the red-team verdict come with them.

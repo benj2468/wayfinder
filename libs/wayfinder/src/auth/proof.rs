@@ -122,6 +122,18 @@ impl<
         ctx
     }
 
+    /// The tag input of a challenge response: the nonce, then the report the
+    /// response carries, so neither can be altered without the pairwise key.
+    fn resp_message(
+        nonce: &[u8; CHALLENGE_NONCE_LEN],
+        report: &[u8; DELIVERY_REPORT_LEN],
+    ) -> [u8; CHALLENGE_NONCE_LEN + DELIVERY_REPORT_LEN] {
+        let mut msg = [0u8; CHALLENGE_NONCE_LEN + DELIVERY_REPORT_LEN];
+        msg[..CHALLENGE_NONCE_LEN].copy_from_slice(nonce);
+        msg[CHALLENGE_NONCE_LEN..].copy_from_slice(report);
+        msg
+    }
+
     /// Issue a next-hop proof challenge to `neighbor`, returning the nonce to
     /// put on the wire and recording it as outstanding.
     ///
@@ -168,25 +180,40 @@ impl<
     }
 
     /// Answer a next-hop proof challenge from `challenger` over `nonce`,
-    /// returning the tag to send back.
+    /// returning the response body to send back: this node's delivery report
+    /// for `challenger` (its row's epoch, and how many of `challenger`'s
+    /// directed frames it accepted), then the tag over the nonce and the
+    /// report (design 36 §4.3). Creates the ledger row if there is none.
     ///
     /// Returns `None` when `nonce` is not exactly [`CHALLENGE_NONCE_LEN`]
     /// bytes (malformed rather than silently tagged as given — the same
     /// explicit check [`verify_challenge_response`](Self::verify_challenge_response)
-    /// applies to its `tag` argument) or when `challenger` is not a
+    /// applies to its `body` argument) or when `challenger` is not a
     /// verified, unexpired member — there is no pairwise key to answer
     /// under, and answering an outsider would tell it nothing but cost this
     /// node work.
-    pub fn answer_challenge(&self, challenger: Mac, nonce: &[u8]) -> Option<[u8; TAG_LEN]> {
-        if nonce.len() != CHALLENGE_NONCE_LEN {
+    pub fn answer_challenge(
+        &mut self,
+        challenger: Mac,
+        nonce: &[u8],
+    ) -> Option<[u8; CHALLENGE_RESPONSE_LEN]> {
+        let Ok(nonce) = <&[u8; CHALLENGE_NONCE_LEN]>::try_from(nonce) else {
             tracing::trace!("auth: dropping challenge with a malformed nonce");
             return None;
-        }
+        };
         let key = self.live_neighbor(challenger)?.pairwise_key;
+        let row = self.live_row(challenger)?;
+        let mut report = [0u8; DELIVERY_REPORT_LEN];
+        report[..4].copy_from_slice(&row.epoch.to_le_bytes());
+        report[4..].copy_from_slice(&row.accepted.to_le_bytes());
         let ctx = Self::resp_context(&self.cert.node_mac);
         // The nonce carries the freshness, so the counter argument is unused
         // here; the domain in `ctx` is what separates this from a directed tag.
-        Some(frame_tag(&key, 0, &ctx, nonce))
+        let tag = frame_tag(&key, 0, &ctx, &Self::resp_message(nonce, &report));
+        let mut body = [0u8; CHALLENGE_RESPONSE_LEN];
+        body[..DELIVERY_REPORT_LEN].copy_from_slice(&report);
+        body[DELIVERY_REPORT_LEN..].copy_from_slice(&tag);
+        Some(body)
     }
 
     /// Verify a challenge response claimed to come from `neighbor`, against the
@@ -196,17 +223,26 @@ impl<
     /// liveness exactly once: accepting a replay would let an attacker that
     /// observed a single exchange keep a route alive without the neighbor ever
     /// participating again.
-    pub fn verify_challenge_response(&mut self, neighbor: Mac, tag: &[u8]) -> bool {
+    ///
+    /// `body` is the response past its header, exactly
+    /// [`CHALLENGE_RESPONSE_LEN`] bytes. Its delivery report is authenticated
+    /// here but not yet judged: a neighbour that reports receiving nothing is
+    /// still proven, until design 36 §4.4's check lands (wf-121).
+    pub fn verify_challenge_response(&mut self, neighbor: Mac, body: &[u8]) -> bool {
         // Taken up front, before any early return, so a claim can never outlive
         // the frame that raised it. The alternative — taking it beside the
         // re-anchor below — leaves a stale `(mac, counter)` standing on every
         // failure path, to be redeemed later against a counter that is no
         // longer current.
         let claim = self.restart_candidate.take();
-        let Ok(tag) = <[u8; TAG_LEN]>::try_from(tag) else {
-            tracing::trace!("auth: dropping challenge response with a malformed tag");
+        let Ok(body) = <&[u8; CHALLENGE_RESPONSE_LEN]>::try_from(body) else {
+            tracing::trace!("auth: dropping challenge response of the wrong length");
             return false;
         };
+        let mut report = [0u8; DELIVERY_REPORT_LEN];
+        let mut tag = [0u8; TAG_LEN];
+        report.copy_from_slice(&body[..DELIVERY_REPORT_LEN]);
+        tag.copy_from_slice(&body[DELIVERY_REPORT_LEN..]);
         let Some(idx) = self.in_progress.iter().position(|c| c.neighbor == neighbor) else {
             tracing::trace!("auth: dropping challenge response with nothing outstanding");
             return false;
@@ -222,7 +258,7 @@ impl<
         };
 
         let ctx = Self::resp_context(&neighbor.0);
-        if !verify_frame_tag(&key, 0, &ctx, &nonce, &tag) {
+        if !verify_frame_tag(&key, 0, &ctx, &Self::resp_message(&nonce, &report), &tag) {
             tracing::trace!("auth: dropping challenge response with an invalid tag");
             return false;
         }
@@ -324,17 +360,17 @@ impl<
     /// The returned frame is addressed to `src` and must be pinned to the
     /// interface the challenge arrived on; see this module's header.
     pub fn answer_challenge_frame<'tx>(
-        &self,
+        &mut self,
         src: Mac,
         body: &[u8],
         tx_buf: &'tx mut [u8],
     ) -> Option<LinkFrameData<'tx>> {
-        let Some(tag) = self.answer_challenge(src, body) else {
+        let Some(response) = self.answer_challenge(src, body) else {
             trace!(?src, "drop: challenge from an unverified peer");
             return None;
         };
         let rsp_len = core::mem::size_of::<BatmanNextHopResponsePacket>();
-        let total = rsp_len + tag.len();
+        let total = rsp_len + response.len();
         if tx_buf.len() < total {
             trace!("drop: tx buffer too small for challenge response");
             return None;
@@ -344,7 +380,7 @@ impl<
             version: BATMAN_VERSION,
         };
         tx_buf[..rsp_len].copy_from_slice(hdr.as_bytes());
-        tx_buf[rsp_len..total].copy_from_slice(&tag);
+        tx_buf[rsp_len..total].copy_from_slice(&response);
         Some(LinkFrameData {
             dst: src,
             protocol: ETH_P_BATMAN,

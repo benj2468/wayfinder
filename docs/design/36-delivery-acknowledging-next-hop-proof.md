@@ -1,7 +1,10 @@
 # 36 — A next-hop proof that acknowledges delivery
 
 **Status:** Accepted, with every recommendation in §9 (wf-208, 2026-12-20). For
-#121. Not implemented yet.
+#121 (wf-121). Being implemented: the ledger (§4.1-§4.2) and the response's
+report (§4.3) are in; the check, the quarantine, the sole-path rule and the
+alarm (§4.4-§4.6, §6) are not, so nothing is judged yet and the wormhole of §1
+is still open.
 
 **Scope:** `libs/wayfinder/src/auth/` (`proof.rs`, `pairwise.rs`, `mod.rs`): the
 next-hop proof response and a per-neighbour delivery ledger. Also
@@ -202,6 +205,15 @@ Both fields are covered by the same tag as the nonce, so a keyless relay cannot
 alter either. The response grows from 18 to 26 bytes, plus the directed
 trailer. `answer_challenge` reads both from the responder's `delivery` row for
 the challenger, creating it if needed.
+
+**As built.** The row keeps the first 8 bytes of the identity key instead of
+all 32 (§4.1), since it only has to notice a change of identity. With the epoch
+a row is 32 B, down from 52 B. That matters on the WL55, whose deepest stack
+chain grows with the router: the 32-byte key would have left 8 B under its
+limit. The epoch is a draw from the nonce session (design 51) under its own
+domain, `wf-delivery-epoch-v1`, so a board that does not seed a session yet can
+repeat one after a restart (wf-0ovf). `sent_at_issue` is not added until
+the check that reads it.
 
 The epoch replaces the earlier wrap heuristic for spotting a responder whose
 count began again. A responder that restarts, or evicts the challenger's row,
