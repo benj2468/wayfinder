@@ -3258,6 +3258,81 @@ mod tests {
         100
     }
 
+    /// Hand `engine` a unicast packet for `dest` to relay, from neighbor `via`.
+    fn relay_unicast<const N: usize>(
+        engine: &mut BatmanEngine<N>,
+        at_ms: u64,
+        via: u8,
+        dest: u8,
+    ) -> bool {
+        let packet = BatmanUnicastPacket {
+            packet_type: BatmanPacketType::Unicast.as_u8(),
+            version: BATMAN_VERSION,
+            ttl: 5,
+            dest: mac(dest),
+        };
+        let mut data = Vec::new();
+        data.extend_from_slice(mac(1).as_bytes());
+        data.extend_from_slice(mac(via).as_bytes());
+        data.extend_from_slice(&ETH_P_BATMAN.to_be_bytes());
+        data.extend_from_slice(packet.as_bytes());
+        rx_at(engine, at_ms, &data)
+    }
+
+    /// **wf-4s5x.** A relay with a full table gave up its route to the node all
+    /// traffic went to, because that node happened to be heard longest ago, and
+    /// kept ones nobody sent to. A 132-node mesh lost up to 10% of its packets
+    /// that way.
+    #[test]
+    fn a_full_table_keeps_a_route_that_carries_traffic() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        let t = full_table(&mut engine);
+        assert!(
+            relay_unicast(&mut engine, t + 1, 3, 10),
+            "10 was relayed to"
+        );
+
+        rx_at(&mut engine, t + 10, &relayed_ogm_frame(13, 2, 1, 1));
+
+        assert!(
+            engine.originator_table.contains_key(&mac(10)),
+            "10 is heard longest ago but in use"
+        );
+        assert!(
+            !engine.originator_table.contains_key(&mac(11)),
+            "11, the oldest of the idle ones, makes room"
+        );
+        assert!(engine.originator_table.contains_key(&mac(13)));
+    }
+
+    /// Use fades: a route that carried a packet once does not hold its slot
+    /// against ones in use now, however recently its originator was heard.
+    #[test]
+    fn a_route_no_longer_used_gives_way_to_those_that_are() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        let t = full_table(&mut engine);
+        for dest in [2, 10, 11, 12] {
+            relay_unicast(&mut engine, t + 1, 3, dest);
+        }
+        for (i, seqno) in (2u32..5).enumerate() {
+            rx_at(
+                &mut engine,
+                t + 10 * (i as u64 + 1),
+                &relayed_ogm_frame(10, 2, 1, seqno),
+            );
+        }
+
+        rx_at(&mut engine, t + 100, &relayed_ogm_frame(13, 2, 1, 1));
+
+        assert!(
+            !engine.originator_table.contains_key(&mac(10)),
+            "10 has announced itself three times since its last packet"
+        );
+        for kept in [2, 11, 12] {
+            assert!(engine.originator_table.contains_key(&mac(kept)));
+        }
+    }
+
     /// **#104.** Past the originator table's capacity a node evicts the
     /// least-recently-heard originator to make room, then hears it again a
     /// round later. Treating that re-learn as a new originator reset Trickle on

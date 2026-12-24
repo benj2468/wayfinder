@@ -4349,6 +4349,33 @@ mod route_report_matches_dispatch {
         router.handle_frame(core::time::Duration::ZERO, iface, frame, &mut tx, &mut ());
     }
 
+    /// A node's own packets keep a route in a full table, as relayed ones do
+    /// (wf-4s5x): the one node it has not sent to makes room.
+    #[test]
+    fn a_full_table_keeps_the_routes_we_send_on() {
+        let far = |n: u8| Mac([0, 0, 0, 0, 1, n]);
+        // Every row is heard at the same moment, so two different idle nodes
+        // show that being idle decides, not the table's order.
+        for idle in [0, 127] {
+            let mut router: CentralRouter = CentralRouter::new(mac(1));
+            for n in 0..128 {
+                learn_route_via(&mut router, 0, far(n), mac(2));
+            }
+            assert_eq!(router.batman.originator_table.len(), 128, "full");
+            let mut tx = [0u8; 256];
+            for n in (0..128).filter(|&n| n != idle) {
+                router
+                    .handle_local(core::time::Duration::ZERO, far(n), b"hi", &mut tx)
+                    .unwrap();
+            }
+
+            learn_route_via(&mut router, 0, far(200), mac(2));
+
+            assert!(!router.batman.originator_table.contains_key(&far(idle)));
+            assert_eq!(router.batman.originator_table.len(), 128);
+        }
+    }
+
     /// `resolve_route` (the management API's `ResolveRoute`, and the sim's
     /// `route_via`) must name the interface dispatch actually sends on. On an
     /// authenticated mesh that is the interface the next hop *proved* itself
