@@ -1123,7 +1123,7 @@ The key-exchange rows are the exception, and are not measured (see below).
 | keep-alive | 88 B | 2 B packet, 72 B trailer |
 | `CertReq` / `CertReply` | 243 B / 179 B | lazy distribution's fetch; the request carries the requester's cert |
 | bridged frame | host frame + 47 B | 161 B for a 100 B host payload |
-| next-hop challenge / response | 56 B | |
+| next-hop challenge / response | 56 B / 64 B | the response carries 8 B of delivery report (design 36 §4.3) |
 | `RenewReq` / `RenewReply` | 283 B / 203 B | design 24's mesh renewal; directed, so each carries the 24 B trailer |
 | `KeyReq` / `KeyResp` | 46–278 B | **§4.3's specified sizes, not measured**: the format does not exist yet. Sent in the clear (`C` = 1) with no ICV |
 
@@ -1151,7 +1151,8 @@ the `linksec_overhead_fragment_counts*` tests in `blue`, `ieee802154` and
 | `CertReq` | 2 → 2 → 2 | 14 → 15 → 15 | 3 → 3 → 3 | **1 → 2 → 2** |
 | `CertReply` | 1 → 1 → 1 | 10 → 12 → 11 | 2 → 2 → 2 | 1 → 1 → 1 |
 | bridged, 100 B | 1 → 1 → 1 | 9 → 11 → 10 | 2 → 2 → 2 | 1 → 1 → 1 |
-| challenge / response | 1 → 1 → 1 | 4 → 5 → 5 | 1 → 1 → 1 | 1 → 1 → 1 |
+| challenge | 1 → 1 → 1 | 4 → 5 → 5 | 1 → 1 → 1 | 1 → 1 → 1 |
+| response | 1 → 1 → 1 | 4 → 6 → 5 | 1 → 1 → 1 | 1 → 1 → 1 |
 | `RenewReq` | **✗ → ✗ → ✗** | **✗ → ✗ → ✗** | 3 → 3 → 3 | 2 → 2 → 2 |
 | `RenewReply` | 1 → 1 → 1 | 12 → 13 → 13 | **2 → 3** → 2 | 1 → 1 → 1 |
 | `KeyResp` with cert (specified, not measured) | 2 | 15 | 3 | 2 |

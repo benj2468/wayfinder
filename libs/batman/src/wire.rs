@@ -75,10 +75,11 @@ pub enum BatmanPacketType {
     /// what it exists to rule out. Wayfinder-specific, no batman-adv
     /// counterpart.  Header: [`BatmanNextHopChallengePacket`], nonce as body.
     NextHopChallenge = 0x08,
-    /// The answer to a [`BatmanPacketType::NextHopChallenge`]: a pairwise tag
-    /// over the challenger's nonce. Link-local and single-hop like the
+    /// The answer to a [`BatmanPacketType::NextHopChallenge`]: what the
+    /// responder accepted from the challenger, and a pairwise tag over that and
+    /// the challenger's nonce. Link-local and single-hop like the
     /// challenge. Wayfinder-specific, no batman-adv counterpart.  Header:
-    /// [`BatmanNextHopResponsePacket`], tag as body.
+    /// [`BatmanNextHopResponsePacket`], report and tag as body.
     NextHopResponse = 0x09,
     /// A reachability probe addressed to one node — the mesh's answer to
     /// `ping`, at the layer this stack actually operates at (there are no IP
@@ -992,8 +993,11 @@ pub struct BatmanNextHopChallengePacket {
     pub version: u8,
 }
 
-/// Header for a [`BatmanPacketType::NextHopResponse`]. The pairwise tag over
-/// the challenger's nonce follows as the body; see
+/// Header for a [`BatmanPacketType::NextHopResponse`]. The body follows, 24
+/// bytes: `[epoch: u32 LE][accepted: u32 LE][tag: 16]`, where `accepted` counts
+/// the challenger's directed frames the responder accepted, `epoch` changes when
+/// that count starts over, and the pairwise tag covers the challenger's nonce
+/// and both numbers (design 36 §4.3); see
 /// [`BatmanNextHopChallengePacket`] for why the header carries nothing else.
 #[derive(Debug, Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout, PartialEq, Eq)]
 #[repr(C, packed)]

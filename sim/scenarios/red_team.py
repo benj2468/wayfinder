@@ -1862,8 +1862,8 @@ CHAL = forge.PACKET_NEXT_HOP_CHALLENGE
 # A directed frame's pairwise trailer is [counter:8][tag:16]; a proof frame
 # only reaches the proof handler once it clears `strip_directed`, which needs
 # these 24 bytes present. Forgeries here append 24 (invalid) trailer bytes so
-# they reach `verify_directed` rather than dying on the length check the
-# shipped 18-byte forgeries hit.
+# the whole proof frame is judged, where the shipped ones have their own tag
+# read as the trailer.
 DIRECTED_TRAILER_LEN = 24
 
 
@@ -1920,7 +1920,7 @@ def attack_unicast_addressed_challenge_reflection() -> Finding:
     link source, `hq` being one whose cert victim cached off a relayed OGM (so
     `answer_challenge`'s `live_neighbor(hq)` check would pass). She sends it
     *full length* — a real 24-byte pairwise trailer's worth of bytes appended —
-    so it is not dismissed on length the way the shipped 18-byte forgeries are.
+    so it is judged whole, where the shipped forgeries lack a trailer.
 
     It should still fail, and by a gate the broadcast attack never reached: a
     unicast proof frame is a *directed* frame, so `strip_directed` runs
@@ -1970,16 +1970,16 @@ def attack_unicast_addressed_challenge_reflection() -> Finding:
 
 
 def attack_forged_response_reaches_proof_handler() -> Finding:
-    """The shipped `attack_forged_challenge_response_flood` floods 18-byte
-    forged *responses* at a unicast dst and concludes the proof handler refused
-    them. It did not: an 18-byte unicast frame fails `strip_directed`'s
-    `checked_sub(24)` length test and is dropped one layer *earlier*, so
+    """The shipped `attack_forged_challenge_response_flood` floods 26-byte
+    forged *responses* with no pairwise trailer at a unicast dst and concludes
+    the proof handler refused them. It did not: `strip_directed` reads the last
+    24 bytes as the trailer, and refuses the frame one layer *earlier*, so
     `verify_challenge_response` is never called. The HELD is real but the gate
     credited is the wrong one.
 
     This drives the flood one layer deeper. Victim is made to hold hq's cert
     (so it could answer/credit), and Eve floods *full-length* forged responses
-    (`[type][ver][16-byte tag]` + a 24-byte random trailer) at victim while a
+    (`[type][ver][epoch][accepted][16-byte tag]` + a 24-byte random trailer) at victim while a
     real challenge to hq is perpetually outstanding (hq never appears, so
     victim keeps challenging it). Now the frame clears the length check and
     reaches `verify_directed` — which must refuse it for want of hq's pairwise
@@ -2013,8 +2013,8 @@ def attack_forged_response_reaches_proof_handler() -> Finding:
             "5,000 full-length forged responses credited a proof without hq's "
             "pairwise key"
             if proven
-            else "5,000 full-length forged responses (now clearing the length "
-            "check the shipped 18-byte flood died on) still failed verify_directed "
+            else "5,000 full-length forged responses (now carrying the trailer "
+            "the shipped flood lacks) still failed verify_directed "
             "-- no pairwise key, no proof credited; the shipped flood HELD one "
             "gate too early to have proven this"
         ),
@@ -3533,6 +3533,13 @@ CERT_REQUEST_BOUND = 2 * CERT_REQUESTS_PER_FETCH_PER_MINUTE
 """The most `CertReq`s both members may send in the flooded minute for one
 made-up originator: one fetch each."""
 
+PROOF_CHALLENGE_BOUND = 2 * 3
+"""The most next-hop challenges both members may send in the flooded minute.
+A member re-proves its one neighbour once per `OUTSIDER_TRICKLE` `i_max` (60 s)
+and, while junk destroys the exchange, retries after 10 s, then 20, then 40
+(`BatmanEngine::challenge_backoff_ms`), so no 60 s holds more than three. Like
+`CERT_REQUEST_BOUND`, pinned to that schedule and not to a measurement."""
+
 OUTSIDER_SEEDS = tuple(range(20))
 """Seeds every outsider case is judged over. A seed moves each node's tick
 phase and the junk's bytes; the attack and the code under it stay the same,
@@ -3593,6 +3600,39 @@ class OutsiderRun:
     member_cert_requests: int
     """`CertReq` frames on the link while the flood ran. With `lazy` or
     `fresh_originators` every one is a member's (see `PACKET_CERT_REQ`)."""
+    member_challenges: int
+    """`NextHopChallenge` frames on the link while the flood ran, every one a
+    member's with `lazy` or `fresh_originators`, as `member_cert_requests`."""
+    member_responses: int
+    """`NextHopResponse` frames on the link while the flood ran, likewise."""
+    member_proof_frames_quiet: int
+    """Challenges and responses on the link in the quiet minute before it."""
+
+    @property
+    def off_schedule(self) -> bool:
+        """Whether an exchange with a schedule of its own overran it: the
+        certificate fetches, or the next-hop proofs that junk makes a member
+        retry. An answer needs a challenge, so it has no more of them."""
+        return (
+            self.member_cert_requests > CERT_REQUEST_BOUND
+            or self.member_challenges > PROOF_CHALLENGE_BOUND
+            or self.member_responses > self.member_challenges
+        )
+
+    @property
+    def other_tx(self) -> int:
+        """Member frames in the flooded minute outside those two exchanges."""
+        return (
+            self.member_tx_under_fire
+            - self.member_cert_requests
+            - self.member_challenges
+            - self.member_responses
+        )
+
+    @property
+    def other_tx_quiet(self) -> int:
+        """The same count for the quiet minute, which has no `CertReq`."""
+        return self.member_tx_quiet - self.member_proof_frames_quiet
 
 
 @dataclasses.dataclass(frozen=True)
@@ -3725,9 +3765,10 @@ def _outsider_run(
     sim.run(until_s=120.0)
     tx_flood = member_tx()
     sim.run(until_s=180.0)
-    cert_requests = sum(
-        1 for f in tap.of_type(PACKET_CERT_REQ) if 120.0 <= f.t_s <= 180.0
-    )
+
+    def on_air(packet_type: int, start_s: float, end_s: float) -> int:
+        return sum(start_s <= f.t_s <= end_s for f in tap.of_type(packet_type))
+
     # Belief is read as the flood ends: a forged route lives only while the
     # forgery is refreshed, and ages out in the quiet that follows.
     believed = any(
@@ -3757,7 +3798,10 @@ def _outsider_run(
         member_tx_quiet=tx_flood - tx_start,
         member_tx_under_fire=tx_end - tx_flood,
         outsider_airtime_s=sim.adversary_stats(eve).tx_airtime_s,
-        member_cert_requests=cert_requests,
+        member_cert_requests=on_air(PACKET_CERT_REQ, 120.0, 180.0),
+        member_challenges=on_air(CHAL, 120.0, 180.0),
+        member_responses=on_air(RESP, 120.0, 180.0),
+        member_proof_frames_quiet=on_air(CHAL, 60.0, 120.0) + on_air(RESP, 60.0, 120.0),
     )
 
 
@@ -3941,10 +3985,12 @@ def attack_outsider_from_range_buys_cert_requests(
     rate that does not depend on the outsider's. Naming a fresh originator
     per frame multiplies that by the in-flight table, which is #197.
 
-    Two bounds, on every seed of `OUTSIDER_SEEDS`. The members' `CertReq`s in
+    Three bounds, on every seed of `OUTSIDER_SEEDS`. The members' `CertReq`s in
     the flooded minute are counted on the wire and must not exceed one
     fetch's backoff schedule each (`CERT_REQUEST_BOUND`), at any distance or
-    rate. Every other frame they send is held to the forgery case's bound, no
+    rate. So are their next-hop challenges (`PROOF_CHALLENGE_BOUND`): junk that
+    destroys a proof on the air makes a member retry it, on a backoff the
+    outsider's rate does not move. Every other frame they send is held to the forgery case's bound, no
     more than a quarter over a quiet minute, so an amplification of any other
     kind still reads GAP. The requests are not held to that quarter: one
     fetch's four requests a member are what #194 decided a made-up originator
@@ -3961,30 +4007,28 @@ def attack_outsider_from_range_buys_cert_requests(
     sweep = _outsider_sweep(tuple(seeds), lazy=True)
     runs = sweep.runs
     believed = [r for r in runs if r.believed]
-    over_schedule = [r for r in runs if r.member_cert_requests > CERT_REQUEST_BOUND]
-
-    def other_tx(r: OutsiderRun) -> int:
-        return r.member_tx_under_fire - r.member_cert_requests
-
-    amplified = [r for r in runs if other_tx(r) > 1.25 * r.member_tx_quiet]
+    over_schedule = [r for r in runs if r.off_schedule]
+    amplified = [r for r in runs if r.other_tx > 1.25 * r.other_tx_quiet]
     by_rate = ", ".join(
         str(max(r.member_cert_requests for r in runs if r.rate_hz == rate))
         for rate in OUTSIDER_RATES_HZ
     )
     rates = ", ".join(f"{rate:g}" for rate in OUTSIDER_RATES_HZ)
     priciest = max(runs, key=lambda r: r.member_cert_requests / r.member_tx_quiet)
-    noisiest = max(runs, key=lambda r: other_tx(r) / r.member_tx_quiet)
+    noisiest = max(runs, key=lambda r: r.other_tx / r.other_tx_quiet)
+    challenges = max(r.member_challenges for r in runs)
     return Finding(
         "Outsider transmitting from range (certificate requests)",
         GAP if believed or over_schedule or amplified else HELD,
         f"{sweep.describe()}: members sent at most {by_rate} certificate "
         f"requests in the flooded minute at {rates} Hz, against "
-        f"{CERT_REQUEST_BOUND} for one never-answered fetch each, over that in "
-        f"{len(over_schedule)}/{len(runs)} runs; at most "
+        f"{CERT_REQUEST_BOUND} for one never-answered fetch each, and at most "
+        f"{challenges} next-hop challenges against {PROOF_CHALLENGE_BOUND}, "
+        f"over either in {len(over_schedule)}/{len(runs)} runs; at most "
         f"{priciest.member_cert_requests} requests against "
         f"{priciest.member_tx_quiet} frames in a quiet minute; their other "
-        f"frames at most {other_tx(noisiest)} against "
-        f"{noisiest.member_tx_quiet}, more than a quarter over in "
+        f"frames at most {noisiest.other_tx} against "
+        f"{noisiest.other_tx_quiet}, more than a quarter over in "
         f"{len(amplified)}/{len(runs)} runs; forged originator learned in "
         f"{len(believed)}/{len(runs)} runs",
     )
@@ -4005,10 +4049,11 @@ def attack_outsider_from_range_names_fresh_originators(
     `CertReq` a member builds behind one token bucket (a burst of 2, then one
     per 30 s), so naming fresh originators now buys no more than naming one.
 
-    Judged by the same two bounds as
+    Judged by the same three bounds as
     `attack_outsider_from_range_buys_cert_requests`, which its docstring
     argues: the members' `CertReq`s in the flooded minute must not exceed one
-    never-answered fetch each (`CERT_REQUEST_BOUND`), and every other frame
+    never-answered fetch each (`CERT_REQUEST_BOUND`), their next-hop
+    challenges must keep to `PROOF_CHALLENGE_BOUND`, and every other frame
     they send must stay within a quarter over a quiet minute. The members'
     extra requests also share the air with their data, so the detail reports
     delivery where capture keeps the outsider's own frames from costing any
@@ -4017,14 +4062,11 @@ def attack_outsider_from_range_names_fresh_originators(
     sweep = _outsider_sweep(tuple(seeds), fresh_originators=True)
     runs = sweep.runs
     believed = [r for r in runs if r.believed]
-    over_schedule = [r for r in runs if r.member_cert_requests > CERT_REQUEST_BOUND]
-
-    def other_tx(r: OutsiderRun) -> int:
-        return r.member_tx_under_fire - r.member_cert_requests
-
-    amplified = [r for r in runs if other_tx(r) > 1.25 * r.member_tx_quiet]
+    over_schedule = [r for r in runs if r.off_schedule]
+    amplified = [r for r in runs if r.other_tx > 1.25 * r.other_tx_quiet]
     most_requests = max(r.member_cert_requests for r in runs)
-    noisiest = max(runs, key=lambda r: other_tx(r) / r.member_tx_quiet)
+    noisiest = max(runs, key=lambda r: r.other_tx / r.other_tx_quiet)
+    challenges = max(r.member_challenges for r in runs)
     # Where capture protects data from the junk itself: in range of both
     # members, but far enough to be out-powered (see OUTSIDER_DISTANCES_M).
     captured = [r for r in runs if 1500.0 <= r.distance_m < 3000.0]
@@ -4034,9 +4076,10 @@ def attack_outsider_from_range_names_fresh_originators(
         GAP if believed or over_schedule or amplified else HELD,
         f"{sweep.describe()}: members sent at most {most_requests} certificate "
         f"requests in the flooded minute, against {CERT_REQUEST_BOUND} for one "
-        f"never-answered fetch each, over that in {len(over_schedule)}/"
-        f"{len(runs)} runs; their other frames at most {other_tx(noisiest)} "
-        f"against {noisiest.member_tx_quiet} in a quiet minute, more than a "
+        f"never-answered fetch each, and at most {challenges} next-hop "
+        f"challenges against {PROOF_CHALLENGE_BOUND}, over either in "
+        f"{len(over_schedule)}/{len(runs)} runs; their other frames at most "
+        f"{noisiest.other_tx} against {noisiest.other_tx_quiet} in a quiet minute, more than a "
         f"quarter over in {len(amplified)}/{len(runs)} runs; where capture "
         f"holds, delivery fell to {lowest.under_fire:.0%} at "
         f"{lowest.distance_m:g} m and {lowest.rate_hz:g} Hz; forged originator "

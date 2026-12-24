@@ -30,24 +30,41 @@
 //! keyed by `(destination, first hop)` for the insider case; this one is
 //! per-neighbour, for the outsider wormhole (design 46 §6).
 //!
-//! This is the ledger only. The response that carries the count, and the check
-//! that judges it, build on it (design 36 §4.3-§4.5).
+//! The proof response reports `accepted` ([`answer_challenge`]), with the row's
+//! random **epoch**, so a challenger can tell a count that began again from
+//! frames that were lost. Nothing judges the report yet: that check is design
+//! 36 §4.4-§4.6.
+//!
+//! [`answer_challenge`]: OgmAuth::answer_challenge
 
 use super::*;
+
+/// How much of an identity key a [`DeliveryRow`] keeps.
+const IDENTITY_LEN: usize = 8;
 
 /// One neighbour's delivery counts. See the module doc.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DeliveryRow {
     /// The neighbour's address, the row's key.
     mac: Mac,
-    /// The identity the counts belong to. A different key at `mac` is a new
-    /// peer as far as the counts go, and replaces the row.
-    ed_pubkey: [u8; 32],
+    /// The identity the counts belong to: the start of its Ed25519 key. A
+    /// different key at `mac` is a new peer as far as the counts go, and
+    /// replaces the row.
+    ///
+    /// Eight bytes, not the key: this only notices a change, it proves nothing.
+    /// To slip past it a second certified key would have to match these 64 bits
+    /// and hash to the same address, and it would gain only the old counts. The
+    /// 24 bytes saved per row are stack on the WL55.
+    identity: [u8; IDENTITY_LEN],
+    /// Names this run of the counts, reported beside `accepted`. Drawn afresh
+    /// for every row made, so a count that began again is never read as frames
+    /// lost (design 36 §4.3).
+    pub(super) epoch: u32,
     /// Directed frames committed to this neighbour. Wrapping: the check reads
     /// differences, which stay correct across a wrap (design 36 §5.1).
     sent: u32,
     /// Directed frames accepted from this neighbour. Wrapping, as `sent`.
-    accepted: u32,
+    pub(super) accepted: u32,
     /// The monotonic second this row was last touched, for least-recently-used
     /// eviction when the ledger is full. Whole seconds in a `u32`, not a
     /// `Duration`: the ledger is part of the router, whose size counts against
@@ -115,7 +132,7 @@ impl<
 
     /// The ledger row for `mac` under the identity its live cached key
     /// carries, or `None` when no live key is cached for it.
-    fn live_row(&mut self, mac: Mac) -> Option<&mut DeliveryRow> {
+    pub(super) fn live_row(&mut self, mac: Mac) -> Option<&mut DeliveryRow> {
         let ed_pubkey = self.live_neighbor(mac)?.cert.ed_pubkey;
         self.ledger_row(mac, ed_pubkey)
     }
@@ -124,40 +141,54 @@ impl<
     /// none, and replaced if the row there belongs to another identity. With
     /// the ledger full, a new row takes the least-recently-used slot.
     ///
-    /// `None` only for a ledger of capacity zero. It is an `Option` because
-    /// design 36 §4.1 will also refuse a row when every slot holds a struck or
-    /// quarantined neighbour.
+    /// `None` only for a ledger of capacity zero, or once the nonce counter a
+    /// new row's epoch draws from is exhausted. Design 36 §4.1 will also refuse
+    /// a row when every slot holds a struck or quarantined neighbour.
     fn ledger_row(&mut self, mac: Mac, ed_pubkey: [u8; 32]) -> Option<&mut DeliveryRow> {
-        let fresh = DeliveryRow {
-            mac,
-            ed_pubkey,
-            sent: 0,
-            accepted: 0,
-            last_used: self.now.as_secs() as u32,
-        };
+        let identity = *ed_pubkey.first_chunk::<IDENTITY_LEN>()?;
         let idx = match self.delivery.iter().position(|r| r.mac == mac) {
+            Some(i) if self.delivery[i].identity == identity => i,
             Some(i) => {
-                if self.delivery[i].ed_pubkey != ed_pubkey {
-                    self.delivery[i] = fresh;
-                }
+                self.delivery[i] = self.fresh_row(mac, identity)?;
                 i
             }
-            None => match self.delivery.push(fresh) {
-                Ok(()) => self.delivery.len() - 1,
-                Err(fresh) => {
-                    let (i, _) = self
-                        .delivery
-                        .iter()
-                        .enumerate()
-                        .min_by_key(|(_, r)| r.last_used)?;
-                    self.delivery[i] = fresh;
-                    i
+            None => {
+                let fresh = self.fresh_row(mac, identity)?;
+                match self.delivery.push(fresh) {
+                    Ok(()) => self.delivery.len() - 1,
+                    Err(fresh) => {
+                        let (i, _) = self
+                            .delivery
+                            .iter()
+                            .enumerate()
+                            .min_by_key(|(_, r)| r.last_used)?;
+                        self.delivery[i] = fresh;
+                        i
+                    }
                 }
-            },
+            }
         };
         let row = &mut self.delivery[idx];
         row.last_used = self.now.as_secs() as u32;
         Some(row)
+    }
+
+    /// An empty row for `mac` under `identity`, with a new epoch.
+    ///
+    /// The epoch is a nonce draw under its own domain, so it differs between
+    /// rows of one session and, once the shell seeds a session, between boots.
+    /// An unseeded board can repeat one across a restart (wf-0ovf).
+    fn fresh_row(&mut self, mac: Mac, identity: [u8; IDENTITY_LEN]) -> Option<DeliveryRow> {
+        let (key, seq) = self.next_nonce_input()?;
+        let [e0, e1, e2, e3, ..] = frame_tag(&key, seq, DELIVERY_EPOCH_DOMAIN, &mac.0);
+        Some(DeliveryRow {
+            mac,
+            identity,
+            epoch: u32::from_le_bytes([e0, e1, e2, e3]),
+            sent: 0,
+            accepted: 0,
+            last_used: self.now.as_secs() as u32,
+        })
     }
 }
 
@@ -252,7 +283,7 @@ mod tests {
     #[test]
     fn a_proof_response_is_not_counted_as_accepted() {
         let (mut a, mut b) = peered();
-        let mut response = [0u8; 18];
+        let mut response = [0u8; 2 + CHALLENGE_RESPONSE_LEN];
         response[0] = BatmanPacketType::NextHopResponse.as_u8();
         response[1] = BATMAN_VERSION;
         let trailer = tag(&mut a, &response);

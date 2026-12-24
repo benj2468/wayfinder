@@ -33,3 +33,10 @@ path = "fuzz_targets/verify_ogm.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "proof_response"
+path = "fuzz_targets/proof_response.rs"
+test = false
+doc = false
+bench = false

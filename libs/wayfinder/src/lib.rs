@@ -2338,7 +2338,7 @@ impl<
             return RxOutcome {
                 forward: self
                     .auth
-                    .as_ref()
+                    .as_mut()
                     .and_then(|auth| auth.answer_challenge_frame(frame.src, body, tx_buf)),
                 deliver_local: None,
                 // Link-local by construction: the answer must go
@@ -2347,7 +2347,7 @@ impl<
                 pin_egress_iface: Some(iface_idx),
             };
         }
-        let tag = Self::inner_body(&frame.payload);
+        let body = Self::inner_body(&frame.payload);
         // Verifying is the auth module's; *crediting* the proof is
         // the engine's, and this is the seam between them. The
         // module never touches the proof table, so it can never
@@ -2355,7 +2355,7 @@ impl<
         let proven = self
             .auth
             .as_mut()
-            .is_some_and(|auth| auth.verify_challenge_response(frame.src, tag));
+            .is_some_and(|auth| auth.verify_challenge_response(frame.src, body));
         if proven {
             debug!(neighbor = ?frame.src, "auth: next hop proved itself");
             self.batman.note_proven(now, frame.src, iface_idx);
@@ -2747,7 +2747,7 @@ impl<
                 core::mem::size_of::<BatmanEchoPacket>()
             }
             // Never locally *delivered* — both terminate in auth state before
-            // routing sees them — but their bodies (a nonce, a tag) are read
+            // routing sees them — but their bodies (a nonce, a report and tag) are read
             // through [`inner_body`](Self::inner_body) like any other, and the
             // catch-all below would hand the auth module the header too.
             Some(BatmanPacketType::NextHopChallenge) => {

@@ -4941,7 +4941,7 @@ fn authenticated_frame_lengths_on_the_wire_are_pinned() {
                 (ogm, 270),
                 (unicast, bridged),
                 (challenge, 56),
-                (response, 56),
+                (response, 64),
             ]),
         ),
         (
@@ -4955,7 +4955,7 @@ fn authenticated_frame_lengths_on_the_wire_are_pinned() {
                 (cert_req, 243),
                 (cert_reply, 179),
                 (challenge, 56),
-                (response, 56),
+                (response, 64),
             ]),
         ),
     ] {
