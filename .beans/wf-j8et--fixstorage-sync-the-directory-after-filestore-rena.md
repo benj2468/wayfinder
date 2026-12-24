@@ -23,3 +23,5 @@ Fix: open the parent directory and `sync_all` it after the rename in `save_via_t
 ## Summary of Changes
 
 `FileStore` flushes the directory after a save's rename and after an erase or scrub, and returns an error if that fails. A filesystem that cannot flush a directory (EINVAL, unsupported) is let through. The copy in `wayfinder-tap`'s `boot_epoch.rs` is gone.
+
+Reached from the driver's revocation store (`libs/wayfinder-driver/src/driver.rs:1103`), the settings store (`libs/wayfinder-server/src/settings.rs:407`) and the boot counter (`bins/wayfinder-tap/src/boot_epoch.rs:40`).

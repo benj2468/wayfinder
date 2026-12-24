@@ -18,4 +18,6 @@ updated_at: 2026-12-24T19:23:22Z
 
 ## Summary of Changes
 
-A raw IPv6 link passes each datagram up as it arrives, because the kernel delivers it without its header. Tested with a Unix datagram pair in place of the raw sockets; still not run over a real IPv6 link, since the container has none.
+A raw IPv6 link passes each datagram up as it arrives, because the kernel delivers it without its header. `bins/wayfinder-tap/src/main.rs:720` builds the link.
+
+Tested with a Unix datagram pair in place of the raw sockets. In review, a real raw socket received its 12-byte frame over `::1` with no header, and 32 bytes starting `0x45` over `127.0.0.1` (Linux 6.18), which is what the fix assumes. The link itself has not been run end to end over IPv6.
