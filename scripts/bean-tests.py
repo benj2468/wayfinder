@@ -2,7 +2,7 @@
 """Tie tests that are marked failing to the beans that track their bugs.
 
 A test that fails because of a known bug is marked with the bug's bean:
-`#[known_bug("wf-105")]` in Rust (`libs/wayfinder-known-bug`), and
+`#[known_bug("wf-105")]` in Rust (`libs/beans-rs`), and
 `@pytest.mark.known_bug("wf-105")` in Python (the root `conftest.py`). The
 marker makes the test pass only while it fails.
 
@@ -26,7 +26,7 @@ from typing import NamedTuple
 OPEN = {"draft", "todo", "in-progress"}
 
 # Where the markers are defined and tested, so named without marking anything.
-NOT_SCANNED = ("conftest.py", "libs/wayfinder-known-bug/")
+NOT_SCANNED = ("conftest.py", "libs/beans-rs/")
 
 # Rust that can hold marker-like text without being one, then the marker.
 # Block comments nest, so only their start is matched here.

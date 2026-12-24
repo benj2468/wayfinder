@@ -319,7 +319,7 @@ pub fn normalize_quality(metrics: &LinkMetrics) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use wayfinder_known_bug::known_bug;
+    use beans_rs::known_bug;
 
     use super::*;
 

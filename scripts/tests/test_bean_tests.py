@@ -115,7 +115,7 @@ def test_a_quote_character_does_not_hide_the_rust_after_it(repo):
 
 
 def test_a_rust_marker_split_over_lines_or_qualified_is_found(repo):
-    text = '#[wayfinder_known_bug::known_bug(\n    "wf-done",\n    expected = "x",\n)]\n#[test]\nfn t() {}\n'
+    text = '#[beans_rs::known_bug(\n    "wf-done",\n    expected = "x",\n)]\n#[test]\nfn t() {}\n'
     write(repo, "src/lib.rs", text)
     assert run(repo, "check").returncode == 1
 

@@ -1,5 +1,5 @@
 [package]
-name = "wayfinder-known-bug"
+name = "beans-rs"
 version = "0.1.0"
 edition = "2024"
 description = "Marks a Rust test that fails because of a bug tracked as an open bean"

@@ -415,7 +415,7 @@ carries the beans it files and finishes, and review sees both together.
   description. A partial PR says `Part of <id>`.
 - **Pin a bug with failing tests:** write tests for what should happen and mark
   each one with the bean: `#[known_bug("wf-105")]` above `#[test]`
-  (`wayfinder-known-bug`, a dev-dependency), or
+  (`beans-rs`, a dev-dependency), or
   `@pytest.mark.known_bug("wf-105")`. A marked test runs, and passes only while
   it fails. CI (`scripts/bean-tests.py check`) fails if a marked test's bean is
   completed or scrapped, so the PR that fixes the bug also deletes the markers.
@@ -608,7 +608,7 @@ look at if a duty-cycle-limited radio segment gets crowded.
   measure and asserts it, since an unconverged router silently benchmarks the
   drop path instead. Also carries the allocation gate that keeps
   `wayfinder-driver-core` allocation-free.
-- **libs/wayfinder-known-bug** — the `#[known_bug("wf-…")]` attribute for a test
+- **libs/beans-rs** — the `#[known_bug("wf-…")]` attribute for a test
   that fails because of an open bean (see "Work tracking").
 - **libs/wayfinder-shark** — `tshark` Lua dissector for on-air BATMAN frames +
   pytest tests.

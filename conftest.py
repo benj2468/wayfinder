@@ -9,7 +9,7 @@ It becomes a strict `xfail`: the test runs, and once the bug is fixed its
 unexpected pass fails the run. `raises` is optional and is `xfail`'s own: a
 failure of any other type then counts as a real one. `scripts/bean-tests.py`
 fails CI while a completed or scrapped bean is still named by a marker. The
-Rust half is `libs/wayfinder-known-bug`.
+Rust half is `libs/beans-rs`.
 """
 
 import pytest

@@ -3,7 +3,7 @@
 //!
 //! The bean IDs are made up: `scripts/bean-tests.py` does not scan this crate.
 
-use wayfinder_known_bug::known_bug;
+use beans_rs::known_bug;
 
 #[known_bug("wf-0000")]
 #[test]
