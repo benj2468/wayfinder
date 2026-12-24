@@ -1828,9 +1828,14 @@ and retries a proof the junk destroyed after 10, 20 and 40 s, so both members
 send at most 6 challenges in the minute, whatever the outsider's rate. Left in
 the quarter-over bound, they put `main` at 47 frames against a limit of 47.5,
 and design 36's 8 bytes in the response moved one run in 204 past it (seed 10,
-250 m, 5 Hz). Over 92 of 100 seeds and both cases (2,208 runs), no run sends
-more than 6 challenges, and the remaining frames are at most 12% over the quiet
-minute.
+250 m, 5 Hz). Over seeds 0 to 99 and both cases, no run sends more than 6
+challenges, and the remaining frames are at most 12% over the quiet minute.
+That is 2,208 runs on 92 seeds. The sweep skips the other 8 (6, 16, 19, 32, 39,
+71, 79 and 88) because the mesh was not delivering before the flood began: every
+data frame lost in their quiet minute was overlapped by the receiver's own
+transmission, the simulator's tick lockstep that `QuietMinuteLost` describes.
+None was left out for exceeding a bound. Measured anyway, their 192 runs send at
+most 4 challenges, and never more remaining frames than the quiet minute.
 
 **Fresh originators: held since design 39 (#197).** The bound above is per
 originator. An outsider naming a fresh originator MAC per frame took one

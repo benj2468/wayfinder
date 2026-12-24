@@ -3,8 +3,11 @@
 title: 'security(auth): next-hop proof is satisfied through an outsider wormhole'
 status: todo
 type: bug
+priority: normal
 created_at: 2026-11-27T00:11:05Z
-updated_at: 2026-12-21T23:30:00Z
+updated_at: 2026-12-24T01:56:35Z
+blocked_by:
+    - wf-0ovf
 ---
 
 🤖 **ml-engineer**:
@@ -54,3 +57,9 @@ Design 36 is accepted with every recommendation in its §9 (Ben, on wf-208), so 
 - Left: the check, the quarantine, the sole-path rule and the alarm (§4.4-§4.6,
   §6), with the false-positive measurements of §5.4 tests 13-16 that decide the
   floor. The alarm and the red-team verdict come with them.
+- **The check must not land before wf-0ovf is done on every board** (the nRF
+  DK and dongle and the ESP boards are left). An unseeded board can restart with
+  the same epoch, so the check would judge its restarted count against the old
+  baseline: an honest neighbour can be struck, or a round can pass unjudged. The
+  check does not handle a repeated epoch itself, because the challenger cannot
+  tell one from a continued count (design 36 §4.3).

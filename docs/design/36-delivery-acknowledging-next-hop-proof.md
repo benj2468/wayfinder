@@ -215,6 +215,17 @@ domain, `wf-delivery-epoch-v1`, so a board that does not seed a session yet can
 repeat one after a restart (wf-0ovf). `sent_at_issue` is not added until
 the check that reads it.
 
+**The check waits for wf-0ovf.** An unseeded responder derives its epoch from
+its identity seed and a counter that starts at 0 on every boot, so on a quiet
+link a repeat is the likely outcome. Step 2 of §4.4 then does not see the
+restart, and step 5 compares a restarted count with the old baseline. If the
+new count has passed the baseline by only a little, an honest neighbour gets a
+strike. If it is still below, `da` wraps to a huge number and the round passes
+unjudged. The challenger cannot tell a repeated epoch from a continued one, so
+the check does not try to handle it. It lands only once every board that holds a
+credential seeds a session, and a mesh must run seeded firmware on every node
+before any node runs the check.
+
 The epoch replaces the earlier wrap heuristic for spotting a responder whose
 count began again. A responder that restarts, or evicts the challenger's row,
 starts a new row with a fresh random epoch. Without it, a restarted count that
