@@ -59,7 +59,7 @@ from wayfinder_sim.medium import ESP_NOW, WIFI_6M, FixedRate, Medium
 from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
 from wayfinder_sim.recorder import Recorder
-from wayfinder_sim.scenario import Simulation
+from wayfinder_sim.scenario import FIXED_MACS, Simulation
 from wayfinder_sim.traffic import Flow
 
 SCHEMA_VERSION = 1
@@ -234,7 +234,8 @@ def parse(doc: Any) -> SandboxRun:
         links,
         seed=scenario["seed"],
         timing="arrival",
-        mac_seed=scenario["mac_seed"],
+        # The Rust engine numbers a file's MACs from one unless it says otherwise.
+        mac_seed=FIXED_MACS if scenario["mac_seed"] is None else scenario["mac_seed"],
     )
 
     duration_s = scenario["duration_s"]

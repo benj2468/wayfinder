@@ -17,7 +17,7 @@ from wayfinder_sim.interference import Jammer
 from wayfinder_sim.medium import FixedRate, Medium
 from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
-from wayfinder_sim.scenario import Simulation
+from wayfinder_sim.scenario import FIXED_MACS, Simulation
 from wayfinder_sim.topology import shared_lan
 
 # Slow enough that OGMs leave a 10 kbit/s link clean before the jammer.
@@ -123,7 +123,7 @@ def _run_pair(jammer: Jammer):
         Node("b", mobility=Static(Vec3(200.0, 0.0, 0.0)), trickle=TRICKLE),
     ]
     links = shared_lan(["a", "b"], RADIO, medium=Medium(phy=FixedRate(10_000)))
-    sim = Simulation(nodes, links, seed=0)
+    sim = Simulation(nodes, links, seed=0, mac_seed=FIXED_MACS)
     flow = sim.stream("a", "b", rate_hz=2, start_s=3.0, duration_s=10.0)
     sim.add_jammer(jammer)
     sim.run(until_s=14.0)

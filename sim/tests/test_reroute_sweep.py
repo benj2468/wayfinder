@@ -42,6 +42,7 @@ from reroute_sweep import (
     summarise,
 )
 from wayfinder_sim.randomise import CONNECTED_DELIVERY, draw_field
+from wayfinder_sim.scenario import FIXED_MACS
 from wayfinder_sim.showcase import showcase_dict
 from wayfinder_sim.traffic import Flow, Hop
 
@@ -102,7 +103,7 @@ def test_a_failure_is_deterministic_for_its_seed():
 def test_a_failure_runs_on_the_schedule_its_mac_seed_draws():
     d = draw_field(3, RANGES)
     p = pick_flow(d)
-    fixed = run_failure(d, p, keepalive_ms=None)
+    fixed = run_failure(d, p, keepalive_ms=None, mac_seed=FIXED_MACS)
     drawn = [run_failure(d, p, keepalive_ms=None, mac_seed=m) for m in (3, 1003)]
     # Same field, flow and channel seed: only the OGM schedule differs.
     assert any(f != fixed for f in drawn)

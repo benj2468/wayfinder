@@ -23,6 +23,7 @@ from wayfinder_sim.randomise import (
     draw_field,
     relay_load,
 )
+from wayfinder_sim.scenario import FIXED_MACS
 
 SEEDS = range(20)
 
@@ -384,11 +385,11 @@ def test_a_field_can_be_rerun_on_other_channel_dice():
 
 
 def test_a_field_can_be_rerun_on_another_ogm_schedule():
-    """wf-k9ff: with the fixed MACs every seed ran each node on one schedule."""
+    """A field runs on its own seed's schedule unless given another (wf-k9ff)."""
     d = draw_field(2)
     runs = {
-        "default": d.build_simulation(),
-        "drawn": d.build_simulation(mac_seed=d.seed),
+        "fixed": d.build_simulation(mac_seed=FIXED_MACS),
+        "drawn": d.build_simulation(),
         "again": d.build_simulation(mac_seed=d.seed),
         "other": d.build_simulation(mac_seed=d.seed + 1000),
     }
@@ -396,7 +397,7 @@ def test_a_field_can_be_rerun_on_another_ogm_schedule():
         sim.run(until_s=20.0)
     heard = {k: _receptions(sim) for k, sim in runs.items()}
     assert heard["drawn"] == heard["again"]
-    assert heard["drawn"] != heard["default"]
+    assert heard["drawn"] != heard["fixed"]
     assert heard["drawn"] != heard["other"]
 
 

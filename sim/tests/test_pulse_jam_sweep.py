@@ -41,6 +41,7 @@ from pulse_jam_sweep import (
     symbol_s,
     worst_delivered,
 )
+from wayfinder_sim.scenario import FIXED_MACS
 from wayfinder_sim.showcase import showcase_dict
 
 
@@ -295,5 +296,5 @@ def test_a_mac_seed_reaches_the_jammed_run_and_its_twin():
     assert drawn == run(mac_seed=0)
     # The twin's losses are the link's own adverts, so another schedule moves
     # them: a twin left on the fixed MACs would count them as the jammer's.
-    assert drawn.baseline_lost != run().baseline_lost
+    assert drawn.baseline_lost != run(mac_seed=FIXED_MACS).baseline_lost
     assert drawn != run(mac_seed=1000)

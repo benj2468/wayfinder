@@ -136,19 +136,17 @@ by any code: its best pulse leaves 0% at every SF and coding rate, since it
 puts several pulses in each block.
 
 Run: `uv run --group sim python sim/scenarios/pulse_jam_sweep.py [--seeds N]
-[--mac-offset N] [--export DIR]`
+[--mac-offset N] [--jobs N] [--export DIR]`
 """
 
 from __future__ import annotations
 
-import argparse
 import dataclasses
 import functools
 import math
 import random
 import statistics
 from collections.abc import Iterable, Sequence
-from pathlib import Path
 
 import wayfinder_py as wf
 from wayfinder_sim.adversary import Adversary
@@ -156,7 +154,7 @@ from wayfinder_sim.channel import FreeSpacePathLoss
 from wayfinder_sim.medium import LoRaPhy, Medium
 from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
-from wayfinder_sim.scenario import Simulation
+from wayfinder_sim.scenario import MacSeed, Simulation
 from wayfinder_sim.showcase import (
     Chart,
     Headline,
@@ -164,6 +162,7 @@ from wayfinder_sim.showcase import (
     Showcase,
     write_showcase,
 )
+from wayfinder_sim.sweep import arguments, run_over
 from wayfinder_sim.topology import shared_lan
 from wayfinder_sim.traffic import Flow
 
@@ -328,7 +327,7 @@ def _simulate(
     seed: int,
     jam: tuple[float, float | None] | None,
     cr: int = 1,
-    mac_seed: int | None = None,
+    mac_seed: MacSeed = None,
 ) -> tuple[Flow, float]:
     """Stream `a` to `b` at `sf` and `cr` with the jammer `jam`
     (`(duty, on_s)`) on, if any; returns the flow and the jammer's time on.
@@ -370,7 +369,7 @@ def _simulate(
 
 @functools.cache
 def _twin_delivered(
-    sf: int, seed: int, cr: int = 1, mac_seed: int | None = None
+    sf: int, seed: int, cr: int = 1, mac_seed: MacSeed = None
 ) -> frozenset[int]:
     """What the jammer-free run of `sf`, `cr`, `seed` and `mac_seed` delivered:
     the same for every cell, so run once."""
@@ -385,7 +384,7 @@ def run_case(
     *,
     seed: int,
     cr: int = 1,
-    mac_seed: int | None = None,
+    mac_seed: MacSeed = None,
 ) -> PulseRun:
     """Run a jammer at `duty` pulsing `on_s` (`None` and `duty` 1:
     continuous) against the link at `sf` and coding rate `cr`, and count it
@@ -428,15 +427,23 @@ def cells(
     ]
 
 
-def run_sweep(seeds: Iterable[int] = SEEDS, *, mac_offset: int = 0) -> list[PulseRun]:
+def _run_seed(seed: int, mac_offset: int) -> list[PulseRun]:
+    return [
+        run_case(sf, duty, on, seed=seed, cr=cr, mac_seed=seed + mac_offset)
+        for sf, cr, duty, on in cells()
+    ]
+
+
+def run_sweep(
+    seeds: Iterable[int] = SEEDS, *, mac_offset: int = 0, jobs: int = 1
+) -> list[PulseRun]:
     """Every cell, on each seed, each seed on an OGM schedule of its own
     (`mac_seed = seed + mac_offset`): another `mac_offset` is another draw of
     the schedules for the same seeds."""
-    return [
-        run_case(sf, duty, on, seed=seed, cr=cr, mac_seed=seed + mac_offset)
-        for seed in seeds
-        for sf, cr, duty, on in cells()
-    ]
+    runs, _ = run_over(
+        functools.partial(_run_seed, mac_offset=mac_offset), seeds, jobs=jobs
+    )
+    return runs
 
 
 @dataclasses.dataclass(frozen=True)
@@ -844,21 +851,10 @@ def _on_for(
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
-    parser.add_argument("--seeds", type=int, default=len(SEEDS))
-    parser.add_argument(
-        "--mac-offset",
-        type=int,
-        default=0,
-        help="draw every seed's OGM schedule from seed + this",
-    )
-    parser.add_argument(
-        "--export", type=Path, help="write showcase JSON into this directory"
-    )
-    args = parser.parse_args(argv)
+    args = arguments(__doc__, seeds=len(SEEDS)).parse_args(argv)
     wf.init_tracing()
 
-    runs = run_sweep(range(args.seeds), mac_offset=args.mac_offset)
+    runs = run_sweep(range(args.seeds), mac_offset=args.mac_offset, jobs=args.jobs)
     print_summary(runs)
     if args.export and runs:
         print(f"wrote {write_showcase(showcase(runs, seeds=args.seeds), args.export)}")
