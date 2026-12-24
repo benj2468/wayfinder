@@ -412,7 +412,7 @@ mod tests {
     /// rather than passing the bare tag, because the sub-type is what earns
     /// the frame its counter exemption — a test that omits it is not
     /// exercising the path the router takes.
-    fn proof_response_frame(tag: &[u8; TAG_LEN]) -> Vec<u8> {
+    fn proof_response_frame(tag: &[u8]) -> Vec<u8> {
         let mut frame = vec![BatmanPacketType::NextHopResponse.as_u8()];
         frame.extend_from_slice(tag);
         frame
@@ -1029,6 +1029,132 @@ mod tests {
             assert!(!seen.contains(&nonce), "nonce repeated within one session");
             seen.push(nonce).expect("capacity");
         }
+    }
+
+    // --- design 36 §4.3: the response reports what the responder accepted --
+
+    /// The epoch and accepted count a response body carries ahead of its tag.
+    fn report(body: &[u8]) -> (u32, u32) {
+        let word = |at: usize| {
+            let bytes = body.get(at..at + 4).expect("the body carries a report");
+            u32::from_le_bytes(bytes.try_into().expect("four bytes"))
+        };
+        (word(0), word(4))
+    }
+
+    /// `a` (`mac(2)`) and `b` (`mac(3)`), each with a nonce session and the
+    /// other's key.
+    fn peered_with_sessions(authority: &Authority) -> (OgmAuth, OgmAuth) {
+        let mut a = member(authority, 2, mac(2), 1000);
+        let mut b = member(authority, 3, mac(3), 1000);
+        with_session(&mut a, 0x11);
+        with_session(&mut b, 0x22);
+        admit_each_other(&mut a, mac(2), &mut b, mac(3));
+        (a, b)
+    }
+
+    /// The response reports how many of the challenger's directed frames the
+    /// responder accepted, which is what a relay that swallows data cannot
+    /// make true.
+    #[test]
+    fn a_response_reports_how_many_of_the_challengers_frames_arrived() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (mut a, mut b) = peered_with_sessions(&authority);
+
+        let nonce = b.issue_challenge(mac(2)).expect("live neighbour");
+        let first = a.answer_challenge(mac(3), &nonce).expect("live neighbour");
+        assert_eq!(first.as_slice().len(), 8 + TAG_LEN, "epoch, count, tag");
+        assert_eq!(report(&first).1, 0, "nothing sent yet");
+        assert!(b.verify_challenge_response(mac(2), &first));
+
+        for delivered in [true, false, true, true] {
+            let trailer = directed_trailer(&mut b, mac(2), b"data");
+            if delivered {
+                assert!(a.verify_directed(mac(3), b"data", &trailer));
+            }
+        }
+        let nonce = b.issue_challenge(mac(2)).expect("live neighbour");
+        let second = a.answer_challenge(mac(3), &nonce).expect("live neighbour");
+        assert_eq!(report(&second).1, 3, "the swallowed frame is not counted");
+        assert_eq!(report(&second).0, report(&first).0, "same row, same epoch");
+        assert!(b.verify_challenge_response(mac(2), &second));
+    }
+
+    /// Design 36 §5.4, test 4. The tag covers the epoch and the count as well
+    /// as the nonce, so a relay with no key cannot report a better delivery
+    /// than the responder saw.
+    #[test]
+    fn a_report_altered_on_the_way_fails_the_tag() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (mut a, mut b) = peered_with_sessions(&authority);
+        let nonce = b.issue_challenge(mac(2)).expect("live neighbour");
+        let genuine = a.answer_challenge(mac(3), &nonce).expect("live neighbour");
+        assert_eq!(genuine.as_slice().len(), 8 + TAG_LEN, "epoch, count, tag");
+
+        for byte in 0..genuine.len() {
+            let mut altered = genuine;
+            altered[byte] ^= 1;
+            assert!(
+                !b.verify_challenge_response(mac(2), &altered),
+                "byte {byte} of the response is not authenticated"
+            );
+        }
+        assert!(
+            b.verify_challenge_response(mac(2), &genuine),
+            "a refused forgery does not spend the challenge"
+        );
+    }
+
+    /// A response with no report, the format before design 36, is refused, and
+    /// so is one with bytes left over.
+    #[test]
+    fn a_response_of_the_wrong_length_is_refused() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (mut a, mut b) = peered_with_sessions(&authority);
+        let nonce = b.issue_challenge(mac(2)).expect("live neighbour");
+        let genuine = a.answer_challenge(mac(3), &nonce).expect("live neighbour");
+
+        // What a node from before the change answers: the bare tag over the
+        // nonce, correct under the pairwise key.
+        let key = b.live_neighbor(mac(2)).expect("live").pairwise_key;
+        let old = frame_tag(&key, 0, &DefaultAuth::resp_context(&mac(2).0), &nonce);
+        assert!(!b.verify_challenge_response(mac(2), &old), "no report");
+
+        let mut long = genuine.to_vec();
+        long.push(0);
+        assert!(!b.verify_challenge_response(mac(2), &long), "trailing byte");
+        assert!(b.verify_challenge_response(mac(2), &genuine));
+    }
+
+    /// A restarted responder counts from zero again, and must say so: without a
+    /// new epoch its restarted count would read as frames lost on a working
+    /// link (design 36 §4.3).
+    #[test]
+    fn a_restarted_responder_reports_a_new_epoch() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (mut a, mut b) = peered_with_sessions(&authority);
+        let nonce = b.issue_challenge(mac(2)).expect("live neighbour");
+        let before = a.answer_challenge(mac(3), &nonce).expect("live neighbour");
+
+        let mut a = member(&authority, 2, mac(2), 1000);
+        with_session(&mut a, 0x33);
+        admit_each_other(&mut a, mac(2), &mut b, mac(3));
+        let after = a.answer_challenge(mac(3), &nonce).expect("live neighbour");
+        assert_ne!(report(&before).0, report(&after).0);
+    }
+
+    /// A ledger row that is dropped and made again within one session also gets
+    /// a new epoch, because its count starts over too.
+    #[test]
+    fn a_recreated_ledger_row_reports_a_new_epoch() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (mut a, mut b) = peered_with_sessions(&authority);
+        let nonce = b.issue_challenge(mac(2)).expect("live neighbour");
+        let before = a.answer_challenge(mac(3), &nonce).expect("live neighbour");
+
+        a.delivery.clear();
+        let after = a.answer_challenge(mac(3), &nonce).expect("live neighbour");
+        assert_ne!(report(&before).0, report(&after).0);
     }
 
     // --- design 51: a nonce never repeats across sessions (wf-qnp6) -------
