@@ -55,6 +55,9 @@ const QUIET_INTERVALS: u32 = 3;
 /// [`Millis::elapsed_since`]'s 24.8-day limit, past which it would read fresh.
 const SILENT_ROW_CEILING_MS: u32 = 24 * 60 * 60 * 1000;
 
+/// [`LinkQualityRecord::keepalive_gap_ms`] once a single keep-alive was heard.
+const NO_GAP_YET: u32 = u32::MAX;
+
 /// What the egress decision needs to know about one interface.
 #[derive(Debug, Clone, Copy)]
 pub struct EgressLink {
@@ -105,6 +108,21 @@ pub struct LinkQualityRecord<Ident> {
     pub keepalive_gap_ms: u32,
 }
 
+impl<Ident> LinkQualityRecord<Ident> {
+    /// How long this link may be silent before its keep-alives say it is gone,
+    /// or `None` while no gap between them has been learned.
+    ///
+    /// The sender draws each gap from `[I/2, I)`, so twice the longest one
+    /// heard bounds its interval, and two keep-alives lost in a row stay
+    /// within three of those.
+    fn keepalive_budget_ms(&self) -> Option<u32> {
+        match self.keepalive_gap_ms {
+            0 | NO_GAP_YET => None,
+            gap_ms => Some(gap_ms.saturating_mul(2 * batman::MAX_MISSED_KEEPALIVES)),
+        }
+    }
+}
+
 /// Fixed-capacity table of per-(neighbor, interface) link-quality estimates.
 pub struct LinkQualityTable<Ident: MeshIdentifier, const CAP: usize = LINK_QUALITY_CAPACITY> {
     entries: HVec<LinkQualityRecord<Ident>, CAP>,
@@ -153,10 +171,16 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
     }
 
     /// Drop every row nothing has been heard on for a day. Call periodically,
-    /// far more often than every 24.8 days: see [`SILENT_ROW_CEILING_MS`].
+    /// far more often than every 24.8 days: see [`SILENT_ROW_CEILING_MS`]. A
+    /// keep-alive cadence as old is forgotten for the same reason.
     pub fn expire_silent(&mut self, now: Millis) {
         self.entries
             .retain(|e| now.elapsed_since(e.last_heard) < SILENT_ROW_CEILING_MS);
+        for e in &mut self.entries {
+            if now.elapsed_since(e.last_keepalive) >= SILENT_ROW_CEILING_MS {
+                e.keepalive_gap_ms = 0;
+            }
+        }
     }
 
     /// Fold a new normalized quality sample for `(neighbor, iface_idx)` into
@@ -187,6 +211,14 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
         {
             e.sample_count = e.sample_count.saturating_add(1);
             e.last_heard = now;
+            // The link works, so keep-alives this overdue were switched off, or
+            // it has just come back. Either way the old cadence says nothing,
+            // and kept, it would call the link quiet between every two OGMs.
+            if e.keepalive_budget_ms()
+                .is_some_and(|budget_ms| now.elapsed_since(e.last_keepalive) > budget_ms)
+            {
+                e.keepalive_gap_ms = 0;
+            }
             if let Some(sample) = sample {
                 e.ewma_quality = Some(match e.ewma_quality {
                     // EWMA: new = (sample + (2^k - 1) * prev) / 2^k, k = EWMA_SHIFT.
@@ -232,7 +264,26 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
 
     /// Count the frame just folded in by [`update`](Self::update) as one of
     /// `neighbor`'s keep-alives.
-    pub fn note_keepalive(&mut self, _now: Millis, _neighbor: Ident, _iface_idx: usize) {}
+    ///
+    /// Call it after `update`, which first forgets a cadence the neighbor has
+    /// stopped keeping.
+    pub fn note_keepalive(&mut self, now: Millis, neighbor: Ident, iface_idx: usize) {
+        let Some(e) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.neighbor == neighbor && e.iface_idx == iface_idx)
+        else {
+            return;
+        };
+        let gap_ms = now.elapsed_since(e.last_keepalive);
+        e.keepalive_gap_ms = match e.keepalive_gap_ms {
+            0 => NO_GAP_YET,
+            NO_GAP_YET => gap_ms,
+            // The engine's peak hold, `BatmanEngine::blend_interval_ms`.
+            held_ms => gap_ms.max((u64::from(held_ms) * 7 / 8) as u32),
+        };
+        e.last_keepalive = now;
+    }
 
     /// The interface to reach `neighbor` on, among those `link` describes, or
     /// `None` if it has been heard on none of them. `link` returning `None`
@@ -243,6 +294,9 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
     /// quality. A link measured below [`NEARLY_DEAD_QUALITY`] counts as
     /// [`LinkSpeed::Slow`], so its speed cannot carry it past a slow link that
     /// works.
+    ///
+    /// A link is quiet after [`QUIET_INTERVALS`] of its `i_max`, or sooner once
+    /// the neighbour's keep-alives on it have been missed (design 62, Part C).
     pub fn best_interface_among(
         &self,
         now: Millis,
@@ -254,7 +308,10 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
             .filter(|e| e.neighbor == neighbor)
             .filter_map(|e| {
                 let EgressLink { speed, i_max_ms } = link(e.iface_idx)?;
-                let budget_ms = i_max_ms.saturating_mul(QUIET_INTERVALS);
+                let ogm_budget_ms = i_max_ms.saturating_mul(QUIET_INTERVALS);
+                let budget_ms = e
+                    .keepalive_budget_ms()
+                    .map_or(ogm_budget_ms, |ms| ms.min(ogm_budget_ms));
                 let heard = now.elapsed_since(e.last_heard) <= budget_ms;
                 let speed = match e.ewma_quality {
                     Some(q) if q < NEARLY_DEAD_QUALITY => LinkSpeed::Slow,
