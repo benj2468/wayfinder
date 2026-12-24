@@ -21,21 +21,20 @@ each says which.
 > did not predict; the fourth is the proof-starvation scare, which was a
 > mismeasurement rather than a gap.
 
-**Where the red team stands.** It runs 58 attacks and reports **46 held, 4 by
-design, 8 gaps**. The first gap is the wormhole (#121, §4's "Residual:
+**Where the red team stands.** It runs 58 attacks and reports **47 held, 4 by
+design, 7 gaps**. The first gap is the wormhole (#121, §4's "Residual:
 wormhole"): it is measured as a blackhole, and design 36 (#187, proposed)
-addresses it. The second is an outsider naming a fresh originator in every
-lazy-distribution OGM, which buys each member one certificate fetch per
-in-flight slot (#197, §8.13's "Residual"); its fix needs a decision. The third
-is an outsider jamming one member through a revocation's flood, which leaves it
+addresses it. An outsider naming a fresh originator in every lazy-distribution
+OGM was the second, and design 39 holds it (#197, §8.13). The second is now
+an outsider jamming one member through a revocation's flood, which leaves it
 trusting the revoked node while it stays up (#296, §8.14); a second case
 measures the same jam made by a reactive jammer on LoRa, for under 3% of the
 airtime of the window it listens through, and a third makes it with a blind
 pulse jammer at a 1% duty cycle, for less airtime still; a fourth repeats the
 reactive jam on links that hop 64 channels, which hopping does not stop once
-the jammer spreads over the span. The fourth is a
+the jammer spreads over the span. The third is a
 captured member that relays adverts and drops data (§8.15), which no
-control-plane check can see. The fifth is the same captured member holding
+control-plane check can see. The fourth is the same captured member holding
 every frame for a second instead (§8.15): nothing is lost, so a delivery count
 passes it too, and nothing in the mesh measures latency. The same
 outsider naming one originator whose fingerprint changes every frame (#194) is
@@ -652,6 +651,12 @@ shells.
 monotonic counter keyed by this node's pairwise key *with itself* — a
 Diffie-Hellman against its own public key, which only the holder of its secret
 can compute. No RNG to plumb through every board.
+
+*Corrected later (wf-qnp6):* that key is the same after every restart, and the
+counter began again at 0, so nonces repeated and a recorded answer proved a
+neighbour again. The key now mixes in entropy drawn at each boot
+(`docs/design/51-challenge-nonce-session.md`), on every node that seeds it.
+`attack_replayed_proof_after_restart` in `sim/scenarios/red_team.py` judges it.
 
 **Domain separation is load-bearing.** A challenge response is a `frame_tag`
 under the same pairwise key `tag_directed` uses, so the two could collide. The
@@ -1817,30 +1822,50 @@ one #194 chose, and it is the one the case pins. The fresh-originator outsider
 below sends 32 requests in the same minute, which is the control that the
 bound still sees amplification.
 
-**Residual: fresh originators, a gap (#197).** The bound is per originator.
-An outsider naming a fresh originator MAC per frame takes one in-flight slot
-for each, up to `MAX_IN_FLIGHT_CERT_REQUESTS` (16 on a host), and a full table
-refuses a genuine newcomer's fetch until a slot is reclaimed. Measured with
-the same sweep, each frame now naming a new random originator, on seed 0: the
-members sent 71 to 76 frames in the flooded minute against 45 in a quiet one, over the
-quarter-over bound in all 9 runs in range (none at 5000 m). The excess hardly
-moves with the outsider's rate (75 at 1 Hz, 76 at 20 Hz, 1500 m), because the
-table, not the frame rate, sets it. It costs delivery where the junk alone
-does not: from 1500 m on, capture keeps the outsider's frames from costing any
-delivery in the single-originator case (97%), and here delivery falls to 73%
-at 1 Hz and 90 to 93% at 5 and 20 Hz. Over 17 seeds the excess is over the
-bound in every in-range run on every seed (153 of 153), and the delivery
-loss is a seed's draw: at 1500 m and 1 Hz it is 100% on 12 seeds and 60% on
-the worst. That loss is the members' own requests
-colliding with their data. No forged originator was learned. A global bound
-trades against join latency and is a decision of its own.
+Those challenges and responses are now held to their own schedule too, in both
+certificate-request cases. A member re-proves its neighbour once per `i_max`
+and retries a proof the junk destroyed after 10, 20 and 40 s, so both members
+send at most 6 challenges in the minute, whatever the outsider's rate. Left in
+the quarter-over bound, they put `main` at 47 frames against a limit of 47.5,
+and design 36's 8 bytes in the response moved one run in 204 past it (seed 10,
+250 m, 5 Hz). Over seeds 0 to 99 and both cases, no run sends more than 6
+challenges, and the remaining frames are at most 12% over the quiet minute.
+That is 2,208 runs on 92 seeds. The sweep skips the other 8 (6, 16, 19, 32, 39,
+71, 79 and 88) because the mesh was not delivering before the flood began: every
+data frame lost in their quiet minute was overlapped by the receiver's own
+transmission, the simulator's tick lockstep that `QuietMinuteLost` describes.
+None was left out for exceeding a bound. Measured anyway, their 192 runs send at
+most 4 challenges, and never more remaining frames than the quiet minute.
+
+**Fresh originators: held since design 39 (#197).** The bound above is per
+originator. An outsider naming a fresh originator MAC per frame took one
+in-flight slot for each, up to `MAX_IN_FLIGHT_CERT_REQUESTS` (16 on a host),
+and a full table refused a genuine newcomer's fetch until a slot was
+reclaimed. Measured with the same sweep, each frame naming a new random
+originator, on seed 0: the members sent 71 to 76 frames in the flooded minute
+against 45 in a quiet one, over the quarter-over bound in all 9 runs in range,
+and delivery fell to 73% at 1500 m and 1 Hz, where capture alone keeps it at
+97%: the members' own requests collided with their data.
+
+Design 39 put every `CertReq` a member builds behind one token bucket (a
+burst of 2, then one per 30 s) and has a lazy node announce its certificate in
+full on its first three OGMs and every eighth after, so the fetch is a
+fallback. Over 17 seeds the members now send at most 6 requests in the flooded
+minute, exactly what the one-originator case costs, against the 8 its bound
+allows, in 0 of 204 runs over; their other frames stay within a quarter of a
+quiet minute in every run, and the worst delivery where capture holds is 93%.
+The case is judged by the one-originator case's bounds, which its own
+docstring argues (a quarter-over bound on the *total* turns on Trickle's phase
+in the quiet minute rather than on the code). What the attacker keeps is a
+delay: while it holds the budget, a member learns a new certificate from an
+announcement or a beacon rather than by asking (design 39 §5.4).
 
 ### Reproduced by
 
 `red_team.py::attack_outsider_from_range_forges_nothing` (`HELD`),
 `attack_outsider_from_range_spends_airtime` (`BY_DESIGN`) and
 `attack_outsider_from_range_buys_cert_requests` (`HELD`, #194) and
-`attack_outsider_from_range_names_fresh_originators` (`GAP`, #197), with their
+`attack_outsider_from_range_names_fresh_originators` (`HELD`, #197, design 39), with their
 `BASELINE` entries. `test_security.py::
 test_an_outsider_on_the_air_is_heard_and_only_an_open_mesh_believes_it` pins
 the forgery verdict's reason as a pair of runs that differ only in whether
@@ -2153,11 +2178,8 @@ row, because it reads as an oversight otherwise.
 
 **What is still not covered.** The two eviction paths that *cause* a swept proof
 — `evict_expired_neighbors` and `cache_neighbor`'s full-table overwrite — are
-reported at their branch point only as a `debug!` and, for the saturation case,
-not at all. `AlarmKind::TableSaturation` exists and is the right instrument for
-the second, since the alarm board coalesces where a log line floods; that is a
-change to `auth.rs`'s eviction policy reporting rather than to this metric path,
-and it is not done here.
+reported at their branch point only as a `debug!` for the first. The second,
+the saturation case, has raised `AlarmKind::TableSaturation` since wf-d4op.
 
 Not surfaced on the web dashboard's metrics tab, which shows a curated subset
 that already excludes the sibling drop counters (`untaggable_drop_rate`,

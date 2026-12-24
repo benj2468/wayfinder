@@ -76,6 +76,11 @@ pub struct PyLinkFeatures {
     /// regardless of this setting.
     #[pyo3(get, set)]
     pub tx_keepalive_interval_ms: Option<u64>,
+    /// Track whether the traffic this node originates on this link arrives.
+    /// Off by default, and without effect until
+    /// `PyDriver.set_boot_epoch`.
+    #[pyo3(get, set)]
+    pub track_data: bool,
 }
 
 #[pymethods]
@@ -83,13 +88,14 @@ impl PyLinkFeatures {
     /// Build a feature set; every bool flag defaults to full participation
     /// and `tx_keepalive_interval_ms` defaults to `None` (off).
     #[new]
-    #[pyo3(signature = (tx_ogm=true, rx_ogm=true, tx_data=true, rx_data=true, tx_keepalive_interval_ms=None))]
+    #[pyo3(signature = (tx_ogm=true, rx_ogm=true, tx_data=true, rx_data=true, tx_keepalive_interval_ms=None, track_data=false))]
     fn new(
         tx_ogm: bool,
         rx_ogm: bool,
         tx_data: bool,
         rx_data: bool,
         tx_keepalive_interval_ms: Option<u64>,
+        track_data: bool,
     ) -> Self {
         Self {
             tx_ogm,
@@ -97,6 +103,7 @@ impl PyLinkFeatures {
             tx_data,
             rx_data,
             tx_keepalive_interval_ms,
+            track_data,
         }
     }
 }
@@ -111,6 +118,7 @@ impl From<PyLinkFeatures> for LinkFeatures {
             tx_keepalive: f
                 .tx_keepalive_interval_ms
                 .map(|interval_ms| KeepAliveConfig { interval_ms }),
+            track_data: f.track_data,
         }
     }
 }

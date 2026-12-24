@@ -30,6 +30,8 @@ use batman::wire::BatmanPacketType;
 use batman::wire::BatmanRenewReplyPacket;
 use batman::wire::BatmanRenewReqPacket;
 use batman::wire::BatmanUnicastPacket;
+use batman::wire::BatmanUnicastTrackedOpenPacket;
+use batman::wire::BatmanUnicastTrackedPacket;
 use batman::wire::ETH_P_BATMAN;
 use batman::wire::McastAuthForm;
 use batman::wire::McastPacketView;
@@ -49,6 +51,7 @@ use tracing::error;
 use tracing::info;
 use tracing::trace;
 use tracing::warn;
+use wayfinder_alarm::Severity;
 use wayfinder_auth::MembershipCert;
 use zerocopy::FromBytes;
 use zerocopy::IntoBytes;
@@ -72,6 +75,8 @@ fn trace_drop(reason: &'static str) {
 }
 
 use crate::auth::OgmAuth;
+use crate::delivery::ReceiverLedger;
+use crate::delivery::SourceLedger;
 use crate::link_quality::EgressLink;
 use crate::link_quality::LinkQualityTable;
 use crate::link_quality::normalize_quality;
@@ -79,6 +84,7 @@ use crate::routing_table::IdentTable;
 use batman::wire::BATMAN_VERSION;
 
 pub use crate::link_quality::LinkQualityRecord;
+pub use crate::tracked::DeliveryCounters;
 
 crate::define_profile! {
     /// The default capacities a `CentralRouter` is built with when no profile is
@@ -126,6 +132,8 @@ crate::define_profile! {
         in_flight_cert_requests: 256,
         pending_replies: 256,
         max_frame_len: 2048,
+        tracked_dests: 16,
+        reporting_sources: 32,
     }
 }
 
@@ -136,7 +144,7 @@ pub use interfaces::define_profile;
 /// Build the concrete [`CentralRouter`] type for a capacity profile declared
 /// with [`define_profile!`].
 ///
-/// `CentralRouter` takes eleven const arguments. Writing them positionally is
+/// `CentralRouter` takes thirteen const arguments. Writing them positionally is
 /// how a router silently ends up with a 16-entry link-quality table and a
 /// 64-entry originator table when the two were meant the other way round, so
 /// the order lives here — in the crate that defines it — and never at a call
@@ -180,6 +188,8 @@ macro_rules! router_for {
             { $($p)::+::REVOKED },
             { $($p)::+::IN_FLIGHT_CERT_REQUESTS },
             { $($p)::+::PENDING_REPLIES },
+            { $($p)::+::TRACKED_DESTS },
+            { $($p)::+::REPORTING_SOURCES },
         >
     };
 }
@@ -190,18 +200,24 @@ macro_rules! router_for {
 pub mod config;
 
 pub mod auth;
+pub mod delivery;
 /// Per-link participation features ([`features::LinkFeatures`]), in the
 /// allocation-free core so the router can gate traffic on every deployment.
 pub mod features;
 pub mod link;
+pub mod load;
 
 #[cfg(test)]
 mod capacity_tests;
 mod link_quality;
+pub mod reflood;
+#[cfg(test)]
+mod reflood_tests;
 mod routing_table;
+mod tracked;
 
 /// Capacity-erased access to a [`CentralRouter`], so a driver generic over a
-/// router names one type parameter instead of eleven const arguments.
+/// router names one type parameter instead of thirteen const arguments.
 pub mod ping;
 pub mod router_ops;
 
@@ -260,6 +276,32 @@ pub enum LocalSendError {
     /// the interception the next-hop proof gate exists to close. See
     /// `docs/design/implemented/09-mesh-auth-gaps.md` §4.
     RouteUnproven,
+    /// The frame would leave on a link that sends no data
+    /// ([`tx_data`](features::LinkFeatures::tx_data) off).
+    ///
+    /// Only from a node with a boot epoch, which settles the interface itself
+    /// ([`LocalFrame::egress`]). On any other node the driver refuses the frame
+    /// when it dispatches it.
+    TxGated,
+}
+
+/// A frame [`CentralRouter::handle_local`] built from host data, ready to hand
+/// to a link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalFrame<'a> {
+    /// The neighbour to address it to, or [`Mac::BROADCAST`] for a flood.
+    pub dst: Mac,
+    /// Its EtherType.
+    pub protocol: u16,
+    /// The BATMAN header and the host data, in the caller's buffer.
+    pub payload: &'a [u8],
+    /// The one interface it must leave on, or `None` to let
+    /// [`CentralRouter::get_egress_interface`] choose. That link's transmit gate
+    /// has already been consulted.
+    ///
+    /// Named when the node has a boot epoch, because the interface then decided
+    /// whether the frame is tracked (design 46 §3.1).
+    pub egress: Option<usize>,
 }
 
 /// Maximum number of mesh interfaces for which the router keeps independent
@@ -637,6 +679,8 @@ pub struct CentralRouter<
     const REVOKED: usize = { crate::auth::MAX_REVOKED },
     const IN_FLIGHT_CERT_REQUESTS: usize = { crate::auth::MAX_IN_FLIGHT_CERT_REQUESTS },
     const PENDING_REPLIES: usize = { crate::auth::MAX_PENDING_REPLIES },
+    const TRACKED_DESTS: usize = { default::TRACKED_DESTS },
+    const REPORTING_SOURCES: usize = { default::REPORTING_SOURCES },
 > {
     /// The Batman routing engine for this router.  Its originator capacity is
     /// [`ORIGINATOR_CAPACITY`] — a power of two, as the `heapless` map requires.
@@ -649,6 +693,13 @@ pub struct CentralRouter<
     /// Per-interface transmit-rate estimators, indexed by interface
     /// registration order (`iface_idx`).
     tx_rates: [RateEstimator; INTERFACES],
+    /// What each interface failed to send, indexed like `tx_rates`.
+    tx_drops: [crate::load::TxDrops; INTERFACES],
+    /// Frames a full outgoing buffer refused — see
+    /// [`staging_drops`](CentralRouter::staging_drops).
+    staging_drops: u32,
+    /// The share of recent passes in which that buffer refused a frame.
+    staging_share: crate::load::LossShare,
     /// Number of interfaces actually in use — the count of distinct indices the
     /// router has seen configured or carrying traffic, capped at
     /// `INTERFACES`.  Bounds the slice [`interface_throughput`] reports so
@@ -767,6 +818,9 @@ pub struct CentralRouter<
     /// How fast each interface is, indexed by interface registration order
     /// (`iface_idx`). See [`set_link_speed`](CentralRouter::set_link_speed).
     link_speeds: [crate::link::LinkSpeed; INTERFACES],
+    /// Other nodes' OGMs waiting to be re-flooded. See
+    /// [`pace_refloods`](CentralRouter::pace_refloods).
+    refloods: crate::reflood::RefloodQueue<INTERFACES>,
     /// Per-interface human-readable names, indexed by interface registration
     /// order (`iface_idx`).  Empty means unnamed.  Purely display metadata for
     /// the management API — no routing decision reads them and they never reach
@@ -797,6 +851,12 @@ pub struct CentralRouter<
     /// measured from the wrong send. Handing each session a fresh block instead
     /// makes that collision unreachable within any timeout.
     next_probe_seqno: u16,
+    /// How much of this node's own traffic arrived (design 46).
+    sent_ledger: SourceLedger<TRACKED_DESTS>,
+    /// What this node owes a delivery report for (design 46).
+    received_ledger: ReceiverLedger<REPORTING_SOURCES>,
+    /// Tracked packets that changed neither ledger, by reason.
+    delivery_counters: DeliveryCounters,
 }
 
 impl CentralRouter {
@@ -805,7 +865,7 @@ impl CentralRouter {
     /// Kept on the fully-defaulted type rather than the generic impl below: a
     /// struct's default const parameters do not drive inference in expression
     /// position, so a generic `CentralRouter::new` would force every call site
-    /// to name all eleven capacities (`E0284`). A constrained node builds one
+    /// to name all thirteen capacities (`E0284`). A constrained node builds one
     /// with [`with_capacities`](CentralRouter::with_capacities), usually
     /// through [`router_for!`](crate::router_for).
     pub fn new(self_ident: Mac) -> Self {
@@ -825,6 +885,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 >
     CentralRouter<
         ORIGINATORS,
@@ -838,6 +900,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     >
 {
     /// Create a router for the node with address `self_ident`, with an empty
@@ -850,6 +914,9 @@ impl<
             link_quality: LinkQualityTable::new(),
             rx_rates: [RateEstimator::default(); INTERFACES],
             tx_rates: [RateEstimator::default(); INTERFACES],
+            tx_drops: [crate::load::TxDrops::default(); INTERFACES],
+            staging_drops: 0,
+            staging_share: crate::load::LossShare::default(),
             iface_count: 0,
             auth: None,
             swept_key_generation: 0,
@@ -868,12 +935,21 @@ impl<
             untaggable_drop_rate: RateEstimator::default(),
             link_features: [crate::features::LinkFeatures::default(); INTERFACES],
             link_speeds: [crate::link::LinkSpeed::default(); INTERFACES],
+            refloods: crate::reflood::RefloodQueue::new(u32::from_le_bytes([
+                self_ident.0[2],
+                self_ident.0[3],
+                self_ident.0[4],
+                self_ident.0[5],
+            ])),
             // `InterfaceName` isn't `Copy`, so the array-repeat shorthand the
             // other per-interface banks use doesn't apply here.
             iface_names: core::array::from_fn(|_| InterfaceName::new()),
             ping: None,
             next_ping_seq: 1,
             next_probe_seqno: 0,
+            sent_ledger: SourceLedger::new(),
+            received_ledger: ReceiverLedger::new(),
+            delivery_counters: DeliveryCounters::default(),
         }
     }
 
@@ -946,6 +1022,133 @@ impl<
         }
     }
 
+    /// Make this node's answers to other nodes' OGMs, its re-floods and its
+    /// `OgmEcho`s, wait a short random time (design 61). A driver calls this once at wiring time, and by
+    /// doing so promises to call [`poll_reflood`](Self::poll_reflood) whenever
+    /// [`next_reflood_after`](Self::next_reflood_after) comes due: nothing else
+    /// sends what waits. Until it is called every one leaves at once.
+    pub fn pace_refloods(&mut self) {
+        self.refloods.enabled = true;
+    }
+
+    /// The longest a re-flood or an echo waits on interface `idx`: the
+    /// [window of its speed](crate::link::LinkSpeed::reflood_window), but at
+    /// most a quarter of its `i_min`, so that a wait stays short beside the gap
+    /// between two OGMs. Zero for an interface with no OGM schedule.
+    pub fn reflood_window(&self, idx: usize) -> Duration {
+        let i_min = self.batman.ogm_timers.get(idx).map(|t| t.i_min());
+        let speed = self.link_speed(idx).reflood_window();
+        i_min.map_or(Duration::ZERO, |i_min| speed.min(i_min / 4))
+    }
+
+    /// Time from `now` until the next waiting re-flood or echo leaves, or `None` when
+    /// none waits. A driver that sleeps must wake for it.
+    pub fn next_reflood_after(&self, now: Duration) -> Option<Duration> {
+        self.refloods.next_due().map(|at| at.saturating_sub(now))
+    }
+
+    /// Write the next re-flood or echo due by `now` into `tx_buf`, with the interface
+    /// it leaves on. Call until it returns `None`.
+    ///
+    /// A re-flood describes the route this node has now, not the one it had when the
+    /// OGM arrived, and is dropped if that route is gone. The interface's
+    /// `tx_ogm` gate has been consulted.
+    pub fn poll_reflood<'tx>(
+        &mut self,
+        now: Duration,
+        tx_buf: &'tx mut [u8],
+    ) -> Option<(usize, LinkFrameData<'tx>)> {
+        if self.auth_locked() {
+            self.refloods.clear();
+            return None;
+        }
+        while let Some(due) = self.refloods.due(now) {
+            let (reflood::Due::Reflood(_, idx) | reflood::Due::Echo(_, idx)) = due;
+            // An echo is gated by the same `tx_ogm`.
+            if !self.link_may_tx(idx, Some(BatmanPacketType::Ogm)) {
+                self.refloods.sent(due);
+                continue;
+            }
+            let len = match due {
+                reflood::Due::Reflood(slot, _) => {
+                    let ogm = self.refloods.ogm(slot);
+                    let Some(len) = self.batman.refresh_reflood(now, ogm, tx_buf) else {
+                        trace_drop("route gone while its OGM waited to be re-flooded");
+                        self.refloods.forget(slot);
+                        continue;
+                    };
+                    self.batman.note_reflooded(now, tx_buf.get(..len)?);
+                    len
+                }
+                reflood::Due::Echo(slot, _) => {
+                    let echo = self.refloods.echo(slot)?;
+                    tx_buf
+                        .get_mut(..OGM_ECHO_LEN)?
+                        .copy_from_slice(echo.as_bytes());
+                    OGM_ECHO_LEN
+                }
+            };
+            self.refloods.sent(due);
+            return Some((
+                idx,
+                LinkFrameData {
+                    dst: Mac::BROADCAST,
+                    protocol: ETH_P_BATMAN,
+                    payload: tx_buf.get(..len)?,
+                },
+            ));
+        }
+        None
+    }
+
+    /// How many re-floods and echoes left without their random wait because
+    /// [`HELD_REFLOODS`](crate::reflood::HELD_REFLOODS) or
+    /// [`HELD_ECHOES`](crate::reflood::HELD_ECHOES) were already waiting, or
+    /// because the OGM was over
+    /// [`HELD_OGM_LEN`](crate::reflood::HELD_OGM_LEN). A fast climb means more
+    /// OGMs arrive within one wait than this node can hold, and its neighbours'
+    /// re-floods may collide again.
+    pub fn refloods_unheld(&self) -> u32 {
+        self.refloods.unheld()
+    }
+
+    /// Keep `reply`, what the engine answered the OGM in `frame` with, off the
+    /// air for now: a re-flood by holding it, an `OgmEcho` by letting a held
+    /// re-flood do its job, or by holding it if there is none. `false` if it must be sent at once.
+    fn pace_reflood(
+        &mut self,
+        now: Duration,
+        iface_idx: usize,
+        frame: &LinkFrame,
+        reply: &[u8],
+    ) -> bool {
+        if !self.refloods.enabled {
+            return false;
+        }
+        let windows = core::array::from_fn(|idx| self.reflood_window(idx));
+        match reply.first().copied().and_then(BatmanPacketType::from_u8) {
+            Some(BatmanPacketType::Ogm) => {
+                self.refloods.hold(now, reply, self.iface_count, &windows)
+            }
+            Some(BatmanPacketType::OgmEcho) => {
+                // The re-flood only answers where it will be sent.
+                let reflooded = self.link_features(iface_idx).tx_ogm
+                    && batman::wire::BatmanOgmPacket::ref_from_prefix(&frame.payload)
+                        .is_ok_and(|(ogm, _)| self.refloods.absorb(ogm));
+                // An echo goes out everywhere: one that comes back on another
+                // interface still proves the one the OGM left on.
+                reflooded
+                    || batman::wire::BatmanOgmEchoPacket::read_from_prefix(reply).is_ok_and(
+                        |(echo, _)| {
+                            self.refloods
+                                .hold_echo(now, echo, self.iface_count, &windows)
+                        },
+                    )
+            }
+            _ => false,
+        }
+    }
+
     /// How fast interface `idx` is taken to be; the default for an unset or
     /// out-of-range index.
     pub fn link_speed(&self, idx: usize) -> crate::link::LinkSpeed {
@@ -992,7 +1195,15 @@ impl<
             Some(BatmanPacketType::Ogm) | Some(BatmanPacketType::OgmEcho) => f.tx_ogm,
             Some(BatmanPacketType::Bcast)
             | Some(BatmanPacketType::Unicast)
+            | Some(BatmanPacketType::UnicastTracked)
+            | Some(BatmanPacketType::UnicastTrackedOpen)
             | Some(BatmanPacketType::Mcast) => f.tx_data,
+            // A report exists only because data flows, so a link set to carry
+            // no data stays quiet. A flow whose way back crosses such a link
+            // reads as lost at its source (design 46 §3.7).
+            Some(BatmanPacketType::DeliveryReport) | Some(BatmanPacketType::DeliveryReportOpen) => {
+                f.tx_data
+            }
             // Next-hop proof rides the data gate: proof exists to decide which
             // neighbor may *carry data*, so on a link that never transmits data
             // it buys nothing and costs a challenge per unproven neighbor per
@@ -1236,16 +1447,43 @@ impl<
     /// for one challenge/response round trip immediately after this call, even
     /// to an already-known neighbor.
     ///
+    /// **A renewal is the exception.** When the state being replaced holds
+    /// the same identity key, certified address and trust anchor as `auth`,
+    /// only `auth`'s certificate and renewal authority are taken, in place
+    /// (`OgmAuth::adopt_renewed_credential`), and nothing learned is reset: a
+    /// host renewing its own certificate goes on routing. Except while this
+    /// node is under its own revocation, where the full install below runs:
+    /// a latched node can hold auth state, after an install of a certificate
+    /// the record still cancels, and only the full install judges and clears
+    /// the latch.
+    ///
     /// Revocations are carried over from the state being replaced. A router
     /// with no state to carry them from raises
     /// [`take_revocation_restore_needed`](Self::take_revocation_restore_needed)
-    /// instead. Either way the new state's
+    /// instead. Either way a full install's
     /// [`revocations_generation`](auth::OgmAuth::revocations_generation) is
-    /// past every value this router has reported before.
+    /// past every value this router has reported before. A renewal in place
+    /// leaves the generation, and the list, as they were: nothing about them
+    /// changed, so a shell has nothing new to save.
     pub fn set_auth(
         &mut self,
         mut auth: OgmAuth<NEIGHBOR_KEYS, REVOKED, IN_FLIGHT_CERT_REQUESTS, PENDING_REPLIES>,
     ) {
+        // A credential for the identity already installed, under the same
+        // anchor, is a renewal: only the certificate's dates move, and nothing
+        // learned under the old one is stale. Swapped in place, as a renewal
+        // over the mesh is, rather than discarding the mesh's routes, keys and
+        // proofs (wf-r3nw). A latched node takes the full path below, which is
+        // the one that judges and clears the self-revocation latch. It can hold
+        // auth state here: an install the record still cancels sets `auth`
+        // and leaves the latch on.
+        if self.self_revocation.is_none()
+            && let Some(prev) = self.auth.as_mut()
+            && prev.is_same_identity(&auth)
+        {
+            prev.adopt_renewed_credential(&auth);
+            return;
+        }
         debug!("updating auth state; resetting learned routing state");
         // Most of what this method discards below is scoped to the credential
         // and is genuinely stale under a new one. Two things are not, and are
@@ -1292,12 +1530,14 @@ impl<
             );
         }
         self.auth = Some(auth);
+        self.forget_deliveries();
         // A next hop must now prove itself before it can be selected. Gated on
         // auth being enabled because proof rests on pairwise keys: requiring it
         // on an unauthenticated mesh would break every route rather than
         // securing anything. See `docs/design/implemented/09-mesh-auth-gaps.md`
         // §4.
         self.batman.set_require_proof(true);
+        self.refloods.clear();
         // Routes, link-quality, ident mappings, and broadcast-dedup state were
         // all learned under the previous (or no) auth regime and are stale the
         // instant this node's identity/anchor changes — drop them so the node
@@ -1482,6 +1722,7 @@ impl<
     /// counter, rather than restarting it or proving nothing until it reboots
     /// (design 51 §4.3).
     fn drop_auth(&mut self) {
+        self.forget_deliveries();
         if let Some(mut auth) = self.auth.take() {
             self.dropped_revocations_generation = auth.revocations_generation();
             self.nonce_session = auth.take_session();
@@ -1545,6 +1786,7 @@ impl<
         self.drop_auth();
         self.self_revocation = Some(record);
         self.pending_self_revocation = Some(record);
+        self.refloods.clear();
         self.batman.reset();
         self.ident_table.clear();
         self.link_quality.clear();
@@ -1761,8 +2003,13 @@ impl<
         //    dropped below anyway, so there is no clamp left to preserve.
         if !shunned {
             let quality = normalize_quality(&metrics);
-            self.link_quality
-                .update(Millis::from_duration(now), frame.src, iface_idx, quality);
+            let full =
+                self.link_quality
+                    .update(Millis::from_duration(now), frame.src, iface_idx, quality);
+            if full {
+                // `Info`, since anyone in range can cause it.
+                load::report_full_table(Severity::Info, "link_quality");
+            }
         }
 
         // 0b. Account the frame against this interface's ingress rate before
@@ -1889,6 +2136,10 @@ impl<
             }
             Some(BatmanPacketType::Bcast)
             | Some(BatmanPacketType::Unicast)
+            | Some(BatmanPacketType::UnicastTracked)
+            | Some(BatmanPacketType::UnicastTrackedOpen)
+            | Some(BatmanPacketType::DeliveryReport)
+            | Some(BatmanPacketType::DeliveryReportOpen)
             | Some(BatmanPacketType::Mcast)
             // A reachability probe is gated here for the same reason
             // `link_may_tx` gates it on the way out: it exists to prove
@@ -1951,6 +2202,7 @@ impl<
         let action = self
             .batman
             .handle_rx(now, frame, local_quality, &mut reply, out);
+        self.report_full_table();
         trace!(
             reply_dst = ?reply.dst,
             reply_protocol = %format_args!("0x{:04x}", reply.protocol),
@@ -2086,7 +2338,7 @@ impl<
             return RxOutcome {
                 forward: self
                     .auth
-                    .as_ref()
+                    .as_mut()
                     .and_then(|auth| auth.answer_challenge_frame(frame.src, body, tx_buf)),
                 deliver_local: None,
                 // Link-local by construction: the answer must go
@@ -2095,7 +2347,7 @@ impl<
                 pin_egress_iface: Some(iface_idx),
             };
         }
-        let tag = Self::inner_body(&frame.payload);
+        let body = Self::inner_body(&frame.payload);
         // Verifying is the auth module's; *crediting* the proof is
         // the engine's, and this is the seam between them. The
         // module never touches the proof table, so it can never
@@ -2103,7 +2355,7 @@ impl<
         let proven = self
             .auth
             .as_mut()
-            .is_some_and(|auth| auth.verify_challenge_response(frame.src, tag));
+            .is_some_and(|auth| auth.verify_challenge_response(frame.src, body));
         if proven {
             debug!(neighbor = ?frame.src, "auth: next hop proved itself");
             self.batman.note_proven(now, frame.src, iface_idx);
@@ -2172,6 +2424,7 @@ impl<
                 trace_drop("not re-advertising an OGM learned on a tx_data-off link");
                 // No re-flood, so the originator gets an echo.
                 self.ogm_echo(frame, reply)
+                    .filter(|echo| !self.pace_reflood(now, iface_idx, frame, echo.payload))
             } else {
                 // An OGM states its own length exactly (fixed
                 // header + `tvlv_len`), and a forwarded one is
@@ -2187,11 +2440,21 @@ impl<
                 // then never fire.
                 let len = reply_ogm_wire_len(&reply)
                     .unwrap_or_else(|| frame.payload.len().min(reply.payload.len()));
-                Some(LinkFrameData {
-                    dst: reply.dst,
-                    protocol: reply.protocol,
-                    payload: &reply.payload[..len],
-                })
+                let payload = &reply.payload[..len];
+                if packet_type == Some(BatmanPacketType::Ogm)
+                    && self.pace_reflood(now, iface_idx, frame, payload)
+                {
+                    None
+                } else {
+                    if packet_type == Some(BatmanPacketType::Ogm) {
+                        self.batman.note_reflooded(now, payload);
+                    }
+                    Some(LinkFrameData {
+                        dst: reply.dst,
+                        protocol: reply.protocol,
+                        payload,
+                    })
+                }
             }
         } else if packet_type == Some(BatmanPacketType::Ogm)
             && let Ok((ogm, _)) = batman::wire::BatmanOgmPacket::ref_from_prefix(&frame.payload)
@@ -2285,12 +2548,21 @@ impl<
                     None => RxOutcome::empty(),
                 }
             }
+            // The router's own, never the host's.
+            Some(
+                kind @ (BatmanPacketType::DeliveryReport | BatmanPacketType::DeliveryReportOpen),
+            ) => {
+                self.ingest_delivery_report(now, kind, &frame.payload);
+                RxOutcome::empty()
+            }
             Some(BatmanPacketType::EchoRequest) => self.answer_echo_request(now, frame, reply),
             Some(BatmanPacketType::EchoReply) => {
                 self.record_echo_reply(now, frame);
                 RxOutcome::empty()
             }
             _ => {
+                // Counted or not, tracked data is delivered.
+                self.count_tracked_data(now, packet_type, &frame.payload);
                 // Hand the inner frame up to the local host, stripping
                 // the BATMAN header that carried it here.
                 RxOutcome {
@@ -2446,6 +2718,16 @@ impl<
     fn inner_offset(payload: &[u8]) -> usize {
         match payload.first().copied().and_then(BatmanPacketType::from_u8) {
             Some(BatmanPacketType::Unicast) => core::mem::size_of::<BatmanUnicastPacket>(),
+            Some(BatmanPacketType::UnicastTracked) => {
+                core::mem::size_of::<BatmanUnicastTrackedPacket>()
+            }
+            Some(BatmanPacketType::UnicastTrackedOpen) => {
+                core::mem::size_of::<BatmanUnicastTrackedOpenPacket>()
+            }
+            // A report has no inner frame, and must never reach the host.
+            Some(BatmanPacketType::DeliveryReport) | Some(BatmanPacketType::DeliveryReportOpen) => {
+                payload.len()
+            }
             // **Not just the fixed header.** A multicast frame carries its
             // destination list between the header and the encapsulated frame,
             // so the inner payload starts past `n_dests` addresses too.
@@ -2465,7 +2747,7 @@ impl<
                 core::mem::size_of::<BatmanEchoPacket>()
             }
             // Never locally *delivered* — both terminate in auth state before
-            // routing sees them — but their bodies (a nonce, a tag) are read
+            // routing sees them — but their bodies (a nonce, a report and tag) are read
             // through [`inner_body`](Self::inner_body) like any other, and the
             // catch-all below would hand the auth module the header too.
             Some(BatmanPacketType::NextHopChallenge) => {
@@ -2599,6 +2881,7 @@ impl<
     /// routers forward the corresponding multicast traffic toward us.
     pub fn set_local_mcast_groups(&mut self, now: core::time::Duration, groups: &[Mac]) {
         self.batman.set_local_mcast_groups(now, groups);
+        self.report_full_table();
     }
 
     /// Wrap host data for a whole set of multicast listeners, emitting one
@@ -3379,7 +3662,9 @@ impl<
     /// [`LocalSendError::AuthLocked`] while
     /// [`auth_locked`](CentralRouter::auth_locked), or
     /// [`LocalSendError::RouteUnproven`] if a route to `dest` exists but no
-    /// candidate next hop for it has proven itself.
+    /// candidate next hop for it has proven itself, or
+    /// [`LocalSendError::TxGated`] if this node tracks its traffic and the link
+    /// it would leave on sends no data.
     ///
     /// [`MeshIdentifier::BROADCAST`]: interfaces::frame::MeshIdentifier::BROADCAST
     pub fn handle_local<'a>(
@@ -3388,7 +3673,7 @@ impl<
         dest: Mac,
         payload: &[u8],
         tx_buf: &'a mut [u8],
-    ) -> Result<LinkFrameData<'a>, LocalSendError> {
+    ) -> Result<LocalFrame<'a>, LocalSendError> {
         if self.auth_locked() {
             trace_drop("auth locked, suppressing local egress");
             return Err(LocalSendError::AuthLocked);
@@ -3410,10 +3695,11 @@ impl<
             }
             tx_buf[..header_size].copy_from_slice(header.as_bytes());
             tx_buf[header_size..total_size].copy_from_slice(payload);
-            return Ok(LinkFrameData {
+            return Ok(LocalFrame {
                 dst: Mac::BROADCAST,
                 protocol: ETH_P_BATMAN,
                 payload: &tx_buf[..total_size],
+                egress: None,
             });
         }
 
@@ -3422,7 +3708,44 @@ impl<
             trace!(?dest, "drop: route known but no proven next hop");
             return Err(LocalSendError::RouteUnproven);
         };
-        // 2. Build the Unicast Header
+        // 2. A node that can track its traffic decides per link whether it does,
+        // so it settles the interface here and has the shell send it there. A
+        // second lookup could answer differently, and put tracked data on a
+        // link that does not track, or the reverse.
+        let egress = if self.tracks_own_traffic() && !dest.is_multicast() {
+            match self.get_egress_interface(now, next_hop) {
+                Some(EgressInterface::Interface(idx)) => Some(idx),
+                Some(EgressInterface::All) | None => None,
+            }
+        } else {
+            None
+        };
+        // The shell does not gate a frame that names its interface.
+        if egress.is_some_and(|idx| !self.link_may_tx(idx, Some(BatmanPacketType::Unicast))) {
+            trace_drop("tx gate disabled on egress link");
+            return Err(LocalSendError::TxGated);
+        }
+        let tracked = egress.is_some_and(|idx| self.link_features(idx).track_data);
+        if tracked {
+            let Some(room) = tx_buf.len().checked_sub(self.tracked_header_len()) else {
+                self.note_oversize_drop();
+                return Err(LocalSendError::BufferTooSmall);
+            };
+            if payload.len() > room {
+                self.note_oversize_drop();
+                return Err(LocalSendError::BufferTooSmall);
+            }
+            // Last, so that no number is spent on a frame that is not sent.
+            if let Some(len) = self.pack_tracked_data(now, dest, next_hop, payload, tx_buf) {
+                return Ok(LocalFrame {
+                    dst: next_hop,
+                    protocol: ETH_P_BATMAN,
+                    payload: &tx_buf[..len],
+                    egress,
+                });
+            }
+        }
+        // 3. Build the Unicast Header
         let header = BatmanUnicastPacket {
             packet_type: BatmanPacketType::Unicast.as_u8(),
             version: BATMAN_VERSION,
@@ -3430,7 +3753,7 @@ impl<
             dest,
         };
 
-        // 3. Allocate a deterministic transmission workspace on the stack
+        // 4. Allocate a deterministic transmission workspace on the stack
         let header_size = core::mem::size_of::<BatmanUnicastPacket>();
         let total_size = header_size + payload.len();
 
@@ -3442,11 +3765,15 @@ impl<
         // Pack the header and data sequentially into the scratchpad
         tx_buf[..header_size].copy_from_slice(header.as_bytes());
         tx_buf[header_size..total_size].copy_from_slice(payload);
+        if egress.is_some() && !tracked {
+            self.count_untracked(dest);
+        }
 
-        Ok(LinkFrameData {
+        Ok(LocalFrame {
             dst: next_hop,
             protocol: ETH_P_BATMAN,
             payload: &tx_buf[..total_size],
+            egress,
         })
     }
 
@@ -3573,6 +3900,14 @@ impl<
     /// receiving end of a one-way link. Zero on an authenticated mesh.
     pub fn unverified_neighbor_count(&self) -> usize {
         self.batman.unverified_neighbors()
+    }
+
+    /// How many of this node's last OGMs `neighbor` echoed, as
+    /// `(echoed, sent)`: how well the link to it works both ways, which its
+    /// signal strength does not say. `None` when nothing is known, and always
+    /// on an authenticated mesh. See [`BatmanEngine::echo_ratio`].
+    pub fn echo_ratio(&self, neighbor: Mac) -> Option<(u8, u8)> {
+        self.batman.echo_ratio(neighbor)
     }
 
     /// This node's own mesh address.
@@ -3800,8 +4135,70 @@ impl<
     pub fn record_tx(&mut self, idx: usize, bytes: usize, now: Duration) {
         if let Some(e) = self.tx_rates.get_mut(idx) {
             e.observe(now, bytes);
+            self.tx_drops[idx].note(Millis::from_duration(now), None);
             self.touch_iface(idx);
         }
+    }
+
+    /// Record that interface `idx` did not send a frame it was given at `now`,
+    /// the counterpart of [`record_tx`](Self::record_tx) for a send that failed.
+    ///
+    /// Returns whether the link now drops a large share of its frames for that
+    /// reason, so a caller can tell a passing failure from a lasting one. A
+    /// no-op returning `false` for `idx >= INTERFACES`.
+    pub fn record_tx_drop(&mut self, idx: usize, drop: load::TxDrop, now: Duration) -> bool {
+        let Some(drops) = self.tx_drops.get_mut(idx) else {
+            return false;
+        };
+        let persistent = drops.note(Millis::from_duration(now), Some(drop));
+        self.touch_iface(idx);
+        persistent
+    }
+
+    /// What interface `idx` has failed to send, as of `now`. `None` for
+    /// `idx >= `[`num_interfaces`](Self::num_interfaces).
+    pub fn interface_tx_drops(&self, idx: usize, now: Duration) -> Option<load::InterfaceTxDrops> {
+        (idx < self.iface_count).then(|| self.tx_drops[idx].read(Millis::from_duration(now)))
+    }
+
+    /// Record one pass of a driver that stages outgoing frames in a fixed
+    /// buffer: how many it `accepted`, and how many it `refused` for being full.
+    ///
+    /// Returns whether a large share of recent passes now refuse something.
+    pub fn record_staged(&mut self, accepted: usize, refused: usize) -> bool {
+        // One event for the pass and not one per frame: a one-radio board has
+        // room for one frame, so a single ordinary burst refuses several.
+        if accepted > 0 || refused > 0 {
+            self.staging_share.note(refused > 0);
+        }
+        self.staging_drops = self
+            .staging_drops
+            .saturating_add(u32::try_from(refused).unwrap_or(u32::MAX));
+        refused > 0 && self.staging_share.is_high()
+    }
+
+    /// Raise an alarm if one of the engine's tables has run out of room since
+    /// the last call.
+    fn report_full_table(&mut self) {
+        if let Some(table) = self.batman.take_table_full() {
+            let severity = match table {
+                // Costs at worst a repeated broadcast.
+                batman::FullTable::BroadcastDedup => Severity::Info,
+                _ => Severity::Warning,
+            };
+            load::report_full_table(severity, table.name());
+        }
+    }
+
+    /// Frames refused because the outgoing buffer was full, since startup.
+    /// Saturates.
+    ///
+    /// Counted for the node and not per interface, because one buffer serves
+    /// every link. Always zero on a host, whose buffer grows. A multicast that
+    /// was refused as one frame and then again as separate copies counts each
+    /// refusal.
+    pub fn staging_drops(&self) -> u32 {
+        self.staging_drops
     }
 
     /// Number of interfaces the router is tracking throughput for — those
@@ -4735,6 +5132,9 @@ mod cert_responder {
             tvlv_len: 0,
         };
         buf[..ogm_hdr_len].copy_from_slice(ogm.as_bytes());
+        // Past the full-certificate announcement (design 39 §4.2), which a
+        // receiver would verify without a fetch.
+        orig_auth.spend_cert_announcement();
         let len = orig_auth
             .augment_ogm_lazy(0, &mut buf, ogm_hdr_len)
             .unwrap();
@@ -7006,12 +7406,14 @@ mod lazy_cert_distribution_switchover {
     }
 
     /// With the flag on, a router's OGMs carry only the 8-byte fingerprint —
-    /// zero cert bytes on the wire.
+    /// zero cert bytes on the wire — once its certificate has been announced
+    /// (design 39 §4.2).
     #[test]
     fn flag_on_emits_fingerprint_only() {
         let authority = Authority::from_seed(&[1; 32], 0xABCD);
         let mut a = router_with_auth(&authority, 1);
         a.set_lazy_cert_distribution(true);
+        a.auth_mut().unwrap().spend_cert_announcement();
         let mut tx = [0u8; 1500];
         let ogm = a
             .poll(core::time::Duration::ZERO, 0, &mut tx)
@@ -7034,6 +7436,8 @@ mod lazy_cert_distribution_switchover {
 
         a.apply_runtime_lazy_cert_distribution(true);
         assert!(a.runtime_config_active());
+        // Past the full-certificate announcement (design 39 §4.2).
+        a.auth_mut().unwrap().spend_cert_announcement();
 
         let mut tx = [0u8; 1500];
         let ogm = a
@@ -7344,6 +7748,77 @@ mod link_features_tests {
         );
     }
 
+    /// Design 46's packet types.
+    const DELIVERY_TYPES: [BatmanPacketType; 4] = [
+        BatmanPacketType::UnicastTracked,
+        BatmanPacketType::UnicastTrackedOpen,
+        BatmanPacketType::DeliveryReport,
+        BatmanPacketType::DeliveryReportOpen,
+    ];
+
+    /// A packet of one of [`DELIVERY_TYPES`] from node 2 to node 1, with
+    /// `payload` after a zeroed remainder of its header.
+    fn delivery_frame(ty: BatmanPacketType, payload: &[u8]) -> Vec<u8> {
+        let header = match ty {
+            BatmanPacketType::UnicastTracked => 31,
+            BatmanPacketType::UnicastTrackedOpen => 23,
+            BatmanPacketType::DeliveryReport => 47,
+            _ => 31,
+        };
+        let mut packet = vec![ty.as_u8(), BATMAN_VERSION, 50];
+        packet.extend_from_slice(&mac(1).0);
+        packet.resize(header, 0);
+        packet.extend_from_slice(payload);
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&mac(1).0);
+        frame.extend_from_slice(&mac(2).0);
+        frame.extend_from_slice(&ETH_P_BATMAN.to_be_bytes());
+        frame.extend_from_slice(&packet);
+        frame
+    }
+
+    /// Tracked data reaches the host with its whole header stripped, and a
+    /// report never does: it is the router's own, and a host would read it as a
+    /// junk Ethernet frame.
+    #[test]
+    fn tracked_data_is_delivered_and_a_report_is_not() {
+        for ty in DELIVERY_TYPES {
+            let mut r = CentralRouter::new(mac(1));
+            let bytes = delivery_frame(ty, b"inner");
+            let mut tx = [0u8; 256];
+            let frame = LinkFrame::ref_from_bytes(&bytes).unwrap();
+            let out = r.handle_frame(Duration::ZERO, 0, frame, &mut tx, &mut ());
+            let want = match ty {
+                BatmanPacketType::UnicastTracked | BatmanPacketType::UnicastTrackedOpen => {
+                    Some(&b"inner"[..])
+                }
+                _ => None,
+            };
+            assert_eq!(out.deliver_local, want, "{ty:?}");
+            assert!(out.forward.is_none(), "{ty:?}");
+        }
+    }
+
+    /// A link set to carry no data accepts neither the data nor the reports.
+    #[test]
+    fn rx_data_off_drops_tracked_data_and_reports() {
+        for ty in DELIVERY_TYPES {
+            let mut r = CentralRouter::new(mac(1));
+            r.set_link_features(
+                0,
+                LinkFeatures {
+                    rx_data: false,
+                    ..Default::default()
+                },
+            );
+            let bytes = delivery_frame(ty, b"inner");
+            let mut tx = [0u8; 256];
+            let frame = LinkFrame::ref_from_bytes(&bytes).unwrap();
+            let out = r.handle_frame(Duration::ZERO, 0, frame, &mut tx, &mut ());
+            assert!(out.deliver_local.is_none(), "{ty:?}");
+        }
+    }
+
     /// `link_may_tx` maps each BATMAN sub-type to its transmit gate; cert-control
     /// and unknown sub-types are always permitted.
     #[test]
@@ -7383,6 +7858,13 @@ mod link_features_tests {
             !r.link_may_tx(0, Some(BatmanPacketType::NextHopResponse)),
             "tx_data gates a next-hop response for the same reason"
         );
+        for ty in DELIVERY_TYPES {
+            assert!(
+                !r.link_may_tx(0, Some(ty)),
+                "tx_data gates {ty:?}: it is data, or exists only because data flows"
+            );
+            assert!(r.link_may_tx(1, Some(ty)));
+        }
         assert!(
             r.link_may_tx(0, Some(BatmanPacketType::CertReq)),
             "cert-control always allowed"
@@ -7750,6 +8232,39 @@ mod self_revocation {
         );
         router.set_auth(auth::OgmAuth::new(kp, same_era, authority.trust_anchor()));
         assert!(router.auth_locked(), "still inert");
+    }
+
+    /// A latched node holding a certificate the record still cancels is
+    /// unlocked by a later install of the same identity that survives it.
+    ///
+    /// The cancelled install above leaves this node with auth state *and* the
+    /// latch, so the next install for the same key and anchor would match the
+    /// in-place renewal path. That path does not judge the router's latch,
+    /// so it must not be taken: the node would stay inert holding a
+    /// certificate its peers accept.
+    #[test]
+    fn a_re_admission_after_a_cancelled_install_unlocks_the_node() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut router = enrolled(&authority, 2, mac(2), 0, 700);
+        let record = authority.revoke(mac(2), 500, 100_000);
+        router.ingest_revocation(&record, core::time::Duration::from_secs(1));
+        let kp = Keypair::from_seed(&[2; 32]);
+        let same_era = authority.issue_cert(mac(2), kp.ed_pubkey(), kp.x_pubkey(), 100, 100_000);
+        router.set_auth(auth::OgmAuth::new(kp, same_era, authority.trust_anchor()));
+        assert!(
+            router.auth().is_some() && router.self_revoked(),
+            "setup: auth installed while still latched"
+        );
+
+        let kp = Keypair::from_seed(&[2; 32]);
+        let readmitted = authority.issue_cert(mac(2), kp.ed_pubkey(), kp.x_pubkey(), 600, 100_000);
+        router.set_auth(auth::OgmAuth::new(kp, readmitted, authority.trust_anchor()));
+
+        assert!(
+            !router.self_revoked(),
+            "the latch is cleared by re-admission"
+        );
+        assert!(!router.auth_locked());
     }
 
     /// The path that actually happens in the field: the record arrives in a

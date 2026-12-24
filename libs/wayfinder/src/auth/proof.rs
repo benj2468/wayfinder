@@ -122,6 +122,18 @@ impl<
         ctx
     }
 
+    /// The tag input of a challenge response: the nonce, then the report the
+    /// response carries, so neither can be altered without the pairwise key.
+    fn resp_message(
+        nonce: &[u8; CHALLENGE_NONCE_LEN],
+        report: &[u8; DELIVERY_REPORT_LEN],
+    ) -> [u8; CHALLENGE_NONCE_LEN + DELIVERY_REPORT_LEN] {
+        let mut msg = [0u8; CHALLENGE_NONCE_LEN + DELIVERY_REPORT_LEN];
+        msg[..CHALLENGE_NONCE_LEN].copy_from_slice(nonce);
+        msg[CHALLENGE_NONCE_LEN..].copy_from_slice(report);
+        msg
+    }
+
     /// Issue a next-hop proof challenge to `neighbor`, returning the nonce to
     /// put on the wire and recording it as outstanding.
     ///
@@ -168,25 +180,40 @@ impl<
     }
 
     /// Answer a next-hop proof challenge from `challenger` over `nonce`,
-    /// returning the tag to send back.
+    /// returning the response body to send back: this node's delivery report
+    /// for `challenger` (its row's epoch, and how many of `challenger`'s
+    /// directed frames it accepted), then the tag over the nonce and the
+    /// report (design 36 §4.3). Creates the ledger row if there is none.
     ///
     /// Returns `None` when `nonce` is not exactly [`CHALLENGE_NONCE_LEN`]
     /// bytes (malformed rather than silently tagged as given — the same
     /// explicit check [`verify_challenge_response`](Self::verify_challenge_response)
-    /// applies to its `tag` argument) or when `challenger` is not a
+    /// applies to its `body` argument) or when `challenger` is not a
     /// verified, unexpired member — there is no pairwise key to answer
     /// under, and answering an outsider would tell it nothing but cost this
     /// node work.
-    pub fn answer_challenge(&self, challenger: Mac, nonce: &[u8]) -> Option<[u8; TAG_LEN]> {
-        if nonce.len() != CHALLENGE_NONCE_LEN {
+    pub fn answer_challenge(
+        &mut self,
+        challenger: Mac,
+        nonce: &[u8],
+    ) -> Option<[u8; CHALLENGE_RESPONSE_LEN]> {
+        let Ok(nonce) = <&[u8; CHALLENGE_NONCE_LEN]>::try_from(nonce) else {
             tracing::trace!("auth: dropping challenge with a malformed nonce");
             return None;
-        }
+        };
         let key = self.live_neighbor(challenger)?.pairwise_key;
+        let row = self.live_row(challenger)?;
+        let mut report = [0u8; DELIVERY_REPORT_LEN];
+        report[..4].copy_from_slice(&row.epoch.to_le_bytes());
+        report[4..].copy_from_slice(&row.accepted.to_le_bytes());
         let ctx = Self::resp_context(&self.cert.node_mac);
         // The nonce carries the freshness, so the counter argument is unused
         // here; the domain in `ctx` is what separates this from a directed tag.
-        Some(frame_tag(&key, 0, &ctx, nonce))
+        let tag = frame_tag(&key, 0, &ctx, &Self::resp_message(nonce, &report));
+        let mut body = [0u8; CHALLENGE_RESPONSE_LEN];
+        body[..DELIVERY_REPORT_LEN].copy_from_slice(&report);
+        body[DELIVERY_REPORT_LEN..].copy_from_slice(&tag);
+        Some(body)
     }
 
     /// Verify a challenge response claimed to come from `neighbor`, against the
@@ -196,17 +223,26 @@ impl<
     /// liveness exactly once: accepting a replay would let an attacker that
     /// observed a single exchange keep a route alive without the neighbor ever
     /// participating again.
-    pub fn verify_challenge_response(&mut self, neighbor: Mac, tag: &[u8]) -> bool {
+    ///
+    /// `body` is the response past its header, exactly
+    /// [`CHALLENGE_RESPONSE_LEN`] bytes. Its delivery report is authenticated
+    /// here but not yet judged: a neighbour that reports receiving nothing is
+    /// still proven, until design 36 §4.4's check lands (wf-121).
+    pub fn verify_challenge_response(&mut self, neighbor: Mac, body: &[u8]) -> bool {
         // Taken up front, before any early return, so a claim can never outlive
         // the frame that raised it. The alternative — taking it beside the
         // re-anchor below — leaves a stale `(mac, counter)` standing on every
         // failure path, to be redeemed later against a counter that is no
         // longer current.
         let claim = self.restart_candidate.take();
-        let Ok(tag) = <[u8; TAG_LEN]>::try_from(tag) else {
-            tracing::trace!("auth: dropping challenge response with a malformed tag");
+        let Ok(body) = <&[u8; CHALLENGE_RESPONSE_LEN]>::try_from(body) else {
+            tracing::trace!("auth: dropping challenge response of the wrong length");
             return false;
         };
+        let mut report = [0u8; DELIVERY_REPORT_LEN];
+        let mut tag = [0u8; TAG_LEN];
+        report.copy_from_slice(&body[..DELIVERY_REPORT_LEN]);
+        tag.copy_from_slice(&body[DELIVERY_REPORT_LEN..]);
         let Some(idx) = self.in_progress.iter().position(|c| c.neighbor == neighbor) else {
             tracing::trace!("auth: dropping challenge response with nothing outstanding");
             return false;
@@ -222,7 +258,7 @@ impl<
         };
 
         let ctx = Self::resp_context(&neighbor.0);
-        if !verify_frame_tag(&key, 0, &ctx, &nonce, &tag) {
+        if !verify_frame_tag(&key, 0, &ctx, &Self::resp_message(&nonce, &report), &tag) {
             tracing::trace!("auth: dropping challenge response with an invalid tag");
             return false;
         }
@@ -324,17 +360,17 @@ impl<
     /// The returned frame is addressed to `src` and must be pinned to the
     /// interface the challenge arrived on; see this module's header.
     pub fn answer_challenge_frame<'tx>(
-        &self,
+        &mut self,
         src: Mac,
         body: &[u8],
         tx_buf: &'tx mut [u8],
     ) -> Option<LinkFrameData<'tx>> {
-        let Some(tag) = self.answer_challenge(src, body) else {
+        let Some(response) = self.answer_challenge(src, body) else {
             trace!(?src, "drop: challenge from an unverified peer");
             return None;
         };
         let rsp_len = core::mem::size_of::<BatmanNextHopResponsePacket>();
-        let total = rsp_len + tag.len();
+        let total = rsp_len + response.len();
         if tx_buf.len() < total {
             trace!("drop: tx buffer too small for challenge response");
             return None;
@@ -344,7 +380,7 @@ impl<
             version: BATMAN_VERSION,
         };
         tx_buf[..rsp_len].copy_from_slice(hdr.as_bytes());
-        tx_buf[rsp_len..total].copy_from_slice(&tag);
+        tx_buf[rsp_len..total].copy_from_slice(&response);
         Some(LinkFrameData {
             dst: src,
             protocol: ETH_P_BATMAN,
@@ -412,7 +448,7 @@ mod tests {
     /// rather than passing the bare tag, because the sub-type is what earns
     /// the frame its counter exemption — a test that omits it is not
     /// exercising the path the router takes.
-    fn proof_response_frame(tag: &[u8; TAG_LEN]) -> Vec<u8> {
+    fn proof_response_frame(tag: &[u8]) -> Vec<u8> {
         let mut frame = vec![BatmanPacketType::NextHopResponse.as_u8()];
         frame.extend_from_slice(tag);
         frame
@@ -1029,6 +1065,132 @@ mod tests {
             assert!(!seen.contains(&nonce), "nonce repeated within one session");
             seen.push(nonce).expect("capacity");
         }
+    }
+
+    // --- design 36 §4.3: the response reports what the responder accepted --
+
+    /// The epoch and accepted count a response body carries ahead of its tag.
+    fn report(body: &[u8]) -> (u32, u32) {
+        let word = |at: usize| {
+            let bytes = body.get(at..at + 4).expect("the body carries a report");
+            u32::from_le_bytes(bytes.try_into().expect("four bytes"))
+        };
+        (word(0), word(4))
+    }
+
+    /// `a` (`mac(2)`) and `b` (`mac(3)`), each with a nonce session and the
+    /// other's key.
+    fn peered_with_sessions(authority: &Authority) -> (OgmAuth, OgmAuth) {
+        let mut a = member(authority, 2, mac(2), 1000);
+        let mut b = member(authority, 3, mac(3), 1000);
+        with_session(&mut a, 0x11);
+        with_session(&mut b, 0x22);
+        admit_each_other(&mut a, mac(2), &mut b, mac(3));
+        (a, b)
+    }
+
+    /// The response reports how many of the challenger's directed frames the
+    /// responder accepted, which is what a relay that swallows data cannot
+    /// make true.
+    #[test]
+    fn a_response_reports_how_many_of_the_challengers_frames_arrived() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (mut a, mut b) = peered_with_sessions(&authority);
+
+        let nonce = b.issue_challenge(mac(2)).expect("live neighbour");
+        let first = a.answer_challenge(mac(3), &nonce).expect("live neighbour");
+        assert_eq!(first.as_slice().len(), 8 + TAG_LEN, "epoch, count, tag");
+        assert_eq!(report(&first).1, 0, "nothing sent yet");
+        assert!(b.verify_challenge_response(mac(2), &first));
+
+        for delivered in [true, false, true, true] {
+            let trailer = directed_trailer(&mut b, mac(2), b"data");
+            if delivered {
+                assert!(a.verify_directed(mac(3), b"data", &trailer));
+            }
+        }
+        let nonce = b.issue_challenge(mac(2)).expect("live neighbour");
+        let second = a.answer_challenge(mac(3), &nonce).expect("live neighbour");
+        assert_eq!(report(&second).1, 3, "the swallowed frame is not counted");
+        assert_eq!(report(&second).0, report(&first).0, "same row, same epoch");
+        assert!(b.verify_challenge_response(mac(2), &second));
+    }
+
+    /// Design 36 §5.4, test 4. The tag covers the epoch and the count as well
+    /// as the nonce, so a relay with no key cannot report a better delivery
+    /// than the responder saw.
+    #[test]
+    fn a_report_altered_on_the_way_fails_the_tag() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (mut a, mut b) = peered_with_sessions(&authority);
+        let nonce = b.issue_challenge(mac(2)).expect("live neighbour");
+        let genuine = a.answer_challenge(mac(3), &nonce).expect("live neighbour");
+        assert_eq!(genuine.as_slice().len(), 8 + TAG_LEN, "epoch, count, tag");
+
+        for byte in 0..genuine.len() {
+            let mut altered = genuine;
+            altered[byte] ^= 1;
+            assert!(
+                !b.verify_challenge_response(mac(2), &altered),
+                "byte {byte} of the response is not authenticated"
+            );
+        }
+        assert!(
+            b.verify_challenge_response(mac(2), &genuine),
+            "a refused forgery does not spend the challenge"
+        );
+    }
+
+    /// A response with no report, the format before design 36, is refused, and
+    /// so is one with bytes left over.
+    #[test]
+    fn a_response_of_the_wrong_length_is_refused() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (mut a, mut b) = peered_with_sessions(&authority);
+        let nonce = b.issue_challenge(mac(2)).expect("live neighbour");
+        let genuine = a.answer_challenge(mac(3), &nonce).expect("live neighbour");
+
+        // What a node from before the change answers: the bare tag over the
+        // nonce, correct under the pairwise key.
+        let key = b.live_neighbor(mac(2)).expect("live").pairwise_key;
+        let old = frame_tag(&key, 0, &DefaultAuth::resp_context(&mac(2).0), &nonce);
+        assert!(!b.verify_challenge_response(mac(2), &old), "no report");
+
+        let mut long = genuine.to_vec();
+        long.push(0);
+        assert!(!b.verify_challenge_response(mac(2), &long), "trailing byte");
+        assert!(b.verify_challenge_response(mac(2), &genuine));
+    }
+
+    /// A restarted responder counts from zero again, and must say so: without a
+    /// new epoch its restarted count would read as frames lost on a working
+    /// link (design 36 §4.3).
+    #[test]
+    fn a_restarted_responder_reports_a_new_epoch() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (mut a, mut b) = peered_with_sessions(&authority);
+        let nonce = b.issue_challenge(mac(2)).expect("live neighbour");
+        let before = a.answer_challenge(mac(3), &nonce).expect("live neighbour");
+
+        let mut a = member(&authority, 2, mac(2), 1000);
+        with_session(&mut a, 0x33);
+        admit_each_other(&mut a, mac(2), &mut b, mac(3));
+        let after = a.answer_challenge(mac(3), &nonce).expect("live neighbour");
+        assert_ne!(report(&before).0, report(&after).0);
+    }
+
+    /// A ledger row that is dropped and made again within one session also gets
+    /// a new epoch, because its count starts over too.
+    #[test]
+    fn a_recreated_ledger_row_reports_a_new_epoch() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (mut a, mut b) = peered_with_sessions(&authority);
+        let nonce = b.issue_challenge(mac(2)).expect("live neighbour");
+        let before = a.answer_challenge(mac(3), &nonce).expect("live neighbour");
+
+        a.delivery.clear();
+        let after = a.answer_challenge(mac(3), &nonce).expect("live neighbour");
+        assert_ne!(report(&before).0, report(&after).0);
     }
 
     // --- design 51: a nonce never repeats across sessions (wf-qnp6) -------

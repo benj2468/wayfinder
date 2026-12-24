@@ -6,8 +6,8 @@ the source judge each seqno once, per first hop, from those reports or a
 timeout. This module is that judgement replayed over what the simulator
 recorded: the send time and first hop of every packet (`Flow.sent`,
 `Flow.hops`) and its arrival time (`Flow.received`). It is the reference the
-Rust ledger is checked against once it exists (design 46 §7.1), and the source
-of the numbers in §3.5.
+router's own ledger is checked against (design 46 §7.1,
+`sim/tests/test_delivery_parity.py`), and the source of the numbers in §3.5.
 
 What it models, per design 46 §3.2-§3.4:
 
@@ -19,17 +19,18 @@ What it models, per design 46 §3.2-§3.4:
 - **Judging.** The source judges a seqno at the first report that covers it, or
   as lost when its group of 8 is still uncovered `timeout` after the group's
   *last* send (so a group errs late, never early), or as lost when it leaves
-  the 64-entry send ring unjudged. `timeout = 2 * period + RTT_MARGIN_MS`, with
+  the 64-entry send ring unjudged.
+  `timeout = TIMEOUT_PERIODS * period + RTT_MARGIN_MS`, with
   `period` from the source's own inter-send gap.
 - **Ratio.** Per first hop, every `MIN_JUDGED` verdicts fold into an EWMA
-  (`ratio/2 + window/2`), which decays toward "unknown" (1.0) with
+  (`ratio/2 + window/2`) that starts at 1.0, and which decays toward "unknown" (1.0) with
   `RATIO_HALF_LIFE_MS`. The alarm rises below `ALARM_BELOW` with at least
   `ALARM_MIN_JUDGED` verdicts, and clears above `ALARM_CLEAR`.
 
 What it does not model: epochs (a flow is one source row for its whole
 life, with no reboot or eviction, so no epoch change), and the
 report's own path is lossless with a fixed
-`report_delay_s`. Report loss can only turn a "received" into a timeout's
+`report_delay_s` unless `judge` is given `report_arrives`. Report loss can only turn a "received" into a timeout's
 "lost", so this is the generous case for an honest flow and changes nothing
 for an attacked one, whose verdicts are already "lost". The insider is the one
 the simulator has (`wayfinder_sim.insider`): it drops. It does not forge a
@@ -43,7 +44,7 @@ from __future__ import annotations
 
 import dataclasses
 import heapq
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from wayfinder_sim.traffic import Flow
 
@@ -51,6 +52,7 @@ REPORT_EVERY_FRAMES = 16
 REPORT_MIN_MS = 2_000
 REPORT_MAX_MS = 120_000
 PERIOD_GAPS = 4
+TIMEOUT_PERIODS = 4
 RTT_MARGIN_MS = 1_000
 GROUP = 8
 RING = 64
@@ -74,7 +76,7 @@ def report_period_s(gap_s: float | None) -> float:
 
 def timeout_s(gap_s: float | None) -> float:
     """How long the source waits for a report before judging a group lost."""
-    return 2 * report_period_s(gap_s) + RTT_MARGIN_MS / 1000
+    return TIMEOUT_PERIODS * report_period_s(gap_s) + RTT_MARGIN_MS / 1000
 
 
 def _ewma(prev: float | None, sample: float) -> float:
@@ -184,10 +186,18 @@ def report_times(flow: Flow) -> list[tuple[float, int, frozenset[int]]]:
     return out
 
 
-def judge(flow: Flow, *, report_delay_s: float = 0.2) -> Ledger:
+def judge(
+    flow: Flow,
+    *,
+    report_delay_s: float = 0.2,
+    report_arrives: Callable[[float], bool] | None = None,
+) -> Ledger:
     """Replay design 46's source and destination ledgers over `flow`.
 
-    `report_delay_s` is the report's trip back to the source. Packets that
+    `report_delay_s` is the report's trip back to the source, and
+    `report_arrives(send_time)` whether the report sent then gets there; by
+    default every one does. It is asked once per report, in send order.
+    `Ledger.reports` lists every report sent, lost ones included. Packets that
     never left the source (`Flow.fate == "not_sent"`) were dropped before a
     first hop was chosen, so they are not tracked.
     """
@@ -205,6 +215,8 @@ def judge(flow: Flow, *, report_delay_s: float = 0.2) -> Ledger:
     events: list[tuple[float, int, str, object]] = []
     for t, highest, covered in report_times(flow):
         ledger.reports.append(t)
+        if report_arrives is not None and not report_arrives(t):
+            continue
         events.append((t + report_delay_s, 0, "report", (highest, covered)))
 
     # The source's group deadlines, timed from each group's last send and the
@@ -260,8 +272,8 @@ def judge(flow: Flow, *, report_delay_s: float = 0.2) -> Ledger:
 @dataclasses.dataclass
 class _Slot:
     hop: str
-    ratio: float | None = None
-    last_fold_s: float | None = None
+    ratio: float = 1.0
+    last_fold_s: float = 0.0
     pending: list[bool] = dataclasses.field(default_factory=list)
     judged: int = 0
     alarmed: bool = False
@@ -273,13 +285,9 @@ class _Slot:
             return
         window = sum(self.pending) / len(self.pending)
         self.pending.clear()
-        if self.ratio is None:
-            self.ratio = window
-        else:
-            assert self.last_fold_s is not None
-            decay = 0.5 ** ((t - self.last_fold_s) * 1000 / RATIO_HALF_LIFE_MS)
-            decayed = 1.0 - (1.0 - self.ratio) * decay
-            self.ratio = decayed / 2 + window / 2
+        decay = 0.5 ** ((t - self.last_fold_s) * 1000 / RATIO_HALF_LIFE_MS)
+        decayed = 1.0 - (1.0 - self.ratio) * decay
+        self.ratio = decayed / 2 + window / 2
         self.last_fold_s = t
         ledger.windows.append(Window(self.hop, t, window, self.ratio, self.judged))
         if (

@@ -220,6 +220,13 @@ pub use authority::StartedRegistration;
 /// handed here.
 pub use wayfinder::interfaces::frame::Mac;
 
+/// The host listener for a router its owner drives by hand, with no async
+/// runtime of its own to answer from: the live simulator.
+#[cfg(all(feature = "std", unix))]
+mod polled;
+#[cfg(all(feature = "std", unix))]
+pub use polled::PolledServer;
+
 #[cfg(feature = "std")]
 mod transport;
 #[cfg(feature = "std")]

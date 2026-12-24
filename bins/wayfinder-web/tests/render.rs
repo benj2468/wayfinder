@@ -101,6 +101,7 @@ fn seeded_snapshot() -> NodeSnapshot {
         rx_ogm: true,
         tx_data: false,
         rx_data: true,
+        track_data: false,
         tx_keepalive_interval_ms: Some(2000),
         iface_name: "lora0".into(),
     });
@@ -131,6 +132,9 @@ fn seeded_snapshot() -> NodeSnapshot {
         tx_bps: 800.0,
         tx_fps: 6.0,
         iface_name: "lora0".into(),
+        tx_busy_drops: 3,
+        tx_failed_drops: 1,
+        tx_drop_ratio: 0.125,
     });
     snap.throughput.total_rx_bps = 1500.0;
     snap.throughput.total_tx_bps = 800.0;

@@ -1,6 +1,7 @@
 //! `PyDriver` — a thin PyO3 shim over `wayfinder_tick_driver::Driver`.
 
 use core::time::Duration;
+use std::sync::Arc;
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -8,6 +9,10 @@ use pyo3::types::PyBytes;
 use wayfinder::EgressInterface;
 use wayfinder::auth::OgmAuth;
 use wayfinder::config::TrickleConfig;
+use wayfinder::link::LinkSpeed;
+use wayfinder_alarm::SharedBoard;
+use wayfinder_alarm::with_board;
+use wayfinder_server::PolledServer;
 use wayfinder_tick_driver::Driver;
 
 use crate::auth::PyKeypair;
@@ -38,6 +43,21 @@ pub struct PyDriver {
     /// [`get_egress_interface`](PyDriver::get_egress_interface)) that need a
     /// current time but aren't themselves driven by the simulation step.
     last_now: Duration,
+    /// The alarms this node has raised. A real node has its process's board;
+    /// here many nodes share a process, and one board would report every
+    /// node's alarms as each one's own.
+    alarms: Arc<SharedBoard>,
+}
+
+impl PyDriver {
+    /// Answer what is waiting on `server` as this node, as of `now`, and
+    /// return how many answers that was.
+    pub(crate) fn serve_management(&mut self, server: &mut PolledServer, now: Duration) -> usize {
+        let epoch_unix = self.inner.epoch_unix();
+        with_board(&self.alarms, || {
+            server.serve(self.inner.router_mut(), now, epoch_unix)
+        })
+    }
 }
 
 #[pymethods]
@@ -69,6 +89,7 @@ impl PyDriver {
         Self {
             inner: Driver::new(mac.0, &trickle, &features, &names),
             last_now: Duration::ZERO,
+            alarms: Arc::new(SharedBoard::new()),
         }
     }
 
@@ -101,13 +122,47 @@ impl PyDriver {
         self.inner.queue_local_send(dest.0, payload);
     }
 
+    /// Tell each interface how fast it is (`"slow"`, `"medium"` or `"fast"`)
+    /// and make this node wait a random time before it re-floods another
+    /// node's OGM, as every real node does (design 61). Off until called.
+    ///
+    /// From then on, also [`tick`](Self::tick) when
+    /// [`next_reflood_ms`](Self::next_reflood_ms) comes due. Raises
+    /// `ValueError` for any other speed.
+    fn pace_refloods(&mut self, speeds: Vec<String>) -> PyResult<()> {
+        let speeds = speeds
+            .iter()
+            .map(|speed| match speed.as_str() {
+                "slow" => Ok(LinkSpeed::Slow),
+                "medium" => Ok(LinkSpeed::Medium),
+                "fast" => Ok(LinkSpeed::Fast),
+                other => Err(PyValueError::new_err(format!(
+                    "speed {other:?} is not one of \"slow\", \"medium\", \"fast\""
+                ))),
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        self.inner.pace_refloods(&speeds);
+        Ok(())
+    }
+
+    /// Milliseconds from the last tick until the next waiting re-flood is due,
+    /// or `None` when none waits.
+    fn next_reflood_ms(&self) -> Option<f64> {
+        self.inner
+            .next_reflood_after(self.last_now)
+            .map(|after| after.as_secs_f64() * 1000.0)
+    }
+
     /// Non-blocking: drain every currently queued received frame and local
     /// send, run whatever per-interface OGM maintenance is due as of
     /// `now_ms`, and stage the results for `poll_egress`/`poll_local`. Call
-    /// once per simulation step.
-    fn tick(&mut self, now_ms: u64) {
-        self.last_now = Duration::from_millis(now_ms);
-        self.inner.tick(self.last_now);
+    /// once per simulation step. `now_ms` may be fractional; raises
+    /// `ValueError` if it is negative or not finite.
+    fn tick(&mut self, now_ms: f64) -> PyResult<()> {
+        self.last_now = Duration::try_from_secs_f64(now_ms / 1000.0)
+            .map_err(|e| PyValueError::new_err(format!("now_ms {now_ms}: {e}")))?;
+        with_board(&self.alarms, || self.inner.tick(self.last_now));
+        Ok(())
     }
 
     /// Pop the next frame staged for transmission on interface `idx`, if any
@@ -152,6 +207,32 @@ impl PyDriver {
             .link_quality_records()
             .iter()
             .map(PyLinkQualityRecord::from)
+            .collect()
+    }
+
+    /// Give this boot its epoch, which starts delivery tracking on every
+    /// interface with `track_data` on (design 46). Use a higher one at every
+    /// reboot of the same node: a destination refuses an older one. Raises
+    /// `ValueError` on a second call.
+    fn set_boot_epoch(&mut self, epoch: u32) -> PyResult<()> {
+        self.inner
+            .router_mut()
+            .set_boot_epoch(epoch)
+            .map_err(|_| PyValueError::new_err("the boot epoch is already set"))
+    }
+
+    /// What this node knows about whether its own traffic arrives, as
+    /// `(dest, neighbour, ratio, judged)` for each destination and the
+    /// neighbour its frames were handed to. `ratio` is the share of recent
+    /// frames confirmed, `None` until enough have been judged.
+    fn delivery_ratios(&self) -> Vec<(PyMac, PyMac, Option<f64>, u16)> {
+        self.inner
+            .router()
+            .delivery_by_first_hop(self.last_now)
+            .map(|hop| {
+                let ratio = hop.ratio.map(|r| f64::from(r) / f64::from(u8::MAX));
+                (PyMac(hop.dest), PyMac(hop.first_hop), ratio, hop.judged)
+            })
             .collect()
     }
 
@@ -263,9 +344,11 @@ impl PyDriver {
     /// purged, and this node re-floods the record on its own OGMs until its
     /// budget is spent. A no-op returning `False` when auth is disabled.
     fn ingest_revocation(&mut self, record: &PyRevocationRecord) -> bool {
-        self.inner
-            .router_mut()
-            .ingest_revocation(&record.0, self.last_now)
+        with_board(&self.alarms, || {
+            self.inner
+                .router_mut()
+                .ingest_revocation(&record.0, self.last_now)
+        })
     }
 
     /// Every MAC this node currently enforces a revocation against.

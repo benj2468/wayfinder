@@ -676,9 +676,9 @@ The crate name `espnow-link`, alongside `lora-link`, is taken as written.
 - `libs/lora-link/src/link.rs`: the shape to copy for a chip-free `LinkT`.
 - `justfile`, the comment above `stack-budget-esp32`: its table, re-derived
   in PR 2 (out of lane).
-- Root `CLAUDE.md`: the ESP32 paragraph ("has no mesh medium yet", and the
-  32 KiB heap counted in its statics) and the radio-drivers map get updated
-  in PR 2.
+- `bins/wayfinder-esp32/CLAUDE.md` ("has no mesh medium yet", and the 32 KiB
+  heap counted in its statics) and the root `CLAUDE.md` (the board's entry and
+  the radio-drivers map) get updated in PR 2.
 - `esp-radio` 1.0.0-beta.1 `src/esp_now/mod.rs`: `RECEIVE_QUEUE_SIZE` (10),
   `SendFuture`'s drop rule and its global `ESP_NOW_SEND_CB_INVOKED`, and
   `ReceivedData`'s `Box`.
@@ -711,16 +711,16 @@ Measured from the linked `--release` images (a local toolchain, not CI's):
 | | flash | stack region | main poll frame | deepest chain |
 |---|---:|---:|---:|---:|
 | ESP32 before | 449,338 | 105,640 | 896 | 36,384 (34%) |
-| ESP32 after | 921,642 | 112,840 | 2,768 | 38,720 (34%) |
+| ESP32 after | 943,550 | 110,304 | 2,800 | 37,200 (34%) |
 | ESP32-S3 before | 435,794 | 246,656 | 880 | 36,368 (15%) |
-| ESP32-S3 after | 809,634 | 128,480 | 2,752 | 38,704 (30%) |
+| ESP32-S3 after | 829,230 | 125,944 | 2,496 | 36,896 (29%) |
 | ESP32-C6 before | 372,738 | 362,636 | 800 | 26,384 (7%) |
 | ESP32-C6 after | 847,444 | 216,692 | 2,688 | 28,432 (13%) |
 
 CI, on its own toolchain, measures the C6 at 906,798 bytes of flash (334,366
 before); `scripts/footprint-budget.toml` holds the board to that number.
 
-The two Xtensa "after" rows were measured again on 2026-12-22, on `main` as of
-#464, and the ESP32's now with its firmware-update path compiled in, as
+The two Xtensa "after" rows were measured again on 2026-12-24, on `main` as of
+#529, and the ESP32's now with its firmware-update path compiled in, as
 `just stack-budget-esp32` builds it. So their flash is not strictly comparable
 with the "before" rows, which are from this change's first base.

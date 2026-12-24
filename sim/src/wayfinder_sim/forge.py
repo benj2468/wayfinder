@@ -31,6 +31,10 @@ PACKET_MCAST = 0x04
 PACKET_KEEPALIVE = 0x07
 PACKET_NEXT_HOP_CHALLENGE = 0x08
 PACKET_NEXT_HOP_RESPONSE = 0x09
+PACKET_UNICAST_TRACKED = 0x0F
+PACKET_DELIVERY_REPORT = 0x10
+PACKET_UNICAST_TRACKED_OPEN = 0x11
+PACKET_DELIVERY_REPORT_OPEN = 0x12
 """`batman::wire::BatmanPacketType` discriminants, as the first payload
 byte."""
 
@@ -119,12 +123,20 @@ def next_hop_challenge(nonce: bytes) -> bytes:
     return bytes((PACKET_NEXT_HOP_CHALLENGE, OGM_VERSION)) + nonce
 
 
-def next_hop_response(tag: bytes) -> bytes:
-    """The answer to a next-hop proof challenge: `[type][version][tag]`. A
-    real responder computes `tag` as a pairwise-keyed MAC over the
-    challenger's nonce — proof of holding a key this forges nothing about;
-    this just writes whatever bytes the caller gives it."""
-    return bytes((PACKET_NEXT_HOP_RESPONSE, OGM_VERSION)) + tag
+def next_hop_response(tag: bytes, *, epoch: int = 0, accepted: int = 0) -> bytes:
+    """The answer to a next-hop proof challenge:
+    `[type][version][epoch u32 LE][accepted u32 LE][tag]`. `accepted` is how
+    many of the challenger's directed frames the responder says it accepted,
+    and `epoch` changes when that count starts over (design 36 §4.3). A real
+    responder computes `tag` as a pairwise-keyed MAC over the challenger's
+    nonce and both numbers — proof of holding a key this forges nothing about;
+    this just writes whatever the caller gives it."""
+    return (
+        bytes((PACKET_NEXT_HOP_RESPONSE, OGM_VERSION))
+        + epoch.to_bytes(4, "little")
+        + accepted.to_bytes(4, "little")
+        + tag
+    )
 
 
 def tvlv(record_type: int, value: bytes, *, version: int = 1) -> bytes:

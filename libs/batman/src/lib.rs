@@ -18,9 +18,15 @@ pub mod trickle;
 pub mod wire;
 
 #[cfg(test)]
+mod advertised_tq_tests;
+#[cfg(test)]
 mod capacity_tests;
 #[cfg(test)]
+mod echo_ratio_tests;
+#[cfg(test)]
 mod engine_tests;
+#[cfg(test)]
+mod late_path_tests;
 #[cfg(test)]
 mod symmetry_tests;
 
@@ -42,6 +48,9 @@ use interfaces::frame::Mac;
 use interfaces::time::Millis;
 
 pub use trickle::TrickleTimer;
+
+/// What each hop takes off a path's advertised TQ.
+pub(crate) const HOP_PENALTY: u8 = 10;
 
 /// Maximum number of multicast groups this node's local host can join at once.
 pub const MAX_LOCAL_MCAST: usize = 16;
@@ -79,6 +88,12 @@ pub const MAX_INTERFACES: usize = 8;
 /// long grace, and a chatty one is reclaimed quickly.  Six intervals preserves
 /// the few-consecutive-misses tolerance of the former 60 s/10 s timeout.
 pub const MAX_MISSED_OGMS: u32 = 6;
+
+/// How many sequence numbers behind another path an overdue one must be to
+/// rank below it. Two, because a live path on a lossy link misses one OGM all
+/// the time, and demoting it for that flips the route there and back (design
+/// 34 §4). Signed, for the wrapping comparison it is used in.
+pub const LATE_SEQNO_LAG: i32 = 2;
 
 /// Fallback expected OGM interval used to seed a freshly discovered path's purge
 /// budget before its second OGM provides a real gap to measure, and whenever no
@@ -761,6 +776,12 @@ pub struct OriginatorRecord {
     /// alongside populated `paths` reads as "being challenged", not "dead
     /// link".
     pub max_tq: u8,
+    /// The highest TQ this node re-flooded [`last_seqno`](Self::last_seqno)
+    /// with, or `None` while it has not re-flooded it. Until the next number
+    /// arrives, neighbours may route through this node on the strength of it,
+    /// so it bounds which paths selection may move to
+    /// ([`BatmanEngine::note_reflooded`]).
+    pub advertised_tq: Option<u8>,
     /// Highest OGM sequence number seen from this originator, compared under
     /// [`SeqnoBands::OGM`] so the counter's wrap past `u32::MAX` reads as a
     /// small step forward rather than a plunge backwards.
@@ -787,6 +808,33 @@ pub struct OriginatorRecord {
     /// is answered once. Zero before the first, which a counter that starts at
     /// one reaches only by wrapping.
     pub last_echoed: u32,
+}
+
+/// A fixed-capacity table of the engine's that ran out of room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FullTable {
+    /// The routing table: the originator heard from least recently was
+    /// forgotten.
+    Originators,
+    /// The broadcast duplicate table: one source's history was forgotten, so
+    /// at worst one of its broadcasts is flooded twice.
+    BroadcastDedup,
+    /// The groups this node joined: some are not announced to the mesh.
+    LocalMcastGroups,
+    /// The groups other nodes joined: some of their members are not known here.
+    McastMembers,
+}
+
+impl FullTable {
+    /// The table's name, as a stable machine-readable token.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Originators => "originators",
+            Self::BroadcastDedup => "broadcast_dedup",
+            Self::LocalMcastGroups => "local_mcast_groups",
+            Self::McastMembers => "mcast_members",
+        }
+    }
 }
 
 /// A snapshot of one interface's adaptive OGM emission schedule, as paced by
@@ -975,6 +1023,9 @@ pub struct BatmanEngine<
     /// certificates are lapsing without renewal, or the neighbour key cache is
     /// churning under pressure — different remedies, but both start here.
     pub(crate) proofs_swept: u32,
+    /// The table that last forgot or refused an entry for want of room, until
+    /// [`take_table_full`](BatmanEngine::take_table_full) collects it.
+    pub(crate) table_full: Option<FullTable>,
     /// Whether a next hop must have proven itself to be selectable.
     ///
     /// Off by default and set by the router when mesh authentication is
@@ -1069,6 +1120,7 @@ impl<
             ogm_echoes_dropped: 0,
             ogm_tails_malformed: 0,
             proofs_swept: 0,
+            table_full: None,
             challenged: FnvIndexMap::new(),
             require_proof: false,
             keepalive_timers: HVec::new(),

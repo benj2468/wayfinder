@@ -27,8 +27,13 @@
 //!   table needs the path of a credential the rig holds for it (`identity`)
 //!   and the node's public key, and neither is on the wire to discover.
 //!
+//! - **Which Espressif chip a USB-Serial-JTAG is.** Every part with one (S3,
+//!   C3, C6, H2) enumerates as `303a:1001` under one product string, so a
+//!   new one is drafted commented out with the command that asks the chip.
+//!   An inventory that already names it keeps its kind.
+//!
 //! Roles are the ones the tests ask for (`alpha`, `beta`, `dongle`, `wl55`,
-//! `lora`, `gateway`). A device the current inventory already names keeps its
+//! `esp`, `lora`, `gateway`). A device the current inventory already names keeps its
 //! role, matched by serial (or, for a host, by address), and every role that
 //! inventory uses stays reserved: numbering by bus order alone would hand
 //! `dongle` to whichever dongle was plugged in last, and a test asking for
@@ -97,6 +102,9 @@ pub struct DutHost {
 pub struct Known {
     /// A `usb` or `probe` serial, or a host's `address`, to its role.
     by_key: BTreeMap<String, String>,
+    /// A board's `usb` or `probe` serial to its `kind`, for a device the bus
+    /// cannot identify on its own (an Espressif USB-Serial-JTAG).
+    kind_by_key: BTreeMap<String, String>,
     /// Every role named, whether or not its device is attached.
     roles: BTreeSet<String>,
     /// Why the inventory could not be read, if it could not.
@@ -130,11 +138,17 @@ impl Known {
                     continue;
                 };
                 known.roles.insert(role.to_string());
+                let entry_kind = entry.get("kind").and_then(toml::Value::as_str);
                 for key in ["usb", "probe", "address"] {
                     if let Some(value) = entry.get(key).and_then(toml::Value::as_str)
                         && !value.is_empty()
                     {
                         known.by_key.insert(value.to_string(), role.to_string());
+                        if let Some(entry_kind) = entry_kind {
+                            known
+                                .kind_by_key
+                                .insert(value.to_string(), entry_kind.to_string());
+                        }
                     }
                 }
             }
@@ -234,6 +248,10 @@ enum Class {
     JLink,
     /// An STLINK-V2-1/V3: a NUCLEO-WL55JC's probe and VCP in one.
     StLink,
+    /// An Espressif on-die USB-Serial-JTAG: probe and management port in one.
+    /// Which part (S3, C3, C6, H2) is not on the bus: every one is
+    /// `303a:1001` under the same product string.
+    EspJtag,
     /// A board running our firmware: its management port.
     Node,
     /// An nRF52840 dongle in its DFU bootloader.
@@ -251,6 +269,7 @@ fn classify(d: &UsbDevice) -> Option<Class> {
             Some(Class::StLink)
         }
         ("1209", "0001") => Some(Class::Node),
+        ("303a", "1001") => Some(Class::EspJtag),
         ("1915", "521f") => Some(Class::Dfu),
         ("10c4", "ea60") | ("0403" | "1a86", _) => Some(Class::Uart),
         // Not the Pi's own Microchip hub, which also carries its Ethernet:
@@ -317,9 +336,10 @@ pub fn draft(usb: &[UsbDevice], hosts: &[DutHost], known: &Known, header: &str) 
     let of = |class: Class| -> Vec<&UsbDevice> {
         usb.iter().filter(|d| classify(d) == Some(class)).collect()
     };
-    let (jlinks, stlinks, nodes, dfu, uarts, hubs) = (
+    let (jlinks, stlinks, esps, nodes, dfu, uarts, hubs) = (
         of(Class::JLink),
         of(Class::StLink),
+        of(Class::EspJtag),
         of(Class::Node),
         of(Class::Dfu),
         of(Class::Uart),
@@ -483,6 +503,44 @@ pub fn draft(usb: &[UsbDevice], hosts: &[DutHost], known: &Known, header: &str) 
         line!("usb   = \"{}\"", s.serial);
     }
 
+    // An Espressif part on its native USB: the USB-Serial-JTAG carries probe
+    // and management port under one serial, the chip's MAC. The bus does not
+    // say which part, so the kind comes from the inventory or from the
+    // operator, never from a guess.
+    for e in &esps {
+        line!();
+        line!(
+            "# Espressif USB-Serial-JTAG on {}, /dev/{}.",
+            location(&e.name),
+            tty(e)
+        );
+        line!("# Its probe and usb share a serial (the chip's MAC): see example.hil.toml.");
+        let known_kind = roles.known.kind_by_key.get(&e.serial).cloned();
+        let role = roles.role_for(&e.serial, "esp");
+        let prefix = match &known_kind {
+            Some(_) => "",
+            None => {
+                line!("# Every Espressif part (S3, C3, C6, H2) enumerates as 303a:1001, so the");
+                line!("# chip is not known from the bus. Ask it (this resets the board):");
+                line!("#   espflash board-info --port /dev/{}", tty(e));
+                line!("# then uncomment this entry with that chip as its kind.");
+                "# "
+            }
+        };
+        let kind = known_kind.unwrap_or_else(|| {
+            format!(
+                "<{}|{}>",
+                BoardKind::Esp32s3.name(),
+                BoardKind::Esp32c6.name()
+            )
+        });
+        line!("{prefix}[[board]]");
+        line!("{prefix}role  = \"{role}\"");
+        line!("{prefix}kind  = \"{kind}\"");
+        line!("{prefix}probe = \"{}\"", e.serial);
+        line!("{prefix}usb   = \"{}\"", e.serial);
+    }
+
     // USB-UART adapters: RYLR998 candidates.
     for u in &uarts {
         line!();
@@ -492,13 +550,29 @@ pub fn draft(usb: &[UsbDevice], hosts: &[DutHost], known: &Known, header: &str) 
             location(&u.name),
             tty(u)
         );
-        line!("# A RYLR998 only if that is what is wired to it.");
+        line!("# A RYLR998 only if that is what is wired to it. An original ESP32's");
+        line!("# bridge looks the same: one would be a `kind = \"esp32\"` board, no probe.");
         if u.serial == "0001" || u.serial.is_empty() {
             line!(
                 "# Its serial ({}) is a factory default, shared by every such adapter:",
                 u.serial
             );
             line!("# it identifies this one only while it is the only one attached.");
+        }
+        // The inventory may already say which: a bridge it names as a board
+        // (an original ESP32) stays that board, its kind kept, no probe.
+        let known_board = roles
+            .known
+            .kind_by_key
+            .get(&u.serial)
+            .and_then(|k| BoardKind::ALL.into_iter().find(|b| b.name() == k));
+        if let Some(kind) = known_board {
+            line!("# The current inventory names it as a board.");
+            line!("[[board]]");
+            line!("role = \"{}\"", roles.role_for(&u.serial, "esp32"));
+            line!("kind = \"{}\"", kind.name());
+            line!("usb  = \"{}\"", u.serial);
+            continue;
         }
         line!("# frequency_hz: the licence-free band where the rig is (902-928 MHz US).");
         line!("[[radio]]");
@@ -530,7 +604,15 @@ pub fn draft(usb: &[UsbDevice], hosts: &[DutHost], known: &Known, header: &str) 
         line!("# node_key = \"FILL-IN\"");
     }
 
-    if jlinks.len() + stlinks.len() + nodes.len() + uarts.len() + dfu.len() + hosts.len() == 0 {
+    if jlinks.len()
+        + stlinks.len()
+        + esps.len()
+        + nodes.len()
+        + uarts.len()
+        + dfu.len()
+        + hosts.len()
+        == 0
+    {
         line!();
         line!("# Nothing recognised is attached. `lsusb` shows what the kernel sees.");
     }
@@ -700,6 +782,162 @@ mod tests {
         assert_eq!(inventory.board("wl55").unwrap().usb, "0039003141");
         assert_eq!(inventory.radio("lora").unwrap().usb, "A1B2");
         assert!(inventory.hosts().is_empty());
+    }
+
+    /// `303a:1001` is Espressif's USB-Serial-JTAG on *every* part that has
+    /// one (S3, C3, C6, H2), under one product string, so the bus does not
+    /// say which chip it is. A new one is drafted commented out, with its
+    /// probe and usb filled in and the command that asks the chip, rather than
+    /// guessed: a C6 drafted as an S3 would be driven with the S3's flash
+    /// algorithm. It is not silently passed over either (wf-360).
+    #[test]
+    fn an_espressif_usb_jtag_is_drafted_without_guessing_its_chip() {
+        let usb = [dev(
+            "1-1.3.2",
+            "303a",
+            "1001",
+            "AC:EB:E6:0B:AA:2C",
+            Some("ttyACM5"),
+        )];
+        let out = run(&usb, &[], "");
+        assert_eq!(
+            entries(&out, false),
+            Vec::<Vec<(String, String)>>::new(),
+            "{out}"
+        );
+        assert_eq!(
+            entries(&out, true),
+            vec![pairs(&[
+                ("table", "board"),
+                ("role", "esp"),
+                ("kind", "<esp32s3|esp32c6>"),
+                ("probe", "AC:EB:E6:0B:AA:2C"),
+                ("usb", "AC:EB:E6:0B:AA:2C"),
+            ])],
+            "{out}"
+        );
+        assert!(
+            out.contains("espflash board-info --port /dev/ttyACM5"),
+            "{out}"
+        );
+        assert!(!out.contains("Nothing recognised"), "{out}");
+        Inventory::parse(&out, Path::new("draft.toml")).unwrap_or_else(|e| panic!("{e}\n{out}"));
+    }
+
+    /// Once the inventory names the chip, the draft keeps it: the kind comes
+    /// from the operator's entry, matched by serial, as the role does.
+    #[test]
+    fn a_known_esp32c6_keeps_its_role_and_kind() {
+        let usb = [dev(
+            "1-1.3.2",
+            "303a",
+            "1001",
+            "AC:EB:E6:0B:AA:2C",
+            Some("ttyACM5"),
+        )];
+        let out = run(
+            &usb,
+            &[],
+            r#"
+[[board]]
+role  = "c6"
+kind  = "esp32c6"
+probe = "AC:EB:E6:0B:AA:2C"
+usb   = "AC:EB:E6:0B:AA:2C"
+"#,
+        );
+        assert_eq!(
+            entries(&out, false),
+            vec![pairs(&[
+                ("table", "board"),
+                ("role", "c6"),
+                ("kind", "esp32c6"),
+                ("probe", "AC:EB:E6:0B:AA:2C"),
+                ("usb", "AC:EB:E6:0B:AA:2C"),
+            ])],
+            "{out}"
+        );
+        let inventory = Inventory::parse(&out, Path::new("draft.toml"))
+            .unwrap_or_else(|e| panic!("{e}\n{out}"));
+        assert_eq!(
+            inventory.board("c6").unwrap().kind,
+            crate::BoardKind::Esp32c6
+        );
+    }
+
+    /// The original ESP32 reaches the host through the same CP2102/CH340
+    /// bridges a RYLR998 does, so a USB-UART adapter's draft says it may be
+    /// either: the bus cannot tell them apart.
+    #[test]
+    fn a_usb_uart_adapter_may_be_an_original_esp32() {
+        let usb = [dev("1-1.3.2", "10c4", "ea60", "A1B2", Some("ttyUSB0"))];
+        let out = run(&usb, &[], "");
+        assert!(out.contains("original ESP32"), "{out}");
+    }
+
+    /// A USB-UART adapter the inventory already names as an original ESP32
+    /// stays that board. The bus cannot tell its bridge from a RYLR998's, but
+    /// the inventory can: redrafting it as a `[[radio]]` would have the harness
+    /// send AT commands to a management port.
+    #[test]
+    fn a_known_esp32_keeps_its_role_and_kind() {
+        let usb = [dev("1-1.3.2", "10c4", "ea60", "02A5F1E3", Some("ttyUSB0"))];
+        let out = run(
+            &usb,
+            &[],
+            r#"
+[[board]]
+role = "esp32"
+kind = "esp32"
+usb  = "02A5F1E3"
+"#,
+        );
+        assert_eq!(
+            entries(&out, false),
+            vec![pairs(&[
+                ("table", "board"),
+                ("role", "esp32"),
+                ("kind", "esp32"),
+                ("usb", "02A5F1E3"),
+            ])],
+            "{out}"
+        );
+        let inventory = Inventory::parse(&out, Path::new("draft.toml"))
+            .unwrap_or_else(|e| panic!("{e}\n{out}"));
+        assert_eq!(
+            inventory.board("esp32").unwrap().kind,
+            crate::BoardKind::Esp32
+        );
+        assert!(inventory.radio("esp32").is_err(), "{out}");
+    }
+
+    /// A known S3 keeps its role, matched by serial.
+    #[test]
+    fn a_known_esp32s3_keeps_its_role() {
+        let usb = [dev(
+            "1-1.3.2",
+            "303a",
+            "1001",
+            "C4:9E:7E:12:B8:08",
+            Some("ttyACM3"),
+        )];
+        let out = run(
+            &usb,
+            &[],
+            r#"
+[[board]]
+role  = "s3"
+kind  = "esp32s3"
+probe = "C4:9E:7E:12:B8:08"
+usb   = "C4:9E:7E:12:B8:08"
+"#,
+        );
+        assert_eq!(roles(&out), ["s3"], "{out}");
+        assert_eq!(
+            field(&entries(&out, false)[0], "kind"),
+            Some("esp32s3"),
+            "{out}"
+        );
     }
 
     /// The harness rejects an inventory that names a role twice.

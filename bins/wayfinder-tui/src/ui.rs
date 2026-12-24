@@ -33,6 +33,9 @@ use wayfinder_protos::wayfinder::v1alpha::Alarms;
 use wayfinder_protos::wayfinder::v1alpha::BuildInfo;
 use wayfinder_protos::wayfinder::v1alpha::BuildSource;
 use wayfinder_protos::wayfinder::v1alpha::ClockPosture;
+use wayfinder_protos::wayfinder::v1alpha::DeliveryDestination;
+use wayfinder_protos::wayfinder::v1alpha::DeliveryFirstHop;
+use wayfinder_protos::wayfinder::v1alpha::DeliveryStatus;
 use wayfinder_protos::wayfinder::v1alpha::LinkFeaturesEntry;
 use wayfinder_protos::wayfinder::v1alpha::LogLevel;
 use wayfinder_protos::wayfinder::v1alpha::PingProbe;
@@ -634,6 +637,10 @@ fn alarm_kind_name(kind: i32) -> &'static str {
         Ok(AlarmKind::CertNotDurable) => "cert_not_durable",
         Ok(AlarmKind::RevocationNotDurable) => "revocation_not_durable",
         Ok(AlarmKind::MisissuedCertificate) => "misissued_certificate",
+        Ok(AlarmKind::DataNotDelivered) => "data_not_delivered",
+        Ok(AlarmKind::DeliveryEpochLost) => "delivery_epoch_lost",
+        Ok(AlarmKind::Overloaded) => "overloaded",
+        Ok(AlarmKind::RevocationForgotten) => "revocation forgotten",
         // A node newer than this build, holding a condition it has no name for.
         // Shown as unknown rather than dropped: an alarm this client cannot name
         // is still an alarm.
@@ -1023,8 +1030,8 @@ fn render_link_quality(frame: &mut Frame, app: &mut App, area: Rect) {
 /// Draw the Links tab: a compact per-interface table (live OGM interval plus
 /// a derived on/off/mixed gate status) on the left, and the selected
 /// interface's full OGM schedule and participation-feature breakdown on the
-/// right. The four gates are editable in place — the `o`/`p`/`t`/`u` keys
-/// shown inline queue a toggle via [`App::toggle_link_feature`].
+/// right. The four gates and delivery tracking are editable in place — the
+/// `o`/`p`/`t`/`u`/`m` keys shown inline queue a toggle via [`App::toggle_link_feature`].
 fn render_links(frame: &mut Frame, app: &mut App, area: Rect) {
     let cols = Layout::default()
         .direction(Direction::Horizontal)
@@ -1116,7 +1123,7 @@ fn link_feature_status(e: &LinkFeaturesEntry) -> (&'static str, Style) {
 
 /// Draw the selected interface's OGM schedule and participation-feature
 /// breakdown, with inline `[key]` hints for the gate toggles `handle_key`
-/// wires to `o`/`p`/`t`/`u`.
+/// wires to `o`/`p`/`t`/`u`/`m`.
 fn render_link_detail(frame: &mut Frame, app: &App, area: Rect) {
     let block = Block::default().borders(Borders::ALL).title(" Detail ");
 
@@ -1169,6 +1176,7 @@ fn render_link_detail(frame: &mut Frame, app: &App, area: Rect) {
             out.push(gate_line("p", "RX OGM", entry.rx_ogm));
             out.push(gate_line("t", "TX Data", entry.tx_data));
             out.push(gate_line("u", "RX Data", entry.rx_data));
+            out.push(gate_line("m", "Track", entry.track_data));
             out.push(Line::from(""));
             out.push(field(
                 "Keep-alive",
@@ -1214,23 +1222,92 @@ fn render_metrics(frame: &mut Frame, app: &mut App, area: Rect) {
     // throughput history chart gets all the remaining vertical space.
     let iface_rows = app.snapshot.throughput.interfaces.len().max(1) as u16;
     let table_height = iface_rows + 3;
+    // Nothing at all on a node that tracks no traffic, which is most of them.
+    let delivery_rows = delivery_hops(&app.snapshot.delivery).count();
+    let delivery_height = match delivery_rows {
+        0 => 0,
+        rows => rows.min(MAX_DELIVERY_ROWS) as u16 + 3,
+    };
     let ka_rows = app.snapshot.keepalive.entries.len().max(1) as u16;
     let ka_height = ka_rows + 3;
 
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(16),           // node metrics summary
-            Constraint::Min(8),               // throughput history chart
-            Constraint::Length(table_height), // per-interface throughput table
-            Constraint::Length(ka_height),    // keep-alive liveness table
+            Constraint::Length(16),              // node metrics summary
+            Constraint::Min(8),                  // throughput history chart
+            Constraint::Length(table_height),    // per-interface throughput table
+            Constraint::Length(delivery_height), // delivery, when tracked
+            Constraint::Length(ka_height),       // keep-alive liveness table
         ])
         .split(area);
 
     render_node_metrics(frame, app, rows[0]);
     render_throughput_chart(frame, app, rows[1]);
     render_throughput(frame, app, rows[2]);
-    render_keepalive_table(frame, app, rows[3]);
+    if delivery_height > 0 {
+        render_delivery_table(frame, app, rows[3]);
+    }
+    render_keepalive_table(frame, app, rows[4]);
+}
+
+/// Most rows the delivery table takes from the throughput chart above it.
+const MAX_DELIVERY_ROWS: usize = 8;
+
+/// Every tracked destination with each neighbor its frames went through, the
+/// worst delivery first so that a clipped table keeps the rows that matter.
+fn delivery_hops(
+    status: &DeliveryStatus,
+) -> impl Iterator<Item = (&DeliveryDestination, &DeliveryFirstHop)> {
+    let mut hops: Vec<_> = status
+        .destinations
+        .iter()
+        .flat_map(|dest| dest.first_hops.iter().map(move |hop| (dest, hop)))
+        .collect();
+    hops.sort_by_key(|(_, hop)| hop.ratio.unwrap_or(u32::MAX));
+    hops.into_iter()
+}
+
+/// Draw how much of this node's own traffic arrived, per destination and the
+/// neighbor it was handed to.
+fn render_delivery_table(frame: &mut Frame, app: &App, area: Rect) {
+    let header = Row::new([
+        "Destination",
+        "First hop",
+        "Arrived",
+        "Judged ago",
+        "Sent",
+        "Confirmed",
+    ])
+    .style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD));
+    let rows = delivery_hops(&app.snapshot.delivery).map(|(dest, hop)| {
+        let unknown = || "—".to_string();
+        Row::new([
+            format_id(&dest.destination),
+            format_id(&hop.first_hop),
+            hop.ratio
+                .map_or_else(unknown, |r| format!("{}%", r * 100 / 255)),
+            hop.ratio_age_ms.map_or_else(unknown, |ms| {
+                fmt_interval(u32::try_from(ms).unwrap_or(u32::MAX))
+            }),
+            hop.sent.to_string(),
+            hop.delivered.to_string(),
+        ])
+    });
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Min(18),
+            Constraint::Min(18),
+            Constraint::Length(8),
+            Constraint::Length(12),
+            Constraint::Length(11),
+            Constraint::Length(11),
+        ],
+    )
+    .header(header)
+    .block(Block::default().borders(Borders::ALL).title(" Delivery "));
+    frame.render_widget(table, area);
 }
 
 /// Draw the per-neighbor keep-alive heartbeat liveness table: the direct-link
@@ -1796,6 +1873,8 @@ fn render_node_metrics(frame: &mut Frame, app: &App, area: Rect) {
                 ),
                 field("Oversize drops", &m.oversize_drops.to_string()),
                 field("Relay oversize drops", &m.relay_oversize_drops.to_string()),
+                // Only a board can count these: a host's buffer grows.
+                field("Send buffer drops", &m.staging_drops.to_string()),
                 field("Cert store", &occ(&m.cert_store)),
                 field("In-flight cert requests", &occ(&m.in_flight_cert_requests)),
                 field("Pending cert replies", &occ(&m.pending_cert_replies)),
@@ -1849,17 +1928,32 @@ fn render_node_metrics(frame: &mut Frame, app: &App, area: Rect) {
         }
     };
 
-    let para = Paragraph::new(lines).block(block).wrap(Wrap { trim: true });
-    frame.render_widget(para, area);
+    // Two columns once they fit, since one is far taller than the panel and the
+    // fault counters are at the end of the list. The left one is sized for its
+    // widest row, the neighbor count.
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let columns = if inner.width >= 78 { 2 } else { 1 };
+    let left_width = if columns == 2 { 46 } else { inner.width };
+    let cells =
+        Layout::horizontal([Constraint::Length(left_width), Constraint::Min(0)]).split(inner);
+    let per_column = lines.len().div_ceil(columns);
+    for (column, cell) in lines.chunks(per_column).zip(cells.iter()) {
+        let para = Paragraph::new(column.to_vec()).wrap(Wrap { trim: true });
+        frame.render_widget(para, *cell);
+    }
 }
 
 /// Draw the per-interface throughput table: smoothed receive and transmit
-/// rates (bytes/sec and frames/sec) for each interface, with the node-wide
+/// rates (bytes/sec and frames/sec) for each interface and the frames it did not
+/// send (because it was busy or failed, and the recent share), with the node-wide
 /// totals in the block title so the whole-application throughput is visible
 /// alongside the per-interface breakdown.
 fn render_throughput(frame: &mut Frame, app: &mut App, area: Rect) {
-    let header = Row::new(["Iface", "RX rate", "RX fps", "TX rate", "TX fps"])
-        .style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD));
+    let header = Row::new([
+        "Iface", "RX rate", "RX fps", "TX rate", "TX fps", "Busy", "Failed", "Drop%",
+    ])
+    .style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD));
 
     let rows: Vec<Row> = app
         .snapshot
@@ -1879,6 +1973,9 @@ fn render_throughput(frame: &mut Frame, app: &mut App, area: Rect) {
                     Style::default().fg(Color::Cyan),
                 )),
                 Cell::from(fmt_fps(e.tx_fps)),
+                Cell::from(e.tx_busy_drops.to_string()),
+                Cell::from(e.tx_failed_drops.to_string()),
+                Cell::from(format!("{:.0}%", e.tx_drop_ratio * 100.0)),
             ])
         })
         .collect();
@@ -1893,10 +1990,13 @@ fn render_throughput(frame: &mut Frame, app: &mut App, area: Rect) {
         rows,
         [
             Constraint::Length(14),
-            Constraint::Min(12),
-            Constraint::Length(10),
-            Constraint::Min(12),
-            Constraint::Length(10),
+            Constraint::Min(11),
+            Constraint::Length(7),
+            Constraint::Min(11),
+            Constraint::Length(7),
+            Constraint::Length(6),
+            Constraint::Length(6),
+            Constraint::Length(5),
         ],
     )
     .header(header)
@@ -2017,7 +2117,7 @@ fn render_status(frame: &mut Frame, app: &App, area: Rect) {
     // Links-tab gate toggles: applied immediately on keypress, no confirm step.
     if app.tab == Tab::Links {
         spans.push(Span::styled(
-            " o/p/t/u ",
+            " o/p/t/u/m ",
             Style::default().fg(Color::Black).bg(Color::Green),
         ));
         spans.push(Span::raw(" toggle gate  "));
@@ -2432,6 +2532,7 @@ mod tests {
             cert_reply_rate: 1.5,
             untaggable_drop_rate: 0.0,
             seqno_resyncs: 0,
+            staging_drops: 0,
             unjudged_cert_admissions: 0,
             ogm_refloods_suppressed: 0,
             ogm_echoes_dropped: 0,
@@ -2486,6 +2587,76 @@ mod tests {
             "keep-alive panel title missing"
         );
         assert!(text.contains("yes"), "missed keep-alive flag not rendered");
+    }
+
+    /// Every node metric is on screen at 80 columns, the fault counters at the
+    /// end of the list included. One column holds only the first fourteen.
+    #[test]
+    fn metrics_tab_shows_every_node_metric() {
+        let mut app = App::new("test".to_string(), 1000);
+        app.tab = Tab::Metrics;
+        app.snapshot.metrics = Some(wayfinder_protos::wayfinder::v1alpha::NodeMetrics {
+            neighbor_count: 2,
+            unverified_neighbor_count: 3,
+            unjudged_cert_admissions: 9_876_543,
+            ..Default::default()
+        });
+        app.snapshot.throughput.interfaces.push(
+            wayfinder_protos::wayfinder::v1alpha::InterfaceThroughput {
+                iface_name: "lora0".into(),
+                rx_bps: 1500.0,
+                tx_bps: 800.0,
+                tx_busy_drops: 4321,
+                tx_failed_drops: 87,
+                tx_drop_ratio: 0.25,
+                ..Default::default()
+            },
+        );
+        let mut terminal = Terminal::new(TestBackend::new(80, 40)).expect("terminal");
+        terminal
+            .draw(|frame| render(frame, &mut app))
+            .expect("draw metrics");
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        for label in [
+            "Uptime",
+            "Neighbors (1-hop): 2 (3 not hearing us back)",
+            "Originators (used/cap)",
+            "Broadcast dedup",
+            "Mcast groups / members",
+            "TQ min/mean/max",
+            "Paths mean/max",
+            "Oversize drops",
+            "Relay oversize drops",
+            "Send buffer drops",
+            "Cert store",
+            "In-flight cert requests",
+            "Pending cert replies",
+            "Cert req rate",
+            "Cert reply rate",
+            "Untaggable drops",
+            "Seqno resyncs",
+            "OGM refloods suppressed",
+            "OGM echoes dropped",
+            "OGM tails malformed",
+            "Bcast dedup evictions",
+            "Bcast seqno refusals",
+            "Proofs swept",
+            "Certs admitted undated: 9876543",
+            "Busy",
+            "Failed",
+            "Drop%",
+            "4321",
+            "87",
+            "25%",
+        ] {
+            assert!(text.contains(label), "{label:?} is not on screen");
+        }
     }
 
     /// The Security tab shows the provider CSR panel only when the connected node
@@ -2606,6 +2777,45 @@ mod tests {
         );
     }
 
+    /// The Metrics tab shows where this node's traffic arrives, and gives the
+    /// space back to the chart on a node that tracks none.
+    #[test]
+    fn metrics_tab_shows_delivery_only_when_there_is_some() {
+        use wayfinder_protos::wayfinder::v1alpha::DeliveryDestination;
+        use wayfinder_protos::wayfinder::v1alpha::DeliveryFirstHop;
+
+        let draw = |app: &mut App| -> String {
+            let mut terminal = Terminal::new(TestBackend::new(120, 50)).expect("terminal");
+            terminal.draw(|frame| render(frame, app)).expect("draw");
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect()
+        };
+        let mut app = App::new("test".to_string(), 1000);
+        app.tab = Tab::Metrics;
+        assert!(!draw(&mut app).contains("Delivery"));
+
+        app.snapshot.delivery.destinations = vec![DeliveryDestination {
+            destination: vec![2, 0, 0, 0, 0, 9],
+            untracked_frames: 0,
+            first_hops: vec![DeliveryFirstHop {
+                first_hop: vec![2, 0, 0, 0, 0, 5],
+                sent: 40,
+                delivered: 30,
+                ratio: Some(204),
+                ..Default::default()
+            }],
+        }];
+        let text = draw(&mut app);
+        for want in ["Delivery", "02:00:00:00:00:09", "02:00:00:00:00:05", "80%"] {
+            assert!(text.contains(want), "{want} missing: {text}");
+        }
+    }
+
     /// The Links tab renders the merged OGM-schedule + participation-feature
     /// view: the list shows the derived on/off/mixed status, and the detail
     /// panel for the selected interface shows the OGM interval, each gate's
@@ -2626,6 +2836,7 @@ mod tests {
                 rx_ogm: false,
                 tx_data: true,
                 rx_data: true,
+                track_data: false,
                 tx_keepalive_interval_ms: Some(2000),
                 iface_name: String::new(),
             }],
@@ -2663,6 +2874,7 @@ mod tests {
         assert!(text.contains("[p]"), "rx_ogm key hint missing: {text}");
         assert!(text.contains("[t]"), "tx_data key hint missing: {text}");
         assert!(text.contains("[u]"), "rx_data key hint missing: {text}");
+        assert!(text.contains("[m]"), "track_data key hint missing: {text}");
         assert!(
             text.contains("2000 ms"),
             "keep-alive cadence missing: {text}"
@@ -2688,6 +2900,7 @@ mod tests {
                 rx_ogm: true,
                 tx_data: true,
                 rx_data: true,
+                track_data: false,
                 tx_keepalive_interval_ms: None,
                 iface_name: "lora-roof".into(),
             }],

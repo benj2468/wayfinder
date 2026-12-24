@@ -17,6 +17,9 @@ use wayfinder_client::Client;
 use wayfinder_client::Identity;
 use wayfinder_protos::service::AlarmsData;
 use wayfinder_protos::service::AuthorityDataProvider;
+use wayfinder_protos::service::DeliveryDestinationData;
+use wayfinder_protos::service::DeliveryFirstHopData;
+use wayfinder_protos::service::DeliveryStatusData;
 use wayfinder_protos::service::InterfaceThroughputData;
 use wayfinder_protos::service::KeepAliveEntryData;
 use wayfinder_protos::service::LinkFeaturesEntryData;
@@ -91,9 +94,34 @@ impl RouterReads for Mock {
             rx_ogm: true,
             tx_data: true,
             rx_data: true,
+            track_data: false,
             tx_keepalive_interval_ms: Some(3000),
             iface_name: "lora0".into(),
         }]
+    }
+
+    fn delivery_status(&self) -> DeliveryStatusData {
+        DeliveryStatusData {
+            boot_epoch: Some(7),
+            tracked_destinations: TableOccupancyData {
+                used: 1,
+                capacity: 64,
+            },
+            destinations: vec![DeliveryDestinationData {
+                destination: vec![0, 0, 0, 0, 0, 3],
+                untracked_frames: 5,
+                first_hops: vec![DeliveryFirstHopData {
+                    first_hop: vec![0, 0, 0, 0, 0, 2],
+                    first_seqno: 0,
+                    sent: 40,
+                    delivered: 30,
+                    judged: 32,
+                    ratio: Some(204),
+                    ratio_age_ms: Some(1_500),
+                }],
+            }],
+            ..Default::default()
+        }
     }
 
     fn keepalive_table(&self) -> Vec<KeepAliveEntryData> {
@@ -110,7 +138,13 @@ impl RouterReads for Mock {
     }
 
     fn throughput(&self) -> Vec<InterfaceThroughputData> {
-        vec![]
+        vec![InterfaceThroughputData {
+            iface_name: "lora0".into(),
+            tx_busy_drops: 4,
+            tx_failed_drops: 5,
+            tx_drop_ratio: 0.25,
+            ..Default::default()
+        }]
     }
 
     fn node_metrics(&self) -> NodeMetricsData {
@@ -144,6 +178,7 @@ impl RouterReads for Mock {
             cert_reply_rate: 1.5,
             untaggable_drop_rate: 2.25,
             seqno_resyncs: 7,
+            staging_drops: 9,
             ogm_refloods_suppressed: 11,
             ogm_echoes_dropped: 13,
             ogm_tails_malformed: 5,
@@ -441,6 +476,26 @@ async fn node_info_query_reports_the_servers_build() {
 }
 
 #[tokio::test]
+async fn delivery_query_renders_from_server() {
+    let endpoint = spawn_server().await;
+    let json = run_query(Command::Delivery, &endpoint, OutputFormat::Json)
+        .await
+        .expect("query succeeds");
+    let parsed: serde_json::Value = serde_json::from_str(&json).expect("json");
+    assert_eq!(parsed["boot_epoch"], 7);
+    assert_eq!(
+        parsed["destinations"][0]["first_hops"][0]["delivered"], 30,
+        "{json}"
+    );
+
+    let human = run_query(Command::Delivery, &endpoint, OutputFormat::Human)
+        .await
+        .expect("query succeeds");
+    assert!(human.contains("00:00:00:00:00:03"), "got: {human}");
+    assert!(human.contains("80%"), "got: {human}");
+}
+
+#[tokio::test]
 async fn keepalive_query_renders_json_from_server() {
     let endpoint = spawn_server().await;
     let out = run_query(Command::Keepalive, &endpoint, OutputFormat::Json)
@@ -548,6 +603,7 @@ async fn set_link_features_query_succeeds_against_server() {
             rx_ogm: None,
             tx_data: None,
             rx_data: None,
+            track_data: Some(true),
             tx_keepalive_interval_ms: None,
             tx_keepalive_disable: false,
         }),
@@ -618,8 +674,28 @@ async fn metrics_query_renders_human_from_server() {
     assert!(out.contains("unverified_neighbors: 4"), "got: {out}");
     assert!(out.contains("untaggable_drop_rate: 2.25"), "got: {out}");
     assert!(out.contains("seqno_resyncs: 7"), "got: {out}");
+    assert!(out.contains("staging_drops: 9"), "got: {out}");
     assert!(out.contains("ogm_refloods_suppressed: 11"), "got: {out}");
     assert!(out.contains("proofs_swept: 3"), "got: {out}");
+}
+
+#[tokio::test]
+async fn throughput_query_shows_what_each_link_dropped() {
+    let endpoint = spawn_server().await;
+    let out = run_query(Command::Throughput, &endpoint, OutputFormat::Json)
+        .await
+        .expect("query succeeds");
+    let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(parsed["interfaces"][0]["tx_busy_drops"], 4);
+    assert_eq!(parsed["interfaces"][0]["tx_failed_drops"], 5);
+    assert_eq!(parsed["interfaces"][0]["tx_drop_ratio"], 0.25);
+
+    let out = run_query(Command::Throughput, &endpoint, OutputFormat::Human)
+        .await
+        .expect("query succeeds");
+    let row = out.lines().nth(1).expect("one interface");
+    let cells: Vec<&str> = row.split_whitespace().collect();
+    assert_eq!(cells[cells.len() - 3..], ["4", "5", "25%"], "got: {out}");
 }
 
 #[tokio::test]

@@ -48,9 +48,6 @@ export CARGO_TARGET_XTENSA_ESP32S3_NONE_ELF_RUSTFLAGS := _remap
 # Browser target for `bins/wayfinder-web`'s hydration bundle.
 wasm_target := "wasm32-unknown-unknown"
 
-# Toolchain image `sim-binaries` builds the docker sim's Linux binaries in.
-sim_builder_image := "wayfinder-sim-builder:latest"
-
 # `nrf-ieee802154` is a root-workspace member that reaches the nRF52840's
 # registers through `nrf-pac`, whose interrupt-vector table is placed with
 # `#[link_section = ".vector_table.interrupts"]` — an ELF section name Mach-O
@@ -284,42 +281,6 @@ build-web-release:
 [doc("Serve the web dashboard with live reload, for local development.")]
 watch-web:
     cargo leptos watch
-
-# ---------------------------------------------------------------------------
-# Docker mesh simulation
-# ---------------------------------------------------------------------------
-#
-# `scripts/topology.py` runs each node from the host-built binaries under
-# `./target`, bind-mounted into a Linux container. On a Linux host a plain
-# `cargo build` is therefore all the sim needs and this recipe is unnecessary.
-# On macOS it is the whole story: `cargo build` there emits Mach-O, which a
-# Linux container cannot exec at all.
-
-# The cargo registry and git checkouts live in named volumes so a rebuild
-# re-resolves nothing, and `target/sim-linux` is on the repo mount rather than
-# in the image, so builds are incremental across runs exactly like host ones.
-# The loop is `just sim-binaries` then `./scripts/topology.py restart`.
-[doc("Build the sim's node binaries for Linux, in a container (macOS hosts).")]
-sim-binaries:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    docker build -f containers/sim-builder.Dockerfile -t {{ sim_builder_image }} .
-    docker run --rm \
-        -v "$PWD":/workspace \
-        -v wayfinder-sim-cargo-registry:/usr/local/cargo/registry \
-        -v wayfinder-sim-cargo-git:/usr/local/cargo/git \
-        -e CARGO_TARGET_DIR=/workspace/target/sim-linux \
-        {{ sim_builder_image }} \
-        bash -c 'cargo build -p wayfinder-tap -p wayfinder-ctl -p wayfinder-tui && \
-            cargo leptos build'
-
-[doc("Bring the docker mesh simulation up (see scripts/topology.py).")]
-sim-up *ARGS:
-    ./scripts/topology.py up {{ ARGS }}
-
-[doc("Tear the docker mesh simulation down.")]
-sim-down:
-    ./scripts/topology.py down
 
 # ---------------------------------------------------------------------------
 # Static (musl) host binaries
@@ -861,9 +822,9 @@ esp-check:
 # Its own section rather than joining `build-embedded`/`clippy-embedded`: those
 # aggregates are reached by `just ci`, and this board's compiler is not the
 # workspace toolchain but a fork installed out of band by `esp-toolchain` above.
-# Folding it in would make the full local gate — and CI's `build-embedded` job —
-# fail on every machine that has not spent the ~2 GB. Run these explicitly while
-# working on the board; the `no_std` crates it will eventually link are covered
+# Folding it in would make the full local gate fail on every machine that has
+# not spent the ~2 GB. CI checks the board in a job of its own, `build-xtensa`.
+# Run these explicitly while working on the board; the `no_std` crates it will eventually link are covered
 # by the root workspace either way.
 #
 # `esp-cargo` rather than `cargo` throughout, for the reason flake.nix's
@@ -883,8 +844,9 @@ clippy-esp32:
 dummy_firmware_key := "abababababababababababababababababababababababababababababababab"
 
 # The same gate as `stack-budget` above, for the Xtensa image, and outside that
-# aggregate for the reason this section is: CI and `just ci` have no Xtensa
-# toolchain. `--release`, the profile `flash-esp32` flashes. There is no
+# aggregate for the reason this section is: `just ci` has no Xtensa toolchain.
+# CI runs this gate through Nix (`xtensaCheck` in nix/firmware.nix; keep the
+# two in step). `--release`, the profile `flash-esp32` flashes. There is no
 # `memory.x`; the stack is cpu0's, from `linkall.x`'s symbols, which is where
 # `esp-rtos` runs its main task and so every embassy task poll.
 #
@@ -894,14 +856,14 @@ dummy_firmware_key := "ababababababababababababababababababababababababababababa
 # of line the poll frame is overhead again, which is what the default share
 # models. Measured off the release image, with a firmware key:
 #
-#     main task poll frame              2,768    2.5% of a 112,840-byte region
-#     deepest chain under it             38,720   34% (default --chain-pct 60)
-#       poll                              2,768
-#       run_once_with_mgmt closure        4,768
-#       handle_router                    22,400
+#     main task poll frame              2,800    2.5% of a 110,304-byte region
+#     deepest chain under it             37,200   34% (default --chain-pct 60)
+#       poll                              2,800
+#       run_once_with_mgmt closure       24,736   handle_router inlined into it
+#       set_auth                          1,200
 #       verify_signature                  5,376
-#     Driver::restore                    20,544   bring-up only, not on the chain
-#     Driver::init_with_capacities        9,744   bring-up only
+#     Driver::restore                    21,872   bring-up only, not on the chain
+#     Driver::init_with_capacities        9,328   bring-up only
 #     identity::resolve                   5,168   bring-up only
 #
 # It was 22,480 and 57,872 (55%) while `restore` and `resolve` inlined into the
@@ -955,8 +917,8 @@ clippy-esp32s3:
 # The ESP32's gate and defaults, on the S3's image, whose 96 KiB heap shares
 # DRAM with the stack. Measured off the release image:
 #
-#     main task poll frame              2,752    2.1% of a 128,480-byte region
-#     deepest chain under it             38,704   30% (default --chain-pct 60)
+#     main task poll frame              2,496    2.0% of a 125,944-byte region
+#     deepest chain under it             36,896   29% (default --chain-pct 60)
 #
 # The same call chain as the ESP32's, as it should be: one driver, one
 # management handler. The headroom is what a bigger capacity profile would
@@ -1006,13 +968,24 @@ fmt-check:
     nix --extra-experimental-features "nix-command flakes" flake check
 
 [doc("Run every non-Rust lint.")]
-lint: lint-protos
+lint: lint-protos lint-beans
 
 # The `COMMENTS` rule is what enforces CLAUDE.md's "every message, field, oneof
 # and enum value is documented".
 [doc("Lint the management-API protobuf definitions.")]
 lint-protos:
     cd libs/wayfinder-protos && buf lint
+
+# The second half fails when a test is still marked failing (`known_bug`) for a
+# bean that is completed or scrapped.
+[doc("Lint the backlog: links between beans, and tests marked as known bugs.")]
+lint-beans:
+    beans check
+    python3 scripts/bean-tests.py check
+
+[doc("List the open beans that have tests marked as known bugs.")]
+bean-tests:
+    @python3 scripts/bean-tests.py list
 
 # ---------------------------------------------------------------------------
 # Fuzzing

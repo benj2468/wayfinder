@@ -55,7 +55,7 @@ from typing import Any
 from wayfinder_sim.channel import FreeSpacePathLoss
 from wayfinder_sim.interference import Jammer
 from wayfinder_sim.link import Link
-from wayfinder_sim.medium import FixedRate, Medium
+from wayfinder_sim.medium import ESP_NOW, WIFI_6M, FixedRate, Medium
 from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
 from wayfinder_sim.recorder import Recorder
@@ -98,6 +98,7 @@ _SCENARIO_FIELDS = {
     "jammers": [],
     "streams": [],
     "events": [],
+    "mac_seed": None,
 }
 _RADIO_FIELDS = {
     "tx_power_dbm": _REQUIRED,
@@ -108,7 +109,10 @@ _RADIO_FIELDS = {
     "noise_sigma_db": 1.5,
     "delivery_steepness": 0.3,
     "tx_delay_ms": 10.0,
+    "csma": None,
 }
+_CSMA = {"wifi-6m": WIFI_6M, "esp-now": ESP_NOW}
+"""`radio.csma`'s names (the engine's `CsmaPreset`)."""
 _ROUTER_FIELDS = {"trickle_ms": _REQUIRED, "keepalive_ms": None}
 _NODE_FIELDS = {"name": _REQUIRED, "x": _REQUIRED, "y": _REQUIRED}
 _JAMMER_FIELDS = {
@@ -198,6 +202,7 @@ def parse(doc: Any) -> SandboxRun:
         capture_db=radio["capture_db"],
         duty_cycle=1.0,
         queue_limit=QUEUE_LIMIT,
+        csma=_CSMA[radio["csma"]] if radio["csma"] is not None else None,
     )
     trickle = (router["trickle_ms"][0], router["trickle_ms"][1])
     nodes = [
@@ -224,7 +229,13 @@ def parse(doc: Any) -> SandboxRun:
         if len(names) >= 2
         else []
     )
-    sim = Simulation(nodes, links, seed=scenario["seed"], timing="arrival")
+    sim = Simulation(
+        nodes,
+        links,
+        seed=scenario["seed"],
+        timing="arrival",
+        mac_seed=scenario["mac_seed"],
+    )
 
     duration_s = scenario["duration_s"]
     for i, j in enumerate(scenario["jammers"]):
@@ -414,6 +425,8 @@ def _validate(doc: Any) -> dict[str, Any]:
             f"(this loader reads schema {SCHEMA_VERSION})"
         )
     s["seed"] = _integer(s["seed"], "seed", 0, _U64_MAX)
+    if s["mac_seed"] is not None:
+        s["mac_seed"] = _integer(s["mac_seed"], "mac_seed", 0, _U64_MAX)
     s["duration_s"] = _within("duration_s", s["duration_s"], 0.0, MAX_DURATION_S)
     if s["duration_s"] <= 0.0:
         raise _fail("duration_s must be positive")
@@ -523,6 +536,14 @@ def _radio(obj: Any) -> dict[str, Any]:
     r["tx_delay_ms"] = _within(
         "radio tx_delay_ms", r["tx_delay_ms"], 0.0, MAX_TX_DELAY_MS
     )
+    if r["csma"] is not None:
+        if r["csma"] not in tuple(_CSMA):
+            raise _fail(f"radio csma {r['csma']!r} is not one of {tuple(_CSMA)!r}")
+        if r["tx_delay_ms"] > 0.0:
+            raise _fail(
+                "radio tx_delay_ms must be 0 with csma, whose random backoff "
+                "replaces it"
+            )
     if r["max_range_m"] <= 0.0 or r["delivery_steepness"] <= 0.0:
         raise _fail("radio max_range_m and delivery_steepness must be positive")
     return r

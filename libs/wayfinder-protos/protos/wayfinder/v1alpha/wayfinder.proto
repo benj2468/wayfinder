@@ -37,6 +37,10 @@ message GetRoutingTableRequest {}
 // physical interface.
 message GetLinkQualityTableRequest {}
 
+// Request what this node knows about whether its own traffic arrives, and what
+// it counts for the nodes that track theirs.
+message GetDeliveryStatusRequest {}
+
 // Request the current per-interface participation-feature state: the tx/rx
 // OGM and data gates and keep-alive cadence set via SetConfig's
 // LinkFeatures (or left at the interface's startup default).  Returns a
@@ -533,8 +537,8 @@ enum AlarmKind {
   // Traffic from a peer holding a certificate this node knows to be revoked.
   ALARM_KIND_REVOKED_PEER = 5;
 
-  // A link is failing I/O persistently rather than transiently — the radio or
-  // its transport is not merely busy.
+  // A link is failing I/O — the radio or its transport is not merely busy.  A
+  // warning once it fails a large share of what it is given to send.
   ALARM_KIND_LINK_ERRORS = 6;
 
   // A bounded table is at capacity and evicting, so the node is now forgetting
@@ -594,6 +598,23 @@ enum AlarmKind {
   // address it names; only the root can mint one, so it means the authority
   // issued a broken credential. Revoke it and enrol the holder again.
   ALARM_KIND_MISISSUED_CERTIFICATE = 15;
+  // Data this node sent through a neighbour did not arrive, or the reports
+  // about it did not come back. Raised against that neighbour, though the loss
+  // may be further on or on the way back. The node keeps routing through it.
+  ALARM_KIND_DATA_NOT_DELIVERED = 16;
+  // This node has no boot epoch, because the record of the last one could not
+  // be read or the next could not be stored. It routes as usual, but does not
+  // track the delivery of its own traffic until a restart that can.
+  ALARM_KIND_DELIVERY_EPOCH_LOST = 17;
+  // This node is being asked to send more than it can, so it is dropping
+  // frames. Raised against an interface whose medium is too busy to take them,
+  // and with no subject when a board's outgoing buffer is full. The link works:
+  // a broken one is ALARM_KIND_LINK_ERRORS.
+  ALARM_KIND_OVERLOADED = 18;
+  // This node forgot a revocation that was still in force, because its list of
+  // them was full. The node it revoked can rejoin through here until its
+  // certificate expires.
+  ALARM_KIND_REVOCATION_FORGOTTEN = 19;
 }
 
 // One latched condition the node is holding.
@@ -1248,6 +1269,12 @@ message LinkFeatures {
     // in milliseconds.
     uint64 tx_keepalive_interval_ms = 7;
   }
+
+  // Number the unicast traffic this node originates onto this link, so that its
+  // destinations report what arrived (GetDeliveryStatusRequest).  Every node on
+  // the path must be recent enough to relay it.  True is refused with an
+  // ErrorResponse on a node that has no boot epoch.
+  optional bool track_data = 8;
 }
 
 // The node's live-editable runtime configuration.  Each field is
@@ -1706,6 +1733,9 @@ message WayfinderRequest {
 
     // Read the running firmware and any update in progress.
     GetFirmwareStatusRequest get_firmware_status = 49;
+
+    // Read how much of this node's tracked traffic arrived.
+    GetDeliveryStatusRequest get_delivery_status = 50;
   }
 }
 
@@ -2004,6 +2034,10 @@ message LinkFeaturesEntry {
   // Human-readable name of this interface, as configured on the node.  Same
   // encoding and empty-means-unnamed contract as LinkQualityEntry.iface_name.
   string iface_name = 7;
+
+  // Whether the unicast traffic this node originates onto this link is numbered
+  // for delivery tracking.  Off by default, unlike the four gates.
+  bool track_data = 8;
 }
 
 // Snapshot of the per-interface participation-feature state at the time of
@@ -2086,7 +2120,9 @@ message OgmSchedule {
 // rates are exponentially-weighted moving averages evaluated at the instant of
 // the request — bytes and frames per second flowing in and out — rather than
 // cumulative counters, so they stay bounded for an arbitrarily long-lived node
-// and decay back toward zero when an interface goes quiet.
+// and decay back toward zero when an interface goes quiet.  The two drop counts
+// are the exception: a link can lose one frame an hour, which a rate would show
+// as zero.
 message InterfaceThroughput {
   // Index of the interface these rates describe, in registration order.
   // Matches the iface_idx used in LinkQualityEntry and OgmScheduleEntry.
@@ -2109,6 +2145,21 @@ message InterfaceThroughput {
   // Human-readable name of this interface, as configured on the node.  Same
   // encoding and empty-means-unnamed contract as LinkQualityEntry.iface_name.
   string iface_name = 6;
+
+  // Frames this node did not send because the medium, or the queue in front of
+  // it, had no room: too much to send, or a crowded channel.  Counted since the
+  // node started; saturates.  A frame that a radio module or an operating
+  // system accepts and then loses is not counted, here or in tx_failed_drops.
+  uint32 tx_busy_drops = 7;
+
+  // Frames this node did not send because the link failed, or could not carry
+  // them.  Counted since the node started; saturates.
+  uint32 tx_failed_drops = 8;
+
+  // The share of recent sends that were dropped for either reason, from 0 to 1.
+  // Smoothed over about the last 16 frames, and 0 once nothing has been sent
+  // for a minute.  A quarter or more also raises an alarm.
+  double tx_drop_ratio = 9;
 }
 
 // Snapshot of per-interface throughput plus the node-wide totals at the time of
@@ -2143,6 +2194,140 @@ message TableOccupancy {
 
   // Maximum number of entries the table can hold before eviction/drop.
   uint32 capacity = 2;
+}
+
+// What one node knows about whether its own traffic arrives, and what it counts
+// for the nodes that track theirs (design 46).
+message DeliveryStatus {
+  // The boot epoch this node numbers its own traffic under.  Absent means that
+  // it tracks none of its own traffic, whatever the interfaces are set to.
+  // Compare it with DeliverySource.epoch at the other end of a flow.
+  optional uint32 boot_epoch = 1;
+
+  // Whether some destination's numbers have run out.  Traffic to it goes
+  // untracked until this node restarts.
+  bool seqnos_exhausted = 2;
+
+  // Destinations tracked, against the room for them.
+  TableOccupancy tracked_destinations = 3;
+
+  // Sources counted, against the room for them.
+  TableOccupancy reporting_sources = 4;
+
+  // One entry per destination this node tracks its traffic to.
+  repeated DeliveryDestination destinations = 5;
+
+  // One entry per source this node counts traffic from.
+  repeated DeliverySource sources = 6;
+
+  // Tracked traffic that is missing from the counts, by reason.
+  DeliveryCounters counters = 7;
+
+  // Sources dropped from `sources` because they went quiet.  Their counts went
+  // with them.
+  uint32 sources_released = 8;
+}
+
+// One destination this node tracks its traffic to.
+message DeliveryDestination {
+  // Raw bytes of the destination.  Same encoding as NodeInfo.node_id.
+  bytes destination = 1;
+
+  // Frames sent to it untracked since tracking of it began, because they left
+  // on an interface with track_data off.
+  uint32 untracked_frames = 2;
+
+  // One entry per neighbor its frames were recently handed to.
+  repeated DeliveryFirstHop first_hops = 3;
+}
+
+// What a source knows about its frames to one destination through one neighbor.
+//
+// A frame counts as not delivered when the frame or the report about it was
+// lost, anywhere on the way there or back.  It does not say that this neighbor
+// dropped it.
+message DeliveryFirstHop {
+  // Raw bytes of the neighbor the frames were handed to.
+  bytes first_hop = 1;
+
+  // The number of the first frame counted here.  The counts below restart at
+  // zero whenever it changes.
+  uint32 first_seqno = 2;
+
+  // Frames sent.
+  uint32 sent = 3;
+
+  // Frames the destination confirmed.
+  uint32 delivered = 4;
+
+  // Frames judged so far, confirmed or lost.  Stops at 65535.
+  uint32 judged = 5;
+
+  // Share of recent frames confirmed, 0 to 255 for none to all.  Absent until
+  // enough have been judged.  Drifts back towards 255 while nothing is judged,
+  // so read it with ratio_age_ms.
+  optional uint32 ratio = 6;
+
+  // Milliseconds since ratio last took in new frames.  Absent when it is.
+  optional uint64 ratio_age_ms = 7;
+}
+
+// What this node has received from one source that tracks its traffic.
+message DeliverySource {
+  // Raw bytes of the source.  Same encoding as NodeInfo.node_id.
+  bytes source = 1;
+
+  // The source's boot epoch being counted.
+  uint32 epoch = 2;
+
+  // The number of the first frame counted.  received restarts whenever epoch or
+  // this changes.
+  uint32 first_seqno = 3;
+
+  // Distinct frames received.
+  uint32 received = 4;
+}
+
+// Tracked traffic that is missing from the counts, by reason.  Each stops at
+// its maximum.  Received data counted here still reached the host.
+message DeliveryCounters {
+  // Data that could not be shown to come from the source it names.
+  uint32 data_unverified = 1;
+
+  // Data whose source this node holds no live key for.
+  uint32 data_no_key = 2;
+
+  // Data from an earlier boot of its source than the one being counted.
+  uint32 data_older_epoch = 3;
+
+  // Data from a new source while the table of sources was full.
+  uint32 data_no_free_row = 4;
+
+  // Reports that could not be shown to come from the node they name.
+  uint32 reports_unverified = 5;
+
+  // Reports from a node this one holds no live key for.
+  uint32 reports_no_key = 6;
+
+  // Reports about another boot of this node.
+  uint32 reports_wrong_epoch = 7;
+
+  // Reports that claim a frame this node has not sent.
+  uint32 reports_ahead = 8;
+
+  // Reports from a node whose traffic is not being tracked.
+  uint32 reports_no_row = 9;
+
+  // Reports this node owed and could not send.
+  uint32 reports_unsent = 10;
+
+  // Data this node numbered and then could not send: over its own
+  // link's frame size, or with no key for the next hop.
+  uint32 data_unsent = 11;
+
+  // Data this node sent untracked, because track_data is off on the link it
+  // left on.
+  uint32 data_sent_untracked = 12;
 }
 
 // Aggregate health and topology metrics for the local node, derived from the
@@ -2353,6 +2538,12 @@ message NodeMetrics {
   // same check, and for a neighbour heard on an interface where this node sends
   // no OGMs, since there is nothing for it to echo.
   uint32 unverified_neighbor_count = 28;
+
+  // Frames dropped before any link saw them, because the buffer that holds
+  // outgoing frames was full.  Counted for the node and not per interface,
+  // because one buffer serves every link.  Always zero on a host, whose buffer
+  // grows.  Counted since the node started; saturates.
+  uint32 staging_drops = 29;
 }
 
 // Marker payload indicating the router would flood a packet out of every
@@ -3191,5 +3382,8 @@ message WayfinderResponse {
     // Response to GetFirmwareStatusRequest.  FinishFirmwareUpdateRequest
     // answers with Empty.
     GetFirmwareStatusResponse firmware_status = 38;
+
+    // Response to GetDeliveryStatusRequest.
+    DeliveryStatus delivery_status = 39;
   }
 }

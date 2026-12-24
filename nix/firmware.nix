@@ -176,6 +176,48 @@ let
         WAYFINDER_BUILD_COMMIT = buildCommit;
       }
     );
+
+  # CI's checks on an Xtensa board (`build-xtensa` in ci.yml): the lint, then
+  # the stack gate on the `--release` image, as the
+  # justfile's `clippy-<board>` and `stack-budget-<board>` run them. Both in one
+  # derivation, and the lint in `--release` too, so the build scripts and proc
+  # macros are compiled once. It carries no build identity, which would make
+  # every commit a rebuild.
+  #
+  # The image is built with a dummy firmware key: without one a board that
+  # takes updates compiles the update path out (`FIRMWARE_KEY` in the ESP32's
+  # `main.rs`), and the gate would pass an image nobody updates.
+  xtensaCheck =
+    target: chip:
+    let
+      crateDir = "bins/wayfinder-${chip}";
+      f = xtensa crateDir;
+    in
+    f.craneLib.mkCargoDerivation {
+      pname = "wayfinder-${chip}-check";
+      version = "0.1.0";
+      src = firmwareSrc;
+      cargoArtifacts = null;
+      inherit (f) cargoVendorDir;
+      postUnpack = ''
+        cd "$sourceRoot/${crateDir}"
+        sourceRoot=.
+      '';
+      nativeBuildInputs = f.tools ++ [
+        pkgs.protobuf
+        pkgs.python3
+      ];
+      doCheck = false;
+      doInstallCargoArtifacts = false;
+      WAYFINDER_FIRMWARE_KEY = pkgs.lib.concatStrings (pkgs.lib.replicate 32 "ab");
+      buildPhaseCargoCommand = ''
+        cargo clippy --release --locked --all-targets -- -D warnings
+        cargo build --release --locked
+        python3 ${../scripts/stack-budget.py} \
+          target/${target}/release/wayfinder-${chip} --chip ${chip} | tee stack-budget.txt
+      '';
+      installPhaseCommand = "install -Dm644 stack-budget.txt $out/stack-budget.txt";
+    };
 in
 rec {
   # The DK's two images (`wayfinder_hil::flash::node_images`): the
@@ -206,6 +248,9 @@ rec {
   firmware-esp32s3 =
     buildImage xtensa "xtensa-esp32s3-none-elf" "bins/wayfinder-esp32s3"
       "wayfinder-esp32s3";
+
+  firmware-check-esp32 = xtensaCheck "xtensa-esp32-none-elf" "esp32";
+  firmware-check-esp32s3 = xtensaCheck "xtensa-esp32s3-none-elf" "esp32s3";
 
   # The ESP32-C6, RISC-V on the fenix toolchain rather than the fork: the same
   # node as the S3, its management API on the on-die USB-Serial-JTAG. Carried

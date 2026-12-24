@@ -59,9 +59,9 @@ clock". A browser tab is that caller.
 - Terrain, orbits, mobility. These are the Python simulator's heaviest models
   (`terrain.py`, `mobility.py`) and none is needed for the "kill a relay, add
   a jammer" story. Mobility (waypoints) is the likeliest v2.
-- Mesh authentication. Captured-device-style scenarios need key and
-  certificate setup per node. Ed25519 compiles to wasm fine, so this is scope,
-  not feasibility. v2.
+- Mesh authentication *in the scenario format* and on the page. The engine
+  itself gained signed runs and attacker radios for the attack game
+  (wf-gm02), as an engine API rather than a scenario field; §3.7 records why.
 - Multiple interfaces per node, or mixed media. One shared channel in v1.
 - Saving designs server-side, multi-user editing, or embedding elsewhere.
 
@@ -195,7 +195,11 @@ the Python simulator:
 Positions are metres on a flat plane. `radio.noise_sigma_db` (per-frame
 Gaussian RSSI jitter, in dB) and `radio.delivery_steepness` (the width of the
 delivery waterfall, in 1/dB) are optional and default to `FreeSpacePathLoss`'s
-own defaults, 1.5 and 0.3; a loader must read them when present. Unknown fields
+own defaults, 1.5 and 0.3; a loader must read them when present. An optional
+top-level `mac_seed` (a u64, absent by default) numbers the unsigned nodes'
+automatic MACs under a prefix drawn from it rather than `02:00:00:00:00`, the
+same in both engines, so that a run's seed can reach the routers' Trickle
+jitter (wf-k9ff, `sim/README.sim.md`). Unknown fields
 are an error (the Python loader must reject them too), so a typo is never
 silently ignored. The format is deliberately the subset of
 the Python `Simulation`'s constructor arguments the sandbox implements. That
@@ -308,6 +312,39 @@ acceptable for the two directives above. It is recorded here so nobody
 - `wayfinder-sandbox` joins the root workspace, so `cargo nextest run
   --workspace` covers the engine on the host. CI adds the wasm32 build to the
   job that already builds `wayfinder-web`'s hydrate half.
+
+### 3.7 Signed runs and attacker radios (wf-gm02)
+
+Added after v1 for the attack game (`benj2468/wayfinder-game`), which runs
+its matches on this engine and lets players' bots transmit. Four decisions:
+
+- **A signed run is a constructor, not part of the scenario format.**
+  `Engine::signed(scenario, secret)` takes a 32-byte match secret beside the
+  scenario. Whoever holds the secret can sign as any node, and the game's
+  server must keep it while the scenario file is public, so the file cannot
+  carry it. The scenario format, the Python loader and the parity scenes are
+  unchanged by it.
+- **Every key comes from the secret, never from the seed or `Rng`.** The mesh
+  root, each node's seed and each boot's session entropy are two
+  `frame_tag` calls over the secret, under one label per use
+  (`src/credentials.rs`). Session entropy is keyed by node and boot number,
+  and every kill-and-revive or reboot takes a boot number no earlier life of
+  that node used, so no two lives repeat challenge nonces (design 51's
+  property). Changing only the seed changes no key.
+- **Attackers are engine calls, not scenario entries.** `add_attacker`,
+  `move_attacker`, `attacker_send`, `attacker_jam` and `take_heard` give a
+  radio with no router that hears, moves, jams and sends any bytes, between
+  two `run_until` calls. A bot drives them; a scenario does not describe them.
+  A jam must last at least 1 µs: a jam of no time would leave the radio free
+  and still count against every reception on the air.
+- **A listener must not perturb the run.** An attacker that only listens
+  leaves every node's delivery and every random draw exactly as they were, so
+  a bot's observations never change what it observes.
+
+No scene compares a signed run between the two engines yet. Python's
+`security.py` derives its identities differently (by node name from a root
+seed), which a banded comparison does not need to match, but its parity
+harness does not enrol nodes. That is wf-doq2.
 
 ## 4. Phasing
 
@@ -549,10 +586,9 @@ Decided in phase 5 (wf-252: lab scenarios in the sandbox):
     the lab killed. Two fields differ, because the engines differ. The lab's
     link has no airtime, so the sandbox gets the 10 Mb/s medium. And the
     sandbox draws its own random numbers, so the lab's seed would name a
-    different run: on seed 0 the sandbox's stream goes team–n22–n11–n10–hq,
-    and the kill of n12 has no visible effect. The scenario therefore runs on
-    `failover.SANDBOX_SEED` (1). That is the seed
-    `libs/wayfinder-sandbox/tests/presets.rs` pins the story to. The page
+    different run, one where the stream may not cross n12 at the kill at
+    all. The scenario therefore runs on `failover.SANDBOX_SEED` (8). That is
+    the seed `libs/wayfinder-sandbox/tests/presets.rs` pins the story to. The page
     says the run differs in detail from the lab's.
 25. **The published scenario is the "Kill a relay" preset, so one is pinned
     to the other.** With the seed settled as in item 24, `failover.json`'s

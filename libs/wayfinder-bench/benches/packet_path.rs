@@ -287,7 +287,7 @@ fn unicast_forward_authed(c: &mut Criterion) {
                             Egress::Auto,
                             body_len,
                             &mut sink.payload,
-                            2,
+                            &[None; 2],
                         );
                         out = plan.map_or(0, |p| p.payload().len());
                     }

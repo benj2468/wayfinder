@@ -86,6 +86,7 @@ BASELINE = {
     "attack_forged_response_reaches_proof_handler": red_team.HELD,
     "attack_challenge_nonce_is_unpredictable": red_team.HELD,
     "attack_captured_challenge_replayed": red_team.HELD,
+    "attack_replayed_proof_after_restart": red_team.HELD,  # design 51 (wf-qnp6)
     "attack_proof_survives_key_eviction_window": red_team.HELD,
     # --- 2026-08 sweep: revocation as a weapon ---
     "attack_forged_self_revocation_killswitch": red_team.HELD,
@@ -108,7 +109,7 @@ BASELINE = {
     "attack_outsider_from_range_forges_nothing": red_team.HELD,
     "attack_outsider_from_range_spends_airtime": red_team.BY_DESIGN,
     "attack_outsider_from_range_buys_cert_requests": red_team.HELD,  # #194
-    "attack_outsider_from_range_names_fresh_originators": red_team.GAP,  # #197
+    "attack_outsider_from_range_names_fresh_originators": red_team.HELD,  # #197, design 39
     # --- an outsider who only jams: no frame sent, no key held ---
     "attack_jammed_through_the_revocation_flood": red_team.GAP,  # #296
     "attack_reactively_jammed_revocation_flood_on_lora": red_team.GAP,  # #296
@@ -368,6 +369,31 @@ def test_a_higher_coding_rate_does_not_save_the_flood_from_the_pulse(cr):
     assert pulsed["victim_jammed"] > 0, pulsed
 
 
+# --- a recorded proof, replayed across a restart (design 51) ----------------
+
+
+def test_a_recorded_proof_lands_when_a_reboot_repeats_its_nonces(monkeypatch):
+    """The control for `attack_replayed_proof_after_restart`. Give every boot
+    the same nonce session, which is what wf-qnp6 was, and the same attacker
+    with the same recordings must get through. Otherwise the case's HELD would
+    say only that this attacker cannot win, not that fresh nonces stop it."""
+    derive = red_team.Simulation._session_entropy
+    monkeypatch.setattr(
+        red_team.Simulation,
+        "_session_entropy",
+        lambda self, name, boot: derive(self, name, 0),
+    )
+    finding = red_team.attack_replayed_proof_after_restart()
+    assert finding.verdict == red_team.GAP, finding.detail
+
+
+@pytest.mark.parametrize("seed", range(1, 6))
+def test_the_replayed_proof_verdict_is_not_one_seeds_draw(seed):
+    """Another seed moves the tick phases and the nonces, not the defence."""
+    finding = red_team.attack_replayed_proof_after_restart(seed=seed)
+    assert finding.verdict == red_team.HELD, finding.detail
+
+
 # --- the outsider's certificate requests, judged over seeds -----------------
 
 
@@ -380,13 +406,15 @@ def test_the_one_originator_certificate_request_verdict_is_not_one_seeds_draw():
     assert finding.verdict == red_team.HELD, finding.detail
 
 
-def test_the_certificate_request_bound_still_catches_fresh_originators():
-    """The control for the bound the case judges by: an outsider naming a
-    fresh originator per frame (#197) takes one fetch slot each, so the
-    members' requests in the flooded minute exceed what one fetch's backoff
-    schedule allows. A bound this run passed would not be measuring #194."""
-    run = red_team._outsider_run(1500.0, 5.0, fresh_originators=True)
-    assert run.member_cert_requests > red_team.CERT_REQUEST_BOUND
+def test_fresh_originators_buy_no_more_requests_than_one():
+    """Design 39's claim, on one run: with every `CertReq` drawn from one
+    budget, an outsider naming a fresh originator per frame (#197) buys the
+    members exactly the requests one made-up originator does, where before
+    it bought one fetch per in-flight slot (32 against 8 in this minute)."""
+    one = red_team._outsider_run(1500.0, 5.0, lazy=True)
+    fresh = red_team._outsider_run(1500.0, 5.0, fresh_originators=True)
+    assert fresh.member_cert_requests <= red_team.CERT_REQUEST_BOUND
+    assert fresh.member_cert_requests == one.member_cert_requests
 
 
 OUTSIDER_CASES = [

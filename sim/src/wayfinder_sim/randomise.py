@@ -50,6 +50,15 @@ so it moves neither; and since the pairs depend on where the insiders sit, an
 attacked field's honest twin is that draw with its insiders removed
 (`dataclasses.replace(draw, insiders=())`), not the clean draw with traffic.
 
+**Lasting fades, when asked for.** `draw_field(seed, fading=FadingRanges())`
+also draws how the place fades (`fading.py`): shadows that stay where they are
+and echoes that change with movement. Without them a link's signal wobbles
+independently from frame to frame, so its last frame says nothing of its next
+beyond its distance, and a model trained there has nothing to learn from a
+link's history. The settings come from a fourth stream of the seed, so the
+field keeps its radios, side and channel. Its placement can differ, because
+the start must connect through the shadows too.
+
 **What is not drawn here:** terrain and a contended medium. Each is a separate
 parameter family with its own validity conditions, and is left for a later
 change.
@@ -64,6 +73,7 @@ from collections.abc import Collection
 from random import Random
 
 from .channel import FreeSpacePathLoss
+from .fading import Faded, Fading
 from .insider import Insider
 from .mobility import Mobility, Static, Vec3, Waypoints
 from .node import Node
@@ -146,6 +156,31 @@ class FieldRanges:
             raise ValueError(f"mobile_fraction={self.mobile_fraction} is not in [0, 1]")
         if self.speed_m_s[0] <= 0:
             raise ValueError(f"speed_m_s={self.speed_m_s}: a mobile radio must move")
+
+
+@dataclasses.dataclass(frozen=True)
+class FadingRanges:
+    """The interval each `Fading` setting of a faded field is drawn from,
+    uniformly. Pin one by giving it an equal low and high.
+
+    The defaults span `fading.PRESETS`: open road to blocked street. They
+    leave `FieldRanges.noise_sigma_db` alone, whose upper end (4 dB) stood in
+    for fading before this existed; `noise_sigma_db=(0.5, 1.5)` avoids counting
+    it twice."""
+
+    shadow_sigma_db: tuple[float, float] = (3.0, 7.0)
+    shadow_distance_m: tuple[float, float] = (4.0, 35.0)
+    rician_k_db: tuple[float, float] = (-10.0, 10.0)
+    """From next to no direct path (as good as Rayleigh) to a clear one."""
+    scatter_speed_m_s: tuple[float, float] = (0.02, 0.5)
+
+    def __post_init__(self) -> None:
+        for field in dataclasses.fields(self):
+            lo, hi = getattr(self, field.name)
+            if lo > hi:
+                raise ValueError(f"{field.name}={lo, hi}: low is above high")
+        # `Fading` knows what each setting may be.
+        Fading(**{f.name: getattr(self, f.name)[0] for f in dataclasses.fields(self)})
 
 
 BEHAVIOURS = ("selective_forwarding", "grayhole", "blackhole", "delaying")
@@ -287,8 +322,9 @@ class FieldDraw:
     mobilities: tuple[Mobility, ...]
     """One per radio, in `names` order. A mobile radio's route starts at its
     placed position, so the start-time connectivity check covers it too."""
-    radio: FreeSpacePathLoss
-    """The one channel model every pair of radios shares."""
+    radio: FreeSpacePathLoss | Faded
+    """The one channel model every pair of radios shares: `Faded` if fading was
+    drawn."""
     insiders: tuple[InsiderDraw, ...] = ()
     """The captured radios, in `names` order; empty unless an attack was
     drawn."""
@@ -314,7 +350,9 @@ class FieldDraw:
     def delivery_at(self, a: str, b: str, t_s: float) -> float:
         """The noiseless delivery probability of the link between radios `a`
         and `b` at `t_s`: what a planner with a map would expect of it, with
-        the per-frame fading left out."""
+        the per-frame noise left out. On a faded field that is
+        `Faded.average_delivery`: its shadows count and its echoes are averaged
+        over."""
         pos = self._positions(t_s)
         return _delivery(pos[a], pos[b], self.radio)
 
@@ -371,6 +409,7 @@ class FieldDraw:
         *,
         keepalive_ms: int | None = None,
         delivery_seed: int | str | None = None,
+        track_data: bool = False,
     ) -> Simulation:
         """A fresh `Simulation` of this field, seeded with the draw's seed,
         with each insider's misbehaviour and each stream already scheduled
@@ -378,11 +417,17 @@ class FieldDraw:
         Every radio sits
         on one uncontended shared segment. `keepalive_ms` gives every radio
         that keep-alive heartbeat (`Node.tx_keepalive_interval_ms`); the
-        default sends none. `delivery_seed` re-rolls only the channel's
+        default sends none. `track_data` has every radio track whether its own
+        traffic arrives (`Node.track_data`). `delivery_seed` re-rolls only the channel's
         per-frame draws (`Simulation`'s parameter of that name); left unset
         they come from the draw's seed."""
         nodes = [
-            Node(n, mobility=m, tx_keepalive_interval_ms=keepalive_ms)
+            Node(
+                n,
+                mobility=m,
+                tx_keepalive_interval_ms=keepalive_ms,
+                track_data=track_data,
+            )
             for n, m in zip(self.names, self.mobilities)
         ]
         sim = Simulation(
@@ -410,9 +455,11 @@ def draw_field(
     *,
     attack: AttackRanges | None = None,
     traffic: TrafficRanges | None = None,
+    fading: FadingRanges | None = None,
 ) -> FieldDraw:
-    """Draw one field from `seed`, an attack on it if `attack` is given, and
-    data streams across it if `traffic` is. Deterministic: the same seed and
+    """Draw one field from `seed`, an attack on it if `attack` is given,
+    data streams across it if `traffic` is, and lasting fades if `fading` is.
+    Deterministic: the same seed and
     ranges always give an equal `FieldDraw`, the field part depends on
     neither `attack` nor `traffic`, and the attack does not depend on
     `traffic`.
@@ -427,11 +474,14 @@ def draw_field(
     count = rng.randint(*ranges.nodes)
     side_m = rng.uniform(*ranges.side_m)
     mobile = round(rng.uniform(*ranges.mobile_fraction) * count)
-    radio = FreeSpacePathLoss(
+    radio: FreeSpacePathLoss | Faded = FreeSpacePathLoss(
         tx_power_dbm=rng.uniform(*ranges.tx_power_dbm),
         noise_sigma_db=rng.uniform(*ranges.noise_sigma_db),
         delivery_steepness=rng.uniform(*ranges.delivery_steepness),
     )
+    power_dbm = radio.tx_power_dbm
+    if fading:
+        radio = _draw_fading(seed, radio, fading)
     names = tuple(f"n{i}" for i in range(count))
     movers = frozenset(rng.sample(range(count), mobile))
 
@@ -443,7 +493,7 @@ def draw_field(
         raise ValueError(
             f"seed {seed}: no placement of {count} radios over a {side_m:.0f} m "
             f"square connected in {MAX_PLACEMENTS} tries at "
-            f"{radio.tx_power_dbm:.1f} dBm; widen tx_power_dbm or shrink side_m"
+            f"{power_dbm:.1f} dBm; widen tx_power_dbm or shrink side_m"
         )
 
     mobilities: list[Mobility] = []
@@ -471,11 +521,21 @@ def draw_field(
     )
 
 
+def _draw_fading(seed: int, radio: FreeSpacePathLoss, fading: FadingRanges) -> Faded:
+    # Its own stream, so drawing fades never shifts the field's draws.
+    rng = Random(f"{seed}/fading")
+    drawn = {
+        f.name: rng.uniform(*getattr(fading, f.name))
+        for f in dataclasses.fields(fading)
+    }
+    return Faded(radio, Fading(**drawn), seed=seed)
+
+
 def _draw_streams(
     seed: int,
     names: tuple[str, ...],
     starts: list[Vec3],
-    radio: FreeSpacePathLoss,
+    radio: FreeSpacePathLoss | Faded,
     insiders: tuple[InsiderDraw, ...],
     traffic: TrafficRanges,
 ) -> tuple[StreamDraw, ...]:
@@ -510,7 +570,7 @@ def _draw_insiders(
     seed: int,
     names: tuple[str, ...],
     starts: list[Vec3],
-    radio: FreeSpacePathLoss,
+    radio: FreeSpacePathLoss | Faded,
     attack: AttackRanges,
 ) -> tuple[InsiderDraw, ...]:
     # Its own stream, so drawing an attack never shifts the field's draws.
@@ -543,7 +603,7 @@ def _draw_insiders(
 
 
 def relay_load(
-    points: list[Vec3], radio: FreeSpacePathLoss, *, towards: int | None = None
+    points: list[Vec3], radio: FreeSpacePathLoss | Faded, *, towards: int | None = None
 ) -> list[float]:
     """How many radio pairs route through each point: its betweenness
     centrality over the best paths between every ordered pair, a pair with
@@ -578,7 +638,7 @@ def relay_load(
 
 
 def best_path_relays(
-    points: list[Vec3], radio: FreeSpacePathLoss, src: int, dst: int
+    points: list[Vec3], radio: FreeSpacePathLoss | Faded, src: int, dst: int
 ) -> frozenset[int]:
     """The points that relay some best path from `src` to `dst`, under
     `relay_load`'s path cost: every point strictly between the ends on any
@@ -595,7 +655,7 @@ def best_path_relays(
     return frozenset(relays)
 
 
-def _costs(points: list[Vec3], radio: FreeSpacePathLoss) -> list[list[float]]:
+def _costs(points: list[Vec3], radio: FreeSpacePathLoss | Faded) -> list[list[float]]:
     """`relay_load`'s link cost between every pair of points, `inf` where
     the link is below `CONNECTED_DELIVERY`."""
     n = len(points)
@@ -645,17 +705,19 @@ def _point(rng: Random, side_m: float) -> Vec3:
     return Vec3(rng.uniform(0.0, side_m), rng.uniform(0.0, side_m), ANTENNA_HEIGHT_M)
 
 
-def _delivery(a: Vec3, b: Vec3, radio: FreeSpacePathLoss) -> float:
-    """A link's noiseless delivery probability: at its mean RSSI."""
-    rssi = radio.tx_power_dbm + radio.rx_gain_dbi - radio.path_loss_db(a.distance_to(b))
-    return radio.delivery_probability(rssi)
+def _delivery(a: Vec3, b: Vec3, radio: FreeSpacePathLoss | Faded) -> float:
+    """A link's noiseless delivery probability: at its mean RSSI, or averaged
+    over its multipath if it has any."""
+    if isinstance(radio, Faded):
+        return radio.average_delivery(a, b)
+    return radio.delivery_probability(radio.mean_rssi_dbm(a.distance_to(b)))
 
 
-def _linked(a: Vec3, b: Vec3, radio: FreeSpacePathLoss) -> bool:
+def _linked(a: Vec3, b: Vec3, radio: FreeSpacePathLoss | Faded) -> bool:
     return _delivery(a, b, radio) >= CONNECTED_DELIVERY
 
 
-def _connected(points: list[Vec3], radio: FreeSpacePathLoss) -> bool:
+def _connected(points: list[Vec3], radio: FreeSpacePathLoss | Faded) -> bool:
     """Whether the graph of `_linked` pairs spans every point."""
     reached = {0}
     frontier = [0]

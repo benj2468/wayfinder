@@ -6,7 +6,9 @@ the data TTL of 50, and the feasibility condition (§3) is not adopted. Accepted
 when #295 merged, under the rule that merging a design PR accepts its
 recommendations. Decision A changes no router code; its one deliverable, the
 sim's loop-share regression guard (§10), landed in #313 (still fields) and #349
-(moving fields). Closes #286.
+(moving fields). Closes #286. **Revisited in §11 (wf-l00p):** once design 41
+ranked paths, loops grew two to eight times, and a cheaper relative of §3 that
+does not starve is now in the router. It makes loops rarer, not impossible.
 
 **Scope:** next-hop selection and the OGM re-flood in `BatmanEngine`
 (`libs/batman/src/engine.rs`). The recommended option changes no code. The
@@ -350,3 +352,145 @@ The four unit tests §5 describes change meaning and must be rewritten, not just
 updated. Files: `libs/batman/src/engine.rs` (`select_path`, the re-flood
 block, path learning), `libs/batman/src/lib.rs` (`OriginatorRecord`,
 `NeighborStats`), `libs/wayfinder-py/src/state.rs` (destructuring).
+
+## 11. Revisited: hold to the route you advertised (wf-l00p)
+
+Decision A rested on loops of 0.01–0.02 % on default fields and 0.10 % on deep
+ones. Design 41 ranks a path by its echo ratio, which steps with every OGM of
+ours, so nodes change next hop more often, and loops grew to 0.07 % and
+0.34–0.54 %.
+
+### What the loops are
+
+Traced on the sweep's fields with every node's table recorded each 100 ms:
+
+- **Moves nobody hears about.** In 77–87 % of the time spent in loops, every
+  node of the cycle ranks paths of the same seqno. Each re-flooded it through
+  one next hop, then heard other copies of the same number that rank higher
+  and moved, and a node re-floods a seqno only once. When two to four
+  neighbours do so in one round they can close a circle, which stands until
+  the next round.
+- **Ties at zero.** In about 57 % of loop time on deep fields a TQ in the
+  cycle is at or near zero. The hop penalty has used up the scale, all paths
+  tie, and a tie went to whichever path sat last in the table.
+
+### The rule
+
+1. When a re-flood of the originator's newest seqno leaves, the node records
+   the TQ it carried (`OriginatorRecord::advertised_tq`, by
+   `BatmanEngine::note_reflooded`). Until a newer seqno arrives, it moves off
+   its next hop only to a path that carries the same seqno and whose neighbour
+   offered *more* than that TQ. An offer built on our copy of this seqno is
+   always lower, so such a neighbour is not repeating our own route back to
+   us. (One still on an older seqno's path can be; see below.)
+2. A tie keeps the next hop in use.
+
+**What differs from §3 is the way out.** §3 filters every path, the next hop in
+use included, so a newer seqno from anywhere can leave a node with no feasible
+path and no route. Here the next hop in use is always allowed, and if it stops
+being usable (stale, unproven, keep-alives missed, or late by design 34) the
+bound is dropped and the best remaining path wins, as before. So a node never
+loses a route to this rule. The price is that loops stay possible: through
+that fallback, and through a node that keeps a next hop carrying an older
+seqno. §8's *fallback* row raised loops because it fell back whenever the
+condition starved a node, about once a round. This one falls back only when
+the next hop itself fails.
+
+### Measurements
+
+Share of reachable pairs in a loop, `mobility_sweep.run_field`. Seeds 0–39 are
+the ones the rule was chosen on; 40–79 were run once, afterwards.
+
+| field | 0–39 before | 0–39 after | 40–79 before | 40–79 after |
+|---|---|---|---|---|
+| default, still | 0.076 % | 0.020 % | 0.056 % | **0.009 %** |
+| default, 20 m/s | 0.069 % | 0.027 % | 0.036 % | **0.018 %** |
+| deep, still | 0.543 % | 0.218 % | 0.343 % | **0.156 %** |
+| deep, 20 m/s | 0.344 % | 0.229 % | 0.336 % | **0.243 %** |
+
+Working routes on seeds 40–79 go from 71.3 % to 72.6 % on still deep fields,
+from 54.7 % to 55.4 % on moving ones, and are level on default ones.
+
+Packets delivered, change in points, paired by field, with a 95 % bootstrap
+interval:
+
+| | fields | change |
+|---|---|---|
+| **Wi-Fi with retries** (design 56) | | |
+| still deep fields, seeds 0–59 | 60 | +0.3 (−0.1 to +0.9) |
+| still deep fields, seeds 60–119 | 60 | **+1.0** (+0.4 to +1.5) |
+| default fields | 60 | +0.1 (−0.0 to +0.2) |
+| 12-node grid | 200 | +0.0 (−0.3 to +0.4) |
+| a relay dies: before / after | 98 | −0.2 (−0.5 to +0.1) / −0.6 (−1.7 to +0.5) |
+| **No contention, no retries** | | |
+| reroute sweep: before / after the failure | 197 | +0.3 (−0.6 to +1.1) / +1.1 (+0.0 to +2.3) |
+| deep fields, still / 20 m/s | 60 | **+0.8** (+0.2 to +1.4) / **+1.1** (+0.3 to +1.9) |
+| lasting fades | 60 | **+0.4** (+0.1 to +0.7) |
+| **Slow LoRa** (`crowded_lora.py`) | | |
+| 60 s, 4 / 8 / 14 sensors | 30 | +0.6 (−0.5 to +1.8) / −0.6 (−1.3 to −0.0) / −0.2 (−0.5 to +0.2) |
+| 300 s, 4 / 8 / 14 sensors | 30 | −0.1 (−0.3 to +0.0) / −0.2 (−0.5 to +0.2) / −0.2 (−0.9 to +0.6) |
+
+The one interval below zero, eight sensors on an overloaded LoRa channel, is
+one of seventeen, and only just.
+
+Time to heal after a dead relay, on the reroute sweep's fields with the same
+flow and up to 60 s counted:
+
+| keep-alive | fields | median before → after | paired change in the mean |
+|---|---|---|---|
+| none | 0–199 | 4.7 → 4.8 s | −0.5 s (−2.7 to +1.5) |
+| 1 s | 0–199 | 3.4 → 3.2 s | +0.2 s (−1.1 to +1.6) |
+| 250 ms | 0–399 | 2.6 → 2.2 s | −0.3 s (−1.7 to +1.2) |
+
+### In the sim's tests
+
+- Three of the four loop ceilings come down (still default 0.15 % to 0.04 %,
+  still deep 0.35 % to 0.18 %, moving default 0.20 % to 0.06 %). **The fourth
+  goes up**, moving deep from 0.25 % to 0.35 %: on its six seeds loops go from
+  0.214 % to 0.253 %, while they fall by a third on forty seeds and by a
+  quarter on forty fresh ones.
+- `test_keepalives_heal_faster_on_the_same_fields` compared the medians of
+  about five measured fields, and failed. That is noise: over eight windows of
+  12–13 seeds in 0–99, keep-alives lose on three with this rule (0–11, 12–23,
+  37–49) and on two without it (37–49, 62–73), and over all of 0–99 the medians
+  are 3.6 s against 2.6 s with it and 3.8 s against 2.6 s without. The test now
+  pools seeds 0–49, and also asserts that keep-alives heal faster on more of
+  them than slower (16 against 11; 16 against 8 without the rule).
+- The sandbox's *kill a relay* demo moves from seed 5 to 8, where the stream
+  crosses the relay it kills.
+
+### Tried and not taken
+
+Loop share on seeds 0–39: default still / 20 m/s, deep still / 20 m/s, in %.
+
+| | loops |
+|---|---|
+| before | 0.076 / 0.069 / 0.543 / 0.344 |
+| the rule, both halves | 0.020 / 0.027 / 0.218 / 0.229 |
+| half 1 alone | 0.014 / 0.024 / 0.271 / 0.246 |
+| half 2 alone | 0.077 / 0.071 / 0.426 / 0.297 |
+| hysteresis of 10 TQ | 0.074 / 0.052 / 0.355 / 0.329 |
+| hysteresis of 30 TQ (fewer working routes) | 0.022 / 0.036 / 0.508 / 0.482 |
+| a rival must carry a newer seqno unless 10 TQ better | 0.075 / 0.060 / 0.609 / 0.437 |
+| echo ratio read once a round | 0.099 / 0.069 / 0.589 / 0.419 |
+
+A hop penalty that shrinks with a low TQ, on top of the rule, keeps deep paths
+apart instead of tying them at zero. It adds another 0.8 points of working
+routes on still deep fields but loops more there (0.319 %), so it is filed as
+wf-z3r0 and not mixed in here. Releasing the bound as soon as a node has fallen
+back changed no healing time measurably and was left out as well.
+
+### Security, versions and cost
+
+- **Security.** §6's concern is that a forged TQ raises the bound and denies
+  honest paths until the next seqno. Here a node that follows a forger keeps
+  following it for the rest of the round, where before it could leave at the
+  next better copy. It is not left without a route, and a next hop that goes
+  silent releases the bound at once. The bound is our own advertisement, which
+  only the path we already chose sets.
+- **Wire and mixed versions.** Nothing changes on the wire. Each node decides
+  for itself.
+- **Cost.** Two bytes per originator record, before padding. The WL55 relay's deepest stack
+  chain stays at 58 % of its stack.
+- **Observability.** None added: a held route shows as the reported next hop,
+  as every selection does.

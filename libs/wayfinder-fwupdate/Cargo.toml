@@ -32,6 +32,7 @@ tracing = { version = "0.1.44", default-features = false, optional = true }
 esp-bootloader-esp-idf = { version = "0.5.0", default-features = false, optional = true }
 
 [dev-dependencies]
+beans-rs = { workspace = true }
 # `esp_ota`'s tests run against the library's real `Ota`, whose `std` feature
 # swaps the ROM CRC and MD5 for host ones and needs no chip. The sequence-number
 # arithmetic design 31 §9 warns about is the library's, so the tests pin that

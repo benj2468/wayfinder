@@ -55,13 +55,15 @@ class PyLinkFeatures:
     participation. `tx_keepalive_interval_ms` defaults to `None` (keep-alive
     transmission off — opt-in, since it's a new traffic class rather than
     part of the historical baseline). Reception of keep-alives is always
-    accepted regardless of this setting."""
+    accepted regardless of this setting. `track_data` defaults to `False`, and
+    does nothing until `PyDriver.set_boot_epoch`."""
 
     tx_ogm: bool
     rx_ogm: bool
     tx_data: bool
     rx_data: bool
     tx_keepalive_interval_ms: int | None
+    track_data: bool
 
     def __init__(
         self,
@@ -70,6 +72,7 @@ class PyLinkFeatures:
         tx_data: bool = True,
         rx_data: bool = True,
         tx_keepalive_interval_ms: int | None = None,
+        track_data: bool = False,
     ) -> None: ...
 
 class PyLinkMetrics:
@@ -247,6 +250,36 @@ class PyAuthority:
         self, mac: PyMac, not_before: int, not_after: int
     ) -> PyRevocationRecord: ...
 
+class PyManagementServer:
+    """One node's management API on a TCP port, for `wayfinderctl` and the
+    dashboards. Requests wait until `serve` answers them, so a router is only
+    ever touched by the thread that drives it."""
+
+    def __init__(self, keypair: PyKeypair, address: str) -> None:
+        """Listen on `address` (`"127.0.0.1:7700"`; port 0 picks a free one)
+        as the node whose identity is `keypair`, whose holder may make any
+        request. Raises `ValueError` for an address that is not `IP:PORT` and
+        `OSError` for one that cannot be listened on."""
+
+    @property
+    def address(self) -> str:
+        """The `IP:PORT` it listens on."""
+
+    def fileno(self) -> int:
+        """A descriptor that is readable while a request is waiting."""
+
+    def serve(self, driver: PyDriver, now_ms: int) -> int:
+        """Answer every waiting request from `driver`'s router, as of `now_ms`
+        on the clock its ticks use, and return how many there were."""
+
+    def refuse(self) -> int:
+        """Drop the connections with a request waiting, as a node that is
+        powered off does, and return how many there were."""
+
+    def close(self) -> None:
+        """Stop listening and drop every connection. Closing twice is
+        harmless."""
+
 class PyDriver:
     """A tick-based, queue-backed wayfinder router."""
 
@@ -255,6 +288,7 @@ class PyDriver:
         mac: PyMac,
         trickle: list[tuple[int, int]],
         features: list[PyLinkFeatures] | None = None,
+        names: list[str] | None = None,
     ) -> None: ...
     def num_interfaces(self) -> int: ...
     def push_rx(
@@ -264,7 +298,17 @@ class PyDriver:
         metrics: PyLinkMetrics | None = None,
     ) -> None: ...
     def queue_local_send(self, dest: PyMac, payload: bytes) -> None: ...
-    def tick(self, now_ms: int) -> None: ...
+    def pace_refloods(self, speeds: list[str]) -> None:
+        """Tell each interface how fast it is (`"slow"`, `"medium"` or
+        `"fast"`) and make this node wait a random time before it re-floods
+        another node's OGM, as every real node does (design 61). From then on,
+        also `tick` when `next_reflood_ms` comes due."""
+
+    def next_reflood_ms(self) -> float | None:
+        """Milliseconds from the last tick until the next waiting re-flood is
+        due, or `None` when none waits."""
+
+    def tick(self, now_ms: float) -> None: ...
     def poll_egress(self, idx: int) -> bytes | None: ...
     def poll_local(self) -> bytes | None: ...
     def originator_table(self) -> list[PyOriginatorRecord]:
@@ -273,6 +317,16 @@ class PyDriver:
 
     def link_quality_records(self) -> list[PyLinkQualityRecord]:
         """Per-`(neighbor, interface)` local link-quality estimates."""
+
+    def set_boot_epoch(self, epoch: int) -> None:
+        """Give this boot its epoch, which starts delivery tracking on every
+        interface with `track_data` on. Use a higher one at every reboot of the
+        same node. Raises `ValueError` on a second call."""
+
+    def delivery_ratios(self) -> list[tuple[PyMac, PyMac, float | None, int]]:
+        """`(dest, neighbour, ratio, judged)` for each destination this node
+        tracks and the neighbour its frames were handed to. `ratio` is `None`
+        until enough frames have been judged."""
 
     def neighbor_count(self) -> int: ...
     def originator_occupancy(self) -> tuple[int, int]: ...

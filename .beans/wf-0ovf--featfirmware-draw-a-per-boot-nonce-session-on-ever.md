@@ -23,3 +23,10 @@ Per design 51 §4.4's table:
 - STM32F411: no RNG and no credential, no change.
 
 Every board then reports nonce_session_seeded() == true, which is what the fail-closed bean waits for.
+
+## Progress
+
+- `Driver::seed_session` and the STM32WL55 relay's per-boot draw are done
+  (`agent/security/wl55-nonce-session`). Left: the nRF52840 DK and dongle
+  (`libs/wayfinder-nrf`) and the three ESP boards (`libs/wayfinder-esp`),
+  which were held back because #454 and #455 edit the same files.

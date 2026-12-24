@@ -127,6 +127,7 @@ impl RouterReads for NodeMock {
             cert_reply_rate: 0.0,
             untaggable_drop_rate: 0.0,
             seqno_resyncs: 0,
+            staging_drops: 0,
             ogm_refloods_suppressed: 0,
             ogm_echoes_dropped: 0,
             ogm_tails_malformed: 0,

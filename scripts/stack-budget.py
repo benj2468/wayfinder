@@ -99,9 +99,9 @@ main task, and the top is checked against the die's DRAM.
 
 **The ESP32-C6 (`--chip esp32c6`) is RISC-V**, read by `parse_riscv` from the
 toolchain's own `llvm-objdump`: a frame is `addi sp, sp, -N`, or past the
-12-bit immediate a `lui`/`addi`-built constant subtracted from `sp`, and a call
-is `auipc ra` + `jalr off(ra) <sym>`, which objdump names. It shares the Xtensa
-parts' `linkall.x` stack symbols. Because both of its forms depend on resolving
+12-bit immediate a constant built in a register and subtracted from `sp`, and a
+call is `auipc ra` + `jalr off(ra) <sym>`, which objdump names. It shares the
+Xtensa parts' `linkall.x` stack symbols. Because both of its forms depend on resolving
 something, it fails outright when it cannot (`riscv_listing_errors`) rather
 than reading an unresolved frame or call under a task poll as nothing.
 
@@ -655,6 +655,8 @@ def scan_riscv(disassembly):
             regs[dest] = signed32(int(ops[1], 0))
         elif mnemonic == "addi" and ops[1] == dest and dest in regs:
             regs[dest] = signed32(regs[dest] + int(ops[2], 0))
+        elif mnemonic == "slli" and ops[1] in regs:
+            regs[dest] = signed32(regs[ops[1]] << int(ops[2], 0))
         else:
             regs.pop(dest, None)
     functions = {name: (frame, callees) for name, (frame, callees) in functions.items()}
@@ -666,8 +668,8 @@ def parse_riscv(disassembly):
 
     **The frame** is every `addi sp, sp, -N`, plus every `sub sp, sp, rX` (or
     `add sp, sp, rX` with a negative `rX`) where `rX` holds a constant this
-    function built with `lui`/`li`/`addi`: the form a prologue takes past the
-    12-bit immediate's +/-2 KiB, which `handle_router` is. A positive `addi`
+    function built with `lui`/`li`/`addi`/`slli`: the form a prologue takes past
+    the 12-bit immediate's +/-2 KiB, which `handle_router` is. A positive `addi`
     or the matching `add` gives the frame back and is not counted, nor is `sp`
     set from another register (`addi sp, s0, -N` from the frame pointer, or
     the startup code's `auipc sp`), which reserves nothing. A `sub sp` by a

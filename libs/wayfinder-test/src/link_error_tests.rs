@@ -16,13 +16,21 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use interfaces::frame::LinkFrame;
 use interfaces::frame::LinkFrameData;
 use interfaces::frame::Mac;
 use interfaces::link::LinkError;
 use tokio::time::timeout;
+use wayfinder::batman::EMIT_TTL;
+use wayfinder::batman::wire::BATMAN_VERSION;
+use wayfinder::batman::wire::BatmanOgmPacket;
+use wayfinder::batman::wire::BatmanPacketType;
+use wayfinder::batman::wire::ETH_P_BATMAN;
 use wayfinder::link::LinkT;
 use wayfinder::link::Received;
 use wayfinder_driver::DynLinkT;
+use zerocopy::FromBytes;
+use zerocopy::IntoBytes;
 
 use crate::link_router::LinkTestRouter;
 
@@ -256,6 +264,14 @@ async fn send_error_on_one_link_does_not_block_others() {
         "the healthy link transmitted, so its bytes must reach the router's \
          throughput counters: got {healthy_iface:?}"
     );
+
+    // The frame the other link lost is counted too, on that link alone.
+    let failed = tr
+        .with_router(|router| {
+            [0, 1].map(|idx| router.interface_tx_drops(idx, now).map(|d| d.failed))
+        })
+        .await;
+    assert_eq!(failed, [Some(1), Some(0)]);
 }
 
 /// A `recv` error must neither wedge nor kill the loop iteration — with only
@@ -463,4 +479,58 @@ async fn servicing_a_probe_clears_the_deadline_it_woke_on() {
         !next.is_zero(),
         "after servicing, the deadline must move forward — a zero here is a busy-spin"
     );
+}
+
+/// An answer to an OGM waits a random time in the router (design 61), and the
+/// periodic arm must send it. The same two ways to go wrong as a probe: waited
+/// on and never serviced, or serviced and never woken for.
+#[tokio::test]
+async fn the_periodic_arm_sends_a_waiting_answer() {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let recording = RecordingLink { sent: sent.clone() };
+    let mut tr = LinkTestRouter::from_links(mac(1), vec![DynLinkT::new_box(recording)], Vec::new());
+
+    let ogm = BatmanOgmPacket {
+        packet_type: BatmanPacketType::Ogm.as_u8(),
+        version: BATMAN_VERSION,
+        ttl: EMIT_TTL,
+        flags: 0,
+        seqno: 1u32.to_be(),
+        orig: mac(2),
+        reserved: 0,
+        tq: 255,
+        tvlv_len: 0,
+    };
+    let mut raw = Vec::new();
+    raw.extend_from_slice(Mac::BROADCAST.as_bytes());
+    raw.extend_from_slice(mac(2).as_bytes());
+    raw.extend_from_slice(&ETH_P_BATMAN.to_be_bytes());
+    raw.extend_from_slice(ogm.as_bytes());
+    let waits = tr
+        .with_router_mut(|r| {
+            let frame = LinkFrame::ref_from_bytes(&raw).unwrap();
+            let mut tx = [0u8; 256];
+            r.handle_frame(Duration::ZERO, 0, frame, &mut tx, &mut ());
+            r.next_reflood_after(Duration::ZERO).is_some()
+        })
+        .await;
+    assert!(waits, "the driver turned the wait on");
+
+    let echoed = || {
+        sent.lock()
+            .unwrap()
+            .iter()
+            .any(|payload| payload.first() == Some(&BatmanPacketType::OgmEcho.as_u8()))
+    };
+    // Its own first OGM may be due before the answer is.
+    timeout(Duration::from_millis(500), async {
+        while !echoed() {
+            tr.driver()
+                .run_once(Duration::ZERO, false, false, false, true)
+                .await
+                .expect("run_once");
+        }
+    })
+    .await
+    .expect("the answer waits at most 40 ms, well before the next OGM");
 }

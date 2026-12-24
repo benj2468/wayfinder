@@ -339,12 +339,23 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 name = "batman"
 version = "0.1.0"
 dependencies = [
+ "beans-rs",
  "heapless",
  "interfaces",
  "thiserror 2.0.20",
  "tracing",
  "tracing-test",
  "zerocopy",
+]
+
+[[package]]
+name = "beans-rs"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "tokio",
 ]
 
 [[package]]
@@ -1944,8 +1955,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "wasi",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -5654,6 +5667,7 @@ name = "wayfinder"
 version = "0.1.0"
 dependencies = [
  "batman",
+ "beans-rs",
  "dynosaur",
  "embedded-io-async 0.7.0",
  "heapless",
@@ -5714,6 +5728,7 @@ name = "wayfinder-client"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "beans-rs",
  "bytes",
  "clap",
  "futures",
@@ -5726,6 +5741,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-serial",
  "tokio-util",
+ "wayfinder",
  "wayfinder-auth",
  "wayfinder-clock-trust",
  "wayfinder-fwupdate",
@@ -5748,6 +5764,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "beans-rs",
  "clap",
  "futures",
  "hmac",
@@ -5845,6 +5862,7 @@ dependencies = [
 name = "wayfinder-fwupdate"
 version = "0.1.0"
 dependencies = [
+ "beans-rs",
  "embedded-storage",
  "esp-bootloader-esp-idf",
  "heapless",
@@ -5892,6 +5910,7 @@ dependencies = [
 name = "wayfinder-log"
 version = "0.1.0"
 dependencies = [
+ "beans-rs",
  "critical-section",
  "embassy-time",
  "esp-println",
@@ -5923,12 +5942,15 @@ dependencies = [
 name = "wayfinder-sandbox"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.2.17",
  "interfaces",
  "libm",
  "serde",
  "serde_json",
  "wasm-bindgen",
  "wayfinder",
+ "wayfinder-alarm",
+ "wayfinder-auth",
  "wayfinder-tick-driver",
 ]
 
@@ -6001,6 +6023,7 @@ dependencies = [
  "wayfinder-driver",
  "wayfinder-log",
  "wayfinder-server",
+ "wayfinder-storage",
  "wayfinder-version",
  "zerocopy",
 ]
@@ -6034,6 +6057,7 @@ dependencies = [
 name = "wayfinder-tick-driver"
 version = "0.1.0"
 dependencies = [
+ "beans-rs",
  "interfaces",
  "tracing",
  "wayfinder",
@@ -6077,6 +6101,7 @@ dependencies = [
  "any_spawner",
  "anyhow",
  "axum",
+ "beans-rs",
  "clap",
  "console_error_panic_hook",
  "futures",

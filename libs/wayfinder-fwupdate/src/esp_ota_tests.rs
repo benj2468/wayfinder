@@ -11,6 +11,7 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use beans_rs::known_bug;
 use embedded_storage::nor_flash::ErrorType;
 use embedded_storage::nor_flash::NorFlash;
 use embedded_storage::nor_flash::NorFlashError;
@@ -508,4 +509,58 @@ fn a_power_loss_inside_arm_never_boots_the_staged_image_confirmed() {
             }
         }
     }
+}
+
+/// The CRC the bootloader checks an `otadata` entry's sequence number with
+/// (`esp_rom_crc32_le` seeded with `u32::MAX`).
+fn seq_crc(seq: u32) -> u32 {
+    let mut crc = 0u32;
+    for byte in seq.to_le_bytes() {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+        }
+    }
+    !crc
+}
+
+/// The slot ESP-IDF's bootloader selects: the highest sequence number among
+/// the entries whose CRC matches. [`selected`] is the library's answer, which
+/// does not look at the CRC.
+fn bootloader_selects(flash: &Flash) -> Option<OtaSlot> {
+    let data = flash.0.borrow();
+    let word = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+    [ENTRY_0, ENTRY_1]
+        .into_iter()
+        .filter(|&e| word(e) != ERASED_SEQ && word(e + 28) == seq_crc(word(e)))
+        .map(word)
+        .max()
+        .map(|seq| match (seq - 1) % 2 {
+            0 => OtaSlot::Ota0,
+            _ => OtaSlot::Ota1,
+        })
+}
+
+/// A power loss inside the write of an entry, rather than between writes, can
+/// leave a new sequence number with a CRC that does not match. The bootloader
+/// ignores that entry, so an update pushed afterwards must not take it as
+/// already selecting the staging slot.
+#[known_bug("wf-u0sa", expected = "the bootloader never tries the update")]
+#[test]
+fn an_update_after_a_torn_otadata_entry_is_booted() {
+    let (flash, booted) = history(1, false);
+    assert_eq!(booted, OtaSlot::Ota1);
+    assert_eq!(flash.seqs(), [1, 2]);
+    assert_eq!(bootloader_selects(&flash), Some(booted));
+
+    // `arm` was writing sequence 3 over entry 0, and only the number landed.
+    flash.0.borrow_mut()[ENTRY_0..ENTRY_0 + 4].copy_from_slice(&3u32.to_le_bytes());
+    assert_eq!(bootloader_selects(&flash), Some(booted));
+
+    push(&flash, booted);
+    assert_eq!(
+        bootloader_selects(&flash),
+        Some(booted.other()),
+        "the bootloader never tries the update"
+    );
 }

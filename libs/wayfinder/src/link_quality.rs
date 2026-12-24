@@ -161,7 +161,16 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
     /// quality estimate untouched, so a metric-less link reports *unknown*
     /// rather than a fabricated zero, and one metric-less frame on a radio
     /// link cannot wipe out an estimate built from real samples.
-    pub fn update(&mut self, now: Millis, neighbor: Ident, iface_idx: usize, sample: Option<u8>) {
+    ///
+    /// Returns whether the table was full, so that another link's record was
+    /// replaced to make room for this one.
+    pub fn update(
+        &mut self,
+        now: Millis,
+        neighbor: Ident,
+        iface_idx: usize,
+        sample: Option<u8>,
+    ) -> bool {
         if let Some(e) = self
             .entries
             .iter_mut()
@@ -183,7 +192,7 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
                     None => sample,
                 });
             }
-            return;
+            return false;
         }
 
         let new_entry = LinkQualityRecord {
@@ -194,7 +203,8 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
             last_heard: now,
         };
 
-        if self.entries.push(new_entry).is_err() {
+        let full = self.entries.push(new_entry).is_err();
+        if full {
             // Capacity reached — replace the weakest entry.  This biases the
             // table toward retaining links that are actually useful.
             if let Some((idx, _)) = self
@@ -206,6 +216,7 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
                 self.entries[idx] = new_entry;
             }
         }
+        full
     }
 
     /// The interface to reach `neighbor` on, among those `link` describes, or
@@ -308,6 +319,8 @@ pub fn normalize_quality(metrics: &LinkMetrics) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
+    use beans_rs::known_bug;
+
     use super::*;
 
     impl<Ident: MeshIdentifier> LinkQualityTable<Ident> {
@@ -701,6 +714,26 @@ mod tests {
         );
         assert_eq!(table.best_interface_for(200), Some(0));
         assert_eq!(table.entries.len(), LINK_QUALITY_CAPACITY);
+        table.assert_invariants();
+    }
+
+    /// Every other row is a barely working radio link that has been silent
+    /// longer, so whatever the eviction rule weighs, it should take one of those.
+    #[known_bug("wf-e7q2", expected = "the fast link's row was evicted")]
+    #[test]
+    fn capacity_eviction_keeps_a_link_that_measures_no_signal() {
+        let mut table = LinkQualityTable::<u8>::new();
+        for n in 1..(LINK_QUALITY_CAPACITY as u16) {
+            table.update(Millis::ZERO, n as u8, 0, Some(10));
+        }
+        table.update(Millis::from_millis(1_000), 0, 1, None);
+        assert_eq!(table.entries.len(), LINK_QUALITY_CAPACITY);
+
+        table.update(Millis::from_millis(1_000), 200, 0, Some(10));
+        assert!(
+            table.records().iter().any(|e| e.neighbor == 0),
+            "the fast link's row was evicted"
+        );
         table.assert_invariants();
     }
 

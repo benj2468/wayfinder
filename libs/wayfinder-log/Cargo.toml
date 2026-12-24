@@ -21,6 +21,9 @@ workspace = true
 # `wayfinder-server`/`wayfinder-tap`, and under `nextest run`) use `std` for the
 # ring/filter locks, since `critical-section` has no impl registered there.
 
+[dev-dependencies]
+beans-rs = { workspace = true }
+
 [features]
 default = ["ring", "sink-rtt"]
 # The bounded in-memory record ring `GetLogs` is served from (`ring.rs`).

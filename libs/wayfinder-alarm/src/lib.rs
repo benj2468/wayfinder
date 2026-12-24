@@ -167,8 +167,9 @@ pub enum AlarmKind {
     OgmReplay,
     /// Traffic from a peer holding a certificate this node knows to be revoked.
     RevokedPeer,
-    /// A link is failing I/O persistently rather than transiently — the radio
-    /// or its transport is not merely busy.
+    /// A link is failing I/O — the radio or its transport is not merely busy.
+    /// `Info` for a failure that may be passing, `Warning` once a link fails a
+    /// large share of what it is given to send.
     LinkErrors,
     /// A bounded table is at capacity and evicting, so the node is now
     /// forgetting state it would otherwise have kept.
@@ -299,6 +300,42 @@ pub enum AlarmKind {
     /// `Warning`: the refusal already protects the mesh; the holder simply
     /// cannot join until it is re-enrolled.
     MisissuedCertificate,
+    /// Data this node sent through a neighbour did not arrive, or the reports
+    /// about it did not come back (design 46).
+    ///
+    /// Raised against that first hop, which is not to say it dropped anything:
+    /// the loss may be past it, or on the way back. The node keeps routing
+    /// through it. `Warning`, repeated while it goes on, and cleared once the
+    /// data through that neighbour arrives again.
+    DataNotDelivered,
+    /// This node has no boot epoch, so it does not track the delivery of its
+    /// own traffic: the record of the last one could not be read, or the next
+    /// could not be stored (design 46 §3.1).
+    ///
+    /// Raised at startup against this node, and it holds until a restart that
+    /// finds the record fixed or gone. The node routes as usual. It says so
+    /// because the silence would otherwise look like all data arriving.
+    DeliveryEpochLost,
+    /// This node is being asked to send more than it can, so it is dropping
+    /// frames: a link's medium was too busy to take them, or a board's outgoing
+    /// buffer was full.
+    ///
+    /// Raised against the link for the first and against the node for the
+    /// second, since one buffer serves every link. Only frames this node threw
+    /// away itself count: what a radio module or an operating system drops
+    /// after accepting it is invisible here.
+    ///
+    /// Distinct from [`LinkErrors`](Self::LinkErrors), which is a link that is
+    /// broken. This one works, and there is too much for it.
+    Overloaded,
+    /// This node forgot a revocation that was still in force, because its list of
+    /// them was full. The node it revoked can rejoin through here until its
+    /// certificate expires.
+    ///
+    /// Distinct from [`TableSaturation`](Self::TableSaturation), which anyone in
+    /// range can cause and which costs the node routes or traffic, not
+    /// enforcement.
+    RevocationForgotten,
 }
 
 impl AlarmKind {
@@ -322,6 +359,10 @@ impl AlarmKind {
             Self::CertNotDurable => 13,
             Self::RevocationNotDurable => 14,
             Self::MisissuedCertificate => 15,
+            Self::DataNotDelivered => 16,
+            Self::DeliveryEpochLost => 17,
+            Self::Overloaded => 18,
+            Self::RevocationForgotten => 19,
         }
     }
 
@@ -345,6 +386,10 @@ impl AlarmKind {
             Self::CertNotDurable => "cert_not_durable",
             Self::RevocationNotDurable => "revocation_not_durable",
             Self::MisissuedCertificate => "misissued_certificate",
+            Self::DataNotDelivered => "data_not_delivered",
+            Self::DeliveryEpochLost => "delivery_epoch_lost",
+            Self::Overloaded => "overloaded",
+            Self::RevocationForgotten => "revocation_forgotten",
         }
     }
 }
@@ -476,6 +521,10 @@ mod tests {
         AlarmKind::CertNotDurable,
         AlarmKind::RevocationNotDurable,
         AlarmKind::MisissuedCertificate,
+        AlarmKind::DataNotDelivered,
+        AlarmKind::DeliveryEpochLost,
+        AlarmKind::Overloaded,
+        AlarmKind::RevocationForgotten,
     ];
 
     /// Codes and names are a wire contract: a client renders a row by them, so

@@ -77,10 +77,18 @@ Central router orchestration. `no_std`; the `std` feature enables `DynLinkT`.
   position, so a generic `OgmAuth::new` would make every call site name its
   capacities (`E0284`). A profile-specific node calls `with_capacities` instead.
   Apply the same pattern to any future constructor here.
+- `delivery.rs` / `tracked.rs` — tracking a node's own traffic end to end
+  (design 46). `delivery.rs` is the two ledgers as plain state, with no packet
+  and no key; `tracked.rs` is the router's half, which builds the packets and
+  **checks their tags before a ledger sees them**. Both ledgers have a capacity
+  of 0 unless the profile names one, and nothing is tracked until
+  `set_boot_epoch`, which only `wayfinder-tap` calls. After that, `track_data` decides
+  per link, so `handle_local` settles the link itself and names it in
+  `LocalFrame::egress`; a shell must send the frame there, not look again.
 - `router_ops.rs` (`RouterOps`, `RouterAuthOps`, `OgmAuthOps`) —
-  `CentralRouter`'s **driver surface with the eleven capacities erased**, so
+  `CentralRouter`'s **driver surface with the thirteen capacities erased**, so
   code that merely *drives* a router writes `R: RouterOps` instead of
-  re-declaring eleven const arguments and re-applying them to the router type.
+  re-declaring thirteen const arguments and re-applying them to the router type.
   Implemented once, blanket, for every profile.
 
   `RouterAuthOps` is a **sibling** carrying the four credential verbs
@@ -146,6 +154,14 @@ Central router orchestration. `no_std`; the `std` feature enables `DynLinkT`.
   wake on. Because the node owns the session, **a client that merely exits
   leaves it running**; `wayfinderctl ping` cancels on Ctrl+C and the TUI binds
   `c` for it.
+- `reflood.rs` — the random wait before this node answers another node's OGM,
+  by re-flood or `OgmEcho`. Every neighbour hears an OGM at the same instant, so
+  answering at once collides at its originator, which then never learns that it
+  is heard (wf-qbii). Up to 4 ms, 40 ms or 2 s by `LinkSpeed`, and at most a
+  quarter of `i_min`. Off until a shell calls `pace_refloods`, which promises to
+  call `poll_reflood` and to fold `next_reflood_after` into its sleep; an answer
+  that finds the queue full leaves at once and counts in `refloods_unheld`. See
+  `docs/design/implemented/61-random-wait-before-answering-an-ogm.md`.
 - `config.rs` — per-link Trickle bounds (`i_min_ms`/`i_max_ms`) so a fast LAN
   link and a slow LoRa link back off on different schedules.
 - Observability: `RateEstimator` throughput EWMAs, `TableOccupancy` gauges —
@@ -203,6 +219,10 @@ mutations near a structurally valid cert/signature reach much deeper into
   once (lazily, `std::sync::OnceLock`) to get a valid trust anchor, but
   constructs a fresh `OgmAuth` per input so a crash stays reproducible from
   the input alone, independent of fuzzing history.
+- `proof_response` — fuzzes the next-hop proof's two remote inputs,
+  `OgmAuth::answer_challenge` and `OgmAuth::verify_challenge_response`, and
+  asserts that only the genuine answer proves the neighbour. No seed corpus: it
+  patches a genuine response itself.
 - To add another target: `cargo fuzz add <name>` from `fuzz/`, then add a
   `seeds/<name>/` directory if a valid-structured seed would meaningfully
   help (it isn't required to get started).

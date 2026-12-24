@@ -12,6 +12,7 @@ wayfinder.workspace = true
 wayfinder-alarm.workspace = true
 wayfinder-driver.workspace = true
 wayfinder-server.workspace = true
+wayfinder-storage = { workspace = true, features = ["std"] }
 
 # The node's logging stack: installs the console + log-ring subscriber and owns
 # the runtime filter the management API's SetLogLevel drives. `subscriber` is

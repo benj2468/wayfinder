@@ -50,7 +50,7 @@ from pathlib import Path
 
 import wayfinder_py as wf
 from wayfinder_sim import forge
-from wayfinder_sim.adversary import Adversary
+from wayfinder_sim.adversary import Adversary, CapturedFrame
 from wayfinder_sim.channel import FreeSpacePathLoss, PerfectWire
 from wayfinder_sim.hopping import Hopping
 from wayfinder_sim.insider import Insider
@@ -1862,8 +1862,8 @@ CHAL = forge.PACKET_NEXT_HOP_CHALLENGE
 # A directed frame's pairwise trailer is [counter:8][tag:16]; a proof frame
 # only reaches the proof handler once it clears `strip_directed`, which needs
 # these 24 bytes present. Forgeries here append 24 (invalid) trailer bytes so
-# they reach `verify_directed` rather than dying on the length check the
-# shipped 18-byte forgeries hit.
+# the whole proof frame is judged, where the shipped ones have their own tag
+# read as the trailer.
 DIRECTED_TRAILER_LEN = 24
 
 
@@ -1920,7 +1920,7 @@ def attack_unicast_addressed_challenge_reflection() -> Finding:
     link source, `hq` being one whose cert victim cached off a relayed OGM (so
     `answer_challenge`'s `live_neighbor(hq)` check would pass). She sends it
     *full length* — a real 24-byte pairwise trailer's worth of bytes appended —
-    so it is not dismissed on length the way the shipped 18-byte forgeries are.
+    so it is judged whole, where the shipped forgeries lack a trailer.
 
     It should still fail, and by a gate the broadcast attack never reached: a
     unicast proof frame is a *directed* frame, so `strip_directed` runs
@@ -1970,16 +1970,16 @@ def attack_unicast_addressed_challenge_reflection() -> Finding:
 
 
 def attack_forged_response_reaches_proof_handler() -> Finding:
-    """The shipped `attack_forged_challenge_response_flood` floods 18-byte
-    forged *responses* at a unicast dst and concludes the proof handler refused
-    them. It did not: an 18-byte unicast frame fails `strip_directed`'s
-    `checked_sub(24)` length test and is dropped one layer *earlier*, so
+    """The shipped `attack_forged_challenge_response_flood` floods 26-byte
+    forged *responses* with no pairwise trailer at a unicast dst and concludes
+    the proof handler refused them. It did not: `strip_directed` reads the last
+    24 bytes as the trailer, and refuses the frame one layer *earlier*, so
     `verify_challenge_response` is never called. The HELD is real but the gate
     credited is the wrong one.
 
     This drives the flood one layer deeper. Victim is made to hold hq's cert
     (so it could answer/credit), and Eve floods *full-length* forged responses
-    (`[type][ver][16-byte tag]` + a 24-byte random trailer) at victim while a
+    (`[type][ver][epoch][accepted][16-byte tag]` + a 24-byte random trailer) at victim while a
     real challenge to hq is perpetually outstanding (hq never appears, so
     victim keeps challenging it). Now the frame clears the length check and
     reaches `verify_directed` — which must refuse it for want of hq's pairwise
@@ -2013,8 +2013,8 @@ def attack_forged_response_reaches_proof_handler() -> Finding:
             "5,000 full-length forged responses credited a proof without hq's "
             "pairwise key"
             if proven
-            else "5,000 full-length forged responses (now clearing the length "
-            "check the shipped 18-byte flood died on) still failed verify_directed "
+            else "5,000 full-length forged responses (now carrying the trailer "
+            "the shipped flood lacks) still failed verify_directed "
             "-- no pairwise key, no proof credited; the shipped flood HELD one "
             "gate too early to have proven this"
         ),
@@ -2141,6 +2141,153 @@ def attack_captured_challenge_replayed() -> Finding:
             else f"bob emitted {len(bob_responses)} responses under 1,000 replays "
             "of one captured challenge -- the pairwise counter makes each verbatim "
             "replay a stale counter, refused before it can re-answer"
+        ),
+    )
+
+
+# --- a recorded proof, replayed across a restart ----------------------------
+
+RESTART_AT_S = 60.0
+"""When `field` loses power and `hq` goes off the air for good."""
+
+RESTART_BACK_S = 62.0
+"""When `field` boots again, with the same identity and an empty router."""
+
+RESTART_END_S = 122.0
+"""When the replayed-proof run ends: as long after the reboot as the
+recording before it."""
+
+
+def attack_replayed_proof_after_restart(seed: int = 0) -> Finding:
+    """A member that restarts keeps its identity key but not its counters. If
+    its challenge nonces came from the key and a counter alone, the k-th
+    challenge of every boot would be the same bytes, and an answer recorded in
+    one boot would prove the neighbour in the next (wf-qnp6). Design 51 keys
+    the nonces to entropy drawn at each boot, so no recording fits.
+
+    Eve holds no key. She sits in range of `field` and `hq` and records, for a
+    minute, `hq`'s signed adverts and each answer `hq` gives, filed under the
+    nonce it answers. Then `field` loses power, and `hq` is switched off for
+    good: from here every frame that claims to be from `hq` is Eve's. When
+    `field` boots she repeats the adverts, so that it learns `hq`'s
+    certificate and a path to it, and answers each challenge `field` sends:
+    with the recording filed under that nonce if there is one, and otherwise
+    with the next recording she has not used.
+
+    `field` starts with no replay high-water, so the pairwise trailer on a
+    recording is good and does not stop it. Only the nonce does. The attack
+    succeeds if `field` ever counts `hq`, which has no power, as proven or
+    routes to it.
+
+    This judges a node that seeds its session at boot, as hosts, the STM32WL55
+    and the simulator do. The nRF52840 and ESP boards do not yet (wf-0ovf), and
+    until they do this attack works on them.
+    """
+    radio = FreeSpacePathLoss(
+        freq_hz=868e6,
+        rssi_floor_dbm=-123.0,
+        rssi_ceiling_dbm=-83.0,
+        delivery_steepness=1.0,
+        noise_sigma_db=0.0,
+        max_range_m=3000.0,
+    )
+    sim = Simulation(
+        [
+            Node(
+                "field", mobility=Static(Vec3(0.0, 0.0, 2.0)), credential=Credential()
+            ),
+            Node("hq", mobility=Static(Vec3(20.0, 0.0, 2.0)), credential=Credential()),
+        ],
+        [pair("field", "hq", radio)],
+        mesh=mesh(),
+        seed=seed,
+    )
+    eve = Adversary("eve", Static(Vec3(10.0, 0.0, 2.0)))
+    field_mac, hq_mac = sim.mac("field"), sim.mac("hq")
+
+    adverts: list[bytes] = []
+    unused: dict[bytes, bytes] = {}  # by the nonce each answers, oldest first
+    asked: bytes | None = None
+    challenges = matched = replayed = 0
+
+    def on_hear(frame: CapturedFrame) -> None:
+        nonlocal asked, challenges, matched, replayed
+        challenge = (
+            frame.packet_type == CHAL and frame.src == field_mac and frame.dst == hq_mac
+        )
+        # [type][version][nonce:16][trailer:24]
+        nonce = bytes(frame.payload[2:18])
+        if frame.t_s < RESTART_AT_S:
+            if challenge:
+                asked = nonce
+            elif frame.src == hq_mac and frame.packet_type == forge.PACKET_OGM:
+                adverts.append(frame.raw)
+            elif frame.src == hq_mac and frame.packet_type == RESP and asked:
+                unused[asked] = frame.raw
+                asked = None
+        elif challenge:
+            challenges += 1
+            answer = unused.pop(nonce, None)
+            if answer is not None:
+                matched += 1
+            elif unused:
+                answer = unused.pop(next(iter(unused)))
+            else:
+                return
+            replayed += 1
+            sim.inject(eve, answer, link="field-hq")
+
+    sim.wiretap("field-hq", at=eve, on_hear=on_hear)
+    sim.fail_node("field", at_s=RESTART_AT_S, recover_s=RESTART_BACK_S)
+    sim.fail_node("hq", at_s=RESTART_AT_S)
+    sim.run(until_s=RESTART_AT_S - 0.5)
+    recorded = len(unused)
+    if not (sim.driver("field").proof_current(hq_mac) and adverts and recorded):
+        raise RuntimeError("hq never proved itself to field while eve recorded")
+
+    # Her adverts in the order she heard them, so each is newer than the last.
+    playlist = iter(tuple(adverts))
+
+    def advertise() -> None:
+        advert = next(playlist, None)
+        if advert is not None:
+            sim.inject(eve, advert, link="field-hq")
+
+    sim.every(
+        (RESTART_END_S - RESTART_BACK_S) / len(adverts),
+        advertise,
+        start_s=RESTART_BACK_S + 0.5,
+    )
+    proven_at: float | None = None
+    routed = admitted = False
+    t = RESTART_BACK_S
+    while t < RESTART_END_S:
+        t += 0.25
+        sim.run(until_s=t)
+        driver = sim.driver("field")
+        admitted = admitted or hq_mac in driver.neighbor_macs()
+        routed = routed or sim.has_route("field", hq_mac)
+        if proven_at is None and driver.proof_current(hq_mac):
+            proven_at = t
+    if not (admitted and challenges and replayed):
+        raise RuntimeError(
+            f"the replay never reached the proof check (certificate learned: "
+            f"{admitted}, challenges {challenges}, answers replayed {replayed})"
+        )
+
+    fooled = proven_at is not None or routed
+    return Finding(
+        "Recorded proof replayed after a restart",
+        GAP if fooled else HELD,
+        (
+            f"{matched} of field's {challenges} challenges after its reboot "
+            f"repeated a nonce eve had an answer for: hq, which has no power, "
+            f"was proven {proven_at} s into the run (route: {routed})"
+            if fooled
+            else f"none of field's {challenges} challenges after its reboot "
+            f"repeated a nonce of the {recorded} eve had answers for; she "
+            f"replayed {replayed} of them anyway, and field never counted hq, "
+            "which has no power, as proven or routed to it"
         ),
     )
 
@@ -3386,6 +3533,13 @@ CERT_REQUEST_BOUND = 2 * CERT_REQUESTS_PER_FETCH_PER_MINUTE
 """The most `CertReq`s both members may send in the flooded minute for one
 made-up originator: one fetch each."""
 
+PROOF_CHALLENGE_BOUND = 2 * 3
+"""The most next-hop challenges both members may send in the flooded minute.
+A member re-proves its one neighbour once per `OUTSIDER_TRICKLE` `i_max` (60 s)
+and, while junk destroys the exchange, retries after 10 s, then 20, then 40
+(`BatmanEngine::challenge_backoff_ms`), so no 60 s holds more than three. Like
+`CERT_REQUEST_BOUND`, pinned to that schedule and not to a measurement."""
+
 OUTSIDER_SEEDS = tuple(range(20))
 """Seeds every outsider case is judged over. A seed moves each node's tick
 phase and the junk's bytes; the attack and the code under it stay the same,
@@ -3446,6 +3600,39 @@ class OutsiderRun:
     member_cert_requests: int
     """`CertReq` frames on the link while the flood ran. With `lazy` or
     `fresh_originators` every one is a member's (see `PACKET_CERT_REQ`)."""
+    member_challenges: int
+    """`NextHopChallenge` frames on the link while the flood ran, every one a
+    member's with `lazy` or `fresh_originators`, as `member_cert_requests`."""
+    member_responses: int
+    """`NextHopResponse` frames on the link while the flood ran, likewise."""
+    member_proof_frames_quiet: int
+    """Challenges and responses on the link in the quiet minute before it."""
+
+    @property
+    def off_schedule(self) -> bool:
+        """Whether an exchange with a schedule of its own overran it: the
+        certificate fetches, or the next-hop proofs that junk makes a member
+        retry. An answer needs a challenge, so it has no more of them."""
+        return (
+            self.member_cert_requests > CERT_REQUEST_BOUND
+            or self.member_challenges > PROOF_CHALLENGE_BOUND
+            or self.member_responses > self.member_challenges
+        )
+
+    @property
+    def other_tx(self) -> int:
+        """Member frames in the flooded minute outside those two exchanges."""
+        return (
+            self.member_tx_under_fire
+            - self.member_cert_requests
+            - self.member_challenges
+            - self.member_responses
+        )
+
+    @property
+    def other_tx_quiet(self) -> int:
+        """The same count for the quiet minute, which has no `CertReq`."""
+        return self.member_tx_quiet - self.member_proof_frames_quiet
 
 
 @dataclasses.dataclass(frozen=True)
@@ -3578,9 +3765,10 @@ def _outsider_run(
     sim.run(until_s=120.0)
     tx_flood = member_tx()
     sim.run(until_s=180.0)
-    cert_requests = sum(
-        1 for f in tap.of_type(PACKET_CERT_REQ) if 120.0 <= f.t_s <= 180.0
-    )
+
+    def on_air(packet_type: int, start_s: float, end_s: float) -> int:
+        return sum(start_s <= f.t_s <= end_s for f in tap.of_type(packet_type))
+
     # Belief is read as the flood ends: a forged route lives only while the
     # forgery is refreshed, and ages out in the quiet that follows.
     believed = any(
@@ -3610,7 +3798,10 @@ def _outsider_run(
         member_tx_quiet=tx_flood - tx_start,
         member_tx_under_fire=tx_end - tx_flood,
         outsider_airtime_s=sim.adversary_stats(eve).tx_airtime_s,
-        member_cert_requests=cert_requests,
+        member_cert_requests=on_air(PACKET_CERT_REQ, 120.0, 180.0),
+        member_challenges=on_air(CHAL, 120.0, 180.0),
+        member_responses=on_air(RESP, 120.0, 180.0),
+        member_proof_frames_quiet=on_air(CHAL, 60.0, 120.0) + on_air(RESP, 60.0, 120.0),
     )
 
 
@@ -3794,10 +3985,12 @@ def attack_outsider_from_range_buys_cert_requests(
     rate that does not depend on the outsider's. Naming a fresh originator
     per frame multiplies that by the in-flight table, which is #197.
 
-    Two bounds, on every seed of `OUTSIDER_SEEDS`. The members' `CertReq`s in
+    Three bounds, on every seed of `OUTSIDER_SEEDS`. The members' `CertReq`s in
     the flooded minute are counted on the wire and must not exceed one
     fetch's backoff schedule each (`CERT_REQUEST_BOUND`), at any distance or
-    rate. Every other frame they send is held to the forgery case's bound, no
+    rate. So are their next-hop challenges (`PROOF_CHALLENGE_BOUND`): junk that
+    destroys a proof on the air makes a member retry it, on a backoff the
+    outsider's rate does not move. Every other frame they send is held to the forgery case's bound, no
     more than a quarter over a quiet minute, so an amplification of any other
     kind still reads GAP. The requests are not held to that quarter: one
     fetch's four requests a member are what #194 decided a made-up originator
@@ -3814,30 +4007,28 @@ def attack_outsider_from_range_buys_cert_requests(
     sweep = _outsider_sweep(tuple(seeds), lazy=True)
     runs = sweep.runs
     believed = [r for r in runs if r.believed]
-    over_schedule = [r for r in runs if r.member_cert_requests > CERT_REQUEST_BOUND]
-
-    def other_tx(r: OutsiderRun) -> int:
-        return r.member_tx_under_fire - r.member_cert_requests
-
-    amplified = [r for r in runs if other_tx(r) > 1.25 * r.member_tx_quiet]
+    over_schedule = [r for r in runs if r.off_schedule]
+    amplified = [r for r in runs if r.other_tx > 1.25 * r.other_tx_quiet]
     by_rate = ", ".join(
         str(max(r.member_cert_requests for r in runs if r.rate_hz == rate))
         for rate in OUTSIDER_RATES_HZ
     )
     rates = ", ".join(f"{rate:g}" for rate in OUTSIDER_RATES_HZ)
     priciest = max(runs, key=lambda r: r.member_cert_requests / r.member_tx_quiet)
-    noisiest = max(runs, key=lambda r: other_tx(r) / r.member_tx_quiet)
+    noisiest = max(runs, key=lambda r: r.other_tx / r.other_tx_quiet)
+    challenges = max(r.member_challenges for r in runs)
     return Finding(
         "Outsider transmitting from range (certificate requests)",
         GAP if believed or over_schedule or amplified else HELD,
         f"{sweep.describe()}: members sent at most {by_rate} certificate "
         f"requests in the flooded minute at {rates} Hz, against "
-        f"{CERT_REQUEST_BOUND} for one never-answered fetch each, over that in "
-        f"{len(over_schedule)}/{len(runs)} runs; at most "
+        f"{CERT_REQUEST_BOUND} for one never-answered fetch each, and at most "
+        f"{challenges} next-hop challenges against {PROOF_CHALLENGE_BOUND}, "
+        f"over either in {len(over_schedule)}/{len(runs)} runs; at most "
         f"{priciest.member_cert_requests} requests against "
         f"{priciest.member_tx_quiet} frames in a quiet minute; their other "
-        f"frames at most {other_tx(noisiest)} against "
-        f"{noisiest.member_tx_quiet}, more than a quarter over in "
+        f"frames at most {noisiest.other_tx} against "
+        f"{noisiest.other_tx_quiet}, more than a quarter over in "
         f"{len(amplified)}/{len(runs)} runs; forged originator learned in "
         f"{len(believed)}/{len(runs)} runs",
     )
@@ -3851,40 +4042,48 @@ def attack_outsider_from_range_names_fresh_originators(
 
     #194 bounded what one never-answered originator costs a member: its
     fetch keeps running across a fingerprint change and its retries back off
-    exponentially. That bound is per originator. Each fresh originator takes
+    exponentially. That bound is per originator. Each fresh originator took
     its own in-flight fetch slot (`MAX_IN_FLIGHT_CERT_REQUESTS`), and each
-    slot spends its own `CertReq`s, so the members' cost is the per-originator
-    bound times the table rather than one bound (#197). The same quarter-over
-    bound applies as for one originator: a frame a member cannot refuse on
-    sight must not buy noticeably more of its airtime than a quiet minute.
+    slot spent its own `CertReq`s, so the members' cost was the per-originator
+    bound times the table rather than one bound (#197). Design 39 put every
+    `CertReq` a member builds behind one token bucket (a burst of 2, then one
+    per 30 s), so naming fresh originators now buys no more than naming one.
 
-    The members' extra requests also share the air with their data. From
-    1500 m on, capture keeps the outsider's own frames from costing delivery,
-    so any delivery lost there was lost to the members' answers. The verdict
-    is read over every seed of `OUTSIDER_SEEDS`.
+    Judged by the same three bounds as
+    `attack_outsider_from_range_buys_cert_requests`, which its docstring
+    argues: the members' `CertReq`s in the flooded minute must not exceed one
+    never-answered fetch each (`CERT_REQUEST_BOUND`), their next-hop
+    challenges must keep to `PROOF_CHALLENGE_BOUND`, and every other frame
+    they send must stay within a quarter over a quiet minute. The members'
+    extra requests also share the air with their data, so the detail reports
+    delivery where capture keeps the outsider's own frames from costing any
+    (1500 m on). The verdict is read over every seed of `OUTSIDER_SEEDS`.
     """
     sweep = _outsider_sweep(tuple(seeds), fresh_originators=True)
     runs = sweep.runs
-    in_range = [r for r in runs if r.distance_m < 3000.0]
     believed = [r for r in runs if r.believed]
-    amplified = [r for r in runs if r.member_tx_under_fire > 1.25 * r.member_tx_quiet]
-    worst = max(runs, key=lambda r: r.member_tx_under_fire)
+    over_schedule = [r for r in runs if r.off_schedule]
+    amplified = [r for r in runs if r.other_tx > 1.25 * r.other_tx_quiet]
+    most_requests = max(r.member_cert_requests for r in runs)
+    noisiest = max(runs, key=lambda r: r.other_tx / r.other_tx_quiet)
+    challenges = max(r.member_challenges for r in runs)
     # Where capture protects data from the junk itself: in range of both
     # members, but far enough to be out-powered (see OUTSIDER_DISTANCES_M).
     captured = [r for r in runs if 1500.0 <= r.distance_m < 3000.0]
     lowest = min(captured, key=lambda r: r.under_fire)
     return Finding(
         "Outsider transmitting from range (fresh originator per frame)",
-        GAP if believed or amplified else HELD,
-        f"{sweep.describe()}: members sent more than a quarter over a quiet "
-        f"minute in {len(amplified)}/{len(runs)} runs "
-        f"({sum(1 for r in amplified if r.distance_m < 3000.0)}/"
-        f"{len(in_range)} in range); at {worst.distance_m:g} m and "
-        f"{worst.rate_hz:g} Hz they sent {worst.member_tx_under_fire} frames "
-        f"in the flooded minute against {worst.member_tx_quiet} in a quiet one; "
-        f"where capture holds, delivery fell to {lowest.under_fire:.0%} at "
-        f"{lowest.distance_m:g} m and {lowest.rate_hz:g} Hz; forged originator learned in "
-        f"{len(believed)}/{len(runs)} runs",
+        GAP if believed or over_schedule or amplified else HELD,
+        f"{sweep.describe()}: members sent at most {most_requests} certificate "
+        f"requests in the flooded minute, against {CERT_REQUEST_BOUND} for one "
+        f"never-answered fetch each, and at most {challenges} next-hop "
+        f"challenges against {PROOF_CHALLENGE_BOUND}, over either in "
+        f"{len(over_schedule)}/{len(runs)} runs; their other frames at most "
+        f"{noisiest.other_tx} against {noisiest.other_tx_quiet} in a quiet minute, more than a "
+        f"quarter over in {len(amplified)}/{len(runs)} runs; where capture "
+        f"holds, delivery fell to {lowest.under_fire:.0%} at "
+        f"{lowest.distance_m:g} m and {lowest.rate_hz:g} Hz; forged originator "
+        f"learned in {len(believed)}/{len(runs)} runs",
     )
 
 
@@ -4576,6 +4775,7 @@ ATTACKS: list[Callable[[], Finding]] = [
     attack_forged_response_reaches_proof_handler,
     attack_challenge_nonce_is_unpredictable,
     attack_captured_challenge_replayed,
+    attack_replayed_proof_after_restart,
     attack_proof_survives_key_eviction_window,
     attack_forged_self_revocation_killswitch,
     attack_self_revocation_replay_after_reenrollment,

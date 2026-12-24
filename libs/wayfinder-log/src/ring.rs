@@ -308,6 +308,8 @@ pub fn logs_since(since_seq: u64, _max_records: usize) -> LogSnapshot {
 /// The ring's own behaviour, which only exists with the feature on.
 #[cfg(all(test, feature = "ring"))]
 mod tests {
+    use beans_rs::known_bug;
+
     use super::*;
 
     /// Push `n` records with ascending, easily-identifiable messages.
@@ -611,6 +613,18 @@ mod tests {
                 .any(|r| r.message == "global record" && r.target == "wayfinder-log::test"),
             "the pushed record is visible through the global reader"
         );
+    }
+
+    /// A client that was following a node before it restarted asks from its old
+    /// position, and must get the new boot's records. A fix also replaces
+    /// `since_seq_beyond_the_end_returns_nothing`, which pins the opposite.
+    #[known_bug("wf-ygzb", expected = "the boot records were skipped")]
+    #[test]
+    fn a_client_from_before_a_restart_gets_the_boot_records() {
+        let mut ring = Ring::new();
+        fill(&mut ring, 2);
+        let seqs: Vec<u64> = ring.since(5000, 16).records.iter().map(|r| r.seq).collect();
+        assert_eq!(seqs, [0, 1], "the boot records were skipped");
     }
 }
 

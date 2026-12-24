@@ -30,7 +30,10 @@ class Node:
     per-`Link`; `None` (the default) disables keep-alive transmission.
     `credential` is what this node presents to the mesh's root of trust;
     `None` (the default) leaves it an open, unauthenticated node — which
-    is also what every node is in a `Simulation` given no `mesh`."""
+    is also what every node is in a `Simulation` given no `mesh`.
+    `track_data` has it track whether the unicast traffic it sends arrives
+    (design 46), on every interface; read the result with
+    `PyDriver.delivery_ratios`."""
 
     name: str
     mobility: Mobility = dataclasses.field(default_factory=lambda: Static(Vec3()))
@@ -39,3 +42,4 @@ class Node:
     tick_interval_ms: int | None = None
     tx_keepalive_interval_ms: int | None = None
     credential: Credential | None = None
+    track_data: bool = False

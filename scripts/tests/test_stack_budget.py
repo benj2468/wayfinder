@@ -9,6 +9,8 @@ emits.
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 # `stack-budget.py` is a script with a hyphenated name, not a module.
 _SPEC = importlib.util.spec_from_file_location(
     "stack_budget", Path(__file__).resolve().parent.parent / "stack-budget.py"
@@ -547,6 +549,30 @@ def test_riscv_li_built_frame_is_counted():
     assert stack_budget.parse_frames(text, "riscv") == [("f", 4)]
 
 
+def test_riscv_shifted_li_frame_is_counted():
+    """A constant too big for `li`'s 12 bits but with nine zero low bits is
+    built with a shift, not a `lui`: `handle_router`'s prologue as CI's stable
+    built it on PR #476, 0x100 + (0x1b << 9) bytes in all."""
+    text = riscv(
+        "handle_router",
+        "addi\tsp, sp, -0x100",
+        "addi\ts0, sp, 0x100",
+        "li\ta3, 0x1b",
+        "slli\ta3, a3, 0x9",
+        "sub\tsp, sp, a3",
+    )
+    assert stack_budget.parse_frames(text, "riscv") == [
+        ("handle_router", 0x100 + (0x1B << 9))
+    ]
+    assert stack_budget.riscv_listing_errors(text) == []
+
+
+def test_riscv_shift_of_an_unknown_register_is_still_an_error():
+    text = riscv("f", "lw\ta3, 0x0(a0)", "slli\ta3, a3, 0x9", "sub\tsp, sp, a3")
+    assert stack_budget.parse_frames(text, "riscv") == []
+    assert len(stack_budget.riscv_listing_errors(text)) == 1
+
+
 def test_riscv_large_epilogue_is_not_a_frame():
     """The same constant added back on the way out."""
     text = riscv(
@@ -811,3 +837,20 @@ def test_every_esp_chip_has_a_parser_arch():
     is decided by `ARCHES`, not by "anything that is not ARM"."""
     assert set(stack_budget.ARCHES) == {"esp32", "esp32s3", "esp32c6"}
     assert all("FLASH" not in stack_budget.CHIPS[chip] for chip in stack_budget.ARCHES)
+
+
+@pytest.mark.known_bug("wf-nhmy", raises=AssertionError)
+def test_chain_through_mutual_recursion_is_not_cut_short():
+    """`b` is first reached through `a`, where `a` is already on the path. What
+    it costs there must not be reused where `a` is not."""
+    functions = {
+        "poll": (100, {"b", "z"}),
+        "b": (100, {"a", "big"}),
+        "a": (3000, {"b"}),
+        "big": (20000, set()),
+        "z": (10, {"a"}),
+    }
+    assert (
+        stack_budget.deepest_chain(functions, "poll")[0]
+        == 100 + 10 + 3000 + 100 + 20000
+    )

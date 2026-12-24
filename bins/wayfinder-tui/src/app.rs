@@ -8,6 +8,7 @@ use ratatui::widgets::TableState;
 use serde::Deserialize;
 use serde::Serialize;
 use wayfinder_protos::wayfinder::v1alpha::Alarms;
+use wayfinder_protos::wayfinder::v1alpha::DeliveryStatus;
 use wayfinder_protos::wayfinder::v1alpha::GetSecurityStatusResponse;
 use wayfinder_protos::wayfinder::v1alpha::KeepAliveTable;
 use wayfinder_protos::wayfinder::v1alpha::LinkFeaturesTable;
@@ -116,6 +117,8 @@ pub enum LinkFeatureGate {
     TxData,
     /// Accept inbound data-plane traffic on the link.
     RxData,
+    /// Track whether the traffic this node sends on the link arrives.
+    TrackData,
 }
 
 /// A single participation-gate flip queued by a keypress on the Links tab,
@@ -195,6 +198,9 @@ pub struct Snapshot {
     pub link_quality: LinkQualityTable,
     /// Per-interface participation-feature state; empty until first fetch.
     pub link_features: LinkFeaturesTable,
+    /// How much of the node's tracked traffic arrived. Empty until first fetch,
+    /// and on a node too old to say.
+    pub delivery: DeliveryStatus,
     /// Per-neighbor keep-alive heartbeat liveness table; empty until first
     /// fetch.
     pub keepalive: KeepAliveTable,
@@ -777,6 +783,7 @@ impl App {
             LinkFeatureGate::RxOgm => entry.rx_ogm,
             LinkFeatureGate::TxData => entry.tx_data,
             LinkFeatureGate::RxData => entry.rx_data,
+            LinkFeatureGate::TrackData => entry.track_data,
         };
         self.pending_link_feature_toggle = Some(LinkFeatureToggle {
             iface_idx: entry.iface_idx,
@@ -1313,6 +1320,7 @@ mod tests {
             rx_ogm: true,
             tx_data: true,
             rx_data: true,
+            track_data: false,
             tx_keepalive_interval_ms: None,
             iface_name: String::new(),
         }]);
@@ -1332,6 +1340,7 @@ mod tests {
             rx_ogm: true,
             tx_data: true,
             rx_data: true,
+            track_data: false,
             tx_keepalive_interval_ms: None,
             iface_name: String::new(),
         }]);
@@ -1349,6 +1358,7 @@ mod tests {
             rx_ogm: false,
             tx_data: true,
             rx_data: false,
+            track_data: false,
             tx_keepalive_interval_ms: None,
             iface_name: String::new(),
         }]);

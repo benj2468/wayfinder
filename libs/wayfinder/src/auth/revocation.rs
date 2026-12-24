@@ -107,6 +107,19 @@ impl<
         self.ingest_quietly(record, RESTORE_FLOOD_BUDGET)
     }
 
+    /// Offer a held revocation of this node again, against the certificate
+    /// now in force: kept only if it still cancels it, so a certificate issued
+    /// after the record's instant sheds it.
+    ///
+    /// What [`adopt_revocations`](Self::adopt_revocations) does for a fresh
+    /// state, for a certificate swapped into this one in place
+    /// ([`adopt_renewed_credential`](Self::adopt_renewed_credential)).
+    pub(crate) fn rejudge_self_revocation(&mut self) {
+        if let Some(record) = self.self_revocation.take() {
+            self.ingest_quietly(&record, 0);
+        }
+    }
+
     /// Ingest a record this node already held, leaving any pending Trickle
     /// reset as it was.
     fn ingest_quietly(&mut self, record: &RevocationRecord, floods_left: u8) -> bool {
@@ -1340,6 +1353,8 @@ mod durability {
     use crate::CentralRouter;
     use crate::DEFAULT_BATMAN_ETHER_TYPE;
     use interfaces::frame::LinkFrame;
+    use wayfinder_alarm::AlarmKind;
+    use wayfinder_alarm::Severity;
     use wayfinder_auth::Authority;
     use zerocopy::FromBytes;
 
@@ -1449,27 +1464,95 @@ mod durability {
         assert!(auth.ingest_revocation(&authority.revoke(mac(3), 50, 1000)));
         let full = auth.revocations_generation();
 
-        assert!(auth.ingest_revocation(&authority.revoke(mac(4), 50, 1000)));
+        let raised = crate::load::alarms(|| {
+            assert!(auth.ingest_revocation(&authority.revoke(mac(4), 50, 1000)));
+        });
 
+        // The forgotten node can come back while its certificate is valid.
+        assert_eq!(raised.len(), 1, "{raised:?}");
+        assert_eq!(raised[0].kind, AlarmKind::RevocationForgotten);
+        assert_eq!(raised[0].severity, Severity::Critical);
         assert_ne!(auth.revocations_generation(), full);
+    }
+
+    /// An expired record goes first and costs nothing, so it is no alarm.
+    #[test]
+    fn evicting_an_expired_revocation_raises_nothing() {
+        let authority = authority();
+        let mut list = RevocationList::<1>::new();
+        let raised = crate::load::alarms(|| {
+            list.upsert(authority.revoke(mac(3), 50, 1000), 0, 1000);
+            list.upsert(authority.revoke(mac(4), 50, 2000), 0, 1000);
+        });
+        assert!(raised.is_empty(), "{raised:?}");
+    }
+
+    /// Anyone in range can fill the link-quality table with made-up source
+    /// addresses. That must not hide a forgotten revocation, before or after.
+    #[test]
+    fn junk_from_an_outsider_does_not_hide_a_forgotten_revocation() {
+        fn junk(router: &mut CentralRouter) {
+            for n in 0..=crate::link_quality::LINK_QUALITY_CAPACITY as u8 {
+                let mut raw = [0u8; 20];
+                raw[..6].copy_from_slice(&[0xff; 6]);
+                raw[6..12].copy_from_slice(&[2, 0, 0, 0, 1, n]);
+                raw[12..14].copy_from_slice(&[0x12, 0x34]);
+                let frame = LinkFrame::ref_from_bytes(&raw).expect("a frame");
+                router.handle_frame(NOW, 0, frame, &mut [0; 1500], &mut ());
+            }
+        }
+
+        let authority = authority();
+        let mut router = enrolled(&authority);
+        let raised = crate::load::alarms(|| {
+            junk(&mut router);
+            for n in 0..=MAX_REVOKED as u8 {
+                router.ingest_revocation(&authority.revoke(mac(100 + n), 50, 1000), NOW);
+            }
+            junk(&mut router);
+        });
+
+        let find = |kind| raised.iter().find(|alarm| alarm.kind == kind);
+        let table = find(AlarmKind::TableSaturation).expect("the junk filled a table");
+        assert_eq!(table.severity, Severity::Info);
+        let forgotten = find(AlarmKind::RevocationForgotten).expect("still on the board");
+        assert_eq!(forgotten.severity, Severity::Critical);
+        assert_eq!(forgotten.count, 1);
     }
 
     /// A count restarted by a new `OgmAuth` could equal the last one saved
     /// while the list differs, here after a move to another mesh.
     #[test]
-    fn every_certificate_install_advances_the_generation() {
+    fn every_new_credential_install_advances_the_generation() {
         let authority = authority();
         let other = Authority::from_seed(&[7; 32], 0x1234);
         let mut router = enrolled(&authority);
         assert!(router.ingest_revocation(&authority.revoke(mac(3), 50, 1000), NOW));
         let saved = generation(&router);
 
-        router.set_auth(member(&authority, 2, mac(2), 100_000));
-        let renewed = generation(&router);
-        assert_ne!(renewed, saved);
-
         router.set_auth(member(&other, 2, mac(2), 100_000));
-        assert_ne!(generation(&router), renewed);
+        let moved = generation(&router);
+        assert_ne!(moved, saved);
+
+        router.set_auth(member(&authority, 2, mac(2), 100_000));
+        assert_ne!(generation(&router), moved);
+    }
+
+    /// A renewal of the same identity keeps its `OgmAuth` (wf-r3nw), so its
+    /// count does not restart and the list is unchanged: nothing for the shell
+    /// to save again.
+    #[test]
+    fn a_renewal_in_place_keeps_the_generation_and_the_list() {
+        let authority = authority();
+        let mut router = enrolled(&authority);
+        assert!(router.ingest_revocation(&authority.revoke(mac(3), 50, 1000), NOW));
+        let saved = generation(&router);
+
+        router.set_auth(member(&authority, 2, mac(2), 200_000));
+
+        assert_eq!(generation(&router), saved);
+        assert_eq!(router.auth().unwrap().cert().not_after.get(), 200_000);
+        assert!(router.auth().unwrap().revoked_macs().any(|m| m == mac(3)));
     }
 
     /// Going inert drops the `OgmAuth` and its count with it.
