@@ -20,6 +20,11 @@ differs. Speed 0 is that field's *static twin* (`static_twin`): every radio
 frozen where it started. Each field runs once per speed under each Trickle
 schedule in `SCHEDULES_MS`, from the same seed.
 
+A seed also draws the radios' Trickle jitter (`mac_seed`), the same at every
+speed, so the seeds sample many OGM schedules rather than one. `--mac-offset N`
+draws other jitter for the same fields. What that moved is in
+`sim/README.sim.md`, "A seed does not pick the OGM schedule unless asked".
+
 **Judging a route against the geometry.** Every `SAMPLE_MS` after `WARMUP_S`,
 for every ordered pair of radios (`tally`):
 
@@ -66,26 +71,25 @@ for a few seconds at a time with nothing moving: that is a routing fault,
 #286, and it is the baseline the stale share at speed is measured against.
 
 Before #289, loops were most of what speed added on default fields (seeds
-0-39, default schedule: 0.2% of reachable pairs still, 1.4% at 20 m/s).
-With #289 a moving field loops about as rarely as a still one (seeds 0-39,
-default schedule: 0.010% still and 0.016% at 20 m/s on default fields,
-0.13% and 0.09% on deep ones), and
+0-39, default schedule: 0.2% of reachable pairs still, 1.4% at 20 m/s). They
+no longer are, and
 `test_a_still_field_loops_no_more_than_it_did_with_289` and
-`test_a_moving_field_loops_no_more_than_it_did_with_289` keep it there. So on
-default fields movement now costs almost nothing (stale 0.010% still, 0.019%
-at 20 m/s), and on deep fields what it costs is gone links: stale 0.22% still
-and 1.18% at 20 m/s, 1.06% of it gone links, which the 4x-faster schedule
-cuts to 0.47% (0.30% gone). A weak link is left out: it is the router's path
-choice, which a still field makes as often.
+`test_a_moving_field_loops_no_more_than_it_did_with_289` keep it there.
+
+**What it finds.** Ranges over four draws of the jitter (`--mac-offset` 0,
+1000, 5000, 9000), seeds 0-39, on `main` at 4fa8ac1, pooled over reachable
+pairs. On default fields movement costs nothing measurable: 0.01-0.02% of
+routes are stale still and 0.01-0.03% at 20 m/s. On deep fields 0.22-0.29%
+are stale still and 0.88-0.94% at 20 m/s, 0.60-0.64% of it gone links. The
+50-500 ms schedule, at four times the frames, brings that 20 m/s figure down
+to 0.58-0.62% (offsets 0 and 1000 only). A weak link is left out: it is the
+router's path choice, which a still field makes as well.
 
 **What a schedule costs** is its steady advert traffic: frames per radio per
 second over the measured window (`Mobile.frames_per_radio_s`).
 
-Results (seeds 0-39) are in the PR that added this file (before #289), in
-the PR that re-ran it with #289, and on the page it exports.
-
 Run: `uv run --group sim python sim/scenarios/mobility_sweep.py [--seeds N]
-[--export DIR]`
+[--mac-offset N] [--export DIR]`
 """
 
 from __future__ import annotations
@@ -305,16 +309,20 @@ def run_field(
     field: str = "default",
     end_s: float = END_S,
     warmup_s: float = WARMUP_S,
+    mac_seed: int | None = None,
 ) -> Mobile:
     """Run `draw` with every radio on `trickle_ms` and no traffic, and judge
     every pair's route every `SAMPLE_MS` from `warmup_s` to `end_s`.
     `speed_m_s` and `field` only label the result; the draw's mobilities
-    are what move."""
+    are what move. `mac_seed` draws the radios' OGM schedule (`Simulation`'s
+    parameter of that name)."""
     names = list(draw.names)
     nodes = [
         Node(n, mobility=m, trickle=trickle_ms) for n, m in zip(names, draw.mobilities)
     ]
-    sim = Simulation(nodes, shared_lan(names, draw.radio), seed=draw.seed)
+    sim = Simulation(
+        nodes, shared_lan(names, draw.radio), seed=draw.seed, mac_seed=mac_seed
+    )
     totals: Counter = Counter(dict.fromkeys((*PAIR_STATES, "unreachable"), 0))
     frames_at: list[tuple[float, int]] = []
 
@@ -435,9 +443,12 @@ def run_sweep(
     fields: Sequence[str] = tuple(FIELDS),
     *,
     end_s: float = END_S,
+    mac_offset: int = 0,
 ) -> tuple[list[Mobile], list[tuple[str, int]]]:
     """Every seed of every field population at every speed under every
-    schedule. Returns the runs and the `(field, seed)`s that could not be
+    schedule, each seed on OGM jitter of its own (`mac_seed = seed +
+    mac_offset`): another `mac_offset` is another draw of the jitter over the
+    same fields. Returns the runs and the `(field, seed)`s that could not be
     drawn."""
     runs: list[Mobile] = []
     skipped: list[tuple[str, int]] = []
@@ -450,7 +461,14 @@ def run_sweep(
                 continue
             for trickle in schedules:
                 runs.extend(
-                    run_field(d, trickle, speed_m_s=s, field=field, end_s=end_s)
+                    run_field(
+                        d,
+                        trickle,
+                        speed_m_s=s,
+                        field=field,
+                        end_s=end_s,
+                        mac_seed=seed + mac_offset,
+                    )
                     for s, d in draws.items()
                 )
     return runs, skipped
@@ -551,7 +569,8 @@ def showcase(runs: Sequence[Mobile], *, seeds: int) -> Showcase:
             f"Each of {seeds} seeds draws a field from wayfinder_sim.randomise in each "
             "of two populations: default (6 to 24 radios, 0.4 to 1.5 km, 14 to 24 dBm) "
             "and deep (14 dBm over 1.2 to 1.5 km), on a 2.4 GHz channel with fading, "
-            f"{MOBILE_FRACTION:.0%} of the radios following waypoint routes. Each field "
+            f"{MOBILE_FRACTION:.0%} of the radios following waypoint routes. Each "
+            "seed also draws the radios' random advert timing. Each field "
             f"runs with its movers at {', '.join(_speed(s) for s in SPEEDS_M_S)}, under "
             f"each Trickle schedule ({', '.join(_label(s) for s in schedules)}), with no "
             f"traffic, for {END_S:.0f} s. From {WARMUP_S:.0f} s, every {SAMPLE_MS} ms, "
@@ -651,12 +670,18 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
     parser.add_argument("--seeds", type=int, default=len(SEEDS))
     parser.add_argument(
+        "--mac-offset",
+        type=int,
+        default=0,
+        help="draw every seed's OGM jitter from seed + this, over the same fields",
+    )
+    parser.add_argument(
         "--export", type=Path, help="write showcase JSON into this directory"
     )
     args = parser.parse_args(argv)
     wf.init_tracing()
 
-    runs, skipped = run_sweep(seeds=range(args.seeds))
+    runs, skipped = run_sweep(seeds=range(args.seeds), mac_offset=args.mac_offset)
     print_summary(runs, skipped)
     for r in runs:
         print(

@@ -128,8 +128,8 @@ half the radios on waypoint routes at 2 to 20 m/s (and each field's static
 twin), judging every pair's route every 0.5 s by walking it hop by hop against
 the geometry: working, missing, over a weak (grey-zone) link, over a gone link
 (a neighbour out of earshot), a dead end or a loop. Gone links, dead ends and
-loops together are what movement costs; on the default fields loops were
-most of it.
+loops together are what movement costs: nothing measurable on the default
+fields, and on the deep ones mostly gone links (figures in its docstring).
 Terrain and a contended medium are not drawn yet.
 
 ### A seed does not pick the OGM schedule unless asked
@@ -144,7 +144,8 @@ numbers those MACs under a prefix drawn from `mac_seed` instead (`0x02`, then
 four drawn bytes, then the number). The jitter reads only the last three drawn
 bytes and the number, so a `mac_seed` picks one of 2^24 schedules. And a sandbox file's optional `mac_seed`
 does the same in both engines, which draw the same MACs from it. Pass
-`mac_seed=seed` for a sweep whose error bars should cover the schedule. It is
+`mac_seed=seed` for a sweep whose error bars should cover the schedule, as
+`mobility_sweep.py` does (figures below). It is
 off by default because every published result and pinned preset seed was
 measured with the fixed MACs. `sim/scenarios/convergence_sweep.py` passes it;
 `FieldDraw.build_simulation()` and the other sweeps do not yet (wf-zywu).
@@ -180,6 +181,40 @@ as from the fixed schedule, so at this sample size it is unstable rather than
 shifted. So on these scenes the fixed MACs are not measurably biasing either
 the mean or the spread. A scene whose result turns on when OGMs go out can
 still differ, which is why the sweeps should sample the schedule (wf-zywu).
+
+`mobility_sweep.py` judges routes rather than timing them, and there the fixed
+MACs biased only the advert cost. Seeds 0-39 on `main` at 4fa8ac1, 200-2000 ms,
+fixed MACs against four schedule draws (`--mac-offset` 0, 1000, 5000, 9000).
+Shares are percent of reachable pairs, pooled; the last column is the draws'
+average minus fixed, with a 95% bootstrap interval (1000 resamples of whole
+fields):
+
+| fields, speed | measure | fixed | drawn | difference |
+| --- | --- | --- | --- | --- |
+| default, still | working | 95.55 | 95.50 to 95.62 | 0.00 [-0.36, +0.34] |
+| default, still | stale | 0.020 | 0.007 to 0.024 | -0.002 [-0.013, +0.008] |
+| default, 20 m/s | working | 94.35 | 94.11 to 94.26 | -0.16 [-0.32, -0.02] |
+| default, 20 m/s | stale | 0.027 | 0.012 to 0.028 | -0.006 [-0.020, +0.008] |
+| deep, still | working | 72.20 | 71.77 to 72.20 | -0.20 [-1.25, +0.83] |
+| deep, still | stale | 0.280 | 0.217 to 0.286 | -0.028 [-0.081, +0.024] |
+| deep, 20 m/s | working | 56.51 | 55.80 to 56.72 | -0.12 [-0.72, +0.62] |
+| deep, 20 m/s | stale | 0.889 | 0.883 to 0.943 | +0.016 [-0.072, +0.110] |
+
+Frames per radio per second rise by 0.04 to 0.06 (each interval excludes
+zero), about half a percent. The one share whose interval misses zero, working
+routes on default fields at 20 m/s, is one of eight and not a finding: it is
+weak links, and against four re-rolls of the channel alone the draws' weak-link
+share differs by +0.20 points [-0.02, +0.44].
+
+At 50-500 ms, run on the deep fields only and on two draws (offsets 0 and
+1000), stale routes at 20 m/s read 0.58 and 0.62 against 0.67 fixed, a
+difference of -0.07 [-0.15, 0.00]: borderline, and not resolved here.
+
+The sweep's conclusion stands on the draws. Movement at 20 m/s adds 0.65 points
+of stale routes on deep fields [+0.34, +1.04], and nothing measurable on default
+ones, 0.003 [-0.006, +0.010]. What one run cannot support is how much of the
+deep figure is loops: speed adds 0.03 to 0.15 points of them depending on the
+draw, and two of the four intervals include zero.
 
 `convergence_sweep.py` is the first sweep moved, and there the fixed MACs did
 bias one figure: what a schedule costs on the air. Over its seeds 0-199 (static
