@@ -59,7 +59,7 @@ longer (§6.2). Sinking it first takes all of that back.
 ## 2. Goals and non-goals
 
 - A route survives two OGMs lost in a row at any point of the sender's
-  backoff.
+  backoff, as long as the sender's `i_max` is no longer than ours (§3.1, §7).
 - A silent route is used only while no path with newer news exists.
 - Nothing is dropped sooner than today.
 - After a relay dies, traffic recovers at least as well as today.
@@ -96,17 +96,28 @@ still used if it is all there is.
 path for the destination runs through that neighbour, it uses the best of its
 other usable paths, sunk ones included, and drops the packet if it has none.
 Sending it back can only start a loop: the neighbour chose this node to get it
-closer. This covers unicast data, and the reachability probes that must take the
-same path as data. It is a rule about one *neighbour*, for relayed unicast; a
-flood still goes out of every interface, including the one it arrived on. §6.3
-is why it is here.
+closer. That holds whatever the packet carries, so all four of the engine's
+relays follow the rule:
+
+| relay | when its only path is back |
+|---|---|
+| `handle_unicast` (data and delivery reports) | the packet is dropped |
+| `handle_echo` (reachability probes) | dropped, with today's trace line |
+| `handle_credential_control` (certificates and renewals) | dropped |
+| multicast, for each remaining destination | that destination leaves the list and counts in `mcast_unroutable_dests`; the others are still sent |
+
+Each is what that relay does today when it has no route. §6 measured
+`handle_unicast` only; the other three rest on the argument above. The rule is
+about one *neighbour*, for relayed packets: a packet this node originates is not
+affected, and a flood still goes out of every interface, including the one it
+arrived on. §6.3 is why it is here.
 
 **In the code.** `path_late` gains the second row. `path_stale` computes
 `drop`. `select_path`, `next_hop_unproven_ok` and `purge_stale` keep sharing
 these two functions, so what is forwarded, reported and purged cannot disagree.
 Both are static integer functions on state already held; nothing is added to a
-record. `handle_unicast` and `handle_echo` ask for the next hop through one
-helper that takes `frame.src`. Its fallback skips design 47's bound on paths that
+record. The four relays ask for the next hop through one helper that takes
+`frame.src`. Its fallback skips design 47's bound on paths that
 might run back through this node, as `select_path` does when its next hop is
 unusable.
 
@@ -416,10 +427,13 @@ good relay, 5% loss a hop, with a poor one at 30% beside it, 300 seeds):
 | 6 × | −0.9 ±0.6 | −1.9 ±0.9 | +0.2 ±1.5 | +0.5 ±0.4 | +0.1 ±0.1 |
 
 Sooner is better once a relay has died: against 6, 3 gains 1.5 ±0.3 and
-1.8 ±0.5 points in the first two columns, and 8 loses 0.6. But 2 gives up a
+1.8 ±0.5 points in the first two columns, and 8 (not in the table) loses 0.6 in
+each. But 2 gives up a
 healthy good relay for the poor one too readily, while 3 is level with today. It also changes next hops on still deep fields about 7% more
 often than today, against 3% for 3. **Three is the smallest value tested that
 costs nothing while everything works.** The multiplier has no effect on §6.1.
+The sweep ran without the no-send-back rule; adding it to the row for 3 changes
+no figure there.
 
 The drop floor, with sinking at 6, as new links that lose their route and
 working routes on deep fields 0–39 against the floor of 6:
@@ -548,7 +562,8 @@ drop or detour gets a trace line. Showing each link's keep-alive cadence is wf-r
    make one lost keep-alive sink a live neighbour's paths until its next one.
 5. **Part C as design 58 had it**, with the longer `6 × peak` budget.
    Recommended.
-6. **A relay never sends a packet back to the neighbour it came from.**
+6. **A relay never sends a packet back to the neighbour it came from**, in all
+   four relays: unicast, probes, credential packets and multicast (§3).
    Recommended. It removes every loop with keep-alives on in §6.2's mesh,
    including those `main` has today, at no cost in delivery. Longer loops on
    large meshes stay as they are today (§6.3).
@@ -558,8 +573,8 @@ drop or detour gets a trace line. Showing each link's keep-alive cadence is wf-r
 Two PRs, each test-first, in either order:
 
 1. **Part A**, completes `wf-q7ne`. `libs/batman/src/engine.rs` (`path_late`,
-   `path_stale`, `is_stale`, the docs of `blend_interval_ms`, `handle_unicast`,
-   `handle_echo`), `lib.rs` (a constant for the 3, `MAX_MISSED_OGMS`'s doc).
+   `path_stale`, `is_stale`, the docs of `blend_interval_ms`, the four
+   relays of §3's table), `lib.rs` (a constant for the 3, `MAX_MISSED_OGMS`'s doc).
    Tests:
    - one and two OGMs lost after three heard, with a real `TrickleTimer`:
      `next_hop` still answers;
@@ -570,7 +585,10 @@ Two PRs, each test-first, in either order:
    - §3.2's two nodes do not pick each other;
    - a relay whose best path is the packet's sender uses its next best path,
      even a sunk one, and drops the packet when it has none; the same for a
-     probe, and a packet this node originates is not affected;
+     probe and a credential packet;
+   - a multicast destination whose only path is back leaves the list and is
+     counted, while the other destinations are still forwarded;
+   - a packet this node originates is not affected;
    - §6.3's longest loop, in `libs/wayfinder-test`, does not form;
    - a destination with one radio towards a good relay and one towards a poor
      one, on a backed-off schedule: one lost OGM does not move traffic to the
@@ -585,7 +603,7 @@ Two PRs, each test-first, in either order:
    `a_quiet_fast_link_gives_way_to_lora_on_an_open_mesh`, traffic leaves a
    dead fast link within 31 s and returns when it recovers.
 
-The prototype of A, with the rule for relays, passes `libs/batman`'s 320 existing
+The prototype of A, with the rule in `handle_unicast` only, passes `libs/batman`'s 320 existing
 tests unchanged.
 
 Every part runs `just bench-alloc`, quotes the forwarding benches, and builds
