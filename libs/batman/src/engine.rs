@@ -3314,6 +3314,73 @@ mod tests {
         );
     }
 
+    /// Push originators through a full table from `t` until `first`'s entry has
+    /// left the eviction memory, keeping neighbor 2 heard. Returns the new time.
+    fn overflow_eviction_memory(engine: &mut BatmanEngine<4>, mut t: u64, first: u8) -> u64 {
+        for i in 0..crate::EVICTED_SEQNO_MEMORY as u8 + 4 {
+            t += 10;
+            rx_at(engine, t, &ogm_frame(2, 1, 100 + u32::from(i)));
+            rx_at(engine, t + 1, &relayed_ogm_frame(100 + i, 2, 1, 1));
+        }
+        assert!(!engine.originator_table.contains_key(&mac(first)));
+        assert!(!engine.evicted_seqnos.iter().any(|e| e.orig == mac(first)));
+        t
+    }
+
+    /// **wf-m16s.** With more originators outside the table than the eviction
+    /// memory holds, a neighbor evicted and heard again looked new, and reset
+    /// Trickle. Every node did it every round, so the whole mesh announced at
+    /// `i_min`: 7x the advert traffic with 64 nodes and 32 slots. A neighbor
+    /// that has echoed our OGM is not new, whatever the tables have forgotten.
+    #[test]
+    fn a_neighbor_that_hears_us_does_not_reset_trickle_once_forgotten() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        let t = full_table(&mut engine);
+        rx_at(&mut engine, t + 10, &ogm_frame(3, 1, 1));
+        let _ = engine.symmetry.emitted(0, 1);
+        engine.note_echo(core::time::Duration::from_millis(t + 11), mac(3), 1);
+        let t = overflow_eviction_memory(&mut engine, t + 20, 3);
+        let backed_off = back_off(&mut engine, t);
+
+        rx_at(&mut engine, t + 10, &ogm_frame(3, 1, 2));
+
+        assert!(engine.originator_table.contains_key(&mac(3)));
+        assert_eq!(engine.ogm_timers[0].interval(), backed_off);
+    }
+
+    /// The same on an authenticated mesh, where a neighbor's proof stands in
+    /// for the echo.
+    #[test]
+    fn a_proven_neighbor_does_not_reset_trickle_once_forgotten() {
+        let mut engine = BatmanEngine::<4>::new(mac(1));
+        engine.set_require_proof(true);
+        engine.note_proven(core::time::Duration::ZERO, mac(2), 0);
+        let t = full_table(&mut engine);
+        rx_at(&mut engine, t + 10, &ogm_frame(3, 1, 1));
+        engine.note_proven(core::time::Duration::from_millis(t + 11), mac(3), 0);
+        let t = overflow_eviction_memory(&mut engine, t + 20, 3);
+        let backed_off = back_off(&mut engine, t);
+
+        rx_at(&mut engine, t + 10, &ogm_frame(3, 1, 2));
+
+        assert!(engine.originator_table.contains_key(&mac(3)));
+        assert_eq!(engine.ogm_timers[0].interval(), backed_off);
+    }
+
+    /// **wf-m16s, the flood half.** A copy of an OGM this node already flooded
+    /// is not flooded again after its originator has left the eviction memory
+    /// as well as the table. A newer one still is.
+    #[test]
+    fn a_seqno_already_flooded_is_not_reflooded_once_its_originator_is_forgotten() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        let t = full_table(&mut engine);
+        rx_at(&mut engine, t + 10, &relayed_ogm_frame(13, 2, 1, 1));
+        let t = overflow_eviction_memory(&mut engine, t + 20, 10);
+
+        assert!(!rx_at(&mut engine, t + 5, &relayed_ogm_frame(10, 3, 1, 1)));
+        assert!(rx_at(&mut engine, t + 6, &relayed_ogm_frame(10, 3, 1, 2)));
+    }
+
     /// The eviction memory is bounded: past [`crate::EVICTED_SEQNO_MEMORY`]
     /// evictions the oldest is forgotten, and re-learning a forgotten
     /// originator is a first sighting again, exactly as before #104.
