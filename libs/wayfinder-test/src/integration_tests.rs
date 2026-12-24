@@ -1206,6 +1206,33 @@ fn a_star_switch_naming_an_unwired_hub_is_rejected() {
     );
 }
 
+/// Sixteen nodes in range of each other is a loud mesh, since each re-floods
+/// every other's OGMs, and it is loudest while it starts up. None of that is a
+/// flood or an overload.
+#[test]
+fn a_crowded_healthy_mesh_raises_no_alarms() {
+    setup();
+    let mut config = TestConfig::default();
+    config.switches.push(TestSwitchConfig::shared("air"));
+    for n in 0..16 {
+        config.machines.push(TestMachineConfig {
+            name: format!("node{n}"),
+            wayfinder: Config {
+                links: vec![LinkConfig::test("air")],
+                ..Default::default()
+            },
+        });
+    }
+    let mut harness = config.validate().unwrap();
+    harness.advance_trickle(Duration::from_secs(120));
+
+    for (name, node) in &harness.machines {
+        assert_eq!(node.router().originator_count(), 15, "{name} converged");
+        let alarms = node.alarms();
+        assert!(alarms.is_empty(), "{name}: {alarms:?}");
+    }
+}
+
 /// A hub-and-spoke fabric: one switch in star mode, so a spoke's transmission
 /// reaches only the hub (see [`Switch::set_hub_port`]). Every node has exactly
 /// one interface, which is the point: the hub's only path to `spokeB` is the

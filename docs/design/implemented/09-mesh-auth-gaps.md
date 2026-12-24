@@ -652,6 +652,12 @@ monotonic counter keyed by this node's pairwise key *with itself* — a
 Diffie-Hellman against its own public key, which only the holder of its secret
 can compute. No RNG to plumb through every board.
 
+*Corrected later (wf-qnp6):* that key is the same after every restart, and the
+counter began again at 0, so nonces repeated and a recorded answer proved a
+neighbour again. The key now mixes in entropy drawn at each boot
+(`docs/design/51-challenge-nonce-session.md`), on every node that seeds it.
+`attack_replayed_proof_after_restart` in `sim/scenarios/red_team.py` judges it.
+
 **Domain separation is load-bearing.** A challenge response is a `frame_tag`
 under the same pairwise key `tag_directed` uses, so the two could collide. The
 response's `context` is `CHALLENGE_RESP_DOMAIN ‖ responder_mac` while
@@ -2157,11 +2163,8 @@ row, because it reads as an oversight otherwise.
 
 **What is still not covered.** The two eviction paths that *cause* a swept proof
 — `evict_expired_neighbors` and `cache_neighbor`'s full-table overwrite — are
-reported at their branch point only as a `debug!` and, for the saturation case,
-not at all. `AlarmKind::TableSaturation` exists and is the right instrument for
-the second, since the alarm board coalesces where a log line floods; that is a
-change to `auth.rs`'s eviction policy reporting rather than to this metric path,
-and it is not done here.
+reported at their branch point only as a `debug!` for the first. The second,
+the saturation case, has raised `AlarmKind::TableSaturation` since wf-d4op.
 
 Not surfaced on the web dashboard's metrics tab, which shows a curated subset
 that already excludes the sibling drop counters (`untaggable_drop_rate`,

@@ -51,6 +51,7 @@ use tracing::error;
 use tracing::info;
 use tracing::trace;
 use tracing::warn;
+use wayfinder_alarm::Severity;
 use wayfinder_auth::MembershipCert;
 use zerocopy::FromBytes;
 use zerocopy::IntoBytes;
@@ -204,6 +205,7 @@ pub mod delivery;
 /// allocation-free core so the router can gate traffic on every deployment.
 pub mod features;
 pub mod link;
+pub mod load;
 
 #[cfg(test)]
 mod capacity_tests;
@@ -691,6 +693,13 @@ pub struct CentralRouter<
     /// Per-interface transmit-rate estimators, indexed by interface
     /// registration order (`iface_idx`).
     tx_rates: [RateEstimator; INTERFACES],
+    /// What each interface failed to send, indexed like `tx_rates`.
+    tx_drops: [crate::load::TxDrops; INTERFACES],
+    /// Frames a full outgoing buffer refused — see
+    /// [`staging_drops`](CentralRouter::staging_drops).
+    staging_drops: u32,
+    /// The share of recent passes in which that buffer refused a frame.
+    staging_share: crate::load::LossShare,
     /// Number of interfaces actually in use — the count of distinct indices the
     /// router has seen configured or carrying traffic, capped at
     /// `INTERFACES`.  Bounds the slice [`interface_throughput`] reports so
@@ -905,6 +914,9 @@ impl<
             link_quality: LinkQualityTable::new(),
             rx_rates: [RateEstimator::default(); INTERFACES],
             tx_rates: [RateEstimator::default(); INTERFACES],
+            tx_drops: [crate::load::TxDrops::default(); INTERFACES],
+            staging_drops: 0,
+            staging_share: crate::load::LossShare::default(),
             iface_count: 0,
             auth: None,
             swept_key_generation: 0,
@@ -1991,8 +2003,13 @@ impl<
         //    dropped below anyway, so there is no clamp left to preserve.
         if !shunned {
             let quality = normalize_quality(&metrics);
-            self.link_quality
-                .update(Millis::from_duration(now), frame.src, iface_idx, quality);
+            let full =
+                self.link_quality
+                    .update(Millis::from_duration(now), frame.src, iface_idx, quality);
+            if full {
+                // `Info`, since anyone in range can cause it.
+                load::report_full_table(Severity::Info, "link_quality");
+            }
         }
 
         // 0b. Account the frame against this interface's ingress rate before
@@ -2185,6 +2202,7 @@ impl<
         let action = self
             .batman
             .handle_rx(now, frame, local_quality, &mut reply, out);
+        self.report_full_table();
         trace!(
             reply_dst = ?reply.dst,
             reply_protocol = %format_args!("0x{:04x}", reply.protocol),
@@ -2863,6 +2881,7 @@ impl<
     /// routers forward the corresponding multicast traffic toward us.
     pub fn set_local_mcast_groups(&mut self, now: core::time::Duration, groups: &[Mac]) {
         self.batman.set_local_mcast_groups(now, groups);
+        self.report_full_table();
     }
 
     /// Wrap host data for a whole set of multicast listeners, emitting one
@@ -4116,8 +4135,70 @@ impl<
     pub fn record_tx(&mut self, idx: usize, bytes: usize, now: Duration) {
         if let Some(e) = self.tx_rates.get_mut(idx) {
             e.observe(now, bytes);
+            self.tx_drops[idx].note(Millis::from_duration(now), None);
             self.touch_iface(idx);
         }
+    }
+
+    /// Record that interface `idx` did not send a frame it was given at `now`,
+    /// the counterpart of [`record_tx`](Self::record_tx) for a send that failed.
+    ///
+    /// Returns whether the link now drops a large share of its frames for that
+    /// reason, so a caller can tell a passing failure from a lasting one. A
+    /// no-op returning `false` for `idx >= INTERFACES`.
+    pub fn record_tx_drop(&mut self, idx: usize, drop: load::TxDrop, now: Duration) -> bool {
+        let Some(drops) = self.tx_drops.get_mut(idx) else {
+            return false;
+        };
+        let persistent = drops.note(Millis::from_duration(now), Some(drop));
+        self.touch_iface(idx);
+        persistent
+    }
+
+    /// What interface `idx` has failed to send, as of `now`. `None` for
+    /// `idx >= `[`num_interfaces`](Self::num_interfaces).
+    pub fn interface_tx_drops(&self, idx: usize, now: Duration) -> Option<load::InterfaceTxDrops> {
+        (idx < self.iface_count).then(|| self.tx_drops[idx].read(Millis::from_duration(now)))
+    }
+
+    /// Record one pass of a driver that stages outgoing frames in a fixed
+    /// buffer: how many it `accepted`, and how many it `refused` for being full.
+    ///
+    /// Returns whether a large share of recent passes now refuse something.
+    pub fn record_staged(&mut self, accepted: usize, refused: usize) -> bool {
+        // One event for the pass and not one per frame: a one-radio board has
+        // room for one frame, so a single ordinary burst refuses several.
+        if accepted > 0 || refused > 0 {
+            self.staging_share.note(refused > 0);
+        }
+        self.staging_drops = self
+            .staging_drops
+            .saturating_add(u32::try_from(refused).unwrap_or(u32::MAX));
+        refused > 0 && self.staging_share.is_high()
+    }
+
+    /// Raise an alarm if one of the engine's tables has run out of room since
+    /// the last call.
+    fn report_full_table(&mut self) {
+        if let Some(table) = self.batman.take_table_full() {
+            let severity = match table {
+                // Costs at worst a repeated broadcast.
+                batman::FullTable::BroadcastDedup => Severity::Info,
+                _ => Severity::Warning,
+            };
+            load::report_full_table(severity, table.name());
+        }
+    }
+
+    /// Frames refused because the outgoing buffer was full, since startup.
+    /// Saturates.
+    ///
+    /// Counted for the node and not per interface, because one buffer serves
+    /// every link. Always zero on a host, whose buffer grows. A multicast that
+    /// was refused as one frame and then again as separate copies counts each
+    /// refusal.
+    pub fn staging_drops(&self) -> u32 {
+        self.staging_drops
     }
 
     /// Number of interfaces the router is tracking throughput for — those

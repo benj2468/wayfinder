@@ -79,6 +79,7 @@ use wayfinder::interfaces::frame::LinkFrame;
 use wayfinder::interfaces::frame::Mac;
 use wayfinder::link::FanOut;
 use wayfinder::link::Received;
+use wayfinder::load::TxDrop;
 use wayfinder::router_ops::OgmAuthOps;
 use wayfinder::router_ops::RouterAuthOps;
 use wayfinder::router_ops::RouterOps;
@@ -1336,6 +1337,84 @@ pub fn handle_link_result<R: RouterOps>(
     }
 }
 
+/// Record what became of one frame handed to link `idx`: the bytes it sent, or
+/// why it sent none.
+///
+/// Every shell calls this once per send, so the counts and alarms behind it
+/// mean the same thing on a board and on a host. A failure costs the frame and
+/// nothing else.
+///
+/// The log stays at `trace!`: a busy medium is something any transmitter in
+/// range can cause, and the alarm already logs once when the condition starts.
+pub fn note_send_result<R: RouterOps>(
+    router: &mut R,
+    idx: usize,
+    result: Result<usize, LinkError>,
+    now: Duration,
+) {
+    match result {
+        Ok(sent) => router.record_tx(idx, sent, now),
+        // No radio in this slot: expected on a board whose link array is sized
+        // for hardware it may not have. Recording it would publish an interface
+        // that isn't there.
+        Err(LinkError::NotPresent) => trace!(iface = idx, "drop: no radio on this link"),
+        // Reachable from ambient RF: any neighbour transmitting, or a
+        // co-channel Wi-Fi AP, makes the channel busy. So one is not worth a
+        // word, and only a lasting shortage is.
+        Err(LinkError::MediumBusy) => {
+            trace!(iface = idx, "drop: medium busy");
+            if router.record_tx_drop(idx, TxDrop::Busy, now) {
+                report_overload(Subject::Interface(idx as u8), "medium busy");
+            }
+        }
+        Err(error) => {
+            trace!(iface = idx, ?error, "drop: link send failed");
+            let persistent = router.record_tx_drop(idx, TxDrop::Failed, now);
+            report_send_error(idx, &error, persistent);
+        }
+    }
+}
+
+/// Raise the alarm that this node has more to send than it can.
+#[cold]
+#[inline(never)]
+fn report_overload(subject: Subject, reason: &'static str) {
+    alarm!(
+        Severity::Warning,
+        AlarmKind::Overloaded,
+        subject,
+        "{}",
+        reason
+    );
+}
+
+/// Raise the alarm that interface `idx` failed to send, as a warning once that
+/// is `persistent`.
+#[cold]
+#[inline(never)]
+fn report_send_error(idx: usize, error: &LinkError, persistent: bool) {
+    let severity = if persistent {
+        Severity::Warning
+    } else {
+        Severity::Info
+    };
+    alarm!(
+        severity,
+        AlarmKind::LinkErrors,
+        Subject::Interface(idx as u8),
+        "send: {:?}",
+        error
+    );
+}
+
+/// Record how one pass of a shell with a fixed outgoing buffer went: the frames
+/// it `accepted`, and those it `refused` because the buffer was full.
+pub fn note_staging<R: RouterOps>(router: &mut R, accepted: usize, refused: usize) {
+    if router.record_staged(accepted, refused) {
+        report_overload(Subject::None, "outgoing buffer full");
+    }
+}
+
 /// Plan the periodic work into `sink` — OGMs and keep-alives on their
 /// independent schedules, plus any next-hop proof, reachability probe or
 /// delivery report that has fallen due.
@@ -1610,10 +1689,46 @@ pub fn plan_dispatch<'a, R: RouterOps>(
         }
     }
 
+    // Design 36 §4.2: a pairwise-tagged frame counts as sent toward its next
+    // hop only once it has somewhere to go, so this sits after the tracked
+    // frame-size drop above. Counting at tagging time would
+    // charge the neighbour for a frame this node dropped on its own transmit
+    // gate or for want of a route. Only a frame that carries a trailer can
+    // count, so the one comparison below is all an untagged frame (auth off,
+    // or an exempt sub-type) pays; the helper decides the rest.
+    if send_len != body_len && !targets.is_empty() {
+        note_directed_sent(router, dst, protocol, &buf[..body_len]);
+    }
+
     Some(DispatchPlan {
         payload: &buf[..send_len],
         targets,
     })
+}
+
+/// Count one committed pairwise-tagged frame toward next hop `dst` in design
+/// 36's delivery ledger, given the frame's `protocol` and untagged `body`.
+///
+/// Only the `Tag` form counts. `NonceTag` (a proof response) and `Fanout`
+/// (one transmission, several audiences) are left out, as the receiving side
+/// leaves them out of `accepted`, so the form is re-read from the body here.
+///
+/// Kept out of line on purpose. Inlined, the ledger's table scans made
+/// `plan_dispatch` large enough that the compiler stopped inlining its egress
+/// lookup: `tx/unicast_resolved` slowed by about 17 ns (+35%) against `main`.
+/// The proof form is re-read here rather than returned by
+/// `tag_directed_into` only to keep that function's signature as on `main`;
+/// it is not a measured cost. The `host/unicast_forward` slowdown this ledger
+/// brings follows the router's size, not this code (wf-ljt8). As it stands, a
+/// frame that reaches no call here pays one length comparison.
+#[inline(never)]
+fn note_directed_sent<R: RouterOps>(router: &mut R, dst: Mac, protocol: u16, body: &[u8]) {
+    if protocol != DEFAULT_BATMAN_ETHER_TYPE || required_proof(body) != RequiredProof::Tag {
+        return;
+    }
+    if let Some(auth) = router.auth_mut() {
+        auth.note_directed_sent(dst);
+    }
 }
 
 #[cfg(test)]
@@ -2524,6 +2639,96 @@ mod tests {
         assert_eq!(raised.kind, AlarmKind::LinkErrors);
         assert_eq!(raised.subject, Subject::Interface(1));
         assert_eq!(raised.count, 3);
+    }
+
+    /// Report `n` failed sends on interface 1 and return what that raised.
+    fn alarms_after_failed_sends(
+        n: usize,
+        error: fn() -> LinkError,
+    ) -> std::vec::Vec<wayfinder_alarm::Alarm> {
+        let mut router = router_with_interfaces(2);
+        let board = std::sync::Arc::new(wayfinder_alarm::SharedBoard::new());
+        wayfinder_alarm::with_board(&board, || {
+            for _ in 0..n {
+                note_send_result(&mut router, 1, Err(error()), Duration::from_secs(1));
+            }
+        });
+        board.snapshot().alarms
+    }
+
+    /// A busy medium is ordinary until it lasts: the first few drops are
+    /// counted and say nothing, and then the link is overloaded.
+    #[test]
+    fn a_link_that_stays_busy_is_overloaded() {
+        assert!(alarms_after_failed_sends(4, || LinkError::MediumBusy).is_empty());
+
+        let alarms = alarms_after_failed_sends(6, || LinkError::MediumBusy);
+        assert_eq!(alarms.len(), 1, "{alarms:?}");
+        assert_eq!(alarms[0].kind, AlarmKind::Overloaded);
+        assert_eq!(alarms[0].subject, Subject::Interface(1));
+        assert_eq!(alarms[0].severity, Severity::Warning);
+    }
+
+    /// A link that fails outright is broken, not overloaded. It says so at
+    /// once, and more loudly when it keeps failing.
+    #[test]
+    fn a_failed_send_is_a_link_error_that_escalates() {
+        let alarms = alarms_after_failed_sends(1, || LinkError::Io);
+        assert_eq!(alarms.len(), 1, "{alarms:?}");
+        assert_eq!(alarms[0].kind, AlarmKind::LinkErrors);
+        assert_eq!(alarms[0].severity, Severity::Info);
+
+        let alarms = alarms_after_failed_sends(5, || LinkError::TransmitFailed);
+        assert_eq!(alarms.len(), 1, "{alarms:?}");
+        assert_eq!(alarms[0].kind, AlarmKind::LinkErrors);
+        assert_eq!(alarms[0].severity, Severity::Warning);
+    }
+
+    /// A slot with no radio drops nothing, because it was never a link.
+    #[test]
+    fn an_absent_link_neither_counts_nor_alarms() {
+        assert!(alarms_after_failed_sends(50, || LinkError::NotPresent).is_empty());
+        let mut router = CentralRouter::new(mac(1));
+        let now = Duration::from_secs(1);
+        note_send_result(&mut router, 0, Err(LinkError::NotPresent), now);
+        assert_eq!(router.num_interfaces(), 0);
+    }
+
+    #[test]
+    fn send_results_reach_the_routers_counts() {
+        let mut router = CentralRouter::new(mac(1));
+        let now = Duration::from_secs(1);
+        note_send_result(&mut router, 0, Ok(100), now);
+        note_send_result(&mut router, 0, Err(LinkError::MediumBusy), now);
+        note_send_result(&mut router, 0, Err(LinkError::Io), now);
+        note_send_result(&mut router, 0, Err(LinkError::BufferFull), now);
+
+        let drops = router.interface_tx_drops(0, now).unwrap();
+        assert_eq!((drops.busy, drops.failed), (1, 2));
+        let sent = router
+            .interface_throughput(0, now + Duration::from_secs(1))
+            .unwrap();
+        assert!(sent.tx_bps > 0.0);
+    }
+
+    /// The outgoing buffer serves every link, so its alarm names the node.
+    #[test]
+    fn an_outgoing_buffer_that_stays_full_is_overloaded() {
+        let mut router = router_with_interfaces(2);
+        let board = std::sync::Arc::new(wayfinder_alarm::SharedBoard::new());
+        wayfinder_alarm::with_board(&board, || note_staging(&mut router, 1, 9));
+        assert!(board.snapshot().alarms.is_empty(), "one pass is a burst");
+
+        wayfinder_alarm::with_board(&board, || {
+            for _ in 0..4 {
+                note_staging(&mut router, 1, 1);
+            }
+        });
+        let alarms = board.snapshot().alarms;
+        assert_eq!(alarms.len(), 1, "{alarms:?}");
+        assert_eq!(alarms[0].kind, AlarmKind::Overloaded);
+        assert_eq!(alarms[0].subject, Subject::None);
+        assert_eq!(router.staging_drops(), 13);
     }
 
     /// A frame that arrived but did not parse is the *sender's* fault, and the
@@ -3683,6 +3888,92 @@ mod tests {
             router.proof_current(Duration::ZERO, mac(2)),
             "a genuine, pairwise-tagged proof response must still be credited"
         );
+    }
+
+    /// Plan a tagged unicast to the proven neighbour `mac(2)` over one
+    /// interface, returning how many interfaces the plan targets.
+    fn plan_unicast_to_peer(router: &mut CentralRouter) -> usize {
+        let payload = unicast_bytes(mac(2), b"data");
+        let mut buf = payload.clone();
+        buf.resize(payload.len() + DIRECTED_TRAILER_LEN, 0);
+        plan_dispatch(
+            router,
+            Duration::ZERO,
+            mac(2),
+            DEFAULT_BATMAN_ETHER_TYPE,
+            Egress::Auto,
+            payload.len(),
+            &mut buf,
+            &[None],
+        )
+        .expect("a proven neighbour has a key, so the frame is tagged")
+        .targets()
+        .iter()
+        .count()
+    }
+
+    /// The frames design 36 has said were sent to `mac(2)`.
+    fn sent_to_peer(router: &mut CentralRouter) -> u32 {
+        router
+            .auth_mut()
+            .unwrap()
+            .delivery_counts(mac(2))
+            .map_or(0, |c| c.sent)
+    }
+
+    /// A tagged directed frame with an interface to go out on counts once as
+    /// sent toward its next hop (design 36 §4.2).
+    #[test]
+    fn a_dispatched_directed_frame_counts_as_sent_once() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (mut router, mut peer) = router_with_verified_peer(&authority);
+        prove_peer(&mut router, &mut peer);
+        let before = sent_to_peer(&mut router);
+
+        assert_eq!(plan_unicast_to_peer(&mut router), 1);
+        assert_eq!(sent_to_peer(&mut router), before + 1);
+    }
+
+    /// A tagged frame the transmit gate then drops was never sent toward
+    /// anyone, so it must not count as sent and lost (design 36 §5.4, test
+    /// 10). Counting it would fail an honest neighbour for this node's own
+    /// configuration.
+    #[test]
+    fn a_directed_frame_dropped_on_the_transmit_gate_is_not_counted() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (mut router, mut peer) = router_with_verified_peer(&authority);
+        prove_peer(&mut router, &mut peer);
+        router.set_link_features(
+            0,
+            wayfinder::features::LinkFeatures {
+                tx_data: false,
+                ..Default::default()
+            },
+        );
+        let before = sent_to_peer(&mut router);
+
+        assert_eq!(plan_unicast_to_peer(&mut router), 0, "gated off");
+        assert_eq!(sent_to_peer(&mut router), before);
+    }
+
+    /// The same for a frame with no route: tagged, then planned to nowhere.
+    #[test]
+    fn a_directed_frame_with_no_route_is_not_counted() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        // The peer's OGM goes straight to auth, not through the engine: its
+        // key is cached (so the frame is tagged), but the engine never learned
+        // it as an originator, so there is no route to it.
+        let mut router = CentralRouter::new(mac(1));
+        router.set_auth(member_auth(&authority, 1, mac(1)));
+        let mut peer = member_auth(&authority, 2, mac(2));
+        let ogm = signed_ogm_bytes(&mut peer, mac(2), 1);
+        assert_eq!(
+            router.auth_mut().unwrap().verify_ogm(&ogm),
+            OgmVerdict::Verified
+        );
+
+        assert_eq!(plan_unicast_to_peer(&mut router), 0, "no route");
+        assert_eq!(sent_to_peer(&mut router), 0);
     }
 
     /// The proof requirement is a property of the BATMAN sub-type: every

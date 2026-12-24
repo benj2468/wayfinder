@@ -161,7 +161,16 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
     /// quality estimate untouched, so a metric-less link reports *unknown*
     /// rather than a fabricated zero, and one metric-less frame on a radio
     /// link cannot wipe out an estimate built from real samples.
-    pub fn update(&mut self, now: Millis, neighbor: Ident, iface_idx: usize, sample: Option<u8>) {
+    ///
+    /// Returns whether the table was full, so that another link's record was
+    /// replaced to make room for this one.
+    pub fn update(
+        &mut self,
+        now: Millis,
+        neighbor: Ident,
+        iface_idx: usize,
+        sample: Option<u8>,
+    ) -> bool {
         if let Some(e) = self
             .entries
             .iter_mut()
@@ -183,7 +192,7 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
                     None => sample,
                 });
             }
-            return;
+            return false;
         }
 
         let new_entry = LinkQualityRecord {
@@ -194,7 +203,8 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
             last_heard: now,
         };
 
-        if self.entries.push(new_entry).is_err() {
+        let full = self.entries.push(new_entry).is_err();
+        if full {
             // Capacity reached — replace the weakest entry.  This biases the
             // table toward retaining links that are actually useful.
             if let Some((idx, _)) = self
@@ -206,6 +216,7 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
                 self.entries[idx] = new_entry;
             }
         }
+        full
     }
 
     /// The interface to reach `neighbor` on, among those `link` describes, or

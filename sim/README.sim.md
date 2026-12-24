@@ -146,8 +146,8 @@ bytes and the number, so a `mac_seed` picks one of 2^24 schedules. And a sandbox
 does the same in both engines, which draw the same MACs from it. Pass
 `mac_seed=seed` for a sweep whose error bars should cover the schedule. It is
 off by default because every published result and pinned preset seed was
-measured with the fixed MACs; `build_simulation()` and the sweeps do not pass
-it yet.
+measured with the fixed MACs. `sim/scenarios/convergence_sweep.py` passes it;
+`FieldDraw.build_simulation()` and the other sweeps do not yet (wf-zywu).
 
 Over seeds 0-199 of each parity scene (`libs/wayfinder-sandbox/tests/parity/`,
 Python engine, on `main` at 166b7d3 plus the `mac_seed` change), mean delivered and its spread across
@@ -180,6 +180,37 @@ as from the fixed schedule, so at this sample size it is unstable rather than
 shifted. So on these scenes the fixed MACs are not measurably biasing either
 the mean or the spread. A scene whose result turns on when OGMs go out can
 still differ, which is why the sweeps should sample the schedule (wf-zywu).
+
+`convergence_sweep.py` is the first sweep moved, and there the fixed MACs did
+bias one figure: what a schedule costs on the air. Over its seeds 0-199 (static
+fields, 60 s, `main` at 8d0eb19), frames per radio per second, fixed MACs
+against four schedule draws (`--mac-offset` 0, 1000, 5000, 9000), with the
+range of the paired per-field differences and the largest of their standard
+errors:
+
+| Trickle schedule | fixed | drawn | paired difference (SE) |
+| --- | --- | --- | --- |
+| 50-500 ms | 39.70 | 39.90 to 39.97 | +0.20 to +0.27 (0.02) |
+| 200-2000 ms | 9.85 | 9.98 (all four) | +0.13 (0.01) |
+| 1000-10000 ms | 2.02 | 1.98 to 2.00 | -0.03 to -0.02 (0.006) |
+
+The bias is about 1%, too small to change a conclusion, but no number of seeds
+would have averaged it out. Re-rolling only the channel (`delivery_seed`, four
+draws, seeds 0-99, 200-2000 ms) moves that figure by 0.005 at most, so the
+difference is the schedule's. That control, used again below, passed
+`delivery_seed=f"placebo-{seed}-{j}"` for j = 0 to 3 to the `Simulation` in
+`run_field`, with `mac_seed` unset; the sweep has no flag for it.
+
+The times did not move measurably: the median time to first full coverage at
+200-2000 ms is 0.5 s under the fixed MACs and every draw, and the mean paired
+difference from the four draws' average is 0.02 s (SE 0.10). One field's time
+does depend on the dice, by about as much for the schedule as for the channel
+(within-field sd 1.3 s and 1.8 s, seeds 0-99). So a median over the seven
+3-hop fields of seeds 0-39 is not reproducible: it reads 1.0 to 3.0 s across
+the four schedule draws, 5.1 s with the fixed MACs, and 1.0 to 7.6 s across the
+four channel draws. The sweep's headline therefore quotes only depths with at
+least 15 fields (`MIN_MEDIAN_FIELDS`). A run too short to give two such depths
+(the default 40 seeds only just does) quotes every depth, and says so.
 
 ### A browser-sandbox scenario file
 

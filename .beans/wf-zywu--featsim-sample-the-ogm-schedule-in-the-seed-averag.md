@@ -19,3 +19,8 @@ To do, one result per PR so each move can be read:
 - Then consider making `mac_seed` default to `seed`.
 
 Measured so far (README.sim.md, 'A seed does not pick the OGM schedule unless asked'): over 200 seeds of each parity scene no mean moved by more than two standard errors, and neither did the across-seed spread measurably: with four schedule draws and bootstrap intervals, every draw's sd interval overlaps the fixed MACs' on two-way-deaf and the grid, and the grid's sd is set by one or two outlier runs in 200. So expect small moves; a scene that turns on OGM timing may still move more.
+
+## Progress
+
+- `convergence_sweep.py` is done: `run_sweep` passes `mac_seed=seed + mac_offset`. The fixed MACs biased its advert cost by about 1% (+0.13 frames/s/radio at 200-2000 ms, SE 0.01) and no time measurably. Numbers are in `sim/README.sim.md`. Its headline now needs 15 fields per depth, because a 7-field median moved from 1.0 to 7.6 s on re-rolled dice.
+- Still to do: `build_simulation(mac_seed=)`, then reroute, jammer, jam-detect, mobility and the `ml` dataset generator, the presets' pinned seeds, signed runs, and the default. For each sweep, compare several schedule draws, not one, and check its small bins against a `delivery_seed` re-roll.

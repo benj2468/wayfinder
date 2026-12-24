@@ -59,6 +59,7 @@ use crate::RxOutcome;
 use crate::auth::OgmAuth;
 use crate::features::LinkFeatures;
 use crate::link::LinkSpeed;
+use crate::load::TxDrop;
 use interfaces::engine::FrameSink;
 
 /// The operations generic code performs on a router's opt-in authentication
@@ -76,6 +77,12 @@ pub trait OgmAuthOps {
     /// `frame` is the frame body the tag covers; `trailer` is the reserved
     /// trailing bytes to write into.
     fn tag_directed(&mut self, dst: Mac, frame: &[u8], trailer: &mut [u8]) -> Option<usize>;
+
+    /// Count one pairwise-tagged directed frame as committed to next hop
+    /// `dst`: call it once the frame has at least one interface to go out on,
+    /// never merely because it was tagged. See
+    /// [`OgmAuth::note_directed_sent`].
+    fn note_directed_sent(&mut self, dst: Mac);
 
     /// Whether `trailer` is a valid pairwise tag from `src` over `frame`.
     ///
@@ -121,6 +128,10 @@ impl<
 {
     fn tag_directed(&mut self, dst: Mac, frame: &[u8], trailer: &mut [u8]) -> Option<usize> {
         OgmAuth::tag_directed(self, dst, frame, trailer)
+    }
+
+    fn note_directed_sent(&mut self, dst: Mac) {
+        OgmAuth::note_directed_sent(self, dst)
     }
 
     fn verify_directed(&mut self, src: Mac, frame: &[u8], trailer: &[u8]) -> bool {
@@ -375,6 +386,14 @@ pub trait RouterOps {
 
     /// Fold `bytes` transmitted on interface `idx` into its rate estimator.
     fn record_tx(&mut self, idx: usize, bytes: usize, now: Duration);
+
+    /// Record a frame interface `idx` did not send, returning whether that is
+    /// now happening to a large share of its frames.
+    fn record_tx_drop(&mut self, idx: usize, drop: TxDrop, now: Duration) -> bool;
+
+    /// Record how many frames one pass staged and how many a full buffer
+    /// refused, returning whether many recent passes now refuse something.
+    fn record_staged(&mut self, accepted: usize, refused: usize) -> bool;
 
     /// Number of originators currently in the routing table.
     fn originator_count(&self) -> usize;
@@ -767,6 +786,14 @@ impl<
 
     fn record_tx(&mut self, idx: usize, bytes: usize, now: Duration) {
         Self::record_tx(self, idx, bytes, now);
+    }
+
+    fn record_tx_drop(&mut self, idx: usize, drop: TxDrop, now: Duration) -> bool {
+        Self::record_tx_drop(self, idx, drop, now)
+    }
+
+    fn record_staged(&mut self, accepted: usize, refused: usize) -> bool {
+        Self::record_staged(self, accepted, refused)
     }
 
     fn originator_count(&self) -> usize {

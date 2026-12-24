@@ -483,17 +483,21 @@ pub fn ogm_schedule(v: &OgmSchedule, fmt: OutputFormat) -> anyhow::Result<String
 /// Render [`Throughput`] (per-interface rows + node totals).
 pub fn throughput(v: &Throughput, fmt: OutputFormat) -> anyhow::Result<String> {
     render(v, fmt, |v| {
-        let mut out =
-            String::from("IFACE  NAME                RX_BPS    RX_FPS    TX_BPS    TX_FPS");
+        let mut out = String::from(
+            "IFACE  NAME                RX_BPS    RX_FPS    TX_BPS    TX_FPS  TX_BUSY  TX_FAILED  DROPPING",
+        );
         for i in &v.interfaces {
             out.push_str(&format!(
-                "\n{:>5}  {:<16}  {:>8.0}  {:>8.1}  {:>8.0}  {:>8.1}",
+                "\n{:>5}  {:<16}  {:>8.0}  {:>8.1}  {:>8.0}  {:>8.1}  {:>7}  {:>9}  {:>7.0}%",
                 i.iface_idx,
                 format_iface_name(&i.iface_name),
                 i.rx_bps,
                 i.rx_fps,
                 i.tx_bps,
                 i.tx_fps,
+                i.tx_busy_drops,
+                i.tx_failed_drops,
+                i.tx_drop_ratio * 100.0,
             ));
         }
         out.push_str(&format!(
@@ -522,7 +526,7 @@ pub fn node_metrics(v: &NodeMetrics, fmt: OutputFormat) -> anyhow::Result<String
              seqno_resyncs: {}\nogm_refloods_suppressed: {}\n\
              ogm_echoes_dropped: {}\nogm_tails_malformed: {}\n\
              broadcast_dedup_evictions: {}\nbroadcast_seqno_refusals: {}\n\
-             proofs_swept: {}",
+             proofs_swept: {}\nstaging_drops: {}",
             v.uptime_secs,
             v.neighbor_count,
             v.unverified_neighbor_count,
@@ -550,6 +554,7 @@ pub fn node_metrics(v: &NodeMetrics, fmt: OutputFormat) -> anyhow::Result<String
             v.broadcast_dedup_evictions,
             v.broadcast_seqno_refusals,
             v.proofs_swept,
+            v.staging_drops,
         )
     })
 }
