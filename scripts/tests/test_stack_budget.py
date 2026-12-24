@@ -9,8 +9,6 @@ emits.
 import importlib.util
 from pathlib import Path
 
-import pytest
-
 # `stack-budget.py` is a script with a hyphenated name, not a module.
 _SPEC = importlib.util.spec_from_file_location(
     "stack_budget", Path(__file__).resolve().parent.parent / "stack-budget.py"
