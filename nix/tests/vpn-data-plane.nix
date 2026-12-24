@@ -404,15 +404,15 @@ testers.nixosTest {
             # `wayfinder.nix` module's own tmpfiles rule (active once
             # services.wayfinder.enable = true), owned wayfinder:wayfinder.
             seed_b64 = hub.succeed(
-                "wayfinder-ctl cert keygen --out-seed /tmp/spoke.seed >/dev/null; "
-                "base64 -w0 /tmp/spoke.seed"
+                f"wayfinder-ctl cert keygen --out-seed /tmp/{name}.seed >/dev/null; "
+                f"base64 -w0 /tmp/{name}.seed"
             ).strip()
             node.succeed(f"echo {seed_b64} | base64 -d > /var/lib/wayfinder/identity.seed")
             now = int(hub.succeed("date +%s").strip())
             hub.succeed(
                 "wayfinder-ctl cert issue "
                 "--ca-seed /var/lib/wayfinder/root.seed --mesh-id 0x5741594e "
-                "--node-seed /tmp/spoke.seed "
+                f"--node-seed /tmp/{name}.seed "
                 f"--not-before {now - 60} --not-after {now + 31536000} "
                 "--out-cert /tmp/spoke.cert"
             )

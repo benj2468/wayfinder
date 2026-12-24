@@ -146,12 +146,30 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
 /// Factored out of [`DurableStore::save`] so the `.tmp`-cleanup-on-failure
 /// step in the caller has a single fallible operation to wrap.
 ///
-/// `mode`, when set, is applied to the temporary file before the rename, so
-/// the blob is already restricted the instant it becomes visible at `path`
-/// (see [`FileStore::with_mode`]).
+/// `mode`, when set, is on the temporary file before any of the blob is, so
+/// the blob is restricted for as long as it exists, under either name (see
+/// [`FileStore::with_mode`]).
 fn save_via_tmp(tmp_path: &Path, path: &Path, data: &[u8], mode: Option<u32>) -> io::Result<()> {
-    let mut tmp = std::fs::File::create(tmp_path)?;
+    let mut tmp = create_tmp(tmp_path, mode)?;
     tmp.write_all(data)?;
+    tmp.sync_all()?;
+    std::fs::rename(tmp_path, path)?;
+    Ok(())
+}
+
+/// Create `tmp_path` empty, or empty one an interrupted save left there, with
+/// `mode` already on it when one is set.
+fn create_tmp(tmp_path: &Path, mode: Option<u32>) -> io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    if let Some(mode) = mode {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(mode);
+    }
+    let tmp = options.open(tmp_path)?;
+    // The mode above applies only to a file the open created, and is narrowed
+    // by the umask; this covers a leftover, and makes it exact.
     #[cfg(unix)]
     if let Some(mode) = mode {
         use std::os::unix::fs::PermissionsExt;
@@ -159,9 +177,7 @@ fn save_via_tmp(tmp_path: &Path, path: &Path, data: &[u8], mode: Option<u32>) ->
     }
     #[cfg(not(unix))]
     let _ = mode;
-    tmp.sync_all()?;
-    std::fs::rename(tmp_path, path)?;
-    Ok(())
+    Ok(tmp)
 }
 
 #[cfg(test)]
@@ -275,6 +291,30 @@ mod tests {
         );
 
         std::fs::remove_file(&path).ok();
+    }
+
+    /// The temporary file is restricted while it is still empty, also when an
+    /// interrupted save left one behind with a wider mode.
+    #[cfg(unix)]
+    #[test]
+    fn the_tmp_file_is_restricted_before_anything_is_written() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp_path = unique_path("mode-tmp");
+        for leftover in [false, true] {
+            if leftover {
+                std::fs::write(&tmp_path, b"half a secret").unwrap();
+                std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o644))
+                    .unwrap();
+            }
+
+            let tmp = create_tmp(&tmp_path, Some(0o600)).unwrap();
+
+            let metadata = tmp.metadata().unwrap();
+            assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+            assert_eq!(metadata.len(), 0);
+            std::fs::remove_file(&tmp_path).unwrap();
+        }
     }
 
     /// Re-saving over an existing file keeps the restricted mode: the second
