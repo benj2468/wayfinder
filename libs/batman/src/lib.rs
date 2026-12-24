@@ -819,8 +819,12 @@ pub struct OriginatorRecord {
     pub resync_watch: Option<SeqnoResyncWatch>,
     // Track stats per neighbor routing path to this originator
     /// Up to four alternate paths to this originator via different neighbors,
-    /// each with its own [`NeighborStats`]; the best-TQ entry backs the fields
+    /// each with its own [`NeighborStats`]; the selected entry backs the fields
     /// above.
+    ///
+    /// The four are the best heard, not the first: a full record gives the
+    /// weakest path's slot to a new one that ranks above it, though never the
+    /// slot of [`best_next_hop`](Self::best_next_hop) (design 43).
     pub paths: HVec<NeighborStats, 4>,
     /// The last sequence number answered with an `OgmEcho`, so one direct copy
     /// is answered once. Zero before the first, which a counter that starts at
