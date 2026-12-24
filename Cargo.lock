@@ -5655,6 +5655,7 @@ dependencies = [
  "tracing-test",
  "wayfinder-alarm",
  "wayfinder-auth",
+ "wayfinder-known-bug",
  "zerocopy",
 ]
 

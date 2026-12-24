@@ -7,10 +7,10 @@ priority: low
 tags:
     - area::routing
 created_at: 2026-12-22T00:20:00Z
-updated_at: 2026-12-22T00:20:00Z
+updated_at: 2026-12-24T00:30:00Z
 ---
 
-🤖 Found by reading the code while fixing wf-k7rq. Not reproduced.
+🤖 Found by reading the code while fixing wf-k7rq. Reproduced since: `capacity_eviction_keeps_a_link_that_measures_no_signal` in that file is marked `#[known_bug("wf-e7q2")]`.
 
 When `LinkQualityTable::update` (`libs/wayfinder/src/link_quality.rs`) needs a slot and the table is full, it replaces the row with the lowest `ewma_quality`. That is an `Option`, and `None` is the lowest, so a row for raw L2 or UDP goes before any LoRa row, however weak. A neighbour that loses its fast row is sent to over LoRa until the next frame arrives on the fast link, which in turn evicts another fast row.
 

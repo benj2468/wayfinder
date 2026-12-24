@@ -319,6 +319,8 @@ pub fn normalize_quality(metrics: &LinkMetrics) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
+    use wayfinder_known_bug::known_bug;
+
     use super::*;
 
     impl<Ident: MeshIdentifier> LinkQualityTable<Ident> {
@@ -712,6 +714,26 @@ mod tests {
         );
         assert_eq!(table.best_interface_for(200), Some(0));
         assert_eq!(table.entries.len(), LINK_QUALITY_CAPACITY);
+        table.assert_invariants();
+    }
+
+    /// Every other row is a barely working radio link that has been silent
+    /// longer, so whatever the eviction rule weighs, it should take one of those.
+    #[known_bug("wf-e7q2", expected = "the fast link's row was evicted")]
+    #[test]
+    fn capacity_eviction_keeps_a_link_that_measures_no_signal() {
+        let mut table = LinkQualityTable::<u8>::new();
+        for n in 1..(LINK_QUALITY_CAPACITY as u16) {
+            table.update(Millis::ZERO, n as u8, 0, Some(10));
+        }
+        table.update(Millis::from_millis(1_000), 0, 1, None);
+        assert_eq!(table.entries.len(), LINK_QUALITY_CAPACITY);
+
+        table.update(Millis::from_millis(1_000), 200, 0, Some(10));
+        assert!(
+            table.records().iter().any(|e| e.neighbor == 0),
+            "the fast link's row was evicted"
+        );
         table.assert_invariants();
     }
 
