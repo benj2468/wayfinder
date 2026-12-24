@@ -193,7 +193,16 @@ impl Ring {
     /// Records from `since_seq` onward, bounded by both `max_records` and
     /// `byte_budget`. Split out from [`since`](Self::since) so a test can pin a
     /// budget rather than depending on which target it is compiled for.
+    ///
+    /// A `since_seq` this ring has not reached is a position in an earlier
+    /// boot's numbering, so it reads from the start: the caller has seen
+    /// nothing of this boot, and its first records say why the node restarted.
     fn since_within(&self, since_seq: u64, max_records: usize, byte_budget: usize) -> LogSnapshot {
+        let since_seq = if since_seq > self.next_seq {
+            0
+        } else {
+            since_seq
+        };
         let max_records = if max_records == 0 {
             DEFAULT_BATCH
         } else {
@@ -308,7 +317,6 @@ pub fn logs_since(since_seq: u64, _max_records: usize) -> LogSnapshot {
 /// The ring's own behaviour, which only exists with the feature on.
 #[cfg(all(test, feature = "ring"))]
 mod tests {
-    use beans_rs::known_bug;
 
     use super::*;
 
@@ -469,15 +477,16 @@ mod tests {
         assert_eq!(snap.records.len(), 5);
     }
 
-    /// A `since_seq` past the end (a client talking to a node that restarted and
-    /// reset its counter) yields nothing rather than panicking or wrapping.
+    /// A caller that has caught up asks from exactly the end, which is not a
+    /// position past it: it gets nothing, and keeps its place.
     #[test]
-    fn since_seq_beyond_the_end_returns_nothing() {
+    fn a_caught_up_caller_gets_nothing_and_keeps_its_place() {
         let mut ring = Ring::new();
         fill(&mut ring, 2);
-        let snap = ring.since(99, 16);
+        let snap = ring.since(2, 16);
         assert!(snap.records.is_empty());
         assert_eq!(snap.next_seq, 2);
+        assert_eq!(snap.dropped, 0);
     }
 
     #[test]
@@ -616,9 +625,7 @@ mod tests {
     }
 
     /// A client that was following a node before it restarted asks from its old
-    /// position, and must get the new boot's records. A fix also replaces
-    /// `since_seq_beyond_the_end_returns_nothing`, which pins the opposite.
-    #[known_bug("wf-ygzb", expected = "the boot records were skipped")]
+    /// position, and must get the new boot's records.
     #[test]
     fn a_client_from_before_a_restart_gets_the_boot_records() {
         let mut ring = Ring::new();

@@ -368,6 +368,8 @@ message RevealEnrollmentTokenResponse {
 message GetLogsRequest {
   // Return records from this sequence number onward.  Pass 0 on a first poll
   // to get everything still retained, then the previous response's `next_seq`.
+  // A number the node has not reached yet is from before it restarted, and is
+  // answered as 0.
   uint64 since_seq = 1;
 
   // Maximum records to return in this batch.  0 means the node's default
