@@ -3,12 +3,12 @@
 //! Two flavours, mirroring the two `LinkT` shapes described in [`transport`]:
 //!
 //! * **Raw IP** ([`build_raw_ip_link`]) is a point-to-point byte pipe, the exact
-//!   analog of the UDP link: an `AF_INET`/`SOCK_RAW` socket bound to a local
+//!   analog of the UDP link: an IPv4 or IPv6 `SOCK_RAW` socket bound to a local
 //!   address and connected to a fixed peer over a chosen IP protocol number.  It
 //!   carries our [`LinkFrame`] bytes as the IP payload, so it gets its [`LinkT`]
 //!   behaviour from the [`Link`] adapter.  The kernel prepends the IPv4 header on
 //!   send and (on Linux) *delivers* it on recv, so the link strips it back off
-//!   before handing the frame up.
+//!   before handing the frame up. An IPv6 header is never delivered.
 //! * **Raw L2** (`RawL2Link`, Linux-only — hence not a link) is a native
 //!   multi-access interface: an
 //!   `AF_PACKET`/`SOCK_RAW` socket bound to one NIC.  The wire frame is the
@@ -37,7 +37,7 @@
 //! different API), so on any other host they are constructor stubs that fail
 //! with a clear reason instead of compiling away — a configured raw-L2
 //! carrier is then a startup error, not a compile error in the node that
-//! reads the config. Raw IP is `AF_INET`/`SOCK_RAW` and stays portable,
+//! reads the config. Raw IP is `SOCK_RAW` over IP and stays portable,
 //! though the header-on-receive behaviour described above is Linux's.
 //!
 //! [`transport`]: crate::transport
@@ -693,7 +693,23 @@ mod tokio_impl {
 
     /// A raw-IP socket connected to one peer, as the byte pipe behind
     /// [`build_raw_ip_link`](super::build_raw_ip_link).
-    struct ConnectedRawIp(AsyncFd<Socket>);
+    pub(super) struct ConnectedRawIp {
+        socket: AsyncFd<Socket>,
+        /// Whether datagrams arrive with their IP header, as on IPv4 only (RFC
+        /// 3542 §3 for IPv6).
+        has_header: bool,
+    }
+
+    impl ConnectedRawIp {
+        /// Wrap `socket`, already connected and non-blocking, whose own address
+        /// is `local`.
+        pub(super) fn new(socket: Socket, local: IpAddr) -> io::Result<Self> {
+            Ok(Self {
+                socket: AsyncFd::new(socket)?,
+                has_header: local.is_ipv4(),
+            })
+        }
+    }
 
     #[async_trait::async_trait]
     impl FrameIo for ConnectedRawIp {
@@ -701,8 +717,13 @@ mod tokio_impl {
             // Room for the header as well, so the largest frame still fits.
             let mut datagram = [0u8; MAX_IPV4_HEADER_LEN + MAX_LINK_FRAME_LEN];
             loop {
-                let n = async_recv(&self.0, &mut datagram).await?;
-                let Some(off) = ipv4_payload_offset(&datagram[..n]) else {
+                let n = async_recv(&self.socket, &mut datagram).await?;
+                let off = if self.has_header {
+                    ipv4_payload_offset(&datagram[..n])
+                } else {
+                    Some(0)
+                };
+                let Some(off) = off else {
                     tracing::trace!(len = n, "drop: raw-ip datagram with a malformed header");
                     continue;
                 };
@@ -713,20 +734,20 @@ mod tokio_impl {
         }
 
         async fn send(&self, buf: &[u8]) -> io::Result<usize> {
-            async_send(&self.0, buf).await
+            async_send(&self.socket, buf).await
         }
     }
 
-    /// Build a point-to-point mesh link carried over a raw IPv4 socket, type-
+    /// Build a point-to-point mesh link carried over a raw IP socket, type-
     /// erased as a [`LinkT`].
     ///
     /// The mirror image of [`build_udp_link`](crate::build_udp_link): an
-    /// `AF_INET`/`SOCK_RAW` socket bound to `bind_addr` and connected to
+    /// IPv4 or IPv6 `SOCK_RAW` socket bound to `bind_addr` and connected to
     /// `remote_addr` over IP protocol number `protocol`, carrying our opaque
     /// framing as the IP payload. The link owns the socket directly, for the
     /// reason given there, and **strips the IPv4 header** off each received
-    /// datagram (the kernel delivers it on a raw-IP socket) before handing the
-    /// frame to the [`Link`] adapter.
+    /// datagram (the kernel delivers it on a raw IPv4 socket, and never an IPv6
+    /// one) before handing the frame to the [`Link`] adapter.
     ///
     /// Requires `CAP_NET_RAW` (or root).
     pub async fn build_raw_ip_link(
@@ -743,9 +764,9 @@ mod tokio_impl {
         socket.bind(&std::net::SocketAddr::new(bind_addr, 0).into())?;
         socket.connect(&std::net::SocketAddr::new(remote_addr, 0).into())?;
         socket.set_nonblocking(true)?;
-        Ok(DynLinkT::new_box(Link::new(ConnectedRawIp(AsyncFd::new(
-            socket,
-        )?))))
+        Ok(DynLinkT::new_box(Link::new(ConnectedRawIp::new(
+            socket, bind_addr,
+        )?)))
     }
 }
 
@@ -915,5 +936,39 @@ mod tests {
         assert_eq!(ipv4_payload_offset(&[0x60]), None); // IPv6
         assert_eq!(ipv4_payload_offset(&[0x44]), None); // IHL 4 words = 16 < 20
         assert_eq!(ipv4_payload_offset(&[0x45, 0, 0]), None); // header longer than datagram
+    }
+
+    /// Linux delivers a raw IPv6 datagram without its header, so what arrives
+    /// is the frame. A Unix datagram pair stands in for the two raw sockets,
+    /// which need privileges and a host with IPv6.
+    #[cfg(feature = "tokio")]
+    #[tokio::test]
+    async fn a_raw_ip_link_skips_only_an_ipv4_header() {
+        use std::net::IpAddr;
+        use std::net::Ipv4Addr;
+        use std::net::Ipv6Addr;
+
+        use super::tokio_impl::ConnectedRawIp;
+        use crate::transport::FrameIo;
+
+        let frame = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 2, 0, 0, 0, 0, 1];
+        let mut v4_datagram = [0u8; 20 + 12];
+        v4_datagram[0] = 0x45;
+        v4_datagram[20..].copy_from_slice(&frame);
+        for (local, datagram) in [
+            (IpAddr::V4(Ipv4Addr::LOCALHOST), &v4_datagram[..]),
+            (IpAddr::V6(Ipv6Addr::LOCALHOST), &frame[..]),
+        ] {
+            let (peer, socket) = std::os::unix::net::UnixDatagram::pair().unwrap();
+            socket.set_nonblocking(true).unwrap();
+            let link =
+                ConnectedRawIp::new(std::os::fd::OwnedFd::from(socket).into(), local).unwrap();
+            peer.send(datagram).unwrap();
+            let mut buf = [0u8; 64];
+            let received =
+                tokio::time::timeout(std::time::Duration::from_secs(5), link.recv(&mut buf));
+            let n = received.await.expect("the frame was dropped").unwrap();
+            assert_eq!(buf[..n], frame, "over {local}");
+        }
     }
 }

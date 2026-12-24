@@ -69,6 +69,11 @@ pub trait DurableStore {
     /// after a crash or power loss during this call must return either the
     /// previous blob or `data` in full, never a mix, and never a torn
     /// partial write.
+    ///
+    /// An `Err` means `data` is not known to be durable, not that the previous
+    /// blob is still the current one. A `FileStore` whose
+    /// directory flush fails has already renamed `data` into place, so a later
+    /// `load` can return it.
     fn save(&mut self, data: &[u8]) -> Result<(), Self::Error>;
 
     /// Erase every copy of the blob other than the current one.
