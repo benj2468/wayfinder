@@ -79,6 +79,9 @@ extern crate alloc;
 
 pub mod settings;
 
+mod send_timeout;
+pub use send_timeout::SendTimeout;
+
 pub mod revocations;
 pub use revocations::BoardRevocations;
 pub use revocations::RevocationStore;
