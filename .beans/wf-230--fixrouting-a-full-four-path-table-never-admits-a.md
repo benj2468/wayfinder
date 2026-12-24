@@ -40,4 +40,4 @@ _Migrated from GitHub issue #230 (deleted after the move to beans, 2026-12-15), 
 
 A full originator record now gives its weakest path's slot to a new path that ranks above it (design 43, now in `docs/design/implemented/`): `BatmanEngine::displace_weakest`, called from `handle_ogm` in `libs/batman/src/engine.rs`, which every node runs for each OGM it receives. The next hop in use keeps its slot, and an old OGM displaces nothing. `CentralRouter::path_displacements` counts it; showing it over the management API is wf-f1qp.
 
-Delivery after a relay dies went from 0.749 to 0.808 over 394 paired reroute runs. Still deep fields loop more (0.160% to 0.371% of reachable pairs), which is wf-cims.
+Delivery after a relay dies went from 0.749 to 0.808 over 394 paired reroute runs. Still deep fields loop more, which is wf-cims: 0.160% to 0.371% of reachable pairs judged to 60 s on two schedule draws, or 0.130% to 0.406% judged for the sweep's full 120 s on one. With the four busiest relays captured and dropping data, delivery falls from 0.450 to 0.350, which is wf-an5z.

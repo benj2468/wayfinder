@@ -405,3 +405,22 @@ moved one of them onto the other's offer from the round before. That can
 happen on `main` too, but there two strong neighbours seldom both have a slot
 for the other. Closing it is a change to selection, not admission, and is
 wf-cims.
+
+**Captured relays cost more.** This is the largest cost measured. The
+ml-engineer ran `compromised_sweep.py`'s episodes in the peer review of #563, on
+`main` (`dabd549e`) and this design (`4922602e`), paired on fields, captured
+radios, flows and schedules. A captured radio keeps relaying adverts and drops
+every data frame. Seeds 0–19, `--mac-offset` 0 and 1000:
+
+| captured radios | delivered under attack | change | change in delivery lost to the capture |
+|---|---|---|---|
+| 1, random | 0.764 → 0.773 | +0.009 [−0.029, +0.039] | +0.024 [−0.000, +0.054] |
+| 4, random | 0.565 → 0.526 | −0.039 [−0.089, +0.006] | +0.067 [+0.021, +0.115] |
+| 1, busiest relay | 0.730 → 0.694 | −0.036 [−0.084, +0.008] | **+0.070 [+0.032, +0.114]** |
+| 4, busiest relays | 0.450 → 0.350 | **−0.100 [−0.148, −0.056]** | **+0.130 [+0.087, +0.177]** |
+
+The likely cause is a guess that nobody has traced: these radios keep a good TQ,
+and first-come admission used to shut some of them out by accident. Routing
+cannot see a relay that re-floods adverts and drops data, with or without this
+design, so the recommendation is to accept the cost here. Seeing it takes
+evidence that data arrived, which is design 46's subject. wf-an5z tracks it.
