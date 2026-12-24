@@ -137,22 +137,18 @@ radios outright.
 (The first row has the fix below; without it, 92.7 and 20.0.) Going from 32 to
 64 slots adds 8.4 KB to the engine, measured on a 64-bit host.
 
-**The memory of what was dropped.** A node keeps the sequence numbers of the last
-16 originators it dropped, so it does not re-flood their old adverts
-(`EVICTED_SEQNO_MEMORY`, #104). Once more than 16 are outside the table, that
-fails and adverts multiply:
+**Advert traffic past the table.** Once more than 16 originators are outside the
+table, adverts multiply (`wf-m16s`, fixed by #568):
 
-| radios | slots | frames/s per node, 16 remembered | 64 remembered |
+| radios | slots | frames/s per node, today | with the memory made large enough |
 |---|---|---|---|
 | 64 | 32 | 76 to 369 | 11 |
 | 169 | 128 | 200 | 28 |
 
-This happens with every rule, `main` included. With 32 slots, 49
-radios sent 9 frames/s per node, 50 sent 20 and 52 sent 54, so the edge is
-exactly slots + 16 others: 50 radios for an ESP or nRF board and, by the same
-sum, 34 for an STM32. The simulated radio had no airtime limit; a
-real one would probably be swamped. Remembering 64 costs 1.3 KB (28 bytes
-each). Filed as `wf-m16s`.
+This happens with every rule, `main` included. With 32 slots, 49 radios sent 9
+frames/s per node, 50 sent 20 and 52 sent 54, so the edge is slots + 16 others:
+50 radios for an ESP or nRF board and, by the same sum, 34 for an STM32. The
+simulated radio had no airtime limit; a real one would probably be swamped.
 
 ## 7. Decisions
 
@@ -168,7 +164,7 @@ each). Filed as `wf-m16s`.
 3. **Do not count throughput**, because one sender can inflate it.
 4. **Keep "how many neighbours send through us" in reserve.** Add it as a
    tie-breaker if a real mesh shows one member crowding out others.
-5. **Fix the eviction memory next** (`wf-m16s`), before any further tuning.
+5. **Fix the advert storm** (`wf-m16s`, #568) before any further tuning.
 
 ## 8. Limits
 
