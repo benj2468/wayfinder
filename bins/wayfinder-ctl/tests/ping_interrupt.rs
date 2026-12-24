@@ -27,8 +27,9 @@ use wayfinderctl::output::OutputFormat;
 use wayfinderctl::ping::PingArgs;
 
 /// Serve a node whose one ping session never ends by itself, and connect to it.
-/// `polled` gets a message each time the session's status is read.
-async fn node_with_an_endless_ping(polled: mpsc::UnboundedSender<()>) -> Client {
+/// `polled` gets a message each time the session's status is read, and the node
+/// answers once that message is sent to or dropped.
+async fn node_with_an_endless_ping(polled: mpsc::UnboundedSender<oneshot::Sender<()>>) -> Client {
     let seed = [9u8; 32];
     let node_key = Keypair::from_seed(&seed).ed_pubkey();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -70,7 +71,9 @@ async fn node_with_an_endless_ping(polled: mpsc::UnboundedSender<()>) -> Client 
                     payload_bytes: 16,
                 }),
                 Some(Request::PingStatus(_)) => {
-                    let _ = polled.send(());
+                    let (answer, answered) = oneshot::channel();
+                    let _ = polled.send(answer);
+                    let _ = answered.await;
                     Response::PingStatus(PingStatusResponse {
                         session: session(true),
                     })
@@ -95,40 +98,63 @@ async fn node_with_an_endless_ping(polled: mpsc::UnboundedSender<()>) -> Client 
         .unwrap()
 }
 
-/// Ctrl+C between two polls, where the command spends nearly all its time,
-/// stops the ping.
+/// Send this process a real `SIGINT`, as a terminal's Ctrl+C does.
+async fn interrupt() {
+    let pid = std::process::id().to_string();
+    let sent = tokio::process::Command::new("sh")
+        .args(["-c", "kill -INT \"$0\"", &pid])
+        .status()
+        .await
+        .unwrap();
+    assert!(sent.success());
+}
+
+/// Ctrl+C stops the ping and reports what it measured, whether it arrives
+/// between two polls, where the command spends nearly all its time, or while
+/// one is waiting for its reply.
+///
+/// One test, so that neither case sees the other's signal.
 #[tokio::test]
-async fn ctrl_c_between_polls_stops_the_ping() {
-    let (polled_tx, mut polled) = mpsc::unbounded_channel();
-    let mut client = node_with_an_endless_ping(polled_tx).await;
-    let args = PingArgs {
-        count: 100,
-        interval_ms: 1_000,
-        timeout_ms: 1_000,
-        payload_bytes: 16,
-    };
-    let ping = wayfinderctl::ping::run(
-        &mut client,
-        vec![0, 0, 0, 0, 0, 2],
-        args,
-        OutputFormat::Json,
-        false,
-    );
-    let interrupt = async {
-        // The command polls every 500 ms: 200 ms after a poll it is asleep.
-        polled.recv().await.unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let pid = std::process::id().to_string();
-        let sent = tokio::process::Command::new("sh")
-            .args(["-c", "kill -INT \"$0\"", &pid])
-            .status()
-            .await
-            .unwrap();
-        assert!(sent.success());
-    };
-    let (stopped, ()) = tokio::join!(
-        tokio::time::timeout(Duration::from_secs(3), ping),
-        interrupt
-    );
-    stopped.expect("ctrl+c was lost").unwrap();
+async fn ctrl_c_stops_the_ping() {
+    for during_a_request in [false, true] {
+        let (polled_tx, mut polled) = mpsc::unbounded_channel();
+        let mut client = node_with_an_endless_ping(polled_tx).await;
+        let args = PingArgs {
+            count: 100,
+            interval_ms: 1_000,
+            timeout_ms: 1_000,
+            payload_bytes: 16,
+        };
+        let ping = wayfinderctl::ping::run(
+            &mut client,
+            vec![0, 0, 0, 0, 0, 2],
+            args,
+            OutputFormat::Json,
+            false,
+        );
+        let ctrl_c = async {
+            let answer = polled.recv().await.unwrap();
+            if during_a_request {
+                interrupt().await;
+                // Time for the signal to reach the runtime before the reply does.
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                answer.send(()).unwrap();
+            } else {
+                // The command polls every 500 ms: 200 ms after a poll it is
+                // asleep.
+                answer.send(()).unwrap();
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                interrupt().await;
+            }
+        };
+        let (stopped, ()) =
+            tokio::join!(tokio::time::timeout(Duration::from_secs(3), ping), ctrl_c);
+
+        let case = format!("during a request: {during_a_request}");
+        let report = stopped
+            .unwrap_or_else(|_| panic!("{case}: ctrl+c was lost"))
+            .unwrap_or_else(|e| panic!("{case}: {e:#}"));
+        let session: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(session["active"], false, "{case}: {report}");
+    }
 }

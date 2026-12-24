@@ -21,4 +21,4 @@ Found by the 2026-12-23 repo audit, by reading the code at 166b7d30. **Reproduce
 
 ## Summary of Changes
 
-One `ctrl_c()` listener now covers the whole run. It is installed before the node is asked to probe, and raced against the sleep between polls only, so a request is never dropped half-read.
+One `ctrl_c()` listener now covers the whole run. It is installed before the node is asked to probe, and raced against the sleep between polls only, so a request is never dropped half-read. The test is now `ctrl_c_stops_the_ping`, and also covers a signal that lands during a request.

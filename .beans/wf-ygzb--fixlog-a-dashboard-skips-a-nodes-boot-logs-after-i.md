@@ -21,4 +21,4 @@ A restarted node numbers records from 0. A client still asking from 5000 gets no
 
 ## Summary of Changes
 
-A `since_seq` the ring has not reached yet is read as 0. A restarted node that has already logged past the old position still cannot be told apart from one that kept running; that would need a boot number in the reply.
+A `since_seq` the ring has not reached yet is read as 0. Not covered: a restarted node that has already logged past the old position, which is wf-g8d8.
