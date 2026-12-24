@@ -15,6 +15,16 @@
 (() => {
   "use strict";
 
+  /* ------------------------------------------------------------ page bits */
+
+  /* First, because the diagram below returns early under reduced motion. */
+  const nav = document.getElementById("nav");
+  if (nav) {
+    const onScroll = () => nav.classList.toggle("is-stuck", window.scrollY > 8);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+  }
+
   const svg = document.getElementById("mesh");
   const statusEl = document.getElementById("mesh-status");
   if (!svg) return;
@@ -393,13 +403,4 @@
     dropLink();
     setInterval(dropLink, 6200);
   }, 2500);
-
-  /* ------------------------------------------------------------ page bits */
-
-  const nav = document.getElementById("nav");
-  if (nav) {
-    const onScroll = () => nav.classList.toggle("is-stuck", window.scrollY > 8);
-    window.addEventListener("scroll", onScroll, { passive: true });
-    onScroll();
-  }
 })();

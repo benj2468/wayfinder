@@ -1,17 +1,17 @@
 ---
 # wf-105
 title: 'feat(auth): persist the revocation list across restarts (design 03 §3.1)'
-status: todo
+status: in-progress
 type: bug
 priority: high
 tags:
-    - 'area::auth'
-    - 'effort::M'
-    - 'type::security'
+    - area::auth
+    - effort::M
+    - type::security
+created_at: 2026-10-18T23:21:57Z
+updated_at: 2026-12-24T16:03:45Z
 blocked_by:
     - wf-185
-created_at: 2026-10-18T23:21:57Z
-updated_at: 2026-12-21T23:30:00Z
 ---
 
 ## Problem

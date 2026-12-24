@@ -5198,6 +5198,92 @@ fn a_quiet_fast_link_gives_way_to_lora_on_an_open_mesh() {
     assert_eq!(egress_of_a_delivered_unicast(&mut harness, b"again"), LAN);
 }
 
+/// Run both machines' OGM and keep-alive schedules in half-second steps until
+/// `to`, or until `stop` says so.
+fn advance_with_keepalives(
+    harness: &mut TestHarness,
+    to: Duration,
+    mut stop: impl FnMut(&TestHarness) -> bool,
+) {
+    while harness.clock < to && !stop(harness) {
+        let now = harness.clock + Duration::from_millis(500);
+        harness.poll_due(now);
+        for machine in harness.machines.values_mut() {
+            machine.poll_due_keepalive(now);
+        }
+        harness.settle();
+    }
+}
+
+/// The interface `machine1` would send to `machine2` on now.
+fn egress_to_peer(harness: &TestHarness) -> usize {
+    let peer = harness.get_machine("machine2").ident;
+    match harness
+        .get_machine("machine1")
+        .router()
+        .resolve_route(harness.clock, peer)
+    {
+        (_, Some(EgressInterface::Interface(idx))) => idx,
+        other => panic!("expected an interface to machine2, got {other:?}"),
+    }
+}
+
+/// `slow_and_fast_pair`, settled, sending keep-alives every 5 s on the fast
+/// link only.
+fn slow_and_fast_pair_with_keepalives() -> TestHarness {
+    let mut harness = slow_and_fast_pair();
+    for machine in harness.machines.values_mut() {
+        machine.router_mut().configure_interface_keepalive(
+            LAN,
+            Some(Duration::from_secs(5)),
+            Duration::ZERO,
+        );
+    }
+    advance_with_keepalives(&mut harness, Duration::from_secs(120), |_| false);
+    hear_strong_lora(&mut harness);
+    assert_eq!(egress_of_a_delivered_unicast(&mut harness, b"fast"), LAN);
+    harness
+}
+
+/// wf-d2rx: with keep-alives on a link, its silence moves traffic within six
+/// of their intervals rather than three of the 32 s `i_max`.
+#[test]
+fn missed_keepalives_move_traffic_off_a_dead_link() {
+    setup();
+    let mut harness = slow_and_fast_pair_with_keepalives();
+
+    harness.fail_link("machine2", LAN);
+    let deadline = harness.clock + Duration::from_secs(31);
+    advance_with_keepalives(&mut harness, deadline, |h| egress_to_peer(h) == LORA);
+    assert_eq!(
+        egress_of_a_delivered_unicast(&mut harness, b"slow"),
+        LORA,
+        "still sending on the dead link 31 s later"
+    );
+
+    harness.restore_link("machine2", LAN);
+    let deadline = harness.clock + Duration::from_secs(40);
+    advance_with_keepalives(&mut harness, deadline, |_| false);
+    assert_eq!(egress_of_a_delivered_unicast(&mut harness, b"again"), LAN);
+}
+
+/// The shorter wait must not cost a working link its traffic.
+#[test]
+fn keepalives_never_move_traffic_off_a_working_link() {
+    setup();
+    let mut harness = slow_and_fast_pair_with_keepalives();
+    let end = harness.clock + Duration::from_secs(600);
+    advance_with_keepalives(&mut harness, end, |h| {
+        assert_eq!(
+            egress_to_peer(h),
+            LAN,
+            "left a working link at {:?}",
+            h.clock
+        );
+        false
+    });
+}
+
 /// The same two outcomes on an authenticated mesh, where the interface comes
 /// from the next-hop proof: the challenge goes out on the fast link first, and
 /// a renewal answered only over LoRa moves the traffic there.
