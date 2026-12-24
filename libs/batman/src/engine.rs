@@ -907,6 +907,16 @@ impl<
         now.elapsed_since(path.last_heard) > budget_ms
     }
 
+    /// Whether nothing has been heard of an originator for longer than
+    /// [`SINK_AFTER_OGMS`](crate::SINK_AFTER_OGMS) intervals on any of its
+    /// paths: the silence after which design 62 stops preferring a path.
+    fn silent(now: Millis, record: &OriginatorRecord, seed_ms: u32) -> bool {
+        record.paths.iter().all(|p| {
+            let interval_ms = Self::expected_interval_ms(p.interval_estimate_ms, seed_ms);
+            now.elapsed_since(p.last_heard) > interval_ms.saturating_mul(crate::SINK_AFTER_OGMS)
+        })
+    }
+
     /// The interval to seed a freshly-heard neighbor's keep-alive miss budget
     /// with, before a second heartbeat provides a real gap to measure: the
     /// largest configured keep-alive `i_max` across interfaces (the quietest
@@ -1810,16 +1820,24 @@ impl<
         if is_new_orig {
             restored = self.take_evicted(orig_ident);
             // Table full: make room rather than dropping this newly heard one.
-            // The victim is the originator that has gone longest without
-            // carrying traffic, so a route in use is not given up for one
-            // nobody sends to. Among equals it is the least recently heard,
+            // A silent originator goes first, however busy: it may be dead, and
+            // `path_stale` is about to drop it. Then the one that has gone
+            // longest without carrying traffic, so a live route in use is not
+            // given up for one nobody sends to. Among equals it is the least recently heard,
             // which is the *largest* elapsed, not the smallest stamp -- see
             // `note_proven` and `interfaces::time`.
+            let seed_ms = self.seed_interval_ms();
             if self.originator_table.len() >= MAX_ORIGINATORS
                 && let Some(victim) = self
                     .originator_table
                     .values()
-                    .max_by_key(|r| (r.idle_rounds, now_ms.elapsed_since(r.last_heard)))
+                    .max_by_key(|r| {
+                        (
+                            Self::silent(now_ms, r, seed_ms),
+                            r.idle_rounds,
+                            now_ms.elapsed_since(r.last_heard),
+                        )
+                    })
                     .map(|r| r.neighbor_ident)
             {
                 trace!(orig = ?victim, "originator table full, evicting least-recently-used");
@@ -3353,6 +3371,23 @@ mod tests {
         for kept in [2, 11, 12] {
             assert!(engine.originator_table.contains_key(&mac(kept)));
         }
+    }
+
+    /// A flood of invented originators cannot push out a route in use, which it
+    /// could when the one heard longest ago went first. It still takes the
+    /// slots of idle ones, as before.
+    #[test]
+    fn a_flood_of_invented_originators_does_not_evict_a_route_in_use() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        let t = full_table(&mut engine);
+        relay_unicast(&mut engine, t, 3, 10);
+
+        for fake in 20..=250 {
+            let at = t + u64::from(fake);
+            rx_at(&mut engine, at, &relayed_ogm_frame(fake, 2, 1, 1));
+        }
+
+        assert!(engine.originator_table.contains_key(&mac(10)));
     }
 
     /// Traffic does not delay ageing: a dead destination's route is dropped at

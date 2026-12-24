@@ -829,7 +829,8 @@ pub struct OriginatorRecord {
     /// How many OGMs this originator has sent since this node last had a packet
     /// for it, saturating at [`NEVER_USED`], where a new record starts. A full
     /// table evicts the highest first, so a route that carries traffic outlives
-    /// those that carry none.
+    /// those that carry none. An originator that has gone silent goes before
+    /// any of them: its count stands still, since it sends no OGMs.
     ///
     /// Counted in OGMs rather than time because one byte then holds it.
     pub idle_rounds: u8,
