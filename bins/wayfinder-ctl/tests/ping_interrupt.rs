@@ -8,7 +8,6 @@
 
 use std::time::Duration;
 
-use beans_rs::known_bug;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
@@ -98,7 +97,6 @@ async fn node_with_an_endless_ping(polled: mpsc::UnboundedSender<()>) -> Client 
 
 /// Ctrl+C between two polls, where the command spends nearly all its time,
 /// stops the ping.
-#[known_bug("wf-2tgr", expected = "ctrl+c was lost")]
 #[tokio::test]
 async fn ctrl_c_between_polls_stops_the_ping() {
     let (polled_tx, mut polled) = mpsc::unbounded_channel();
