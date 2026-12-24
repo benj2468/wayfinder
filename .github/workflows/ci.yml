@@ -66,7 +66,7 @@ on:
 # run: a shared never-cancelling group would queue each merge's run behind the
 # whole of the previous one, and GitHub keeps only one pending run per group,
 # so a third merge in that window would silently displace the second's run.
-# What must not overlap is only `deploy`, which has its own job-level group.
+# `deploy` has its own job-level group, for the same reason per commit.
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -632,7 +632,7 @@ jobs:
           restore-keys: ci-passed-${{ github.job }}-
       - run: echo "CI_PASS_DIR=$PWD/.ci-passed" >> "$GITHUB_ENV"
       - run: >-
-          scripts/ci-cached.sh web --package wayfinder-web -- sh -c 'cargo leptos build && cargo clippy -p wayfinder-web --features mock-node --all-targets -- -D warnings && cargo nextest run -p wayfinder-web --features mock-node'
+          scripts/ci-cached.sh web --package wayfinder-web --extra assets/logo -- sh -c 'cargo leptos build && cargo clippy -p wayfinder-web --features mock-node --all-targets -- -D warnings && cargo nextest run -p wayfinder-web --features mock-node'
       - run: sccache --show-stats
       - uses: actions/cache/save@v4
         with:
@@ -802,7 +802,7 @@ jobs:
           restore-keys: ci-passed-${{ github.job }}-
       - run: echo "CI_PASS_DIR=$PWD/.ci-passed" >> "$GITHUB_ENV"
       - run: >-
-          scripts/ci-cached.sh python --package wayfinder-py --manifest-path libs/wayfinder-py/Cargo.toml --extra '*.py' --extra sim --extra ml --extra scripts --extra libs/wayfinder-shark --extra pyproject.toml --extra uv.lock -- sh -c 'uv sync --locked && install -d -o ci target/pytest && runuser -u ci -- uv run pytest --junitxml=target/pytest/junit.xml'
+          scripts/ci-cached.sh python --package wayfinder-py --manifest-path libs/wayfinder-py/Cargo.toml --extra '*.py' --extra sim --extra ml --extra scripts --extra libs/wayfinder-shark --extra www/sim --extra libs/wayfinder-sandbox/tests/parity --extra pyproject.toml --extra uv.lock -- sh -c 'uv sync --locked && install -d -o ci target/pytest && runuser -u ci -- uv run pytest --junitxml=target/pytest/junit.xml'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -979,8 +979,11 @@ jobs:
     permissions:
       contents: read
       packages: write
+    # Per commit: GitHub keeps one pending job per group and cancels the rest,
+    # and deploys start in the order their tests finish, not in merge order, so
+    # a group two commits shared could drop the newer one's images.
     concurrency:
-      group: deploy-${{ github.ref }}
+      group: deploy-${{ github.ref }}-${{ github.sha }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v5
@@ -1013,26 +1016,18 @@ jobs:
       - run: |
           registry=$(echo "ghcr.io/${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
           short_sha=$(git rev-parse --short HEAD)
-          EXTRA_TAG=""
           if [ "${{ github.ref_type }}" = tag ]; then
             IMAGE_TAG="${{ github.ref_name }}"
           else
             IMAGE_TAG="dev-$short_sha"
-            if [ "${{ github.ref }}" = "refs/heads/main" ]; then
-              EXTRA_TAG="nightly"
-            fi
           fi
           if [ -z "$IMAGE_TAG" ]; then
             echo "refusing to build an unlabelled image: IMAGE_TAG is empty" >&2
             exit 1
           fi
-          for app in tap tui ctl ctl-vpn web tap-static tui-static ctl-static; do
+          apps="tap tui ctl ctl-vpn web tap-static tui-static ctl-static"
+          for app in $apps; do
             image="$registry/wayfinder-$app:$IMAGE_TAG"
-            extra_tag_arg=""
-            if [ -n "$EXTRA_TAG" ]; then
-              extra_tag_arg="--tag $registry/wayfinder-$app:$EXTRA_TAG"
-            fi
-            # shellcheck disable=SC2086 # $extra_tag_arg is zero or two words
             docker buildx build \
               --platform linux/amd64,linux/arm64 \
               -f containers/Dockerfile \
@@ -1041,9 +1036,28 @@ jobs:
               --build-arg "WAYFINDER_BUILD_VERSION=$IMAGE_TAG" \
               --build-arg "WAYFINDER_BUILD_COMMIT=$short_sha" \
               -t "$image" \
-              $extra_tag_arg \
               --push \
               .
+          done
+          if [ "${{ github.ref }}" != "refs/heads/main" ]; then
+            exit 0
+          fi
+          # `nightly` moves only forward. A newer commit's deploy can finish
+          # first, and then this one leaves the tag alone. Asked of the images
+          # rather than of `main`'s head, because a commit that only edits the
+          # backlog deploys nothing, and would leave the tag behind. `ctl-static`
+          # because it is the last one pushed: with it, a deploy has them all.
+          git fetch --quiet --unshallow origin main
+          for newer in $(git rev-list --abbrev-commit --abbrev="${#short_sha}" "$GITHUB_SHA..FETCH_HEAD"); do
+            if docker buildx imagetools inspect "$registry/wayfinder-ctl-static:dev-$newer" > /dev/null 2>&1; then
+              echo "dev-$newer is already published; leaving nightly to it"
+              exit 0
+            fi
+          done
+          for app in $apps; do
+            docker buildx imagetools create \
+              --tag "$registry/wayfinder-$app:nightly" \
+              "$registry/wayfinder-$app:$IMAGE_TAG"
           done
       - if: always()
         run: rm -f "$SCCACHE_SECRET_FILE"
