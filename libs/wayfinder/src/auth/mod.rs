@@ -602,8 +602,9 @@ enum CounterVerdict {
     /// next-hop proof nonce decides.
     Stale,
     /// No high-water is held for this source and none could be recorded:
-    /// `recv_counters` is full. Says nothing about the counter itself, so it is
-    /// never evidence of a restart.
+    /// `recv_counters` is full of members whose keys are cached, and this
+    /// source's is not (see `insert_recv_window`). Says nothing about the
+    /// counter itself, so it is never evidence of a restart.
     NoSlot,
 }
 
@@ -913,6 +914,7 @@ pub struct OgmAuth<
     /// to anyone on the medium.
     send_counter: u64,
     /// Per-neighbor record of accepted incoming counters (the replay guard).
+    /// A row outlives its member's key, until a new member needs the space.
     recv_counters: HVec<(Mac, ReplayWindow), MAX_NEIGHBOR_KEYS>,
     /// A verified revocation naming **this** node, held until the router
     /// drains it.

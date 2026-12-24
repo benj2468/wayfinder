@@ -442,12 +442,41 @@ impl<
                 CounterVerdict::Stale
             };
         }
-        let row = (src, ReplayWindow::starting_at(counter, now));
-        if self.recv_counters.push(row).is_ok() {
+        if self.insert_recv_window(src, ReplayWindow::starting_at(counter, now)) {
             CounterVerdict::Accepted
         } else {
             CounterVerdict::NoSlot
         }
+    }
+
+    /// Store `window` for `src`, which must have no row yet. Returns whether it
+    /// was stored.
+    ///
+    /// With the table full, it takes the row silent for longest among those
+    /// whose member has no entry in `neighbors`: no frame from such a member
+    /// can verify until it is cached again. `neighbors` has the same capacity,
+    /// so a `src` that is cached, as every caller's is, always finds a row.
+    ///
+    /// The member that lost its row is judged afresh if it is cached again, so
+    /// frames recorded from it are accepted once more, until a newer one of its
+    /// own arrives. That is why a row is kept until its space is needed, and
+    /// not dropped with the key.
+    fn insert_recv_window(&mut self, src: Mac, window: ReplayWindow) -> bool {
+        let Err(row) = self.recv_counters.push((src, window)) else {
+            return true;
+        };
+        let neighbors = &self.neighbors;
+        let Some(reused) = self
+            .recv_counters
+            .iter_mut()
+            .filter(|(m, _)| !neighbors.iter().any(|n| n.cert.mac == *m))
+            .min_by_key(|(_, w)| w.period)
+        else {
+            return false;
+        };
+        tracing::trace!(gone = ?reused.0, ?src, "auth: replay-counter row reused");
+        *reused = row;
+        true
     }
 
     /// The cached keys for `mac`, treating an expired certificate as absent.
@@ -509,9 +538,9 @@ impl<
     /// spent before, which is not a recovery.
     ///
     /// Returns whether the anchor was actually stored. `false` means `src` had
-    /// no row and `recv_counters` is full, so nothing changed and the peer stays
-    /// refused — the caller must say so rather than report a re-anchor that did
-    /// not happen. Not reachable through the restart path as written (a
+    /// no row and [`insert_recv_window`](Self::insert_recv_window) found none
+    /// for it, so nothing changed and the peer stays refused — the caller must
+    /// say so rather than report a re-anchor that did not happen. Not reachable through the restart path as written (a
     /// [`Stale`](CounterVerdict::Stale) verdict means the row exists), which is
     /// why it is reported rather than handled.
     #[must_use]
@@ -521,7 +550,7 @@ impl<
             e.1 = window;
             return true;
         }
-        self.recv_counters.push((src, window)).is_ok()
+        self.insert_recv_window(src, window)
     }
 
     /// Drop every cached neighbor whose certificate has expired.
