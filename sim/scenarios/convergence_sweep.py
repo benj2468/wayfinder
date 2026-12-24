@@ -45,8 +45,8 @@ least `CONNECTED_DELIVERY` noiseless delivery. A route across d hops needs
 at least d advert relays, and each relay waits for its own Trickle interval,
 so first full coverage is expected to grow with depth and with `i_min`.
 
-What drawing the jitter moved is in `sim/README.sim.md`, "A seed does not pick
-the OGM schedule unless asked".
+What drawing the jitter moved is in `sim/README.sim.md`, "A seed picks
+the OGM schedule too".
 
 Run: `uv run --group sim python sim/scenarios/convergence_sweep.py [--seeds N]
 [--mac-offset N] [--jobs N] [--export DIR]`

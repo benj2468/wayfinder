@@ -37,6 +37,13 @@ Those fields are shallow (most radio pairs are direct links), which bounds
 how much any relay can matter; the result is a statement about such fields.
 Seeds `SEEDS` unless narrowed.
 
+**What it finds.** Seeds 0-19 on each of four draws of the OGM schedule
+(`--mac-offset` 0, 1000, 5000, 9000). Capturing the busiest relays costs more
+than capturing at random, on every draw and at every count: 9-17 points of
+delivery against 8-14 for one radio, 35-40 against 25-31 for four. The two
+ranges for one radio overlap, so one run of 20 fields sizes a single capture
+only to within several points.
+
 Run: `uv run --group sim python sim/scenarios/compromised_sweep.py
 [--seeds N] [--quick] [--mac-offset N] [--jobs N] [--export DIR]`
 """

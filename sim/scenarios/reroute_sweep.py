@@ -72,8 +72,8 @@ two fields in three, and moves the medians by seconds.
 
 The figures below are ranges over four draws of the jitter (`--mac-offset`
 0, 1000, 5000, 9000) on seeds 0-39, on `main` at dca87e0 (seed 31 has no flow
-to measure). `sim/README.sim.md`, "A seed does not pick the OGM schedule
-unless asked", has the medians and the channel control.
+to measure). `sim/README.sim.md`, "A seed picks the OGM schedule too",
+has the medians and the channel control.
 
 Many flows are `unhealthy`: 10-15 of 39 deliver under 90% before anything
 fails (10-14 with adverts alone), although the picked route's weakest

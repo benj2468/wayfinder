@@ -23,7 +23,7 @@ schedule in `SCHEDULES_MS`, from the same seed.
 A seed also draws the radios' Trickle jitter (`mac_seed`), the same at every
 speed, so the seeds sample many OGM schedules rather than one. `--mac-offset N`
 draws other jitter for the same fields. What that moved is in
-`sim/README.sim.md`, "A seed does not pick the OGM schedule unless asked".
+`sim/README.sim.md`, "A seed picks the OGM schedule too".
 
 **Judging a route against the geometry.** Every `SAMPLE_MS` after `WARMUP_S`,
 for every ordered pair of radios (`tally`):

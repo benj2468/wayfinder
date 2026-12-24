@@ -31,33 +31,34 @@ largest hop set long (51.2 s), how many of those never arrived (`denied`), and t
 energy the jammer radiated over the same stretch. `mj_per_denial` is that
 energy over the denials, and `None` when it denied nothing. The same seed is
 run again without the jammer, and only a packet that twin delivered counts as
-a denial: on seeds 3 and 4 the receiver's OGMs fall on stream frames and lose
+a denial: on some seeds the receiver's OGMs fall on stream frames and lose
 about 6% of them to half-duplex with no jammer at all (`baseline_lost`). A
 denial counts whatever caused it: a packet lost to noise, or one the source
 dropped because jammed OGMs had cost it the route.
 
-**Results.** Seeds 0-4 (the seed draws the hop order), hop counts 1 to 128.
+**Results.** Seeds 0-4 (the seed draws the hop order and both radios' OGM
+schedule) on each of four draws of the schedule (`--mac-offset` 0, 1000, 5000,
+9000), hop counts 1 to 128. A range is over the four draws.
 The share denied is the mean over the seeds, the price per denial the median
 over the seeds that denied anything. Against a continuous jammer parked on one
 channel, hopping does what it is for: the jammer denies 1/n of the traffic
-(50.1% at 2 channels, 12.4% at 8, 0.8% at 128) and pays n times more per
+(50.1-50.8% at 2 channels, 12.2-12.5% at 8, 0.8% at 128) and pays n times more per
 denial (2.5 mJ on a fixed channel, 20 mJ over 8 channels, 80 mJ over 32,
 322 mJ over 128: 128x). At 128 channels that rests on few denials, the
-jammer's channel coming up twice in the window for two packets a dwell: 4 on
-seeds 0-2, and 5 and 2 on seeds 3 and 4, whose jammer-free twins lose packets
-to half-duplex. Spread over the span it denies everything at every hop count
-for 521 mJ a denial, so it is the cheaper choice for the jammer only past
+jammer's channel coming up twice in the window for two packets a dwell:
+about four a seed. Spread over the span it denies everything at every hop count
+for 521-522 mJ a denial, so it is the cheaper choice for the jammer only past
 about `MAX_CHANNELS` (208) channels: by construction, since both pay for the
 same power per channel, the crossover is the span over the channel width.
 
 A reactive jammer pays only for what it hears. Parked on one channel it
 denies the same 1/n as the continuous one, but its price per denial does not
-grow with n: 0.25-0.29 mJ from 2 to 128 channels. Hopping cuts how much it can
+grow with n: 0.25-0.31 mJ from 2 to 128 channels. Hopping cuts how much it can
 deny, not what a denial costs it. On a fixed channel it pays less still,
-0.11 mJ, because a jammed OGM also costs the source its route, and the packets
+0.12-0.13 mJ, because a jammed OGM also costs the source its route, and the packets
 dropped for want of one cost the jammer nothing. Spread and reactive, it
-denies everything at every hop count for 23 mJ a denial, a twenty-second of
-what the continuous spread jammer pays. So hopping prices a continuous jammer
+denies everything at every hop count for 25-26 mJ a denial, about a
+twentieth of what the continuous spread jammer pays. So hopping prices a continuous jammer
 out; against one that listens before it transmits, what it buys is the 1/n
 bound on a jammer parked on one channel, and a spread jammer that has to be
 23.2 dB stronger.

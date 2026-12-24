@@ -44,43 +44,42 @@ threshold in `THRESHOLDS` (`score`). The detection delay
 (`detection_delays`) is from the jammer switching on to the target's first
 alarm; a target that never alarms during the jamming counts as missed.
 
-**Results.** Seeds 0-39 of `RANGES`, radios on Trickle's default 200/2000
-ms schedule, a 5 dBm jammer; 156,190 clear, 2,880 partly jammed and 4,040
-jammed radio-samples.
+**Results.** Seeds 0-39 of `RANGES` on each of four draws of the OGM schedule
+(`--mac-offset` 0, 1000, 5000, 9000), radios on Trickle's default 200/2000 ms
+schedule, a 5 dBm jammer; 156,190 clear, 2,880 partly jammed and 4,040 jammed
+radio-samples a draw. A range is over the four draws.
 
 - *The jammed radio itself* (the target) raised the alarm on all 40 fields
   at every setting, a window after the jammer started (median 5.0 s at a
-  5 s window with every neighbour silent), and kept it up for 90% of the
+  5 s window with every neighbour silent), and kept it up for 80-91% of the
   rest of the jamming (`target_hold`). The alarm drops when the router
   purges a silent neighbour's record (`batman::MAX_MISSED_OGMS` of its
   learned interval) and the radio is left holding fewer than two.
-- *False alarms* at that setting: 30 of 156,190 clear samples (0.02%).
-  27 are the target at the one sample on the instant the jammer switches
-  off, when the label flips to clear before any frame could have arrived:
-  a labelling boundary, not a detector error. 3 are one neighbour of a
-  powered-off radio. None on a quiet field.
+- *False alarms* at that setting: 24 to 48 of 156,190 clear samples
+  (0.02-0.03%). 21 to 29 are the target at the one sample on the instant the
+  jammer switches off, when the label flips to clear before any frame could
+  have arrived: a labelling boundary, not a detector error. At most two are on
+  a quiet field.
 - *How many neighbours a radio holds decides that.* With six neighbours,
   one powering off cannot silence them all, so the `fail` runs only test
   the discrimination on radios holding few records, and these fields are
-  dense: the targets held 4 to 20 records before the event (median 8.5),
-  and only 1.3% of clear samples are radios holding 2 or 3. In the
-  power-off runs alone (`power_off_false_alarms_by_records`; the jam
-  target at the switch-off instant is left out, since it holds few
-  records only because its router purged the rest), the headline setting
-  raised the alarm on 0 of 144 clear samples at 2 records, 3 of 585 at 3
-  (0.5%) and 0 of 52,003 at 4 or more. A neighbour powering off is told
-  apart from a jammer on a well-connected radio. On a sparse one the
-  sweep saw 3 false alarms in 729 samples: too few to rank 2 records
-  against 3, or to size the problem on a sparse mesh.
+  dense: the targets held 3 to 22 records before the event (median 8 to 9),
+  and under 2% of clear samples are radios holding 2 or 3. In the
+  power-off runs alone (`power_off_false_alarms_by_records`), the headline
+  setting raised the alarm on 10 of 566 clear samples at 2 records, 5 of
+  3,340 at 3 (0.1%) and 6 of 207,134 at 4 or more, over the four draws. All
+  ten at 2 records are in one draw, so how often a radio with two neighbours
+  takes one powering off for a jammer is not resolved here: too few such
+  radios are drawn to size the problem on a sparse mesh.
 - *Radios the jammer only partly drowns* are the hard case. Most jammed
   samples are the target's neighbours, which lose at least half their
   neighbours but still hear some. "Every neighbour silent" misses them:
-  36% of jammed samples past the first window are caught, and almost all
-  of those are the target's (none of the 1,830 late jammed samples on
-  other radios). "Half silent"
-  catches 73% of them, at 1.4% false alarms, mostly fading links; "three
-  quarters" sits between (46%, 0.1%). Shorter windows alarm sooner and
-  false-alarm more: 3 s and half silent is 80% at 4.5%.
+  32-36% of jammed samples past the first window are caught, all of them the
+  target's (none of the 1,830 late jammed samples on other radios). "Half
+  silent" catches 69-75% of them, at 1.5-1.7% false alarms, mostly fading
+  links; "three quarters" sits between (45-47%, 0.1-0.2%). Shorter windows
+  alarm sooner and false-alarm more: 3 s and half silent is 77-82% at
+  4.6-4.9%.
 
 So the router already holds what a jammed-receiver alarm needs, and a
 single rule gets the radio beside the jammer with almost no false alarms.

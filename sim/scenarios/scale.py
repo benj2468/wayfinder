@@ -28,7 +28,8 @@ traffic and 36% delivery at 144 nodes). The router now remembers the
 sequence-number state of originators it evicted for room and treats the
 re-learn as a continuation, so control traffic stays flat across the edge and
 delivery degrades only by what the table genuinely cannot hold: a router can
-route to at most 128 others. A mesh meant to run past the default profile
+route to at most 128 others. How much that is depends on who is evicted when:
+at 132 nodes, 90 to 96% to HQ over five draws of the OGM schedule. A mesh meant to run past the default profile
 still needs the host profile (4,096) on every node.
 
 Run: `uv run --group sim python sim/scenarios/scale.py [--export DIR]`
