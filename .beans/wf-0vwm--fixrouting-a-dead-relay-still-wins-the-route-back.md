@@ -20,11 +20,19 @@ Not yet checked in the Python lab (`sim/scenarios/failover.py`) on its seeds; th
 
 🤖 **routing-engineer**: checked in the Python lab on `main` at eb5616eb, `sim/scenarios/failover.py`'s grid with n12 switched off at 60 s, seeds 0-159. It happens there too, so the sandbox is not the cause.
 
-| keep-alives | runs where n12 did not carry the stream | of those, the route names n12 afterwards | delivery in the next 10 s |
-| --- | --- | --- | --- |
-| none | 48 | 4 | 98.8% |
-| 1000 ms | 51 | 15 | 97.0% |
+Delivery is over the 10 s after the kill, averaged over the runs named:
 
-**A rule that stops it, tried and not kept.** In `best_ranked`, a path whose sequence number is behind the current next hop's cannot take over from it. The counts fall to 1 of 30 and 0 of 23. But on 78 random fields (`reroute_sweep.py`'s, flow and victim pinned to `main`'s, one schedule each) delivery does not move: over the 30 s after the failure -0.9 ±1.4 points with adverts alone, -0.5 ±1.3 at 1000 ms and +0.5 ±1.2 at 250 ms. Looped packets go from 8 to 30 with adverts alone.
+| keep-alives | runs where n12 did not carry the stream at 60 s | of those, the route names n12 afterwards | delivery in those | delivery in the rest |
+| --- | --- | --- | --- | --- |
+| none | 48 of 160 | 4 | 86.8% (81 to 94%) | 99.9% |
+| 1000 ms | 51 of 160 | 15 | 90.1% (81 to 100%) | 99.8% |
 
-So the symptom is small on `main` and the obvious cure buys nothing. Lowered to low. Close it unless somebody finds a case where it costs more.
+So a run that shows it loses about 1 s of packets, once, with the route on n12 for 0.1 to 2.5 s. For scale, a run whose stream was on n12 when it died delivers 80.5% (none) and 84.7% (1000 ms).
+
+**A rule that stops it, tried and not kept.** In `best_ranked`, a path whose sequence number is behind the current next hop's cannot take over from it. On the same 160 seeds the route names n12 afterwards in 1 run of 30 and 0 of 23. But the runs to choose from fall because the rule puts more streams on n12 before the kill: 130 runs of 160 (was 112) with adverts alone, 137 (was 109) at 1000 ms. The likely reason, not traced: n12 is in the middle, so it often has the newest advert first, and the rule then keeps others from taking over. Over all 160 runs, delivery after the kill goes down or stays level: 86.0% to 84.9% (-1.2 ±2.3 points, paired by seed) and 88.6% to 86.8% (-1.8 ±1.7). A fix has to stop the return without drawing streams to the busiest relay.
+
+The rule was also run on 78 random fields. Those say little about its benefit, because there the route goes back to the dead relay in only 3 fields with adverts alone, 1 at 1000 ms and 0 at 250 ms. They do show a cost: looped packets go from 8 to 30 with adverts alone. Delivery over the 30 s after the failure does not move clearly (-0.9 ±1.4, -0.5 ±1.3 and +0.5 ±1.2 points).
+
+How the 78 were pinned, for repeating it: `draw_field(s, RANGES)` for seeds 0 to 79 without 31 and 43, where `pick_flow(draw, mac_seed=s)` finds nothing. That pick is made once, on `main`'s router. Both routers then run its `src`, `dst` and `path[1]` on `draw.build_simulation(keepalive_ms=…, mac_seed=s)`: `sim.stream(src, dst, rate_hz=5, start_s=20, duration_s=50)` and `sim.fail_node(path[1], at_s=40)`, counted with `fates(40, 70)`.
+
+Lowered to low: a one-off loss of about a second, smaller than losing the relay in use, and the only cure tried makes the grid no better.
