@@ -35,4 +35,4 @@ Part 1 depends on the device's row still existing. A proof of possession by the 
 
 A login that names a key already on file for a device, or for another account, is refused before a certificate is minted, and the record is left alone. A live session's key can no longer be enrolled, approved or renewed as a device: that would replace the row that ties the session to its account, so disabling the account would miss it. A revoked session's key is parked even under `auto_approve`. The transport refuses a login naming the authority's own key.
 
-Not done: proof that the caller holds the session key, which is a wire change. Until then a login can still name a key that is not in this authority's log, such as that of a device certified offline with `wayfinderctl cert`.
+Not done: proof that the caller holds the session key, which is a wire change. Until then a login can still name a key that is not in this authority's log, such as that of a device certified offline with `wayfinderctl cert`. Filed as wf-68te.
