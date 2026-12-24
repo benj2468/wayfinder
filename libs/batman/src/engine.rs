@@ -3321,6 +3321,61 @@ mod tests {
         assert!(engine.originator_table.contains_key(&mac(13)));
     }
 
+    /// Traffic does not hold a slot for a destination that has gone quiet. It
+    /// may be dead, and its route is on the way out (design 62), so it makes
+    /// room before any live one, however idle.
+    #[test]
+    fn a_silent_destination_gives_way_even_while_traffic_is_sent_to_it() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        // Everyone but 10 keeps announcing itself, once a second.
+        full_table(&mut engine);
+        let i_max_ms = I_MAX.as_millis() as u64;
+        let mut t = 100;
+        let silent_for = i_max_ms * u64::from(crate::SINK_AFTER_OGMS) + 1_000;
+        let mut seqno = 3;
+        while t < silent_for {
+            t += 1_000;
+            rx_at(&mut engine, t, &ogm_frame(2, 1, seqno));
+            for orig in [11, 12] {
+                rx_at(&mut engine, t, &relayed_ogm_frame(orig, 2, 1, seqno));
+            }
+            relay_unicast(&mut engine, t, 3, 10);
+            seqno += 1;
+        }
+        assert!(
+            engine.originator_table.contains_key(&mac(10)),
+            "10 has not aged out by itself"
+        );
+
+        rx_at(&mut engine, t + 10, &relayed_ogm_frame(13, 2, 1, 1));
+
+        assert!(!engine.originator_table.contains_key(&mac(10)));
+        for kept in [2, 11, 12] {
+            assert!(engine.originator_table.contains_key(&mac(kept)));
+        }
+    }
+
+    /// Traffic does not delay ageing: a dead destination's route is dropped at
+    /// the same moment whether or not packets are still sent to it.
+    #[test]
+    fn traffic_does_not_keep_a_dead_route_from_ageing_out() {
+        let dropped_at = |send: bool| {
+            let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+            full_table(&mut engine);
+            (1..10_000u64)
+                .map(|n| n * 100)
+                .find(|&t| {
+                    if send {
+                        relay_unicast(&mut engine, t, 3, 10);
+                    }
+                    engine.purge_stale(core::time::Duration::from_millis(t));
+                    !engine.originator_table.contains_key(&mac(10))
+                })
+                .expect("a dead route is dropped")
+        };
+        assert_eq!(dropped_at(true), dropped_at(false));
+    }
+
     /// Use fades: a route that carried a packet once does not hold its slot
     /// against ones in use now, however recently its originator was heard.
     #[test]
