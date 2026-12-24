@@ -1,8 +1,8 @@
 # 62 — Sink a silent route first, drop it later, and let a link's keep-alives move its traffic
 
 **Status:** Accepted (merged in PR #519). Part A is implemented (`wf-q7ne`).
-Part C is not yet (`wf-d2rx`). Replaces designs 54 (PR #484) and 58 (PR #488),
-which were closed unmerged.
+So is Part C (`wf-d2rx`). Replaces designs 54 (PR #484) and 58 (PR #488), which
+were closed unmerged.
 
 **Scope:** when silence lowers a route's rank, drops it, or moves traffic off a
 link. `libs/batman` (path ageing and ranking, and one rule for relays, Part A) and
@@ -238,8 +238,8 @@ min(3 × i_max, 2 × 3 × keepalive_gap_ms)      otherwise
   with no proof yet.
 
 Expected on wf-d2rx's case: under 30 s with 5 s keep-alives, against 92 to
-96 s. Not measured here; the implementing PR's integration test pins it at
-31 s. Cost: 8 bytes a row, so 128 bytes on the 16-row boards.
+96 s. In the implementing PR's integration test it is 25 s, against 94 s, and
+the test pins it at 31 s. Cost: 8 bytes a row, so 128 bytes on the 16-row boards.
 
 ## 6. Measurements
 
