@@ -14,6 +14,9 @@
 
 use leptos::prelude::*;
 use wayfinder_protos::wayfinder::v1alpha::BuildInfo;
+use wayfinder_protos::wayfinder::v1alpha::DeliveryDestination;
+use wayfinder_protos::wayfinder::v1alpha::DeliveryFirstHop;
+use wayfinder_protos::wayfinder::v1alpha::DeliveryStatus;
 use wayfinder_protos::wayfinder::v1alpha::EnrollmentPolicyStatus;
 use wayfinder_protos::wayfinder::v1alpha::FirmwareManifest as WireManifest;
 use wayfinder_protos::wayfinder::v1alpha::GetFirmwareStatusResponse;
@@ -136,6 +139,23 @@ fn seeded_snapshot() -> NodeSnapshot {
         tx_failed_drops: 1,
         tx_drop_ratio: 0.125,
     });
+    snap.delivery = DeliveryStatus {
+        boot_epoch: Some(7),
+        destinations: vec![DeliveryDestination {
+            destination: vec![0, 0, 0, 0, 0, 2],
+            untracked_frames: 0,
+            first_hops: vec![DeliveryFirstHop {
+                first_hop: vec![0, 0, 0, 0, 0, 3],
+                first_seqno: 0,
+                sent: 1234,
+                delivered: 987,
+                judged: 1200,
+                ratio: Some(204),
+                ratio_age_ms: Some(65_000),
+            }],
+        }],
+        ..Default::default()
+    };
     snap.throughput.total_rx_bps = 1500.0;
     snap.throughput.total_tx_bps = 800.0;
     snap.security = Some(GetSecurityStatusResponse {
@@ -452,6 +472,22 @@ fn links_renders_the_gate_status_per_interface() {
     assert!(html.contains("2.0 s"), "the keep-alive cadence: {html}");
 }
 
+/// Delivery tracking is switched beside the gates, and it is not one of them: a
+/// link that carries everything and tracks nothing is still fully on.
+#[test]
+fn links_offers_the_tracking_switch_without_counting_it_as_a_gate() {
+    let mut snap = seeded_snapshot();
+    snap.link_features.entries[0].tx_data = true;
+    let html = render_with(Some(snap), || view! { <Links /> });
+
+    assert!(html.contains("Track delivery"), "the switch: {html}");
+    assert!(
+        html.contains("wf-status-on"),
+        "the link reads as on: {html}"
+    );
+    assert!(!html.contains("mixed"), "not as half open: {html}");
+}
+
 /// The four gates are individually visible and individually switchable, since
 /// the aggregate status alone cannot say *which* gate is closed.
 #[test]
@@ -468,6 +504,74 @@ fn links_exposes_each_gate_as_a_control() {
 }
 
 // ------------------------------------------------------------------ Metrics --
+
+/// The Delivery panel says how much arrived, through whom, and how old that
+/// answer is, because the share drifts back up while nothing is measured.
+#[test]
+fn metrics_renders_what_arrived_per_destination_and_first_hop() {
+    let html = render_with(Some(seeded_snapshot()), || view! { <Metrics /> });
+
+    assert!(html.contains("00:00:00:00:00:02"), "destination: {html}");
+    assert!(html.contains("00:00:00:00:00:03"), "first hop: {html}");
+    assert!(html.contains("80%"), "the share that arrived: {html}");
+    assert!(html.contains("1m ago"), "when it was measured: {html}");
+    assert!(html.contains("1234"), "frames sent: {html}");
+    assert!(html.contains("987"), "frames confirmed: {html}");
+}
+
+/// The destination that is losing most comes first.
+#[test]
+fn metrics_lists_the_worst_delivery_first() {
+    let mut snap = seeded_snapshot();
+    let mut worse = snap.delivery.destinations[0].clone();
+    worse.destination = vec![0, 0, 0, 0, 0, 9];
+    worse.first_hops[0].ratio = Some(20);
+    let mut unmeasured = worse.clone();
+    unmeasured.destination = vec![0, 0, 0, 0, 0, 8];
+    unmeasured.first_hops[0].ratio = None;
+    unmeasured.first_hops[0].ratio_age_ms = None;
+    snap.delivery.destinations.insert(0, unmeasured);
+    snap.delivery.destinations.push(worse);
+
+    let html = render_with(Some(snap), || view! { <Metrics /> });
+    let at = |mac: &str| html.find(mac).expect("the destination is listed");
+    assert!(at("00:00:00:00:00:09") < at("00:00:00:00:00:02"));
+    assert!(at("00:00:00:00:00:02") < at("00:00:00:00:00:08"));
+}
+
+/// An empty Delivery panel says which of its reasons it is empty for: each has a
+/// different thing to do about it.
+#[test]
+fn metrics_says_why_there_is_no_delivery_to_show() {
+    let mut off = seeded_snapshot();
+    off.delivery.destinations.clear();
+    let mut idle = off.clone();
+    idle.link_features.entries[0].track_data = true;
+    let mut unable = off.clone();
+    unable.delivery = DeliveryStatus::default();
+
+    for (snapshot, says) in [
+        (off, "Tracking is off"),
+        (idle, "No tracked traffic yet"),
+        (unable, "This node does not track"),
+    ] {
+        let html = render_with(Some(snapshot), || view! { <Metrics /> });
+        assert!(html.contains(says), "{says}: {html}");
+    }
+}
+
+/// A destination whose numbers ran out is untracked until a restart, which
+/// nothing else on the page would explain.
+#[test]
+fn metrics_says_when_tracking_has_stopped_until_a_restart() {
+    let mut snap = seeded_snapshot();
+    let html = render_with(Some(snap.clone()), || view! { <Metrics /> });
+    assert!(!html.contains("until this node restarts"), "{html}");
+
+    snap.delivery.seqnos_exhausted = true;
+    let html = render_with(Some(snap), || view! { <Metrics /> });
+    assert!(html.contains("until this node restarts"), "{html}");
+}
 
 /// The metrics summary leads with the health numbers, not the capacity tables.
 #[test]
@@ -1520,12 +1624,18 @@ fn logs_show_a_read_only_viewer_the_filter_without_offering_to_change_it() {
 fn links_shows_a_read_only_viewer_the_gates_without_letting_them_flip() {
     let html = render_as_viewer(Some(seeded_snapshot()), || view! { <Links /> });
 
-    for gate in ["Send OGMs", "Receive OGMs", "Send data", "Receive data"] {
+    for gate in [
+        "Send OGMs",
+        "Receive OGMs",
+        "Send data",
+        "Receive data",
+        "Track delivery",
+    ] {
         assert!(html.contains(gate), "{gate} is still listed: {html}");
     }
     assert_eq!(
         html.matches("disabled").count(),
-        4,
+        5,
         "and every one of them is inert: {html}"
     );
 }

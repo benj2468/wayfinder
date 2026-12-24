@@ -6,7 +6,8 @@
 //! gate is low-stakes and trivially reversible, unlike the Security tab's
 //! actions. What makes them safe to expose is that each says in plain language
 //! what closing it does — "stop announcing routes on this link" rather than
-//! `tx_ogm`.
+//! `tx_ogm`. Beside them is the switch for delivery tracking, which closes
+//! nothing and whose results are on the Metrics tab.
 //!
 //! A flip is applied optimistically and then confirmed by the next poll. The
 //! node is the authority: if the change did not take, the switch snaps back
@@ -177,6 +178,7 @@ fn LinkDetail(
             <GateSwitch iface_idx=idx gate=Gate::RxOgm on=entry.rx_ogm />
             <GateSwitch iface_idx=idx gate=Gate::TxData on=entry.tx_data />
             <GateSwitch iface_idx=idx gate=Gate::RxData on=entry.rx_data />
+            <GateSwitch iface_idx=idx gate=Gate::TrackData on=entry.track_data />
         </div>
 
         {sched
