@@ -167,7 +167,7 @@ fn link_quality_table_caps_at_the_profile_bound() {
     let mut table: LinkQualityTable<u8, 16> = LinkQualityTable::new();
 
     for n in 0..20u8 {
-        table.update(interfaces::time::Millis::ZERO, n, 0, Some(200));
+        table.observe(interfaces::time::Millis::ZERO, n, 0, Some(200), |_| None);
     }
 
     assert_eq!(table.records().len(), 16);

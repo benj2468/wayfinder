@@ -516,6 +516,16 @@ pub struct InterfaceThroughput {
     pub tx_fps: f64,
 }
 
+/// The `i_max` of an interface's OGM schedule in milliseconds, or the default
+/// one's where none is configured.
+fn i_max_ms(timer: Option<&batman::TrickleTimer>) -> u32 {
+    timer
+        .map_or(batman::DEFAULT_OGM_INTERVAL, |t| t.i_max())
+        .as_millis()
+        .try_into()
+        .unwrap_or(u32::MAX)
+}
+
 /// Wire length of a link frame carrying a `payload_len`-byte payload: the
 /// Ethernet-shaped header `[dst: Mac][src: Mac][protocol: u16]` plus the
 /// payload.  The receive path measures throughput in these whole-frame bytes so
@@ -1836,9 +1846,10 @@ impl<
         // tick prunes on the same predicate, but a management read landing
         // between the two would still show the node an operator was just told
         // is gone — which is exactly what it looked like from the dashboard.
-        let batman = &self.batman;
+        // By the shun rather than by the routing table: a new neighbour whose
+        // OGM brought the revocation is measured already and not yet routed.
         self.link_quality
-            .retain_live(|neighbor| batman.originator_table.contains_key(&neighbor));
+            .retain_live(|neighbor| !auth.is_shunned(neighbor));
     }
 
     /// Give back revocation records this node stored before a restart, and
@@ -2004,9 +2015,18 @@ impl<
         if !shunned {
             let quality = normalize_quality(&metrics);
             let now_ms = Millis::from_duration(now);
+            // The configured speeds even with auth on, unlike
+            // `interface_toward`: which row is dropped decides no route.
+            let (speeds, timers) = (&self.link_speeds, &self.batman.ogm_timers);
+            let link = |i| {
+                Some(EgressLink {
+                    speed: speeds.get(i).copied().unwrap_or_default(),
+                    i_max_ms: i_max_ms(timers.get(i)),
+                })
+            };
             let full = self
                 .link_quality
-                .update(now_ms, frame.src, iface_idx, quality);
+                .observe(now_ms, frame.src, iface_idx, quality, link);
             if packet_type == Some(BatmanPacketType::Keepalive) {
                 self.link_quality
                     .note_keepalive(now_ms, frame.src, iface_idx);
@@ -2388,8 +2408,7 @@ impl<
             && auth.take_trickle_reset_hint()
         {
             self.batman.reset_ogm_timers(now);
-            self.batman.revoke_originators(auth.macs_to_purge());
-            self.batman.purge_stale(now);
+            self.purge_revoked(now);
         }
         false
     }
@@ -3900,14 +3919,7 @@ impl<
                 .best_interface_among(Millis::from_duration(now), neighbor, |i| {
                     admit(i).then(|| EgressLink {
                         speed: speed(i),
-                        i_max_ms: self
-                            .batman
-                            .ogm_timers
-                            .get(i)
-                            .map_or(batman::DEFAULT_OGM_INTERVAL, |t| t.i_max())
-                            .as_millis()
-                            .try_into()
-                            .unwrap_or(u32::MAX),
+                        i_max_ms: i_max_ms(self.batman.ogm_timers.get(i)),
                     })
                 });
         if verified == 0 {

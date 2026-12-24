@@ -3,7 +3,7 @@
 //!
 //! The table maintains a single exponentially-weighted moving average of
 //! normalized quality (0..=255) for each `(neighbor, iface_idx)` pair the
-//! router has seen.  On every received frame the router calls [`update`]
+//! router has seen.  On every received frame the router calls [`observe`]
 //! with a normalized sample; on every egress decision it calls
 //! [`best_interface_among`], which prefers a link that is still being heard,
 //! then the faster [`LinkSpeed`], then the stronger signal (design 52).
@@ -14,8 +14,10 @@
 //! space.  A driver that sets the field owns the mapping outright — see that
 //! field's docs for the scale it must land on.
 //!
-//! [`update`]: LinkQualityTable::update
+//! [`observe`]: LinkQualityTable::observe
 //! [`best_interface_among`]: LinkQualityTable::best_interface_among
+
+use core::cmp::Reverse;
 
 use heapless::Vec as HVec;
 use interfaces::frame::MeshIdentifier;
@@ -121,6 +123,22 @@ impl<Ident> LinkQualityRecord<Ident> {
             gap_ms => Some(gap_ms.saturating_mul(2 * batman::MAX_MISSED_KEEPALIVES)),
         }
     }
+
+    /// How good this row's link is, larger being better: still heard, then
+    /// speed, then measured quality. See
+    /// [`best_interface_among`](LinkQualityTable::best_interface_among).
+    fn rank(&self, now: Millis, link: EgressLink) -> (bool, LinkSpeed, Option<u8>) {
+        let ogm_budget_ms = link.i_max_ms.saturating_mul(QUIET_INTERVALS);
+        let budget_ms = self
+            .keepalive_budget_ms()
+            .map_or(ogm_budget_ms, |ms| ms.min(ogm_budget_ms));
+        let heard = now.elapsed_since(self.last_heard) <= budget_ms;
+        let speed = match self.ewma_quality {
+            Some(q) if q < NEARLY_DEAD_QUALITY => LinkSpeed::Slow,
+            _ => link.speed,
+        };
+        (heard, speed, self.ewma_quality)
+    }
 }
 
 /// Fixed-capacity table of per-(neighbor, interface) link-quality estimates.
@@ -163,7 +181,7 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
                     neighbor = ?e.neighbor,
                     iface_idx = e.iface_idx,
                     sample_count = e.sample_count,
-                    "dropping link-quality entry: neighbor has no live route in the routing table"
+                    "dropping link-quality entry: neighbor no longer routed or allowed"
                 );
             }
             live
@@ -185,8 +203,12 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
 
     /// Fold a new normalized quality sample for `(neighbor, iface_idx)` into
     /// the table.  Creates a fresh entry if the pair has not been seen
-    /// before, evicting the weakest existing entry when the table is at
-    /// capacity.
+    /// before. At capacity that evicts the entry an egress decision would want
+    /// last ([`best_interface_among`](Self::best_interface_among)'s order, by
+    /// `link`), and of equals the one silent longest.
+    ///
+    /// The new entry is always admitted, however weak: its quality clamps the
+    /// TQ of the very frame being received.
     ///
     /// `sample` is `None` when the frame carried no physical-layer
     /// measurement.  Such a frame still counts toward `sample_count` — it
@@ -197,12 +219,13 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
     ///
     /// Returns whether the table was full, so that another link's record was
     /// replaced to make room for this one.
-    pub fn update(
+    pub fn observe(
         &mut self,
         now: Millis,
         neighbor: Ident,
         iface_idx: usize,
         sample: Option<u8>,
+        link: impl Fn(usize) -> Option<EgressLink>,
     ) -> bool {
         if let Some(e) = self
             .entries
@@ -248,24 +271,21 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
 
         let full = self.entries.push(new_entry).is_err();
         if full {
-            // Capacity reached — replace the weakest entry.  This biases the
-            // table toward retaining links that are actually useful.
-            if let Some((idx, _)) = self
-                .entries
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, e)| e.ewma_quality)
-            {
-                self.entries[idx] = new_entry;
+            let worst = self.entries.iter_mut().min_by_key(|e| {
+                let rank = link(e.iface_idx).map(|link| e.rank(now, link));
+                (rank, Reverse(now.elapsed_since(e.last_heard)))
+            });
+            if let Some(worst) = worst {
+                *worst = new_entry;
             }
         }
         full
     }
 
-    /// Count the frame just folded in by [`update`](Self::update) as one of
+    /// Count the frame just folded in by [`observe`](Self::observe) as one of
     /// `neighbor`'s keep-alives.
     ///
-    /// Call it after `update`, which first forgets a cadence the neighbor has
+    /// Call it after `observe`, which first forgets a cadence the neighbor has
     /// stopped keeping.
     pub fn note_keepalive(&mut self, now: Millis, neighbor: Ident, iface_idx: usize) {
         let Some(e) = self
@@ -307,17 +327,8 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
             .iter()
             .filter(|e| e.neighbor == neighbor)
             .filter_map(|e| {
-                let EgressLink { speed, i_max_ms } = link(e.iface_idx)?;
-                let ogm_budget_ms = i_max_ms.saturating_mul(QUIET_INTERVALS);
-                let budget_ms = e
-                    .keepalive_budget_ms()
-                    .map_or(ogm_budget_ms, |ms| ms.min(ogm_budget_ms));
-                let heard = now.elapsed_since(e.last_heard) <= budget_ms;
-                let speed = match e.ewma_quality {
-                    Some(q) if q < NEARLY_DEAD_QUALITY => LinkSpeed::Slow,
-                    _ => speed,
-                };
-                Some(((heard, speed, e.ewma_quality), e.iface_idx))
+                let rank = e.rank(now, link(e.iface_idx)?);
+                Some((rank, e.iface_idx))
             })
             .max_by_key(|(rank, _)| *rank)
             .map(|(_, iface_idx)| iface_idx)
@@ -409,8 +420,16 @@ mod tests {
         }
 
         /// [`observe`](Self::observe) where the interfaces' speeds do not matter.
-        fn update(&mut self, now: Millis, neighbor: Ident, iface: usize, sample: Option<u8>) -> bool {
-            self.observe(now, neighbor, iface, sample, |_| Some(link(LinkSpeed::Slow)))
+        fn update(
+            &mut self,
+            now: Millis,
+            neighbor: Ident,
+            iface: usize,
+            sample: Option<u8>,
+        ) -> bool {
+            self.observe(now, neighbor, iface, sample, |_| {
+                Some(link(LinkSpeed::Slow))
+            })
         }
 
         /// The choice between links that differ in nothing but quality: one
