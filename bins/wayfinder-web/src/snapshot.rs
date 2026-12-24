@@ -226,6 +226,7 @@ fn is_vpn_unconfigured(err: &anyhow::Error) -> bool {
 mod tests {
     use super::is_missing_provider;
     use super::is_vpn_unconfigured;
+    use super::or_older_node;
 
     #[test]
     fn recognizes_the_not_a_provider_server_error() {
@@ -260,5 +261,17 @@ mod tests {
         assert!(!is_vpn_unconfigured(&anyhow::anyhow!(
             "server error: VPN coordination server returned an unexpected response: bad json"
         )));
+    }
+
+    /// A node older than a request refuses it, and the rest of the dashboard
+    /// still works against that node. A lost connection still fails the poll.
+    #[test]
+    fn a_refusal_from_an_older_node_reads_as_empty_and_a_lost_connection_fails() {
+        let refused = wayfinder_client::ServerError {
+            message: "unknown request".to_string(),
+        };
+        assert_eq!(or_older_node::<u32>(Err(refused.into())).unwrap(), 0);
+        assert_eq!(or_older_node(Ok(5)).unwrap(), 5);
+        assert!(or_older_node::<u32>(Err(anyhow::anyhow!("connection reset"))).is_err());
     }
 }
