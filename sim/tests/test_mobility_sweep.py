@@ -315,7 +315,7 @@ STILL_LOOP_SEEDS = range(6)
 """Seeds the still-field loop ceiling is checked over: the first six, which
 take 12-35 s for both populations together, depending on the machine."""
 
-STILL_LOOP_CEILING = {"default": 0.0008, "deep": 0.0018}
+STILL_LOOP_CEILING = {"default": 0.0007, "deep": 0.0018}
 """Most of the reachable pair-samples a still field may spend in a loop,
 pooled over `STILL_LOOP_SEEDS`, per population.
 
@@ -344,7 +344,9 @@ had advertised the old next hop. Since a node holds to the route it advertised
 Design 62 (wf-q7ne) moved the default value to 0.045% on seeds 0-5, while on
 seeds 0-39 it stayed level: 0.022% against 0.020%, a change per field of +0.013
 +-0.029 points. Six fields say little about a change this size, so judge a
-router change on forty. Each ceiling is about 1.8 times its seeds 0-5 value."""
+router change on forty or more. The default ceiling is about 1.55 times its
+seeds 0-5 value, which still catches design 41's 0.078%, and the deep one about
+1.8 times."""
 
 
 @pytest.mark.parametrize("field", sorted(STILL_LOOP_CEILING))

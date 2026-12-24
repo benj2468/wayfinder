@@ -354,19 +354,14 @@ def test_each_lost_packet_is_charged_to_one_cause():
 
 
 def test_a_failure_records_why_its_flow_lost_packets_before_the_failure():
-    # Seed 1's flow used to spend most of the ten seconds before the failure
-    # in a two-radio routing loop (#223): 46 of its 50 packets were lost to it.
-    # Two radios can no longer bounce a packet (design 62), but since then this
-    # flow spends about four seconds in a loop of three, which that rule does
-    # not cover: 16 packets. That is this seed more than the router: over seeds
-    # 0-199 loops cost these flows 18 packets now and 4 before, and pooled over
-    # 40 fields the loop share is level (`STILL_LOOP_CEILING` in
-    # `test_mobility_sweep.py`). So this only guards against the first loop's
-    # return: the bound is half of its 46 packets.
+    # Seed 1's flow used to lose 46 of its 50 packets to a routing loop (#223).
+    # This does not bound the loop: how long one lasts here depends on the OGM
+    # schedule more than on the router, so no limit on one run tells a good
+    # router from a bad one. `STILL_LOOP_CEILING` in `test_mobility_sweep.py`
+    # guards loops.
     d = draw_field(1, RANGES)
     f = run_failure(d, pick_flow(d), keepalive_ms=None)
     assert set(f.lost_before) == set(LOSS_CAUSES)
-    assert f.lost_before["looped"] <= 23
 
 
 def test_the_summary_and_showcase_name_the_causes_of_pre_failure_loss(capsys):
