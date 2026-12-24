@@ -56,23 +56,24 @@ was not tried. Every rule except `main` drops silent rows first.
 The build is `d64a1512` on the branch `claude/project-thread-uu9dig`, not for
 merging; `design-63/README.md` there names the rule numbers and the commands. HQ
 and every other radio send each other 0.5 packets/s in the first two columns. The
-mixed columns are 0.1/s each way plus six pairs at 4/s. Counting starts at 40 s and
-lasts 40 s. Starting it at 100 s instead moved the first two columns by at most 1
-point, and the others by at most 1 for #564, so the meshes had settled. The one
-exception is noted in finding 2.
+mixed columns are 0.1/s each way plus six pairs at 4/s, and in the last each radio
+sends to three others at 0.1, 0.5 or 2/s. Counting starts at 40 s and lasts 40 s.
+Starting it at 100 s instead, for all eight rules on the first two columns and the
+rules marked † on the rest, moved nothing by more than 1 point, except that the two
+rules mixing in quality gained 3 to 4 on traffic to HQ. The order is the same.
 
 **Share of packets delivered, %, 40 radios, 32 slots**
 
 | rule: drop the row with the… | all to HQ | HQ to all | reports to HQ, mixed with heavy flows | the heavy flows | random pairs, 0.5/s |
 |---|---|---|---|---|---|
 | oldest advert (`main`) | 76.4 | 77.3 | 76.5 | 79.5 | 81.0 |
-| **longest without traffic (#564)** | **99.2** | **81.6** | **99.7** | **99.3** | **99.9** |
+| **longest without traffic (#564)** † | **99.2** | **81.6** | **99.7** | **99.3** | **99.9** |
 | least throughput | 99.2 | 82.4 | 99.7 | 99.3 | 99.9 |
 | fewest neighbours sending through us | 99.2 | 81.3 | 99.6 | 99.3 | 99.9 |
 | fewest rows using it as next hop | 73.9 | 75.8 | 73.8 | 77.2 | 78.8 |
 | lowest quality | 57.1 | 79.1 | 60.1 | 78.9 | 85.6 |
-| weighted sum of all five | 88.1 | 76.0 | 78.8 | 96.3 | 95.3 |
-| #564, ties broken by quality | 87.9 | 76.2 | 79.2 | 96.2 | 95.3 |
+| weighted sum of all five † | 88.1 | 76.0 | 78.8 | 96.3 | 95.3 |
+| #564, ties broken by quality † | 87.9 | 76.2 | 79.2 | 96.2 | 95.3 |
 
 The 32 slots cap "HQ to all" at 32/39 = 82%, so three rules are already at the
 limit there.
