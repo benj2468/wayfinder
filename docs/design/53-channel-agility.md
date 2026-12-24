@@ -74,7 +74,7 @@ schedule (two draws of the same forty fields; before, every run shared one
 schedule). The order of the responses is the same in every row, and delivery is
 1 to 3 points higher (about 64% undisturbed). One result moved: after a jammer
 on all sixteen channels, 37 of 40 fields are whole again within the run's 55 s,
-not 40. The change is not from the schedules: the old one now gives 36.
+not 40. The change is not from the schedules: the old one now gives 36 (wf-r3gp).
 With 215 s to do it in, all 40 regroup, the slowest after 68 s on one draw and
 95 s on the other. The scenario's docstring has the current numbers.
 
