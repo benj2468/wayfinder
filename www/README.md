@@ -77,7 +77,10 @@ editing:
 The hero diagram runs a real Dijkstra over a real link graph rather than
 replaying a scripted animation, because the failure sequence would otherwise
 have to be authored per edge — more code, not less. It respects
-`prefers-reduced-motion` by rendering the converged graph and stopping.
+`prefers-reduced-motion` by rendering the converged graph and stopping, and a
+Pause button stops it for everyone else (WCAG 2.2.2). Pausing works because
+the diagram's timers all run on the frame clock: use `after()` in `mesh.js`,
+not `setTimeout`.
 
 ### Regenerating the social card
 
@@ -215,8 +218,9 @@ convergence are in the tests' doc comments that pin each fix.)
   regenerates the results in the devShell before building instead of failing.
   Regenerated results are published but not committed; commit a local
   `just sim-export` to bring the repository's copy back in step.
-- **The data ships as a script, not a fetch.** The CSP is `connect-src 'none'`,
-  so `build-site.sh` concatenates `data/*.json` into `/sim/data.js`
+- **The data ships as a script, not a fetch**, though the CSP has allowed
+  first-party fetches since the sandbox (`connect-src 'self'`).
+  `build-site.sh` concatenates `data/*.json` into `/sim/data.js`
   (`window.WF_SIM`). The JSON files are published as well — each section links
   its raw results — but nothing fetches them.
 - **The schema is versioned** (`schema: 1`); `lab.js` ignores files it does not

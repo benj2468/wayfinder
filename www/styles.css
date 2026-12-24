@@ -467,7 +467,8 @@ code {
    * of a block that wraps to two. */
   margin-top: 0.5em;
   box-shadow: 0 0 0 0 rgb(212 55 53 / 45%);
-  animation: pulse 2.6s var(--ease) infinite;
+  /* Once, not forever: motion past five seconds would need a pause control. */
+  animation: pulse 2.6s var(--ease);
 }
 
 @keyframes pulse {
@@ -525,6 +526,25 @@ code {
   border: 1px solid var(--rule);
   border-radius: 6px;
   padding: 0.3rem 0.6rem;
+}
+
+.viz__toggle {
+  position: absolute;
+  right: 1.1rem;
+  bottom: 1.1rem;
+  font: 500 0.68rem/1.65 var(--f-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text);
+  background: var(--paper-2);
+  border: 1px solid var(--faint);
+  border-radius: 6px;
+  padding: 0.3rem 0.6rem;
+  cursor: pointer;
+}
+
+.viz__toggle:hover {
+  border-color: var(--ink);
 }
 
 .viz__hud-label {
