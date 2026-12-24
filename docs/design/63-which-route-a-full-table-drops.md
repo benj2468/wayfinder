@@ -53,6 +53,14 @@ mesh, a radio with no airtime limit. Most runs are 40 radios with 32 slots, the
 ESP and nRF size, over 8 seeds. "Fastest" is route quality (TQ); link bit rate
 was not tried. Every rule except `main` drops silent rows first.
 
+The build is `d64a1512` on the branch `claude/project-thread-uu9dig`, not for
+merging; `design-63/README.md` there names the rule numbers and the commands. HQ
+and every other radio send each other 0.5 packets/s in the first two columns. The
+mixed columns are 0.1/s each way plus six pairs at 4/s. Counting starts at 40 s and
+lasts 40 s. Starting it at 100 s instead moved the first two columns by at most 1
+point, and the others by at most 1 for #564, so the meshes had settled. The one
+exception is noted in finding 2.
+
 **Share of packets delivered, %, 40 radios, 32 slots**
 
 | rule: drop the row with the… | all to HQ | HQ to all | reports to HQ, mixed with heavy flows | the heavy flows | random pairs, 0.5/s |
@@ -72,9 +80,23 @@ limit there.
 1. **Every demand signal works, and they tie.** Used recently, used a lot and
    used by many neighbours pick nearly the same rows.
 2. **Quality makes any score worse.** Even as a tie-breaker it cost 11 points of
-   traffic to HQ (4 to 18 across the 8 seeds). The likely reason is that quality
-   falls with every hop, so it drops the far destinations, and HQ is far away
-   for exactly the relays that need it.
+   traffic to HQ (4 to 18 across the 8 seeds), or 9 counted from 100 s. The rows
+   that tie are the ones never used, not the ones in use. A node far from HQ that
+   has lost HQ's row learns it again as a never-used row of low quality, so the
+   next newcomer pushes it out before a packet arrives to mark it. Broken by age,
+   the tie leaves it there long enough to be used once, and then it stays.
+   Counting HQ's row each time it was dropped, over 8 seeds and 40 s:
+
+   | rule | dropped, never used since learned | dropped, had been used |
+   |---|---|---|
+   | `main` | 28 | 1,294 |
+   | #564 | 29 | 0 |
+   | #564, ties broken by quality | 199 | 0 |
+   | lowest quality | 782 | 461 |
+
+   So #564 holds HQ by its score. Its tie-break only decides who gets a first
+   chance. Frames per second were level (7.8 against 8.2 per radio), so this is
+   not the advert storm of §6.
 3. **The combined score loses to its own best part**, because of quality, by 11
    to 21 points on traffic to HQ. Equal weights gave the same result.
 
@@ -134,13 +156,16 @@ radios outright.
 | 144 | 128 | 99.4 | 87.9 | 90 |
 | 144 | 256 | 99.5 | 99.5 | 100 |
 
-(The first row has the fix below; without it, 92.7 and 20.0.) Going from 32 to
+(The first row has the larger eviction memory described below; without it, 92.7
+and 20.0.) Going from 32 to
 64 slots adds 8.4 KB to the engine, measured on a 64-bit host.
 
 **Advert traffic past the table.** Once more than 16 originators are outside the
-table, adverts multiply (`wf-m16s`, fixed by #568):
+table, adverts multiply (`wf-m16s`). The last column remembers 64 evicted
+originators instead of 16. **That is not #568's fix**, which changes when a
+neighbour counts as new and keeps hashes instead; its own figures are in its bean.
 
-| radios | slots | frames/s per node, today | with the memory made large enough |
+| radios | slots | frames/s per node, today | 64 remembered |
 |---|---|---|---|
 | 64 | 32 | 76 to 369 | 11 |
 | 169 | 128 | 200 | 28 |
@@ -164,7 +189,8 @@ simulated radio had no airtime limit; a real one would probably be swamped.
 3. **Do not count throughput**, because one sender can inflate it.
 4. **Keep "how many neighbours send through us" in reserve.** Add it as a
    tie-breaker if a real mesh shows one member crowding out others.
-5. **Fix the advert storm** (`wf-m16s`, #568) before any further tuning.
+5. **Fix the advert storm** (`wf-m16s`) before any further tuning. How is being
+   worked out in #568, and accepting this design does not accept that.
 
 ## 8. Limits
 
