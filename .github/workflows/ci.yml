@@ -923,10 +923,14 @@ jobs:
   # `lint-pr-title` off a PR, and every build and test on a backlog-only run
   # (`changes`). So on such a run on `main` it says only that the backlog
   # checks passed; a red run of the code before it stays red.
+  #
+  # A job is skipped too when one it needs fails, so whatever a job here needs
+  # is listed here as well (`scripts/tests/test_ci_workflow.py`).
   ci-ok:
     if: always()
     needs:
       - changes
+      - image
       - lint-nix
       - lint-beans
       - lint-pr-title
