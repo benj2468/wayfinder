@@ -24,18 +24,22 @@ use embassy_stm32::usart::Config as UartConfig;
 use embassy_time::Duration as EmbassyDuration;
 use embassy_time::Instant;
 use embassy_time::Timer;
+use embassy_time::with_timeout;
 use embedded_alloc::LlffHeap as Heap;
 use panic_halt as _;
 use rylr998::Bandwidth;
 use rylr998::CodingRate;
 use rylr998::LoraError;
+use rylr998::REPLY_ALLOWANCE;
 use rylr998::RylrClient;
 use rylr998::SpreadingFactory;
+use rylr998::send_limit;
 use tracing::error;
 use tracing::info;
 use wayfinder::interfaces::frame::Mac;
 use wayfinder_embedded_driver::Clock;
 use wayfinder_embedded_driver::Driver;
+use wayfinder_embedded_driver::SendTimeout;
 use wayfinder_embedded_driver::TrickleParams;
 
 #[global_allocator]
@@ -88,7 +92,7 @@ wayfinder::define_profile! {
 /// This board's driver, at the [`stm32f411`] capacities: one RYLR998 LoRa link
 /// driven by the `embassy-time` clock.
 type BoardDriver = wayfinder_embedded_driver::driver_for!(
-    RylrClient<BufferedUart<'static>>,
+    SendTimeout<RylrClient<BufferedUart<'static>>, EmbassyClock>,
     EmbassyClock,
     1,
     stm32f411
@@ -100,6 +104,16 @@ const NODE_MAC: Mac = Mac([0x02, 0x00, 0x00, 0x00, 0x00, 0x02]);
 
 /// LoRa network id shared by every node in this mesh (RYLR `AT+NETWORKID`).
 const LORA_NETWORK_ID: u8 = 18;
+
+/// The LoRa settings every node in this mesh must agree on
+/// (RYLR `AT+PARAMETER`).
+const SPREADING_FACTOR: SpreadingFactory = SpreadingFactory::Sf7;
+/// See [`SPREADING_FACTOR`].
+const BANDWIDTH: Bandwidth = Bandwidth::Khz125;
+/// See [`SPREADING_FACTOR`].
+const CODING_RATE: CodingRate = CodingRate::Cr48;
+/// See [`SPREADING_FACTOR`].
+const PREAMBLE_SYMBOLS: u8 = 15;
 
 bind_interrupts!(struct Irqs {
     USART1 => usart::BufferedInterruptHandler<peripherals::USART1>;
@@ -186,26 +200,35 @@ async fn main(_spawner: Spawner) {
     // LD2 (PA5) lit = firmware booted and reached the run loop.
     let mut led = Output::new(p.PA5, Level::Low, Speed::Low);
 
-    let Ok(mut client) = RylrClient::new(uart) else {
+    let Ok(client) = RylrClient::new(uart) else {
         halt();
     };
+    // A module that stops answering costs the sends it swallows, not the node.
+    let limit = send_limit(
+        SPREADING_FACTOR,
+        BANDWIDTH,
+        CODING_RATE,
+        PREAMBLE_SYMBOLS,
+        rylr998::MAX_REASSEMBLED_LEN,
+    );
+    let mut link = SendTimeout::new(client, EmbassyClock, limit);
 
     // The shared LoRa settings every node in this mesh must agree on.
     let lora_address = u16::from_be_bytes([NODE_MAC.0[4], NODE_MAC.0[5]]);
-    let configured = async {
-        client.set_address(lora_address).await?;
-        client.set_network_id(LORA_NETWORK_ID).await?;
-        client
-            .set_parameters(
-                SpreadingFactory::Sf7,
-                Bandwidth::Khz125,
-                CodingRate::Cr48,
-                15,
-            )
-            .await?;
-        Ok::<(), LoraError>(())
-    }
-    .await;
+    let configured = with_timeout(
+        EmbassyDuration::from_secs(REPLY_ALLOWANCE.as_secs()),
+        async {
+            let client = link.link_mut();
+            client.set_address(lora_address).await?;
+            client.set_network_id(LORA_NETWORK_ID).await?;
+            client
+                .set_parameters(SPREADING_FACTOR, BANDWIDTH, CODING_RATE, PREAMBLE_SYMBOLS)
+                .await?;
+            Ok::<(), LoraError>(())
+        },
+    )
+    .await
+    .unwrap_or(Err(LoraError::Timeout));
     if let Err(e) = configured {
         error!(?e, "radio configuration failed; halting");
         halt();
@@ -226,7 +249,7 @@ async fn main(_spawner: Spawner) {
     let driver = Driver::init_with_capacities(
         &mut slot,
         NODE_MAC,
-        [client],
+        [link],
         EmbassyClock,
         &trickle,
         &[],

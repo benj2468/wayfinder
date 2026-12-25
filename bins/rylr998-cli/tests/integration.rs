@@ -10,6 +10,7 @@ use std::sync::RwLock;
 use std::time::Duration;
 
 use embedded_io_adapters::tokio_1::FromTokio;
+use rylr998::LoraError;
 use rylr998::RylrClient;
 use rylr998_cli::BandwidthArg;
 use rylr998_cli::CodingRateArg;
@@ -17,6 +18,7 @@ use rylr998_cli::Command;
 use rylr998_cli::SpreadingFactorArg;
 use rylr998_cli::WirelessModeArg;
 use rylr998_cli::run_command;
+use rylr998_cli::run_command_within;
 use rylr998_sim::NodeState;
 use rylr998_sim::RylrSimulator;
 use rylr998_sim::TestClient;
@@ -165,4 +167,36 @@ async fn listen_stops_after_the_requested_count() {
         &Command::Listen { count: Some(2) }
     ))
     .expect("listen failed");
+}
+
+/// `--timeout-secs` is the wait for a module that never answers. Time is
+/// virtual, so the wait costs nothing.
+#[tokio::test(start_paused = true)]
+async fn a_silent_module_is_an_error_after_the_timeout() {
+    let (stream, _silent) = tokio::io::duplex(4096);
+    let mut client = RylrClient::new(FromTokio::new(stream)).unwrap();
+    let mut waited = async |command| {
+        let start = tokio::time::Instant::now();
+        let result = run_command_within(&mut client, &command, Duration::from_secs(2)).await;
+        assert!(matches!(result, Err(LoraError::Timeout)), "{result:?}");
+        start.elapsed()
+    };
+
+    assert_eq!(waited(Command::Ping).await, Duration::from_secs(2));
+    // A send may be answered only once the packet is off the air.
+    let send = Command::Send {
+        target_address: 0,
+        data: "hello".into(),
+    };
+    assert!(waited(send).await > Duration::from_secs(9));
+}
+
+/// Hearing nothing is what listening usually looks like.
+#[tokio::test(start_paused = true)]
+async fn listening_never_times_out() {
+    let (mut client, _h, _t) = make_pair();
+    let listen = Command::Listen { count: Some(1) };
+    let listening = run_command_within(&mut client, &listen, Duration::from_secs(2));
+    let hour = Duration::from_secs(3600);
+    assert!(tokio::time::timeout(hour, listening).await.is_err());
 }

@@ -2,7 +2,6 @@
 use embedded_io_adapters::tokio_1::FromTokio;
 use rylr998::Bandwidth;
 use rylr998::RylrClient;
-use std::time::Duration;
 use tokio_serial::SerialPortBuilderExt;
 
 #[tokio::main]
@@ -10,10 +9,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 1. Establish standard connection to your platform's mapped USB interface
     let stream = tokio_serial::new("/dev/ttyUSB0", 115200).open_native_async()?;
     let mut client = RylrClient::new(FromTokio::new(stream))?;
-    client.set_timeout(Duration::from_secs(2));
 
     println!("Pinging RYLR transceiver module...");
-    client.ping().await?;
+    tokio::time::timeout(rylr998::REPLY_ALLOWANCE, client.ping()).await??;
     println!("Module responded to commands successfully.");
 
     // 2. Set Device Addresses and Parameters

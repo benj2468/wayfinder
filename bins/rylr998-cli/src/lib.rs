@@ -9,6 +9,8 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+use std::time::Duration;
+
 use clap::Parser;
 use clap::Subcommand;
 use clap::ValueEnum;
@@ -21,6 +23,7 @@ use rylr998::ReceivedPacket;
 use rylr998::RylrClient;
 use rylr998::SpreadingFactory;
 use rylr998::WirelessMode;
+use rylr998::max_airtime;
 
 /// Command-line interface for `rylr998-cli`.
 #[derive(Parser, Debug)]
@@ -38,7 +41,8 @@ pub struct Cli {
     /// UART baud rate to open the port at.
     #[arg(long, short = 'b', global = true, default_value_t = 115_200)]
     pub baud: u32,
-    /// Per-command response timeout, in seconds.
+    /// How long to wait for the module to answer, in seconds. A send also gets
+    /// the packet's longest possible time on the air; `listen` waits forever.
     #[arg(long, global = true, default_value_t = 2)]
     pub timeout_secs: u64,
     /// The command to run.
@@ -218,6 +222,41 @@ pub fn format_packet(packet: &ReceivedPacket) -> String {
         packet.address, packet.data, packet.rssi, packet.snr
     )
 }
+
+/// [`run_command`], failing with [`LoraError::Timeout`] if the module has not
+/// answered within `timeout`.
+///
+/// A send is given the airtime of the largest packet at the slowest settings on
+/// top, because the module may answer only once the packet is out and this tool
+/// does not know how it is set. Listening is not bounded.
+pub async fn run_command_within<S>(
+    client: &mut RylrClient<S>,
+    command: &Command,
+    timeout: Duration,
+) -> Result<(), LoraError>
+where
+    S: Read + Write + Send,
+{
+    let limit = match command {
+        Command::Listen { .. } => return run_command(client, command).await,
+        Command::Send { .. } => {
+            timeout
+                + max_airtime(
+                    SpreadingFactory::Sf11,
+                    Bandwidth::Khz125,
+                    CodingRate::Cr48,
+                    MAX_PREAMBLE,
+                )
+        }
+        _ => timeout,
+    };
+    tokio::time::timeout(limit, run_command(client, command))
+        .await
+        .unwrap_or(Err(LoraError::Timeout))
+}
+
+/// The longest preamble the module takes, in symbols.
+const MAX_PREAMBLE: u8 = 24;
 
 /// Run `command` against `client`, printing a human-readable result. Generic
 /// over the transport so tests can drive it against `rylr998-sim`'s in-process

@@ -8,7 +8,6 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
-use core::time::Duration;
 use embedded_io_async::Read;
 use embedded_io_async::Write;
 use heapless::Deque;
@@ -32,7 +31,8 @@ pub enum LoraError {
     /// The payload exceeds the module's maximum transmit size.
     #[error("Request too large")]
     RequestTooLarge,
-    /// No response arrived within the command's timeout.
+    /// No response arrived in time. Never returned by [`RylrClient`], which has
+    /// no timer; it is for the caller that bounds the wait.
     #[error("Operation timed out waiting for module response")]
     Timeout,
 }
@@ -92,18 +92,6 @@ pub enum WirelessMode {
     SmartReceiving = 2,
 }
 
-/// Supported emc certification modes.
-#[derive(Debug, Clone, Copy)]
-#[repr(u8)]
-pub enum EmcCertificationMode {
-    /// EMC test mode disabled (normal operation).
-    Off = 0,
-    /// Emit an unmodulated carrier for EMC certification testing.
-    UnModulated = 1,
-    /// Emit a modulated carrier for EMC certification testing.
-    Modulated = 2,
-}
-
 /// Data structure representing asynchronously received packet data via +RCV.
 #[derive(Debug, Clone)]
 pub struct ReceivedPacket {
@@ -120,6 +108,12 @@ pub struct ReceivedPacket {
 }
 
 pub mod air;
+
+mod timing;
+pub use timing::REPLY_ALLOWANCE;
+pub use timing::max_airtime;
+#[cfg(feature = "link")]
+pub use timing::send_limit;
 
 #[cfg(feature = "link")]
 mod link;
@@ -371,9 +365,13 @@ const RX_QUEUE_DEPTH: usize = 8;
 const LINE_BUF_LEN: usize = 300;
 
 /// The core RYLR998/RYLR498 Client driver structure.
+///
+/// A command waits for its reply for as long as its future is polled: this
+/// crate has no timer. A caller that must not hang on a module that stopped
+/// answering drops the future after [`REPLY_ALLOWANCE`], or [`send_limit`] for
+/// a frame.
 pub struct RylrClient<S> {
     stream: S,
-    timeout: Duration,
 
     // The network ID for the client.
     network_id: u8,
@@ -413,7 +411,6 @@ where
     pub fn new(stream: S) -> Result<Self, LoraError> {
         Ok(Self {
             stream,
-            timeout: Duration::from_secs(3),
             network_id: 18,
             rx_queue: Deque::new(),
             rx: RcvFramer::new(),
@@ -424,13 +421,6 @@ where
             #[cfg(feature = "link")]
             reassembler: frag::Reassembler::new(),
         })
-    }
-
-    /// Record how long to wait for a reply. **Not enforced**: this crate has no
-    /// timer, so a command whose reply never comes waits forever unless the
-    /// caller bounds it, as `wayfinder-driver`'s RYLR998 link does.
-    pub fn set_timeout(&mut self, timeout: Duration) {
-        self.timeout = timeout;
     }
 
     /// Helper function to internally dispatch an explicit string sequence and read its immediate raw response.
