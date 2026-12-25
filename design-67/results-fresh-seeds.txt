@@ -1,0 +1,30 @@
+dies active bytes=1 n 8 | before up 93.2 down 89.2 hops 1.0 1.0 lat 1.0 idle busy 30.8 busy 33.2 gw 10.1 asym 18.8 
+     after up [79.4, 81.5, 82.3, 86.7, 91.0] down 91.8 | hit 1.9 [0.0, 3.8, 17.5, 38.8, 67.5] handed 0.0 notices 0.0 chg 2.6 4.8
+dies active+d norelay=1 ret=relay bytes=1 hint=1 n 8 | before up 94.0 down 93.1 hops 1.0 1.0 lat 1.0 idle busy 23.0 busy 25.4 gw 9.8 asym 25.1 
+     after up [89.2, 95.4, 93.8, 93.3, 94.0] down 92.8 | hit 2.1 [69.6, 89.2, 92.1, 89.6, 90.0] handed 0.0 notices 2.0 chg 4.5 8.0
+dies active+d norelay=1 ret=relay bytes=1 hint=1 guard=1 n 8 | before up 94.0 down 93.1 hops 1.0 1.0 lat 1.0 idle busy 23.0 busy 25.4 gw 9.8 asym 25.1 
+     after up [89.2, 95.4, 93.8, 93.3, 94.0] down 92.8 | hit 2.1 [69.6, 89.2, 92.1, 89.6, 90.0] handed 0.0 notices 2.0 chg 4.5 8.0
+dies vrrp  n 8 | before up 46.4 down 47.9 hops 2.9 2.7 lat 4.4 idle busy 38.0 busy 43.2 gw 2.5 asym 49.0 
+     after up [41.2, 48.8, 47.3, 47.5, 50.4] down 57.2 | hit 8.6 [40.7, 46.6, 42.3, 45.3, 46.0] handed 0.0 notices 0.0 masters 1.1 1.0 chg 0.0 0.0
+forge active+d norelay=1 ret=relay bytes=1 hint=0 n 8 | before up 94.1 down 93.1 hops 1.0 1.0 lat 1.1 idle busy 23.0 busy 25.4 gw 9.8 asym 25.1 
+     after up [60.6, 59.8, 60.8, 60.4, 58.3] down 84.4 | hit 2.1 [47.9, 63.3, 65.4, 51.7, 57.5] handed 0.0 notices 0.0 chg 4.5 135.6
+forge active+d norelay=1 ret=relay bytes=1 hint=1 n 8 | before up 94.1 down 93.1 hops 1.0 1.0 lat 1.1 idle busy 23.0 busy 25.4 gw 9.8 asym 25.1 
+     after up [75.8, 70.6, 72.9, 74.2, 77.1] down 85.2 | hit 2.1 [70.4, 69.6, 75.0, 77.9, 86.2] handed 0.0 notices 0.0 chg 4.5 152.0
+forge active+d norelay=1 ret=relay bytes=1 hint=1 guard=1 n 8 | before up 94.1 down 93.1 hops 1.0 1.0 lat 1.0 idle busy 23.0 busy 25.4 gw 9.8 asym 25.1 
+     after up [88.1, 87.7, 86.7, 89.6, 87.5] down 82.2 | hit 2.1 [85.4, 92.9, 89.6, 89.6, 85.4] handed 0.0 notices 0.0 chg 4.5 8.5
+forge1 active+d norelay=1 ret=relay bytes=1 hint=0 n 8 | before up 94.1 down 93.1 hops 1.0 1.0 lat 1.0 idle busy 23.0 busy 25.4 gw 9.8 asym 25.1 
+     after up [93.5, 92.9, 93.8, 93.6, 93.5] down 92.8 | hit 2.1 [87.5, 90.0, 92.1, 98.3, 93.3] handed 0.0 notices 0.0 chg 4.5 9.6
+forge1 active+d norelay=1 ret=relay bytes=1 hint=0 refute=1 n 8 | before up 94.1 down 93.1 hops 1.0 1.0 lat 1.0 idle busy 23.0 busy 25.4 gw 9.8 asym 25.1 
+     after up [93.5, 95.0, 93.1, 95.4, 93.1] down 90.2 | hit 2.1 [90.4, 91.2, 90.4, 95.8, 95.0] handed 0.0 notices 0.0 chg 4.5 7.4
+forge1 active+d norelay=1 ret=relay bytes=1 hint=1 n 8 | before up 94.1 down 93.1 hops 1.0 1.0 lat 1.0 idle busy 23.0 busy 25.4 gw 9.8 asym 25.1 
+     after up [93.5, 92.9, 93.8, 93.6, 93.5] down 92.8 | hit 2.1 [87.5, 90.0, 92.1, 98.3, 93.3] handed 0.0 notices 0.0 chg 4.5 9.6
+noise active+d norelay=1 ret=relay bytes=1 hint=1 n 8 | before up 94.1 down 93.1 hops 1.0 1.0 lat 1.0 idle busy 23.0 busy 25.4 gw 9.8 asym 25.1 
+     after up [86.2, 85.8, 86.7, 88.3, 88.6] down 81.8 | hit 2.1 [85.0, 85.4, 80.8, 86.2, 91.7] handed 0.0 notices 0.0 chg 4.5 4.4
+radio active+d norelay=1 ret=relay bytes=1 hint=1 n 8 | before up 94.1 down 93.1 hops 1.0 1.0 lat 1.0 idle busy 23.0 busy 25.4 gw 9.8 asym 25.1 
+     after up [92.9, 95.4, 94.4, 95.0, 94.4] down 89.5 | hit 2.1 [91.2, 91.7, 94.6, 91.2, 93.8] handed 2.0 notices 2.0 chg 4.5 8.4
+radio vrrp  n 8 | before up 46.4 down 47.9 hops 2.9 2.7 lat 4.7 idle busy 38.0 busy 43.2 gw 2.5 asym 49.0 
+     after up [48.3, 53.8, 54.4, 53.8, 54.8] down 52.1 | hit 8.6 [43.8, 50.5, 50.8, 52.0, 52.9] handed 0.0 notices 0.0 masters 1.1 1.0 chg 0.0 0.0
+split active+d norelay=1 ret=relay bytes=1 hint=1 n 8 | before up 94.1 down 93.1 hops 1.0 1.0 lat 1.1 idle busy 23.0 busy 25.4 gw 9.8 asym 25.1 
+     after up [70.4, 71.7, 71.7, 71.7, 71.7] down 77.9 | hit 2.1 [83.8, 82.9, 82.9, 83.3, 86.7] handed 35.2 notices 4.0 near/far 94.9 36.9 chg 4.5 20.5
+split vrrp  n 8 | before up 46.4 down 47.9 hops 2.9 2.7 lat 4.6 idle busy 38.0 busy 43.2 gw 2.5 asym 49.0 
+     after up [25.8, 28.1, 20.6, 23.6, 25.4] down 49.8 | hit 8.6 [26.4, 27.1, 18.9, 22.2, 23.3] handed 0.0 notices 0.0 near/far 23.9 25.5 masters 1.1 2.0 chg 0.0 0.0

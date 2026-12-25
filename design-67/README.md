@@ -19,3 +19,14 @@ Limits:
 - `buoys=1` failed on 4 of 6 seeds (nothing crossed) and says nothing useful: a
   lone buoy is out of the base's radio range. Left out of the conclusions.
 - `active+d` was put together after seeing the other arms, and run on the same seeds.
+
+## Second round: fresh seeds, extra bytes, forged notices
+
+`out2.jsonl` (`results-fresh-seeds.txt`), seeds 100 to 107, which nothing above used.
+`jobs5` to `jobs7`. The recommended set is
+`active+d ... norelay=1 ret=relay bytes=1 hint=1`, with `guard=1` in the last runs
+(the same results for a single death). `bytes=1` puts a real record in the adverts:
+6 bytes at sea, 4 plus 5 per sub in the air. The address and twin MAC of design 67 §3.1
+(10 more bytes) are not in it. `forge`, `forge1` and `noise` are a sub that lies about
+all buoys, about the busiest one, or sends as many messages that nobody acts on.
+`jobs4` (first-round seeds) tried `ret=relay`.

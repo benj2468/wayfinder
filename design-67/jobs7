@@ -1,0 +1,16 @@
+active+d forge 100 norelay=1 ret=relay bytes=1 hint=1 guard=1
+active+d dies 100 norelay=1 ret=relay bytes=1 hint=1 guard=1
+active+d forge 101 norelay=1 ret=relay bytes=1 hint=1 guard=1
+active+d dies 101 norelay=1 ret=relay bytes=1 hint=1 guard=1
+active+d forge 102 norelay=1 ret=relay bytes=1 hint=1 guard=1
+active+d dies 102 norelay=1 ret=relay bytes=1 hint=1 guard=1
+active+d forge 103 norelay=1 ret=relay bytes=1 hint=1 guard=1
+active+d dies 103 norelay=1 ret=relay bytes=1 hint=1 guard=1
+active+d forge 104 norelay=1 ret=relay bytes=1 hint=1 guard=1
+active+d dies 104 norelay=1 ret=relay bytes=1 hint=1 guard=1
+active+d forge 105 norelay=1 ret=relay bytes=1 hint=1 guard=1
+active+d dies 105 norelay=1 ret=relay bytes=1 hint=1 guard=1
+active+d forge 106 norelay=1 ret=relay bytes=1 hint=1 guard=1
+active+d dies 106 norelay=1 ret=relay bytes=1 hint=1 guard=1
+active+d forge 107 norelay=1 ret=relay bytes=1 hint=1 guard=1
+active+d dies 107 norelay=1 ret=relay bytes=1 hint=1 guard=1

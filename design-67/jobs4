@@ -1,0 +1,12 @@
+active+d none 0 norelay=1 ret=relay
+active+d split 0 norelay=1 ret=relay
+active+d none 1 norelay=1 ret=relay
+active+d split 1 norelay=1 ret=relay
+active+d none 2 norelay=1 ret=relay
+active+d split 2 norelay=1 ret=relay
+active+d none 3 norelay=1 ret=relay
+active+d split 3 norelay=1 ret=relay
+active+d none 4 norelay=1 ret=relay
+active+d split 4 norelay=1 ret=relay
+active+d none 5 norelay=1 ret=relay
+active+d split 5 norelay=1 ret=relay

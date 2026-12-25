@@ -16,13 +16,20 @@ ARM   vrrp       one elected master (RFC 5798 timers over the air mesh, the most
 EVENT none | dies (whole box) | radio (its air side only) | split (no radio
       between x < 7.5 km and x > 7.5 km). It lasts from EVENT_S to the end, and
       hits the buoy that matters most: the master, or the one most subs use.
-Options: ret=advert|learned|nearest (how the air side picks a buoy for a sub),
+Options: ret=advert|learned|nearest|relay (how the air side picks a buoy for a sub; relay:
+      the sender uses the nearest buoy, which passes it over the air to the best one),
       slow=N (buoys' sea adverts N times rarer), norelay=1 (buoys do not
-      re-flood one another's sea adverts), ka=S (sea keep-alives, seconds).
+      re-flood one another's sea adverts), ka=S (sea keep-alives, seconds),
+      bytes=1 (adverts really carry the extra bytes), hint=1 (a buoy announced dead
+      is used last instead of not at all). EVENT forge: a sub keeps announcing
+      every buoy dead; forge1: only the busiest one, once a minute; noise: as many
+      messages as forge that nobody acts on. refute=1: a buoy that hears it is dead,
+      and is not, says so, at most once a minute. guard=1: a listener ignores the notices while three or
+      more buoys are named.
 
 What a buoy says in an advert is kept in a table by (buoy, sequence number) and
 read by whoever holds that number, so it travels and is lost exactly as the real
-advert is. Its few extra bytes are NOT counted.
+advert is. Its extra bytes are counted only with bytes=1.
 """
 import json, struct, sys, time, dataclasses
 from collections import Counter, defaultdict
@@ -41,6 +48,7 @@ from wayfinder_sim.scenario import Simulation
 arm, event, seed = sys.argv[1], sys.argv[2], int(sys.argv[3])
 opt = dict(a.split("=") for a in sys.argv[4:])
 RET, SLOW, NORELAY, KA = opt.get("ret", "advert"), int(opt.get("slow", 1)), int(opt.get("norelay", 0)), int(opt.get("ka", 0))
+BYTES, HINT, REFUTE, GUARD = (int(opt.get(k, 0)) for k in ("bytes", "hint", "refute", "guard"))
 NB, NS = int(opt.get("buoys", 20)), 12
 TRAFFIC_S, EVENT_S, END_S = 1500.0, 3000.0, 4500.0
 SEA_TR = (30_000, 300_000)
@@ -75,7 +83,11 @@ class Sim(Simulation):
     said = {}                       # (node, seqno) -> what its advert says
     def _send_on(self, link, name, iface, frame):
         if frame[12:15] == OGM and frame[22:28] == bytes(self.mac(name).bytes) and name in box:
-            self.said.setdefault((name, int.from_bytes(frame[18:22], "big")), net.says(name))
+            say = net.says(name); self.said.setdefault((name, int.from_bytes(frame[18:22], "big")), say)
+            if BYTES:   # a real record no router knows, which relays carry on: 2 bytes at sea, 5 a sub on the air
+                n = 2 if name.endswith(".sea") else 5 * len(say); at_ = 14 + 16
+                assert int.from_bytes(frame[at_:at_ + 2], "big") == len(frame) - at_ - 2 
+                frame = frame[:at_] + (len(frame) - at_ - 2 + 4 + n).to_bytes(2, "big") + frame[at_ + 2:] + b"\x7f\x01" + n.to_bytes(2, "big") + bytes(n)
         super()._send_on(link, name, iface, frame)
 airn, sean = ["base", *DR, *air.values()], [*SUBS, *sea.values()]
 def tr(n):
@@ -101,7 +113,7 @@ HYST = 20
 class Net(JoinedMeshes):
     def __init__(s, *a, **k):
         super().__init__(*a, **k)
-        s.pick, s.vip, s.gone = {}, {}, defaultdict(dict)
+        s.pick, s.vip, s.gone, s.cleared, s.refuted, s.refutes = {}, {}, defaultdict(dict), {}, {}, 0
         s.last_via, s.vias, s.changes, s.used = {}, defaultdict(list), Counter(), {}
         s.handed = 0; s.nogw = Counter()
         for n in at: sim._local_hooks[n].insert(0, s.control(n))
@@ -122,9 +134,12 @@ class Net(JoinedMeshes):
             if d not in box or box[d] == box.get(node) or not fresh or tq == 0: continue
             v = score(d, tq, sim.said.get((d, seq)))
             if v is not None: c[d] = v
-        g = s.gone[node]
+        g = {d: v for d, v in s.gone[node].items() if d in t and t[d][2] and t[d][1] <= v}
+        if GUARD and len(g) >= 3: g = {}   # that many at once is a split, or a lie
         for d in list(c):
-            if d in g and t[d][1] <= g[d]: del c[d]
+            if d in g and t[d][1] <= g[d]:
+                if HINT: c[d] -= 1000   # last resort, not struck off
+                else: del c[d]
         if not c: return None
         top, cur = max(c, key=lambda d: (c[d], d)), s.pick.get((node, key))
         if cur in c and c[cur] + HYST >= c[top]: top = cur
@@ -136,6 +151,11 @@ class Net(JoinedMeshes):
     def to_sea(s, node, sub):
         if arm == "vrrp": return s.vip.get(node)
         if RET == "learned" and (g := s.last_via.get(sub)) is not None: return air[g]
+        if RET == "relay" and node in box:  # a buoy knows every buoy's list, its own included
+            own = (says := s.says(node)).get(sub, 0); t = s.best(node, sub, lambda d, tq, say: say[sub] if say and say.get(sub) else None)
+            if t is None: return node if own else None
+            d = sim.said.get((t, table(node)[t][1]), {}).get(sub, 0)
+            return node if own + HYST >= d else t
         if RET != "advert": return s.best(node, "near", lambda d, tq, say: tq)
         return s.best(node, sub, lambda d, tq, say: say[sub] + tq / 10 if say and say.get(sub) else None)
     # --- forwarding
@@ -155,6 +175,11 @@ class Net(JoinedMeshes):
                 if ttl <= 56: return
                 p = bytearray(frame[_IP_AT:]); p[8] = ttl; s.handed += 1
                 return s._route(sea[b], bytes(p))
+        if RET == "relay" and s._mesh_of[dest] == "sea" and macs.get(frame[6:12]) not in box:
+            t = s.to_sea(air[b], dest)
+            if t is not None and t != air[b]:   # over the air to the buoy nearest the sub, once
+                p = bytearray(frame[_IP_AT:]); p[8] -= 1; s.relayed += 1
+                return sim.host_send(air[b], bytes(sim.mac(t).bytes) + bytes(sim.mac(air[b]).bytes) + b"\x08\x00" + bytes(p))
         f = s.flow_of(frame)
         if f: s.vias[f].append(b); s.used[f[0]] = b
         if f and s._mesh_of[dest] == "air": s.last_via[sim._flows[f[0]].src] = b
@@ -171,11 +196,14 @@ class Net(JoinedMeshes):
             if f[12:14] != b"\x08\x06": return False
             k, (i, v) = f[14:18], struct.unpack(">HI", f[18:24])
             if k == b"GARP": s.vip[n] = (air if n in airn else sea)[B[i]]
-            if k == b"GONE" and v >= s.gone[n].get(sea[B[i]], 0): s.gone[n][sea[B[i]]] = v
+            if k == b"HERE": s.gone[n].pop(sea[B[i]], None); s.cleared[n, i] = v
+            if k == b"GONE" and REFUTE and n == sea[B[i]] and s.says(n) and now() - s.refuted.get(n, -1e9) >= 60:
+                s.refuted[n] = now(); s.refutes += 1; s.say(n, b"HERE", i, v)
+            if k == b"GONE" and v > s.cleared.get((n, i), -1) and v >= s.gone[n].get(sea[B[i]], 0): s.gone[n][sea[B[i]]] = v
             if k == b"VRRP" and n in box: V.heard(box[n], B[i], v)
             return True
         return hook
-    notices = 0
+    notices = relayed = 0
 
 class Vrrp:
     """RFC 5798, one group for both sides (a box with a dead radio is in FAULT)."""
@@ -264,6 +292,14 @@ uses = Counter(net.used[f.flow_id] for f in up if f.flow_id in net.used)
 victim = uses.most_common(1)[0][0]
 hit = {f.flow_id for f in up if net.used.get(f.flow_id) == victim}
 if event == "dies": net.fail_gateway(victim, at_s=EVENT_S)
+if event in ("forge", "forge1", "noise"):    # one node announces every buoy dead, each minute, one a second
+    def forge():
+        for i, b in enumerate(B):
+            if event != "forge1" or b == victim: sim.env.process(one(i, b))
+    def one(i, b):
+        yield sim.env.timeout(i * 1000 + 1)
+        seq = max([q for (n, q) in sim.said if n == sea[b]] or [0]); net.say(SUBS[0], b"NOOP" if event == "noise" else b"GONE", i, seq)
+    sim.every(60.0, forge, start_s=EVENT_S)
 if event == "radio": sim.fail_node(air[victim], at_s=EVENT_S)
 sim.run(until_s=END_S + 60, **q)
 W = 300
@@ -277,7 +313,7 @@ def side(p):  # which side of the split a sub is on
 out = dict(arm=arm, event=event, seed=seed, **opt, idle_sea_tx=share(a0, a1, 750)[0], idle_sea_busy=share(a0, a1, 750)[1], sea_busy=share(a1, a2, 1500)[1],
     up=ratio(up, 0, EVENT_S - 1), down=ratio(down, 0, EVENT_S - 1), up_hops=hops(up, 0, EVENT_S), down_hops=hops(down, 0, EVENT_S),
     lat=round(median([l for f in up for l in f.latencies_s()] or [0]), 1), gateways=len(uses), top_share=uses.most_common(1)[0][1],
-    changes=dict(net.changes), nogw=dict(net.nogw), handed=net.handed, notices=net.notices,
+    changes=dict(net.changes), nogw=dict(net.nogw), handed=net.handed, notices=net.notices, refutes=net.refutes, relayed=net.relayed,
     after=[ratio(up, EVENT_S + w, EVENT_S + w + W - .01) for w in range(0, 1500, W)], after_down=ratio(down, EVENT_S, END_S),
     hit=len(hit), hit_after=[ratio([f for f in up if f.flow_id in hit], EVENT_S + w, EVENT_S + w + W - .01) for w in range(0, 1500, W)],
     asym=round(100 * fmean(used0[u.flow_id] != used0[d.flow_id] for u, d in zip(up, down) if u.flow_id in used0 and d.flow_id in used0), 0), wall=round(time.time() - wall))

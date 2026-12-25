@@ -1,0 +1,32 @@
+active+d forge1 100 norelay=1 ret=relay bytes=1 hint=0
+active+d forge1 100 norelay=1 ret=relay bytes=1 hint=1
+active+d forge1 100 norelay=1 ret=relay bytes=1 hint=0 refute=1
+active+d noise 100 norelay=1 ret=relay bytes=1 hint=1
+active+d forge1 101 norelay=1 ret=relay bytes=1 hint=0
+active+d forge1 101 norelay=1 ret=relay bytes=1 hint=1
+active+d forge1 101 norelay=1 ret=relay bytes=1 hint=0 refute=1
+active+d noise 101 norelay=1 ret=relay bytes=1 hint=1
+active+d forge1 102 norelay=1 ret=relay bytes=1 hint=0
+active+d forge1 102 norelay=1 ret=relay bytes=1 hint=1
+active+d forge1 102 norelay=1 ret=relay bytes=1 hint=0 refute=1
+active+d noise 102 norelay=1 ret=relay bytes=1 hint=1
+active+d forge1 103 norelay=1 ret=relay bytes=1 hint=0
+active+d forge1 103 norelay=1 ret=relay bytes=1 hint=1
+active+d forge1 103 norelay=1 ret=relay bytes=1 hint=0 refute=1
+active+d noise 103 norelay=1 ret=relay bytes=1 hint=1
+active+d forge1 104 norelay=1 ret=relay bytes=1 hint=0
+active+d forge1 104 norelay=1 ret=relay bytes=1 hint=1
+active+d forge1 104 norelay=1 ret=relay bytes=1 hint=0 refute=1
+active+d noise 104 norelay=1 ret=relay bytes=1 hint=1
+active+d forge1 105 norelay=1 ret=relay bytes=1 hint=0
+active+d forge1 105 norelay=1 ret=relay bytes=1 hint=1
+active+d forge1 105 norelay=1 ret=relay bytes=1 hint=0 refute=1
+active+d noise 105 norelay=1 ret=relay bytes=1 hint=1
+active+d forge1 106 norelay=1 ret=relay bytes=1 hint=0
+active+d forge1 106 norelay=1 ret=relay bytes=1 hint=1
+active+d forge1 106 norelay=1 ret=relay bytes=1 hint=0 refute=1
+active+d noise 106 norelay=1 ret=relay bytes=1 hint=1
+active+d forge1 107 norelay=1 ret=relay bytes=1 hint=0
+active+d forge1 107 norelay=1 ret=relay bytes=1 hint=1
+active+d forge1 107 norelay=1 ret=relay bytes=1 hint=0 refute=1
+active+d noise 107 norelay=1 ret=relay bytes=1 hint=1

@@ -1,0 +1,72 @@
+active+d dies 100 norelay=1 ret=relay bytes=1 hint=1
+active+d radio 100 norelay=1 ret=relay bytes=1 hint=1
+active+d split 100 norelay=1 ret=relay bytes=1 hint=1
+active+d forge 100 norelay=1 ret=relay bytes=1 hint=1
+active+d forge 100 norelay=1 ret=relay bytes=1 hint=0
+vrrp dies 100
+vrrp radio 100
+vrrp split 100
+active dies 100 bytes=1
+active+d dies 101 norelay=1 ret=relay bytes=1 hint=1
+active+d radio 101 norelay=1 ret=relay bytes=1 hint=1
+active+d split 101 norelay=1 ret=relay bytes=1 hint=1
+active+d forge 101 norelay=1 ret=relay bytes=1 hint=1
+active+d forge 101 norelay=1 ret=relay bytes=1 hint=0
+vrrp dies 101
+vrrp radio 101
+vrrp split 101
+active dies 101 bytes=1
+active+d dies 102 norelay=1 ret=relay bytes=1 hint=1
+active+d radio 102 norelay=1 ret=relay bytes=1 hint=1
+active+d split 102 norelay=1 ret=relay bytes=1 hint=1
+active+d forge 102 norelay=1 ret=relay bytes=1 hint=1
+active+d forge 102 norelay=1 ret=relay bytes=1 hint=0
+vrrp dies 102
+vrrp radio 102
+vrrp split 102
+active dies 102 bytes=1
+active+d dies 103 norelay=1 ret=relay bytes=1 hint=1
+active+d radio 103 norelay=1 ret=relay bytes=1 hint=1
+active+d split 103 norelay=1 ret=relay bytes=1 hint=1
+active+d forge 103 norelay=1 ret=relay bytes=1 hint=1
+active+d forge 103 norelay=1 ret=relay bytes=1 hint=0
+vrrp dies 103
+vrrp radio 103
+vrrp split 103
+active dies 103 bytes=1
+active+d dies 104 norelay=1 ret=relay bytes=1 hint=1
+active+d radio 104 norelay=1 ret=relay bytes=1 hint=1
+active+d split 104 norelay=1 ret=relay bytes=1 hint=1
+active+d forge 104 norelay=1 ret=relay bytes=1 hint=1
+active+d forge 104 norelay=1 ret=relay bytes=1 hint=0
+vrrp dies 104
+vrrp radio 104
+vrrp split 104
+active dies 104 bytes=1
+active+d dies 105 norelay=1 ret=relay bytes=1 hint=1
+active+d radio 105 norelay=1 ret=relay bytes=1 hint=1
+active+d split 105 norelay=1 ret=relay bytes=1 hint=1
+active+d forge 105 norelay=1 ret=relay bytes=1 hint=1
+active+d forge 105 norelay=1 ret=relay bytes=1 hint=0
+vrrp dies 105
+vrrp radio 105
+vrrp split 105
+active dies 105 bytes=1
+active+d dies 106 norelay=1 ret=relay bytes=1 hint=1
+active+d radio 106 norelay=1 ret=relay bytes=1 hint=1
+active+d split 106 norelay=1 ret=relay bytes=1 hint=1
+active+d forge 106 norelay=1 ret=relay bytes=1 hint=1
+active+d forge 106 norelay=1 ret=relay bytes=1 hint=0
+vrrp dies 106
+vrrp radio 106
+vrrp split 106
+active dies 106 bytes=1
+active+d dies 107 norelay=1 ret=relay bytes=1 hint=1
+active+d radio 107 norelay=1 ret=relay bytes=1 hint=1
+active+d split 107 norelay=1 ret=relay bytes=1 hint=1
+active+d forge 107 norelay=1 ret=relay bytes=1 hint=1
+active+d forge 107 norelay=1 ret=relay bytes=1 hint=0
+vrrp dies 107
+vrrp radio 107
+vrrp split 107
+active dies 107 bytes=1
