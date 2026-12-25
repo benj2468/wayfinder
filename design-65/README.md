@@ -18,3 +18,6 @@ failed for a harness limit (over 255 radios) and were rerun in `jobs3`.
 `WF_HOP` sets the quality lost per hop (10 in the product). `longflat.txt` holds
 `longflat.py` on two link strengths and with 10 and 3, seeds 0 and 1. `hop3.jsonl` is
 the flat 240-radio mesh with 3 (`WF_HOP=3 BYDIST=1`, `WF_CAP=512` and `64`).
+
+`shared.py` runs two meshes that share one provider, apart and with one radio in
+range of both, with the same and with different mesh ids. `shared.txt` is its output.

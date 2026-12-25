@@ -1,0 +1,9 @@
+apart 0 routes inside 24/24, across 0/32; unicast a1>b4 False; broadcast heard in B 0/4; revocation of a2 known in A 2/2, in B 0/4
+apart 1 routes inside 24/24, across 0/32; unicast a1>b4 False; broadcast heard in B 0/4; revocation of a2 known in A 2/2, in B 0/4
+apart 2 routes inside 24/24, across 0/32; unicast a1>b4 False; broadcast heard in B 0/4; revocation of a2 known in A 2/2, in B 0/4
+roam 0 routes inside 24/24, across 32/32; unicast a1>b4 True; broadcast heard in B 4/4; revocation of a2 known in A 2/2, in B 4/4
+roam 1 routes inside 24/24, across 32/32; unicast a1>b4 True; broadcast heard in B 4/4; revocation of a2 known in A 2/2, in B 4/4
+roam 2 routes inside 24/24, across 32/32; unicast a1>b4 True; broadcast heard in B 4/4; revocation of a2 known in A 2/2, in B 4/4
+roam2 0 routes inside 24/24, across 0/32; unicast a1>b4 False; broadcast heard in B 4/4; revocation of a2 known in A 2/2, in B 0/4
+roam2 1 routes inside 24/24, across 0/32; unicast a1>b4 False; broadcast heard in B 4/4; revocation of a2 known in A 2/2, in B 0/4
+roam2 2 routes inside 24/24, across 0/32; unicast a1>b4 False; broadcast heard in B 4/4; revocation of a2 known in A 2/2, in B 0/4
