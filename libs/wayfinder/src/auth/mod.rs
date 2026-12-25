@@ -184,7 +184,7 @@ pub(crate) const MAX_REVOKED: usize = 32;
 /// deliberately smaller than this — see there for why that is safe.
 pub const MAX_NEIGHBOR_KEYS: usize = 64;
 
-/// How long a neighbor's key is held after its last use until a router says
+/// How long a neighbor's key is held after it answers a challenge, until a router says
 /// otherwise ([`set_key_hold`](OgmAuth::set_key_hold)): a next-hop proof's
 /// lifetime at the default Trickle ceiling of 32 s.
 const DEFAULT_KEY_HOLD_SECS: u32 = 32 * batman::MAX_MISSED_PROOFS;
@@ -762,7 +762,7 @@ pub struct NeighborKeys {
     /// worst case is unchanged rather than newly exposed.
     last_ogm: Option<([u8; 4], [u8; SIG_LEN])>,
     /// The monotonic second until which this entry may not be displaced from a
-    /// full cache; 0 until the neighbor first proves it is there. See
+    /// full cache; 0 until the neighbor first answers a challenge. See
     /// [`cache_neighbor`](OgmAuth::cache_neighbor).
     held_until: u32,
 }
@@ -1205,7 +1205,7 @@ pub struct OgmAuth<
     /// times per proof window, and a relay repeating the neighbour's genuine
     /// OGMs would keep resetting them for free (design 36 §4.1).
     delivery: HVec<delivery::DeliveryRow, MAX_NEIGHBOR_KEYS>,
-    /// Seconds a neighbor's key is held after it was last used. See
+    /// Seconds a neighbor's key is held after it last answered a challenge. See
     /// [`set_key_hold`](Self::set_key_hold).
     key_hold: u32,
 }
@@ -1364,7 +1364,7 @@ impl<
     }
 
     /// Set how long a neighbor's key is kept in a full cache after the neighbor
-    /// last showed it holds that key.
+    /// last answered a challenge.
     ///
     /// The router passes how long a next-hop proof lasts, so a neighbor it
     /// routes through renews its hold before it runs out. Applies from the next

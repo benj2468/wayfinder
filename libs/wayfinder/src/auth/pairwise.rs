@@ -236,7 +236,6 @@ impl<
                 // one whose key just checked the tag, so the key table is not
                 // searched a second time (design 36 §4.7).
                 self.note_directed_accepted(src, ed_pubkey);
-                self.hold_key(src);
                 true
             }
             CounterVerdict::Stale => {
@@ -590,16 +589,25 @@ impl<
     /// Keep `mac`'s key for the next [`key_hold`](Self::set_key_hold) seconds
     /// however many others are cached.
     ///
-    /// Only for a frame that shows `mac` holds the pairwise key *now*: a
-    /// directed frame the replay guard accepted, or an answered challenge.
-    /// Nothing weaker, because a hold is what an attacker filling the cache
-    /// needs. In particular not:
+    /// Only for an answered challenge. That is bound to a nonce this node has
+    /// just made, so it is the one frame showing that `mac` holds the pairwise
+    /// key *now* and that no recording can stand in for. A hold is what an
+    /// attacker filling the cache needs, so nothing weaker earns one:
     ///
+    /// - a directed frame the replay guard accepted: once `mac`'s replay row
+    ///   has been reused, frames recorded from it are accepted again
+    ///   ([`insert_recv_window`](Self::insert_recv_window)), and no certificate
+    ///   is needed to play them;
     /// - an OGM, a keep-alive or a fan-out frame: each is signed for everyone,
     ///   so a recording of one verifies at any node it is played to;
     /// - a frame this node *sends*: it challenges every address an OGM reaches
     ///   it from, so a replayed OGM would earn a hold;
     /// - an end-to-end tag, which verifies again when replayed.
+    ///
+    /// So a neighbor this node has stopped challenging, because it no longer
+    /// keeps a path through it, loses its hold while it may still route through
+    /// this node. If its key is then displaced, its frames are dropped here
+    /// until its own proof of this node lapses.
     pub(crate) fn hold_key(&mut self, mac: Mac) {
         let until = self.now_secs().saturating_add(self.key_hold);
         if let Some(n) = self.neighbors.iter_mut().find(|n| n.cert.mac == mac) {
@@ -737,7 +745,12 @@ impl<
             .iter_mut()
             .find(|n| n.cert.mac == keys.cert.mac)
         {
-            let held_until = slot.held_until;
+            // The hold is the identity's, not the address's.
+            let held_until = if slot.cert.ed_pubkey == keys.cert.ed_pubkey {
+                slot.held_until
+            } else {
+                0
+            };
             *slot = keys;
             slot.held_until = held_until;
         } else if self.neighbors.push(keys).is_err() {
