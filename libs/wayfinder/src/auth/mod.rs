@@ -753,6 +753,8 @@ pub struct NeighborKeys {
     /// which is exactly the cost this path had before the memo existed, so the
     /// worst case is unchanged rather than newly exposed.
     last_ogm: Option<([u8; 4], [u8; SIG_LEN])>,
+    /// proto: (last directed use, insertion), on `key_tick`
+    pub(crate) used: (u32, u32),
 }
 
 /// One next-hop proof challenge this node has issued and not yet resolved.

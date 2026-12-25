@@ -171,6 +171,7 @@ impl<
             raw_cert: *cert,
             // No OGM of theirs has been verified through this cert yet.
             last_ogm: None,
+            used: (0, 0),
         }) == Cached::RefusedLiveIdentity
         {
             tracing::trace!(?mac, "auth: dropping cert reply for a contested address");
@@ -271,6 +272,7 @@ impl<
             raw_cert: *cert,
             // No OGM of theirs has been verified through this cert yet.
             last_ogm: None,
+            used: (0, 0),
         });
         Some(requester)
     }

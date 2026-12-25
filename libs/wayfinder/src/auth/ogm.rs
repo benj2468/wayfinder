@@ -436,6 +436,7 @@ impl<
             pairwise_key,
             raw_cert: *cert,
             last_ogm: Some((seqno, signature)),
+            used: (0, 0),
         });
 
         // Fold in any revocation records this OGM carries — each independently

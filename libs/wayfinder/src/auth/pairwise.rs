@@ -113,6 +113,11 @@ impl<
     /// Our own MAC is bound into the tag as the sender context so the frame
     /// cannot be reflected back to us as if it came from `dst` (the pairwise key
     /// is symmetric — see [`frame_tag`](wayfinder_auth::frame_tag)).
+    pub fn note_key_used(&mut self, mac: Mac) {
+        let next = self.neighbors.iter().map(|n| n.used.0).max().unwrap_or(0) + 1;
+        if let Some(n) = self.neighbors.iter_mut().find(|n| n.cert.mac == mac) { n.used.0 = next; }
+    }
+    /// proto
     pub fn tag_directed(&mut self, dst: Mac, frame: &[u8], trailer: &mut [u8]) -> Option<usize> {
         if trailer.len() < DIRECTED_TRAILER_LEN {
             return None;
@@ -120,6 +125,7 @@ impl<
         let key = self.live_neighbor(dst).map(|n| n.pairwise_key)?;
         let src_mac = self.cert.node_mac;
         let counter = self.next_send_counter()?;
+        self.note_key_used(dst);
         let tag = frame_tag(&key, counter, &src_mac, frame);
         trailer[..8].copy_from_slice(&counter.to_be_bytes());
         trailer[8..DIRECTED_TRAILER_LEN].copy_from_slice(&tag);
@@ -229,6 +235,7 @@ impl<
         };
         match self.accept_recv_counter_windowed(src, counter) {
             CounterVerdict::Accepted => {
+                self.note_key_used(src);
                 // Design 36's `accepted`: only here, so a forged, replayed or
                 // too-late frame never counts as delivered. The identity is the
                 // one whose key just checked the tag, so the key table is not
@@ -694,7 +701,9 @@ impl<
             .iter_mut()
             .find(|n| n.cert.mac == keys.cert.mac)
         {
+            let used = slot.used;
             *slot = keys;
+            slot.used = used;
         } else if self.neighbors.len() >= batman::proto_keys() || self.neighbors.push(keys.clone()).is_err() {
             // Table full: overwrite the first entry rather than dropping the
             // freshly verified neighbor (bounded, simple eviction).
@@ -709,8 +718,12 @@ impl<
             // live entry instead would mean a full table could never admit a
             // new neighbor, which is a worse and more easily reached denial.
             // See the MR for #50 and the follow-up it names.
-            if let Some(first) = self.neighbors.first_mut() {
+            let lru = batman::proto_lru();
+            let me = self.key_generation;
+            let first = if lru { self.neighbors.iter_mut().min_by_key(|n| n.used) } else { self.neighbors.first_mut() };
+            if let Some(first) = first {
                 *first = keys;
+                first.used = (0, me);
                 // The displaced member's keys are gone under its own address —
                 // the same loss expiry inflicts, to be reconciled the same way
                 // (see `key_generation`). This is the path that makes that

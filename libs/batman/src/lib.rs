@@ -13,6 +13,8 @@
 mod engine;
 mod symmetry;
 extern crate std;
+/// prototype only: evict the least recently used key
+pub fn proto_lru() -> bool { std::env::var_os("WF_LRU").is_some() }
 /// prototype only: cap the neighbour key cache from the environment
 pub fn proto_keys() -> usize {
     static K: std::sync::OnceLock<usize> = std::sync::OnceLock::new();

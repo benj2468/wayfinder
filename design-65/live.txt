@@ -1,0 +1,4 @@
+seed 2: replies 328, ttl 63, median rtt 6.8 ms, longest gap (3.089296817779541, 19.98796057701111) (router cut at 20), kept_up True
+seed 3: replies 327, ttl 63, median rtt 6.45 ms, longest gap (3.2224948406219482, 19.906094551086426) (router cut at 20), kept_up True
+seed 4: replies 329, ttl 63, median rtt 6.47 ms, longest gap (3.0124049186706543, 19.99974536895752) (router cut at 20), kept_up True
+seed 5: replies 329, ttl 63, median rtt 6.29 ms, longest gap (3.0169949531555176, 19.994748830795288) (router cut at 20), kept_up True
