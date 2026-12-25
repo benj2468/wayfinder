@@ -69,6 +69,10 @@ pub trait MeshAuthority {
     /// bound to the session keys they name, returning its
     /// [`UserAuthOutcome`].
     ///
+    /// Nothing here can tell whether the caller holds `ed_pubkey`, so **the
+    /// transport must have checked it**: the host one refuses a login naming
+    /// any key but the one its TLS handshake proved.
+    ///
     /// The `Err` variant is reserved for the request being *unserviceable* —
     /// clock unset, malformed keys — and never for the credentials being
     /// wrong, which is [`UserAuthOutcome::Rejected`]. That split is the same

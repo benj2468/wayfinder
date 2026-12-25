@@ -1401,8 +1401,9 @@ where
         // authority would send an operator looking for CA state on a machine
         // that has none.
         //
-        // A login names one too, as the address its session key derives: that
-        // key is a free field, and the authority's is public. Anything added to
+        // A login names one too, as the address its session key derives. The
+        // check after this one would pass a client that holds this node's own
+        // key, and it must not get a session under it. Anything added to
         // the enrollment tier in `rpc_table!` that names a MAC or a key needs a
         // line here.
         let names_own_mac = match &request.request {
@@ -1431,6 +1432,31 @@ where
                     message: "this node is the certificate authority; its own address is not \
                               enrollable, and a certificate issued for it would let the holder \
                               sign and route as the mesh's root of trust"
+                        .into(),
+                }),
+            )
+            .await?;
+            continue;
+        }
+        // A login is for a key its caller holds. The handshake proved
+        // `peer_key`, by a signature over this one connection, so the session
+        // key has to be that key and the request needs no proof of its own.
+        // Otherwise an account could take a session under any device's public
+        // key, and ending that session would revoke the device. `x_pubkey` is
+        // vouched for by the same connection.
+        if let Some(ReqKind::AuthenticateUser(login)) = &request.request
+            && login.ed_pubkey != peer_key
+        {
+            tracing::warn!(
+                key = ?peer_key,
+                %peer_addr,
+                "drop: login naming a session key this connection did not prove"
+            );
+            send_response(
+                &mut responses,
+                RespKind::Error(ErrorResponse {
+                    message: "sign in over a connection that presents the session key itself; \
+                              this one was opened with a different key"
                         .into(),
                 }),
             )
