@@ -5,47 +5,89 @@
 //! `[L; N]` of one concrete link type, so a board carrying mixed media
 //! dispatches across them with an `enum`.
 //!
-//! **There is only one variant today, and that is the point of this file
-//! existing anyway.** Every ESP part's mesh medium is ESP-NOW, which is its
-//! own ticket (wf-65); until that lands each board routes over nothing, and the
-//! router still has to have somewhere to send. Declaring the seam now means
-//! adding the radio is one variant here plus one array slot in each board's
-//! `main`, rather than a change to the shape of the bring-up.
-//!
 //! Shared rather than per board because ESP-NOW is the same protocol on every
 //! part `esp-radio` supports, the Xtensa and the RISC-V ones alike.
 
+use espnow_link::EspNowLink;
 use wayfinder::interfaces::frame::LinkFrameData;
 use wayfinder::interfaces::frame::Mac;
 use wayfinder::interfaces::link::LinkError;
+use wayfinder::link::FanOut;
+use wayfinder::link::LinkSpeed;
 use wayfinder::link::LinkT;
 use wayfinder::link::Received;
 
+use crate::espnow::BoardRadio;
+
 /// Dispatches [`LinkT`] across this board's mesh interfaces.
+///
+/// The arms differ in size by the link's one packet buffer. Boxing it would
+/// take it from the heap the Wi-Fi driver is budgeted against, and one of
+/// these exists.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "typed instead of boxed; one exists"
+)]
 pub enum MeshLink {
-    /// This slot's medium is not attached.
+    /// The Wi-Fi radio, over ESP-NOW. See
+    /// [`espnow::bring_up`](crate::espnow::bring_up).
+    EspNow(EspNowLink<BoardRadio>),
+    /// The radio did not come up, and the node routes over nothing.
     ///
     /// [`LinkError::NotPresent`] rather than an error or an `Ok(0)`: the driver
     /// logs it at `trace!` and keeps it out of the transmit-rate estimator, so
-    /// a board with no radio wired neither `warn!`s once per OGM nor publishes
-    /// a non-zero `tx_fps` for hardware that isn't there. `recv` never
-    /// resolves, since nothing will arrive on a medium with nothing attached.
-    ///
-    /// A router over nothing but this still does observable work — it paces its
-    /// Trickle timers, ages its tables and emits the records that show the
-    /// engine running, which is exactly what this board's first milestone is.
+    /// a board with no radio neither `warn!`s once per OGM nor publishes a
+    /// non-zero `tx_fps` for hardware that isn't there. `recv` never resolves,
+    /// since nothing will arrive on a medium with nothing attached.
     Absent,
 }
 
-impl LinkT for MeshLink {
-    async fn send(&mut self, _origin: Mac, _data: &LinkFrameData<'_>) -> Result<usize, LinkError> {
+impl MeshLink {
+    /// The interface's display name over the management API.
+    ///
+    /// An absent radio says so in its name: an interface called `espnow` with
+    /// zero neighbors is exactly what two working boards out of range look
+    /// like.
+    pub fn name(&self) -> &'static str {
         match self {
+            MeshLink::EspNow(_) => "espnow",
+            MeshLink::Absent => "espnow(absent)",
+        }
+    }
+
+    /// Whether there is a radio behind this link.
+    pub fn is_present(&self) -> bool {
+        !matches!(self, MeshLink::Absent)
+    }
+}
+
+impl LinkT for MeshLink {
+    fn fan_out(&self) -> Option<FanOut> {
+        match self {
+            MeshLink::EspNow(link) => link.fan_out(),
+            MeshLink::Absent => None,
+        }
+    }
+
+    /// Forwarded, never defaulted. An absent radio is slow, so a working link
+    /// is always preferred to it.
+    fn speed(&self) -> LinkSpeed {
+        match self {
+            MeshLink::EspNow(link) => link.speed(),
+            MeshLink::Absent => LinkSpeed::Slow,
+        }
+    }
+
+    async fn send(&mut self, origin: Mac, data: &LinkFrameData<'_>) -> Result<usize, LinkError> {
+        match self {
+            MeshLink::EspNow(link) => link.send(origin, data).await,
             MeshLink::Absent => Err(LinkError::NotPresent),
         }
     }
 
     async fn recv<'a>(&'a mut self) -> Result<Received<'a>, LinkError> {
         match self {
+            MeshLink::EspNow(link) => link.recv().await,
             MeshLink::Absent => core::future::pending().await,
         }
     }

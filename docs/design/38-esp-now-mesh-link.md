@@ -1,8 +1,9 @@
 # 38: An ESP-NOW mesh link for the ESP32
 
-**Status:** Proposed (revision 2). Waiting for Ben to accept it, and to settle
-the four decisions in §12. Once accepted, it is the firmware-engineer's
-roadmap item F.6 (#65), built as the two PRs in §11.
+**Status:** Accepted 2026-12-21, with unicast (§12 decision 1) and the other
+recommendations as written. Implemented, **not yet run on a board**: §10's
+"on a board" steps are all still to do, and §14 lists what changed in the
+building.
 
 **Scope:**
 
@@ -598,14 +599,15 @@ Raise the filter as in §8 first.
 2. Over `wayfinderctl --serial`, each node's link-quality table shows the
    other within three Trickle intervals, with an RSSI.
 3. **Frames over 250 bytes, both ways.**
-   - Unicast: `wayfinderctl --serial … ping <other node's mac> --size N`,
-     with `N` raised until the node refuses it, so the probe fills
-     `max_frame_len`. It gets replies in each direction.
-   - Broadcast: reset one board. The other logs
-     `drop: unknown version` with `len = 514` for the bring-up probe (§4.7),
-     at `espnow_link=trace`.
-   - If either fails, v2 is not what the blob does: §9.2 becomes the design
-     and PR 1's format changes (§4.2).
+   - Broadcast: reset one board. The other logs `drop: not a mesh frame` with
+     `len = 514` and `reason = UnknownVersion(255)` for the bring-up probe
+     (§4.7), at `espnow_link=trace`. Then swap the boards.
+   - Unicast: `wayfinderctl --serial … ping <other node's mac>` gets replies in
+     each direction. This shows that unicast works, **not** that a large one
+     does: a node caps `--size` at 64 bytes (`MAX_PING_PAYLOAD`) without
+     refusing more, so no command sends a unicast over 250 bytes yet (wf-k7pz).
+   - If the broadcast fails, v2 is not what the blob does: §9.2 becomes the
+     design and PR 1's format changes (§4.2).
    - In the counter line, `unicast_unacked` stays near 0 at a metre apart.
 4. **Flood.** A third ESP32 broadcasts junk ESP-NOW frames at full rate for
    a minute. **The pass mark is that neither node resets**, and `rx_foreign`
@@ -680,3 +682,45 @@ The crate name `espnow-link`, alongside `lora-link`, is taken as written.
 - `esp-radio` 1.0.0-beta.1 `src/esp_now/mod.rs`: `RECEIVE_QUEUE_SIZE` (10),
   `SendFuture`'s drop rule and its global `ESP_NOW_SEND_CB_INVOKED`, and
   `ReceivedData`'s `Box`.
+
+## 14. As built
+
+Differences from the sections above, all found while building it:
+
+- **All three ESP boards, not only the ESP32** (a §3 non-goal). The glue is in
+  `libs/wayfinder-esp/src/espnow.rs` with no chip `cfg`, so the S3 and C6 cost
+  a few lines each. The C6 is the one that matters first: CI builds it, and one
+  is on the rig.
+- **One PR, not two** (§11), as separate commits.
+- **`esp-bootloader-esp-idf` stays at 0.5.0** (§4.5). The heap uses the
+  equivalent `link_section`, so the update path's dependency does not move.
+- **On the S3 and C6 the 96 KiB heap is plain `.bss`.** They have the DRAM, and
+  the C6 has no `dram2`.
+- **`sta_disconnected_pm` is off.** This station never connects, and that
+  setting lets a disconnected one sleep its receiver.
+- **Bring-up checks that the station address took**, by reading it back, and
+  the interface is still named `espnow(absent)` when the radio fails.
+- **The receive buffer is 514 bytes, not 1470** (§4.1). A longer payload cannot
+  be a frame the router accepts, so it is dropped by its reported length.
+- **An exhausted heap halts a confirmed ESP32 image rather than resetting it**
+  (§4.5, §7 say it resets). That is design 31 §3.7's rule for a fatal error
+  outside probation. HIL step 4's flood should be judged with that in mind.
+
+Measured from the linked `--release` images (a local toolchain, not CI's):
+
+| | flash | stack region | main poll frame | deepest chain |
+|---|---:|---:|---:|---:|
+| ESP32 before | 449,338 | 105,640 | 896 | 36,384 (34%) |
+| ESP32 after | 943,550 | 110,304 | 2,800 | 37,200 (34%) |
+| ESP32-S3 before | 435,794 | 246,656 | 880 | 36,368 (15%) |
+| ESP32-S3 after | 829,230 | 125,944 | 2,496 | 36,896 (29%) |
+| ESP32-C6 before | 372,738 | 362,636 | 800 | 26,384 (7%) |
+| ESP32-C6 after | 847,444 | 216,692 | 2,688 | 28,432 (13%) |
+
+CI, on its own toolchain, measures the C6 at 906,798 bytes of flash (334,366
+before); `scripts/footprint-budget.toml` holds the board to that number.
+
+The two Xtensa "after" rows were measured again on 2026-12-24, on `main` as of
+#529, and the ESP32's now with its firmware-update path compiled in, as
+`just stack-budget-esp32` builds it. So their flash is not strictly comparable
+with the "before" rows, which are from this change's first base.

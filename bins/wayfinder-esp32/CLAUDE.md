@@ -2,10 +2,10 @@
 
 **bins/wayfinder-esp32** — the original ESP32 (Xtensa LX6). Runs the same
 `wayfinder_embedded_driver::Driver` the other boards do, on `esp-rtos`'s
-embassy executor, at its own capacity profile — but **has no mesh medium
-yet**: ESP-NOW is a separate ticket, so every interface is `MeshLink::Absent`
-and the node routes over nothing while still pacing its timers and ageing its
-tables. It does serve the management API, over UART0 — the part has no USB
+embassy executor, at its own capacity profile, over **ESP-NOW** on its own
+Wi-Fi radio (design 38). If the radio does not come up the interface is
+`MeshLink::Absent`, named `espnow(absent)`, and the node keeps serving the
+management API. That API is on UART0 — the part has no USB
 peripheral at all, so a dev board's USB socket is an external CP2102/CH340
 bridge and `wayfinderctl --serial` is the only way in. **That UART carries
 the management API and no console of ours**: one sharing it would
@@ -37,9 +37,10 @@ headline 320 KB, the rest being ROM and Bluetooth reservations — and statics
 and stack share it, so a `.stack` of ~190 KB in a near-empty image is the
 linker handing out the remainder rather than a cost (194,684 bytes, i.e.
 ~190 KiB — every other DRAM figure here is bytes or KiB, so read it that
-way). The image uses 90,992 bytes of statics in `--release` and leaves
-105,616 for stack — 32 KiB of those statics is the heap the management API's
-framing buffers need.
+way). The image leaves 110,304 bytes of it for stack in `--release`. The
+96 KiB heap the management API shares with the Wi-Fi driver is **not** in it:
+it fills `dram2`, the DRAM past the ROM's data that `linkall.x` leaves free
+once the bootloader is done.
 
 Its stack gate is **`just stack-budget-esp32`**, separate from `just
 stack-budget` for the same toolchain reason; CI runs it in `build-xtensa`. It has no `memory.x` to read:

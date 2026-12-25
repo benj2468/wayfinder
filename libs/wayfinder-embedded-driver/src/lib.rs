@@ -2245,6 +2245,83 @@ mod tests {
         );
     }
 
+    /// A radio whose `send` takes a poll to finish, counting the sends that
+    /// finished and the ones dropped before they could.
+    #[derive(Default)]
+    struct SlowLink {
+        completed: usize,
+        cancelled: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    /// Counts itself as cancelled unless it is defused.
+    struct CancelGuard(Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>);
+
+    impl Drop for CancelGuard {
+        fn drop(&mut self) {
+            if let Some(cancelled) = &self.0 {
+                cancelled.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+
+    impl LinkT for SlowLink {
+        async fn send(
+            &mut self,
+            _origin: Mac,
+            data: &LinkFrameData<'_>,
+        ) -> Result<usize, LinkError> {
+            let mut guard = CancelGuard(Some(self.cancelled.clone()));
+            embassy_futures::yield_now().await;
+            guard.0 = None;
+            self.completed += 1;
+            Ok(data.payload.len())
+        }
+
+        async fn recv(&mut self) -> Result<Received<'_>, LinkError> {
+            core::future::pending().await
+        }
+    }
+
+    /// A `send` runs to completion even while the timer and a management query
+    /// are both ready.
+    ///
+    /// ESP-NOW's send is not cancel-safe: a dropped one leaves its completion
+    /// to be read as the next one's (design 38 §5). Every other link here is
+    /// ready on its first poll, so racing `send` against another arm would
+    /// pass all of their tests.
+    #[test]
+    fn a_pending_send_is_never_dropped() {
+        use futures::FutureExt;
+        use wayfinder_server::EmbeddedQueryChannel;
+
+        let channel = EmbeddedQueryChannel::new();
+        let (tx, rx) = channel.split();
+        let query = tx.query(wayfinder_protos::wayfinder::v1alpha::WayfinderRequest {
+            request: Some(
+                wayfinder_protos::wayfinder::v1alpha::wayfinder_request::Request::GetNodeInfo(
+                    wayfinder_protos::wayfinder::v1alpha::GetNodeInfoRequest {},
+                ),
+            ),
+        });
+        assert!(core::pin::pin!(query).now_or_never().is_none());
+
+        let clock = ImmediateClock {
+            now: Duration::from_secs(30),
+        };
+        let trickle = [TrickleParams::default()];
+        let mut driver = Driver::new(mac(1), [SlowLink::default()], clock, &trickle, &[], &[]);
+
+        futures::executor::block_on(driver.run_once_with_mgmt(&rx, &mut NullStore::default()));
+
+        let link = &driver.links[0];
+        assert!(link.completed > 0, "the due OGM was sent");
+        assert_eq!(
+            link.cancelled.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "a send was dropped before it finished"
+        );
+    }
+
     /// When a link `recv` and a management query are both ready in the same
     /// iteration, `select3` polls its arms left-to-right, so the link arm — not
     /// the management arm — wins: sustained mesh traffic can starve a pending
