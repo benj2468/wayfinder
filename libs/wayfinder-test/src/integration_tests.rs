@@ -4492,7 +4492,8 @@ fn an_authenticated_neighbor_regains_a_next_hop_after_a_long_outage() {
 
     // Morning: machine2 comes back with its original identity and empty tables.
     harness.reconnect_machine("machine2");
-    enable_auth(harness.get_machine_mut("machine2"), &authority, 1);
+    seed_session(harness.get_machine_mut("machine2"), 2);
+    enable_auth_unseeded(harness.get_machine_mut("machine2"), &authority, 1);
 
     // One round in which the returning node is heard and the survivor is not.
     // `advance_trickle` stops on an emission instant, so every interface is at
