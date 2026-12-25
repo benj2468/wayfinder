@@ -66,6 +66,7 @@ use interfaces::frame::LinkFrameData;
 use interfaces::link::LinkError;
 use interfaces::link::LinkMetrics;
 use tracing::trace;
+use tracing::warn;
 use wayfinder::DEFAULT_BATMAN_ETHER_TYPE;
 use wayfinder::EgressInterface;
 use wayfinder::auth::DIRECTED_TRAILER_LEN;
@@ -1010,9 +1011,42 @@ pub fn handle_mesh_frame<R: RouterOps>(
     );
 }
 
+/// The largest payload an OGM built in a `buffer`-byte buffer may have to fit
+/// interface `idx`'s link.
+fn ogm_limit(fan_out: &[Option<FanOut>], idx: usize, buffer: usize) -> usize {
+    fan_out.get(idx).copied().flatten().map_or(buffer, |link| {
+        link.max_frame_len
+            .saturating_sub(LINK_FRAME_HEADER_LEN)
+            .min(buffer)
+    })
+}
+
+/// Warn about each link too small to carry this node's own OGMs, on which
+/// [`poll_due_ogms`] stays silent. A cap is configuration, so a shell calls
+/// this once, when it knows its links.
+pub fn warn_undersized_links<R: RouterOps>(router: &R, fan_out: &[Option<FanOut>]) {
+    for idx in 0..fan_out.len() {
+        let limit = ogm_limit(fan_out, idx, usize::MAX);
+        if limit < router.ogm_floor() {
+            warn!(
+                iface_idx = idx,
+                limit,
+                needed = router.ogm_floor(),
+                "link frames are too small for this node's OGMs; it will not be heard there"
+            );
+        }
+    }
+}
+
 /// Emit an OGM for each interface whose Trickle timer is due as of `now`
 /// (advancing that timer), each addressed to its one interface via
 /// [`Egress::Iface`].
+///
+/// Each is built to fit its link: `fan_out` has one entry per interface, and an
+/// entry's frame size bounds what authentication may attach (design 45 §3.1).
+/// An interface with no entry, or `None`, gets the whole `tx_buffer`. One whose
+/// link cannot carry even the bare OGM emits nothing; [`warn_undersized_links`]
+/// says so at startup.
 pub fn poll_due_ogms<R: RouterOps>(
     router: &mut R,
     now: Duration,
@@ -1030,9 +1064,15 @@ pub fn poll_due_ogms<R: RouterOps>(
         // suppression: it skips the emission while `on_interface_emitted` below
         // still advances the timer unconditionally, so the due-set shrinks and
         // the loop terminates. What the node has heard still has to age.
+        let limit = ogm_limit(fan_out, idx, tx_buffer.len());
         if !router.link_features(idx).tx_ogm {
             router.poll_silently(now);
-        } else if let Some(f) = router.poll(now, idx, tx_buffer) {
+        } else if limit < router.ogm_floor() {
+            // The engine writes the bare OGM unchecked, so it must not be
+            // asked for one.
+            trace!(iface_idx = idx, limit, "drop: link cap below ogm floor");
+            router.poll_silently(now);
+        } else if let Some(f) = router.poll(now, idx, &mut tx_buffer[..limit]) {
             // Fire-and-forget: a refusal here is the shell's own staging
             // limit, which the shell logs. Only multicast has a fallback to
             // take, and it checks the return value where it matters.
@@ -4944,7 +4984,8 @@ mod tests {
     }
 
     /// The engine writes the bare OGM unchecked, so a link too small for it is
-    /// skipped, and its timer still advances.
+    /// skipped, and its timer still advances (`ogms_for` would not return
+    /// otherwise).
     #[test]
     fn a_cap_below_the_ogm_floor_emits_nothing_and_does_not_panic() {
         let mut router = signed_router(1, 0, false);

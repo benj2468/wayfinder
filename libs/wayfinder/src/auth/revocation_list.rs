@@ -8,6 +8,8 @@ use heapless::Vec as HVec;
 use interfaces::frame::Mac;
 use wayfinder_auth::RevocationRecord;
 
+use super::MAX_REVOKE_PER_OGM;
+
 /// One known revocation plus its remaining re-flood budget.  The signed record
 /// is retained so this node can both *enforce* the revocation (drop the named
 /// node's frames) and *re-advertise* it on its own OGMs until the budget is
@@ -18,7 +20,12 @@ struct KnownRevocation {
     record: RevocationRecord,
     /// Remaining OGM emissions that will carry this record; counts down to 0.
     floods_left: u8,
+    /// The interfaces an OGM has carried this record out of, one bit each.
+    crossed: u8,
 }
+
+// `crossed` has a bit for every interface.
+const _: () = assert!(crate::MAX_INTERFACES <= u8::BITS as usize);
 
 /// At most `N` verified revocations, one per MAC.
 ///
@@ -66,14 +73,45 @@ impl<const N: usize> RevocationList<N> {
         self.records().find(|r| r.node_mac == mac.0)
     }
 
-    /// Every held record with its flood budget open to spending. The record
-    /// itself is shared, so this cannot change the set and leaves the count.
-    pub(super) fn flood_budgets(
+    /// Offer `attach` the records the next OGM out of `iface_idx` should
+    /// carry, until it answers `false` for want of room or has taken
+    /// [`MAX_REVOKE_PER_OGM`].
+    ///
+    /// A record that has not crossed that interface comes first, whatever is
+    /// left of its budget: the interfaces share one budget, and a link with
+    /// room for one record an OGM would otherwise find it spent by the others
+    /// (design 45 §3.2). So a record is attached at most
+    /// `REVOKE_FLOOD_BUDGET + MAX_INTERFACES` times. The set of records does
+    /// not change, and neither does the count.
+    pub(super) fn attach_to_ogm(
         &mut self,
-    ) -> impl Iterator<Item = (&RevocationRecord, &mut u8)> + '_ {
-        self.entries
-            .iter_mut()
-            .map(|k| (&k.record, &mut k.floods_left))
+        iface_idx: usize,
+        mut attach: impl FnMut(&RevocationRecord) -> bool,
+    ) {
+        // An index past the mask owes nothing and only spends the budget.
+        let bit = u8::try_from(iface_idx)
+            .ok()
+            .and_then(|idx| 1u8.checked_shl(idx.into()))
+            .unwrap_or(0);
+        let mut taken = HVec::<usize, MAX_REVOKE_PER_OGM>::new();
+        for owed_only in [true, false] {
+            for (at, known) in self.entries.iter_mut().enumerate() {
+                let wanted = if owed_only {
+                    bit & !known.crossed != 0
+                } else {
+                    known.floods_left > 0 && !taken.contains(&at)
+                };
+                if !wanted {
+                    continue;
+                }
+                if taken.is_full() || !attach(&known.record) {
+                    return;
+                }
+                let _ = taken.push(at);
+                known.crossed |= bit;
+                known.floods_left = known.floods_left.saturating_sub(1);
+            }
+        }
     }
 
     /// Store `record`, replacing the one held for the same MAC.
@@ -87,6 +125,7 @@ impl<const N: usize> RevocationList<N> {
         let known = KnownRevocation {
             record,
             floods_left,
+            crossed: 0,
         };
         if let Some(slot) = self
             .entries
@@ -225,12 +264,69 @@ mod tests {
         list.upsert(record(1, 10, 100), 3, 0);
         let held = list.generation();
 
-        for (_, floods_left) in list.flood_budgets() {
-            *floods_left -= 1;
-        }
+        list.attach_to_ogm(0, |_| true);
 
         assert_eq!(list.generation(), held);
         assert_eq!(list.entries().map(|(_, left)| left).next(), Some(2));
+    }
+
+    /// The records an OGM out of `iface` carries when it has room for `room`.
+    fn carried<const N: usize>(
+        list: &mut RevocationList<N>,
+        iface: usize,
+        room: usize,
+    ) -> std::vec::Vec<u8> {
+        let mut macs = std::vec::Vec::new();
+        list.attach_to_ogm(iface, |record| {
+            let fits = macs.len() < room;
+            if fits {
+                macs.push(record.node_mac[5]);
+            }
+            fits
+        });
+        macs
+    }
+
+    /// A record still crosses an interface it has not crossed once its budget
+    /// is spent, and then goes ahead of one that has.
+    #[test]
+    fn a_record_owed_to_an_interface_goes_first_and_outlives_the_budget() {
+        let mut list = RevocationList::<2>::new();
+        list.upsert(record(1, 10, 100), 3, 0);
+        list.upsert(record(2, 10, 100), 3, 0);
+        assert_eq!(carried(&mut list, 1, 1), [1]);
+        assert_eq!(carried(&mut list, 0, 4), [1, 2]);
+        assert_eq!(carried(&mut list, 0, 4), [1, 2]);
+        assert_eq!(carried(&mut list, 0, 4), [2]);
+        assert_eq!(carried(&mut list, 1, 1), [2]);
+        assert_eq!(carried(&mut list, 1, 1), []);
+    }
+
+    /// A newer record for the same node has crossed nothing yet.
+    #[test]
+    fn replacing_a_record_owes_it_to_every_interface_again() {
+        let mut list = RevocationList::<2>::new();
+        list.upsert(record(1, 10, 100), 0, 0);
+        assert_eq!(carried(&mut list, 0, 4), [1]);
+        assert_eq!(carried(&mut list, 0, 4), []);
+        list.upsert(record(1, 20, 100), 0, 0);
+        assert_eq!(carried(&mut list, 0, 4), [1]);
+    }
+
+    /// The flood ends: the budget, plus once per interface at most.
+    #[test]
+    fn a_record_is_attached_a_bounded_number_of_times() {
+        let mut list = RevocationList::<2>::new();
+        list.upsert(record(1, 10, 100), 6, 0);
+        let mut attached = 0;
+        for _ in 0..40 {
+            // One interface past the mask, which must not be owed for ever.
+            for iface in 0..=crate::MAX_INTERFACES {
+                attached += carried(&mut list, iface, 4).len();
+            }
+        }
+        assert!(attached >= crate::MAX_INTERFACES);
+        assert!(attached <= 6 + crate::MAX_INTERFACES, "{attached}");
     }
 
     #[test]
