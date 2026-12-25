@@ -20,7 +20,7 @@ Design 43 makes it more common because strong neighbours now usually hold a path
 
 **Not decided.** Whether to restrict what a node may move to before it has re-flooded the new number, for example to offers carrying that number. That changes selection, so it is a design doc first, measured on forty seeds or more. `STILL_LOOP_CEILING` in `sim/tests/test_mobility_sweep.py` was raised for design 43 and should come back down with the fix.
 
-🤖 **routing-engineer**: measured on `main` at ec820daf. Five rules tried, none kept: they cut the loops, and no more packets arrive. Build, rules and scripts: `e0fd2797` on `agent/routing/hold-across-rounds-measure` (not for merging), rule chosen with `WF_HOLD`.
+🤖 **routing-engineer**: measured on `main` at ec820daf. Five rules tried, none kept: they cut the loops, and no more packets arrive. Build, rules and scripts: `4d371c35` on `agent/routing/hold-across-rounds-measure` (not for merging), rule chosen with `WF_HOLD`.
 
 **How the loops close.** Ten still deep fields (seeds 0-9), tables read every 20 ms. The move described above, made around the time a radio re-floods a new number, closes 138 of the 180 two-radio loops. But they are short: 20 of the 66 s spent in two-radio loops. The rest closes after the re-flood (26 s) or when the path in use is withdrawn or replaced (20 s).
 
@@ -45,19 +45,30 @@ Design 43 makes it more common because strong neighbours now usually hold a path
 
 Default fields loop 0.016 to 0.038% on `main`, and 0.009 to 0.025% with rule 3. Working routes do not move clearly with rule 3. Rules 4 and 6 (seeds 0-39 only) cost working routes on still deep fields: -1.0 points (-1.6 to -0.2) and -5.4 (-6.6 to -4.4).
 
-**Delivery does not go up.** Rule 3 against `main`, same fields, flows and dead relay:
+**Delivery does not go up.** Rule 3 against `main`, same fields, flows and dead relay. Flows are seeds 0-39 and 80-199 at offset 0, and 40-79 at 5000. The dead relay is seeds 0-39 at offsets 0, 1000, 5000 and 9000. Intervals are over seeds.
 
-| traffic | runs | delivered | change, points | packets looped |
+| traffic | runs | delivered, `main` | delivered, rule 3 | change, points |
 | --- | --- | --- | --- | --- |
-| deep, still, 8 flows | 200 | 54.6% | -0.7 to +0.3 (seeds 0-79), ±0.3 (80-199) | 202 to 188 |
-| deep, 20 m/s, 8 flows | 200 | 53.2% | -0.1 to +0.8, -0.7 to +0.1 | 160 to 176 |
-| 30 s after a relay dies, adverts alone | 156 | 81.9% | -0.9 to +0.4 | 58 to 53 |
-| the same, keep-alives at 1000 ms | 156 | 83.0% | -1.1 to +0.4 | 36 to 43 |
+| deep, still, 8 flows | 200 | 54.5% | 54.5% | -0.3 to +0.3 |
+| deep, 20 m/s, 8 flows | 200 | 53.2% | 53.1% | -0.4 to +0.2 |
+| 30 s after a relay dies, adverts alone | 156 | 81.6% | 81.1% | -1.3 to +0.3 |
+| the same, keep-alives at 1000 ms | 156 | 82.8% | 82.7% | -1.0 to +0.9 |
 
-On `main` about 1 packet in 1,000 is lost to a loop on the deep fields (362 of 384,000), and 2 in 1,000 after a relay dies. A likely reason the loops cost so little is that a relay no longer sends a packet back to the radio it came from (design 62), so two radios naming each other seldom bounce one. That was not tested separately.
+**What the loops cost in packets.** Two radios naming each other seldom show up as a packet sent twice, because a relay does not hand a packet back to the radio it came from (design 62): it takes another path or drops it. So each packet was also checked on reaching a relay: was that relay's own next hop the radio it came from? On the eight `main` runs with the most of them this found 316 such arrivals, and the router's own trace of the same event 313.
 
-Rule 1 gives the same picture (deep fields on seeds 0-79 only). Rule 2 was not run with traffic. Every field here has radios with one interface, and slow LoRa was not run.
+| | deep, `main` | deep, rule 3 | dead relay, `main` | dead relay, rule 3 |
+| --- | --- | --- | --- | --- |
+| packets sent | 384,000 | 384,000 | 46,800 | 46,800 |
+| met two radios naming each other | 482 | 229 | 62 | 23 |
+| of those, delivered anyway | 140 | 49 | 30 | 12 |
+| of those, not delivered | 342 | 180 | 32 | 11 |
+| all packets sent twice by some radio (`looped`) | 356 | 341 | 42 | 42 |
+| all packets dropped at a relay | 30 | 45 | 0 | 1 |
+
+So on `main` this bug costs at most 342 of 384,000 packets on the deep fields, 0.09 points of delivery, and 0.07 points after a relay dies. That is a ceiling: 254 of the 342 were lost on the air on a later hop, where these fields lose nearly half of all packets anyway. Adding every other looped packet and relay drop, whatever its cause, gives 640 packets, 0.17 points. Rule 3 halves the packets that meet the loop, and the most that could win is too small to see in the delivery table.
+
+Rule 1 gave the same delivery picture in an earlier run (deep fields on seeds 0-79 only), without the count above. Rule 2 was not run with traffic. Every field here has radios with one interface, and slow LoRa was not run.
 
 **Cost if someone takes it up.** The remembered number, stored as four more bytes a route, already fails both size tests (`a_board_profile_engine_fits_a_board` and `embedded_router_size_is_pinned`).
 
-Lowered to low: worth reopening if loops are seen to cost packets, for instance on slow LoRa, where a looping packet also costs airtime. `STILL_LOOP_CEILING` stays where it is.
+Lowered to low because of that ceiling, not because the rules failed: worth reopening if loops are seen to cost packets, for instance on slow LoRa, where a looping packet also costs airtime. `STILL_LOOP_CEILING` stays where it is.
