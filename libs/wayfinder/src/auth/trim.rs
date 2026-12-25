@@ -9,9 +9,11 @@ use super::*;
 ///
 /// Only those records can go: the originator's signature covers its address,
 /// sequence number and certificate, so the trimmed OGM still verifies, and the
-/// mesh root signed each record on its own. A relay loses nothing by it. It
-/// stored every record it had not seen, and its own OGMs carry each of them
-/// across every link with room for it.
+/// mesh root signed each record on its own. The relay read them before this, and
+/// its own OGMs carry each one it stored across every link where those have room
+/// for it. That leaves two gaps. With full certificates an OGM has no such room
+/// on a BLE link, so there a cut record does not cross at all. And a relay does
+/// not store a record that revokes the relay itself.
 ///
 /// `buf` comes off the air. An OGM whose records do not add up to its
 /// `tvlv_len` and to `len` is left as it is.

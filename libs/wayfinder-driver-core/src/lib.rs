@@ -1623,8 +1623,9 @@ impl<'a> DispatchPlan<'a> {
     }
 
     /// The interfaces to transmit on. Empty means "nothing to send" (no route,
-    /// or every candidate link gated off) — as opposed to a `None` plan, which
-    /// means "drop this frame".
+    /// or every candidate link gated off), or that every one of them needs a
+    /// shorter copy, which is in [`deferred`](Self::deferred): do not take it
+    /// for the end of the frame. A `None` plan means "drop this frame".
     pub fn targets(&self) -> InterfaceSet {
         self.targets
     }
@@ -1649,7 +1650,9 @@ impl<'a> DispatchPlan<'a> {
 /// with. `None` once nothing is left to send.
 ///
 /// Each call serves the roomiest links left, so a revocation record that fits a
-/// larger link is never cut there for the sake of a smaller one. See
+/// larger link is never cut there for the sake of a smaller one. An OGM that is
+/// too long even without them goes to the remaining links as it is: each refuses
+/// it, which counts the failure and raises the alarm, as for any other frame. See
 /// [`trim_revocations`](wayfinder::auth::trim_revocations) for why a relay may
 /// cut those records.
 pub fn plan_deferred<'a>(
@@ -1663,12 +1666,15 @@ pub fn plan_deferred<'a>(
         .map(|idx| payload_limit(fan_out, idx))
         .max()?;
     let trimmed = wayfinder::auth::trim_revocations(buf, len, limit);
-    trace!(len, trimmed, limit, "trimmed revocations for link cap");
-    if trimmed > limit {
-        trace!(len = trimmed, limit, "drop: frame exceeds link cap");
-        return None;
+    if trimmed < len {
+        trace!(len, trimmed, limit, "trimmed revocations for link cap");
     }
-    let (targets, deferred) = split_by_limit(interfaces, trimmed, fan_out);
+    let (targets, deferred) = if trimmed > limit {
+        // Nothing more can go, and the other links are no roomier.
+        (interfaces, InterfaceSet::default())
+    } else {
+        split_by_limit(interfaces, trimmed, fan_out)
+    };
     Some(DispatchPlan {
         payload: buf.get(..trimmed)?,
         targets,

@@ -1,9 +1,9 @@
 # 45 — An OGM that fits the link it goes out on
 
 **Status:** Accepted (merged in PR #237). Ben decided both §9 questions on
-2026-12-08 (both parts; the linear five-PR order). Part 1 (§3.1, §3.2, §3.4,
-§3.6) is implemented, with the changes noted in those sections and in §9.
-Part 2 (§3.3, §3.5) is not. Fixes wf-233.
+2026-12-08 (both parts; the linear five-PR order). Implemented, Part 1 (§3.1,
+§3.2, §3.4, §3.6) in #584 and Part 2 (§3.3, §3.5) in #585, with the changes
+noted in those sections and in §9. Fixes wf-233.
 
 **Scope:**
 - `libs/wayfinder-driver-core`: `poll_due_ogms`, `poll_due_all`,
@@ -239,9 +239,11 @@ Removing those records from **that interface's copy** loses nothing:
   newly verified record with `REVOKE_FLOOD_BUDGET` and `crossed = 0`. §3.2
   then guarantees that the relay's own OGMs carry each one across every link
   that can take it, the capped link included. Part 1 sizes those OGMs for
-  that link.
+  that link. A full-cert OGM has no room for one on a BLE link, so there the
+  record does not cross (§3.6). A relay does not store a record that revokes
+  itself, so it does not repeat that one either.
 
-What the trim costs is latency. Across that one link, the record moves at the
+Otherwise, what the trim costs is latency. Across that one link, the record moves at the
 relay's own OGM cadence instead of at forwarding speed. It is not lost.
 
 **The decision lives in `wayfinder-driver-core`, not in the shells.** The
@@ -283,12 +285,11 @@ while let Some(plan) = next {
 
 `plan_deferred` does three things:
 
-1. If the deferred set is empty, it returns `None`. If the frame is not a
-   BATMAN OGM (the leading byte, read the way `plan_dispatch` already reads
-   it), it traces `"drop: frame exceeds link cap"` for each deferred interface
-   and returns `None`. Only OGMs are trimmed. Before, such a frame was handed
-   to `send` and refused there; now it is dropped at the decision, with the
-   reason logged.
+1. If the deferred set is empty, it returns `None`. Only OGMs are ever in that
+   set. Any other frame over a link's cap stays in `targets()`, and the link
+   refuses it as before. **Changed while implementing:** this section first had
+   such a frame dropped at planning, with a trace. The refusal is better,
+   because it is what counts the failure and raises the interface's alarm.
 2. Otherwise it takes the **largest** payload limit among the deferred
    interfaces and calls `wayfinder::auth::trim_revocations(buf, len, limit)`.
    That function compacts the TVLV tail in place and drops `Revoke` records
@@ -296,9 +297,10 @@ while let Some(plan) = next {
    rewrites `tvlv_len` and returns the new length. `PrevSender`, which sits
    after the records, moves down intact.
 3. The next plan's targets are the deferred interfaces whose limit is at least
-   the new length. The rest stay deferred. If none fit, the
-   `"drop: frame exceeds link cap"` trace is emitted for each, and the result
-   is `None`.
+   the new length. The rest stay deferred. If none fit, nothing more can be
+   cut, and the plan's targets are all the remaining interfaces. Each refuses
+   the frame, for the same reason as in step 1. This is not rare: a relayed
+   full-cert OGM with one multicast group is 280 B, over BLE's 270 (wf-xw0d).
 
 **Two capped targets with different caps (512 and 270).** Tiers go from the
 largest cap down:
@@ -366,12 +368,13 @@ OGM interval:
   `trace!` with `iface_idx`. §3.6's startup warning already names the
   configuration to the operator.
 
-### 3.5 Where Part 2's drops are logged
+### 3.5 Where an oversized frame is refused
 
-Part 2's `"drop: frame exceeds link cap"` trace replaces a refusal that
-today happens inside `send`. The outcome is the same frame not sent. The
-difference is that it is now logged where the decision is made, with the
-interface and both lengths.
+By the link's own `send`, as before Part 2, whether it is an OGM that cannot be
+cut enough or any other frame. The operator sees the count of failed sends and
+the alarm. What no longer shows there is a revocation that was cut, because the
+rest of the OGM is sent. Telling the operator about a revocation that a link has
+never carried is wf-5yr6.
 
 ### 3.6 Full-cert on legacy BLE: say so at startup
 
@@ -396,9 +399,10 @@ boards have no BLE mesh link configured by default and need nothing.
 
 - **Flood budget accounting.** `floods_left` is still spent per attached
   record, so a poll that attaches nothing spends nothing. §3.2's `crossed`
-  mask, not the budget, is what gets a record onto a capped link. A node with
-  **only** BLE links in full-cert mode never attaches a record and never
-  re-floods it. That is the §3.6 case, and the startup warning names it.
+  mask, not the budget, is what gets a record onto a capped link. A full-cert
+  node never attaches a record on a BLE link, whatever other links it has, so
+  no revocation crosses that link. That is the §3.6 case, and the startup
+  warning names it.
 - **Every capped link is in scope, not only BLE.** The 512 B `rylr998`,
   `lora-link` and 802.15.4 links are in scope too. On a host (2048 B
   `tx_buffer`), a full-cert OGM with three records is refused by them today.
@@ -420,9 +424,10 @@ boards have no BLE mesh link configured by default and need nothing.
 - **Trim on a malformed tail.** The relay has already parsed and verified
   this tail before forwarding it. Still, `trim_revocations` walks TVLV
   headers with checked arithmetic, and on any inconsistency it returns the
-  input length unchanged. The frame is then dropped at §3.3 step 3, never
-  sent half-rewritten. It panics on no input, since the bytes are from the
-  air. It is fuzzed for a bounded few minutes before its PR.
+  input length unchanged. The frame is then left to the link (§3.3 step 3),
+  never sent half-rewritten. It panics on no input, since the bytes are from
+  the air. A `cargo fuzz` target, `trim_revocations`, checks that, and a seeded
+  20,000-case test runs with the rest of the suite.
 - **Mixed firmware.** No wire change. An old relay keeps refusing oversized
   copies. A new one sends a smaller, valid OGM that any version parses.
 
@@ -442,10 +447,11 @@ only see a TQ dip is still open (§1).
 
 ## 6. Observability
 
-- `trace!(iface_idx, removed, len, "trimmed revocations for link cap")` in
-  Part 2.
-- `"drop: frame exceeds link cap"` when the trim is not enough, or when the
-  frame is not an OGM.
+- `trace!(len, trimmed, limit, "trimmed revocations for link cap")` in Part 2:
+  the length before and after, and the limit it was cut for. One copy can serve
+  several interfaces, so it names none.
+- When the trim is not enough, or the frame is not an OGM, the link's refusal
+  is counted and raises the interface's alarm (§3.5).
 - `"drop: link cap below ogm floor"` at `trace!` per skipped poll, plus one
   `warn!` per such interface at startup, on the host shell only (§3.4).
 - `poll`'s augmentation-failure `warn!` is latched to once per node life
@@ -504,10 +510,12 @@ Part 2, `wayfinder` (`trim_revocations`) and `wayfinder-driver-core`:
   - the 512 copy carries a prefix of the records, and the 270 copy a prefix
     of the 512 copy's;
   - every copy verifies;
-- a non-OGM frame over a cap is dropped by `plan_deferred`, and its uncapped
-  targets still get it;
-- a fuzz-style property test: arbitrary tails never panic, and the output is
-  either the input or a valid tail no longer than it.
+- a non-OGM frame over a cap goes to every target, the capped ones included,
+  for the link to refuse; so does an OGM that is still too long with every
+  record cut;
+- a seeded property test over a damaged OGM, and the `trim_revocations` fuzz
+  target over any records: the output is either the input or a shorter valid
+  tail, with every other record unchanged and the revocations kept in order.
 
 Boards: `just build-nrf52840`, `just clippy-nrf52840`, `just stack-budget`,
 and `just build-loose-drivers`. Quote flash and statics before and after, at
@@ -606,7 +614,8 @@ options and reasoning are kept as they were put to him.
    firmware-engineer. PR 3's test needs PR 2's sizing to be red for the right
    reason. The security-engineer reviewed the `auth/` half and the
    routing-engineer the driver-core half, and the PR waits for Ben as PR 3
-   would have.
+   would have. PRs 4 and 5 landed as one too, #585, written and reviewed the
+   same way: `trim_revocations` has one caller, the planning call in PR 5.
 
    I recommend separate PRs over one role doing Part 1 whole. Each piece
    is then reviewed by the role that knows the invariants it touches: the
