@@ -22,8 +22,8 @@ A mesh with nodes on both versions would compare TQs from two scales, so this ne
 🤖 **routing-engineer**: this is a loss of traffic on a settled mesh, not only a missing distinction. On a 24 by 5 grid of still radios 450 m apart, every node holding every route, 34 to 44% of packets between radios 12 to 15 hops apart looped, and every such route read quality 0 (2 seeds). A route at 0 still forwards.
 
 - **Near-perfect links** (quality 252 to 255) help a little: 18 to 20% looped at 12 to 15 hops.
-- **A flat penalty of 3 instead of 10:** 0 to 3% looped up to 15 hops, on both link strengths. On a flat 240-radio mesh, delivery between distant radios rose from 79 to 94%, and from HQ from 64 to 82%.
-- Not measured: moving radios, other fields, LoRa (see `wf-l0ra`), and refusing a route at 0.
+- **A flat penalty of 3 instead of 10:** 0 to 3% looped up to 15 hops, on both link strengths. At 20 to 23 hops (8 pairs) 20 to 60% still looped on the weaker links, against 74 to 100%. On a flat 240-radio mesh, delivery between distant radios rose from 79 to 94%, and from HQ from 64 to 82%.
+- Not measured: moving radios, other fields, LoRa (see `wf-l0ra`), and refusing a route at 0. With a penalty of 10 that would also lose the 56 to 66% that arrive at 12 to 15 hops on such routes.
 
 How it differs from `wf-286` (completed): those loops were short, between neighbours on paths of good quality, and came and went. These come from quality running out with distance.
 

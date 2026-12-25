@@ -119,9 +119,13 @@ No pair lacked a route in any of these runs.
 | as in §4 | 3 | 0 of 60 | 0% | 0% | 0 to 2% |
 | near perfect | 3 | 0 of 60 | 0 to 3% | 0 to 3% | 0% |
 
-So better links help a little and a smaller penalty helps a lot. The perfect-link
-figure of about 25 hops was not reached even with near-perfect links, because of the
-echo share. `wf-z3r0` already tracks this, and these numbers are added to it.
+So better links help a little and a smaller penalty helps a lot. It moves the limit
+rather than removing it: at 20 to 23 hops (8 pairs), 20 to 60% still looped with a
+penalty of 3 on §4's links, against 74 to 100% with 10.
+
+The perfect-link figure of about 25 hops was not reached even with near-perfect links.
+Of the three steps above that leaves the echo share, which was not measured on its own.
+`wf-z3r0` already tracks this, and these numbers are added to it.
 
 **With the smaller penalty the 240-radio flat mesh does much better,** given room for
 every route (2 seeds):
@@ -136,8 +140,13 @@ every route (2 seeds):
 It falls below 90% at 15 hops instead of 9 to 10. It is worth pursuing, but it does not
 replace small meshes: it does nothing for a board's table or for adverts, which are
 what limit boards and slow links. It also has costs not measured here. It makes long
-detours look cheaper, which already costs a crowded LoRa channel some delivery
-(`wf-l0ra`), and nodes with different penalties would compare unlike numbers.
+detours look cheaper, and longer routes may already be costing a crowded LoRa channel
+some delivery (`wf-l0ra`, cause not checked). Nodes with different penalties would also
+compare unlike numbers.
+
+**Refusing to forward on a route at 0** was not tried. It should stop these loops, but
+with today's penalty it is no fix for distance: at 12 to 15 hops every route read 0 at the
+sender, and on §4's links 56 to 66% of those packets arrived anyway. Refusing them would lose those too.
 
 ### 4.3 When a router dies
 
