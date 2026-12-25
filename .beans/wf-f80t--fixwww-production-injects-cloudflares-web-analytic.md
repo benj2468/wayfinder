@@ -7,7 +7,7 @@ priority: normal
 tags:
     - area::www
 created_at: 2026-12-21T00:57:17Z
-updated_at: 2026-12-21T00:57:17Z
+updated_at: 2026-12-25T19:03:04Z
 ---
 
 Found by the M.4 Lighthouse pass (2026-12-21) against https://wayfndr.dev/.
@@ -22,3 +22,12 @@ Two consequences:
 Fix (Ben's, the Cloudflare dashboard): turn off Web Analytics' automatic setup for the `wayfinder-site` Pages project (Workers & Pages → wayfinder-site → Metrics → Web Analytics) or for the zone. Recommended over allowing the beacon in the CSP, which would add a third-party script to every page. Pages' own server-side request metrics stay available without the beacon.
 
 Done when a browser-Accept fetch of https://wayfndr.dev/ has no `cloudflareinsights` script and Lighthouse on production shows no console errors.
+
+## 2026-12-25: a fix from the repo's side
+
+`www/_headers` now sends `Cache-Control: no-transform` on `/`, `/sim/` and
+`/sim/sandbox/`. Cloudflare's Web Analytics docs say the beacon is not injected
+into a proxied site's response that carries `public, no-transform`; they do not
+say so for a Pages project, so this stays open until the live page is checked.
+If the beacon is still there after the deploy, the dashboard toggle above is
+the fix. The 404 page is not covered either way.
