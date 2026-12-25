@@ -138,8 +138,8 @@ class _Reception:
     """One frame arriving at one receiver's radio over a contended medium."""
 
     cut_off: Callable[[], bool]
-    """Asked when the frame ends: whether the transmitter powered off during
-    it."""
+    """Asked when the frame ends here: whether the transmitter powered off
+    while sending it."""
     rng: Random
     """The stream the delivery draw comes from."""
     start_ms: float
@@ -154,7 +154,6 @@ class _Reception:
     delivery_probability: float
     iface: int
     boot: int
-    latency_ms: float
     tuning: _Tuning | None
     """What the receiver was tuned to when the frame started. A `tune` since
     replaced the object, so a reception that ends under another one is lost."""
@@ -232,6 +231,10 @@ class _Tuning:
 FrameHook = Callable[[str, bytes], bool]
 """Called with `(link name, frame)` for each frame that reaches a node, before
 its router sees it. `True` consumes the frame. See `Simulation.on_frame`."""
+
+LocalHook = Callable[[bytes], bool]
+"""Called with each payload a router delivers to its own host. `True` consumes
+it. See `Simulation.on_local`."""
 
 _HISTORY_MS = 60_000.0
 """How long an adversary's wiretap and radio remember past signals, for
@@ -489,6 +492,7 @@ class Simulation:
         # Radios moved off their link's own channel, keyed as `_radios` is.
         self._tunings: dict[tuple[str, str], _Tuning] = {}
         self._frame_hooks: dict[str, list[FrameHook]] = {}
+        self._local_hooks: dict[str, list[LocalHook]] = {}
         self._compromised: set[str] = set()
         self._compromise_discards: dict[str, int] = {}
         # Wire bytes of every revocation issued, keyed by the revoked node's
@@ -1093,6 +1097,16 @@ class Simulation:
             raise KeyError(node)
         self._frame_hooks.setdefault(node, []).append(hook)
 
+    def on_local(self, node: str, hook: LocalHook) -> None:
+        """Show `hook` every payload `node`'s router delivers to its host, as
+        it arrives. It returns whether it consumed the payload, which then
+        never surfaces through `poll_local`: how a scenario runs something on
+        the host, such as `gateway.JoinedMeshes`. A `stream`'s own packets go
+        to their flow and are not shown."""
+        if node not in self._states:
+            raise KeyError(node)
+        self._local_hooks.setdefault(node, []).append(hook)
+
     def add_jammer(self, jammer: Jammer | ReactiveJammer) -> None:
         """Switch on `jammer` (see `interference.py`): from now on every
         reception on the links it reaches must beat its power by the capture
@@ -1467,9 +1481,17 @@ class Simulation:
                 raise KeyError(name)
         if rate_hz <= 0:
             raise ValueError("rate_hz must be positive")
+        flow = self.open_flow(src, dest)
+        self.env.process(self._stream_proc(flow, rate_hz, start_s, duration_s))
+        return flow
+
+    def open_flow(self, src: str, dest: str) -> Flow:
+        """A `Flow` for packets the caller sends itself, for a protocol of its
+        own over the mesh. It records each one sent and received, and carries
+        `traffic.encode_payload`'s mark in it, by which the simulation traces
+        the packet's hops as it does a `stream`'s."""
         flow = Flow(src=src, dest=dest, flow_id=len(self._flows))
         self._flows.append(flow)
-        self.env.process(self._stream_proc(flow, rate_hz, start_s, duration_s))
         return flow
 
     @property
@@ -1838,7 +1860,7 @@ class Simulation:
                 and self._flows[decoded[0]].dest == name
             ):
                 self._flows[decoded[0]].record_received(decoded[1], t_s)
-            else:
+            elif not any(hook(payload) for hook in self._local_hooks.get(name, ())):
                 state.inbox.append(payload)
             payload = state.driver.poll_local()
 
@@ -2422,12 +2444,18 @@ class Simulation:
     ) -> None:
         """Put `frame` on the air of a contended `link` from `tx_pos`, on
         `band`; `exchange` and `is_ack` are as for `_Reception`, and the other
-        arguments as for `_air`."""
+        arguments as for `_air`.
+
+        A receiver the signal takes time to reach (`ChannelSample.latency_ms`)
+        hears it that much later, and collisions and half-duplex are judged
+        then. Its radio must be on, and on `band`, both now and then: one that
+        boots or tunes in while the signal travels misses it, because drawing
+        a sample for a radio that is off would shift every later random draw.
+        Wiretaps, adversaries and reactive jammers do not wait: they take a
+        frame as heard when it is sent. Nor does an ACK timeout allow for the
+        travel, so `Medium.csma` suits radio distances only."""
         assert link.medium is not None
-        csma = link.medium.csma
-        now = self.env.now
-        end = now + airtime_ms
-        t_s = now / 1000.0
+        t_s = self.env.now / 1000.0
         self._react(link, tx_pos, t_s, sender, band)
         for tap in () if is_ack else self._taps.get(link.name or "", ()):
             tap.capture(t_s, frame)
@@ -2455,13 +2483,12 @@ class Simulation:
             rssi = sample.metrics.rssi_dbm
             if sample.delivery_probability == 0.0 and rssi is None:
                 continue  # beyond any reach: no signal, no interference
-            rx_radio = self._radio(dst, link)
-            _prune(rx_radio, now, rx_radio.longest_ms)
+            arrives_ms = self.env.now + sample.latency_ms
             reception = _Reception(
                 cut_off=cut_off,
                 rng=rng,
-                start_ms=now,
-                end_ms=end,
+                start_ms=arrives_ms,
+                end_ms=arrives_ms + airtime_ms,
                 rssi_dbm=0.0 if rssi is None else float(rssi),
                 has_rssi=rssi is not None,
                 frame=frame,
@@ -2469,22 +2496,61 @@ class Simulation:
                 delivery_probability=sample.delivery_probability,
                 iface=self._link_iface[id(link)][dst],
                 boot=dst_state.boot,
-                latency_ms=sample.latency_ms,
                 tuning=tuning,
                 exchange=exchange,
                 is_ack=is_ack,
             )
-            rx_radio.receptions.append(reception)
-            if csma is not None and reception.rssi_dbm >= csma.sense_dbm:
-                rx_radio.sensed(now, end)
-            rx_radio.longest_ms = max(rx_radio.longest_ms, airtime_ms)
-            busy_from = max(now, rx_radio.rx_busy_until_ms)
-            if end > busy_from:
-                self._stats(dst, link.name or "").rx_airtime_s += (
-                    end - busy_from
-                ) / 1000.0
-                rx_radio.rx_busy_until_ms = end
-            self.env.process(self._reception_proc(link, dst, rx_radio, reception))
+            if sample.latency_ms > 0.0:
+                self.env.process(self._sent_proc(reception, airtime_ms))
+                self.env.process(self._travel_proc(link, dst, reception))
+            else:
+                self._receive(link, dst, reception)
+
+    def _travel_proc(self, link: Link, dst: str, rec: _Reception):
+        """Carry `rec`'s signal to `dst`, whose radio starts hearing it only at
+        `rec.start_ms`."""
+        yield self.env.timeout(rec.start_ms - self.env.now)
+        self._receive_if_up(link, dst, rec)
+
+    def _sent_proc(self, rec: _Reception, airtime_ms: float):
+        """Settle whether the transmitter lasted `rec`'s frame as it finishes
+        sending: what is already on its way arrives, whatever becomes of the
+        sender after."""
+        yield self.env.timeout(airtime_ms)
+        lost = rec.cut_off()
+        rec.cut_off = lambda: lost
+
+    def _receive_if_up(self, link: Link, dst: str, rec: _Reception) -> None:
+        """`_receive`, for a signal that has travelled, as `_air_contended`
+        asks it of one that has not: a node that is off now hears nothing, and
+        one tuned elsewhere since does not either. One that was off or
+        elsewhere when it was sent never gets this far."""
+        state = self._states[dst]
+        if not state.up:
+            return
+        rec.boot = state.boot
+        tuning = self._tunings.get((dst, link.name or ""))
+        if tuning is not rec.tuning:
+            return
+        self._receive(link, dst, rec)
+
+    def _receive(self, link: Link, dst: str, rec: _Reception) -> None:
+        """`rec`'s signal reaches `dst` now: its radio is busy with it from
+        here to the end of the frame, when `_reception_proc` judges it."""
+        assert link.medium is not None
+        csma = link.medium.csma
+        now, end = self.env.now, rec.end_ms
+        radio = self._radio(dst, link)
+        _prune(radio, now, radio.longest_ms)
+        radio.receptions.append(rec)
+        if csma is not None and rec.rssi_dbm >= csma.sense_dbm:
+            radio.sensed(now, end)
+        radio.longest_ms = max(radio.longest_ms, end - rec.start_ms)
+        busy_from = max(now, radio.rx_busy_until_ms)
+        if end > busy_from:
+            self._stats(dst, link.name or "").rx_airtime_s += (end - busy_from) / 1000.0
+            radio.rx_busy_until_ms = end
+        self.env.process(self._reception_proc(link, dst, radio, rec))
 
     def _reception_proc(self, link: Link, dst: str, radio: _Radio, rec: _Reception):
         assert link.medium is not None
@@ -2528,11 +2594,6 @@ class Simulation:
                     stats.duplicates += 1
                     return
                 rec.exchange.handed_up.add(dst)
-        if rec.latency_ms > 0:
-            yield self.env.timeout(rec.latency_ms)
-            if not dst_state.up or dst_state.boot != rec.boot:
-                stats.outage_losses += 1
-                return
         # Counted only once the router actually has it.
         stats.rx_frames += 1
         self._push_rx(dst_state, rec.iface, rec.frame, rec.metrics)
