@@ -616,7 +616,14 @@ clippy-nrf52840:
 flash-nrf52840: (_ci-rust "bins/wayfinder-nrf52840-boot" "cargo run --release --locked") flash-nrf52840-app
 
 [doc("Flash the nRF52840-DK's firmware alone, behind the bootloader it already has.")]
-flash-nrf52840-app: (_ci-rust "bins/wayfinder-nrf52840" "cargo run --release --locked")
+flash-nrf52840-app: _blank-nrf52840-boot-state (_ci-rust "bins/wayfinder-nrf52840" "cargo run --release --locked")
+
+# An update that was not confirmed leaves the bootloader ready to put the old
+# image back at the next reset, over the one just flashed (wf-xa8y). Writing the
+# file erases the whole state page, which reads as "boot what is there".
+_blank-nrf52840-boot-state:
+    probe-rs download --chip nRF52840_xxAA --non-interactive --binary-format hex \
+        libs/wayfinder-hil/fixtures/nrf52840-blank-boot-state.hex
 
 # Its own workspace so the application's `embassy-nrf` features never unify into
 # it (design 31 §10). Its `build.rs` reads the DK's `memory.x` for its linker
