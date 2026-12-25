@@ -1063,7 +1063,7 @@ acoustic modem.
 `sim/scenarios/ocean_survey.py` joins six drones on Wi-Fi and six subs on sound
 through Linux buoys, and sinks one buoy half way. Means of 20 seeds:
 
-| | readings to base, before / after | instructions to subs, before / after | sea's airtime spent on adverts |
+| | readings to base, before / after | instructions to subs, before / after | adverts' transmit time, all nodes added up, as a share of the time |
 | --- | --- | --- | --- |
 | one mesh | 20% / 32% | 12% / 14% | 77% |
 | one mesh, slow | 83% / 77% | 81% / 76% | 5% |

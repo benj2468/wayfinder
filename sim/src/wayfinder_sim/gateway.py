@@ -42,6 +42,7 @@ _ETHERTYPE_IPV4 = b"\x08\x00"
 _IP_AT = 14
 _TTL_AT = _IP_AT + 8
 _DEST_AT = _IP_AT + 16
+_TTL = 64
 _PORT = 7000
 _MARK_BYTES = len(encode_payload(0, 0))
 
@@ -65,17 +66,16 @@ class JoinedMeshes:
         gateways: Sequence[Gateway],
         *,
         takeover_s: float = TAKEOVER_S,
-        ttl: int = 64,
     ) -> None:
         """`meshes` names each mesh and the nodes in it, the gateways' own
         included. The links that carry each mesh are the simulation's: give
         each mesh its own, or its nodes will hear the others and merge with
         them. A single mesh needs no gateway, which is how to send the same
-        packets over one mesh for comparison. Every gateway joins every mesh. The first one listed is active,
-        and the rest stand by in order. `ttl` is what packets start with."""
+        packets over one mesh for comparison. Every gateway joins every mesh,
+        so a packet crosses one at most. The first one listed is active, and
+        the rest stand by in order."""
         self._sim = sim
         self._takeover_s = takeover_s
-        self._ttl = ttl
         self._mesh_of: dict[str, str] = {}
         for mesh, members in meshes.items():
             for node in members:
@@ -179,7 +179,7 @@ class JoinedMeshes:
                 _IPV4.size + length,
                 0,
                 0,
-                self._ttl,
+                _TTL,
                 17,
                 0,
                 self._address[src],
@@ -218,11 +218,8 @@ class JoinedMeshes:
     def _forward(self, gateway: Gateway, dest: str, frame: bytes) -> None:
         """What the kernel does with a packet for another network: take one
         off its TTL and send it out of the interface its destination is on."""
-        ttl = frame[_TTL_AT] - 1
-        if ttl <= 0:
-            return
         packet = bytearray(frame[_IP_AT:])
-        packet[_TTL_AT - _IP_AT] = ttl
+        packet[_TTL_AT - _IP_AT] -= 1
         self._route(gateway.nodes[self._mesh_of[dest]], bytes(packet))
 
     def _arrived(self, frame: bytes) -> None:

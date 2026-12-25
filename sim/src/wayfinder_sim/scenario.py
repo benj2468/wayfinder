@@ -2447,11 +2447,13 @@ class Simulation:
         arguments as for `_air`.
 
         A receiver the signal takes time to reach (`ChannelSample.latency_ms`)
-        hears it that much later, and everything about hearing it, collisions
-        and half-duplex included, is judged then. Wiretaps, adversaries and
-        reactive jammers are not: they take a frame as heard when it is sent.
-        Nor does an ACK timeout allow for the travel, so `Medium.csma` suits
-        radio distances only."""
+        hears it that much later, and collisions and half-duplex are judged
+        then. Its radio must be on, and on `band`, both now and then: one that
+        boots or tunes in while the signal travels misses it, because drawing
+        a sample for a radio that is off would shift every later random draw.
+        Wiretaps, adversaries and reactive jammers do not wait: they take a
+        frame as heard when it is sent. Nor does an ACK timeout allow for the
+        travel, so `Medium.csma` suits radio distances only."""
         assert link.medium is not None
         t_s = self.env.now / 1000.0
         self._react(link, tx_pos, t_s, sender, band)
@@ -2521,7 +2523,8 @@ class Simulation:
     def _receive_if_up(self, link: Link, dst: str, rec: _Reception) -> None:
         """`_receive`, for a signal that has travelled, as `_air_contended`
         asks it of one that has not: a node that is off now hears nothing, and
-        one tuned elsewhere since does not either."""
+        one tuned elsewhere since does not either. One that was off or
+        elsewhere when it was sent never gets this far."""
         state = self._states[dst]
         if not state.up:
             return

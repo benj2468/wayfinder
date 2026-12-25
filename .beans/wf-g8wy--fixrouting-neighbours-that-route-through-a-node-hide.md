@@ -12,7 +12,7 @@ updated_at: 2026-12-25T17:41:25Z
 
 🤖 **ml-engineer**: found with `sim/scenarios/valley_rescue.py` on `main` at e492e170. With keep-alives every second, a node whose next hop has died can go on sending into it for 15 to 20 s although it already knows the next hop is dead and has neighbours with a working path.
 
-To see it: `run_rescue("two gateways, keep-alives", seed)` on seeds 15 and 35 (box-1 dies at 120 s; the call is silent for 20.4 s and 19.0 s, where the standby alone accounts for 3.6 s).
+To see it: `run_rescue("two gateways, keep-alives", seed, mac_seed=seed)` on seeds 15 and 35 (box-1 dies at 120 s; the call is silent for 20.5 s and 19.1 s, where the standby alone accounts for 3.6 s).
 
 **What happens on seed 35.** e1 reaches box-2 through box-1. Its neighbours e2, e5 and e6 also hear other ways to box-2, and e5 is in direct range of it, but e1's offer has the best TQ (180 at e1), so all three route through e1.
 
