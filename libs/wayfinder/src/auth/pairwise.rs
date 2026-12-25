@@ -635,14 +635,17 @@ impl<
         }
     }
 
-    /// The neighbor [`renew_hold`](Self::renew_hold) last asked a challenge for.
+    /// The neighbor [`renew_hold`](Self::renew_hold) last asked a challenge for,
+    /// unless its key has been displaced since: no challenge can be made then.
     pub(crate) fn unheld_sender(&self) -> Option<Mac> {
-        self.unheld_sender
+        self.unheld_sender.filter(|m| self.has_live_key(*m))
     }
 
     /// Take [`unheld_sender`](Self::unheld_sender), to challenge it or drop it.
     pub(crate) fn take_unheld_sender(&mut self) -> Option<Mac> {
-        self.unheld_sender.take()
+        let sender = self.unheld_sender();
+        self.unheld_sender = None;
+        sender
     }
 
     /// The monotonic clock in whole seconds, as `held_until` counts it.
