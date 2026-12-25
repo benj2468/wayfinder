@@ -1089,9 +1089,10 @@ on the ridge, and takes the battery out of the one carrying a call for a minute.
 So a second gateway removes the single point of failure, and most calls are back
 as soon as it takes over. The rest wait for the routing inside a valley, where
 some radios reached the second box through the first. Keep-alives make those
-fewer, because a radio whose next hop goes silent says so to the neighbours that
-route through it. The 42.5 s that is left is two radios each holding the other's
-old route (wf-wkph).
+fewer: a radio notices a dead next hop sooner, and tells the neighbours that
+route through it. The 42.5 s that is left is a loop. Two radios each hold the
+other's old route, and the looping call fills the channel until an advert gets
+through (wf-laeb).
 
 ### Showcase scenarios and the results page
 
