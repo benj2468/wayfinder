@@ -128,9 +128,10 @@ impl<const R: usize, const W: usize> NorFlash for StrictFlash<R, W> {
             "write of {} is not whole words",
             bytes.len()
         );
-        for word in at / W..(at + bytes.len()) / W {
-            assert!(!self.written[word], "word at {} written twice", word * W);
-            self.written[word] = true;
+        let words = at / W..(at + bytes.len()) / W;
+        for (word, written) in words.clone().zip(&mut self.written[words]) {
+            assert!(!*written, "word at {} written twice", word * W);
+            *written = true;
         }
         self.data[at..at + bytes.len()].copy_from_slice(bytes);
         Ok(())

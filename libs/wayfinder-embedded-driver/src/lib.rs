@@ -568,7 +568,7 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
     /// still builds a by-value `Self` and moves it into the `Option`, and
     /// whether that temporary is the slot remains LLVM's choice, just as it
     /// was above. With nothing left between construction and the move it is
-    /// elided on stable 1.96.1 and on nightly, but that is a measurement, not
+    /// elided on stable 1.100.1 and on nightly, but that is a measurement, not
     /// a property of the types. `just stack-budget` is what guards it: a frame
     /// regression in this function is that move un-elided, and the gate is
     /// the thing that will say so.
@@ -630,12 +630,12 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
         let router = &mut self.router;
         // Both loops service the waiting re-floods through `poll_due_all`.
         router.pace_refloods();
-        for idx in 0..N {
+        for (idx, link) in self.links.iter().enumerate() {
             let cfg = trickle.get(idx).copied().unwrap_or_default();
             router.configure_interface_ogm(idx, cfg.i_min, cfg.i_max, Duration::ZERO);
             let link_features = features.get(idx).copied().unwrap_or_default();
             router.set_link_features(idx, link_features);
-            router.set_link_speed(idx, self.links[idx].speed());
+            router.set_link_speed(idx, link.speed());
             if let Some(name) = names.get(idx) {
                 router.set_interface_name(idx, name);
             }
