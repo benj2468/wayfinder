@@ -62,4 +62,4 @@ Ben: `justfile`, `flake.nix`, `nix/firmware.nix` and CI are his. Alternatively t
 
 ## Progress
 
-The move to Rust 1.101 did the Nix half of option 1: `nix/firmware.nix` builds the images on the stable release in `nix/rust-manifest.nix`, the same one CI's gates and `_ci-rust` use. Still on the devShell's nightly: the `just build-*` recipes and `just flash-nrf52840`, for a board flashed by hand.
+The move to Rust 1.100.1 did the Nix half of option 1: `nix/firmware.nix` builds the images on the stable release in `nix/rust-manifest.nix`, the same one CI's gates and `_ci-rust` use. Still on the devShell's nightly: the `just build-*` recipes and `just flash-nrf52840`, for a board flashed by hand.

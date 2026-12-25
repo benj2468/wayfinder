@@ -1,5 +1,5 @@
 # Bump together with `nix/rust-manifest.nix` and `containers/Dockerfile`.
-FROM rust:1.101.0-slim
+FROM rust:1.100.1-slim
 
 # Install system dependencies (including protoc)
 RUN apt-get update \

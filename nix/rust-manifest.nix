@@ -19,6 +19,6 @@
 # with a derivation: reading that is import-from-derivation, and would need a
 # builder for every system the flake is evaluated for.
 builtins.fetchurl {
-  url = "https://static.rust-lang.org/dist/channel-rust-1.101.0.toml";
-  sha256 = "sha256-t1CsQqHaN+T3yycrJ5JtzP14MqXFAuxXBqS7nG4fRB8=";
+  url = "https://static.rust-lang.org/dist/channel-rust-1.100.1.toml";
+  sha256 = "sha256-W3A3rtdDaQW5yOvFr5JVTfngRUCKKUqPCPIW/3aH0nM=";
 }

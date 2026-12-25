@@ -568,7 +568,7 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
     /// still builds a by-value `Self` and moves it into the `Option`, and
     /// whether that temporary is the slot remains LLVM's choice, just as it
     /// was above. With nothing left between construction and the move it is
-    /// elided on stable 1.101.0 and on nightly, but that is a measurement, not
+    /// elided on stable 1.100.1 and on nightly, but that is a measurement, not
     /// a property of the types. `just stack-budget` is what guards it: a frame
     /// regression in this function is that move un-elided, and the gate is
     /// the thing that will say so.

@@ -60,12 +60,12 @@ flash = 232_448
 statics = 33_792
 heap = 2_048
 
-# ESP32-C6. Measured flash 418,364, statics 86,452 on Rust 1.101.0, locally.
-# The same tree is 349,702 on 1.96.1 and 418,568 on the August 2026 nightly.
-# The likely cause: this board's only link is `MeshLink::Absent`, whose `recv`
-# never returns, and 1.96 used that to leave out most of the router's receive
-# path. Its image has 2 `batman` log callsites where 1.101's has 36. A board
-# with a radio needs that code, so the budget is set for the larger image.
+# ESP32-C6. Measured flash 427,374, statics 87,476 on Rust 1.100.1, locally.
+# The same tree is 351,312 on 1.96.1. The likely cause: this board's only link
+# is `MeshLink::Absent`, whose `recv` never returns, and 1.96 used that to leave
+# out most of the router's receive path. Its image has 2 `batman` log callsites
+# where 1.100's has 37. A board with a radio needs that code, so the budget is
+# set for the larger image.
 [boards.esp32c6]
 flash = 460_800
 statics = 91_136
