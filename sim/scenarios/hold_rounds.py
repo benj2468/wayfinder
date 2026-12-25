@@ -42,6 +42,38 @@ def loops(item, offset):
     ]
 
 
+def watch(sim, flow):
+    """Note, as each packet reaches a relay, whether that relay's own next hop
+    is the radio it came from: "back" (two radios naming each other), "none"
+    (no route) or "on". Read before the relay handles the packet."""
+    seen, heard = {}, flow.record_heard
+
+    def record_heard(seq, node):
+        heard(seq, node)
+        if node != flow.dest:
+            hop = sim.next_hop(node, flow.dest)
+            back = hop is not None and hop == flow.last_hop(seq).sender
+            seen.setdefault(seq, []).append(
+                "back" if back else "none" if hop is None else "on"
+            )
+
+    flow.record_heard = record_heard
+    return seen
+
+
+def met(flow, seen, start_s, end_s):
+    """`drop:<why>` for each packet dropped at a relay, by what that relay's
+    next hop was, and `back:<fate>` for each that ever met "back"."""
+    out = Counter()
+    for seq, _ in flow._window(start_s, end_s):
+        fate, at = flow.fate(seq), seen.get(seq, [])
+        if fate == "dropped_at_relay":
+            out["drop:" + at[-1]] += 1
+        if "back" in at:
+            out["back:" + fate] += 1
+    return out
+
+
 def reroute(seed, offset, picks):
     """One failure, on the flow `picks` names for the seed, so that every
     rule is judged on the same flow and the same dead relay."""
@@ -53,6 +85,7 @@ def reroute(seed, offset, picks):
     for ka in (None, 1000):
         sim = draw.build_simulation(keepalive_ms=ka, mac_seed=seed + offset)
         flow = sim.stream(src, dst, rate_hz=5, start_s=20, duration_s=50)
+        seen = watch(sim, flow)
         sim.fail_node(victim, at_s=40)
         sim.run(until_s=71, sample_interval_ms=1000)
         rows.append(
@@ -62,6 +95,7 @@ def reroute(seed, offset, picks):
                 ka=ka,
                 before=dict(flow.fates(30, 40)),
                 after=dict(flow.fates(40, 70)),
+                met=dict(met(flow, seen, 40, 70)),
             )
         )
     return rows
@@ -82,12 +116,23 @@ def flows(item, offset):
         )
         for _ in range(8)
     ]
+    seen = [watch(sim, f) for f in fs]
     sim.run(until_s=82, sample_interval_ms=1000)
-    fates = Counter()
-    for f in fs:
+    fates, back = Counter(), Counter()
+    for f, at in zip(fs, seen):
         fates.update(f.fates(20, 80))
+        back.update(met(f, at, 20, 80))
     tx = sum(sim.tx_frames(n) for n in draw.names)
-    return [dict(seed=seed, offset=offset, speed=speed, tx=tx, fates=dict(fates))]
+    return [
+        dict(
+            seed=seed,
+            offset=offset,
+            speed=speed,
+            tx=tx,
+            fates=dict(fates),
+            met=dict(back),
+        )
+    ]
 
 
 def pick(seed, offset):
