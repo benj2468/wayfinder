@@ -44,7 +44,7 @@ The smallest of these limits wins:
 | limit | where it bites |
 |---|---|
 | routes held | STM32 17 radios, nRF and ESP 33, Linux 4,097 |
-| keys held, with certificates | about 9 radios on STM32 and 17 on nRF and ESP, until §5's fix (#574); after it, about that many direct *neighbours* |
+| keys held, with certificates | about 9 radios on STM32 and 17 on nRF and ESP, until §5's fix (#574) |
 | distance | about 10 hops |
 | advert airtime | depends on the link, below |
 
@@ -163,7 +163,8 @@ this design's prototype. **#574 (`wf-k3y5`) is the fix**, worth merging whatever
 happens to the rest of this design. It differs in two ways: only frames that prove a
 neighbour holds its key count as use, and when every key is in use a newcomer is
 refused. A separate simulation of it agrees: 99.8 to 100% with 16 keys, 91.6 to 100%
-with 8. So a board can talk to about as many direct neighbours as it holds keys.
+with 8. It also ran 24
+radios all in range of each other on 16 keys, at 100%.
 
 It is enough only while adverts carry their certificate. With certificates fetched
 separately, a node needs a key for every radio it hears of, and tracked traffic
