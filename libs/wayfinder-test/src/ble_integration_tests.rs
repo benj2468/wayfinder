@@ -62,7 +62,9 @@ async fn signed_node(n: u8, link: BleLink<Air>, lazy: bool) -> LinkTestRouter {
     let keys = Keypair::from_seed(&[n; 32]);
     let cert = authority().issue_cert(mac(n), keys.ed_pubkey(), keys.x_pubkey(), 0, u64::MAX);
     node.with_router_mut(|router| {
-        router.set_auth(OgmAuth::new(keys, cert, authority().trust_anchor()));
+        let mut auth = OgmAuth::new(keys, cert, authority().trust_anchor());
+        auth.seed_session(wayfinder_auth::SessionEntropy::from_random_bytes([n; 32]));
+        router.set_auth(auth);
         router.set_lazy_cert_distribution(lazy);
     })
     .await;
@@ -78,16 +80,17 @@ async fn pair(lazy: bool) -> (LinkTestRouter, LinkTestRouter) {
     (signed_node(2, a, lazy).await, signed_node(3, b, lazy).await)
 }
 
-/// Run both nodes for about `n` adverts each, on the real clock the driver
-/// stamps received frames with.
+/// Run both nodes' real event loops for about `n` adverts each.
 async fn adverts(a: &mut LinkTestRouter, b: &mut LinkTestRouter, start: Instant, n: u32) {
     let until = start.elapsed() + ADVERT_EVERY * n;
     while start.elapsed() < until {
-        a.poll_due(start.elapsed()).await;
-        b.drain_all().await;
-        b.poll_due(start.elapsed()).await;
-        a.drain_all().await;
-        tokio::time::sleep(Duration::from_millis(2)).await;
+        let now = start.elapsed();
+        let (ran_a, ran_b) = tokio::join!(
+            a.driver().run_once(now, false, true, false, true),
+            b.driver().run_once(now, false, true, false, true),
+        );
+        ran_a.unwrap();
+        ran_b.unwrap();
     }
 }
 
