@@ -1997,6 +1997,35 @@ impl Client {
     }
 }
 
+/// A node's well-formed refusal of a request, as distinct from a transport or
+/// decode failure.
+///
+/// The two need telling apart by anything that reacts to an error by dropping
+/// the connection. A `ServerError` arrives *on a healthy stream* — the frame was
+/// sent, a reply was read, and it said no — so the connection is fine and
+/// reconnecting would achieve nothing. Anything else means the stream is
+/// suspect and the client should be rebuilt.
+///
+/// That distinction used to be drawn by testing the rendered message for a
+/// `"server error: "` prefix, which is a contract nothing enforced. The
+/// [`Display`](fmt::Display) impl still renders exactly that prefix, so existing
+/// message-matching callers are unaffected, but new code should
+/// `downcast_ref::<ServerError>()` instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerError {
+    /// The message the node sent. Deliberately the node's own wording: a
+    /// refusal explains itself, and rephrasing it here would lose that.
+    pub message: String,
+}
+
+impl fmt::Display for ServerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "server error: {}", self.message)
+    }
+}
+
+impl std::error::Error for ServerError {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2080,32 +2109,3 @@ mod tests {
         );
     }
 }
-
-/// A node's well-formed refusal of a request, as distinct from a transport or
-/// decode failure.
-///
-/// The two need telling apart by anything that reacts to an error by dropping
-/// the connection. A `ServerError` arrives *on a healthy stream* — the frame was
-/// sent, a reply was read, and it said no — so the connection is fine and
-/// reconnecting would achieve nothing. Anything else means the stream is
-/// suspect and the client should be rebuilt.
-///
-/// That distinction used to be drawn by testing the rendered message for a
-/// `"server error: "` prefix, which is a contract nothing enforced. The
-/// [`Display`](fmt::Display) impl still renders exactly that prefix, so existing
-/// message-matching callers are unaffected, but new code should
-/// `downcast_ref::<ServerError>()` instead.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ServerError {
-    /// The message the node sent. Deliberately the node's own wording: a
-    /// refusal explains itself, and rephrasing it here would lose that.
-    pub message: String,
-}
-
-impl fmt::Display for ServerError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "server error: {}", self.message)
-    }
-}
-
-impl std::error::Error for ServerError {}

@@ -40,16 +40,17 @@ let
   softFloat = "thumbv7em-none-eabi";
   # The ESP32-C6 (RV32IMAC). Kept in step with `espRiscvTarget` in flake.nix.
   espRiscv = "riscv32imac-unknown-none-elf";
-  # The devShell's toolchain (`flake.nix`'s `rustToolchain`): the firmware is
-  # developed and flashed by hand on nightly, so it is built here on nightly too.
+  # The compiler CI's stack and footprint gates measure with, so that what they
+  # pass is what these images are. See `./rust-manifest.nix`.
+  rustManifest = import ./rust-manifest.nix;
   toolchain = pkgs.fenix.combine [
-    (pkgs.fenix.complete.withComponents [
+    ((pkgs.fenix.fromManifestFile rustManifest).withComponents [
       "cargo"
       "rustc"
     ])
-    pkgs.fenix.targets.${hardFloat}.latest.rust-std
-    pkgs.fenix.targets.${softFloat}.latest.rust-std
-    pkgs.fenix.targets.${espRiscv}.latest.rust-std
+    (pkgs.fenix.targets.${hardFloat}.fromManifestFile rustManifest).rust-std
+    (pkgs.fenix.targets.${softFloat}.fromManifestFile rustManifest).rust-std
+    (pkgs.fenix.targets.${espRiscv}.fromManifestFile rustManifest).rust-std
   ];
   craneLib = pkgs.craneLib.overrideToolchain toolchain;
 

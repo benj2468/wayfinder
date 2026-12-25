@@ -1922,19 +1922,31 @@ impl<
         // later seqno re-tests it.
         //
         // Checked before the originator record is touched, so a laundered echo
-        // cannot create a record, occupy one of the four `paths` slots, or
-        // refresh an eviction key. An OGM with no such record (an originated
-        // one, or a peer too old to stamp it) is unaffected, which is what
-        // keeps this compatible with a mesh that has not fully upgraded.
-        if crate::wire::prev_sender(ogm_tail) == Some(self.self_ident) {
-            trace!(
-                orig = ?orig_ident,
-                relay = ?frame.src,
-                "drop: OGM we forwarded, echoed back by a neighbour",
-            );
-            self.ogm_echoes_dropped = self.ogm_echoes_dropped.saturating_add(1);
+        // cannot create a record or occupy one of the four `paths` slots. Nor
+        // can a dropped one refresh an eviction key. An OGM with no stamp (an
+        // originated one, or a peer too old to write it) is unaffected, which
+        // is what keeps this compatible with a mesh that has not fully
+        // upgraded.
+        //
+        // The exception is an echo that arrives while our own route is dead:
+        // the sender is sending into it and may have another. That echo goes
+        // on to the re-flood below, which offers our route at TQ 0. No path is
+        // learned from it, and `dead_route_owes` needs a record to exist, so
+        // it creates none. It does touch the one there is, as the same OGM
+        // without the stamp would: the high-water mark, `last_heard`, the
+        // eviction key and the memberships.
+        let echoed = crate::wire::prev_sender(ogm_tail) == Some(self.self_ident);
+        if echoed {
             self.withdraw_echoed_path(now, orig_ident, frame.src, u32::from_be(ogm.seqno));
-            return RoutingAction::Consumed;
+            if !self.dead_route_owes(now, orig_ident, u32::from_be(ogm.seqno)) {
+                trace!(
+                    orig = ?orig_ident,
+                    relay = ?frame.src,
+                    "drop: OGM we forwarded, echoed back by a neighbour",
+                );
+                self.ogm_echoes_dropped = self.ogm_echoes_dropped.saturating_add(1);
+                return RoutingAction::Consumed;
+            }
         }
 
         let incoming_seqno = u32::from_be(ogm.seqno);
@@ -2152,7 +2164,9 @@ impl<
             // the path's EWMA cadence estimate — so the path ages on the rate we
             // actually hear *it* (its own Trickle pacing, however fast or slow),
             // not on how fast this node happens to emit.
-            if let Some(path) = record
+            if echoed {
+                // The sender has no path of its own to offer.
+            } else if let Some(path) = record
                 .paths
                 .iter_mut()
                 .find(|p| p.neighbor_ident == frame.src)
@@ -2413,6 +2427,22 @@ impl<
         {
             record.advertised_tq = record.advertised_tq.max(Some(ogm.tq));
         }
+    }
+
+    /// Whether the next hop to `orig` has missed its keep-alives and neighbours
+    /// have not been told so for `seqno`, which is newer than any seen.
+    ///
+    /// Without this a dead route holds itself up (wf-g8wy). Neighbours that
+    /// route through this node name it on every re-flood, so their paths are
+    /// withdrawn here and the dead one is all that is left, and with nothing
+    /// from this node they keep its old offer until that ages out.
+    fn dead_route_owes(&self, now: core::time::Duration, orig: Mac, seqno: u32) -> bool {
+        self.originator_table.get(&orig).is_some_and(|record| {
+            seqno.wrapping_sub(record.last_seqno).cast_signed() > 0
+                && self
+                    .select_path(now, record, None)
+                    .is_some_and(|p| self.keepalive_missed(now, p.neighbor_ident))
+        })
     }
 
     /// Forget the path to `orig` via `neighbor`, which has just echoed back
@@ -4902,6 +4932,34 @@ mod tests {
         // `mac(2)` moves its route off us again: its next copy names `mac(3)`.
         rx_at(&mut engine, 2_000, &ogm_via(3, 2, 3, 180));
         assert_eq!(engine.next_hop(ms(2_000), mac(3)), Some(mac(2)));
+    }
+
+    /// A neighbour that routes through us can only leave a dead route of ours
+    /// if we tell it, so its echo is re-flooded at TQ 0 while our next hop has
+    /// missed its keep-alives (wf-g8wy). It is still no path of ours.
+    #[test]
+    fn an_echo_is_answered_with_a_zero_tq_once_our_next_hop_is_dead() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        engine.configure_interface_ogm(0, I_MIN, I_MAX, core::time::Duration::ZERO);
+        feed(&mut engine, 0, &ogm_via(2, 2, 1, 255));
+        feed(&mut engine, 0, &keepalive_frame(2, 1));
+        feed(&mut engine, 1, &keepalive_frame(2, 1));
+        feed(&mut engine, 1, &ogm_via(3, 2, 1, 200));
+
+        let echo = |seqno| ogm_via_stamped(3, 4, seqno, 170, mac(1));
+        assert_eq!(reflood_claim(&mut engine, 2, &echo(2)), None);
+
+        let dead = core::time::Duration::from_secs(10);
+        assert!(engine.keepalive_missed(dead, mac(2)));
+        assert_eq!(
+            reflood_claim(&mut engine, 10, &echo(3)),
+            Some((Some(mac(2)), 0))
+        );
+        // Once per number, however many neighbours echo it.
+        assert_eq!(reflood_claim(&mut engine, 10, &echo(3)), None);
+        assert_eq!(engine.originator_table[&mac(3)].paths.len(), 1);
+        // The first and the last were dropped. The one passed on was not.
+        assert_eq!(engine.ogm_echoes_dropped(), 2);
     }
 
     /// An echo from a neighbour that holds no path to `orig` withdraws nothing,

@@ -44,3 +44,20 @@
 # logo; a day's cache spares a repeat visit three downloads.
 /fonts/*
   Cache-Control: public, max-age=86400
+
+# no-transform on the HTML pages: Cloudflare otherwise rewrites them on the way
+# out. It swaps every info@wayfndr.dev for "[email protected]" and a link that
+# 404s unless a script puts it back, and injects its analytics beacon, which the
+# CSP above blocks (wf-f80t). Pages only, so nothing changes for the assets.
+# max-age is what each page had before; "!" drops /sim/*'s value first, because
+# Pages joins repeated headers with a comma.
+/
+  Cache-Control: public, max-age=0, must-revalidate, no-transform
+
+/sim/
+  ! Cache-Control
+  Cache-Control: public, max-age=3600, must-revalidate, no-transform
+
+/sim/sandbox/
+  ! Cache-Control
+  Cache-Control: public, max-age=3600, must-revalidate, no-transform
