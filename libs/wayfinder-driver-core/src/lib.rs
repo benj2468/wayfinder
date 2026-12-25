@@ -1023,7 +1023,9 @@ fn ogm_limit(fan_out: &[Option<FanOut>], idx: usize, buffer: usize) -> usize {
 
 /// Warn about each link too small to carry this node's own OGMs, on which
 /// [`poll_due_ogms`] stays silent. A cap is configuration, so a shell calls
-/// this once, when it knows its links.
+/// this once, when it knows its links. The embedded shell does not: a board's
+/// caps are constants well above the floor, and the check costs it 370 B of
+/// flash.
 pub fn warn_undersized_links<R: RouterOps>(router: &R, fan_out: &[Option<FanOut>]) {
     for idx in 0..fan_out.len() {
         let limit = ogm_limit(fan_out, idx, usize::MAX);

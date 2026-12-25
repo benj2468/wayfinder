@@ -67,7 +67,6 @@ use wayfinder_driver_core::note_staging;
 use wayfinder_driver_core::plan_dispatch;
 use wayfinder_driver_core::poll_due_all;
 use wayfinder_driver_core::poll_due_renewal;
-use wayfinder_driver_core::warn_undersized_links;
 use wayfinder_fwupdate::proto::FirmwareService;
 
 pub mod identity;
@@ -610,7 +609,6 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
             restart_at: None,
         });
         driver.configure_interfaces(trickle, features, names);
-        warn_undersized_links(&driver.router, &driver.fan_out);
         driver
     }
 

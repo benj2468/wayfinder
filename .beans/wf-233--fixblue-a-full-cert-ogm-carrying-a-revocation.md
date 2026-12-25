@@ -4,7 +4,7 @@ title: 'fix(blue): a full-cert ogm carrying a revocation exceeds ble''s 270 b ca
 status: todo
 type: bug
 created_at: 2026-12-06T17:53:07Z
-updated_at: 2026-12-11T16:59:17Z
+updated_at: 2026-12-25T22:00:00Z
 ---
 
 🤖 **security-engineer**: found while measuring design 27 §10's fragment counts (roadmap S.2).
@@ -39,3 +39,16 @@ By `rules.md` (bugs before features) this is the routing-engineer's next task, a
 ---
 
 _Migrated from GitHub issue #233 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._
+
+## Progress
+
+- Design 45 part 1 is done (its PRs 1 to 3): a node's own adverts are built to
+  fit each link (`poll_due_ogms`, `libs/wayfinder-driver-core/src/lib.rs`), and
+  a revocation that has not crossed a link goes first there
+  (`RevocationList::attach_to_ogm`). Reproduced end to end over `blue`'s own
+  `BleLink` in `libs/wayfinder-test/src/ble_integration_tests.rs`: before, the
+  link refused the adverts and neither of two revocations crossed.
+- The design's open question is answered for a pair 0.1 s apart: the neighbour
+  kept its route through the refused adverts, before and after the fix. So the
+  loss was the revocation, not the route.
+- Left: part 2, trimming the records from an advert this node relays.
