@@ -13,6 +13,11 @@
 mod engine;
 mod symmetry;
 extern crate std;
+/// prototype only: cap the neighbour key cache from the environment
+pub fn proto_keys() -> usize {
+    static K: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *K.get_or_init(|| std::env::var("WF_KEYS").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX))
+}
 /// prototype only: cap the originator table from the environment
 pub fn proto_cap(me: Mac) -> usize {
     // prototype: a second MAC byte of 0x16 marks a 16-route board

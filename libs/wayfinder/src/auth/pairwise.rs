@@ -695,7 +695,7 @@ impl<
             .find(|n| n.cert.mac == keys.cert.mac)
         {
             *slot = keys;
-        } else if self.neighbors.push(keys).is_err() {
+        } else if self.neighbors.len() >= batman::proto_keys() || self.neighbors.push(keys.clone()).is_err() {
             // Table full: overwrite the first entry rather than dropping the
             // freshly verified neighbor (bounded, simple eviction).
             //
