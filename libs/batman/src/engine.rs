@@ -1640,6 +1640,7 @@ impl<
     pub fn reset(&mut self) {
         self.originator_table.clear();
         self.evicted_seqnos.clear();
+        self.forgotten_floods.clear();
         self.broadcast_seqno.clear();
         self.mcast_members.clear();
         // A proof answered (or a challenge issued) under the previous auth
@@ -1732,10 +1733,18 @@ impl<
     }
 
     /// Remember the sequence-number state of an originator evicted for room,
-    /// dropping the oldest remembered one when the memory is full (#104).
+    /// dropping the oldest remembered one when the memory is full (#104). That
+    /// one leaves its last OGM's fingerprint behind (wf-m16s).
     fn remember_evicted(&mut self, orig: Mac, record: &OriginatorRecord, now: Millis) {
-        if self.evicted_seqnos.is_full() {
-            let _ = self.evicted_seqnos.pop_front();
+        if self.evicted_seqnos.is_full()
+            && let Some(oldest) = self.evicted_seqnos.pop_front()
+        {
+            if self.forgotten_floods.is_full() {
+                let _ = self.forgotten_floods.pop_front();
+            }
+            let _ = self
+                .forgotten_floods
+                .push_back(crate::flood_fingerprint(oldest.orig, oldest.last_seqno));
         }
         let _ = self.evicted_seqnos.push_back(EvictedSeqno {
             orig,
@@ -1907,6 +1916,9 @@ impl<
         // The sequence-number state it had when last evicted for room, if this
         // is a re-learn rather than a first sighting (#104).
         let mut restored: Option<EvictedSeqno> = None;
+        // Whether this is a copy of the last OGM flooded for an originator
+        // forgotten by both the table and the eviction memory (wf-m16s).
+        let mut already_flooded = false;
         if is_new_orig {
             restored = self.take_evicted(orig_ident);
             // Table full: make room rather than dropping this newly heard one.
@@ -1917,7 +1929,14 @@ impl<
             // which is the *largest* elapsed, not the smallest stamp -- see
             // `note_proven` and `interfaces::time`.
             let seed_ms = self.seed_interval_ms();
-            if self.originator_table.len() >= MAX_ORIGINATORS
+            let fingerprint = crate::flood_fingerprint(orig_ident, incoming_seqno);
+            already_flooded =
+                restored.is_none() && self.forgotten_floods.iter().any(|f| *f == fingerprint);
+            // Table full: evict the least-recently-heard originator to make room
+            // rather than dropping this newly heard one.
+            // Least-recently-heard is the *largest* elapsed, not the smallest
+            // stamp -- see `note_proven` and `interfaces::time`.
+            if self.originator_table.len() >= crate::proto_cap().min(MAX_ORIGINATORS)
                 && let Some(victim) = self
                     .originator_table
                     .values()
@@ -2203,7 +2222,17 @@ impl<
             // A genuinely lost route still resets via [`purge_stale`], and
             // forwarding always follows the current best live path regardless.
             let is_relearn = restored.is_some();
-            let is_new_neighbor = orig_ident == frame.src && !is_relearn;
+            // Past the eviction memory as well, a neighbor we knew comes back
+            // looking new (wf-m16s). One that has shown it hears us has nothing
+            // new to learn from us, so it does not count either. The proof
+            // stands in for that evidence where proof is required.
+            let shown_to_hear_us = if self.require_proof {
+                self.proof_current(now, frame.src)
+            } else {
+                self.symmetry.verified_mask(frame.src) != 0
+            };
+            let is_new_neighbor =
+                orig_ident == frame.src && !is_relearn && !(evicted_for_room && shown_to_hear_us);
             let is_first_sighting = !is_relearn && !evicted_for_room;
             if is_new_orig && (is_first_sighting || is_new_neighbor) {
                 self.topology_changed = true;
@@ -2213,7 +2242,7 @@ impl<
             // Re-flood only the first time we see a sequence number, and only
             // while TTL remains, so each (originator, seqno) is forwarded by this
             // node at most once.
-            if is_new_seqno && ogm.ttl > 1 {
+            if is_new_seqno && !already_flooded && ogm.ttl > 1 {
                 // The re-flood describes the path *this node* would forward
                 // on, which need not be the one this copy arrived on: its next
                 // hop to `orig`, by the same selection forwarding makes, and a
@@ -3591,14 +3620,82 @@ mod tests {
         );
     }
 
-    /// The eviction memory is bounded: past [`crate::EVICTED_SEQNO_MEMORY`]
-    /// evictions the oldest is forgotten, and re-learning a forgotten
-    /// originator is a first sighting again, exactly as before #104.
+    /// Push originators through a full table from `t` until `first`'s entry has
+    /// left the eviction memory, keeping neighbor 2 heard. Returns the new time.
+    fn overflow_eviction_memory(engine: &mut BatmanEngine<4>, mut t: u64, first: u8) -> u64 {
+        for i in 0..crate::EVICTED_SEQNO_MEMORY as u8 + 4 {
+            t += 10;
+            rx_at(engine, t, &ogm_frame(2, 1, 100 + u32::from(i)));
+            rx_at(engine, t + 1, &relayed_ogm_frame(100 + i, 2, 1, 1));
+        }
+        assert!(!engine.originator_table.contains_key(&mac(first)));
+        assert!(!engine.evicted_seqnos.iter().any(|e| e.orig == mac(first)));
+        t
+    }
+
+    /// **wf-m16s.** With more originators outside the table than the eviction
+    /// memory holds, a neighbor evicted and heard again looked new, and reset
+    /// Trickle. Every node did it every round, so the whole mesh announced at
+    /// `i_min`: 7x the advert traffic with 64 nodes and 32 slots. A neighbor
+    /// that has echoed our OGM is not new, whatever the tables have forgotten.
+    #[test]
+    fn a_neighbor_that_hears_us_does_not_reset_trickle_once_forgotten() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        let t = full_table(&mut engine);
+        rx_at(&mut engine, t + 10, &ogm_frame(3, 1, 1));
+        let _ = engine.symmetry.emitted(0, 1);
+        engine.note_echo(core::time::Duration::from_millis(t + 11), mac(3), 1);
+        let t = overflow_eviction_memory(&mut engine, t + 20, 3);
+        let backed_off = back_off(&mut engine, t);
+
+        rx_at(&mut engine, t + 10, &ogm_frame(3, 1, 2));
+
+        assert!(engine.originator_table.contains_key(&mac(3)));
+        assert_eq!(engine.ogm_timers[0].interval(), backed_off);
+    }
+
+    /// The same on an authenticated mesh, where a neighbor's proof stands in
+    /// for the echo.
+    #[test]
+    fn a_proven_neighbor_does_not_reset_trickle_once_forgotten() {
+        let mut engine = BatmanEngine::<4>::new(mac(1));
+        engine.set_require_proof(true);
+        engine.note_proven(core::time::Duration::ZERO, mac(2), 0);
+        let t = full_table(&mut engine);
+        rx_at(&mut engine, t + 10, &ogm_frame(3, 1, 1));
+        engine.note_proven(core::time::Duration::from_millis(t + 11), mac(3), 0);
+        let t = overflow_eviction_memory(&mut engine, t + 20, 3);
+        let backed_off = back_off(&mut engine, t);
+
+        rx_at(&mut engine, t + 10, &ogm_frame(3, 1, 2));
+
+        assert!(engine.originator_table.contains_key(&mac(3)));
+        assert_eq!(engine.ogm_timers[0].interval(), backed_off);
+    }
+
+    /// **wf-m16s, the flood half.** A copy of an OGM this node already flooded
+    /// is not flooded again after its originator has left the eviction memory
+    /// as well as the table. A newer one still is.
+    #[test]
+    fn a_seqno_already_flooded_is_not_reflooded_once_its_originator_is_forgotten() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        let t = full_table(&mut engine);
+        rx_at(&mut engine, t + 10, &relayed_ogm_frame(13, 2, 1, 1));
+        let t = overflow_eviction_memory(&mut engine, t + 20, 10);
+
+        assert!(!rx_at(&mut engine, t + 5, &relayed_ogm_frame(10, 3, 1, 1)));
+        assert!(rx_at(&mut engine, t + 6, &relayed_ogm_frame(10, 3, 1, 2)));
+    }
+
+    /// Both memories are bounded: past [`crate::EVICTED_SEQNO_MEMORY`] evictions
+    /// the oldest entry is reduced to a fingerprint, and past
+    /// [`crate::FORGOTTEN_FLOODS`] more that goes too. Re-learning the
+    /// originator is then a first sighting again, exactly as before #104.
     #[test]
     fn the_eviction_memory_keeps_only_the_most_recent_evictions() {
         let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let mut t = full_table(&mut engine);
-        let evictions = crate::EVICTED_SEQNO_MEMORY + 8;
+        let evictions = crate::EVICTED_SEQNO_MEMORY + crate::FORGOTTEN_FLOODS + 8;
         for orig in 0..evictions {
             t += 10;
             // Keep neighbor 2 the most recently heard, so it is never evicted.
@@ -3611,6 +3708,7 @@ mod tests {
         }
 
         assert_eq!(engine.evicted_seqnos.len(), crate::EVICTED_SEQNO_MEMORY);
+        assert_eq!(engine.forgotten_floods.len(), crate::FORGOTTEN_FLOODS);
         assert!(
             !engine.evicted_seqnos.iter().any(|e| e.orig == mac(10)),
             "the earliest eviction has been forgotten"

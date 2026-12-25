@@ -12,6 +12,13 @@
 
 mod engine;
 mod symmetry;
+extern crate std;
+/// prototype only: cap the originator table from the environment
+pub fn proto_cap() -> usize {
+    static K: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *K.get_or_init(|| std::env::var("WF_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX))
+}
+
 pub mod trickle;
 /// On-wire BATMAN packet formats (OGM, unicast, broadcast, multicast, TVLV) and
 /// their protocol constants, laid out to match batman-adv.
@@ -342,13 +349,37 @@ pub struct BroadcastSeqnoEntry {
 /// off, so a copy of a sequence number this node already flooded is recognised
 /// as stale rather than flooded again.
 ///
-/// It only has to hold the originators currently pushed *out* of the table, so
-/// it protects a mesh up to its table's capacity plus this many other nodes:
-/// 145 nodes on the default 128-entry profile, 33 on a 16-entry board. A mesh further past
-/// its profile than that degrades to the old behaviour for the excess, never
-/// worse. Fixed rather than a capacity-profile parameter, and kept small
-/// because every board pays it: at 28 bytes an entry it is ~0.45 KiB.
+/// An originator pushed out of this memory too leaves a fingerprint of its last
+/// OGM behind ([`FORGOTTEN_FLOODS`]). Fixed rather than a capacity-profile
+/// parameter, and kept small because every board pays it: at 28 bytes an entry
+/// it is ~0.45 KiB.
 pub const EVICTED_SEQNO_MEMORY: usize = 16;
+
+/// How many OGMs the engine remembers having flooded for originators that left
+/// both the table and the eviction memory (wf-m16s), as a 32-bit
+/// [`flood_fingerprint`] each.
+///
+/// Without it a late copy of such an OGM is flooded again, by every node, and
+/// each re-learn it causes evicts another originator: the advert traffic feeds
+/// itself. It protects a mesh up to the table's capacity, plus
+/// [`EVICTED_SEQNO_MEMORY`], plus this many other nodes: 65 nodes on a 16-entry
+/// board, 81 on a 32-entry one. Past that the storm is possible again. Kept at 32
+/// because the WL55 pays for every entry out of a nearly full stack budget.
+pub const FORGOTTEN_FLOODS: usize = 32;
+
+/// A 32-bit FNV-1a hash of one OGM's originator and sequence number.
+///
+/// Two OGMs that collide cost one of them a single skipped flood through this
+/// node. Both numbers are hashed together, so a pair of originators that
+/// collides in one round does not in the next.
+pub(crate) fn flood_fingerprint(orig: Mac, seqno: u32) -> u32 {
+    orig.0
+        .iter()
+        .chain(&seqno.to_be_bytes())
+        .fold(0x811c_9dc5, |hash, byte| {
+            (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193)
+        })
+}
 
 /// The OGM sequence-number state of an originator evicted for room, kept so a
 /// re-learn continues it (see [`EVICTED_SEQNO_MEMORY`]).
@@ -937,6 +968,10 @@ pub struct BatmanEngine<
     /// [`Self::originator_table`] to make room, oldest first, so re-learning
     /// one continues its high-water (#104, [`EVICTED_SEQNO_MEMORY`]).
     pub evicted_seqnos: heapless::Deque<EvictedSeqno, EVICTED_SEQNO_MEMORY>,
+    /// The last OGM of each originator dropped from
+    /// [`evicted_seqnos`](Self::evicted_seqnos) for room, oldest first, so a
+    /// late copy is not flooded again ([`FORGOTTEN_FLOODS`]).
+    pub(crate) forgotten_floods: heapless::Deque<u32, FORGOTTEN_FLOODS>,
     /// Highest broadcast sequence number seen per originator, used to drop
     /// duplicate flooded broadcasts.  Broadcast and OGM sequence numbers are
     /// independent number spaces, so this is tracked separately from
@@ -1148,6 +1183,7 @@ impl<
             broadcast_sequence_number: 0,
             originator_table: FnvIndexMap::new(),
             evicted_seqnos: heapless::Deque::new(),
+            forgotten_floods: heapless::Deque::new(),
             broadcast_seqno: FnvIndexMap::new(),
             local_mcast: HVec::new(),
             mcast_members: HVec::new(),
