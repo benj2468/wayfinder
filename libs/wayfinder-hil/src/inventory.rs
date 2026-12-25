@@ -185,6 +185,24 @@ impl BoardKind {
         }
     }
 
+    /// An Intel HEX file that blanks the page this board's bootloader keeps its
+    /// swap state in, or `None` for a board that has no such bootloader.
+    ///
+    /// Blank reads as "boot the application in ACTIVE" (design 31 §3.6). The
+    /// file writes 16 bytes of the page; the probe erases all of it first.
+    pub fn blank_boot_state(self) -> Option<&'static str> {
+        match self {
+            BoardKind::Nrf52840Dk => {
+                Some(include_str!("../fixtures/nrf52840-blank-boot-state.hex"))
+            }
+            BoardKind::Nrf52840Dongle
+            | BoardKind::Stm32wl55Nucleo
+            | BoardKind::Esp32s3
+            | BoardKind::Esp32c6
+            | BoardKind::Esp32 => None,
+        }
+    }
+
     /// The register reporting which memory this part booted from, for a part
     /// that can boot its ROM bootloader *by accident* after a flash.
     ///
