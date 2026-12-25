@@ -43,6 +43,7 @@ fn node(paths: &[NeighborStats]) -> Engine {
         best_next_hop: None,
         max_tq: 0,
         advertised_tq: None,
+        advertised_seqno: 0,
         last_seqno: SEQNO,
         resync_watch: None,
         paths: paths.iter().cloned().collect(),

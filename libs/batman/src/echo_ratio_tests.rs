@@ -250,6 +250,7 @@ fn node(paths: &[NeighborStats], heard: &[(u8, u32)]) -> Engine {
         best_next_hop: None,
         max_tq: 0,
         advertised_tq: None,
+        advertised_seqno: 0,
         last_seqno: paths[0].last_seqno,
         resync_watch: None,
         paths: paths.iter().cloned().collect(),

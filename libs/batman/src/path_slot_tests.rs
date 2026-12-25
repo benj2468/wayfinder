@@ -52,6 +52,7 @@ fn holding(mut engine: BatmanEngine<8>, paths: &[NeighborStats]) -> BatmanEngine
         best_next_hop: None,
         max_tq: 0,
         advertised_tq: None,
+        advertised_seqno: 0,
         last_seqno: paths.iter().map(|p| p.last_seqno).max().unwrap(),
         resync_watch: None,
         paths: paths.iter().cloned().collect(),

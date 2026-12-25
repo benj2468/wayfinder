@@ -121,6 +121,8 @@ pub struct PyOriginatorRecord {
     pub last_seqno: u32,
     /// Engine clock, in ms, when this originator was last heard via any path.
     pub last_heard_ms: u64,
+    /// PROTOTYPE: the number and TQ this node last re-flooded.
+    pub advertised: Option<(u32, u8)>,
     /// The candidate paths, at most four. Includes the selected one.
     pub paths: Vec<PyNeighborStats>,
 }
@@ -137,7 +139,8 @@ impl PyOriginatorRecord {
             best_next_hop,
             max_tq,
             // What this node last told its neighbours, a bound on selection.
-            advertised_tq: _,
+            advertised_tq,
+            advertised_seqno,
             last_seqno,
             // Re-flood dedup bookkeeping, not routing state a sim inspects.
             resync_watch: _,
@@ -153,6 +156,7 @@ impl PyOriginatorRecord {
             max_tq: *max_tq,
             last_seqno: *last_seqno,
             last_heard_ms: absolute_ms(now, *last_heard),
+            advertised: advertised_tq.map(|tq| (*advertised_seqno, tq)),
             paths: paths
                 .iter()
                 .map(|p| PyNeighborStats::project(p, now))

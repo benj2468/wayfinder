@@ -825,6 +825,8 @@ pub struct OriginatorRecord {
     /// so it bounds which paths selection may move to
     /// ([`BatmanEngine::note_reflooded`]).
     pub advertised_tq: Option<u8>,
+    /// PROTOTYPE: the number `advertised_tq` was re-flooded with.
+    pub advertised_seqno: u32,
     /// Highest OGM sequence number seen from this originator, compared under
     /// [`SeqnoBands::OGM`] so the counter's wrap past `u32::MAX` reads as a
     /// small step forward rather than a plunge backwards.

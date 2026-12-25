@@ -123,6 +123,20 @@ fn has_path_through<'a>(
     records.any(|r| r.paths.iter().any(|p| p.neighbor_ident == neighbor))
 }
 
+/// PROTOTYPE: which rule to run. 0 is `main`, 1 keeps the bound across rounds,
+/// 2 lets only the newest number through before the re-flood, 3 is 1 and also
+/// prefers a clear path once the next hop is gone.
+fn variant() -> u8 {
+    extern crate std;
+    static V: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        std::env::var("WF_HOLD")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    })
+}
+
 impl<
     const MAX_ORIGINATORS: usize,
     const MAX_INTERFACES: usize,
@@ -218,17 +232,48 @@ impl<
                 && !self.keepalive_missed(now, p.neighbor_ident)
                 && !Self::path_late(now_ms, p, eligible.clone(), seed_ms)
         };
-        let bound = record.advertised_tq.filter(|_| eligible.clone().any(holds));
-        let allowed = eligible.clone().filter(|p| {
-            bound.is_none_or(|advertised| {
-                Some(p.neighbor_ident) == current
-                    // At zero the penalty may have taken off less than all of
-                    // itself, so the offer is unknown.
-                    || (p.last_seqno == record.last_seqno
+        let v = variant();
+        let held = eligible.clone().any(holds);
+        // Cannot run back through us: newer than what we last re-flooded, or
+        // the same number offered at more than we re-flooded it with.
+        let clear = |p: &NeighborStats| {
+            record.advertised_tq.is_none_or(|advertised| {
+                let ahead = p.last_seqno.wrapping_sub(record.advertised_seqno) as i32;
+                let newer = if v == 2 {
+                    ahead > 0 && p.last_seqno == record.last_seqno
+                } else {
+                    ahead > 0
+                };
+                newer
+                    || (ahead == 0
+                        && (v != 2 || record.advertised_seqno == record.last_seqno)
                         && p.last_tq > 0
                         && p.last_tq.saturating_add(crate::HOP_PENALTY) > advertised)
             })
-        });
+        };
+        // Variant 3: with the next hop gone, a clear path goes before others.
+        let works = |p: &NeighborStats| {
+            !self.keepalive_missed(now, p.neighbor_ident)
+                && !Self::path_late(now_ms, p, eligible.clone(), seed_ms)
+        };
+        let any_clear = eligible.clone().any(|p| clear(p) && works(p));
+        let bound = held || (v >= 3 && any_clear);
+        // Variant 4: the next hop's own copy of the promised number may show it
+        // offers no more than we did. 6: it must be clear like any other.
+        let exempt = |p: &NeighborStats| {
+            held && Some(p.neighbor_ident) == current
+                && match v {
+                    4 => {
+                        !any_clear
+                            || clear(p)
+                            || Some(p.last_seqno)
+                                != record.advertised_tq.map(|_| record.advertised_seqno)
+                    }
+                    6 => !any_clear || clear(p),
+                    _ => true,
+                }
+        };
+        let allowed = eligible.clone().filter(|p| !bound || exempt(p) || clear(p));
         self.best_ranked(now, allowed, current, seed_ms)
     }
 
@@ -1962,6 +2007,7 @@ impl<
                 best_next_hop: None,
                 max_tq: 0,
                 advertised_tq: None,
+                advertised_seqno: 0,
                 // A re-learn continues the evicted record's high-water, so a
                 // copy of a seqno already flooded is a stale copy below. A first
                 // sighting has none, and is seeded from this OGM's own number.
@@ -2052,7 +2098,7 @@ impl<
         if is_new_seqno {
             record.idle_rounds = record.idle_rounds.saturating_add(1);
         }
-        if admission.high_water_written() {
+        if admission.high_water_written() && !(variant() >= 1 && is_new_seqno) {
             record.advertised_tq = None;
         }
         if matches!(admission, crate::SeqnoAdmission::Resynchronised { .. }) {
@@ -2378,6 +2424,10 @@ impl<
         if let Some(record) = self.originator_table.get_mut(&ogm.orig)
             && record.last_seqno == u32::from_be(ogm.seqno)
         {
+            if record.advertised_seqno != record.last_seqno {
+                record.advertised_tq = None;
+            }
+            record.advertised_seqno = record.last_seqno;
             record.advertised_tq = record.advertised_tq.max(Some(ogm.tq));
         }
     }
