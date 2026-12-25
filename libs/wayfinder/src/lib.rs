@@ -3191,23 +3191,21 @@ impl<
     /// if any is due.
     ///
     /// Returns the frame to send and the neighbor it is addressed to. Call in
-    /// a loop until `None`: **the selected candidate is marked challenged
-    /// before anything can fail below**, so the candidate set shrinks and the
-    /// loop terminates on every call, whether or not this call actually
-    /// produced a frame. Marking it unconditionally matters: a candidate this
-    /// node holds no cached key for yet — the ordinary state of an
-    /// unproven/uncredentialed relay, exactly the attacker case this feature
-    /// defends against — would otherwise fail the same way on every future
-    /// poll too, since nothing would ever back it off, permanently starving
-    /// every other candidate's proof behind it in the caller's `while let
-    /// Some(..)` loop.
+    /// a loop until `None`: the selected candidate is marked challenged before
+    /// anything can fail below, so the candidate set shrinks and the loop
+    /// terminates.
+    ///
+    /// A candidate whose key this node does not hold is passed over, and is not
+    /// marked. That is the ordinary state of an uncredentialed relay, exactly
+    /// the attacker this feature defends against, so it must not stand in the
+    /// way of the candidates behind it. It is also a neighbor whose key a full
+    /// cache displaced: its key comes back with its next advert and may soon be
+    /// displaced again, so it has to be challenged then, not a backoff later.
     ///
     /// `None` when auth is off (nothing to prove with), when the node is
-    /// auth-locked (it originates nothing), when every candidate has either
-    /// proven itself or been challenged too recently to retry, or when the
-    /// selected candidate could not actually be challenged this call (no
-    /// cached key, or the transmit buffer was too small) — it is still marked
-    /// challenged and will be retried on its own backoff.
+    /// auth-locked (it originates nothing), when every candidate with a key has
+    /// either proven itself or been challenged too recently to retry, or when
+    /// the transmit buffer was too small for the frame.
     pub fn poll_challenge<'tx>(
         &mut self,
         now: core::time::Duration,
@@ -3218,15 +3216,25 @@ impl<
             return None;
         }
         // Pick one candidate, ending the borrow before mutating below.
-        let target = self.batman.challenge_candidates(now).next()?;
+        let auth = self.auth.as_ref()?;
+        let candidate = self
+            .batman
+            .challenge_candidates(now)
+            .find(|m| auth.has_live_key(*m));
+        let target = match candidate {
+            Some(target) => target,
+            // Nobody to prove for routing: a neighbour whose key needs a hold
+            // (`OgmAuth::hold_key`). Taken even when it is too soon to ask
+            // again, since its next frame repeats the request.
+            None => self
+                .auth
+                .as_mut()?
+                .take_unheld_sender()
+                .filter(|m| self.batman.sender_challenge_due(now, *m))?,
+        };
 
-        // Mark it challenged regardless of what follows. `poll_due_challenges`
-        // loops this call until `None`, so a candidate that fails below (no
-        // cached key yet — the ordinary state of an unproven/uncredentialed
-        // relay, exactly the attacker case this feature defends against) must
-        // still count as attempted: leaving it unmarked would make it fail
-        // the same way on every future poll too, permanently starving every
-        // other candidate's proof behind it.
+        // Marked whatever follows, or a frame that cannot be built would be
+        // offered again by every call of the driver's loop.
         self.batman.note_challenged(now, target);
 
         // The whole of this method's routing content is the two lines above:
@@ -3657,8 +3665,8 @@ impl<
     }
 
     /// How long until the soonest next-hop proof challenge falls due, or
-    /// `None` when there is nothing to challenge (no unproven path, or
-    /// authentication off).
+    /// `None` when there is nothing to challenge (no unproven path through a
+    /// neighbor whose key is held, or authentication off).
     ///
     /// The third deadline a driver's periodic arm sleeps on, alongside
     /// [`next_broadcast_after`](Self::next_broadcast_after) and
@@ -3670,7 +3678,15 @@ impl<
         if self.auth_locked() {
             return None;
         }
-        self.batman.next_challenge_after(now)
+        let auth = self.auth.as_ref()?;
+        if auth
+            .unheld_sender()
+            .is_some_and(|m| self.batman.sender_challenge_due(now, m))
+        {
+            return Some(core::time::Duration::ZERO);
+        }
+        self.batman
+            .next_challenge_after(now, |m| auth.has_live_key(m))
     }
 
     /// The index of the interface most overdue to emit a keep-alive as of
@@ -4008,6 +4024,10 @@ impl<
             return;
         };
         auth.set_time(now, wall);
+        // A key must outlast the proof answered with it, or a full cache takes
+        // a route the engine still thinks is good. Set on every pass because
+        // the OGM schedule behind it can change at run time.
+        auth.set_key_hold(self.batman.proof_lifetime());
         if !wall.judges_windows() {
             // A credentialed node judging no validity window is a *supported*
             // running state under design 20 §4.2 — it routes, and its clocked
@@ -6832,8 +6852,8 @@ mod ogm_auth_integration {
     /// This is the case that decided the shape of the fix. §8.10's first draft
     /// proposed handing the engine the MACs `evict_expired_neighbors` dropped,
     /// which would have closed the measured path and left this one open —
-    /// `cache_neighbor` overwrites a slot when the table is full, that slot may
-    /// hold a live member (it says so in as many words), and no expiry is
+    /// `cache_neighbor` reuses a slot when the table is full, that slot may
+    /// hold a live member, and no expiry is
     /// involved, so an expiry handler never sees it. Sweeping on the predicate
     /// "can the data plane still tag for this peer" covers both without having
     /// to enumerate the ways a key can go.
@@ -6845,7 +6865,9 @@ mod ogm_auth_integration {
         let mut victim = router_with_auth(&authority, 1);
 
         // Bob is proven and selected, and is the *first* entry in the key cache
-        // — which is the slot `cache_neighbor` overwrites when full.
+        // — the slot `cache_neighbor` takes when full. `prove` tells the engine
+        // alone, so his key is not held, which a clock running ahead or an OGM
+        // schedule slowed at run time can also produce.
         prove(&mut victim, &[mac(2)], Duration::ZERO);
         let mut bob = router_with_auth(&authority, 2);
         let bob_ogm = poll_ogm_bytes(&mut bob);
@@ -6894,6 +6916,128 @@ mod ogm_auth_integration {
             None,
             "so the route stops reporting a path the data plane cannot tag for"
         );
+    }
+
+    /// A neighbour's key is held for as long as the proof answered with it
+    /// lasts, whatever this node's OGM schedule, and not much longer: a LoRa
+    /// relay proves its neighbours every two minutes, a WiFi node every few
+    /// seconds.
+    #[test]
+    fn a_key_is_held_for_as_long_as_the_proof_answered_with_it() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        for i_max in [20u64, 128] {
+            let mut node = router_with_auth(&authority, 1);
+            node.configure_interface_ogm(
+                0,
+                Duration::from_secs(1),
+                Duration::from_secs(i_max),
+                Duration::ZERO,
+            );
+            assert_eq!(
+                node.batman.proof_lifetime(),
+                Duration::from_secs(3 * i_max),
+                "setup"
+            );
+            let wall = wayfinder_auth::Clocked::At(100);
+            let at = |s: u64| Duration::from_secs(s);
+            node.set_auth_time(Duration::ZERO, wall);
+            let ogm = poll_ogm_bytes(&mut router_with_auth(&authority, 2));
+            feed(&mut node, mac(2), &ogm);
+            node.auth_mut().expect("auth").hold_key(mac(2));
+
+            let mut others = 3..;
+            let mut fill = |node: &mut CentralRouter| {
+                for n in others.by_ref().take(crate::auth::MAX_NEIGHBOR_KEYS) {
+                    let ogm = poll_ogm_bytes(&mut router_with_auth(&authority, n));
+                    feed(node, mac(n), &ogm);
+                }
+                node.auth().expect("auth").has_live_key(mac(2))
+            };
+            node.set_auth_time(at(3 * i_max), wall);
+            assert!(fill(&mut node), "the proof lasts {} s", 3 * i_max);
+            node.set_auth_time(at(3 * i_max + 2), wall);
+            assert!(!fill(&mut node), "and the key little longer");
+        }
+    }
+
+    /// A neighbour can route through this node without this node routing
+    /// through it, and then nothing else would challenge it. Its frames prompt
+    /// the challenge that earns its key a hold, once the cache is full.
+    #[test]
+    fn a_frame_from_an_unheld_neighbor_prompts_a_challenge_when_the_cache_is_full() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = router_with_auth(&authority, 1);
+        let mut peer = router_with_auth(&authority, 2);
+        let node_ogm = poll_ogm_bytes(&mut node);
+        feed(&mut peer, mac(1), &node_ogm);
+        let mut tx = [0u8; 256];
+        let mut frame_from_peer = |node: &mut CentralRouter| {
+            let mut trailer = [0u8; crate::auth::DIRECTED_TRAILER_LEN];
+            let auth = peer.auth_mut().expect("auth");
+            auth.tag_directed(mac(1), b"frame", &mut trailer)
+                .expect("the peer holds the node's key");
+            let auth = node.auth_mut().expect("auth");
+            assert!(auth.verify_directed(mac(2), b"frame", &trailer));
+        };
+
+        // Certificates only, so the node holds keys and no path to anyone.
+        let hear = |node: &mut CentralRouter, n: u8| {
+            let ogm = poll_ogm_bytes(&mut router_with_auth(&authority, n));
+            let auth = node.auth_mut().expect("auth");
+            assert_eq!(auth.verify_ogm(&ogm), crate::auth::OgmVerdict::Verified);
+        };
+        hear(&mut node, 2);
+        frame_from_peer(&mut node);
+        assert!(
+            node.poll_challenge(Duration::ZERO, &mut tx).is_none(),
+            "with room to spare a hold is worth nothing"
+        );
+
+        for n in 3..=(crate::auth::MAX_NEIGHBOR_KEYS as u8 + 1) {
+            hear(&mut node, n);
+        }
+        frame_from_peer(&mut node);
+        assert_eq!(
+            node.next_challenge_after(Duration::ZERO),
+            Some(Duration::ZERO)
+        );
+        let (dst, _) = node
+            .poll_challenge(Duration::ZERO, &mut tx)
+            .expect("the peer is challenged");
+        assert_eq!(dst, mac(2));
+
+        frame_from_peer(&mut node);
+        assert!(
+            node.poll_challenge(Duration::ZERO, &mut tx).is_none(),
+            "but not again at once"
+        );
+        // Its frames show it is there, so the wait does not double as it does
+        // for a neighbour that may be gone.
+        for s in 1..=6 {
+            frame_from_peer(&mut node);
+            assert!(
+                node.poll_challenge(Duration::from_secs(s), &mut tx)
+                    .is_some(),
+                "at {s} s"
+            );
+        }
+
+        // Its key is displaced between its frame and the poll. Nothing can be
+        // sent, so it is not charged an attempt: once the key is back it is
+        // challenged at once.
+        let at = Duration::from_secs(7);
+        frame_from_peer(&mut node);
+        hear(&mut node, crate::auth::MAX_NEIGHBOR_KEYS as u8 + 2);
+        assert!(!node.auth().expect("auth").has_live_key(mac(2)), "setup");
+        assert_eq!(
+            node.next_challenge_after(at),
+            None,
+            "a driver would wake for nothing"
+        );
+        assert!(node.poll_challenge(at, &mut tx).is_none());
+        hear(&mut node, 2);
+        frame_from_peer(&mut node);
+        assert!(node.poll_challenge(at, &mut tx).is_some());
     }
 
     /// An OGM signed for another mesh (different trust anchor) is dropped — the
@@ -7329,14 +7473,11 @@ mod ogm_auth_integration {
     /// attack, and precisely the case this feature exists to leave unproven
     /// forever) must not permanently block every *other* candidate's proof.
     ///
-    /// `issue_challenge` fails closed for a candidate with no cached key —
-    /// the ordinary state of exactly the attacker this feature defends
-    /// against. `poll_due_challenges` loops `poll_challenge` until it returns
-    /// `None`, so a candidate that fails without first being marked
-    /// challenged would return `None` on every future poll too (nothing ever
-    /// backs it off), stopping the loop at the very first uncredentialed
-    /// candidate on every tick and starving every legitimate candidate
-    /// behind it — turning the held gap-1/2 attack into an active,
+    /// No challenge can be made for a candidate with no cached key — the
+    /// ordinary state of exactly the attacker this feature defends against.
+    /// `poll_due_challenges` loops `poll_challenge` until it returns `None`,
+    /// so one that gave up at such a candidate would starve every legitimate
+    /// one behind it — turning the held gap-1/2 attack into an active,
     /// uncredentialed denial of service worse than the blackhole it
     /// replaced.
     #[test]
@@ -7359,20 +7500,46 @@ mod ogm_auth_integration {
         feed_at(&mut router, mac(2), 0, &neighbor_ogm, Duration::ZERO);
 
         let mut tx = [0u8; 64];
-        assert!(
-            router.poll_challenge(Duration::ZERO, &mut tx).is_none(),
-            "the outsider has no cached key, so issuing it a challenge fails"
+        let (target, _) = router
+            .poll_challenge(Duration::ZERO, &mut tx)
+            .expect("the outsider is passed over, not waited for");
+        assert_eq!(target, mac(2));
+        assert!(router.poll_challenge(Duration::ZERO, &mut tx).is_none());
+    }
+
+    /// A neighbour whose key is not held is not charged an attempt, and gives
+    /// the driver nothing to wake for. When the key does arrive it is
+    /// challenged at once. In a full cache a newcomer's key is soon displaced
+    /// again, so waiting out a backoff would miss the moment every time.
+    #[test]
+    fn a_neighbour_is_challenged_as_soon_as_its_key_arrives() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut router = router_with_auth(&authority, 1);
+        let mut tx = [0u8; 64];
+
+        // Heard only as a relay of someone else's advert, so its key is not
+        // known yet.
+        let relayed = poll_ogm_bytes(&mut router_with_auth(&authority, 9));
+        feed_at(&mut router, mac(3), 0, &relayed, Duration::ZERO);
+        assert!(router.poll_challenge(Duration::ZERO, &mut tx).is_none());
+        assert_eq!(
+            router.next_challenge_after(Duration::ZERO),
+            None,
+            "a driver would wake for nothing"
         );
 
-        // A later poll must reach the real neighbor rather than getting
-        // stuck retrying the same uncredentialed candidate that just failed.
-        let (target, _) = router
-            .poll_challenge(Duration::from_millis(1), &mut tx)
-            .expect(
-                "a candidate that cannot be proven must not permanently \
-                 block every other candidate's proof renewal",
-            );
-        assert_eq!(target, mac(2));
+        let own = poll_ogm_bytes(&mut router_with_auth(&authority, 3));
+        let at = Duration::from_millis(1);
+        feed_at(&mut router, mac(3), 0, &own, at);
+        assert_eq!(router.next_challenge_after(at), Some(Duration::ZERO));
+        let (target, _) = router.poll_challenge(at, &mut tx).expect("its key is held");
+        assert_eq!(target, mac(3));
+        assert!(
+            router
+                .next_challenge_after(at)
+                .is_some_and(|d| !d.is_zero()),
+            "a challenge that did go out still backs off"
+        );
     }
 
     /// Whether `r` currently holds a link-quality row for `neighbor` — the

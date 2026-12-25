@@ -184,6 +184,11 @@ pub(crate) const MAX_REVOKED: usize = 32;
 /// deliberately smaller than this — see there for why that is safe.
 pub const MAX_NEIGHBOR_KEYS: usize = 64;
 
+/// How long a neighbor's key is held after its last use until a router says
+/// otherwise ([`set_key_hold`](OgmAuth::set_key_hold)): a next-hop proof's
+/// lifetime at the default Trickle ceiling of 32 s.
+const DEFAULT_KEY_HOLD_SECS: u32 = 32 * batman::MAX_MISSED_PROOFS;
+
 /// Length of the nonce in a next-hop proof challenge. One [`TAG_LEN`] block:
 /// the nonce need not be secret, only unpredictable and non-repeating, and 128
 /// bits of PRF output is far past any birthday concern for a value that is
@@ -580,6 +585,9 @@ enum Cached {
     /// Refused: a live member already holds that address under a different
     /// identity key. See [`OgmAuth::cache_neighbor`].
     RefusedLiveIdentity,
+    /// Refused: the table is full of neighbors in use. See
+    /// [`OgmAuth::cache_neighbor`].
+    RefusedFull,
 }
 
 /// What the pairwise replay guard made of one frame's counter.
@@ -753,6 +761,10 @@ pub struct NeighborKeys {
     /// which is exactly the cost this path had before the memo existed, so the
     /// worst case is unchanged rather than newly exposed.
     last_ogm: Option<([u8; 4], [u8; SIG_LEN])>,
+    /// The monotonic second until which this entry may not be displaced from a
+    /// full cache; 0 until the neighbor answers a challenge. See
+    /// [`hold_key`](OgmAuth::hold_key).
+    held_until: u32,
 }
 
 /// One next-hop proof challenge this node has issued and not yet resolved.
@@ -1193,6 +1205,13 @@ pub struct OgmAuth<
     /// times per proof window, and a relay repeating the neighbour's genuine
     /// OGMs would keep resetting them for free (design 36 §4.1).
     delivery: HVec<delivery::DeliveryRow, MAX_NEIGHBOR_KEYS>,
+    /// Seconds a neighbor's key is held after it was last used. See
+    /// [`set_key_hold`](Self::set_key_hold).
+    key_hold: u32,
+    /// The neighbor that last sent a directed frame without a hold on its key
+    /// while the cache was full, until the router challenges it. One is enough:
+    /// a neighbor in use sends again.
+    unheld_sender: Option<Mac>,
 }
 
 /// The node's next-hop nonce session: per-boot entropy and the counter
@@ -1296,6 +1315,8 @@ impl<
             ogm_crypto_ops: 0,
             unjudged_admissions: 0,
             delivery: HVec::new(),
+            key_hold: DEFAULT_KEY_HOLD_SECS,
+            unheld_sender: None,
         }
     }
 
@@ -1345,6 +1366,18 @@ impl<
     /// so each driver's tests can check that.
     pub fn monotonic_now(&self) -> Duration {
         self.now
+    }
+
+    /// Set how long a neighbor's key is kept in a full cache after the neighbor
+    /// last answered a challenge, or sent a directed frame while still held.
+    ///
+    /// The router passes how long a next-hop proof lasts, so a neighbor it
+    /// routes through renews its hold before it runs out. Applies from the next
+    /// frame; holds already given keep their end.
+    pub fn set_key_hold(&mut self, hold: Duration) {
+        self.key_hold = u32::try_from(hold.as_secs())
+            .unwrap_or(u32::MAX)
+            .saturating_add(1);
     }
 
     /// Reclaim the bounded tables whose entries age out on **elapsed** time:

@@ -181,6 +181,11 @@ larger `MAX_NEIGHBOR_KEYS` at the authority anyway: an overflow originator's
 pairwise keys and data plane already churn in that same slot today, which is a
 worse problem than its renewal.
 
+*Since wf-k3y5* a full table no longer reuses slot 0 alone. It displaces the
+entry cached longest ago among those whose neighbor is not in use, so all
+originators the authority exchanges no directed frames with share the slots
+left over, and the odds above are a worst case.
+
 **Observing it.** `OgmAuth::cert_store_occupancy` (`pairwise.rs`, ~L55)
 already reports that the table is full. It cannot say whether a full table is
 costing anything. `renewal_requests_unresolved` (§6) counts the renewals that

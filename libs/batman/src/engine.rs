@@ -703,6 +703,14 @@ impl<
         })
     }
 
+    /// How long a next-hop proof stays current after the neighbor answers.
+    pub fn proof_lifetime(&self) -> core::time::Duration {
+        let ms = self
+            .seed_interval_ms()
+            .saturating_mul(crate::MAX_MISSED_PROOFS);
+        core::time::Duration::from_millis(u64::from(ms))
+    }
+
     /// The interface `neighbor` most recently answered a challenge on, if its
     /// proof is still current.
     ///
@@ -786,6 +794,20 @@ impl<
             })
     }
 
+    /// Whether to challenge a neighbor whose directed frame has just verified:
+    /// its proof is missing, lapsed or due for renewal, and it was not
+    /// challenged within the last `i_min`.
+    ///
+    /// The doubling backoff of [`challenge_candidates`](Self::challenge_candidates)
+    /// does not apply. It is for a neighbor that may not be there.
+    pub fn sender_challenge_due(&self, now: core::time::Duration, neighbor: Mac) -> bool {
+        self.require_proof
+            && self.proof_needs_refresh(now, neighbor)
+            && self.challenged.get(&neighbor).is_none_or(|(last, _)| {
+                Millis::from_duration(now).elapsed_since(*last) >= self.challenge_backoff_ms(0)
+            })
+    }
+
     /// Record that `neighbor` has just been challenged, extending its retry
     /// backoff by one doubling. Called by the router when it puts a challenge
     /// on the wire.
@@ -858,7 +880,15 @@ impl<
     /// newly discovered originator is not challenged until the next Trickle
     /// deadline — up to a full `i_max` after the path was learned, on a mesh
     /// that has settled. `Some(ZERO)` means one is due now.
-    pub fn next_challenge_after(&self, now: core::time::Duration) -> Option<core::time::Duration> {
+    ///
+    /// Counts only neighbors `can_challenge` accepts. The caller passes whether
+    /// it holds the neighbor's key: without one a challenge cannot be made, and
+    /// its deadline would stay due and keep the driver awake.
+    pub fn next_challenge_after(
+        &self,
+        now: core::time::Duration,
+        can_challenge: impl Fn(Mac) -> bool,
+    ) -> Option<core::time::Duration> {
         if !self.require_proof {
             return None;
         }
@@ -875,6 +905,9 @@ impl<
                 continue;
             }
             let _ = seen.push(neighbor);
+            if !can_challenge(neighbor) {
+                continue;
+            }
             // Two independent waits, and the later one governs: a proof that is
             // still fresh is not due however long ago it was last attempted,
             // and an attempt inside its backoff is not due however stale the
@@ -6065,28 +6098,28 @@ mod tests {
         );
 
         assert_eq!(
-            engine.next_challenge_after(core::time::Duration::ZERO),
+            engine.next_challenge_after(core::time::Duration::ZERO, |_| true),
             None,
             "nothing to challenge, so nothing to wake for"
         );
 
         feed(&mut engine, 0, &ogm_via(2, 2, 1, 255));
         assert_eq!(
-            engine.next_challenge_after(core::time::Duration::ZERO),
+            engine.next_challenge_after(core::time::Duration::ZERO, |_| true),
             Some(core::time::Duration::ZERO),
             "a freshly discovered path is due at once, not at the next OGM"
         );
 
         engine.note_challenged(core::time::Duration::ZERO, mac(2));
         assert_eq!(
-            engine.next_challenge_after(core::time::Duration::ZERO),
+            engine.next_challenge_after(core::time::Duration::ZERO, |_| true),
             Some(core::time::Duration::from_secs(1)),
             "after an attempt, due one i_min later — the retry backoff, not i_max"
         );
 
         engine.note_proven(core::time::Duration::ZERO, mac(2), 0);
         assert_eq!(
-            engine.next_challenge_after(core::time::Duration::ZERO),
+            engine.next_challenge_after(core::time::Duration::ZERO, |_| true),
             Some(core::time::Duration::from_secs(128)),
             "a proven neighbor is next due when its proof needs refreshing"
         );

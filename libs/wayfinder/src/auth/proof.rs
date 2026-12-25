@@ -263,6 +263,7 @@ impl<
             return false;
         }
         self.in_progress.swap_remove(idx);
+        self.hold_key(neighbor);
         // `neighbor` has just proved it is live *now* and holds the pairwise
         // key, against a nonce nobody could have predicted. That is the only
         // evidence this node ever gets that a peer restarted rather than that
