@@ -2174,4 +2174,192 @@ mod tests {
         assert_eq!(auth.recv_high_water(departed(0)), 2, "heard most recently");
         assert_eq!(auth.recv_high_water(departed(1)), 0, "its row was reused");
     }
+
+    /// A node that can hold four neighbours' keys, enrolled as member 100.
+    fn small_node(authority: &Authority) -> OgmAuth<4, 4, 2, 2> {
+        let kp = Keypair::from_seed(&[100; 32]);
+        let cert = authority.issue_cert(mac(100), kp.ed_pubkey(), kp.x_pubkey(), 0, 1_000_000);
+        let mut node = OgmAuth::with_capacities(kp, cert, authority.trust_anchor());
+        node.set_time(Duration::from_secs(100), Clocked::At(100));
+        node
+    }
+
+    /// Member `n` as `node` hears it: its signed OGM verifies at `node`, and it
+    /// has verified `node`'s, so each can hold the other's key.
+    fn heard(authority: &Authority, node: &mut OgmAuth<4, 4, 2, 2>, n: u8) -> OgmAuth {
+        let mut peer = member(authority, n, mac(n), 1_000_000);
+        let (mut buf, len) = bare_ogm(mac(100), 1);
+        let len = node.augment_ogm(0, &mut buf, len).expect("augment");
+        assert_eq!(peer.verify_ogm(&buf[..len]), OgmVerdict::Verified);
+        hear_again(node, &mut peer, 1);
+        peer
+    }
+
+    /// `node` verifies another OGM of `peer`'s.
+    fn hear_again(node: &mut OgmAuth<4, 4, 2, 2>, peer: &mut OgmAuth, seqno: u32) {
+        let (mut buf, len) = bare_ogm(Mac(peer.cert.node_mac), seqno);
+        let len = peer.augment_ogm(0, &mut buf, len).expect("augment");
+        assert_eq!(node.verify_ogm(&buf[..len]), OgmVerdict::Verified);
+    }
+
+    /// `peer` sends `node` a directed frame, which verifies.
+    fn talks_to(peer: &mut OgmAuth, node: &mut OgmAuth<4, 4, 2, 2>) {
+        let mut trailer = [0u8; DIRECTED_TRAILER_LEN];
+        peer.tag_directed(mac(100), b"frame", &mut trailer)
+            .expect("the peer holds the node's key");
+        assert!(node.verify_directed(Mac(peer.cert.node_mac), b"frame", &trailer));
+    }
+
+    /// wf-k3y5: a node caches a key for every originator it hears of, however
+    /// far away. More of them than there are slots must not push out the key of
+    /// a neighbour it is exchanging frames with.
+    #[test]
+    fn a_neighbor_in_use_keeps_its_key_when_the_cache_overflows() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = small_node(&authority);
+        let mut neighbor = heard(&authority, &mut node, 1);
+        talks_to(&mut neighbor, &mut node);
+
+        for n in 2..40 {
+            let _ = heard(&authority, &mut node, n);
+            assert!(node.has_live_key(mac(1)), "pushed out by originator {n}");
+            assert!(node.has_live_key(mac(n)), "originator {n} got no slot");
+        }
+    }
+
+    /// An answered challenge is as good a sign of a neighbour in use as a
+    /// data frame. On a settled mesh it is the only one there is.
+    #[test]
+    fn answering_a_challenge_keeps_a_neighbors_key() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = small_node(&authority);
+        let mut neighbor = heard(&authority, &mut node, 1);
+        let nonce = node.issue_challenge(mac(1)).expect("a key is held");
+        let body = neighbor
+            .answer_challenge(mac(100), &nonce)
+            .expect("the neighbour holds the node's key");
+        assert!(node.verify_challenge_response(mac(1), &body));
+
+        for n in 2..40 {
+            let _ = heard(&authority, &mut node, n);
+            assert!(node.has_live_key(mac(1)), "pushed out by originator {n}");
+        }
+    }
+
+    /// An advert says nothing about whether its sender is near: anyone can
+    /// replay one, and this node then challenges the address it names. Neither
+    /// may hold a slot, or adverts recorded elsewhere would fill the cache.
+    #[test]
+    fn being_challenged_or_sent_to_does_not_keep_a_key() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = small_node(&authority);
+        let mut trailer = [0u8; DIRECTED_TRAILER_LEN];
+        for n in 1..=4 {
+            let _ = heard(&authority, &mut node, n);
+            assert!(node.issue_challenge(mac(n)).is_some());
+            assert!(node.tag_directed(mac(n), b"frame", &mut trailer).is_some());
+        }
+
+        let mut neighbor = heard(&authority, &mut node, 5);
+        assert!(node.has_live_key(mac(5)), "a real neighbour got no slot");
+        talks_to(&mut neighbor, &mut node);
+    }
+
+    /// A signed keep-alive names no receiver, so a recording made near its
+    /// sender verifies anywhere. It must not hold a slot either.
+    #[test]
+    fn a_keepalive_does_not_keep_a_key() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = small_node(&authority);
+        for n in 1..=4 {
+            let mut peer = heard(&authority, &mut node, n);
+            let (mut buf, len) = bare_keepalive();
+            let len = peer.augment_keepalive(&mut buf, len).expect("augment");
+            assert!(node.verify_keepalive(mac(n), &buf[..len]));
+        }
+
+        let _ = heard(&authority, &mut node, 5);
+        assert!(node.has_live_key(mac(5)), "a real neighbour got no slot");
+    }
+
+    /// One radio holding many certificates can make every one of them talk to
+    /// this node. That fills the free slots and no more: a neighbour in use
+    /// keeps its key, however fast the others come.
+    #[test]
+    fn many_talking_identities_cannot_push_out_a_neighbor_in_use() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = small_node(&authority);
+        let mut neighbor = heard(&authority, &mut node, 1);
+        talks_to(&mut neighbor, &mut node);
+
+        for n in 2..40 {
+            node.set_time(
+                Duration::from_secs(100) + Duration::from_millis(u64::from(n) * 100),
+                Clocked::At(100),
+            );
+            let mut sybil = heard(&authority, &mut node, n);
+            if node.has_live_key(mac(n)) {
+                talks_to(&mut sybil, &mut node);
+            }
+            assert!(node.has_live_key(mac(1)), "pushed out by identity {n}");
+        }
+        talks_to(&mut neighbor, &mut node);
+    }
+
+    /// With every key in use a newcomer's advert is still believed, but its
+    /// key is not kept, and the node says its table is full.
+    #[test]
+    fn a_newcomer_is_refused_a_slot_while_every_key_is_in_use() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = small_node(&authority);
+        for n in 1..=4 {
+            let mut peer = heard(&authority, &mut node, n);
+            talks_to(&mut peer, &mut node);
+        }
+
+        let raised = crate::load::alarms(|| {
+            let _ = heard(&authority, &mut node, 5);
+        });
+        assert!((1..=4).all(|n| node.has_live_key(mac(n))));
+        assert!(!node.has_live_key(mac(5)));
+        assert_eq!(raised.len(), 1, "{raised:?}");
+        assert_eq!(raised[0].detail.as_str(), "table=neighbor_keys");
+    }
+
+    /// A neighbour that has gone gives its slot up, though its adverts are
+    /// still being relayed here; one still talking does not.
+    #[test]
+    fn a_neighbor_that_went_silent_gives_its_slot_up() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = small_node(&authority);
+        let mut peers: Vec<_> = (1..=4).map(|n| heard(&authority, &mut node, n)).collect();
+        for peer in &mut peers {
+            talks_to(peer, &mut node);
+        }
+
+        node.set_time(Duration::from_secs(100_000), Clocked::At(100_000));
+        for peer in &mut peers {
+            hear_again(&mut node, peer, 2);
+        }
+        talks_to(&mut peers[0], &mut node);
+        for n in 5..=7 {
+            let _ = heard(&authority, &mut node, n);
+            assert!(node.has_live_key(mac(n)), "{n} got no slot");
+        }
+        assert!(node.has_live_key(mac(1)), "still talking");
+        assert!((2..=4).all(|n| !node.has_live_key(mac(n))));
+    }
+
+    /// Among keys nobody is using, the one cached first goes first, so a
+    /// neighbour just heard has the longest to be challenged and answer.
+    #[test]
+    fn the_unused_key_cached_first_goes_first() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = small_node(&authority);
+        for n in 1..=6 {
+            let _ = heard(&authority, &mut node, n);
+        }
+        assert!((1..=2).all(|n| !node.has_live_key(mac(n))));
+        assert!((3..=6).all(|n| node.has_live_key(mac(n))));
+    }
 }
