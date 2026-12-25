@@ -98,7 +98,8 @@ impl<
     /// Take back a record this node stored before a restart. It is verified
     /// exactly as [`ingest_revocation`](Self::ingest_revocation) does, but it
     /// is not a new purge: a small flood budget, no Trickle reset and no
-    /// announcement in the log.
+    /// announcement in the log. It is still owed one send on every interface,
+    /// even past that budget.
     ///
     /// Reached through
     /// [`CentralRouter::restore_revocations`](crate::CentralRouter::restore_revocations),
@@ -258,6 +259,8 @@ impl<
     ///
     /// A carried record is not a new purge. It keeps what was left of its flood
     /// budget, asks for no Trickle reset and is not announced in the log again.
+    /// Which interfaces it has crossed is not kept, so it goes out once more on
+    /// each, even with its budget spent.
     pub(crate) fn adopt_revocations(&mut self, prev: &Self) {
         // A purge `prev` had not yet been drained of is still owed its reset.
         self.trickle_reset_hint |= prev.trickle_reset_hint;

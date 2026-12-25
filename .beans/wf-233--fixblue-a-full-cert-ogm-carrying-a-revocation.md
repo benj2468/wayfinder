@@ -48,7 +48,13 @@ _Migrated from GitHub issue #233 (deleted after the move to beans, 2026-12-15), 
   (`RevocationList::attach_to_ogm`). Reproduced end to end over `blue`'s own
   `BleLink` in `libs/wayfinder-test/src/ble_integration_tests.rs`: before, the
   link refused the adverts and neither of two revocations crossed.
-- The design's open question is answered for a pair 0.1 s apart: the neighbour
-  kept its route through the refused adverts, before and after the fix. So the
-  loss was the revocation, not the route.
+- Seen once, with the sizing turned off, and not recorded by any test: two
+  full-certificate nodes, a fixed 30 ms interval, a fake advertiser that loses
+  nothing. Six adverts were refused, the neighbour heard nothing for 150 ms,
+  and it kept its route at the same TQ. This does not settle whether a real
+  Trickle interval or a lossy link would lose the route (design 45 §1).
+- Limit: a lazy node with 10 or more joined groups still sends no revocation
+  of its own over BLE (wf-anmm).
+- A record is sent over BLE, not confirmed: beside fast links it may get one
+  transmission, and a lost one is not repeated (design 48 proposes the repair).
 - Left: part 2, trimming the records from an advert this node relays.
