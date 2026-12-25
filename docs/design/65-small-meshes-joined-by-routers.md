@@ -15,9 +15,9 @@ node's adverts. Memory grows with the number of radios *N*, and the adverts on a
 channel with up to *N*². Ben asked (2026-12-24) whether Wayfinder should aim at
 small flat networks, say under 32 nodes, and connect them at layer 3.
 
-This design says yes. The simulations found a third limit besides memory and
-airtime: **a flat mesh stops routing well past about 10 hops, however large its
-table** (§4.2).
+This design says yes. The simulations also found that a flat mesh with room for every
+route lost traffic over long distances: on the grid tried, delivery fell below 90% at
+9 to 10 hops. That part is a routing weakness that can be improved (§4.2).
 
 ## 2. What works today
 
@@ -45,7 +45,7 @@ The smallest of these limits wins:
 |---|---|
 | routes held | STM32 17 radios, nRF and ESP 33, Linux 4,097 |
 | keys held, with certificates | about 9 radios on STM32 and 17 on nRF and ESP, until §5's fix (#574) |
-| distance | about 10 hops |
+| distance | 9 to 10 hops on §4's grid; it moves with the links and the hop penalty (§4.2) |
 | advert airtime | depends on the link, below |
 
 Airtime for adverts alone, *calculated* for a settled mesh at the slowest advert
@@ -102,13 +102,42 @@ Percent delivered, mean of 4 seeds (2 for 240 radios):
 - **The price is a detour.** The median packet between blocks took 4.3 ms against
   3.5 ms flat, at 120 radios.
 
-### 4.2 Why a big table does not save the flat mesh
+### 4.2 Why a big table did not save the flat mesh
 
-At 240 radios every node held a route to every other, yet far packets were lost. A
-24 by 5 grid shows why: route quality falls with each hop, and past about 8 hops
-the median is 0 out of 255. Nodes cannot tell which neighbour is nearer, and
-packets go round in circles. Up to 7 hops everything arrived. At 12 to 15 hops, 34
-to 44% of packets looped.
+At 240 radios every sampled pair held a route, yet far packets were lost: the route's
+quality had reached 0. Each hop takes 10 off a quality of at most 255, caps it at the
+link's own quality, and scales it by the share of adverts the neighbour echoes. At 0 a
+route is still used but cannot be compared with another, and packets go in circles.
+
+A 24 by 5 grid (120 radios, room for every route, 2 seeds) shows what moves the limit.
+No pair lacked a route in any of these runs.
+
+| links | quality lost per hop | routes at quality 0, 8-11 hops | looped, 8-11 hops | 12-15 | 16-19 |
+|---|---|---|---|---|---|
+| as in §4 (quality 177 to 196) | 10 (today) | 38 of 60 | 2 to 4% | 34 to 44% | 48 to 49% |
+| near perfect (252 to 255) | 10 (today) | 13 of 60 | 0% | 18 to 20% | 52 to 56% |
+| as in §4 | 3 | 0 of 60 | 0% | 0% | 0 to 2% |
+| near perfect | 3 | 0 of 60 | 0 to 3% | 0 to 3% | 0% |
+
+So better links help a little and a smaller penalty helps a lot. The perfect-link
+figure of about 25 hops was not reached even with near-perfect links, because of the
+echo share. `wf-z3r0` already tracks this, and these numbers are added to it.
+
+**With the smaller penalty the 240-radio flat mesh does much better,** given room for
+every route (2 seeds):
+
+| 240 radios | routes held | to another block | to HQ | from HQ | adverts per radio |
+|---|---|---|---|---|---|
+| flat, penalty 10 (today) | 512 | 79 | 70 | 64 | 32/s |
+| flat, penalty 3 | 512 | 94 | 87 | 82 | 32/s |
+| flat, penalty 3 | 64 | 67 | 72 | 15 | 31/s |
+| 8 joined, penalty 10 | 32 | 99 | 99 | 100 | 4/s |
+
+It falls below 90% at 15 hops instead of 9 to 10. It is worth pursuing, but it does not
+replace small meshes: it does nothing for a board's table or for adverts, which are
+what limit boards and slow links. It also has costs not measured here. It makes long
+detours look cheaper, which already costs a crowded LoRa channel some delivery
+(`wf-l0ra`), and nodes with different penalties would compare unlike numbers.
 
 ### 4.3 When a router dies
 
@@ -208,7 +237,9 @@ by the routing protocol, is the usual answer, and needs its own design.
 
 ## 7. Decisions
 
-1. **Aim Wayfinder at small meshes,** with §3's sizes as the documented advice.
+1. **Aim Wayfinder at small meshes,** with §3's sizes as the documented advice. The
+   reasons are board memory and advert airtime, which a routing fix does not change.
+   A large all-Linux mesh on fast links stays possible, and `wf-z3r0` would extend it.
 2. **Join them with IP routers** on Linux nodes, two per border. No bridging, and no
    default route inside the routing engine.
 3. **Fix the key cache first** (#574), then the broadcast leak, then the module
@@ -221,7 +252,7 @@ by the routing protocol, is the usual answer, and needs its own design.
 ## 8. Limits of these results
 
 - **Simulated radios.** Nothing here ran on hardware.
-- **One fixed grid.** No moving radios, and no lossy or uneven terrain.
+- **One fixed grid**, and a longer one in §4.2. No moving radios, and no lossy or uneven terrain.
 - **Two radios in one box are ideal.** Real ones next to each other interfere, even
   on nearby channels.
 - **Joined meshes in §4 use a small Python stand-in for IP forwarding.** It has no
@@ -232,5 +263,5 @@ by the routing protocol, is the usual answer, and needs its own design.
 - **§3's airtime table is arithmetic**, not a simulation.
 
 The harness, every result and the commands are in `design-65/` on the branch
-`claude/project-thread-9jda7c` (`0e8496ab`), not for merging. It is `main` plus #564
+`claude/project-thread-9jda7c` (`43348b24`), not for merging. It is `main` plus #564
 and #568 with the table sizes made adjustable.
