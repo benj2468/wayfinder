@@ -859,9 +859,11 @@ impl<
         }
     }
 
-    /// Seed this boot's challenge-nonce session: a one-line forward to
+    /// Seed this boot's challenge-nonce session with
     /// [`CentralRouter::seed_session`](wayfinder::CentralRouter::seed_session),
-    /// which carries its rules (one call per boot; a second is ignored).
+    /// which carries its rules (one call per boot; a second is ignored), and
+    /// number the boot for whoever reads the node's log
+    /// ([`wayfinder_log::set_boot_id`]).
     ///
     /// A board calls it once at bring-up with 32 bytes drawn from its TRNG on
     /// *every* boot, never stored and never derived from the identity seed,
@@ -869,6 +871,7 @@ impl<
     /// gives the same state in either order. Without it, a board that holds a
     /// credential proves no neighbour, so it has no routes (design 51 §4.2).
     pub fn seed_session(&mut self, entropy: wayfinder::wayfinder_auth::SessionEntropy) {
+        wayfinder_log::set_boot_id(entropy.boot_id());
         self.router.seed_session(entropy);
     }
 
@@ -1743,6 +1746,16 @@ mod tests {
         driver.seed_session(wayfinder_auth::SessionEntropy::from_random_bytes([7; 32]));
 
         assert!(driver.router.nonce_session_seeded());
+    }
+
+    /// The same draw numbers the boot for a log client, so every board says
+    /// when it restarted without a second trip to its random source (wf-g8d8).
+    #[test]
+    fn seed_session_gives_the_log_its_boot_id() {
+        let mut driver = unseeded_driver();
+        driver.seed_session(wayfinder_auth::SessionEntropy::from_random_bytes([7; 32]));
+
+        assert!(wayfinder_log::logs_since(0, 1).boot_id.is_some());
     }
 
     /// A session seeded at bring-up is carried into the credential the board

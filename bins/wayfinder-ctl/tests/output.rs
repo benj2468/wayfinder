@@ -215,6 +215,7 @@ fn empty_logs_reads_clearly() {
         next_seq: 0,
         dropped: 0,
         filter: "info".to_string(),
+        boot_id: None,
     };
     let human = output::logs(&v, OutputFormat::Human).unwrap();
     assert!(human.contains("no log records retained"), "got: {human}");
@@ -227,6 +228,7 @@ fn logs_human_renders_uptime_level_target_and_message() {
         next_seq: 8,
         dropped: 0,
         filter: "info,batman=trace".to_string(),
+        boot_id: None,
     };
     let human = output::logs(&v, OutputFormat::Human).unwrap();
     // Uptime is rendered as seconds.millis, matching the TUI's Logs tab so the
@@ -247,6 +249,7 @@ fn logs_human_reports_the_filter_and_resume_point() {
         next_seq: 8,
         dropped: 0,
         filter: "info,batman=trace".to_string(),
+        boot_id: None,
     };
     let human = output::logs(&v, OutputFormat::Human).unwrap();
     // Without the filter an operator cannot tell "nothing happened" from
@@ -262,6 +265,7 @@ fn logs_human_shows_a_gap_when_records_were_dropped() {
         next_seq: 901,
         dropped: 42,
         filter: "trace".to_string(),
+        boot_id: None,
     };
     let human = output::logs(&v, OutputFormat::Human).unwrap();
     // A gap must read as a gap rather than the numbering quietly closing over
@@ -277,6 +281,7 @@ fn logs_json_is_valid_and_complete() {
         next_seq: 8,
         dropped: 3,
         filter: "info".to_string(),
+        boot_id: None,
     };
     let json = output::logs(&v, OutputFormat::Json).unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
