@@ -7021,6 +7021,23 @@ mod ogm_auth_integration {
                 "at {s} s"
             );
         }
+
+        // Its key is displaced between its frame and the poll. Nothing can be
+        // sent, so it is not charged an attempt: once the key is back it is
+        // challenged at once.
+        let at = Duration::from_secs(7);
+        frame_from_peer(&mut node);
+        hear(&mut node, crate::auth::MAX_NEIGHBOR_KEYS as u8 + 2);
+        assert!(!node.auth().expect("auth").has_live_key(mac(2)), "setup");
+        assert_eq!(
+            node.next_challenge_after(at),
+            None,
+            "a driver would wake for nothing"
+        );
+        assert!(node.poll_challenge(at, &mut tx).is_none());
+        hear(&mut node, 2);
+        frame_from_peer(&mut node);
+        assert!(node.poll_challenge(at, &mut tx).is_some());
     }
 
     /// An OGM signed for another mesh (different trust anchor) is dropped — the
