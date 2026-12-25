@@ -243,8 +243,9 @@ Removing those records from **that interface's copy** loses nothing:
   record does not cross (§3.6). A relay does not store a record that revokes
   itself, so it does not repeat that one either.
 
-Otherwise, what the trim costs is latency. Across that one link, the record moves at the
-relay's own OGM cadence instead of at forwarding speed. It is not lost.
+Otherwise, what the trim costs is latency. Across that one link, the record
+moves at the relay's own OGM cadence instead of at forwarding speed. It is not
+lost.
 
 **The decision lives in `wayfinder-driver-core`, not in the shells.** The
 root `CLAUDE.md` puts a behaviour change in the core, with each shell doing
@@ -379,8 +380,9 @@ never carried is wf-5yr6.
 ### 3.6 Full-cert on legacy BLE: say so at startup
 
 After Parts 1 and 2, full-cert distribution on a legacy BLE link has:
-- 10 B of headroom on a forwarded OGM;
-- 0 B on a forwarded OGM that also carries a multicast TVLV.
+- 0 B of headroom on a forwarded OGM (270 B);
+- none for a forwarded OGM that also carries a multicast TVLV. It is 280 B
+  with one group, and the link refuses it (wf-xw0d).
 
 It cannot carry a revocation at all. The `libs/blue` docs already call lazy
 distribution "the intended shape for a constrained link like this one".
@@ -458,7 +460,8 @@ only see a TQ dip is still open (§1).
   (§3.4).
 - No new metric. A refused send already counts against the link once #213
   surfaces a link's own counters. With this design those refusals should
-  fall to zero on BLE in lazy mode. That check belongs in the Part 2 PR.
+  fall to zero on BLE in lazy mode. The tests check the size of every copy
+  (§7); nobody has yet counted refusals on a running BLE relay.
 
 ## 7. Tests (written first)
 
