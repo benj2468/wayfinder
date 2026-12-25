@@ -1040,6 +1040,57 @@ node's OGM, as every driver shell does (design 61): up to 4 ms, 40 ms or 2 s,
 by `Link.speed`. The browser sandbox does the same. Tick timing leaves the wait
 off, since a wait shorter than a tick would be rounded up to one.
 
+### Small meshes joined by Linux gateways
+
+One mesh works best small, so a large or mixed network is better as several,
+joined by IP routing on Linux machines with a node in each (design 65).
+`gateway.JoinedMeshes(sim, meshes, gateways)` plays those machines: hosts send
+IPv4 packets in Ethernet frames, each mesh carries them with the real routing
+code, and `JoinedMeshes.stream` returns the same `Flow` a mesh's own stream
+does. The first gateway is active and the rest stand by. When it dies the next
+takes over after `TAKEOVER_S`, 3.6 s, against 3.0 to 3.2 s measured with real
+Linux gateways and keepalived. The gateways' own keep-alive messages and ARP are
+not modelled. Give each mesh links of its own, or its nodes hear the others' and
+the meshes merge.
+
+**Under water** a link carries sound. `acoustic.AcousticChannel` has a modem's
+range, the absorption that grows with pitch, the sea's noise, and sound's
+1.5 km/s: `ChannelSample.latency_ms` on a `Medium` link is travel time, so
+frames collide where and when they arrive, not when they are sent. Echoes,
+layers of water and Doppler are left out, and Wayfinder has no driver for an
+acoustic modem.
+
+`sim/scenarios/ocean_survey.py` joins six drones on Wi-Fi and six subs on sound
+through Linux buoys, and sinks one buoy half way. Means of 20 seeds:
+
+| | readings to base, before / after | instructions to subs, before / after | sea's airtime spent on adverts |
+| --- | --- | --- | --- |
+| one mesh | 20% / 32% | 12% / 14% | 77% |
+| one mesh, slow | 83% / 77% | 81% / 76% | 5% |
+| joined, one buoy | 90% / 0% | 88% / 0% | 2% |
+| joined, two buoys | 86% / 89% | 89% / 88% | 2% |
+
+In one mesh the drones' adverts fill the water. Advertising as rarely as the
+subs do fixes most of that, but then the drones' adverts come up to five minutes
+apart too. Two meshes let each side keep its own pace.
+
+`sim/scenarios/valley_rescue.py` joins search teams in two valleys through boxes
+on the ridge, and takes the battery out of the one carrying a call for a minute.
+40 seeds, and the longest silence on the call in each:
+
+| | delivered while it is down | median silence | worst | over 5 s |
+| --- | --- | --- | --- | --- |
+| one gateway | 0% | 68.0 s | 106.0 s | 40 of 40 |
+| two gateways | 91% | 3.7 s | 21.1 s | 9 of 40 |
+| two gateways, keep-alives | 91% | 3.7 s | 42.5 s | 3 of 40 |
+| one mesh | 85% | 7.4 s | 25.7 s | 27 of 40 |
+| one mesh, keep-alives | 90% | 2.5 s | 30.1 s | 13 of 40 |
+
+So a second gateway removes the single point of failure, and most calls are back
+as soon as it takes over. The rest wait for the routing inside a valley, where
+some radios reached the second box through the first. Keep-alives make those
+fewer and not shorter (wf-g8wy).
+
 ### Showcase scenarios and the results page
 
 `failover.py`, `captured_device.py`, `coverage_per_relay.py`, `crowded_lora.py`,

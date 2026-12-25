@@ -20,8 +20,8 @@ G1 = Gateway("g1", {"air": "g1.air", "sea": "g1.sea"})
 G2 = Gateway("g2", {"air": "g2.air", "sea": "g2.sea"})
 
 
-def _joined(*gateways: Gateway, **kwargs) -> tuple[Simulation, JoinedMeshes]:
-    sim = Simulation(
+def _simulation() -> Simulation:
+    return Simulation(
         [
             Node(n, mobility=Static(Vec3()), trickle=FAST)
             for members in MESHES.values()
@@ -30,6 +30,10 @@ def _joined(*gateways: Gateway, **kwargs) -> tuple[Simulation, JoinedMeshes]:
         [Link(members, PerfectWire(), name=m) for m, members in MESHES.items()],
         timing="arrival",
     )
+
+
+def _joined(*gateways: Gateway, **kwargs) -> tuple[Simulation, JoinedMeshes]:
+    sim = _simulation()
     return sim, JoinedMeshes(sim, MESHES, gateways or (G1, G2), **kwargs)
 
 
@@ -56,6 +60,15 @@ def test_a_packet_inside_one_mesh_does_not_touch_a_gateway():
     sim.run(until_s=20)
     assert flow.delivery_ratio() == 1.0
     assert {h.sender for seq, _ in flow.sent for h in flow.hops(seq)} == {"a1"}
+
+
+def test_one_mesh_alone_needs_no_gateway():
+    sim = _simulation()
+    alone = JoinedMeshes(sim, {"air": ("a1", "a2")}, ())
+    flow = alone.stream("a1", "a2", rate_hz=2, start_s=5, duration_s=5)
+    sim.run(until_s=12)
+    assert flow.delivery_ratio() == 1.0
+    assert alone.active is None
 
 
 def test_the_standby_takes_over_after_the_takeover_time():
