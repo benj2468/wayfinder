@@ -1750,11 +1750,12 @@ impl<
     ///
     /// Every shell that runs a real node calls this once at startup, whether
     /// or not auth is configured, and before or after restoring a stored
-    /// credential: the two orders give the same state. Without it, challenge
-    /// and renewal nonces fall back to a key that is the same in every
-    /// session, so a node's `k`-th nonce repeats after every restart and an
-    /// answer recorded in an earlier session proves the neighbour again
-    /// (wf-qnp6, design 51).
+    /// credential: the two orders give the same state. Without it the node
+    /// issues and answers no next-hop challenge and requests no renewal, since
+    /// its nonces would repeat after every restart and an answer recorded in
+    /// an earlier session would prove the neighbour again (wf-qnp6, design 51
+    /// §4.2). It counts what it refused in
+    /// [`challenges_refused_unseeded`](auth::OgmAuth::challenges_refused_unseeded).
     ///
     /// A second call is ignored, wherever the first session is held, so
     /// nothing can restart the counter under a new key mid-session. Its only
@@ -1771,9 +1772,8 @@ impl<
     }
 
     /// Whether this node holds a nonce session, in the router or in its
-    /// installed auth state. `false` means its challenge nonces repeat across
-    /// restarts: a shell that never called
-    /// [`seed_session`](Self::seed_session).
+    /// installed auth state. `false` means it can prove no neighbour: a shell
+    /// that never called [`seed_session`](Self::seed_session).
     pub fn nonce_session_seeded(&self) -> bool {
         self.nonce_session.is_some() || self.auth.as_ref().is_some_and(auth::OgmAuth::has_session)
     }

@@ -48,8 +48,8 @@ impl<
     /// compute. It is the same in every session, though, since the identity
     /// seed is persisted, so on its own it repeats nonces across restarts
     /// (wf-qnp6). The session key mixes this boot's entropy into it
-    /// ([`SessionEntropy::session_key`](wayfinder_auth::SessionEntropy::session_key));
-    /// this key is used bare only by an unseeded state.
+    /// ([`SessionEntropy::session_key`](wayfinder_auth::SessionEntropy::session_key)),
+    /// and this key is never used bare.
     fn nonce_prf_key(&self) -> [u8; 32] {
         #[expect(
             clippy::expect_used,
@@ -89,10 +89,35 @@ impl<
         self.nonces.take().map(|keyed| keyed.session)
     }
 
-    /// Whether a nonce session is installed. Without one, nonces fall back to
-    /// the long-lived key and repeat across restarts (wf-qnp6).
+    /// Whether a nonce session is installed. Without one, this node proves no
+    /// neighbour, answers no challenge and requests no renewal (design 51
+    /// §4.2).
     pub fn has_session(&self) -> bool {
         self.nonces.is_some()
+    }
+
+    /// Challenges not issued, challenges not answered and renewal requests not
+    /// built because no nonce session is installed (design 51 §4.2, §6).
+    ///
+    /// Anything but zero means this node's shell never called
+    /// [`CentralRouter::seed_session`](crate::CentralRouter::seed_session).
+    /// With `require_proof` off it is the only sign of that.
+    pub fn challenges_refused_unseeded(&self) -> u64 {
+        self.challenges_refused_unseeded
+    }
+
+    /// `None`, and counted, when no nonce session is installed: the guard each
+    /// exchange that needs a nonce or an epoch starts with. Not part of
+    /// [`next_nonce_input`](Self::next_nonce_input), because the delivery
+    /// ledger draws from that on ordinary directed frames, which are not
+    /// refused exchanges.
+    pub(super) fn require_session(&mut self) -> Option<()> {
+        if self.nonces.is_none() {
+            self.challenges_refused_unseeded = self.challenges_refused_unseeded.saturating_add(1);
+            trace!("drop: no nonce session seeded");
+            return None;
+        }
+        Some(())
     }
 
     /// The installed session's key and last-spent counter, for tests to
@@ -103,24 +128,18 @@ impl<
     }
 
     /// Spend the next nonce counter, returning the PRF key to derive the
-    /// nonce under and the counter value. `None` once the counter is
-    /// exhausted, which a `u64` incremented per challenge never reaches.
+    /// nonce under and the counter value. `None` without a session, since any
+    /// other key would repeat its nonces across restarts (wf-qnp6), and once
+    /// the counter is exhausted, which a `u64` incremented per challenge never
+    /// reaches.
     ///
     /// Shared by the next-hop challenge and the renewal request (design 51
     /// §9.3): one key and one counter, separated by each caller's domain.
     pub(super) fn next_nonce_input(&mut self) -> Option<([u8; 32], u64)> {
-        match self.nonces.as_mut() {
-            Some(keyed) => {
-                let seq = keyed.session.counter.checked_add(1)?;
-                keyed.session.counter = seq;
-                Some((keyed.key, seq))
-            }
-            None => {
-                let seq = self.unseeded_counter.checked_add(1)?;
-                self.unseeded_counter = seq;
-                Some((self.nonce_prf_key(), seq))
-            }
-        }
+        let keyed = self.nonces.as_mut()?;
+        let seq = keyed.session.counter.checked_add(1)?;
+        keyed.session.counter = seq;
+        Some((keyed.key, seq))
     }
 
     /// Build the `context` a challenge response is tagged under: the domain
@@ -154,13 +173,15 @@ impl<
     ///
     /// Returns `None` — fails closed — when `neighbor` is not a verified,
     /// unexpired member, since there would be no key to check an answer
-    /// against. A second challenge to a neighbor already outstanding replaces
+    /// against, and when no nonce session is installed, since the nonce would
+    /// repeat after a restart. A second challenge to a neighbor already outstanding replaces
     /// it: only the newest nonce is ever accepted, so a response in flight for
     /// the superseded one is correctly refused.
     pub fn issue_challenge(&mut self, neighbor: Mac) -> Option<[u8; CHALLENGE_NONCE_LEN]> {
         // Fail closed for an unverified or lapsed peer, on the same
         // `live_neighbor` rule every other pairwise lookup goes through.
         self.live_neighbor(neighbor)?;
+        self.require_session()?;
 
         let high_at_issue = self.recv_high_water(neighbor);
         let (key, seq) = self.next_nonce_input()?;
@@ -206,7 +227,8 @@ impl<
     /// applies to its `body` argument) or when `challenger` is not a
     /// verified, unexpired member — there is no pairwise key to answer
     /// under, and answering an outsider would tell it nothing but cost this
-    /// node work.
+    /// node work. `None` too when no nonce session is installed: the report's
+    /// epoch would repeat after a restart (design 51 §6).
     pub fn answer_challenge(
         &mut self,
         challenger: Mac,
@@ -217,6 +239,7 @@ impl<
             return None;
         };
         let key = self.live_neighbor(challenger)?.pairwise_key;
+        self.require_session()?;
         let row = self.live_row(challenger)?;
         let mut report = [0u8; DELIVERY_REPORT_LEN];
         report[..4].copy_from_slice(&row.epoch.to_le_bytes());

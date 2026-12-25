@@ -1111,14 +1111,9 @@ pub struct OgmAuth<
     /// `seed_session`, and handed back by `take_session` when this state is
     /// replaced or dropped, so the counter outlives any one credential.
     nonces: Option<KeyedSession>,
-    /// The counter an *unseeded* state draws from, under the long-lived key
-    /// alone — today's behaviour, which repeats nonces across restarts
-    /// (wf-qnp6).
-    ///
-    /// Kept only until every shell seeds a session: a board that does not
-    /// yet would otherwise prove no neighbour at all. The fail-closed rule of
-    /// design 51 §4.2 replaces it once they all do (wf-bw8g).
-    unseeded_counter: u64,
+    /// Exchanges refused because no nonce session is installed; see
+    /// [`challenges_refused_unseeded`](Self::challenges_refused_unseeded).
+    challenges_refused_unseeded: u64,
     /// Next-hop proof challenges issued and not yet answered.
     in_progress: HVec<OutstandingChallenge, MAX_IN_PROGRESS_PROOF>,
     /// The `(sender, counter)` of the last next-hop proof response whose
@@ -1290,7 +1285,7 @@ impl<
             next_renewal_poll: Duration::ZERO,
             pending_renewal: None,
             nonces: None,
-            unseeded_counter: 0,
+            challenges_refused_unseeded: 0,
             restart_candidate: None,
             in_progress: HVec::new(),
             ogm_crypto_ops: 0,

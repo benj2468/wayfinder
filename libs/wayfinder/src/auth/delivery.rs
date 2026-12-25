@@ -141,7 +141,7 @@ impl<
     /// none, and replaced if the row there belongs to another identity. With
     /// the ledger full, a new row takes the least-recently-used slot.
     ///
-    /// `None` only for a ledger of capacity zero, or once the nonce counter a
+    /// `None` only for a ledger of capacity zero, without a nonce session, or once the nonce counter a
     /// new row's epoch draws from is exhausted. Design 36 §4.1 will also refuse
     /// a row when every slot holds a struck or quarantined neighbour.
     fn ledger_row(&mut self, mac: Mac, ed_pubkey: [u8; 32]) -> Option<&mut DeliveryRow> {
@@ -176,8 +176,8 @@ impl<
     /// An empty row for `mac` under `identity`, with a new epoch.
     ///
     /// The epoch is a nonce draw under its own domain, so it differs between
-    /// rows of one session and, once the shell seeds a session, between boots.
-    /// An unseeded board can repeat one across a restart (wf-0ovf).
+    /// rows of one session and between boots. `None` without a session, which
+    /// could only repeat one (design 51 §6).
     fn fresh_row(&mut self, mac: Mac, identity: [u8; IDENTITY_LEN]) -> Option<DeliveryRow> {
         let (key, seq) = self.next_nonce_input()?;
         let [e0, e1, e2, e3, ..] = frame_tag(&key, seq, DELIVERY_EPOCH_DOMAIN, &mac.0);
