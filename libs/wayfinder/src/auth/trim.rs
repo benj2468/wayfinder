@@ -1,7 +1,6 @@
 //! Cutting revocation records out of a relayed OGM that is too long for one of
 //! this node's links (design 45 §3.3).
 
-#[allow(unused_imports)]
 use super::*;
 
 /// Drop [`TvlvType::Revoke`] records from the OGM in `buf[..len]`, the last one
@@ -17,8 +16,44 @@ use super::*;
 /// `buf` comes off the air. An OGM whose records do not add up to its
 /// `tvlv_len` and to `len` is left as it is.
 pub fn trim_revocations(buf: &mut [u8], len: usize, limit: usize) -> usize {
-    let _ = (buf, limit);
-    len
+    let Some(ogm) = buf.get_mut(..len) else {
+        return len;
+    };
+    let mut kept = len;
+    while kept > limit {
+        let Some((start, end)) = last_revocation(&ogm[..kept]) else {
+            break;
+        };
+        ogm.copy_within(end..kept, start);
+        kept -= end - start;
+        // Fits: it is less than the `tvlv_len` that `last_revocation` checked.
+        let tvlv_len = (kept - OGM_HDR) as u16;
+        ogm[TVLV_LEN_OFF..OGM_HDR].copy_from_slice(&tvlv_len.to_be_bytes());
+    }
+    kept
+}
+
+/// Where the last [`TvlvType::Revoke`] record in `ogm` starts and ends, header
+/// included. `None` if there is none, or the records do not add up.
+fn last_revocation(ogm: &[u8]) -> Option<(usize, usize)> {
+    let (hdr, tail) = BatmanOgmPacket::ref_from_prefix(ogm).ok()?;
+    if usize::from(u16::from_be(hdr.tvlv_len)) != tail.len() {
+        return None;
+    }
+    let mut last = None;
+    let mut off = 0;
+    while off < tail.len() {
+        let (record, _) = BatmanTvlvHdr::ref_from_prefix(&tail[off..]).ok()?;
+        let end = off + TVLV_HDR + usize::from(u16::from_be(record.len));
+        if end > tail.len() {
+            return None;
+        }
+        if record.tvlv_type == TvlvType::Revoke.as_u8() {
+            last = Some((OGM_HDR + off, OGM_HDR + end));
+        }
+        off = end;
+    }
+    last
 }
 
 #[cfg(test)]

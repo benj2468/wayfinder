@@ -1586,7 +1586,7 @@ const INTERFACE_SET_FITS_ROUTER: () = assert!(
 /// One planned frame's transmit decision: the bytes to put on the wire, and the
 /// interfaces to put them on.
 ///
-/// Constructed only by [`plan_dispatch`] — the fields are private because every
+/// Constructed only by [`plan_dispatch`] and [`plan_deferred`] — the fields are private because every
 /// invariant here is something that function establishes: the payload is
 /// authenticated (or legitimately needs no tag); every target is an interface
 /// the driver actually holds (`< num_interfaces`), which is what lets a caller
@@ -1656,8 +1656,50 @@ pub fn plan_deferred<'a>(
     deferred: Deferred,
     fan_out: &[Option<FanOut>],
 ) -> Option<DispatchPlan<'a>> {
-    let _ = (buf, deferred, fan_out);
-    None
+    let Deferred { len, interfaces } = deferred;
+    let limit = interfaces
+        .iter()
+        .map(|idx| payload_limit(fan_out, idx))
+        .max()?;
+    let trimmed = wayfinder::auth::trim_revocations(buf, len, limit);
+    trace!(len, trimmed, limit, "trimmed revocations for link cap");
+    if trimmed > limit {
+        trace!(len = trimmed, limit, "drop: frame exceeds link cap");
+        return None;
+    }
+    let (targets, deferred) = split_by_limit(interfaces, trimmed, fan_out);
+    Some(DispatchPlan {
+        payload: buf.get(..trimmed)?,
+        targets,
+        deferred,
+    })
+}
+
+/// The longest payload link `idx` takes, by its declared frame size.
+fn payload_limit(fan_out: &[Option<FanOut>], idx: usize) -> usize {
+    match fan_out.get(idx) {
+        Some(Some(link)) => link.max_frame_len.saturating_sub(LINK_FRAME_HEADER_LEN),
+        _ => usize::MAX,
+    }
+}
+
+/// Split `interfaces` into those that take a payload of `len` bytes and those
+/// that do not.
+fn split_by_limit(
+    interfaces: InterfaceSet,
+    len: usize,
+    fan_out: &[Option<FanOut>],
+) -> (InterfaceSet, InterfaceSet) {
+    let mut fits = InterfaceSet::default();
+    let mut too_long = InterfaceSet::default();
+    for idx in interfaces.iter() {
+        if len <= payload_limit(fan_out, idx) {
+            fits.insert(idx);
+        } else {
+            too_long.insert(idx);
+        }
+    }
+    (fits, too_long)
 }
 
 /// Decide how to put one planned frame on the wire: authenticate it, then
@@ -1667,7 +1709,8 @@ pub fn plan_deferred<'a>(
 /// tokio host loop, the embedded loop, and the synchronous tick loop. Only the
 /// I/O differs between them, so they each drive this and then transmit
 /// [`payload`](DispatchPlan::payload) on every interface in
-/// [`targets`](DispatchPlan::targets).
+/// [`targets`](DispatchPlan::targets), then plan again with [`plan_deferred`]
+/// until that has nothing left.
 ///
 /// `buf` holds the frame body in `buf[..body_len]` and **must** reserve at
 /// least [`DIRECTED_TRAILER_LEN`] spare bytes after it for a tag to be written
@@ -1787,10 +1830,15 @@ pub fn plan_dispatch<'a, R: RouterOps>(
         note_directed_sent(router, dst, protocol, &buf[..body_len]);
     }
 
+    let (targets, deferred) = if pkt_type == Some(BatmanPacketType::Ogm) {
+        split_by_limit(targets, send_len, fan_out)
+    } else {
+        (targets, InterfaceSet::default())
+    };
     Some(DispatchPlan {
         payload: &buf[..send_len],
         targets,
-        deferred: InterfaceSet::default(),
+        deferred,
     })
 }
 

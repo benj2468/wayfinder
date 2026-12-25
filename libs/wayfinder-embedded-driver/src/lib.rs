@@ -64,6 +64,7 @@ use wayfinder_driver_core::OutgoingFrame;
 use wayfinder_driver_core::handle_link_result;
 use wayfinder_driver_core::note_send_result;
 use wayfinder_driver_core::note_staging;
+use wayfinder_driver_core::plan_deferred;
 use wayfinder_driver_core::plan_dispatch;
 use wayfinder_driver_core::poll_due_all;
 use wayfinder_driver_core::poll_due_renewal;
@@ -1343,7 +1344,7 @@ async fn dispatch<
             warn!("drop: no room for auth trailer");
             continue;
         }
-        let Some(plan) = plan_dispatch(
+        let mut next = plan_dispatch(
             router,
             now,
             dst,
@@ -1352,18 +1353,20 @@ async fn dispatch<
             body_len,
             &mut stage.frames[i].payload,
             fan_out,
-        ) else {
-            continue; // auth on but untaggable — drop rather than emit in clear
-        };
-
-        let data = LinkFrameData {
-            dst,
-            protocol,
-            payload: plan.payload(),
-        };
-
-        for idx in plan.targets().iter() {
-            send_on(links, router, idx, mac, &data, now).await;
+        );
+        // No plan at all means auth is on but this frame cannot be tagged: it
+        // is dropped rather than emitted in the clear.
+        while let Some(plan) = next {
+            let data = LinkFrameData {
+                dst,
+                protocol,
+                payload: plan.payload(),
+            };
+            for idx in plan.targets().iter() {
+                send_on(links, router, idx, mac, &data, now).await;
+            }
+            let deferred = plan.deferred();
+            next = plan_deferred(&mut stage.frames[i].payload, deferred, fan_out);
         }
     }
 }

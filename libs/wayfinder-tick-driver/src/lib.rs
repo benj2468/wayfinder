@@ -48,6 +48,7 @@ use wayfinder_driver_core::Egress;
 use wayfinder_driver_core::MeshSink;
 use wayfinder_driver_core::OutgoingFrame;
 use wayfinder_driver_core::handle_mesh_frame;
+use wayfinder_driver_core::plan_deferred;
 use wayfinder_driver_core::plan_dispatch;
 use wayfinder_driver_core::poll_due_challenges;
 use wayfinder_driver_core::poll_due_deliveries;
@@ -595,7 +596,9 @@ impl Driver {
     fn dispatch_one(&mut self, now: Duration, mut staged: StagedFrame) {
         let body_len = staged.payload.len();
         staged.payload.resize(body_len + MAX_TRAILER_LEN, 0);
-        let Some(plan) = plan_dispatch(
+        // No plan at all means auth is on but this frame cannot be tagged: it is
+        // dropped rather than emitted in the clear.
+        let mut next = plan_dispatch(
             &mut self.router,
             now,
             staged.dst,
@@ -604,17 +607,13 @@ impl Driver {
             body_len,
             &mut staged.payload,
             &self.fan_out,
-        ) else {
-            return; // auth on but untaggable — drop rather than emit in the clear
-        };
-        // Collect before sending: the plan borrows `staged.payload`, and
-        // `send_on` needs `&mut self`.
-        let targets = plan.targets();
-        let send_len = plan.payload().len();
-        staged.payload.truncate(send_len);
-
-        for idx in targets.iter() {
-            self.send_on(idx, staged.dst, staged.protocol, &staged.payload, now);
+        );
+        while let Some(plan) = next {
+            for idx in plan.targets().iter() {
+                self.send_on(idx, staged.dst, staged.protocol, plan.payload(), now);
+            }
+            let deferred = plan.deferred();
+            next = plan_deferred(&mut staged.payload, deferred, &self.fan_out);
         }
     }
 
