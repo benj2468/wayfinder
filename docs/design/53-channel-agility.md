@@ -73,9 +73,9 @@ settled on seeds 0-11; the table is seeds 100-139.
 schedule (two draws of the same forty fields; before, every run shared one
 schedule). The order of the responses is the same in every row, and delivery is
 1 to 3 points higher (about 64% undisturbed). One result does not hold: after a
-jammer on all sixteen channels, 40 of 40 fields whole within 55 s was the luck of
-that one schedule. The build that measured it gives 113 of 120 on three drawn
-schedules, and later ones 115 of 120 and 72 of 80 (wf-r3gp). Most of the rest
+jammer on all sixteen channels, 40 of 40 fields whole within 55 s was too small a
+sample. On 100 fields and two drawn schedules, the build that measured it gives
+186 of 200, and a later one (05602d02) 190 of 200 (wf-r3gp). Most of the rest
 need a minute or two, but the rule can also leave a radio or two on another
 channel for minutes, in one run for as long as it was followed, 615 s (wf-7bj6).
 The scenario's docstring has the current numbers.
