@@ -179,14 +179,17 @@ pub trait LinkT: Send {
 /// copies into one transmission pays off, and how large that one transmission
 /// may be.
 ///
-/// The two travel together because the cap only matters where a merge can
-/// happen. A merged frame is larger than any one directed copy — its
-/// destination list is the union (6 bytes per extra peer), and on an
-/// authenticated node it carries a signature trailer where a copy carries a
-/// pairwise tag (48 bytes more) — so on a small-MTU radio a multicast whose
-/// copies each fit can merge into a frame the radio refuses. That loses every
-/// listener at once, so the collapse checks `max_frame_len` first and keeps the
-/// directed copies when the merged frame would not fit.
+/// The cap also decides what an OGM carries on this link: revocation records
+/// that would take it past `max_frame_len` are left out of it (design 45). So a
+/// link that declares less than it can carry loses those.
+///
+/// The cap matters for a merge because a merged frame is larger than any one
+/// directed copy — its destination list is the union (6 bytes per extra peer),
+/// and on an authenticated node it carries a signature trailer where a copy
+/// carries a pairwise tag (48 bytes more) — so on a small-MTU radio a multicast
+/// whose copies each fit can merge into a frame the radio refuses. That loses
+/// every listener at once, so the collapse checks `max_frame_len` first and
+/// keeps the directed copies when the merged frame would not fit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FanOut {
     /// The number of distinct terminal destinations behind this link at which

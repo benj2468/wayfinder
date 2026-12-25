@@ -1,10 +1,10 @@
 ---
 # wf-233
 title: 'fix(blue): a full-cert ogm carrying a revocation exceeds ble''s 270 b cap and is never sent'
-status: todo
+status: completed
 type: bug
 created_at: 2026-12-06T17:53:07Z
-updated_at: 2026-12-25T22:00:00Z
+updated_at: 2026-12-25T20:27:09Z
 ---
 
 🤖 **security-engineer**: found while measuring design 27 §10's fragment counts (roadmap S.2).
@@ -57,4 +57,17 @@ _Migrated from GitHub issue #233 (deleted after the move to beans, 2026-12-15), 
   of its own over BLE (wf-anmm).
 - A record is sent over BLE, not confirmed: beside fast links it may get one
   transmission, and a lost one is not repeated (design 48 proposes the repair).
-- Left: part 2, trimming the records from an advert this node relays.
+
+## Summary of Changes
+
+A revocation no longer stops an advert from crossing a link that is too small for both, in two PRs.
+
+- Part 1 (PR 584): a node builds its own adverts for each link (`poll_due_ogms`, `libs/wayfinder-driver-core/src/lib.rs`), and `RevocationList::attach_to_ogm` puts a revocation the link has not carried yet first.
+- Part 2 (PR 585): a relayed advert that is too long for a link goes out there without the revocations it has no room for. `trim_revocations` (`libs/wayfinder/src/auth/trim.rs`) cuts them and `plan_deferred` (`libs/wayfinder-driver-core/src/lib.rs`) plans each shorter copy. All three shells loop over it (`dispatch` in `wayfinder-driver`, `wayfinder-embedded-driver` and `wayfinder-tick-driver`).
+- The relay sends the cut records in its own adverts, on every link where those have room.
+
+**Not fixed:**
+
+- A node with full certificates sends no revocation over any BLE link it has, its own or a relayed one, whatever other links it has: its adverts leave no room for a record there. Nodes behind that link keep accepting the revoked member unless they hear of it another way. The design accepts this (§3.6), `wayfinder-tap` warns at startup, and lazy certificates avoid it.
+- A full-certificate advert with a multicast group does not fit BLE at all once relayed, with or without a revocation (wf-xw0d). The link refuses it, which is counted.
+- Nothing tells an operator that a link has never carried a revocation the node holds (wf-5yr6).

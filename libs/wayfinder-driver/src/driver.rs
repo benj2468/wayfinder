@@ -2700,7 +2700,7 @@ async fn dispatch<Local: FrameIo, R: RouterOps>(
         // by up to one frame for the length of the send. Accepted — the rate is
         // a decaying EWMA and the next sample corrects it — and strictly better
         // than the alternative, which is holding the lock across the radio.
-        let plan = {
+        let mut next = {
             let mut guard = shared.write().await;
             wayfinder_driver_core::plan_dispatch(
                 &mut guard.router,
@@ -2713,30 +2713,29 @@ async fn dispatch<Local: FrameIo, R: RouterOps>(
                 fan_out,
             )
         };
-        let Some(plan) = plan else {
-            continue;
-        };
-
-        let data = LinkFrameData {
-            dst,
-            protocol,
-            payload: plan.payload(),
-        };
-
         // Collected rather than recorded as they go, so the lock is taken once
         // per frame instead of once per interface — and, more importantly, only
         // after every send has finished.
         let mut results = Vec::new();
-        for idx in plan.targets().iter() {
-            // A failed send drops this frame and never propagates out of the
-            // event loop. Link errors are transient by contract (a reconnecting
-            // transport returns `Io` until a later call succeeds), so stopping
-            // here would kill the node before the link's own recovery ever ran;
-            // the mesh's own redundancy (OGM cadence, retransmits) covers the
-            // lost frame.
-            if let Some(iface) = interfaces.get_mut(idx) {
-                results.push((idx, iface.send(mac, &data).await));
+        while let Some(plan) = next {
+            let data = LinkFrameData {
+                dst,
+                protocol,
+                payload: plan.payload(),
+            };
+            for idx in plan.targets().iter() {
+                // A failed send drops this frame and never propagates out of the
+                // event loop. Link errors are transient by contract (a
+                // reconnecting transport returns `Io` until a later call
+                // succeeds), so stopping here would kill the node before the
+                // link's own recovery ever ran; the mesh's own redundancy (OGM
+                // cadence, retransmits) covers the lost frame.
+                if let Some(iface) = interfaces.get_mut(idx) {
+                    results.push((idx, iface.send(mac, &data).await));
+                }
             }
+            let deferred = plan.deferred();
+            next = wayfinder_driver_core::plan_deferred(&mut payload, deferred, fan_out);
         }
         if !results.is_empty() {
             let mut guard = shared.write().await;
@@ -4104,6 +4103,66 @@ mod tests {
                 metrics: Default::default(),
             })
         }
+    }
+
+    /// A relayed OGM too long for one link still goes out there, shorter (design
+    /// 45 §3.3).
+    #[tokio::test]
+    async fn a_relayed_ogm_is_trimmed_for_a_capped_link() {
+        use wayfinder::batman::wire::BATMAN_VERSION;
+        use wayfinder::batman::wire::BatmanOgmPacket;
+        use wayfinder::batman::wire::BatmanPacketType;
+        use wayfinder::batman::wire::TvlvType;
+        use zerocopy::IntoBytes;
+        const HDR: usize = size_of::<BatmanOgmPacket>();
+
+        let mut ogm = BatmanOgmPacket {
+            packet_type: BatmanPacketType::Ogm.as_u8(),
+            version: BATMAN_VERSION,
+            ttl: 50,
+            flags: 0,
+            seqno: 1u32.to_be(),
+            orig: mac(2),
+            reserved: 0,
+            tq: 255,
+            tvlv_len: 300u16.to_be(),
+        }
+        .as_bytes()
+        .to_vec();
+        // The value of a revocation record is opaque to a node without auth.
+        let record = [&[TvlvType::Revoke.as_u8(), 1, 0, 96][..], &[7; 96]].concat();
+        ogm.extend(record.repeat(3));
+
+        let sent = [Arc::default(), Arc::default()];
+        let mut links = sent
+            .clone()
+            .map(|log| DynLinkT::new_box(CapturingLink(log)));
+        let shared = RwLock::new(SharedRouter::new(wayfinder::CentralRouter::new(mac(1))));
+        dispatch(
+            &NeverIo,
+            &mut links,
+            &[None, Some(FanOut::broadcast(270))],
+            &shared,
+            mac(1),
+            Duration::ZERO,
+            LoopOutput {
+                mesh: vec![OutgoingFrame {
+                    dst: Mac::BROADCAST,
+                    protocol: wayfinder::DEFAULT_BATMAN_ETHER_TYPE,
+                    payload: ogm,
+                    egress: Egress::Auto,
+                }],
+                local: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let lens = sent.map(|log| {
+            let log = log.lock().unwrap();
+            log.iter().map(Vec::len).collect::<Vec<_>>()
+        });
+        assert_eq!(lens, [vec![HDR + 300], vec![HDR + 200]]);
     }
 
     /// A received frame is verified against the time it woke the loop, not the

@@ -40,3 +40,10 @@ path = "fuzz_targets/proof_response.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "trim_revocations"
+path = "fuzz_targets/trim_revocations.rs"
+test = false
+doc = false
+bench = false

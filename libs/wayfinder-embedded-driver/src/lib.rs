@@ -64,6 +64,7 @@ use wayfinder_driver_core::OutgoingFrame;
 use wayfinder_driver_core::handle_link_result;
 use wayfinder_driver_core::note_send_result;
 use wayfinder_driver_core::note_staging;
+use wayfinder_driver_core::plan_deferred;
 use wayfinder_driver_core::plan_dispatch;
 use wayfinder_driver_core::poll_due_all;
 use wayfinder_driver_core::poll_due_renewal;
@@ -1343,7 +1344,7 @@ async fn dispatch<
             warn!("drop: no room for auth trailer");
             continue;
         }
-        let Some(plan) = plan_dispatch(
+        let mut next = plan_dispatch(
             router,
             now,
             dst,
@@ -1352,18 +1353,20 @@ async fn dispatch<
             body_len,
             &mut stage.frames[i].payload,
             fan_out,
-        ) else {
-            continue; // auth on but untaggable — drop rather than emit in clear
-        };
-
-        let data = LinkFrameData {
-            dst,
-            protocol,
-            payload: plan.payload(),
-        };
-
-        for idx in plan.targets().iter() {
-            send_on(links, router, idx, mac, &data, now).await;
+        );
+        // No plan at all means auth is on but this frame cannot be tagged: it
+        // is dropped rather than emitted in the clear.
+        while let Some(plan) = next {
+            let data = LinkFrameData {
+                dst,
+                protocol,
+                payload: plan.payload(),
+            };
+            for idx in plan.targets().iter() {
+                send_on(links, router, idx, mac, &data, now).await;
+            }
+            let deferred = plan.deferred();
+            next = plan_deferred(&mut stage.frames[i].payload, deferred, fan_out);
         }
     }
 }
@@ -2029,6 +2032,55 @@ mod tests {
                 [(Mac::BROADCAST, wayfinder::DEFAULT_BATMAN_ETHER_TYPE)]
             );
         }
+    }
+
+    /// A relayed OGM too long for one link still goes out there, shorter (design
+    /// 45 §3.3).
+    #[test]
+    fn a_relayed_ogm_is_trimmed_for_a_capped_link() {
+        use wayfinder::batman::wire::TvlvType;
+        const HDR: usize = core::mem::size_of::<BatmanOgmPacket>();
+
+        // The value of a revocation record is opaque to a node without auth.
+        let record = [&[TvlvType::Revoke.as_u8(), 1, 0, 96][..], &[7; 96]].concat();
+        let mut ogm = bare_ogm_bytes(mac(2), 1, 50);
+        ogm.extend(record.repeat(3));
+        ogm[HDR - 2..HDR].copy_from_slice(&300u16.to_be_bytes());
+        let mut links = [FakeLink::default(), FakeLink::default()];
+        let mut router = CentralRouter::new(mac(1));
+        for idx in 0..2 {
+            router.configure_interface_ogm(
+                idx,
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+                Duration::ZERO,
+            );
+        }
+        let mut stage = StageSink::<2, 1024>::default();
+        let staged = stage.emit(OutgoingFrame {
+            dst: Mac::BROADCAST,
+            protocol: wayfinder::DEFAULT_BATMAN_ETHER_TYPE,
+            payload: &ogm,
+            egress: Egress::Auto,
+        });
+        assert!(staged);
+        futures::executor::block_on(dispatch(
+            &mut links,
+            &[None, Some(FanOut::broadcast(270))],
+            &mut router,
+            mac(1),
+            Duration::ZERO,
+            &mut stage,
+        ));
+
+        let sent = |link: &FakeLink| -> Vec<usize> {
+            link.sent
+                .iter()
+                .map(|(_, _, payload)| payload.len())
+                .collect()
+        };
+        assert_eq!(sent(&links[0]), [HDR + 300]);
+        assert_eq!(sent(&links[1]), [HDR + 200]);
     }
 
     /// A management query forwarded over the channel while neither the OGM timer

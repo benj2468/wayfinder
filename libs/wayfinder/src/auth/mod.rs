@@ -1257,12 +1257,14 @@ mod proof;
 mod renewal;
 mod revocation;
 mod revocation_list;
+mod trim;
 
 pub use delivery::DeliveryCounts;
 pub use end_to_end::DATA_TAG_LEN;
 pub use end_to_end::EndToEndVerdict;
 pub use paths::Paths;
 pub use renewal::RENEWAL_POLL_INTERVAL;
+pub use trim::trim_revocations;
 
 impl<
     const MAX_NEIGHBOR_KEYS: usize,

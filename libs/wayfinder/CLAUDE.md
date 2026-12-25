@@ -223,6 +223,9 @@ mutations near a structurally valid cert/signature reach much deeper into
   `OgmAuth::answer_challenge` and `OgmAuth::verify_challenge_response`, and
   asserts that only the genuine answer proves the neighbour. No seed corpus: it
   patches a genuine response itself.
+- `trim_revocations` — fuzzes the cut a relay makes in an OGM that is too long
+  for one of its links, and checks that the result is what a receiver needs. No
+  seed corpus: it fixes up the length field itself.
 - To add another target: `cargo fuzz add <name>` from `fuzz/`, then add a
   `seeds/<name>/` directory if a valid-structured seed would meaningfully
   help (it isn't required to get started).

@@ -48,6 +48,7 @@ use wayfinder_driver_core::Egress;
 use wayfinder_driver_core::MeshSink;
 use wayfinder_driver_core::OutgoingFrame;
 use wayfinder_driver_core::handle_mesh_frame;
+use wayfinder_driver_core::plan_deferred;
 use wayfinder_driver_core::plan_dispatch;
 use wayfinder_driver_core::poll_due_challenges;
 use wayfinder_driver_core::poll_due_deliveries;
@@ -595,7 +596,9 @@ impl Driver {
     fn dispatch_one(&mut self, now: Duration, mut staged: StagedFrame) {
         let body_len = staged.payload.len();
         staged.payload.resize(body_len + MAX_TRAILER_LEN, 0);
-        let Some(plan) = plan_dispatch(
+        // No plan at all means auth is on but this frame cannot be tagged: it is
+        // dropped rather than emitted in the clear.
+        let mut next = plan_dispatch(
             &mut self.router,
             now,
             staged.dst,
@@ -604,17 +607,13 @@ impl Driver {
             body_len,
             &mut staged.payload,
             &self.fan_out,
-        ) else {
-            return; // auth on but untaggable — drop rather than emit in the clear
-        };
-        // Collect before sending: the plan borrows `staged.payload`, and
-        // `send_on` needs `&mut self`.
-        let targets = plan.targets();
-        let send_len = plan.payload().len();
-        staged.payload.truncate(send_len);
-
-        for idx in targets.iter() {
-            self.send_on(idx, staged.dst, staged.protocol, &staged.payload, now);
+        );
+        while let Some(plan) = next {
+            for idx in plan.targets().iter() {
+                self.send_on(idx, staged.dst, staged.protocol, plan.payload(), now);
+            }
+            let deferred = plan.deferred();
+            next = plan_deferred(&mut staged.payload, deferred, &self.fan_out);
         }
     }
 
@@ -824,6 +823,39 @@ mod tests {
         let parsed = LinkFrame::ref_from_bytes(&refloaded).unwrap();
         assert_eq!(parsed.dst, Mac::BROADCAST);
         assert_eq!(parsed.src, mac(1));
+    }
+
+    /// A relayed OGM too long for one link still goes out there, shorter (design
+    /// 45 §3.3).
+    #[test]
+    fn a_relayed_ogm_is_trimmed_for_a_capped_interface() {
+        use wayfinder::batman::wire::TvlvType;
+        const HDR: usize = core::mem::size_of::<BatmanOgmPacket>();
+
+        let trickle = [TrickleConfig::default(), TrickleConfig::default()];
+        let mut driver = Driver::new(mac(1), &trickle, &[], &[]);
+        driver.set_fan_out(1, Some(FanOut::broadcast(270)));
+
+        // The value of a revocation record is opaque to a node without auth.
+        let record = [&[TvlvType::Revoke.as_u8(), 1, 0, 96][..], &[7; 96]].concat();
+        let mut ogm = bare_ogm_bytes(mac(2), 1, 50);
+        ogm.extend(record.repeat(3));
+        ogm[HDR - 2..HDR].copy_from_slice(&300u16.to_be_bytes());
+        let staged = StagedFrame {
+            dst: Mac::BROADCAST,
+            protocol: DEFAULT_BATMAN_ETHER_TYPE,
+            payload: ogm.clone(),
+            egress: Egress::Auto,
+        };
+        driver.dispatch_one(Duration::ZERO, staged);
+
+        let sent = |driver: &mut Driver, idx| {
+            let wire = driver.poll_egress(idx).expect("a copy on each");
+            assert!(driver.poll_egress(idx).is_none());
+            LinkFrame::ref_from_bytes(&wire).unwrap().payload.len()
+        };
+        assert_eq!(sent(&mut driver, 0), HDR + 300);
+        assert_eq!(sent(&mut driver, 1), HDR + 200);
     }
 
     /// The interface an OGM arrived on need not be one that reaches its

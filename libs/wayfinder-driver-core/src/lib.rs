@@ -1587,7 +1587,7 @@ const INTERFACE_SET_FITS_ROUTER: () = assert!(
 /// One planned frame's transmit decision: the bytes to put on the wire, and the
 /// interfaces to put them on.
 ///
-/// Constructed only by [`plan_dispatch`] — the fields are private because every
+/// Constructed only by [`plan_dispatch`] and [`plan_deferred`] — the fields are private because every
 /// invariant here is something that function establishes: the payload is
 /// authenticated (or legitimately needs no tag); every target is an interface
 /// the driver actually holds (`< num_interfaces`), which is what lets a caller
@@ -1598,6 +1598,18 @@ const INTERFACE_SET_FITS_ROUTER: () = assert!(
 pub struct DispatchPlan<'a> {
     payload: &'a [u8],
     targets: InterfaceSet,
+    deferred: InterfaceSet,
+}
+
+/// The interfaces a [`DispatchPlan`] left out because its payload is too long
+/// for them. Hand it to [`plan_deferred`] once the plan's own targets are sent.
+///
+/// It borrows nothing, so that the frame buffer can be shortened in between.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Deferred {
+    /// The length of the frame as last planned.
+    len: usize,
+    interfaces: InterfaceSet,
 }
 
 impl<'a> DispatchPlan<'a> {
@@ -1611,11 +1623,90 @@ impl<'a> DispatchPlan<'a> {
     }
 
     /// The interfaces to transmit on. Empty means "nothing to send" (no route,
-    /// or every candidate link gated off) — as opposed to a `None` plan, which
-    /// means "drop this frame".
+    /// or every candidate link gated off), or that every one of them needs a
+    /// shorter copy, which is in [`deferred`](Self::deferred): do not take it
+    /// for the end of the frame. A `None` plan means "drop this frame".
     pub fn targets(&self) -> InterfaceSet {
         self.targets
     }
+
+    /// The interfaces that need a shorter copy of this frame, for
+    /// [`plan_deferred`]. A shell that ignores this sends them nothing.
+    ///
+    /// Only an OGM ever has any. Any other frame past a link's
+    /// [`FanOut::max_frame_len`] stays in [`targets`](Self::targets): nothing
+    /// in it may be cut, and the link's own refusal is what counts it and
+    /// raises the alarm.
+    pub fn deferred(&self) -> Deferred {
+        Deferred {
+            len: self.payload.len(),
+            interfaces: self.deferred,
+        }
+    }
+}
+
+/// Shorten the OGM in `buf` for the interfaces an earlier plan left out, and
+/// plan the next copy. `buf` and `fan_out` are the ones that plan was made
+/// with. `None` once nothing is left to send.
+///
+/// Each call serves the roomiest links left, so a revocation record that fits a
+/// larger link is never cut there for the sake of a smaller one. An OGM that is
+/// too long even without them goes to the remaining links as it is: each refuses
+/// it, which counts the failure and raises the alarm, as for any other frame. See
+/// [`trim_revocations`](wayfinder::auth::trim_revocations) for why a relay may
+/// cut those records.
+pub fn plan_deferred<'a>(
+    buf: &'a mut [u8],
+    deferred: Deferred,
+    fan_out: &[Option<FanOut>],
+) -> Option<DispatchPlan<'a>> {
+    let Deferred { len, interfaces } = deferred;
+    let limit = interfaces
+        .iter()
+        .map(|idx| payload_limit(fan_out, idx))
+        .max()?;
+    let trimmed = wayfinder::auth::trim_revocations(buf, len, limit);
+    if trimmed < len {
+        trace!(len, trimmed, limit, "trimmed revocations for link cap");
+    }
+    let (targets, deferred) = if trimmed > limit {
+        // Nothing more can go, and the other links are no roomier.
+        (interfaces, InterfaceSet::default())
+    } else {
+        split_by_limit(interfaces, trimmed, fan_out)
+    };
+    Some(DispatchPlan {
+        payload: buf.get(..trimmed)?,
+        targets,
+        deferred,
+    })
+}
+
+/// The longest payload link `idx` takes, by its declared frame size.
+fn payload_limit(fan_out: &[Option<FanOut>], idx: usize) -> usize {
+    match fan_out.get(idx) {
+        Some(Some(link)) => link.max_frame_len.saturating_sub(LINK_FRAME_HEADER_LEN),
+        _ => usize::MAX,
+    }
+}
+
+/// Split `interfaces` into those that take a payload of `len` bytes and those
+/// that do not.
+fn split_by_limit(
+    interfaces: InterfaceSet,
+    len: usize,
+    fan_out: &[Option<FanOut>],
+) -> (InterfaceSet, InterfaceSet) {
+    let mut fits = InterfaceSet::default();
+    let mut too_long = InterfaceSet::default();
+    for idx in interfaces.iter() {
+        if len <= payload_limit(fan_out, idx) {
+            fits.insert(idx);
+        } else {
+            too_long.insert(idx);
+        }
+    }
+    (fits, too_long)
 }
 
 /// Decide how to put one planned frame on the wire: authenticate it, then
@@ -1625,7 +1716,8 @@ impl<'a> DispatchPlan<'a> {
 /// tokio host loop, the embedded loop, and the synchronous tick loop. Only the
 /// I/O differs between them, so they each drive this and then transmit
 /// [`payload`](DispatchPlan::payload) on every interface in
-/// [`targets`](DispatchPlan::targets).
+/// [`targets`](DispatchPlan::targets), then plan again with [`plan_deferred`]
+/// until that has nothing left.
 ///
 /// `buf` holds the frame body in `buf[..body_len]` and **must** reserve at
 /// least [`DIRECTED_TRAILER_LEN`] spare bytes after it for a tag to be written
@@ -1745,9 +1837,15 @@ pub fn plan_dispatch<'a, R: RouterOps>(
         note_directed_sent(router, dst, protocol, &buf[..body_len]);
     }
 
+    let (targets, deferred) = if pkt_type == Some(BatmanPacketType::Ogm) {
+        split_by_limit(targets, send_len, fan_out)
+    } else {
+        (targets, InterfaceSet::default())
+    };
     Some(DispatchPlan {
         payload: &buf[..send_len],
         targets,
+        deferred,
     })
 }
 
@@ -5015,5 +5113,111 @@ mod tests {
         );
         assert_eq!(revocations_in(&uncapped[0]).len(), 4);
         assert_eq!(uncapped, roomy);
+    }
+
+    /// Every copy `plan_dispatch` and `plan_deferred` make of the frame `body`,
+    /// broadcast on interfaces with these caps: the payload and its targets.
+    fn copies(body: &[u8], caps: &[Option<usize>]) -> Vec<(Vec<u8>, Vec<usize>)> {
+        let caps: Vec<_> = caps.iter().map(|cap| cap.map(FanOut::broadcast)).collect();
+        let mut router = signed_router(caps.len(), 0, false);
+        let mut buf = body.to_vec();
+        buf.resize(body.len() + DIRECTED_TRAILER_LEN, 0);
+        let mut made = Vec::new();
+        let mut next = plan_dispatch(
+            &mut router,
+            Duration::from_secs(1),
+            Mac::BROADCAST,
+            DEFAULT_BATMAN_ETHER_TYPE,
+            Egress::Auto,
+            body.len(),
+            &mut buf,
+            &caps,
+        );
+        while let Some(plan) = next {
+            made.push((plan.payload().to_vec(), plan.targets().iter().collect()));
+            let deferred = plan.deferred();
+            next = plan_deferred(&mut buf, deferred, &caps);
+        }
+        made
+    }
+
+    /// An OGM from `mac(1)` carrying `revoked` records, as heard on a roomy
+    /// link.
+    fn heard_ogm(revoked: u8) -> Vec<u8> {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut auth = member_auth(&authority, 1, mac(1));
+        for n in 0..revoked {
+            assert!(auth.ingest_revocation(&authority.revoke(mac(20 + n), 50, 1000)));
+        }
+        let ogm = BatmanOgmPacket {
+            packet_type: BatmanPacketType::Ogm.as_u8(),
+            version: BATMAN_VERSION,
+            ttl: 50,
+            flags: 0,
+            seqno: 1u32.to_be(),
+            orig: mac(1),
+            reserved: 0,
+            tq: 255,
+            tvlv_len: 0,
+        };
+        let mut buf = std::vec![0; 1024];
+        let len = ogm.as_bytes().len();
+        buf[..len].copy_from_slice(ogm.as_bytes());
+        let len = auth.augment_ogm(0, &mut buf, len).unwrap();
+        buf.truncate(len);
+        buf
+    }
+
+    fn revoked_by(payload: &[u8]) -> Vec<Mac> {
+        revocations_in(&Captured {
+            dst: Mac::BROADCAST,
+            protocol: DEFAULT_BATMAN_ETHER_TYPE,
+            payload: payload.to_vec(),
+            egress: Egress::Auto,
+        })
+    }
+
+    /// A relayed OGM leaves a roomy link whole and a capped one with the
+    /// records it has room for, the smallest link last.
+    #[test]
+    fn a_relayed_ogm_is_trimmed_to_each_link() {
+        let ogm = heard_ogm(4);
+        let made = copies(
+            &ogm,
+            &[None, Some(400), Some(512), Some(BLE_CAP), Some(512)],
+        );
+
+        let targets: Vec<_> = made.iter().map(|(_, targets)| targets.clone()).collect();
+        assert_eq!(targets, [&[0][..], &[2, 4], &[1], &[3]]);
+        assert_eq!(made[0].0, ogm);
+        let whole = revoked_by(&ogm);
+        for ((payload, _), (cap, kept)) in made[1..].iter().zip([(512, 2), (400, 1), (BLE_CAP, 0)])
+        {
+            assert!(LINK_FRAME_HEADER_LEN + payload.len() <= cap);
+            assert_eq!(revoked_by(payload), whole[..kept]);
+            let authority = Authority::from_seed(&[1; 32], 0xABCD);
+            let mut listener = member_auth(&authority, 5, mac(5));
+            assert!(matches!(listener.verify_ogm(payload), OgmVerdict::Verified));
+        }
+    }
+
+    /// Cutting every record may still not be enough. The link then refuses the
+    /// copy, which is what counts the failure, and the others are unaffected.
+    #[test]
+    fn a_link_too_small_for_the_bare_ogm_is_left_to_refuse_it() {
+        let ogm = heard_ogm(1);
+        let made = copies(&ogm, &[Some(100), None, Some(BLE_CAP), Some(90)]);
+        let targets: Vec<_> = made.iter().map(|(_, targets)| targets.clone()).collect();
+        assert_eq!(targets, [std::vec![1], std::vec![2], std::vec![0, 3]]);
+        assert_eq!(made[2].0, made[1].0, "nothing more can be cut");
+    }
+
+    /// Nothing may be cut from another frame, so the link is left to refuse it,
+    /// which is what counts the failure.
+    #[test]
+    fn an_oversized_frame_that_is_no_ogm_is_the_links_to_refuse() {
+        let frame = std::vec![BatmanPacketType::Bcast.as_u8(); 400];
+        let made = copies(&frame, &[None, Some(BLE_CAP)]);
+        assert_eq!(made, [(frame, std::vec![0, 1])]);
     }
 }
