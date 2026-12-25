@@ -1,7 +1,8 @@
 # 49 — Deploying the build under test to a `[[host]]`
 
-**Status:** Proposed. Design 43 §4.6's deploy step, worked out. No code until
-Ben accepts it. §9 has three decisions for him.
+**Status:** Accepted (merged in #331; accepted with every recommendation in §9
+under the merged-design rule of #419). Design 43 §4.6's deploy step, worked
+out. Phase 1's gate script and its tests land in #376.
 
 **Scope:**
 - `libs/wayfinder-hil`: a new `deploy.rs` and a `hil deploy` subcommand beside
@@ -220,11 +221,11 @@ The exit status follows `hil flash`'s convention and `hil-report`'s codes:
 |---|---|---|
 | no `[[host]]` in the inventory | nothing to do, says so | 0 |
 | `ssh` exits 255: cannot connect, host key mismatch, authentication | rig fault | 2 |
-| gate exits 64: usage | rig fault | 2 |
-| gate exits 74: the staging file cannot be written, or the rename fails (disk full, the privilege tool refuses `mv`) | rig fault | 2 |
+| gate exits 64: usage, or a host machine (`uname -m`) the gate has no ELF number for | rig fault | 2 |
+| gate exits 74: the staging file cannot be written, known-good cannot be read, or the rename fails (disk full, the privilege tool refuses `mv`) | rig fault | 2 |
 | gate exits 75: the restart failed, and known-good would not restart either | rig fault | 2 |
 | gate exits with any status not in this table | rig fault | 2 |
-| gate exits 65: not an ELF for the host's machine, or `--version` fails | the commit's | 1 |
+| gate exits 65: not an ELF for the host's machine, larger than 64 MiB, or `--version` fails | the commit's | 1 |
 | gate exits 70: the branch binary did not start; known-good is back | the commit's | 1 |
 | installed, no `GetNodeInfo` within `ATTACH_TIMEOUT`; `restore` then succeeds | the commit's | 1 |
 | installed, no `GetNodeInfo`, and `restore` fails | rig fault | 2 |
@@ -469,22 +470,22 @@ Each phase is one PR.
   NanoPi would need a trigger anyway, and the fault split of §3.5 would happen
   on the wrong machine.
 
-## 9. Decisions for Ben
+## 9. Decisions
 
-1. **Does the job hold the deploy key (§3.2)?** It amends design 43 §6.1's
-   "the job holds no secrets", and the key is root on the NanoPi (§5).
-   *Recommended: yes.* The key's scope is the DUT, like the `[[host]]`
-   identity the job already reads, the code it runs is code the operator
-   already admitted, and the alternative (§8) cannot keep the
-   health-before-deploy order.
-2. **Restore known-good at the start of every job (§3.4)?** The cost is one
-   restart of the NanoPi per job, a few seconds. *Recommended: yes.* Without
-   it, a killed job can leave the next job's health check red.
-3. **Does the archive carry the binary (§3.1)?** The other way is a second
-   store path that `scripts/hil-run.sh` copies beside the archive.
-   *Recommended: the archive.* That is one input with one identity, and
-   `nix copy` already moves its closure. It needs a one-line change in
-   `nix/default.nix`, which is Ben's file.
+Each was put to Ben with a recommendation; merging #331 accepted all three.
+
+1. **The job holds the deploy key (§3.2).** This amends design 43 §6.1's
+   "the job holds no secrets", and the key is root on the NanoPi (§5). The
+   key's scope is the DUT, like the `[[host]]` identity the job already
+   reads, the code it runs is code the operator already admitted, and the
+   alternative (§8) cannot keep the health-before-deploy order.
+2. **Known-good is restored at the start of every job (§3.4).** The cost is
+   one restart of the NanoPi per job, a few seconds. Without it, a killed job
+   can leave the next job's health check red.
+3. **The archive carries the binary (§3.1)**, rather than a second store path
+   that `scripts/hil-run.sh` copies beside the archive. That is one input with
+   one identity, and `nix copy` already moves its closure. It needs a one-line
+   change in `nix/default.nix`, which is Ben's file.
 
 ## 10. Failing tests to write first
 

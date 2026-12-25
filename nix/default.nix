@@ -20,6 +20,10 @@ let
   # `wayfinder-hil`'s report tests `include_str!` their JUnit fixtures, so the
   # HIL archive does not compile without them.
   fixtureFilter = path: type: builtins.match ".*/libs/wayfinder-hil/fixtures/.*" path != null;
+  # `wayfinder-hil`'s `deploy.rs` `include_str!`s the host's deploy gate
+  # (design 49), whose tests run it, so the archive does not compile without it.
+  dutGateFilter =
+    path: type: builtins.match ".*/nix/machines/hil-rig/dut/hil-deploy-gate" path != null;
   commonArgs = {
     # We should add more filters here... we only need cargo files, protos, and rust files. No need for nix files.
     src = pkgs.lib.cleanSourceWith {
@@ -29,7 +33,8 @@ let
         (filterCargoSources path type)
         || (protoFilter path type)
         || (webAssetFilter path type)
-        || (fixtureFilter path type);
+        || (fixtureFilter path type)
+        || (dutGateFilter path type);
       name = "wayfinder-src"; # Be reproducible, regardless of the directory name
     };
     # This is just the name for the workspace pre-build. It will be overwritten by each package;

@@ -51,6 +51,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod board;
+pub mod deploy;
 pub mod diagnostics;
 pub mod discover;
 pub mod firmware;
