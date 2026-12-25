@@ -4,7 +4,7 @@
 
 **Scope:** how large one Wayfinder mesh should be, and how to connect several.
 Uses the kernel's IP forwarding on Linux nodes. **Not touched:** the wire format,
-the routing engine and the boards. Three gaps to close are filed as beans (§6).
+the routing engine and the boards. Three gaps to close are filed as beans (§6), and a bug has its own PR (§5).
 
 ---
 
@@ -44,7 +44,7 @@ The smallest of these limits wins:
 | limit | where it bites |
 |---|---|
 | routes held | STM32 17 radios, nRF and ESP 33, Linux 4,097 |
-| keys held, with certificates | about 9 radios on STM32 and 17 on nRF and ESP, until the bug in §5 is fixed |
+| keys held, with certificates | about 9 radios on STM32 and 17 on nRF and ESP, until §5's fix (#574); after it, about that many direct *neighbours* |
 | distance | about 10 hops |
 | advert airtime | depends on the link, below |
 
@@ -158,11 +158,16 @@ exchange data, although its routes look fine.
 | 16 | **drop the least recently used** | not run | **100 / 100** |
 | 8 | **drop the least recently used** | not run | **97 / 99** |
 
-Here every radio had the small cache; Linux nodes hold 1,024. The fix needs a few bytes per
-key, not the 6 KB or so that 16 more keys would cost. It is enough only while adverts
-carry their certificate. With certificates fetched separately, a node needs a key
-for every radio it hears of. This is `wf-k3y5`, worth doing whatever happens to
-the rest of this design.
+Here every radio had the small cache; Linux nodes hold 1,024. The last two rows are
+this design's prototype. **#574 (`wf-k3y5`) is the fix**, worth merging whatever
+happens to the rest of this design. It differs in two ways: only frames that prove a
+neighbour holds its key count as use, and when every key is in use a newcomer is
+refused. A separate simulation of it agrees: 99.8 to 100% with 16 keys, 91.6 to 100%
+with 8. So a board can talk to about as many direct neighbours as it holds keys.
+
+It is enough only while adverts carry their certificate. With certificates fetched
+separately, a node needs a key for every radio it hears of, and tracked traffic
+needs the key of its far end (`wf-22cc`).
 
 ## 6. What is missing
 
@@ -205,7 +210,7 @@ by the routing protocol, is the usual answer, and needs its own design.
 1. **Aim Wayfinder at small meshes,** with §3's sizes as the documented advice.
 2. **Join them with IP routers** on Linux nodes, two per border. No bridging, and no
    default route inside the routing engine.
-3. **Fix the key cache first** (`wf-k3y5`), then the broadcast leak, then the module
+3. **Fix the key cache first** (#574), then the broadcast leak, then the module
    and the guide.
 4. **Close design 64 (#569).** nRF and ESP boards already hold a 32-radio mesh. The
    STM32 boards are LoRa only, where airtime ends the mesh at about 16 radios, which
