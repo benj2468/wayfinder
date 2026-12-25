@@ -3191,23 +3191,21 @@ impl<
     /// if any is due.
     ///
     /// Returns the frame to send and the neighbor it is addressed to. Call in
-    /// a loop until `None`: **the selected candidate is marked challenged
-    /// before anything can fail below**, so the candidate set shrinks and the
-    /// loop terminates on every call, whether or not this call actually
-    /// produced a frame. Marking it unconditionally matters: a candidate this
-    /// node holds no cached key for yet — the ordinary state of an
-    /// unproven/uncredentialed relay, exactly the attacker case this feature
-    /// defends against — would otherwise fail the same way on every future
-    /// poll too, since nothing would ever back it off, permanently starving
-    /// every other candidate's proof behind it in the caller's `while let
-    /// Some(..)` loop.
+    /// a loop until `None`: the selected candidate is marked challenged before
+    /// anything can fail below, so the candidate set shrinks and the loop
+    /// terminates.
+    ///
+    /// A candidate whose key this node does not hold is passed over, and is not
+    /// marked. That is the ordinary state of an uncredentialed relay, exactly
+    /// the attacker this feature defends against, so it must not stand in the
+    /// way of the candidates behind it. It is also a neighbor whose key a full
+    /// cache displaced: its key comes back with its next advert and may soon be
+    /// displaced again, so it has to be challenged then, not a backoff later.
     ///
     /// `None` when auth is off (nothing to prove with), when the node is
-    /// auth-locked (it originates nothing), when every candidate has either
-    /// proven itself or been challenged too recently to retry, or when the
-    /// selected candidate could not actually be challenged this call (no
-    /// cached key, or the transmit buffer was too small) — it is still marked
-    /// challenged and will be retried on its own backoff.
+    /// auth-locked (it originates nothing), when every candidate with a key has
+    /// either proven itself or been challenged too recently to retry, or when
+    /// the transmit buffer was too small for the frame.
     pub fn poll_challenge<'tx>(
         &mut self,
         now: core::time::Duration,
@@ -3218,7 +3216,11 @@ impl<
             return None;
         }
         // Pick one candidate, ending the borrow before mutating below.
-        let candidate = self.batman.challenge_candidates(now).next();
+        let auth = self.auth.as_ref()?;
+        let candidate = self
+            .batman
+            .challenge_candidates(now)
+            .find(|m| auth.has_live_key(*m));
         let target = match candidate {
             Some(target) => target,
             // Nobody to prove for routing: a neighbour whose key needs a hold
@@ -3231,13 +3233,8 @@ impl<
                 .filter(|m| self.batman.sender_challenge_due(now, *m))?,
         };
 
-        // Mark it challenged regardless of what follows. `poll_due_challenges`
-        // loops this call until `None`, so a candidate that fails below (no
-        // cached key yet — the ordinary state of an unproven/uncredentialed
-        // relay, exactly the attacker case this feature defends against) must
-        // still count as attempted: leaving it unmarked would make it fail
-        // the same way on every future poll too, permanently starving every
-        // other candidate's proof behind it.
+        // Marked whatever follows, or a frame that cannot be built would be
+        // offered again by every call of the driver's loop.
         self.batman.note_challenged(now, target);
 
         // The whole of this method's routing content is the two lines above:
@@ -3668,8 +3665,8 @@ impl<
     }
 
     /// How long until the soonest next-hop proof challenge falls due, or
-    /// `None` when there is nothing to challenge (no unproven path, or
-    /// authentication off).
+    /// `None` when there is nothing to challenge (no unproven path through a
+    /// neighbor whose key is held, or authentication off).
     ///
     /// The third deadline a driver's periodic arm sleeps on, alongside
     /// [`next_broadcast_after`](Self::next_broadcast_after) and
@@ -3681,11 +3678,15 @@ impl<
         if self.auth_locked() {
             return None;
         }
-        let unheld = self.auth.as_ref().and_then(|auth| auth.unheld_sender());
-        if unheld.is_some_and(|m| self.batman.sender_challenge_due(now, m)) {
+        let auth = self.auth.as_ref()?;
+        if auth
+            .unheld_sender()
+            .is_some_and(|m| self.batman.sender_challenge_due(now, m))
+        {
             return Some(core::time::Duration::ZERO);
         }
-        self.batman.next_challenge_after(now)
+        self.batman
+            .next_challenge_after(now, |m| auth.has_live_key(m))
     }
 
     /// The index of the interface most overdue to emit a keep-alive as of

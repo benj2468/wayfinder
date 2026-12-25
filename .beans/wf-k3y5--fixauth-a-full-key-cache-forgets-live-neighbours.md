@@ -28,11 +28,13 @@ updated_at: 2026-12-25T01:15:58Z
 
 When the cache is full, `cache_neighbor` (`libs/wayfinder/src/auth/pairwise.rs:760`) displaces the key cached longest ago among those not held. With every key held a newcomer is refused.
 
-A neighbour's key is held for one proof lifetime after it answers a challenge (`auth/proof.rs:266`), and each directed frame accepted from it renews a hold that is running (`pairwise.rs:239`). The router sets that time from its OGM schedule (`set_auth_time`, `libs/wayfinder/src/lib.rs:4029`). A neighbour this node does not route through would never be challenged, so its frames prompt a challenge when the cache is full (`poll_challenge`, `lib.rs:3230`).
+A neighbour's key is held for one proof lifetime after it answers a challenge (`auth/proof.rs:266`), and each directed frame accepted from it renews a hold that is running (`pairwise.rs:239`). The router sets that time from its OGM schedule (`set_auth_time`, `libs/wayfinder/src/lib.rs:4030`). A neighbour this node does not route through would never be challenged, so its frames prompt a challenge when the cache is full (`poll_challenge`, `lib.rs`).
 
 A frame cannot start a hold, because a recording of one verifies again once its sender's replay row has been reused. Neither can sending to a neighbour (the prototype counted it), nor a keep-alive.
 
-Simulated: 30 radios on a jittered grid, 6 seeds. 16 keys: 99.7 to 100% (main 20 to 30%, 4 seeds). 8 keys: 82 to 96%, mean 91% (main 14 and 16%, 2 seeds). Scripts: `wf-k3y5/` on `claude/project-thread-2ax8ea` (`e6827930`).
+A neighbour whose key is not held is passed over when challenges go out, and is not charged an attempt (`poll_challenge`). Before, the attempt failed but still doubled its backoff, so its key had come and gone again before the next one.
+
+Simulated: 30 radios on a jittered grid, 6 seeds. 8 keys: 96.8 to 99.9%, mean 98.9% (main 14 and 16%, 2 seeds). Without the change to who is challenged: 82 to 96%, mean 91%. 16 keys: 99.9 to 100% (main 20 to 30%, 4 seeds). Scripts: `wf-k3y5/` on `claude/project-thread-2ax8ea` (`e6827930`). A second harness, with other layouts and with switches for each rule, is `key-cache/` on `agent/security/key-cache-measurements`.
 
 The points left to decide:
 
