@@ -218,6 +218,8 @@ needs the key of its far end (`wf-22cc`).
 2. **The NixOS module runs one node per machine** (`wf-2n0d`). A router needs two.
 3. **No guide or test** (`wf-gd3t`): a scenario that runs §2 in the simulator, and a
    page with the `keepalived` settings that worked.
+4. **Revocations and board renewals stay in the provider's mesh** (`wf-s1pr`), when
+   joined meshes share a provider.
 
 ### Failover
 
@@ -229,20 +231,37 @@ routers should learn routes from each other with Babel or OSPF. Not tried either
 
 ### Security
 
-- **Membership is per mesh.** One root key can sign for several mesh ids, and
-  meshes with different ids reject each other. Each needs its own provider.
-- **Revocation is per mesh too.** A record names its mesh id, so a node known to two
-  meshes must be revoked in both. A router is a member of each it joins.
+- **Joined Linux meshes share one provider by default,** with one root key and mesh
+  id, if they cannot hear each other. Each node still learns only the nodes it hears.
+  A router holds one certificate per mesh.
+- **If they might hear each other, give each its own mesh id,** or they become one
+  flat mesh. This applies to a shared channel and to a radio that roams. A provider
+  signs for one mesh id today, so each mesh then needs its own provider (they can
+  share a root key), and a node known to two meshes must be revoked in both.
+- **A shared provider leaves two gaps** (`wf-s1pr`), because mesh control frames do
+  not cross an IP router. A revocation reaches only the provider's own mesh;
+  elsewhere the node is accepted until its certificate expires. Boards renew over
+  the mesh, so they need a provider in their own mesh. Linux nodes renew over IP.
 - **A router is trusted.** Wayfinder proves who sent a frame hop by hop, not across
   a router, and encrypts nothing today (design 27 is proposed). Data that must stay
   private or unaltered end to end needs TLS or WireGuard above it.
 
+Two simulated meshes of 4 radios under one root key (`shared.py`, the same result on
+3 seeds). "Linked" adds one radio in range of both:
+
+| | routes across | a broadcast crosses | a revocation crosses |
+|---|---|---|---|
+| same mesh id, out of range | 0 of 32 | no | no |
+| same mesh id, linked | 32 of 32 | yes | yes |
+| different mesh ids, linked | 0 of 32 | yes (`wf-bc5t`) | no |
+
 ### Moving nodes
 
-A radio that crosses into another mesh needs that mesh's certificate and a new
-address, so open connections break. For now **do not split a group that moves
-together, or a mesh that radios roam across**. A stable address per robot, announced
-by the routing protocol, is the usual answer, and needs its own design.
+A radio that crosses into another mesh needs a new address, and that mesh's
+certificate too if the mesh ids differ, so open connections break. For now **do not
+split a group that moves together, or a mesh that radios roam across**. A stable
+address per robot, announced by the routing protocol, is the usual answer, and needs
+its own design.
 
 ## 7. Decisions
 
@@ -272,5 +291,5 @@ by the routing protocol, is the usual answer, and needs its own design.
 - **§3's airtime table is arithmetic**, not a simulation.
 
 The harness, every result and the commands are in `design-65/` on the branch
-`claude/project-thread-9jda7c` (`43348b24`), not for merging. It is `main` plus #564
+`claude/project-thread-9jda7c` (`98c0607b`), not for merging. It is `main` plus #564
 and #568 with the table sizes made adjustable.
