@@ -72,11 +72,13 @@ settled on seeds 0-11; the table is seeds 100-139.
 **Re-measured 2026-12-24**, with today's router and each seed drawing its own OGM
 schedule (two draws of the same forty fields; before, every run shared one
 schedule). The order of the responses is the same in every row, and delivery is
-1 to 3 points higher (about 64% undisturbed). One result moved: after a jammer
-on all sixteen channels, 37 of 40 fields are whole again within the run's 55 s,
-not 40. The change is not from the schedules: the old one now gives 36 (wf-r3gp).
-With 215 s to do it in, all 40 regroup, the slowest after 68 s on one draw and
-95 s on the other. The scenario's docstring has the current numbers.
+1 to 3 points higher (about 64% undisturbed). One result does not hold: after a
+jammer on all sixteen channels, 40 of 40 fields whole within 55 s was the luck of
+that one schedule. The build that measured it gives 113 of 120 on three drawn
+schedules, and later ones 115 of 120 and 72 of 80 (wf-r3gp). Most of the rest
+need a minute or two, but the rule can also leave a radio or two on another
+channel for minutes, in one run for as long as it was followed, 615 s (wf-7bj6).
+The scenario's docstring has the current numbers.
 
 Before each attack the streams deliver about 61%: there are no link-layer
 retries, and these fields are full of marginal links. In the 45 s of jamming, the
@@ -103,7 +105,7 @@ Not modelled: moving radios, a jammer over part of the channels, carrier sense
 - A mesh with any part jammed on one channel ends up whole on another, with no
   operator, no shared clock and no second radio.
 - A mesh scattered by a jammer on every channel comes back together when it
-  stops.
+  stops. (Not always met yet: wf-7bj6, §2.)
 - Next to nothing on the air while nothing is wrong (at most 0.02% of the
   airtime in §2's undisturbed fields, from scouting after fading).
 - One rule for every radio that can change channel; a radio that cannot is

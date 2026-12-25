@@ -39,10 +39,11 @@ rest against that.
   the jamming stops.
 - *Every channel jammed.* Nothing gets through, whatever the radios do. What the
   rule has to do is undo its own scattering afterwards, and staying put is
-  better at that by having nothing to undo. With `together` 37 of 40 fields are
-  whole again within the 55 s left of the run (median 11-16 s, worst 54 s).
-  With `--end-s 260` all 40 are, the slowest 68 s after the jamming stops on one
-  draw and 95 s on the other.
+  better at that by having nothing to undo. With `together` 35 to 37 of 40 fields
+  are whole again within 55 s of the jamming stopping (median 14-19 s; this row
+  was measured with `--end-s 260`, after #563). The rest take longer, and
+  now and then a radio or two stay apart for minutes (wf-7bj6): one field is
+  not whole after 175 s.
 - *Nothing wrong, or a radio powers off.* No radio moved with the mesh or went
   searching in any field. A few sent a handful of messages, scouting for
   neighbours lost to fading: about 0.01% of the airtime.
