@@ -2031,6 +2031,55 @@ mod tests {
         }
     }
 
+    /// A relayed OGM too long for one link still goes out there, shorter (design
+    /// 45 §3.3).
+    #[test]
+    fn a_relayed_ogm_is_trimmed_for_a_capped_link() {
+        use wayfinder::batman::wire::TvlvType;
+        const HDR: usize = core::mem::size_of::<BatmanOgmPacket>();
+
+        // The value of a revocation record is opaque to a node without auth.
+        let record = [&[TvlvType::Revoke.as_u8(), 1, 0, 96][..], &[7; 96]].concat();
+        let mut ogm = bare_ogm_bytes(mac(2), 1, 50);
+        ogm.extend(record.repeat(3));
+        ogm[HDR - 2..HDR].copy_from_slice(&300u16.to_be_bytes());
+        let mut links = [FakeLink::default(), FakeLink::default()];
+        let mut router = CentralRouter::new(mac(1));
+        for idx in 0..2 {
+            router.configure_interface_ogm(
+                idx,
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+                Duration::ZERO,
+            );
+        }
+        let mut stage = StageSink::<2, 1024>::default();
+        let staged = stage.emit(OutgoingFrame {
+            dst: Mac::BROADCAST,
+            protocol: wayfinder::DEFAULT_BATMAN_ETHER_TYPE,
+            payload: &ogm,
+            egress: Egress::Auto,
+        });
+        assert!(staged);
+        futures::executor::block_on(dispatch(
+            &mut links,
+            &[None, Some(FanOut::broadcast(270))],
+            &mut router,
+            mac(1),
+            Duration::ZERO,
+            &mut stage,
+        ));
+
+        let sent = |link: &FakeLink| -> Vec<usize> {
+            link.sent
+                .iter()
+                .map(|(_, _, payload)| payload.len())
+                .collect()
+        };
+        assert_eq!(sent(&links[0]), [HDR + 300]);
+        assert_eq!(sent(&links[1]), [HDR + 200]);
+    }
+
     /// A management query forwarded over the channel while neither the OGM timer
     /// nor a link recv is ready is served against the router: the response is a
     /// `NodeInfo` whose node id is this driver's own MAC — the full embedded

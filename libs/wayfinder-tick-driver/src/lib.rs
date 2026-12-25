@@ -826,6 +826,39 @@ mod tests {
         assert_eq!(parsed.src, mac(1));
     }
 
+    /// A relayed OGM too long for one link still goes out there, shorter (design
+    /// 45 §3.3).
+    #[test]
+    fn a_relayed_ogm_is_trimmed_for_a_capped_interface() {
+        use wayfinder::batman::wire::TvlvType;
+        const HDR: usize = core::mem::size_of::<BatmanOgmPacket>();
+
+        let trickle = [TrickleConfig::default(), TrickleConfig::default()];
+        let mut driver = Driver::new(mac(1), &trickle, &[], &[]);
+        driver.set_fan_out(1, Some(FanOut::broadcast(270)));
+
+        // The value of a revocation record is opaque to a node without auth.
+        let record = [&[TvlvType::Revoke.as_u8(), 1, 0, 96][..], &[7; 96]].concat();
+        let mut ogm = bare_ogm_bytes(mac(2), 1, 50);
+        ogm.extend(record.repeat(3));
+        ogm[HDR - 2..HDR].copy_from_slice(&300u16.to_be_bytes());
+        let staged = StagedFrame {
+            dst: Mac::BROADCAST,
+            protocol: DEFAULT_BATMAN_ETHER_TYPE,
+            payload: ogm.clone(),
+            egress: Egress::Auto,
+        };
+        driver.dispatch_one(Duration::ZERO, staged);
+
+        let sent = |driver: &mut Driver, idx| {
+            let wire = driver.poll_egress(idx).expect("a copy on each");
+            assert!(driver.poll_egress(idx).is_none());
+            LinkFrame::ref_from_bytes(&wire).unwrap().payload.len()
+        };
+        assert_eq!(sent(&mut driver, 0), HDR + 300);
+        assert_eq!(sent(&mut driver, 1), HDR + 200);
+    }
+
     /// The interface an OGM arrived on need not be one that reaches its
     /// originator, so the `OgmEcho` answering it leaves on all of them
     /// (design 30 §3.3).

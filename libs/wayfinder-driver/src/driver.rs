@@ -4106,6 +4106,66 @@ mod tests {
         }
     }
 
+    /// A relayed OGM too long for one link still goes out there, shorter (design
+    /// 45 §3.3).
+    #[tokio::test]
+    async fn a_relayed_ogm_is_trimmed_for_a_capped_link() {
+        use wayfinder::batman::wire::BATMAN_VERSION;
+        use wayfinder::batman::wire::BatmanOgmPacket;
+        use wayfinder::batman::wire::BatmanPacketType;
+        use wayfinder::batman::wire::TvlvType;
+        use zerocopy::IntoBytes;
+        const HDR: usize = size_of::<BatmanOgmPacket>();
+
+        let mut ogm = BatmanOgmPacket {
+            packet_type: BatmanPacketType::Ogm.as_u8(),
+            version: BATMAN_VERSION,
+            ttl: 50,
+            flags: 0,
+            seqno: 1u32.to_be(),
+            orig: mac(2),
+            reserved: 0,
+            tq: 255,
+            tvlv_len: 300u16.to_be(),
+        }
+        .as_bytes()
+        .to_vec();
+        // The value of a revocation record is opaque to a node without auth.
+        let record = [&[TvlvType::Revoke.as_u8(), 1, 0, 96][..], &[7; 96]].concat();
+        ogm.extend(record.repeat(3));
+
+        let sent = [Arc::default(), Arc::default()];
+        let mut links = sent
+            .clone()
+            .map(|log| DynLinkT::new_box(CapturingLink(log)));
+        let shared = RwLock::new(SharedRouter::new(HostRouter::with_capacities(mac(1))));
+        dispatch(
+            &NeverIo,
+            &mut links,
+            &[None, Some(FanOut::broadcast(270))],
+            &shared,
+            mac(1),
+            Duration::ZERO,
+            LoopOutput {
+                mesh: vec![OutgoingFrame {
+                    dst: Mac::BROADCAST,
+                    protocol: wayfinder::DEFAULT_BATMAN_ETHER_TYPE,
+                    payload: ogm,
+                    egress: Egress::Auto,
+                }],
+                local: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let lens = sent.map(|log| {
+            let log = log.lock().unwrap();
+            log.iter().map(Vec::len).collect::<Vec<_>>()
+        });
+        assert_eq!(lens, [vec![HDR + 300], vec![HDR + 200]]);
+    }
+
     /// A received frame is verified against the time it woke the loop, not the
     /// `now` the loop went to sleep with: the replay guard's bound on a late
     /// frame is measured on this clock.
