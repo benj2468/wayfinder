@@ -1,13 +1,13 @@
 ---
 # wf-f80t
-title: 'fix(www): production injects cloudflare''s web analytics beacon, which the csp blocks'
+title: 'fix(www): cloudflare rewrites the contact address and injects a beacon the csp blocks'
 status: todo
 type: bug
 priority: normal
 tags:
     - area::www
 created_at: 2026-12-21T00:57:17Z
-updated_at: 2026-12-25T19:03:04Z
+updated_at: 2026-12-25T19:11:26Z
 ---
 
 Found by the M.4 Lighthouse pass (2026-12-21) against https://wayfndr.dev/.
@@ -21,13 +21,36 @@ Two consequences:
 
 Fix (Ben's, the Cloudflare dashboard): turn off Web Analytics' automatic setup for the `wayfinder-site` Pages project (Workers & Pages → wayfinder-site → Metrics → Web Analytics) or for the zone. Recommended over allowing the beacon in the CSP, which would add a third-party script to every page. Pages' own server-side request metrics stay available without the beacon.
 
-Done when a browser-Accept fetch of https://wayfndr.dev/ has no `cloudflareinsights` script and Lighthouse on production shows no console errors.
+## 2026-12-25: the email addresses too, and a fix from the repo's side
 
-## 2026-12-25: a fix from the repo's side
+The zone also rewrites every `info@wayfndr.dev`. The visible address becomes
+`[email protected]` and its `mailto:` link becomes `/cdn-cgi/l/email-protection#…`,
+which answers 404. Only a script Cloudflare adds puts them back, so a reader
+without JavaScript cannot get the page's only contact address. Live on
+2026-12-25: three such links on `/`, one each on `/sim/`, `/sim/sandbox/` and
+the 404 page.
 
 `www/_headers` now sends `Cache-Control: no-transform` on `/`, `/sim/` and
-`/sim/sandbox/`. Cloudflare's Web Analytics docs say the beacon is not injected
-into a proxied site's response that carries `public, no-transform`; they do not
-say so for a Pages project, so this stays open until the live page is checked.
-If the beacon is still there after the deploy, the dashboard toggle above is
-the fix. The 404 page is not covered either way.
+`/sim/sandbox/`, which should stop both rewrites. That is untested: only the live
+zone rewrites, and the previews sit behind a Cloudflare Access login.
+
+**Check after the deploy** (the marketing lead's next run once the PR is merged).
+Fetch `/`, `/sim/` and `/sim/sandbox/` with `Accept: text/html` and
+`Accept-Encoding: br, gzip`:
+
+| Check | If it fails |
+|---|---|
+| The response's `Cache-Control` has `no-transform` | The deploy has not landed, or the zone overrides the header. The other checks mean nothing until this passes. |
+| `content-encoding` is `br` or `gzip` | **Take the three `no-transform` rules back out**, whatever the other checks say, and leave both rewrites to the dashboard. |
+| No `email-protection` in the decoded body | Ben turns off Email Address Obfuscation for the zone (Scrape Shield). |
+| No `cloudflareinsights` in the decoded body | Ben turns off Web Analytics' automatic setup, as above. |
+
+Why compression wins: Cloudflare documents that `no-transform` turns off its own
+compression, and that a response already compressed at the origin stays so. It
+does not say which a Pages site is. Uncompressed, `/` goes from 7.7 KB to 28 KB
+for every visitor, while the dashboard fixes both rewrites at no cost.
+
+Done when all three pages pass the last three checks, whether through the header
+or the dashboard, and Lighthouse on production shows no console errors. The 404
+page is not part of that: the header rules do not cover it, only the dashboard
+settings would.
