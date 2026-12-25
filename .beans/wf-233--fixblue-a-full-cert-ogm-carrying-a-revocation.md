@@ -48,15 +48,26 @@ _Migrated from GitHub issue #233 (deleted after the move to beans, 2026-12-15), 
   (`RevocationList::attach_to_ogm`). Reproduced end to end over `blue`'s own
   `BleLink` in `libs/wayfinder-test/src/ble_integration_tests.rs`: before, the
   link refused the adverts and neither of two revocations crossed.
-- The design's open question is answered for a pair 0.1 s apart: the neighbour
-  kept its route through the refused adverts, before and after the fix. So the
-  loss was the revocation, not the route.
+- Seen once, with the sizing turned off, and not recorded by any test: two
+  full-certificate nodes, a fixed 30 ms interval, a fake advertiser that loses
+  nothing. Six adverts were refused, the neighbour heard nothing for 150 ms,
+  and it kept its route at the same TQ. This does not settle whether a real
+  Trickle interval or a lossy link would lose the route (design 45 §1).
+- Limit: a lazy node with 10 or more joined groups still sends no revocation
+  of its own over BLE (wf-anmm).
+- A record is sent over BLE, not confirmed: beside fast links it may get one
+  transmission, and a lost one is not repeated (design 48 proposes the repair).
 
 ## Summary of Changes
 
-An advert now fits every link it goes out on, in two PRs.
+A revocation no longer stops an advert from crossing a link that is too small for both, in two PRs.
 
 - Part 1 (PR 584): a node builds its own adverts for each link (`poll_due_ogms`, `libs/wayfinder-driver-core/src/lib.rs`), and `RevocationList::attach_to_ogm` puts a revocation the link has not carried yet first.
-- Part 2: a relayed advert that is too long for a link goes out there without the revocations it has no room for. `trim_revocations` (`libs/wayfinder/src/auth/trim.rs:18`) cuts them and `plan_deferred` (`libs/wayfinder-driver-core/src/lib.rs:1654`) plans each shorter copy. All three shells call it: `libs/wayfinder-driver/src/driver.rs:2738`, `libs/wayfinder-embedded-driver/src/lib.rs:1369` and `libs/wayfinder-tick-driver/src/lib.rs:616`. The relay floods the cut records in its own adverts.
-- One change from the design: another kind of frame over a link's size is still handed to the link, whose refusal is what counts the failure and raises the alarm.
-- Not fixed, as the design accepts: a node with full certificates and only BLE links has no room for any revocation, and `wayfinder-tap` warns about it at startup.
+- Part 2 (PR 585): a relayed advert that is too long for a link goes out there without the revocations it has no room for. `trim_revocations` (`libs/wayfinder/src/auth/trim.rs`) cuts them and `plan_deferred` (`libs/wayfinder-driver-core/src/lib.rs`) plans each shorter copy. All three shells loop over it (`dispatch` in `wayfinder-driver`, `wayfinder-embedded-driver` and `wayfinder-tick-driver`).
+- The relay sends the cut records in its own adverts, on every link where those have room.
+
+**Not fixed:**
+
+- A node with full certificates sends no revocation over any BLE link it has, its own or a relayed one, whatever other links it has: its adverts leave no room for a record there. Nodes behind that link keep accepting the revoked member unless they hear of it another way. The design accepts this (§3.6), `wayfinder-tap` warns at startup, and lazy certificates avoid it.
+- A full-certificate advert with a multicast group does not fit BLE at all once relayed, with or without a revocation (wf-xw0d). The link refuses it, which is counted.
+- Nothing tells an operator that a link has never carried a revocation the node holds (wf-5yr6).
