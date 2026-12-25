@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import sys
 from pathlib import Path
+from random import Random
 
 import pytest
 
@@ -21,12 +22,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scenarios"))
 from anti_jam_sweep import (
     ARMS,
     ATTACKS,
+    CHANNELS,
     COMPARED,
     Run,
+    homes,
     plan_for,
     run_field,
     summarise,
 )
+from wayfinder_sim.agility import ChannelAgent, Policy
 
 SMALL_SEED = 2
 """Seven radios: the cheapest field in the range."""
@@ -41,6 +45,14 @@ def test_every_attack_is_run_with_and_without_the_rule():
 def test_each_field_has_its_own_channel_order():
     assert plan_for(1).channels != plan_for(2).channels
     assert set(plan_for(1).channels) == set(plan_for(2).channels)
+
+
+def test_radios_a_whole_plan_apart_are_on_one_channel():
+    def at(epoch: int) -> ChannelAgent:
+        return ChannelAgent(plan_for(1), Policy(), Random(0), now_s=0.0, epoch=epoch)
+
+    assert homes([at(0), at(CHANNELS)]) == {0}
+    assert homes([at(0), at(CHANNELS + 1)]) == {0, 1}
 
 
 def test_a_mesh_with_one_radio_jammed_moves_whole():
