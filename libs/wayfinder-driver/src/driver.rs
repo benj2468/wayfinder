@@ -1524,7 +1524,7 @@ impl<
                     // must be serviced here: one left out is a deadline that
                     // wakes the loop and stays due, which is a busy-spin. So
                     // this is the core's own list, not a copy of it.
-                    wayfinder_driver_core::poll_due_all(router, now, tx_buffer, &mut out);
+                    wayfinder_driver_core::poll_due_all(router, now, fan_out, tx_buffer, &mut out);
                     drop(guard);
                     (now, out)
                 }
@@ -2076,6 +2076,7 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
         let mesh = poll_due_ogms(
             &mut self.shared.write().await.router,
             now,
+            &self.fan_out,
             &mut self.tx_buffer,
         );
         let output = LoopOutput { mesh, local: None };
@@ -2373,10 +2374,11 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
 fn poll_due_ogms<R: RouterOps>(
     router: &mut R,
     now: Duration,
+    fan_out: &[Option<FanOut>],
     tx_buffer: &mut [u8],
 ) -> Vec<OutgoingFrame> {
     let mut out = LoopOutput::none();
-    wayfinder_driver_core::poll_due_ogms(router, now, tx_buffer, &mut out);
+    wayfinder_driver_core::poll_due_ogms(router, now, fan_out, tx_buffer, &mut out);
     out.mesh
 }
 

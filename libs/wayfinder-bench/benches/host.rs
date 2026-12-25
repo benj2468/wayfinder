@@ -137,17 +137,17 @@ fn hub_poll(c: &mut Criterion) {
         );
         let now = warm.now;
         let mut sink = CountingSink::default();
-        poll_due_all(&mut *warm.router, now, &mut warm.tx, &mut sink);
+        poll_due_all(&mut *warm.router, now, NO_FAN_OUT, &mut warm.tx, &mut sink);
         // The timed polls must find nothing due, or they measure emission.
         let mut probe = CountingSink::default();
-        poll_due_all(&mut *warm.router, now, &mut warm.tx, &mut probe);
+        poll_due_all(&mut *warm.router, now, NO_FAN_OUT, &mut warm.tx, &mut probe);
         assert_eq!(
             probe.emitted, 0,
             "hub fixture still has work due at {now:?}"
         );
         group.bench_with_input(BenchmarkId::from_parameter(n), &n, |b, _| {
             let mut sink = CountingSink::default();
-            b.iter(|| poll_due_all(&mut *warm.router, now, &mut warm.tx, &mut sink));
+            b.iter(|| poll_due_all(&mut *warm.router, now, NO_FAN_OUT, &mut warm.tx, &mut sink));
             sink.black_box_counts();
         });
     }
