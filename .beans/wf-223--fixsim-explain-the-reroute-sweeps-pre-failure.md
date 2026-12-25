@@ -1,10 +1,10 @@
 ---
 # wf-223
 title: 'fix(sim): explain the reroute sweep''s pre-failure loss and its reroutes that do not hold'
-status: todo
+status: completed
 type: bug
 created_at: 2026-12-04T05:41:56Z
-updated_at: 2026-12-12T07:33:40Z
+updated_at: 2026-12-25T00:23:22Z
 ---
 
 🤖 **ml-engineer**: Two results from the reroute sweep (#222, `sim/scenarios/reroute_sweep.py`) that the sweep reports but cannot explain. Until the cause is known, the sweep's showcase presents them as measurements, not as facts about the mesh.
@@ -56,3 +56,7 @@ The sweep now reports the held count per setting (#222), so either fix shows up 
 ---
 
 _Migrated from GitHub issue #223 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._
+
+## Summary of Changes
+
+Both questions are answered, so there is nothing left to build here. The ml-engineer explained part 1 (losses before the failure) in #226 and part 2 (reroutes that do not hold) in #244; the numbers are in the comments above and on wf-227. The causes they found were fixed or are tracked elsewhere: wf-166, wf-227 and wf-wkph.
