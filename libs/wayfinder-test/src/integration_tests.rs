@@ -647,18 +647,21 @@ fn test_simple_pair_send_data() {
 /// derives), so `machine_keypair` is the single place both come from and a
 /// fixture cannot pair the wrong ones.
 fn enable_auth(node: &mut TestRouter, authority: &wayfinder_auth::Authority, index: usize) {
-    seed_session(node);
+    seed_session(node, 1);
     enable_auth_unseeded(node, authority, index);
 }
 
 /// Seed `node`'s nonce session as a host's shell does at every boot. Without
-/// one a node with auth on proves no neighbour (design 51 §4.2).
-fn seed_session(node: &mut TestRouter) {
+/// one a node with auth on proves no neighbour (design 51 §4.2). The entropy is
+/// fixed so a run is reproducible: a restarted node passes a new `boot`.
+fn seed_session(node: &mut TestRouter, boot: u8) {
     node.router_mut()
-        .seed_session(wayfinder_auth::SessionEntropy::from_os_rng());
+        .seed_session(wayfinder_auth::SessionEntropy::from_random_bytes(
+            [boot; 32],
+        ));
 }
 
-/// [`enable_auth`] on a node whose shell never seeds a nonce session.
+/// [`enable_auth`] without seeding a nonce session.
 fn enable_auth_unseeded(
     node: &mut TestRouter,
     authority: &wayfinder_auth::Authority,
@@ -696,7 +699,7 @@ fn enable_auth_unanchored(
     index: usize,
 ) {
     const ISSUED_AT: u64 = 1_700_000_000;
-    seed_session(node);
+    seed_session(node, 1);
     let kp = machine_keypair(index);
     let cert = authority.issue_cert(
         kp.derived_mac(),
@@ -4610,7 +4613,8 @@ fn a_restarted_node_proves_its_neighbour_again_with_fresh_nonces() {
     harness.disconnect_machine("machine1");
     age_out(&mut harness);
     harness.reconnect_machine("machine1");
-    enable_auth(harness.get_machine_mut("machine1"), &authority, 0);
+    seed_session(harness.get_machine_mut("machine1"), 2);
+    enable_auth_unseeded(harness.get_machine_mut("machine1"), &authority, 0);
     let nonces = tap_challenge_nonces(&mut harness, m1);
     for _ in 0..40 {
         reconverge(&mut harness);
@@ -4712,7 +4716,7 @@ const CERT_TTL: u64 = 604_800;
 /// so a fixture certificate from the epoch is expired from the very first
 /// judgement and the two nodes never learn each other at all.
 fn enable_auth_at_now(node: &mut TestRouter, authority: &wayfinder_auth::Authority, index: usize) {
-    seed_session(node);
+    seed_session(node, 1);
     let kp = crate::driver::machine_keypair(index);
     let cert = authority.issue_cert(
         kp.derived_mac(),
@@ -4765,7 +4769,7 @@ fn renewing_pair(harness: &mut TestHarness) -> (wayfinder_server::CertAuthority,
 
     {
         let board = harness.get_machine_mut("machine1");
-        seed_session(board);
+        seed_session(board, 1);
         board.router_mut().set_auth(wayfinder::auth::OgmAuth::new(
             crate::driver::machine_keypair(0),
             cert,

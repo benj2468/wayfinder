@@ -141,9 +141,10 @@ impl<
     /// none, and replaced if the row there belongs to another identity. With
     /// the ledger full, a new row takes the least-recently-used slot.
     ///
-    /// `None` only for a ledger of capacity zero, without a nonce session, or once the nonce counter a
-    /// new row's epoch draws from is exhausted. Design 36 §4.1 will also refuse
-    /// a row when every slot holds a struck or quarantined neighbour.
+    /// `None` only for a ledger of capacity zero, without a nonce session, or
+    /// once the nonce counter a new row's epoch draws from is exhausted. Design
+    /// 36 §4.1 will also refuse a row when every slot holds a struck or
+    /// quarantined neighbour.
     fn ledger_row(&mut self, mac: Mac, ed_pubkey: [u8; 32]) -> Option<&mut DeliveryRow> {
         let identity = *ed_pubkey.first_chunk::<IDENTITY_LEN>()?;
         let idx = match self.delivery.iter().position(|r| r.mac == mac) {
