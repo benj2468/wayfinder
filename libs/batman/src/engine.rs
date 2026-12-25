@@ -866,7 +866,11 @@ impl<
     /// newly discovered originator is not challenged until the next Trickle
     /// deadline — up to a full `i_max` after the path was learned, on a mesh
     /// that has settled. `Some(ZERO)` means one is due now.
-    pub fn next_challenge_after(&self, now: core::time::Duration) -> Option<core::time::Duration> {
+    pub fn next_challenge_after(
+        &self,
+        now: core::time::Duration,
+        can_challenge: impl Fn(Mac) -> bool,
+    ) -> Option<core::time::Duration> {
         if !self.require_proof {
             return None;
         }
@@ -883,6 +887,9 @@ impl<
                 continue;
             }
             let _ = seen.push(neighbor);
+            if !can_challenge(neighbor) {
+                continue;
+            }
             // Two independent waits, and the later one governs: a proof that is
             // still fresh is not due however long ago it was last attempted,
             // and an attempt inside its backoff is not due however stale the

@@ -236,6 +236,14 @@ impl<
                 // one whose key just checked the tag, so the key table is not
                 // searched a second time (design 36 §4.7).
                 self.note_directed_accepted(src, ed_pubkey);
+                let now = self.now_secs();
+                let held = self
+                    .neighbors
+                    .iter()
+                    .any(|n| n.cert.mac == src && n.held_until > now);
+                if matches!(rule(), "data" | "lru") || (rule() == "renew" && held) {
+                    self.hold_key(src);
+                }
                 true
             }
             CounterVerdict::Stale => {
@@ -362,6 +370,7 @@ impl<
             .live_neighbor(src)
             .map(|n| (n.pairwise_key, n.cert.ed_pubkey))
         else {
+            NO_KEY_DROPS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             tracing::trace!("auth: dropping directed frame from an unverified neighbor");
             return None;
         };
@@ -755,15 +764,26 @@ impl<
             slot.held_until = held_until;
         } else if self.neighbors.push(keys).is_err() {
             let now = self.now_secs();
-            let Some(oldest) = self.neighbors.iter().position(|n| n.held_until <= now) else {
+            let pick = match rule() {
+                "main" => Some(0),
+                // `min_by_key` returns the first of equals: the oldest cached.
+                "lru" => (0..self.neighbors.len()).min_by_key(|&i| self.neighbors[i].held_until),
+                _ => self.neighbors.iter().position(|n| n.held_until <= now),
+            };
+            let Some(oldest) = pick else {
+                REFUSED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                 crate::load::report_full_table(Severity::Warning, "neighbor_keys");
                 return Cached::RefusedFull;
             };
             // Not `remove`, whose return value is a 352-byte entry on the
             // WL55's stack, under signature verification.
-            self.neighbors.copy_within(oldest + 1.., oldest);
-            if let Some(last) = self.neighbors.last_mut() {
-                *last = keys;
+            if rule() == "main" {
+                self.neighbors[0] = keys;
+            } else {
+                self.neighbors.copy_within(oldest + 1.., oldest);
+                if let Some(last) = self.neighbors.last_mut() {
+                    *last = keys;
+                }
             }
             // The displaced member's keys are gone under its own address,
             // the same loss expiry inflicts, to be reconciled the same way

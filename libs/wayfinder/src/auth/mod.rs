@@ -182,7 +182,28 @@ pub(crate) const MAX_REVOKED: usize = 32;
 /// Also the ceiling on how many neighbors a node can hold at once, and so on
 /// how many next-hop proofs it can owe at once. [`MAX_IN_PROGRESS_PROOF`] is
 /// deliberately smaller than this — see there for why that is safe.
-pub const MAX_NEIGHBOR_KEYS: usize = 64;
+pub const MAX_NEIGHBOR_KEYS: usize = 8;
+
+extern crate std;
+/// Measurement only: which rule a full key cache follows, from `WF_RULE`:
+/// `challenge` (the PR, default), `data` (accepted data frames hold too),
+/// `renew` (a challenge earns a hold, data frames extend one still running),
+/// `lru` (never refuse, displace the least recently held; data counts),
+/// `main` (overwrite the first entry).
+pub fn rule() -> &'static str {
+    static R: std::sync::OnceLock<std::string::String> = std::sync::OnceLock::new();
+    R.get_or_init(|| std::env::var("WF_RULE").unwrap_or_else(|_| "challenge".into()))
+}
+/// Measurement only: `WF_SKIP=1` offers a challenge only to a neighbour whose
+/// key is held, and does not charge the others an attempt.
+pub fn skip_keyless() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var_os("WF_SKIP").is_some())
+}
+/// Measurement only: directed frames dropped because the sender's key is not held.
+pub static NO_KEY_DROPS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// Measurement only: newcomers refused a slot.
+pub static REFUSED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// How long a neighbor's key is held after it answers a challenge, until a router says
 /// otherwise ([`set_key_hold`](OgmAuth::set_key_hold)): a next-hop proof's

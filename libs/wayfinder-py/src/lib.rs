@@ -33,6 +33,17 @@ pub use types::PyLinkFeatures;
 pub use types::PyLinkMetrics;
 pub use types::PyMac;
 
+/// Measurement only: (directed frames dropped for want of the sender's key,
+/// newcomers refused a slot), over every node in this process.
+#[pyfunction]
+fn key_cache_counts() -> (u64, u64) {
+    use core::sync::atomic::Ordering::Relaxed;
+    (
+        wayfinder::auth::NO_KEY_DROPS.load(Relaxed),
+        wayfinder::auth::REFUSED.load(Relaxed),
+    )
+}
+
 /// `wayfinder_py` module init.
 #[pymodule]
 fn wayfinder_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -57,6 +68,7 @@ fn wayfinder_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // battery reporting HELD because nothing it sent was ever parsed.
     m.add("BATMAN_VERSION", wayfinder::batman::wire::BATMAN_VERSION)?;
     m.add_function(wrap_pyfunction!(init_tracing, m)?)?;
+    m.add_function(wrap_pyfunction!(key_cache_counts, m)?)?;
     m.add("WayfinderError", m.py().get_type::<WayfinderError>())?;
     m.add(
         "MalformedFrameError",

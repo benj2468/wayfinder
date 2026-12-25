@@ -101,7 +101,7 @@ crate::define_profile! {
         ident_table: 128,
         ident_live: 100,
         link_quality: 64,
-        neighbor_keys: 64,
+        neighbor_keys: 8,
         revoked: 32,
         in_flight_cert_requests: 16,
         pending_replies: 16,
@@ -3218,7 +3218,11 @@ impl<
             return None;
         }
         // Pick one candidate, ending the borrow before mutating below.
-        let target = self.batman.challenge_candidates(now).next()?;
+        let auth = self.auth.as_ref()?;
+        let target = self
+            .batman
+            .challenge_candidates(now)
+            .find(|m| !crate::auth::skip_keyless() || auth.has_live_key(*m))?;
 
         // Mark it challenged regardless of what follows. `poll_due_challenges`
         // loops this call until `None`, so a candidate that fails below (no
@@ -3670,7 +3674,10 @@ impl<
         if self.auth_locked() {
             return None;
         }
-        self.batman.next_challenge_after(now)
+        let auth = self.auth.as_ref()?;
+        self.batman.next_challenge_after(now, |m| {
+            !crate::auth::skip_keyless() || auth.has_live_key(m)
+        })
     }
 
     /// The index of the interface most overdue to emit a keep-alive as of
