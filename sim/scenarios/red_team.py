@@ -2179,9 +2179,9 @@ def attack_replayed_proof_after_restart(seed: int = 0) -> Finding:
     succeeds if `field` ever counts `hq`, which has no power, as proven or
     routes to it.
 
-    This judges a node that seeds its session at boot, as hosts, the STM32WL55
-    and the simulator do. The nRF52840 and ESP boards do not yet (wf-0ovf), and
-    until they do this attack works on them.
+    This judges a node that seeds its session at boot, as every host and board
+    that can hold a credential does. One that did not would send no challenge
+    at all, so there would be nothing for a recording to answer.
     """
     radio = FreeSpacePathLoss(
         freq_hz=868e6,

@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::Once;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
@@ -646,6 +647,26 @@ fn test_simple_pair_send_data() {
 /// derives), so `machine_keypair` is the single place both come from and a
 /// fixture cannot pair the wrong ones.
 fn enable_auth(node: &mut TestRouter, authority: &wayfinder_auth::Authority, index: usize) {
+    seed_session(node, 1);
+    enable_auth_unseeded(node, authority, index);
+}
+
+/// Seed `node`'s nonce session as a host's shell does at every boot. Without
+/// one a node with auth on proves no neighbour (design 51 §4.2). The entropy is
+/// fixed so a run is reproducible: a restarted node passes a new `boot`.
+fn seed_session(node: &mut TestRouter, boot: u8) {
+    node.router_mut()
+        .seed_session(wayfinder_auth::SessionEntropy::from_random_bytes(
+            [boot; 32],
+        ));
+}
+
+/// [`enable_auth`] without seeding a nonce session.
+fn enable_auth_unseeded(
+    node: &mut TestRouter,
+    authority: &wayfinder_auth::Authority,
+    index: usize,
+) {
     let kp = crate::driver::machine_keypair(index);
     let cert = authority.issue_cert(
         kp.derived_mac(),
@@ -678,6 +699,7 @@ fn enable_auth_unanchored(
     index: usize,
 ) {
     const ISSUED_AT: u64 = 1_700_000_000;
+    seed_session(node, 1);
     let kp = machine_keypair(index);
     let cert = authority.issue_cert(
         kp.derived_mac(),
@@ -4470,7 +4492,8 @@ fn an_authenticated_neighbor_regains_a_next_hop_after_a_long_outage() {
 
     // Morning: machine2 comes back with its original identity and empty tables.
     harness.reconnect_machine("machine2");
-    enable_auth(harness.get_machine_mut("machine2"), &authority, 1);
+    seed_session(harness.get_machine_mut("machine2"), 2);
+    enable_auth_unseeded(harness.get_machine_mut("machine2"), &authority, 1);
 
     // One round in which the returning node is heard and the survivor is not.
     // `advance_trickle` stops on an emission instant, so every interface is at
@@ -4536,6 +4559,110 @@ fn an_authenticated_neighbor_regains_a_next_hop_after_a_long_outage() {
     );
 }
 
+/// The nonce of every next-hop challenge `machine1` puts on `simple_pair`'s
+/// switch from now on, in order.
+fn tap_challenge_nonces(harness: &mut TestHarness, from: Mac) -> Arc<Mutex<Vec<Vec<u8>>>> {
+    let nonces = Arc::new(Mutex::new(Vec::new()));
+    let switch = harness.switches.values_mut().next().expect("one switch");
+    for port in switch.port_ids() {
+        let nonces = nonces.clone();
+        switch
+            .add_tap(
+                port,
+                TapConfig::new(move |meta| {
+                    const NONCE_AT: usize = 14 + 2;
+                    if meta.direction == Direction::ToSwitch
+                        && meta.data.len() > NONCE_AT + wayfinder::auth::CHALLENGE_NONCE_LEN
+                        && meta.data[6..12] == from.0
+                        && meta.data[14] == BatmanPacketType::NextHopChallenge.as_u8()
+                    {
+                        let nonce =
+                            &meta.data[NONCE_AT..NONCE_AT + wayfinder::auth::CHALLENGE_NONCE_LEN];
+                        nonces.lock().unwrap().push(nonce.to_vec());
+                    }
+                    true
+                }),
+            )
+            .unwrap();
+    }
+    nonces
+}
+
+/// Design 51 §7, integration: a node restarted mid-run proves its neighbour
+/// again, and issues no nonce it issued before the restart (wf-qnp6).
+#[test]
+fn a_restarted_node_proves_its_neighbour_again_with_fresh_nonces() {
+    setup();
+    let mut harness = simple_pair();
+    let m1 = harness.get_machine("machine1").ident;
+    let m2 = harness.get_machine("machine2").ident;
+    let authority = wayfinder_auth::Authority::from_seed(&[1; 32], 0xABCD);
+    enable_auth(harness.get_machine_mut("machine1"), &authority, 0);
+    enable_auth(harness.get_machine_mut("machine2"), &authority, 1);
+    let nonces = tap_challenge_nonces(&mut harness, m1);
+
+    for round in 1..=3 {
+        converge_at(&mut harness, Duration::from_secs(round));
+    }
+    assert_eq!(best_hop_to(&harness, "machine1", m2), Some(m2), "baseline");
+    let before = std::mem::take(&mut *nonces.lock().unwrap());
+    assert!(
+        !before.is_empty(),
+        "the tap saw the first boot's challenges"
+    );
+
+    harness.disconnect_machine("machine1");
+    age_out(&mut harness);
+    harness.reconnect_machine("machine1");
+    seed_session(harness.get_machine_mut("machine1"), 2);
+    enable_auth_unseeded(harness.get_machine_mut("machine1"), &authority, 0);
+    let nonces = tap_challenge_nonces(&mut harness, m1);
+    for _ in 0..40 {
+        reconverge(&mut harness);
+    }
+
+    assert_eq!(
+        best_hop_to(&harness, "machine1", m2),
+        Some(m2),
+        "the restarted node proved its neighbour again"
+    );
+    let after = nonces.lock().unwrap();
+    assert!(
+        !after.is_empty(),
+        "the tap saw the second boot's challenges"
+    );
+    assert!(
+        after.iter().all(|n| !before.contains(n)),
+        "a nonce repeated across the restart"
+    );
+}
+
+/// Design 51 §7, integration: a node whose shell never seeds a session fails
+/// closed. It learns the path but challenges nobody and so resolves no next
+/// hop, and it answers no challenge, so its neighbour does not prove it either.
+#[test]
+fn a_node_whose_shell_does_not_seed_proves_no_neighbour() {
+    setup();
+    let mut harness = simple_pair();
+    let m1 = harness.get_machine("machine1").ident;
+    let m2 = harness.get_machine("machine2").ident;
+    let authority = wayfinder_auth::Authority::from_seed(&[1; 32], 0xABCD);
+    enable_auth_unseeded(harness.get_machine_mut("machine1"), &authority, 0);
+    enable_auth(harness.get_machine_mut("machine2"), &authority, 1);
+    let nonces = tap_challenge_nonces(&mut harness, m1);
+
+    for round in 1..=3 {
+        converge_at(&mut harness, Duration::from_secs(round));
+    }
+
+    let node = harness.get_machine("machine1").router();
+    assert_eq!(node.originator_count(), 1, "the path itself was learned");
+    assert_eq!(best_hop_to(&harness, "machine1", m2), None);
+    assert_eq!(best_hop_to(&harness, "machine2", m1), None);
+    assert!(nonces.lock().unwrap().is_empty(), "it issued a challenge");
+    assert!(node.auth().unwrap().challenges_refused_unseeded() > 0);
+}
+
 /// The limit of the phantom path's damage: it did **not** keep a silenced hub
 /// reachable — and eviction still works now the guard has removed the phantom.
 ///
@@ -4590,6 +4717,7 @@ const CERT_TTL: u64 = 604_800;
 /// so a fixture certificate from the epoch is expired from the very first
 /// judgement and the two nodes never learn each other at all.
 fn enable_auth_at_now(node: &mut TestRouter, authority: &wayfinder_auth::Authority, index: usize) {
+    seed_session(node, 1);
     let kp = crate::driver::machine_keypair(index);
     let cert = authority.issue_cert(
         kp.derived_mac(),
@@ -4642,6 +4770,7 @@ fn renewing_pair(harness: &mut TestHarness) -> (wayfinder_server::CertAuthority,
 
     {
         let board = harness.get_machine_mut("machine1");
+        seed_session(board, 1);
         board.router_mut().set_auth(wayfinder::auth::OgmAuth::new(
             crate::driver::machine_keypair(0),
             cert,

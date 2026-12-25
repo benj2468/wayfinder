@@ -1750,29 +1750,30 @@ impl<
     ///
     /// Every shell that runs a real node calls this once at startup, whether
     /// or not auth is configured, and before or after restoring a stored
-    /// credential: the two orders give the same state. Without it, challenge
-    /// and renewal nonces fall back to a key that is the same in every
-    /// session, so a node's `k`-th nonce repeats after every restart and an
-    /// answer recorded in an earlier session proves the neighbour again
-    /// (wf-qnp6, design 51).
+    /// credential: the two orders give the same state. Without it the node
+    /// issues and answers no next-hop challenge and requests no renewal, since
+    /// its nonces would repeat after every restart and an answer recorded in
+    /// an earlier session would prove the neighbour again (wf-qnp6, design 51
+    /// §4.2). It counts what it refused in
+    /// [`challenges_refused_unseeded`](auth::OgmAuth::challenges_refused_unseeded).
     ///
     /// A second call is ignored, wherever the first session is held, so
     /// nothing can restart the counter under a new key mid-session. Its only
     /// callers are shells' startup paths, so a second call is a programming
     /// error in one function and is not counted.
     pub fn seed_session(&mut self, entropy: wayfinder_auth::SessionEntropy) {
-        let session = auth::NonceSession::new(entropy);
         match self.auth.as_mut() {
-            Some(auth) if !auth.has_session() => auth.install_session(session),
-            None if self.nonce_session.is_none() => self.nonce_session = Some(session),
+            Some(auth) if !auth.has_session() => auth.seed_session(entropy),
+            None if self.nonce_session.is_none() => {
+                self.nonce_session = Some(auth::NonceSession::new(entropy));
+            }
             _ => debug!("nonce session already seeded; ignoring a second seed"),
         }
     }
 
     /// Whether this node holds a nonce session, in the router or in its
-    /// installed auth state. `false` means its challenge nonces repeat across
-    /// restarts: a shell that never called
-    /// [`seed_session`](Self::seed_session).
+    /// installed auth state. `false` means it can prove no neighbour: a shell
+    /// that never called [`seed_session`](Self::seed_session).
     pub fn nonce_session_seeded(&self) -> bool {
         self.nonce_session.is_some() || self.auth.as_ref().is_some_and(auth::OgmAuth::has_session)
     }
@@ -6506,6 +6507,7 @@ mod ogm_auth_integration {
             core::time::Duration::from_secs(100),
             wayfinder_auth::Clocked::At(100),
         );
+        auth::testutil::with_session(&mut auth, n);
         r.set_auth(auth);
         r
     }
@@ -9382,6 +9384,7 @@ mod mesh_renewal {
         let cert = authority.issue_cert(mac(n), kp.ed_pubkey(), kp.x_pubkey(), 0, valid_to);
         let mut a = auth::OgmAuth::new(kp, cert, authority.trust_anchor());
         a.set_time(secs(100), Clocked::At(100));
+        auth::testutil::with_session(&mut a, n);
         a
     }
 
@@ -9947,7 +9950,7 @@ mod nonce_session {
     use super::*;
     use crate::auth::testutil::admit_each_other;
     use crate::auth::testutil::mac;
-    use crate::auth::testutil::member;
+    use crate::auth::testutil::unseeded_member;
     use wayfinder_auth::Authority;
     use wayfinder_auth::Keypair;
     use wayfinder_auth::SessionEntropy;
@@ -9959,7 +9962,7 @@ mod nonce_session {
     /// Auth state for the node seeded `n`, at the same clock every fixture
     /// here uses.
     fn auth_for(authority: &Authority, n: u8) -> auth::OgmAuth {
-        member(authority, n, mac(n), 100_000)
+        unseeded_member(authority, n, mac(n), 100_000)
     }
 
     /// Issue `count` challenges from `router` (the node `mac(2)`) to a peer it
@@ -10058,6 +10061,46 @@ mod nonce_session {
             nonces.windows(2).all(|w| w[0] != w[1]),
             "a nonce repeated across the reinstall"
         );
+    }
+
+    /// Test 4: an unseeded node is refused a challenge but the attempt still
+    /// counts, so the driver's poll loop ends and its next wake is not now.
+    /// Once seeded, the neighbour is challenged when it is next due.
+    #[test]
+    fn an_unseeded_poll_refuses_but_still_advances_the_schedule() {
+        use core::time::Duration;
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut peer = CentralRouter::new(mac(3));
+        peer.set_auth(auth_for(&authority, 3));
+        let mut router = CentralRouter::new(mac(2));
+        router.set_auth(auth_for(&authority, 2));
+        let mut tx = [0u8; 1024];
+        let ogm = peer
+            .poll(Duration::ZERO, 0, &mut tx)
+            .expect("the first OGM is due")
+            .payload
+            .to_vec();
+        let mut bytes = [Mac::BROADCAST.0, mac(3).0].concat();
+        bytes.extend_from_slice(&ETH_P_BATMAN.to_be_bytes());
+        bytes.extend_from_slice(&ogm);
+        let frame = LinkFrame::ref_from_bytes(&bytes).unwrap();
+        router.handle_frame(Duration::ZERO, 0, frame, &mut tx, &mut ());
+        let refused = |r: &CentralRouter| r.auth().map(auth::OgmAuth::challenges_refused_unseeded);
+
+        assert!(router.poll_challenge(Duration::ZERO, &mut tx).is_none());
+        assert_eq!(refused(&router), Some(1));
+        let wait = router
+            .next_challenge_after(Duration::ZERO)
+            .expect("the neighbour is still to be proven");
+        assert!(wait > Duration::ZERO, "the driver would spin");
+        assert!(router.poll_challenge(Duration::ZERO, &mut tx).is_none());
+        assert_eq!(refused(&router), Some(1), "not due again yet");
+
+        router.seed_session(entropy(0x11));
+        let (target, _) = router
+            .poll_challenge(wait, &mut tx)
+            .expect("due, and seeded");
+        assert_eq!(target, mac(3));
     }
 
     /// Test 3: a seed rotation by `set_auth` carries the session and derives
