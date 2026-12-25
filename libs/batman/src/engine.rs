@@ -4952,6 +4952,8 @@ mod tests {
         // Once per number, however many neighbours echo it.
         assert_eq!(reflood_claim(&mut engine, 10, &echo(3)), None);
         assert_eq!(engine.originator_table[&mac(3)].paths.len(), 1);
+        // The first and the last were dropped. The one passed on was not.
+        assert_eq!(engine.ogm_echoes_dropped(), 2);
     }
 
     /// An echo from a neighbour that holds no path to `orig` withdraws nothing,
