@@ -1922,23 +1922,29 @@ impl<
         // later seqno re-tests it.
         //
         // Checked before the originator record is touched, so a laundered echo
-        // cannot create a record, occupy one of the four `paths` slots, or
-        // refresh an eviction key. An OGM with no such record (an originated
-        // one, or a peer too old to stamp it) is unaffected, which is what
-        // keeps this compatible with a mesh that has not fully upgraded.
+        // cannot create a record or occupy one of the four `paths` slots. Nor
+        // can a dropped one refresh an eviction key. An OGM with no stamp (an
+        // originated one, or a peer too old to write it) is unaffected, which
+        // is what keeps this compatible with a mesh that has not fully
+        // upgraded.
+        //
+        // The exception is an echo that arrives while our own route is dead:
+        // the sender is sending into it and may have another. That echo goes
+        // on to the re-flood below, which offers our route at TQ 0. No path is
+        // learned from it, and `dead_route_owes` needs a record to exist, so
+        // it creates none. It does touch the one there is, as the same OGM
+        // without the stamp would: the high-water mark, `last_heard`, the
+        // eviction key and the memberships.
         let echoed = crate::wire::prev_sender(ogm_tail) == Some(self.self_ident);
         if echoed {
-            trace!(
-                orig = ?orig_ident,
-                relay = ?frame.src,
-                "drop: OGM we forwarded, echoed back by a neighbour",
-            );
-            self.ogm_echoes_dropped = self.ogm_echoes_dropped.saturating_add(1);
             self.withdraw_echoed_path(now, orig_ident, frame.src, u32::from_be(ogm.seqno));
-            // The exception: if our own route is dead, the sender is sending
-            // into it and has another. It goes on through the re-flood below,
-            // which offers our route at TQ 0, but is not learned from.
             if !self.dead_route_owes(now, orig_ident, u32::from_be(ogm.seqno)) {
+                trace!(
+                    orig = ?orig_ident,
+                    relay = ?frame.src,
+                    "drop: OGM we forwarded, echoed back by a neighbour",
+                );
+                self.ogm_echoes_dropped = self.ogm_echoes_dropped.saturating_add(1);
                 return RoutingAction::Consumed;
             }
         }

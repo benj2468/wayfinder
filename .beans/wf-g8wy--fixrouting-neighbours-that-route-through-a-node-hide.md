@@ -29,7 +29,7 @@ How often: of 40 seeds, 11 had extra loss after the standby had taken over with 
 
 ## Summary of Changes
 
-A node whose next hop has missed its keep-alives now re-floods the OGM a neighbour echoed to it, at TQ 0, instead of dropping it in silence (`dead_route_owes`, `libs/batman/src/engine.rs:2433`, called from `handle_ogm` at line 1941). The neighbour then takes one of its other paths. Without keep-alives nothing changes.
+A node whose next hop has missed its keep-alives now re-floods the OGM a neighbour echoed to it, at TQ 0, instead of dropping it in silence (`dead_route_owes`, `libs/batman/src/engine.rs:2439`, called from `handle_ogm` at line 1941). The neighbour then takes one of its other paths. Without keep-alives nothing changes.
 
 - Seeds of `valley_rescue.py`: 35 went from 19.1 s of silence to 3.7 s, 15 from 20.5 s to 15.2 s. What is left of 15 is mostly the time to notice: lost heartbeats had stretched the interval its next hop is judged by.
 - Seed 27 still loses 42.5 s to a loop: e1 and e5 each hold the other's old route. That is wf-wkph.
