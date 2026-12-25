@@ -149,7 +149,10 @@ mod tests {
                 let at = random(ogm.len());
                 ogm[at] = random(256) as u8;
             }
-            let len = random(ogm.len() + 1);
+            let len = match random(4) {
+                0 => random(ogm.len() + 1),
+                _ => ogm.len(),
+            };
             let before = ogm.clone();
             let after = trim_revocations(&mut ogm, len, random(700));
             if after == len {
