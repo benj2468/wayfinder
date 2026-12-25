@@ -5195,15 +5195,15 @@ mod tests {
         }
     }
 
-    /// Cutting every record may still not be enough. That link gets nothing,
-    /// and the others are unaffected.
+    /// Cutting every record may still not be enough. The link then refuses the
+    /// copy, which is what counts the failure, and the others are unaffected.
     #[test]
-    fn a_link_too_small_for_the_bare_ogm_gets_no_copy() {
+    fn a_link_too_small_for_the_bare_ogm_is_left_to_refuse_it() {
         let ogm = heard_ogm(1);
-        let made = copies(&ogm, &[Some(100), None, Some(BLE_CAP)]);
+        let made = copies(&ogm, &[Some(100), None, Some(BLE_CAP), Some(90)]);
         let targets: Vec<_> = made.iter().map(|(_, targets)| targets.clone()).collect();
-        assert_eq!(targets, [[1], [2]]);
-        assert_eq!(copies(&ogm, &[Some(100)]), [(ogm, std::vec![])]);
+        assert_eq!(targets, [std::vec![1], std::vec![2], std::vec![0, 3]]);
+        assert_eq!(made[2].0, made[1].0, "nothing more can be cut");
     }
 
     /// Nothing may be cut from another frame, so the link is left to refuse it,
