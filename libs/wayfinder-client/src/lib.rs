@@ -1272,6 +1272,10 @@ impl Client {
     /// no certificate at all — which is what a client that has not logged in
     /// yet is. The password and code are sent over the authenticated TLS
     /// channel and never persisted by either side.
+    ///
+    /// `ed_pubkey` must be the key this connection was opened with
+    /// ([`Identity::seed`]): the handshake is the proof that the caller holds
+    /// it, and the provider refuses a login naming any other.
     pub async fn authenticate_user(
         &mut self,
         username: &str,
