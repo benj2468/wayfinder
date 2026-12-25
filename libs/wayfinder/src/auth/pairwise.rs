@@ -2252,6 +2252,23 @@ mod tests {
         assert!(node.verify_directed(Mac(peer.cert.node_mac), b"frame", &trailer));
     }
 
+    /// `peer` answers a challenge from `node`, as it goes over the air: the
+    /// response is a directed frame of its own.
+    fn proves_itself(peer: &mut OgmAuth, node: &mut OgmAuth<4, 4, 2, 2>) {
+        let m = Mac(peer.cert.node_mac);
+        let nonce = node.issue_challenge(m).expect("the node holds its key");
+        let body = peer
+            .answer_challenge(mac(100), &nonce)
+            .expect("the peer holds the node's key");
+        let mut frame = vec![BatmanPacketType::NextHopResponse.as_u8()];
+        frame.extend_from_slice(&body);
+        let mut trailer = [0u8; DIRECTED_TRAILER_LEN];
+        peer.tag_directed(mac(100), &frame, &mut trailer)
+            .expect("the peer holds the node's key");
+        assert!(node.verify_directed_nonce_fresh(m, &frame, &trailer));
+        assert!(node.verify_challenge_response(m, &body));
+    }
+
     /// wf-k3y5: a node caches a key for every originator it hears of, however
     /// far away. More of them than there are slots must not push out the key of
     /// a neighbour it is exchanging frames with.
@@ -2260,7 +2277,7 @@ mod tests {
         let authority = Authority::from_seed(&[1; 32], 0xABCD);
         let mut node = small_node(&authority);
         let mut neighbor = heard(&authority, &mut node, 1);
-        talks_to(&mut neighbor, &mut node);
+        proves_itself(&mut neighbor, &mut node);
 
         for n in 2..40 {
             let _ = heard(&authority, &mut node, n);
@@ -2269,23 +2286,82 @@ mod tests {
         }
     }
 
-    /// An answered challenge is as good a sign of a neighbour in use as a
-    /// data frame. On a settled mesh it is the only one there is.
+    /// Once a neighbour has answered a challenge its frames renew its hold, so
+    /// one that keeps talking is never challenged for it again. When it stops,
+    /// the hold runs out.
     #[test]
-    fn answering_a_challenge_keeps_a_neighbors_key() {
+    fn frames_renew_a_hold_that_an_answer_started() {
         let authority = Authority::from_seed(&[1; 32], 0xABCD);
         let mut node = small_node(&authority);
+        node.set_key_hold(Duration::from_secs(60));
         let mut neighbor = heard(&authority, &mut node, 1);
-        let nonce = node.issue_challenge(mac(1)).expect("a key is held");
-        let body = neighbor
-            .answer_challenge(mac(100), &nonce)
-            .expect("the neighbour holds the node's key");
-        assert!(node.verify_challenge_response(mac(1), &body));
+        proves_itself(&mut neighbor, &mut node);
 
-        for n in 2..40 {
-            let _ = heard(&authority, &mut node, n);
-            assert!(node.has_live_key(mac(1)), "pushed out by originator {n}");
+        let mut others = 2..;
+        let mut fill = |node: &mut OgmAuth<4, 4, 2, 2>| {
+            for n in others.by_ref().take(4) {
+                let _ = heard(&authority, node, n);
+            }
+            node.has_live_key(mac(1))
+        };
+        for t in [150, 200, 250] {
+            node.set_time(Duration::from_secs(t), Clocked::At(100));
+            assert!(fill(&mut node), "at {t} s");
+            talks_to(&mut neighbor, &mut node);
         }
+        node.set_time(Duration::from_secs(312), Clocked::At(100));
+        assert!(!fill(&mut node), "silent for longer than the hold");
+    }
+
+    /// A neighbour's frames recorded while it was here verify once more after
+    /// its replay row is reused (see `insert_recv_window`), so playing them
+    /// back must neither start a hold nor renew one that has run out.
+    #[test]
+    fn recorded_frames_cannot_hold_a_key() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = small_node(&authority);
+        let mut gone = heard(&authority, &mut node, 1);
+        proves_itself(&mut gone, &mut node);
+        let recorded = [(); 3].map(|()| {
+            let mut trailer = [0u8; DIRECTED_TRAILER_LEN];
+            gone.tag_directed(mac(100), b"frame", &mut trailer)
+                .expect("the peer holds the node's key");
+            trailer
+        });
+
+        // Its key goes, and its replay row with it.
+        node.set_time(Duration::from_secs(10_000), Clocked::At(10_000));
+        for n in 2..=5 {
+            let mut peer = heard(&authority, &mut node, n);
+            talks_to(&mut peer, &mut node);
+        }
+        node.set_time(Duration::from_secs(20_000), Clocked::At(20_000));
+        // Its advert comes round again, then the recording, in order.
+        hear_again(&mut node, &mut gone, 2);
+        for trailer in &recorded {
+            assert!(node.verify_directed(mac(1), b"frame", trailer), "setup");
+        }
+        for n in 6..=9 {
+            let _ = heard(&authority, &mut node, n);
+        }
+        assert!(!node.has_live_key(mac(1)), "held by a recording");
+    }
+
+    /// A key held for one identity is not held for another that takes its
+    /// address once its certificate has lapsed.
+    #[test]
+    fn a_new_identity_does_not_inherit_a_hold() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut b = member(&authority, 100, mac(100), 1_000_000);
+        let first = colliding_neighbor(&authority, 1, mac(1), 200, &b);
+        assert_eq!(b.cache_neighbor(first), Cached::Stored);
+        b.hold_key(mac(1));
+        // The first certificate has lapsed; the sweep has not run yet.
+        b.wall = Clocked::At(300);
+        let second = colliding_neighbor(&authority, 2, mac(1), 1_000, &b);
+        assert_eq!(b.cache_neighbor(second), Cached::Stored);
+        assert_eq!(b.neighbors().len(), 1);
+        assert_eq!(b.neighbors()[0].held_until, 0);
     }
 
     /// An advert says nothing about whether its sender is near: anyone can
@@ -2332,7 +2408,7 @@ mod tests {
         let authority = Authority::from_seed(&[1; 32], 0xABCD);
         let mut node = small_node(&authority);
         let mut neighbor = heard(&authority, &mut node, 1);
-        talks_to(&mut neighbor, &mut node);
+        proves_itself(&mut neighbor, &mut node);
 
         for n in 2..40 {
             node.set_time(
@@ -2341,7 +2417,7 @@ mod tests {
             );
             let mut sybil = heard(&authority, &mut node, n);
             if node.has_live_key(mac(n)) {
-                talks_to(&mut sybil, &mut node);
+                proves_itself(&mut sybil, &mut node);
             }
             assert!(node.has_live_key(mac(1)), "pushed out by identity {n}");
         }
@@ -2356,7 +2432,7 @@ mod tests {
         let mut node = small_node(&authority);
         for n in 1..=4 {
             let mut peer = heard(&authority, &mut node, n);
-            talks_to(&mut peer, &mut node);
+            proves_itself(&mut peer, &mut node);
         }
 
         let raised = crate::load::alarms(|| {
@@ -2376,14 +2452,14 @@ mod tests {
         let mut node = small_node(&authority);
         let mut peers: Vec<_> = (1..=4).map(|n| heard(&authority, &mut node, n)).collect();
         for peer in &mut peers {
-            talks_to(peer, &mut node);
+            proves_itself(peer, &mut node);
         }
 
         node.set_time(Duration::from_secs(100_000), Clocked::At(100_000));
         for peer in &mut peers {
             hear_again(&mut node, peer, 2);
         }
-        talks_to(&mut peers[0], &mut node);
+        proves_itself(&mut peers[0], &mut node);
         for n in 5..=7 {
             let _ = heard(&authority, &mut node, n);
             assert!(node.has_live_key(mac(n)), "{n} got no slot");

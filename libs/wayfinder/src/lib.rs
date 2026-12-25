@@ -6944,6 +6944,59 @@ mod ogm_auth_integration {
         }
     }
 
+    /// A neighbour can route through this node without this node routing
+    /// through it, and then nothing else would challenge it. Its frames prompt
+    /// the challenge that earns its key a hold, once the cache is full.
+    #[test]
+    fn a_frame_from_an_unheld_neighbor_prompts_a_challenge_when_the_cache_is_full() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = router_with_auth(&authority, 1);
+        let mut peer = router_with_auth(&authority, 2);
+        let node_ogm = poll_ogm_bytes(&mut node);
+        feed(&mut peer, mac(1), &node_ogm);
+        let mut tx = [0u8; 256];
+        let mut frame_from_peer = |node: &mut CentralRouter| {
+            let mut trailer = [0u8; crate::auth::DIRECTED_TRAILER_LEN];
+            let auth = peer.auth_mut().expect("auth");
+            auth.tag_directed(mac(1), b"frame", &mut trailer)
+                .expect("the peer holds the node's key");
+            let auth = node.auth_mut().expect("auth");
+            assert!(auth.verify_directed(mac(2), b"frame", &trailer));
+        };
+
+        // Certificates only, so the node holds keys and no path to anyone.
+        let hear = |node: &mut CentralRouter, n: u8| {
+            let ogm = poll_ogm_bytes(&mut router_with_auth(&authority, n));
+            let auth = node.auth_mut().expect("auth");
+            assert_eq!(auth.verify_ogm(&ogm), crate::auth::OgmVerdict::Verified);
+        };
+        hear(&mut node, 2);
+        frame_from_peer(&mut node);
+        assert!(
+            node.poll_challenge(Duration::ZERO, &mut tx).is_none(),
+            "with room to spare a hold is worth nothing"
+        );
+
+        for n in 3..=(crate::auth::MAX_NEIGHBOR_KEYS as u8 + 1) {
+            hear(&mut node, n);
+        }
+        frame_from_peer(&mut node);
+        assert_eq!(
+            node.next_challenge_after(Duration::ZERO),
+            Some(Duration::ZERO)
+        );
+        let (dst, _) = node
+            .poll_challenge(Duration::ZERO, &mut tx)
+            .expect("the peer is challenged");
+        assert_eq!(dst, mac(2));
+
+        frame_from_peer(&mut node);
+        assert!(
+            node.poll_challenge(Duration::ZERO, &mut tx).is_none(),
+            "an unanswered challenge backs off as any other does"
+        );
+    }
+
     /// An OGM signed for another mesh (different trust anchor) is dropped — the
     /// segregation property end to end.
     #[test]
