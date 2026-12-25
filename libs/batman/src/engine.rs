@@ -941,6 +941,14 @@ impl<
         soonest
     }
 
+    /// prototype: `WF_TTL=3` never offers, at TQ 0, more hops than the chosen
+    /// path has left.
+    fn cap_ttl(&self, ogm: &mut BatmanOgmPacket, via_ttl: u8) {
+        if ogm.tq == 0 && self.ttl_ties() && crate::ttl_cap() {
+            ogm.ttl = ogm.ttl.min(via_ttl.saturating_sub(1));
+        }
+    }
+
     /// prototype: `WF_MIX=1` leaves every odd-numbered radio on the old rule.
     fn ttl_ties(&self) -> bool {
         crate::ttl_ties() && !(crate::mix() && self.self_ident.0[5] % 2 == 1)
@@ -2297,11 +2305,11 @@ impl<
                 // TQ no better than that path ranks at. With no next hop there
                 // is no path to offer, and offering the copy's own let two
                 // nodes settle on each other (#120, design 29).
-                let Some((via, via_tq)) = self
+                let Some((via, via_tq, via_ttl)) = self
                     .originator_table
                     .get(&orig_ident)
                     .and_then(|record| self.select_path(now, record, None))
-                    .map(|p| (p.neighbor_ident, self.effective_tq(now, p)))
+                    .map(|p| (p.neighbor_ident, self.effective_tq(now, p), p.last_ttl))
                 else {
                     trace!(
                         orig = ?orig_ident,
@@ -2315,6 +2323,7 @@ impl<
                 let mut outbound_ogm = ogm;
                 outbound_ogm.ttl -= 1;
                 outbound_ogm.tq = computed_tq.min(via_tq);
+                self.cap_ttl(&mut outbound_ogm, via_ttl);
 
                 // Build the outgoing TVLV tail directly in the caller's
                 // scratchpad: every record the originator sent propagates
@@ -2398,6 +2407,7 @@ impl<
         } else {
             ogm.tq.min(via_tq)
         };
+        self.cap_ttl(&mut ogm, path.last_ttl);
         if crate::ttl_rewrite() {
             let via = path.last_ttl.saturating_sub(1);
             ogm.ttl = if path.last_seqno == u32::from_be(ogm.seqno) {

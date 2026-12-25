@@ -1,0 +1,7 @@
+seed 2 tx 24 dBm, 450 m apart, penalty 10: straight link 196, diagonal 178
+  hops 0-3: quality 89.0, at 0: 0/38, no route 0; {'delivered': '100%'}
+  hops 4-7: quality 32.0, at 0: 1/50, no route 0; {'delivered': '100%', 'lost_on_air': '0%'}
+  hops 8-11: quality 20.5, at 0: 2/22, no route 0; {'delivered': '100%', 'lost_on_air': '0%'}
+  hops 12-15: quality 0.0, at 0: 12/16, no route 0; {'delivered': '86%', 'looped': '13%', 'lost_on_air': '1%'}
+  hops 16-19: quality 0, at 0: 17/17, no route 0; {'delivered': '76%', 'lost_on_air': '1%', 'looped': '24%'}
+  hops 20-23: quality 0, at 0: 7/7, no route 0; {'looped': '71%', 'delivered': '29%'}

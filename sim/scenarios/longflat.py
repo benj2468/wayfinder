@@ -27,6 +27,42 @@ W = 24
 n = [(x, y) for x in range(W) for y in range(5)]
 nm = [f"n{i}" for i in range(len(n))]
 R = FreeSpacePathLoss(tx_power_dbm=TX, max_range_m=RG, delivery_steepness=1.0)
+# WF_ONEWAY=P: a share P of neighbour pairs work in one direction only.
+# WF_LOUD=N: N radios are heard 2250 m away, and hear nothing back from there.
+oneway, loud = float(os.environ.get("WF_ONEWAY", 0)), int(os.environ.get("WF_LOUD", 0))
+
+
+class Uneven:
+    def __init__(self, base):
+        self.base = base
+        self.max_range_m = 2250.0 if loud else RG  # what the simulator pre-filters by
+        r = random.Random(1000 + seed)
+        at = [(x * SP, y * SP) for x, y in n]
+        self.deaf = set()
+        for i, a in enumerate(at):
+            for b in at[i + 1 :]:
+                if ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5 <= RG:
+                    if r.random() < oneway:
+                        self.deaf.add(r.choice([(a, b), (b, a)]))
+        self.loud = set(r.sample(at, loud))
+
+    def at(self, tx, rx):
+        a, b = (tx.x, tx.y), (rx.x, rx.y)
+        if (a, b) in self.deaf:
+            return Vec3(0, 0, 0), Vec3(1e6, 0, 0)
+        if a in self.loud and RG < tx.distance_to(rx) <= 2250:
+            return Vec3(0, 0, 0), Vec3(SP, 0, 0)
+        return tx, rx
+
+    def average_delivery(self, tx, rx, change_db=0.0):
+        return self.base.average_delivery(*self.at(tx, rx), change_db)
+
+    def evaluate(self, tx, rx, t_s, rng):
+        return self.base.evaluate(*self.at(tx, rx), t_s, rng)
+
+
+if oneway or loud:
+    R = Uneven(R)
 s = Simulation(
     [
         Node(a, mobility=Static(Vec3(x * SP, y * SP, 2.0)), trickle=(1000, 10000))

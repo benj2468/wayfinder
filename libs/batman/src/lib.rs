@@ -69,6 +69,11 @@ pub fn ttl_rewrite() -> bool {
     static K: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *K.get_or_init(|| std::env::var("WF_TTL").is_ok_and(|v| v == "1"))
 }
+/// prototype only: at TQ 0, a re-flood's TTL is capped by the chosen path's
+pub fn ttl_cap() -> bool {
+    static K: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *K.get_or_init(|| std::env::var("WF_TTL").is_ok_and(|v| v == "3"))
+}
 /// prototype only: half the radios keep the old rule
 pub fn mix() -> bool {
     static K: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
