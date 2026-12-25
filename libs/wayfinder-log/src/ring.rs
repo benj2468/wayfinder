@@ -130,6 +130,9 @@ pub struct LogSnapshot {
     /// up. Reported so a gap is visible as a gap rather than as the stream
     /// quietly closing over it.
     pub dropped: u64,
+    /// The number this boot was given with [`set_boot_id`], or `None` before
+    /// that. A change tells a client that the seqs started over.
+    pub boot_id: Option<u32>,
 }
 
 /// Truncate `s` to at most `N` bytes on a character boundary — logging must
@@ -153,6 +156,8 @@ struct Ring {
     /// The seq the next pushed record will carry — also one past the newest
     /// retained record's seq.
     next_seq: u64,
+    /// The number this boot was given, sent with every batch.
+    boot_id: Option<u32>,
 }
 
 #[cfg(feature = "ring")]
@@ -163,7 +168,14 @@ impl Ring {
         Self {
             buf: heapless::Deque::new(),
             next_seq: 0,
+            boot_id: None,
         }
+    }
+
+    /// Number this boot. Only the first call counts: a second number would tell
+    /// every client that the node had restarted.
+    fn set_boot_id(&mut self, boot_id: u32) {
+        self.boot_id.get_or_insert(boot_id);
     }
 
     /// Append one record, evicting the oldest if the ring is full.
@@ -235,6 +247,7 @@ impl Ring {
             // does not rewind on its next poll.
             next_seq: records.last().map_or(self.next_seq, |r| r.seq + 1),
             dropped: oldest.saturating_sub(since_seq),
+            boot_id: self.boot_id,
             records,
         }
     }
@@ -288,6 +301,23 @@ pub fn record(level: Level, target: &str, message: &str) {
 #[cfg(not(feature = "ring"))]
 pub fn record(_level: Level, _target: &str, _message: &str) {}
 
+/// Number this boot in every later [`LogSnapshot`], so that a client can tell a
+/// restarted node's seqs from the ones it was reading.
+///
+/// `boot_id` must be drawn at random on every boot. The node tells it to its
+/// management clients, so it must not be a secret or a part of one. Call it
+/// before the management API is served; only the first call counts.
+///
+/// A no-op without the `ring` feature, which has no records to number.
+#[cfg(feature = "ring")]
+pub fn set_boot_id(boot_id: u32) {
+    RING.with(|ring| ring.set_boot_id(boot_id));
+}
+
+/// Number this boot: a no-op in this build, which has no ring.
+#[cfg(not(feature = "ring"))]
+pub fn set_boot_id(_boot_id: u32) {}
+
 /// Read records from the global ring, from `since_seq` onward.
 ///
 /// `max_records` of 0 means "the server's default batch" — a client that did not
@@ -311,6 +341,7 @@ pub fn logs_since(since_seq: u64, _max_records: usize) -> LogSnapshot {
         records: Vec::new(),
         next_seq: since_seq,
         dropped: 0,
+        boot_id: None,
     }
 }
 

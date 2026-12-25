@@ -29,6 +29,9 @@ wayfinder = { path = "../wayfinder", default-features = false }
 # leaves a board running fine now and stale after its next reset. Default
 # features off to keep this crate `no_std`.
 wayfinder-alarm = { path = "../wayfinder-alarm", default-features = false }
+# The node's log, which numbers its records per boot. No features named here: a
+# board chooses whether it keeps a ring.
+wayfinder-log = { path = "../wayfinder-log", default-features = false }
 interfaces.workspace = true
 heapless.workspace = true
 # The record's flags byte, as a type rather than seven loose `1 << n`
@@ -63,6 +66,8 @@ wayfinder-fwupdate = { workspace = true, features = ["proto"] }
 embassy-sync.workspace = true
 
 [dev-dependencies]
+# Test-only: a ring to read the boot's number back from.
+wayfinder-log = { workspace = true, features = ["ring"] }
 # Test-only, and `std` on purpose: `Authority` is the host-side CA, so it is
 # the only way to mint a *signed* certificate — which `SetAuth` verifies. A
 # hand-built unsigned one is enough for `Driver::restore` (which deliberately

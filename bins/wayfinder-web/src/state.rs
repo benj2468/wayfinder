@@ -45,6 +45,8 @@ pub enum LogEntry {
     Record(LogRecord),
     /// This many records were dropped at this point in the stream.
     Gap(u64),
+    /// The node restarted here, and its record numbers started over.
+    Restart,
 }
 
 /// One throughput sample: the node-wide totals at the moment of a poll.
@@ -63,6 +65,9 @@ pub struct History {
     pub entries: VecDeque<LogEntry>,
     /// The cursor to resume the log stream from on the next poll.
     pub next_seq: u64,
+    /// The boot that `next_seq` is a position in, as the node numbers its
+    /// boots. `None` from a node that does not.
+    pub boot_id: Option<u32>,
     /// The filter the node reports as in force.
     pub filter: String,
     /// Throughput trend, oldest first, bounded by [`THROUGHPUT_HISTORY`].
@@ -90,7 +95,19 @@ impl History {
     /// long-running node reports everything it has already evicted as dropped.
     /// Rendering that would greet every fresh session with an alarm about
     /// history nobody was there to miss.
-    pub fn ingest_logs(&mut self, batch: LogRecords) {
+    ///
+    /// The first batch from a restarted node answers a position in the boot
+    /// before it, so it is replaced by a [`LogEntry::Restart`] and the next
+    /// poll reads the new boot from its start.
+    pub fn ingest_logs(&mut self, mut batch: LogRecords) {
+        if self.primed && batch.boot_id != self.boot_id {
+            self.entries.push_back(LogEntry::Restart);
+            batch.records.clear();
+            batch.dropped = 0;
+            batch.next_seq = 0;
+        }
+        self.boot_id = batch.boot_id;
+
         if self.primed && batch.dropped > 0 {
             self.entries.push_back(LogEntry::Gap(batch.dropped));
         }

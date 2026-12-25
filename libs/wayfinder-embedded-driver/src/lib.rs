@@ -859,9 +859,11 @@ impl<
         }
     }
 
-    /// Seed this boot's challenge-nonce session: a one-line forward to
+    /// Seed this boot's challenge-nonce session with
     /// [`CentralRouter::seed_session`](wayfinder::CentralRouter::seed_session),
-    /// which carries its rules (one call per boot; a second is ignored).
+    /// which carries its rules (one call per boot; a second is ignored), and
+    /// number the boot for whoever reads the node's log
+    /// ([`wayfinder_log::set_boot_id`]).
     ///
     /// A board calls it once at bring-up with 32 bytes drawn from its TRNG on
     /// *every* boot, never stored and never derived from the identity seed,
@@ -869,6 +871,7 @@ impl<
     /// gives the same state in either order. Without it, a board that holds a
     /// credential proves no neighbour, so it has no routes (design 51 §4.2).
     pub fn seed_session(&mut self, entropy: wayfinder::wayfinder_auth::SessionEntropy) {
+        wayfinder_log::set_boot_id(entropy.boot_id());
         self.router.seed_session(entropy);
     }
 

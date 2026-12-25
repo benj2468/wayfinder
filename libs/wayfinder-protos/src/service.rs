@@ -939,6 +939,8 @@ pub struct LogsData {
     /// The filter spec currently in force, so a polling client can display what
     /// is actually being recorded without a second query.
     pub filter: String,
+    /// The number this boot's records are told apart by, if the node drew one.
+    pub boot_id: Option<u32>,
 }
 
 /// How bad a condition an alarm reports is.  Mirrors `wayfinder-alarm`'s
@@ -2264,7 +2266,7 @@ pub fn handle_router_read<P: RouterReads + ?Sized>(
                 next_seq: batch.next_seq,
                 dropped: batch.dropped,
                 filter: batch.filter,
-                boot_id: None,
+                boot_id: batch.boot_id,
             })
         }
         Some(RequestKind::PingStatus(req)) => {

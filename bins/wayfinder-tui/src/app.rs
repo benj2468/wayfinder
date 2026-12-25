@@ -248,6 +248,8 @@ pub enum LogEntry {
     Record(LogRecord),
     /// This many records were dropped at this point in the stream.
     Gap(u64),
+    /// The node restarted here, and its record numbers started over.
+    Restart,
 }
 
 /// The Logs tab's state: accumulated scrollback, where to resume polling, the
@@ -258,6 +260,9 @@ pub struct LogView {
     pub entries: VecDeque<LogEntry>,
     /// The `since_seq` for the next poll — the node's own resume point.
     pub next_seq: u64,
+    /// The boot that `next_seq` is a position in, as the node numbers its
+    /// boots. `None` from a node that does not.
+    pub boot_id: Option<u32>,
     /// Whether at least one batch has been ingested. Gates the dropped-record
     /// marker: the priming poll's `dropped` counts history that predates this
     /// session, which is not a gap the operator experienced.
@@ -483,8 +488,21 @@ impl App {
     /// [`LogEntry::Gap`] at the position it occurred. While the view is detached
     /// from the tail the scroll offset grows by however many lines were added,
     /// so the records the operator is reading stay exactly where they are.
-    pub fn ingest_logs(&mut self, batch: LogRecords) {
+    ///
+    /// The first batch from a restarted node answers a position in the boot
+    /// before it, so it is replaced by a [`LogEntry::Restart`] and the next
+    /// poll reads the new boot from its start.
+    pub fn ingest_logs(&mut self, mut batch: LogRecords) {
         let mut added = 0usize;
+
+        if self.logs.primed && batch.boot_id != self.logs.boot_id {
+            self.logs.entries.push_back(LogEntry::Restart);
+            added += 1;
+            batch.records.clear();
+            batch.dropped = 0;
+            batch.next_seq = 0;
+        }
+        self.logs.boot_id = batch.boot_id;
 
         // Suppressed on the priming poll: a first request asks from seq 0, so
         // everything a long-running node already evicted is reported as dropped,
