@@ -226,7 +226,7 @@ impl<
                     // itself, so the offer is unknown.
                     || (p.last_seqno == record.last_seqno
                         && p.last_tq > 0
-                        && p.last_tq.saturating_add(crate::HOP_PENALTY) > advertised)
+                        && p.last_tq.saturating_add(crate::hop_penalty()) > advertised)
             })
         });
         self.best_ranked(now, allowed, current, seed_ms)
@@ -2112,7 +2112,7 @@ impl<
             // cannot make a path look better than the physical link we actually
             // observe to it, which blunts an attacker advertising an inflated TQ
             // to attract traffic.
-            let computed_tq = ogm.tq.saturating_sub(crate::HOP_PENALTY);
+            let computed_tq = ogm.tq.saturating_sub(crate::hop_penalty());
             let computed_tq = match local_quality {
                 Some(local) => computed_tq.min(local),
                 None => computed_tq,

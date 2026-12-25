@@ -13,6 +13,11 @@
 mod engine;
 mod symmetry;
 extern crate std;
+/// prototype only: quality lost per hop
+pub fn hop_penalty() -> u8 {
+    static K: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *K.get_or_init(|| std::env::var("WF_HOP").ok().and_then(|v| v.parse().ok()).unwrap_or(HOP_PENALTY))
+}
 /// prototype only: evict the least recently used key
 pub fn proto_lru() -> bool { std::env::var_os("WF_LRU").is_some() }
 /// prototype only: cap the neighbour key cache from the environment
