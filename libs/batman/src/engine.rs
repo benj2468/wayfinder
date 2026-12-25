@@ -703,6 +703,14 @@ impl<
         })
     }
 
+    /// How long a next-hop proof stays current after the neighbor answers.
+    pub fn proof_lifetime(&self) -> core::time::Duration {
+        let ms = self
+            .seed_interval_ms()
+            .saturating_mul(crate::MAX_MISSED_PROOFS);
+        core::time::Duration::from_millis(u64::from(ms))
+    }
+
     /// The interface `neighbor` most recently answered a challenge on, if its
     /// proof is still current.
     ///

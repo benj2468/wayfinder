@@ -27,8 +27,10 @@ impl<
     /// its replay counters are reset.
     pub(super) fn evict_neighbor(&mut self, mac: Mac) {
         tracing::trace!("auth: evicting neighbor: {:?}", mac);
-        if let Some(i) = self.neighbors.iter().position(|n| n.cert.mac == mac) {
-            self.neighbors.swap_remove(i);
+        let before = self.neighbors.len();
+        // Not `swap_remove`: `cache_neighbor` relies on the order.
+        self.neighbors.retain(|n| n.cert.mac != mac);
+        if self.neighbors.len() != before {
             self.key_generation = self.key_generation.wrapping_add(1);
         }
         if let Some(i) = self.recv_counters.iter().position(|(m, _)| *m == mac) {
@@ -234,6 +236,7 @@ impl<
                 // one whose key just checked the tag, so the key table is not
                 // searched a second time (design 36 §4.7).
                 self.note_directed_accepted(src, ed_pubkey);
+                self.hold_key(src);
                 true
             }
             CounterVerdict::Stale => {
@@ -584,7 +587,50 @@ impl<
         }
     }
 
+    /// Keep `mac`'s key for the next [`key_hold`](Self::set_key_hold) seconds
+    /// however many others are cached.
+    ///
+    /// Only for a frame that shows `mac` holds the pairwise key *now*: a
+    /// directed frame the replay guard accepted, or an answered challenge.
+    /// Nothing weaker, because a hold is what an attacker filling the cache
+    /// needs. In particular not:
+    ///
+    /// - an OGM, a keep-alive or a fan-out frame: each is signed for everyone,
+    ///   so a recording of one verifies at any node it is played to;
+    /// - a frame this node *sends*: it challenges every address an OGM reaches
+    ///   it from, so a replayed OGM would earn a hold;
+    /// - an end-to-end tag, which verifies again when replayed.
+    pub(crate) fn hold_key(&mut self, mac: Mac) {
+        let until = self.now_secs().saturating_add(self.key_hold);
+        if let Some(n) = self.neighbors.iter_mut().find(|n| n.cert.mac == mac) {
+            n.held_until = until;
+        }
+    }
+
+    /// The monotonic clock in whole seconds, as `held_until` counts it.
+    fn now_secs(&self) -> u32 {
+        u32::try_from(self.now.as_secs()).unwrap_or(u32::MAX)
+    }
+
     /// Insert or refresh a verified neighbor's keys.
+    ///
+    /// # When the table is full
+    ///
+    /// This table takes a key for every originator whose OGM verifies, most of
+    /// them nodes this one never exchanges a frame with, so on a board it is
+    /// routinely full. The newcomer takes the slot of the key cached longest ago
+    /// among those not held ([`hold_key`](Self::hold_key)). `neighbors` is kept
+    /// in the order its entries were first cached, so that is the first such
+    /// entry.
+    ///
+    /// With every key held the newcomer is refused. Displacing the least
+    /// recently used neighbor instead would let whoever sends most choose who
+    /// is displaced, and with more neighbors than slots each would lose its key
+    /// before its next frame. The cost: a radio with a certificate per slot can
+    /// take every slot that comes free and shut newcomers out until it stops.
+    /// It cannot take a slot from a neighbor in use.
+    ///
+    /// # When the address is taken
     ///
     /// One address, one identity, for as long as that identity's certificate
     /// is live. A second CA-signed certificate for a MAC this node already
@@ -654,10 +700,7 @@ impl<
     ///   An *anchored* board is [`Clocked::AtLeast`], which judges windows, so
     ///   the rule does apply there and closes as boards gain anchors. It stays
     ///   open for an unanchored one, and the candidate if that ever matters is
-    ///   a rule keyed on *recency* — the shared uptime clock every target
-    ///   already has — which needs a per-entry timestamp `NeighborKeys` does
-    ///   not carry, and at 64 × 360 bytes that is a real budget on exactly the
-    ///   node it would protect.
+    ///   a rule keyed on *recency*, which `held_until` now records.
     /// - **The comparison is on `ed_pubkey` alone**, matching the authority's
     ///   issued-certificate lock. An agreement-key-only rotation is something
     ///   the CA will sign for a live member, so a rule keyed on anything wider
@@ -670,7 +713,7 @@ impl<
     ///
     /// - **It is first-writer-wins.** Whoever is cached first owns the address
     ///   for the life of its certificate, and at each release point (expiry, a
-    ///   revocation, a reboot, or the table-full eviction below) it is briefly
+    ///   revocation, a reboot, or a displacement from a full table) it is briefly
     ///   open. Before the binding this was a real exposure, because an attacker
     ///   could hold a certificate for the victim's address and flood for that
     ///   boundary. It can no longer obtain one, so what remains is the ordering
@@ -694,31 +737,28 @@ impl<
             .iter_mut()
             .find(|n| n.cert.mac == keys.cert.mac)
         {
+            let held_until = slot.held_until;
             *slot = keys;
+            slot.held_until = held_until;
         } else if self.neighbors.push(keys).is_err() {
-            // Table full: overwrite the first entry rather than dropping the
-            // freshly verified neighbor (bounded, simple eviction).
-            //
-            // Note what this does *not* do: the slot it takes may hold a live
-            // member, and replacing that entry severs its data plane exactly
-            // the way the refusal above exists to prevent. An adversary who
-            // can fill the table — which costs a certificate per slot, so a
-            // mass misissuance rather than the single one this rule is scoped
-            // to — can therefore still push a live member out and then take
-            // its address. Left as it is deliberately: refusing to evict a
-            // live entry instead would mean a full table could never admit a
-            // new neighbor, which is a worse and more easily reached denial.
-            // See the MR for #50 and the follow-up it names.
-            if let Some(first) = self.neighbors.first_mut() {
-                *first = keys;
-                // The displaced member's keys are gone under its own address —
-                // the same loss expiry inflicts, to be reconciled the same way
-                // (see `key_generation`). This is the path that makes that
-                // counter's consumer a *reconciliation* rather than an expiry
-                // handler: no clock is involved here at all.
-                self.key_generation = self.key_generation.wrapping_add(1);
+            let now = self.now_secs();
+            let Some(oldest) = self.neighbors.iter().position(|n| n.held_until <= now) else {
                 crate::load::report_full_table(Severity::Warning, "neighbor_keys");
+                return Cached::RefusedFull;
+            };
+            // Not `remove`, whose return value is a 352-byte entry on the
+            // WL55's stack, under signature verification.
+            self.neighbors.copy_within(oldest + 1.., oldest);
+            if let Some(last) = self.neighbors.last_mut() {
+                *last = keys;
             }
+            // The displaced member's keys are gone under its own address,
+            // the same loss expiry inflicts, to be reconciled the same way
+            // (see `key_generation`). No clock need have moved: this is the
+            // path that makes that counter's consumer a *reconciliation*
+            // rather than an expiry handler.
+            self.key_generation = self.key_generation.wrapping_add(1);
+            crate::load::report_full_table(Severity::Info, "neighbor_keys");
         }
         Cached::Stored
     }
@@ -1485,7 +1525,7 @@ mod tests {
     }
 
     /// Once the neighbor table is at capacity, a newly verified neighbor evicts
-    /// the crude first slot (matching `cache_neighbor`'s eviction policy) —
+    /// the one cached first when none is in use (`cache_neighbor`'s policy) —
     /// its cached cert is gone too, not just its `VerifiedCert`.
     #[test]
     fn neighbor_cert_evicted_with_table_slot() {
@@ -1505,7 +1545,7 @@ mod tests {
             "first entry present pre-eviction"
         );
 
-        // One more distinct originator: the crude policy overwrites slot 0.
+        // One more distinct originator takes the slot of the first.
         let mut over = member(&authority, 200, mac(200), 1_000_000);
         let (mut buf, len) = bare_ogm(mac(200), 1);
         let len = over.augment_ogm(0, &mut buf, len).unwrap();
@@ -2133,7 +2173,9 @@ mod tests {
         node.set_time(Duration::from_secs(110), Clocked::At(110));
         assert!(node.verify_directed(mac(1), b"frame", &from_1));
 
-        // The third member's key displaces the first cached, member 1's.
+        // Long after both fell silent, the third member's key displaces the
+        // first cached, member 1's.
+        node.set_time(Duration::from_secs(1000), Clocked::At(110));
         let from_3 = admit(&mut node, 3);
         assert!(!node.has_live_key(mac(1)) && node.has_live_key(mac(2)));
 

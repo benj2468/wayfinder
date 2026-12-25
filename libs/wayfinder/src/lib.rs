@@ -4008,6 +4008,10 @@ impl<
             return;
         };
         auth.set_time(now, wall);
+        // A key must outlast the proof answered with it, or a full cache takes
+        // a route the engine still thinks is good. Set on every pass because
+        // the OGM schedule behind it can change at run time.
+        auth.set_key_hold(self.batman.proof_lifetime());
         if !wall.judges_windows() {
             // A credentialed node judging no validity window is a *supported*
             // running state under design 20 §4.2 — it routes, and its clocked
@@ -6832,8 +6836,8 @@ mod ogm_auth_integration {
     /// This is the case that decided the shape of the fix. §8.10's first draft
     /// proposed handing the engine the MACs `evict_expired_neighbors` dropped,
     /// which would have closed the measured path and left this one open —
-    /// `cache_neighbor` overwrites a slot when the table is full, that slot may
-    /// hold a live member (it says so in as many words), and no expiry is
+    /// `cache_neighbor` reuses a slot when the table is full, that slot may
+    /// hold a live member, and no expiry is
     /// involved, so an expiry handler never sees it. Sweeping on the predicate
     /// "can the data plane still tag for this peer" covers both without having
     /// to enumerate the ways a key can go.
@@ -6845,7 +6849,9 @@ mod ogm_auth_integration {
         let mut victim = router_with_auth(&authority, 1);
 
         // Bob is proven and selected, and is the *first* entry in the key cache
-        // — which is the slot `cache_neighbor` overwrites when full.
+        // — the slot `cache_neighbor` takes when full. `prove` tells the engine
+        // alone, so his key is not held, which a clock running ahead or an OGM
+        // schedule slowed at run time can also produce.
         prove(&mut victim, &[mac(2)], Duration::ZERO);
         let mut bob = router_with_auth(&authority, 2);
         let bob_ogm = poll_ogm_bytes(&mut bob);
@@ -6894,6 +6900,48 @@ mod ogm_auth_integration {
             None,
             "so the route stops reporting a path the data plane cannot tag for"
         );
+    }
+
+    /// A neighbour's key is held for as long as the proof answered with it
+    /// lasts, whatever this node's OGM schedule, and not much longer: a LoRa
+    /// relay proves its neighbours every two minutes, a WiFi node every few
+    /// seconds.
+    #[test]
+    fn a_key_is_held_for_as_long_as_the_proof_answered_with_it() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        for i_max in [20u64, 128] {
+            let mut node = router_with_auth(&authority, 1);
+            node.configure_interface_ogm(
+                0,
+                Duration::from_secs(1),
+                Duration::from_secs(i_max),
+                Duration::ZERO,
+            );
+            assert_eq!(
+                node.batman.proof_lifetime(),
+                Duration::from_secs(3 * i_max),
+                "setup"
+            );
+            let wall = wayfinder_auth::Clocked::At(100);
+            let at = |s: u64| Duration::from_secs(s);
+            node.set_auth_time(Duration::ZERO, wall);
+            let ogm = poll_ogm_bytes(&mut router_with_auth(&authority, 2));
+            feed(&mut node, mac(2), &ogm);
+            node.auth_mut().expect("auth").hold_key(mac(2));
+
+            let mut others = 3..;
+            let mut fill = |node: &mut CentralRouter| {
+                for n in others.by_ref().take(crate::auth::MAX_NEIGHBOR_KEYS) {
+                    let ogm = poll_ogm_bytes(&mut router_with_auth(&authority, n));
+                    feed(node, mac(n), &ogm);
+                }
+                node.auth().expect("auth").has_live_key(mac(2))
+            };
+            node.set_auth_time(at(3 * i_max), wall);
+            assert!(fill(&mut node), "the proof lasts {} s", 3 * i_max);
+            node.set_auth_time(at(3 * i_max + 2), wall);
+            assert!(!fill(&mut node), "and the key little longer");
+        }
     }
 
     /// An OGM signed for another mesh (different trust anchor) is dropped — the

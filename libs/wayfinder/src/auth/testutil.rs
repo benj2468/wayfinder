@@ -150,6 +150,7 @@ pub(in crate::auth) fn colliding_neighbor(
         cert,
         raw_cert: raw,
         last_ogm: None,
+        held_until: 0,
     }
 }
 
