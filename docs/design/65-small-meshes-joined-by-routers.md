@@ -1,0 +1,230 @@
+# 65 — Small meshes, joined by IP routers
+
+**Status:** Proposed. Merging accepts the recommendations in §7.
+
+**Scope:** how large one Wayfinder mesh should be, and how to connect several.
+Uses the kernel's IP forwarding on Linux nodes. **Not touched:** the wire format,
+the routing engine and the boards. Three gaps to close are filed as beans (§6).
+
+---
+
+## 1. Motivation
+
+Every node remembers every other node in its mesh, and re-sends every other
+node's adverts. Memory grows with the number of radios *N*, and the adverts on a
+channel with up to *N*². Ben asked (2026-12-24) whether Wayfinder should aim at
+small flat networks, say under 32 nodes, and connect them at layer 3.
+
+This design says yes. The simulations found a third limit besides memory and
+airtime: **a flat mesh stops routing well past about 10 hops, however large its
+table** (§4.2).
+
+## 2. What works today
+
+A Linux machine running **two `wayfinder-tap` nodes**, one per mesh, each with its
+own radio and TAP device, is a router once `net.ipv4.ip_forward` is on. Each mesh
+is one IP subnet. Hosts have a default route, and nothing in Wayfinder changes.
+
+- **Boards need nothing.** They have no host behind them and relay by MAC address
+  inside their own mesh. They never learn that other meshes exist.
+- **It has to be routing, not bridging.** The mesh delivers a frame to the node that
+  owns the destination MAC, and drops one for a MAC it holds no route to. It has no
+  table of hosts behind a node, so an Ethernet bridge between two TAPs would not
+  carry traffic, besides rebuilding one big network.
+
+**Tried with real Linux routing** (`live.py`): two simulated meshes, two router
+machines between them, `ping` across, and `keepalived` (VRRP) sharing the default
+gateway address. Pings crossed with a median of 6 to 7 ms. When the active router
+lost both radios, traffic resumed through the other after **3.0 to 3.2 s** (5 seeds).
+
+## 3. How big a mesh should be
+
+The smallest of these limits wins:
+
+| limit | where it bites |
+|---|---|
+| routes held | STM32 17 radios, nRF and ESP 33, Linux 4,097 |
+| keys held, with certificates | about 9 radios on STM32 and 17 on nRF and ESP, until the bug in §5 is fixed |
+| distance | about 10 hops |
+| advert airtime | depends on the link, below |
+
+Airtime for adverts alone, *calculated* for a settled mesh at the slowest advert
+rate its boards use (the default 32 s for Wi-Fi). Intervals average 0.75 of the
+maximum, as the simulator measured. An open advert is a 42-byte frame, a signed one
+260, or about 112 if certificates are fetched separately.
+
+| link | adverts | 32 radios, all in range of each other | most radios for 20% of the air | same, if each hears only 8 others |
+|---|---|---|---|---|
+| Wi-Fi, 6 Mb/s | open / signed | 0.4% / 1.6% | 223 / 111 | not a limit |
+| ESP-NOW, 1 Mb/s | open / signed | 4.5% / 16% | 67 / 35 | not a limit |
+| 802.15.4, 250 kb/s | open / signed | 10% / 58% | 44 / 18 | 217 / 39 |
+| LoRa SF7, WL55 settings | open / short signed / signed | 136% / 310% / 708% | 12 / 8 / 5 | 16 / 7 / 3 |
+
+**Recommended size, routers included:**
+
+| link | open mesh | with certificates |
+|---|---|---|
+| Wi-Fi, Ethernet, UDP | 32 | 32 |
+| ESP-NOW | 32 | 32, after §5's fix |
+| 802.15.4 | 32 | 16 if all are in range, 32 if spread out, after §5's fix |
+| LoRa SF7 | 12, or 16 if spread out | 5 to 8 |
+
+An all-Linux mesh on a fast link can go past 32: 120 radios delivered 97 to 100%
+in §4.1. BLE was not worked out. The 20% share is a judgement, not a measurement.
+
+## 4. One flat mesh against several small ones
+
+The real routing code on a grid of radios 450 m apart, 6 Mb/s Wi-Fi with listen
+before talk and retries, adverts every 1 to 10 s, no certificates. "Joined" cuts
+the grid into blocks of 30, each its own mesh, with two routers per border. Every
+radio sends inside its block, to a random radio in another block, and to and from
+an HQ in one corner. Both sides use the same positions and the same flows.
+
+### 4.1 Delivery
+
+Percent delivered, mean of 4 seeds (2 for 240 radios):
+
+| radios | layout | routes held | within a block | to another block | to HQ | from HQ |
+|---|---|---|---|---|---|---|
+| 60 | flat | 32 | 97 | 92 | 96 | 43 |
+| 60 | flat | 512 | 100 | 100 | 100 | 100 |
+| 60 | **2 joined** | 32 | **100** | **100** | **100** | **100** |
+| 120 | flat | 32 | 93 | 65 | 74 | 18 |
+| 120 | flat | 64 | 97 | 95 | 97 | 45 |
+| 120 | flat | 512 | 100 | 99 | 97 | 99 |
+| 120 | **4 joined** | 32 | **100** | **100** | **100** | **100** |
+| 240 | flat | 512 | 99 | 79 | 70 | 64 |
+| 240 | **8 joined** | 32 | **100** | **99** | **99** | **100** |
+
+- Joined meshes on **one shared channel** delivered the same at this light load.
+- Adverts per radio stay at about 4 frames/s when joined. Flat, they are 8, 16 and
+  32 frames/s at 60, 120 and 240 radios.
+- **The price is a detour.** The median packet between blocks took 4.3 ms against
+  3.5 ms flat, at 120 radios.
+
+### 4.2 Why a big table does not save the flat mesh
+
+At 240 radios every node held a route to every other, yet far packets were lost. A
+24 by 5 grid shows why: route quality falls with each hop, and past about 8 hops
+the median is 0 out of 255. Nodes cannot tell which neighbour is nearer, and
+packets go round in circles. Up to 7 hops everything arrived. At 12 to 15 hops, 34
+to 44% of packets looped.
+
+### 4.3 When a router dies
+
+120 radios. The router between HQ's block and the next loses power; the flat mesh
+loses the same radio. Percent of packets between those two blocks delivered, per
+5 s, mean of 8 seeds:
+
+| | before | 0-5 s after | 5-10 | 10-15 | 15-20 | 20-25 | 25-30 |
+|---|---|---|---|---|---|---|---|
+| joined | 100 | 25 | 93 | 92 | 95 | 99 | 100 |
+| flat, 512 routes | 99 | 82 | 80 | 85 | 96 | 99 | 100 |
+| flat, 64 routes | 81 | 72 | 71 | 77 | 81 | 83 | 83 |
+
+Joined meshes lose more at first, since all traffic across that border uses the
+active router. The takeover time here is an assumed 3.6 s, close to §2's result.
+
+### 4.4 Under heavy load
+
+120 radios, each sending 1,000-byte packets to another block. Percent of those
+delivered, 3 seeds:
+
+| packets/s from each radio | flat, 512 routes | joined, a channel each | joined, one channel |
+|---|---|---|---|
+| 1 | 85 | 85 | 74 |
+| 2 | 61 | 64 | 43 |
+| 4 | 24 | 32 | 16 |
+
+**Joining meshes does not add much capacity,** and on one shared channel it costs
+some, because of the detour and the two routers per border. The gain is in routing
+and memory. Traffic should mostly stay inside a mesh, so split along who talks to whom.
+
+## 5. A bug this turned up: secured boards forget their neighbours' keys
+
+On a mesh with certificates, a node needs a key for each direct neighbour. It also
+stores one for every other radio whose advert it verifies, 16 on nRF and ESP
+boards, 8 on STM32. When full it overwrites the *first* entry, so one slot churns
+and the rest hold whoever was heard first. A neighbour that comes up later cannot
+exchange data, although its routes look fine.
+
+30 radios with certificates, a full route table, mean of 6 seeds:
+
+| keys held | rule when full | all powered on at once: within the mesh / from HQ | powered on over 30 s |
+|---|---|---|---|
+| 64 | never full | 100 / 99 | 100 / 100 |
+| 16 | overwrite the first (today) | 77 / 67 | **25 / 19** |
+| 8 | overwrite the first (today) | 65 / 38 | **8 / 3** |
+| 16 | **drop the least recently used** | not run | **100 / 100** |
+| 8 | **drop the least recently used** | not run | **97 / 99** |
+
+Here every radio had the small cache; Linux nodes hold 1,024. The fix needs a few bytes per
+key, not the 6 KB or so that 16 more keys would cost. It is enough only while adverts
+carry their certificate. With certificates fetched separately, a node needs a key
+for every radio it hears of. This is `wf-k3y5`, worth doing whatever happens to
+the rest of this design.
+
+## 6. What is missing
+
+1. **Broadcasts cross between meshes on one channel** (`wf-bc5t`). Two meshes with
+   different ids already ignore each other's adverts and routes. Broadcasts carry
+   no proof of membership, so an ARP or DHCP request from one mesh was delivered
+   and passed on by the other (`leak2.py`). Until fixed, give each mesh its own
+   channel, or on raw Ethernet its own EtherType.
+2. **The NixOS module runs one node per machine** (`wf-2n0d`). A router needs two.
+3. **No guide or test** (`wf-gd3t`): a scenario that runs §2 in the simulator, and a
+   page with the `keepalived` settings that worked.
+
+### Failover
+
+VRRP between the two routers, with **unicast** peers so its heartbeat is not
+flooded through the mesh, and both sides in one sync group so they move together.
+A radio that fails silently while its machine stays up needs a health check
+(`track_script`), which was not tried. With more than two or three meshes, the
+routers should learn routes from each other with Babel or OSPF. Not tried either.
+
+### Security
+
+- **Membership is per mesh.** One root key can sign for several mesh ids, and
+  meshes with different ids reject each other. Each needs its own provider.
+- **Revocation is per mesh too.** A record names its mesh id, so a node known to two
+  meshes must be revoked in both. A router is a member of each it joins.
+- **A router is trusted.** Wayfinder proves who sent a frame hop by hop, not across
+  a router, and encrypts nothing today (design 27 is proposed). Data that must stay
+  private or unaltered end to end needs TLS or WireGuard above it.
+
+### Moving nodes
+
+A radio that crosses into another mesh needs that mesh's certificate and a new
+address, so open connections break. For now **do not split a group that moves
+together, or a mesh that radios roam across**. A stable address per robot, announced
+by the routing protocol, is the usual answer, and needs its own design.
+
+## 7. Decisions
+
+1. **Aim Wayfinder at small meshes,** with §3's sizes as the documented advice.
+2. **Join them with IP routers** on Linux nodes, two per border. No bridging, and no
+   default route inside the routing engine.
+3. **Fix the key cache first** (`wf-k3y5`), then the broadcast leak, then the module
+   and the guide.
+4. **Close design 64 (#569).** nRF and ESP boards already hold a 32-radio mesh. The
+   STM32 boards are LoRa only, where airtime ends the mesh at about 16 radios, which
+   16 routes cover. Reopen the STM32 half if one gets a faster radio: with 16-route
+   relays among a 30-radio Wi-Fi mesh, delivery from HQ fell from 100% to 87%.
+
+## 8. Limits of these results
+
+- **Simulated radios.** Nothing here ran on hardware.
+- **One fixed grid.** No moving radios, and no lossy or uneven terrain.
+- **Two radios in one box are ideal.** Real ones next to each other interfere, even
+  on nearby channels.
+- **Joined meshes in §4 use a small Python stand-in for IP forwarding.** It has no
+  ARP, DHCP or routing protocol, and assumes the takeover time. §2 used real
+  Linux routing, but only for one border and one ping.
+- **"One shared channel" drops the other mesh's frames** at the router, broadcasts
+  included, so §6's leak is not counted, nor the work of rejecting signed adverts.
+- **§3's airtime table is arithmetic**, not a simulation.
+
+The harness, every result and the commands are in `design-65/` on the branch
+`claude/project-thread-9jda7c` (`0e8496ab`), not for merging. It is `main` plus #564
+and #568 with the table sizes made adjustable.
