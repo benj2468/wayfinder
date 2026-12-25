@@ -2289,6 +2289,7 @@ mod tests {
             next_seq: 2,
             dropped: 0,
             filter: "info".into(),
+            boot_id: None,
         });
         app.logs.error = Some("transport gone".to_string());
 

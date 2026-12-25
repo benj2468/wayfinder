@@ -146,6 +146,7 @@ mod tests {
             next_seq: seqs.last().map_or(0, |s| s + 1),
             dropped,
             filter: "info".into(),
+            boot_id: None,
         }
     }
 
@@ -182,6 +183,28 @@ mod tests {
         assert_eq!(history.next_seq, 2);
         history.ingest_reply(2, batch(&[2], 0));
         assert_eq!(history.entries.len(), 3);
+    }
+
+    /// A restarted node numbers its records from 0 again. One that is already
+    /// past the old position answers from the middle of its new boot, so the
+    /// next poll starts over, and an older poll still on its way is dropped.
+    #[test]
+    fn a_restarted_node_is_read_from_its_first_record() {
+        let boot = |id, seqs: &[u64]| LogRecords {
+            boot_id: Some(id),
+            ..batch(seqs, 0)
+        };
+        let mut history = History::default();
+        history.ingest_reply(0, boot(1, &[0, 1]));
+
+        history.ingest_reply(2, boot(2, &[2, 3]));
+        history.ingest_reply(2, boot(2, &[2, 3, 4]));
+        assert_eq!(history.next_seq, 0, "the next poll starts over");
+        assert_eq!(history.entries.len(), 3);
+        assert!(matches!(history.entries[2], LogEntry::Restart));
+
+        history.ingest_reply(0, boot(2, &[0, 1, 2, 3, 4]));
+        assert_eq!(history.entries.len(), 8, "each record is shown once");
     }
 
     #[test]

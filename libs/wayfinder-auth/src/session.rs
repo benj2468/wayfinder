@@ -113,6 +113,17 @@ mod tests {
         assert_ne!(a.session_key(&base), b.session_key(&base));
     }
 
+    /// The boot id is told to every management client, so it must not be any
+    /// part of the entropy or of the key made from it.
+    #[test]
+    fn the_boot_id_differs_per_boot_and_is_not_the_entropy() {
+        let a = SessionEntropy::from_random_bytes([1u8; 32]);
+        let b = SessionEntropy::from_random_bytes([2u8; 32]);
+        assert_ne!(a.boot_id(), b.boot_id());
+        assert_eq!(a.boot_id(), a.boot_id());
+        assert_ne!(a.boot_id().to_le_bytes(), [1u8; 4]);
+    }
+
     #[test]
     fn a_different_node_key_gives_a_different_key() {
         let entropy = SessionEntropy::from_random_bytes([1u8; 32]);

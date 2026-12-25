@@ -2264,6 +2264,7 @@ pub fn handle_router_read<P: RouterReads + ?Sized>(
                 next_seq: batch.next_seq,
                 dropped: batch.dropped,
                 filter: batch.filter,
+                boot_id: None,
             })
         }
         Some(RequestKind::PingStatus(req)) => {
@@ -3355,6 +3356,7 @@ mod tests {
                 next_seq: 8,
                 dropped: 3,
                 filter: "info".into(),
+                boot_id: Some(9),
             },
             ..Default::default()
         };
@@ -3371,6 +3373,7 @@ mod tests {
             ResponseKind::Logs(logs) => {
                 assert_eq!(logs.next_seq, 8);
                 assert_eq!(logs.dropped, 3, "the gap must survive onto the wire");
+                assert_eq!(logs.boot_id, Some(9));
                 assert_eq!(logs.records.len(), 1);
                 let r = &logs.records[0];
                 assert_eq!(r.seq, 7);

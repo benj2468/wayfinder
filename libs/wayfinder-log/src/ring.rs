@@ -633,6 +633,20 @@ mod tests {
         let seqs: Vec<u64> = ring.since(5000, 16).records.iter().map(|r| r.seq).collect();
         assert_eq!(seqs, [0, 1], "the boot records were skipped");
     }
+
+    /// Every batch says which boot numbered its records, once the node has
+    /// drawn a number for it. The first draw stands for the whole boot.
+    #[test]
+    fn a_batch_carries_the_boot_that_numbered_it() {
+        let mut ring = Ring::new();
+        assert_eq!(ring.since(0, 16).boot_id, None, "none was drawn");
+
+        ring.set_boot_id(7);
+        assert_eq!(ring.since(0, 16).boot_id, Some(7));
+
+        ring.set_boot_id(8);
+        assert_eq!(ring.since(0, 16).boot_id, Some(7), "one per boot");
+    }
 }
 
 /// What the ring-less build promises, since the `ring` feature is off in the

@@ -897,6 +897,7 @@ mod log_tests {
             next_seq,
             dropped,
             filter: "info".into(),
+            boot_id: None,
         }
     }
 
@@ -943,12 +944,35 @@ mod log_tests {
             .iter()
             .filter_map(|e| match e {
                 LogEntry::Gap(n) => Some(*n),
-                LogEntry::Record(_) => None,
+                LogEntry::Record(_) | LogEntry::Restart => None,
             })
             .collect();
         assert_eq!(gaps, vec![38]);
         // The marker sits between the batches, not at either end.
         assert!(matches!(app.logs.entries[2], LogEntry::Gap(38)));
+    }
+
+    /// A restarted node numbers its records from 0 again. One that is already
+    /// past the old position answers with records from the middle of its new
+    /// boot, so that batch is put aside and the next poll starts over: the
+    /// first records are the ones that say why it restarted (wf-g8d8).
+    #[test]
+    fn a_restarted_node_is_read_from_its_first_record() {
+        let boot = |id, seqs, dropped| LogRecords {
+            boot_id: Some(id),
+            ..batch(seqs, dropped)
+        };
+        let mut app = App::new("addr".into(), 1000);
+        app.ingest_logs(boot(1, 0..3, 0));
+
+        app.ingest_logs(boot(2, 3..90, 0));
+        assert_eq!(app.logs.next_seq, 0, "the next poll starts over");
+        assert_eq!(app.logs.entries.len(), 4);
+        assert!(matches!(app.logs.entries[3], LogEntry::Restart));
+
+        app.ingest_logs(boot(2, 0..90, 0));
+        assert_eq!(app.logs.next_seq, 90);
+        assert_eq!(app.logs.entries.len(), 94, "each record is shown once");
     }
 
     /// An empty poll is the steady state once a node goes quiet; it must not
@@ -962,6 +986,7 @@ mod log_tests {
             next_seq: 2,
             dropped: 0,
             filter: "info".into(),
+            boot_id: None,
         });
         assert_eq!(app.logs.entries.len(), 2);
         assert_eq!(app.logs.next_seq, 2);

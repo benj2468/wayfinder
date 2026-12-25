@@ -1745,6 +1745,16 @@ mod tests {
         assert!(driver.router.nonce_session_seeded());
     }
 
+    /// The same draw numbers the boot for a log client, so every board says
+    /// when it restarted without a second trip to its random source (wf-g8d8).
+    #[test]
+    fn seed_session_gives_the_log_its_boot_id() {
+        let mut driver = unseeded_driver();
+        driver.seed_session(wayfinder_auth::SessionEntropy::from_random_bytes([7; 32]));
+
+        assert!(wayfinder_log::logs_since(0, 1).boot_id.is_some());
+    }
+
     /// A session seeded at bring-up is carried into the credential the board
     /// restores afterwards, so the restored auth state's nonces are keyed to
     /// this boot rather than repeating the last one's (wf-qnp6).

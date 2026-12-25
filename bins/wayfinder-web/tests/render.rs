@@ -1245,6 +1245,7 @@ fn logs_render_records_with_level_and_target() {
         next_seq: 2,
         dropped: 0,
         filter: "info,batman=trace".into(),
+        boot_id: None,
     });
 
     let html = render_with_history(seeded_snapshot(), history, || view! { <Logs /> });
@@ -1280,6 +1281,7 @@ fn logs_render_newest_first() {
         next_seq: 3,
         dropped: 0,
         filter: "info".into(),
+        boot_id: None,
     });
 
     let html = render_with_history(seeded_snapshot(), history, || view! { <Logs /> });
@@ -1305,6 +1307,7 @@ fn logs_render_a_gap_between_the_records_it_separates() {
         next_seq: 2,
         dropped: 0,
         filter: "info".into(),
+        boot_id: None,
     });
     history.ingest_logs(LogRecords {
         records: vec![LogRecord {
@@ -1317,6 +1320,7 @@ fn logs_render_a_gap_between_the_records_it_separates() {
         next_seq: 41,
         dropped: 38,
         filter: "info".into(),
+        boot_id: None,
     });
 
     let html = render_with_history(seeded_snapshot(), history, || view! { <Logs /> });
@@ -1331,6 +1335,23 @@ fn logs_render_a_gap_between_the_records_it_separates() {
     assert!(second < gap && gap < first, "the gap sits between them");
 }
 
+/// A restart is a line of its own, so the clock starting over has its reason
+/// beside it.
+#[test]
+fn logs_render_a_restart() {
+    let mut history = History::default();
+    for boot_id in [1, 2] {
+        history.ingest_logs(LogRecords {
+            boot_id: Some(boot_id),
+            ..LogRecords::default()
+        });
+    }
+
+    let html = render_with_history(seeded_snapshot(), history, || view! { <Logs /> });
+
+    assert!(html.contains("The node restarted here"), "got: {html}");
+}
+
 /// The filter line reports what the node says is in force, which is not
 /// necessarily what this client last asked for.
 #[test]
@@ -1341,6 +1362,7 @@ fn logs_show_the_filter_the_node_reports() {
         next_seq: 1,
         dropped: 0,
         filter: "info,batman=trace".into(),
+        boot_id: None,
     });
 
     let html = render_with_history(seeded_snapshot(), history, || view! { <Logs /> });
@@ -1602,6 +1624,7 @@ fn logs_show_a_read_only_viewer_the_filter_without_offering_to_change_it() {
         next_seq: 1,
         dropped: 0,
         filter: "info,batman=trace".into(),
+        boot_id: None,
     });
 
     let html = render_seeded(

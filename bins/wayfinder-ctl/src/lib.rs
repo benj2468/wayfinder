@@ -963,6 +963,32 @@ mod tests {
     /// failure mode is "a global argument and a subcommand's argument reach for
     /// the same letter", and the next one will be a different letter in a
     /// different subcommand.
+    /// One poll's reply, numbered under boot `boot_id`.
+    fn log_batch(boot_id: u32, next_seq: u64) -> LogRecords {
+        LogRecords {
+            next_seq,
+            boot_id: Some(boot_id),
+            ..LogRecords::default()
+        }
+    }
+
+    /// `logs --follow` over a serial port outlives a board's restart. The
+    /// board numbers its records from 0 again, so the reply to an old position
+    /// is not the start of the new boot, and following starts over (wf-g8d8).
+    #[test]
+    fn following_starts_over_when_the_node_restarts() {
+        let mut cursor = LogCursor::new(5);
+        assert!(!cursor.restarted(&log_batch(1, 9)), "the first poll");
+        assert!(!cursor.restarted(&log_batch(1, 12)));
+        assert_eq!(cursor.since, 12);
+
+        assert!(cursor.restarted(&log_batch(2, 40)));
+        assert_eq!(cursor.since, 0);
+
+        assert!(!cursor.restarted(&log_batch(2, 40)));
+        assert_eq!(cursor.since, 40);
+    }
+
     #[test]
     fn the_command_tree_is_well_formed() {
         use clap::CommandFactory;
