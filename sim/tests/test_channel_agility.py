@@ -286,12 +286,8 @@ def test_two_searchers_settle_together_only_on_the_last_channel_that_worked():
 
 
 def test_a_searcher_that_is_answered_stays():
-    agent = _agent()
-    _drive(agent, 0.0, 10.0, hears="a")
-    t = 10.0
-    while not (agent.phase is Phase.SEARCHING and agent.epoch == 1):
-        _drive(agent, t, t + STEP_S)
-        t += STEP_S
+    agent, t, asked = _searching(1)
+    agent.heard_state(t, "a", ChannelState(1, nonce=asked))
     _drive(agent, t, t + 60.0, hears="a", says=ChannelState(1))
     assert (agent.phase, agent.epoch, agent.searches) == (Phase.SETTLED, 1, 1)
 
