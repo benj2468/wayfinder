@@ -2269,6 +2269,9 @@ mod tests {
         let cert = authority.issue_cert(mac(100), kp.ed_pubkey(), kp.x_pubkey(), 0, 1_000_000);
         let mut node = OgmAuth::with_capacities(kp, cert, authority.trust_anchor());
         node.set_time(Duration::from_secs(100), Clocked::At(100));
+        // A node is seeded at boot, and one that is not must not challenge.
+        let entropy = wayfinder_auth::SessionEntropy::from_random_bytes([100; 32]);
+        node.install_session(NonceSession::new(entropy));
         node
     }
 
