@@ -4,7 +4,7 @@
 
 **Scope:** how large one Wayfinder mesh should be, and how to connect several.
 Uses the kernel's IP forwarding on Linux nodes. **Not touched:** the wire format,
-the routing engine and the boards. Three gaps to close are filed as beans (§6), and a bug has its own PR (§5).
+the routing engine and the boards. The gaps to close are filed as beans (§6), and a bug has its own PR (§5).
 
 ---
 
@@ -40,7 +40,7 @@ lost both radios, traffic resumed through the other after **3.0 to 3.2 s** (5 se
 **If every router on a border dies,** traffic between those two meshes stops, and so
 does traffic crossing them to a third. Each mesh keeps working inside. VRRP allows
 more than two routers, but only one is active for each gateway address and the rest
-stand by. Several active at once is follow-up work (§7).
+stand by. Several active at once is follow-up work (`wf-qqos`).
 
 ## 3. How big a mesh should be
 
@@ -111,8 +111,8 @@ Percent delivered, mean of 4 seeds (2 for 240 radios):
 
 At 240 radios every sampled pair held a route, yet far packets were lost: the route's
 quality had reached 0. Each hop takes 10 off a quality of at most 255, caps it at the
-link's own quality, and scales it by the share of adverts the neighbour echoes. At 0 a
-route is still used but cannot be compared with another, and packets go in circles.
+link's own quality, and scales it by the square root of the share of adverts the
+neighbour echoes. At 0 a route is still used but cannot be compared with another, and packets go in circles.
 
 A 24 by 5 grid (120 radios, room for every route, 2 seeds) shows what moves the limit.
 No pair lacked a route in any of these runs.
@@ -223,8 +223,8 @@ needs the key of its far end (`wf-22cc`).
 2. **The NixOS module runs one node per machine** (`wf-2n0d`). A router needs two.
 3. **No guide or test** (`wf-gd3t`): a scenario that runs §2 in the simulator, and a
    page with the `keepalived` settings that worked.
-4. **Revocations and board renewals stay in the provider's mesh** (`wf-s1pr`), when
-   joined meshes share a provider.
+4. **Revocations** (`wf-s1pr`) **and board renewals** (`wf-d71o`) **stay in the
+   provider's mesh**, which matters only when joined meshes share a provider.
 
 ### Failover
 
@@ -236,17 +236,31 @@ routers should learn routes from each other with Babel or OSPF. Not tried either
 
 ### Security
 
-- **Joined Linux meshes share one provider by default,** with one root key and mesh
-  id, if they cannot hear each other. Each node still learns only the nodes it hears.
-  A router holds one certificate per mesh.
-- **If they might hear each other, give each its own mesh id,** or they become one
-  flat mesh. This applies to a shared channel and to a radio that roams. A provider
-  signs for one mesh id today, so each mesh then needs its own provider (they can
-  share a root key), and a node known to two meshes must be revoked in both.
-- **A shared provider leaves two gaps** (`wf-s1pr`), because mesh control frames do
-  not cross an IP router. A revocation reaches only the provider's own mesh;
-  elsewhere the node is accepted until its certificate expires. Boards renew over
-  the mesh, so they need a provider in their own mesh. Linux nodes renew over IP.
+- **By default, give each joined mesh its own mesh id, root key and provider.** Nodes
+  then refuse the other mesh's certificates however the two come into contact. A
+  router holds one certificate per mesh. The cost is a provider to run in each mesh,
+  and a node known to two meshes, such as a router, must be revoked in both.
+- **Being out of range is not enough to keep meshes with one id apart.** Two relays
+  without keys, one near each mesh, merge them: every certificate still checks out.
+  In the simulator, two lines of 4 radios then held 16 of 16 routes across with one
+  id, and 0 of 16 with two (3 seeds, run by the security review of #573). No outsider
+  becomes a member, but the meshes are one flat mesh again and compete for a board's
+  33 routes.
+- **Do not reuse a root key between providers.** Each would hold the whole seed, which
+  can sign for any mesh id, so taking one provider would give away both meshes.
+- **Linux-only meshes may share one provider,** root key and mesh id, if all of these
+  hold: they are out of each other's range, every node has a trusted clock, and
+  certificates last 7 days or less. The relay risk above is accepted with it. Linux
+  nodes renew over IP. A mesh with boards does not qualify: boards renew over the
+  mesh, which an IP router does not carry (`wf-d71o`), and their clocks can run behind.
+- **What sharing costs: a revocation does not cross the router** (`wf-s1pr`). Until
+  that is fixed, in the other mesh:
+  - A revoked radio is accepted until its certificate expires. In the same review's
+    runs, one that arrived 4 minutes after being revoked was routed to by all 4 nodes.
+  - A revoked admin certificate or login session still opens the management API of
+    Linux nodes there, from anywhere that reaches them over IP. Read in the code, not run.
+  - The wait is the certificate's lifetime: 7 days as our provider is set up, but the
+    setting allows up to 10 years. A node with no usable clock never sees it expire.
 - **A router is trusted.** Wayfinder proves who sent a frame hop by hop, not across
   a router, and encrypts nothing today (design 27 is proposed). Data that must stay
   private or unaltered end to end needs TLS or WireGuard above it.
@@ -260,10 +274,12 @@ Two simulated meshes of 4 radios under one root key (`shared.py`, the same resul
 | same mesh id, linked | 32 of 32 | yes | yes |
 | different mesh ids, linked | 0 of 32 | yes (`wf-bc5t`) | no |
 
+Different ids do not stop broadcasts, so separate channels are still needed.
+
 ### Moving nodes
 
 A radio that crosses into another mesh needs a new address, and that mesh's
-certificate too if the mesh ids differ, so open connections break. For now **do not
+certificate too unless the two share a mesh id, so open connections break. For now **do not
 split a group that moves together, or a mesh that radios roam across**. A stable
 address per robot, announced by the routing protocol, is the usual answer, and needs
 its own design.
@@ -275,13 +291,17 @@ its own design.
    A large all-Linux mesh on fast links stays possible, and `wf-z3r0` would extend it.
 2. **Start with IP routers** on Linux nodes, at least two per border. No bridging.
    Several routers active at once, chosen by Wayfinder, and routers on boards are a
-   follow-up design.
+   follow-up design (`wf-qqos`).
 3. **Fix the key cache first** (#574), then the broadcast leak, then the module
-   and the guide.
+   and the guide. Carrying revocations across (`wf-s1pr`) comes before sharing a
+   provider could become the default.
 4. **Close design 64 (#569).** nRF and ESP boards already hold a 32-radio mesh. The
    STM32 boards are LoRa only, where airtime ends the mesh at about 16 radios, which
    16 routes cover. Reopen the STM32 half if one gets a faster radio: with 16-route
    relays among a 30-radio Wi-Fi mesh, delivery from HQ fell from 100% to 87%.
+
+5. **Give each joined mesh its own mesh id, root key and provider** (§6 Security).
+   Sharing one provider is an option for Linux-only meshes that meet §6's conditions.
 
 ## 8. Limits of these results
 
