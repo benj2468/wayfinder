@@ -21,6 +21,7 @@ use embassy_nrf::usb;
 use embassy_nrf::usb::vbus_detect::HardwareVbusDetect;
 use tracing::error;
 use tracing::info;
+use wayfinder_nrf::node::Stores;
 
 // `DURABLE_STORE_BASE`: the two 4 KiB pages just below the region reserved for
 // the Open Bootloader, which `build.rs` reads from `memory.x`'s
@@ -67,7 +68,11 @@ async fn main(spawner: Spawner) {
     // `UsbDriverFactory`; it exists to keep `Irqs` — and with it the linked
     // `USBD` interrupt handler — in this binary rather than in the library.
     let Ok(task) = wayfinder_nrf::node::run(
-        identity,
+        Stores {
+            identity,
+            // Not yet: design 40 §8 puts the dongle after the DK.
+            revocations: None,
+        },
         Radio::new(p.RADIO, Irqs),
         p.USBD,
         |usbd| usb::Driver::new(usbd, Irqs, HardwareVbusDetect::new(Irqs)),

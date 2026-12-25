@@ -10,12 +10,13 @@ A board binary owns only what is genuinely board-specific:
 
 | Board-owned | Shared here |
 | --- | --- |
-| `memory.x` and the two constants tracking it (`DURABLE_STORE_BASE`, `RAM_ORIGIN`) | `fault` — panic/HardFault handling, the retained fault record |
+| `memory.x` and the two constants tracking it (`DURABLE_STORE_BASE`, `RAM_ORIGIN`), plus `REVOCATION_STORE_BASE` on a board that keeps its revocation list | `fault` — panic/HardFault handling, the retained fault record |
 | LED pin | `stack` — high-water painting and reporting |
 | `bind_interrupts!` | `identity` — the durable node record: a seed minted from the RNG, the MAC derived from it, and the FICR board id |
 | `.cargo/config.toml` runner | `link` — the `MeshLink` 802.15.4/USB/absent enum |
 | | `usb_mgmt` — the USB device: CDC-ACM management port + the shared `Builder` |
 | | `usb_link` — the CDC-NCM mesh interface |
+| | `revocations` — the stored revocation list, loaded at bring-up and saved by the driver |
 | | `node::run` — the whole bring-up sequence |
 | | `init_platform`, the capacity profile, the heap |
 
@@ -53,6 +54,7 @@ reaching for should move into this crate first.
 | Liveness LED | `P0_13`, active-low | `P0_06`, active-low (`P0_13` is not routed) |
 | App flash | `0x0..0xFE000` (1016K) | `0x1000..0xDE000` (884K) |
 | Identity store | `0xFE000` | `0xDE000` |
+| Revocation store (design 40) | `0xFC000` | none yet |
 | Mesh address | the seed's `derived_mac()`, persisted since design 22 | same |
 | USB serial | the FICR board id — **not** the mesh MAC | same |
 | Low flash | free (app starts at 0) | MBR, `0x0..0x1000`, required by the bootloader |

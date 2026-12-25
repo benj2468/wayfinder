@@ -28,6 +28,7 @@ use crate::clock::EmbassyClock;
 use crate::identity::Identity;
 use crate::link::Ieee802154Link;
 use crate::link::MeshLink;
+use crate::revocations::Revocations;
 use crate::stack;
 use crate::usb_mgmt;
 
@@ -113,6 +114,16 @@ fn features() -> [LinkFeatures; 2] {
     f
 }
 
+/// What the board opened from flash at bring-up, for [`run`] to restore from
+/// and write back to.
+pub struct Stores {
+    /// This node's seed, credential and clock checkpoint.
+    pub identity: Identity,
+    /// The stored revocation list, or `None` on a board whose list does not
+    /// survive a reset.
+    pub revocations: Option<&'static mut Revocations>,
+}
+
 /// Stop the node, leaving its liveness LED dark. For bring-up failures that no
 /// reboot would clear and that leave nothing useful to run.
 fn halt() -> ! {
@@ -165,7 +176,7 @@ fn halt() -> ! {
 /// binding arrives as a `fn` pointer instead of an `impl Binding<..>`.
 #[embassy_executor::task]
 pub async fn run(
-    mut identity: Identity,
+    stores: Stores,
     radio: Radio<'static>,
     usbd: Peri<'static, USBD>,
     make_usb_driver: usb_mgmt::UsbDriverFactory,
@@ -185,6 +196,10 @@ pub async fn run(
         "build",
     );
 
+    let Stores {
+        mut identity,
+        revocations,
+    } = stores;
     let node_mac = identity.mac();
     let dot15d4_link = match Ieee802154Link::new(spawner, radio, DOT15D4_CHANNEL) {
         Ok(link) => link,
@@ -299,6 +314,13 @@ pub async fn run(
                 )
             }
         }
+    }
+
+    // The stored revocation list. The driver offers it to the router on the
+    // first pass of its loop, before any frame is handled, so a node revoked
+    // before the reset is refused from the first frame after it.
+    if let Some(revocations) = revocations {
+        driver.set_revocation_store(revocations);
     }
 
     // A board that can update itself serves the firmware requests from its

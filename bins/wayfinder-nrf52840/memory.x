@@ -4,8 +4,8 @@ MEMORY
    * SoftDevice. The A/B layout of design 31 §3.6: this image runs from
    * embassy-boot's ACTIVE slot, behind the bootloader in
    * `bins/wayfinder-nrf52840-boot`. `build.rs` checks the layout against the
-   * part (`libs/wayfinder-memory-layout`), derives DURABLE_STORE_BASE from
-   * DURABLE_STORE and emits the `__bootloader_state_*`/`__bootloader_dfu_*`
+   * part (`libs/wayfinder-memory-layout`), derives DURABLE_STORE_BASE and
+   * REVOCATION_STORE_BASE from the regions of those names, and emits the `__bootloader_state_*`/`__bootloader_dfu_*`
    * symbols `FirmwareUpdater` reads; the bootloader's own `build.rs` reads
    * this same file for its linker script. So this file is the only statement
    * of the layout, for both images.
@@ -17,7 +17,8 @@ MEMORY
    *   chip erase) it reads as "boot ACTIVE".
    * FLASH: embassy-boot's ACTIVE slot, where this image links and runs.
    * DFU: the staging slot, one page larger than ACTIVE.
-   * 0xFC000..0xFE000 is left free for design 40's revocation store.
+   * REVOCATION_STORE: the revocation list, two pages (design 40), so that a
+   *   reset does not make this node trust a revoked one again.
    * DURABLE_STORE: the identity store, two pages, at the address it has
    *   always had, so the node's identity survives the move onto this layout.
    *
@@ -35,6 +36,7 @@ MEMORY
   BOOTLOADER_STATE : ORIGIN = 0x00006000, LENGTH = 4K
   FLASH : ORIGIN = 0x00007000, LENGTH = 488K
   DFU : ORIGIN = 0x00081000, LENGTH = 492K
+  REVOCATION_STORE : ORIGIN = 0x000FC000, LENGTH = 8K
   DURABLE_STORE : ORIGIN = 0x000FE000, LENGTH = 8K
   RAM : ORIGIN = 0x20000000, LENGTH = 256K
 }

@@ -363,7 +363,8 @@ One PR each, in this order:
 
 1. The layout gate (§3.6), test-first. No board changes behaviour: each board
    adds `REVOCATION_STORE` to its `Part::stores` in its own PR.
-2. The DK.
+2. The DK. The identity store keeps its whole-part view of the flash, so
+   nothing about it changes; the revocation store gets a two-page partition.
 3. The dongle, with the DFU step in its HIL plan.
 4. The ESP32 (`partitions.csv`).
 5. The WL55 (§9.1, decided: yes, last).
