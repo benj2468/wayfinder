@@ -7455,14 +7455,11 @@ mod ogm_auth_integration {
     /// attack, and precisely the case this feature exists to leave unproven
     /// forever) must not permanently block every *other* candidate's proof.
     ///
-    /// `issue_challenge` fails closed for a candidate with no cached key —
-    /// the ordinary state of exactly the attacker this feature defends
-    /// against. `poll_due_challenges` loops `poll_challenge` until it returns
-    /// `None`, so a candidate that fails without first being marked
-    /// challenged would return `None` on every future poll too (nothing ever
-    /// backs it off), stopping the loop at the very first uncredentialed
-    /// candidate on every tick and starving every legitimate candidate
-    /// behind it — turning the held gap-1/2 attack into an active,
+    /// No challenge can be made for a candidate with no cached key — the
+    /// ordinary state of exactly the attacker this feature defends against.
+    /// `poll_due_challenges` loops `poll_challenge` until it returns `None`,
+    /// so one that gave up at such a candidate would starve every legitimate
+    /// one behind it — turning the held gap-1/2 attack into an active,
     /// uncredentialed denial of service worse than the blackhole it
     /// replaced.
     #[test]
@@ -7485,20 +7482,46 @@ mod ogm_auth_integration {
         feed_at(&mut router, mac(2), 0, &neighbor_ogm, Duration::ZERO);
 
         let mut tx = [0u8; 64];
-        assert!(
-            router.poll_challenge(Duration::ZERO, &mut tx).is_none(),
-            "the outsider has no cached key, so issuing it a challenge fails"
+        let (target, _) = router
+            .poll_challenge(Duration::ZERO, &mut tx)
+            .expect("the outsider is passed over, not waited for");
+        assert_eq!(target, mac(2));
+        assert!(router.poll_challenge(Duration::ZERO, &mut tx).is_none());
+    }
+
+    /// A neighbour whose key is not held is not charged an attempt, and gives
+    /// the driver nothing to wake for. When the key does arrive it is
+    /// challenged at once. In a full cache a newcomer's key is soon displaced
+    /// again, so waiting out a backoff would miss the moment every time.
+    #[test]
+    fn a_neighbour_is_challenged_as_soon_as_its_key_arrives() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut router = router_with_auth(&authority, 1);
+        let mut tx = [0u8; 64];
+
+        // Heard only as a relay of someone else's advert, so its key is not
+        // known yet.
+        let relayed = poll_ogm_bytes(&mut router_with_auth(&authority, 9));
+        feed_at(&mut router, mac(3), 0, &relayed, Duration::ZERO);
+        assert!(router.poll_challenge(Duration::ZERO, &mut tx).is_none());
+        assert_eq!(
+            router.next_challenge_after(Duration::ZERO),
+            None,
+            "a driver would wake for nothing"
         );
 
-        // A later poll must reach the real neighbor rather than getting
-        // stuck retrying the same uncredentialed candidate that just failed.
-        let (target, _) = router
-            .poll_challenge(Duration::from_millis(1), &mut tx)
-            .expect(
-                "a candidate that cannot be proven must not permanently \
-                 block every other candidate's proof renewal",
-            );
-        assert_eq!(target, mac(2));
+        let own = poll_ogm_bytes(&mut router_with_auth(&authority, 3));
+        let at = Duration::from_millis(1);
+        feed_at(&mut router, mac(3), 0, &own, at);
+        assert_eq!(router.next_challenge_after(at), Some(Duration::ZERO));
+        let (target, _) = router.poll_challenge(at, &mut tx).expect("its key is held");
+        assert_eq!(target, mac(3));
+        assert!(
+            router
+                .next_challenge_after(at)
+                .is_some_and(|d| !d.is_zero()),
+            "a challenge that did go out still backs off"
+        );
     }
 
     /// Whether `r` currently holds a link-quality row for `neighbor` — the
