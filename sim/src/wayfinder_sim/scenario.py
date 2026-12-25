@@ -21,7 +21,7 @@ import math
 from collections import defaultdict, deque
 from collections.abc import Callable, Sequence
 from random import Random
-from typing import Any
+from typing import Any, Final, Literal
 
 import simpy
 import wayfinder_py as wf
@@ -72,18 +72,28 @@ def _splitmix64(state: int) -> int:
     return z ^ (z >> 31)
 
 
-def _auto_mac_prefix(mac_seed: int | None) -> tuple[int, ...]:
+FIXED_MACS: Final = "fixed"
+"""`Simulation(mac_seed=FIXED_MACS)`: number the automatic MACs
+`02:00:00:00:00:<n>` whatever the seed, so every seed runs the same OGM
+schedule. For a sandbox file with no `mac_seed`, whose engine does the same, or
+for a run compared with one measured before seeds drew their own schedule."""
+
+MacSeed = int | Literal["fixed"] | None
+"""What `Simulation(mac_seed=...)` takes: `None` follows the run's seed."""
+
+
+def _auto_mac_prefix(mac_seed: int | Literal["fixed"]) -> tuple[int, ...]:
     """The first five bytes of every automatic MAC in a run.
 
-    Without a `mac_seed` it is `_AUTO_MAC_OUI`, as every result before
-    wf-k9ff was measured. With one, the first byte stays `0x02` (locally
+    For `FIXED_MACS` it is `_AUTO_MAC_OUI`, as every result before
+    wf-k9ff was measured. For a seed, the first byte stays `0x02` (locally
     administered, unicast) and the next four are drawn from it. A router
     seeds its Trickle jitter from bytes 2-5 of its MAC
     (`batman::engine::jitter_seed`): the last three drawn bytes and the
     node's number, so the first drawn byte is never read and a seed chooses
     among 2^24 OGM schedules. Every node of a run shares the prefix and keeps its number
     in the last byte, so the MACs stay distinct."""
-    if mac_seed is None:
+    if mac_seed == FIXED_MACS:
         return _AUTO_MAC_OUI
     if (
         isinstance(mac_seed, bool)
@@ -271,7 +281,7 @@ class Simulation:
         mesh: Mesh | None = None,
         timing: str = "tick",
         delivery_seed: int | str | None = None,
-        mac_seed: int | None = None,
+        mac_seed: MacSeed = None,
     ) -> None:
         """`mesh`, when given, makes this an *authenticated* mesh: every node
         carrying a `Credential` is enrolled against that root before the run
@@ -300,17 +310,16 @@ class Simulation:
         a paired comparison: it shows how far two runs drift apart on noise
         alone.
 
-        `mac_seed`, when given, numbers the nodes' automatic MACs under a
-        prefix drawn from it rather than `02:00:00:00:00` (wf-k9ff). A
-        router seeds its Trickle jitter from its MAC, so without it every
-        `seed` of a scenario runs each node on the same OGM schedule, and a
-        mean over seeds samples one schedule per node. A sweep that wants
-        the schedule's variance in its error bars passes `mac_seed=seed`.
+        `mac_seed` numbers the nodes' automatic MACs under a prefix drawn from
+        it. A router seeds its Trickle jitter from its MAC, so this is what
+        picks the run's OGM schedule. Left unset it follows `seed`, so runs
+        averaged over seeds sample the schedule as well as the channel
+        (wf-k9ff). Give another value to draw another schedule for the same
+        field, or `FIXED_MACS` for the one schedule every seed used to share.
         It must be in `[0, 2**64)`, the sandbox's range, and both engines
         draw the same MACs from it. Explicit and credential-derived MACs are
-        kept. Off by default because every published result and pinned
-        preset seed was measured with the fixed MACs."""
-        prefix = _auto_mac_prefix(mac_seed)
+        kept, so a signed node's schedule still does not follow the seed."""
+        prefix = _auto_mac_prefix(seed & _U64 if mac_seed is None else mac_seed)
         if timing not in TIMINGS:
             raise ValueError(f"timing={timing!r} is not one of {TIMINGS!r}")
         self._timing = timing

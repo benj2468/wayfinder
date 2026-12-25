@@ -5,8 +5,9 @@ every §9 recommendation (Ben's §8 F question answered there: one draw per
 boot). For wf-qnp6. Blocks design 36's implementation, whose responder epoch
 needs the same per-session value (§6). Built in three steps, so no board
 loses its proofs in between (§4.6): the core with the host and simulator
-seeding it, then the boards (wf-0ovf), then fail-closed (wf-bw8g). The red-team
-case landed ahead of the last two: it judges a node that seeds.
+seeding it, then the boards (wf-0ovf), then fail-closed (wf-bw8g). All three are
+implemented. The red-team case landed ahead of the last two: it judges a node
+that seeds.
 
 **Scope:** `libs/wayfinder-auth` (a `SessionEntropy` type and its `std`
 constructor), `libs/wayfinder/src/auth/` (`proof.rs`, `renewal.rs`, `mod.rs`:
@@ -282,8 +283,8 @@ pass it on) is the one 27 needs anyway.
 
 ### 4.6 Rollout
 
-Fail-closed (§4.2) lands last. Until every shell in §4.4 seeds, an
-unseeded `OgmAuth` keeps today's behaviour: the long-lived key and a counter
+Fail-closed (§4.2) landed last. Until every shell in §4.4 seeded, an
+unseeded `OgmAuth` kept the old behaviour: the long-lived key and a counter
 of its own. Landing fail-closed with the core would leave every board that
 holds a credential proving no neighbour, so an empty route table, until the
 board PR merged. The order is:
@@ -343,9 +344,8 @@ design, not precede it: with nonces that repeat, a recorded response from an
 earlier session carries honest delivery counts and passes 36's check
 (§1.1).
 
-**An unseeded responder does not answer.** Until design 36 lands, a response
-uses only the pairwise key and the challenger's nonce, so an unseeded node
-answers as it does today. Once a response carries 36's epoch, a node with no
+**An unseeded responder does not answer.** A response carries 36's epoch, and
+a node with no
 session has no epoch to put in it, and it drops the challenge and counts it
 under the same `challenges_refused_unseeded`, rather than send a response with
 a zero or missing epoch that a challenger would have to special-case. The

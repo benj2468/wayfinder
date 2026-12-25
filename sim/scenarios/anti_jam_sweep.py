@@ -17,30 +17,36 @@ lasts `EVENT_FOR_S`. **Responses** (`ARMS`): `fixed` never moves; `alone` moves
 each radio to the next channel on its own alarm; `search` also goes looking when
 it finds nobody there; `together` is design 53's rule, `wayfinder_sim.agility`.
 
-**Results.** Seeds 100-139. The rule's timings were settled on seeds 0-11.
-Delivery is about 61% with nothing wrong: a mesh has no link-layer retries here,
-and these fields are full of marginal links. Read the rest against that.
+**Results.** Seeds 100-139 on each of two draws of the OGM schedule
+(`--mac-offset` 0 and 1000); a range is over the two. The rule's timings were
+settled on seeds 0-11. Delivery is about 64% with nothing wrong: a mesh has no
+link-layer retries here, and these fields are full of marginal links. Read the
+rest against that.
 
 - *One radio jammed* (`spot`). `together` has every radio on a clear channel
   in all 40 fields, 6.5 s after the jammer starts (worst 7.0 s), and delivers
-  59.3% while it is on, against 35.2% for staying put. Moving `alone` is worse
-  than not moving (31.6%): the jammed radio leaves, nobody follows, and it is
-  still gone once the jamming is over (34.3% delivered then). `search` brings it
-  back in 31 fields, but only after the jamming stops.
+  61-62% while it is on, against 36-38% for staying put. Moving `alone` is worse
+  than not moving (33%): the jammed radio leaves, nobody follows, and it is
+  still gone once the jamming is over (35-36% delivered then). `search` brings it
+  back in 32 to 33 fields, but only after the jamming stops.
 - *Every radio jammed on one channel* (`blanket`). Staying put delivers
   nothing. `together` escapes in all 40 fields (6.5 s, worst 11.5 s) and
-  delivers 53.0%. `alone` does nearly as well here, since every alarm goes
-  off at once: 37 fields, 54.4%. The other three leave radios behind.
+  delivers 55%. `alone` does nearly as well here, since every alarm goes
+  off at once: 38 to 39 fields, 56%. The others leave radios behind.
 - *A jammer that follows*, finding the mesh again every 15 s. Delivery falls to
-  36.2%: each time it comes back costs the mesh about 6 s of its 15. It never
-  splits it for good: all 40 fields are whole at the end.
+  37%: each time it comes back costs the mesh about 6 s of its 15. It never
+  splits it for good: all 40 fields are whole at the end, the slowest 19 s after
+  the jamming stops.
 - *Every channel jammed.* Nothing gets through, whatever the radios do. What the
   rule has to do is undo its own scattering afterwards, and staying put is
-  better at that by having nothing to undo. With `together` all 40 fields are
-  whole again within the 55 s left of the run (median 11.8 s, worst 54.5 s).
+  better at that by having nothing to undo. With `together` 35 to 37 of 40 fields
+  are whole again within 55 s of the jamming stopping (median 14-19 s; this row
+  was measured with `--end-s 260`, after #563). The rest take longer, and
+  now and then a radio or two stay apart for minutes (wf-7bj6): one field is
+  not whole after 175 s.
 - *Nothing wrong, or a radio powers off.* No radio moved with the mesh or went
   searching in any field. A few sent a handful of messages, scouting for
-  neighbours lost to fading: at most 0.02% of the airtime.
+  neighbours lost to fading: about 0.01% of the airtime.
 
 **Not modelled.** Radios that move; a jammer that covers part of the channels or
 moves itself; carrier sense, which on a real radio can stop a jammed node from
@@ -49,17 +55,15 @@ spite. Messages are taken as authentic. A radio in between, jammed enough to los
 some neighbours but not all, raises no alarm of its own and relies on others'.
 
 Run: `uv run python sim/scenarios/anti_jam_sweep.py [--seeds N] [--attack NAME]
-[--end-s S] [--jobs N]`. All forty fields take about 26 minutes on four cores.
+[--end-s S] [--mac-offset N] [--jobs N]`. All forty fields take about 26 minutes on four cores.
 """
 
 from __future__ import annotations
 
-import argparse
 import dataclasses
-import os
+import functools
 import statistics
-from collections.abc import Sequence
-from concurrent.futures import ProcessPoolExecutor
+from collections.abc import Iterable, Sequence
 from random import Random
 
 from jam_detect_sweep import RANGES, target_of
@@ -77,7 +81,8 @@ from wayfinder_sim.medium import FixedRate, Medium
 from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
 from wayfinder_sim.randomise import ANTENNA_HEIGHT_M, FieldDraw, draw_field
-from wayfinder_sim.scenario import Simulation
+from wayfinder_sim.scenario import MacSeed, Simulation
+from wayfinder_sim.sweep import arguments, run_over
 from wayfinder_sim.topology import shared_lan
 from wayfinder_sim.traffic import Flow
 
@@ -174,6 +179,12 @@ def plan_for(seed: int) -> ChannelPlan:
     return ChannelPlan.evenly_spaced(SPAN, count=CHANNELS, width_hz=WIDTH_HZ, seed=seed)
 
 
+def homes(agents: Iterable[ChannelAgent]) -> set[int]:
+    """The channels `agents`' radios are on, by place in the plan. Epochs a
+    whole plan apart are one channel."""
+    return {a.epoch % CHANNELS for a in agents}
+
+
 def _jammer(name: str, at: Vec3, dbm: float, band: Band, window) -> Jammer:
     return Jammer(
         name,
@@ -242,15 +253,23 @@ def _streams(sim: Simulation, draw: FieldDraw, end_s: float) -> list[Flow]:
     ]
 
 
-def run_field(seed: int, attack: str, arm: str, *, end_s: float = END_S) -> Run:
+def run_field(
+    seed: int,
+    attack: str,
+    arm: str,
+    *,
+    end_s: float = END_S,
+    mac_seed: MacSeed = None,
+) -> Run:
     """Run field `seed` once under `attack` with the radios responding as
-    `arm`, until `end_s`."""
+    `arm`, until `end_s`. `mac_seed` draws the run's OGM schedule
+    (`Simulation`'s parameter of that name)."""
     draw = draw_field(seed, RANGES)
     plan = plan_for(seed)
     (link,) = shared_lan(list(draw.names), draw.radio)
     link.name, link.medium, link.band = "air", MEDIUM, plan.band(0)
     nodes = [Node(n, mobility=m) for n, m in zip(draw.names, draw.mobilities)]
-    sim = Simulation(nodes, [link], seed=seed, timing="arrival")
+    sim = Simulation(nodes, [link], seed=seed, timing="arrival", mac_seed=mac_seed)
     policy = ARMS[arm]
     agents: dict[str, ChannelAgent] = (
         attach(sim, "air", plan, policy, retune_s=RETUNE_S)
@@ -267,12 +286,12 @@ def run_field(seed: int, attack: str, arm: str, *, end_s: float = END_S) -> Run:
     def sample(_: Simulation) -> int:
         up = [n for n in draw.names if sim.is_up(n)]
         # A radio scouting for a second still belongs to its own channel.
-        homes = {agents[n].epoch if agents else 0 for n in up}
+        on = homes(agents[n] for n in up) if agents else {0}
         looking = any(agents[n].phase is Phase.SEARCHING for n in up if agents)
-        one = len(homes) == 1 and not looking
+        one = len(on) == 1 and not looking
         free = one and not any(
             j.is_active(sim.env.now / 1000.0)
-            and j.in_band_fraction(plan.band(next(iter(homes)))) > 0.0
+            and j.in_band_fraction(plan.band(next(iter(on)))) > 0.0
             for j in jammers
         )
         clear.append((sim.env.now / 1000.0, one, one and free))
@@ -317,9 +336,9 @@ def run_field(seed: int, attack: str, arm: str, *, end_s: float = END_S) -> Run:
     )
 
 
-def _run(job: tuple[int, str, str, float]) -> Run:
-    seed, attack, arm, end_s = job
-    return run_field(seed, attack, arm, end_s=end_s)
+def _run_cell(cell: tuple[str, str, int], end_s: float, mac_offset: int) -> list[Run]:
+    attack, arm, seed = cell
+    return [run_field(seed, attack, arm, end_s=end_s, mac_seed=seed + mac_offset)]
 
 
 def run_sweep(
@@ -327,19 +346,23 @@ def run_sweep(
     *,
     attacks: Sequence[str] = tuple(COMPARED),
     end_s: float = END_S,
-    jobs: int | None = None,
+    mac_offset: int = 0,
+    jobs: int = 1,
 ) -> list[Run]:
     """Each of `attacks` with its responses in `COMPARED`, on every field in
-    `seeds`, over `jobs` processes (one per core by default). The order, and the
-    result, do not depend on `jobs`."""
-    todo = [
-        (seed, attack, arm, end_s)
-        for attack in attacks
-        for arm in COMPARED[attack]
-        for seed in seeds
-    ]
-    with ProcessPoolExecutor(jobs or os.cpu_count()) as pool:
-        return list(pool.map(_run, todo))
+    `seeds`, each seed on an OGM schedule of its own (`mac_seed = seed +
+    mac_offset`)."""
+    runs, _ = run_over(
+        functools.partial(_run_cell, end_s=end_s, mac_offset=mac_offset),
+        [
+            (attack, arm, seed)
+            for attack in attacks
+            for arm in COMPARED[attack]
+            for seed in seeds
+        ],
+        jobs=jobs,
+    )
+    return runs
 
 
 @dataclasses.dataclass(frozen=True)
@@ -420,17 +443,16 @@ def print_summary(runs: Sequence[Run]) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n", 1)[0])
-    parser.add_argument("--seeds", type=int, default=len(SEEDS))
+    parser = arguments(__doc__, seeds=len(SEEDS), export=False)
     parser.add_argument("--attack", choices=tuple(COMPARED), action="append")
     parser.add_argument("--end-s", type=float, default=END_S)
-    parser.add_argument("--jobs", type=int, default=None)
     args = parser.parse_args()
     print_summary(
         run_sweep(
             range(SEEDS[0], SEEDS[0] + args.seeds),
             attacks=args.attack or tuple(COMPARED),
             end_s=args.end_s,
+            mac_offset=args.mac_offset,
             jobs=args.jobs,
         )
     )

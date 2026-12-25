@@ -3,7 +3,7 @@
 //!
 //! The table maintains a single exponentially-weighted moving average of
 //! normalized quality (0..=255) for each `(neighbor, iface_idx)` pair the
-//! router has seen.  On every received frame the router calls [`update`]
+//! router has seen.  On every received frame the router calls [`observe`]
 //! with a normalized sample; on every egress decision it calls
 //! [`best_interface_among`], which prefers a link that is still being heard,
 //! then the faster [`LinkSpeed`], then the stronger signal (design 52).
@@ -14,8 +14,10 @@
 //! space.  A driver that sets the field owns the mapping outright — see that
 //! field's docs for the scale it must land on.
 //!
-//! [`update`]: LinkQualityTable::update
+//! [`observe`]: LinkQualityTable::observe
 //! [`best_interface_among`]: LinkQualityTable::best_interface_among
+
+use core::cmp::Reverse;
 
 use heapless::Vec as HVec;
 use interfaces::frame::MeshIdentifier;
@@ -54,6 +56,9 @@ const QUIET_INTERVALS: u32 = 3;
 /// has long been quiet; dropping it keeps its stamp far from
 /// [`Millis::elapsed_since`]'s 24.8-day limit, past which it would read fresh.
 const SILENT_ROW_CEILING_MS: u32 = 24 * 60 * 60 * 1000;
+
+/// [`LinkQualityRecord::keepalive_gap_ms`] once a single keep-alive was heard.
+const NO_GAP_YET: u32 = u32::MAX;
 
 /// What the egress decision needs to know about one interface.
 #[derive(Debug, Clone, Copy)]
@@ -94,6 +99,46 @@ pub struct LinkQualityRecord<Ident> {
     pub sample_count: u32,
     /// When a frame from this neighbor last arrived on this interface.
     pub last_heard: Millis,
+    /// When a keep-alive from this neighbor last arrived on this interface.
+    /// Meaningful only while [`keepalive_gap_ms`](Self::keepalive_gap_ms) is
+    /// not zero.
+    pub last_keepalive: Millis,
+    /// The longest recent gap between this neighbor's keep-alives on this
+    /// interface, in milliseconds: each new one shrinks the held value by an
+    /// eighth unless its own gap is longer. `0` means none was heard here, and
+    /// `u32::MAX` that one was and there is no gap yet.
+    pub keepalive_gap_ms: u32,
+}
+
+impl<Ident> LinkQualityRecord<Ident> {
+    /// How long this link may be silent before its keep-alives say it is gone,
+    /// or `None` while no gap between them has been learned.
+    ///
+    /// The sender draws each gap from `[I/2, I)`, so twice the longest one
+    /// heard bounds its interval, and two keep-alives lost in a row stay
+    /// within three of those.
+    fn keepalive_budget_ms(&self) -> Option<u32> {
+        match self.keepalive_gap_ms {
+            0 | NO_GAP_YET => None,
+            gap_ms => Some(gap_ms.saturating_mul(2 * batman::MAX_MISSED_KEEPALIVES)),
+        }
+    }
+
+    /// How good this row's link is, larger being better: still heard, then
+    /// speed, then measured quality. See
+    /// [`best_interface_among`](LinkQualityTable::best_interface_among).
+    fn rank(&self, now: Millis, link: EgressLink) -> (bool, LinkSpeed, Option<u8>) {
+        let ogm_budget_ms = link.i_max_ms.saturating_mul(QUIET_INTERVALS);
+        let budget_ms = self
+            .keepalive_budget_ms()
+            .map_or(ogm_budget_ms, |ms| ms.min(ogm_budget_ms));
+        let heard = now.elapsed_since(self.last_heard) <= budget_ms;
+        let speed = match self.ewma_quality {
+            Some(q) if q < NEARLY_DEAD_QUALITY => LinkSpeed::Slow,
+            _ => link.speed,
+        };
+        (heard, speed, self.ewma_quality)
+    }
 }
 
 /// Fixed-capacity table of per-(neighbor, interface) link-quality estimates.
@@ -136,7 +181,7 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
                     neighbor = ?e.neighbor,
                     iface_idx = e.iface_idx,
                     sample_count = e.sample_count,
-                    "dropping link-quality entry: neighbor has no live route in the routing table"
+                    "dropping link-quality entry: neighbor no longer routed or allowed"
                 );
             }
             live
@@ -144,16 +189,26 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
     }
 
     /// Drop every row nothing has been heard on for a day. Call periodically,
-    /// far more often than every 24.8 days: see [`SILENT_ROW_CEILING_MS`].
+    /// far more often than every 24.8 days: see [`SILENT_ROW_CEILING_MS`]. A
+    /// keep-alive cadence as old is forgotten for the same reason.
     pub fn expire_silent(&mut self, now: Millis) {
         self.entries
             .retain(|e| now.elapsed_since(e.last_heard) < SILENT_ROW_CEILING_MS);
+        for e in &mut self.entries {
+            if now.elapsed_since(e.last_keepalive) >= SILENT_ROW_CEILING_MS {
+                e.keepalive_gap_ms = 0;
+            }
+        }
     }
 
     /// Fold a new normalized quality sample for `(neighbor, iface_idx)` into
     /// the table.  Creates a fresh entry if the pair has not been seen
-    /// before, evicting the weakest existing entry when the table is at
-    /// capacity.
+    /// before. At capacity that evicts the entry an egress decision would want
+    /// last ([`best_interface_among`](Self::best_interface_among)'s order, by
+    /// `link`), and of equals the one silent longest.
+    ///
+    /// The new entry is always admitted, however weak: its quality clamps the
+    /// TQ of the very frame being received.
     ///
     /// `sample` is `None` when the frame carried no physical-layer
     /// measurement.  Such a frame still counts toward `sample_count` — it
@@ -164,12 +219,13 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
     ///
     /// Returns whether the table was full, so that another link's record was
     /// replaced to make room for this one.
-    pub fn update(
+    pub fn observe(
         &mut self,
         now: Millis,
         neighbor: Ident,
         iface_idx: usize,
         sample: Option<u8>,
+        link: impl Fn(usize) -> Option<EgressLink>,
     ) -> bool {
         if let Some(e) = self
             .entries
@@ -178,6 +234,14 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
         {
             e.sample_count = e.sample_count.saturating_add(1);
             e.last_heard = now;
+            // The link works, so keep-alives this overdue were switched off, or
+            // it has just come back. Either way the old cadence says nothing,
+            // and kept, it would call the link quiet between every two OGMs.
+            if e.keepalive_budget_ms()
+                .is_some_and(|budget_ms| now.elapsed_since(e.last_keepalive) > budget_ms)
+            {
+                e.keepalive_gap_ms = 0;
+            }
             if let Some(sample) = sample {
                 e.ewma_quality = Some(match e.ewma_quality {
                     // EWMA: new = (sample + (2^k - 1) * prev) / 2^k, k = EWMA_SHIFT.
@@ -201,22 +265,44 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
             ewma_quality: sample,
             sample_count: 1,
             last_heard: now,
+            last_keepalive: now,
+            keepalive_gap_ms: 0,
         };
 
         let full = self.entries.push(new_entry).is_err();
         if full {
-            // Capacity reached — replace the weakest entry.  This biases the
-            // table toward retaining links that are actually useful.
-            if let Some((idx, _)) = self
-                .entries
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, e)| e.ewma_quality)
-            {
-                self.entries[idx] = new_entry;
+            let worst = self.entries.iter_mut().min_by_key(|e| {
+                let rank = link(e.iface_idx).map(|link| e.rank(now, link));
+                (rank, Reverse(now.elapsed_since(e.last_heard)))
+            });
+            if let Some(worst) = worst {
+                *worst = new_entry;
             }
         }
         full
+    }
+
+    /// Count the frame just folded in by [`observe`](Self::observe) as one of
+    /// `neighbor`'s keep-alives.
+    ///
+    /// Call it after `observe`, which first forgets a cadence the neighbor has
+    /// stopped keeping.
+    pub fn note_keepalive(&mut self, now: Millis, neighbor: Ident, iface_idx: usize) {
+        let Some(e) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.neighbor == neighbor && e.iface_idx == iface_idx)
+        else {
+            return;
+        };
+        let gap_ms = now.elapsed_since(e.last_keepalive);
+        e.keepalive_gap_ms = match e.keepalive_gap_ms {
+            0 => NO_GAP_YET,
+            NO_GAP_YET => gap_ms,
+            // The engine's peak hold, `BatmanEngine::blend_interval_ms`.
+            held_ms => gap_ms.max((u64::from(held_ms) * 7 / 8) as u32),
+        };
+        e.last_keepalive = now;
     }
 
     /// The interface to reach `neighbor` on, among those `link` describes, or
@@ -228,6 +314,9 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
     /// quality. A link measured below [`NEARLY_DEAD_QUALITY`] counts as
     /// [`LinkSpeed::Slow`], so its speed cannot carry it past a slow link that
     /// works.
+    ///
+    /// A link is quiet after [`QUIET_INTERVALS`] of its `i_max`, or sooner once
+    /// the neighbour's keep-alives on it have been missed (design 62, Part C).
     pub fn best_interface_among(
         &self,
         now: Millis,
@@ -238,14 +327,8 @@ impl<Ident: MeshIdentifier, const CAP: usize> LinkQualityTable<Ident, CAP> {
             .iter()
             .filter(|e| e.neighbor == neighbor)
             .filter_map(|e| {
-                let EgressLink { speed, i_max_ms } = link(e.iface_idx)?;
-                let budget_ms = i_max_ms.saturating_mul(QUIET_INTERVALS);
-                let heard = now.elapsed_since(e.last_heard) <= budget_ms;
-                let speed = match e.ewma_quality {
-                    Some(q) if q < NEARLY_DEAD_QUALITY => LinkSpeed::Slow,
-                    _ => speed,
-                };
-                Some(((heard, speed, e.ewma_quality), e.iface_idx))
+                let rank = e.rank(now, link(e.iface_idx)?);
+                Some((rank, e.iface_idx))
             })
             .max_by_key(|(rank, _)| *rank)
             .map(|(_, iface_idx)| iface_idx)
@@ -319,8 +402,6 @@ pub fn normalize_quality(metrics: &LinkMetrics) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use beans_rs::known_bug;
-
     use super::*;
 
     impl<Ident: MeshIdentifier> LinkQualityTable<Ident> {
@@ -336,6 +417,19 @@ mod tests {
                     );
                 }
             }
+        }
+
+        /// [`observe`](Self::observe) where the interfaces' speeds do not matter.
+        fn update(
+            &mut self,
+            now: Millis,
+            neighbor: Ident,
+            iface: usize,
+            sample: Option<u8>,
+        ) -> bool {
+            self.observe(now, neighbor, iface, sample, |_| {
+                Some(link(LinkSpeed::Slow))
+            })
         }
 
         /// The choice between links that differ in nothing but quality: one
@@ -454,6 +548,136 @@ mod tests {
         let only_slow = |i| (i == 0).then(|| link(LinkSpeed::Slow));
         assert_eq!(table.best_interface_among(secs(0), 5, only_slow), Some(0));
         assert_eq!(table.best_interface_among(secs(0), 5, |_| None), None);
+    }
+
+    // ── a link that sends keep-alives (design 62, Part C) ─────────────────
+
+    /// A keep-alive from neighbour 5 on the fast link at `ms`.
+    fn keepalive(table: &mut LinkQualityTable<u8>, ms: u32) {
+        let now = Millis::from_millis(ms);
+        table.update(now, 5, 1, None);
+        table.note_keepalive(now, 5, 1);
+    }
+
+    /// Whether the fast link to neighbour 5 counts as heard at `ms`, against a
+    /// slow link that always does. The interfaces' `i_max` is 32 s, so without
+    /// keep-alives a link is quiet after 96 s.
+    fn fast_link_is_heard(table: &mut LinkQualityTable<u8>, ms: u32) -> bool {
+        let now = Millis::from_millis(ms);
+        table.update(now, 5, 0, Some(200));
+        let link = |iface| {
+            slow_then_fast(iface).map(|link| EgressLink {
+                i_max_ms: 32_000,
+                ..link
+            })
+        };
+        table.best_interface_among(now, 5, link) == Some(1)
+    }
+
+    /// The budget is six of the longest gap heard: three keep-alives missed,
+    /// each allowed twice the gap because the sender draws it from `[I/2, I)`.
+    #[test]
+    fn a_link_with_keepalives_is_quiet_after_six_of_their_gaps() {
+        let mut table = LinkQualityTable::<u8>::new();
+        keepalive(&mut table, 0);
+        keepalive(&mut table, 5_000);
+        assert!(fast_link_is_heard(&mut table, 35_000));
+        assert!(!fast_link_is_heard(&mut table, 35_001));
+        table.assert_invariants();
+    }
+
+    #[test]
+    fn two_lost_keepalives_do_not_quiet_a_link() {
+        let mut table = LinkQualityTable::<u8>::new();
+        for at in [0, 3_000, 6_200, 9_300] {
+            keepalive(&mut table, at);
+        }
+        // One lost, then two: the sender's own gaps are below 5 s each.
+        assert!(fast_link_is_heard(&mut table, 9_300 + 9_800));
+        assert!(fast_link_is_heard(&mut table, 9_300 + 14_900));
+    }
+
+    /// Keep-alives only ever shorten the wait.
+    #[test]
+    fn slow_keepalives_do_not_extend_the_wait() {
+        let mut table = LinkQualityTable::<u8>::new();
+        keepalive(&mut table, 0);
+        keepalive(&mut table, 60_000);
+        assert!(fast_link_is_heard(&mut table, 60_000 + 96_000));
+        assert!(!fast_link_is_heard(&mut table, 60_000 + 96_001));
+    }
+
+    /// Keep-alives can be switched off while the link works. That looks like a
+    /// dead link until the next frame, and must not look like one again.
+    #[test]
+    fn keepalives_that_stop_on_a_working_link_quiet_it_once() {
+        let mut table = LinkQualityTable::<u8>::new();
+        for n in 0..=4 {
+            keepalive(&mut table, n * 5_000);
+        }
+        assert!(fast_link_is_heard(&mut table, 50_000));
+        assert!(!fast_link_is_heard(&mut table, 51_000));
+        for ogm in 0..10 {
+            let at = 52_000 + ogm * 32_000;
+            table.update(Millis::from_millis(at), 5, 1, None);
+            for later in [0, 10_000, 31_999] {
+                assert!(
+                    fast_link_is_heard(&mut table, at + later),
+                    "quiet again {later} ms after OGM {ogm}"
+                );
+            }
+        }
+    }
+
+    /// The silence of a link that died and came back is not a keep-alive gap.
+    #[test]
+    fn a_link_that_comes_back_relearns_its_keepalives() {
+        let mut table = LinkQualityTable::<u8>::new();
+        keepalive(&mut table, 0);
+        keepalive(&mut table, 5_000);
+        // Overdue, so the cadence is forgotten: the longer wait applies again.
+        keepalive(&mut table, 65_000);
+        assert!(fast_link_is_heard(&mut table, 65_000 + 96_000));
+
+        let mut table = LinkQualityTable::<u8>::new();
+        for at in [0, 5_000, 65_000, 67_000] {
+            keepalive(&mut table, at);
+        }
+        assert!(fast_link_is_heard(&mut table, 67_000 + 12_000));
+        assert!(!fast_link_is_heard(&mut table, 67_000 + 12_001));
+    }
+
+    /// One keep-alive has no gap, and two in the same millisecond have a gap
+    /// that says nothing.
+    #[test]
+    fn without_a_keepalive_gap_the_ogm_wait_applies() {
+        for keepalives in [&[1_000][..], &[1_000, 1_000]] {
+            let mut table = LinkQualityTable::<u8>::new();
+            for at in keepalives {
+                keepalive(&mut table, *at);
+            }
+            assert!(fast_link_is_heard(&mut table, 97_000));
+            assert!(!fast_link_is_heard(&mut table, 97_001));
+        }
+    }
+
+    /// A gap can be so long that its row is never overdue, so the stamp is
+    /// kept from wrapping here instead.
+    #[test]
+    fn a_day_old_keepalive_is_forgotten() {
+        const DAY: u32 = 24 * 60 * 60;
+        let mut table = LinkQualityTable::<u8>::new();
+        table.update(secs(0), 5, 1, None);
+        table.note_keepalive(secs(0), 5, 1);
+        table.update(secs(DAY / 2), 5, 1, None);
+        table.note_keepalive(secs(DAY / 2), 5, 1);
+        assert_ne!(table.records()[0].keepalive_gap_ms, 0);
+
+        let now = secs(DAY / 2 + DAY);
+        table.update(now, 5, 1, None);
+        table.expire_silent(now);
+        assert_eq!(table.records().len(), 1, "the link itself is still heard");
+        assert_eq!(table.records()[0].keepalive_gap_ms, 0);
     }
 
     /// Past 24.8 days a stamp would read as just heard, so a row is dropped
@@ -717,24 +941,49 @@ mod tests {
         table.assert_invariants();
     }
 
-    /// Every other row is a barely working radio link that has been silent
-    /// longer, so whatever the eviction rule weighs, it should take one of those.
-    #[known_bug("wf-e7q2", expected = "the fast link's row was evicted")]
+    /// Neighbours `0..LINK_QUALITY_CAPACITY` each heard on the slow link, except
+    /// where `row` says otherwise, then one more arrives.
+    fn evicted(row: impl Fn(u8) -> (Millis, usize, Option<u8>), now: Millis) -> Vec<u8> {
+        let mut table = LinkQualityTable::<u8>::new();
+        let filled = 0..LINK_QUALITY_CAPACITY as u8;
+        for n in filled.clone() {
+            let (heard, iface, quality) = row(n);
+            table.observe(heard, n, iface, quality, slow_then_fast);
+        }
+        assert!(table.observe(now, 200, 0, Some(1), slow_then_fast));
+        table.assert_invariants();
+        assert!(table.records().iter().any(|e| e.neighbor == 200));
+        filled
+            .filter(|n| !table.records().iter().any(|e| e.neighbor == *n))
+            .collect()
+    }
+
     #[test]
     fn capacity_eviction_keeps_a_link_that_measures_no_signal() {
-        let mut table = LinkQualityTable::<u8>::new();
-        for n in 1..(LINK_QUALITY_CAPACITY as u16) {
-            table.update(Millis::ZERO, n as u8, 0, Some(10));
-        }
-        table.update(Millis::from_millis(1_000), 0, 1, None);
-        assert_eq!(table.entries.len(), LINK_QUALITY_CAPACITY);
+        let row = |n| match n {
+            0 => (secs(1), 1, None),
+            7 => (secs(1), 0, Some(40)),
+            _ => (secs(1), 0, Some(200)),
+        };
+        assert_eq!(evicted(row, secs(1)), [7]);
+    }
 
-        table.update(Millis::from_millis(1_000), 200, 0, Some(10));
-        assert!(
-            table.records().iter().any(|e| e.neighbor == 0),
-            "the fast link's row was evicted"
-        );
-        table.assert_invariants();
+    /// A link that went quiet goes first, however good it was.
+    #[test]
+    fn capacity_eviction_takes_a_quiet_link_first() {
+        let row = |n| match n {
+            0 => (secs(0), 1, Some(255)),
+            _ => (secs(40), 0, Some(10)),
+        };
+        assert_eq!(evicted(row, secs(40)), [0]);
+    }
+
+    /// Equal links go by silence, so a table of wired neighbours does not
+    /// always sacrifice the same one.
+    #[test]
+    fn capacity_eviction_among_equals_takes_the_longest_silent() {
+        let row = |n| (secs(if n == 9 { 1 } else { 2 }), 1, None);
+        assert_eq!(evicted(row, secs(3)), [9]);
     }
 
     // ── normalize_quality curve ───────────────────────────────────────────

@@ -39,6 +39,7 @@ from jam_detect_sweep import (
     target_of,
 )
 from wayfinder_sim.randomise import draw_field
+from wayfinder_sim.scenario import FIXED_MACS
 from wayfinder_sim.showcase import showcase_dict
 
 SMALL_SEED = 2
@@ -165,7 +166,7 @@ def test_power_off_false_alarms_split_by_how_many_records_the_radio_holds():
 @pytest.fixture(scope="module")
 def small_runs():
     draw = draw_field(SMALL_SEED, RANGES)
-    return draw, {kind: run_field(draw, kind) for kind in KINDS}
+    return draw, {k: run_field(draw, k, mac_seed=FIXED_MACS) for k in KINDS}
 
 
 def test_only_the_jam_run_has_jammed_samples(small_runs):

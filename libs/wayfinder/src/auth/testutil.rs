@@ -58,8 +58,17 @@ pub(in crate::auth) fn bare_keepalive() -> ([u8; 128], usize) {
     (buf, len)
 }
 
-/// An authority and a member node's auth state, sharing the same anchor.
+/// An authority and a member node's auth state, sharing the same anchor, with
+/// a nonce session drawn from `seed` as a booted node's shell would install.
 pub(crate) fn member(authority: &Authority, seed: u8, m: Mac, valid_to: u64) -> OgmAuth {
+    let mut auth = unseeded_member(authority, seed, m, valid_to);
+    with_session(&mut auth, seed);
+    auth
+}
+
+/// [`member`] without a nonce session: what `CentralRouter::set_auth` is
+/// handed, and what a node whose shell never seeds is left with.
+pub(crate) fn unseeded_member(authority: &Authority, seed: u8, m: Mac, valid_to: u64) -> OgmAuth {
     let kp = Keypair::from_seed(&[seed; 32]);
     let cert = authority.issue_cert(m, kp.ed_pubkey(), kp.x_pubkey(), 0, valid_to);
     let mut auth = OgmAuth::new(kp, cert, authority.trust_anchor());
@@ -150,6 +159,7 @@ pub(in crate::auth) fn colliding_neighbor(
         cert,
         raw_cert: raw,
         last_ogm: None,
+        held_until: 0,
     }
 }
 

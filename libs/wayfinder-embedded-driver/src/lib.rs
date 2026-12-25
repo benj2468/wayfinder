@@ -866,10 +866,8 @@ impl<
     /// A board calls it once at bring-up with 32 bytes drawn from its TRNG on
     /// *every* boot, never stored and never derived from the identity seed,
     /// and before [`restore`](Self::restore) by convention, though the router
-    /// gives the same state in either order. Without it, the node's `k`-th
-    /// challenge nonce is the same in every session, so a proof answer
-    /// recorded before a reboot proves the neighbour again (wf-qnp6, design
-    /// 51 §4.4).
+    /// gives the same state in either order. Without it, a board that holds a
+    /// credential proves no neighbour, so it has no routes (design 51 §4.2).
     pub fn seed_session(&mut self, entropy: wayfinder::wayfinder_auth::SessionEntropy) {
         self.router.seed_session(entropy);
     }
@@ -2742,6 +2740,7 @@ mod restore_tests {
         let (ca, record) = ca_credentialed(0x30);
         let (mut settings, medium) = store_holding(record.clone());
         let mut driver = driver_at(now, record.mac());
+        driver.seed_session(wayfinder_auth::SessionEntropy::from_random_bytes([7; 32]));
         driver.restore(&record);
         let before = *medium.saves.borrow();
 

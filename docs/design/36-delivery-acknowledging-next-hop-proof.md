@@ -211,19 +211,20 @@ all 32 (§4.1), since it only has to notice a change of identity. With the epoch
 a row is 32 B, down from 52 B. That matters on the WL55, whose deepest stack
 chain grows with the router: the 32-byte key would have left 8 B under its
 limit. The epoch is a draw from the nonce session (design 51) under its own
-domain, `wf-delivery-epoch-v1`, so a board that does not seed a session yet can
-repeat one after a restart (wf-0ovf). `sent_at_issue` is not added until
+domain, `wf-delivery-epoch-v1`. A node with no session keeps no row and answers
+no challenge, so it never reports a repeated epoch. `sent_at_issue` is not added until
 the check that reads it.
 
-**The check waits for wf-0ovf.** An unseeded responder derives its epoch from
+**The check waited for wf-0ovf and wf-bw8g, which are done.** On firmware older
+than those, an unseeded responder derives its epoch from
 its identity seed and a counter that starts at 0 on every boot, so on a quiet
 link a repeat is the likely outcome. Step 2 of §4.4 then does not see the
 restart, and step 5 compares a restarted count with the old baseline. If the
 new count has passed the baseline by only a little, an honest neighbour gets a
 strike. If it is still below, `da` wraps to a huge number and the round passes
 unjudged. The challenger cannot tell a repeated epoch from a continued one, so
-the check does not try to handle it. It lands only once every board that holds a
-credential seeds a session, and a mesh must run seeded firmware on every node
+the check does not try to handle it. Every board that holds a credential now
+seeds a session, but a mesh must run seeded firmware on every node
 before any node runs the check.
 
 The epoch replaces the earlier wrap heuristic for spotting a responder whose

@@ -3581,6 +3581,7 @@ mod tests {
         let ca = wayfinder::wayfinder_auth::Authority::from_seed(&[9; 32], 0xABCD);
         let kp = wayfinder::wayfinder_auth::Keypair::from_seed(&[3; 32]);
         let mut router = CentralRouter::new(kp.derived_mac());
+        router.seed_session(wayfinder::wayfinder_auth::SessionEntropy::from_random_bytes([3; 32]));
         router.set_auth(wayfinder::auth::OgmAuth::new(
             wayfinder::wayfinder_auth::Keypair::from_seed(&[3; 32]),
             ca.issue_cert(kp.derived_mac(), kp.ed_pubkey(), kp.x_pubkey(), 0, 1_000),
