@@ -14,7 +14,9 @@ mod engine;
 mod symmetry;
 extern crate std;
 /// prototype only: cap the originator table from the environment
-pub fn proto_cap() -> usize {
+pub fn proto_cap(me: Mac) -> usize {
+    // prototype: a second MAC byte of 0x16 marks a 16-route board
+    if me.0[1] == 0x16 { return 16; }
     static K: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *K.get_or_init(|| std::env::var("WF_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX))
 }

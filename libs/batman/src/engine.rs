@@ -1936,7 +1936,7 @@ impl<
             // rather than dropping this newly heard one.
             // Least-recently-heard is the *largest* elapsed, not the smallest
             // stamp -- see `note_proven` and `interfaces::time`.
-            if self.originator_table.len() >= crate::proto_cap().min(MAX_ORIGINATORS)
+            if self.originator_table.len() >= crate::proto_cap(self.self_ident).min(MAX_ORIGINATORS)
                 && let Some(victim) = self
                     .originator_table
                     .values()
