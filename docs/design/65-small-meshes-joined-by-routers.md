@@ -37,6 +37,11 @@ machines between them, `ping` across, and `keepalived` (VRRP) sharing the defaul
 gateway address. Pings crossed with a median of 6 to 7 ms. When the active router
 lost both radios, traffic resumed through the other after **3.0 to 3.2 s** (5 seeds).
 
+**If every router on a border dies,** traffic between those two meshes stops, and so
+does traffic crossing them to a third. Each mesh keeps working inside. VRRP allows
+more than two routers, but only one is active for each gateway address and the rest
+stand by. Several active at once is follow-up work (§7).
+
 ## 3. How big a mesh should be
 
 The smallest of these limits wins:
@@ -268,8 +273,9 @@ its own design.
 1. **Aim Wayfinder at small meshes,** with §3's sizes as the documented advice. The
    reasons are board memory and advert airtime, which a routing fix does not change.
    A large all-Linux mesh on fast links stays possible, and `wf-z3r0` would extend it.
-2. **Join them with IP routers** on Linux nodes, two per border. No bridging, and no
-   default route inside the routing engine.
+2. **Start with IP routers** on Linux nodes, at least two per border. No bridging.
+   Several routers active at once, chosen by Wayfinder, and routers on boards are a
+   follow-up design.
 3. **Fix the key cache first** (#574), then the broadcast leak, then the module
    and the guide.
 4. **Close design 64 (#569).** nRF and ESP boards already hold a 32-radio mesh. The
