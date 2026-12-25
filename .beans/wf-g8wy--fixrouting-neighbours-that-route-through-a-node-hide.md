@@ -1,13 +1,13 @@
 ---
 # wf-g8wy
 title: 'fix(routing): neighbours that route through a node hide the way round its dead next hop'
-status: todo
+status: completed
 type: bug
 priority: normal
 tags:
     - area::routing
 created_at: 2026-12-25T17:41:25Z
-updated_at: 2026-12-25T17:41:25Z
+updated_at: 2026-12-25T21:01:28Z
 ---
 
 🤖 **ml-engineer**: found with `sim/scenarios/valley_rescue.py` on `main` at e492e170. With keep-alives every second, a node whose next hop has died can go on sending into it for 15 to 20 s although it already knows the next hop is dead and has neighbours with a working path.
@@ -26,3 +26,11 @@ So each rule does its job and together they hold a dead route in place. e1 has t
 **Ideas, none tried.** e1 could tell its neighbours when its only live path to an originator is gone, for example by re-flooding the OGM it is dropping as an echo with a TQ of 0, or its neighbours could stop routing through a node that is absent from the newest number sooner when another path carries that number. Withdrawing fewer paths in step 3 would bring back the loop of wf-286.
 
 How often: of 40 seeds, 11 had extra loss after the standby had taken over with adverts alone, and 4 with keep-alives (15, 27, 28 and 35). Only 15 and 35 were traced to this. 27 and 28 lose their packets in routing loops instead, 38 s of them on seed 27 (from about 124 s, between e1, e5 and e6), which may be wf-wkph or the other side of this one.
+
+## Summary of Changes
+
+A node whose next hop has missed its keep-alives now re-floods the OGM a neighbour echoed to it, at TQ 0, instead of dropping it in silence (`dead_route_owes`, `libs/batman/src/engine.rs:2433`, called from `handle_ogm` at line 1941). The neighbour then takes one of its other paths. Without keep-alives nothing changes.
+
+- Seeds of `valley_rescue.py`: 35 went from 19.1 s of silence to 3.7 s, 15 from 20.5 s to 15.2 s. What is left of 15 is mostly the time to notice: lost heartbeats had stretched the interval its next hop is judged by.
+- Seed 27 still loses 42.5 s to a loop: e1 and e5 each hold the other's old route. That is wf-wkph.
+- Tried and dropped: keeping an echoed path at TQ 0 instead of withdrawing it (better on 40 seeds, worse on 80 others), and letting a neighbour that leaves offer its new route at once (no change).
