@@ -1052,6 +1052,7 @@ mod tests {
         // it since the certificate below was issued.
         let current = real.issue_cert(mac(1), kp.ed_pubkey(), kp.x_pubkey(), 500, 1000);
         let mut board = OgmAuth::new(Keypair::from_seed(&[1; 32]), current, real.trust_anchor());
+        with_session(&mut board, 1);
         board.set_time(Duration::from_secs(100), Clocked::At(900));
         board.set_renewal_authority(Some(&Keypair::from_seed(&[3; 32]).ed_pubkey()));
         let mut buf = [0u8; 512];
@@ -1080,6 +1081,7 @@ mod tests {
         let kp = Keypair::from_seed(&[1; 32]);
         let current = real.issue_cert(mac(1), kp.ed_pubkey(), kp.x_pubkey(), 500, 1000);
         let mut board = OgmAuth::new(Keypair::from_seed(&[1; 32]), current, real.trust_anchor());
+        with_session(&mut board, 1);
         board.set_time(Duration::from_secs(100), Clocked::At(900));
         board.set_renewal_authority(Some(&Keypair::from_seed(&[3; 32]).ed_pubkey()));
         let mut buf = [0u8; 512];
@@ -1105,6 +1107,7 @@ mod tests {
         let kp = Keypair::from_seed(&[1; 32]);
         let current = real.issue_cert(mac(1), kp.ed_pubkey(), kp.x_pubkey(), 500, 1000);
         let mut board = OgmAuth::new(Keypair::from_seed(&[1; 32]), current, real.trust_anchor());
+        with_session(&mut board, 1);
         board.set_time(Duration::from_secs(100), Clocked::At(900));
         board.set_renewal_authority(Some(&[0x0B; 32]));
         let mut buf = [0u8; 512];

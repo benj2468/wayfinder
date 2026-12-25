@@ -353,6 +353,7 @@ mod tests {
             let cert = authority.issue_cert(mac(2), kp.ed_pubkey(), kp.x_pubkey(), 0, 1000);
             OgmAuth::with_capacities(kp, cert, authority.trust_anchor())
         };
+        a.seed_session(wayfinder_auth::SessionEntropy::from_random_bytes([2; 32]));
         let at = |a: &mut OgmAuth<2, 4, 2, 2>, s: u64| {
             a.set_time(Duration::from_secs(s), Clocked::At(s))
         };

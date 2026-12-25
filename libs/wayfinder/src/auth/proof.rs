@@ -68,6 +68,21 @@ impl<
         self.nonces = Some(KeyedSession { session, key });
     }
 
+    /// Seed a nonce session from this boot's `entropy`, unless one is already
+    /// installed (a second seed is ignored, as
+    /// [`CentralRouter::seed_session`](crate::CentralRouter::seed_session)
+    /// ignores it).
+    ///
+    /// **A node is seeded through `CentralRouter::seed_session`, not here**,
+    /// because the session is the node's and outlives any one credential. This
+    /// is public for tests, benches and fuzz targets that drive an `OgmAuth`
+    /// with no router around it.
+    pub fn seed_session(&mut self, entropy: wayfinder_auth::SessionEntropy) {
+        if !self.has_session() {
+            self.install_session(NonceSession::new(entropy));
+        }
+    }
+
     /// Give the nonce session back, without its key, for the router to carry
     /// to the next auth state or hold while there is none.
     pub(crate) fn take_session(&mut self) -> Option<NonceSession> {
@@ -1065,6 +1080,56 @@ mod tests {
             assert!(!seen.contains(&nonce), "nonce repeated within one session");
             seen.push(nonce).expect("capacity");
         }
+    }
+
+    /// Design 51 §7, test 4: without a session this node issues no challenge,
+    /// answers none and requests no renewal, and counts each refusal. Seeding
+    /// it lifts all three.
+    #[test]
+    fn an_unseeded_node_refuses_every_exchange_and_counts_it() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = unseeded_member(&authority, 2, mac(2), 1000);
+        let mut b = member(&authority, 3, mac(3), 1000);
+        admit_each_other(&mut a, mac(2), &mut b, mac(3));
+        a.set_renewal_authority(Some(&[0x0B; 32]));
+        let nonce = b.issue_challenge(mac(2)).expect("b is seeded");
+        let mut buf = [0u8; 512];
+
+        assert_eq!(a.challenges_refused_unseeded(), 0);
+        assert_eq!(a.issue_challenge(mac(3)), None);
+        assert_eq!(a.challenges_refused_unseeded(), 1);
+        assert_eq!(a.answer_challenge(mac(3), &nonce), None);
+        assert_eq!(a.challenges_refused_unseeded(), 2);
+        assert_eq!(a.build_renewal_request(&mut buf), None);
+        assert_eq!(a.challenges_refused_unseeded(), 3);
+        assert_eq!(a.renewal_requests_sent(), 0);
+
+        with_session(&mut a, 0x11);
+        assert!(a.issue_challenge(mac(3)).is_some());
+        let answer = a.answer_challenge(mac(3), &nonce).expect("seeded");
+        assert!(b.verify_challenge_response(mac(2), &answer));
+        assert!(a.build_renewal_request(&mut buf).is_some());
+        assert_eq!(a.challenges_refused_unseeded(), 3);
+    }
+
+    /// Ordinary directed traffic is not a refused exchange: an unseeded node
+    /// still exchanges tagged frames, keeps no delivery row for them, and
+    /// leaves the count alone.
+    #[test]
+    fn directed_frames_on_an_unseeded_node_are_not_counted_as_refusals() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+        let mut b = unseeded_member(&authority, 3, mac(3), 1000);
+        admit_each_other(&mut a, mac(2), &mut b, mac(3));
+
+        let frame = [BatmanPacketType::Unicast.as_u8(), 0, 1, 2];
+        let mut trailer = [0u8; DIRECTED_TRAILER_LEN];
+        a.tag_directed(mac(3), &frame, &mut trailer).expect("tag");
+        assert!(b.verify_directed(mac(2), &frame, &trailer));
+        b.note_directed_sent(mac(2));
+
+        assert_eq!(b.delivery_counts(mac(2)), None);
+        assert_eq!(b.challenges_refused_unseeded(), 0);
     }
 
     // --- design 36 §4.3: the response reports what the responder accepted --

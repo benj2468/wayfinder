@@ -22,6 +22,7 @@ use wayfinder::batman::wire::BatmanPacketType;
 use wayfinder::wayfinder_auth::Clocked;
 use wayfinder_auth::Authority;
 use wayfinder_auth::Keypair;
+use wayfinder_auth::SessionEntropy;
 
 /// The member seeded `seed`, and its address.
 fn member(authority: &Authority, seed: u8) -> (OgmAuth, Mac) {
@@ -30,6 +31,7 @@ fn member(authority: &Authority, seed: u8) -> (OgmAuth, Mac) {
     let cert = authority.issue_cert(mac, kp.ed_pubkey(), kp.x_pubkey(), 0, u64::MAX);
     let mut auth = OgmAuth::new(kp, cert, authority.trust_anchor());
     auth.set_time(Duration::from_secs(100), Clocked::At(100));
+    auth.seed_session(SessionEntropy::from_random_bytes([seed; 32]));
     (auth, mac)
 }
 

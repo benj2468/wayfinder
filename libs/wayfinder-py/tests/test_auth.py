@@ -45,15 +45,21 @@ def _has_route(driver: wf.PyDriver, mac: wf.PyMac) -> bool:
 
 
 def _enrolled(
-    authority: wf.PyAuthority, seed: bytes, trickle=(50, 500)
+    authority: wf.PyAuthority,
+    seed: bytes,
+    trickle=(50, 500),
+    session: bytes | None = bytes([0x5E]) * 32,
 ) -> tuple[wf.PyDriver, wf.PyKeypair]:
     """A driver whose MAC is derived from `seed`'s keypair, carrying a
-    membership cert this authority issued for it."""
+    membership cert this authority issued for it, with its nonce session
+    seeded from `session` (or left unseeded for `None`)."""
     keypair = wf.PyKeypair.from_seed(seed)
     driver = wf.PyDriver(keypair.derived_mac, [trickle])
     cert = authority.enroll(keypair, *CERT_WINDOW)
     driver.set_epoch_unix(EPOCH)
     driver.set_auth(keypair, cert, authority.trust_anchor())
+    if session is not None:
+        driver.seed_session(session)
     return driver, keypair
 
 
@@ -280,9 +286,7 @@ def _egress_of_b(session: bytes | None) -> list[bytes]:
     """
     authority = wf.PyAuthority.from_seed(bytes([1]) * 32, 0xABCD)
     a, _ = _enrolled(authority, bytes([10]) * 32)
-    b, _ = _enrolled(authority, bytes([11]) * 32)
-    if session is not None:
-        b.seed_session(session)
+    b, _ = _enrolled(authority, bytes([11]) * 32, session=session)
     sent: list[bytes] = []
     now = 0
     for _ in range(300):
@@ -298,10 +302,17 @@ def _egress_of_b(session: bytes | None) -> list[bytes]:
     return sent
 
 
-def test_an_unseeded_reboot_repeats_its_challenges():
-    """wf-qnp6 as the simulator sees it: without a session, a reboot from the
-    same identity puts the same nonces on the air."""
-    assert _egress_of_b(None) == _egress_of_b(None)
+def _challenges(frames: list[bytes]) -> list[bytes]:
+    """The next-hop challenges among `frames` (BATMAN packet type 0x08, after
+    the 14-byte link header)."""
+    return [f for f in frames if f[14] == 0x08]
+
+
+def test_an_unseeded_node_issues_no_challenge():
+    """Fail closed (design 51 §4.2): without a session the nonces would repeat
+    across a reboot (wf-qnp6), so none is issued."""
+    assert _challenges(_egress_of_b(bytes([0x11]) * 32)), "a seeded node challenges"
+    assert not _challenges(_egress_of_b(None))
 
 
 def test_a_reboot_with_a_new_session_issues_new_challenges():

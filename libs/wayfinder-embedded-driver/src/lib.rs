@@ -2742,6 +2742,7 @@ mod restore_tests {
         let (ca, record) = ca_credentialed(0x30);
         let (mut settings, medium) = store_holding(record.clone());
         let mut driver = driver_at(now, record.mac());
+        driver.seed_session(wayfinder_auth::SessionEntropy::from_random_bytes([7; 32]));
         driver.restore(&record);
         let before = *medium.saves.borrow();
 
