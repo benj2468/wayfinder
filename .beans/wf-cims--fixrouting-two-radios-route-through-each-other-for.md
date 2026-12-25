@@ -3,11 +3,11 @@
 title: 'fix(routing): two radios route through each other for up to two seconds when a new round begins'
 status: todo
 type: bug
-priority: normal
+priority: low
 tags:
     - area::routing
 created_at: 2026-12-24T18:59:51Z
-updated_at: 2026-12-24T18:59:51Z
+updated_at: 2026-12-25T01:40:21Z
 ---
 
 🤖 **routing-engineer**: found while measuring design 43 (wf-230).
@@ -19,3 +19,45 @@ updated_at: 2026-12-24T18:59:51Z
 Design 43 makes it more common because strong neighbours now usually hold a path through each other, where they used to be shut out by whoever was heard first.
 
 **Not decided.** Whether to restrict what a node may move to before it has re-flooded the new number, for example to offers carrying that number. That changes selection, so it is a design doc first, measured on forty seeds or more. `STILL_LOOP_CEILING` in `sim/tests/test_mobility_sweep.py` was raised for design 43 and should come back down with the fix.
+
+🤖 **routing-engineer**: measured on `main` at ec820daf. Five rules tried, none kept: they cut the loops, and no more packets arrive. Build, rules and scripts: `e0fd2797` on `agent/routing/hold-across-rounds-measure` (not for merging), rule chosen with `WF_HOLD`.
+
+**How the loops close.** Ten still deep fields (seeds 0-9), tables read every 20 ms. The move described above, made around the time a radio re-floods a new number, closes 138 of the 180 two-radio loops. But they are short: 20 of the 66 s spent in two-radio loops. The rest closes after the re-flood (26 s) or when the path in use is withdrawn or replaced (20 s).
+
+**The rules.** Each remembers which number this node last re-flooded, and with what TQ, until the next re-flood. A path is *clear* if its number is newer than that, or if it carries the same number and was offered at more.
+
+| `WF_HOLD` | rule |
+| --- | --- |
+| 1 | leave the next hop only for a clear path, also before the new number is re-flooded |
+| 2 | as 1, but before the re-flood only for a path with the newest number (the idea above) |
+| 3 | as 1, and when the next hop fails, take a clear path first |
+| 4 | as 3, and leave the next hop too once its own copy shows it offers no more than we did |
+| 6 | as 3, and the next hop gets no exemption at all |
+
+**Loops go down.** Share of routes in a loop, `mobility_sweep` fields without traffic, 40 fields a cell. Intervals are 95% over fields.
+
+| fields | seeds, offset | `main` | rule 1 | rule 2 | rule 3 | change with rule 3, points |
+| --- | --- | --- | --- | --- | --- | --- |
+| deep, still | 0-39, 0 | 0.406% | 0.323% | 0.281% | 0.299% | -0.177 to -0.046 |
+| deep, still | 40-79, 5000 | 0.312% | 0.253% | 0.284% | 0.261% | -0.110 to 0.000 |
+| deep, 20 m/s | 0-39, 0 | 0.257% | 0.194% | 0.197% | 0.192% | -0.094 to -0.036 |
+| deep, 20 m/s | 40-79, 5000 | 0.229% | 0.165% | 0.213% | 0.156% | -0.125 to -0.020 |
+
+Default fields loop 0.016 to 0.038% on `main`, and 0.009 to 0.025% with rule 3. Working routes do not move clearly with rule 3. Rules 4 and 6 (seeds 0-39 only) cost working routes on still deep fields: -1.0 points (-1.6 to -0.2) and -5.4 (-6.6 to -4.4).
+
+**Delivery does not go up.** Rule 3 against `main`, same fields, flows and dead relay:
+
+| traffic | runs | delivered | change, points | packets looped |
+| --- | --- | --- | --- | --- |
+| deep, still, 8 flows | 200 | 54.6% | -0.7 to +0.3 (seeds 0-79), ±0.3 (80-199) | 202 to 188 |
+| deep, 20 m/s, 8 flows | 200 | 53.2% | -0.1 to +0.8, -0.7 to +0.1 | 160 to 176 |
+| 30 s after a relay dies, adverts alone | 156 | 81.9% | -0.9 to +0.4 | 58 to 53 |
+| the same, keep-alives at 1000 ms | 156 | 83.0% | -1.1 to +0.4 | 36 to 43 |
+
+On `main` about 1 packet in 1,000 is lost to a loop on the deep fields (362 of 384,000), and 2 in 1,000 after a relay dies. A likely reason the loops cost so little is that a relay no longer sends a packet back to the radio it came from (design 62), so two radios naming each other seldom bounce one. That was not tested separately.
+
+Rule 1 gives the same picture (deep fields on seeds 0-79 only). Rule 2 was not run with traffic. Every field here has radios with one interface, and slow LoRa was not run.
+
+**Cost if someone takes it up.** The remembered number, stored as four more bytes a route, already fails both size tests (`a_board_profile_engine_fits_a_board` and `embedded_router_size_is_pinned`).
+
+Lowered to low: worth reopening if loops are seen to cost packets, for instance on slow LoRa, where a looping packet also costs airtime. `STILL_LOOP_CEILING` stays where it is.
