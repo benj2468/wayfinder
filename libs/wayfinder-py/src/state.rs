@@ -68,6 +68,7 @@ impl PyNeighborStats {
             last_seqno,
             last_heard,
             interval_estimate_ms,
+            last_ttl: _,
         } = stats;
         Self {
             neighbor: PyMac(*neighbor_ident),
@@ -138,6 +139,7 @@ impl PyOriginatorRecord {
             max_tq,
             // What this node last told its neighbours, a bound on selection.
             advertised_tq: _,
+            advertised_ttl: _,
             last_seqno,
             // Re-flood dedup bookkeeping, not routing state a sim inspects.
             resync_watch: _,

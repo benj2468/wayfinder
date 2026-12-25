@@ -51,6 +51,7 @@ fn path(via: u8, tq: u8, seqno: u32, heard_ms: u32, interval_ms: u32) -> Neighbo
         last_seqno: seqno,
         last_heard: Millis::from_duration(at(heard_ms)),
         interval_estimate_ms: interval_ms,
+        last_ttl: 0,
     }
 }
 
@@ -69,6 +70,7 @@ fn add_route(engine: &mut BatmanEngine<8>, dest: u8, paths: &[NeighborStats]) {
         best_next_hop: None,
         max_tq: 0,
         advertised_tq: None,
+        advertised_ttl: 0,
         last_seqno: paths[0].last_seqno,
         resync_watch: None,
         paths: paths.iter().cloned().collect(),

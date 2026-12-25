@@ -1,0 +1,120 @@
+{"seed": 0, "offset": 0, "speed": 0.0, "tx": 21425, "fates": {"delivered": 268, "looped": 9, "lost_on_air": 682, "dropped_at_relay": 1, "not_sent": 0}, "met": {"back:looped": 4, "back:lost_on_air": 1, "back:delivered": 2, "drop:on": 1, "back:dropped_at_relay": 1}}
+{"seed": 0, "offset": 0, "speed": 20.0, "tx": 21100, "fates": {"delivered": 465, "looped": 6, "lost_on_air": 487, "dropped_at_relay": 2, "not_sent": 0}, "met": {"back:looped": 5, "drop:on": 2}}
+{"seed": 1, "offset": 0, "speed": 0.0, "tx": 7472, "fates": {"delivered": 692, "looped": 4, "lost_on_air": 264, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 1, "offset": 0, "speed": 20.0, "tx": 7055, "fates": {"delivered": 418, "looped": 2, "lost_on_air": 540, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:delivered": 2, "back:lost_on_air": 4}}
+{"seed": 2, "offset": 0, "speed": 0.0, "tx": 3958, "fates": {"delivered": 414, "looped": 0, "lost_on_air": 546, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 2, "offset": 0, "speed": 20.0, "tx": 4091, "fates": {"delivered": 379, "looped": 0, "lost_on_air": 581, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 3, "offset": 0, "speed": 0.0, "tx": 12367, "fates": {"delivered": 619, "looped": 8, "lost_on_air": 333, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:delivered": 2, "back:lost_on_air": 2}}
+{"seed": 3, "offset": 0, "speed": 20.0, "tx": 11591, "fates": {"delivered": 396, "looped": 1, "lost_on_air": 563, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:delivered": 4, "back:lost_on_air": 3}}
+{"seed": 4, "offset": 0, "speed": 0.0, "tx": 11068, "fates": {"delivered": 394, "looped": 0, "lost_on_air": 566, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 4, "offset": 0, "speed": 20.0, "tx": 11092, "fates": {"delivered": 293, "looped": 0, "lost_on_air": 667, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 5, "offset": 0, "speed": 0.0, "tx": 14049, "fates": {"delivered": 679, "looped": 0, "lost_on_air": 281, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 5, "offset": 0, "speed": 20.0, "tx": 13726, "fates": {"delivered": 658, "looped": 4, "lost_on_air": 298, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 6, "offset": 0, "speed": 0.0, "tx": 36854, "fates": {"delivered": 569, "looped": 9, "lost_on_air": 381, "dropped_at_relay": 1, "not_sent": 0}, "met": {"back:lost_on_air": 8, "back:delivered": 3, "drop:on": 1, "back:looped": 4}}
+{"seed": 6, "offset": 0, "speed": 20.0, "tx": 36677, "fates": {"delivered": 607, "looped": 6, "lost_on_air": 345, "dropped_at_relay": 2, "not_sent": 0}, "met": {"drop:on": 2}}
+{"seed": 7, "offset": 0, "speed": 0.0, "tx": 16487, "fates": {"delivered": 369, "looped": 2, "lost_on_air": 589, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 7, "offset": 0, "speed": 20.0, "tx": 16486, "fates": {"delivered": 365, "looped": 0, "lost_on_air": 595, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 8, "offset": 0, "speed": 0.0, "tx": 11372, "fates": {"delivered": 614, "looped": 0, "lost_on_air": 346, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 8, "offset": 0, "speed": 20.0, "tx": 11229, "fates": {"delivered": 452, "looped": 0, "lost_on_air": 508, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:lost_on_air": 1}}
+{"seed": 9, "offset": 0, "speed": 0.0, "tx": 24935, "fates": {"delivered": 493, "looped": 1, "lost_on_air": 466, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:delivered": 1, "back:lost_on_air": 2}}
+{"seed": 9, "offset": 0, "speed": 20.0, "tx": 24827, "fates": {"delivered": 477, "looped": 3, "lost_on_air": 480, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:looped": 1}}
+{"seed": 10, "offset": 0, "speed": 0.0, "tx": 37036, "fates": {"delivered": 562, "looped": 17, "lost_on_air": 381, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:delivered": 4, "back:lost_on_air": 5}}
+{"seed": 10, "offset": 0, "speed": 20.0, "tx": 35698, "fates": {"delivered": 609, "looped": 8, "lost_on_air": 342, "dropped_at_relay": 1, "not_sent": 0}, "met": {"back:delivered": 3, "back:lost_on_air": 2, "drop:on": 1}}
+{"seed": 11, "offset": 0, "speed": 0.0, "tx": 26223, "fates": {"delivered": 470, "looped": 23, "lost_on_air": 467, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:delivered": 5, "back:lost_on_air": 4, "back:looped": 5}}
+{"seed": 11, "offset": 0, "speed": 20.0, "tx": 24791, "fates": {"delivered": 530, "looped": 5, "lost_on_air": 425, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:lost_on_air": 6, "back:looped": 1}}
+{"seed": 12, "offset": 0, "speed": 0.0, "tx": 30647, "fates": {"delivered": 721, "looped": 30, "lost_on_air": 209, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:delivered": 11}}
+{"seed": 12, "offset": 0, "speed": 20.0, "tx": 28828, "fates": {"delivered": 659, "looped": 15, "lost_on_air": 286, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:looped": 2, "back:delivered": 1, "back:lost_on_air": 1}}
+{"seed": 13, "offset": 0, "speed": 0.0, "tx": 13566, "fates": {"delivered": 493, "looped": 9, "lost_on_air": 458, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:lost_on_air": 3, "back:delivered": 2, "back:looped": 4}}
+{"seed": 13, "offset": 0, "speed": 20.0, "tx": 13510, "fates": {"delivered": 541, "looped": 20, "lost_on_air": 399, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:looped": 3, "back:delivered": 1}}
+{"seed": 14, "offset": 0, "speed": 0.0, "tx": 6252, "fates": {"delivered": 616, "looped": 0, "lost_on_air": 344, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 14, "offset": 0, "speed": 20.0, "tx": 6084, "fates": {"delivered": 713, "looped": 4, "lost_on_air": 243, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:delivered": 3, "back:lost_on_air": 3}}
+{"seed": 15, "offset": 0, "speed": 0.0, "tx": 9639, "fates": {"delivered": 552, "looped": 0, "lost_on_air": 408, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 15, "offset": 0, "speed": 20.0, "tx": 9623, "fates": {"delivered": 540, "looped": 0, "lost_on_air": 420, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 16, "offset": 0, "speed": 0.0, "tx": 18570, "fates": {"delivered": 546, "looped": 2, "lost_on_air": 412, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 16, "offset": 0, "speed": 20.0, "tx": 19195, "fates": {"delivered": 639, "looped": 3, "lost_on_air": 318, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:lost_on_air": 6, "back:delivered": 2, "back:looped": 1}}
+{"seed": 17, "offset": 0, "speed": 0.0, "tx": 31867, "fates": {"delivered": 577, "looped": 22, "lost_on_air": 361, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:lost_on_air": 6, "back:delivered": 13, "back:looped": 5}}
+{"seed": 17, "offset": 0, "speed": 20.0, "tx": 30713, "fates": {"delivered": 443, "looped": 19, "lost_on_air": 496, "dropped_at_relay": 2, "not_sent": 0}, "met": {"back:looped": 8, "back:lost_on_air": 3, "back:delivered": 1, "drop:on": 2}}
+{"seed": 18, "offset": 0, "speed": 0.0, "tx": 8746, "fates": {"delivered": 599, "looped": 1, "lost_on_air": 360, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 18, "offset": 0, "speed": 20.0, "tx": 8672, "fates": {"delivered": 433, "looped": 2, "lost_on_air": 525, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:lost_on_air": 1}}
+{"seed": 19, "offset": 0, "speed": 0.0, "tx": 4611, "fates": {"delivered": 816, "looped": 0, "lost_on_air": 144, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 19, "offset": 0, "speed": 20.0, "tx": 3548, "fates": {"delivered": 508, "looped": 16, "lost_on_air": 357, "dropped_at_relay": 0, "not_sent": 79}, "met": {"back:lost_on_air": 1}}
+{"seed": 20, "offset": 0, "speed": 0.0, "tx": 7338, "fates": {"delivered": 335, "looped": 0, "lost_on_air": 624, "dropped_at_relay": 1, "not_sent": 0}, "met": {"drop:on": 1, "back:lost_on_air": 1, "back:delivered": 2}}
+{"seed": 20, "offset": 0, "speed": 20.0, "tx": 7120, "fates": {"delivered": 348, "looped": 4, "lost_on_air": 608, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 21, "offset": 0, "speed": 0.0, "tx": 8706, "fates": {"delivered": 617, "looped": 0, "lost_on_air": 343, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 21, "offset": 0, "speed": 20.0, "tx": 8548, "fates": {"delivered": 505, "looped": 1, "lost_on_air": 454, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:delivered": 2, "back:lost_on_air": 1}}
+{"seed": 22, "offset": 0, "speed": 0.0, "tx": 7352, "fates": {"delivered": 492, "looped": 0, "lost_on_air": 468, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 22, "offset": 0, "speed": 20.0, "tx": 7453, "fates": {"delivered": 654, "looped": 1, "lost_on_air": 305, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 23, "offset": 0, "speed": 0.0, "tx": 15674, "fates": {"delivered": 353, "looped": 10, "lost_on_air": 597, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:looped": 2, "back:lost_on_air": 2}}
+{"seed": 23, "offset": 0, "speed": 20.0, "tx": 15292, "fates": {"delivered": 294, "looped": 5, "lost_on_air": 661, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:delivered": 1, "back:looped": 1}}
+{"seed": 24, "offset": 0, "speed": 0.0, "tx": 22560, "fates": {"delivered": 365, "looped": 22, "lost_on_air": 570, "dropped_at_relay": 3, "not_sent": 0}, "met": {"drop:on": 3, "back:lost_on_air": 2, "back:looped": 2}}
+{"seed": 24, "offset": 0, "speed": 20.0, "tx": 21985, "fates": {"delivered": 337, "looped": 20, "lost_on_air": 603, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:lost_on_air": 4}}
+{"seed": 25, "offset": 0, "speed": 0.0, "tx": 20798, "fates": {"delivered": 425, "looped": 9, "lost_on_air": 526, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:delivered": 1}}
+{"seed": 25, "offset": 0, "speed": 20.0, "tx": 20837, "fates": {"delivered": 433, "looped": 3, "lost_on_air": 524, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:looped": 3, "back:lost_on_air": 1}}
+{"seed": 26, "offset": 0, "speed": 0.0, "tx": 10746, "fates": {"delivered": 747, "looped": 0, "lost_on_air": 213, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 26, "offset": 0, "speed": 20.0, "tx": 10800, "fates": {"delivered": 755, "looped": 5, "lost_on_air": 200, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:lost_on_air": 1}}
+{"seed": 27, "offset": 0, "speed": 0.0, "tx": 28790, "fates": {"delivered": 491, "looped": 13, "lost_on_air": 456, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:looped": 2, "back:delivered": 1}}
+{"seed": 27, "offset": 0, "speed": 20.0, "tx": 27936, "fates": {"delivered": 562, "looped": 0, "lost_on_air": 398, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:lost_on_air": 4, "back:delivered": 2}}
+{"seed": 28, "offset": 0, "speed": 0.0, "tx": 6733, "fates": {"delivered": 617, "looped": 16, "lost_on_air": 327, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:lost_on_air": 2, "back:delivered": 2}}
+{"seed": 28, "offset": 0, "speed": 20.0, "tx": 6208, "fates": {"delivered": 435, "looped": 9, "lost_on_air": 513, "dropped_at_relay": 1, "not_sent": 2}, "met": {"back:delivered": 1, "back:lost_on_air": 1, "drop:on": 1}}
+{"seed": 29, "offset": 0, "speed": 0.0, "tx": 33059, "fates": {"delivered": 890, "looped": 0, "lost_on_air": 70, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:delivered": 1, "back:lost_on_air": 1}}
+{"seed": 29, "offset": 0, "speed": 20.0, "tx": 33171, "fates": {"delivered": 835, "looped": 6, "lost_on_air": 119, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:lost_on_air": 1, "back:delivered": 1}}
+{"seed": 30, "offset": 0, "speed": 0.0, "tx": 33916, "fates": {"delivered": 621, "looped": 32, "lost_on_air": 307, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:looped": 4, "back:lost_on_air": 9, "back:delivered": 2}}
+{"seed": 30, "offset": 0, "speed": 20.0, "tx": 33926, "fates": {"delivered": 372, "looped": 30, "lost_on_air": 554, "dropped_at_relay": 4, "not_sent": 0}, "met": {"back:looped": 3, "drop:back": 1, "back:dropped_at_relay": 1, "drop:on": 3, "back:lost_on_air": 9}}
+{"seed": 31, "offset": 0, "speed": 0.0, "tx": 3505, "fates": {"delivered": 516, "looped": 10, "lost_on_air": 434, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 31, "offset": 0, "speed": 20.0, "tx": 3225, "fates": {"delivered": 689, "looped": 0, "lost_on_air": 271, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 32, "offset": 0, "speed": 0.0, "tx": 4633, "fates": {"delivered": 305, "looped": 0, "lost_on_air": 655, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:lost_on_air": 1}}
+{"seed": 32, "offset": 0, "speed": 20.0, "tx": 4818, "fates": {"delivered": 338, "looped": 0, "lost_on_air": 622, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:lost_on_air": 2}}
+{"seed": 33, "offset": 0, "speed": 0.0, "tx": 37282, "fates": {"delivered": 723, "looped": 9, "lost_on_air": 228, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:delivered": 6, "back:looped": 2, "back:lost_on_air": 1}}
+{"seed": 33, "offset": 0, "speed": 20.0, "tx": 36229, "fates": {"delivered": 628, "looped": 0, "lost_on_air": 332, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:lost_on_air": 2, "back:delivered": 1}}
+{"seed": 34, "offset": 0, "speed": 0.0, "tx": 31927, "fates": {"delivered": 545, "looped": 42, "lost_on_air": 371, "dropped_at_relay": 2, "not_sent": 0}, "met": {"drop:on": 2, "back:looped": 12, "back:delivered": 5, "back:lost_on_air": 6, "back:dropped_at_relay": 1}}
+{"seed": 34, "offset": 0, "speed": 20.0, "tx": 30559, "fates": {"delivered": 505, "looped": 13, "lost_on_air": 441, "dropped_at_relay": 1, "not_sent": 0}, "met": {"back:delivered": 4, "back:looped": 3, "drop:on": 1, "back:dropped_at_relay": 1, "back:lost_on_air": 2}}
+{"seed": 35, "offset": 0, "speed": 0.0, "tx": 33155, "fates": {"delivered": 641, "looped": 6, "lost_on_air": 312, "dropped_at_relay": 1, "not_sent": 0}, "met": {"drop:on": 1}}
+{"seed": 35, "offset": 0, "speed": 20.0, "tx": 32961, "fates": {"delivered": 545, "looped": 5, "lost_on_air": 410, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:delivered": 2}}
+{"seed": 36, "offset": 0, "speed": 0.0, "tx": 16701, "fates": {"delivered": 400, "looped": 4, "lost_on_air": 556, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:delivered": 1, "back:lost_on_air": 5}}
+{"seed": 36, "offset": 0, "speed": 20.0, "tx": 16550, "fates": {"delivered": 354, "looped": 2, "lost_on_air": 602, "dropped_at_relay": 2, "not_sent": 0}, "met": {"drop:on": 2, "back:lost_on_air": 1}}
+{"seed": 37, "offset": 0, "speed": 0.0, "tx": 5124, "fates": {"delivered": 511, "looped": 0, "lost_on_air": 449, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 37, "offset": 0, "speed": 20.0, "tx": 4854, "fates": {"delivered": 378, "looped": 0, "lost_on_air": 582, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:lost_on_air": 3}}
+{"seed": 38, "offset": 0, "speed": 0.0, "tx": 23024, "fates": {"delivered": 424, "looped": 11, "lost_on_air": 524, "dropped_at_relay": 1, "not_sent": 0}, "met": {"drop:on": 1, "back:delivered": 1, "back:lost_on_air": 2, "back:looped": 3}}
+{"seed": 38, "offset": 0, "speed": 20.0, "tx": 22617, "fates": {"delivered": 529, "looped": 1, "lost_on_air": 430, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:lost_on_air": 2, "back:looped": 1}}
+{"seed": 39, "offset": 0, "speed": 0.0, "tx": 9415, "fates": {"delivered": 548, "looped": 0, "lost_on_air": 412, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 39, "offset": 0, "speed": 20.0, "tx": 9551, "fates": {"delivered": 452, "looped": 0, "lost_on_air": 508, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 40, "offset": 0, "speed": 0.0, "tx": 25857, "fates": {"delivered": 539, "looped": 7, "lost_on_air": 414, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:delivered": 8, "back:looped": 1, "back:lost_on_air": 4}}
+{"seed": 40, "offset": 0, "speed": 20.0, "tx": 25068, "fates": {"delivered": 607, "looped": 1, "lost_on_air": 352, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:lost_on_air": 1}}
+{"seed": 41, "offset": 0, "speed": 0.0, "tx": 23445, "fates": {"delivered": 467, "looped": 48, "lost_on_air": 445, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:looped": 18, "back:lost_on_air": 6, "back:delivered": 12}}
+{"seed": 41, "offset": 0, "speed": 20.0, "tx": 21798, "fates": {"delivered": 411, "looped": 21, "lost_on_air": 528, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:lost_on_air": 12, "back:delivered": 8, "back:looped": 2}}
+{"seed": 42, "offset": 0, "speed": 0.0, "tx": 6233, "fates": {"delivered": 543, "looped": 0, "lost_on_air": 417, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 42, "offset": 0, "speed": 20.0, "tx": 6220, "fates": {"delivered": 517, "looped": 1, "lost_on_air": 442, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 43, "offset": 0, "speed": 0.0, "tx": 4941, "fates": {"delivered": 667, "looped": 0, "lost_on_air": 292, "dropped_at_relay": 1, "not_sent": 0}, "met": {"drop:on": 1, "back:lost_on_air": 1, "back:delivered": 2}}
+{"seed": 43, "offset": 0, "speed": 20.0, "tx": 4376, "fates": {"delivered": 518, "looped": 1, "lost_on_air": 440, "dropped_at_relay": 1, "not_sent": 0}, "met": {"drop:on": 1}}
+{"seed": 44, "offset": 0, "speed": 0.0, "tx": 23042, "fates": {"delivered": 290, "looped": 0, "lost_on_air": 670, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:lost_on_air": 4, "back:delivered": 1}}
+{"seed": 44, "offset": 0, "speed": 20.0, "tx": 23051, "fates": {"delivered": 428, "looped": 1, "lost_on_air": 531, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:lost_on_air": 3, "back:delivered": 3, "back:looped": 1}}
+{"seed": 45, "offset": 0, "speed": 0.0, "tx": 13431, "fates": {"delivered": 351, "looped": 25, "lost_on_air": 584, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:looped": 1, "back:lost_on_air": 5, "back:delivered": 1}}
+{"seed": 45, "offset": 0, "speed": 20.0, "tx": 13342, "fates": {"delivered": 665, "looped": 0, "lost_on_air": 295, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 46, "offset": 0, "speed": 0.0, "tx": 5415, "fates": {"delivered": 451, "looped": 7, "lost_on_air": 502, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 46, "offset": 0, "speed": 20.0, "tx": 5537, "fates": {"delivered": 633, "looped": 6, "lost_on_air": 321, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 47, "offset": 0, "speed": 0.0, "tx": 19835, "fates": {"delivered": 645, "looped": 0, "lost_on_air": 315, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 47, "offset": 0, "speed": 20.0, "tx": 19653, "fates": {"delivered": 602, "looped": 11, "lost_on_air": 347, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 48, "offset": 0, "speed": 0.0, "tx": 32747, "fates": {"delivered": 810, "looped": 10, "lost_on_air": 140, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 48, "offset": 0, "speed": 20.0, "tx": 32373, "fates": {"delivered": 648, "looped": 2, "lost_on_air": 310, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:delivered": 2, "back:lost_on_air": 3}}
+{"seed": 49, "offset": 0, "speed": 0.0, "tx": 5007, "fates": {"delivered": 461, "looped": 0, "lost_on_air": 499, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 49, "offset": 0, "speed": 20.0, "tx": 5194, "fates": {"delivered": 470, "looped": 2, "lost_on_air": 488, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:looped": 2}}
+{"seed": 50, "offset": 0, "speed": 0.0, "tx": 28187, "fates": {"delivered": 546, "looped": 25, "lost_on_air": 388, "dropped_at_relay": 1, "not_sent": 0}, "met": {"drop:on": 1, "back:lost_on_air": 2, "back:looped": 1}}
+{"seed": 50, "offset": 0, "speed": 20.0, "tx": 28037, "fates": {"delivered": 580, "looped": 35, "lost_on_air": 342, "dropped_at_relay": 3, "not_sent": 0}, "met": {"back:looped": 4, "back:lost_on_air": 1, "drop:on": 3, "back:delivered": 1}}
+{"seed": 51, "offset": 0, "speed": 0.0, "tx": 11612, "fates": {"delivered": 492, "looped": 4, "lost_on_air": 464, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:delivered": 1, "back:looped": 4}}
+{"seed": 51, "offset": 0, "speed": 20.0, "tx": 11368, "fates": {"delivered": 379, "looped": 2, "lost_on_air": 578, "dropped_at_relay": 0, "not_sent": 1}, "met": {}}
+{"seed": 52, "offset": 0, "speed": 0.0, "tx": 12764, "fates": {"delivered": 563, "looped": 0, "lost_on_air": 397, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 52, "offset": 0, "speed": 20.0, "tx": 12860, "fates": {"delivered": 509, "looped": 0, "lost_on_air": 451, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 53, "offset": 0, "speed": 0.0, "tx": 10138, "fates": {"delivered": 411, "looped": 7, "lost_on_air": 540, "dropped_at_relay": 2, "not_sent": 0}, "met": {"drop:on": 2, "back:looped": 1}}
+{"seed": 53, "offset": 0, "speed": 20.0, "tx": 9932, "fates": {"delivered": 270, "looped": 13, "lost_on_air": 676, "dropped_at_relay": 1, "not_sent": 0}, "met": {"back:lost_on_air": 6, "drop:on": 1}}
+{"seed": 54, "offset": 0, "speed": 0.0, "tx": 6914, "fates": {"delivered": 328, "looped": 0, "lost_on_air": 632, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:lost_on_air": 2}}
+{"seed": 54, "offset": 0, "speed": 20.0, "tx": 7125, "fates": {"delivered": 491, "looped": 0, "lost_on_air": 469, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 55, "offset": 0, "speed": 0.0, "tx": 5011, "fates": {"delivered": 330, "looped": 0, "lost_on_air": 630, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 55, "offset": 0, "speed": 20.0, "tx": 5268, "fates": {"delivered": 450, "looped": 0, "lost_on_air": 510, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:lost_on_air": 1}}
+{"seed": 56, "offset": 0, "speed": 0.0, "tx": 34598, "fates": {"delivered": 773, "looped": 10, "lost_on_air": 174, "dropped_at_relay": 3, "not_sent": 0}, "met": {"back:delivered": 12, "back:looped": 5, "drop:on": 3}}
+{"seed": 56, "offset": 0, "speed": 20.0, "tx": 33228, "fates": {"delivered": 789, "looped": 6, "lost_on_air": 161, "dropped_at_relay": 4, "not_sent": 0}, "met": {"back:lost_on_air": 1, "back:delivered": 1, "drop:none": 4}}
+{"seed": 57, "offset": 0, "speed": 0.0, "tx": 4481, "fates": {"delivered": 604, "looped": 0, "lost_on_air": 356, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 57, "offset": 0, "speed": 20.0, "tx": 4390, "fates": {"delivered": 587, "looped": 0, "lost_on_air": 373, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 58, "offset": 0, "speed": 0.0, "tx": 35757, "fates": {"delivered": 436, "looped": 11, "lost_on_air": 513, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:lost_on_air": 6, "back:looped": 4, "back:delivered": 4}}
+{"seed": 58, "offset": 0, "speed": 20.0, "tx": 35444, "fates": {"delivered": 374, "looped": 5, "lost_on_air": 581, "dropped_at_relay": 0, "not_sent": 0}, "met": {}}
+{"seed": 59, "offset": 0, "speed": 0.0, "tx": 11906, "fates": {"delivered": 584, "looped": 2, "lost_on_air": 374, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:lost_on_air": 1}}
+{"seed": 59, "offset": 0, "speed": 20.0, "tx": 11701, "fates": {"delivered": 475, "looped": 0, "lost_on_air": 485, "dropped_at_relay": 0, "not_sent": 0}, "met": {"back:lost_on_air": 3}}

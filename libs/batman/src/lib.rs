@@ -53,6 +53,33 @@ use interfaces::time::Millis;
 
 pub use trickle::TrickleTimer;
 
+extern crate std;
+/// prototype only: TQ lost per hop
+pub fn hop_penalty() -> u8 {
+    static K: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *K.get_or_init(|| {
+        std::env::var("WF_HOP")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(HOP_PENALTY)
+    })
+}
+/// prototype only: re-floods carry the chosen path's TTL
+pub fn ttl_rewrite() -> bool {
+    static K: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *K.get_or_init(|| std::env::var("WF_TTL").is_ok_and(|v| v == "1"))
+}
+/// prototype only: half the radios keep the old rule
+pub fn mix() -> bool {
+    static K: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *K.get_or_init(|| std::env::var_os("WF_MIX").is_some())
+}
+/// prototype only: break TQ ties by the hops an OGM has left
+pub fn ttl_ties() -> bool {
+    static K: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *K.get_or_init(|| std::env::var_os("WF_TTL").is_some())
+}
+
 /// What each hop takes off a path's advertised TQ.
 pub(crate) const HOP_PENALTY: u8 = 10;
 
@@ -773,6 +800,8 @@ pub struct NeighborStats {
     /// Keyed per path, not per node, so each relaying neighbor ages on its own
     /// measured rate.
     pub interval_estimate_ms: u32,
+    /// prototype: hops the last OGM on this path had left
+    pub last_ttl: u8,
 }
 
 /// A destination node in the mesh network
@@ -825,6 +854,8 @@ pub struct OriginatorRecord {
     /// so it bounds which paths selection may move to
     /// ([`BatmanEngine::note_reflooded`]).
     pub advertised_tq: Option<u8>,
+    /// prototype
+    pub advertised_ttl: u8,
     /// Highest OGM sequence number seen from this originator, compared under
     /// [`SeqnoBands::OGM`] so the counter's wrap past `u32::MAX` reads as a
     /// small step forward rather than a plunge backwards.

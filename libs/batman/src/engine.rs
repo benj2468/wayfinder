@@ -226,7 +226,12 @@ impl<
                     // itself, so the offer is unknown.
                     || (p.last_seqno == record.last_seqno
                         && p.last_tq > 0
-                        && p.last_tq.saturating_add(crate::HOP_PENALTY) > advertised)
+                        && p.last_tq.saturating_add(crate::hop_penalty()) > advertised)
+                    || (self.ttl_ties()
+                        && p.last_seqno == record.last_seqno
+                        && p.last_tq == 0
+                        && advertised == 0
+                        && p.last_ttl > record.advertised_ttl)
             })
         });
         self.best_ranked(now, allowed, current, seed_ms)
@@ -303,11 +308,17 @@ impl<
         path: &NeighborStats,
         others: impl Iterator<Item = &'a NeighborStats>,
         seed_ms: u32,
-    ) -> (bool, bool, u8) {
+    ) -> (bool, bool, u8, u8) {
+        let tq = self.effective_tq(now, path);
         (
             !self.keepalive_missed(now, path.neighbor_ident),
             !Self::path_late(Millis::from_duration(now), path, others, seed_ms),
-            self.effective_tq(now, path),
+            tq,
+            if tq == 0 && self.ttl_ties() {
+                path.last_ttl
+            } else {
+                0
+            },
         )
     }
 
@@ -928,6 +939,11 @@ impl<
             soonest = Some(soonest.map_or(due, |s: core::time::Duration| s.min(due)));
         }
         soonest
+    }
+
+    /// prototype: `WF_MIX=1` leaves every odd-numbered radio on the old rule.
+    fn ttl_ties(&self) -> bool {
+        crate::ttl_ties() && !(crate::mix() && self.self_ident.0[5] % 2 == 1)
     }
 
     /// What `path` ranks at: `path.last_tq` scaled by how well its neighbor
@@ -1995,6 +2011,7 @@ impl<
                 best_next_hop: None,
                 max_tq: 0,
                 advertised_tq: None,
+                advertised_ttl: 0,
                 // A re-learn continues the evicted record's high-water, so a
                 // copy of a seqno already flooded is a stale copy below. A first
                 // sighting has none, and is seeded from this OGM's own number.
@@ -2141,7 +2158,7 @@ impl<
             // cannot make a path look better than the physical link we actually
             // observe to it, which blunts an attacker advertising an inflated TQ
             // to attract traffic.
-            let computed_tq = ogm.tq.saturating_sub(crate::HOP_PENALTY);
+            let computed_tq = ogm.tq.saturating_sub(crate::hop_penalty());
             let computed_tq = match local_quality {
                 Some(local) => computed_tq.min(local),
                 None => computed_tq,
@@ -2167,6 +2184,7 @@ impl<
                         Self::blend_interval_ms(path.interval_estimate_ms, gap_ms);
                 }
                 path.last_tq = computed_tq;
+                path.last_ttl = ogm.ttl;
                 path.last_seqno = incoming_seqno;
                 path.last_heard = now_ms;
             } else {
@@ -2178,6 +2196,7 @@ impl<
                     // Unsampled until a second OGM gives a gap to measure; the
                     // seed budget covers the gap (see `path_stale`).
                     interval_estimate_ms: 0,
+                    last_ttl: ogm.ttl,
                 };
                 // Only a current OGM displaces, or a recording of an old one
                 // could push out live backups.
@@ -2379,6 +2398,14 @@ impl<
         } else {
             ogm.tq.min(via_tq)
         };
+        if crate::ttl_rewrite() {
+            let via = path.last_ttl.saturating_sub(1);
+            ogm.ttl = if path.last_seqno == u32::from_be(ogm.seqno) {
+                via
+            } else {
+                ogm.ttl.min(via)
+            };
+        }
         let size = core::mem::size_of::<BatmanOgmPacket>();
         let tail_len =
             crate::wire::stamp_prev_sender(tail, out.get_mut(size..)?, path.neighbor_ident)?;
@@ -2411,6 +2438,11 @@ impl<
         if let Some(record) = self.originator_table.get_mut(&ogm.orig)
             && record.last_seqno == u32::from_be(ogm.seqno)
         {
+            record.advertised_ttl = if record.advertised_tq.is_none() {
+                ogm.ttl
+            } else {
+                record.advertised_ttl.max(ogm.ttl)
+            };
             record.advertised_tq = record.advertised_tq.max(Some(ogm.tq));
         }
     }

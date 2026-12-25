@@ -1,0 +1,7 @@
+seed 0 tx 24 dBm, 450 m apart, penalty 3: straight link 196, diagonal 178
+  hops 0-3: quality 129, at 0: 0/37, no route 0; {'delivered': '100%'}
+  hops 4-7: quality 77, at 0: 0/45, no route 0; {'delivered': '100%'}
+  hops 8-11: quality 33, at 0: 0/25, no route 0; {'delivered': '100%'}
+  hops 12-15: quality 13.5, at 0: 0/26, no route 0; {'delivered': '100%'}
+  hops 16-19: quality 0.0, at 0: 8/12, no route 0; {'delivered': '100%'}
+  hops 20-23: quality 0, at 0: 5/5, no route 0; {'delivered': '100%'}
