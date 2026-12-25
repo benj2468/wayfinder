@@ -1,10 +1,10 @@
 ---
 # wf-233
 title: 'fix(blue): a full-cert ogm carrying a revocation exceeds ble''s 270 b cap and is never sent'
-status: todo
+status: completed
 type: bug
 created_at: 2026-12-06T17:53:07Z
-updated_at: 2026-12-25T22:00:00Z
+updated_at: 2026-12-25T20:27:09Z
 ---
 
 🤖 **security-engineer**: found while measuring design 27 §10's fragment counts (roadmap S.2).
@@ -51,4 +51,12 @@ _Migrated from GitHub issue #233 (deleted after the move to beans, 2026-12-15), 
 - The design's open question is answered for a pair 0.1 s apart: the neighbour
   kept its route through the refused adverts, before and after the fix. So the
   loss was the revocation, not the route.
-- Left: part 2, trimming the records from an advert this node relays.
+
+## Summary of Changes
+
+An advert now fits every link it goes out on, in two PRs.
+
+- Part 1 (PR 584): a node builds its own adverts for each link (`poll_due_ogms`, `libs/wayfinder-driver-core/src/lib.rs`), and `RevocationList::attach_to_ogm` puts a revocation the link has not carried yet first.
+- Part 2: a relayed advert that is too long for a link goes out there without the revocations it has no room for. `trim_revocations` (`libs/wayfinder/src/auth/trim.rs:18`) cuts them and `plan_deferred` (`libs/wayfinder-driver-core/src/lib.rs:1654`) plans each shorter copy. All three shells call it: `libs/wayfinder-driver/src/driver.rs:2738`, `libs/wayfinder-embedded-driver/src/lib.rs:1369` and `libs/wayfinder-tick-driver/src/lib.rs:616`. The relay floods the cut records in its own adverts.
+- One change from the design: another kind of frame over a link's size is still handed to the link, whose refusal is what counts the failure and raises the alarm.
+- Not fixed, as the design accepts: a node with full certificates and only BLE links has no room for any revocation, and `wayfinder-tap` warns about it at startup.
