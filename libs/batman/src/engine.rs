@@ -4904,6 +4904,31 @@ mod tests {
         assert_eq!(engine.next_hop(ms(2_000), mac(3)), Some(mac(2)));
     }
 
+    /// A neighbour that routes through us can only leave a dead route of ours
+    /// if we tell it, so its echo is re-flooded at TQ 0 while our next hop has
+    /// missed its keep-alives (wf-g8wy). It is still no path of ours.
+    #[test]
+    fn an_echo_is_answered_with_a_zero_tq_once_our_next_hop_is_dead() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        feed(&mut engine, 0, &ogm_via(2, 2, 1, 255));
+        feed(&mut engine, 0, &keepalive_frame(2, 1));
+        feed(&mut engine, 1, &keepalive_frame(2, 1));
+        feed(&mut engine, 1, &ogm_via(3, 2, 1, 200));
+
+        let echo = |seqno| ogm_via_stamped(3, 4, seqno, 170, mac(1));
+        assert_eq!(reflood_claim(&mut engine, 2, &echo(2)), None);
+
+        let dead = core::time::Duration::from_secs(10);
+        assert!(engine.keepalive_missed(dead, mac(2)));
+        assert_eq!(
+            reflood_claim(&mut engine, 10, &echo(3)),
+            Some((Some(mac(2)), 0))
+        );
+        // Once per number, however many neighbours echo it.
+        assert_eq!(reflood_claim(&mut engine, 10, &echo(3)), None);
+        assert_eq!(engine.originator_table[&mac(3)].paths.len(), 1);
+    }
+
     /// An echo from a neighbour that holds no path to `orig` withdraws nothing,
     /// so it changes no route and resets nothing.
     #[test]
