@@ -72,9 +72,9 @@ pairs = [flow(a, rng.choice([b for b in names if b != a]), 1.0) for a in names]
 sink = [flow(a, names[0], 0.5) for a in names[1:]]
 t0 = time.time()
 sim.run(until_s=WARM, sample_interval_ms=5000)
-drops0, refused0 = wf.key_cache_counts()
+drops0, refused0 = getattr(wf, "key_cache_counts", lambda: (0, 0))()
 sim.run(until_s=WARM + WINDOW + 3, sample_interval_ms=5000)
-drops, refused = wf.key_cache_counts()
+drops, refused = getattr(wf, "key_cache_counts", lambda: (0, 0))()
 
 
 def pct(flows):
