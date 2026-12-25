@@ -416,6 +416,41 @@ mod tests {
         );
     }
 
+    /// A DK's bootloader keeps its swap state in flash. Left at "swapped, not
+    /// confirmed", it would undo the flash at the reset that follows, so the
+    /// page is written blank first (wf-xa8y). No other board has one.
+    #[test]
+    fn a_dk_gets_a_blank_bootloader_state() {
+        let hex = Path::new("/s/blank.hex");
+        let command = Board::new(spec(None))
+            .blank_boot_state_command("1366:1051:001050288335", hex)
+            .unwrap();
+        assert_eq!(command.get_program(), "probe-rs");
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(
+            args,
+            [
+                "download",
+                "--chip",
+                "nRF52840_xxAA",
+                "--probe",
+                "1366:1051:001050288335",
+                "--non-interactive",
+                "--binary-format",
+                "hex",
+                "/s/blank.hex"
+            ]
+        );
+
+        let mut wl55 = spec(None);
+        wl55.kind = BoardKind::Stm32wl55Nucleo;
+        assert!(
+            Board::new(wl55)
+                .blank_boot_state_command("p", hex)
+                .is_none()
+        );
+    }
+
     /// Nothing to write is a mistake in the caller, not a bare reset; and a
     /// board with no probe cannot be written at all.
     #[test]
