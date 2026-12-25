@@ -26,14 +26,16 @@ updated_at: 2026-12-25T01:15:58Z
 
 ## Summary of Changes
 
-When the cache is full, `cache_neighbor` (`libs/wayfinder/src/auth/pairwise.rs:722`) displaces the key cached longest ago among those not in use. A neighbour is in use for one proof lifetime after it showed it holds the pairwise key: a directed frame the replay guard accepted (`pairwise.rs:239`) or an answered challenge (`auth/proof.rs:266`). The router sets that time from its OGM schedule (`set_auth_time`, `libs/wayfinder/src/lib.rs:4014`). With every key in use a newcomer is refused.
+When the cache is full, `cache_neighbor` (`libs/wayfinder/src/auth/pairwise.rs:760`) displaces the key cached longest ago among those not held. With every key held a newcomer is refused.
 
-Measured again with a separate script: 30 radios on a jittered grid, 6 seeds. 16 keys: 99.8 to 100% (main 20 to 30%, 4 seeds). 8 keys: 91.6 to 100%, mean 97.8% (main 14 and 16%, 2 seeds).
+A neighbour's key is held for one proof lifetime after it answers a challenge (`auth/proof.rs:266`), and each directed frame accepted from it renews a hold that is running (`pairwise.rs:239`). The router sets that time from its OGM schedule (`set_auth_time`, `libs/wayfinder/src/lib.rs:4029`). A neighbour this node does not route through would never be challenged, so its frames prompt a challenge when the cache is full (`poll_challenge`, `lib.rs:3230`).
+
+A frame cannot start a hold, because a recording of one verifies again once its sender's replay row has been reused. Neither can sending to a neighbour (the prototype counted it), nor a keep-alive.
+
+Simulated: 30 radios on a jittered grid, 6 seeds. 16 keys: 99.7 to 100% (main 20 to 30%, 4 seeds). 8 keys: 82 to 96%, mean 91% (main 14 and 16%, 2 seeds). Scripts: `wf-k3y5/` on `claude/project-thread-2ax8ea` (`e6827930`).
 
 The points left to decide:
 
 - **Lazy certificates:** not fixed, now wf-22cc, with the tracked-traffic half.
-- **Claiming an address again:** not easier. An address opens up only when its key is displaced, and now that cannot happen to a neighbour in use.
-- **Ageing out:** a neighbour that goes silent loses its claim after one proof lifetime (60 s on the nRF and ESP boards, 384 s on the STM32 ones).
-
-Different from the prototype: sending to a neighbour does not count as use, because a node challenges every address a replayed advert reaches it from. Keep-alives do not count either, because a recording of one verifies at any node.
+- **Claiming an address again:** not easier. An address opens up only when its key is displaced, and a held key cannot be. A new identity at the address does not inherit the hold.
+- **Ageing out:** a silent neighbour loses its hold after one proof lifetime (60 s on the nRF and ESP boards, 384 s on the STM32 ones).

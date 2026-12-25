@@ -3218,7 +3218,18 @@ impl<
             return None;
         }
         // Pick one candidate, ending the borrow before mutating below.
-        let target = self.batman.challenge_candidates(now).next()?;
+        let candidate = self.batman.challenge_candidates(now).next();
+        let target = match candidate {
+            Some(target) => target,
+            // Nobody to prove for routing: a neighbour whose key needs a hold
+            // (`OgmAuth::hold_key`). Taken even when it is too soon to ask
+            // again, since its next frame repeats the request.
+            None => self
+                .auth
+                .as_mut()?
+                .take_unheld_sender()
+                .filter(|m| self.batman.sender_challenge_due(now, *m))?,
+        };
 
         // Mark it challenged regardless of what follows. `poll_due_challenges`
         // loops this call until `None`, so a candidate that fails below (no
@@ -3669,6 +3680,10 @@ impl<
     pub fn next_challenge_after(&self, now: core::time::Duration) -> Option<core::time::Duration> {
         if self.auth_locked() {
             return None;
+        }
+        let unheld = self.auth.as_ref().and_then(|auth| auth.unheld_sender());
+        if unheld.is_some_and(|m| self.batman.sender_challenge_due(now, m)) {
+            return Some(core::time::Duration::ZERO);
         }
         self.batman.next_challenge_after(now)
     }
@@ -6993,8 +7008,18 @@ mod ogm_auth_integration {
         frame_from_peer(&mut node);
         assert!(
             node.poll_challenge(Duration::ZERO, &mut tx).is_none(),
-            "an unanswered challenge backs off as any other does"
+            "but not again at once"
         );
+        // Its frames show it is there, so the wait does not double as it does
+        // for a neighbour that may be gone.
+        for s in 1..=6 {
+            frame_from_peer(&mut node);
+            assert!(
+                node.poll_challenge(Duration::from_secs(s), &mut tx)
+                    .is_some(),
+                "at {s} s"
+            );
+        }
     }
 
     /// An OGM signed for another mesh (different trust anchor) is dropped — the

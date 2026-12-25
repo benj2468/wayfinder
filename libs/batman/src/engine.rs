@@ -794,6 +794,21 @@ impl<
             })
     }
 
+    /// Whether to challenge a neighbor whose directed frame has just verified:
+    /// its proof is missing, lapsed or due for renewal, and it was not
+    /// challenged within the last `i_min`.
+    ///
+    /// The doubling backoff of [`challenge_candidates`](Self::challenge_candidates)
+    /// does not apply. It is for a neighbor that may not be there, and it also
+    /// grows while no key is held for one, when nothing is sent to it at all.
+    pub fn sender_challenge_due(&self, now: core::time::Duration, neighbor: Mac) -> bool {
+        self.require_proof
+            && self.proof_needs_refresh(now, neighbor)
+            && self.challenged.get(&neighbor).is_none_or(|(last, _)| {
+                Millis::from_duration(now).elapsed_since(*last) >= self.challenge_backoff_ms(0)
+            })
+    }
+
     /// Record that `neighbor` has just been challenged, extending its retry
     /// backoff by one doubling. Called by the router when it puts a challenge
     /// on the wire.

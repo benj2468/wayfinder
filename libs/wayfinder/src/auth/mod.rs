@@ -762,8 +762,8 @@ pub struct NeighborKeys {
     /// worst case is unchanged rather than newly exposed.
     last_ogm: Option<([u8; 4], [u8; SIG_LEN])>,
     /// The monotonic second until which this entry may not be displaced from a
-    /// full cache; 0 until the neighbor first proves it is there. See
-    /// [`cache_neighbor`](OgmAuth::cache_neighbor).
+    /// full cache; 0 until the neighbor answers a challenge. See
+    /// [`hold_key`](OgmAuth::hold_key).
     held_until: u32,
 }
 
@@ -1208,6 +1208,10 @@ pub struct OgmAuth<
     /// Seconds a neighbor's key is held after it was last used. See
     /// [`set_key_hold`](Self::set_key_hold).
     key_hold: u32,
+    /// The neighbor that last sent a directed frame without a hold on its key
+    /// while the cache was full, until the router challenges it. One is enough:
+    /// a neighbor in use sends again.
+    unheld_sender: Option<Mac>,
 }
 
 /// The node's next-hop nonce session: per-boot entropy and the counter
@@ -1312,6 +1316,7 @@ impl<
             unjudged_admissions: 0,
             delivery: HVec::new(),
             key_hold: DEFAULT_KEY_HOLD_SECS,
+            unheld_sender: None,
         }
     }
 
@@ -1364,7 +1369,7 @@ impl<
     }
 
     /// Set how long a neighbor's key is kept in a full cache after the neighbor
-    /// last showed it holds that key.
+    /// last answered a challenge, or sent a directed frame while still held.
     ///
     /// The router passes how long a next-hop proof lasts, so a neighbor it
     /// routes through renews its hold before it runs out. Applies from the next

@@ -236,7 +236,7 @@ impl<
                 // one whose key just checked the tag, so the key table is not
                 // searched a second time (design 36 §4.7).
                 self.note_directed_accepted(src, ed_pubkey);
-                self.hold_key(src);
+                self.renew_hold(src);
                 true
             }
             CounterVerdict::Stale => {
@@ -588,23 +588,61 @@ impl<
     }
 
     /// Keep `mac`'s key for the next [`key_hold`](Self::set_key_hold) seconds
-    /// however many others are cached.
+    /// however many others are cached. Called when `mac` answers a challenge.
     ///
-    /// Only for a frame that shows `mac` holds the pairwise key *now*: a
-    /// directed frame the replay guard accepted, or an answered challenge.
-    /// Nothing weaker, because a hold is what an attacker filling the cache
-    /// needs. In particular not:
+    /// Only an answer **starts** a hold, because only an answer is bound to a
+    /// nonce this node just drew, and a hold is what an attacker filling the
+    /// cache needs. Nothing a recording can reproduce does:
     ///
-    /// - an OGM, a keep-alive or a fan-out frame: each is signed for everyone,
-    ///   so a recording of one verifies at any node it is played to;
-    /// - a frame this node *sends*: it challenges every address an OGM reaches
-    ///   it from, so a replayed OGM would earn a hold;
-    /// - an end-to-end tag, which verifies again when replayed.
+    /// - an OGM, a keep-alive or a fan-out frame is signed for everyone, so a
+    ///   recording of one verifies at any node it is played to;
+    /// - a directed frame the replay guard accepted may be a recording too, once
+    ///   its sender's row has been reused
+    ///   ([`insert_recv_window`](Self::insert_recv_window));
+    /// - an end-to-end tag verifies again whenever it is replayed.
+    ///
+    /// Nor does a frame this node *sends*: it challenges every address an OGM
+    /// reaches it from, so a replayed OGM would earn a hold.
+    ///
+    /// An accepted directed frame does **renew** a hold that is running
+    /// ([`renew_hold`](Self::renew_hold)). The answer moved the high-water to
+    /// the neighbor's present counter, and its row stays while its key is
+    /// cached, so older recordings are refused. The exception is a neighbor
+    /// that restarted: recordings from its previous session can verify, once
+    /// each ([`anchor_recv_counter`](Self::anchor_recv_counter)), and so keep a
+    /// hold it did earn for longer.
     pub(crate) fn hold_key(&mut self, mac: Mac) {
         let until = self.now_secs().saturating_add(self.key_hold);
         if let Some(n) = self.neighbors.iter_mut().find(|n| n.cert.mac == mac) {
             n.held_until = until;
         }
+    }
+
+    /// Extend `mac`'s hold if it has one. If not, and the cache is full so that
+    /// a hold matters, ask for the challenge that would earn it one: this node
+    /// challenges the neighbors it routes through, and `mac` may only be
+    /// routing through it.
+    fn renew_hold(&mut self, mac: Mac) {
+        let now = self.now_secs();
+        if self
+            .neighbors
+            .iter()
+            .any(|n| n.cert.mac == mac && n.held_until > now)
+        {
+            self.hold_key(mac);
+        } else if self.neighbors.is_full() {
+            self.unheld_sender = Some(mac);
+        }
+    }
+
+    /// The neighbor [`renew_hold`](Self::renew_hold) last asked a challenge for.
+    pub(crate) fn unheld_sender(&self) -> Option<Mac> {
+        self.unheld_sender
+    }
+
+    /// Take [`unheld_sender`](Self::unheld_sender), to challenge it or drop it.
+    pub(crate) fn take_unheld_sender(&mut self) -> Option<Mac> {
+        self.unheld_sender.take()
     }
 
     /// The monotonic clock in whole seconds, as `held_until` counts it.
@@ -737,7 +775,12 @@ impl<
             .iter_mut()
             .find(|n| n.cert.mac == keys.cert.mac)
         {
-            let held_until = slot.held_until;
+            // The hold was earned by an identity, not by an address.
+            let held_until = if slot.cert.ed_pubkey == keys.cert.ed_pubkey {
+                slot.held_until
+            } else {
+                0
+            };
             *slot = keys;
             slot.held_until = held_until;
         } else if self.neighbors.push(keys).is_err() {
