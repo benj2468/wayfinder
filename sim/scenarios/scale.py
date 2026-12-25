@@ -28,9 +28,9 @@ traffic and 36% delivery at 144 nodes). The router now remembers the
 sequence-number state of originators it evicted for room and treats the
 re-learn as a continuation, so control traffic stays flat across the edge and
 delivery degrades instead of collapsing: a router can route to at most 128
-others. At 132 nodes, 90 to 96% reaches HQ over five draws of the OGM schedule,
-and 99.5% on the fixed MACs. Our hypothesis, not measured, is that the schedule
-decides who is evicted when, and so whether a relay still holds HQ (wf-4s5x).
+others. It keeps the ones it has traffic for, so at 132 nodes over 99% still
+reaches HQ, which every relay sends toward, while HQ, sending to all 131, has no
+route to the few that do not fit and about 97% arrives (wf-4s5x).
 A mesh meant to run past the default profile still needs the host profile
 (4,096) on every node.
 
@@ -177,7 +177,7 @@ def showcase(runs: Sequence[ScaleRun]) -> Showcase:
                 f"{r.nodes} nodes fits the table but did not converge and deliver both ways"
             )
     past = min(over, key=lambda r: r.nodes) if over else None
-    worst = min(over, key=lambda r: r.to_hq) if over else None
+    worst = min(over, key=lambda r: min(r.to_hq, r.from_hq)) if over else None
     # The page says control traffic stays flat past the edge (#104). That is a
     # claim about this run, so a run where it does not hold is not published
     # under it.
@@ -201,8 +201,8 @@ def showcase(runs: Sequence[ScaleRun]) -> Showcase:
                 f"{edge.to_hq:.0%} to HQ, {edge.from_hq:.0%} back; ready {edge.converged_s:.0f} s after power-on",
             ),
             Headline(
-                f"{worst.to_hq:.0%}" if worst else "–",
-                f"delivered to HQ past the edge ({worst.nodes} nodes)"
+                f"{min(worst.to_hq, worst.from_hq):.0%}" if worst else "–",
+                f"delivered past the edge, the weaker direction ({worst.nodes} nodes)"
                 if worst
                 else "past the edge",
                 f"each router can route to at most {TABLE_CAPACITY} others",
@@ -221,7 +221,11 @@ def showcase(runs: Sequence[ScaleRun]) -> Showcase:
             f"Up to {edge.nodes} nodes, delivery stays at "
             f"{min(min(r.to_hq, r.from_hq) for r in fits):.0%} or better both ways. Past the default "
             f"{TABLE_CAPACITY}-node routing table it degrades"
-            + (f" ({worst.to_hq:.0%} to HQ at {worst.nodes} nodes)" if worst else "")
+            + (
+                f" ({worst.to_hq:.0%} to HQ and {worst.from_hq:.0%} from it at {worst.nodes} nodes)"
+                if worst
+                else ""
+            )
             + f"; a larger mesh needs the host profile ({HOST_TABLE_CAPACITY:,} nodes)."
         ),
         method=(
@@ -246,7 +250,7 @@ def showcase(runs: Sequence[ScaleRun]) -> Showcase:
                     Series("HQ → node", ns, [r.from_hq for r in runs]),
                 ],
                 y_range=(0.0, 1.0),
-                caption=f"Both directions degrade once the mesh outgrows the default router's {TABLE_CAPACITY}-entry table.",
+                caption=f"Delivery degrades once the mesh outgrows the default router's {TABLE_CAPACITY}-entry table, most of all from HQ, which sends to every node.",
             ),
             Chart(
                 title="Who the gateway remembers",

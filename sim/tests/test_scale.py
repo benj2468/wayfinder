@@ -31,14 +31,15 @@ def test_a_mesh_just_past_the_table_edge_does_not_storm():
     traffic jumped ~6x and delivery collapsed (163 frames/s/node and 80%/83% at
     132 nodes). The cost per node must stay near the healthy mesh's.
 
-    Delivery to HQ depends on the OGM schedule here: 0.90 to 0.96 over
-    `mac_seed` 0-4, and 0.995 on the fixed MACs this was first measured on. The
-    bound leaves room for that until wf-4s5x explains the loss."""
+    Every relay sends toward HQ, so none may evict it to admit a node nobody
+    sends to: that cost 4 to 10% of this traffic, depending on the OGM schedule
+    (wf-4s5x). HQ cannot hold 3 of the 131 nodes it sends to, which bounds the
+    other direction."""
     inside = run_size(121)
     past = run_size(132)
     assert past.frames_per_node_s < 1.5 * inside.frames_per_node_s
-    assert past.to_hq > 0.85
-    assert past.from_hq > 0.9
+    assert past.to_hq > 0.98
+    assert past.from_hq > 0.95
 
 
 def _runs(past_frames: float) -> list:
@@ -87,7 +88,7 @@ def test_the_page_reports_flat_control_traffic_past_the_edge_not_a_storm():
     )
     for stale in ("storm", "jump", "gracefully", "collapse", "pins every router"):
         assert stale not in text, stale
-    assert "86%" in text  # delivery to HQ at 144 nodes
+    assert "86% to HQ and 80% from it at 144 nodes" in text
     assert "25 → 26 frames/s per node" in text
 
 
