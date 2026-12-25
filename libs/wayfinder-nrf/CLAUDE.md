@@ -108,6 +108,10 @@ demand; nothing does now unless `init_platform` says so.
 
 ## Flashing
 
+Flash with the `just flash-*` recipes: they build with the compiler the stack
+gate checks. A bare `cargo run --release` in a board's directory flashes the
+devShell's nightly build, which nothing has checked.
+
 The DK, over its onboard debugger:
 
 ```bash
@@ -117,16 +121,16 @@ just flash-nrf52840
 That writes two images. The DK is on design 31's A/B layout: its
 `embassy-boot` bootloader (`bins/wayfinder-nrf52840-boot`) sits at 0 and the
 firmware links at `0x7000`, behind it. The recipe downloads the bootloader,
-then runs the firmware's `cargo run --release`. Once a DK has the bootloader,
-that `cargo run --release` alone reflashes the firmware: a download erases only
+then the firmware. Once a DK has the bootloader, `just flash-nrf52840-app`
+reflashes the firmware alone: a download erases only
 the pages its image covers. A DK that is blank, or still holds a pre-A/B image
 at 0 (or an S140 SoftDevice from before that), needs the recipe; the firmware
 alone would leave nothing valid at the reset vector.
 
 The dongle has no onboard debugger. With an SWD probe on the pads the flow is
 identical. Without one, it is DFU over the Open Bootloader: hold the reset
-button until LD2 pulses red, then `cargo run --release` in
-`bins/wayfinder-nrf52840-dongle`, which drives `runner.sh`. Note that DFU is
+button until LD2 pulses red, then
+`just flash-nrf52840-dongle`, which drives `runner.sh`. Note that DFU is
 what the reserved high flash exists for — see above.
 
 `runner.sh` does three things: `rust-objcopy` the given ELF straight to

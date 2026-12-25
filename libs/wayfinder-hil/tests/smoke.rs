@@ -77,8 +77,8 @@ async fn every_inventoried_board_answers() -> anyhow::Result<()> {
 ///
 /// - It catches a board flashed from a different *commit*. That is the case it
 ///   exists for, and `just hil` does *not* flash (only `just hil-fresh` does, and
-///   otherwise a board is flashed by `cargo run --release` from its own
-///   directory), so running the suite against stale firmware is easy to do by
+///   otherwise a board is flashed by hand, with `just flash-<board>`),
+///   so running the suite against stale firmware is easy to do by
 ///   accident.
 /// - It **cannot** distinguish two different dirty builds of the same commit:
 ///   `git describe --dirty` yields the identical string for every edit of a

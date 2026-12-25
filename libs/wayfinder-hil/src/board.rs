@@ -5,8 +5,8 @@
 //! and is what a human at the bench would run — so a harness failure stays
 //! reproducible by hand.
 //!
-//! **Flashing a node is not here.** `cargo run` in a board's own directory
-//! already does it, and does more: its configured runner is `probe-rs run …`,
+//! **Flashing a node is not here.** `just flash-<board>` already does it, and
+//! does more: the board's configured runner is `probe-rs run …`,
 //! which flashes *and* attaches RTT so the boot output is visible.
 //! [`Board::flash`] exists for the other case — a test whose subject needs
 //! firmware no operator would flash by hand, like the WL55's REYAX echo image
