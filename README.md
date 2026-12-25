@@ -129,7 +129,7 @@ Each board binary is its **own** Cargo workspace (`bins/wayfinder-nrf52840/`,
 can't share a resolver with the host workspace, so they build independently:
 
 ```bash
-cd bins/wayfinder-nrf52840 && cargo build --release   # target thumbv7em-none-eabihf
+just build-nrf52840-release   # target thumbv7em-none-eabihf; `just flash-nrf52840` also flashes it
 ```
 
 ---

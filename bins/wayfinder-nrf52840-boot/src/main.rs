@@ -21,8 +21,8 @@
 //!
 //! **Flashing.** `just flash-nrf52840` writes this ELF and then the
 //! application. Each download erases only the pages its image covers, so after
-//! the first time the application can be reflashed alone (`cargo run --release`
-//! in its crate), and neither download touches the durable store. A chip erase
+//! the first time the application can be reflashed alone
+//! (`just flash-nrf52840-app`), and neither download touches the durable store. A chip erase
 //! (`just hil-fresh`) removes this too, so that recipe writes both again.
 //!
 //! **Bench only until probation lands** (design 31 §3.6): without the watchdog

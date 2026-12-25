@@ -663,6 +663,12 @@
                 ]
               }''${NIX_LD_LIBRARY_PATH:+:''${NIX_LD_LIBRARY_PATH}}"
 
+              # This shell's stdenv sets `CC=clang`, and criterion's `alloca`
+              # crate then compiles its C with `-flto`. That leaves LLVM bitcode
+              # in an archive the shell's GNU `ld` cannot read, so no criterion
+              # bench links (wf-nd91). `cc` puts these flags last, so they win.
+              export CFLAGS="''${CFLAGS:+$CFLAGS }-fno-lto"
+
               export PATH=/run/wrappers/bin:$PATH
               ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
                 # The `rust-lld` fenix ships for darwin is linked against
