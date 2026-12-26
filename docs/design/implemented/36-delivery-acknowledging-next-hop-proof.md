@@ -381,6 +381,8 @@ this reason.
   today.
 - `sent` is local and counts only committed frames. The attacker cannot move
   it except by making this node send *more*, which only raises the bar.
+- She can stop `accepted` moving on an honest link, by jamming its data. §11.5
+  says what that buys her.
 - Wrapping `u32` arithmetic stays correct as long as fewer than 2^31 frames go
   out between two proofs.
 
@@ -604,6 +606,37 @@ Sim tests:
 - **A refused neighbour is not an alternative.** Otherwise two poor links, each
   the other's alternative, are both refused, and the node is cut off for up to
   320 intervals.
+- **An unproven neighbour is not an alternative** (§4.6 counted it "proven or
+  not"). A neighbour this node hears, but that never hears this node, stays
+  unproven for good. It would take the exemption from the one link that works:
+  at 70% loss that halved delivery.
+
+  The wormhole of §1 is still enforced, because `r3` holds a proof whenever its
+  link works. The tunnel is exempt only while no other proven neighbour leads
+  where it leads. Selection uses proven neighbours only, so refusing the tunnel
+  then would deliver nothing. An attacker can lengthen that time by jamming the
+  honest neighbours' answers, for at least the three intervals a proof lasts and
+  then for as long as she wants to stay exempt. Before, she had to stop their
+  adverts being heard. Either way she is jamming, the alarm stands, and the
+  exemption ends soon after an honest neighbour proves itself: the tunnel's next
+  judged answer is refused, and the credit it holds lasts three intervals.
+- **Time out of reach counts toward a refusal** (§4.5). A neighbour that
+  answered nothing for longer than a proof lasts has been off the route since
+  the proof lapsed, so its refusal counts from then. It still gets the strike.
+  Without this, a refusal starts when an honest link is good again. A tunnel
+  gains nothing by falling silent on purpose: it is off the route for as long,
+  with the same strike (§11.2).
+- **An answer that earns no proof still moves the one held** to the interface it
+  came in on, without extending it. A neighbour with two links that loses one
+  answers over the other, and fails for what the dead link lost. Traffic would
+  otherwise stay on the dead link until the old proof lapsed. An answer has
+  always moved it (design 52), so a tunnel gains no new way to draw traffic.
+- **A known gap in "everywhere".** Say `b` is this node's only way to a gateway,
+  and `c` reaches that gateway through this node. This node ignores `c`'s
+  adverts for the gateway as echoes, but hears `b` itself both directly and
+  through `c`. So `b` is not a sole path, and refusing it cuts this node off
+  from the gateway until `c` finds another way, if there is one. Found by
+  reading the code, not measured.
 - **A sole path is credited during a quarantine too**, or a neighbour struck
   while there was an alternative stays refused after the alternative dies.
 - **A full ledger first gives up the row of a neighbour whose key is no longer
@@ -616,8 +649,8 @@ Sim tests:
   start afresh gains an attacker less than §4.5's alternating bound.
 - `sent_at_issue` is kept in the ledger row (`asked`), not beside the nonce, so
   a row made afresh between the challenge and its answer starts whole.
-- A row is 56 B: 24 B more than §4.3 left it. On the WL55 the deepest stack
-  chain goes from 16,060 to 16,252 B (49% of the region, limit 60%).
+- A row is 60 B: 28 B more than §4.3 left it. On the WL55 the deepest stack
+  chain goes from 16,060 to 16,276 B (49% of the region, limit 60%).
 
 ### 11.2 The attacks
 
@@ -630,6 +663,14 @@ All on the four-hop chain of §1, in `sim/scenarios/red_team.py`, 300 s, seeds
 | 10% of the data | 4-5% | 94-95% |
 | 30% of the data | 100% | 30% |
 | all, then none, in turns | 23-24%, carrying honestly for most of it | 91% |
+| no data, then answers nothing for 26 s | 7-8% | 88-90% |
+
+The last row is the best a tunnel that swallows everything can do. By answering
+while it is refused, the plain one is judged a second time, on what the old
+proof still sent it, and so gets two strikes for one capture. The silent one
+gets one. It gains this from §4.5 and not from counting time out of reach: with
+that rule taken out, it holds the route as long (8.2% against 8.0%, 3 seeds, and
+about the same for silences of 3 to 46 s).
 
 The third row is the floor's stated limit. The simulator's adverts are at most
 2 s apart, so one capture (`W` of §4.5) is about 4 intervals. **At the default
@@ -642,33 +683,71 @@ At 1 frame/s instead of 10, delivery over 600 s is 84% instead of 95%.
 
 ### 11.3 What it costs an honest mesh
 
-Loss is random and the signal reads perfect, so only loss moves the route.
-300 s at 10 frames/s; `main` is `d24e56ee`.
+10 frames/s for 300 s unless noted, adverts at most 2 s apart unless noted.
+`main` is `b11567a8`. The standard error of each figure is at most 1.5 points.
 
-| links | loss | runs | no route, s: `main` → check | delivery: `main` → check |
+**Steady random loss costs nothing we could measure.** The signal reads perfect,
+so only loss moves the route.
+
+| links | loss | runs | no route: `main` → check | delivery: `main` → check |
 |---|---|---|---|---|
-| lossy direct link, clean detour | 50% | 60 | 0 → 0 | 68.7% → 68.8% |
-| the same | 70% | 10 | 0 → 0 | 83.7% → 90.4% |
-| one lossy link, no other way | 50% | 500 | 87.4 → 88.2 | 34.0% → 33.9% |
-| the same | 70% | 60 | 212.9 → 213.6 | 8.0% → 7.9% |
-| two lossy links, no other way | 50% | 60 | 27.7 → 27.8 | 44.8% → 44.7% |
-| the same | 60% | 60 | 80.6 → 87.8 | 28.4% → 27.7% |
-| the same | 70% | 60 | 156.4 → 188.0 | 13.8% → 10.7% |
+| lossy direct link, clean detour | 50% | 40 | 0% → 0% | 68.4% → 70.3% |
+| the same | 70% | 40 | 0% → 0% | 83.9% → 88.4% |
+| one lossy link, no other way | 50% | 60 | 29.1% → 29.3% | 34.0% → 33.9% |
+| the same | 70% | 60 | 71.3% → 72.4% | 7.9% → 7.6% |
+| two lossy links, no other way | 50% | 60 | 8.8% → 9.0% | 45.2% → 44.9% |
+| the same | 60% | 60 | 27.4% → 27.8% | 28.5% → 28.0% |
+| the same | 70% | 60 | 51.6% → 52.7% | 13.9% → 13.5% |
+| one lossy link, and a neighbour that never hears us (600 s) | 50% | 20 | 28.9% → 28.1% | 34.8% → 35.4% |
+| the same | 70% | 20 | 71.3% → 73.4% | 8.2% → 7.7% |
+
+**Links that drop out and return cost delivery.** They are perfect when up. The
+first answer of a neighbour that is back reports everything lost while it was
+away. That looks the same as a tunnel that swallowed it, so it is a strike.
+
+| links | adverts at most | no route: `main` → check | delivery: `main` → check |
+|---|---|---|---|
+| a node moves between two relays, 20 s at each | 2 s | 0% → 1.7% | 87.4% → 79.4% |
+| the same, 40 s at each | 2 s | 0% → 0% | 95.2% → 94.9% |
+| the same, 60 s at each | 8 s | 0% → 0.2% | 83.5% → 79.5% |
+| direct link down 10 s in 120; detour loses 50% a hop | 2 s | 1.5% → 2.2% | 93.3% → 91.3% |
+| down 20 s in 60; same detour | 2 s | 12.1% → 13.2% | 68.1% → 66.5% |
+| **the same** | 8 s | 4.0% → 11.3% | **60.3% → 46.6%** |
+| down 20 s in 60; detour loses 20% a hop | 2 s | 0.3% → 0% | 84.1% → 83.4% |
+| down 60 s in 900 for 2,700 s; detour loses 50% a hop | 32 s | 0% → 0% | 93.3% → 93.2% |
+
+20 runs a row, 10 for the last. The cost is highest where outages are frequent,
+shorter than a proof lasts, and the other way round is poor. A node that has
+moved to a new relay waits for the old one's proof to lapse, at most three
+intervals. The alarm also names the honest neighbour until data arrives again.
+
+**A neighbour with two links that loses one** has at most one proof interval of
+data sent into the dead link: 60 frames at two a second, where it was 186
+without the move of §11.1 (eight moments of failure, 32 s adverts, one run each).
+The neighbour is still refused if under a quarter of the interval's data arrived,
+so its traffic then takes the other way round for the length of a refusal,
+although its second link works.
+
+**Recommendation: accept this cost.** To let a returning neighbour off, the node
+would have to let off a tunnel that goes silent too, which would then hold the
+route for about three intervals in every five (by reasoning, not measured).
 
 - **Test 14 passes, so the floor stays at 1/4.** With a detour, next-hop changes
-  at 50% loss are 33.4 a run on `main` and 34.4 with the check (standard error
-  0.65), and at 30% loss 21.2 and 21.2.
+  at 50% loss were 33.4 a run on `main` and 34.4 with the check (standard error
+  0.65), and at 30% loss 21.2 and 21.2 (measured before the changes for outages).
 - **Test 15 passes.** The runs do not match frame for frame, because the
   extra proof round moves every later random draw, so the claim is on the mean.
-- **The cost is the last two rows.** Where every way out loses 60% or more, the
-  check still refuses one of two, and the pair was better than either.
 - **Test 16 passes.** From cold, the first route takes 0.2 s longer over one hop
   (0.31 → 0.51 s) and 0.27 s over four (0.57 → 0.84 s), with `i_min` at 0.2 s.
   Packet latency is unchanged (51 and 113 ms, median).
 - By chance alone, a link that loses half fails about one judged window of 20
   frames in 170 (binomial, not measured).
+- On signed random fields of 8 to 14 radios (20 seeds, 180 s), the ml-engineer
+  measured an average of 0.1 ± 0.2 points better with nothing moving, 0.6 ± 0.3
+  worse with half moving and 0.4 ± 0.4 worse with all moving. That was before
+  the changes for outages.
 
-**Not measured:** LoRa, moving radios, and real boards.
+**Not measured:** LoRa and real boards.
 
 ### 11.4 An insider
 
@@ -678,3 +757,17 @@ unmodified router, which noticed that *its* next hop received nothing, refused
 it, and so gave the route up. Real firmware would not report on itself, so the
 simulated one now takes back the frames it drops
 (`OgmAuth::void_directed_sent`).
+
+### 11.5 What a jammer gains
+
+A jammer with no key can now make a node refuse an honest neighbour. She jams
+the data on that link for one judged round, 16 frames or more, and lets the
+proof through. Before the check, the harm ended with the jamming. Now, if the
+node has another proven way, it refuses the neighbour for 10 intervals, and
+twice as long each time she repeats it, up to 320: **5 minutes to 2.8 hours at
+the default 32 s**. The alarm names the honest neighbour.
+
+Traffic takes the other way meanwhile, so what she gains is a longer or poorer
+route and not a cut. She cannot remove the last one this way, since a sole path
+is never refused. This is the price of refusing on evidence that an outsider can
+cause, and it is the same evidence a tunnel gives.

@@ -73,5 +73,7 @@ The last part of design 36 (§4.4-§4.6): a node now judges the delivery report 
 - The check: `OgmAuth::judge_delivery` (`libs/wayfinder/src/auth/delivery.rs`). Its one caller is `CentralRouter`'s handling of a proof response (`libs/wayfinder/src/lib.rs`), which every host and board shell goes through.
 - `attack_wormhole_blackhole` is HELD on seeds 0-9: the tunnel holds the route 4-5% of the time, 8.0 s at most, and 94-95% is delivered over 300 s, where it was 0%.
 - A tunnel that carries 30% of the data keeps the route. That is the design's stated limit (`attack_wormhole_greyhole`).
+- A tunnel that swallows the data and then goes silent does best: 7-8% of the time, 88-90% delivered.
+- An honest neighbour that was out of reach can be refused when it returns. Time away counts toward the refusal; what is left of the cost is in design 36 §11.3.
 - At the default advert schedule one capture lasts about 100 s. wf-rsgz would shorten it; wf-3ll3 shows the figures to an operator.
 - Differences from the design, and all measurements: design 36 §11.

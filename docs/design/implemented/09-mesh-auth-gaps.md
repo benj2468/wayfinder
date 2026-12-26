@@ -483,6 +483,12 @@ sustained active relaying and delivers traffic while it runs.
 > only the data, and the proof keeps passing. The proof's answer now reports how
 > much of the challenger's data arrived, and a neighbour that received under a
 > quarter is refused.
+>
+> **Residual: a jammer can use the refusal.** One who jams an honest link's data
+> for one judged round, 16 frames or more, has that neighbour refused for 10
+> advert intervals, and up to 320 if she repeats it: 5 minutes to 2.8 hours at
+> the default 32 s. It works only where the node has another proven way, which
+> its traffic then takes (design 36 §11.5).
 
 ### The MACsec relationship
 
