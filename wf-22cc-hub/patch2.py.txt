@@ -1,0 +1,22 @@
+import subprocess,sys
+subprocess.check_call([sys.executable,'target/patch.py','64'])
+L='libs/wayfinder/src/auth/'
+p=L+'mod.rs'; s=open(p).read()
+s=s.replace('/// xp\npub fn tr()','''/// xp: this node's cap on neighbour keys
+pub(crate) fn cap(mac: &[u8; 6]) -> usize {
+    static S: std::sync::OnceLock<(std::string::String, usize, usize)> = std::sync::OnceLock::new();
+    let n = |k: &str| std::env::var(k).ok().and_then(|c| c.parse().ok()).unwrap_or(64);
+    let (m, c, d) = S.get_or_init(|| (std::env::var("SMALLMAC").unwrap_or_default(), n("SMALLCAP"), n("RESTCAP")));
+    let me: std::string::String = mac.iter().map(|b| std::format!("{b:02x}")).collect();
+    if *m == me { *c } else { *d }
+}
+/// xp
+pub fn tr()''',1); open(p,'w').write(s)
+for f in ['ogm','pairwise']:
+    p=L+f+'.rs'; s=open(p).read(); h,sep,t=s.partition('#[cfg(test)]\nmod tests')
+    h=h.replace('self.neighbors.is_full()','(self.neighbors.len() >= crate::auth::cap(&self.cert.node_mac))')
+    if f=='pairwise':
+        a='        } else if self.neighbors.push(keys).is_err() {'
+        assert a in h
+        h=h.replace(a,'        } else if self.neighbors.len() < crate::auth::cap(&self.cert.node_mac) {\n            let _ = self.neighbors.push(keys);\n        } else {')
+    open(p,'w').write(h+sep+t)

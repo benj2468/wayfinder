@@ -1,0 +1,6 @@
+import re,os
+R=os.path.dirname(os.path.abspath(__file__)); s=open(R+'/kcb.py').read()
+s=s.replace('for n in names:\n    sim.fail_node','os.environ["SMALLMAC"]=bytes(sim.mac("n0").bytes).hex()\nfor n in names:\n    sim.fail_node',1)
+s=s.replace("sink = [flow(a, names[0], 0.5) for a in names[1:]]","sink = [flow(a, names[0], 0.5) for a in names[1:]]\nimport collections as _C\nback=[flow(names[0],a,0.5) for a in names[1:]]\nmiss=[]\nper=_C.Counter()\ndef chk():\n    if sim.env.now>60000: miss.append(sum(not sim.has_route('n0',a) for a in names[1:])); per.update(a for a in names[1:] if not sim.has_route('n0',a))\nsim.every(1.0,chk)")
+s=s.replace("'draw':","'back':pct(back),'no_route':round(sum(miss)/len(miss)/(count-1)*100,1),'worst_node_no_route_s':max(per.values(),default=0),'draw':")
+exec(compile(s,'hub','exec'))

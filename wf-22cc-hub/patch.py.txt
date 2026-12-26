@@ -1,0 +1,37 @@
+import re,sys,os
+k=sys.argv[1]
+def sub(p,pairs):
+    s=open(p).read()
+    for a,b in pairs:
+        assert s.count(a)>=1,(p,a); s=s.replace(a,b,1)
+    open(p,'w').write(s)
+L='libs/wayfinder/src/'
+sub(L+'lib.rs',[('neighbor_keys: 64,',f'neighbor_keys: {k},'),
+ ('lazy_cert_distribution: false,','lazy_cert_distribution: !crate::auth::xp("f"),')])
+sub(L+'auth/mod.rs',[('pub const MAX_NEIGHBOR_KEYS: usize = 64;',f'pub const MAX_NEIGHBOR_KEYS: usize = {k};'),
+ ('#[derive(Clone, Copy, Debug)]\nstruct CertAnnouncement','''extern crate std;
+/// xp
+pub fn xp(c: &str) -> bool {
+    static S: std::sync::OnceLock<std::string::String> = std::sync::OnceLock::new();
+    S.get_or_init(|| std::env::var("WF_RULES").unwrap_or_default()).contains(c)
+}
+/// xp
+pub fn tr() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("WF_TRACE").is_ok())
+}
+macro_rules! ev { ($s:expr, $($a:tt)*) => { if crate::auth::tr() { std::eprintln!("EV {} {:02x?} {}", $s.now.as_millis(), $s.cert.node_mac, std::format!($($a)*)); } } }
+pub(crate) use ev;
+#[derive(Clone, Copy, Debug)]
+struct CertAnnouncement''')])
+sub(L+'auth/ogm.rs',[('slot.due() || self.neighbors.is_full()','slot.due() || (crate::auth::xp("1") && self.neighbors.is_full())'),
+ ('                    return OgmVerdict::NeedCert {','                    ev!(self, "NEED {:02x?}", orig);\n                    return OgmVerdict::NeedCert {'),
+])
+sub(L+'auth/distribution.rs',[('        self.announce_after_request();','        ev!(self, "REQOK {:02x?}", requester.0);\n        if crate::auth::xp("2") { self.announce_after_request(); }'),
+ ('        let mut msg = [0u8; CERT_REQ_SIG_DOMAIN.len() + 12];','        ev!(self, "REQTX {:02x?}", orig.0);\n        let mut msg = [0u8; CERT_REQ_SIG_DOMAIN.len() + 12];'),
+])
+sub(L+'auth/pairwise.rs',[('                crate::load::report_full_table(Severity::Warning, "neighbor_keys");','                ev!(self, "REFUSED {:02x?}", keys.cert.mac.0);\n                crate::load::report_full_table(Severity::Warning, "neighbor_keys");'),
+ ('            self.neighbors.copy_within(oldest + 1.., oldest);','            ev!(self, "DISPLACE {:02x?} BY {:02x?} HELD {}", self.neighbors[oldest].cert.mac.0, keys.cert.mac.0, self.neighbors.iter().filter(|n| n.held_until > now).count());\n            self.neighbors.copy_within(oldest + 1.., oldest);'),
+])
+for p in ['ogm','distribution','pairwise']:
+    f=L+f'auth/{p}.rs'; s=open(f).read(); s=s.replace('use super::*;','use super::*;\nextern crate std;\n#[allow(unused_imports)]\nuse super::ev;',1); open(f,'w').write(s)
