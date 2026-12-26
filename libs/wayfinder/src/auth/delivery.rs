@@ -325,8 +325,7 @@ impl<
         }
         row.clean_rounds = 0;
         row.strikes = (row.strikes + 1).min(MAX_STRIKES);
-        row.struck_at = now; // Not built yet.
-        let _ = (last_answer, proof_lasts);
+        row.struck_at = now.min(last_answer.saturating_add(proof_lasts));
         let credited = sole_path || !row.quarantined(now, base);
         tracing::debug!(
             ?neighbor,

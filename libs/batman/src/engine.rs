@@ -666,7 +666,9 @@ impl<
     /// new proof. A proof it still holds moves to `iface` and ends when it would
     /// have: the interface it was on may be dead, and this one is not.
     pub fn note_answered_on(&mut self, neighbor: Mac, iface: usize) {
-        let _ = (neighbor, iface); // Not built yet.
+        if let Some((_, proven_on)) = self.proven.get_mut(&neighbor) {
+            *proven_on = iface;
+        }
     }
 
     /// [`refresh_selection`](Self::refresh_selection) for every record.
@@ -741,7 +743,8 @@ impl<
                 if path.neighbor_ident == neighbor {
                     via = true;
                 } else {
-                    alternative |= counts(path.neighbor_ident);
+                    alternative |=
+                        counts(path.neighbor_ident) && self.proof_current(now, path.neighbor_ident);
                 }
             }
             if via && alternative {
