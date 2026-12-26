@@ -1,0 +1,31 @@
+diff --git a/libs/wayfinder/src/auth/distribution.rs b/libs/wayfinder/src/auth/distribution.rs
+index 09cfaa05..e5264cf6 100644
+--- a/libs/wayfinder/src/auth/distribution.rs
++++ b/libs/wayfinder/src/auth/distribution.rs
+@@ -267,6 +267,10 @@ impl<
+             return None;
+         }
+ 
++        for slot in &mut self.cert_announcements {
++            slot.owe();
++        }
++
+         // After the rate limiter, so a flood of these costs one X25519 per
+         // window rather than one per frame.
+         let Ok(pairwise_key) = self.keypair.pairwise_key(&verified.x_pubkey) else {
+diff --git a/libs/wayfinder/src/auth/mod.rs b/libs/wayfinder/src/auth/mod.rs
+index 97af93e0..4836ab13 100644
+--- a/libs/wayfinder/src/auth/mod.rs
++++ b/libs/wayfinder/src/auth/mod.rs
+@@ -416,6 +416,11 @@ impl CertAnnouncement {
+         }
+     }
+ 
++    /// Owe the full certificate on this interface's next lazy OGM.
++    fn owe(&mut self) {
++        self.remaining = CERT_BEACON_EVERY;
++    }
++
+     /// Whether this interface's next lazy OGM should carry the full
+     /// certificate.
+     fn due(self) -> bool {
