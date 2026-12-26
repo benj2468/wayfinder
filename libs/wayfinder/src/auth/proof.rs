@@ -261,24 +261,16 @@ impl<
     }
 
     /// Whether a challenge response claimed to come from `neighbor` proves it a
-    /// next hop. `None` if the response is not genuine; otherwise whether the
-    /// delivery it reports is good enough (design 36 §4.4).
+    /// next hop: it is genuine, and there is an earlier report to compare its
+    /// delivery report with (design 36 §4.4). So the first genuine response
+    /// from a neighbour is `false`, and the next one can be `true`.
     ///
-    /// The first genuine response from a neighbour is `Some(false)`: there is
-    /// nothing to compare its report with yet. The next one can pass.
-    ///
-    /// `sole_path` says that this node hears no other way to anywhere
-    /// `neighbor` leads. A neighbour that is failing is then alarmed but still
-    /// credited, since refusing it could only lose what it does deliver
-    /// (design 36 §4.6).
-    pub fn verify_challenge_response(
-        &mut self,
-        neighbor: Mac,
-        body: &[u8],
-        sole_path: bool,
-    ) -> Option<bool> {
-        let report = self.authenticate_challenge_response(neighbor, body)?;
-        Some(self.judge_delivery(neighbor, report, sole_path))
+    /// A neighbour that is not delivering is still proven. Ask
+    /// [`is_quarantined`](Self::is_quarantined) next, which says whether to use
+    /// it only as a last resort.
+    pub fn verify_challenge_response(&mut self, neighbor: Mac, body: &[u8]) -> bool {
+        self.authenticate_challenge_response(neighbor, body)
+            .is_some_and(|report| self.judge_delivery(neighbor, report))
     }
 
     /// Check that a challenge response really comes from `neighbor`, against

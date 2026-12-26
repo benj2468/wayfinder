@@ -2395,27 +2395,16 @@ impl<
         // the engine's, and this is the seam between them. The
         // module never touches the proof table, so it can never
         // install a route on its own.
-        let Some(auth) = self.auth.as_mut() else {
-            return RxOutcome::empty();
-        };
-        // Whether refusing this neighbour would cut anything off is a routing
-        // question, so the engine answers it. An alternative that is itself
-        // refused is none.
-        let sole_path = self
-            .batman
-            .is_sole_path(now, frame.src, |m| !auth.is_quarantined(m));
-        match auth.verify_challenge_response(frame.src, body, sole_path) {
-            Some(true) => {
-                debug!(neighbor = ?frame.src, "auth: next hop proved itself");
-                self.batman.note_proven(now, frame.src, iface_idx);
-            }
-            Some(false) => self.batman.note_answered_on(frame.src, iface_idx),
-            None => return RxOutcome::empty(),
+        if let Some(auth) = self.auth.as_mut()
+            && auth.verify_challenge_response(frame.src, body)
+        {
+            debug!(neighbor = ?frame.src, "auth: next hop proved itself");
+            // One that is not delivering still proves itself, and the engine
+            // then prefers any other way.
+            let refused = auth.is_quarantined(frame.src);
+            self.batman.note_proven(now, frame.src, iface_idx);
+            self.batman.note_refused(now, frame.src, refused);
         }
-        // It may hold a proof while it is refused: an old one, or a new one as
-        // the only way out. The engine then prefers any neighbour that delivers.
-        let refused = auth.is_quarantined(frame.src);
-        self.batman.note_refused(now, frame.src, refused);
         RxOutcome::empty()
     }
 

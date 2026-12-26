@@ -79,8 +79,9 @@ def test_a_very_lossy_only_path_is_not_cut_off():
 
 
 def test_two_lossy_ways_are_never_both_refused():
-    """Each is the other's alternative. Counting a refused neighbour as one
-    would refuse both, for hours once the strikes add up."""
+    """Each is the other's alternative, and each fails the check now and then.
+    A node that stopped using both would be cut off, for hours once the strikes
+    add up."""
     links = [
         pair("a", "b", Lossy(0.7)),
         pair("a", "c", Lossy(0.7)),
@@ -126,8 +127,8 @@ class OneWay:
 def test_a_node_moving_between_two_relays_keeps_a_route():
     """`a` is in reach of `b` for 20 s, then of `c` for 20 s, and so on. The
     first answer of a relay that is back reports every frame lost while it was
-    away. Refusing it would hold `a` to the relay it has just left: without the
-    check 87% arrives, and a route is always there."""
+    away. Refusing it must not hold `a` to the relay it has just left: without
+    the check 87% arrives, and a route is always there."""
     links = [
         pair("a", "b", UpWhile(lambda t_s: t_s % 40 < 20)),
         pair("a", "c", UpWhile(lambda t_s: t_s % 40 >= 20)),
@@ -135,8 +136,8 @@ def test_a_node_moving_between_two_relays_keeps_a_route():
         pair("c", "d", PerfectWire()),
     ]
     unrouted, delivered = _mean(links, "d")
-    assert unrouted < 0.04
-    assert delivered > 0.77
+    assert unrouted < 0.01
+    assert delivered > 0.86
 
 
 def test_a_link_that_drops_out_is_used_again_when_it_returns():

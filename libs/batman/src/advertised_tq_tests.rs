@@ -28,6 +28,7 @@ fn path(via: u8, tq: u8, seqno: u32) -> NeighborStats {
     NeighborStats {
         neighbor_ident: mac(via),
         last_tq: tq,
+        last_ttl: crate::EMIT_TTL,
         last_seqno: seqno,
         last_heard: Millis::from_duration(NOW),
         interval_estimate_ms: 1_000,

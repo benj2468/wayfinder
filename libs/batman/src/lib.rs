@@ -762,6 +762,11 @@ pub struct NeighborStats {
     /// Transmission quality (0..=255) of the most recent OGM accepted on this
     /// path, after per-hop penalty and any local-link clamp.
     pub last_tq: u8,
+    /// Hops the OGM that set [`last_tq`](Self::last_tq) had left when it
+    /// arrived, so the higher it is, the shorter the path. It tells a path that
+    /// is at TQ 0 for its length from one a node on the way has given up on.
+    /// Relays rewrite it, so no signature covers it.
+    pub last_ttl: u8,
     /// Sequence number of the most recent OGM accepted on this path, used to
     /// reject stale/duplicate OGMs arriving out of order.
     pub last_seqno: u32,

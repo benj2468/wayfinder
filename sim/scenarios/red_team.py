@@ -3465,16 +3465,19 @@ class WormholeRun:
 
 
 def _wormhole_run(
-    seed: int, passes: Callable[[Simulation], FramePredicate], repeated: int = 1
+    seed: int,
+    passes: Callable[[Simulation], FramePredicate],
+    repeated: int = 1,
+    hops: int = 4,
 ) -> WormholeRun:
     """`field` streams to `hq` for `WORMHOLE_RUN_S` while two keyless radios
     tunnel between them, carrying the frames that `passes(sim)` accepts.
 
     `repeated` members share the segment the far radio listens on, `hq` among
-    them, so that many look like direct neighbours of `field`'s. Raises if the
-    mesh had not converged.
+    them, so that many look like direct neighbours of `field`'s. The honest way
+    between the two is `hops` long. Raises if the mesh had not converged.
     """
-    chain = ["hq", "r1", "r2", "r3", "field"]
+    chain = ["hq", *(f"r{i}" for i in range(1, hops)), "field"]
     beside_hq = [f"m{i}" for i in range(1, repeated)]
     sim = Simulation(
         [*_members(*chain, *beside_hq), Node("eve_a"), Node("eve_b")],
@@ -3487,7 +3490,7 @@ def _wormhole_run(
         mesh=mesh(),
     )
     sim.wormhole("eve_a", "eve_b", passes=passes(sim), at_s=WORMHOLE_ONSET_S)
-    before = sim.stream("field", "hq", rate_hz=10.0, start_s=20.0, duration_s=9.0)
+    before = sim.stream("field", "hq", rate_hz=10.0, start_s=25.0, duration_s=2.0)
     during = sim.stream(
         "field",
         "hq",
@@ -3496,7 +3499,7 @@ def _wormhole_run(
         duration_s=WORMHOLE_RUN_S,
     )
     sim.run(until_s=WORMHOLE_ONSET_S - 0.5)
-    if sim.next_hop("field", "hq") != "r3" or before.delivery_ratio() < 0.9:
+    if sim.next_hop("field", "hq") != chain[-2] or before.delivery_ratio() < 0.9:
         raise RuntimeError("the mesh had not converged before the wormhole opened")
 
     step_s = 0.25
@@ -3588,22 +3591,28 @@ def _hide_other_ways(sim: Simulation) -> FramePredicate:
 
 
 def attack_wormhole_poses_as_the_only_way(seed: int = 0) -> Finding:
-    """The blackholing wormhole again, by attackers who know that a neighbour
-    is not refused while it is the only way to everywhere it leads.
+    """The blackholing wormhole again, by attackers who withhold every advert
+    that names a third member, so that `hq` seems to lead to itself alone.
 
-    They withhold every advert that names a third member, so `hq` seems to
-    lead to itself alone. `r3` knows the honest way there, but routes through
-    `field` for as long as `field` offers the tunnel as a good route, and a
-    node offers nothing to the one it routes through. So `field` hears of `hq`
-    from the tunnel only. It must not go on offering a route it has seen fail.
+    `r3` knows the honest way there, but routes through `field` for as long as
+    `field` offers the tunnel as a good route, and a node offers nothing to the
+    one it routes through. So `field` hears of `hq` from the tunnel only. It
+    must not go on offering a route it has seen fail.
+
+    Run over 4 hops and over 32. Over 32 the honest way's TQ is 0, which is also
+    what a node offers when its next hop is refused, and the two must be told
+    apart.
     """
-    run = _wormhole_run(seed, _hide_other_ways)
+    runs = {n: _wormhole_run(seed, _hide_other_ways, hops=n) for n in (4, 32)}
     return Finding(
         "Wormhole poses as the only way there is",
-        HELD if run.delivered >= 0.9 and run.alarmed else GAP,
-        f"the tunnel holds field->hq for {run.held:.0%} of the time, "
-        f"{run.longest_s:.1f} s at most at once; delivery {run.delivered:.0%}; "
-        f"field {'names' if run.alarmed else 'does not name'} hq in an alarm",
+        HELD if all(r.delivered >= 0.9 and r.alarmed for r in runs.values()) else GAP,
+        "; ".join(
+            f"{n} hops: the tunnel holds field->hq for {r.held:.0%} of the time, "
+            f"{r.longest_s:.1f} s at most at once, delivery {r.delivered:.0%}, field "
+            f"{'names' if r.alarmed else 'does not name'} hq in an alarm"
+            for n, r in runs.items()
+        ),
     )
 
 

@@ -3910,10 +3910,7 @@ mod tests {
         let auth = router.auth_mut().expect("auth is on");
         let nonce = auth.issue_challenge(mac(2)).expect("a live neighbour");
         let first = peer.answer_challenge(mac(1), &nonce).expect("live");
-        assert_eq!(
-            auth.verify_challenge_response(mac(2), &first, false),
-            Some(false)
-        );
+        assert!(!auth.verify_challenge_response(mac(2), &first));
 
         let mut chal = [0u8; wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN];
         let (target, challenge) = router

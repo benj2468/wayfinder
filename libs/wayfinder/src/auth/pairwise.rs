@@ -2316,7 +2316,7 @@ mod tests {
             .expect("the peer holds the node's key");
         assert!(node.verify_directed_nonce_fresh(m, &frame, &trailer));
         // Whether the first answer is credited is not what these tests are about.
-        node.verify_challenge_response(m, &body, false);
+        node.verify_challenge_response(m, &body);
     }
 
     /// wf-k3y5: a node caches a key for every originator it hears of, however

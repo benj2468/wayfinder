@@ -65,6 +65,8 @@ impl PyNeighborStats {
         let NeighborStats {
             neighbor_ident,
             last_tq,
+            // Internal to selection; no Python reader needs it.
+            last_ttl: _,
             last_seqno,
             last_heard,
             interval_estimate_ms,

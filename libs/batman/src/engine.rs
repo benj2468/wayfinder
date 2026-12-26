@@ -274,10 +274,11 @@ impl<
     }
 
     /// The best of `eligible`, the one ranking every selection shares: a
-    /// neighbor that is not [unfit](Self::unfit), then a path that is not
+    /// neighbor that has not missed its keep-alives, then a path that is not
     /// [late](Self::path_late), then the highest
-    /// [`effective_tq`](Self::effective_tq). A tie goes to `current`, the next
-    /// hop in use, and failing that to the later path.
+    /// [`effective_tq`](Self::effective_tq), with refused neighbors placed as
+    /// [`rank`](Self::rank) says. A tie goes to `current`, the next hop in use,
+    /// and failing that to the later path.
     ///
     /// Lateness only orders. A late path is still chosen when nothing better
     /// is left, so it never costs a route (design 34).
@@ -299,18 +300,38 @@ impl<
     /// Where `path` ranks among `others`, highest best: the key
     /// [`best_ranked`](Self::best_ranked) selects by and
     /// [`displace_weakest`](Self::displace_weakest) admits by.
+    ///
+    /// A path in good order comes first, then one through a
+    /// [refused](Self::note_refused) neighbor, then the rest. The refused one
+    /// goes before a path that is late, or that another node
+    /// [offers as a last resort](Self::offered_as_last_resort), because either
+    /// may lead back through this node. That would be a loop, and with every
+    /// offer in it at TQ 0 nothing would end it.
     fn rank<'a>(
         &self,
         now: core::time::Duration,
         path: &NeighborStats,
         others: impl Iterator<Item = &'a NeighborStats>,
         seed_ms: u32,
-    ) -> (bool, bool, u8) {
-        (
-            !self.unfit(now, path.neighbor_ident),
-            !Self::path_late(Millis::from_duration(now), path, others, seed_ms),
-            self.effective_tq(now, path),
-        )
+    ) -> (u8, bool, bool, u8) {
+        let alive = !self.keepalive_missed(now, path.neighbor_ident);
+        let on_time = !Self::path_late(Millis::from_duration(now), path, others, seed_ms);
+        let tier = if self.refused(path.neighbor_ident) {
+            u8::from(alive)
+        } else if alive && on_time && !Self::offered_as_last_resort(path) {
+            2
+        } else {
+            0
+        };
+        (tier, alive, on_time, self.effective_tq(now, path))
+    }
+
+    /// Whether some node on `path` offered it as a last resort: at TQ 0, after
+    /// too few hops for the hop penalty to explain that. The node's next hop is
+    /// [unfit](Self::unfit). A poor link under a short path reads the same.
+    fn offered_as_last_resort(path: &NeighborStats) -> bool {
+        let hops = u32::from(crate::EMIT_TTL.saturating_sub(path.last_ttl)) + 1;
+        path.last_tq == 0 && hops * u32::from(crate::HOP_PENALTY) < u32::from(u8::MAX)
     }
 
     /// Give `newcomer` the slot of the weakest path in `orig`'s full record, if
@@ -669,24 +690,15 @@ impl<
         self.recompute_all_best(now);
     }
 
-    /// Record that `neighbor` answered a challenge on `iface` without earning a
-    /// new proof. A proof it still holds moves to `iface` and ends when it would
-    /// have: the interface it was on may be dead, and this one is not.
-    pub fn note_answered_on(&mut self, neighbor: Mac, iface: usize) {
-        if let Some(proof) = self.proven.get_mut(&neighbor) {
-            proof.iface = iface as u8;
-        }
-    }
-
     /// Record whether `neighbor` is now being refused for not delivering, which
     /// marks the proof it holds. Call it after [`note_proven`](Self::note_proven).
     ///
-    /// A refused neighbor can still hold a proof: an old one that has not
-    /// lapsed, or a new one because it is a
-    /// [sole path](Self::is_sole_path). Such a proof is a last resort. It keeps
-    /// the neighbor selectable, but behind every neighbor that delivers,
-    /// whatever their TQ, and so it cannot keep one of those out of a full
-    /// record either. Does nothing for a neighbor without a proof.
+    /// A refused neighbor stays selectable, but only as a last resort: behind
+    /// every neighbor that offers a route in good order, whatever their TQ
+    /// ([`rank`](Self::rank)). It cannot keep one of those out of a full record
+    /// either. So refusing one never cuts this node off, and nothing has to
+    /// decide whether it is the only way. Does nothing for a neighbor without a
+    /// proof.
     pub fn note_refused(&mut self, now: core::time::Duration, neighbor: Mac, refused: bool) {
         if let Some(proof) = self.proven.get_mut(&neighbor)
             && proof.refused != refused
@@ -703,8 +715,12 @@ impl<
     /// own goes back to it and offers it here, which it could not while its
     /// route ran through this node.
     fn unfit(&self, now: core::time::Duration, neighbor: Mac) -> bool {
-        self.keepalive_missed(now, neighbor)
-            || self.proven.get(&neighbor).is_some_and(|p| p.refused)
+        self.keepalive_missed(now, neighbor) || self.refused(neighbor)
+    }
+
+    /// Whether `neighbor` is [refused](Self::note_refused).
+    fn refused(&self, neighbor: Mac) -> bool {
+        self.proven.get(&neighbor).is_some_and(|p| p.refused)
     }
 
     /// [`refresh_selection`](Self::refresh_selection) for every record.
@@ -746,49 +762,6 @@ impl<
                 crate::MAX_MISSED_PROOFS,
             )
         })
-    }
-
-    /// Whether `neighbor` is the only way this node hears to everywhere it
-    /// leads: no originator with a fresh path through it also has a fresh path
-    /// through another neighbor that is proven and that `counts` accepts.
-    ///
-    /// `false` when nothing fresh leads through `neighbor` at all. An unproven
-    /// neighbor is no alternative, because selection would not use it. One that
-    /// this node hears but that never hears this node stays unproven for good.
-    ///
-    /// Every originator must be without an alternative, not just one. OGMs
-    /// flood, so where a real alternative exists it covers the rest too, and a
-    /// recorded OGM of a departed node, replayed as if from `neighbor`, would
-    /// make `neighbor` the only path to *that* node at will.
-    pub fn is_sole_path(
-        &self,
-        now: core::time::Duration,
-        neighbor: Mac,
-        counts: impl Fn(Mac) -> bool,
-    ) -> bool {
-        let seed_ms = self.seed_interval_ms();
-        let now_ms = Millis::from_duration(now);
-        let mut leads_somewhere = false;
-        for record in self.originator_table.values() {
-            let mut via = false;
-            let mut alternative = false;
-            for path in &record.paths {
-                if Self::path_stale(now_ms, path, seed_ms) {
-                    continue;
-                }
-                if path.neighbor_ident == neighbor {
-                    via = true;
-                } else {
-                    alternative |=
-                        counts(path.neighbor_ident) && self.proof_current(now, path.neighbor_ident);
-                }
-            }
-            if via && alternative {
-                return false;
-            }
-            leads_somewhere |= via;
-        }
-        leads_somewhere
     }
 
     /// How long a next-hop proof stays current after the neighbor answers.
@@ -2269,12 +2242,14 @@ impl<
                         Self::blend_interval_ms(path.interval_estimate_ms, gap_ms);
                 }
                 path.last_tq = computed_tq;
+                path.last_ttl = ogm.ttl;
                 path.last_seqno = incoming_seqno;
                 path.last_heard = now_ms;
             } else {
                 let newcomer = NeighborStats {
                     neighbor_ident: frame.src,
                     last_tq: computed_tq,
+                    last_ttl: ogm.ttl,
                     last_seqno: incoming_seqno,
                     last_heard: now_ms,
                     // Unsampled until a second OGM gives a gap to measure; the
@@ -2397,7 +2372,15 @@ impl<
 
                 let mut outbound_ogm = ogm;
                 outbound_ogm.ttl -= 1;
-                outbound_ogm.tq = computed_tq.min(via_tq);
+                // A copy from a refused neighbor is worth nothing here. Passed
+                // on at the TQ of a route learned from an older number, it
+                // would let neighbors hand that TQ round in a circle, each
+                // time under a new number.
+                outbound_ogm.tq = if self.refused(frame.src) {
+                    0
+                } else {
+                    computed_tq.min(via_tq)
+                };
 
                 // Build the outgoing TVLV tail directly in the caller's
                 // scratchpad: every record the originator sent propagates
@@ -6292,45 +6275,6 @@ mod tests {
         );
     }
 
-    /// Design 36 §4.6. A neighbour is a sole path only while nothing it leads
-    /// to is heard another way.
-    #[test]
-    fn a_sole_path_is_one_with_no_other_way_to_anywhere_it_leads() {
-        let now = core::time::Duration::ZERO;
-        let mut engine = proving_engine();
-        assert!(!engine.is_sole_path(now, mac(2), |_| true), "leads nowhere");
-
-        feed(&mut engine, 0, &ogm_via(2, 2, 1, 255));
-        feed(&mut engine, 0, &ogm_via(4, 2, 1, 255));
-        assert!(engine.is_sole_path(now, mac(2), |_| true));
-
-        // Another neighbour that leads somewhere else is no alternative.
-        feed(&mut engine, 0, &ogm_via(3, 3, 1, 255));
-        assert!(engine.is_sole_path(now, mac(2), |_| true));
-
-        // One that leads to the same place is, once it is proven and unless
-        // the caller rules it out. An unproven one may never hear this node.
-        feed(&mut engine, 0, &ogm_via(4, 3, 1, 100));
-        assert!(engine.is_sole_path(now, mac(2), |_| true));
-        engine.note_proven(now, mac(3), 0);
-        assert!(!engine.is_sole_path(now, mac(2), |_| true));
-        assert!(engine.is_sole_path(now, mac(2), |m| m != mac(3)));
-    }
-
-    /// An outsider can replay a recorded OGM of a node that has left, as if
-    /// from a neighbour. That makes the neighbour the only path to a node that
-    /// is not there, which must not count as cutting something off.
-    #[test]
-    fn one_unreachable_originator_does_not_make_a_sole_path() {
-        let now = core::time::Duration::ZERO;
-        let mut engine = proving_engine();
-        feed(&mut engine, 0, &ogm_via(2, 2, 1, 255));
-        feed(&mut engine, 0, &ogm_via(2, 3, 1, 100));
-        feed(&mut engine, 0, &ogm_via(9, 2, 1, 255));
-        engine.note_proven(now, mac(3), 0);
-        assert!(!engine.is_sole_path(now, mac(2), |_| true));
-    }
-
     /// A neighbour refused for not delivering is used only while nothing better
     /// is: a proven one takes over at once, however low its TQ.
     #[test]
@@ -6393,9 +6337,34 @@ mod tests {
         assert_eq!(engine.next_hop(now, mac(4)), Some(mac(3)));
     }
 
+    /// What a refused neighbour's new advert is passed on with is not the TQ of
+    /// a route learned from an older one. Three nodes that all refuse their one
+    /// relay could otherwise hand that TQ round, each time under a new number,
+    /// and send their data round with it.
+    #[test]
+    fn a_refused_neighbours_advert_is_passed_on_at_zero() {
+        let now = core::time::Duration::ZERO;
+        let mut engine = proving_engine();
+        engine.configure_interface_ogm(0, I_MIN, I_MAX, now);
+        for via in [2, 3] {
+            engine.note_proven(now, mac(via), 0);
+        }
+        feed(&mut engine, 0, &ogm_via(4, 3, 1, 200));
+        engine.note_refused(now, mac(2), true);
+
+        assert_eq!(
+            reflood_claim(&mut engine, 0, &ogm_via(4, 2, 2, 255)),
+            Some((Some(mac(3)), 0))
+        );
+        // Its own copy of the new number is worth what it says.
+        assert_eq!(
+            reflood_claim(&mut engine, 0, &ogm_via(4, 3, 3, 200)),
+            Some((Some(mac(3)), 190))
+        );
+    }
+
     /// Four refused neighbours fill the record. They must not keep out one that
-    /// delivers, or none of them would ever have an alternative, and all four
-    /// would be exempt from refusal as sole paths.
+    /// delivers, or this node would never leave them.
     #[test]
     fn refused_neighbours_cannot_fill_a_record() {
         let now = core::time::Duration::ZERO;
@@ -6409,35 +6378,6 @@ mod tests {
         feed(&mut engine, 0, &ogm_via(9, 6, 1, 100));
 
         assert_eq!(engine.next_hop(now, mac(9)), Some(mac(6)));
-        assert!(!engine.is_sole_path(now, mac(2), |m| m == mac(6)));
-    }
-
-    /// An alternative that has aged out is none.
-    #[test]
-    fn a_stale_path_is_no_alternative() {
-        let mut engine = proving_engine();
-        feed(&mut engine, 0, &ogm_via(4, 3, 1, 100));
-        let late = 1_000;
-        feed(&mut engine, late, &ogm_via(4, 2, 2, 255));
-        let now = core::time::Duration::from_secs(late);
-        engine.note_proven(now, mac(3), 0);
-        assert!(engine.is_sole_path(now, mac(2), |_| true));
-    }
-
-    /// An answer that earns no proof moves the one still held to the interface
-    /// it came in on, and neither extends nor creates one.
-    #[test]
-    fn an_uncredited_answer_moves_the_proof_but_does_not_renew_it() {
-        let mut engine = proving_engine();
-        let secs = core::time::Duration::from_secs;
-        engine.note_answered_on(mac(2), 1);
-        assert_eq!(engine.proven_interface(secs(0), mac(2)), None);
-
-        engine.note_proven(secs(0), mac(2), 0);
-        engine.note_answered_on(mac(2), 1);
-        assert_eq!(engine.proven_interface(secs(0), mac(2)), Some(1));
-        let lapsed = engine.proof_lifetime() + secs(1);
-        assert_eq!(engine.proven_interface(lapsed, mac(2)), None);
     }
 
     /// Once proven, the same path is selectable by both routes.

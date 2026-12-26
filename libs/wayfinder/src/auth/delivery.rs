@@ -262,28 +262,24 @@ impl<
             .any(|r| r.mac == neighbor && r.quarantined(now, base))
     }
 
-    /// Whether `report`, from a genuine proof response of `neighbor`'s, earns
-    /// it a proof (design 36 §4.4).
+    /// Judge `report`, from a genuine proof response of `neighbor`'s, and say
+    /// whether the response counts as a proof (design 36 §4.4).
     ///
     /// With no baseline, or one from another run of the neighbour's count, the
-    /// report only sets one and earns nothing: a proof that cannot be judged
-    /// must not be a way round the check.
+    /// report only sets one and the answer is `false`: a proof that cannot be
+    /// judged must not be a way round the check.
     ///
-    /// `sole_path` turns a refusal into a warning (§4.6). It overrides a
-    /// refusal still running as well, or a neighbour struck while there was an
-    /// alternative would stay refused after the alternative died.
+    /// A neighbour that fails is refused from here on
+    /// ([`is_quarantined`](Self::is_quarantined)) but still proven, so that it
+    /// can be used where there is no other way (§4.6). It is judged on what it
+    /// is sent then too, and failing again starts a longer refusal.
     ///
     /// A refusal counts from now, or from when the neighbour's proof must have
     /// lapsed if it answered nothing for longer than that. One that was out of
     /// reach has carried nothing since, so it has served that time already. A
     /// relay that falls silent on purpose gains nothing: it gets the same
     /// strike and is off the route for as long.
-    pub(super) fn judge_delivery(
-        &mut self,
-        neighbor: Mac,
-        report: DeliveryReport,
-        sole_path: bool,
-    ) -> bool {
+    pub(super) fn judge_delivery(&mut self, neighbor: Mac, report: DeliveryReport) -> bool {
         let (now, base) = (self.now.as_secs() as u32, self.quarantine_base());
         let proof_lasts = self.key_hold;
         let Some(row) = self.live_row(neighbor) else {
@@ -291,10 +287,6 @@ impl<
         };
         let last_answer = core::mem::replace(&mut row.answered_at, now);
         row.forget_old_strikes(now, base);
-        if row.quarantined(now, base) && !sole_path {
-            tracing::trace!(?neighbor, "auth: proof refused, neighbor is quarantined");
-            return false;
-        }
         let latest = Baseline {
             sent: row.asked,
             report,
@@ -326,13 +318,11 @@ impl<
         row.clean_rounds = 0;
         row.strikes = (row.strikes + 1).min(MAX_STRIKES);
         row.struck_at = now.min(last_answer.saturating_add(proof_lasts));
-        let credited = sole_path || !row.quarantined(now, base);
         tracing::debug!(
             ?neighbor,
             sent,
             accepted,
             strikes = row.strikes,
-            credited,
             "auth: next hop is not delivering"
         );
         alarm!(
@@ -343,7 +333,7 @@ impl<
             sent,
             accepted
         );
-        credited
+        true
     }
 
     /// Seconds the first refusal lasts: [`QUARANTINE_INTERVALS`] of the
@@ -719,18 +709,17 @@ mod tests {
             }
         }
 
-        /// One proof round, two seconds on: whether `b` is credited.
-        fn round_when(&mut self, sole_path: bool) -> bool {
+        /// One proof round, two seconds on: whether `b` is proven.
+        fn answer(&mut self) -> bool {
             self.wait(2);
             let nonce = self.a.issue_challenge(mac(3)).expect("a live neighbour");
             let body = self.b.answer_challenge(mac(2), &nonce).expect("live");
-            self.a
-                .verify_challenge_response(mac(3), &body, sole_path)
-                .expect("a genuine answer")
+            self.a.verify_challenge_response(mac(3), &body)
         }
 
+        /// The same: whether `b` is proven and not refused.
         fn round(&mut self) -> bool {
-            self.round_when(false)
+            self.answer() && !self.a.is_quarantined(mac(3))
         }
 
         /// Both rounds a new neighbour takes to be credited.
@@ -825,10 +814,7 @@ mod tests {
         let nonce = pair.a.issue_challenge(mac(3)).expect("live");
         let body = pair.b.answer_challenge(mac(2), &nonce).expect("live");
         pair.data(40, 40);
-        assert_eq!(
-            pair.a.verify_challenge_response(mac(3), &body, false),
-            Some(true)
-        );
+        assert!(pair.a.verify_challenge_response(mac(3), &body));
         assert!(pair.round());
         assert_eq!(pair.strikes(), 0);
     }
@@ -921,16 +907,13 @@ mod tests {
     }
 
     /// Only silence counts. A neighbour that answers while it is refused, and
-    /// is then judged on what the old proof still sent it, waits in full.
+    /// fails again on what it was sent as a last resort, waits in full.
     #[test]
     fn an_answering_neighbour_serves_no_time_early() {
         let mut pair = Pair::proven();
         pair.data(16, 0);
         assert!(!pair.round());
         pair.data(16, 0);
-        for _ in 0..9 {
-            assert!(!pair.round());
-        }
         assert!(!pair.round(), "judged on the second sixteen");
         assert_eq!(pair.strikes(), 2);
         pair.wait(2 * BASE - 1);
@@ -953,19 +936,18 @@ mod tests {
         }
     }
 
-    /// Test 11: the only path is alarmed, not cut off, and is refused as soon
-    /// as there is another.
+    /// Test 11: a refused neighbour is alarmed and still proven, so it can
+    /// carry traffic that has no other way.
     #[test]
-    fn a_sole_path_is_alarmed_but_credited() {
+    fn a_refused_neighbour_is_alarmed_but_still_proven() {
         let mut pair = Pair::proven();
         let alarms = failing_alarms(|| {
             pair.data(16, 0);
-            assert!(pair.round_when(true));
-            assert_eq!(pair.strikes(), 1);
+            assert!(pair.answer());
+            assert!(pair.a.is_quarantined(mac(3)));
         });
         assert_eq!(alarms, 1);
-        assert!(!pair.round_when(false), "an alternative appeared");
-        assert!(pair.round_when(true), "and died again");
+        assert!(pair.answer(), "for as long as the refusal lasts");
     }
 
     /// The alarm ends when data arrives again.
@@ -974,9 +956,9 @@ mod tests {
         let mut pair = Pair::proven();
         let alarms = failing_alarms(|| {
             pair.data(16, 0);
-            pair.round_when(true);
+            assert!(!pair.round());
             pair.data(16, 16);
-            assert!(pair.round_when(true));
+            assert!(pair.answer());
         });
         assert_eq!(alarms, 0);
     }
