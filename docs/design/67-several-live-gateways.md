@@ -230,9 +230,33 @@ Earlier runs on other seeds (6 to 8 each) tried other parts one at a time:
 - **More than 16 hosts on the far side:** the gateway lists those it hears best, and
   another gateway lists the rest. A host in no list is sent through the nearest gateway.
 
-- **An advert too big for the link.** A signed advert is about 260 bytes, and a full gateway record
-  adds 95. ESP-NOW carries 250. #584 and #585 make adverts fit each link. The hosts list has
-  to be the first thing cut, since the flag matters more. The build has to test this.
+- **An advert too big for a link** is covered in §5.1.
+
+### 5.1 Advert sizes
+
+**A gateway sends one size on every link,** signed once. Nobody shortens it: the records are
+signed, so a relay that cut the hosts list would break the signature. (#585 lets relays cut
+revocations because the signature does not cover those.) A copy per link would need a
+signature per link under one sequence number, and is not worth it, because the only link
+too small is BLE:
+
+| the largest advert, forwarded | bytes | BLE (cap 270) | 802.15.4, raw LoRa, RYLR998 (cap 512) | ESP-NOW (1,468, #455) |
+|---|---|---|---|---|
+| certificate fetched separately, 16 hosts and a gone record | 122 + 95 + 10 = 227 | fits | fits | fits |
+| full certificate, the same | 270 + 95 + 10 = 375 | **no** | fits | fits |
+| full certificate, a host record only | 270 + 8 = 278 | **no** | fits | fits |
+
+- **So a secured mesh with a BLE link needs `lazy_cert_distribution`** before gateways or host
+  records are turned on, and `wayfinder-tap` warns at startup if it is off. Up to 6 multicast
+  groups then still fit beside the records. With a full certificate not even the host
+  record fits, so a smaller hosts list would not help, and the list needs no setting.
+- **Lazy adverts still carry the full certificate now and then,** and those do not cross BLE.
+  Nodes behind it fetch the certificate instead, and three missed intervals are allowed before a
+  gateway is stale (§3.2).
+- **What a relay does:** nothing new. It hands the advert to the link, which refuses it, counts the
+  failure and raises the alarm, as #585 does for any advert with nothing left to cut.
+- **The test, owed by step 2 of §10:** a relayed gateway advert of each size above, over links
+  of 270 and 512 bytes. It arrives and verifies, or is refused whole and counted, never cut.
 
 ## 6. When to use which
 
