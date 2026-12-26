@@ -400,7 +400,7 @@ impl CertReqBudget {
 #[derive(Clone, Copy, Debug)]
 struct CertAnnouncement {
     /// Full-certificate OGMs still owed since the certificate in force
-    /// changed.
+    /// changed, or since a member asked for it.
     remaining: u8,
     /// Fingerprint OGMs since the last full-certificate one, once the
     /// announcement is spent.
