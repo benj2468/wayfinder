@@ -171,7 +171,9 @@ no clear gain for one more message. Not recommended.
 
 **A hacked gateway** can still lie about one other. It can also claim to reach the base,
 or list every submarine at top quality, and swallow the traffic in either direction. That
-is the trust design 65 already puts in a gateway: revoke it, in both meshes. **On a mesh
+is the trust design 65 already puts in a gateway: revoke it, in both meshes. It can withhold
+its own revocation from nodes whose only path runs through it, and they trust it until its
+certificate expires. **On a mesh
 without certificates anyone can do all of this,** as they can already forge any advert.
 
 ## 4. Results
@@ -244,32 +246,37 @@ exception, for revocations, below. A shorter copy for a small link would be easy
 node already builds and signs a separate advert for each of its links. It would not help:
 the only link too small is BLE, and there the certificate is what does not fit.
 
-| the largest advert, forwarded | bytes | BLE (cap 270) | 802.15.4, raw LoRa, RYLR998, ESP-NOW (#455) (cap 512) |
-|---|---|---|---|
-| certificate fetched separately, 16 hosts and a gone record | 122 + 95 + 10 = 227 | fits | fits |
-| full certificate, the same | 270 + 95 + 10 = 375 | **no** | fits |
-| full certificate, a host record only | 270 + 8 = 278 | **no** | fits |
+| the largest advert, forwarded | full certificate | its fingerprint instead | BLE (cap 270) | other links (cap 512) |
+|---|---|---|---|---|
+| 16 hosts and a gone record | 270 + 95 + 10 = 375 | 227 | fingerprint only | both fit |
+| a host record only | 270 + 8 = 278 | 130 | fingerprint only | both fit |
 
-- **So a secured mesh with a BLE link needs `lazy_cert_distribution`** before gateways or host
-  records are turned on, and `wayfinder-tap` warns at startup if it is off. Up to 6 multicast
-  groups then still fit beside the records.
-- **Lazy adverts still carry the full certificate at times:** every 8th, and the first three
-  after it changes. On its own BLE link a node sends the fingerprint instead when the
-  certificate does not fit (`augment_ogm_lazy`, with #584). A *relay* cannot swap them, so
-  over a relay's BLE link those adverts are lost, and the nodes behind it fetch the certificate.
-- **After a renewal that is three lost in a row,** at the normal pace, because a renewal does not
-  speed adverts up. Nodes behind that relay see the gateway go stale for up to one
-  interval. They move to another, or keep it if it is their only one (§3.2).
-- **Revocations go first.** Over BLE a revocation (96 bytes) does not fit beside 16 hosts. While a
-  gateway owes one to a link, its adverts there list only as many hosts as leave room for it: 9,
-  or fewer if it has joined multicast groups. Otherwise a gateway would never pass a
-  revocation on over BLE, as in `wf-anmm` (#584). A host left out goes through the nearest gateway
-  until the next full list.
-- **What a relay does:** nothing new. It hands the advert to the link, which refuses it, counts the
-  failure and raises the alarm, as #585 does for any advert with nothing left to cut.
-- **The tests, owed by step 2 of §10:** a relayed gateway advert of each size above, over links
-  of 270 and 512 bytes, arrives and verifies, or is refused whole and counted, never cut. And a
-  gateway with 16 hosts and a pending revocation sends the revocation over a 270-byte link.
+"Other links" are 802.15.4, raw LoRa, RYLR998 and ESP-NOW (#455). With the fingerprint, up to
+6 multicast groups fit over BLE beside the records.
+
+- **On a link the advert does not fit, a relay swaps the certificate for its fingerprint, and
+  only then cuts revocations.** The signature covers the full certificate whichever form is
+  sent, so it still verifies at a node that holds the certificate. One that does not asks for
+  it, as for any fingerprint. Without the swap, BLE refuses every such advert whole, and nodes
+  behind that relay can lose the gateway: for a while after a renewal, and for good if the
+  gateway keeps sending full certificates, as #594 does while its key cache is full. An outsider
+  could cause it too, by replaying a certificate request. The swap also fixes `wf-xw0d`.
+- **On its own links** a node already sends the fingerprint when the certificate does not fit, if
+  `lazy_cert_distribution` is on (`augment_ogm_lazy`, with #584). A secured mesh with a BLE
+  link needs that setting before gateways or host records are turned on, and `wayfinder-tap`
+  warns at startup if it is off.
+- **Revocations go first,** before the certificate and before the hosts list. While a node owes a
+  link a revocation (96 bytes) that does not fit beside the full certificate, it sends the
+  fingerprint there. A gateway then also lists only as many hosts as leave room: 9 over BLE,
+  or fewer if it has joined multicast groups. Otherwise it would never pass a revocation on
+  over BLE, as in `wf-anmm` (#584). A host left out goes through the nearest gateway until
+  the next full list.
+- **Sent is not received.** Beside faster links, BLE may get a revocation once, and a lost one is not
+  repeated. For nodes whose only path is that link the repair is design 48, still proposed.
+- **The tests, owed by step 2 of §10:** a relayed gateway advert with a full certificate, over a
+  270-byte link, verifies at a node that holds the certificate and makes one that does not
+  ask for it. Over 512 bytes it arrives unchanged. A gateway with 16 hosts and a pending
+  revocation sends the revocation over a 270-byte link.
 
 ## 6. When to use which
 
