@@ -23,20 +23,32 @@ Before wf-k3y5 the first originators cached kept their slots for good and the re
 
 **Tracked traffic cannot be hit on any node we ship.** No board profile sets `tracked_dests` or `reporting_sources`, so both are 0 (`libs/interfaces/src/lib.rs:122`), and `wayfinder-tap` holds 1,024 keys. This is from reading the code. What is left is lazy certificates.
 
-**Lazy certificates lose most when many radios talk to one.** `key-cache/run.py` on `agent/security/key-cache-measurements`, run against `main` at `d24e56ee`. 30 radios, 60 s, 6 seeds a row, every radio with the same number of slots. Delivery, mean and worst run:
+**Lazy certificates cause rare, long outages when many radios talk to one.** `wf-22cc/` on `claude/project-thread-2ax8ea` (the traffic of `key-cache/run.py` on `agent/security/key-cache-measurements`), against `main` at `d24e56ee`. 30 radios with at most 8 neighbours each on the grid, 60 s, every radio with the same number of slots. Delivery, mean and worst run:
 
-| layout | certificates | key slots | to a random radio | to one common radio |
-| --- | --- | --- | --- | --- |
-| grid | lazy | 64 | 99.7% (99.2%) | 99.9% (99.7%) |
-| grid | lazy | 16 | 97.1% (95.2%) | **86.6% (48.4%)** |
-| grid | lazy | 8 | 93.2% (78.7%) | **80.9% (22.0%)** |
-| grid | full | 16 | 100.0% (99.9%) | 99.9% (99.5%) |
-| dense | lazy | 64 | 99.8% (99.7%) | 99.9% (99.7%) |
-| dense | lazy | 16 | 97.9% (96.4%) | **84.3% (8.6%)** |
-| dense | full | 16 | 99.4% (98.1%) | 99.7% (99.4%) |
+| layout | certificates | key slots | seeds | to a random radio | to one common radio |
+| --- | --- | --- | --- | --- | --- |
+| grid | full | 16 | 6 | 100.0% (99.9%) | 99.9% (99.5%) |
+| grid | lazy | 64 | 6 | 99.7% (99.2%) | 99.9% (99.7%) |
+| grid | lazy | 16 | 75 | 97.5% (92.3%) | **94.8% (8.1%)** |
+| grid | lazy | 8 | 10 | 92.7% (78.7%) | **85.4% (21.9%)** |
+| dense | lazy | 16 | 50 | 98.1% (94.1%) | **96.2% (8.6%)** |
 
-The loss comes in whole outages: of the 12 runs with 16 slots, 2 lost more than half of the traffic to the common radio, and 7 lost less than 1%. The cause of those outages is not traced. A first set of runs with random pairs only (`wf-k3y5/run.py` on `claude/project-thread-2ax8ea`, 10 seeds) gave 97.6% with 16 slots, and hid this.
+With 16 slots on the grid, 49 of the 75 runs lose under 1% to the common radio, 11 lose over 10%, and 2 lose over half. An earlier version of this bean gave 84 to 87%, from 6 seeds a row, which happened to include the worst runs.
 
-**Not measured:** LoRa, moving radios and real boards. Lazy certificates are off by default and meant for slow links such as LoRa.
+**The cause, traced on one run (grid, seed 3).** The common radio's certificate is displaced from its neighbours' full caches. Its adverts carry only a fingerprint, so nobody can verify or pass them on. A neighbour may ask for the certificate twice in a burst and then once per 30 s, and an advert carries the full one only every 8th time (`CERT_BEACON_EVERY`). Each of those can be lost to an ordinary collision, and nothing repeats it soon.
 
-**To repeat it:** set `MAX_NEIGHBOR_KEYS` (`libs/wayfinder/src/auth/mod.rs`) and `neighbor_keys` of `default` (`libs/wayfinder/src/lib.rs`) to the number of slots, set `lazy_cert_distribution` to `true` in the router's constructor in that file, and rebuild `wayfinder-py`. Seeds 3 (grid) and 2 (dense) show the outages.
+**With more neighbours in use than slots it should be worse. Read in the code, not simulated.** Every slot is then held, so `cache_neighbor` refuses the key (`RefusedFull`, `libs/wayfinder/src/auth/pairwise.rs`) and `ingest_cert_reply` drops the certificate it asked for (`auth/distribution.rs`). `verify_ogm` then answers `NeedCert` to every fingerprint advert, so the radio loses most of that originator's adverts, and probably its route. With full certificates it loses only the key. An insider with one certificate per slot could therefore keep newcomers out of the routes, not only out of the key cache.
+
+**Tried, no gain.** A request that is accepted makes the originator put its full certificate on its next adverts (`owe-full-cert.patch`). Change in delivery to the common radio on the grid with 16 slots, paired by seed:
+
+| full adverts per request | seeds | change, points | bytes sent |
+| --- | --- | --- | --- |
+| 1 | 75 | +1.1 ± 2.1 | +2% |
+| 3 | 35 | +1.7 ± 2.3 | +19% |
+| 8 | 25 | +4.7 ± 3.3 | +53% |
+
+None is clearly above noise (± is one standard error), and the third costs nearly as much as full certificates (+69%). Not tried: keeping direct neighbours' certificates ahead of distant ones when one must go, which looks more promising.
+
+**Until it is fixed,** leave lazy certificates off on any mesh with more radios than key slots (16 on nRF and ESP boards, 8 on STM32).
+
+**Not measured:** LoRa, moving radios and real boards. The simulated radios also had 16 slots for open certificate requests, where nRF and ESP boards have 4 and STM32 boards 2, so a board may do worse.
