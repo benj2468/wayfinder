@@ -25,6 +25,8 @@ With full certificates, the default, radios with the STM32 boards' table sizes (
 
 So the key slots cost the STM32 boards about 2 points at 30 radios and 51 at 60. On the nRF and ESP boards they cost under 1 point at 60. wf-k3y5 was judged at 30 radios only, so it did not show this.
 
+**To repeat it:** the `build.sh` beside `run.py` caps only the key slots. For the 16- and 32-route rows, `originators` must be cut as well, in the `default` profile (`libs/wayfinder/src/lib.rs:97`). The output of these runs is not stored on that branch, so the table is the only record.
+
 **Why low:** 60 signed radios are far more than these boards are meant for. They only have LoRa, where design 65 (#573) calculates room for about 5 to 8 signed radios on one channel. These runs used a fast channel with no airtime limit.
 
 **Not traced:** why 8 keys fail at 60 radios when each has at most 8 neighbours. A likely reason is that a neighbour's key is displaced by a distant one before it is ever held, as in wf-k3y5.
