@@ -267,6 +267,12 @@ impl<
             return None;
         }
 
+        // Also after the rate limiter, and after proof of possession: only a
+        // member's own request makes this node spend the airtime. A recorded
+        // one can be replayed once per window, which at worst holds this node
+        // at what it sends with lazy distribution off.
+        self.announce_after_request();
+
         // After the rate limiter, so a flood of these costs one X25519 per
         // window rather than one per frame.
         let Ok(pairwise_key) = self.keypair.pairwise_key(&verified.x_pubkey) else {

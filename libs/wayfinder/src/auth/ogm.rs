@@ -80,10 +80,16 @@ impl<
         // Design 39 §4.2: the full certificate on this interface's first
         // `CERT_ANNOUNCE_COUNT` OGMs and every `CERT_BEACON_EVERY`th after, so
         // a neighbour learns it without spending a fetch from its budget.
+        //
+        // And on every OGM while this node's own key cache is full. The mesh
+        // then has more members than slots, so other nodes are displacing this
+        // certificate as this node displaces theirs, and one that has lost it
+        // drops the fingerprint OGMs instead of passing them on: whole parts
+        // of the mesh lose their route here for tens of seconds (wf-22cc).
         let Some(slot) = self.cert_announcements.get(iface_idx).copied() else {
             return self.augment_ogm_with_cert_record(buf, len, false);
         };
-        if slot.due() {
+        if slot.due() || self.neighbors.is_full() {
             // The full record is checked for room before anything is
             // written, so a `None` here leaves `buf` as it was. A link with
             // room for the fingerprint but not the certificate still carries
@@ -105,6 +111,19 @@ impl<
     /// changed, and neighbours hold the old one at best.
     pub(super) fn rearm_cert_announcement(&mut self) {
         self.cert_announcements = [CertAnnouncement::armed(); crate::MAX_INTERFACES];
+    }
+
+    /// Owe the full certificate on every interface's next
+    /// [`CERT_BEACON_EVERY`] lazy OGMs: a member could not resolve this node's
+    /// fingerprint, so others may not hold the certificate either.
+    ///
+    /// The `CertReply` reaches only the member that asked. This covers a node
+    /// whose own cache has room for the whole mesh, a Linux gateway among
+    /// boards, which a full cache would never tell (wf-22cc).
+    pub(super) fn announce_after_request(&mut self) {
+        for slot in &mut self.cert_announcements {
+            slot.remaining = slot.remaining.max(CERT_BEACON_EVERY);
+        }
     }
 
     /// Spend every interface's announcement, so the next lazy OGMs carry the
