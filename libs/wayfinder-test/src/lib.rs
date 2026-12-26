@@ -42,6 +42,9 @@ pub mod prelude {
 mod integration_tests;
 
 #[cfg(test)]
+mod ble_integration_tests;
+
+#[cfg(test)]
 mod link_error_tests;
 
 #[cfg(test)]

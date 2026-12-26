@@ -51,12 +51,10 @@ impl<
     /// instead — see that method for details; the two are otherwise
     /// identical (same signed message, same revocation attachment).
     ///
-    /// `iface_idx` is the interface the OGM is built for. It is unused for
-    /// now: design 45 §3.2 uses it to make every pending revocation record
-    /// cross every link, a capped one included.
+    /// `iface_idx` is the interface the OGM is built for: a pending revocation
+    /// that has not crossed it yet is attached first (design 45 §3.2).
     pub fn augment_ogm(&mut self, iface_idx: usize, buf: &mut [u8], len: usize) -> Option<usize> {
-        let _ = iface_idx;
-        self.augment_ogm_with_cert_record(buf, len, false)
+        self.augment_ogm_with_cert_record(iface_idx, buf, len, false)
     }
 
     /// The lazy-cert-distribution counterpart to
@@ -70,7 +68,7 @@ impl<
     /// verifier reconstructs the same signed message from whichever cert its
     /// cache holds for the fingerprint. Otherwise identical: same TVLV/
     /// signature failure modes, same revocation attachment, and the same
-    /// (for now unused) `iface_idx`.
+    /// `iface_idx`.
     pub fn augment_ogm_lazy(
         &mut self,
         iface_idx: usize,
@@ -81,19 +79,19 @@ impl<
         // `CERT_ANNOUNCE_COUNT` OGMs and every `CERT_BEACON_EVERY`th after, so
         // a neighbour learns it without spending a fetch from its budget.
         let Some(slot) = self.cert_announcements.get(iface_idx).copied() else {
-            return self.augment_ogm_with_cert_record(buf, len, false);
+            return self.augment_ogm_with_cert_record(iface_idx, buf, len, false);
         };
         if slot.due() {
             // The full record is checked for room before anything is
             // written, so a `None` here leaves `buf` as it was. A link with
             // room for the fingerprint but not the certificate still carries
             // the OGM, and the announcement stays owed.
-            if let Some(out) = self.augment_ogm_with_cert_record(buf, len, false) {
+            if let Some(out) = self.augment_ogm_with_cert_record(iface_idx, buf, len, false) {
                 self.cert_announcements[iface_idx].note(true);
                 return Some(out);
             }
         }
-        let out = self.augment_ogm_with_cert_record(buf, len, true)?;
+        let out = self.augment_ogm_with_cert_record(iface_idx, buf, len, true)?;
         if !slot.due() {
             self.cert_announcements[iface_idx].note(false);
         }
@@ -127,6 +125,7 @@ impl<
     /// other variant and silently fall through to "full cert."
     fn augment_ogm_with_cert_record(
         &mut self,
+        iface_idx: usize,
         buf: &mut [u8],
         len: usize,
         lazy: bool,
@@ -176,33 +175,25 @@ impl<
         off = Self::write_tvlv(buf, off, TvlvType::OgmSig, &signature);
 
         // Attach pending revocations (budgeted) so an emergency purge floods
-        // with this node's normal OGM traffic.  Bounded by both
-        // `MAX_REVOKE_PER_OGM` and the remaining buffer / `tvlv_len` headroom so
-        // an OGM cannot grow without limit; a record that does not fit this OGM
-        // keeps its budget for the next one.
+        // with this node's normal OGM traffic.  Bounded by the list's own
+        // `MAX_REVOKE_PER_OGM` and here by the remaining buffer / `tvlv_len`
+        // headroom so an OGM cannot grow without limit; a record that does not
+        // fit this OGM keeps its budget for the next one.
         let revoke_record = TVLV_HDR + REVOKE_LEN;
-        let mut attached = 0;
-        for (record, floods_left) in self.revocations.flood_budgets() {
-            if attached >= MAX_REVOKE_PER_OGM {
-                break;
-            }
-            if *floods_left == 0 {
-                continue;
-            }
+        self.revocations.attach_to_ogm(iface_idx, |record| {
             if off + revoke_record > buf.len() {
-                break;
+                return false;
             }
             let Some(next_tvlv_len) = u16::try_from(revoke_record)
                 .ok()
                 .and_then(|a| tvlv_len.checked_add(a))
             else {
-                break;
+                return false;
             };
             off = Self::write_tvlv(buf, off, TvlvType::Revoke, record.as_bytes());
             tvlv_len = next_tvlv_len;
-            *floods_left -= 1;
-            attached += 1;
-        }
+            true
+        });
 
         // Grow the header's tvlv_len to cover every record appended above.
         buf[TVLV_LEN_OFF..TVLV_LEN_OFF + 2].copy_from_slice(&tvlv_len.to_be_bytes());

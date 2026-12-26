@@ -4,7 +4,7 @@ title: 'fix(blue): a full-cert ogm carrying a revocation exceeds ble''s 270 b ca
 status: todo
 type: bug
 created_at: 2026-12-06T17:53:07Z
-updated_at: 2026-12-11T16:59:17Z
+updated_at: 2026-12-25T22:00:00Z
 ---
 
 🤖 **security-engineer**: found while measuring design 27 §10's fragment counts (roadmap S.2).
@@ -39,3 +39,22 @@ By `rules.md` (bugs before features) this is the routing-engineer's next task, a
 ---
 
 _Migrated from GitHub issue #233 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._
+
+## Progress
+
+- Design 45 part 1 is done (its PRs 1 to 3): a node's own adverts are built to
+  fit each link (`poll_due_ogms`, `libs/wayfinder-driver-core/src/lib.rs`), and
+  a revocation that has not crossed a link goes first there
+  (`RevocationList::attach_to_ogm`). Reproduced end to end over `blue`'s own
+  `BleLink` in `libs/wayfinder-test/src/ble_integration_tests.rs`: before, the
+  link refused the adverts and neither of two revocations crossed.
+- Seen once, with the sizing turned off, and not recorded by any test: two
+  full-certificate nodes, a fixed 30 ms interval, a fake advertiser that loses
+  nothing. Six adverts were refused, the neighbour heard nothing for 150 ms,
+  and it kept its route at the same TQ. This does not settle whether a real
+  Trickle interval or a lossy link would lose the route (design 45 §1).
+- Limit: a lazy node with 10 or more joined groups still sends no revocation
+  of its own over BLE (wf-anmm).
+- A record is sent over BLE, not confirmed: beside fast links it may get one
+  transmission, and a lost one is not repeated (design 48 proposes the repair).
+- Left: part 2, trimming the records from an advert this node relays.
