@@ -97,16 +97,17 @@ the node's own list changes, no neighbour agrees any more. A neighbour that goes
 silent for `5 × i_max` is forgotten.
 
 **Size of the table.** It has as many rows as the profile's `neighbor_keys`, since
-a node reads hashes only from neighbours whose OGMs it can verify. A row is about
-20 B: MAC, link, two flags and the back-off step, `seqno`, retry time, last heard,
-and when agreement began.
+a node reads hashes only from neighbours whose OGMs it can verify. A neighbour heard
+on two links takes two rows. A row is 24 B: MAC (6), link (1), two flags and the
+back-off step (1), and 4 each for `seqno`, retry time, last heard, and when
+agreement began.
 
 | profile | rows | RAM |
 |---|---|---|
-| STM32F411, WL55 | 8 | 160 B |
-| nRF52840, ESP32 family | 16 | 320 B |
-| `default` | 64 | 1.3 KB |
-| `host` | 1,024 | 20 KB |
+| STM32F411, WL55 | 8 | 192 B |
+| nRF52840, ESP32 family | 16 | 384 B |
+| `default` | 64 | 1.5 KB |
+| `host` | 1,024 | 24 KB |
 
 **When it is full,** a neighbour that differs takes the row of one that agrees.
 If no row agrees, or the newcomer itself agrees, the newcomer gets none. While
@@ -310,7 +311,7 @@ nothing needs reserving before a stable v1, so this is the time to do it.
 - **Keep #585.** It is faster by about one OGM per hop, but costs the most airtime,
   and leaves the BLE and missed-node problems open.
 - **A neighbour table sized apart from `neighbor_keys`** (design 48 proposed 4, 8 and
-  16). It would save 80 to 160 B on a board, and make the fallback to 6 repeats
+  16). It would save 96 to 192 B on a board, and make the fallback to 6 repeats
   common there.
 
 **Left for its own PR:** a relay can also swap a full certificate for its
