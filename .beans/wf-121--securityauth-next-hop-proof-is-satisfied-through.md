@@ -68,12 +68,12 @@ Design 36 is accepted with every recommendation in its §9 (Ben, on wf-208), so 
 
 ## Summary of Changes
 
-The last part of design 36 (§4.4-§4.6): a node now judges the delivery report in each next-hop proof. A neighbour that received under a quarter of the data sent to it is refused, for longer each time, and named in a `next_hop_not_delivering` alarm. If this node hears no other way, the neighbour is alarmed and kept.
+The last part of design 36 (§4.4-§4.6): a node now judges the delivery report in each next-hop proof. A neighbour that received under a quarter of the data sent to it is refused, for longer each time, and named in a `next_hop_not_delivering` alarm. A refused neighbour is used only where no other route is in good order.
 
 - The check: `OgmAuth::judge_delivery` (`libs/wayfinder/src/auth/delivery.rs`). Its one caller is `CentralRouter`'s handling of a proof response (`libs/wayfinder/src/lib.rs`), which every host and board shell goes through.
-- While a refused neighbour is still in use, as a sole path or on an old proof, the engine ranks it last and offers its route at TQ 0 (`BatmanEngine::note_refused`, called from the same place in `CentralRouter`). Without that, an honest neighbour kept routing through this node, offered it nothing, and left the tunnel a sole path for good.
-- Three red-team cases are HELD, seeds 0-9, 300 s: `attack_wormhole_blackhole` (96-97% delivered, where it was 0%), `attack_wormhole_repeats_many_members` (4, 6 and 8 members: 77-88% over the run, 98-100% in its last quarter) and `attack_wormhole_poses_as_the_only_way` (a tunnel that withholds other nodes' adverts: 96-97%).
-- A tunnel that carries 30% of the data keeps the route. That is the design's stated limit (`attack_wormhole_greyhole`).
-- An honest neighbour that was out of reach can be refused when it returns, and a node whose links are all poor loses about 2 points of delivery. Design 36 §11.3 has the cost.
-- At the default advert schedule one capture lasts up to 56 s. wf-3ll3 shows the figures to an operator.
+- The refusal: `BatmanEngine::note_refused`, called from the same place. The engine ranks the neighbour last (`rank`) and offers its route at TQ 0, so that nodes with a way of their own go back to it.
+- Three red-team cases are HELD, seeds 0-9, 300 s: `attack_wormhole_blackhole` (94-97% delivered, where it was 0%), `attack_wormhole_repeats_many_members` (4, 6 and 8 members: 83-89%) and `attack_wormhole_poses_as_the_only_way` (a tunnel that withholds other nodes' adverts, over 4 and 32 honest hops: 95-97%).
+- Two limits. A tunnel that carries 30% of the data keeps the route (`attack_wormhole_greyhole`). So does any tunnel where the honest way is short and reads TQ 0 because of a very poor link (wf-rjwp).
+- A good link that drops out and returns costs an honest mesh delivery where the other way is poor. Design 36 §11.3 has the cost.
+- At the default advert schedule one capture lasts up to 63 s. wf-3ll3 shows the figures to an operator.
 - Differences from the design, and all measurements: design 36 §11.

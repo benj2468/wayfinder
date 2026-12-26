@@ -103,7 +103,11 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    delivered them, `docs/design/implemented/34-late-path-ranking.md`; or silent
    for `SINK_AFTER_OGMS` of its intervals while another path holds a newer
    number, `docs/design/62-fading-silent-routes-and-links.md`), then the
-   highest effective TQ, a tie keeping the next hop in use. Once this node has
+   highest effective TQ, a tie keeping the next hop in use. A neighbour the
+   router refuses for not delivering (`note_refused`, design 36) goes behind
+   every route in good order, but before one that is late or that another node
+   offers as a last resort (TQ 0 after too few hops to explain it): taking one
+   of those can close a loop. Once this node has
    re-flooded the newest seqno (`note_reflooded`, called by the router when
    the frame leaves), it only moves to a neighbour that offered more for that
    seqno than it advertised, or a loop can close that nobody hears about

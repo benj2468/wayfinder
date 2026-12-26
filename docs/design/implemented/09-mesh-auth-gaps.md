@@ -487,8 +487,8 @@ sustained active relaying and delivers traffic while it runs.
 > **Residual: a jammer can use the refusal.** One who jams an honest link's data
 > for one judged round, 16 frames or more, has that neighbour refused for 10
 > advert intervals, and up to 320 if she repeats it: 5 minutes to 2.8 hours at
-> the default 32 s. It works only where the node has another proven way, which
-> its traffic then takes (design 36 §11.5).
+> the default 32 s. Its traffic takes another way meanwhile if there is one, and
+> stays on that neighbour if not (design 36 §11.5).
 
 ### The MACsec relationship
 

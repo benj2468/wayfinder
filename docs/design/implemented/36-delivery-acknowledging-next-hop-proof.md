@@ -306,6 +306,9 @@ It is back to zero strikes after 8 judged clean rounds.
 
 ### 4.6 A sole path is alarmed, not quarantined
 
+**Replaced as built (§11.1):** there is no `is_sole_path`. A refused neighbour
+always stays usable, as a last resort.
+
 With proof required, an unproven path is not selectable
 (`libs/batman/src/lib.rs:705`). Quarantining a lossy neighbour that is the
 *only* next hop toward some originator therefore cuts off everything behind it
@@ -576,9 +579,8 @@ Sim tests:
 - `libs/wayfinder/src/auth/proof.rs:132`, `:151` and `:278`:
   `answer_challenge`, `verify_challenge_response` and the frame builder. These
   hold the body layout, the tag over `nonce || epoch || count`, and the check.
-- `libs/batman/src/engine.rs`: `is_sole_path(now, neighbor)`, read-only (out of
-  lane). `libs/wayfinder/src/lib.rs:1918` passes it into
-  `verify_challenge_response`.
+- `libs/batman/src/engine.rs`: `note_refused` and `rank`, in place of the
+  `is_sole_path` planned here (§11.1, out of lane).
 - `libs/batman/src/wire.rs:850`: the doc comment of
   `BatmanNextHopResponsePacket` (the body layout). It is out of lane and only a
   comment.
@@ -598,56 +600,43 @@ Sim tests:
   includes the challenge and pings. A tunnel carries those, so they would hide
   the loss: with three data frames a round, the one challenge is a quarter of
   the total and passes the floor.
-- **A sole path is one with no alternative to anywhere it leads** (§4.6), not
-  to *any* one place. An outsider can replay a recorded OGM of a member that
-  has left, as if from the tunnel. The tunnel is then the only path to that
-  member, and under the first wording would have been exempt.
-- **A refused neighbour is not an alternative.** Otherwise two poor links, each
-  the other's alternative, are both refused, and the node is cut off for up to
-  320 intervals.
-- **An unproven neighbour is not an alternative** (§4.6 counted it "proven or
-  not"). A neighbour this node hears, but that never hears this node, stays
-  unproven for good. It would take the exemption from the one link that works:
-  at 70% loss that halved delivery.
+- **A refused neighbour stays usable, as a last resort** (this replaces §4.6 and
+  step 1 of §4.4). It is still proven. The engine ranks it behind every route in
+  good order, whatever their TQ, and offers its route to others at TQ 0, as it
+  does for a next hop that missed its keep-alives (#586).
 
-  The wormhole of §1 is still enforced, because `r3` holds a proof whenever its
-  link works. The tunnel is exempt only while no other proven neighbour leads
-  where it leads. Selection uses proven neighbours only, so refusing the tunnel
-  then would deliver nothing. An attacker can lengthen that time by jamming the
-  honest neighbours' answers, for at least the three intervals a proof lasts and
-  then for as long as she wants to stay exempt. Before, she had to stop their
-  adverts being heard. Either way she is jamming, the alarm stands, and the
-  exemption ends soon after an honest neighbour proves itself: the tunnel's next
-  judged answer is refused, and the credit it holds lasts three intervals.
-- **A refused neighbour that is still in use counts as a dead one** (added
-  after an independent check of this PR). It can hold a proof while refused: an
-  old one, or a new one as a sole path. The engine then ranks it below every
-  other neighbour and offers its route at TQ 0, as it does for a next hop that
-  missed its keep-alives (#586).
+  §4.6 asked instead whether the neighbour was the only way, and refused it
+  outright if not. Review found three cases where that question gets the wrong
+  answer:
+  - *A neighbour that never hears this node* counted as another way for good, so
+    a node refused its one working link.
+  - *A tunnel could pose as the only way.* While `field` offered the tunnel's
+    route as a good one, `r3` routed to `hq` through `field`, and a node offers
+    nothing to the one it routes through. So `field` heard of `hq` from the
+    tunnel only, and kept it. It took four repeated members, or one if the
+    tunnel withheld other nodes' adverts.
+  - *Two nodes that share a relay* hear each other through it. So neither saw
+    the relay as its only way. One 30 s outage made both refuse it, and in 5 of
+    20 runs a node had no route for up to 275 s.
 
-  Without this the exemption of §4.6 could be held for good. In a traced run, a
-  tunnel repeated six members of `hq`'s segment. From the second it opened,
-  `field` offered `hq` at TQ 235 to 245, so `r3` routed to `hq` *through
-  `field`*. Every advert of `hq` that `r3` then sent named `field` as its next
-  hop, and a node drops those as echoes. So `field` held no way to `hq` but the
-  tunnel, although `r3`'s proof never lapsed. What gave the tunnel away was the
-  adverts of `r1` to `r3`, which reached `field` both ways. A record keeps four
-  paths, and `r3` takes one of them. With four or more repeated members, some
-  have no path there, and those look like a sole path.
+  Now nothing has to answer it. Where another way exists the traffic takes it,
+  and where none does the refused neighbour carries what it can. TQ 0 is what
+  sends `r3` back to its own way, which it then offers to `field`.
+- **A route offered as a last resort ranks behind a refused neighbour.** Say `a`
+  refuses its only next hop, and offers the route at TQ 0. Its neighbours `w`
+  and `x` pass that on to each other and back to `a`. If `a` took it, the data
+  would go round `a`, `w`, `x`, and since no offer can go below 0, nothing would
+  end that. The same goes for a path that is late.
 
-  **One repeated member was enough** if the tunnel withheld the adverts of `r1`
-  to `r3`: 0% was delivered on every seed tried. That is now a case of its own,
-  `attack_wormhole_poses_as_the_only_way`.
-
-  Offered at TQ 0, the route loses to `r3`'s own. `r3` goes back to `r2`, its
-  next advert reaches `field` as a real path, and the traffic moves. This is
-  also §9.2's faster cut-off: a refused next hop loses its traffic as soon as
-  another way is offered, and not when its proof lapses.
-
-  *Not done:* calling a neighbour "not a sole path" whenever a record is full
-  and another proven neighbour exists. It held for many members (74% delivered
-  at six, 65% at eight), but it does nothing for one member that withholds
-  adverts. It could also refuse an honest neighbour that is the only way.
+  TQ 0 alone does not show which it is, because a path of 26 hops or more reads
+  0 as well. **The hops tell them apart**: each takes 10 off the TQ, so TQ 0
+  after fewer than 26 means that a node on the way gave the route up. A long
+  path does take over from a refused neighbour. The hops are read from the
+  advert's TTL, which no signature covers, like the TQ itself.
+- **A refused neighbour's advert is passed on at TQ 0**, even while this node
+  uses another route. That route's TQ belongs to an older advert. Under the new
+  number, three nodes that all refused their one relay handed it round in a
+  circle, 10 lower each time, with their data behind it.
 - **A full ledger can give up a struck row** once that row's refusal is over
   (§4.1 never did). Enough failing neighbours to fill it would otherwise shut an
   honest one out until strikes are forgotten, up to 640 intervals. It now waits
@@ -660,19 +649,10 @@ Sim tests:
   Without this, a refusal starts when an honest link is good again. A tunnel
   gains nothing by falling silent on purpose: it is off the route for as long,
   with the same strike (§11.2).
-- **An answer that earns no proof still moves the one held** to the interface it
-  came in on, without extending it. A neighbour with two links that loses one
-  answers over the other, and fails for what the dead link lost. Traffic would
-  otherwise stay on the dead link until the old proof lapsed. An answer has
-  always moved it (design 52), so a tunnel gains no new way to draw traffic.
-- **A known gap in "everywhere".** Say `b` is this node's only way to a gateway,
-  and `c` reaches that gateway through this node. This node ignores `c`'s
-  adverts for the gateway as echoes, but hears `b` itself both directly and
-  through `c`. So `b` is not a sole path, and refusing it cuts this node off
-  from the gateway until `c` finds another way, if there is one. Found by
-  reading the code, not measured.
-- **A sole path is credited during a quarantine too**, or a neighbour struck
-  while there was an alternative stays refused after the alternative dies.
+- **A failed check still moves the proof** to the interface the answer came in
+  on, since the neighbour is still proven. One with two links that loses one
+  answers over the other, and fails for what the dead link lost. Traffic then
+  leaves the dead link at once.
 - **A full ledger first gives up the row of a neighbour whose key is no longer
   cached** (§4.1). There are as many rows as keys, so a row in use is safe. By
   plain least-recently-used, a board with 8 slots and a changing cache would
@@ -694,93 +674,114 @@ last quarter of the run.
 
 | the tunnel carries | members repeated | holds the route | delivery | at the end |
 |---|---|---|---|---|
-| no data | 1 | 4% of the time, 4.5 s at most at once | 96-97% | 100% |
-| no data | 4 | 12% | 85-88% | 100% |
-| no data | 6 | 17% | 81-86% | 99% |
-| no data | 8 | 19%, 21.8 s at most at once | 77-84% | 98% |
-| no data, and no adverts of other nodes | 1 | 3% | 96-97% | 100% |
-| the same | 4, 6, 8 | 12-13% | 83-91% | 99-100% |
-| 10% of the data | 1 | 4% | 96-97% | 100% |
+| no data | 1 | 3-6% of the time, 4.8 s at most at once | 94-97% | 94-100% |
+| no data | 4 | 11-14% | 86-89% | 94-100% |
+| no data | 6 | 12-16% | 84-88% | 94-100% |
+| no data | 8 | 14-17%, 10.5 s at most at once | 83-86% | 100% |
+| no data, and no adverts of other nodes | 1 | 3-5% | 95-97% | 95-100% |
+| the same, with 32 honest hops | 1 | 4-5%, 11.5 s at most at once | 95-96% | 99% (2 seeds) |
+| the same, with 4 | 4, 6, 8 | 8-11% | 89-91% | 100% |
+| 10% of the data | 1 | 3-6% | 95-97% | 95-100% |
 | 30% of the data | 1 | 100% | 30% | 30% |
-| all, then none, in turns | 1 | 50%, carrying honestly for most of it | 93-95% | 95% |
-| no data, then answers nothing for 26 s | 1 | 8% | 88-90% | 100% |
-| the same | 6 | 18% | 79-83% | 87% |
+| all, then none, in turns | 1 | 21-41%, carrying honestly for most of it | 92-96% | 92-100% |
+| no data, then answers nothing for 26 s | 1 | 8% | 88-89% | 99-100% |
+| the same | 6 | 15-20% | 79-83% | 82-91% |
 
 **Each repeated member costs a few tries**, since each is a neighbour of its own
 and is caught on its own. That is why delivery falls with their number, and why
 the end of the run matters: the refusals have grown long by then.
 
-A silent tunnel gets one strike per capture. The turns-taking one holds the
-route longer than before the change above (50% against 24%), because it too now
-gets one strike per capture and not two. It delivers more, not less.
-
 The 30% row is the floor's stated limit. The simulator's adverts are at most 2 s
 apart. **At the default 32 s** (one hour, 2 frames/s, 6 seeds) one capture lasts
-up to 56 s, and 96-97% is delivered. With six repeated members it is up to 210 s
-over several captures in a row, and 84-90%.
+up to 63 s, and 95-97% is delivered. With six repeated members it is up to 73 s,
+and 90-92%.
+
+**A tunnel keeps the route if the honest way reads TQ 0 after few hops.** That
+happens where a link is so poor that its quality, out of 255, is under 10 for
+each hop behind it. With a quality of 20 on the link furthest away, 0.3% is
+delivered, and the same before the last round of changes. It looks exactly like
+a route given up, so telling the two apart needs a mark on the wire (wf-rjwp).
+
+**One who forges adverts can do the same.** The tunnel here only repeats frames.
+An outsider can also send `hq`'s genuine advert as if from `r3`, ahead of `r3`,
+with a TQ of 0 or naming `field` as `r3`'s next hop. The honest way then looks
+given up, or is gone. This is by reasoning and not measured. It is not new: the
+TQ and the sender of an advert were never signed (design 09).
 
 A slow flow is caught later: nothing is judged before 16 data frames are sent.
 At 1 frame/s instead of 10, delivery over 600 s is 86%.
 
 ### 11.3 What it costs an honest mesh
 
-10 frames/s for 300 s unless noted, adverts at most 2 s apart unless noted.
-`main` is `032c8817`. Errors are the standard error of the paired difference.
+10 frames/s for 300 s unless noted, adverts at most 2 s apart unless noted, 20
+seeds a row. `main` is `032c8817`. "Sent" is how many times each packet went on
+the air, over all hops, which is what shows a loop. Errors are standard errors
+of the mean, for each side.
 
-**A dense mesh loses nothing we could measure.** 16 radios at random places, all
-in one room's reach of several others, 15 of them sending 1 frame/s to the same
-one. The chance that a frame arrives falls with distance, and 92-95% of the
-records for the busy node are full. 20 seeds a row.
+**Outages on the only way out cost nothing.** The links are perfect when up.
+"Before" is this change one round earlier, at `32bdcfa7`.
 
-| what the signal reads | adverts at most | all flows: `main` → check | worst flow of each run | no route, worst node |
-|---|---|---|---|---|
-| perfect | 2 s | 62.8% → 63.3% (± 0.3) | 29.5% → 30.9% (± 0.8) | 9.7% → 11.2% (± 0.9) |
-| perfect | 8 s | 62.6% → 62.5% (± 0.5) | 28.5% → 29.9% (± 1.1) | 9.3% → 11.6% (± 2.5) |
-| the true loss | 2 s | 71.0% → 71.1% (± 0.3) | 36.8% → 36.8% (± 0.6) | 11.4% → 11.4% (± 0.7) |
-| the true loss | 8 s | 71.1% → 71.2% (± 0.3) | 36.3% → 38.8% (± 1.2) | 12.7% → 8.8% (± 3.2) |
+| links | delivery: `main` / before / now | sent: `main` / before / now |
+|---|---|---|
+| three nodes hear each other, one has the only way on; down 5 s in 60 | 90.4 / 80.7 / 90.3% | 2.56 / 5.85 / 2.55 |
+| the same, 70% loss | 6.9 / 6.7 / 7.5% (± 0.6) | 0.77 / 2.44 / 0.79 |
+| two nodes share the only relay; its links down 5 s in 60 | 90.6 / 66.0 / 90.4% | 1.90 / 1.43 / 1.91 |
+| three nodes share it | 91.2 / 68.5 / 91.3% | 2.14 / 12.79 / 2.39 |
+| two nodes; down 30 s once in 900 s, adverts up to 32 s apart | 96.7 / 89.0 / 96.7% | 1.97 / 1.82 / 1.97 |
 
-The worst single flow of all 20 seeds delivers 0-3% with and without the check:
-a radio placed at the edge of reach. Per run, 0.3 to 1.6 nodes hold the alarm at
-the end, each naming an honest neighbour.
+In the last row, the longest time without a route was 275 s before, and is 0 now.
 
-**Steady random loss costs nothing with one or two ways out, and about 2 points
-with many poor ones.** The signal reads perfect, so only loss moves the route.
-40 seeds a row.
+**A dense mesh loses nothing we could measure in delivery.** 16 radios at random
+places on one shared channel, 15 of them sending 1 frame/s to the same one. The
+chance that a frame arrives falls with distance. Errors here are of the paired
+difference.
+
+| what the signal reads | adverts at most | all flows: `main` → check | worst flow of each run | no route, worst node | sent |
+|---|---|---|---|---|---|
+| perfect | 2 s | 56.8% → 57.3% (± 0.3) | 18.6% → 19.1% (± 0.8) | 32.0% → 31.4% (± 1.1) | 1.83 → 1.87 |
+| perfect | 8 s | 56.9% → 56.3% (± 0.4) | 18.4% → 16.8% (± 1.2) | 29.6% → 32.1% (± 2.4) | 1.79 → 1.82 |
+| the true loss | 2 s | 63.0% → 63.3% (± 0.2) | 21.5% → 20.9% (± 0.9) | 29.5% → 33.8% (± 2.0) | 2.22 → 2.25 |
+| the true loss | 8 s | 63.5% → 63.2% (± 0.3) | 21.8% → 20.9% (± 1.0) | 30.4% → 34.0% (± 2.2) | 2.16 → 2.23 |
+
+The radios lie further apart than in the earlier rounds of this PR, so the
+levels do not compare with those. In some runs one radio is out of reach of all
+others, with and without the check. Where the signal reads the true loss, the
+worst node is without a route for about 4 points more of the time.
+
+**Steady random loss costs nothing, or about 2 points with six poor ways out.**
+The signal reads perfect, so only loss moves the route.
 
 | links | loss | no route: `main` → check | delivery: `main` → check |
 |---|---|---|---|
-| lossy direct link, clean detour | 50% | 0% → 0% | 69.3% → 69.0% (± 0.8) |
-| the same | 70% | 0% → 0% | 83.7% → 89.9% (± 0.9) |
-| one lossy link, no other way | 50% | 28.9% → 29.3% | 34.2% → 34.0% (± 0.8) |
-| the same | 70% | 70.4% → 71.8% | 8.1% → 7.7% (± 0.4) |
-| two lossy links, no other way | 50% | 8.7% → 9.0% | 45.3% → 45.2% (± 0.4) |
-| the same | 60% | 26.2% → 29.6% | 28.6% → 27.3% (± 0.5) |
-| the same | 70% | 53.4% → 53.5% | 13.4% → 13.4% (± 0.5) |
-| **six lossy links, no other way** | 70% | 20.5% → 27.1% | **23.7% → 21.5%** (± 0.3) |
-| **four, and a neighbour that leads nowhere** | 70% | 27.1% → 35.6% | **21.6% → 19.2%** (± 0.5) |
-| one lossy link, and a neighbour that never hears us (600 s) | 50% | 30.1% → 29.1% | 34.4% → 34.7% (± 0.6) |
-| the same | 70% | 72.4% → 72.7% | 8.0% → 7.8% (± 0.3) |
+| lossy direct link, clean detour | 50% | 0% → 0% | 68.5% → 69.9% (± 1.0, 0.7) |
+| the same | 70% | 0% → 0% | 84.5% → 90.0% (± 0.9, 0.6) |
+| one lossy link, no other way | 50% | 28.5% → 30.5% | 34.4% → 33.5% (± 0.8, 0.7) |
+| the same | 70% | 70.0% → 69.6% | 8.4% → 8.4% (± 0.4, 0.5) |
+| two lossy links, no other way | 50% | 8.3% → 9.4% | 45.4% → 45.2% (± 0.3, 0.5) |
+| the same | 60% | 28.5% → 30.3% | 27.5% → 27.1% (± 0.4, 0.5) |
+| the same | 70% | 52.2% → 50.2% | 13.7% → 14.6% (± 0.5, 0.5) |
+| **six lossy links, no other way** | 70% | 21.0% → 25.4% | **23.7% → 22.0%** (± 0.4, 0.4) |
+| four, and a neighbour that leads nowhere | 70% | 29.3% → 30.0% | 21.0% → 20.8% (± 0.5, 0.6) |
+| one lossy link, and a neighbour that never hears us (600 s) | 50% | 28.9% → 28.1% | 34.8% → 35.4% (± 0.5, 0.6) |
+| the same | 70% | 71.3% → 73.4% | 8.2% → 7.7% (± 0.3, 0.3) |
 
-**Links that drop out and return cost delivery.** They are perfect when up. The
-first answer of a neighbour that is back reports everything lost while it was
-away. That looks the same as a tunnel that swallowed it, so it is a strike.
-20 seeds a row.
+**A good link that drops out and returns costs delivery where the other way is
+poor.** The first answer of a neighbour that is back reports everything lost
+while it was away. That looks the same as a tunnel that swallowed it, so it is a
+strike, and the traffic stays on the detour until the refusal ends.
 
 | links | adverts at most | no route: `main` → check | delivery: `main` → check |
 |---|---|---|---|
-| a node moves between two relays, 20 s at each | 2 s | 0% → 1.7% | 87.4% → 80.5% |
+| a node moves between two relays, 20 s at each | 2 s | 0% → 0% | 87.4% → 88.1% |
 | the same, 40 s at each | 2 s | 0% → 0% | 95.2% → 94.9% |
-| the same, 60 s at each | 8 s | 0% → 0.3% | 86.0% → 75.4% |
-| direct link down 10 s in 120; detour loses 50% a hop | 2 s | 1.5% → 2.7% | 93.3% → 89.5% |
-| down 20 s in 60; same detour | 2 s | 12.1% → 13.2% | 68.1% → 65.6% |
-| **the same** | 8 s | 2.1% → 4.5% | **62.0% → 45.5%** |
-| down 20 s in 60; detour loses 20% a hop | 2 s | 0.3% → 0% | 84.1% → 83.4% |
-| down 60 s in 900 for 2,700 s; detour loses 50% a hop | 32 s | 0% → 0% | 93.1% → 93.0% |
+| the same, 60 s at each | 8 s | 0% → 0% | 86.0% → 83.5% |
+| direct link down 10 s in 120; detour loses 50% a hop | 2 s | 1.5% → 1.4% | 93.3% → 90.7% |
+| down 20 s in 60; same detour | 2 s | 12.1% → 14.4% | 68.1% → 66.8% |
+| **the same** | 8 s | 2.1% → 2.4% | **62.0% → 51.8%** (± 0.2, 1.6) |
+| down 20 s in 60; detour loses 20% a hop | 2 s | 0.3% → 0.1% | 84.1% → 83.4% |
+| down 60 s in 900 for 2,700 s; detour loses 50% a hop | 32 s | 0% → 0% | 93.1% → 88.7% (± 0, 1.0) |
 
-The cost is highest where outages are frequent, shorter than a proof lasts, and
-the other way round is poor. The alarm also names the honest neighbour until
-data arrives again. Moving a refused neighbour's traffic at once (§11.1) made
-one row clearly worse, the 10 s outage: 91.3% without it, 89.5% with it.
+The alarm also names the honest neighbour until data arrives again.
 
 **A link offered far more than it carries is refused.** With two ways out, each
 carrying 10 frames/s, a flow of 60 frames/s had its honest next hop named in the
@@ -798,7 +799,8 @@ although its second link works.
 would have to let off a tunnel that goes silent too, which would then hold the
 route for about three intervals in every five (by reasoning, not measured).
 
-The points below were measured before the changes to §4.6, and not again.
+The overload figures above and the points below were measured before the
+changes to §4.6, and not again.
 
 - **Test 14 passes, so the floor stays at 1/4.** With a detour, next-hop changes
   at 50% loss were 33.4 a run on `main` and 34.4 with the check (standard error
@@ -836,6 +838,8 @@ twice as long each time she repeats it, up to 320: **5 minutes to 2.8 hours at
 the default 32 s**. The alarm names the honest neighbour.
 
 Traffic takes the other way meanwhile, so what she gains is a longer or poorer
-route and not a cut. She cannot remove the last one this way, since a sole path
-is never refused. This is the price of refusing on evidence that an outsider can
-cause, and it is the same evidence a tunnel gives.
+route and not a cut: a refused neighbour still carries what has no other way.
+The outage rows of §11.3 where two or three nodes share a relay are that case,
+since a jammed round and an outage look the same to the check. This is the price
+of refusing on evidence that an outsider can cause, and it is the same evidence
+a tunnel gives.
