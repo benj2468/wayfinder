@@ -5839,6 +5839,7 @@ dependencies = [
  "wayfinder-auth",
  "wayfinder-driver-core",
  "wayfinder-fwupdate",
+ "wayfinder-log",
  "wayfinder-protos",
  "wayfinder-server",
  "wayfinder-storage",
@@ -6022,6 +6023,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "blue",
  "interfaces",
  "rand 0.10.2",
  "rylr998",

@@ -403,8 +403,8 @@ routes ([+0.049, +0.261]) and moving ones from 0.562% to 0.427%
 2 s, which `main` almost never shows. In the tables traced, a new round had
 moved one of them onto the other's offer from the round before. That can
 happen on `main` too, but there two strong neighbours seldom both have a slot
-for the other. Closing it is a change to selection, not admission, and is
-wf-cims.
+for the other. Closing it is a change to selection, not admission. Five rules
+were tried and none delivered more packets, so wf-cims is closed without a fix.
 
 **Captured relays cost more.** This is the largest cost measured. The
 ml-engineer ran `compromised_sweep.py`'s episodes in the peer review of #563, on

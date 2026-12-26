@@ -400,7 +400,8 @@ return of the loops #289 fixed (0.49% and 0.38%). Neither catches design 41's
 On drawn schedules, seeds 0-39, the default rise is not resolved (0.020% to
 0.038%) and the deep one is 0.130% to 0.406%, while working routes there went
 from 72.0% to 77.8%. The new loops are two radios naming each other for up to
-2 s. wf-cims should bring both ceilings back down."""
+2 s. They cost under 0.1 points of delivery, and no rule tried won it back, so
+the ceilings stay (wf-cims, closed without a fix)."""
 
 
 @pytest.mark.parametrize("field", sorted(STILL_LOOP_CEILING))

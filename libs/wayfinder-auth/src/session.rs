@@ -18,6 +18,9 @@ pub const SESSION_ENTROPY_LEN: usize = 32;
 /// own nonce key.
 const SESSION_KEY_DOMAIN: &[u8] = b"wf-nonce-session-v1";
 
+/// Domain separation for [`SessionEntropy::boot_id`], which is public.
+const BOOT_ID_DOMAIN: &[u8] = b"wf-boot-id-v1";
+
 /// 32 bytes drawn from a hardware or OS random source once per boot.
 ///
 /// Never derive this from the identity seed or anything persisted: its only
@@ -27,7 +30,8 @@ const SESSION_KEY_DOMAIN: &[u8] = b"wf-nonce-session-v1";
 ///
 /// Deliberately not `Clone`, `Copy`, `Default` or `Debug`: it is moved into
 /// the router once and nothing needs to see or duplicate it. The bytes leave
-/// only through [`session_key`](Self::session_key).
+/// only through [`session_key`](Self::session_key), and four bytes of a hash of
+/// them through [`boot_id`](Self::boot_id).
 pub struct SessionEntropy([u8; SESSION_ENTROPY_LEN]);
 
 impl SessionEntropy {
@@ -73,6 +77,14 @@ impl SessionEntropy {
         hi.copy_from_slice(&frame_tag(node_key, 1, SESSION_KEY_DOMAIN, &self.0));
         key
     }
+
+    /// A number for this boot that is not a secret: a management client uses it
+    /// to notice that the node restarted. It shows nothing useful about the
+    /// entropy, being 32 bits of a [`frame_tag`] over all 256 of it.
+    pub fn boot_id(&self) -> u32 {
+        let tag = frame_tag(&[0u8; 32], 0, BOOT_ID_DOMAIN, &self.0);
+        u32::from_le_bytes([tag[0], tag[1], tag[2], tag[3]])
+    }
 }
 
 #[cfg(test)]
@@ -111,6 +123,17 @@ mod tests {
         let a = SessionEntropy::from_random_bytes([1u8; 32]);
         let b = SessionEntropy::from_random_bytes([2u8; 32]);
         assert_ne!(a.session_key(&base), b.session_key(&base));
+    }
+
+    /// The boot id is told to every management client, so it must not be any
+    /// part of the entropy or of the key made from it.
+    #[test]
+    fn the_boot_id_differs_per_boot_and_is_not_the_entropy() {
+        let a = SessionEntropy::from_random_bytes([1u8; 32]);
+        let b = SessionEntropy::from_random_bytes([2u8; 32]);
+        assert_ne!(a.boot_id(), b.boot_id());
+        assert_eq!(a.boot_id(), a.boot_id());
+        assert_ne!(a.boot_id().to_le_bytes(), [1u8; 4]);
     }
 
     #[test]
