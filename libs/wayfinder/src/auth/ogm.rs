@@ -1621,4 +1621,96 @@ mod tests {
         assert!(find_tvlv(&buf[OGM_HDR..len], TvlvType::CertFp).is_some());
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
     }
+
+    /// wf-22cc. A node whose own key slots are all taken is in a mesh with
+    /// more members than slots, so its neighbours are probably displacing its
+    /// certificate too: it stops relying on them to hold it.
+    #[test]
+    fn a_node_with_a_full_key_cache_sends_its_certificate_in_every_ogm() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 200, mac(200), 1000);
+        a.spend_cert_announcement();
+
+        for n in 1..=MAX_NEIGHBOR_KEYS as u8 {
+            assert!(
+                !lazy_emission_is_full(&mut a, usize::from(n) % 2, u32::from(n)),
+                "a slot is free with {} cached",
+                a.neighbors().len()
+            );
+            a.spend_cert_announcement();
+            let mut peer = member(&authority, n, mac(n), 1000);
+            let (mut buf, len) = bare_ogm(mac(n), 1);
+            let len = peer.augment_ogm(0, &mut buf, len).unwrap();
+            assert_eq!(a.verify_ogm(&buf[..len]), OgmVerdict::Verified);
+        }
+        assert_eq!(a.neighbors().len(), MAX_NEIGHBOR_KEYS);
+
+        for n in 100..120 {
+            for iface in 0..2 {
+                assert!(
+                    lazy_emission_is_full(&mut a, iface, n),
+                    "emission {n} on interface {iface}"
+                );
+            }
+        }
+    }
+
+    /// wf-22cc. A request says that somebody could not resolve this node's
+    /// fingerprint. One reply reaches one asker, so the certificate also goes
+    /// out in full until the next beacon would have been due.
+    #[test]
+    fn an_accepted_cert_request_puts_the_full_certificate_back_on_ogms() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+        a.spend_cert_announcement();
+        let mut requester = member(&authority, 3, mac(3), 1000);
+        let mut req = [0u8; 512];
+        let req_len = requester
+            .build_cert_request(mac(2), [0; 8], mac(9), &mut req)
+            .unwrap();
+        assert!(!lazy_emission_is_full(&mut a, 0, 1));
+
+        assert_eq!(a.verify_cert_request(&req[..req_len]), Some(mac(3)));
+
+        let every = u32::from(CERT_BEACON_EVERY);
+        for iface in 0..2 {
+            for n in 1..=every {
+                assert!(
+                    lazy_emission_is_full(&mut a, iface, n),
+                    "emission {n} on interface {iface}"
+                );
+            }
+            assert!(
+                !lazy_emission_is_full(&mut a, iface, every + 1),
+                "then fingerprints again"
+            );
+        }
+    }
+
+    /// Only an accepted request counts: a forged one, or a repeat inside the
+    /// rate limit, must not buy full certificates.
+    #[test]
+    fn a_refused_cert_request_leaves_ogms_on_the_fingerprint() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+        let mut requester = member(&authority, 3, mac(3), 1000);
+        let mut req = [0u8; 512];
+        let req_len = requester
+            .build_cert_request(mac(2), [0; 8], mac(9), &mut req)
+            .unwrap();
+
+        let mut forged = req;
+        forged[req_len - 1] ^= 0xff;
+        a.spend_cert_announcement();
+        assert_eq!(a.verify_cert_request(&forged[..req_len]), None);
+        assert!(!lazy_emission_is_full(&mut a, 0, 1), "a forged request");
+
+        assert_eq!(a.verify_cert_request(&req[..req_len]), Some(mac(3)));
+        a.spend_cert_announcement();
+        assert_eq!(a.verify_cert_request(&req[..req_len]), None);
+        assert!(
+            !lazy_emission_is_full(&mut a, 0, 2),
+            "a rate-limited repeat"
+        );
+    }
 }
