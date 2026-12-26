@@ -1,6 +1,8 @@
 # 27 — Link-layer encryption (MACsec-shaped, per link)
 
-**Status:** Proposed (revision 3). Buildable from this doc once the §10 gate
+**Status:** Parked by design 70 (2026-12-26), which encrypts traffic between Linux nodes with
+WireGuard. Do not build this without Ben's word. It remains the plan if boards, LoRa or the
+mesh's own adverts need encrypting. Was: Proposed (revision 3). Buildable from this doc once the §10 gate
 passes. Revision 3 makes **certificate-keyed exchange the primary keying** and
 demotes a pre-shared key to a fallback for meshes with no trust anchor; it
 replaces revision 2's two-phase plan.
