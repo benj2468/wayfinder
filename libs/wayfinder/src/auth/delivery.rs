@@ -407,10 +407,13 @@ impl<
 
     /// The row a full ledger gives up: the least recently used one whose
     /// neighbour's key is no longer cached, or failing that the least recently
-    /// used of the rest.
+    /// used of the rest. Rows with strikes go last, and one whose refusal is
+    /// still running never does, so that filling the table does not end it.
     ///
-    /// Never one with strikes, so that filling the table does not end a
-    /// refusal. The key comes first because there are as many rows as keys: on
+    /// Giving up a struck row forgets its strikes. Keeping them all would be
+    /// worse: a neighbour with no row cannot prove itself, so failing ones that
+    /// filled the table would shut an honest one out until strikes are
+    /// forgotten, 640 intervals later. The key comes first because there are as many rows as keys: on
     /// a small board with a changing cache, plain least-recently-used would
     /// take the rows of neighbours in use, whose proofs would then never be
     /// judged and never pass.
@@ -423,8 +426,8 @@ impl<
             .delivery
             .iter()
             .enumerate()
-            .filter(|(_, r)| r.strikes == 0)
-            .min_by_key(|(_, r)| (self.has_live_key(r.mac), r.last_used))
+            .filter(|(_, r)| !r.quarantined(now, base))
+            .min_by_key(|(_, r)| (r.strikes > 0, self.has_live_key(r.mac), r.last_used))
             .map(|(i, _)| i);
         if row.is_none() {
             tracing::trace!("auth: delivery ledger full of failing neighbors");

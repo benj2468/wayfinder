@@ -90,6 +90,7 @@ use crate::KeepAliveStats;
 use crate::MAX_MCAST_DESTS;
 use crate::NeighborStats;
 use crate::OriginatorRecord;
+use crate::Proof;
 use crate::TrickleTimer;
 use crate::wire::BATMAN_VERSION;
 use crate::wire::BatmanBroadcastPacket;
@@ -192,8 +193,9 @@ impl<
     /// Once this node has re-flooded the originator's newest OGM, the rest is
     /// only the next hop it named and the paths that cannot run back through
     /// this node ([`note_reflooded`](Self::note_reflooded)). If that next hop
-    /// is no longer usable the bound is dropped, because a loop until the next
-    /// OGM costs less than no route (design 47 §11).
+    /// is no longer usable, or is [refused](Self::note_refused), the bound is
+    /// dropped, because a loop until the next OGM costs less than no route
+    /// (design 47 §11).
     ///
     /// `not_via` leaves one neighbor out, as if it offered no path. A relay
     /// passes the one that handed it the packet
@@ -215,7 +217,7 @@ impl<
         let current = record.best_next_hop;
         let holds = |p: &NeighborStats| {
             Some(p.neighbor_ident) == current
-                && !self.keepalive_missed(now, p.neighbor_ident)
+                && !self.unfit(now, p.neighbor_ident)
                 && !Self::path_late(now_ms, p, eligible.clone(), seed_ms)
         };
         let bound = record.advertised_tq.filter(|_| eligible.clone().any(holds));
@@ -272,7 +274,7 @@ impl<
     }
 
     /// The best of `eligible`, the one ranking every selection shares: a
-    /// neighbor that has not missed its keep-alives, then a path that is not
+    /// neighbor that is not [unfit](Self::unfit), then a path that is not
     /// [late](Self::path_late), then the highest
     /// [`effective_tq`](Self::effective_tq). A tie goes to `current`, the next
     /// hop in use, and failing that to the later path.
@@ -305,7 +307,7 @@ impl<
         seed_ms: u32,
     ) -> (bool, bool, u8) {
         (
-            !self.keepalive_missed(now, path.neighbor_ident),
+            !self.unfit(now, path.neighbor_ident),
             !Self::path_late(Millis::from_duration(now), path, others, seed_ms),
             self.effective_tq(now, path),
         )
@@ -629,7 +631,12 @@ impl<
     /// holds the timestamp but never the key material.
     pub fn note_proven(&mut self, now: core::time::Duration, neighbor: Mac, iface: usize) {
         let now_ms = Millis::from_duration(now);
-        if self.proven.insert(neighbor, (now_ms, iface)).is_err() {
+        let proof = Proof {
+            at: now_ms,
+            iface: iface as u8,
+            refused: self.proven.get(&neighbor).is_some_and(|p| p.refused),
+        };
+        if self.proven.insert(neighbor, proof).is_err() {
             // Table full: evict the least-recently-proven to make room, rather
             // than refusing a fresh proof and stranding the route it unlocks.
             //
@@ -639,11 +646,11 @@ impl<
             if let Some(oldest) = self
                 .proven
                 .iter()
-                .max_by_key(|(_, (t, _))| now_ms.elapsed_since(*t))
+                .max_by_key(|(_, p)| now_ms.elapsed_since(p.at))
                 .map(|(m, _)| *m)
             {
                 self.proven.remove(&oldest);
-                let _ = self.proven.insert(neighbor, (now_ms, iface));
+                let _ = self.proven.insert(neighbor, proof);
             }
         }
         // The peer answered, so whatever backoff its unanswered attempts had
@@ -666,8 +673,8 @@ impl<
     /// new proof. A proof it still holds moves to `iface` and ends when it would
     /// have: the interface it was on may be dead, and this one is not.
     pub fn note_answered_on(&mut self, neighbor: Mac, iface: usize) {
-        if let Some((_, proven_on)) = self.proven.get_mut(&neighbor) {
-            *proven_on = iface;
+        if let Some(proof) = self.proven.get_mut(&neighbor) {
+            proof.iface = iface as u8;
         }
     }
 
@@ -680,7 +687,25 @@ impl<
     /// the neighbor selectable, but behind every neighbor that delivers,
     /// whatever their TQ, and so it cannot keep one of those out of a full
     /// record either. Does nothing for a neighbor without a proof.
-    pub fn note_refused(&mut self, _now: core::time::Duration, _neighbor: Mac, _refused: bool) {}
+    pub fn note_refused(&mut self, now: core::time::Duration, neighbor: Mac, refused: bool) {
+        if let Some(proof) = self.proven.get_mut(&neighbor)
+            && proof.refused != refused
+        {
+            proof.refused = refused;
+            self.recompute_all_best(now);
+        }
+    }
+
+    /// Whether `neighbor` should carry traffic only for want of a better one:
+    /// it has missed its keep-alives, or is [refused](Self::note_refused).
+    ///
+    /// This node then offers the route at TQ 0. A neighbor with a way of its
+    /// own goes back to it and offers it here, which it could not while its
+    /// route ran through this node.
+    fn unfit(&self, now: core::time::Duration, neighbor: Mac) -> bool {
+        self.keepalive_missed(now, neighbor)
+            || self.proven.get(&neighbor).is_some_and(|p| p.refused)
+    }
 
     /// [`refresh_selection`](Self::refresh_selection) for every record.
     ///
@@ -712,10 +737,10 @@ impl<
             return true;
         }
         let seed_ms = self.seed_interval_ms();
-        self.proven.get(&neighbor).is_some_and(|(last, _)| {
+        self.proven.get(&neighbor).is_some_and(|proof| {
             !Self::is_stale(
                 Millis::from_duration(now),
-                *last,
+                proof.at,
                 0,
                 seed_ms,
                 crate::MAX_MISSED_PROOFS,
@@ -785,15 +810,15 @@ impl<
             return None;
         }
         let seed_ms = self.seed_interval_ms();
-        self.proven.get(&neighbor).and_then(|(last, iface)| {
+        self.proven.get(&neighbor).and_then(|proof| {
             (!Self::is_stale(
                 Millis::from_duration(now),
-                *last,
+                proof.at,
                 0,
                 seed_ms,
                 crate::MAX_MISSED_PROOFS,
             ))
-            .then_some(*iface)
+            .then_some(usize::from(proof.iface))
         })
     }
 
@@ -817,7 +842,7 @@ impl<
         let seed_ms = self.seed_interval_ms();
         match self.proven.get(&neighbor) {
             None => true,
-            Some((last, _)) => Self::is_stale(Millis::from_duration(now), *last, 0, seed_ms, 1),
+            Some(proof) => Self::is_stale(Millis::from_duration(now), proof.at, 0, seed_ms, 1),
         }
     }
 
@@ -977,9 +1002,9 @@ impl<
             // proof is.
             let refresh_ms = match self.proven.get(&neighbor) {
                 None => 0,
-                Some((last, _)) => self
+                Some(proof) => self
                     .seed_interval_ms()
-                    .saturating_sub(now_ms.elapsed_since(*last)),
+                    .saturating_sub(now_ms.elapsed_since(proof.at)),
             };
             let retry_ms = match self.challenged.get(&neighbor) {
                 None => 0,
@@ -994,8 +1019,8 @@ impl<
     }
 
     /// What `path` ranks at: `path.last_tq` scaled by how well its neighbor
-    /// hears us, and hard-zeroed when [`keepalive_missed`](Self::keepalive_missed)
-    /// is true for this path's relaying neighbor — guaranteeing such a path
+    /// hears us, and hard-zeroed when this path's relaying neighbor is
+    /// [`unfit`](Self::unfit) — guaranteeing such a path
     /// can never outrank any live alternative with a nonzero TQ, matching the
     /// deprioritization-not-eviction contract unconditionally. A **read-time
     /// overlay** used only for ranking: it never mutates `path.last_tq`, so it
@@ -1007,7 +1032,7 @@ impl<
     /// Without it, a path heard once in a while keeps the TQ of the one OGM
     /// that got through and outranks one that delivers everything (design 41).
     pub(crate) fn effective_tq(&self, now: core::time::Duration, path: &NeighborStats) -> u8 {
-        if self.keepalive_missed(now, path.neighbor_ident) {
+        if self.unfit(now, path.neighbor_ident) {
             return 0;
         }
         match self.echo_ratio(path.neighbor_ident) {
@@ -1234,7 +1259,7 @@ impl<
         // ceiling.
         let now_ms = Millis::from_duration(now);
         let recent = |stamp: &Millis| now_ms.elapsed_since(*stamp) < STAMP_AGE_CEILING_MS;
-        self.proven.retain(|_, (last, _)| recent(last));
+        self.proven.retain(|_, proof| recent(&proof.at));
         self.challenged.retain(|_, (last, _)| recent(last));
         self.keepalive.retain(|_, s| recent(&s.last_heard));
     }
@@ -2492,7 +2517,7 @@ impl<
         }
     }
 
-    /// Whether the next hop to `orig` has missed its keep-alives and neighbours
+    /// Whether the next hop to `orig` is [unfit](Self::unfit) and neighbours
     /// have not been told so for `seqno`, which is newer than any seen.
     ///
     /// Without this a dead route holds itself up (wf-g8wy). Neighbours that
@@ -2504,7 +2529,7 @@ impl<
             seqno.wrapping_sub(record.last_seqno).cast_signed() > 0
                 && self
                     .select_path(now, record, None)
-                    .is_some_and(|p| self.keepalive_missed(now, p.neighbor_ident))
+                    .is_some_and(|p| self.unfit(now, p.neighbor_ident))
         })
     }
 

@@ -741,6 +741,19 @@ pub struct KeepAliveStats {
     pub interval_estimate_ms: u32,
 }
 
+/// A neighbor's answer to its last next-hop challenge that earned a proof.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Proof {
+    /// When the answer was credited.
+    pub(crate) at: Millis,
+    /// The interface the neighbor last answered on. One byte, so that a node's
+    /// table of these stays the size it was; [`MAX_INTERFACES`] is 8.
+    pub(crate) iface: u8,
+    /// The neighbor is being refused for not delivering, so this proof is a
+    /// last resort ([`BatmanEngine::note_refused`]).
+    pub(crate) refused: bool,
+}
+
 /// Track metrics for a specific path to an originator via a specific immediate neighbor
 #[derive(Debug, Clone)]
 pub struct NeighborStats {
@@ -1015,7 +1028,7 @@ pub struct BatmanEngine<
     /// unforgeable, but the interface is whichever link delivered the answer
     /// first, which a wormhole relaying the genuine answer can be (see
     /// "Residual: wormhole" in `docs/design/implemented/09-mesh-auth-gaps.md`).
-    pub(crate) proven: FnvIndexMap<Mac, (Millis, usize), MAX_ORIGINATORS>,
+    pub(crate) proven: FnvIndexMap<Mac, Proof, MAX_ORIGINATORS>,
     /// When each neighbor was last *challenged*, and how many attempts have
     /// gone unanswered since it last proved itself — so a candidate is
     /// re-probed on a bounded cadence rather than on every driver tick.

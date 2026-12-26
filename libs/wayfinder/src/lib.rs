@@ -2410,8 +2410,12 @@ impl<
                 self.batman.note_proven(now, frame.src, iface_idx);
             }
             Some(false) => self.batman.note_answered_on(frame.src, iface_idx),
-            None => {}
+            None => return RxOutcome::empty(),
         }
+        // It may hold a proof while it is refused: an old one, or a new one as
+        // the only way out. The engine then prefers any neighbour that delivers.
+        let refused = auth.is_quarantined(frame.src);
+        self.batman.note_refused(now, frame.src, refused);
         RxOutcome::empty()
     }
 
