@@ -148,8 +148,9 @@ only the last three drawn bytes and the number, so there are 2^24 schedules.
   MACs" below means that.
 - A sandbox file with no `mac_seed` runs on the fixed MACs in both engines,
   because the sandbox's own engine numbers them that way.
-- An explicit or credential-derived MAC is kept, so a signed node's schedule
-  still does not follow the seed (wf-zywu).
+- An explicit MAC is kept. So is a signed node's, which comes from its key and
+  so from the mesh root: a scenario that signs draws its `root_seed` from the
+  seed (`captured_device.mesh`), or all its seeds share one schedule.
 
 Do not quote one schedule as a result: on a grid of 132 radios, delivery to HQ was
 99.5% on the fixed MACs and 90 to 96% on five drawn schedules

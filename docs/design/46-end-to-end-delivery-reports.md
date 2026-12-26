@@ -65,6 +65,13 @@ grid, team → HQ at 10 pkt/s, the relay carrying it captured at t = 40 s, seeds
 | selective forwarding | 0.000 / 0.000 / 0.384 | 157.4 → 156.9 |
 | blackhole (silent) | 0.958 / 0.914 / 0.973 | 157.4 → 156.7 |
 
+(Measured again on 2026-12-25, on `main` at `d24e56e` over four OGM schedules:
+the selective forwarder now lets a median of 0.447 through. Since #514 the
+team's route alternates between two relays, honest or not, so the captured one
+is handed about half the packets. It still takes everything it is handed.
+wf-dt0k asks whether that switching is intended; `selective_forwarding.py` has the
+table.)
+
 The blackhole is routed around in 1.3–5.0 s, so on every seed an honest
 detour exists. The selective forwarder keeps the route at the same TQ until
 the run ends. The red-team battery records this as a GAP (#290, design 09
