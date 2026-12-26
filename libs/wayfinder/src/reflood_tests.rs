@@ -503,6 +503,9 @@ fn a_reflooded_ogm_carries_no_revocation() {
                 assert!(a.ingest_revocation(&record, ms(10)));
             }
 
+            // `a` hears that `b` lacks them.
+            let without = signed_ogm(&mut b, 0);
+            rx(&mut a, ms(10), 0, &signed_frame(b_mac, &without));
             let sent = signed_ogm(&mut a, groups);
             assert_eq!(revocations_in(&sent), usize::from(revoked), "{case}");
             let now = rx(&mut b, ms(10), 0, &signed_frame(a_mac, &sent));

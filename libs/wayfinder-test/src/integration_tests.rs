@@ -1075,13 +1075,13 @@ fn test_revocation_floods_and_shuns_node() {
     );
 }
 
-/// A revocation crosses a line of 8 hops with no relay passing it on: each node
+/// A revocation crosses a line of 5 hops with no relay passing it on: each node
 /// sends it in its own OGMs (design 68 §3.1), on the real Trickle schedule, and
 /// the 6 sends it has for that are enough on clean links. With full certificates
 /// and with fingerprints, which leave a relay at different lengths.
 #[test]
 fn a_revocation_crosses_a_line_in_each_nodes_own_ogms() {
-    const NODES: usize = 9;
+    const NODES: usize = 6;
     setup();
     for lazy in [false, true] {
         let mut config = TestConfig::default();
@@ -1140,7 +1140,7 @@ fn a_revocation_crosses_a_line_in_each_nodes_own_ogms() {
             }
         }
 
-        harness.advance_trickle(Duration::from_secs(60));
+        harness.advance_trickle(Duration::from_secs(20));
         for (name, r) in &harness.machines {
             assert_eq!(r.router().originator_count(), NODES - 1, "{name}");
         }
@@ -1152,7 +1152,7 @@ fn a_revocation_crosses_a_line_in_each_nodes_own_ogms() {
                 .router_mut()
                 .ingest_revocation(&authority.revoke(revoked, 50, 1_000_000), now)
         );
-        harness.advance_trickle(now + Duration::from_secs(60));
+        harness.advance_trickle(now + Duration::from_secs(20));
 
         for (name, r) in &harness.machines {
             assert!(

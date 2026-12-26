@@ -1,6 +1,6 @@
 # 68 — Send a revocation one hop, and only to a neighbour that lacks it
 
-**Status:** Accepted (#598), and steps 2 and 3 of §9 are built. Ben's idea
+**Status:** Accepted (#598), and steps 1 to 3 of §9 are built. Ben's idea
 (2026-12-26): strip every revocation from an advert a relay passes on, let each
 node send them only in its own adverts, use a hash to see which neighbours still
 need them, and do not add airtime.
