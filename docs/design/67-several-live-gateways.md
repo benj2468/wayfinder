@@ -10,10 +10,30 @@ ranked does not change. No product code is in this PR.
 
 ---
 
-## 1. Motivation
+## 1. What happens when a gateway dies
 
-Design 65 joins two meshes through two Linux gateways, with VRRP keeping one of
-them active. Ben asked (2026-12-25) whether that is a single point of failure, and
+A node reaches the other mesh through a **gateway IP address**: "send anything for over
+there to 10.0.1.1". ARP turns that address into the MAC of one machine.
+
+| | who carries the traffic | when that machine dies |
+|---|---|---|
+| **One gateway** | the only one | Nobody else has the address. Packets keep going to the dead MAC until the mesh drops its route and ARP gets no answer. Traffic across stops until the machine is back. |
+| **Two gateways with keepalived** (design 65) | one of them. The other waits. | The standby misses the heartbeats, takes over the same IP address, and announces "10.0.1.1 is at my MAC now" by ARP. Every node follows, about 3 s later. |
+| **This design** | all of them. Each node uses the one it hears best. | Only the nodes that used the dead one are affected. They move to the next best gateway they already know about. |
+
+So with keepalived, ARP does the switching, and all traffic still goes through one machine at
+a time. That is fine for two machines side by side. This design is for gateways that are far
+apart. Each has its own IP address and says in its Wayfinder adverts that it is a gateway.
+`wayfinder-tap` then sets the Linux route to the best one, and no address ever moves.
+
+**An example.** Submarine A uses buoy 7, right above it. Buoy 7 sinks. Buoy 8 notices on the
+radio within about 30 s, and soon after tells the submarines under water that buoy 7 is gone.
+A switches to buoy 8. Submarines that used other buoys notice nothing.
+
+### Why not elect one buoy
+
+Design 65 joins two meshes through two Linux gateways, with keepalived (the VRRP
+protocol) keeping one of them active. Ben asked (2026-12-25) whether that is a single point of failure, and
 then what happens with 20 buoys between a group of drones and a group of
 submarines: does something have to decide which buoy is the bridge?
 
@@ -242,8 +262,8 @@ Earlier runs on other seeds (6 to 8 each) tried other parts one at a time:
 ### 5.1 Advert sizes
 
 **Only the gateway that sends a hosts list can shorten it.** The records are signed, so a relay
-that cut one would break the signature. (#585 lets relays cut revocations because the
-signature does not cover those.) A gateway sends the same records on every link, with one
+that cut one would break the signature. (Revocations are different:
+the signature does not cover them, so a relay may remove some or all.) A gateway sends the same records on every link, with one
 exception, for revocations, below. A shorter copy for a small link would be easy, since a
 node already builds and signs a separate advert for each of its links. It would not help:
 the only link too small is BLE, and there the certificate is what does not fit.
@@ -256,8 +276,10 @@ the only link too small is BLE, and there the certificate is what does not fit.
 "Other links" are 802.15.4, raw LoRa, RYLR998 and ESP-NOW (#455). With the fingerprint, up to
 6 multicast groups fit over BLE beside the records.
 
-- **On a link the advert does not fit, a relay swaps the certificate for its fingerprint, and
-  only then cuts revocations.** The signature covers the full certificate whichever form is
+- **On a link the advert does not fit, a relay swaps the certificate for its fingerprint.** If
+  the advert still carries revocations by then, they are cut only after the swap. The rule is the
+  same whether relays pass revocations on, as in #585, or remove them all and each node sends
+  them only in its own adverts, which Ben suggested (2026-12-26) and is being compared. The signature covers the full certificate whichever form is
   sent, so it still verifies at a node that holds the certificate. One that does not asks for
   it, as for any fingerprint. Without the swap, BLE refuses every such advert whole, and nodes
   behind that relay can lose the gateway: for a while after a renewal, and for good if the
@@ -269,17 +291,18 @@ the only link too small is BLE, and there the certificate is what does not fit.
   `lazy_cert_distribution` is on (`augment_ogm_lazy`, with #584). A secured mesh with a BLE
   link needs that setting before gateways or host records are turned on, and `wayfinder-tap`
   warns at startup if it is off.
-- **Revocations go first,** before the certificate and before the hosts list. While a node owes a
+- **Revocations go first in a node's own adverts,** before the certificate and before the hosts list. While a node owes a
   link a revocation (96 bytes) that does not fit beside the full certificate, it sends the
   fingerprint there. A gateway then also lists only as many hosts as leave room: 9 over BLE,
   or fewer if it has joined multicast groups. Otherwise it would never pass a revocation on
   over BLE, as in `wf-anmm` (#584). A host left out goes through the nearest gateway until
   the next full list.
-- **Sent is not received.** Beside faster links, BLE may get a revocation once, and a lost one is not
-  repeated. For nodes whose only path is that link the repair is design 48, still proposed.
+- **Sent is not received.** Today BLE may get a revocation once beside faster links, and a lost one is
+  not repeated. How a node learns what its neighbours still miss is not decided here: design 48 is
+  one proposal, and Ben suggested a short hash in the keep-alives.
 - **The tests, owed by step 2 of §10:** a relayed gateway advert with a full certificate, over a
   270-byte link, verifies at a node that holds the certificate and makes one that does not
-  ask for it. Over 512 bytes it arrives unchanged. A gateway with 16 hosts and a pending
+  ask for it. Over 512 bytes it arrives with its certificate and records unchanged. A gateway with 16 hosts and a pending
   revocation sends the revocation over a 270-byte link, and so does a node with only a host
   record whose full certificate is due. An advert with a gateway record and two revocations is
   accepted.
@@ -365,7 +388,7 @@ Each step is useful alone.
 | step | files | owner |
 |---|---|---|
 | 1. The three records on the wire | `libs/batman/src/wire.rs` | routing |
-| 2. Signing them, the flag, the provider's part, and a relay's swap to the fingerprint (§5.1) | `libs/wayfinder/src/auth/{ogm,mod}.rs`, `auth/trim.rs` and its caller in `libs/wayfinder-driver-core/src/lib.rs` (both #585), `libs/wayfinder-auth/src/cert.rs`, `libs/wayfinder-server/src/{authority,persistence}.rs` | security |
+| 2. Signing them, the flag, the provider's part, and a relay's swap to the fingerprint (§5.1) | `libs/wayfinder/src/auth/{ogm,mod}.rs`, the code that fits a relayed advert to a link (`auth/trim.rs` and its caller in `libs/wayfinder-driver-core/src/lib.rs` in #585, or what replaces it), `libs/wayfinder-auth/src/cert.rs`, `libs/wayfinder-server/src/{authority,persistence}.rs` | security |
 | 3. The choice, and what an operator sees | `libs/wayfinder/src/`, `libs/wayfinder-protos`, `libs/wayfinder-server/src/adapter.rs` | routing |
 | 4. The §4 scene as a test | `sim/scenarios` | ml |
 | 5. Linux routes, handing over, replies | `bins/wayfinder-tap/src/` | no role's lane, so Ben decides who |
