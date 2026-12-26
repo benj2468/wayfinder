@@ -1244,6 +1244,7 @@ impl<
             next_seq: snapshot.next_seq,
             dropped: snapshot.dropped,
             filter: wayfinder_log::current_spec().as_str().into(),
+            boot_id: snapshot.boot_id,
         }
     }
 
