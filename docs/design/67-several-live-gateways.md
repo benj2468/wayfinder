@@ -359,7 +359,7 @@ Each step is useful alone.
 | step | files | owner |
 |---|---|---|
 | 1. The three records on the wire | `libs/batman/src/wire.rs` | routing |
-| 2. Signing them, the flag, the provider's part | `libs/wayfinder/src/auth/{ogm,mod}.rs`, `libs/wayfinder-auth/src/cert.rs`, `libs/wayfinder-server/src/{authority,persistence}.rs` | security |
+| 2. Signing them, the flag, the provider's part, and a relay's swap to the fingerprint (§5.1) | `libs/wayfinder/src/auth/{ogm,mod}.rs`, `auth/trim.rs` from #585, `libs/wayfinder-auth/src/cert.rs`, `libs/wayfinder-server/src/{authority,persistence}.rs` | security |
 | 3. The choice, and what an operator sees | `libs/wayfinder/src/`, `libs/wayfinder-protos`, `libs/wayfinder-server/src/adapter.rs` | routing |
 | 4. The §4 scene as a test | `sim/scenarios` | ml |
 | 5. Linux routes, handing over, replies | `bins/wayfinder-tap/src/` | no role's lane, so Ben decides who |
