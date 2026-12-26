@@ -168,7 +168,8 @@ impl<
     /// one mesh the trust anchor would not tell them apart.
     ///
     /// `None` when this node records no renewal authority (it has nowhere to
-    /// ask), when the nonce counter is exhausted, or when `buf` is too small.
+    /// ask), when no nonce session is installed (design 51 §4.2), when the
+    /// nonce counter is exhausted, or when `buf` is too small.
     ///
     /// A second call replaces what is outstanding. That does **not** make a
     /// reply to the superseded request refusable — the reply carries no nonce,
@@ -177,6 +178,7 @@ impl<
     /// [`outstanding_renewal`](Self::outstanding_renewal).
     pub fn build_renewal_request(&mut self, buf: &mut [u8]) -> Option<usize> {
         let ca = self.renewal_authority?;
+        self.require_session()?;
 
         // The same session key and counter the next-hop challenge draws from,
         // separated by domain (design 24 §9.2, design 51 §9.3). A repeated
@@ -1052,6 +1054,7 @@ mod tests {
         // it since the certificate below was issued.
         let current = real.issue_cert(mac(1), kp.ed_pubkey(), kp.x_pubkey(), 500, 1000);
         let mut board = OgmAuth::new(Keypair::from_seed(&[1; 32]), current, real.trust_anchor());
+        with_session(&mut board, 1);
         board.set_time(Duration::from_secs(100), Clocked::At(900));
         board.set_renewal_authority(Some(&Keypair::from_seed(&[3; 32]).ed_pubkey()));
         let mut buf = [0u8; 512];
@@ -1080,6 +1083,7 @@ mod tests {
         let kp = Keypair::from_seed(&[1; 32]);
         let current = real.issue_cert(mac(1), kp.ed_pubkey(), kp.x_pubkey(), 500, 1000);
         let mut board = OgmAuth::new(Keypair::from_seed(&[1; 32]), current, real.trust_anchor());
+        with_session(&mut board, 1);
         board.set_time(Duration::from_secs(100), Clocked::At(900));
         board.set_renewal_authority(Some(&Keypair::from_seed(&[3; 32]).ed_pubkey()));
         let mut buf = [0u8; 512];
@@ -1105,6 +1109,7 @@ mod tests {
         let kp = Keypair::from_seed(&[1; 32]);
         let current = real.issue_cert(mac(1), kp.ed_pubkey(), kp.x_pubkey(), 500, 1000);
         let mut board = OgmAuth::new(Keypair::from_seed(&[1; 32]), current, real.trust_anchor());
+        with_session(&mut board, 1);
         board.set_time(Duration::from_secs(100), Clocked::At(900));
         board.set_renewal_authority(Some(&[0x0B; 32]));
         let mut buf = [0u8; 512];

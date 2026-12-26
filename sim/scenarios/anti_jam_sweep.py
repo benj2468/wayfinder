@@ -39,10 +39,11 @@ rest against that.
   the jamming stops.
 - *Every channel jammed.* Nothing gets through, whatever the radios do. What the
   rule has to do is undo its own scattering afterwards, and staying put is
-  better at that by having nothing to undo. With `together` 37 of 40 fields are
-  whole again within the 55 s left of the run (median 11-16 s, worst 54 s).
-  With `--end-s 260` all 40 are, the slowest 68 s after the jamming stops on one
-  draw and 95 s on the other.
+  better at that by having nothing to undo. With `together` 35 to 37 of 40 fields
+  are whole again within 55 s of the jamming stopping (median 14-19 s; this row
+  was measured with `--end-s 260`, after #563). The rest take longer, and
+  now and then a radio or two stay apart for minutes (wf-7bj6): one field is
+  not whole after 175 s.
 - *Nothing wrong, or a radio powers off.* No radio moved with the mesh or went
   searching in any field. A few sent a handful of messages, scouting for
   neighbours lost to fading: about 0.01% of the airtime.
@@ -62,7 +63,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import statistics
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from random import Random
 
 from jam_detect_sweep import RANGES, target_of
@@ -178,6 +179,12 @@ def plan_for(seed: int) -> ChannelPlan:
     return ChannelPlan.evenly_spaced(SPAN, count=CHANNELS, width_hz=WIDTH_HZ, seed=seed)
 
 
+def homes(agents: Iterable[ChannelAgent]) -> set[int]:
+    """The channels `agents`' radios are on, by place in the plan. Epochs a
+    whole plan apart are one channel."""
+    return {a.epoch % CHANNELS for a in agents}
+
+
 def _jammer(name: str, at: Vec3, dbm: float, band: Band, window) -> Jammer:
     return Jammer(
         name,
@@ -279,12 +286,12 @@ def run_field(
     def sample(_: Simulation) -> int:
         up = [n for n in draw.names if sim.is_up(n)]
         # A radio scouting for a second still belongs to its own channel.
-        homes = {agents[n].epoch if agents else 0 for n in up}
+        on = homes(agents[n] for n in up) if agents else {0}
         looking = any(agents[n].phase is Phase.SEARCHING for n in up if agents)
-        one = len(homes) == 1 and not looking
+        one = len(on) == 1 and not looking
         free = one and not any(
             j.is_active(sim.env.now / 1000.0)
-            and j.in_band_fraction(plan.band(next(iter(homes)))) > 0.0
+            and j.in_band_fraction(plan.band(next(iter(on)))) > 0.0
             for j in jammers
         )
         clear.append((sim.env.now / 1000.0, one, one and free))

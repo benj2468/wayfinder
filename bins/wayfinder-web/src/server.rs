@@ -6,10 +6,14 @@
 //! wrong yields a dashboard that renders perfectly and fails every poll.
 
 use std::collections::BTreeSet;
+use std::hash::DefaultHasher;
+use std::hash::Hasher;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::body::Body;
+use axum::body::to_bytes;
 use axum::extract::DefaultBodyLimit;
 use axum::extract::Request;
 use axum::http::HeaderMap;
@@ -18,8 +22,13 @@ use axum::http::Method;
 use axum::http::StatusCode;
 use axum::http::header::CACHE_CONTROL;
 use axum::http::header::CONTENT_DISPOSITION;
+use axum::http::header::CONTENT_LENGTH;
 use axum::http::header::CONTENT_TYPE;
+use axum::http::header::ETAG;
 use axum::http::header::HOST;
+use axum::http::header::IF_MODIFIED_SINCE;
+use axum::http::header::IF_NONE_MATCH;
+use axum::http::header::LAST_MODIFIED;
 use axum::http::header::ORIGIN;
 use axum::middleware::Next;
 use axum::middleware::from_fn;
@@ -58,13 +67,10 @@ pub fn build_router(options: LeptosOptions, access: Arc<Access>, hosts: HostPoli
     let hosts = Arc::new(hosts);
 
     // The build artifacts get their own service rather than riding the
-    // fallback, purely so revalidating them is cheap: leptos's file handler
-    // ignores `If-Modified-Since` and answers with the whole body, which under
-    // the `no-cache` policy below would re-send a multi-megabyte wasm file on
-    // every page view. `ServeDir` answers `304`.
-    let bundle = tower_http::services::ServeDir::new(
+    // fallback, so that [`validate_by_content`] covers them and nothing else.
+    let bundle = from_fn(validate_by_content).layer(tower_http::services::ServeDir::new(
         std::path::Path::new(options.site_root.as_ref()).join(options.site_pkg_dir.as_ref()),
-    );
+    ));
 
     Router::new()
         .nest_service("/pkg", bundle)
@@ -437,7 +443,7 @@ fn forbidden(detail: &'static str) -> Response {
 ///
 /// `no-cache` is the narrow fix: the body may still be cached — the wasm bundle
 /// is megabytes — but it may not be *reused* without asking, and the ask is a
-/// conditional request `/pkg`'s `ServeDir` answers `304`. (The content-hashed
+/// conditional request [`validate_by_content`] answers `304`. (The content-hashed
 /// filenames cargo-leptos can emit would remove the need for the ask entirely,
 /// at the price of a third `LEPTOS_*` variable every deployment has to set
 /// correctly — see this crate's CLAUDE.md on what that costs.)
@@ -452,6 +458,61 @@ async fn revalidate(request: Request, next: Next) -> Response {
         .entry(CACHE_CONTROL)
         .or_insert(HeaderValue::from_static("no-cache"));
     response
+}
+
+/// Tell one build's bundle from another's by its bytes, never by its date.
+///
+/// `ServeDir`'s only validator is the file's mtime, and every file in a Nix
+/// store path is dated 1970, so by that measure no rebuild ever changed
+/// anything: a browser holding an old bundle was told `304` for good, and
+/// [`revalidate`]'s ask bought nothing. So the date is ignored on the way in,
+/// for browsers that still hold one, and an `ETag` replaces it on the way out.
+///
+/// Hashed per request rather than once at startup, so a bundle rebuilt under a
+/// running server (`cargo leptos watch`) is noticed. The hash only has to tell
+/// builds apart, so it need not be cryptographic.
+///
+/// `private` keeps the bundle out of a shared cache. Cloudflare stores `.js` and
+/// `.css` despite `no-cache`, and hands them on with a `max-age` of hours, which
+/// a browser then honours without asking.
+async fn validate_by_content(mut request: Request, next: Next) -> Response {
+    request.headers_mut().remove(IF_MODIFIED_SINCE);
+    let is_get = request.method() == Method::GET;
+    let held = request.headers().get(IF_NONE_MATCH).cloned();
+
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.remove(LAST_MODIFIED);
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+    // Only a full body can be hashed: not a `HEAD`, a range, or a `404`.
+    if !is_get || response.status() != StatusCode::OK {
+        return response;
+    }
+
+    let (mut parts, body) = response.into_parts();
+    let bytes = match to_bytes(body, usize::MAX).await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            warn!(%error, "could not read a bundle file");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    let mut hasher = DefaultHasher::new();
+    hasher.write(&bytes);
+    let etag = format!("\"{:016x}\"", hasher.finish());
+
+    // A substring match covers a list of tags, and the `W/` prefix a proxy adds
+    // when it compresses the body.
+    let unchanged = held.is_some_and(|held| held.to_str().is_ok_and(|held| held.contains(&etag)));
+    if let Ok(etag) = HeaderValue::from_str(&etag) {
+        parts.headers.insert(ETAG, etag);
+    }
+    if unchanged {
+        parts.status = StatusCode::NOT_MODIFIED;
+        parts.headers.remove(CONTENT_LENGTH);
+        return Response::from_parts(parts, Body::empty());
+    }
+    Response::from_parts(parts, Body::from(bytes))
 }
 
 /// Serve the signed-in viewer their own credential as a `.wfauth` file.

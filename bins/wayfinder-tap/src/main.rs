@@ -945,11 +945,11 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or(config.lazy_cert_distribution);
 
     // This boot's nonce session, drawn from the OS RNG before any credential is
-    // restored (the order is not load-bearing; design 51 §4.3). Without it the
-    // node's next-hop challenge nonces repeat after every restart, and an
-    // answer recorded in an earlier session proves a neighbour again
-    // (wf-qnp6). Seeded whether or not auth is configured, so a credential
-    // installed later over `set-auth` finds it.
+    // restored (the order is not load-bearing; design 51 §4.3). Without it a
+    // node with auth on proves no neighbour and so has no routes, because its
+    // challenge nonces would repeat after every restart (wf-qnp6). Seeded
+    // whether or not auth is configured, so a credential installed later over
+    // `set-auth` finds it.
     driver
         .with_router_mut(|r| {
             r.seed_session(wayfinder::wayfinder_auth::SessionEntropy::from_os_rng())

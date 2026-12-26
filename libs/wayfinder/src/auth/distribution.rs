@@ -165,16 +165,26 @@ impl<
             return false;
         };
         let mac = verified.mac;
-        if self.cache_neighbor(NeighborKeys {
+        match self.cache_neighbor(NeighborKeys {
             cert: verified,
             pairwise_key,
             raw_cert: *cert,
             // No OGM of theirs has been verified through this cert yet.
             last_ogm: None,
-        }) == Cached::RefusedLiveIdentity
-        {
-            tracing::trace!(?mac, "auth: dropping cert reply for a contested address");
-            return false;
+            held_until: 0,
+        }) {
+            Cached::Stored => {}
+            Cached::RefusedLiveIdentity => {
+                tracing::trace!(?mac, "auth: dropping cert reply for a contested address");
+                return false;
+            }
+            Cached::RefusedFull => {
+                tracing::trace!(
+                    ?mac,
+                    "auth: dropping cert reply, every cached key is in use"
+                );
+                return false;
+            }
         }
         self.in_flight.swap_remove(pos);
         true
@@ -263,14 +273,17 @@ impl<
             Self::report_misissued_certificate(verified.mac, &verified.ed_pubkey);
             return None;
         };
-        // Cannot be refused: `identity_conflict` was just checked above, and
-        // nothing between here and there mutates the neighbour table.
+        // Not refused over the identity: `identity_conflict` was just checked
+        // above, and nothing between here and there mutates the neighbour
+        // table. A full table may refuse it, and the request is answered all
+        // the same: the answer needs no key of the requester's.
         let _ = self.cache_neighbor(NeighborKeys {
             cert: verified,
             pairwise_key,
             raw_cert: *cert,
             // No OGM of theirs has been verified through this cert yet.
             last_ogm: None,
+            held_until: 0,
         });
         Some(requester)
     }

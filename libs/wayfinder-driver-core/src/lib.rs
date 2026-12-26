@@ -1782,6 +1782,9 @@ mod tests {
             core::time::Duration::from_secs(100),
             wayfinder::wayfinder_auth::Clocked::At(100),
         );
+        auth.seed_session(wayfinder_auth::SessionEntropy::from_random_bytes(
+            [seed; 32],
+        ));
         auth
     }
 

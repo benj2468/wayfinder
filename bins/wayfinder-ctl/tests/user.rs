@@ -20,6 +20,10 @@
 
 mod provider;
 
+use wayfinder_auth::Keypair;
+use wayfinder_client::Client;
+use wayfinder_client::Identity;
+use wayfinder_protos::wayfinder::v1alpha::authenticate_user_response::Outcome;
 use wayfinderctl::Command;
 use wayfinderctl::Endpoint;
 use wayfinderctl::output::OutputFormat;
@@ -283,4 +287,62 @@ fn there_is_no_state_file_flag() {
             "the refusal should name the flag, got: {stderr}"
         );
     }
+}
+
+/// An account holder cannot sign in under the key of a device they do not
+/// hold, even one the authority has no record of, such as a device certified
+/// offline with `wayfinderctl cert`.
+///
+/// A session certificate is for the address its key derives, so a login that
+/// succeeded here would give the account a session at the device's address, and
+/// ending that session would revoke the device (wf-68te).
+#[tokio::test]
+async fn a_login_cannot_name_the_key_of_a_device_certified_offline() {
+    let endpoint = spawn_provider(None).await;
+    let mut operator = Client::connect_tls(&endpoint.addr, &endpoint.node_key, &endpoint.identity)
+        .await
+        .unwrap();
+    operator
+        .create_user("rowan", "hunter2", false, 0, true)
+        .await
+        .unwrap();
+
+    let own = Identity {
+        seed: [5u8; 32],
+        cert: Vec::new(),
+    };
+    let session = Keypair::from_seed(&own.seed);
+    let device = Keypair::from_seed(&[6u8; 32]);
+    let mut client = Client::connect_tls(&endpoint.addr, &endpoint.node_key, &own)
+        .await
+        .unwrap();
+
+    let refused = client
+        .authenticate_user(
+            "rowan",
+            "hunter2",
+            "",
+            &device.ed_pubkey(),
+            &device.x_pubkey(),
+        )
+        .await;
+    assert!(refused.is_err(), "got: {refused:?}");
+    let certs = operator.list_certs().await.unwrap().certs;
+    assert!(certs.is_empty(), "nothing was minted: {certs:?}");
+
+    // The same account and password, with the key this client does hold.
+    let issued = client
+        .authenticate_user(
+            "rowan",
+            "hunter2",
+            "",
+            &session.ed_pubkey(),
+            &session.x_pubkey(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(issued.outcome, Some(Outcome::Issued(_))),
+        "got: {issued:?}"
+    );
 }

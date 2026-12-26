@@ -788,6 +788,10 @@ fn enable_auth(
     let ident = kp.derived_mac();
     let cert = authority.issue_cert(ident, kp.ed_pubkey(), kp.x_pubkey(), 0, 1_000_000);
     let node = harness.get_machine_mut(name);
+    node.router_mut()
+        .seed_session(wayfinder_auth::SessionEntropy::from_random_bytes(
+            [index as u8; 32],
+        ));
     node.router_mut().set_auth(wayfinder::auth::OgmAuth::new(
         kp,
         cert,

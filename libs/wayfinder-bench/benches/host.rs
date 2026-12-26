@@ -37,6 +37,7 @@ use wayfinder::interfaces::frame::Mac;
 use wayfinder_auth::Authority;
 use wayfinder_auth::Clocked;
 use wayfinder_auth::Keypair;
+use wayfinder_auth::SessionEntropy;
 use wayfinder_bench::CountingSink;
 use wayfinder_bench::HOST_ORIGINATOR_COUNTS;
 use wayfinder_bench::NO_FAN_OUT;
@@ -217,6 +218,9 @@ fn neighbourhood(n: usize) -> Neighbourhood {
         authority.trust_anchor(),
     ));
     node.set_time(now, Clocked::At(1_000));
+    // Without a session `verify_directed` keeps no delivery row and would
+    // measure less than a node does.
+    node.seed_session(SessionEntropy::from_random_bytes([0xee; 32]));
 
     let mut last = None;
     for i in 0..n {

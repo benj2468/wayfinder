@@ -2180,9 +2180,9 @@ impl MeshAuthority for CertAuthority {
         // the mesh's *devices* are admitted for.
         check_session_ttl(ttl_secs, self.allow_unbounded_cert_ttl)?;
         let mac = wayfinder_auth::derive_mac(&ed);
-        // An honest client logs in with a key it just generated, but the key is
-        // a free field of the request and nothing proves the caller holds it.
-        // So it must not name a row that is not this account's: replacing a
+        // The transport has checked that the caller holds this key, but it can
+        // still be a device's: whoever holds a device's seed can sign in with
+        // it. So it must not name a row that is not this account's: replacing a
         // device's would clear its revocation, or end its real certificate with
         // the session. A lapsed row counts too, being a device's history.
         // Checked after the credentials, so only an account holder learns that
@@ -4565,9 +4565,10 @@ mod tests {
         (ca, secret)
     }
 
-    /// The session key is a free field of the login request, so a login can
-    /// name a device's. Replacing the device's row with a session's would clear
-    /// its revocation, and hand its address to whoever's account it was.
+    /// Whoever holds a device's seed can prove its key to the transport, so a
+    /// login can name a device's. Replacing the device's row with a session's
+    /// would clear its revocation, and hand its address to whoever's account
+    /// it was.
     #[test]
     fn a_login_naming_a_devices_key_is_refused_and_leaves_its_record_alone() {
         for revoke in [false, true] {

@@ -63,6 +63,7 @@ def test_a_forged_ogm_is_rejected_by_an_authenticated_router():
     victim = wf.PyDriver(keypair.derived_mac, [(50, 500)])
     victim.set_epoch_unix(mesh.epoch_unix)
     victim.set_auth(keypair, mesh.enroll(keypair), mesh.trust_anchor)
+    victim.seed_session(bytes([1]) * 32)
 
     ghost = _mac(200)
     for seqno in range(1, 6):

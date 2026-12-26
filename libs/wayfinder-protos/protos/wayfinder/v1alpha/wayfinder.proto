@@ -2638,6 +2638,9 @@ message AuthenticateUserRequest {
   // the issued certificate is bound to.  32 bytes.  The client holds the
   // private half, so a captured transcript of this exchange is useless without
   // it.
+  //
+  // Must be the key the client presented in this connection's TLS handshake,
+  // which is what proves it holds the private half.  Any other key is refused.
   bytes ed_pubkey = 4;
 
   // The X25519 public key of the same session keypair, for pairwise key

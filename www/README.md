@@ -188,6 +188,10 @@ commands.
   publishes your checkout, so a stale one rolls the live page back.
 - **Preview**: `just site-deploy my-branch` publishes to
   `<branch>.wayfinder-site.pages.dev` without touching the live site.
+- **What Cloudflare adds**: the zone rewrites HTML as it serves it (email
+  addresses, an analytics script). `_headers` sends `no-transform` on each HTML
+  page to stop that, so a new page needs its own rule there. The 404 page has
+  none: Pages sends it as `no-store`, and its Contact link is still rewritten.
 
 Rollback is instant and needs none of the above: _Pages project → Deployments →
 ⋯ → Rollback_ on any previous deployment.

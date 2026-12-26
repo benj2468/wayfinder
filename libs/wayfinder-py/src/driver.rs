@@ -264,7 +264,8 @@ impl PyDriver {
     /// Pair this with [`set_epoch_unix`](Self::set_epoch_unix). Certificate
     /// validity is judged in unix seconds while `tick` counts monotonic
     /// milliseconds from zero, so without an epoch the auth clock never leaves
-    /// 0 and every validity window is judged against the wrong time.
+    /// 0 and every validity window is judged against the wrong time. Pair it
+    /// with [`seed_session`](Self::seed_session) too, or it proves no next hop.
     fn set_auth(&mut self, keypair: &PyKeypair, cert: &PyMembershipCert, anchor: &PyTrustAnchor) {
         self.inner
             .router_mut()
@@ -275,8 +276,8 @@ impl PyDriver {
     /// entropy (design 51 §4.4), as a real node does from its RNG at every
     /// boot. A second call is ignored.
     ///
-    /// Without it, challenge nonces repeat across a simulated reboot and an
-    /// answer recorded before it proves the neighbour again (wf-qnp6). The
+    /// Without it, a node with auth on proves no neighbour and so routes to
+    /// nobody, because its nonces would repeat across a reboot (wf-qnp6). The
     /// simulator derives the bytes from its run seed, the node and its boot
     /// count, so a run stays reproducible.
     ///
