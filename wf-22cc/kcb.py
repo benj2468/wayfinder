@@ -29,7 +29,7 @@ from wayfinder_sim.scenario import Simulation
 from wayfinder_sim.security import Credential, Mesh
 
 layout, seed = sys.argv[1], int(sys.argv[2])
-count, spacing = {"grid": (30, 450.0), "dense": (30, 225.0), "room": (24, 60.0)}[layout]
+count, spacing = {"grid": (30, 450.0), "dense": (30, 225.0), "room": (24, 60.0), "small": (12, 450.0)}[layout]
 WARM, WINDOW = 60.0, 60.0
 rng = random.Random(seed * 7919 + 1)
 names = [f"n{i}" for i in range(count)]

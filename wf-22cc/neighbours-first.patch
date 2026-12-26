@@ -1,0 +1,127 @@
+diff --git a/libs/wayfinder/src/auth/distribution.rs b/libs/wayfinder/src/auth/distribution.rs
+index 09cfaa05..91004987 100644
+--- a/libs/wayfinder/src/auth/distribution.rs
++++ b/libs/wayfinder/src/auth/distribution.rs
+@@ -172,6 +172,7 @@ impl<
+             // No OGM of theirs has been verified through this cert yet.
+             last_ogm: None,
+             held_until: 0,
++            near_until: 0,
+         }) {
+             Cached::Stored => {}
+             Cached::RefusedLiveIdentity => {
+@@ -284,6 +285,7 @@ impl<
+             // No OGM of theirs has been verified through this cert yet.
+             last_ogm: None,
+             held_until: 0,
++            near_until: 0,
+         });
+         Some(requester)
+     }
+diff --git a/libs/wayfinder/src/auth/mod.rs b/libs/wayfinder/src/auth/mod.rs
+index 97af93e0..e5ce5e27 100644
+--- a/libs/wayfinder/src/auth/mod.rs
++++ b/libs/wayfinder/src/auth/mod.rs
+@@ -187,6 +187,11 @@ pub const MAX_NEIGHBOR_KEYS: usize = 64;
+ /// How long a neighbor's key is held after its last use until a router says
+ /// otherwise ([`set_key_hold`](OgmAuth::set_key_hold)): a next-hop proof's
+ /// lifetime at the default Trickle ceiling of 32 s.
++pub(crate) fn ogm_orig(p: &[u8]) -> Option<Mac> {
++    let mut o = [0u8; 6];
++    o.copy_from_slice(p.get(ORIG_OFF..ORIG_OFF + 6)?);
++    Some(Mac(o))
++}
+ const DEFAULT_KEY_HOLD_SECS: u32 = 32 * batman::MAX_MISSED_PROOFS;
+ 
+ /// Length of the nonce in a next-hop proof challenge. One [`TAG_LEN`] block:
+@@ -765,6 +770,7 @@ pub struct NeighborKeys {
+     /// full cache; 0 until the neighbor answers a challenge. See
+     /// [`hold_key`](OgmAuth::hold_key).
+     held_until: u32,
++    near_until: u32,
+ }
+ 
+ /// One next-hop proof challenge this node has issued and not yet resolved.
+diff --git a/libs/wayfinder/src/auth/ogm.rs b/libs/wayfinder/src/auth/ogm.rs
+index 2bb6c8e3..94837690 100644
+--- a/libs/wayfinder/src/auth/ogm.rs
++++ b/libs/wayfinder/src/auth/ogm.rs
+@@ -437,6 +437,7 @@ impl<
+             raw_cert: *cert,
+             last_ogm: Some((seqno, signature)),
+             held_until: 0,
++            near_until: 0,
+         });
+ 
+         // Fold in any revocation records this OGM carries — each independently
+diff --git a/libs/wayfinder/src/auth/pairwise.rs b/libs/wayfinder/src/auth/pairwise.rs
+index 8dfc9f5b..ab21325e 100644
+--- a/libs/wayfinder/src/auth/pairwise.rs
++++ b/libs/wayfinder/src/auth/pairwise.rs
+@@ -611,6 +611,13 @@ impl<
+     /// that restarted: recordings from its previous session can verify, once
+     /// each ([`anchor_recv_counter`](Self::anchor_recv_counter)), and so keep a
+     /// hold it did earn for longer.
++    pub(crate) fn mark_near(&mut self, mac: Mac) {
++        let until = self.now_secs().saturating_add(self.key_hold);
++        if let Some(n) = self.neighbors.iter_mut().find(|n| n.cert.mac == mac) {
++            n.near_until = until;
++        }
++    }
++
+     pub(crate) fn hold_key(&mut self, mac: Mac) {
+         let until = self.now_secs().saturating_add(self.key_hold);
+         if let Some(n) = self.neighbors.iter_mut().find(|n| n.cert.mac == mac) {
+@@ -778,17 +785,21 @@ impl<
+             .iter_mut()
+             .find(|n| n.cert.mac == keys.cert.mac)
+         {
+-            // The hold was earned by an identity, not by an address.
++            let held_until_same = slot.cert.ed_pubkey == keys.cert.ed_pubkey;
++            let slot_near = slot.near_until;
+             let held_until = if slot.cert.ed_pubkey == keys.cert.ed_pubkey {
+                 slot.held_until
+             } else {
+                 0
+             };
+             *slot = keys;
++            let near = if held_until_same { slot_near } else { 0 };
+             slot.held_until = held_until;
++            slot.near_until = near;
+         } else if self.neighbors.push(keys).is_err() {
+             let now = self.now_secs();
+-            let Some(oldest) = self.neighbors.iter().position(|n| n.held_until <= now) else {
++            let Some(oldest) = self.neighbors.iter().position(|n| n.held_until <= now && n.near_until <= now)
++                .or_else(|| self.neighbors.iter().position(|n| n.held_until <= now)) else {
+                 crate::load::report_full_table(Severity::Warning, "neighbor_keys");
+                 return Cached::RefusedFull;
+             };
+diff --git a/libs/wayfinder/src/auth/testutil.rs b/libs/wayfinder/src/auth/testutil.rs
+index 3122a000..da8a562d 100644
+--- a/libs/wayfinder/src/auth/testutil.rs
++++ b/libs/wayfinder/src/auth/testutil.rs
+@@ -160,6 +160,7 @@ pub(in crate::auth) fn colliding_neighbor(
+         raw_cert: raw,
+         last_ogm: None,
+         held_until: 0,
++            near_until: 0,
+     }
+ }
+ 
+diff --git a/libs/wayfinder/src/lib.rs b/libs/wayfinder/src/lib.rs
+index 7a4ce5a6..a4d6820b 100644
+--- a/libs/wayfinder/src/lib.rs
++++ b/libs/wayfinder/src/lib.rs
+@@ -2307,7 +2307,11 @@ impl<
+         // been copied into two tickets and a merge request as though
+         // it still were.
+         if packet_type == Some(BatmanPacketType::Ogm) {
+-            return auth.verify_ogm(&frame.payload);
++            let v = auth.verify_ogm(&frame.payload);
++            if v == crate::auth::OgmVerdict::Verified && frame.payload.get(8..14).is_some() && crate::auth::ogm_orig(&frame.payload) == Some(frame.src) {
++                auth.mark_near(frame.src);
++            }
++            return v;
+         }
+         // Opt-in control-plane segregation for keep-alives too: when
+         // auth is enabled, a keep-alive whose signature does not
