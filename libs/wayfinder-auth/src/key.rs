@@ -91,6 +91,17 @@ impl Keypair {
         PublicKey::from(&self.x_secret).to_bytes()
     }
 
+    /// This node's X25519 secret, whose public half is [`x_pubkey`](Self::x_pubkey).
+    ///
+    /// For one caller: handing it to the kernel's WireGuard, which uses the
+    /// certificate's key as its own (design 70 §3.1). Whoever holds it can open
+    /// this node's tunnels and forge its per-hop tags, so it must never be
+    /// logged, stored or sent. Host-only, since boards have no tunnel.
+    #[cfg(feature = "std")]
+    pub fn x_secret_bytes(&self) -> [u8; 32] {
+        self.x_secret.to_bytes()
+    }
+
     /// This node's stable mesh MAC address, deterministically derived from its
     /// Ed25519 public key via [`crate::derive_mac`]. Stable across restarts as
     /// long as the seed persists — unlike a MAC an OS assigns a freshly-created

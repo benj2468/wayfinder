@@ -26,6 +26,7 @@ members = [
     "libs/wayfinder-log",
     "libs/wayfinder-version",
     "libs/wayfinder-alarm",
+    "libs/wayfinder-wireguard",
     "libs/wayfinder-test",
     "libs/wayfinder-bench",
     "libs/wayfinder-client",
@@ -125,6 +126,7 @@ beans-rs = { path = "./libs/beans-rs" }
 wayfinder-log = { path = "./libs/wayfinder-log", default-features = false }
 wayfinder-version = { path = "./libs/wayfinder-version" }
 wayfinder-alarm = { path = "./libs/wayfinder-alarm", default-features = false }
+wayfinder-wireguard = { path = "./libs/wayfinder-wireguard" }
 rylr998 = { path = "./libs/rylr998", default-features = false }
 blue = { path = "./libs/blue", default-features = false }
 

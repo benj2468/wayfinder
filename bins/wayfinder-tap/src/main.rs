@@ -20,6 +20,8 @@
 mod boot_epoch;
 mod shutdown;
 mod tap;
+#[cfg(any(target_os = "linux", test))]
+mod tunnel;
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -77,6 +79,23 @@ use crate::tap::TapDevice;
 /// place this binary names its router — the host equivalent of a board's
 /// per-board profile.
 type TapRouter = wayfinder::router_for!(wayfinder::host);
+
+/// Read access to that router, for a task of the node's own.
+type TapRouterHandle = wayfinder_server::RouterHandle<
+    { wayfinder::host::ORIGINATORS },
+    { wayfinder::host::INTERFACES },
+    { wayfinder::host::MCAST_MEMBERS },
+    { wayfinder::host::LOCAL_MCAST },
+    { wayfinder::host::IDENT_TABLE },
+    { wayfinder::host::IDENT_LIVE },
+    { wayfinder::host::LINK_QUALITY },
+    { wayfinder::host::NEIGHBOR_KEYS },
+    { wayfinder::host::REVOKED },
+    { wayfinder::host::IN_FLIGHT_CERT_REQUESTS },
+    { wayfinder::host::PENDING_REPLIES },
+    { wayfinder::host::TRACKED_DESTS },
+    { wayfinder::host::REPORTING_SOURCES },
+>;
 
 /// Refuse a configuration naming more mesh links than router type `R` has
 /// interfaces ([`RouterOps::INTERFACES`]).
@@ -635,6 +654,7 @@ async fn main() -> anyhow::Result<()> {
         None => load_or_generate_mac(&mac_state_path)?,
     };
 
+    let mut tunnel_config: Option<TunnelSettings> = None;
     let local: Box<dyn FrameIo> = match local_egress {
         None => {
             tracing::info!(
@@ -649,6 +669,13 @@ async fn main() -> anyhow::Result<()> {
             // encapsulation; without this, full-size frames would be silently
             // truncated on read or dropped on wrap.
             let mtu = tap.mtu.unwrap_or(wayfinder::config::TapConfig::DEFAULT_MTU);
+            tunnel_config = tap.wireguard.map(|wg| TunnelSettings {
+                device_name: wg.device_name,
+                port: wg.port,
+                tap_name: tap.device_name.clone(),
+                tap_mtu: mtu,
+                mac: Mac(mac_addr),
+            });
             let mut builder = DeviceBuilder::new()
                 .layer(Layer::L2)
                 .name(&tap.device_name)
@@ -1431,6 +1458,13 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
+    // Last, so that the tunnel's first look at the router finds the identity
+    // restored above. The TAP exists by now, which the tunnel sits on.
+    let tunnel_device = tunnel_config.as_ref().map(|c| c.device_name.clone());
+    if let Some(tunnel_config) = tunnel_config {
+        start_tunnel(tunnel_config, driver.router_handle(), &mut join_set).await?;
+    }
+
     if let Err(err) = sd_notify::notify(&[sd_notify::NotifyState::Ready]) {
         tracing::trace!("Failed to notify systemd: {}", err);
     }
@@ -1456,7 +1490,83 @@ async fn main() -> anyhow::Result<()> {
     // A revocation save may still be on its way to disk.
     driver.flush_revocations().await;
     join_set.shutdown().await;
+    #[cfg(target_os = "linux")]
+    if let Some(device) = tunnel_device
+        && let Err(error) = wayfinder_wireguard::LinuxKernel::delete(&device).await
+    {
+        tracing::warn!(%error, %device, "could not remove the wireguard interface");
+    }
+    #[cfg(not(target_os = "linux"))]
+    drop(tunnel_device);
     outcome
+}
+
+/// What the tunnel needs to know about the TAP it sits on.
+struct TunnelSettings {
+    device_name: String,
+    port: u16,
+    tap_name: String,
+    tap_mtu: u16,
+    mac: Mac,
+}
+
+/// Create the WireGuard interface and the task that keeps its peers in step
+/// with the mesh.
+///
+/// Fails if the interface cannot be made: an operator who asked for encryption
+/// must not get a node that quietly runs without it.
+#[cfg(target_os = "linux")]
+async fn start_tunnel(
+    settings: TunnelSettings,
+    router: TapRouterHandle,
+    join_set: &mut JoinSet<anyhow::Result<()>>,
+) -> anyhow::Result<()> {
+    let kernel = wayfinder_wireguard::LinuxKernel::create(wayfinder_wireguard::TunnelConfig {
+        device_name: settings.device_name,
+        port: settings.port,
+        tap_name: settings.tap_name,
+        tap_mtu: settings.tap_mtu,
+        mac: settings.mac,
+    })
+    .await
+    .context("failed to set up the wireguard tunnel")?;
+    let read = move || {
+        let router = router.clone();
+        async move {
+            router
+                .inspect(|shared| {
+                    let facts = shared.router.auth().map(|auth| tunnel::MeshFacts {
+                        own_cert: *auth.own_cert(),
+                        anchor: *auth.anchor(),
+                        members: auth
+                            .advertised_members()
+                            .map(|c| wayfinder_wireguard::Member {
+                                mac: c.mac,
+                                ed_pubkey: c.ed_pubkey,
+                                x_pubkey: c.x_pubkey,
+                                not_after: c.not_after,
+                            })
+                            .collect(),
+                        revoked: auth.macs_to_purge().collect(),
+                        clock: auth.wall(),
+                    });
+                    (shared.identity_seed, facts)
+                })
+                .await
+        }
+    };
+    join_set.spawn(async move { match tunnel::run(kernel, read).await {} });
+    Ok(())
+}
+
+/// WireGuard is set up through Linux's netlink, which other hosts do not have.
+#[cfg(not(target_os = "linux"))]
+async fn start_tunnel(
+    _: TunnelSettings,
+    _: TapRouterHandle,
+    _: &mut JoinSet<anyhow::Result<()>>,
+) -> anyhow::Result<()> {
+    bail!("local_egress.wireguard needs Linux")
 }
 
 #[cfg(test)]

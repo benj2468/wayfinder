@@ -449,6 +449,36 @@ pub struct TapConfig {
     /// operator normally never needs to set this.
     #[serde(default)]
     pub mac_state_path: Option<String>,
+    /// Encrypt traffic between this node and the mesh's other Linux nodes with
+    /// the kernel's WireGuard (design 70). Absent, the default, is off.
+    ///
+    /// Each node gets an IPv6 address inside the tunnel, computed from its
+    /// identity key, and **only traffic to those addresses is encrypted**.
+    /// Traffic to [`ip_address`](Self::ip_address) still is not. Keys come from
+    /// the membership certificates, so the tunnel carries nothing until this
+    /// node is enrolled in a mesh.
+    #[serde(default)]
+    pub wireguard: Option<WireGuardConfig>,
+}
+
+/// The WireGuard tunnel between mesh members. `wireguard: {}` is enough.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct WireGuardConfig {
+    /// Name of the WireGuard interface to create. Defaults to `wf0`.
+    pub device_name: String,
+    /// The UDP port WireGuard uses on the TAP. Defaults to 51820. Every node of
+    /// a mesh must use the same one, since no node is told another's.
+    pub port: u16,
+}
+
+impl Default for WireGuardConfig {
+    fn default() -> Self {
+        Self {
+            device_name: "wf0".into(),
+            port: 51820,
+        }
+    }
 }
 
 impl TapConfig {
@@ -1644,6 +1674,7 @@ name: \"\"
                 netmask: None,
                 mtu: None,
                 mac_state_path: None,
+                wireguard: None,
             })),
             mac_state_path: Some("/run/wayfinder/node.mac".into()),
             ..Config::default()
@@ -1664,6 +1695,7 @@ name: \"\"
             netmask: None,
             mtu: None,
             mac_state_path: None,
+            wireguard: None,
         });
         assert_eq!(
             Config {
@@ -1701,6 +1733,7 @@ name: \"\"
             netmask: None,
             mtu: None,
             mac_state_path: Some("/run/wayfinder/mac".into()),
+            wireguard: None,
         });
         assert_eq!(
             Config {

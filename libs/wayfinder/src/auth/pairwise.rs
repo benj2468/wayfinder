@@ -50,6 +50,21 @@ impl<
         &self.neighbors
     }
 
+    /// The members whose certificate this node holds, has not seen expire, and
+    /// has verified an advert under.
+    ///
+    /// Narrower than [`neighbors`](Self::neighbors), which also lists members
+    /// whose certificate was only fetched. The advert is what makes a
+    /// certificate's X25519 key the member's own word rather than only the mesh
+    /// root's: its signature covers the whole certificate. End-to-end encryption
+    /// to that key depends on it (design 70 §3.3).
+    pub fn advertised_members(&self) -> impl Iterator<Item = &VerifiedCert> + '_ {
+        self.neighbors
+            .iter()
+            .filter(|n| n.last_ogm.is_some() && !self.wall.proves_past(n.cert.not_after))
+            .map(|n| &n.cert)
+    }
+
     /// Occupancy of the verified-neighbor cert cache (`used`, `capacity`):
     /// how many other members' certs this node currently holds, out of
     /// [`MAX_NEIGHBOR_KEYS`]. Backs the cert-store metric — a cache
@@ -908,6 +923,34 @@ mod tests {
 
     use super::super::testutil::*;
     use wayfinder_auth::Authority;
+
+    /// A certificate that arrived without its holder's signed advert does not
+    /// count: whoever can sign certificates could have chosen its X25519 key.
+    #[test]
+    fn only_members_whose_advert_verified_are_listed_as_advertised() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+        let mut b = member(&authority, 3, mac(3), 1000);
+        fn listed(auth: &OgmAuth) -> std::vec::Vec<Mac> {
+            auth.advertised_members().map(|c| c.mac).collect()
+        }
+
+        // b asks for a's certificate and gets it.
+        let mut req = [0u8; 512];
+        let fp = a.own_cert().fingerprint();
+        b.build_cert_request(mac(2), fp, &mut req).expect("request");
+        assert!(b.ingest_cert_reply(a.own_cert().as_bytes()));
+        assert_eq!(b.neighbors().len(), 1);
+        assert!(listed(&b).is_empty());
+
+        let (mut buf, len) = bare_ogm(mac(2), 7);
+        let len = a.augment_ogm(0, &mut buf, len).expect("augment");
+        assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
+        assert_eq!(listed(&b), [mac(2)]);
+
+        b.set_time(Duration::from_secs(2000), Clocked::At(2000));
+        assert!(listed(&b).is_empty(), "expired");
+    }
 
     /// **Gap 3.** Certificate expiry is the mesh's *passive* revocation
     /// mechanism — the one that bounds the damage from a leaked key with no
