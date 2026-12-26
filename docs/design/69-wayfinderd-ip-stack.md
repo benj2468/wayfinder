@@ -176,22 +176,27 @@ suits many spread-out gateways is `wf-qqos`.
 
 ## 7. The alternative to beat: Yggdrasil
 
-Yggdrasil already does most of stage 2, and can join meshes without a gateway. Each node gets an IPv6 address from its
-key, traffic is encrypted end to end, and packets cross several nodes. It could run on
-top of today's TAP with no change to Wayfinder.
+Yggdrasil already does most of stage 2, and can join meshes without a gateway. Each node
+gets an IPv6 address from its key, traffic is encrypted end to end, and packets cross
+several nodes. It could run on top of today's TAP with no change to Wayfinder.
 
-I expected it to be too chatty for radios and **measured the opposite**. With version 0.5.16,
-every pair of nodes connected over TCP on one simulated Ethernet, one run each:
+**Is it too chatty for radios? Only partly answered.** Once nodes are connected, idle
+traffic is close to zero. Version 0.5.16, every pair of nodes connected over TCP on one
+perfect simulated Ethernet, LAN discovery off, one run each, bytes from all nodes together:
 
-| nodes | connecting, first 30 s, all nodes | next 60 s |
-|---|---|---|
-| 2 | 3.2 kB | under 60 bytes |
-| 8 | 82 kB | under 60 bytes |
+| nodes | connections logged | connecting, first 30 s | next 60 s |
+|---|---|---|---|
+| 2 | 2 | 3,154 bytes | under 60 bytes |
+| 8 | 56 | 81,690 bytes | under 60 bytes |
 
-This leaves out its LAN discovery messages, which the test machine could not run because it
-has no IPv6. It ran on a perfect link, not a mesh, and the bytes added to each packet were
-not measured. 82 kB is about two minutes of a LoRa channel at its best SF7 rate, before
-any relaying, and some of it is paid again whenever nodes reconnect.
+82 kB is about two minutes of a LoRa channel at its best SF7 rate, before any relaying, and
+some of it is paid again whenever nodes reconnect. **Not measured,** and any of these could
+rule it out:
+
+- LAN discovery. It is multicast, which every Wayfinder node repeats, so it may be the
+  chattiest part. The test machine has no IPv6 to run it.
+- TCP across several lossy hops.
+- The bytes added to each packet.
 
 | | WireGuard + Headscale (§5, §6) | Yggdrasil |
 |---|---|---|
@@ -215,8 +220,11 @@ Now that stage 3 uses Headscale, Yggdrasil saves less work, so it has to be clea
 2. **Is the default `encrypted` or `open` on 802.15.4?** Suggested: encrypted.
 3. **Is it called `wayfinderd`?** Renaming the binary touches the NixOS module, the
    container and the docs. Suggested: only when stage 2 ships.
-4. **Is this the product?** Everything past stage 1 brings support for addresses, names
-   and lost connections, which competes with work on radios and boards.
+4. **Is this the product?** Three options: stop here and stay a layer 2 switch, do stage 1
+   only, or commit to all three stages. Everything past stage 1 brings support for
+   addresses, names and lost connections, which competes with work on radios and boards.
+   Suggested: stage 1 once the open bugs are fixed, and decide on the rest only after the
+   trial in §9.
 
 ## 9. Order, and when to stop
 
@@ -265,5 +273,5 @@ management API. It is host state, so unlike router metrics it lives in the daemo
 | offering a mesh's /64 on the tunnel | `libs/wayfinder-server/src/vpn.rs`, `nix/modules/wayfinder-tailscale.nix` |
 | packaging | `nix/modules/wayfinder.nix`, `containers/` |
 
-The Yggdrasil test script is in `design-69/` on the branch `claude/project-thread-9jda7c`,
-which is not for merging.
+The Yggdrasil test script is `design-69/yggdrasil_idle.sh` at commit `819af8d2`, on the branch
+`claude/project-thread-9jda7c`, which is not for merging. §7 holds all of its results.
