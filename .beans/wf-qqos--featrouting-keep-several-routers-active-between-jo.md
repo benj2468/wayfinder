@@ -1,6 +1,6 @@
 ---
 # wf-qqos
-title: 'feat(routing): keep several routers active between joined meshes, and let boards be routers'
+title: 'feat(routing): keep several gateways live between joined meshes'
 status: draft
 type: feature
 priority: normal
@@ -25,3 +25,9 @@ The design should compare at least:
 - What a board would need to forward between two meshes: two radios, two route tables in its memory, and either an IP stack or a rule for forwarding without one.
 
 It should measure delivery in the first 5 s after a router dies against §4.3's figures, and keep each mesh's adverts out of the other, which is what keeps the meshes small.
+
+## Update, 2026-12-25
+
+- **Boards will not be routers.** Ben: "let's stick to Linux nodes being gateways here." Point 2 and the last comparison above are dropped.
+- **Design 67** (`docs/design/67-several-live-gateways.md`) covers point 1: every gateway live, each node picks, and no election. Build it in the order of its section 10.
+- **Still owed:** delivery in the first 5 s on design 65's border, against its section 4.3.
