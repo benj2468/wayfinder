@@ -294,6 +294,13 @@ Each run refuses thousands of certificates, and both rules together deliver as
 much as full certificates do. An advert with the certificate in it is verified
 and passed on even when the key is refused.
 
+**One small board among nodes with room is not covered.** The others' caches
+never fill, so they send fingerprints, and one board's request budget is too
+small to keep all of them on full certificates. With 8 slots among 23 radios
+that have 64, the board has no route to some radio for 20 s or more in 10 of 20
+runs (7 with neither rule, none with full certificates). In a mesh with such a
+board, leave lazy distribution off. wf-mxdr has the numbers.
+
 **The outages left are routing loops**, not lost certificates: one run in 50 on
 a dense layout, and two in 50 with full certificates. They are wf-f4yk.
 
