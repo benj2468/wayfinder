@@ -1197,6 +1197,36 @@ mod tests {
         assert_eq!(iter_tvlv(&[], TvlvType::Revoke).count(), 0);
     }
 
+    /// A relay passes on everything the originator said but its revocations
+    /// (design 68 §3.1): what it writes for a tail that carries some is what it
+    /// would write for the same tail without them, wherever they stand in it.
+    #[test]
+    fn stamping_drops_every_revocation_and_nothing_else() {
+        let kept: [(TvlvType, &[u8]); 3] = [
+            (TvlvType::Mcast, &[9, 9, 9]),
+            (TvlvType::Cert, &[7; 20]),
+            (TvlvType::OgmSig, &[8; 12]),
+        ];
+        let without = tvlv_region(&kept);
+        let with = tvlv_region(&[
+            (TvlvType::Revoke, &[1; 5]),
+            kept[0],
+            (TvlvType::Revoke, &[2; 5]),
+            kept[1],
+            (TvlvType::PrevSender, mac(4).as_bytes()),
+            kept[2],
+            (TvlvType::Revoke, &[]),
+            (TvlvType::Revoke, &[3; 5]),
+        ]);
+
+        let mut expected = [0u8; 128];
+        let expected_len = stamp_prev_sender(&without, &mut expected, mac(5)).unwrap();
+        let mut out = [0u8; 128];
+        let len = stamp_prev_sender(&with, &mut out, mac(5)).unwrap();
+        assert_eq!(out[..len], expected[..expected_len]);
+        assert_eq!(stamped_len(&with), Some(len));
+    }
+
     /// The enum's discriminants are the documented on-the-wire bytes.
     #[test]
     fn tvlv_type_bytes_are_stable() {
