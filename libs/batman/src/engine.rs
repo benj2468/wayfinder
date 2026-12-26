@@ -6350,6 +6350,49 @@ mod tests {
         assert_eq!(engine.next_hop(now, mac(4)), Some(mac(2)));
     }
 
+    /// The same OGM as [`ogm_via`] makes, having come `hops` hops from its
+    /// originator.
+    fn ogm_after(orig: u8, src: u8, seqno: u32, tq: u8, hops: u8) -> Vec<u8> {
+        let mut ogm = ogm_via(orig, src, seqno, tq);
+        // Behind the link header: two addresses and an ethertype.
+        ogm[14 + core::mem::offset_of!(BatmanOgmPacket, ttl)] = EMIT_TTL - hops;
+        ogm
+    }
+
+    /// At TQ 0 after a few hops, some node on the way offers the route only as
+    /// a last resort, and that node may be this one. Moving to it from a
+    /// refused next hop would close a loop that nothing ends, since no offer
+    /// can go below 0.
+    #[test]
+    fn a_refused_next_hop_does_not_yield_to_a_last_resort() {
+        let now = core::time::Duration::ZERO;
+        let mut engine = proving_engine();
+        for via in [2, 3] {
+            engine.note_proven(now, mac(via), 0);
+        }
+        engine.note_refused(now, mac(2), true);
+        feed(&mut engine, 0, &ogm_after(4, 3, 1, 0, 3));
+        assert_eq!(engine.next_hop(now, mac(4)), Some(mac(3)), "the only way");
+
+        feed(&mut engine, 0, &ogm_after(4, 2, 1, 255, 1));
+        assert_eq!(engine.next_hop(now, mac(4)), Some(mac(2)));
+    }
+
+    /// A long way also reads TQ 0, and there the hops explain it. It is a real
+    /// way, so a refused next hop does yield to it.
+    #[test]
+    fn a_refused_next_hop_yields_to_a_long_way() {
+        let now = core::time::Duration::ZERO;
+        let mut engine = proving_engine();
+        for via in [2, 3] {
+            engine.note_proven(now, mac(via), 0);
+        }
+        engine.note_refused(now, mac(2), true);
+        feed(&mut engine, 0, &ogm_after(4, 2, 1, 255, 1));
+        feed(&mut engine, 0, &ogm_after(4, 3, 1, 0, 30));
+        assert_eq!(engine.next_hop(now, mac(4)), Some(mac(3)));
+    }
+
     /// Four refused neighbours fill the record. They must not keep out one that
     /// delivers, or none of them would ever have an alternative, and all four
     /// would be exempt from refusal as sole paths.

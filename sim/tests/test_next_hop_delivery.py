@@ -166,6 +166,68 @@ def test_a_neighbour_that_cannot_hear_us_is_no_alternative():
     assert delivered > 0.065
 
 
+def _segment(names) -> list:
+    """Every node of `names` hears every other."""
+    return [
+        pair(a, b, PerfectWire()) for i, a in enumerate(names) for b in names[i + 1 :]
+    ]
+
+
+def _many_to_one(links, sources, dest, rate_hz) -> tuple[float, float]:
+    """The share of 300 s of traffic from every source to `dest` that arrived,
+    and how many times each packet was sent, over the seeds' mean."""
+    names = sorted({end for link in links for end in link.endpoints})
+    sent = arrived = on_air = 0
+    for seed in range(4):
+        sim = _sim(names, links, seed)
+        flows = [
+            sim.stream(s, dest, rate_hz=rate_hz, start_s=20.0, duration_s=300.0)
+            for s in sources
+        ]
+        sim.run(until_s=321.0)
+        for flow in flows:
+            sent += len(flow.sent)
+            arrived += len(flow.received)
+            on_air += sum(len(flow.hops(seq)) for seq, _ in flow.sent)
+    return arrived / sent, on_air / sent
+
+
+FIVE_S_OUTAGES = UpWhile(lambda t_s: t_s < 60 or t_s % 60 >= 5)
+
+
+def test_a_refused_only_way_starts_no_loop():
+    """`w`, `x` and `a` hear each other, and `a` has the only way on. It is
+    down 5 s in 60, so `a` refuses `b` when `b` is back, and offers its route
+    as a last resort. `w` and `x` then offer `a` that same route. Taking it
+    sends the data round in circles. Without the check, 90% arrives and each
+    packet is sent 2.6 times."""
+    links = [
+        *_segment(["w", "x", "a"]),
+        pair("a", "b", FIVE_S_OUTAGES),
+        pair("b", "d", PerfectWire()),
+    ]
+    delivered, sent_each = _many_to_one(links, ["w", "x", "a"], "d", 5.0)
+    assert sent_each < 2.9
+    assert delivered > 0.88
+
+
+@pytest.mark.parametrize("behind", [2, 3])
+def test_nodes_that_share_a_relay_do_not_both_refuse_it(behind):
+    """They hear each other, and `b` is the only way on for all of them. `b`
+    repeats each one's adverts to the others, so it does not look like the only
+    way to *them*. Without the check, 90% and 91% arrives, and each packet is
+    sent 1.9 and 2.2 times."""
+    nodes = [f"n{i}" for i in range(behind)]
+    links = [
+        *_segment(nodes),
+        *(pair(n, "b", FIVE_S_OUTAGES) for n in nodes),
+        pair("b", "g", PerfectWire()),
+    ]
+    delivered, sent_each = _many_to_one(links, nodes, "g", 10.0)
+    assert delivered > 0.88
+    assert sent_each < 2.5
+
+
 def _time_to_route(hops: int, seed: int) -> float:
     names = [f"n{i}" for i in range(hops + 1)]
     sim = _sim(names, path(names, PerfectWire()), seed)
