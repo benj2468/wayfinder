@@ -25,7 +25,12 @@ Options: ret=advert|learned|nearest|relay (how the air side picks a buoy for a s
       every buoy dead; forge1: only the busiest one, once a minute; noise: as many
       messages as forge that nobody acts on. refute=1: a buoy that hears it is dead,
       and is not, says so, at most once a minute. guard=1: a listener ignores the notices while three or
-      more buoys are named.
+      more buoys are named. cap=1: and only one notice in force per speaker. spec=1: all
+      of design 67 as written: bytes, hint, guard, cap, ret=relay, full record sizes, the
+      speaker chosen by a wait, notices of an advert's size. EVENT mute: the busiest buoy
+      dies while a liar names three live ones every minute. spec=2: spec=1, but a notice is
+      cancelled by any advert that arrives after it, whatever number it named, and the
+      speakers' waits are spread wider.
 
 What a buoy says in an advert is kept in a table by (buoy, sequence number) and
 read by whoever holds that number, so it travels and is lost exactly as the real
@@ -48,7 +53,9 @@ from wayfinder_sim.scenario import Simulation
 arm, event, seed = sys.argv[1], sys.argv[2], int(sys.argv[3])
 opt = dict(a.split("=") for a in sys.argv[4:])
 RET, SLOW, NORELAY, KA = opt.get("ret", "advert"), int(opt.get("slow", 1)), int(opt.get("norelay", 0)), int(opt.get("ka", 0))
-BYTES, HINT, REFUTE, GUARD = (int(opt.get(k, 0)) for k in ("bytes", "hint", "refute", "guard"))
+SPEC = int(opt.get("spec", 0))   # design 67 as written after its first review
+BYTES, HINT, REFUTE, GUARD, CAP = (int(opt.get(k, bool(SPEC) and k != "refute")) for k in ("bytes", "hint", "refute", "guard", "cap"))
+if SPEC: RET = opt.get("ret", "relay")
 NB, NS = int(opt.get("buoys", 20)), 12
 TRAFFIC_S, EVENT_S, END_S = 1500.0, 3000.0, 4500.0
 SEA_TR = (30_000, 300_000)
@@ -85,9 +92,12 @@ class Sim(Simulation):
         if frame[12:15] == OGM and frame[22:28] == bytes(self.mac(name).bytes) and name in box:
             say = net.says(name); self.said.setdefault((name, int.from_bytes(frame[18:22], "big")), say)
             if BYTES:   # a real record no router knows, which relays carry on: 2 bytes at sea, 5 a sub on the air
-                n = 2 if name.endswith(".sea") else 5 * len(say); at_ = 14 + 16
+                n = (11 if SPEC else 2) if name.endswith(".sea") else (11 if SPEC else 0) + 5 * len(say); at_ = 14 + 16
                 assert int.from_bytes(frame[at_:at_ + 2], "big") == len(frame) - at_ - 2 
                 frame = frame[:at_] + (len(frame) - at_ - 2 + 4 + n).to_bytes(2, "big") + frame[at_ + 2:] + b"\x7f\x01" + n.to_bytes(2, "big") + bytes(n)
+        elif SPEC and frame[12:15] == OGM and frame[22:28] == bytes(self.mac(name).bytes) and name in SUBS:
+            at_ = 30; l = len(frame) - at_ - 2 + 8   # a host's own IPv4 address
+            frame = frame[:at_] + l.to_bytes(2, "big") + frame[at_ + 2:] + b"\x7e\x01\x00\x04" + bytes(4)
         super()._send_on(link, name, iface, frame)
 airn, sean = ["base", *DR, *air.values()], [*SUBS, *sea.values()]
 def tr(n):
@@ -113,7 +123,7 @@ HYST = 20
 class Net(JoinedMeshes):
     def __init__(s, *a, **k):
         super().__init__(*a, **k)
-        s.pick, s.vip, s.gone, s.cleared, s.refuted, s.refutes = {}, {}, defaultdict(dict), {}, {}, 0
+        s.by = {}; s.pick, s.vip, s.gone, s.cleared, s.refuted, s.refutes = {}, {}, defaultdict(dict), {}, {}, 0
         s.last_via, s.vias, s.changes, s.used = {}, defaultdict(list), Counter(), {}
         s.handed = 0; s.nogw = Counter()
         for n in at: sim._local_hooks[n].insert(0, s.control(n))
@@ -199,11 +209,24 @@ class Net(JoinedMeshes):
             if k == b"HERE": s.gone[n].pop(sea[B[i]], None); s.cleared[n, i] = v
             if k == b"GONE" and REFUTE and n == sea[B[i]] and s.says(n) and now() - s.refuted.get(n, -1e9) >= 60:
                 s.refuted[n] = now(); s.refutes += 1; s.say(n, b"HERE", i, v)
+            sp = macs.get(f[6:12])
+            if k == b"GONE" and CAP and s.capped(n, sp, sea[B[i]]): return True
+            if k == b"GONE" and SPEC == 2:   # cancelled by any advert after this moment, whatever number was named
+                t = table(n).get(sea[B[i]])
+                if not t: return True
+                v = s.gone[n][sea[B[i]]] = t[1]
+            if k == b"GONE": s.by[n, sp] = sea[B[i]]
             if k == b"GONE" and v > s.cleared.get((n, i), -1) and v >= s.gone[n].get(sea[B[i]], 0): s.gone[n][sea[B[i]]] = v
             if k == b"VRRP" and n in box: V.heard(box[n], B[i], v)
             return True
         return hook
     notices = relayed = 0
+    def in_force(s, n, d):
+        """Whether n holds a notice about buoy node d that no newer advert has cancelled."""
+        t = table(n).get(d); return bool(d in s.gone[n] and t and t[2] and t[1] <= s.gone[n][d])
+    def capped(s, n, speaker, d):
+        """One speaker has one notice in force at a time: a second name is ignored."""
+        old = s.by.get((n, speaker)); return old not in (None, d) and s.in_force(n, old)
 
 class Vrrp:
     """RFC 5798, one group for both sides (a box with a dead radio is in FAULT)."""
@@ -251,9 +274,29 @@ def notices():
             t = table(air[b]); live = [x for x in B if x == b or (air[x] in t and t[air[x]][2])]
             quiet = sum(air[o] in t and o not in live for o in B)
             if arm == "active+d" and quiet >= 3: continue
+            if SPEC:
+                for j, o in enumerate(B):
+                    if o != b and once(b, o, air[o] in t and o not in live): sim.env.process(speak(b, j, o))
+                continue
             for j, o in enumerate(B):
                 if o != b and once(b, o, air[o] in t and o not in live) and min(live, key=lambda x: at[sea[x]].at.distance_to(at[sea[o]].at)) == b:
                     rec = table(sea[b]).get(sea[o]); later(sea[b], j, rec[1] if rec else 0)
+    def heard(b):
+        t = table(air[b]); return t, [x for x in B if x == b or (air[x] in t and t[air[x]][2])]
+    def speak(b, j, o):
+        """Wait 0 to 20 s by the quality of the route to the dead one, plus up to 5 s."""
+        rec = table(sea[b]).get(sea[o])
+        if not rec: return
+        yield sim.env.timeout(1000 * ((20, 40)[SPEC == 2] * (1 - rec[0] / 255) + (5, 20)[SPEC == 2] * rngn.random()))
+        for again in (0, 1):
+            t, live = heard(b); quiet = sum(air[x] in t and x not in live for x in B)
+            rec = table(sea[b]).get(sea[o])
+            if not rec or o in live or quiet >= 3 or not net.says(sea[b]): return
+            if not again and (net.in_force(sea[b], sea[o]) or net.capped(sea[b], sea[b], sea[o])): return
+            net.notices += 1; net.gone[sea[b]][sea[o]] = rec[1]; net.by[sea[b], sea[b]] = sea[o]
+            net.say(sea[b], b"GONE", j, rec[1], size=47)   # an advert with a gateway and a gone record
+            yield sim.env.timeout(20_000)
+    rngn = Random(f"{seed}:notices")
     def later(node, i, seq):
         def p():
             for w in (1, 20):
@@ -291,11 +334,12 @@ used0 = dict(net.used)
 uses = Counter(net.used[f.flow_id] for f in up if f.flow_id in net.used)
 victim = uses.most_common(1)[0][0]
 hit = {f.flow_id for f in up if net.used.get(f.flow_id) == victim}
-if event == "dies": net.fail_gateway(victim, at_s=EVENT_S)
-if event in ("forge", "forge1", "noise"):    # one node announces every buoy dead, each minute, one a second
+if event in ("dies", "mute"): net.fail_gateway(victim, at_s=EVENT_S)
+if event in ("forge", "forge1", "noise", "mute"):    # one node announces every buoy dead, each minute, one a second
+    lies = [b for b in B if b != victim][:3]
     def forge():
         for i, b in enumerate(B):
-            if event != "forge1" or b == victim: sim.env.process(one(i, b))
+            if event in ("forge", "noise") or (event == "forge1" and b == victim) or (event == "mute" and b in lies): sim.env.process(one(i, b))
     def one(i, b):
         yield sim.env.timeout(i * 1000 + 1)
         seq = max([q for (n, q) in sim.said if n == sea[b]] or [0]); net.say(SUBS[0], b"NOOP" if event == "noise" else b"GONE", i, seq)

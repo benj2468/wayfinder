@@ -3,7 +3,7 @@ from collections import defaultdict
 from statistics import fmean
 R = defaultdict(list)
 for l in open(sys.argv[1] if sys.argv[1:] else "out.jsonl"):
-    d = json.loads(l); o = " ".join(f"{k}={d[k]}" for k in ("slow", "norelay", "ka", "ret", "buoys", "bytes", "hint", "refute", "guard") if k in d)
+    d = json.loads(l); o = " ".join(f"{k}={d[k]}" for k in ("spec", "cap", "slow", "norelay", "ka", "ret", "buoys", "bytes", "hint", "refute", "guard") if k in d)
     R[d["event"], d["arm"], o].append(d)
 m = lambda v: round(fmean(v), 1) if (v := [x for x in v if x is not None]) else None
 def col(ds, k): return m([d.get(k) for d in ds])

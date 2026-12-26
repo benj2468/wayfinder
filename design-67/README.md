@@ -30,3 +30,12 @@ Limits:
 (10 more bytes) are not in it. `forge`, `forge1` and `noise` are a sub that lies about
 all buoys, about the busiest one, or sends as many messages that nobody acts on.
 `jobs4` (first-round seeds) tried `ret=relay`.
+
+## Third round: the design as written, after the first review
+
+`out3.jsonl` (`results-as-written.txt`, made by `stats.py`), seeds 200 to 207, unused before.
+`jobs8` and `jobs9`. This is design 67's §4 table. `spec=1` and `spec=2` are the design with
+its real record sizes, all relays kept (no `norelay`), the speaker chosen by a wait, notices
+of an advert's size sent 20 s apart, and one notice in force per speaker. `spec=2` also ends a
+notice at the next advert that arrives, whatever sequence number the notice named, and spreads the waits wider.
+`mute`: the busiest buoy dies while a liar names three live ones every minute.
