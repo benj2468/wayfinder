@@ -146,10 +146,8 @@ f.seqno = ProtoField.uint32("wayfinder.originator.seqno", "Sequence Number", bas
 f.orig = ProtoField.ether("wayfinder.originator.addr", "Originator Address")
 f.reserved = ProtoField.uint8("wayfinder.originator.reserved", "Reserved", base.HEX)
 -- FLAGS and RESERVED together, as the originator signs them (design 68).
-f.revocation_hash =
-	ProtoField.uint16("wayfinder.originator.revocation_hash", "Revocation Hash", base.HEX)
-f.revocations_full =
-	ProtoField.bool("wayfinder.originator.revocations_full", "Revocation List Full")
+f.revocation_hash = ProtoField.uint16("wayfinder.originator.revocation_hash", "Revocation Hash", base.HEX)
+f.revocations_full = ProtoField.bool("wayfinder.originator.revocations_full", "Revocation List Full")
 f.tq = ProtoField.uint8("wayfinder.originator.tq", "Transmission Quality", base.DEC)
 f.tvlv_len = ProtoField.uint16("wayfinder.originator.tvlv_len", "TVLV Length", base.DEC)
 f.tvlv = ProtoField.bytes("wayfinder.originator.tvlv", "TVLV Data")
