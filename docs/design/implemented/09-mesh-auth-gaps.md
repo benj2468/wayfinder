@@ -21,30 +21,31 @@ each says which.
 > did not predict; the fourth is the proof-starvation scare, which was a
 > mismeasurement rather than a gap.
 
-**Where the red team stands.** It runs 58 attacks and reports **47 held, 4 by
-design, 7 gaps**. The first gap is the wormhole (#121, §4's "Residual:
-wormhole"): it is measured as a blackhole, and design 36 (#187, proposed)
-addresses it. An outsider naming a fresh originator in every lazy-distribution
-OGM was the second, and design 39 holds it (#197, §8.13). The second is now
-an outsider jamming one member through a revocation's flood, which leaves it
-trusting the revoked node while it stays up (#296, §8.14); a second case
+**Where the red team stands.** It runs 60 attacks and reports **49 held, 5 by
+design, 6 gaps**. The wormhole (#121, §4's "Residual: wormhole") was the first
+gap, measured as a blackhole, and design 36 holds it. An outsider naming a
+fresh originator in every lazy-distribution OGM was the second, and design 39
+holds it (#197, §8.13). The first is now an outsider jamming one member through
+a revocation's flood, which leaves it trusting the revoked node while it stays
+up (#296, §8.14); a second case
 measures the same jam made by a reactive jammer on LoRa, for under 3% of the
 airtime of the window it listens through, and a third makes it with a blind
 pulse jammer at a 1% duty cycle, for less airtime still; a fourth repeats the
 reactive jam on links that hop 64 channels, which hopping does not stop once
-the jammer spreads over the span. The third is a
+the jammer spreads over the span. The fifth is a
 captured member that relays adverts and drops data (§8.15), which no
-control-plane check can see. The fourth is the same captured member holding
+control-plane check can see. The sixth is the same captured member holding
 every frame for a second instead (§8.15): nothing is lost, so a delivery count
 passes it too, and nothing in the mesh measures latency. The same
 outsider naming one originator whose fingerprint changes every frame (#194) is
-held since the fetch stopped restarting on a fingerprint change. The four "by
+held since the fetch stopped restarting on a fingerprint change. The five "by
 design" verdicts are not gaps in waiting: they are properties this mesh
 deliberately does not claim (no confidentiality; a revocation stamped in the
 same second as the certificate it cancels resolving toward revoked; an
 unbounded certificate lifetime being accepted while active revocation remains
-the backstop; and no availability against a transmitter that spends the air,
-§8.13). Each is argued where it is reported.
+the backstop; no availability against a transmitter that spends the air, §8.13;
+and a wormhole that carries over a quarter of the data keeping the route, design
+36 §11.2). Each is argued where it is reported.
 
 `sim/tests/test_red_team.py`'s `BASELINE` is the authority on that count. A
 regression flips a verdict in `red_team.py` and fails `BASELINE`; a new finding
@@ -476,6 +477,12 @@ wormhole needs distance bounding, which is RTT-based and hopeless on LoRa,
 where modulation latency dwarfs propagation. This is the right stopping point:
 it converts a free, silent, permanent blackhole into an attack that requires
 sustained active relaying and delivers traffic while it runs.
+
+> **The second half of that argument was wrong, and design 36 fixes it.** She
+> need not stop relaying to blackhole. She can carry the challenges and swallow
+> only the data, and the proof keeps passing. The proof's answer now reports how
+> much of the challenger's data arrived, and a neighbour that received under a
+> quarter is refused.
 
 ### The MACsec relationship
 

@@ -1,11 +1,11 @@
 ---
 # wf-121
 title: 'security(auth): next-hop proof is satisfied through an outsider wormhole'
-status: todo
+status: completed
 type: bug
 priority: normal
 created_at: 2026-11-27T00:11:05Z
-updated_at: 2026-12-24T01:56:35Z
+updated_at: 2026-12-26T07:08:56Z
 blocked_by:
     - wf-0ovf
 ---
@@ -65,3 +65,13 @@ Design 36 is accepted with every recommendation in its §9 (Ben, on wf-208), so 
   tell one from a continued count (design 36 §4.3).
 
 - wf-0ovf and wf-bw8g are done, so the check is no longer blocked: every board seeds, and an unseeded node answers no challenge rather than repeat an epoch. A mesh still has to run seeded firmware on every node before any node runs the check.
+
+## Summary of Changes
+
+The last part of design 36 (§4.4-§4.6): a node now judges the delivery report in each next-hop proof. A neighbour that received under a quarter of the data sent to it is refused, for longer each time, and named in a `next_hop_not_delivering` alarm. If this node hears no other way, the neighbour is alarmed and kept.
+
+- The check: `OgmAuth::judge_delivery` (`libs/wayfinder/src/auth/delivery.rs`). Its one caller is `CentralRouter`'s handling of a proof response (`libs/wayfinder/src/lib.rs`), which every host and board shell goes through.
+- `attack_wormhole_blackhole` is HELD on seeds 0-9: the tunnel holds the route 4-5% of the time, 8.0 s at most, and 94-95% is delivered over 300 s, where it was 0%.
+- A tunnel that carries 30% of the data keeps the route. That is the design's stated limit (`attack_wormhole_greyhole`).
+- At the default advert schedule one capture lasts about 100 s. wf-rsgz would shorten it; wf-3ll3 shows the figures to an operator.
+- Differences from the design, and all measurements: design 36 §11.

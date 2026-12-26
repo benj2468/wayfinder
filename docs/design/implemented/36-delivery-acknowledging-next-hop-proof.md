@@ -1,10 +1,9 @@
 # 36 — A next-hop proof that acknowledges delivery
 
-**Status:** Accepted, with every recommendation in §9 (wf-208, 2026-12-20). For
-#121 (wf-121). Being implemented: the ledger (§4.1-§4.2) and the response's
-report (§4.3) are in; the check, the quarantine, the sole-path rule and the
-alarm (§4.4-§4.6, §6) are not, so nothing is judged yet and the wormhole of §1
-is still open.
+**Status:** Implemented. Accepted with every recommendation in §9 (wf-208, 2026-12-20). For
+#121 (wf-121). Where the build differs from the text below, and what it
+measured, is in §11. Left for later: the per-neighbour figures of §6 (wf-3ll3) and
+§9.2's faster cut-off (wf-rsgz).
 
 **Scope:** `libs/wayfinder/src/auth/` (`proof.rs`, `pairwise.rs`, `mod.rs`): the
 next-hop proof response and a per-neighbour delivery ledger. Also
@@ -588,3 +587,94 @@ Sim tests:
 - `sim/scenarios/red_team.py` and `sim/tests/test_red_team.py`: tests 12-17.
 - `docs/design/implemented/09-mesh-auth-gaps.md:447`: a note pointing here
   (not a rewrite).
+
+## 11. As built, and what it measured
+
+### 11.1 Differences from the design
+
+- **Only data frames count** (§4.2): `Unicast`, its two tracked forms, and
+  `Mcast` with a pairwise tag. The design counted every tagged frame, which
+  includes the challenge and pings. A tunnel carries those, so they would hide
+  the loss: with three data frames a round, the one challenge is a quarter of
+  the total and passes the floor.
+- **A sole path is one with no alternative to anywhere it leads** (§4.6), not
+  to *any* one place. An outsider can replay a recorded OGM of a member that
+  has left, as if from the tunnel. The tunnel is then the only path to that
+  member, and under the first wording would have been exempt.
+- **A refused neighbour is not an alternative.** Otherwise two poor links, each
+  the other's alternative, are both refused, and the node is cut off for up to
+  320 intervals.
+- **A sole path is credited during a quarantine too**, or a neighbour struck
+  while there was an alternative stays refused after the alternative dies.
+- **A full ledger first gives up the row of a neighbour whose key is no longer
+  cached** (§4.1). There are as many rows as keys, so a row in use is safe. By
+  plain least-recently-used, a board with 8 slots and a changing cache would
+  keep losing the rows of neighbours it routes through, and a neighbour whose
+  row is new each round is never credited.
+- **All strikes go after 640 intervals without a failure**, in place of one
+  after 320 (§4.5). It needs one timestamp rather than two. Waiting that long to
+  start afresh gains an attacker less than §4.5's alternating bound.
+- `sent_at_issue` is kept in the ledger row (`asked`), not beside the nonce, so
+  a row made afresh between the challenge and its answer starts whole.
+- A row is 56 B: 24 B more than §4.3 left it. On the WL55 the deepest stack
+  chain goes from 16,060 to 16,252 B (49% of the region, limit 60%).
+
+### 11.2 The attacks
+
+All on the four-hop chain of §1, in `sim/scenarios/red_team.py`, 300 s, seeds
+0-9. Before the check, delivery during the attack was 0%.
+
+| the tunnel carries | holds the route | delivery |
+|---|---|---|
+| no data | 4-5% of the time, 8.0 s at most at once | 94-95% |
+| 10% of the data | 4-5% | 94-95% |
+| 30% of the data | 100% | 30% |
+| all, then none, in turns | 23-24%, carrying honestly for most of it | 91% |
+
+The third row is the floor's stated limit. The simulator's adverts are at most
+2 s apart, so one capture (`W` of §4.5) is about 4 intervals. **At the default
+32 s, that is 87 to 104 s**, and another 15 to 45 s pass before the honest route
+is taken. Delivery over an hour is 93% (2 frames/s, 6 seeds). wf-rsgz would cut
+most of that.
+
+A slow flow is caught later: nothing is judged before 16 data frames are sent.
+At 1 frame/s instead of 10, delivery over 600 s is 84% instead of 95%.
+
+### 11.3 What it costs an honest mesh
+
+Loss is random and the signal reads perfect, so only loss moves the route.
+300 s at 10 frames/s; `main` is `d24e56ee`.
+
+| links | loss | runs | no route, s: `main` → check | delivery: `main` → check |
+|---|---|---|---|---|
+| lossy direct link, clean detour | 50% | 60 | 0 → 0 | 68.7% → 68.8% |
+| the same | 70% | 10 | 0 → 0 | 83.7% → 90.4% |
+| one lossy link, no other way | 50% | 500 | 87.4 → 88.2 | 34.0% → 33.9% |
+| the same | 70% | 60 | 212.9 → 213.6 | 8.0% → 7.9% |
+| two lossy links, no other way | 50% | 60 | 27.7 → 27.8 | 44.8% → 44.7% |
+| the same | 60% | 60 | 80.6 → 87.8 | 28.4% → 27.7% |
+| the same | 70% | 60 | 156.4 → 188.0 | 13.8% → 10.7% |
+
+- **Test 14 passes, so the floor stays at 1/4.** With a detour, next-hop changes
+  at 50% loss are 33.4 a run on `main` and 34.4 with the check (standard error
+  0.65), and at 30% loss 21.2 and 21.2.
+- **Test 15 passes.** The runs do not match frame for frame, because the
+  extra proof round moves every later random draw, so the claim is on the mean.
+- **The cost is the last two rows.** Where every way out loses 60% or more, the
+  check still refuses one of two, and the pair was better than either.
+- **Test 16 passes.** From cold, the first route takes 0.2 s longer over one hop
+  (0.31 → 0.51 s) and 0.27 s over four (0.57 → 0.84 s), with `i_min` at 0.2 s.
+  Packet latency is unchanged (51 and 113 ms, median).
+- By chance alone, a link that loses half fails about one judged window of 20
+  frames in 170 (binomial, not measured).
+
+**Not measured:** LoRa, moving radios, and real boards.
+
+### 11.4 An insider
+
+A captured member that drops data after accepting it passes this check, as §2
+says. The simulator's insider needed one change to keep showing that: it runs an
+unmodified router, which noticed that *its* next hop received nothing, refused
+it, and so gave the route up. Real firmware would not report on itself, so the
+simulated one now takes back the frames it drops
+(`OgmAuth::void_directed_sent`).

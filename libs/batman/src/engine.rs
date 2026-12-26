@@ -721,8 +721,28 @@ impl<
         neighbor: Mac,
         counts: impl Fn(Mac) -> bool,
     ) -> bool {
-        let _ = (now, neighbor, counts);
-        false
+        let seed_ms = self.seed_interval_ms();
+        let now_ms = Millis::from_duration(now);
+        let mut leads_somewhere = false;
+        for record in self.originator_table.values() {
+            let mut via = false;
+            let mut alternative = false;
+            for path in &record.paths {
+                if Self::path_stale(now_ms, path, seed_ms) {
+                    continue;
+                }
+                if path.neighbor_ident == neighbor {
+                    via = true;
+                } else {
+                    alternative |= counts(path.neighbor_ident);
+                }
+            }
+            if via && alternative {
+                return false;
+            }
+            leads_somewhere |= via;
+        }
+        leads_somewhere
     }
 
     /// How long a next-hop proof stays current after the neighbor answers.

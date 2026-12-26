@@ -73,8 +73,15 @@ const QUARANTINE_INTERVALS: u32 = 10;
 /// those hide the loss: at three data frames a round, the one challenge alone
 /// would keep the ratio at a quarter.
 fn carries_data(frame: &[u8]) -> bool {
-    let _ = frame;
-    true
+    matches!(
+        frame.first().copied().and_then(BatmanPacketType::from_u8),
+        Some(
+            BatmanPacketType::Unicast
+                | BatmanPacketType::UnicastTracked
+                | BatmanPacketType::UnicastTrackedOpen
+                | BatmanPacketType::Mcast
+        )
+    )
 }
 
 /// What a proof response says about the data its sender accepted from us.
@@ -267,8 +274,63 @@ impl<
         report: DeliveryReport,
         sole_path: bool,
     ) -> bool {
-        let _ = (neighbor, report, sole_path);
-        true
+        let (now, base) = (self.now.as_secs() as u32, self.quarantine_base());
+        let Some(row) = self.live_row(neighbor) else {
+            return false;
+        };
+        row.forget_old_strikes(now, base);
+        if row.quarantined(now, base) && !sole_path {
+            tracing::trace!(?neighbor, "auth: proof refused, neighbor is quarantined");
+            return false;
+        }
+        let latest = Baseline {
+            sent: row.asked,
+            report,
+        };
+        let Some(last) = row
+            .baseline
+            .filter(|b| b.report.epoch == latest.report.epoch)
+        else {
+            row.baseline = Some(latest);
+            return false;
+        };
+        let sent = latest.sent.wrapping_sub(last.sent);
+        let accepted = latest.report.accepted.wrapping_sub(last.report.accepted);
+        if sent < MIN_SAMPLE {
+            // Too few to judge. The baseline stays, so they add up.
+            return true;
+        }
+        row.baseline = Some(latest);
+        let subject = Subject::Node(NodeId::new(&neighbor.0));
+        if u64::from(accepted) * DELIVERY_FLOOR_DEN >= u64::from(sent) {
+            row.clean_rounds += 1;
+            if row.clean_rounds >= FORGIVE_AFTER {
+                row.clean_rounds = 0;
+                row.strikes = row.strikes.saturating_sub(1);
+            }
+            wayfinder_alarm::clear(AlarmKind::NextHopNotDelivering, &subject);
+            return true;
+        }
+        row.clean_rounds = 0;
+        row.strikes = (row.strikes + 1).min(MAX_STRIKES);
+        row.struck_at = now;
+        tracing::debug!(
+            ?neighbor,
+            sent,
+            accepted,
+            strikes = row.strikes,
+            sole_path,
+            "auth: next hop is not delivering"
+        );
+        alarm!(
+            Severity::Warning,
+            AlarmKind::NextHopNotDelivering,
+            subject,
+            "sent={} arrived={}",
+            sent,
+            accepted
+        );
+        sole_path
     }
 
     /// Seconds the first refusal lasts: [`QUARANTINE_INTERVALS`] of the
