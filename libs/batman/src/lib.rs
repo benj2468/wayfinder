@@ -751,6 +751,11 @@ pub struct NeighborStats {
     /// Transmission quality (0..=255) of the most recent OGM accepted on this
     /// path, after per-hop penalty and any local-link clamp.
     pub last_tq: u8,
+    /// Hops the OGM that set [`last_tq`](Self::last_tq) had left when it
+    /// arrived, so the higher it is, the shorter the path. Selection reads it
+    /// only between paths that rank at TQ 0 (design 66). Relays rewrite it, so
+    /// no signature covers it.
+    pub last_ttl: u8,
     /// Sequence number of the most recent OGM accepted on this path, used to
     /// reject stale/duplicate OGMs arriving out of order.
     pub last_seqno: u32,
@@ -827,6 +832,10 @@ pub struct OriginatorRecord {
     /// so it bounds which paths selection may move to
     /// ([`BatmanEngine::note_reflooded`]).
     pub advertised_tq: Option<u8>,
+    /// The highest TTL this node re-flooded [`last_seqno`](Self::last_seqno)
+    /// with, or 0 while it has not. The bound on selection where
+    /// [`advertised_tq`](Self::advertised_tq) is 0 (design 66).
+    pub advertised_ttl: u8,
     /// Highest OGM sequence number seen from this originator, compared under
     /// [`SeqnoBands::OGM`] so the counter's wrap past `u32::MAX` reads as a
     /// small step forward rather than a plunge backwards.

@@ -222,11 +222,15 @@ impl<
         let allowed = eligible.clone().filter(|p| {
             bound.is_none_or(|advertised| {
                 Some(p.neighbor_ident) == current
-                    // At zero the penalty may have taken off less than all of
-                    // itself, so the offer is unknown.
                     || (p.last_seqno == record.last_seqno
-                        && p.last_tq > 0
-                        && p.last_tq.saturating_add(crate::HOP_PENALTY) > advertised)
+                        && if p.last_tq > 0 {
+                            p.last_tq.saturating_add(crate::HOP_PENALTY) > advertised
+                        } else {
+                            // The penalty may have taken off less than all of
+                            // itself, so the TQ offered is unknown. The TTL is
+                            // not (design 66).
+                            advertised == 0 && p.last_ttl > record.advertised_ttl
+                        })
             })
         });
         self.best_ranked(now, allowed, current, seed_ms)
@@ -274,8 +278,9 @@ impl<
     /// The best of `eligible`, the one ranking every selection shares: a
     /// neighbor that has not missed its keep-alives, then a path that is not
     /// [late](Self::path_late), then the highest
-    /// [`effective_tq`](Self::effective_tq). A tie goes to `current`, the next
-    /// hop in use, and failing that to the later path.
+    /// [`effective_tq`](Self::effective_tq), and between paths where that is 0,
+    /// the one whose OGM has come the fewest hops (design 66). A tie goes to
+    /// `current`, the next hop in use, and failing that to the later path.
     ///
     /// Lateness only orders. A late path is still chosen when nothing better
     /// is left, so it never costs a route (design 34).
@@ -303,11 +308,13 @@ impl<
         path: &NeighborStats,
         others: impl Iterator<Item = &'a NeighborStats>,
         seed_ms: u32,
-    ) -> (bool, bool, u8) {
+    ) -> (bool, bool, u8, u8) {
+        let tq = self.effective_tq(now, path);
         (
             !self.keepalive_missed(now, path.neighbor_ident),
             !Self::path_late(Millis::from_duration(now), path, others, seed_ms),
-            self.effective_tq(now, path),
+            tq,
+            if tq == 0 { path.last_ttl } else { 0 },
         )
     }
 
@@ -2007,6 +2014,7 @@ impl<
                 best_next_hop: None,
                 max_tq: 0,
                 advertised_tq: None,
+                advertised_ttl: 0,
                 // A re-learn continues the evicted record's high-water, so a
                 // copy of a seqno already flooded is a stale copy below. A first
                 // sighting has none, and is seeded from this OGM's own number.
@@ -2099,6 +2107,7 @@ impl<
         }
         if admission.high_water_written() {
             record.advertised_tq = None;
+            record.advertised_ttl = 0;
         }
         if matches!(admission, crate::SeqnoAdmission::Resynchronised { .. }) {
             self.seqno_resyncs = self.seqno_resyncs.saturating_add(1);
@@ -2181,12 +2190,14 @@ impl<
                         Self::blend_interval_ms(path.interval_estimate_ms, gap_ms);
                 }
                 path.last_tq = computed_tq;
+                path.last_ttl = ogm.ttl;
                 path.last_seqno = incoming_seqno;
                 path.last_heard = now_ms;
             } else {
                 let newcomer = NeighborStats {
                     neighbor_ident: frame.src,
                     last_tq: computed_tq,
+                    last_ttl: ogm.ttl,
                     last_seqno: incoming_seqno,
                     last_heard: now_ms,
                     // Unsampled until a second OGM gives a gap to measure; the
@@ -2292,11 +2303,11 @@ impl<
                 // TQ no better than that path ranks at. With no next hop there
                 // is no path to offer, and offering the copy's own let two
                 // nodes settle on each other (#120, design 29).
-                let Some((via, via_tq)) = self
+                let Some((via, via_tq, via_ttl)) = self
                     .originator_table
                     .get(&orig_ident)
                     .and_then(|record| self.select_path(now, record, None))
-                    .map(|p| (p.neighbor_ident, self.effective_tq(now, p)))
+                    .map(|p| (p.neighbor_ident, self.effective_tq(now, p), p.last_ttl))
                 else {
                     trace!(
                         orig = ?orig_ident,
@@ -2310,6 +2321,12 @@ impl<
                 let mut outbound_ogm = ogm;
                 outbound_ogm.ttl -= 1;
                 outbound_ogm.tq = computed_tq.min(via_tq);
+                Self::cap_ttl(&mut outbound_ogm, via_ttl);
+                if outbound_ogm.ttl == 0 {
+                    trace_drop("route has no ttl left to offer, OGM not re-flooded");
+                    self.apply_topology_change(now);
+                    return RoutingAction::Consumed;
+                }
 
                 // Build the outgoing TVLV tail directly in the caller's
                 // scratchpad: every record the originator sent propagates
@@ -2372,9 +2389,24 @@ impl<
         RoutingAction::Consumed
     }
 
+    /// Keep a re-flood at TQ 0 from claiming more TTL than the path it offers,
+    /// which arrived with `via_ttl`, has left.
+    ///
+    /// At TQ 0 neighbours choose by TTL. The copy that triggered the re-flood
+    /// may have come a shorter way over a link this node cannot use, and passing
+    /// on its TTL draws in the nodes this one routes through (design 66 §4).
+    /// With TQ left the TTL is left alone, because lowering a 49 hides an echo
+    /// from the originator.
+    fn cap_ttl(ogm: &mut BatmanOgmPacket, via_ttl: u8) {
+        if ogm.tq == 0 {
+            ogm.ttl = ogm.ttl.min(via_ttl.saturating_sub(1));
+        }
+    }
+
     /// Write `held`, a re-flood this engine produced earlier, into `out` as it
     /// should read now, and return its length. `None` if there is no longer a
-    /// route to its originator to offer, or `out` is too small.
+    /// route to its originator to offer, that route leaves it no TTL, or `out`
+    /// is too small.
     ///
     /// The next hop is the one forwarding would use now. So is the TQ, unless
     /// that path last spoke for some other sequence number: then the held one
@@ -2393,6 +2425,10 @@ impl<
         } else {
             ogm.tq.min(via_tq)
         };
+        Self::cap_ttl(&mut ogm, path.last_ttl);
+        if ogm.ttl == 0 {
+            return None;
+        }
         let size = core::mem::size_of::<BatmanOgmPacket>();
         let tail_len =
             crate::wire::stamp_prev_sender(tail, out.get_mut(size..)?, path.neighbor_ident)?;
@@ -2426,6 +2462,7 @@ impl<
             && record.last_seqno == u32::from_be(ogm.seqno)
         {
             record.advertised_tq = record.advertised_tq.max(Some(ogm.tq));
+            record.advertised_ttl = record.advertised_ttl.max(ogm.ttl);
         }
     }
 
