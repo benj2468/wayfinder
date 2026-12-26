@@ -1,0 +1,5 @@
+yggdrasil v0.5.16, built with: go install github.com/yggdrasil-network/yggdrasil-go/cmd/yggdrasil@v0.5.16
+./yggdrasil_idle.sh 2 60   and   ./yggdrasil_idle.sh 8 60   (root; expects the binary in /tmp/ygg/bin), one run each
+N=2 first30s=3154B then 0 B/s, 0 frames/s all nodes; peer connects logged: 2
+N=8 first30s=81690B then 0 B/s, 0 frames/s all nodes; peer connects logged: 56
+B/s is integer division, so 0 means under 60 bytes in the minute. Multicast discovery off (no IPv6 in the test kernel).
