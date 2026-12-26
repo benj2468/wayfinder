@@ -276,6 +276,7 @@ impl RouterReads for Mock {
             next_seq: since_seq + 1,
             dropped: u64::from(max_records),
             filter: "info,batman=trace".to_string(),
+            boot_id: None,
         }
     }
 

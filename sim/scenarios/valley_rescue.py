@@ -28,8 +28,7 @@ The last two also run with keep-alives, a short heartbeat a second from every
 radio (`Node.tx_keepalive_interval_ms`). They are there because a standby is
 not always enough. Where one valley's radios were reaching box-2 through box-1,
 box-2 takes over in time and packets still go to the dead box, until that
-valley's mesh finds another way. Keep-alives make that rarer. They do not
-shorten the worst of it: wf-g8wy says why.
+valley's mesh finds another way. Keep-alives make that rarer.
 
 The time a standby takes is an input, not a finding: `gateway.TAKEOVER_S`,
 checked against real Linux gateways in design 65. What the run adds is what

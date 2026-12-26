@@ -369,7 +369,7 @@ message GetLogsRequest {
   // Return records from this sequence number onward.  Pass 0 on a first poll
   // to get everything still retained, then the previous response's `next_seq`.
   // A number the node has not reached yet is from before it restarted, and is
-  // answered as 0.
+  // answered as 0.  LogRecords.boot_id tells a client of every other restart.
   uint64 since_seq = 1;
 
   // Maximum records to return in this batch.  0 means the node's default
@@ -466,6 +466,13 @@ message LogRecords {
   // recorded, including the node's startup filter it never set itself, and
   // including a change made by some other client.
   string filter = 4;
+
+  // A number the node drew at random when it started, which tells one boot's
+  // record numbers from the next one's.  A client that sees it change was
+  // answered from the middle of a new boot's records: it starts again with a
+  // `since_seq` of 0.  It means nothing else, and is not in order.  Absent
+  // from a node that drew none, or that is older than this field.
+  optional uint32 boot_id = 5;
 }
 
 // Answer to a SetLogLevelRequest: the filter now in force.

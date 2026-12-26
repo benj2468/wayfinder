@@ -194,6 +194,12 @@ fn render_log_records(frame: &mut Frame, app: &mut App, area: Rect) {
                     .fg(Color::Magenta)
                     .add_modifier(Modifier::BOLD),
             )),
+            LogEntry::Restart => Line::from(Span::styled(
+                "──── node restarted ────",
+                Style::default()
+                    .fg(Color::Magenta)
+                    .add_modifier(Modifier::BOLD),
+            )),
         })
         .collect();
 
@@ -2290,6 +2296,7 @@ mod tests {
             next_seq: 2,
             dropped: 0,
             filter: "info".into(),
+            boot_id: None,
         });
         app.logs.error = Some("transport gone".to_string());
 
