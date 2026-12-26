@@ -189,9 +189,11 @@ commands.
 - **Preview**: `just site-deploy my-branch` publishes to
   `<branch>.wayfinder-site.pages.dev` without touching the live site.
 - **What Cloudflare adds**: the zone rewrites HTML as it serves it (email
-  addresses, an analytics script). `_headers` sends `no-transform` on each HTML
-  page to stop that, so a new page needs its own rule there. The 404 page has
-  none: Pages sends it as `no-store`, and its Contact link is still rewritten.
+  addresses, an analytics script). Each contact link sits between
+  `<!--email_off-->` and `<!--/email_off-->`, Cloudflare's marker for leaving an
+  address alone, so wrap any new one too. The analytics script is a dashboard
+  setting (wf-f80t). Don't send `no-transform` to stop either: Cloudflare then
+  serves the page uncompressed.
 
 Rollback is instant and needs none of the above: _Pages project → Deployments →
 ⋯ → Rollback_ on any previous deployment.
