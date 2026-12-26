@@ -70,6 +70,9 @@ better by 20 (of 255), so it does not flap.
 - **Fresh means heard within three of the gateway's learned advert intervals.** The router
   keeps a dead node's last quality until the route times out, so quality alone would
   hold on to a dead gateway.
+- **If none is fresh,** the node keeps the one it has, as long as that one's last advert had bit 0
+  set and the router still has a route to it. The router treats a silent path the same way
+  (`SINK_AFTER_OGMS`). The prototype dropped the packet instead, so this is not measured.
 
 ### 3.3 Gateways help each other deliver
 
@@ -234,29 +237,39 @@ Earlier runs on other seeds (6 to 8 each) tried other parts one at a time:
 
 ### 5.1 Advert sizes
 
-**A gateway sends one size on every link,** signed once. Nobody shortens it: the records are
-signed, so a relay that cut the hosts list would break the signature. (#585 lets relays cut
-revocations because the signature does not cover those.) A copy per link would need a
-signature per link under one sequence number, and is not worth it, because the only link
-too small is BLE:
+**Only the gateway that sends a hosts list can shorten it.** The records are signed, so a relay
+that cut one would break the signature. (#585 lets relays cut revocations because the
+signature does not cover those.) A gateway sends the same records on every link, with one
+exception, for revocations, below. A shorter copy for a small link would be easy, since a
+node already builds and signs a separate advert for each of its links. It would not help:
+the only link too small is BLE, and there the certificate is what does not fit.
 
-| the largest advert, forwarded | bytes | BLE (cap 270) | 802.15.4, raw LoRa, RYLR998 (cap 512) | ESP-NOW (1,468, #455) |
-|---|---|---|---|---|
-| certificate fetched separately, 16 hosts and a gone record | 122 + 95 + 10 = 227 | fits | fits | fits |
-| full certificate, the same | 270 + 95 + 10 = 375 | **no** | fits | fits |
-| full certificate, a host record only | 270 + 8 = 278 | **no** | fits | fits |
+| the largest advert, forwarded | bytes | BLE (cap 270) | 802.15.4, raw LoRa, RYLR998, ESP-NOW (#455) (cap 512) |
+|---|---|---|---|
+| certificate fetched separately, 16 hosts and a gone record | 122 + 95 + 10 = 227 | fits | fits |
+| full certificate, the same | 270 + 95 + 10 = 375 | **no** | fits |
+| full certificate, a host record only | 270 + 8 = 278 | **no** | fits |
 
 - **So a secured mesh with a BLE link needs `lazy_cert_distribution`** before gateways or host
   records are turned on, and `wayfinder-tap` warns at startup if it is off. Up to 6 multicast
-  groups then still fit beside the records. With a full certificate not even the host
-  record fits, so a smaller hosts list would not help, and the list needs no setting.
-- **Lazy adverts still carry the full certificate now and then,** and those do not cross BLE.
-  Nodes behind it fetch the certificate instead, and three missed intervals are allowed before a
-  gateway is stale (§3.2).
+  groups then still fit beside the records.
+- **Lazy adverts still carry the full certificate at times:** every 8th, and the first three
+  after it changes. On its own BLE link a node sends the fingerprint instead when the
+  certificate does not fit (`augment_ogm_lazy`, with #584). A *relay* cannot swap them, so
+  over a relay's BLE link those adverts are lost, and the nodes behind it fetch the certificate.
+- **After a renewal that is three lost in a row,** at the normal pace, because a renewal does not
+  speed adverts up. Nodes behind that relay see the gateway go stale for up to one
+  interval. They move to another, or keep it if it is their only one (§3.2).
+- **Revocations go first.** Over BLE a revocation (96 bytes) does not fit beside 16 hosts. While a
+  gateway owes one to a link, its adverts there list only as many hosts as leave room for it: 9,
+  or fewer if it has joined multicast groups. Otherwise a gateway would never pass a
+  revocation on over BLE, as in `wf-anmm` (#584). A host left out goes through the nearest gateway
+  until the next full list.
 - **What a relay does:** nothing new. It hands the advert to the link, which refuses it, counts the
   failure and raises the alarm, as #585 does for any advert with nothing left to cut.
-- **The test, owed by step 2 of §10:** a relayed gateway advert of each size above, over links
-  of 270 and 512 bytes. It arrives and verifies, or is refused whole and counted, never cut.
+- **The tests, owed by step 2 of §10:** a relayed gateway advert of each size above, over links
+  of 270 and 512 bytes, arrives and verifies, or is refused whole and counted, never cut. And a
+  gateway with 16 hosts and a pending revocation sends the revocation over a 270-byte link.
 
 ## 6. When to use which
 
