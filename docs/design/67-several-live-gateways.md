@@ -138,7 +138,8 @@ A false or mistaken notice could steer traffic away from a live gateway. The rul
 **Signing.** Today's signature covers the sender, the sequence number and the
 certificate, but *not* other records, so a relay could change them. An advert with any of
 the three records is signed under a new domain label, over each record with its type and
-length, and over a certificate of exactly 156 bytes. Then:
+length, and over a certificate of exactly 156 bytes. As today, it does not cover whether the
+advert carries that certificate or its fingerprint, so a relay may swap them (§5.1). Then:
 
 - The check that skips a repeated `(seqno, signature)` must also compare a digest of the
   records, or a relay could edit a copy that counts as already checked.
@@ -276,7 +277,8 @@ the only link too small is BLE, and there the certificate is what does not fit.
 - **The tests, owed by step 2 of §10:** a relayed gateway advert with a full certificate, over a
   270-byte link, verifies at a node that holds the certificate and makes one that does not
   ask for it. Over 512 bytes it arrives unchanged. A gateway with 16 hosts and a pending
-  revocation sends the revocation over a 270-byte link.
+  revocation sends the revocation over a 270-byte link, and so does a node with only a host
+  record whose full certificate is due.
 
 ## 6. When to use which
 
@@ -359,7 +361,7 @@ Each step is useful alone.
 | step | files | owner |
 |---|---|---|
 | 1. The three records on the wire | `libs/batman/src/wire.rs` | routing |
-| 2. Signing them, the flag, the provider's part, and a relay's swap to the fingerprint (§5.1) | `libs/wayfinder/src/auth/{ogm,mod}.rs`, `auth/trim.rs` from #585, `libs/wayfinder-auth/src/cert.rs`, `libs/wayfinder-server/src/{authority,persistence}.rs` | security |
+| 2. Signing them, the flag, the provider's part, and a relay's swap to the fingerprint (§5.1) | `libs/wayfinder/src/auth/{ogm,mod}.rs`, `auth/trim.rs` and its caller in `libs/wayfinder-driver-core/src/lib.rs` (both #585), `libs/wayfinder-auth/src/cert.rs`, `libs/wayfinder-server/src/{authority,persistence}.rs` | security |
 | 3. The choice, and what an operator sees | `libs/wayfinder/src/`, `libs/wayfinder-protos`, `libs/wayfinder-server/src/adapter.rs` | routing |
 | 4. The §4 scene as a test | `sim/scenarios` | ml |
 | 5. Linux routes, handing over, replies | `bins/wayfinder-tap/src/` | no role's lane, so Ben decides who |
