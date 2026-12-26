@@ -11,3 +11,14 @@ Scratch scripts, not for merging. Run from this directory after
 - `exp.py <checkout> <cases> <seeds> <processes>`: airtime, reboots, moving
   between relays, overloaded links.
 - `full-record-is-not-sole.patch`: the candidate fix, against `88d2786d`.
+
+## Round 2, against `32bdcfa7`
+
+- `loop.py <checkout> <seeds> <processes>`: three nodes in a triangle whose only
+  way out is one lossy link. Counts data sent, to show a routing loop.
+- `trace.py <checkout>`: prints the next hops during the worst of 20 loops.
+- `loopo.py <checkout> <seeds> <processes> "(1,2,3,4)"`: the same with an outage
+  instead of loss (up, period): 40/60, 55/60, 100/120, 270/300 s.
+- `v2x.py <checkout> a <seeds> <processes> plain,hide,hideall,silent,hidesilent,turns`:
+  tunnels heard by one to three victims. `v2x.py <checkout> h <seeds> <processes>`:
+  honest meshes.
