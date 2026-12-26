@@ -143,7 +143,8 @@ advert carries that certificate or its fingerprint, so a relay may swap them (§
 
 - The check that skips a repeated `(seqno, signature)` must also compare a digest of the
   records, or a relay could edit a copy that counts as already checked.
-- An advert with two records of one type is refused.
+- An advert with two host, two gateway or two gone records is refused. Other records may still
+  repeat: an advert can carry up to four revocations (`MAX_REVOKE_PER_OGM`), all of one type.
 - `SIGN_SCRATCH_LEN` (256) must grow: a full gateway record makes the message up to about 300 bytes.
   Boards verify these adverts too, so this costs them stack or RAM.
 
@@ -261,7 +262,9 @@ the only link too small is BLE, and there the certificate is what does not fit.
   it, as for any fingerprint. Without the swap, BLE refuses every such advert whole, and nodes
   behind that relay can lose the gateway: for a while after a renewal, and for good if the
   gateway keeps sending full certificates, as #594 does while its key cache is full. An outsider
-  could cause it too, by replaying a certificate request. The swap also fixes `wf-xw0d`.
+  could cause it too, by replaying a certificate request. The swap also fixes `wf-xw0d` (filed
+  on #585). It does not help a node behind BLE whose own key cache is full: that node loses the
+  gateway's certificate again and must fetch it each time (`wf-22cc`), so give it enough key slots.
 - **On its own links** a node already sends the fingerprint when the certificate does not fit, if
   `lazy_cert_distribution` is on (`augment_ogm_lazy`, with #584). A secured mesh with a BLE
   link needs that setting before gateways or host records are turned on, and `wayfinder-tap`
@@ -278,7 +281,8 @@ the only link too small is BLE, and there the certificate is what does not fit.
   270-byte link, verifies at a node that holds the certificate and makes one that does not
   ask for it. Over 512 bytes it arrives unchanged. A gateway with 16 hosts and a pending
   revocation sends the revocation over a 270-byte link, and so does a node with only a host
-  record whose full certificate is due.
+  record whose full certificate is due. An advert with a gateway record and two revocations is
+  accepted.
 
 ## 6. When to use which
 
