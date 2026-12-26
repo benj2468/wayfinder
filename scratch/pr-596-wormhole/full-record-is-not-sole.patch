@@ -1,0 +1,20 @@
+diff --git a/libs/batman/src/engine.rs b/libs/batman/src/engine.rs
+index 6c269a1..5cc4c66 100644
+--- a/libs/batman/src/engine.rs
++++ b/libs/batman/src/engine.rs
+@@ -732,10 +732,14 @@ impl<
+     ) -> bool {
+         let seed_ms = self.seed_interval_ms();
+         let now_ms = Millis::from_duration(now);
++        let other_proven = self
++            .proven
++            .keys()
++            .any(|m| *m != neighbor && counts(*m) && self.proof_current(now, *m));
+         let mut leads_somewhere = false;
+         for record in self.originator_table.values() {
+             let mut via = false;
+-            let mut alternative = false;
++            let mut alternative = record.paths.is_full() && other_proven;
+             for path in &record.paths {
+                 if Self::path_stale(now_ms, path, seed_ms) {
+                     continue;
