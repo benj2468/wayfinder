@@ -1,13 +1,13 @@
 ---
 # wf-cims
 title: 'fix(routing): two radios route through each other for up to two seconds when a new round begins'
-status: todo
+status: scrapped
 type: bug
 priority: low
 tags:
     - area::routing
 created_at: 2026-12-24T18:59:51Z
-updated_at: 2026-12-25T01:40:21Z
+updated_at: 2026-12-25T22:45:00Z
 ---
 
 🤖 **routing-engineer**: found while measuring design 43 (wf-230).
@@ -72,3 +72,19 @@ Rule 1 gave the same delivery picture in an earlier run (deep fields on seeds 0-
 **Cost if someone takes it up.** The remembered number, stored as four more bytes a route, already fails both size tests (`a_board_profile_engine_fits_a_board` and `embedded_router_size_is_pinned`).
 
 Lowered to low because of that ceiling, not because the rules failed: worth reopening if loops are seen to cost packets, for instance on slow LoRa, where a looping packet also costs airtime. `STILL_LOOP_CEILING` stays where it is.
+
+## Reasons for Scrapping
+
+🤖 Proposed for Ben to decide. Merging the pull request accepts it.
+
+**The bug.** With nothing moving, two neighbours sometimes each name the other as next hop, for up to 2 s, when a new round of adverts begins.
+
+**What it costs.** At most 342 of 384,000 packets on the deep fields (0.09 points of delivery), and 0.07 points in the 30 s after a relay dies. Both are ceilings: most of those packets were later lost on the air, where these fields lose nearly half of everything.
+
+**What was tried.** Five rules. The best halves the packets that meet a loop, and no more packets arrive. It also needs four more bytes a route, which fails both board size tests.
+
+**Not measured.** Slow LoRa, where a looping packet also costs airtime, and radios with more than one interface.
+
+**Reopen if** loops are seen to cost packets, on slow LoRa for instance. The rules and scripts are on `agent/routing/hold-across-rounds-measure` (`4d371c35`).
+
+**Tests.** No `known_bug` test names this bean. `STILL_LOOP_CEILING` in `sim/tests/test_mobility_sweep.py` keeps its value, so a return of longer loops still fails. Its comment no longer promises that a fix will lower it.

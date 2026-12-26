@@ -740,7 +740,7 @@ seeds. Thirty seeds do not show them.) The term does not make nodes send more
 adverts or echoes: both counts are within 1% of 34's in every row that has a
 hundred or more. Readings take more hops instead, which is what the extra data
 frames are. That those frames cost the delivery, on one shared channel, is
-likely and not checked (wf-l0ra).
+likely and not checked (wf-l0ra, closed without a fix).
 
 **Where radios share the air and retry (design 56).** The tables above but the
 LoRa one have no contention, and on them a lost frame stays lost. With 6 Mb/s
