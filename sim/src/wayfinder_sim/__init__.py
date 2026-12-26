@@ -32,6 +32,7 @@ class NoLinkError(ValueError):
 
 
 if TYPE_CHECKING:
+    from .acoustic import AcousticChannel
     from .adversary import Adversary, CapturedFrame, Wiretap
     from .channel import (
         Channel,
@@ -51,6 +52,7 @@ if TYPE_CHECKING:
         outage_windows,
     )
     from .fading import Faded, Fading
+    from .gateway import Gateway, JoinedMeshes
     from .interactive import Timeline, terrain_scene, track_scene, write_html
     from .link import Link
     from .live import HostPort, LiveReport, LiveRun, ManagementPort, TapPort
@@ -105,6 +107,7 @@ __all__ = [
     "GAP",
     "HELD",
     "VERDICTS",
+    "AcousticChannel",
     "Adversary",
     "Bounds",
     "CapturedFrame",
@@ -119,11 +122,13 @@ __all__ = [
     "FindingReport",
     "FlatGround",
     "FreeSpacePathLoss",
+    "Gateway",
     "GaussianPeak",
     "GreatCircle",
     "Heightmap",
     "HostPort",
     "ImagePanel",
+    "JoinedMeshes",
     "Link",
     "LiveReport",
     "LiveRun",
@@ -173,6 +178,9 @@ __all__ = [
 
 # name -> submodule it lives in.
 _EXPORTS = {
+    "AcousticChannel": "acoustic",
+    "Gateway": "gateway",
+    "JoinedMeshes": "gateway",
     "Channel": "channel",
     "ChannelSample": "channel",
     "EARTH_RADIUS_M": "mobility",
