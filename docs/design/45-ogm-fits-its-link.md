@@ -1,8 +1,9 @@
 # 45 — An OGM that fits the link it goes out on
 
-**Status:** Proposed. Fixes #233. Ben decided both §9 questions on
-2026-12-08 (both parts; the linear five-PR order). No code until the doc is
-merged.
+**Status:** Accepted (merged in PR #237). Ben decided both §9 questions on
+2026-12-08 (both parts; the linear five-PR order). Part 1 (§3.1, §3.2, §3.4,
+§3.6) is implemented, with the changes noted in those sections and in §9.
+Part 2 (§3.3, §3.5) is not. Fixes wf-233.
 
 **Scope:**
 - `libs/wayfinder-driver-core`: `poll_due_ogms`, `poll_due_all`,
@@ -74,9 +75,17 @@ The link's `send` refuses the frame (`BufferFull`), and the OGM is not sent.
 route. BATMAN purges after `MAX_MISSED_OGMS` (6) × the learned interval, with
 a peak-hold interval estimate (`libs/batman/src/lib.rs`). Six misses sit on
 that boundary, so the outage may cost a route or only a TQ dip. #233 marks
-that consequence as unreproduced. The §7 end-to-end test settles it.
+that consequence as unreproduced.
 
-Part 1 is still worth doing if that test shows only a TQ dip:
+One observation, made while implementing Part 1 with the sizing turned off:
+two full-cert nodes over `BleLink`, a fixed 30 ms advert interval and a fake
+advertiser that loses nothing. Six adverts were refused, the neighbour heard
+nothing for 150 ms, and it kept its route with the same TQ (245). This does
+not settle the question for a real Trickle interval or a lossy link, where the
+learned interval and the misses differ. No test in the tree records it, and
+with the fix in place there are no refusals to repeat it with.
+
+Part 1 is worth doing either way:
 - the revocation itself does not cross the link today, and that is the
   failure that matters during a revocation;
 - the refused sends are wasted airtime on the slowest medium.
@@ -143,7 +152,10 @@ budget. So with BLE's 256 B payload limit:
   BLE neighbours get every OGM. The records go out on this node's other
   links. On a BLE-only full-cert node they do not go out at all (§3.6).
 - **lazy:** one record is attached (98 + 96 = 194 B ≤ 256 B). §3.2 makes
-  sure that across successive OGMs it is a different record each time.
+  sure that across successive OGMs it is a different record each time. This
+  holds up to 9 joined multicast groups. The multicast TVLV takes 4 B plus
+  6 B per group, so with 10 the OGM would be 98 + 64 + 96 = 258 B, and a lazy
+  node with 10 to 16 groups sends none of its revocations over BLE (wf-anmm).
 
 With a 512 B cap (498 B payload), a full-cert OGM carries two records and a
 lazy one all four.
@@ -199,8 +211,15 @@ change that.
 **What it does not do.** The mask is runtime state. A board that restores its
 revocation list after a reset (#185) restarts every record at `crossed = 0`.
 That re-floods each record once per link, which is the right thing after a
-reset. Eviction is unchanged. A record evicted while still owed to a link does
+reset. A full certificate install (a new identity or a new anchor) does the
+same, even for a record whose budget is spent; a renewal in place keeps the
+mask. Eviction is unchanged. A record evicted while still owed to a link does
 not cross that link, as with today's budget-based eviction.
+
+"Crossed" means that an OGM carrying the record was built for the link, not
+that a neighbour received it. Beside fast links that spend the budget, a
+capped link may get one transmission of each record, and a lost one is not
+repeated. Design 48 proposes how neighbours whose sets differ repair that.
 
 ### 3.3 Part 2: trim revocation records from a forwarded OGM on a capped link
 
@@ -329,10 +348,14 @@ change to make, and this design does not need it.
 
 **Logging.** A cap is configuration, so it is reported once, not once per
 OGM interval:
-- **Below the floor:** each shell already knows every interface's `fan_out` at
-  startup. It logs one `warn!` there for an interface whose cap is below
-  `ogm_floor()`. `poll_due_ogms` logs each skip at `trace!` as
-  `"drop: link cap below ogm floor"`.
+- **Below the floor:** `poll_due_ogms` logs each skip at `trace!` as
+  `"drop: link cap below ogm floor"`. The host shell also logs one `warn!` at
+  startup for an interface whose cap is below `ogm_floor()`
+  (`warn_undersized_links`). The other two shells do not:
+  - embedded: a board's caps are constants well above the floor, and the check
+    costs 370 B of flash;
+  - tick: it has no links at construction. Its caller sets each cap later,
+    through `set_fan_out`, so a check at construction would see none.
 - **Above the floor but too small for the certificate and signature:**
   `augment_ogm` returns `None`, and `poll` suppresses the emission. On a
   full-cert node this happens when its own multicast TVLV takes a 260 B OGM
@@ -362,7 +385,8 @@ distribution "the intended shape for a constrained link like this one".
 `wayfinder-tap` logs one startup `warn!` when all of these hold:
 - auth is on;
 - `lazy_cert_distribution` is false;
-- any link is `Ble` in `Legacy` or `Both` mode.
+- any link is `Ble`, in any send mode: `blue` declares the same 270 B cap for
+  all of them, `Extended` included.
 
 A warning, not a refusal: a two-node bench pair with no multicast and no
 revocations works, and refusing to start would break it for no gain. The
@@ -414,7 +438,7 @@ Part 1 removes a real degradation. Today, revoking any member means that a
 full-cert node's next six OGMs are refused on every legacy BLE link it has.
 The revocation never crosses those links, which is the failure that matters
 during a revocation. Whether those neighbours also lose the node's route or
-only see a TQ dip is what §7's end-to-end test establishes.
+only see a TQ dip is still open (§1).
 
 ## 6. Observability
 
@@ -423,7 +447,7 @@ only see a TQ dip is what §7's end-to-end test establishes.
 - `"drop: frame exceeds link cap"` when the trim is not enough, or when the
   frame is not an OGM.
 - `"drop: link cap below ogm floor"` at `trace!` per skipped poll, plus one
-  `warn!` per such interface at startup (§3.4).
+  `warn!` per such interface at startup, on the host shell only (§3.4).
 - `poll`'s augmentation-failure `warn!` is latched to once per node life
   (§3.4).
 - No new metric. A refused send already counts against the link once #213
@@ -460,16 +484,16 @@ Part 1, `wayfinder` (`revocation_list.rs`):
 - the `crossed` mask is cleared by `upsert`;
 - a record is attached at most `REVOKE_FLOOD_BUDGET + MAX_INTERFACES` times.
 
-Part 1, end to end (`libs/blue` with `wayfinder-test`, the test #233 asks
-for). The assertions are on the revocation and on the refusals, which are
+Part 1, end to end (`libs/wayfinder-test/src/ble_integration_tests.rs`, over
+`blue`'s own `BleLink`; the test #233 asks for). The assertions are on the revocation and on the refusals, which are
 certain, not on the route, which is §1's open question:
 - **Lazy pair over a `GenericBleLink`, two revocations pending on A:** B ends
   up holding both records. Red today: every OGM carrying both is 304 B and is
   refused, and the records' budget runs out without either crossing.
 - **Full-cert pair, one revocation pending on A:** no OGM A hands the BLE link
   is refused during the flood. Red today: six are.
-- Both cases also record whether B's route to A survived, and B's minimum TQ
-  for A. The PR reports what they show, which answers §1's open question.
+- Neither case records B's route to A or its TQ. §1 has the one observation
+  made of them, and what it leaves open.
 
 Part 2, `wayfinder` (`trim_revocations`) and `wayfinder-driver-core`:
 - trimming keeps `PrevSender` and every non-`Revoke` record byte-identical,
@@ -577,6 +601,12 @@ options and reasoning are kept as they were put to him.
      caps, `plan_deferred`, and the `while let` loop in each shell, with
      the remaining Part 2 tests (forwarded intact and trimmed, the three
      tiers, the non-OGM drop).
+
+   **As landed:** PRs 2 and 3 landed as one, #584, written by the
+   firmware-engineer. PR 3's test needs PR 2's sizing to be red for the right
+   reason. The security-engineer reviewed the `auth/` half and the
+   routing-engineer the driver-core half, and the PR waits for Ben as PR 3
+   would have.
 
    I recommend separate PRs over one role doing Part 1 whole. Each piece
    is then reviewed by the role that knows the invariants it touches: the

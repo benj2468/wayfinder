@@ -17,11 +17,17 @@ Two populations, replayed through `wayfinder_sim.delivery.judge`:
   with tracking on, and the source's own router is read every `SAMPLE_MS`: its
   reports cross the same lossy links as the data.
 
-Design 46's honest-field figures were measured on one OGM schedule
-(`FIXED_MACS`). On two drawn ones (`mac_seed` = seed, what this script runs, and
-seed + 1000), 45 and 76 of about 1,905 windows were low, on 13 and 10 of 39
-fields; the reference alarmed on 6 and 7 and the router on 8 and 7 (design 46:
-4). No field that delivered at least 90% was alarmed by either, on either draw.
+Design 46's figures were measured on one OGM schedule. The attack's, on four
+drawn ones (`--mac-offset` 0, 1000, 5000, 9000; 40 runs of each behaviour): the
+selective forwarder is flagged on every run, 1.8 to 9.4 s after the onset
+(median 7.1), the grayhole on every run, 3.5 to 26.6 s (median 8.1), and the
+blackhole on 22: on the rest it was handed too little to judge. No other first
+hop was alarmed in the 160 runs. Design 46 has the grayhole at 12.7 s at worst.
+
+The honest fields', on two drawn ones (`--mac-offset` 0 and 1000): 45 and 76 of
+about 1,905 windows were low, on 13 and 10 of 39 fields; the reference alarmed
+on 6 and 7 and the router on 8 and 7 (design 46: 4). No field that delivered at
+least 90% was alarmed by either, on either draw.
 
 The simulator's insider only drops. It does not forward header-only frames or
 replay reports, which design 46's end-to-end tags exist to refuse; nothing
@@ -76,11 +82,13 @@ class FieldResult:
     router_alarmed: frozenset[str]
 
 
-def attack(seeds: Sequence[int] = ATTACK_SEEDS) -> list[AttackResult]:
+def attack(
+    seeds: Sequence[int] = ATTACK_SEEDS, *, mac_offset: int = 0
+) -> list[AttackResult]:
     out = []
     for behaviour in BEHAVIOURS:
         for seed in seeds:
-            run = run_attack(behaviour, seed)
+            run = run_attack(behaviour, seed, mac_seed=seed + mac_offset)
             ledger = delivery.judge(run.flow)
             raised = ledger.first_alarm(run.captured, after_s=ATTACK_AT_S)
             out.append(
@@ -96,15 +104,20 @@ def attack(seeds: Sequence[int] = ATTACK_SEEDS) -> list[AttackResult]:
     return out
 
 
-def honest_fields(seeds: Sequence[int] = FIELD_SEEDS) -> list[FieldResult]:
+def honest_fields(
+    seeds: Sequence[int] = FIELD_SEEDS, *, mac_offset: int = 0
+) -> list[FieldResult]:
     out = []
     for seed in seeds:
         draw = draw_field(seed, RANGES)
-        pick = pick_flow(draw)
+        mac_seed = seed + mac_offset
+        pick = pick_flow(draw, mac_seed=mac_seed)
         if pick is None:
             continue
-        flow, _ = stream_field(draw, pick, track_data=False)
-        tracked, router_alarmed = stream_field(draw, pick, track_data=True)
+        flow, _ = stream_field(draw, pick, track_data=False, mac_seed=mac_seed)
+        tracked, router_alarmed = stream_field(
+            draw, pick, track_data=True, mac_seed=mac_seed
+        )
         ledger = delivery.judge(flow)
         out.append(
             FieldResult(
@@ -121,11 +134,13 @@ def honest_fields(seeds: Sequence[int] = FIELD_SEEDS) -> list[FieldResult]:
 
 
 def stream_field(
-    draw: FieldDraw, pick: FlowPick, *, track_data: bool
+    draw: FieldDraw, pick: FlowPick, *, track_data: bool, mac_seed: int
 ) -> tuple[Flow, frozenset[str]]:
     """Stream `pick`'s pair over `draw`. Returns the stream, and the first hops
     whose ratio the source's own router put under the alarm threshold."""
-    sim = draw.build_simulation(keepalive_ms=None, track_data=track_data)
+    sim = draw.build_simulation(
+        keepalive_ms=None, track_data=track_data, mac_seed=mac_seed
+    )
     flow = sim.stream(
         pick.src,
         pick.dst,
@@ -155,12 +170,18 @@ def stream_field(
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--quick", action="store_true", help="3 seeds of each")
+    parser.add_argument(
+        "--mac-offset",
+        type=int,
+        default=0,
+        help="draw every seed's OGM schedule from seed + this, with the rest unchanged",
+    )
     args = parser.parse_args(argv)
     a_seeds = ATTACK_SEEDS[:3] if args.quick else ATTACK_SEEDS
     f_seeds = FIELD_SEEDS[:3] if args.quick else FIELD_SEEDS
 
     print("attack: behaviour, seed, captured, flagged after (s), other alarms")
-    for r in attack(a_seeds):
+    for r in attack(a_seeds, mac_offset=args.mac_offset):
         flagged = "-" if r.flagged_after_s is None else f"{r.flagged_after_s:.1f}"
         others = ",".join(sorted(r.other_alarms)) or "-"
         print(
@@ -168,7 +189,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             f"{others}  ({r.windows} windows)"
         )
 
-    fields = honest_fields(f_seeds)
+    fields = honest_fields(f_seeds, mac_offset=args.mac_offset)
     low = sum(f.low_windows for f in fields)
     total = sum(f.windows for f in fields)
     print(f"honest fields: {len(fields)} usable of {len(f_seeds)} seeds")

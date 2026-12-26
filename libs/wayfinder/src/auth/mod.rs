@@ -268,6 +268,10 @@ const REVOKE_LEN: usize = core::mem::size_of::<RevocationRecord>();
 /// passive cert expiry keeps the node out without perpetual OGM bloat.  The
 /// record stays in the local set (still dropping the node) once the budget is
 /// spent; only its re-advertisement stops.
+///
+/// The interfaces share the budget, and one that has not carried the record
+/// yet still does so once after it is spent, so a record goes out at most this
+/// many times plus one per interface (`RevocationList::attach_to_ogm`).
 const REVOKE_FLOOD_BUDGET: u8 = 6;
 
 /// Maximum revocation records attached to a single OGM, bounding how much one

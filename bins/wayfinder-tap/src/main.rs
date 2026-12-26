@@ -686,6 +686,10 @@ async fn main() -> anyhow::Result<()> {
     let mut features: Vec<LinkFeatures> = Vec::new();
     let mut names: Vec<String> = Vec::new();
     let mut speeds: Vec<Option<LinkSpeed>> = Vec::new();
+    let has_ble_link = config
+        .links
+        .iter()
+        .any(|link| matches!(link.transport, LinkTransport::Ble { .. }));
     for (idx, link) in config.links.into_iter().enumerate() {
         // Resolve the label before the transport is moved out below; an unnamed
         // link falls back to its transport kind plus this index.
@@ -986,6 +990,13 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!(
             "lazy_cert_distribution is set but no [auth] block is configured; it has \
              no effect until authentication is enabled (config or runtime set-auth)"
+        );
+    }
+    let signed = config.auth.is_some() || settings.identity.is_some();
+    if signed && !lazy_cert_distribution && has_ble_link {
+        tracing::warn!(
+            "a BLE link has no room for a revocation beside a full certificate: none will \
+             cross it from this node; set lazy_cert_distribution on every node of the mesh"
         );
     }
 

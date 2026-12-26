@@ -66,6 +66,7 @@ use interfaces::frame::LinkFrameData;
 use interfaces::link::LinkError;
 use interfaces::link::LinkMetrics;
 use tracing::trace;
+use tracing::warn;
 use wayfinder::DEFAULT_BATMAN_ETHER_TYPE;
 use wayfinder::EgressInterface;
 use wayfinder::auth::DIRECTED_TRAILER_LEN;
@@ -1010,12 +1011,49 @@ pub fn handle_mesh_frame<R: RouterOps>(
     );
 }
 
+/// The largest payload an OGM built in a `buffer`-byte buffer may have to fit
+/// interface `idx`'s link.
+fn ogm_limit(fan_out: &[Option<FanOut>], idx: usize, buffer: usize) -> usize {
+    fan_out.get(idx).copied().flatten().map_or(buffer, |link| {
+        link.max_frame_len
+            .saturating_sub(LINK_FRAME_HEADER_LEN)
+            .min(buffer)
+    })
+}
+
+/// Warn about each link too small to carry this node's own OGMs, on which
+/// [`poll_due_ogms`] stays silent. A cap is configuration, so a shell calls
+/// this once, when it knows its links. The embedded shell does not: a board's
+/// caps are constants well above the floor, and the check costs it 370 B of
+/// flash. Nor does the tick shell, whose caller sets the caps after
+/// construction.
+pub fn warn_undersized_links<R: RouterOps>(router: &R, fan_out: &[Option<FanOut>]) {
+    for idx in 0..fan_out.len() {
+        let limit = ogm_limit(fan_out, idx, usize::MAX);
+        if limit < router.ogm_floor() {
+            warn!(
+                iface_idx = idx,
+                limit,
+                needed = router.ogm_floor(),
+                "link frames are too small for this node's OGMs; it will not be heard there"
+            );
+        }
+    }
+}
+
 /// Emit an OGM for each interface whose Trickle timer is due as of `now`
 /// (advancing that timer), each addressed to its one interface via
 /// [`Egress::Iface`].
+///
+/// Each is built to fit its link: `fan_out` has one entry per interface, and an
+/// entry's frame size bounds what authentication may attach (design 45 §3.1).
+/// An interface with no entry, or `None`, gets the whole `tx_buffer`. One whose
+/// link cannot carry even the bare OGM emits nothing; [`warn_undersized_links`]
+/// says so at startup.
 pub fn poll_due_ogms<R: RouterOps>(
     router: &mut R,
     now: Duration,
+    fan_out: &[Option<FanOut>],
     tx_buffer: &mut [u8],
     sink: &mut impl MeshSink,
 ) {
@@ -1029,9 +1067,15 @@ pub fn poll_due_ogms<R: RouterOps>(
         // suppression: it skips the emission while `on_interface_emitted` below
         // still advances the timer unconditionally, so the due-set shrinks and
         // the loop terminates. What the node has heard still has to age.
+        let limit = ogm_limit(fan_out, idx, tx_buffer.len());
         if !router.link_features(idx).tx_ogm {
             router.poll_silently(now);
-        } else if let Some(f) = router.poll(now, idx, tx_buffer) {
+        } else if limit < router.ogm_floor() {
+            // The engine writes the bare OGM unchecked, so it must not be
+            // asked for one.
+            trace!(iface_idx = idx, limit, "drop: link cap below ogm floor");
+            router.poll_silently(now);
+        } else if let Some(f) = router.poll(now, idx, &mut tx_buffer[..limit]) {
             // Fire-and-forget: a refusal here is the shell's own staging
             // limit, which the shell logs. Only multicast has a fallback to
             // take, and it checks the return value where it matters.
@@ -1464,11 +1508,12 @@ pub fn note_staging<R: RouterOps>(router: &mut R, accepted: usize, refused: usiz
 pub fn poll_due_all<R: RouterAuthOps>(
     router: &mut R,
     now: Duration,
+    fan_out: &[Option<FanOut>],
     tx_buffer: &mut [u8],
     sink: &mut impl MeshSink,
 ) {
     trace!("polling OGMs, keep-alives, next-hop challenges and probes");
-    poll_due_ogms(router, now, tx_buffer, sink);
+    poll_due_ogms(router, now, fan_out, tx_buffer, sink);
     poll_due_keepalives(router, now, tx_buffer, sink);
     poll_due_challenges(router, now, tx_buffer, sink);
     poll_due_pings(router, now, tx_buffer, sink);
@@ -1897,7 +1942,7 @@ mod tests {
 
         let mut tx = [0u8; wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN];
         let mut sink = CaptureSink::default();
-        poll_due_ogms(&mut router, now, &mut tx, &mut sink);
+        poll_due_ogms(&mut router, now, &[], &mut tx, &mut sink);
 
         assert_eq!(sink.mesh.len(), 1, "one due interface => one OGM");
         let ogm = &sink.mesh[0];
@@ -1939,7 +1984,7 @@ mod tests {
 
         let mut tx = [0u8; wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN];
         let mut sink = CaptureSink::default();
-        poll_due_ogms(&mut router, now, &mut tx, &mut sink);
+        poll_due_ogms(&mut router, now, &[], &mut tx, &mut sink);
 
         assert!(sink.mesh.is_empty(), "tx_ogm off ⇒ no OGM emitted");
         assert!(
@@ -2781,7 +2826,7 @@ mod tests {
 
         let mut tx = [0u8; 256];
         let mut sink = CaptureSink::default();
-        poll_due_all(&mut router, now, &mut tx, &mut sink);
+        poll_due_all(&mut router, now, &[], &mut tx, &mut sink);
 
         let types: Vec<u8> = sink
             .mesh
@@ -2826,7 +2871,7 @@ mod tests {
         let (mut router, due) = router_with_two_waiting();
         let mut tx = [0u8; 256];
         let mut sink = CaptureSink::default();
-        poll_due_all(&mut router, due, &mut tx, &mut sink);
+        poll_due_all(&mut router, due, &[], &mut tx, &mut sink);
 
         let echo = BatmanPacketType::OgmEcho.as_u8();
         let echoes: Vec<_> = sink
@@ -2907,7 +2952,7 @@ mod tests {
                 let mut sink = CaptureSink::default();
                 poll_due_deliveries(&mut sink_node, Duration::ZERO, &mut tx, &mut sink);
                 assert!(sink.mesh.is_empty(), "not due yet");
-                poll_due_all(&mut sink_node, due, &mut tx, &mut sink);
+                poll_due_all(&mut sink_node, due, &[], &mut tx, &mut sink);
                 let reports: Vec<&Captured> = sink
                     .mesh
                     .iter()
@@ -3160,7 +3205,13 @@ mod tests {
                 }
                 for from in 0..self.nodes.len() {
                     let mut sink = CaptureSink::default();
-                    poll_due_all(&mut self.nodes[from], self.now, &mut [0u8; 256], &mut sink);
+                    poll_due_all(
+                        &mut self.nodes[from],
+                        self.now,
+                        &[],
+                        &mut [0u8; 256],
+                        &mut sink,
+                    );
                     self.carry(from, sink.mesh);
                 }
             }
@@ -4826,5 +4877,143 @@ mod tests {
             inner.len(),
             "and the trailer is stripped exactly as under a unicast dst"
         );
+    }
+
+    // --- design 45: an OGM fits the link it is built for -------------------
+
+    /// BLE's declared frame cap (`blue`'s `MAX_REASSEMBLED_LEN`).
+    const BLE_CAP: usize = 270;
+
+    /// A router with `interfaces` armed interfaces and mesh auth installed,
+    /// holding `revoked` freshly arrived revocations.
+    fn signed_router(interfaces: usize, revoked: u8, lazy: bool) -> CentralRouter {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut router = CentralRouter::new(mac(2));
+        for idx in 0..interfaces {
+            router.configure_interface_ogm(
+                idx,
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+                Duration::ZERO,
+            );
+        }
+        router.set_auth(member_auth(&authority, 2, mac(2)));
+        router.set_lazy_cert_distribution(lazy);
+        for n in 0..revoked {
+            assert!(
+                router.ingest_revocation(&authority.revoke(mac(20 + n), 50, 1000), Duration::ZERO)
+            );
+        }
+        router
+    }
+
+    /// Every OGM `router` emits in its first `secs` seconds under `caps`.
+    fn ogms_for(router: &mut CentralRouter, caps: &[Option<FanOut>], secs: u64) -> Vec<Captured> {
+        let mut tx = [0u8; wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN];
+        let mut sink = CaptureSink::default();
+        for step in 0..secs * 10 {
+            let now = Duration::from_millis(step * 100);
+            poll_due_ogms(router, now, caps, &mut tx, &mut sink);
+        }
+        sink.mesh
+    }
+
+    /// The addresses whose revocations `ogm` carries, in order.
+    fn revocations_in(ogm: &Captured) -> Vec<Mac> {
+        let tail = &ogm.payload[core::mem::size_of::<BatmanOgmPacket>()..];
+        wayfinder::batman::wire::iter_tvlv(tail, wayfinder::batman::wire::TvlvType::Revoke)
+            .map(|value| {
+                let record = wayfinder_auth::RevocationRecord::ref_from_bytes(value).unwrap();
+                Mac(record.node_mac)
+            })
+            .collect()
+    }
+
+    fn on(ogms: &[Captured], idx: usize) -> impl Iterator<Item = &Captured> {
+        ogms.iter()
+            .filter(move |ogm| ogm.egress == Egress::Iface(idx))
+    }
+
+    /// Full certificates: a capped link gets every OGM, without the record it
+    /// has no room for, and an uncapped one carries the record (wf-233).
+    #[test]
+    fn an_ogm_with_a_pending_revocation_fits_a_capped_link() {
+        let mut router = signed_router(2, 1, false);
+        let ogms = ogms_for(&mut router, &[None, Some(FanOut::broadcast(BLE_CAP))], 10);
+
+        assert!(on(&ogms, 1).count() >= 5);
+        for ogm in on(&ogms, 1) {
+            assert!(LINK_FRAME_HEADER_LEN + ogm.payload.len() <= BLE_CAP);
+            assert_eq!(revocations_in(ogm), []);
+        }
+        assert_eq!(revocations_in(on(&ogms, 0).next().unwrap()), [mac(20)]);
+    }
+
+    /// Lazy certificates leave room for one record, so successive OGMs carry
+    /// one each.
+    #[test]
+    fn a_lazy_ogm_on_a_capped_link_carries_what_fits() {
+        let mut router = signed_router(1, 2, true);
+        let ogms = ogms_for(&mut router, &[Some(FanOut::broadcast(BLE_CAP))], 20);
+
+        for ogm in &ogms {
+            assert!(LINK_FRAME_HEADER_LEN + ogm.payload.len() <= BLE_CAP);
+        }
+        let carried: Vec<_> = ogms.iter().map(revocations_in).collect();
+        let first = carried.iter().position(|macs| !macs.is_empty()).unwrap();
+        assert_eq!(carried[first], [mac(20)]);
+        assert_eq!(carried[first + 1], [mac(21)]);
+    }
+
+    /// Faster links share the flood budget, and must not spend it before a
+    /// capped link has carried every record.
+    #[test]
+    fn every_record_crosses_a_capped_link_beside_a_fast_one() {
+        for fast in [1, 3] {
+            let mut router = signed_router(fast + 1, 4, true);
+            let mut caps = std::vec![None; fast];
+            caps.push(Some(FanOut::broadcast(BLE_CAP)));
+            let ogms = ogms_for(&mut router, &caps, 30);
+
+            for n in 20..24 {
+                assert!(
+                    on(&ogms, fast).any(|ogm| revocations_in(ogm).contains(&mac(n))),
+                    "record {n} never crossed the capped link beside {fast} fast ones"
+                );
+            }
+            // The flood still ends.
+            assert_eq!(revocations_in(on(&ogms, fast).last().unwrap()), []);
+        }
+    }
+
+    /// The engine writes the bare OGM unchecked, so a link too small for it is
+    /// skipped, and its timer still advances (`ogms_for` would not return
+    /// otherwise).
+    #[test]
+    fn a_cap_below_the_ogm_floor_emits_nothing_and_does_not_panic() {
+        let mut router = signed_router(1, 0, false);
+        let groups: Vec<Mac> = (0..16).map(|n| Mac([1, 0, 0x5e, 0, 0, n])).collect();
+        router.set_local_mcast_groups(Duration::ZERO, &groups);
+
+        assert_eq!(
+            ogms_for(&mut router, &[Some(FanOut::broadcast(64))], 10),
+            []
+        );
+        assert!(router.next_broadcast_after(Duration::from_millis(9_900)) > Duration::ZERO);
+    }
+
+    /// No cap, and a cap as large as the buffer, change no byte.
+    #[test]
+    fn an_uncapped_interface_is_built_as_before() {
+        let uncapped = ogms_for(&mut signed_router(1, 4, false), &[None], 10);
+        let roomy = ogms_for(
+            &mut signed_router(1, 4, false),
+            &[Some(FanOut::broadcast(
+                wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN,
+            ))],
+            10,
+        );
+        assert_eq!(revocations_in(&uncapped[0]).len(), 4);
+        assert_eq!(uncapped, roomy);
     }
 }
