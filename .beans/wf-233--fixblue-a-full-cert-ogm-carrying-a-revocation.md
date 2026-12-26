@@ -57,4 +57,4 @@ _Migrated from GitHub issue #233 (deleted after the move to beans, 2026-12-15), 
   of its own over BLE (wf-anmm).
 - A record is sent over BLE, not confirmed: beside fast links it may get one
   transmission, and a lost one is not repeated (design 48 proposes the repair).
-- Left: part 2, trimming the records from an advert this node relays.
+- Left: an advert this node relays. PR 585 trimmed its records for each link and was closed (Ben, 2026-12-26). Design 68 (wf-g5ub) strips every record from a relayed advert instead. Its step 1 finishes this bean.

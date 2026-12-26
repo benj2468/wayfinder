@@ -7,7 +7,7 @@ this accepts §10's recommendations.
 
 Amends design 45 (replaces its Part 2, §3.3 and §3.5) and design 48 (replaces
 its 14 B digest, §3.1 to §3.5). PR #585, which implements design 45's Part 2,
-would be closed.
+is closed.
 
 **Scope:**
 - `libs/batman`: a relay drops `Revoke` records when it re-floods an OGM.
@@ -339,7 +339,7 @@ updated.
 4. **security-engineer.** The fingerprint beside a record that would not fit. The
    red-team case `attack_jammed_through_the_revocation_flood` moves from `GAP` to
    defended. The rate of repair offers becomes a metric, as in design 48 §7, whose
-   API half lists its out-of-lane files.
+   API half lists its out-of-lane files. `wf-5yr6` adds a neighbour that still differs.
 
 Until step 1 lands, a relayed OGM that is too long for BLE because of a revocation
 is still refused there, as on `main` today (`wf-233`).
@@ -352,11 +352,12 @@ is still refused there, as on `main` today (`wf-233`).
    `i_min` for each hop, in every case: about 6 s instead of 1 s across the simulated
    meshes on fast radios, and 24 to 41 s instead of 12 to 22 s on LoRa. The gain is 26 to
    81% less added airtime, and that a node which missed the record gets it later.
+   **Decided 2026-12-26: yes.**
 2. **Sign the hash, so that all nodes must be updated together?** Recommended: yes, now,
    before a stable release. If not, step 1 alone still saves most of the airtime (§8).
-3. **Close #585?** Recommended: yes, when this merges. This replaces nearly all its code.
-   Its two new beans move: `wf-xw0d` is in this PR, and `wf-5yr6`
-   (show a revocation that a link has never carried) becomes the metric in step 4.
+3. **Close #585?** This replaces nearly all its code. **Decided 2026-12-26: yes**, and it is
+   closed. Its two new beans are in this PR: `wf-xw0d`, and `wf-5yr6` (show a
+   neighbour that still lacks a revocation), which goes with step 4.
 
 ## 11. File map
 
