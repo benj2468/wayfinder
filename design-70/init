@@ -1,0 +1,10 @@
+#!/bin/busybox sh
+B=/bin/busybox
+$B mount -t proc p /proc; $B mount -t sysfs s /sys; $B mount -t devtmpfs d /dev
+for m in $($B cat /mod/order); do $B insmod /mod/$m || $B echo fail $m; done
+$B mount -t 9p -o trans=virtio,version=9p2000.L,ro h /host || $B sh
+for d in proc sys dev; do $B mount -o bind /$d /host/$d; done
+$B mount -t tmpfs t /host/run; $B mkdir -p /host/run/netns
+$B mount -t 9p -o trans=virtio,version=9p2000.L o /host/mnt || $B echo nomnt
+$B chroot /host /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin bash /mnt/test.sh > /host/mnt/out.txt 2>&1
+$B sync; $B poweroff -f

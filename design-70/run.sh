@@ -1,0 +1,1 @@
+timeout 560 qemu-system-x86_64 -m 1024 -smp 2 -nographic -no-reboot -kernel /tmp/k/root/boot/vmlinuz-6.8.0-163-generic -initrd /tmp/vm/initrd.gz -append "console=ttyS0 quiet panic=1 mitigations=off" -virtfs local,path=/,mount_tag=h,security_model=none,readonly=on -virtfs local,path=/tmp/vm/out,mount_tag=o,security_model=none -net none > /tmp/vm/console.txt 2>&1

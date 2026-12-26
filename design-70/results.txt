@@ -1,0 +1,96 @@
+6.8.0-163-generic
+Sat Dec 26 23:31:00 UTC 2026
+a Vy4FTUr6df1HRISo94w1Iy/UWiS29eAGnKZulePHlQg=
+b onDudryvSUgL3FOSrwW4m8obNwRQKI/GTfCztmkoW3A=
+c nHYi1dAzLeQA1nj6Rtpd9hRlPBCLTJLAzSp9/IWbBSY=
+=== T1 peers added, idle 30s
+-- idle: 8 frames
+26:8b:40:48:35:54 > 33:33:00:00:00:02, ethertype IPv6 (0x86dd), length 70: fe80::e81c:d2ff:fe0f:b033 > ff02::2: ICMP6, router solicitation, length 16
+02:11:22:33:44:0a > 33:33:00:00:00:02, ethertype IPv6 (0x86dd), length 70: fe80::11:22ff:fe33:440a > ff02::2: ICMP6, router solicitation, length 16
+02:11:22:33:44:0b > 33:33:00:00:00:02, ethertype IPv6 (0x86dd), length 70: fe80::11:22ff:fe33:440b > ff02::2: ICMP6, router solicitation, length 16
+02:11:22:33:44:0c > 33:33:00:00:00:02, ethertype IPv6 (0x86dd), length 70: fe80::11:22ff:fe33:440c > ff02::2: ICMP6, router solicitation, length 16
+26:8b:40:48:35:54 > 33:33:00:00:00:02, ethertype IPv6 (0x86dd), length 70: fe80::e81c:d2ff:fe0f:b033 > ff02::2: ICMP6, router solicitation, length 16
+02:11:22:33:44:0a > 33:33:00:00:00:02, ethertype IPv6 (0x86dd), length 70: fe80::11:22ff:fe33:440a > ff02::2: ICMP6, router solicitation, length 16
+02:11:22:33:44:0b > 33:33:00:00:00:02, ethertype IPv6 (0x86dd), length 70: fe80::11:22ff:fe33:440b > ff02::2: ICMP6, router solicitation, length 16
+02:11:22:33:44:0c > 33:33:00:00:00:02, ethertype IPv6 (0x86dd), length 70: fe80::11:22ff:fe33:440c > ff02::2: ICMP6, router solicitation, length 16
+=== T2 first contact
+64 bytes from fd00::b: icmp_seq=1 ttl=64 time=21.7 ms
+64 bytes from fd00::b: icmp_seq=2 ttl=64 time=2.93 ms
+64 bytes from fd00::b: icmp_seq=3 ttl=64 time=3.51 ms
+3 packets transmitted, 3 received, 0% packet loss, time 605ms
+-- ping: 13 frames
+02:11:22:33:44:0a > 02:11:22:33:44:0b, ethertype IPv6 (0x86dd), length 210: fe80::11:22ff:fe33:440a.51820 > fe80::11:22ff:fe33:440b.51820: UDP, length 148
+02:11:22:33:44:0b > 02:11:22:33:44:0a, ethertype IPv6 (0x86dd), length 154: fe80::11:22ff:fe33:440b.51820 > fe80::11:22ff:fe33:440a.51820: UDP, length 92
+02:11:22:33:44:0a > 02:11:22:33:44:0b, ethertype IPv6 (0x86dd), length 206: fe80::11:22ff:fe33:440a.51820 > fe80::11:22ff:fe33:440b.51820: UDP, length 144
+02:11:22:33:44:0b > 02:11:22:33:44:0a, ethertype IPv6 (0x86dd), length 206: fe80::11:22ff:fe33:440b.51820 > fe80::11:22ff:fe33:440a.51820: UDP, length 144
+02:11:22:33:44:0a > 02:11:22:33:44:0b, ethertype IPv6 (0x86dd), length 206: fe80::11:22ff:fe33:440a.51820 > fe80::11:22ff:fe33:440b.51820: UDP, length 144
+02:11:22:33:44:0b > 02:11:22:33:44:0a, ethertype IPv6 (0x86dd), length 206: fe80::11:22ff:fe33:440b.51820 > fe80::11:22ff:fe33:440a.51820: UDP, length 144
+02:11:22:33:44:0a > 02:11:22:33:44:0b, ethertype IPv6 (0x86dd), length 206: fe80::11:22ff:fe33:440a.51820 > fe80::11:22ff:fe33:440b.51820: UDP, length 144
+02:11:22:33:44:0b > 02:11:22:33:44:0a, ethertype IPv6 (0x86dd), length 206: fe80::11:22ff:fe33:440b.51820 > fe80::11:22ff:fe33:440a.51820: UDP, length 144
+26:8b:40:48:35:54 > 33:33:00:00:00:02, ethertype IPv6 (0x86dd), length 70: fe80::e81c:d2ff:fe0f:b033 > ff02::2: ICMP6, router solicitation, length 16
+02:11:22:33:44:0a > 02:11:22:33:44:0b, ethertype IPv6 (0x86dd), length 94: fe80::11:22ff:fe33:440a.51820 > fe80::11:22ff:fe33:440b.51820: UDP, length 32
+02:11:22:33:44:0b > 33:33:00:00:00:02, ethertype IPv6 (0x86dd), length 70: fe80::11:22ff:fe33:440b > ff02::2: ICMP6, router solicitation, length 16
+02:11:22:33:44:0a > 33:33:00:00:00:02, ethertype IPv6 (0x86dd), length 70: fe80::11:22ff:fe33:440a > ff02::2: ICMP6, router solicitation, length 16
+9 bytes from fd00::b: icmp_seq=1 ttl=64
+1 packets transmitted, 1 received, 0% packet loss, time 1ms
+-- s1: 2 frames
+02:11:22:33:44:0a > 02:11:22:33:44:0b, ethertype IPv6 (0x86dd), length 158: fe80::11:22ff:fe33:440a.51820 > fe80::11:22ff:fe33:440b.51820: UDP, length 96
+02:11:22:33:44:0b > 02:11:22:33:44:0a, ethertype IPv6 (0x86dd), length 158: fe80::11:22ff:fe33:440b.51820 > fe80::11:22ff:fe33:440a.51820: UDP, length 96
+108 bytes from fd00::b: icmp_seq=1 ttl=64 time=2.30 ms
+1 packets transmitted, 1 received, 0% packet loss, time 2ms
+-- s100: 2 frames
+02:11:22:33:44:0a > 02:11:22:33:44:0b, ethertype IPv6 (0x86dd), length 254: fe80::11:22ff:fe33:440a.51820 > fe80::11:22ff:fe33:440b.51820: UDP, length 192
+02:11:22:33:44:0b > 02:11:22:33:44:0a, ethertype IPv6 (0x86dd), length 254: fe80::11:22ff:fe33:440b.51820 > fe80::11:22ff:fe33:440a.51820: UDP, length 192
+1291 bytes from fd00::b: icmp_seq=1 ttl=64 time=2.41 ms
+1 packets transmitted, 1 received, 0% packet loss, time 1ms
+-- s1283: 2 frames
+02:11:22:33:44:0a > 02:11:22:33:44:0b, ethertype IPv6 (0x86dd), length 1425: fe80::11:22ff:fe33:440a.51820 > fe80::11:22ff:fe33:440b.51820: UDP, length 1363
+02:11:22:33:44:0b > 02:11:22:33:44:0a, ethertype IPv6 (0x86dd), length 1425: fe80::11:22ff:fe33:440b.51820 > fe80::11:22ff:fe33:440a.51820: UDP, length 1363
+=== T3 no peer
+From fd00::a icmp_seq=1 Destination unreachable: Address unreachable
+ping: sendmsg: Required key not available
+1 packets transmitted, 0 received, +1 errors, 100% packet loss, time 1ms
+-- nopeer: 1 frames
+02:11:22:33:44:0a > 02:11:22:33:44:0b, ethertype IPv6 (0x86dd), length 94: fe80::11:22ff:fe33:440a.51820 > fe80::11:22ff:fe33:440b.51820: UDP, length 32
+=== T4 revoke b at a only
+64 bytes from fd00::a: icmp_seq=1 ttl=64 time=2.61 ms
+1 packets transmitted, 1 received, 0% packet loss, time 1ms
+2 packets transmitted, 0 received, 100% packet loss, time 310ms
+From fd00::a icmp_seq=1 Destination unreachable: Address unreachable
+ping: sendmsg: Required key not available
+1 packets transmitted, 0 received, +1 errors, 100% packet loss, time 1ms
+-- rev: 2 frames
+02:11:22:33:44:0b > 02:11:22:33:44:0a, ethertype IPv6 (0x86dd), length 206: fe80::11:22ff:fe33:440b.51820 > fe80::11:22ff:fe33:440a.51820: UDP, length 144
+02:11:22:33:44:0b > 02:11:22:33:44:0a, ethertype IPv6 (0x86dd), length 206: fe80::11:22ff:fe33:440b.51820 > fe80::11:22ff:fe33:440a.51820: UDP, length 144
+=== T5 idle, then b restarts 1h in the past
+1 packets transmitted, 0 received, 100% packet loss, time 2ms
+30 packets transmitted, 0 received, 100% packet loss, time 29715ms
+a sends once:
+3 packets transmitted, 0 received, 100% packet loss, time 2081ms
+b sends again:
+3 packets transmitted, 0 received, 100% packet loss, time 2070ms
+=== T5b a drops and re-adds b
+10 packets transmitted, 10 received, 0% packet loss, time 9075ms
+=== T6 short headers
+64 bytes from fd00::b: icmp_seq=1 ttl=64 time=25.2 ms
+64 bytes from fd00::b: icmp_seq=2 ttl=64 time=8.21 ms
+64 bytes from fd00::b: icmp_seq=3 ttl=64 time=7.49 ms
+3 packets transmitted, 3 received, 0% packet loss, time 604ms
+1291 bytes from fd00::a: icmp_seq=1 ttl=64 time=8.61 ms
+1 packets transmitted, 1 received, 0% packet loss, time 2ms
+1291 bytes from fd00::b: icmp_seq=1 ttl=64 time=6.62 ms
+1 packets transmitted, 1 received, 0% packet loss, time 3ms
+elide up
+other 70 86dd
+full 210 small 162 identical_but_flowlabel True
+full 154 small 106 identical_but_flowlabel True
+full 206 small 158 identical_but_flowlabel True
+full 206 small 158 identical_but_flowlabel True
+full 206 small 158 identical_but_flowlabel True
+full 206 small 158 identical_but_flowlabel True
+full 206 small 158 identical_but_flowlabel True
+full 206 small 158 identical_but_flowlabel True
+full 1425 small 1377 identical_but_flowlabel True
+full 1425 small 1377 identical_but_flowlabel True
+full 1425 small 1377 identical_but_flowlabel True
+full 1425 small 1377 identical_but_flowlabel True
