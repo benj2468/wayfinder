@@ -9,7 +9,7 @@ interface** (16 B on every profile, not 2), because each interface runs its
 own Trickle timer and two on the same timing emit alternately, so one shared
 count would put every beacon on the same link. A full-certificate record that
 does not fit the link's buffer falls back to the fingerprint and stays owed,
-rather than suppressing the OGM.
+rather than suppressing the OGM. §4.3 was added later, for wf-22cc.
 
 **Scope:** `libs/wayfinder/src/auth/` only (`OgmAuth`): a token bucket in
 front of `build_cert_request` (`distribution.rs`), a full-certificate
@@ -178,6 +178,10 @@ full 156-byte certificate) instead of `TvlvType::CertFp` on:
   changes:** when `OgmAuth` is built (boot, or a `SetAuth`), and when a renewal
   installs a new certificate (`renewal.rs`, where `self.cert = installed`);
 - **every `CERT_BEACON_EVERY` = 8th OGM after that** (§9, decision 3).
+- **every OGM while this node's own key cache is full** (added for wf-22cc,
+  §4.3);
+- **the next `CERT_BEACON_EVERY` = 8 OGMs after it accepts a `CertReq`** (added
+  for wf-22cc, §4.3).
 
 The signed message is unchanged: it always covers the full certificate bytes,
 whichever record carries it (`augment_ogm_with_cert_record`). The receiver
@@ -228,6 +232,60 @@ beacons, and each re-learn would re-arm an announcement. Bounding that needs a
 per-period limit, at which point it is an early beacon at most once per
 period. A shorter beacon period buys the same for the reboot case too, with no
 new trigger, so decision 3 is where this cost is set.
+
+### 4.3 More members than key slots (added for wf-22cc)
+
+The schedule above assumes that a node which has heard a certificate keeps it.
+A board does not: it has 16 key slots (8 on an STM32), and once the mesh has
+more members than that, certificates displace each other. A node without an
+originator's certificate cannot verify its fingerprint OGMs, so it drops them
+**and does not pass them on**. Everybody behind it then loses the route as
+well, until a full certificate happens to get through: one OGM in 8, or a
+fetch within the budget. Each of those can be lost to a collision.
+
+So a node sends its certificate in full:
+
+- **While its own cache is full.** The mesh then has more members than its
+  slots, so its neighbours are probably displacing it too. This needs no new
+  state and no message. In a mesh of boards it amounts to turning lazy
+  distribution off, which is the point: there is no room for what it relies on.
+- **For 8 OGMs after it accepts a `CertReq`.** This covers the node the first
+  rule misses, one with room for everybody among nodes without: a Linux
+  gateway among boards. The `CertReply` helps only the member that asked.
+
+Neither is enough alone. Simulated with 30 radios for 60 s, delivery from all
+radios to one common radio, mean and worst run:
+
+| slots | rule | seeds | delivery | runs under 90% | bytes sent |
+|---|---|---|---|---|---|
+| 16 everywhere | neither | 75 | 94.8% (8.1%) | 11 | 1 |
+| 16 everywhere | both | 75 | 100.0% (99.4%) | 0 | × 1.66 |
+| 8 everywhere | neither | 40 | 90.8% (21.9%) | 10 | 1 |
+| 8 everywhere | both | 40 | 99.4% (88.8%) | 1 | × 2.20 |
+| 16, the common radio 64 | neither | 40 | 96.3% (70.5%) | 6 | 1 |
+| 16, the common radio 64 | full cache only | 40 | **87.0% (14.9%)** | 13 | × 1.59 |
+| 16, the common radio 64 | both | 40 | 99.8% (94.9%) | 0 | × 1.63 |
+| 64 everywhere (fits) | neither | 10 | 99.4% (94.6%) | 0 | 1 |
+| 64 everywhere (fits) | both | 10 | 100.0% (99.9%) | 0 | × 1.13 |
+
+The full-cache rule alone is *worse* than nothing for the large node, probably
+because the boards' full certificates displace its certificate faster (not
+traced). Full certificates
+everywhere, the default, send × 1.69 with 16 slots. Where the mesh fits, the
+extra 13% is measured over the first minutes after boot, when most requests are
+made, so it should fall later; that was not measured. Not simulated: LoRa,
+moving radios and the boards' smaller request tables.
+
+**What a member or an outsider can force.** Filling a node's cache takes a
+certificate per slot. Making it owe 8 full OGMs takes a request that proves
+possession and passes the per-requester rate limit; an outsider can replay a
+recorded one, once per window. Either way the node sends at most what it sends
+with lazy distribution off, which is the default.
+
+**This amends the rejection in §4.2.** That paragraph turned down re-arming on
+*first caching* a member because cache churn would trigger it. The two rules
+here do respond to churn, on purpose: a mesh whose caches churn is the one
+where fingerprints fail. Meshes that fit their caches still save the airtime.
 
 ## 5. Correctness and edge cases
 
