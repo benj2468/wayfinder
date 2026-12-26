@@ -245,9 +245,10 @@ fetch within the budget. Each of those can be lost to a collision.
 
 So a node sends its certificate in full:
 
-- **While its own cache is full.** The mesh then has more members than its
-  slots, so its neighbours are probably displacing it too. This needs no new
-  state and no message. In a mesh of boards it amounts to turning lazy
+- **While its own cache is full.** The mesh then has at least as many other
+  members as slots, so its neighbours are probably displacing it too. (At
+  exactly that number nothing is displaced yet, and the airtime buys nothing.)
+  This needs no new state and no message. In a mesh of boards it amounts to turning lazy
   distribution off, which is the point: there is no room for what it relies on.
 - **For 8 OGMs after it accepts a `CertReq`.** This covers the node the first
   rule misses, one with room for everybody among nodes without: a Linux
@@ -262,16 +263,41 @@ radios to one common radio, mean and worst run:
 | 16 everywhere | both | 75 | 100.0% (99.4%) | 0 | × 1.66 |
 | 8 everywhere | neither | 40 | 90.8% (21.9%) | 10 | 1 |
 | 8 everywhere | both | 40 | 99.4% (88.8%) | 1 | × 2.20 |
+| 8 everywhere | full certificates | 40 | 99.4% (92.1%) | 0 | × 2.20 |
 | 16, the common radio 64 | neither | 40 | 96.3% (70.5%) | 6 | 1 |
 | 16, the common radio 64 | full cache only | 40 | **87.0% (14.9%)** | 13 | × 1.59 |
 | 16, the common radio 64 | both | 40 | 99.8% (94.9%) | 0 | × 1.63 |
-| 64 everywhere (fits) | neither | 10 | 99.4% (94.6%) | 0 | 1 |
-| 64 everywhere (fits) | both | 10 | 100.0% (99.9%) | 0 | × 1.13 |
+| 64 everywhere (fits) | neither | 20 | 98.6% (78.6%) | 1 | 1 |
+| 64 everywhere (fits) | both | 20 | 100.0% (99.8%) | 0 | × 1.13 |
 
-The full-cache rule alone is *worse* than nothing for the large node, probably
-because the boards' full certificates displace its certificate faster (not
-traced). Full certificates
-everywhere, the default, send × 1.69 with 16 slots. Where the mesh fits, the
+The full-cache rule alone is *worse* than nothing for the large node, because
+the boards' full certificates push its certificate out. In the worst run (seed
+31) 4 of the 29 boards hold it on average, against 16 with neither rule, and 21
+have no route to it. With both rules only 8 hold it at a time, but every board
+has a route, since its adverts bring the certificate along.
+
+**A request is also needed where everybody fits.** One run with 64 slots (seed
+59) delivers 78.6% with nothing displaced: through the whole outage 14 of the
+29 radios did not hold the common radio's certificate and 20 had no route to it. Rule 2 brings
+that run to 99.9%.
+
+**More neighbours in use than slots.** Every slot is then held
+(`hold_key`), and new certificates are refused rather than displacing one.
+24 radios, all in range, 8 seeds, the same traffic:
+
+| slots | neither | both | full certificates |
+|---|---|---|---|
+| 8 everywhere | 91.3% (69.9%) | 97.2% (85.2%) | 96.8% (93.3%) |
+| 8, the common radio 64 | 96.7% (80.4%) | 100.0% (99.9%) | 98.3% (89.6%) |
+
+Each run refuses thousands of certificates, and both rules together deliver as
+much as full certificates do. An advert with the certificate in it is verified
+and passed on even when the key is refused.
+
+**The outages left are routing loops**, not lost certificates: one run in 50 on
+a dense layout, and two in 50 with full certificates. They are wf-f4yk.
+
+Full certificates everywhere, the default, send × 1.69 with 16 slots. Where the mesh fits, the
 extra 13% is measured over the first minutes after boot, when most requests are
 made, so it should fall later; that was not measured. Not simulated: LoRa,
 moving radios and the boards' smaller request tables.
@@ -279,13 +305,14 @@ moving radios and the boards' smaller request tables.
 **What a member or an outsider can force.** Filling a node's cache takes a
 certificate per slot. Making it owe 8 full OGMs takes a request that proves
 possession and passes the per-requester rate limit; an outsider can replay a
-recorded one, once per window. Either way the node sends at most what it sends
-with lazy distribution off, which is the default.
+recorded one. The window is 2 s (`CERT_REQ_RATE_LIMIT`), so one recording is
+enough to keep a node on full certificates for good. Either way the node sends
+at most what it sends with lazy distribution off, which is the default.
 
 **This amends the rejection in §4.2.** That paragraph turned down re-arming on
 *first caching* a member because cache churn would trigger it. The two rules
 here do respond to churn, on purpose: a mesh whose caches churn is the one
-where fingerprints fail. Meshes that fit their caches still save the airtime.
+where fingerprints fail. Meshes that fit their caches still save most of the airtime.
 
 ## 5. Correctness and edge cases
 

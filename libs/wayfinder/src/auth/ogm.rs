@@ -82,8 +82,8 @@ impl<
         // a neighbour learns it without spending a fetch from its budget.
         //
         // And on every OGM while this node's own key cache is full. The mesh
-        // then has more members than slots, so other nodes are displacing this
-        // certificate as this node displaces theirs, and one that has lost it
+        // then has at least as many other members as slots, so other nodes are
+        // displacing this certificate, or are about to, and one that lost it
         // drops the fingerprint OGMs instead of passing them on: whole parts
         // of the mesh lose their route here for tens of seconds (wf-22cc).
         let Some(slot) = self.cert_announcements.get(iface_idx).copied() else {
