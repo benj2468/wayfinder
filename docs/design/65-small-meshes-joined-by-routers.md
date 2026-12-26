@@ -40,7 +40,7 @@ lost both radios, traffic resumed through the other after **3.0 to 3.2 s** (5 se
 **If every router on a border dies,** traffic between those two meshes stops, and so
 does traffic crossing them to a third. Each mesh keeps working inside. VRRP allows
 more than two routers, but only one is active for each gateway address and the rest
-stand by. Several active at once is follow-up work (`wf-qqos`).
+stand by. Whether an existing routing tool suits many active at once is open (`wf-qqos`).
 
 ## 3. How big a mesh should be
 
@@ -290,8 +290,9 @@ its own design.
    reasons are board memory and advert airtime, which a routing fix does not change.
    A large all-Linux mesh on fast links stays possible, and `wf-z3r0` would extend it.
 2. **Start with IP routers** on Linux nodes, at least two per border. No bridging.
-   Several routers active at once, chosen by Wayfinder, and routers on boards are a
-   follow-up design (`wf-qqos`).
+   Failover and choosing between routers stay with existing open source tools, such as
+   `keepalived`. Wayfinder stays a layer 2 switch, and boards are not routers (Ben,
+   2026-12-25 and 26).
 3. **Fix the key cache first** (#574), then the broadcast leak, then the module
    and the guide. Carrying revocations across (`wf-s1pr`) comes before sharing a
    provider could become the default.
