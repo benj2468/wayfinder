@@ -1,5 +1,43 @@
+diff --git a/libs/batman/src/wire.rs b/libs/batman/src/wire.rs
+index 1e423ed1..4a72ce6e 100644
+--- a/libs/batman/src/wire.rs
++++ b/libs/batman/src/wire.rs
+@@ -351,6 +351,15 @@ pub const PREV_SENDER_RECORD_LEN: usize = TVLV_HDR_LEN + PREV_SENDER_LEN;
+ /// the number an operator sizes a link by: a tail that already carries a
+ /// previous hop's stamp does not grow, since [`stamp_prev_sender`] replaces
+ /// that record rather than appending to it.
++/// Test only.
++pub static ONEHOP: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
++/// Test only.
++fn dropped(t: u8) -> bool {
++    t == TvlvType::PrevSender.as_u8()
++        || (t == TvlvType::Revoke.as_u8() && ONEHOP.load(core::sync::atomic::Ordering::Relaxed))
++}
++
++/// The length of a restamped tail.
+ pub fn stamped_len(tail: &[u8]) -> Option<usize> {
+     let mut read = 0usize;
+     let mut kept = 0usize;
+@@ -361,7 +370,7 @@ pub fn stamped_len(tail: &[u8]) -> Option<usize> {
+         if value_end > tail.len() {
+             return None;
+         }
+-        if hdr.tvlv_type != TvlvType::PrevSender.as_u8() {
++        if !dropped(hdr.tvlv_type) {
+             kept = kept.checked_add(value_end - read)?;
+         }
+         read = value_end;
+@@ -402,7 +411,7 @@ pub fn stamp_prev_sender(tail: &[u8], out: &mut [u8], prev: Mac) -> Option<usize
+         if value_end > tail.len() {
+             return None;
+         }
+-        if hdr.tvlv_type != TvlvType::PrevSender.as_u8() {
++        if !dropped(hdr.tvlv_type) {
+             let record = tail.get(read..value_end)?;
+             out.get_mut(written..written.checked_add(record.len())?)?
+                 .copy_from_slice(record);
 diff --git a/libs/wayfinder-py/src/driver.rs b/libs/wayfinder-py/src/driver.rs
-index b9d43696..380b9b8b 100644
+index b9d43696..1805309f 100644
 --- a/libs/wayfinder-py/src/driver.rs
 +++ b/libs/wayfinder-py/src/driver.rs
 @@ -86,8 +86,14 @@ impl PyDriver {
@@ -18,7 +56,7 @@ index b9d43696..380b9b8b 100644
              last_now: Duration::ZERO,
              alarms: Arc::new(SharedBoard::new()),
          }
-@@ -267,9 +273,30 @@ impl PyDriver {
+@@ -267,9 +273,32 @@ impl PyDriver {
      /// 0 and every validity window is judged against the wrong time. Pair it
      /// with [`seed_session`](Self::seed_session) too, or it proves no next hop.
      fn set_auth(&mut self, keypair: &PyKeypair, cert: &PyMembershipCert, anchor: &PyTrustAnchor) {
@@ -34,8 +72,10 @@ index b9d43696..380b9b8b 100644
 +        }
 +        a.mode = e("MODE").unwrap_or(0) as u8;
 +        a.peer_ttl = e("PEERTTL").unwrap_or(90) as u64;
++        a.rearm = e("REARM").unwrap_or(60) as u64;
++        a.peer_cap = e("PEERS").unwrap_or(64);
 +        a.budget = e("BUDGET").unwrap_or(6) as u8;
-+        wayfinder_tick_driver::ONEHOP.store(
++        wayfinder::batman::wire::ONEHOP.store(
 +            e("ONEHOP") == Some(1),
 +            core::sync::atomic::Ordering::Relaxed,
 +        );
@@ -53,28 +93,10 @@ index b9d43696..380b9b8b 100644
  
      /// Seed this node's next-hop nonce session with 32 bytes of this boot's
 diff --git a/libs/wayfinder-tick-driver/src/lib.rs b/libs/wayfinder-tick-driver/src/lib.rs
-index fcfb80cc..bcd62e7a 100644
+index fcfb80cc..3ade36c7 100644
 --- a/libs/wayfinder-tick-driver/src/lib.rs
 +++ b/libs/wayfinder-tick-driver/src/lib.rs
-@@ -594,7 +594,16 @@ impl Driver {
-     /// egress queue — the synchronous counterpart of the embedded/tokio
-     /// drivers' `dispatch`, minus the actual link I/O.
-     fn dispatch_one(&mut self, now: Duration, mut staged: StagedFrame) {
--        let body_len = staged.payload.len();
-+        let mut body_len = staged.payload.len();
-+        if ONEHOP.load(core::sync::atomic::Ordering::Relaxed)
-+            && staged.egress == Egress::Auto
-+            && staged.protocol == wayfinder::DEFAULT_BATMAN_ETHER_TYPE
-+            && staged.payload.first().copied()
-+                == Some(wayfinder::batman::wire::BatmanPacketType::Ogm as u8)
-+        {
-+            body_len = wayfinder::auth::trim_revocations(&mut staged.payload, body_len, 0);
-+            staged.payload.truncate(body_len);
-+        }
-         staged.payload.resize(body_len + MAX_TRAILER_LEN, 0);
-         // No plan at all means auth is on but this frame cannot be tagged: it is
-         // dropped rather than emitted in the clear.
-@@ -625,6 +634,12 @@ impl Driver {
+@@ -625,6 +625,12 @@ impl Driver {
          if idx >= self.egress.len() {
              return;
          }
@@ -87,12 +109,10 @@ index fcfb80cc..bcd62e7a 100644
          let mut wire = Vec::with_capacity(dst.as_bytes().len() * 2 + 2 + payload.len());
          wire.extend_from_slice(dst.as_bytes());
          wire.extend_from_slice(self.mac.as_bytes());
-@@ -647,6 +662,11 @@ impl Driver {
+@@ -647,6 +653,9 @@ impl Driver {
      }
  }
  
-+/// Test only.
-+pub static ONEHOP: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 +/// Test only.
 +pub static OVER: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 +
@@ -100,10 +120,10 @@ index fcfb80cc..bcd62e7a 100644
  mod tests {
      use wayfinder::DEFAULT_BATMAN_ETHER_TYPE;
 diff --git a/libs/wayfinder/src/auth/mod.rs b/libs/wayfinder/src/auth/mod.rs
-index 5f718127..f96ff9bb 100644
+index 5f718127..7927c728 100644
 --- a/libs/wayfinder/src/auth/mod.rs
 +++ b/libs/wayfinder/src/auth/mod.rs
-@@ -771,6 +771,27 @@ pub struct NeighborKeys {
+@@ -771,6 +771,29 @@ pub struct NeighborKeys {
      held_until: u32,
  }
  
@@ -126,12 +146,14 @@ index 5f718127..f96ff9bb 100644
 +    pub next: Duration,
 +    /// Test only.
 +    pub heard: Duration,
++    /// Test only.
++    pub since: Duration,
 +}
 +
  /// One next-hop proof challenge this node has issued and not yet resolved.
  struct OutstandingChallenge {
      /// The neighbor challenged — the candidate next hop being proven.
-@@ -951,6 +972,16 @@ pub struct OgmAuth<
+@@ -951,6 +974,22 @@ pub struct OgmAuth<
      /// backed-off emission interval.  Drained by
      /// [`take_trickle_reset_hint`](Self::take_trickle_reset_hint).
      trickle_reset_hint: bool,
@@ -140,7 +162,13 @@ index 5f718127..f96ff9bb 100644
 +    /// Test only: 0 none, 2 hash on adverts, 3 hash on keep-alives.
 +    pub mode: u8,
 +    /// Test only.
++    pub rearm: u64,
++    /// Test only.
 +    pub peer_ttl: u64,
++    /// Test only.
++    pub peer_cap: usize,
++    /// Test only: when each link last had a neighbour with no row.
++    pub rowless: [Option<Duration>; 4],
 +    /// Test only.
 +    pub rx_from: (Mac, usize),
 +    /// Test only.
@@ -148,13 +176,16 @@ index 5f718127..f96ff9bb 100644
      /// Bumped whenever a cached neighbor's keys stop being reachable under the
      /// address they were reachable under — expiry, revocation, or a full-table
      /// overwrite taking a live slot.
-@@ -1292,6 +1323,11 @@ impl<
+@@ -1292,6 +1331,14 @@ impl<
              recv_counters: HVec::new(),
              self_revocation: None,
              trickle_reset_hint: false,
 +            budget: REVOKE_FLOOD_BUDGET,
 +            mode: 0,
 +            peer_ttl: 90,
++            rearm: 60,
++            peer_cap: 64,
++            rowless: [None; 4],
 +            rx_from: (Mac([0; 6]), 0),
 +            peers: HVec::new(),
              key_generation: 0,
@@ -224,10 +255,10 @@ index 1678c6b3..677a62b2 100644
      }
  
 diff --git a/libs/wayfinder/src/auth/revocation.rs b/libs/wayfinder/src/auth/revocation.rs
-index a18f5686..198c6255 100644
+index a18f5686..179d797a 100644
 --- a/libs/wayfinder/src/auth/revocation.rs
 +++ b/libs/wayfinder/src/auth/revocation.rs
-@@ -84,6 +84,103 @@ impl<
+@@ -84,6 +84,119 @@ impl<
      /// Compare for equality only: it wraps. A router never hands out the same
      /// value for two different lists across certificate installs, see
      /// [`CentralRouter::set_auth`](crate::CentralRouter::set_auth).
@@ -261,18 +292,31 @@ index a18f5686..198c6255 100644
 +        let ttl = Duration::from_secs(self.peer_ttl);
 +        self.peers.retain(|p| now.saturating_sub(p.heard) < ttl);
 +        if let Some(p) = self.peers.iter_mut().find(|p| p.mac == mac && p.iface == iface) {
-+            p.agrees = agrees;
-+            p.full = full;
-+            p.heard = now;
-+            if agrees {
++            // Only an hour of agreement restarts the wait: a neighbour could
++            // otherwise ask for the whole set in every advert.
++            if agrees && !p.agrees {
++                p.since = now;
++            } else if !agrees && p.agrees && now.saturating_sub(p.since) >= Duration::from_secs(3600) {
 +                p.tries = 0;
 +                p.sent = 0;
 +                p.next = Duration::ZERO;
 +            }
++            p.agrees = agrees;
++            p.full = full;
++            p.heard = now;
 +        } else {
-+            let _ = self.peers.push(HashPeer { mac, iface, agrees, full, tries: 0, sent: 0, next: Duration::ZERO, heard: now });
++            // A neighbour that differs takes the row of one that agrees.
++            if self.peers.len() >= self.peer_cap && !agrees && let Some(at) = self.peers.iter().position(|p| p.agrees) {
++                self.rowless[self.peers[at].iface & 3] = Some(now);
++                self.peers.swap_remove(at);
++            }
++            if self.peers.len() >= self.peer_cap {
++                self.rowless[iface & 3] = Some(now);
++            } else { let _ = self.peers.push(HashPeer { mac, iface, agrees, full, tries: 0, sent: 0, next: Duration::ZERO, heard: now, since: now }); }
 +        }
-+        if self.peers.iter().all(|p| p.agrees) {
++        if self.peers.iter().all(|p| p.agrees)
++            && self.rowless.iter().flatten().all(|t| now.saturating_sub(*t) >= ttl)
++        {
 +            self.revocations.settle();
 +        }
 +    }
@@ -294,7 +338,9 @@ index a18f5686..198c6255 100644
 +        if self.revocations.entries().next().is_none() {
 +            return 0;
 +        }
-+        let mut want = 0;
++        let mut want = u8::from(
++            fresh && self.rowless[iface & 3].is_some_and(|t| now.saturating_sub(t) < ttl),
++        );
 +        for p in self.peers.iter_mut().filter(|p| {
 +            p.iface == iface && !p.agrees && now.saturating_sub(p.heard) < ttl
 +        }) {
@@ -310,11 +356,12 @@ index a18f5686..198c6255 100644
 +    pub(super) fn hash_sent(&mut self, iface: usize, n: usize) {
 +        let now = self.now;
 +        let held = self.revocations.entries().count() as u8;
++        let rearm = self.rearm;
 +        for p in self.peers.iter_mut().filter(|p| p.iface == iface && !p.agrees && !p.full && now >= p.next) {
 +            p.sent += n as u8;
 +            if p.sent >= held {
 +                p.sent = 0;
-+                p.next = now + Duration::from_secs((60u64 << p.tries.min(6)).min(3600));
++                p.next = now + Duration::from_secs((rearm << p.tries.min(12)).min(3600));
 +                p.tries = p.tries.saturating_add(1);
 +            }
 +        }
@@ -331,7 +378,7 @@ index a18f5686..198c6255 100644
      pub fn revocations_generation(&self) -> u32 {
          self.revocations.generation()
      }
-@@ -138,7 +235,7 @@ impl<
+@@ -138,7 +251,7 @@ impl<
      /// held: it gets that budget and is not announced again.
      fn ingest(&mut self, record: &RevocationRecord, held_floods_left: Option<u8>) -> bool {
          let arrival = held_floods_left.is_none();
@@ -340,7 +387,7 @@ index a18f5686..198c6255 100644
          // Verification takes the clock: an already-expired record is refused by
          // the anchor itself (`AuthError::Expired`), so this loop never has to
          // remember to check the half of validity that bounds the set's size. A
-@@ -241,6 +338,7 @@ impl<
+@@ -241,6 +354,7 @@ impl<
          self.revocations
              .upsert(*record, floods_left, self.wall.unix_or_zero());
          self.evict_neighbor(mac);

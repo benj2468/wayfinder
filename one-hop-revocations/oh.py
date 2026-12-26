@@ -21,6 +21,16 @@ class Disc:
         p = 1 - self.loss if d <= 1.2 else 0.0
         return ChannelSample(metrics=wf.PyLinkMetrics(quality=int(255 * p)), delivery_probability=p, latency_ms=1.0)
 
+def ogm(frame):
+    """(is it an OGM, is it the sender's own, how many revocation records)."""
+    b = bytes(frame)
+    if b[12:14] != b"\x43\x05" or b[14] != 1: return False, False, 0
+    n, tail = 0, b[32:32 + int.from_bytes(b[30:32], "big")]
+    while len(tail) >= 4:
+        n += tail[0] == 0x82
+        tail = tail[4 + int.from_bytes(tail[2:4], "big"):]
+    return True, b[22:28] == b[6:12], n
+
 TR = {"fast": (1000, 20000), "lora": (5000, 128000)}
 
 LORA = LoRaPhy(sf=7, bw_hz=125e3, cr=1)
@@ -38,13 +48,15 @@ def phases(log, im, hor, n):
     """Airtime per node, as a share of time, in each phase and on each radio."""
     out = {}
     for ph, lo, hi in (("quiet", -2 * im, 0), ("flood", 0, 3 * im), ("after", 3 * im, hor)):
-        fr = [l for t, l, _ in log if lo <= t < hi]
+        sel = [r for r in log if lo <= r[0] < hi]; fr = [r[1] for r in sel]
         out[ph] = {"frames": len(fr) / n / (hi - lo), "B": sum(fr) / n / (hi - lo), **{k: sum(map(f, fr)) / n / (hi - lo) for k, f in AIR.items()}}
+        # per node: own OGMs, records in them, relayed OGMs, records in those, other frames, their bytes
+        out[ph]["n"] = [sum(1 for r in sel if r[3]) / n, sum(r[4] for r in sel if r[3]) / n, sum(1 for r in sel if r[2] and not r[3]) / n, sum(r[4] for r in sel if r[2] and not r[3]) / n, sum(1 for r in sel if not r[2]) / n, sum(r[1] for r in sel if not r[2]) / n]
     return out
 
 def run(c):
     c = dict(c); c["onehop"], c["mode"] = VAR[c["v"]]
-    for k, v in dict(ONEHOP=c["onehop"], LAZYC=c["lazy"], SMALL=c.get("small", ""), BUDGET=c.get("budget", 6), MODE=c.get("mode", 0), PEERTTL=5 * TR[c["radio"]][1] // 1000).items():
+    for k, v in dict(ONEHOP=c["onehop"], LAZYC=c["lazy"], SMALL=c.get("small", ""), BUDGET=c.get("budget", 6), PEERS=c.get("peers", 64), REARM=c.get("rearm", 60), MODE=c.get("mode", 0), PEERTTL=5 * TR[c["radio"]][1] // 1000).items():
         os.environ[k] = str(v)
     s = c["seed"]; tr = TR[c["radio"]]
     if c["topo"].startswith("line"):
@@ -72,7 +84,9 @@ def run(c):
     hor = c.get("hor", 8 * tr[1] / 1000)
     first = {}; log = []; send = sim._send_on; gs = set(good)
     def tap(link, name, iface, frame):
-        if name in gs: log.append((sim.env.now / 1000 - settle, len(frame), iface))
+        is_ogm, own, recs = ogm(frame)
+        assert not (c["onehop"] and recs and not own), "a relayed OGM carries a revocation"
+        if name in gs: log.append((sim.env.now / 1000 - settle, len(frame), is_ogm, own, recs))
         send(link, name, iface, frame)
     sim._send_on = tap
     if c.get("deaf"):
