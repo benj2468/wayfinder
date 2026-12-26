@@ -22,3 +22,9 @@ Scratch scripts, not for merging. Run from this directory after
 - `v2x.py <checkout> a <seeds> <processes> plain,hide,hideall,silent,hidesilent,turns`:
   tunnels heard by one to three victims. `v2x.py <checkout> h <seeds> <processes>`:
   honest meshes.
+
+## Round 3, against `a2f46153`
+
+- `tw.py <checkout> <processes>`: a tunnel heard by one, two or three members of
+  the honest chain, and one that also forges `r3`'s advert at TQ 0.
+- `two.py <checkout> <seed> <members>`: prints the next hops and paths of one run.

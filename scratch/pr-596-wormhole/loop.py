@@ -15,6 +15,6 @@ def run(a):
 if __name__=="__main__":
     n=int(sys.argv[2])
     with ProcessPoolExecutor(int(sys.argv[3])) as ex:
-        for loss in (0.,.3,.5,.6,.7,.8):
+        for loss in (.6,.7,.8):
             r=list(ex.map(run,[(loss,5.,s) for s in range(n)])); d=[x[1]/1000 for x in r]; se=st.stdev(d)/n**.5
             print(f"{sys.argv[1][-9:]} loss {loss} deliv {st.mean(x[0] for x in r):.3f} data kB {st.mean(d):.0f} ±{se:.0f} max {max(d):.0f} median {st.median(d):.0f} | all kB {st.mean(x[2] for x in r)/1000:.0f} | w-x data frames {st.mean(x[4] for x in r):.0f}")

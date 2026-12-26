@@ -3,7 +3,7 @@ from exp import *
 import v2x
 def run(a):
     loss,rate,seed=a; T=600
-    N=list("wxabd"); links=[pair("w","x",P()),pair("x","a",P()),pair("w","a",P()),pair("a","b",L(loss) if loss<1 else Up(*{1:(60,40),2:(60,55),3:(120,100),4:(300,270)}[loss])),pair("b","d",P())]
+    N=list("wxabd"); links=[pair("w","x",P()),pair("x","a",P()),pair("w","a",P()),pair("a","b",L(loss) if loss<1 else Up(*{1:(60,40),2:(60,55),3:(120,100),4:(300,270),5:(60,50),6:(30,27)}[loss])),pair("b","d",P())]
     s=mk(N,links,seed); by=collections.Counter(); o=s._send_on
     def f(link,name,iface,frame):
         if frame[14] in(3,4,15,17): by[name+">"+str(link.name)]+=1
