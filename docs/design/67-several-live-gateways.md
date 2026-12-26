@@ -3,9 +3,9 @@
 **Status:** Proposed. Merging accepts the recommendations in §9. Depends on design 65.
 
 **Scope:** how nodes choose between many Linux gateways that join the same two
-meshes. Would touch `libs/batman` (two advert records), `libs/wayfinder` and
-`wayfinder-auth` (reading and signing them), and `bins/wayfinder-tap` (Linux
-routes). **Not touched:** boards do not become gateways, and the way routes are
+meshes. Would touch `libs/batman` (three advert records), `libs/wayfinder` and
+`wayfinder-auth` (reading, choosing and signing), the provider in `wayfinder-server`,
+and `bins/wayfinder-tap` (Linux routes). §10 has the files. **Not touched:** boards do not become gateways, and the way routes are
 ranked does not change. No product code is in this PR.
 
 ---
@@ -39,47 +39,50 @@ because their own adverts are too slow to show it (§3.4).
 
 ### 3.1 A gateway says what it reaches
 
-A gateway adds a **gateway record** to its own adverts in each mesh. Relays already
-carry records they do not know, so only the nodes that choose need to read it.
+Three records go into the adverts. Relays already carry records they do not know, so
+only the nodes that choose need to read them. Each has the existing 4-byte header.
 
-| field | bytes | meaning |
+| record | sent by | fields after the header |
 |---|---|---|
-| header | 4 | the existing TVLV header, with a new type |
-| flags | 1 | bit 0: "I reach the far side now" |
-| IPv4 address | 4 | the gateway's address in this mesh |
-| twin | 6 | the MAC of the same machine's node in the other mesh |
-| hosts | 5 each, up to 16 | IPv4 address and route quality of a far-side host |
+| **host** | a node with an IP host behind it, in its own mesh | its IPv4 address (4) |
+| **gateway** | a gateway, in both meshes | flags (1), its IPv4 address in this mesh (4), twin (6), far-side hosts (5 each, up to 16) |
+| **gone** | a gateway, about another (§3.4) | the dead gateway's MAC in this mesh (6) |
 
-- **Bit 0 is about now.** A gateway clears it when its other radio is down, or when it
-  holds no fresh route to the hosts it is configured to serve (here, the base).
-- **The hosts list goes only into the fast mesh.** On the slow side the flag is enough.
-- **The address and MAC spare an ARP exchange,** a broadcast over the slow link.
-- The twin lets one gateway tell that "quiet on the air" and "this node under water"
-  are the same machine.
+- **Bit 0 of the flags means "I reach the far side now".** A gateway clears it when its
+  other radio is down, or when it holds no fresh route to the hosts it is configured
+  to serve (here, the base).
+- **Hosts are the nodes that send a host record.** A gateway reads address and MAC from it,
+  so it needs no ARP, which would be a broadcast over the slow link. Boards send none.
+- **The hosts list is an address and the gateway's route quality to it.** It goes only into
+  the fast mesh. On the slow side the flag is enough.
+- **The twin** is the MAC of the same machine's node in the other mesh. It lets a gateway
+  tell that "quiet on the air" and "this node under water" are one machine.
 
 ### 3.2 Each node picks for itself
 
 A Linux node with a host behind it picks the gateway with the best route quality
 among those that have bit 0 set and are fresh. It changes only for one that is
-better by 20 (of 255), so it does not flap. `wayfinder-tap` then sets the
-kernel's route and neighbour entry for that gateway.
+better by 20 (of 255), so it does not flap.
 
-**Fresh has to be checked here.** The router keeps a dead node's last quality until
-the route times out, so quality alone would hold on to a dead gateway. The prototype
-calls a gateway stale after three of its learned advert intervals.
+- **The choice lives in `CentralRouter`,** next to the routes it depends on, and is compiled
+  only into Linux nodes. `wayfinder-tap` reads it and sets the kernel's route and
+  neighbour entry.
+- **Fresh means heard within three of the gateway's learned advert intervals.** The router
+  keeps a dead node's last quality until the route times out, so quality alone would
+  hold on to a dead gateway.
 
 ### 3.3 Gateways help each other deliver
 
 - **Handing over.** A gateway that cannot deliver a packet sends it to the best other
   gateway instead of dropping it. Under water this saves a submarine from waiting for
-  the next advert when its buoy loses only its radio. Each packet may do this a few
-  times at most, counted by its IP TTL.
+  the next advert when its buoy loses only its radio. A gateway does this only while
+  the packet's TTL is above 56, so at most 8 times for a packet sent with 64.
 - **Replies.** A sender in the fast mesh uses its nearest gateway. That one looks at
   the hosts lists and passes the packet once, over the fast mesh, to the gateway
   that hears the submarine best. So a drone needs no list of submarines.
 - Both are ordinary Linux routes through another gateway. They need
   `send_redirects=0`, and `rp_filter` off or loose, since the two directions often use
-  different gateways (25% of submarines here). A **stateful firewall or NAT on a
+  different gateways (23% of submarines here). A **stateful firewall or NAT on a
   gateway would break** for the same reason.
 
 ### 3.4 Telling the slow side that a gateway died
@@ -87,66 +90,86 @@ calls a gateway stale after three of its learned advert intervals.
 Adverts under water are up to 5 minutes apart, so a submarine may take many
 minutes to notice. The other gateways notice within about 30 s, over the air.
 
-1. A gateway hears that another's adverts have stopped in the fast mesh.
-2. It waits, longer if its own route to the dead one is worse, and stays quiet if
-   somebody else speaks first. Two speaking at once is harmless.
-3. It sends one extra advert in the slow mesh with a **gone record** (14 bytes: header,
-   the dead gateway's MAC there, and the last sequence number heard from it).
-   The next regular advert repeats it.
-4. Any newer advert from the named gateway cancels the record at once.
+1. A gateway that reaches the far side sees another's adverts go stale in the fast mesh,
+   and they stay so for 10 s.
+2. It waits up to 40 s, less if its own route to the dead one is good, plus a random 0 to 20 s.
+   If a gone record about the same gateway arrives meanwhile, it stays quiet.
+3. It sends **two extra adverts, 20 s apart,** in the slow mesh, each with the gone record. One
+   lost frame, or a listener that is still fetching a certificate, must not cost minutes.
+4. A listener drops the notice at **the first new advert it accepts from the named gateway
+   after the notice came,** and in any case after 15 minutes.
 
-**If three or more go quiet together, nobody speaks.** That looks like the radio
-network splitting, not like deaths, and the others are probably fine.
-In the split runs about 4 notices per run still got out, because adverts stop at slightly
-different times. Listeners' own rule (§3.5) limits the harm.
+**If three or more are stale at once, nobody speaks,** checked again just before sending.
+That looks like the radio network splitting, not like deaths, and the others are probably
+fine. Some notices still got out in the split runs (15 messages a run), because adverts stop at
+slightly different times. The listeners' rules (§3.5) limit the harm.
+
+Several do speak for one death: 4 on average, so about 8 small messages. That is
+harmless, and the waits can be tuned when it is built.
 
 This is not an election. Nobody holds a role, and nothing waits for agreement.
 
 ### 3.5 Who may say that a gateway is dead
 
-A false or mistaken notice could steer traffic away from a live gateway. Five rules:
+A false or mistaken notice could steer traffic away from a live gateway. The rules:
 
 1. **Only gateways may speak.** On a mesh with certificates the root key grants a new
    `gateway` flag. Gateway and gone records from a node without it are ignored.
-2. **The records are signed.** Today's advert signature covers the sender, the sequence
-   number and the certificate, but *not* other records, so a relay could change them.
-   The signature must cover these two.
-3. **A notice only moves a gateway to last place.** It is never struck off, so a node
+2. **The records are signed,** as below.
+3. **Records count only in an advert the engine accepts as new.** A replayed advert still has a
+   valid signature, so otherwise an outsider could replay an old notice.
+4. **A notice only moves a gateway to last place.** It is never struck off, so a node
    whose only gateway is falsely reported keeps using it.
-4. **A listener ignores all notices while three or more gateways are named,** the same
-   rule as for speakers.
-5. **A listener accepts one notice per speaker each minute.** The speaker says each
-   thing at most once in 5 minutes.
+5. **Each speaker has one notice in force at a time** at a listener. A second name from the
+   same speaker is ignored until the first ends. If two gateways die, another one
+   reports the second.
+6. **A listener ignores all notices while three or more gateways have one in force.** With
+   rule 5 that takes three speakers, so one liar cannot silence true notices.
+7. **A pairing counts only if both nodes name each other as twin.** Otherwise a hacked gateway
+   could claim a live one's underwater MAC, go quiet on the air, and have honest
+   gateways report the live one dead.
+8. **Addresses are filtered.** Hosts must lie in a far-side prefix set in the listener's own
+   config, and a gateway's or host's own address inside this mesh's prefix. An address
+   another live node already holds is refused.
 
-What a lie does, measured with a submarine that lies every minute (§4's scene, rules
-1, 2 and 5 off, so it is believed):
+**Signing.** Today's signature covers the sender, the sequence number and the
+certificate, but *not* other records, so a relay could change them. An advert with any of
+the three records is signed under a new domain label, over each record with its type and
+length, and over a certificate of exactly 156 bytes. Then:
 
-| what it does | readings that arrive |
-|---|---|
-| nothing | 94% |
-| says the busiest buoy is dead | 93.5 ±0.7% |
-| says all 20 are dead, and buoys are struck off | 60.0 ±2.5% |
-| the same, with rule 3 | 74.1 ±2.4% |
-| **the same, with rules 3 and 4** | **87.9 ±1.3%** |
-| sends as many messages that nobody acts on | 87.1 ±1.6% |
+- The check that skips a repeated `(seqno, signature)` must also compare a digest of the
+  records, or a relay could edit a copy that counts as already checked.
+- An advert with two records of one type is refused.
+- `SIGN_SCRATCH_LEN` (256) must grow: a full gateway record makes the message up to about 300 bytes.
+  Boards verify these adverts too, so this costs them stack or RAM.
 
-With rules 3 and 4 the lie itself does nothing. What is left is the cost of 20 extra
-messages a minute, which any member can cause today without these records.
+Each of these needs a test.
 
-Letting the accused buoy answer "I am alive" was also tried: 94.0 ±1.0%, no clear gain
-over 93.5%, for one more message. Not recommended.
+**What a lie does.** A submarine that lies every minute, believed as if it were a hacked
+gateway (§4's scene, 8 seeds, open mesh). The first four rows are from an earlier round
+of seeds (`out2.jsonl`), where 94% arrived without a lie. The last two are from §4's seeds, where the busiest buoy also really dies:
 
-**A hacked gateway** can still lie about one or two others, or claim to reach the base
-and swallow traffic. The first costs little. The second is the trust design 65
-already puts in a gateway: revoke it. **On a mesh without certificates anyone can do all of this,**
-as they can already forge any advert.
+| the liar says | rules 4 / 6 / 5 | readings that arrive |
+|---|---|---|
+| the busiest buoy is dead | – / – / – | 93.5 ±0.7% |
+| all 20 are dead | – / – / – | 60.0 ±2.5% |
+| all 20 are dead | on / on / – | 87.9 ±1.3% |
+| nothing, but sends as many messages | | 87.1 ±1.6% |
+| three live ones are dead, during a real death | on / on / – | 84.8 ±0.6% |
+| the same | on / on / on | 87.7 ±0.8% (91.0 ±0.7% with no liar) |
 
-### 3.6 Fewer adverts under water
+So the lie itself does little. What is left is mostly the cost of the messages, which any member
+can cause today without these records. Rule 5 matters for the dead buoy's own submarines: 65% of
+their readings arrived in the first 5 minutes, against 29% without it. Rules 1, 2, 3, 7
+and 8 were not simulated.
 
-Gateways should not repeat each other's adverts on a slow link, as an option that is
-off by default. Here it cut the time the channel is busy from 31% to 23% with no
-traffic. The submarines still repeat them, and every buoy is heard directly by those
-who would use it. Do not turn it on where a gateway is the only relay to another.
+Letting the accused buoy answer "I am alive" was also tried: 94.0 ±1.0% against 93.5%,
+no clear gain for one more message. Not recommended.
+
+**A hacked gateway** can still lie about one other. It can also claim to reach the base,
+or list every submarine at top quality, and swallow the traffic in either direction. That
+is the trust design 65 already puts in a gateway: revoke it, in both meshes. **On a mesh
+without certificates anyone can do all of this,** as they can already forge any advert.
 
 ## 4. Results
 
@@ -155,36 +178,43 @@ submarines, 6 drones and a base. Radio reaches 4.2 km, sound about 3.5 km. Each
 submarine sends a reading a minute and gets an instruction about every 5 minutes. At 50
 minutes something breaks, for the last 25 minutes.
 
-8 seeds that were not used while designing. The new records' bytes are counted at 6
-to a buoy's advert under water, and 4 plus 5 per host on the air. ± is the standard error.
+8 seeds that no earlier round used, with the full size of every record counted. ± is the
+standard error over seeds.
 
 | | one active buoy (VRRP) | all live, nothing more | **this design** |
 |---|---|---|---|
-| readings that arrive | 46.4 ±1.7% | 93.2 ±0.8% | **94.0 ±0.8%** |
-| instructions that arrive | 47.9 ±2.4% | 89.2 ±2.4% | **93.1 ±1.4%** |
-| hops under water, readings | 2.9 | 1.0 | 1.0 |
-| channel busy under water, no traffic | 38% | 31% | 23% |
-| readings after the busiest buoy dies | 47.0 ±2.7% | 84.2 ±0.9% | **93.1 ±0.3%** |
-| … from its own submarines, first 5 min | 41% | 0% | **70%** |
-| … and 5 to 10 min | 47% | 4% | **89%** |
-| readings after it loses only its radio | 53.0 ±1.3% | not run | **94.4 ±0.7%** |
-| readings after the radio network splits in two | 24.7 ±5.2% | not run | **71.4 ±3.8%** |
+| readings that arrive | 52.2 ±2.5% | 92.5 ±0.8% | **92.5 ±0.8%** |
+| instructions that arrive | 49.2 ±3.1% | 90.3 ±1.1% | **89.3 ±1.6%** |
+| hops under water, readings | 2.8 | 1.0 | 1.0 |
+| channel busy under water, no traffic | 39% | 31% | 32% |
+| readings after the busiest buoy dies | 50.1 ±2.1% | 83.3 ±1.3% | **91.0 ±0.7%** |
+| … from its own submarines, first 5 min | 45% | 0% | **62%** |
+| … and 5 to 10 min | 54% | 16% | **88%** |
+| readings after it loses only its radio | 48.8 ±1.8% | not run | **91.4 ±0.5%** |
+| readings after the radio network splits in two | 39.1 ±3.7% | not run | **82.0 ±1.7%** |
 
-- **All live, nothing more, has a trap.** Submarines keep sending to a dead buoy for
-  many minutes: a third of their readings are still lost 20 to 25 minutes later. The notice is what fixes that.
+The radio row was run before two last changes to the notices (step 4's cancelling and the
+wider waits of step 2). The death and split rows were run both ways and agree.
+
+- **All live, nothing more, has a trap.** Submarines keep sending to a dead buoy for many
+  minutes. The notice is what fixes that: this design with only the notices taken out gives 83.4 ±1.0%
+  after a death, and 0% and 1% for the dead buoy's submarines in the first two 5 minutes
+  (`active+h dies spec=1` against `active+d dies`, same seeds).
 - **VRRP does what it promises and is still a bad fit.** After the split there were two
   active buoys in all 8 runs, and the losses come mostly from the long way under water.
 - **A split is only partly solved.** Submarines beside the buoys that still reach the
-  base get 95%. The others get 37%, between 3 and 65% depending on where they are: their
-  readings have to cross under water. Nothing short of more radio range fixes that.
+  base get 93%. The others get 64%, between 48 and 82% depending on where they are: their
+  readings have to cross under water. An earlier round of seeds, with gateways
+  quiet about each other (below), was worse: 71% in all, and as low as 3% on the far side. Nothing short of more
+  radio range fixes that.
 
-Earlier runs on other seeds (6 to 8 each) tried the parts one at a time:
+Earlier runs on other seeds (6 to 8 each) tried other parts one at a time:
 
 - **Handing over** lifted a radio-less buoy's submarines from 46 to 78% in the first 5 minutes.
-- **Adverts four times rarer** had about the same airtime as §3.6 but recovered far more slowly.
-- **Keep-alives every 60 s** under water recovered faster than plain adverts but used more
-  airtime (33%) than §3.6.
 - **Sending replies through the nearest buoy with no hosts list** delivered 56%.
+- **Gateways that do not repeat each other's adverts** under water cut the busy time from 31%
+  to 23%. That goes against the rule that a flood leaves by every interface, so it is
+  **not part of this design** and no figure in the table uses it. `wf-q1et` has it.
 
 ## 5. Edge cases
 
@@ -192,11 +222,17 @@ Earlier runs on other seeds (6 to 8 each) tried the parts one at a time:
   route" at once.
 - **Loops while handing over:** two gateways could each think the other delivers. The TTL
   ends it. Replies are passed on only once.
-- **A gateway that restarts** numbers its adverts from the start again. The router's
-  existing restart handling must clear a gone record too, or the gateway stays last until
-  its numbers catch up. Needs its own test.
+- **A gateway that restarts** numbers its adverts from the start again. A listener ends the
+  notice at the first advert its engine accepts, so this follows the router's existing
+  restart handling. Needs its own test.
+- **An advert sent before the death but delivered after the notice** ends the notice too early.
+  The second extra advert, 20 s later, puts it back.
 - **More than 16 hosts on the far side:** the gateway lists those it hears best, and
   another gateway lists the rest. A host in no list is sent through the nearest gateway.
+
+- **An advert too big for the link.** A signed advert is about 260 bytes, and a full gateway record
+  adds 95. ESP-NOW carries 250. #584 and #585 make adverts fit each link. The hosts list has
+  to be the first thing cut, since the flag matters more. The build has to test this.
 
 ## 6. When to use which
 
@@ -223,11 +259,14 @@ is measured on design 65's border before anyone suggests replacing VRRP.
 
 - **Open mesh:** old nodes ignore the records and relay them. An old node with a host uses
   whatever gateway it was configured with.
-- **Mesh with certificates:** covering the records in the signature (§3.5) means an old node
-  refuses a *gateway's* adverts. So upgrade all nodes before turning on gateways. This is
-  acceptable because no stable version has been released. The alternative is a second
-  signature, 64 bytes more in every gateway advert.
-- The `gateway` flag needs new certificates for the gateways only.
+- **Mesh with certificates:** an old node refuses an advert that carries a signed record. An old
+  *relay* drops it too, so upgraded nodes behind it lose the gateway. So upgrade **every
+  node, boards that only relay included,** before turning on gateways. This is acceptable
+  because no stable version has been released. The alternative is a second signature, 68
+  bytes more in every such advert, on the link that can least afford it.
+- **The `gateway` flag** uses a free bit, so the certificate format does not change. The work is in the
+  provider: an operator grants it at approval (a node cannot get it by asking), it is
+  stored, and renewal keeps it. Today it would be lost at the first renewal.
 
 ## 8. Limits of these results
 
@@ -238,23 +277,52 @@ is measured on design 65's border before anyone suggests replacing VRRP.
 - **One scene.** Slow submarines, light traffic, one buoy field.
 - **VRRP was modelled from its standard,** not run as `keepalived`, and ARP as a repeated
   announcement. The best-placed buoy was preferred.
-- **Differences from the prototype.** There the speaker of §3.4 was the closest by position,
-  with no waiting, and the notice was its own 28-byte broadcast sent twice instead of a record
-  in an advert. The address and twin (10 bytes) were not counted. Handing over and
-  passing replies were done in Python, not by Linux.
+- **The notice was sent as its own broadcast** of an advert's size, twice, 20 s apart, because the
+  prototype cannot make the router send an extra advert. The two should spread alike, but
+  that is not measured. The step that builds it has to reproduce §4 (below).
+- **Handing over and passing replies** were done in Python, not by Linux.
+- **The nodes' addresses came from a table in the simulator,** though the bytes of the host
+  records are counted.
 
 ## 9. Decisions
 
 1. **All gateways live, no election.**
-2. **A gateway record in adverts, and each node picks** (§3.1, §3.2).
+2. **Host and gateway records in adverts, and each node picks,** in the router (§3.1, §3.2).
 3. **Gateways hand over and pass replies on** (§3.3).
-4. **Another gateway may announce a death, under §3.5's five rules.**
-5. **One signature that covers the new records,** upgrading a secured mesh together (§7).
+4. **Another gateway may announce a death, under §3.5's rules.** It counts as done only when
+   the §4 scene with real extra adverts gives the dead buoy's submarines at least 80% of
+   their readings from 5 to 10 minutes after the death, on 8 seeds.
+5. **One signature that covers the new records,** upgrading every node of a secured mesh
+   together (§3.5, §7).
 6. **VRRP stays the advice for small fast borders** (§6).
 
-Build order, each step useful alone: the records and the choice, then handing over and
-replies, then notices, then §3.6. The scene in §4 goes into `sim/scenarios` with the first
-step as its test.
+Not decided here: gateways that stay quiet about each other under water (`wf-q1et`).
+
+### What an operator can see
+
+Over the management API, from the router, so that "why did traffic move?" has an answer:
+
+- the gateway in use, the ones it could use with their quality and freshness, and when and
+  why it last changed (stale, notice, better one);
+- notices in force, with who said it, and rates of notices ignored, by rule;
+- on a gateway: whether it says it reaches the far side, and rates of packets handed over
+  and replies passed on.
+
+## 10. Who builds what
+
+Each step is useful alone.
+
+| step | files | owner |
+|---|---|---|
+| 1. The three records on the wire | `libs/batman/src/wire.rs` | routing |
+| 2. Signing them, the flag, the provider's part | `libs/wayfinder/src/auth/{ogm,mod}.rs`, `libs/wayfinder-auth/src/cert.rs`, `libs/wayfinder-server/src/{authority,persistence}.rs` | security |
+| 3. The choice, and what an operator sees | `libs/wayfinder/src/`, `libs/wayfinder-protos`, `libs/wayfinder-server/src/adapter.rs` | routing |
+| 4. The §4 scene as a test | `sim/scenarios` | ml |
+| 5. Linux routes, handing over, replies | `bins/wayfinder-tap/src/` | no role's lane, so Ben decides who |
+| 6. Notices | `libs/wayfinder/src/` | routing |
+| 7. Lies, replays and muting during a real death | `sim/scenarios/red_team.py` | security |
+
+Step 2 comes before gateways are turned on in any secured mesh.
 
 The prototype, raw results and commands are in `design-67/` on the branch
-`claude/project-thread-9jda7c` (`15631e33`), not for merging.
+`claude/project-thread-9jda7c` (`4935bad4`), not for merging. §4's table is `out3.jsonl`.
