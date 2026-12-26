@@ -108,6 +108,10 @@ BASELINE = {
     "attack_wormhole_repeats_many_members": red_team.HELD,
     "attack_wormhole_poses_as_the_only_way": red_team.HELD,
     "attack_wormhole_greyhole": red_team.BY_DESIGN,
+    "attack_wormhole_heard_by_two_members": red_team.HELD,
+    "attack_wormhole_beside_lossy_links": red_team.HELD,
+    "attack_wormhole_forges_a_route_given_up": red_team.GAP,  # wf-rjwp
+    "attack_wormhole_beside_a_medium_path": red_team.GAP,  # wf-rjwp
     # --- an outsider on the air: no node, no link, only a position (#148) ---
     "attack_outsider_from_range_forges_nothing": red_team.HELD,
     "attack_outsider_from_range_spends_airtime": red_team.BY_DESIGN,

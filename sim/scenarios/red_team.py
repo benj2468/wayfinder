@@ -51,7 +51,7 @@ from pathlib import Path
 import wayfinder_py as wf
 from wayfinder_sim import forge
 from wayfinder_sim.adversary import Adversary, CapturedFrame
-from wayfinder_sim.channel import FreeSpacePathLoss, PerfectWire
+from wayfinder_sim.channel import Channel, ChannelSample, FreeSpacePathLoss, PerfectWire
 from wayfinder_sim.hopping import Hopping
 from wayfinder_sim.insider import Insider
 from wayfinder_sim.interference import Band, Reaction
@@ -3464,27 +3464,53 @@ class WormholeRun:
     """Whether `field` names `hq` in a standing alarm at the end."""
 
 
+@dataclasses.dataclass(frozen=True)
+class LossyOnceOpen:
+    """A perfect wire until the wormhole opens. From then on it loses `loss` of
+    its frames, and its signal still reads perfect."""
+
+    loss: float
+
+    def evaluate(
+        self, tx: Vec3, rx: Vec3, t_s: float, rng: random.Random
+    ) -> ChannelSample:
+        return ChannelSample(
+            metrics=wf.PyLinkMetrics(quality=255),
+            delivery_probability=1.0 if t_s < WORMHOLE_ONSET_S else 1.0 - self.loss,
+        )
+
+
 def _wormhole_run(
     seed: int,
     passes: Callable[[Simulation], FramePredicate],
     repeated: int = 1,
     hops: int = 4,
+    *,
+    heard_by: Sequence[str] = ("field",),
+    honest: Channel | None = None,
+    last_quality: int = 255,
 ) -> WormholeRun:
     """`field` streams to `hq` for `WORMHOLE_RUN_S` while two keyless radios
     tunnel between them, carrying the frames that `passes(sim)` accepts.
 
     `repeated` members share the segment the far radio listens on, `hq` among
     them, so that many look like direct neighbours of `field`'s. The honest way
-    between the two is `hops` long. Raises if the mesh had not converged.
+    between the two is `hops` long, over `honest` links (perfect ones if
+    `None`), and the one next to `hq` reads `last_quality`. `heard_by` are the
+    members in earshot of the near radio. Raises if the mesh had not converged.
     """
     chain = ["hq", *(f"r{i}" for i in range(1, hops)), "field"]
+    honest = honest or PerfectWire()
     beside_hq = [f"m{i}" for i in range(1, repeated)]
     sim = Simulation(
         [*_members(*chain, *beside_hq), Node("eve_a"), Node("eve_b")],
         [
-            *topology_path(chain, PerfectWire()),
+            pair(
+                "hq", "r1", PerfectWire(last_quality) if last_quality < 255 else honest
+            ),
+            *topology_path(chain[1:], honest),
             *shared_lan(["hq", *beside_hq, "eve_a"], PerfectWire()),
-            pair("field", "eve_b", PerfectWire()),
+            *(pair(n, "eve_b", PerfectWire()) for n in heard_by),
         ],
         seed=seed,
         mesh=mesh(),
@@ -3613,6 +3639,102 @@ def attack_wormhole_poses_as_the_only_way(seed: int = 0) -> Finding:
             f"{'names' if r.alarmed else 'does not name'} hq in an alarm"
             for n, r in runs.items()
         ),
+    )
+
+
+def attack_wormhole_heard_by_two_members(seed: int = 0) -> Finding:
+    """The blackholing wormhole again, with its near radio in earshot of `r3`
+    as well as `field`.
+
+    `r3` keeps its own good route throughout. But the tunnel is the faster way,
+    so `r3` hears each of `hq`'s adverts from it first, and passes on only the
+    first copy of each. If that copy goes out as worthless because it came from
+    a refused neighbour, `r3` tells `field` that it has no way to `hq`, and
+    `field` falls back on the tunnel.
+    """
+    run = _wormhole_run(seed, lambda _: control_only, heard_by=("field", "r3"))
+    return Finding(
+        "Wormhole is heard by two neighbouring members",
+        HELD if run.delivered >= 0.85 and run.delivered_late >= 0.9 else GAP,
+        f"the tunnel holds field->hq for {run.held:.0%} of the time; delivery "
+        f"{run.delivered:.0%}, {run.delivered_late:.0%} in the last quarter",
+    )
+
+
+def attack_wormhole_beside_lossy_links(seed: int = 0) -> Finding:
+    """The blackholing wormhole again, where every honest link loses a fifth of
+    its frames and the tunnel loses none.
+
+    The honest way misses adverts that the tunnel delivers, so it looks late
+    next to it. That must not be a reason to go back to a neighbour that has
+    been caught.
+
+    Measured against the same mesh with a tunnel that carries nothing, since
+    four such links deliver only about 40% by themselves.
+    """
+    lossy = LossyOnceOpen(0.2)
+    alone = _wormhole_run(seed, lambda _: lambda _frame: False, honest=lossy)
+    run = _wormhole_run(seed, lambda _: control_only, honest=lossy)
+    return Finding(
+        "Wormhole beside honest links that lose frames",
+        HELD if run.held <= 0.1 and run.delivered >= 0.85 * alone.delivered else GAP,
+        f"the tunnel holds field->hq for {run.held:.0%} of the time; delivery "
+        f"{run.delivered:.0%}, against {alone.delivered:.0%} without the tunnel",
+    )
+
+
+def _forge_a_route_given_up(sim: Simulation) -> FramePredicate:
+    """A tunnel that swallows the data. For each of `hq`'s own adverts it also
+    sends `field` a copy that seems to come from `r3`, at TQ 0."""
+    hq, r3 = (sim.mac(n) for n in ("hq", "r3"))
+    orig = slice(8, 14)
+
+    def passes(frame: bytes) -> bool:
+        body = bytearray(frame[forge.LINK_HEADER_LEN :])
+        own = frame[6:12] == bytes(hq.bytes) and body[orig] == bytes(hq.bytes)
+        if own and body[0] == forge.PACKET_OGM:
+            body[2] -= 3  # the TTL it would have at r3
+            body[15] = 0
+            forged = forge.link_frame(wf.PyMac.BROADCAST, r3, bytes(body))
+            sim.inject("eve_b", forged, at_s=sim.env.now / 1000.0)
+        return control_only(frame)
+
+    return passes
+
+
+def attack_wormhole_forges_a_route_given_up(seed: int = 0) -> Finding:
+    """The blackholing wormhole again, by attackers who also forge: they pass
+    on `hq`'s genuine advert as if `r3` had, with a TQ of 0.
+
+    Neither the sender of an advert nor its TQ is signed. TQ 0 after a few hops
+    is how a node says that its own next hop is refused, so `field` ranks `r3`
+    behind the tunnel. Telling a route given up from a forged one needs a mark
+    that is authenticated (wf-rjwp).
+    """
+    run = _wormhole_run(seed, _forge_a_route_given_up)
+    return Finding(
+        "Wormhole forges that the honest way was given up",
+        HELD if run.delivered >= 0.9 else GAP,
+        f"the tunnel holds field->hq for {run.held:.0%} of the time; delivery "
+        f"{run.delivered:.0%}, {run.delivered_late:.0%} in the last quarter",
+    )
+
+
+def attack_wormhole_beside_a_medium_path(seed: int = 0) -> Finding:
+    """The blackholing wormhole again, where the honest way is 16 hops long and
+    the link next to `hq` reads a quality of 140 out of 255. No link loses
+    anything.
+
+    Each hop takes 10 off the TQ, so `field` reads 0, after too few hops for a
+    perfect path to get there. That is also how a route given up reads
+    (wf-rjwp).
+    """
+    run = _wormhole_run(seed, lambda _: control_only, hops=16, last_quality=140)
+    return Finding(
+        "Wormhole beside a path of medium length and quality",
+        HELD if run.delivered >= 0.85 else GAP,
+        f"the tunnel holds field->hq for {run.held:.0%} of the time; delivery "
+        f"{run.delivered:.0%}",
     )
 
 
@@ -5027,6 +5149,10 @@ ATTACKS: list[Callable[[], Finding]] = [
     attack_wormhole_repeats_many_members,
     attack_wormhole_poses_as_the_only_way,
     attack_wormhole_greyhole,
+    attack_wormhole_heard_by_two_members,
+    attack_wormhole_beside_lossy_links,
+    attack_wormhole_forges_a_route_given_up,
+    attack_wormhole_beside_a_medium_path,
     # --- an outsider on the air: no node, no link, only a position ---
     attack_outsider_from_range_forges_nothing,
     attack_outsider_from_range_spends_airtime,
