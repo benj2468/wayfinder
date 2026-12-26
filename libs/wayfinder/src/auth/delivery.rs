@@ -1000,7 +1000,28 @@ mod tests {
             (row.strikes, row.struck_at) = (1, now);
         }
         assert!(pair.a.ledger_row(mac(201), [201; 32]).is_none());
-        pair.wait(BASE * 64);
+    }
+
+    /// Enough failing neighbours fill the ledger. One that has served its
+    /// refusal makes room, or an honest neighbour that came late could not
+    /// prove itself until some strikes were forgotten.
+    #[test]
+    fn a_ledger_full_of_strikes_makes_room_once_a_refusal_is_over() {
+        let mut pair = Pair::proven();
+        while pair.a.delivery.len() < MAX_NEIGHBOR_KEYS {
+            let n = pair.a.delivery.len() as u8 + 10;
+            pair.a.ledger_row(mac(n), [n; 32]).expect("room");
+        }
+        let now = pair.at as u32;
+        for row in &mut pair.a.delivery {
+            (row.strikes, row.struck_at) = (2, now);
+        }
+        pair.a.delivery[5].strikes = 1;
+        let served = pair.a.delivery[5].mac;
+        pair.wait(BASE - 1);
+        assert!(pair.a.ledger_row(mac(201), [201; 32]).is_none());
+        pair.wait(1);
         assert!(pair.a.ledger_row(mac(201), [201; 32]).is_some());
+        assert_eq!(pair.a.delivery_counts(served), None);
     }
 }

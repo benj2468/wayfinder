@@ -105,6 +105,8 @@ BASELINE = {
     "attack_relayed_tq_inflation": red_team.HELD,
     # --- relay attacks: no keys, no forging --- (wf-121, design 36)
     "attack_wormhole_blackhole": red_team.HELD,
+    "attack_wormhole_repeats_many_members": red_team.HELD,
+    "attack_wormhole_poses_as_the_only_way": red_team.HELD,
     "attack_wormhole_greyhole": red_team.BY_DESIGN,
     # --- an outsider on the air: no node, no link, only a position (#148) ---
     "attack_outsider_from_range_forges_nothing": red_team.HELD,

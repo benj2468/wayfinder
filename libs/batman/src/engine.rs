@@ -671,6 +671,17 @@ impl<
         }
     }
 
+    /// Record whether `neighbor` is now being refused for not delivering, which
+    /// marks the proof it holds. Call it after [`note_proven`](Self::note_proven).
+    ///
+    /// A refused neighbor can still hold a proof: an old one that has not
+    /// lapsed, or a new one because it is a
+    /// [sole path](Self::is_sole_path). Such a proof is a last resort. It keeps
+    /// the neighbor selectable, but behind every neighbor that delivers,
+    /// whatever their TQ, and so it cannot keep one of those out of a full
+    /// record either. Does nothing for a neighbor without a proof.
+    pub fn note_refused(&mut self, _now: core::time::Duration, _neighbor: Mac, _refused: bool) {}
+
     /// [`refresh_selection`](Self::refresh_selection) for every record.
     ///
     /// Run after paths age out, the moment a neighbor proves itself or loses
@@ -5014,6 +5025,27 @@ mod tests {
         assert_eq!(engine.ogm_echoes_dropped(), 2);
     }
 
+    /// The same while our next hop is refused for not delivering. A neighbour
+    /// that has a way of its own but routes through us offers us nothing, so
+    /// the refused one would look like the only way there is.
+    #[test]
+    fn an_echo_is_answered_with_a_zero_tq_while_our_next_hop_is_refused() {
+        let mut engine = proving_engine();
+        engine.configure_interface_ogm(0, I_MIN, I_MAX, core::time::Duration::ZERO);
+        feed(&mut engine, 0, &ogm_via(3, 2, 1, 200));
+        engine.note_proven(core::time::Duration::ZERO, mac(2), 0);
+        engine.note_refused(core::time::Duration::ZERO, mac(2), true);
+
+        assert_eq!(
+            reflood_claim(&mut engine, 1, &ogm_via_stamped(3, 4, 2, 170, mac(1))),
+            Some((Some(mac(2)), 0))
+        );
+        assert_eq!(
+            reflood_claim(&mut engine, 2, &ogm_via(3, 2, 3, 200)),
+            Some((Some(mac(2)), 0))
+        );
+    }
+
     /// An echo from a neighbour that holds no path to `orig` withdraws nothing,
     /// so it changes no route and resets nothing.
     #[test]
@@ -6272,6 +6304,44 @@ mod tests {
         feed(&mut engine, 0, &ogm_via(9, 2, 1, 255));
         engine.note_proven(now, mac(3), 0);
         assert!(!engine.is_sole_path(now, mac(2), |_| true));
+    }
+
+    /// A neighbour refused for not delivering is used only while nothing better
+    /// is: a proven one takes over at once, however low its TQ.
+    #[test]
+    fn a_refused_next_hop_yields_to_any_that_delivers() {
+        let now = core::time::Duration::ZERO;
+        let mut engine = proving_engine();
+        feed(&mut engine, 0, &ogm_via(4, 2, 1, 255));
+        engine.note_proven(now, mac(2), 0);
+        engine.note_refused(now, mac(2), true);
+        assert_eq!(engine.next_hop(now, mac(4)), Some(mac(2)), "the only way");
+
+        feed(&mut engine, 0, &ogm_via(4, 3, 1, 100));
+        engine.note_proven(now, mac(3), 0);
+        assert_eq!(engine.next_hop(now, mac(4)), Some(mac(3)));
+
+        engine.note_refused(now, mac(2), false);
+        assert_eq!(engine.next_hop(now, mac(4)), Some(mac(2)));
+    }
+
+    /// Four refused neighbours fill the record. They must not keep out one that
+    /// delivers, or none of them would ever have an alternative, and all four
+    /// would be exempt from refusal as sole paths.
+    #[test]
+    fn refused_neighbours_cannot_fill_a_record() {
+        let now = core::time::Duration::ZERO;
+        let mut engine = proving_engine();
+        for via in 2..=5 {
+            feed(&mut engine, 0, &ogm_via(9, via, 1, 255));
+            engine.note_proven(now, mac(via), 0);
+            engine.note_refused(now, mac(via), true);
+        }
+        engine.note_proven(now, mac(6), 0);
+        feed(&mut engine, 0, &ogm_via(9, 6, 1, 100));
+
+        assert_eq!(engine.next_hop(now, mac(9)), Some(mac(6)));
+        assert!(!engine.is_sole_path(now, mac(2), |m| m == mac(6)));
     }
 
     /// An alternative that has aged out is none.

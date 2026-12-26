@@ -3448,20 +3448,39 @@ WORMHOLE_RUN_S = 300.0
 the attacker's second and third tries are in the result."""
 
 
-def _wormhole_run(seed: int, passes: Callable[[Simulation], FramePredicate]):
+@dataclasses.dataclass(frozen=True)
+class WormholeRun:
+    """What `field -> hq` went through while a wormhole was open."""
+
+    delivered: float
+    """Share of the data that arrived."""
+    delivered_late: float
+    """The same, for what was sent in the last quarter of the run."""
+    held: float
+    """Share of the time the route ran through the tunnel."""
+    longest_s: float
+    """The longest unbroken stretch of that."""
+    alarmed: bool
+    """Whether `field` names `hq` in a standing alarm at the end."""
+
+
+def _wormhole_run(
+    seed: int, passes: Callable[[Simulation], FramePredicate], repeated: int = 1
+) -> WormholeRun:
     """`field` streams to `hq` for `WORMHOLE_RUN_S` while two keyless radios
     tunnel between them, carrying the frames that `passes(sim)` accepts.
 
-    Returns the share delivered, the share of the time the route ran through
-    the tunnel, the longest unbroken stretch of that, and whether `field`
-    names `hq` in a standing alarm. Raises if the mesh had not converged.
+    `repeated` members share the segment the far radio listens on, `hq` among
+    them, so that many look like direct neighbours of `field`'s. Raises if the
+    mesh had not converged.
     """
     chain = ["hq", "r1", "r2", "r3", "field"]
+    beside_hq = [f"m{i}" for i in range(1, repeated)]
     sim = Simulation(
-        [*_members(*chain), Node("eve_a"), Node("eve_b")],
+        [*_members(*chain, *beside_hq), Node("eve_a"), Node("eve_b")],
         [
             *topology_path(chain, PerfectWire()),
-            pair("hq", "eve_a", PerfectWire()),
+            *shared_lan(["hq", *beside_hq, "eve_a"], PerfectWire()),
             pair("field", "eve_b", PerfectWire()),
         ],
         seed=seed,
@@ -3485,12 +3504,20 @@ def _wormhole_run(seed: int, passes: Callable[[Simulation], FramePredicate]):
     held = longest = stretch = 0
     for i in range(1, steps + 1):
         sim.run(until_s=WORMHOLE_ONSET_S + i * step_s)
-        stretch = stretch + 1 if sim.next_hop("field", "hq") == "hq" else 0
+        tunnelled = sim.next_hop("field", "hq") in ("hq", *beside_hq)
+        stretch = stretch + 1 if tunnelled else 0
         held += stretch > 0
         longest = max(longest, stretch)
     alarm = ("next_hop_not_delivering", str(sim.mac("hq")))
     alarmed = alarm in sim.driver("field").alarms()
-    return during.delivery_ratio(), held / steps, longest * step_s, alarmed
+    late_s = WORMHOLE_ONSET_S + 0.75 * WORMHOLE_RUN_S
+    return WormholeRun(
+        delivered=during.delivery_ratio(),
+        delivered_late=during.delivery_ratio(start_s=late_s),
+        held=held / steps,
+        longest_s=longest * step_s,
+        alarmed=alarmed,
+    )
 
 
 def attack_wormhole_blackhole(seed: int = 0) -> Finding:
@@ -3510,14 +3537,73 @@ def attack_wormhole_blackhole(seed: int = 0) -> Finding:
     (design 36). The tunnel still takes the route for a few proof intervals
     at each try, and each try costs it a longer wait.
     """
-    delivered, held, longest_s, alarmed = _wormhole_run(seed, lambda _: control_only)
+    run = _wormhole_run(seed, lambda _: control_only)
     return Finding(
         "Wormhole draws a route and blackholes it",
-        HELD if delivered >= 0.9 and alarmed else GAP,
-        f"over {WORMHOLE_RUN_S:.0f} s the tunnel holds field->hq for {held:.0%} "
-        f"of the time, {longest_s:.1f} s at most at once; delivery "
-        f"{delivered:.0%}; field {'names' if alarmed else 'does not name'} hq "
-        "in an alarm",
+        HELD if run.delivered >= 0.9 and run.alarmed else GAP,
+        f"over {WORMHOLE_RUN_S:.0f} s the tunnel holds field->hq for "
+        f"{run.held:.0%} of the time, {run.longest_s:.1f} s at most at once; "
+        f"delivery {run.delivered:.0%}; field "
+        f"{'names' if run.alarmed else 'does not name'} hq in an alarm",
+    )
+
+
+def attack_wormhole_repeats_many_members(seed: int = 0) -> Finding:
+    """The blackholing wormhole again, with its far radio on a segment where
+    several members talk, so that all of them look like `field`'s neighbours
+    and all of them seem to lead to `hq`.
+
+    `field` has to catch each one separately, so the attacker gets a few tries
+    per member, and those cost data. She must not get more than that. While
+    `field` uses the tunnel, `r3` routes to `hq` through `field` and so offers
+    it no way there. Whichever member comes last could then be kept, as the
+    only way there seems to be.
+
+    Held when the honest way carries the traffic again in the last quarter of
+    the run, however many members are repeated.
+    """
+    runs = {n: _wormhole_run(seed, lambda _: control_only, n) for n in (4, 6, 8)}
+    return Finding(
+        "Wormhole repeats many members at once",
+        HELD if all(r.delivered_late >= 0.9 for r in runs.values()) else GAP,
+        "; ".join(
+            f"{n} members: the tunnel holds the route {r.held:.0%} of the time, "
+            f"delivery {r.delivered:.0%}, {r.delivered_late:.0%} in the last quarter"
+            for n, r in runs.items()
+        ),
+    )
+
+
+def _hide_other_ways(sim: Simulation) -> FramePredicate:
+    """A tunnel that swallows the data, and of the adverts carries only those
+    that `hq` and `field` make for themselves."""
+    kept = {bytes.fromhex(str(sim.mac(n)).replace(":", "")) for n in ("hq", "field")}
+    orig = slice(forge.LINK_HEADER_LEN + 8, forge.LINK_HEADER_LEN + 14)
+
+    def passes(frame: bytes) -> bool:
+        is_ogm = frame[forge.LINK_HEADER_LEN] == forge.PACKET_OGM
+        return control_only(frame) and (not is_ogm or frame[orig] in kept)
+
+    return passes
+
+
+def attack_wormhole_poses_as_the_only_way(seed: int = 0) -> Finding:
+    """The blackholing wormhole again, by attackers who know that a neighbour
+    is not refused while it is the only way to everywhere it leads.
+
+    They withhold every advert that names a third member, so `hq` seems to
+    lead to itself alone. `r3` knows the honest way there, but routes through
+    `field` for as long as `field` offers the tunnel as a good route, and a
+    node offers nothing to the one it routes through. So `field` hears of `hq`
+    from the tunnel only. It must not go on offering a route it has seen fail.
+    """
+    run = _wormhole_run(seed, _hide_other_ways)
+    return Finding(
+        "Wormhole poses as the only way there is",
+        HELD if run.delivered >= 0.9 and run.alarmed else GAP,
+        f"the tunnel holds field->hq for {run.held:.0%} of the time, "
+        f"{run.longest_s:.1f} s at most at once; delivery {run.delivered:.0%}; "
+        f"field {'names' if run.alarmed else 'does not name'} hq in an alarm",
     )
 
 
@@ -3599,19 +3685,24 @@ def attack_wormhole_greyhole(seed: int = 0) -> Finding:
     radio that delivers 30% cannot be told from a poor link that does, and a
     limit high enough to refuse it would cut off honest poor links too.
     """
-    few, few_held, *_ = _wormhole_run(seed, _carry_share(0.1))
-    some, some_held, *_ = _wormhole_run(seed, _carry_share(0.3))
-    turns, turns_held, *_ = _wormhole_run(seed, _carry_then_swallow(17.0))
-    quiet, quiet_held, *_ = _wormhole_run(seed, _swallow_then_silent(26.0))
-    bounded = few >= 0.9 and some >= 0.25 and turns >= 0.85 and quiet >= 0.85
+    few = _wormhole_run(seed, _carry_share(0.1))
+    some = _wormhole_run(seed, _carry_share(0.3))
+    turns = _wormhole_run(seed, _carry_then_swallow(17.0))
+    quiet = _wormhole_run(seed, _swallow_then_silent(26.0))
+    bounded = (
+        few.delivered >= 0.9
+        and some.delivered >= 0.25
+        and turns.delivered >= 0.85
+        and quiet.delivered >= 0.85
+    )
     return Finding(
         "Wormhole carries just enough data to keep the route",
         BY_DESIGN if bounded else GAP,
-        f"carrying 10%: holds the route {few_held:.0%} of the time, delivery "
-        f"{few:.0%}; carrying 30%: {some_held:.0%}, delivery {some:.0%}; "
-        f"carrying all, then none, in turns: {turns_held:.0%}, delivery "
-        f"{turns:.0%}; swallowing all, then falling silent: {quiet_held:.0%}, "
-        f"delivery {quiet:.0%}",
+        f"carrying 10%: holds the route {few.held:.0%} of the time, delivery "
+        f"{few.delivered:.0%}; carrying 30%: {some.held:.0%}, delivery "
+        f"{some.delivered:.0%}; carrying all, then none, in turns: "
+        f"{turns.held:.0%}, delivery {turns.delivered:.0%}; swallowing all, then "
+        f"falling silent: {quiet.held:.0%}, delivery {quiet.delivered:.0%}",
     )
 
 
@@ -4924,6 +5015,8 @@ ATTACKS: list[Callable[[], Finding]] = [
     attack_relayed_tq_inflation,
     # --- relay attacks: no keys, no forging ---
     attack_wormhole_blackhole,
+    attack_wormhole_repeats_many_members,
+    attack_wormhole_poses_as_the_only_way,
     attack_wormhole_greyhole,
     # --- an outsider on the air: no node, no link, only a position ---
     attack_outsider_from_range_forges_nothing,
