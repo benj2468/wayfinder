@@ -1,0 +1,492 @@
+diff --git a/libs/wayfinder-py/src/driver.rs b/libs/wayfinder-py/src/driver.rs
+index b9d43696..380b9b8b 100644
+--- a/libs/wayfinder-py/src/driver.rs
++++ b/libs/wayfinder-py/src/driver.rs
+@@ -86,8 +86,14 @@ impl PyDriver {
+             .collect();
+         let names = names.unwrap_or_default();
+         let names: Vec<&str> = names.iter().map(String::as_str).collect();
++        let mut inner = Driver::new(mac.0, &trickle, &features, &names);
++        for (i, n) in names.iter().enumerate() {
++            if n.starts_with("ble") {
++                inner.set_fan_out(i, Some(wayfinder::link::FanOut::broadcast(270)));
++            }
++        }
+         Self {
+-            inner: Driver::new(mac.0, &trickle, &features, &names),
++            inner,
+             last_now: Duration::ZERO,
+             alarms: Arc::new(SharedBoard::new()),
+         }
+@@ -267,9 +273,30 @@ impl PyDriver {
+     /// 0 and every validity window is judged against the wrong time. Pair it
+     /// with [`seed_session`](Self::seed_session) too, or it proves no next hop.
+     fn set_auth(&mut self, keypair: &PyKeypair, cert: &PyMembershipCert, anchor: &PyTrustAnchor) {
+-        self.inner
+-            .router_mut()
+-            .set_auth(OgmAuth::new(keypair.to_keypair(), cert.0, anchor.0));
++        let mut a = OgmAuth::new(keypair.to_keypair(), cert.0, anchor.0);
++        let e = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<usize>().ok());
++        let m: String = cert.0.node_mac.iter().map(|b| format!("{b:02x}")).collect();
++        let small = std::env::var("SMALL").unwrap_or_default();
++        if small == "all" || small.split(',').any(|s| s == m) {
++            a.set_revocation_cap(4);
++        }
++        a.mode = e("MODE").unwrap_or(0) as u8;
++        a.peer_ttl = e("PEERTTL").unwrap_or(90) as u64;
++        a.budget = e("BUDGET").unwrap_or(6) as u8;
++        wayfinder_tick_driver::ONEHOP.store(
++            e("ONEHOP") == Some(1),
++            core::sync::atomic::Ordering::Relaxed,
++        );
++        let r = self.inner.router_mut();
++        r.set_lazy_cert_distribution(e("LAZYC") == Some(1));
++        r.set_auth(a);
++    }
++    #[staticmethod]
++    fn over_cap() -> usize {
++        wayfinder_tick_driver::OVER.swap(0, core::sync::atomic::Ordering::Relaxed)
++    }
++    fn revoked_evictions(&self) -> u32 {
++        self.inner.router().auth().map_or(0, |a| a.revocations_evicted())
+     }
+ 
+     /// Seed this node's next-hop nonce session with 32 bytes of this boot's
+diff --git a/libs/wayfinder-tick-driver/src/lib.rs b/libs/wayfinder-tick-driver/src/lib.rs
+index fcfb80cc..bcd62e7a 100644
+--- a/libs/wayfinder-tick-driver/src/lib.rs
++++ b/libs/wayfinder-tick-driver/src/lib.rs
+@@ -594,7 +594,16 @@ impl Driver {
+     /// egress queue — the synchronous counterpart of the embedded/tokio
+     /// drivers' `dispatch`, minus the actual link I/O.
+     fn dispatch_one(&mut self, now: Duration, mut staged: StagedFrame) {
+-        let body_len = staged.payload.len();
++        let mut body_len = staged.payload.len();
++        if ONEHOP.load(core::sync::atomic::Ordering::Relaxed)
++            && staged.egress == Egress::Auto
++            && staged.protocol == wayfinder::DEFAULT_BATMAN_ETHER_TYPE
++            && staged.payload.first().copied()
++                == Some(wayfinder::batman::wire::BatmanPacketType::Ogm as u8)
++        {
++            body_len = wayfinder::auth::trim_revocations(&mut staged.payload, body_len, 0);
++            staged.payload.truncate(body_len);
++        }
+         staged.payload.resize(body_len + MAX_TRAILER_LEN, 0);
+         // No plan at all means auth is on but this frame cannot be tagged: it is
+         // dropped rather than emitted in the clear.
+@@ -625,6 +634,12 @@ impl Driver {
+         if idx >= self.egress.len() {
+             return;
+         }
++        if let Some(Some(f)) = self.fan_out.get(idx)
++            && payload.len() + 14 > f.max_frame_len
++        {
++            OVER.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
++            return;
++        }
+         let mut wire = Vec::with_capacity(dst.as_bytes().len() * 2 + 2 + payload.len());
+         wire.extend_from_slice(dst.as_bytes());
+         wire.extend_from_slice(self.mac.as_bytes());
+@@ -647,6 +662,11 @@ impl Driver {
+     }
+ }
+ 
++/// Test only.
++pub static ONEHOP: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
++/// Test only.
++pub static OVER: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
++
+ #[cfg(test)]
+ mod tests {
+     use wayfinder::DEFAULT_BATMAN_ETHER_TYPE;
+diff --git a/libs/wayfinder/src/auth/mod.rs b/libs/wayfinder/src/auth/mod.rs
+index 5f718127..f96ff9bb 100644
+--- a/libs/wayfinder/src/auth/mod.rs
++++ b/libs/wayfinder/src/auth/mod.rs
+@@ -771,6 +771,27 @@ pub struct NeighborKeys {
+     held_until: u32,
+ }
+ 
++/// Test only: what a direct neighbour's last hash said.
++#[derive(Clone, Copy)]
++pub struct HashPeer {
++    /// Test only.
++    pub mac: Mac,
++    /// Test only.
++    pub iface: usize,
++    /// Test only.
++    pub agrees: bool,
++    /// Test only.
++    pub full: bool,
++    /// Test only.
++    pub tries: u8,
++    /// Test only.
++    pub sent: u8,
++    /// Test only.
++    pub next: Duration,
++    /// Test only.
++    pub heard: Duration,
++}
++
+ /// One next-hop proof challenge this node has issued and not yet resolved.
+ struct OutstandingChallenge {
+     /// The neighbor challenged — the candidate next hop being proven.
+@@ -951,6 +972,16 @@ pub struct OgmAuth<
+     /// backed-off emission interval.  Drained by
+     /// [`take_trickle_reset_hint`](Self::take_trickle_reset_hint).
+     trickle_reset_hint: bool,
++    /// Test only.
++    pub budget: u8,
++    /// Test only: 0 none, 2 hash on adverts, 3 hash on keep-alives.
++    pub mode: u8,
++    /// Test only.
++    pub peer_ttl: u64,
++    /// Test only.
++    pub rx_from: (Mac, usize),
++    /// Test only.
++    pub peers: HVec<HashPeer, 64>,
+     /// Bumped whenever a cached neighbor's keys stop being reachable under the
+     /// address they were reachable under — expiry, revocation, or a full-table
+     /// overwrite taking a live slot.
+@@ -1292,6 +1323,11 @@ impl<
+             recv_counters: HVec::new(),
+             self_revocation: None,
+             trickle_reset_hint: false,
++            budget: REVOKE_FLOOD_BUDGET,
++            mode: 0,
++            peer_ttl: 90,
++            rx_from: (Mac([0; 6]), 0),
++            peers: HVec::new(),
+             key_generation: 0,
+             in_flight: HVec::new(),
+             pending_replies: HVec::new(),
+diff --git a/libs/wayfinder/src/auth/ogm.rs b/libs/wayfinder/src/auth/ogm.rs
+index 1678c6b3..677a62b2 100644
+--- a/libs/wayfinder/src/auth/ogm.rs
++++ b/libs/wayfinder/src/auth/ogm.rs
+@@ -133,6 +133,11 @@ impl<
+         if len < OGM_HDR {
+             return None;
+         }
++        // Test only: a record owed to a link with no room beside the full
++        // certificate goes beside the fingerprint instead.
++        let want = if self.mode >= 2 { self.hash_wants(iface_idx) } else { 0 };
++        let lazy = lazy
++            || (want > 0 && len + 160 + 68 + 96 > buf.len() && len + 12 + 68 + 96 <= buf.len());
+         // Copy of our cert so its bytes don't hold a borrow of `self` while the
+         // reused `sign_scratch` field is borrowed below (MembershipCert is Copy).
+         let cert = self.cert;
+@@ -180,7 +185,14 @@ impl<
+         // headroom so an OGM cannot grow without limit; a record that does not
+         // fit this OGM keeps its budget for the next one.
+         let revoke_record = TVLV_HDR + REVOKE_LEN;
+-        self.revocations.attach_to_ogm(iface_idx, |record| {
++        if self.mode == 2 {
++            let h = self.set_hash(u32::from_be_bytes(seqno)).unwrap_or(0).to_be_bytes();
++            buf[3] = h[0];
++            buf[14] = h[1];
++        }
++        let mode = self.mode;
++        let mut attached = 0;
++        let mut attach = |record: &RevocationRecord| {
+             if off + revoke_record > buf.len() {
+                 return false;
+             }
+@@ -192,8 +204,17 @@ impl<
+             };
+             off = Self::write_tvlv(buf, off, TvlvType::Revoke, record.as_bytes());
+             tvlv_len = next_tvlv_len;
++            attached += 1;
+             true
+-        });
++        };
++        if mode >= 2 {
++            self.revocations.attach_hash(want, &mut attach);
++            if want == 2 {
++                self.hash_sent(iface_idx, attached);
++            }
++        } else {
++            self.revocations.attach_to_ogm(iface_idx, &mut attach);
++        }
+ 
+         // Grow the header's tvlv_len to cover every record appended above.
+         buf[TVLV_LEN_OFF..TVLV_LEN_OFF + 2].copy_from_slice(&tvlv_len.to_be_bytes());
+@@ -436,6 +457,11 @@ impl<
+         // an outsider cannot drive this path, and last so a revocation of the
+         // *originator itself* (carried in a forwarded copy) still records.
+         self.ingest_revocations_from_tail(tail);
++        if self.mode == 2 && self.rx_from.0.0 == orig {
++            let h = u16::from_be_bytes([payload[3], payload[14]]);
++            let theirs = (h != 0).then_some(h);
++            self.note_hash(theirs, u32::from_be_bytes(seqno));
++        }
+         OgmVerdict::Verified
+     }
+ 
+diff --git a/libs/wayfinder/src/auth/revocation.rs b/libs/wayfinder/src/auth/revocation.rs
+index a18f5686..198c6255 100644
+--- a/libs/wayfinder/src/auth/revocation.rs
++++ b/libs/wayfinder/src/auth/revocation.rs
+@@ -84,6 +84,103 @@ impl<
+     /// Compare for equality only: it wraps. A router never hands out the same
+     /// value for two different lists across certificate installs, see
+     /// [`CentralRouter::set_auth`](crate::CentralRouter::set_auth).
++    /// Test only: this node's 15-bit set hash for `salt`, top bit = full. 0 = empty.
++    pub fn set_hash(&self, salt: u32) -> Option<u16> {
++        let mut x = 0u64;
++        let mut n = 0;
++        for r in self.revocations.records() {
++            let mut h = 0xcbf2_9ce4_8422_2325u64;
++            for b in r.as_bytes() {
++                h = (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3);
++            }
++            x ^= h;
++            n += 1;
++        }
++        if n == 0 {
++            return None;
++        }
++        let mut z = x ^ (u64::from(salt)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
++        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
++        z ^= z >> 27;
++        Some((z as u16 & 0x7fff).max(1) | if n >= self.revocations.cap { 0x8000 } else { 0 })
++    }
++    /// Test only: a direct neighbour's hash (`None`: it sent none).
++    pub fn note_hash(&mut self, theirs: Option<u16>, salt: u32) {
++        let mine = self.set_hash(salt);
++        let agrees = theirs.map(|h| h & 0x7fff) == mine.map(|h| h & 0x7fff);
++        let full = theirs.is_some_and(|h| h & 0x8000 != 0);
++        let (mac, iface) = self.rx_from;
++        let now = self.now;
++        let ttl = Duration::from_secs(self.peer_ttl);
++        self.peers.retain(|p| now.saturating_sub(p.heard) < ttl);
++        if let Some(p) = self.peers.iter_mut().find(|p| p.mac == mac && p.iface == iface) {
++            p.agrees = agrees;
++            p.full = full;
++            p.heard = now;
++            if agrees {
++                p.tries = 0;
++                p.sent = 0;
++                p.next = Duration::ZERO;
++            }
++        } else {
++            let _ = self.peers.push(HashPeer { mac, iface, agrees, full, tries: 0, sent: 0, next: Duration::ZERO, heard: now });
++        }
++        if self.peers.iter().all(|p| p.agrees) {
++            self.revocations.settle();
++        }
++    }
++    /// Test only: a new record: nobody is known to hold this set.
++    fn hash_changed(&mut self, revoked: Mac) {
++        self.peers.retain(|p| p.mac != revoked);
++        for p in &mut self.peers {
++            p.agrees = false;
++            p.tries = 0;
++            p.sent = 0;
++            p.next = Duration::ZERO;
++        }
++    }
++    /// Test only: 0 attach nothing, 1 fresh records only, 2 any record.
++    pub(super) fn hash_wants(&mut self, iface: usize) -> u8 {
++        let now = self.now;
++        let ttl = Duration::from_secs(self.peer_ttl);
++        let fresh = self.revocations.has_fresh();
++        if self.revocations.entries().next().is_none() {
++            return 0;
++        }
++        let mut want = 0;
++        for p in self.peers.iter_mut().filter(|p| {
++            p.iface == iface && !p.agrees && now.saturating_sub(p.heard) < ttl
++        }) {
++            if fresh {
++                want = want.max(1);
++            } else if !p.full && now >= p.next {
++                want = 2;
++            }
++        }
++        want
++    }
++    /// Test only: `n` records of a repair went out: one whole offer, then wait.
++    pub(super) fn hash_sent(&mut self, iface: usize, n: usize) {
++        let now = self.now;
++        let held = self.revocations.entries().count() as u8;
++        for p in self.peers.iter_mut().filter(|p| p.iface == iface && !p.agrees && !p.full && now >= p.next) {
++            p.sent += n as u8;
++            if p.sent >= held {
++                p.sent = 0;
++                p.next = now + Duration::from_secs((60u64 << p.tries.min(6)).min(3600));
++                p.tries = p.tries.saturating_add(1);
++            }
++        }
++    }
++    /// Test only.
++    pub fn revocations_evicted(&self) -> u32 {
++        self.revocations.evicted
++    }
++    /// Test only.
++    pub fn set_revocation_cap(&mut self, cap: usize) {
++        self.revocations.cap = cap;
++    }
++    /// Test only.
+     pub fn revocations_generation(&self) -> u32 {
+         self.revocations.generation()
+     }
+@@ -138,7 +235,7 @@ impl<
+     /// held: it gets that budget and is not announced again.
+     fn ingest(&mut self, record: &RevocationRecord, held_floods_left: Option<u8>) -> bool {
+         let arrival = held_floods_left.is_none();
+-        let floods_left = held_floods_left.unwrap_or(REVOKE_FLOOD_BUDGET);
++        let floods_left = held_floods_left.unwrap_or(self.budget);
+         // Verification takes the clock: an already-expired record is refused by
+         // the anchor itself (`AuthError::Expired`), so this loop never has to
+         // remember to check the half of validity that bounds the set's size. A
+@@ -241,6 +338,7 @@ impl<
+         self.revocations
+             .upsert(*record, floods_left, self.wall.unix_or_zero());
+         self.evict_neighbor(mac);
++        self.hash_changed(mac);
+         // A new purge: ask the router to accelerate OGM emission so it floods
+         // promptly (set last, so only a genuinely new record triggers it).
+         self.trickle_reset_hint = true;
+diff --git a/libs/wayfinder/src/auth/revocation_list.rs b/libs/wayfinder/src/auth/revocation_list.rs
+index be9c39e6..5d75b5f3 100644
+--- a/libs/wayfinder/src/auth/revocation_list.rs
++++ b/libs/wayfinder/src/auth/revocation_list.rs
+@@ -36,6 +36,8 @@ pub(super) struct RevocationList<const N: usize> {
+     entries: HVec<KnownRevocation, N>,
+     /// Bumped whenever the set of records in `entries` changes.
+     generation: u32,
++    pub(super) cap: usize,
++    pub(super) evicted: u32,
+ }
+ 
+ impl<const N: usize> RevocationList<N> {
+@@ -44,6 +46,8 @@ impl<const N: usize> RevocationList<N> {
+         Self {
+             entries: HVec::new(),
+             generation: 0,
++            cap: N,
++            evicted: 0,
+         }
+     }
+ 
+@@ -114,6 +118,56 @@ impl<const N: usize> RevocationList<N> {
+         }
+     }
+ 
++    /// Test only: every neighbour holds every record.
++    pub(super) fn settle(&mut self) {
++        for k in &mut self.entries {
++            k.floods_left = 0;
++            k.crossed = 0;
++        }
++    }
++    /// Test only.
++    pub(super) fn has_fresh(&self) -> bool {
++        self.entries.iter().any(|k| k.floods_left > 0)
++    }
++    /// Test only: `want` 1: records with budget left; 2: every record, in turn.
++    pub(super) fn attach_hash(
++        &mut self,
++        want: u8,
++        mut attach: impl FnMut(&RevocationRecord) -> bool,
++    ) {
++        if want == 1 {
++            // The least sent first, so a set larger than one advert goes round.
++            let mut taken = HVec::<usize, MAX_REVOKE_PER_OGM>::new();
++            while !taken.is_full() {
++                let Some((at, k)) = self
++                    .entries
++                    .iter_mut()
++                    .enumerate()
++                    .filter(|(at, k)| k.floods_left > 0 && !taken.contains(at))
++                    .max_by_key(|(at, k)| (k.floods_left, core::cmp::Reverse(*at)))
++                else {
++                    return;
++                };
++                if !attach(&k.record) {
++                    return;
++                }
++                k.floods_left -= 1;
++                let _ = taken.push(at);
++            }
++        } else if want == 2 {
++            // `crossed` counts how often each went out in a repair.
++            for _ in 0..MAX_REVOKE_PER_OGM.min(self.entries.len()) {
++                let Some(k) = self.entries.iter_mut().min_by_key(|k| k.crossed) else {
++                    return;
++                };
++                if !attach(&k.record) {
++                    return;
++                }
++                k.crossed = k.crossed.saturating_add(1);
++            }
++        }
++    }
++
+     /// Store `record`, replacing the one held for the same MAC.
+     ///
+     /// A full list evicts an entry to make room: an expired one (`not_after`
+@@ -133,7 +187,8 @@ impl<const N: usize> RevocationList<N> {
+             .find(|k| k.record.node_mac == record.node_mac)
+         {
+             *slot = known;
+-        } else if self.entries.push(known).is_err() {
++        } else if self.entries.len() >= self.cap || self.entries.push(known).is_err() {
++            self.evicted += 1;
+             tracing::debug!("auth: revocation set full; evicting an entry to admit a new purge");
+             // `min_by_key` orders expired (`false`) before live, then by budget.
+             let Some(slot) = self
+diff --git a/libs/wayfinder/src/lib.rs b/libs/wayfinder/src/lib.rs
+index f3b9e909..74f67cb2 100644
+--- a/libs/wayfinder/src/lib.rs
++++ b/libs/wayfinder/src/lib.rs
+@@ -2201,6 +2201,9 @@ impl<
+             _ => {}
+         }
+ 
++        if let Some(a) = self.auth.as_mut() {
++            a.rx_from = (frame.src, iface_idx);
++        }
+         match self.authenticate_inbound(frame, packet_type) {
+             auth::OgmVerdict::Verified => {}
+             auth::OgmVerdict::Rejected => return RxOutcome::empty(),
+@@ -2317,10 +2320,19 @@ impl<
+         // let any on-link party bias route selection away from a
+         // spoofed victim neighbor without holding a membership cert —
+         // the same segregation guarantee OGMs already get.
+-        if packet_type == Some(BatmanPacketType::Keepalive)
+-            && !auth.verify_keepalive(frame.src, &frame.payload)
+-        {
+-            return auth::OgmVerdict::Rejected;
++        if packet_type == Some(BatmanPacketType::Keepalive) {
++            let (body, hash) = if auth.mode == 3 && frame.payload.len() == 76 {
++                let h = u16::from_be_bytes([frame.payload[74], frame.payload[75]]);
++                (&frame.payload[..74], Some(h))
++            } else {
++                (&frame.payload[..], None)
++            };
++            if !auth.verify_keepalive(frame.src, body) {
++                return auth::OgmVerdict::Rejected;
++            }
++            if auth.mode == 3 {
++                auth.note_hash(hash, 0);
++            }
+         }
+         auth::OgmVerdict::Verified
+     }
+@@ -3178,7 +3190,13 @@ impl<
+                     );
+                     return None;
+                 };
+-                final_len
++                match auth.set_hash(0) {
++                    Some(h) if auth.mode == 3 => {
++                        tx_buf[final_len..final_len + 2].copy_from_slice(&h.to_be_bytes());
++                        final_len + 2
++                    }
++                    _ => final_len,
++                }
+             }
+             None => len,
+         };
