@@ -1,0 +1,139 @@
+diff --git a/libs/wayfinder-py/src/driver.rs b/libs/wayfinder-py/src/driver.rs
+index b9d43696..cc60adb7 100644
+--- a/libs/wayfinder-py/src/driver.rs
++++ b/libs/wayfinder-py/src/driver.rs
+@@ -267,9 +267,15 @@ impl PyDriver {
+     /// 0 and every validity window is judged against the wrong time. Pair it
+     /// with [`seed_session`](Self::seed_session) too, or it proves no next hop.
+     fn set_auth(&mut self, keypair: &PyKeypair, cert: &PyMembershipCert, anchor: &PyTrustAnchor) {
+-        self.inner
+-            .router_mut()
+-            .set_auth(OgmAuth::new(keypair.to_keypair(), cert.0, anchor.0));
++        let mut a = OgmAuth::new(keypair.to_keypair(), cert.0, anchor.0);
++        let e = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<usize>().ok());
++        let m: String = cert.0.node_mac.iter().map(|b| format!("{b:02x}")).collect();
++        a.cap = e("CAP").unwrap_or(16);
++        if std::env::var("BIGMAC").is_ok_and(|v| v == m) { a.cap = 64; }
++        a.rules = e("RULES").unwrap_or(0) as u8;
++        let r = self.inner.router_mut();
++        r.set_lazy_cert_distribution(e("LAZYC").unwrap_or(1) == 1);
++        r.set_auth(a);
+     }
+ 
+     /// Seed this node's next-hop nonce session with 32 bytes of this boot's
+diff --git a/libs/wayfinder-py/src/lib.rs b/libs/wayfinder-py/src/lib.rs
+index 1a9740d6..ebc4ba67 100644
+--- a/libs/wayfinder-py/src/lib.rs
++++ b/libs/wayfinder-py/src/lib.rs
+@@ -34,8 +34,15 @@ pub use types::PyLinkMetrics;
+ pub use types::PyMac;
+ 
+ /// `wayfinder_py` module init.
++#[pyfunction]
++fn key_cache_counts() -> (usize, usize) {
++    use std::sync::atomic::Ordering::Relaxed;
++    (wayfinder::auth::DISPLACED.load(Relaxed), wayfinder::auth::REFUSED.load(Relaxed))
++}
++
+ #[pymodule]
+ fn wayfinder_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
++    m.add_function(wrap_pyfunction!(key_cache_counts, m)?)?;
+     m.add_class::<PyMac>()?;
+     m.add_class::<PyLinkFeatures>()?;
+     m.add_class::<PyLinkMetrics>()?;
+diff --git a/libs/wayfinder/src/auth/distribution.rs b/libs/wayfinder/src/auth/distribution.rs
+index 09cfaa05..5c8110fd 100644
+--- a/libs/wayfinder/src/auth/distribution.rs
++++ b/libs/wayfinder/src/auth/distribution.rs
+@@ -267,6 +267,12 @@ impl<
+             return None;
+         }
+ 
++        if self.rules & 2 != 0 {
++            for slot in &mut self.cert_announcements {
++                slot.remaining = CERT_BEACON_EVERY;
++            }
++        }
++
+         // After the rate limiter, so a flood of these costs one X25519 per
+         // window rather than one per frame.
+         let Ok(pairwise_key) = self.keypair.pairwise_key(&verified.x_pubkey) else {
+diff --git a/libs/wayfinder/src/auth/mod.rs b/libs/wayfinder/src/auth/mod.rs
+index 97af93e0..84d90b28 100644
+--- a/libs/wayfinder/src/auth/mod.rs
++++ b/libs/wayfinder/src/auth/mod.rs
+@@ -183,6 +183,10 @@ pub(crate) const MAX_REVOKED: usize = 32;
+ /// how many next-hop proofs it can owe at once. [`MAX_IN_PROGRESS_PROOF`] is
+ /// deliberately smaller than this — see there for why that is safe.
+ pub const MAX_NEIGHBOR_KEYS: usize = 64;
++#[allow(missing_docs)]
++pub static DISPLACED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
++#[allow(missing_docs)]
++pub static REFUSED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+ 
+ /// How long a neighbor's key is held after its last use until a router says
+ /// otherwise ([`set_key_hold`](OgmAuth::set_key_hold)): a next-hop proof's
+@@ -965,6 +969,10 @@ pub struct OgmAuth<
+     /// belongs to whoever asks first. Wrapping is harmless — a caller compares
+     /// for equality, and `u32` evictions between two passes of one loop is not
+     /// reachable.
++    #[allow(missing_docs)]
++    pub cap: usize,
++    #[allow(missing_docs)]
++    pub rules: u8,
+     key_generation: u32,
+     /// Outstanding lazy-cert-distribution fetches this node has requested but
+     /// not yet resolved, keyed by originator MAC (one entry per originator).
+@@ -1286,6 +1294,8 @@ impl<
+             recv_counters: HVec::new(),
+             self_revocation: None,
+             trickle_reset_hint: false,
++            cap: 16,
++            rules: 0,
+             key_generation: 0,
+             in_flight: HVec::new(),
+             pending_replies: HVec::new(),
+diff --git a/libs/wayfinder/src/auth/ogm.rs b/libs/wayfinder/src/auth/ogm.rs
+index 2bb6c8e3..ec0b3cdd 100644
+--- a/libs/wayfinder/src/auth/ogm.rs
++++ b/libs/wayfinder/src/auth/ogm.rs
+@@ -83,7 +83,7 @@ impl<
+         let Some(slot) = self.cert_announcements.get(iface_idx).copied() else {
+             return self.augment_ogm_with_cert_record(buf, len, false);
+         };
+-        if slot.due() {
++        if slot.due() || (self.rules & 1 != 0 && self.neighbors.len() >= self.cap) {
+             // The full record is checked for room before anything is
+             // written, so a `None` here leaves `buf` as it was. A link with
+             // room for the fingerprint but not the certificate still carries
+diff --git a/libs/wayfinder/src/auth/pairwise.rs b/libs/wayfinder/src/auth/pairwise.rs
+index 8dfc9f5b..fab69b92 100644
+--- a/libs/wayfinder/src/auth/pairwise.rs
++++ b/libs/wayfinder/src/auth/pairwise.rs
+@@ -630,7 +630,7 @@ impl<
+             .any(|n| n.cert.mac == mac && n.held_until > now)
+         {
+             self.hold_key(mac);
+-        } else if self.neighbors.is_full() {
++        } else if self.neighbors.len() >= self.cap {
+             self.unheld_sender = Some(mac);
+         }
+     }
+@@ -786,14 +786,16 @@ impl<
+             };
+             *slot = keys;
+             slot.held_until = held_until;
+-        } else if self.neighbors.push(keys).is_err() {
++        } else if self.neighbors.len() >= self.cap || self.neighbors.push(keys).is_err() {
+             let now = self.now_secs();
+             let Some(oldest) = self.neighbors.iter().position(|n| n.held_until <= now) else {
+                 crate::load::report_full_table(Severity::Warning, "neighbor_keys");
++                super::REFUSED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                 return Cached::RefusedFull;
+             };
+             // Not `remove`, whose return value is a 352-byte entry on the
+             // WL55's stack, under signature verification.
++            super::DISPLACED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+             self.neighbors.copy_within(oldest + 1.., oldest);
+             if let Some(last) = self.neighbors.last_mut() {
+                 *last = keys;
