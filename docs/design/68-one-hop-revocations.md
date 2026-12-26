@@ -56,6 +56,10 @@ relay has already read them.
 A relayed OGM is then never longer because of a revocation, so nothing needs
 trimming for each link.
 
+It has to happen there, where the relayed OGM is written, and not in a driver. An
+OGM of up to 288 B waits in the re-flood queue (`reflood.rs`) and leaves by
+another path than a longer one. A strip at the drivers' flood path misses it.
+
 ### 3.2 The hash sits in two unused header bytes
 
 `BatmanOgmPacket` has `flags` and `reserved`, one byte each, always sent as 0 and
@@ -92,6 +96,24 @@ that OGM carried. For each neighbour and link it keeps one row: whether they
 the node's own list changes, no neighbour agrees any more. A neighbour that goes
 silent for `5 × i_max` is forgotten.
 
+**Size of the table.** It has as many rows as the profile's `neighbor_keys`, since
+a node reads hashes only from neighbours whose OGMs it can verify. A row is about
+20 B: MAC, link, two flags and the back-off step, `seqno`, retry time, last heard,
+and when agreement began.
+
+| profile | rows | RAM |
+|---|---|---|
+| STM32F411, WL55 | 8 | 160 B |
+| nRF52840, ESP32 family | 16 | 320 B |
+| `default` | 64 | 1.3 KB |
+| `host` | 1,024 | 20 KB |
+
+**When it is full,** a neighbour that differs takes the row of one that agrees.
+If no row agrees, or the newcomer itself agrees, the newcomer gets none. While
+a link has a neighbour with no row, that link sends new records all 6 times. So a
+board in a neighbourhood larger than its table pays what blind repeats cost
+(§4). It can still repair as many neighbours at once as it has rows.
+
 ### 3.4 Which OGMs carry records
 
 An own OGM on a link carries records only if some neighbour on that link does
@@ -101,8 +123,11 @@ not agree:
    go first, up to 4 in one OGM. Once every neighbour agrees, they stop being new,
    whatever is left of the 6.
 2. **Repair**: with no new records left, offer the whole set once, spread over as
-   many OGMs as it needs. Then wait 60 s before the next offer, doubling to
-   one hour. Skip a neighbour that says it is full. Agreement resets the wait.
+   many OGMs as it needs. Then wait one `i_max` before the next offer (20 s, or
+   128 s on LoRa), doubling to one hour. Skip a neighbour that says it is full.
+   The wait starts again when this node's own list changes, or after an hour of
+   agreement. If any agreement reset it, a neighbour could switch between
+   agreeing and not, and be sent the whole set each time.
 
 A new record still resets the Trickle timer, as today. That is what makes each
 hop quick: the neighbour's own next OGM both passes the record on and
@@ -120,71 +145,113 @@ has it already. This is what gets a revocation over BLE with full certificates.
 
 ## 4. What was measured
 
-About 4,000 simulated runs of a throwaway build of this design on #585's code,
+About 4,300 simulated runs of a throwaway build of this design on #585's code,
 with design 45 Part 2 as #585 has it, stripping with 6 blind repeats, and this
 design with the hash in adverts or in keep-alives. The meshes are a line of 8
 hops, a 5 × 5 grid and 16 nodes in range of each other, with 0, 20 and 40%
 loss. LoRa runs are a 5-hop line and a 3 × 3 grid at SF7 with collisions and 0
 or 20% loss. Every link has the boards' own OGM timing (1 to 20 s; LoRa 5 to 128 s).
-The simulator does not fragment frames, so airtime is worked out from each frame's
-length, and fragments are not lost one by one. The prototype did not sign the hash.
+
+- **Every stripping run asserts** that no relayed OGM carries a `Revoke` record.
+  An earlier prototype failed that for OGMs under 288 B (§3.1), and its numbers
+  are gone from this doc.
+- **Not modelled:** the simulator does not fragment frames, so airtime is
+  worked out from each frame's length, and fragments are not lost one by one. The
+  prototype did not sign the hash. It also left out the "newer than the last one
+  read" check and the 300 s margin before a record expires.
+- **Table size:** 64 rows, except where a row below says otherwise.
 
 **Airtime per node** while the revocation spreads: the first minute, or 384 s on
 LoRa.
 
 | radio, certificates | revoked | no revocation | #585 | strip, 6 blind | **strip, hash** |
 |---|---|---|---|---|---|
-| 802.15.4, fingerprint | 1 | 0.84% | 1.74% | 1.70% | **1.40%** |
-| 802.15.4, fingerprint | 4 | 0.89% | 3.26% | 1.45% | **1.35%** |
+| 802.15.4, fingerprint | 1 | 0.84% | 1.74% | 1.34% | **1.32%** |
+| 802.15.4, fingerprint | 4 | 0.89% | 3.26% | 1.44% | **1.34%** |
 | 802.15.4, full | 1 | 1.31% | 2.68% | 2.21% | **2.18%** |
-| 802.15.4, full | 4 | 1.39% | 4.14% | 2.33% | **2.22%** |
-| Wi-Fi 1 Mb/s, fingerprint | 1 | 0.26% | 0.50% | 0.50% | **0.42%** |
-| Wi-Fi 1 Mb/s, fingerprint | 4 | 0.28% | 0.82% | 0.43% | **0.41%** |
-| BLE extended, fingerprint | 1 | 0.31% | 0.58% | 0.57% | **0.50%** |
-| BLE extended, fingerprint | 4 | 0.33% | 1.10% | 0.52% | **0.49%** |
-| LoRa SF7, fingerprint | 1 | 3.4% | 4.3% | 4.4% | **4.0%** |
-| LoRa SF7, fingerprint | 4 | 3.5% | 5.8% | 4.8% | **4.3%** |
+| 802.15.4, full | 4 | 1.39% | 4.14% | 2.32% | **2.22%** |
+| Wi-Fi 1 Mb/s, fingerprint | 1 | 0.26% | 0.50% | 0.40% | **0.40%** |
+| Wi-Fi 1 Mb/s, fingerprint | 4 | 0.28% | 0.82% | 0.43% | **0.40%** |
+| BLE extended, fingerprint | 1 | 0.31% | 0.58% | 0.48% | **0.48%** |
+| BLE extended, fingerprint | 4 | 0.33% | 1.10% | 0.51% | **0.48%** |
+| LoRa SF7, fingerprint | 1 | 3.4% | 4.3% | 4.1% | **4.0%** |
+| LoRa SF7, fingerprint | 4 | 3.5% | 5.8% | 4.6% | **4.3%** |
 | LoRa SF7, full | 1 | 3.9% | 5.3% | 5.0% | **4.8%** |
-| LoRa SF7, full | 4 | 4.1% | 6.6% | 5.6% | **5.3%** |
+| LoRa SF7, full | 4 | 4.1% | 6.6% | 5.5% | **5.2%** |
 
-Much of what is left is the extra OGMs that a Trickle reset causes, not the records.
+So the airtime that a revocation adds falls by 26 to 47% with one node revoked and
+by 57 to 81% with four. **Stripping does nearly all of that.** The hash takes off a
+little more, and its real use is the table of missed nodes below. Much of what is left is
+the extra OGMs that a Trickle reset causes, not the records.
 
 **With no revocation, and once one has settled**, #585, blind repeats and
 the hash cost the same, to within the runs' noise.
+
+**A neighbourhood larger than the table.** 16 nodes in range of each other,
+802.15.4, fingerprint certificates, and 8 rows for at least 15 neighbours. Every
+node learned every revocation in each of the 60 runs.
+
+| revoked | #585 | strip, 6 blind | hash, 8 rows | hash, 64 rows |
+|---|---|---|---|---|
+| 1 | 2.10% | 1.63% | 1.63% | 1.61% |
+| 4 | 3.87% | 1.75% | 1.75% | 1.66% |
+
+**One row by arithmetic.** The line of 8 hops, no loss, full certificates, 4 revoked,
+seed 0, first minute, per node. An own OGM is 260 B on the air (14 B link header,
+18 B OGM header, 160 B certificate, 68 B signature), a relayed one is 270 B (`PrevSender`
+adds 10 B), and a record is 96 B.
+
+| what | count | bytes |
+|---|---|---|
+| own OGMs | 7.444 | 1,935.6 |
+| records in them | 5.778 | 554.7 |
+| relayed OGMs (8 for each own one) | 59.556 | 16,080.0 |
+| records in those | 0 | 0 |
+| `OgmEcho`s and other frames, as logged | 10.222 | 613.3 |
+| **sum** | | **19,183.6** |
+| the harness's own total | | 19,183.6 |
 
 **Time until every node knows**, median and slowest 5%:
 
 | | #585 | strip, hash |
 |---|---|---|
-| fast radios, fingerprint, 1 revoked | 1 s, 9 s | 1 s, 10 s |
-| fast radios, fingerprint, 4 revoked | 1 s, 7 s | 6 s, 16 s |
-| fast radios, full, 1 revoked | 1 s, 6 s | 6 s, 10 s |
-| LoRa, fingerprint, 1 revoked | 13 s, 24 s | 14 s, 30 s |
-| LoRa, fingerprint, 4 revoked | 22 s, 68 s | 38 s, 131 s |
-| LoRa, full, 1 revoked | 12 s, 25 s | 30 s, 58 s |
+| fast radios, fingerprint, 1 revoked | 1 s, 9 s | 6 s, 13 s |
+| fast radios, fingerprint, 4 revoked | 1 s, 7 s | 6 s, 10 s |
+| fast radios, full, 1 or 4 revoked | 1 s, 6 s | 6 s, 12 s |
+| LoRa, fingerprint, 1 revoked | 13 s, 24 s | 24 s, 45 s |
+| LoRa, fingerprint, 4 revoked | 22 s, 68 s | 35 s, 110 s |
+| LoRa, full, 1 revoked | 12 s, 25 s | 29 s, 63 s |
+| LoRa, full, 4 revoked | 22 s, 50 s | 41 s, 82 s |
 
 **Nodes that miss it:**
 
 | case | #585 | strip, hash |
 |---|---|---|
-| one node hears nothing for the first 60 s (40 runs) | never learns, in all 40 | learns in all 40, usually 45 s after it can hear again |
-| the same for 150 s, watched for 10 minutes (40 runs) | never learns, in all 40 | 38 of 40, usually 80 s after |
-| line of 8 hops, 60% loss, after 20 minutes | 45% of nodes missing it | 4% |
+| one node hears nothing for the first 60 s (40 runs) | never learns, in all 40 | learns in all 40, usually 16 s after it can hear again |
+| the same for 150 s (40 runs) | never learns, in all 40 | learns in all 40, usually 56 s after |
+| line of 8 hops, 60% loss, after 20 minutes | 45% of nodes missing it | 3% |
+| line of 8 hops, 40% loss, after 160 s | 2 of 40 runs incomplete | 3 of 40 |
+| the same after 20 minutes | 1 of 24 | 0 of 24 |
 | line with a BLE link, full certificates | never crosses BLE | reaches every node |
+| line with a BLE link, fingerprint, 1 revoked, after 160 s | 1 of 24 runs incomplete | 2 of 24 |
 | line with a BLE link, fingerprint, 4 revoked, after 160 s | 11 of 24 runs incomplete | 1 of 24 |
 | one board with room for 4 in the middle of a line, 8 revoked (36 runs) | reaches every node | 35 of 36 runs (§5) |
 
-The harness, the build's patch and the results are in `one-hop-revocations/` on
-the branch `claude/project-thread-2ax8ea`.
+Six blind repeats without the hash did as badly as #585 for the node that hears
+nothing, in all 80 runs.
+
+The harness, the build's patch and the results are in `one-hop-revocations/` at
+commit `5d2103e0`.
 
 ## 5. Correctness and edge cases
 
 - **It ends.** Agreement stops all sending. Without agreement, a new record goes
   out at most 6 times and repair backs off to one offer an hour.
-- **Slower by about one OGM per hop.** #585 passes a record on at once inside a
-  relayed OGM. Here each hop waits for that node's own next OGM, which the Trickle
-  reset brings within `i_min`: 1 s, or 5 s on LoRa. During those seconds
-  the revoked node is still trusted further away. This is the price of the design.
+- **Slower by one OGM per hop, in every case.** #585 passes a record on at once
+  inside a relayed OGM. Here each hop waits for that node's own next OGM, which the
+  Trickle reset brings in `i_min / 2` to `i_min`: 0.5 to 1 s, or 2.5 to 5 s on LoRa,
+  and longer if that OGM is lost. During those seconds the revoked node is still
+  trusted further away. This is the price of the design.
 - **Both sides may offer.** A hash says that two sets differ, not who lacks
   what. The one that is behind may send its set once for nothing. Design 48 avoided that
   with a count and a clock reading, which would not fit in two bytes.
@@ -193,8 +260,8 @@ the branch `claude/project-thread-2ax8ea`.
   backed-off rate, down to once an hour, until the board learns the time.
 - **A full board as the only path.** It passes on what it holds, and may forget a
   record before a neighbour that missed it comes back. In 1 of 6 runs at 40%
-  loss, with 8 records issued 40 s apart, nodes behind such a board
-  missed one. #585 had no such run in 6.
+  loss, with 8 records issued at once, nodes behind such a board
+  missed some. #585 had no such run in 6.
 - **One-way links.** A neighbour this node cannot hear gets no row. It cannot
   route through this node either, since a route needs proof both ways.
 - **Multicast groups.** A node with 10 or more groups still has no room for a
@@ -207,7 +274,10 @@ the branch `claude/project-thread-2ax8ea`.
   still cut the unsigned records out by overpowering a frame, as today. The
   neighbour's next hash then shows they are missing, and they are sent again.
 - **A captured member** can claim to differ for ever. That costs each neighbour
-  the 6 sends of a new record and then the backed-off offers. It can claim to
+  the 6 sends of a new record and then the backed-off offers, and switching
+  between the two claims gains it nothing (§3.4). Enough captured members can fill
+  a table with rows that differ. An honest neighbour then gets new records 6 times
+  but no repair from that node, which is what every node gets today. A member can claim to
   agree, which harms only itself. A captured relay that holds a record back can already do
   that today by dropping it.
 - **A jammer** can no longer make a node miss a revocation for good by jamming for
@@ -224,17 +294,24 @@ nothing needs reserving before a stable v1, so this is the time to do it.
 - **The hash in keep-alives** (Ben's first idea). They are signed on a secured
   mesh, so they could carry it safely. But they are off by default, and each is an
   88 B frame of its own. Every 5 s, that adds about 0.1 points of airtime per
-  node on 802.15.4, with no revocation too. On LoRa every 30 s it added 0.7 to
-  0.9 points, on top of 2.4 to 3.1. It was not faster overall.
-- **Blind repeats with no hash.** With fingerprint certificates and one
-  revocation, this costs as much as #585, and a node that misses all 6 still
-  never learns.
+  node on 802.15.4, with no revocation too. On LoRa every 30 s it added 0.6 to
+  0.8 points, on top of 2.4 to 3.2. It was not faster overall.
+- **Blind repeats with no hash** (step 1 alone). This gets nearly all of the
+  airtime saving. But a node that misses all 6 still never learns (`wf-296`), and full
+  certificates still keep a revocation off BLE. It would be the choice if signing
+  the hash, and so updating every node together, were not acceptable.
+- **A fixed first repair wait of 60 s.** One `i_max` did better or as well in every
+  lossy case for the same airtime. The node jammed for 60 s learned 16 s after it could
+  hear again, not 51 s.
 - **Design 48's 14 B record.** It grows every own OGM while a revocation is live,
   and splits a fingerprint OGM into two fragments on 802.15.4.
 - **An unsigned hash.** Old and new nodes could then mix. But anyone in range could repeat
   a node's OGM with a changed hash, and delay a repair cheaply.
 - **Keep #585.** It is faster by about one OGM per hop, but costs the most airtime,
   and leaves the BLE and missed-node problems open.
+- **A neighbour table sized apart from `neighbor_keys`** (design 48 proposed 4, 8 and
+  16). It would save 80 to 160 B on a board, and make the fallback to 6 repeats
+  common there.
 
 **Left for its own PR:** a relay can also swap a full certificate for its
 fingerprint, because the signature covers the full certificate either way. The
@@ -247,27 +324,36 @@ losing that certificate (#594), so it needs its own simulation first.
 Each is a PR with its failing tests first. All of them land before boards are
 updated.
 
-1. The relay drops `Revoke` records (`stamped_len`, `stamp_prev_sender`), with a
-   fuzz run. Its tests must show that 6 blind repeats still reach every node on a
-   clean line.
-2. The hash: computed, signed, checked, and in the `last_ogm` memo. The Wireshark
-   dissector shows it.
-3. The sending rule of §3.4, with the row per neighbour. Test a new record, a lost
-   acknowledgement, a jammed node, a full neighbour, a set larger than one OGM, and a link
-   with room for one record. Check the WL55's stack with `just stack-budget`.
-4. The fingerprint beside a record that would not fit. The red-team case
-   `attack_jammed_through_the_revocation_flood` moves from `GAP` to defended. The rate
-   of repair offers becomes a metric, as in design 48 §7.
+1. **routing-engineer.** The relay drops `Revoke` records (`stamped_len`,
+   `stamp_prev_sender`), with a fuzz run. Its tests must show that 6 blind repeats still
+   reach every node on a clean line, and that no relayed OGM carries a record, both for one that
+   waits in the re-flood queue and for one too long to.
+2. **security-engineer**, reviewed by the routing-engineer for the two header fields in
+   `libs/batman/src/wire.rs`. The hash: computed, signed, checked, and in the
+   `last_ogm` memo. The Wireshark dissector shows it.
+3. **security-engineer.** The sending rule of §3.4, with the table of §3.3. Test a new
+   record, a lost acknowledgement, a jammed node, a full neighbour, a full table, a
+   neighbour that switches between agreeing and not, a set larger than one OGM, and a
+   link with room for one record. Check the WL55's stack with `just stack-budget`, and every
+   board's RAM in the `footprint` report.
+4. **security-engineer.** The fingerprint beside a record that would not fit. The
+   red-team case `attack_jammed_through_the_revocation_flood` moves from `GAP` to
+   defended. The rate of repair offers becomes a metric, as in design 48 §7, whose
+   API half lists its out-of-lane files.
 
 Until step 1 lands, a relayed OGM that is too long for BLE because of a revocation
 is still refused there, as on `main` today (`wf-233`).
 
 ## 10. Decisions for Ben
 
-1. **Accept a slower spread for less airtime?** Recommended: yes. It takes
-   seconds longer, and every node gets the record in the end.
+1. **Accept a slower spread for less airtime?** Recommended: yes. **This reverses your
+   decision of 2026-12-08** to build design 45's Part 2. That doc (§8 F) rejected
+   stripping because relaying is the fast path. The cost is `i_min / 2` to
+   `i_min` for each hop, in every case: about 6 s instead of 1 s across the simulated
+   meshes on fast radios, and 24 to 41 s instead of 12 to 22 s on LoRa. The gain is 26 to
+   81% less added airtime, and that a node which missed the record gets it later.
 2. **Sign the hash, so that all nodes must be updated together?** Recommended: yes, now,
-   before a stable release.
+   before a stable release. If not, step 1 alone still saves most of the airtime (§8).
 3. **Close #585?** Recommended: yes, when this merges. This replaces nearly all its code.
    Its two new beans move: `wf-xw0d` is in this PR, and `wf-5yr6`
    (show a revocation that a link has never carried) becomes the metric in step 4.
@@ -280,4 +366,5 @@ is still refused there, as on `main` today (`wf-233`).
 - `libs/wayfinder/src/auth/revocation_list.rs`: `attach_to_ogm`, the cached record hashes
 - `libs/wayfinder/src/auth/mod.rs`: `REVOKE_FLOOD_BUDGET`, the neighbour rows
 - `libs/wayfinder/src/lib.rs`: pass the sender and link into `verify_ogm`
+- `libs/wayfinder/src/reflood.rs`: `HELD_OGM_LEN`, why the strip belongs in the engine
 - `sim/scenarios/red_team.py`: the jammed-node case
