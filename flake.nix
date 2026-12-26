@@ -721,6 +721,9 @@
             # docs/design/implemented/08-internet-links-headscale-vpn.md's own
             # stated gap.
             wayfinder-vpn-data-plane = nixpkgsUnstamped.callPackage ./nix/tests/vpn-data-plane.nix { };
+            # WireGuard between two nodes that reach each other only through a
+            # third (design 70).
+            wayfinder-wireguard = nixpkgsUnstamped.callPackage ./nix/tests/wireguard.nix { };
           }
           # Static musl binaries, Linux systems only: `pkgsStatic` targets the
           # system's own architecture, and there is no musl to target on darwin.

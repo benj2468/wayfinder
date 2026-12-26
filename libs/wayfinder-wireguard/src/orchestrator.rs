@@ -174,14 +174,17 @@ impl<K: Kernel> Orchestrator<K> {
             self.kernel.set_identity(view.own.as_ref()).await?;
             self.own = Some(view.own.clone());
         }
-        if view.own.is_none() {
+        let Some(own) = &view.own else {
             return Ok(());
-        }
+        };
 
         let revoked: HashSet<Mac> = view.revoked.iter().copied().collect();
+        // A node can hear its own advert come back, and the kernel silently drops
+        // a peer with its own key.
         let members: HashMap<Mac, &Member> = view
             .members
             .iter()
+            .filter(|m| m.ed_pubkey != own.ed_pubkey)
             .filter(|m| !revoked.contains(&m.mac) && !view.clock.proves_past(m.not_after))
             .map(|m| (m.mac, m))
             .collect();
@@ -411,6 +414,14 @@ mod tests {
             })
         );
         assert_eq!(o.kernel.own, Some(own(1)));
+    }
+
+    #[tokio::test]
+    async fn a_node_is_not_its_own_peer() {
+        let mut o = orchestrator();
+        o.sync(&view(&[1, 2])).await.unwrap();
+        assert!(o.has(2));
+        assert!(!o.has(1));
     }
 
     #[tokio::test]

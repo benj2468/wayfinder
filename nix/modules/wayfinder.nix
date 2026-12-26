@@ -56,6 +56,10 @@ let
   linkKinds = map (link: link.type or "") (wayfinderCfg.config.links or [ ]);
   usesKind = kind: egressKind == kind || lib.elem kind linkKinds;
   derivedRawNetworkAccess = lib.any usesKind rawNetKinds;
+
+  # The WireGuard tunnel a `Tap` egress can carry, or null. An empty block turns
+  # it on with the binary's defaults.
+  wireguard = wayfinderCfg.config.local_egress.wireguard or null;
 in
 {
 
@@ -394,6 +398,15 @@ in
         });
       }
     ))
+
+    # The other nodes' packets reach the tunnel through the TAP, where the
+    # default firewall drops them: replies get in, but a node that has sent
+    # nothing first can never be reached. WireGuard answers only known keys.
+    (lib.mkIf (wayfinderCfg.enable && wireguard != null) {
+      networking.firewall.interfaces.${wayfinderCfg.config.local_egress.device_name}.allowedUDPPorts = [
+        (wireguard.port or 51820)
+      ];
+    })
 
     (lib.mkIf (wayfinderCfg.enable || wayfinderCfg.web.enable) {
       users.users.wayfinder = {

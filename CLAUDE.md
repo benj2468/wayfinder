@@ -507,6 +507,12 @@ The workspace splits into the `no_std` routing core, radio drivers, host-side
   ping-pong). `Persisted` owns the mutate → persist → roll-back-on-failure
   ordering, so callers never write ad-hoc `persist()` calls. Blob *contents*
   (encoding, versioning, migration) stay the caller's concern.
+- **libs/wayfinder-wireguard** — sets up the kernel's WireGuard between the
+  mesh's members from the certificates they already hold (design 70), for
+  `wayfinder-tap` on Linux. `Orchestrator` decides the peers and reaches the
+  kernel through the `Kernel` trait, so that logic is tested without root;
+  `linux.rs` is the netlink half. It sends no mesh traffic of its own: a member
+  becomes a peer from the certificate and advert the router already verified.
 - **libs/wayfinder-log** — the logging plumbing every target shares: the runtime
   `RUST_LOG`-style filter, the bounded record ring behind `GetLogs`, and the line
   formatter. Two facades on top — `bare.rs` for `target_os = "none"`, and a

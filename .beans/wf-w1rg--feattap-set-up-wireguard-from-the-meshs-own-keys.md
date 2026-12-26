@@ -17,6 +17,6 @@ updated_at: 2026-12-26T23:45:00Z
 
 ## Todo
 
-- [ ] Addresses, peer set, kernel set-up, the setting, the clock rule (design 70 §8, PR 1)
+- [x] Addresses, peer set, kernel set-up, the setting, the clock rule (design 70 §8, PR 1)
 - [ ] Short headers (PR 2)
 - [ ] Status request, CLI, dashboard, container files, website text (PR 3)

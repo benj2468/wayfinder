@@ -249,11 +249,12 @@ Merging accepts these:
 
 | part | file |
 |---|---|
-| tunnel address | `libs/wayfinder-auth/src/mac.rs`, beside `derive_mac` |
+| the two addresses | `libs/wayfinder-wireguard/src/addr.rs` (new) |
 | private key for the kernel | `libs/wayfinder-auth/src/key.rs`, `std` only |
 | which members qualify | `libs/wayfinder/src/auth/pairwise.rs`, beside `neighbors()` |
-| peer comparison, kernel calls, short headers | `libs/wayfinder-wireguard` (new) |
+| peer comparison, kernel calls, short headers | `libs/wayfinder-wireguard` |
 | the setting | `TapConfig` in `libs/wayfinder/src/config.rs` |
 | starting it, wrapping the TAP | `bins/wayfinder-tap/src/main.rs`, `src/tap.rs` |
 | status request | `libs/wayfinder-protos`, `libs/wayfinder-server/src/transport.rs`, `bins/wayfinder-ctl` |
-| VM test | `nix/tests/`, beside `simple.nix` |
+| the firewall rule for the tunnel's port | `nix/modules/wayfinder.nix` |
+| test with real nodes | `nix/tests/wireguard.nix` |
