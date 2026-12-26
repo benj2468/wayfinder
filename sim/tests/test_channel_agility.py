@@ -98,6 +98,7 @@ def test_a_state_survives_the_wire_and_rubbish_does_not():
     for s in (
         ChannelState(epoch=70_000, probe=True),
         ChannelState(epoch=3, sure=False),
+        ChannelState(epoch=3, sure=False, searching=True),
         ChannelState(epoch=3, nonce=0xDEADBEEF_0BADCAFE),
     ):
         assert ChannelState.decode(s.encode()) == s
@@ -246,39 +247,47 @@ def test_a_move_that_worked_clears_the_jam():
             assert a.state.epoch == on
 
 
-def test_a_searcher_settles_where_it_hears_the_mesh():
-    agent = _agent()
-    _drive(agent, 0.0, 10.0, hears="ab")
-    t = 10.0
-    while not (agent.phase is Phase.SEARCHING and agent.epoch == 0):
-        _drive(agent, t, t + STEP_S)
-        t += STEP_S
-    agent.heard(t, "b")
-    assert (agent.phase, agent.epoch) == (Phase.SETTLED, 0)
-
-
-def test_a_searcher_nobody_answers_goes_on_searching():
-    # What it heard may be a recording, played wherever it stops.
+def _searching(epoch: int) -> tuple[ChannelAgent, float, int]:
+    """A radio that lost its only neighbour on epoch 0, just come to `epoch`'s
+    channel in its search, with the time and its question there."""
     agent = _agent()
     _drive(agent, 0.0, 10.0, hears="a")
-    t = 10.0
-    while not (agent.phase is Phase.SEARCHING and agent.epoch == 1):
-        _drive(agent, t, t + STEP_S)
+    t, acts = 10.0, []
+    while not (agent.phase is Phase.SEARCHING and agent.epoch == epoch):
+        acts = _drive(agent, t, t + STEP_S)
         t += STEP_S
-    acts = _drive(agent, t, t + P.settle_s - 0.5, hears="a")
-    assert agent.phase is Phase.SETTLED
-    assert len([s for s in _sends(acts) if s.probe]) >= 4  # one may be lost
-    _drive(agent, t + P.settle_s - 0.5, t + P.settle_s + 0.5)
+    return agent, t, _question(acts)
+
+
+@pytest.mark.parametrize("sure", [True, False])
+@pytest.mark.parametrize("epoch", [0, 1])
+def test_a_searcher_settles_where_a_settled_radio_answers(epoch, sure):
+    agent, t, asked = _searching(epoch)
+    agent.heard_state(t, "b", ChannelState(epoch, sure=sure, nonce=asked))
+    assert (agent.phase, agent.epoch) == (Phase.SETTLED, epoch)
+
+
+def test_a_frame_alone_does_not_end_a_search():
+    # It may be a recording, or another radio only passing through.
+    agent, t, _ = _searching(1)
+    acts = _drive(agent, t, t + 30.0, hears="a")
     assert agent.phase is Phase.SEARCHING
+    assert len(set(_tunes(acts))) > 3
+
+
+def test_two_searchers_settle_together_only_on_the_last_channel_that_worked():
+    # Anywhere else they would found a second mesh, and stop looking for the
+    # first. Every radio the jammer scattered comes back to that channel.
+    for epoch, phase in ((1, Phase.SEARCHING), (0, Phase.SETTLED)):
+        agent, t, asked = _searching(epoch)
+        other = ChannelState(epoch, sure=False, searching=True, nonce=asked)
+        agent.heard_state(t, "b", other)
+        assert (agent.phase, agent.epoch) == (phase, epoch)
 
 
 def test_a_searcher_that_is_answered_stays():
-    agent = _agent()
-    _drive(agent, 0.0, 10.0, hears="a")
-    t = 10.0
-    while not (agent.phase is Phase.SEARCHING and agent.epoch == 1):
-        _drive(agent, t, t + STEP_S)
-        t += STEP_S
+    agent, t, asked = _searching(1)
+    agent.heard_state(t, "a", ChannelState(1, nonce=asked))
     _drive(agent, t, t + 60.0, hears="a", says=ChannelState(1))
     assert (agent.phase, agent.epoch, agent.searches) == (Phase.SETTLED, 1, 1)
 
@@ -388,7 +397,7 @@ def test_a_searcher_answers_another_without_claiming_to_be_sure():
     ask = ChannelState(0, probe=True, sure=False, nonce=7)
     agent.heard_state(t, "z", ask)
     sent = _sends(_drive(agent, t, t + 0.5))
-    assert ChannelState(0, sure=False, nonce=7) in sent
+    assert ChannelState(0, sure=False, searching=True, nonce=7) in sent
 
 
 def test_a_radio_that_boots_on_the_right_channel_stops_looking_once_told():

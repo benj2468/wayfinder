@@ -318,7 +318,8 @@ class Simulation:
         field, or `FIXED_MACS` for the one schedule every seed used to share.
         It must be in `[0, 2**64)`, the sandbox's range, and both engines
         draw the same MACs from it. Explicit and credential-derived MACs are
-        kept, so a signed node's schedule still does not follow the seed."""
+        kept: a signed node's schedule follows its `Mesh`'s `root_seed`, so
+        draw that from the seed too in a run averaged over seeds."""
         prefix = _auto_mac_prefix(seed & _U64 if mac_seed is None else mac_seed)
         if timing not in TIMINGS:
             raise ValueError(f"timing={timing!r} is not one of {TIMINGS!r}")
