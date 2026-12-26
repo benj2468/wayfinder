@@ -360,14 +360,14 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// Plus 8 for keeping neighbours' keys in a full cache (wf-k3y5): how long a
 /// hold lasts and the neighbour to challenge for one. The end of each hold fits
 /// in its entry's padding.
-/// Plus 192 for judging the delivery ledger (design 36 §4.4): 24 B a row for
-/// the baseline, the strikes and when the last one was.
+/// Plus 224 for judging the delivery ledger (design 36 §4.4): 28 B a row for
+/// the baseline, the strikes, when the last one was and the last answer.
 #[test]
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();
     assert!(
-        size <= 16_440,
-        "a board-sized router is {size} B, up from 16,440 B; if that growth is \
+        size <= 16_472,
+        "a board-sized router is {size} B, up from 16,472 B; if that growth is \
          intended, raise this bound and say why in the commit"
     );
 }

@@ -5498,3 +5498,61 @@ fn an_authenticated_mesh_uses_the_fast_link_and_falls_back_to_lora() {
     harness.advance_trickle(harness.clock + Duration::from_secs(80));
     assert_eq!(egress_of_a_delivered_unicast(&mut harness, b"again"), LAN);
 }
+
+/// A neighbour reached over two links, with another way round it, loses the
+/// fast one while data flows. Its next answer comes over the slow link and
+/// reports the loss, so it may be refused (design 36 §4.4), but the traffic
+/// must leave the dead link at once and not when the old proof lapses.
+#[test]
+fn a_failed_delivery_check_still_moves_traffic_off_a_dead_link() {
+    setup();
+    // The link dies at eight moments spread over a proof interval.
+    for phase in 0..8 {
+        let mut config = TestConfig::default();
+        for sw in ["lora", "lan", "a", "b"] {
+            config.switches.push(TestSwitchConfig::shared(sw));
+        }
+        for (name, links) in [
+            ("machine1", vec!["lora", "lan", "a"]),
+            ("machine2", vec!["lora", "lan", "b"]),
+            ("machine3", vec!["a", "b"]),
+        ] {
+            config.machines.push(TestMachineConfig {
+                name: name.into(),
+                wayfinder: Config {
+                    links: links.into_iter().map(LinkConfig::test).collect(),
+                    ..Default::default()
+                },
+            });
+        }
+        let mut harness = config.validate().unwrap();
+        let authority = wayfinder_auth::Authority::from_seed(&[1; 32], 0xABCD);
+        for (i, name) in ["machine1", "machine2", "machine3"].iter().enumerate() {
+            let machine = harness.get_machine_mut(name);
+            enable_auth(machine, &authority, i);
+            if i < 2 {
+                machine.router_mut().set_link_speed(LORA, LinkSpeed::Slow);
+                machine.router_mut().set_link_speed(LAN, LinkSpeed::Fast);
+            }
+        }
+        advance_with_keepalives(&mut harness, Duration::from_secs(200 + 4 * phase), |_| {
+            false
+        });
+        let peer = harness.get_machine("machine2").ident;
+        assert_eq!(egress_to_peer(&harness), LAN);
+
+        harness.fail_link("machine2", LAN);
+        let sent = 240;
+        for _ in 0..sent {
+            let next = harness.clock + Duration::from_millis(500);
+            advance_with_keepalives(&mut harness, next, |_| false);
+            harness
+                .get_machine_mut("machine1")
+                .send_local(peer, b"data");
+            harness.settle();
+        }
+        let lost = sent - harness.get_machine("machine2").local_deliveries().len();
+        // One proof interval, `i_max` = 32 s, at two frames a second.
+        assert!(lost <= 70, "phase {phase}: {lost} frames lost");
+    }
+}

@@ -2404,10 +2404,13 @@ impl<
         let sole_path = self
             .batman
             .is_sole_path(now, frame.src, |m| !auth.is_quarantined(m));
-        let proven = auth.verify_challenge_response(frame.src, body, sole_path);
-        if proven {
-            debug!(neighbor = ?frame.src, "auth: next hop proved itself");
-            self.batman.note_proven(now, frame.src, iface_idx);
+        match auth.verify_challenge_response(frame.src, body, sole_path) {
+            Some(true) => {
+                debug!(neighbor = ?frame.src, "auth: next hop proved itself");
+                self.batman.note_proven(now, frame.src, iface_idx);
+            }
+            Some(false) => self.batman.note_answered_on(frame.src, iface_idx),
+            None => {}
         }
         RxOutcome::empty()
     }

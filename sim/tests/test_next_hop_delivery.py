@@ -9,10 +9,12 @@ attacker where that would cost something.
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Callable
 
 import pytest
 import wayfinder_py as wf
 from wayfinder_sim.channel import ChannelSample, PerfectWire
+from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
 from wayfinder_sim.scenario import Simulation
 from wayfinder_sim.security import Credential, Mesh
@@ -37,7 +39,10 @@ class Lossy:
 
 def _sim(names, links, seed) -> Simulation:
     return Simulation(
-        [Node(name, credential=Credential()) for name in names],
+        [
+            Node(name, credential=Credential(), mobility=Static(Vec3(x=float(i))))
+            for i, name in enumerate(names)
+        ],
         links,
         seed=seed,
         mesh=Mesh(mesh_id=1, root_seed=bytes([7]) * 32),
@@ -98,6 +103,67 @@ def test_a_lossy_link_with_an_alternative_never_strands_the_route():
     unrouted, delivered = _mean(links, "b")
     assert unrouted == 0.0
     assert delivered > 0.65
+
+
+@dataclasses.dataclass(frozen=True)
+class UpWhile:
+    """A perfect link while `up(t_s)` holds, and no link otherwise."""
+
+    up: Callable[[float], bool]
+
+    def evaluate(self, tx, rx, t_s, rng) -> ChannelSample:
+        return Lossy(0.0 if self.up(t_s) else 1.0).evaluate(tx, rx, t_s, rng)
+
+
+@dataclasses.dataclass(frozen=True)
+class OneWay:
+    """Carries every frame toward smaller `x`, and none the other way."""
+
+    def evaluate(self, tx, rx, t_s, rng) -> ChannelSample:
+        return Lossy(0.0 if rx.x < tx.x else 1.0).evaluate(tx, rx, t_s, rng)
+
+
+def test_a_node_moving_between_two_relays_keeps_a_route():
+    """`a` is in reach of `b` for 20 s, then of `c` for 20 s, and so on. The
+    first answer of a relay that is back reports every frame lost while it was
+    away. Refusing it would hold `a` to the relay it has just left: without the
+    check 87% arrives, and a route is always there."""
+    links = [
+        pair("a", "b", UpWhile(lambda t_s: t_s % 40 < 20)),
+        pair("a", "c", UpWhile(lambda t_s: t_s % 40 >= 20)),
+        pair("b", "d", PerfectWire()),
+        pair("c", "d", PerfectWire()),
+    ]
+    unrouted, delivered = _mean(links, "d")
+    assert unrouted < 0.04
+    assert delivered > 0.77
+
+
+def test_a_link_that_drops_out_is_used_again_when_it_returns():
+    """The direct link is down for the last 20 s of every minute, and the
+    detour is poor. Time the neighbour was out of reach counts toward its
+    refusal: without the check 68% arrives, and without that rule 60%."""
+    links = [
+        pair("a", "d", UpWhile(lambda t_s: t_s % 60 < 40)),
+        pair("a", "c", Lossy(0.5)),
+        pair("c", "d", Lossy(0.5)),
+    ]
+    _, delivered = _mean(links, "d")
+    assert delivered > 0.64
+
+
+def test_a_neighbour_that_cannot_hear_us_is_no_alternative():
+    """`a` hears `c`, but `c` never hears `a`, so the poor link to `b` is the
+    only way out. Without the check, 8% arrives and 213 s of 300 have no
+    route."""
+    links = [
+        pair("a", "b", Lossy(0.7)),
+        pair("b", "c", PerfectWire()),
+        pair("a", "c", OneWay()),
+    ]
+    unrouted, delivered = _mean(links, "b")
+    assert unrouted < 0.78
+    assert delivered > 0.065
 
 
 def _time_to_route(hops: int, seed: int) -> float:

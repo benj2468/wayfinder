@@ -67,7 +67,10 @@ fuzz_target!(|data: &[u8]| {
     // second that can be credited (design 36 §4.4).
     let nonce = b.issue_challenge(a_mac).expect("a is admitted");
     let first = a.answer_challenge(b_mac, &nonce).expect("b is admitted");
-    assert!(!b.verify_challenge_response(a_mac, &first, false));
+    assert_eq!(
+        b.verify_challenge_response(a_mac, &first, false),
+        Some(false)
+    );
 
     let nonce = b.issue_challenge(a_mac).expect("a is admitted");
     let genuine = a.answer_challenge(b_mac, &nonce).expect("b is admitted");
@@ -82,6 +85,6 @@ fuzz_target!(|data: &[u8]| {
     };
     assert_eq!(
         b.verify_challenge_response(a_mac, body, false),
-        body == genuine
+        (body == genuine).then_some(true)
     );
 });

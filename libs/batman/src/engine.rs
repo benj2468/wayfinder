@@ -662,6 +662,13 @@ impl<
         self.recompute_all_best(now);
     }
 
+    /// Record that `neighbor` answered a challenge on `iface` without earning a
+    /// new proof. A proof it still holds moves to `iface` and ends when it would
+    /// have: the interface it was on may be dead, and this one is not.
+    pub fn note_answered_on(&mut self, neighbor: Mac, iface: usize) {
+        let _ = (neighbor, iface); // Not built yet.
+    }
+
     /// [`refresh_selection`](Self::refresh_selection) for every record.
     ///
     /// Run after paths age out, the moment a neighbor proves itself or loses
@@ -705,11 +712,11 @@ impl<
 
     /// Whether `neighbor` is the only way this node hears to everywhere it
     /// leads: no originator with a fresh path through it also has a fresh path
-    /// through another neighbor that `counts` accepts.
+    /// through another neighbor that is proven and that `counts` accepts.
     ///
-    /// `false` when nothing fresh leads through `neighbor` at all. Paths count
-    /// whatever their proof state, since an alternative this node has not
-    /// proven yet is still one it could use.
+    /// `false` when nothing fresh leads through `neighbor` at all. An unproven
+    /// neighbor is no alternative, because selection would not use it. One that
+    /// this node hears but that never hears this node stays unproven for good.
     ///
     /// Every originator must be without an alternative, not just one. OGMs
     /// flood, so where a real alternative exists it covers the rest too, and a
@@ -6183,9 +6190,11 @@ mod tests {
         feed(&mut engine, 0, &ogm_via(3, 3, 1, 255));
         assert!(engine.is_sole_path(now, mac(2), |_| true));
 
-        // One that leads to the same place is, proven or not, unless the
-        // caller rules it out.
+        // One that leads to the same place is, once it is proven and unless
+        // the caller rules it out. An unproven one may never hear this node.
         feed(&mut engine, 0, &ogm_via(4, 3, 1, 100));
+        assert!(engine.is_sole_path(now, mac(2), |_| true));
+        engine.note_proven(now, mac(3), 0);
         assert!(!engine.is_sole_path(now, mac(2), |_| true));
         assert!(engine.is_sole_path(now, mac(2), |m| m != mac(3)));
     }
@@ -6200,6 +6209,7 @@ mod tests {
         feed(&mut engine, 0, &ogm_via(2, 2, 1, 255));
         feed(&mut engine, 0, &ogm_via(2, 3, 1, 100));
         feed(&mut engine, 0, &ogm_via(9, 2, 1, 255));
+        engine.note_proven(now, mac(3), 0);
         assert!(!engine.is_sole_path(now, mac(2), |_| true));
     }
 
@@ -6211,7 +6221,24 @@ mod tests {
         let late = 1_000;
         feed(&mut engine, late, &ogm_via(4, 2, 2, 255));
         let now = core::time::Duration::from_secs(late);
+        engine.note_proven(now, mac(3), 0);
         assert!(engine.is_sole_path(now, mac(2), |_| true));
+    }
+
+    /// An answer that earns no proof moves the one still held to the interface
+    /// it came in on, and neither extends nor creates one.
+    #[test]
+    fn an_uncredited_answer_moves_the_proof_but_does_not_renew_it() {
+        let mut engine = proving_engine();
+        let secs = core::time::Duration::from_secs;
+        engine.note_answered_on(mac(2), 1);
+        assert_eq!(engine.proven_interface(secs(0), mac(2)), None);
+
+        engine.note_proven(secs(0), mac(2), 0);
+        engine.note_answered_on(mac(2), 1);
+        assert_eq!(engine.proven_interface(secs(0), mac(2)), Some(1));
+        let lapsed = engine.proof_lifetime() + secs(1);
+        assert_eq!(engine.proven_interface(lapsed, mac(2)), None);
     }
 
     /// Once proven, the same path is selectable by both routes.

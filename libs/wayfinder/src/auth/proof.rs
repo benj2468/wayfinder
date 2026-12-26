@@ -261,10 +261,10 @@ impl<
     }
 
     /// Whether a challenge response claimed to come from `neighbor` proves it a
-    /// next hop: the response is genuine, and the delivery it reports is good
-    /// enough (design 36 §4.4).
+    /// next hop. `None` if the response is not genuine; otherwise whether the
+    /// delivery it reports is good enough (design 36 §4.4).
     ///
-    /// The first genuine response from a neighbour returns `false`: there is
+    /// The first genuine response from a neighbour is `Some(false)`: there is
     /// nothing to compare its report with yet. The next one can pass.
     ///
     /// `sole_path` says that this node hears no other way to anywhere
@@ -276,9 +276,9 @@ impl<
         neighbor: Mac,
         body: &[u8],
         sole_path: bool,
-    ) -> bool {
-        self.authenticate_challenge_response(neighbor, body)
-            .is_some_and(|report| self.judge_delivery(neighbor, report, sole_path))
+    ) -> Option<bool> {
+        let report = self.authenticate_challenge_response(neighbor, body)?;
+        Some(self.judge_delivery(neighbor, report, sole_path))
     }
 
     /// Check that a challenge response really comes from `neighbor`, against

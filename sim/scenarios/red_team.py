@@ -3561,14 +3561,39 @@ def _carry_then_swallow(carry_s: float) -> Callable[[Simulation], FramePredicate
     return build
 
 
+def _swallow_then_silent(silent_s: float) -> Callable[[Simulation], FramePredicate]:
+    """A tunnel that swallows the data, and from the first frame of it answers
+    no challenge for `silent_s`, so as to look like a link that was out of
+    reach for a while."""
+
+    def build(sim: Simulation) -> FramePredicate:
+        won_s = float("-inf")
+
+        def passes(frame: bytes) -> bool:
+            nonlocal won_s
+            now_s = sim.env.now / 1000.0
+            silent = now_s - won_s < silent_s
+            if control_only(frame):
+                return not (silent and frame[forge.LINK_HEADER_LEN] == CHAL)
+            if not silent:
+                won_s = now_s
+            return False
+
+        return passes
+
+    return build
+
+
 def attack_wormhole_greyhole(seed: int = 0) -> Finding:
     """The wormhole again, by attackers who know how it is caught: a neighbour
     is refused when fewer than a quarter of the data frames sent to it arrive.
 
-    Three of them. One carries a tenth of the data, hoping that a few frames
+    Four of them. One carries a tenth of the data, hoping that a few frames
     are enough. One carries 30%, just above the limit. One carries everything
     until its last failure is forgiven, eight good rounds, and then swallows
-    everything until it is caught again.
+    everything until it is caught again. One swallows everything and then
+    answers nothing until its refusal would be over, because a neighbour that
+    was out of reach is let back sooner.
 
     The second keeps the route, and that is the design's stated limit: a
     radio that delivers 30% cannot be told from a poor link that does, and a
@@ -3577,14 +3602,16 @@ def attack_wormhole_greyhole(seed: int = 0) -> Finding:
     few, few_held, *_ = _wormhole_run(seed, _carry_share(0.1))
     some, some_held, *_ = _wormhole_run(seed, _carry_share(0.3))
     turns, turns_held, *_ = _wormhole_run(seed, _carry_then_swallow(17.0))
-    bounded = few >= 0.9 and some >= 0.25 and turns >= 0.85
+    quiet, quiet_held, *_ = _wormhole_run(seed, _swallow_then_silent(26.0))
+    bounded = few >= 0.9 and some >= 0.25 and turns >= 0.85 and quiet >= 0.85
     return Finding(
         "Wormhole carries just enough data to keep the route",
         BY_DESIGN if bounded else GAP,
         f"carrying 10%: holds the route {few_held:.0%} of the time, delivery "
         f"{few:.0%}; carrying 30%: {some_held:.0%}, delivery {some:.0%}; "
         f"carrying all, then none, in turns: {turns_held:.0%}, delivery "
-        f"{turns:.0%}",
+        f"{turns:.0%}; swallowing all, then falling silent: {quiet_held:.0%}, "
+        f"delivery {quiet:.0%}",
     )
 
 

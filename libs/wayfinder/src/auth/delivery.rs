@@ -150,8 +150,12 @@ pub(crate) struct DeliveryRow {
     strikes: u8,
     /// Judged passes since the last failure or forgiven strike.
     clean_rounds: u8,
-    /// The monotonic second of the last failure. Means nothing without strikes.
+    /// The monotonic second the refusal for the last failure counts from. Means
+    /// nothing without strikes.
     struck_at: u32,
+    /// The monotonic second of the neighbour's last genuine answer, credited or
+    /// not.
+    answered_at: u32,
 }
 
 impl DeliveryRow {
@@ -268,6 +272,12 @@ impl<
     /// `sole_path` turns a refusal into a warning (§4.6). It overrides a
     /// refusal still running as well, or a neighbour struck while there was an
     /// alternative would stay refused after the alternative died.
+    ///
+    /// A refusal counts from now, or from when the neighbour's proof must have
+    /// lapsed if it answered nothing for longer than that. One that was out of
+    /// reach has carried nothing since, so it has served that time already. A
+    /// relay that falls silent on purpose gains nothing: it gets the same
+    /// strike and is off the route for as long.
     pub(super) fn judge_delivery(
         &mut self,
         neighbor: Mac,
@@ -275,9 +285,11 @@ impl<
         sole_path: bool,
     ) -> bool {
         let (now, base) = (self.now.as_secs() as u32, self.quarantine_base());
+        let proof_lasts = self.key_hold;
         let Some(row) = self.live_row(neighbor) else {
             return false;
         };
+        let last_answer = core::mem::replace(&mut row.answered_at, now);
         row.forget_old_strikes(now, base);
         if row.quarantined(now, base) && !sole_path {
             tracing::trace!(?neighbor, "auth: proof refused, neighbor is quarantined");
@@ -313,13 +325,15 @@ impl<
         }
         row.clean_rounds = 0;
         row.strikes = (row.strikes + 1).min(MAX_STRIKES);
-        row.struck_at = now;
+        row.struck_at = now; // Not built yet.
+        let _ = (last_answer, proof_lasts);
+        let credited = sole_path || !row.quarantined(now, base);
         tracing::debug!(
             ?neighbor,
             sent,
             accepted,
             strikes = row.strikes,
-            sole_path,
+            credited,
             "auth: next hop is not delivering"
         );
         alarm!(
@@ -330,7 +344,7 @@ impl<
             sent,
             accepted
         );
-        sole_path
+        credited
     }
 
     /// Seconds the first refusal lasts: [`QUARANTINE_INTERVALS`] of the
@@ -439,6 +453,7 @@ impl<
             strikes: 0,
             clean_rounds: 0,
             struck_at: 0,
+            answered_at: self.now.as_secs() as u32,
         })
     }
 }
@@ -707,7 +722,9 @@ mod tests {
             self.wait(2);
             let nonce = self.a.issue_challenge(mac(3)).expect("a live neighbour");
             let body = self.b.answer_challenge(mac(2), &nonce).expect("live");
-            self.a.verify_challenge_response(mac(3), &body, sole_path)
+            self.a
+                .verify_challenge_response(mac(3), &body, sole_path)
+                .expect("a genuine answer")
         }
 
         fn round(&mut self) -> bool {
@@ -806,7 +823,10 @@ mod tests {
         let nonce = pair.a.issue_challenge(mac(3)).expect("live");
         let body = pair.b.answer_challenge(mac(2), &nonce).expect("live");
         pair.data(40, 40);
-        assert!(pair.a.verify_challenge_response(mac(3), &body, false));
+        assert_eq!(
+            pair.a.verify_challenge_response(mac(3), &body, false),
+            Some(true)
+        );
         assert!(pair.round());
         assert_eq!(pair.strikes(), 0);
     }
@@ -830,6 +850,7 @@ mod tests {
     fn each_failure_doubles_the_refusal() {
         let mut pair = Pair::proven();
         for doublings in [0, 1, 2, 3, 4, 5, 5] {
+            assert!(pair.round(), "it has the route back");
             pair.data(16, 0);
             assert!(!pair.round());
             pair.wait((BASE << doublings) - 1);
@@ -875,6 +896,43 @@ mod tests {
         assert_eq!(pair.strikes(), 1);
         assert!(pair.round());
         assert_eq!(pair.strikes(), 0);
+    }
+
+    /// A neighbour that was out of reach has been off the route since its proof
+    /// lapsed, and that time counts toward the refusal. It still gets the
+    /// strike. (`set_key_hold` rounds the proof's 6 s up to 7.)
+    #[test]
+    fn time_out_of_reach_counts_toward_the_refusal() {
+        let mut pair = Pair::proven();
+        pair.data(16, 0);
+        pair.wait(7 + BASE - 2);
+        assert!(pair.round(), "all of it served");
+        assert_eq!(pair.strikes(), 1);
+
+        pair.data(16, 0);
+        pair.wait(7 + BASE - 2);
+        assert!(!pair.round(), "the second refusal is twice as long");
+        pair.wait(BASE - 1);
+        assert!(pair.a.is_quarantined(mac(3)));
+        pair.wait(1);
+        assert!(!pair.a.is_quarantined(mac(3)));
+    }
+
+    /// Only silence counts. A neighbour that answers while it is refused, and
+    /// is then judged on what the old proof still sent it, waits in full.
+    #[test]
+    fn an_answering_neighbour_serves_no_time_early() {
+        let mut pair = Pair::proven();
+        pair.data(16, 0);
+        assert!(!pair.round());
+        pair.data(16, 0);
+        for _ in 0..9 {
+            assert!(!pair.round());
+        }
+        assert!(!pair.round(), "judged on the second sixteen");
+        assert_eq!(pair.strikes(), 2);
+        pair.wait(2 * BASE - 1);
+        assert!(pair.a.is_quarantined(mac(3)));
     }
 
     /// Test 8: a relay repeating the neighbour's genuine OGMs cannot wipe the
