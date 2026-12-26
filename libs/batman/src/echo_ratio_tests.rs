@@ -232,7 +232,7 @@ fn path(via: u8, tq: u8, seqno: u32, heard_ms: u32) -> NeighborStats {
     NeighborStats {
         neighbor_ident: mac(via),
         last_tq: tq,
-        last_ttl: crate::EMIT_TTL,
+        last_ttl: 0,
         last_seqno: seqno,
         last_heard: Millis::from_duration(at(heard_ms)),
         interval_estimate_ms: 1_000,
@@ -251,6 +251,7 @@ fn node(paths: &[NeighborStats], heard: &[(u8, u32)]) -> Engine {
         best_next_hop: None,
         max_tq: 0,
         advertised_tq: None,
+        advertised_ttl: 0,
         last_seqno: paths[0].last_seqno,
         resync_watch: None,
         paths: paths.iter().cloned().collect(),

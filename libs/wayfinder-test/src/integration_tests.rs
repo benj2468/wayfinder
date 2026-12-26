@@ -5556,3 +5556,84 @@ fn a_failed_delivery_check_still_moves_traffic_off_a_dead_link() {
         assert!(lost <= 70, "phase {phase}: {lost} frames lost");
     }
 }
+
+/// Design 66 (wf-z3r0): on a four by ten grid whose links lose three frames in
+/// ten, long paths read 0. The links then come clean, and no route may still
+/// point in a circle: unless the shorter of two paths at 0 wins, some do for
+/// more than a minute.
+#[test]
+fn a_mesh_longer_than_the_tq_scale_does_not_loop() {
+    setup();
+    const ROWS: usize = 4;
+    const COLUMNS: usize = 10;
+    let name = |row: usize, col: usize| format!("r{row}c{col}");
+    let names: Vec<String> = (0..COLUMNS)
+        .flat_map(|col| (0..ROWS).map(move |row| name(row, col)))
+        .collect();
+    let mut cables = Vec::new();
+    for col in 0..COLUMNS {
+        for row in 0..ROWS {
+            if row + 1 < ROWS {
+                cables.push((name(row, col), name(row + 1, col)));
+            }
+            if col + 1 < COLUMNS {
+                cables.push((name(row, col), name(row, col + 1)));
+            }
+        }
+    }
+    let mut config = TestConfig::default();
+    for (a, b) in &cables {
+        let switch = TestSwitchConfig::shared(format!("{a}-{b}"));
+        config.switches.push(switch);
+    }
+    let mut ports = Vec::new();
+    for machine in &names {
+        let links: Vec<LinkConfig> = cables
+            .iter()
+            .filter(|(a, b)| a == machine || b == machine)
+            .map(|(a, b)| LinkConfig::test(format!("{a}-{b}")))
+            .collect();
+        ports.extend((0..links.len()).map(|iface| (machine, iface)));
+        config.machines.push(TestMachineConfig {
+            name: machine.clone(),
+            wayfinder: Config {
+                links,
+                ..Default::default()
+            },
+        });
+    }
+    let mut harness = config.validate().unwrap();
+    let set_loss = |harness: &mut TestHarness, loss: f64| {
+        for (machine, iface) in &ports {
+            harness.set_link_loss(machine, *iface, loss, 0.0);
+        }
+    };
+    set_loss(&mut harness, 0.3);
+    harness.advance_trickle(Duration::from_secs(150));
+    set_loss(&mut harness, 0.0);
+    harness.advance_trickle(Duration::from_secs(180));
+
+    let from = harness.get_machine(&name(0, 0)).ident;
+    let far = harness.get_machine(&name(ROWS - 1, COLUMNS - 1)).ident;
+    let at_zero = harness
+        .machines
+        .values()
+        .flat_map(|m| m.router().originator_table())
+        .filter(|r| r.best_next_hop.is_some() && r.max_tq == 0)
+        .count();
+    assert!(at_zero > 100, "only {at_zero} routes at 0: too few to test");
+    assert_forwarding_graph_loop_free(&harness);
+    harness.advance_trickle(Duration::from_secs(210));
+    assert_forwarding_graph_loop_free(&harness);
+
+    harness
+        .get_machine_mut(&name(0, 0))
+        .send_local(far, b"end to end");
+    harness.settle();
+    assert_eq!(
+        harness
+            .get_machine(&name(ROWS - 1, COLUMNS - 1))
+            .local_deliveries(),
+        vec![host_frame(far, from, b"end to end")]
+    );
+}

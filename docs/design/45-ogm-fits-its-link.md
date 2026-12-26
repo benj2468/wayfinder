@@ -5,6 +5,10 @@
 §3.6) is implemented, with the changes noted in those sections and in §9.
 Part 2 (§3.3, §3.5) is not. Fixes wf-233.
 
+**Amended by design 68:** Part 2 is replaced by alternative F of §8, stripping
+every revocation from a relayed OGM. Design 68 §4 has the measurements that §8
+lacked.
+
 **Scope:**
 - `libs/wayfinder-driver-core`: `poll_due_ogms`, `poll_due_all`,
   `plan_dispatch` and `DispatchPlan`, plus one new `plan_deferred`.
