@@ -6,8 +6,10 @@
 
 use heapless::Vec as HVec;
 use interfaces::frame::Mac;
+use wayfinder_auth::Clocked;
 use wayfinder_auth::RevocationRecord;
 
+use super::EXPIRY_MARGIN_SECS;
 use super::MAX_REVOKE_PER_OGM;
 
 /// One known revocation plus its remaining re-flood budget.  The signed record
@@ -18,6 +20,8 @@ use super::MAX_REVOKE_PER_OGM;
 struct KnownRevocation {
     /// The mesh-root-signed record, verified before it was stored.
     record: RevocationRecord,
+    /// The record's [`digest`](RevocationRecord::digest), hashed once.
+    digest: u32,
     /// Remaining OGM emissions that will carry this record; counts down to 0.
     floods_left: u8,
     /// The interfaces an OGM has carried this record out of, one bit each.
@@ -73,6 +77,29 @@ impl<const N: usize> RevocationList<N> {
         self.records().find(|r| r.node_mac == mac.0)
     }
 
+    /// The XOR of the digests of the records that still have more than
+    /// [`EXPIRY_MARGIN_SECS`] to run by `wall`, or `None` if there are none.
+    ///
+    /// Without a clock every record counts, as nothing is pruned then either.
+    pub(super) fn live_digests(&self, wall: Clocked) -> Option<u32> {
+        self.entries
+            .iter()
+            .filter(|k| {
+                let last_counted = k.record.not_after.get().saturating_sub(EXPIRY_MARGIN_SECS);
+                match wall {
+                    Clocked::At(now) | Clocked::AtLeast(now) => now < last_counted,
+                    Clocked::Unknown => true,
+                }
+            })
+            .map(|k| k.digest)
+            .reduce(|a, b| a ^ b)
+    }
+
+    /// Whether the next record for a new MAC evicts one.
+    pub(super) fn is_full(&self) -> bool {
+        self.entries.is_full()
+    }
+
     /// Offer `attach` the records the next OGM out of `iface_idx` should
     /// carry, until it answers `false` for want of room or has taken
     /// [`MAX_REVOKE_PER_OGM`].
@@ -123,6 +150,7 @@ impl<const N: usize> RevocationList<N> {
     /// bound worth surfacing rather than hiding.
     pub(super) fn upsert(&mut self, record: RevocationRecord, floods_left: u8, now_unix: u64) {
         let known = KnownRevocation {
+            digest: record.digest(),
             record,
             floods_left,
             crossed: 0,

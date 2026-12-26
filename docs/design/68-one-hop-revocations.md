@@ -1,9 +1,9 @@
 # 68 — Send a revocation one hop, and only to a neighbour that lacks it
 
-**Status:** Proposed. Ben's idea (2026-12-26): strip every revocation from an
-advert a relay passes on, let each node send them only in its own adverts, use a
-hash to see which neighbours still need them, and do not add airtime. Merging
-this accepts §10's recommendations.
+**Status:** Accepted (#598), and step 2 of §9 is built. Ben's idea
+(2026-12-26): strip every revocation from an advert a relay passes on, let each
+node send them only in its own adverts, use a hash to see which neighbours still
+need them, and do not add airtime.
 
 Amends design 45 (replaces its Part 2, §3.3 and §3.5) and design 48 (replaces
 its 14 B digest, §3.1 to §3.5). PR #585, which implements design 45's Part 2,
@@ -71,7 +71,8 @@ never read. Together they hold:
 | 0 to 14 | the hash of this node's live revocations, never 0. All 16 bits are 0 if it holds none |
 
 The hash is `Blake2s(label ‖ seqno ‖ X)`, cut to 15 bits, with a result of 0
-sent as 1. `X` is the XOR of a 4-byte hash of each live record. Those are
+sent as 1. `X` is the XOR of a 4-byte hash of each live record's signed fields (not
+of its signature: two valid signatures on one statement are the same revocation). Those are
 computed when a record is stored, as in design 48 §3.1. "Live" is also as defined
 there, including the 300 s margin before a record expires.
 
@@ -297,10 +298,21 @@ nothing needs reserving before a stable v1, so this is the time to do it.
   88 B frame of its own. Every 5 s, that adds about 0.1 points of airtime per
   node on 802.15.4, with no revocation too. On LoRa every 30 s it added 0.6 to
   0.8 points, on top of 2.4 to 3.2. It was not faster overall.
-- **Blind repeats with no hash** (step 1 alone). This gets nearly all of the
+- **Blind repeats with no hash** (stripping alone). This gets nearly all of the
   airtime saving. But a node that misses all 6 still never learns (`wf-296`), and full
-  certificates still keep a revocation off BLE. It would be the choice if signing
-  the hash, and so updating every node together, were not acceptable.
+  certificates still keep a revocation off BLE. **On a busy LoRa link it is worse than
+  what we have**, which the runs in §4 were too quiet to show. In the four-node LoRa
+  scene of `red_team._jammed_revocation_run` with the jammer off, the node two hops away
+  missed the revocation in this many runs (60 seeds each, less
+  those where the four never formed a mesh):
+
+  | coding rate | records relayed, as today | strip, 6 blind | strip, hash |
+  |---|---|---|---|
+  | 4/5 | 4 of 60 | 25 of 60 | 0 of 60 |
+  | 4/7 | 14 of 60 | 35 of 60 | 5 of 60 |
+  | 4/8 | 9 of 56 | 31 of 56 | 0 of 56 |
+
+  So stripping must not land before the hash and the sending rule.
 - **A fixed first repair wait of 60 s.** One `i_max` did better or as well in every
   lossy case for the same airtime. The node jammed for 60 s learned 16 s after it could
   hear again, not 51 s.
@@ -325,13 +337,16 @@ losing that certificate (#594), so it needs its own simulation first.
 Each is a PR with its failing tests first. All of them land before boards are
 updated.
 
+**Built in the order 2, 3, 1, 4.** Stripping alone loses revocations on a busy LoRa link
+(§8), so it waits for the hash and the sending rule.
+
 1. **routing-engineer.** The relay drops `Revoke` records (`stamped_len`,
    `stamp_prev_sender`), with a fuzz run. Its tests must show that 6 blind repeats still
    reach every node on a clean line, and that no relayed OGM carries a record, both for one that
    waits in the re-flood queue and for one too long to.
 2. **security-engineer**, reviewed by the routing-engineer for the two header fields in
    `libs/batman/src/wire.rs`. The hash: computed, signed, checked, and in the
-   `last_ogm` memo. The Wireshark dissector shows it.
+   `last_ogm` memo. The Wireshark dissector shows it. **Built.** Nothing reads it yet.
 3. **security-engineer.** The sending rule of §3.4, with the table of §3.3. Test a new
    record, a lost acknowledgement, a jammed node, a full neighbour, a full table, a
    neighbour that switches between agreeing and not, a set larger than one OGM, and a
@@ -355,7 +370,7 @@ is still refused there, as on `main` today (`wf-233`).
    81% less added airtime, and that a node which missed the record gets it later.
    **Decided 2026-12-26: yes.**
 2. **Sign the hash, so that all nodes must be updated together?** Recommended: yes, now,
-   before a stable release. If not, step 1 alone still saves most of the airtime (§8).
+   before a stable release. **Decided 2026-12-26: yes.**
 3. **Close #585?** This replaces nearly all its code. **Decided 2026-12-26: yes**, and it is
    closed. Its two new beans are in this PR: `wf-xw0d`, and `wf-5yr6` (show a
    neighbour that still lacks a revocation), which goes with step 4.

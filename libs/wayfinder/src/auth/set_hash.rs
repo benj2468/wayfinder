@@ -2,6 +2,37 @@
 //! in two header bytes, so a neighbour can see that the two sets differ
 //! (design 68 §3.2).
 
+use wayfinder_auth::revocation_set_hash;
+
+use super::*;
+
+/// The bit of the hash that says the sender's list is full, so it can only take
+/// in a record by dropping another.
+const LIST_FULL: u16 = 1 << 15;
+
+impl<
+    const MAX_NEIGHBOR_KEYS: usize,
+    const MAX_REVOKED: usize,
+    const MAX_IN_FLIGHT_CERT_REQUESTS: usize,
+    const MAX_PENDING_REPLIES: usize,
+> OgmAuth<MAX_NEIGHBOR_KEYS, MAX_REVOKED, MAX_IN_FLIGHT_CERT_REQUESTS, MAX_PENDING_REPLIES>
+{
+    /// What this node's OGM numbered `seqno` says about the revocations it
+    /// holds: [`revocation_set_hash`] in the low 15 bits and [`LIST_FULL`], or 0
+    /// if none is live.
+    pub(super) fn revocation_hash(&self, seqno: u32) -> u16 {
+        let Some(digests) = self.revocations.live_digests(self.wall) else {
+            return 0;
+        };
+        let full = if self.revocations.is_full() {
+            LIST_FULL
+        } else {
+            0
+        };
+        revocation_set_hash(seqno, digests) | full
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::testutil::*;
@@ -137,8 +168,8 @@ mod tests {
         }
     }
 
-    /// The hash covers the sender's set after this OGM's own records, so the
-    /// receiver can take them in and compare.
+    /// The hash covers the records the OGM itself carries, so a receiver compares
+    /// after taking them in.
     #[test]
     fn an_ogm_with_a_hash_verifies_and_its_records_give_the_same_hash() {
         let mut a = member(&authority(), 2, mac(2), 1000);

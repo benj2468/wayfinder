@@ -360,12 +360,15 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// Plus 8 for keeping neighbours' keys in a full cache (wf-k3y5): how long a
 /// hold lasts and the neighbour to challenge for one. The end of each hold fits
 /// in its entry's padding.
+/// Plus 24 for the signed revocation hash (design 68): a 4 B digest per
+/// revocation slot (4 on this profile), and two bytes in each neighbour's memo
+/// of its last OGM, which mostly fit its padding.
 #[test]
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();
     assert!(
-        size <= 16_248,
-        "a board-sized router is {size} B, up from 16,248 B; if that growth is \
+        size <= 16_272,
+        "a board-sized router is {size} B, up from 16,272 B; if that growth is \
          intended, raise this bound and say why in the commit"
     );
 }
