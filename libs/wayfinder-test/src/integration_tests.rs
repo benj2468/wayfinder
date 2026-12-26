@@ -735,7 +735,10 @@ fn test_authenticated_unicast_delivers_and_strips_tag() {
     // key (required to tag/verify directed frames), and settle so the
     // next-hop proof challenge/response round trip completes too — a route
     // whose next hop has not yet proven itself is refused by `send_local`.
+    // Twice: a neighbour's first answer only starts its delivery count
+    // (design 36 §4.4).
     converge_at(&mut harness, Duration::from_secs(1));
+    converge_at(&mut harness, Duration::from_secs(2));
     for router in harness.machines.values() {
         assert_eq!(router.router().originator_table().count(), 1);
     }
@@ -781,7 +784,9 @@ fn an_unanchored_mesh_still_routes_and_tags() {
     enable_auth_unanchored(harness.get_machine_mut("machine1"), &authority, 0);
     enable_auth_unanchored(harness.get_machine_mut("machine2"), &authority, 1);
 
+    // Twice: the first proof answer is not credited (design 36 §4.4).
     converge_at(&mut harness, Duration::from_secs(1));
+    converge_at(&mut harness, Duration::from_secs(2));
     for router in harness.machines.values() {
         assert_eq!(
             router.router().originator_table().count(),
@@ -1010,10 +1015,12 @@ fn test_revocation_floods_and_shuns_node() {
     enable_auth(harness.get_machine_mut("machine2"), &authority, 1);
     enable_auth(harness.get_machine_mut("machine3"), &authority, 2);
 
-    // Converge: every node learns the other two over signed OGMs. Two rounds:
-    // a relay passes nothing on until it has proven a next hop (design 29).
+    // Converge: every node learns the other two over signed OGMs. Three
+    // rounds: a relay passes nothing on until it has proven a next hop
+    // (design 29), and that takes two answers (design 36 §4.4).
     converge_at(&mut harness, Duration::from_secs(1));
     converge_at(&mut harness, Duration::from_secs(2));
+    converge_at(&mut harness, Duration::from_secs(3));
     for r in harness.machines.values() {
         assert_eq!(r.router().originator_count(), 2);
     }
@@ -1025,12 +1032,12 @@ fn test_revocation_floods_and_shuns_node() {
         harness
             .get_machine_mut("machine1")
             .router_mut()
-            .ingest_revocation(&record, Duration::from_secs(1)),
+            .ingest_revocation(&record, Duration::from_secs(3)),
         "machine1 must accept the authority-signed revocation"
     );
 
     // Drive an OGM round so the purge floods, then age out the shunned node.
-    converge_at(&mut harness, Duration::from_secs(2));
+    converge_at(&mut harness, Duration::from_secs(4));
     age_out(&mut harness);
 
     // machine2 learned the revocation purely by verifying machine1's OGM.

@@ -235,7 +235,7 @@ impl<
                 // too-late frame never counts as delivered. The identity is the
                 // one whose key just checked the tag, so the key table is not
                 // searched a second time (design 36 §4.7).
-                self.note_directed_accepted(src, ed_pubkey);
+                self.note_directed_accepted(src, ed_pubkey, frame);
                 self.renew_hold(src);
                 true
             }
@@ -2315,7 +2315,8 @@ mod tests {
         peer.tag_directed(mac(100), &frame, &mut trailer)
             .expect("the peer holds the node's key");
         assert!(node.verify_directed_nonce_fresh(m, &frame, &trailer));
-        assert!(node.verify_challenge_response(m, &body));
+        // Whether the first answer is credited is not what these tests are about.
+        node.verify_challenge_response(m, &body, false);
     }
 
     /// wf-k3y5: a node caches a key for every originator it hears of, however

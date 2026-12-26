@@ -68,15 +68,21 @@ def test_a_wormhole_draws_the_route_through_itself():
     assert flow.delivery_ratio() == 1.0
 
 
-def test_a_control_only_wormhole_swallows_the_traffic_it_attracted():
+def test_a_control_only_wormhole_loses_the_route_it_attracted():
+    """It draws the route, swallows what is sent, and is refused for it
+    (design 36)."""
     sim = _mesh_sim()
     tunnel = sim.wormhole("eve_a", "eve_b", passes=control_only, at_s=ONSET_S)
+    caught = sim.stream("field", "hq", rate_hz=10.0, start_s=ONSET_S, duration_s=15.0)
     flow = sim.stream("field", "hq", rate_hz=10.0, start_s=60.0, duration_s=20.0)
+    sim.run(until_s=ONSET_S + 5.0)
+    assert sim.next_hop("field", "hq") == "hq"
     sim.run(until_s=85.0)
 
-    assert sim.next_hop("field", "hq") == "hq"
-    assert flow.delivery_ratio() == 0.0
-    assert tunnel.withheld >= len(flow.sent)
+    assert tunnel.withheld > 0
+    assert caught.delivery_ratio() < 0.5
+    assert sim.next_hop("field", "hq") == "r3"
+    assert flow.delivery_ratio() == 1.0
 
 
 def test_the_route_recovers_once_the_wormhole_closes():

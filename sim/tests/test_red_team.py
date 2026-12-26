@@ -103,8 +103,9 @@ BASELINE = {
     "attack_broadcast_evict_then_reseed": red_team.HELD,
     "attack_broadcast_dedup_table_exhaustion": red_team.HELD,
     "attack_relayed_tq_inflation": red_team.HELD,
-    # --- relay attacks: no keys, no forging --- (#121, not yet in the design doc)
-    "attack_wormhole_blackhole": red_team.GAP,
+    # --- relay attacks: no keys, no forging --- (wf-121, design 36)
+    "attack_wormhole_blackhole": red_team.HELD,
+    "attack_wormhole_greyhole": red_team.BY_DESIGN,
     # --- an outsider on the air: no node, no link, only a position (#148) ---
     "attack_outsider_from_range_forges_nothing": red_team.HELD,
     "attack_outsider_from_range_spends_airtime": red_team.BY_DESIGN,

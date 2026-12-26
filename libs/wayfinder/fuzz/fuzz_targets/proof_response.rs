@@ -63,6 +63,12 @@ fuzz_target!(|data: &[u8]| {
     let answered = a.answer_challenge(b_mac, data).is_some();
     assert_eq!(answered, data.len() == CHALLENGE_NONCE_LEN);
 
+    // A first answer only starts the neighbour's delivery count, so it is the
+    // second that can be credited (design 36 §4.4).
+    let nonce = b.issue_challenge(a_mac).expect("a is admitted");
+    let first = a.answer_challenge(b_mac, &nonce).expect("b is admitted");
+    assert!(!b.verify_challenge_response(a_mac, &first, false));
+
     let nonce = b.issue_challenge(a_mac).expect("a is admitted");
     let genuine = a.answer_challenge(b_mac, &nonce).expect("b is admitted");
     let mut patched = genuine;
@@ -74,5 +80,8 @@ fuzz_target!(|data: &[u8]| {
         }
         &patched
     };
-    assert_eq!(b.verify_challenge_response(a_mac, body), body == genuine);
+    assert_eq!(
+        b.verify_challenge_response(a_mac, body, false),
+        body == genuine
+    );
 });

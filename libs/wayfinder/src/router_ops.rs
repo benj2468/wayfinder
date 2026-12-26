@@ -82,7 +82,7 @@ pub trait OgmAuthOps {
     /// `dst`: call it once the frame has at least one interface to go out on,
     /// never merely because it was tagged. See
     /// [`OgmAuth::note_directed_sent`].
-    fn note_directed_sent(&mut self, dst: Mac);
+    fn note_directed_sent(&mut self, dst: Mac, frame: &[u8]);
 
     /// Whether `trailer` is a valid pairwise tag from `src` over `frame`.
     ///
@@ -130,8 +130,8 @@ impl<
         OgmAuth::tag_directed(self, dst, frame, trailer)
     }
 
-    fn note_directed_sent(&mut self, dst: Mac) {
-        OgmAuth::note_directed_sent(self, dst)
+    fn note_directed_sent(&mut self, dst: Mac, frame: &[u8]) {
+        OgmAuth::note_directed_sent(self, dst, frame)
     }
 
     fn verify_directed(&mut self, src: Mac, frame: &[u8], trailer: &[u8]) -> bool {

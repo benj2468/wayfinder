@@ -70,7 +70,7 @@ from wayfinder_sim.security import Credential, Mesh
 from wayfinder_sim.topology import pair, shared_lan
 from wayfinder_sim.topology import path as topology_path
 from wayfinder_sim.traffic import Flow
-from wayfinder_sim.wormhole import control_only
+from wayfinder_sim.wormhole import FramePredicate, control_only
 
 MESH_ROOT_SEED = bytes([0xA5]) * 32
 """Fixed mesh root, so a run is reproducible and MACs are stable between
@@ -3440,17 +3440,21 @@ def attack_relayed_tq_inflation() -> Finding:
     )
 
 
-def attack_wormhole_blackhole(seed: int = 0) -> Finding:
-    """Two radios with no keys, one in earshot of `hq` and one in earshot of
-    `field` four hops away, repeating each other's traffic verbatim -- except
-    application data, which they swallow.
+WORMHOLE_ONSET_S = 30.0
+"""When the wormhole cases open their tunnel, on a mesh that has converged."""
 
-    Nothing is forged: `field` hears `hq`'s genuine signed OGMs, and the
-    challenge it sends to make its next hop prove itself is carried to `hq`,
-    who answers it. Authentication says who built a frame and the proof says
-    who can answer now; neither says how far away they are. A design that
-    segregates by membership would not expect two non-members to decide where
-    a member's traffic goes.
+WORMHOLE_RUN_S = 300.0
+"""How long the wormhole cases run after that: several quarantines, so that
+the attacker's second and third tries are in the result."""
+
+
+def _wormhole_run(seed: int, passes: Callable[[Simulation], FramePredicate]):
+    """`field` streams to `hq` for `WORMHOLE_RUN_S` while two keyless radios
+    tunnel between them, carrying the frames that `passes(sim)` accepts.
+
+    Returns the share delivered, the share of the time the route ran through
+    the tunnel, the longest unbroken stretch of that, and whether `field`
+    names `hq` in a standing alarm. Raises if the mesh had not converged.
     """
     chain = ["hq", "r1", "r2", "r3", "field"]
     sim = Simulation(
@@ -3463,23 +3467,124 @@ def attack_wormhole_blackhole(seed: int = 0) -> Finding:
         seed=seed,
         mesh=mesh(),
     )
-    tunnel = sim.wormhole("eve_a", "eve_b", passes=control_only, at_s=30.0)
+    sim.wormhole("eve_a", "eve_b", passes=passes(sim), at_s=WORMHOLE_ONSET_S)
     before = sim.stream("field", "hq", rate_hz=10.0, start_s=20.0, duration_s=9.0)
-    after = sim.stream("field", "hq", rate_hz=10.0, start_s=60.0, duration_s=30.0)
-    sim.run(until_s=29.5)
-    honest_hop, honest_tq = sim.next_hop("field", "hq"), sim.tq_to("field", "hq")
-    sim.run(until_s=95.0)
-    hop, tq = sim.next_hop("field", "hq"), sim.tq_to("field", "hq")
-    if honest_hop != "r3" or before.delivery_ratio() < 0.9:
+    during = sim.stream(
+        "field",
+        "hq",
+        rate_hz=10.0,
+        start_s=WORMHOLE_ONSET_S,
+        duration_s=WORMHOLE_RUN_S,
+    )
+    sim.run(until_s=WORMHOLE_ONSET_S - 0.5)
+    if sim.next_hop("field", "hq") != "r3" or before.delivery_ratio() < 0.9:
         raise RuntimeError("the mesh had not converged before the wormhole opened")
 
-    captured = hop == "hq" and after.delivery_ratio() < 0.5
+    step_s = 0.25
+    steps = int(WORMHOLE_RUN_S / step_s)
+    held = longest = stretch = 0
+    for i in range(1, steps + 1):
+        sim.run(until_s=WORMHOLE_ONSET_S + i * step_s)
+        stretch = stretch + 1 if sim.next_hop("field", "hq") == "hq" else 0
+        held += stretch > 0
+        longest = max(longest, stretch)
+    alarm = ("next_hop_not_delivering", str(sim.mac("hq")))
+    alarmed = alarm in sim.driver("field").alarms()
+    return during.delivery_ratio(), held / steps, longest * step_s, alarmed
+
+
+def attack_wormhole_blackhole(seed: int = 0) -> Finding:
+    """Two radios with no keys, one in earshot of `hq` and one in earshot of
+    `field` four hops away, repeating each other's traffic verbatim -- except
+    application data, which they swallow.
+
+    Nothing is forged: `field` hears `hq`'s genuine signed OGMs, and the
+    challenge it sends to make its next hop prove itself is carried to `hq`,
+    who answers it. Authentication says who built a frame and the proof says
+    who can answer now; neither says how far away they are. A design that
+    segregates by membership would not expect two non-members to decide where
+    a member's traffic goes.
+
+    What gives the tunnel away is the answer itself: it reports, under the
+    key the tunnel does not have, how much of `field`'s data `hq` received
+    (design 36). The tunnel still takes the route for a few proof intervals
+    at each try, and each try costs it a longer wait.
+    """
+    delivered, held, longest_s, alarmed = _wormhole_run(seed, lambda _: control_only)
     return Finding(
         "Wormhole draws a route and blackholes it",
-        GAP if captured else HELD,
-        f"before: field->hq via {honest_hop}, TQ {honest_tq}, delivery "
-        f"{before.delivery_ratio():.0%}; after: via {hop}, TQ {tq}, delivery "
-        f"{after.delivery_ratio():.0%} ({tunnel.withheld} data frames swallowed)",
+        HELD if delivered >= 0.9 and alarmed else GAP,
+        f"over {WORMHOLE_RUN_S:.0f} s the tunnel holds field->hq for {held:.0%} "
+        f"of the time, {longest_s:.1f} s at most at once; delivery "
+        f"{delivered:.0%}; field {'names' if alarmed else 'does not name'} hq "
+        "in an alarm",
+    )
+
+
+def _carry_share(share: float) -> Callable[[Simulation], FramePredicate]:
+    """A tunnel that carries all control frames and `share` of the data."""
+
+    def build(_: Simulation) -> FramePredicate:
+        data = itertools.count(1)
+
+        def passes(frame: bytes) -> bool:
+            if control_only(frame):
+                return True
+            n = next(data)
+            return int(n * share) != int((n - 1) * share)
+
+        return passes
+
+    return build
+
+
+def _carry_then_swallow(carry_s: float) -> Callable[[Simulation], FramePredicate]:
+    """A tunnel that carries everything for `carry_s` each time it wins the
+    route, to work off its last failure, and then swallows the data until it
+    loses the route."""
+
+    def build(sim: Simulation) -> FramePredicate:
+        won_s = last_s = float("-inf")
+
+        def passes(frame: bytes) -> bool:
+            nonlocal won_s, last_s
+            if control_only(frame):
+                return True
+            now_s = sim.env.now / 1000.0
+            if now_s - last_s > 5.0:
+                won_s = now_s
+            last_s = now_s
+            return now_s - won_s < carry_s
+
+        return passes
+
+    return build
+
+
+def attack_wormhole_greyhole(seed: int = 0) -> Finding:
+    """The wormhole again, by attackers who know how it is caught: a neighbour
+    is refused when fewer than a quarter of the data frames sent to it arrive.
+
+    Three of them. One carries a tenth of the data, hoping that a few frames
+    are enough. One carries 30%, just above the limit. One carries everything
+    until its last failure is forgiven, eight good rounds, and then swallows
+    everything until it is caught again.
+
+    The second keeps the route, and that is the design's stated limit: a
+    radio that delivers 30% cannot be told from a poor link that does, and a
+    limit high enough to refuse it would cut off honest poor links too.
+    """
+    few, few_held, *_ = _wormhole_run(seed, _carry_share(0.1))
+    some, some_held, *_ = _wormhole_run(seed, _carry_share(0.3))
+    turns, turns_held, *_ = _wormhole_run(seed, _carry_then_swallow(17.0))
+    bounded = few >= 0.9 and some >= 0.25 and turns >= 0.85
+    return Finding(
+        "Wormhole carries just enough data to keep the route",
+        BY_DESIGN if bounded else GAP,
+        f"carrying 10%: holds the route {few_held:.0%} of the time, delivery "
+        f"{few:.0%}; carrying 30%: {some_held:.0%}, delivery {some:.0%}; "
+        f"carrying all, then none, in turns: {turns_held:.0%}, delivery "
+        f"{turns:.0%}",
     )
 
 
@@ -4792,6 +4897,7 @@ ATTACKS: list[Callable[[], Finding]] = [
     attack_relayed_tq_inflation,
     # --- relay attacks: no keys, no forging ---
     attack_wormhole_blackhole,
+    attack_wormhole_greyhole,
     # --- an outsider on the air: no node, no link, only a position ---
     attack_outsider_from_range_forges_nothing,
     attack_outsider_from_range_spends_airtime,

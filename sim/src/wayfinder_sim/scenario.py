@@ -1801,6 +1801,10 @@ class Simulation:
         if entry is None or not entry[0].drops(frame, entry[1]):
             return False
         self._insider_drops[name] = self._insider_drops.get(name, 0) + 1
+        # Its firmware knows what it dropped. Left counted, the frame would
+        # have the captured node's own router refuse the innocent next hop, and
+        # so give the route up.
+        self._states[name].driver.void_sent(frame)
         return True
 
     def _held_ms(self, name: str, frame: bytes) -> float:

@@ -1012,6 +1012,9 @@ pub enum AlarmKindData {
     Overloaded,
     /// A revocation still in force was forgotten for want of room.
     RevocationForgotten,
+    /// A neighbour answers for its key but receives little of the data sent to
+    /// it.
+    NextHopNotDelivering,
 }
 
 /// Who or what an alarm is about.
@@ -2017,6 +2020,7 @@ fn proto_alarm_kind(kind: AlarmKindData) -> AlarmKind {
         AlarmKindData::DeliveryEpochLost => AlarmKind::DeliveryEpochLost,
         AlarmKindData::Overloaded => AlarmKind::Overloaded,
         AlarmKindData::RevocationForgotten => AlarmKind::RevocationForgotten,
+        AlarmKindData::NextHopNotDelivering => AlarmKind::NextHopNotDelivering,
     }
 }
 

@@ -2395,10 +2395,16 @@ impl<
         // the engine's, and this is the seam between them. The
         // module never touches the proof table, so it can never
         // install a route on its own.
-        let proven = self
-            .auth
-            .as_mut()
-            .is_some_and(|auth| auth.verify_challenge_response(frame.src, body));
+        let Some(auth) = self.auth.as_mut() else {
+            return RxOutcome::empty();
+        };
+        // Whether refusing this neighbour would cut anything off is a routing
+        // question, so the engine answers it. An alternative that is itself
+        // refused is none.
+        let sole_path = self
+            .batman
+            .is_sole_path(now, frame.src, |m| !auth.is_quarantined(m));
+        let proven = auth.verify_challenge_response(frame.src, body, sole_path);
         if proven {
             debug!(neighbor = ?frame.src, "auth: next hop proved itself");
             self.batman.note_proven(now, frame.src, iface_idx);
@@ -10054,7 +10060,9 @@ mod nonce_session {
                 .auth()
                 .and_then(auth::OgmAuth::session_state)
                 .map(|s| s.1),
-            Some(1000),
+            // One more than the challenges: the draw behind the neighbour's
+            // delivery row (design 36 §4.3).
+            Some(1001),
             "the counter restarted at the reinstall"
         );
         nonces.sort_unstable();

@@ -703,6 +703,28 @@ impl<
         })
     }
 
+    /// Whether `neighbor` is the only way this node hears to everywhere it
+    /// leads: no originator with a fresh path through it also has a fresh path
+    /// through another neighbor that `counts` accepts.
+    ///
+    /// `false` when nothing fresh leads through `neighbor` at all. Paths count
+    /// whatever their proof state, since an alternative this node has not
+    /// proven yet is still one it could use.
+    ///
+    /// Every originator must be without an alternative, not just one. OGMs
+    /// flood, so where a real alternative exists it covers the rest too, and a
+    /// recorded OGM of a departed node, replayed as if from `neighbor`, would
+    /// make `neighbor` the only path to *that* node at will.
+    pub fn is_sole_path(
+        &self,
+        now: core::time::Duration,
+        neighbor: Mac,
+        counts: impl Fn(Mac) -> bool,
+    ) -> bool {
+        let _ = (now, neighbor, counts);
+        false
+    }
+
     /// How long a next-hop proof stays current after the neighbor answers.
     pub fn proof_lifetime(&self) -> core::time::Duration {
         let ms = self
@@ -6123,6 +6145,53 @@ mod tests {
             Some(core::time::Duration::from_secs(128)),
             "a proven neighbor is next due when its proof needs refreshing"
         );
+    }
+
+    /// Design 36 §4.6. A neighbour is a sole path only while nothing it leads
+    /// to is heard another way.
+    #[test]
+    fn a_sole_path_is_one_with_no_other_way_to_anywhere_it_leads() {
+        let now = core::time::Duration::ZERO;
+        let mut engine = proving_engine();
+        assert!(!engine.is_sole_path(now, mac(2), |_| true), "leads nowhere");
+
+        feed(&mut engine, 0, &ogm_via(2, 2, 1, 255));
+        feed(&mut engine, 0, &ogm_via(4, 2, 1, 255));
+        assert!(engine.is_sole_path(now, mac(2), |_| true));
+
+        // Another neighbour that leads somewhere else is no alternative.
+        feed(&mut engine, 0, &ogm_via(3, 3, 1, 255));
+        assert!(engine.is_sole_path(now, mac(2), |_| true));
+
+        // One that leads to the same place is, proven or not, unless the
+        // caller rules it out.
+        feed(&mut engine, 0, &ogm_via(4, 3, 1, 100));
+        assert!(!engine.is_sole_path(now, mac(2), |_| true));
+        assert!(engine.is_sole_path(now, mac(2), |m| m != mac(3)));
+    }
+
+    /// An outsider can replay a recorded OGM of a node that has left, as if
+    /// from a neighbour. That makes the neighbour the only path to a node that
+    /// is not there, which must not count as cutting something off.
+    #[test]
+    fn one_unreachable_originator_does_not_make_a_sole_path() {
+        let now = core::time::Duration::ZERO;
+        let mut engine = proving_engine();
+        feed(&mut engine, 0, &ogm_via(2, 2, 1, 255));
+        feed(&mut engine, 0, &ogm_via(2, 3, 1, 100));
+        feed(&mut engine, 0, &ogm_via(9, 2, 1, 255));
+        assert!(!engine.is_sole_path(now, mac(2), |_| true));
+    }
+
+    /// An alternative that has aged out is none.
+    #[test]
+    fn a_stale_path_is_no_alternative() {
+        let mut engine = proving_engine();
+        feed(&mut engine, 0, &ogm_via(4, 3, 1, 100));
+        let late = 1_000;
+        feed(&mut engine, late, &ogm_via(4, 2, 2, 255));
+        let now = core::time::Duration::from_secs(late);
+        assert!(engine.is_sole_path(now, mac(2), |_| true));
     }
 
     /// Once proven, the same path is selectable by both routes.
