@@ -71,9 +71,9 @@ Design 36 is accepted with every recommendation in its §9 (Ben, on wf-208), so 
 The last part of design 36 (§4.4-§4.6): a node now judges the delivery report in each next-hop proof. A neighbour that received under a quarter of the data sent to it is refused, for longer each time, and named in a `next_hop_not_delivering` alarm. If this node hears no other way, the neighbour is alarmed and kept.
 
 - The check: `OgmAuth::judge_delivery` (`libs/wayfinder/src/auth/delivery.rs`). Its one caller is `CentralRouter`'s handling of a proof response (`libs/wayfinder/src/lib.rs`), which every host and board shell goes through.
-- `attack_wormhole_blackhole` is HELD on seeds 0-9: the tunnel holds the route 4-5% of the time, 8.0 s at most, and 94-95% is delivered over 300 s, where it was 0%.
+- While a refused neighbour is still in use, as a sole path or on an old proof, the engine ranks it last and offers its route at TQ 0 (`BatmanEngine::note_refused`, called from the same place in `CentralRouter`). Without that, an honest neighbour kept routing through this node, offered it nothing, and left the tunnel a sole path for good.
+- Three red-team cases are HELD, seeds 0-9, 300 s: `attack_wormhole_blackhole` (96-97% delivered, where it was 0%), `attack_wormhole_repeats_many_members` (4, 6 and 8 members: 77-88% over the run, 98-100% in its last quarter) and `attack_wormhole_poses_as_the_only_way` (a tunnel that withholds other nodes' adverts: 96-97%).
 - A tunnel that carries 30% of the data keeps the route. That is the design's stated limit (`attack_wormhole_greyhole`).
-- A tunnel that swallows the data and then goes silent does best: 7-8% of the time, 88-90% delivered.
-- An honest neighbour that was out of reach can be refused when it returns. Time away counts toward the refusal; what is left of the cost is in design 36 §11.3.
-- At the default advert schedule one capture lasts about 100 s. wf-rsgz would shorten it; wf-3ll3 shows the figures to an operator.
+- An honest neighbour that was out of reach can be refused when it returns, and a node whose links are all poor loses about 2 points of delivery. Design 36 §11.3 has the cost.
+- At the default advert schedule one capture lasts up to 56 s. wf-3ll3 shows the figures to an operator.
 - Differences from the design, and all measurements: design 36 §11.
