@@ -7,7 +7,7 @@ priority: normal
 tags:
     - area::sim
 created_at: 2026-12-23T01:00:25Z
-updated_at: 2026-12-25T20:07:04Z
+updated_at: 2026-12-25T23:07:24Z
 ---
 
 🤖 **ml-engineer**: found while fixing wf-dfgp.
@@ -24,4 +24,8 @@ Possible fix, in the sim's lane: derive each node's automatic MAC from the run s
 
 ## Summary of Changes
 
-Closed after checking `main`: what was left here landed with wf-zywu's PRs. `Simulation` draws each run's OGM schedule from its `seed` unless told otherwise (`_auto_mac_prefix`, `sim/src/wayfinder_sim/scenario.py`), every sweep takes `--mac-offset`, and `sim/tests/test_mac_seed.py` pins it. Signed runs, whose MACs come from their keys, are still to do and stay on wf-zywu.
+🤖 **ml-engineer**: every run averaged over seeds in `sim/scenarios` outside the red-team battery now draws its own OGM schedule.
+
+- Unsigned nodes: `Simulation` draws the automatic MACs from the run's seed by default (#551, `sim/src/wayfinder_sim/scenario.py`, `_auto_mac_prefix`).
+- Signed nodes: `captured_device.build_simulation` draws the mesh root from the seed (`captured_device.mesh`), which is what `captured_device.py`, `selective_forwarding.py` and `delivery_reports.py` run on.
+- The red-team battery's outsider sweeps still share one schedule. That is the security-engineer's file, and has its own bean.

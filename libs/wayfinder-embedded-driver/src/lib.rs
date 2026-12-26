@@ -777,7 +777,7 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
             Either::Second(()) => {
                 let now = clock.now();
                 router.set_auth_time(now, wall.posture(now));
-                poll_due_all(router, now, tx_buffer, stage);
+                poll_due_all(router, now, fan_out, tx_buffer, stage);
                 now
             }
         };
@@ -1211,7 +1211,7 @@ impl<
             Either3::Second(()) => {
                 let now = clock.now();
                 router.set_auth_time(now, wall.posture(now));
-                poll_due_all(router, now, tx_buffer, stage);
+                poll_due_all(router, now, fan_out, tx_buffer, stage);
                 // Explicit, because `poll_due_all` deliberately excludes it:
                 // renewal is only safe to start on a shell that can make the
                 // answer durable, and this is that shell.

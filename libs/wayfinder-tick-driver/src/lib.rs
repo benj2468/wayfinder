@@ -515,7 +515,13 @@ impl Driver {
         }
 
         if ogms {
-            poll_due_ogms(&mut self.router, now, &mut self.tx_buffer, &mut stage);
+            poll_due_ogms(
+                &mut self.router,
+                now,
+                &self.fan_out,
+                &mut self.tx_buffer,
+                &mut stage,
+            );
         }
         if keepalives {
             poll_due_keepalives(&mut self.router, now, &mut self.tx_buffer, &mut stage);

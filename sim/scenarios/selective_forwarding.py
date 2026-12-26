@@ -20,9 +20,25 @@ of packets that reached HQ, the share that were handed to the captured radio
 the blackhole how long until delivery was sustained again
 (`Flow.restored_after`).
 
-On some seeds the team's traffic moves to another relay for part of the run
-even with everyone honest (seed 4: 28% of packets). A selective forwarder
-loses less on those seeds; that movement is not detection.
+The team's route alternates between two relays even with everyone honest: its
+first hop changes 21 times in the 60 s after the onset (median of the 40 runs
+below, 0 to 29), so the captured radio is handed only 55% of the packets. What
+a selective forwarder does not swallow went by the other relay, which is that
+switching and not detection. It began with #514; wf-dt0k has the numbers and asks
+whether it is intended.
+
+Medians over seeds 0-9, each on four OGM schedules (`--mac-offset` 0, 1000,
+5000, 9000), with the lowest and highest of the 40 runs, on `main` at d24e56e:
+
+| behaviour | delivered after the onset | handed to the captured radio |
+| --- | --- | --- |
+| honest | 0.998 (0.992-1.000) | 0.55 (0.20-1.00) |
+| grayhole | 0.728 (0.496-0.898) | 0.54 (0.23-1.00) |
+| selective forwarding | 0.447 (0.000-0.689) | 0.55 (0.31-1.00) |
+| blackhole | 0.976 (0.942-1.000) | 0.02 (0.00-0.05) |
+
+The four draws' own medians differ by up to 0.05 (grayhole) and 0.03 (the
+others).
 
 Run: `uv run --group sim python sim/scenarios/selective_forwarding.py
 [--export DIR]`
@@ -141,11 +157,14 @@ def _stream_seq(frame: bytes, flow_id: int) -> int | None:
     return None if decoded is None else decoded[1]
 
 
-def run_attack(behaviour: str, seed: int = 0) -> AttackRun:
+def run_attack(
+    behaviour: str, seed: int = 0, *, mac_seed: int | None = None
+) -> AttackRun:
     """Converge, pick the relay carrying team→HQ, and have it behave as
-    `BEHAVIOURS[behaviour]` from `ATTACK_AT_S`."""
+    `BEHAVIOURS[behaviour]` from `ATTACK_AT_S`. `mac_seed` draws the run's OGM
+    schedule; unset, it follows `seed`."""
     insider = BEHAVIOURS[behaviour]
-    sim = build_simulation(seed, joiners=False)
+    sim = build_simulation(seed, joiners=False, mac_seed=mac_seed)
     flow = sim.stream(
         TEAM,
         HQ,
@@ -199,9 +218,13 @@ def run_attack(behaviour: str, seed: int = 0) -> AttackRun:
 Sweep = Mapping[str, Sequence[AttackRun]]
 
 
-def run_sweep(seeds: Sequence[int] = SWEEP_SEEDS) -> Sweep:
-    """Every behaviour over every seed."""
-    return {name: tuple(run_attack(name, s) for s in seeds) for name in BEHAVIOURS}
+def run_sweep(seeds: Sequence[int] = SWEEP_SEEDS, *, mac_offset: int = 0) -> Sweep:
+    """Every behaviour over every seed, each seed on an OGM schedule of its own
+    (`mac_seed = seed + mac_offset`)."""
+    return {
+        name: tuple(run_attack(name, s, mac_seed=s + mac_offset) for s in seeds)
+        for name in BEHAVIOURS
+    }
 
 
 def _median(runs: Sequence[AttackRun], field: str) -> float:
@@ -325,10 +348,18 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--export", type=Path, help="write showcase JSON into this directory"
     )
     parser.add_argument("--quick", action="store_true", help="three seeds")
+    parser.add_argument(
+        "--mac-offset",
+        type=int,
+        default=0,
+        help="draw every seed's OGM schedule from seed + this, with the rest unchanged",
+    )
     args = parser.parse_args(argv)
     wf.init_tracing()
 
-    sweep = run_sweep(SWEEP_SEEDS[:3] if args.quick else SWEEP_SEEDS)
+    sweep = run_sweep(
+        SWEEP_SEEDS[:3] if args.quick else SWEEP_SEEDS, mac_offset=args.mac_offset
+    )
     print("Selective forwarding — the relay carrying team→HQ is captured")
     print("  " + " | ".join(TABLE_HEADER))
     for row in table(sweep):

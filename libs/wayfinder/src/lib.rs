@@ -3043,7 +3043,8 @@ impl<
     ///
     /// `iface_idx` is the interface the OGM is built for, and `tx_buf` may be
     /// sized to that link's cap. It is handed to the authentication
-    /// augmentation and used for nothing else (design 45 §3.1). `tx_buf` must
+    /// augmentation, which attaches the revocations that link is still owed,
+    /// and used for nothing else (design 45 §3.1). `tx_buf` must
     /// hold at least [`RouterOps::ogm_floor`](router_ops::RouterOps::ogm_floor)
     /// bytes: the engine writes the bare OGM unchecked.
     #[tracing::instrument(skip_all, level = "info")]
