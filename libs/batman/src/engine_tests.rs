@@ -319,6 +319,30 @@ mod ogm_processing {
         assert_eq!(forwarded_ogm.tq, 235); // Attenuated from 245 to 235
     }
 
+    /// The originator signs both bytes (design 68 §3.2), so a relay that changed
+    /// one would have its copy rejected.
+    #[test]
+    fn a_relayed_ogm_keeps_both_revocation_hash_bytes() {
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
+        let mut ogm_payload = make_ogm(3, 1, 245, 50);
+        ogm_payload[3] = 0x92;
+        ogm_payload[14] = 0x34;
+        let frame_bytes = make_link_frame(2, 0xff, ETH_P_BATMAN, ogm_payload);
+        let mut reply_buffer = [0u8; 256];
+        let mut reply = LinkFrameDataMut::from(&mut reply_buffer[..]);
+
+        engine.handle_rx(
+            core::time::Duration::ZERO,
+            parse_link_frame(&frame_bytes),
+            None,
+            &mut reply,
+            &mut (),
+        );
+
+        assert_eq!(reply.protocol, ETH_P_BATMAN, "relayed");
+        assert_eq!((reply.payload[3], reply.payload[14]), (0x92, 0x34));
+    }
+
     /// A relay whose egress `reply` buffer is too small to hold even the fixed
     /// OGM header must skip the re-flood, not panic — same reasoning as the
     /// broadcast/unicast/mcast relay paths.

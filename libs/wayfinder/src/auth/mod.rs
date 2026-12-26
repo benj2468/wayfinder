@@ -1257,6 +1257,7 @@ mod proof;
 mod renewal;
 mod revocation;
 mod revocation_list;
+mod set_hash;
 
 pub use delivery::DeliveryCounts;
 pub use end_to_end::DATA_TAG_LEN;
