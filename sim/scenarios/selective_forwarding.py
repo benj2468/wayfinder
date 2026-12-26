@@ -20,10 +20,12 @@ of packets that reached HQ, the share that were handed to the captured radio
 the blackhole how long until delivery was sustained again
 (`Flow.restored_after`).
 
-Relays of near-equal TQ share the team's traffic: even with everyone honest
-the captured radio is handed only 55% of the packets after the onset (median).
-What a selective forwarder does not swallow went by another relay, which is
-that sharing and not detection.
+The team's route alternates between two relays even with everyone honest: its
+first hop changes 21 times in the 60 s after the onset (median of the 40 runs
+below, 0 to 29), so the captured radio is handed only 55% of the packets. What
+a selective forwarder does not swallow went by the other relay, which is that
+switching and not detection. It began with #514; wf-dt0k has the numbers and asks
+whether it is intended.
 
 Medians over seeds 0-9, each on four OGM schedules (`--mac-offset` 0, 1000,
 5000, 9000), with the lowest and highest of the 40 runs, on `main` at d24e56e:
