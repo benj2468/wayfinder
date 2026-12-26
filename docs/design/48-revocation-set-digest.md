@@ -3,6 +3,10 @@
 **Status:** Proposed. Fixes #296. Awaiting Ben's decisions in §9 before any
 code.
 
+**Superseded by design 68:** the 14 B digest becomes a 15-bit hash in two unused
+header bytes, and it also decides the first sends of a new record, not only the
+repair. The problem (§1) and the definition of a live record (§3.1) still hold.
+
 Amends design 03's steady state. Design 03 repairs a node that *restarted*
 (§3.1 persistence, §3.7 peer catch-up and §3.4 CA-pull, all triggered at boot).
 This doc repairs a node that *stayed up* and missed the flood anyway.
