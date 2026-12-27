@@ -19,6 +19,19 @@ const SILENT_INTERVALS: u32 = 5;
 /// seconds. As long an agreement starts its waits again from one `i_max`.
 const LONGEST_WAIT_SECS: u32 = 3600;
 
+/// Over time, at most one in this many of a link's settled OGMs, one per
+/// `i_max`, carries records for a repair.
+///
+/// An old OGM replayed from a member that is not there starts a repair, as does
+/// a member that goes silent and comes back. This bounds what either can make
+/// this node send. A repair is for the whole link, so a neighbour that really
+/// lacks a record hears the ones they start.
+const REPAIR_SHARE: u32 = 8;
+
+/// How many OGMs with records for a repair a link may send ahead of
+/// [`REPAIR_SHARE`]. An honest neighbour's own waits rarely reach this.
+const REPAIR_BURST: u32 = 16;
+
 /// What a direct neighbour's last hash said, on one link.
 #[derive(Debug, Clone, Copy)]
 struct HashRow {
@@ -331,6 +344,8 @@ mod tests {
     use super::Heard;
     use super::LIST_FULL;
     use super::Owed;
+    use super::REPAIR_BURST;
+    use super::REPAIR_SHARE;
     use wayfinder_auth::Authority;
 
     /// The header byte with the `full` bit and the hash's high bits.
@@ -768,9 +783,9 @@ mod tests {
         assert_eq!(carried(&mut a), [9]);
     }
 
-    /// A recorded OGM must not end a repair, nor start one.
+    /// A recorded OGM must not end a repair.
     #[test]
-    fn an_ogm_no_newer_than_the_last_is_ignored() {
+    fn an_ogm_no_newer_than_the_last_cannot_say_that_it_agrees() {
         let mut a = node::<4, 4>();
         learns(&mut a, 9);
         says(&mut a, 3, 0, 5, Says::Nothing);
@@ -780,8 +795,92 @@ mod tests {
         }
         says(&mut a, 3, 0, 6, Says::Same);
         assert_eq!(carried(&mut a), []);
-        says(&mut a, 3, 0, 5, Says::Nothing);
+    }
+
+    /// A restarted neighbour counts from 1 again. Someone who replays one of
+    /// its earlier OGMs, with a high number and a hash that agrees, must not
+    /// make this node deaf to the real ones.
+    #[test]
+    fn a_neighbor_that_restarted_without_its_list_is_repaired_at_once() {
+        let mut a = node::<4, 4>();
+        learns(&mut a, 9);
+        says(&mut a, 3, 0, 1000, Says::Same);
         assert_eq!(carried(&mut a), []);
+        says(&mut a, 3, 0, 1, Says::Nothing);
+        assert_eq!(carried(&mut a), [9]);
+    }
+
+    /// An outsider can replay an OGM recorded before the revocation, with its
+    /// signer's address as the link source. That gives the signer a row that
+    /// differs, and a new one each time the last runs out.
+    #[test]
+    fn replayed_ogms_cannot_make_a_node_repeat_its_list_without_end() {
+        const SECS: u64 = 1800;
+        let mut a = node::<8, 8>();
+        for n in 10..14 {
+            learns(&mut a, n);
+        }
+        says(&mut a, 3, 0, 1, Says::Same);
+        assert_eq!(carried(&mut a), [], "nothing is new");
+        let recorded: Vec<_> = (4..9).map(|n| (mac(n), bare_ogm(mac(n), 7))).collect();
+        let mut ogms = 0u64;
+        for (i, t) in (100..100 + SECS).step_by(10).enumerate() {
+            at(&mut a, t);
+            let (src, (ogm, len)) = &recorded[i % recorded.len()];
+            a.note_neighbor_hash(*src, 0, Duration::from_secs(I_MAX), &ogm[..*len]);
+            if i % 2 == 0 {
+                ogms += u64::from(!carried(&mut a).is_empty());
+            }
+        }
+        // Without a limit, all 90 it sends here.
+        let share = SECS / I_MAX / u64::from(REPAIR_SHARE);
+        assert!(ogms <= u64::from(REPAIR_BURST) + share + 1, "{ogms} OGMs");
+        assert!(ogms > share / 2, "setup: the replays do start repairs");
+    }
+
+    /// Records leave the list when they expire, and an offer remembers how far
+    /// it got by position.
+    #[test]
+    fn an_offer_goes_on_when_the_list_shrinks_under_it() {
+        let mut a = node::<4, 8>();
+        for n in 10..14 {
+            assert!(a.ingest_revocation(&authority().revoke(mac(n), 50, 450)));
+        }
+        for n in [14, 15] {
+            learns(&mut a, n);
+        }
+        says(&mut a, 4, 0, 1, Says::Same);
+        says(&mut a, 3, 0, 1, Says::Nothing);
+        let sent: Vec<_> = (0..4).flat_map(|_| carried_in(&mut a, 0, 1)).collect();
+        assert_eq!(sent, [10, 11, 12, 13]);
+
+        at(&mut a, 190);
+        says(&mut a, 3, 0, 2, Says::Nothing);
+        at(&mut a, 280);
+        says(&mut a, 3, 0, 3, Says::Nothing);
+        at(&mut a, 370);
+        says(&mut a, 3, 0, 4, Says::Nothing);
+        at(&mut a, 450);
+        says(&mut a, 3, 0, 5, Says::Nothing);
+        let sent: Vec<_> = (0..4).flat_map(|_| carried_in(&mut a, 0, 1)).collect();
+        assert_eq!(sent, [14, 15]);
+    }
+
+    /// The links nobody is on never send a record, so its sends there say
+    /// nothing about whether it has spread.
+    #[test]
+    fn a_full_list_forgets_a_record_that_has_spread_before_a_new_one() {
+        let mut a = node::<4, 2>();
+        learns(&mut a, 9);
+        learns(&mut a, 10);
+        says(&mut a, 3, 0, 1, Says::Same);
+        learns(&mut a, 11);
+        learns(&mut a, 12);
+        let mut held: Vec<_> = a.revocations().map(|r| r.node_mac).collect();
+        held.sort_unstable();
+        let mut fresh = [mac(11).0, mac(12).0];
+        fresh.sort_unstable();
+        assert_eq!(held, fresh);
     }
 
     /// The hash in a relayed OGM is not a direct neighbour's.
