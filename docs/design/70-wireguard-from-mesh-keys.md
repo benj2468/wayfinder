@@ -96,7 +96,7 @@ use the Ed25519 key. Root could already read the seed file.
 **Applications have to use the tunnel address.** Traffic to a node's existing TAP address, such
 as `10.0.0.7`, still goes out unencrypted. The setting's documentation and the CLI must say so.
 
-**IPv4 comes in a later PR** (§8). Programs that only speak IPv4 cannot use the tunnel until then. An
+**IPv4 comes in a later PR** (wf-v4qa). Programs that only speak IPv4 cannot use the tunnel until then. An
 IPv4 address has room for about 22 bits of the key's hash, so two nodes can get the same one:
 about 1 mesh in 8,500 at 32 nodes, and 1 in 9 at 1,000. The authority already sees every member,
 so it refuses to enrol a node whose address is taken, and that node makes a new key. The
@@ -225,10 +225,12 @@ local_egress:
   and WireGuard's own packets travel over it.
 - **There is no cipher to choose.** WireGuard has one fixed set (ChaCha20-Poly1305, Curve25519,
   BLAKE2s). Changing it means changing the protocol.
-- **Linux 5.6 or newer**, where WireGuard became part of the kernel, built with `CONFIG_WIREGUARD`. The
-  stock NVIDIA Jetson kernel is reported to
-  [leave it out](https://forums.developer.nvidia.com/t/feature-request-enable-wireguard-in-jetson-linux-kernels/335507).
-  Our own Orin image has not been checked. Tested on 6.8 and 6.18.
+- **Linux 5.6 or newer**, where WireGuard became part of the kernel, built with `CONFIG_WIREGUARD`.
+  Tested on 6.8 and 6.18.
+- **On the Orin** the image runs NixOS with NVIDIA's 6.8 kernel, and nothing in its build turned
+  WireGuard on. Step 1 does (`nix/machines/orin-nano/common.nix`), so no manual step is
+  needed for the kernel. The image also has no TAP: it uses `RawL2Egress` for its Ethernet port,
+  and the tunnel needs a TAP (§2). That part is open (wf-r5on), and nothing has run on the board.
 - **Startup fails with a clear message** if the kernel has no WireGuard, IPv6 is off, or the TAP
   MTU is under 1,360. The tunnel's MTU is the TAP's minus 80. A container needs the host's kernel
   module and `net.ipv6.conf.all.disable_ipv6=0`.
@@ -240,14 +242,24 @@ local_egress:
 
 ## 8. Build order and tests
 
-| PR | contents | main tests |
-|---|---|---|
-| 1 | addresses, peer comparison, kernel set-up, the setting, the clock rule | fixed address examples. Each row of §3.3. A certificate without an advert adds no peer. NixOS test: two nodes enrol and ping through the tunnel, and a relay's capture holds no plain text. Revoke one and it stops |
-| 2 | short headers | round trip for every message type. A frame that differs in any field is left alone. Fuzz target. The same NixOS test with captured frame sizes |
-| 3 | `GetWireGuardStatus`, CLI, dashboard, container files, the website's encryption text | request table and CLI tests |
-| 4 | IPv4 tunnel addresses (§3.2) | the authority refuses a taken address. NixOS test over IPv4 |
+The epic is wf-w1rg. Each step is one bean and one PR.
 
-The kernel is reached through a small trait, so PR 1's logic is tested without root.
+| step | bean | contents | main tests |
+|---|---|---|---|
+| 1 | wf-t4nl | addresses, peer comparison, kernel set-up, the setting, the clock rule | fixed address examples. Each row of §3.3. A certificate without an advert adds no peer. NixOS test: two nodes enrol and ping through the tunnel, and a relay's capture holds no plain text. Revoke one and it stops |
+| 2 | wf-k9rv | the review of §3.1's key reuse | none, the answer goes into §3.1 |
+| 3 | wf-h7sq | short headers | round trip for every message type. A frame that differs in any field is left alone. Fuzz target. The same NixOS test with captured frame sizes |
+| 4 | wf-g3sx | `GetWireGuardStatus` and its CLI command | request table and CLI tests |
+| 5 | wf-d8bw | the dashboard | dashboard tests against the mock node |
+| 5 | wf-c6nt | container files | two container nodes reach each other |
+| 5 | wf-z2wt | the website's encryption text | none |
+| 5 | wf-v4qa | IPv4 tunnel addresses (§3.2) | the authority refuses a taken address. NixOS test over IPv4 |
+| 5 | wf-r5on | the Orin (§7) | a flashed Orin reaches another node |
+
+Steps 2 and 3 come before anyone relies on the tunnel, because either can change what both ends
+must agree on. The steps marked 5 can go in any order.
+
+The kernel is reached through a small trait, so step 1's logic is tested without root.
 
 ## 9. Decisions
 
@@ -255,7 +267,7 @@ Merging accepts these:
 
 1. **Reuse the certificate's key** (§3.1) rather than provision a second one, if the security review
    agrees.
-2. **IPv6 tunnel addresses first, IPv4 in PR 4**, computed from the key and checked by the authority.
+2. **IPv6 tunnel addresses first, IPv4 later** (wf-v4qa), computed from the key and checked by the authority.
 3. **Plain traffic is still allowed** on the TAP while this is on. A setting that blocks it can follow.
 4. **Park design 27** (encrypting each radio link). It would still be the way to protect boards,
    LoRa and the mesh's own adverts, which this does not. Its status line changes in this PR. Under
