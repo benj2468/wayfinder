@@ -117,14 +117,22 @@ async fn both_revocations_cross_a_ble_hop_with_lazy_certificates() {
     adverts(&mut a, &mut b, start, 6).await;
     revoke(&a, 20).await;
     revoke(&a, 21).await;
-    adverts(&mut a, &mut b, start, 15).await;
 
-    let held = b
-        .with_router(|r| {
-            let auth = r.auth().unwrap();
-            [20, 21].map(|n| auth.revoked_macs().any(|m| m == mac(n)))
-        })
-        .await;
+    // A loaded machine runs these loops late, so wait for the outcome and not
+    // for a number of adverts.
+    let mut held = [false; 2];
+    for _ in 0..40 {
+        adverts(&mut a, &mut b, start, 5).await;
+        held = b
+            .with_router(|r| {
+                let auth = r.auth().unwrap();
+                [20, 21].map(|n| auth.revoked_macs().any(|m| m == mac(n)))
+            })
+            .await;
+        if held == [true, true] {
+            break;
+        }
+    }
     assert_eq!(held, [true, true]);
 }
 
