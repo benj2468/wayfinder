@@ -35,3 +35,15 @@ standard's test vector, not a credential; `generic-api-key` matches it by shape.
 """
 regexTarget = "match"
 regexes = ['''d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a''']
+
+[[allowlists]]
+description = """
+The WireGuard *public* keys of two throwaway test nodes, in `wg show` output
+kept with design 70's runs on a project branch. `generic-api-key` matches them by
+shape; `wg` prints the private keys as `(hidden)`.
+"""
+regexTarget = "match"
+regexes = [
+  '''WeD\+IOQVxBKNERTNJgztdg0xtVy0excmcHPhHTnINSc=''',
+  '''Ww2qPeAtj1AYBVCSNSk9A0aNh1tt8rS33DNzUVHBpig=''',
+]
