@@ -101,8 +101,63 @@ impl<const N: usize> HashRows<N> {
     /// Take in a neighbour's hash, at second `now`. Returns whether every
     /// neighbour now agrees, so no record is new any more.
     fn note(&mut self, now: u32, heard: Heard) -> bool {
-        let _ = (now, heard);
-        false
+        let link = usize::from(heard.iface);
+        let expires = now.saturating_add(heard.i_max.saturating_mul(SILENT_INTERVALS));
+        self.rows.retain(|r| r.expires > now);
+        self.i_max[link] = heard.i_max;
+        if let Some(row) = self
+            .rows
+            .iter_mut()
+            .find(|r| r.mac == heard.mac && r.iface == heard.iface)
+        {
+            // An OGM recorded earlier and replayed says nothing about now.
+            if heard.seqno.wrapping_sub(row.seqno).cast_signed() <= 0 {
+                return false;
+            }
+            if heard.agrees && !row.agrees {
+                row.agreed_since = now;
+            }
+            // Only a long agreement starts the waits again. If any did, a
+            // neighbour could switch between agreeing and not, and be sent the
+            // whole set each time.
+            if !heard.agrees
+                && row.agrees
+                && now.saturating_sub(row.agreed_since) >= LONGEST_WAIT_SECS
+            {
+                row.offer_at_once();
+            }
+            row.agrees = heard.agrees;
+            row.full = heard.full;
+            row.seqno = heard.seqno;
+            row.expires = expires;
+        } else {
+            let row = HashRow {
+                mac: heard.mac,
+                iface: heard.iface,
+                agrees: heard.agrees,
+                full: heard.full,
+                offers: 0,
+                sent: 0,
+                seqno: heard.seqno,
+                expires,
+                agreed_since: now,
+                next_offer: 0,
+            };
+            if self.rows.push(row).is_err() {
+                // One that differs takes the place of one that agrees. Whichever
+                // is left out makes its link repeat new records blindly.
+                let agreeing = self.rows.iter_mut().find(|r| r.agrees && !heard.agrees);
+                let (link, until) = match agreeing {
+                    Some(slot) => {
+                        let old = core::mem::replace(slot, row);
+                        (usize::from(old.iface), old.expires)
+                    }
+                    None => (link, expires),
+                };
+                self.rowless_until[link] = self.rowless_until[link].max(until);
+            }
+        }
+        self.rows.iter().all(|r| r.agrees) && self.rowless_until.iter().all(|&until| until <= now)
     }
 
     /// This node learned a record that revokes `revoked`: that node's rows go,
@@ -118,8 +173,26 @@ impl<const N: usize> HashRows<N> {
     /// What the OGM leaving on `iface_idx` at second `now` should carry.
     /// `has_new` is whether any record has sends left.
     pub(super) fn owed(&self, now: u32, iface_idx: usize, has_new: bool) -> Owed {
-        let _ = (now, iface_idx);
-        if has_new { Owed::New } else { Owed::Nothing }
+        let differing = self
+            .rows
+            .iter()
+            .filter(|r| usize::from(r.iface) == iface_idx && !r.agrees && r.expires > now);
+        if has_new {
+            let rowless = self
+                .rowless_until
+                .get(iface_idx)
+                .is_some_and(|&until| until > now);
+            return if rowless || differing.count() > 0 {
+                Owed::New
+            } else {
+                Owed::Nothing
+            };
+        }
+        differing
+            .filter(|r| r.wants_offer(now))
+            .map(|r| usize::from(r.sent))
+            .min()
+            .map_or(Owed::Nothing, |from| Owed::Repair { from })
     }
 
     /// The OGM leaving on `iface_idx` at second `now` carried the records from
@@ -132,7 +205,27 @@ impl<const N: usize> HashRows<N> {
         to: usize,
         held: usize,
     ) {
-        let _ = (now, iface_idx, from, to, held);
+        let Some(&i_max) = self.i_max.get(iface_idx) else {
+            return;
+        };
+        for row in self.rows.iter_mut().filter(|r| {
+            usize::from(r.iface) == iface_idx
+                && !r.agrees
+                && r.wants_offer(now)
+                && (from..to).contains(&usize::from(r.sent))
+        }) {
+            if to < held {
+                row.sent = u16::try_from(to).unwrap_or(u16::MAX);
+                continue;
+            }
+            let wait = i_max
+                .checked_shl(row.offers.into())
+                .map_or(LONGEST_WAIT_SECS, |w| w.min(LONGEST_WAIT_SECS));
+            row.sent = 0;
+            row.next_offer = now.saturating_add(wait);
+            // Past this many doublings every wait is the longest one.
+            row.offers = (row.offers + 1).min(12);
+        }
     }
 }
 
