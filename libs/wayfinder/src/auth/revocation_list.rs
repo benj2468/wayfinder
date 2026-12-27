@@ -21,11 +21,24 @@ struct KnownRevocation {
     record: RevocationRecord,
     /// The record's [`digest`](RevocationRecord::digest), hashed once.
     digest: u32,
-    /// Sends left while this record is new; counts down to 0.
-    floods_left: u8,
+    /// Per interface, the sends left while this record is new there; each
+    /// counts down to 0.
+    floods_left: [u8; crate::MAX_INTERFACES],
 }
 
 impl KnownRevocation {
+    /// The most sends left on any interface.
+    fn most_left(&self) -> u8 {
+        self.floods_left.iter().copied().max().unwrap_or(0)
+    }
+
+    /// Whether the record has sends left on `iface_idx`.
+    fn is_new_on(&self, iface_idx: usize) -> bool {
+        self.floods_left
+            .get(iface_idx)
+            .is_some_and(|&left| left > 0)
+    }
+
     /// Whether the record still has more than [`EXPIRY_MARGIN_SECS`] to run by
     /// `wall`. Without a clock every record does, as nothing is pruned then
     /// either.
@@ -79,9 +92,10 @@ impl<const N: usize> RevocationList<N> {
         self.entries.iter().map(|k| &k.record)
     }
 
-    /// Every held record with its remaining flood budget.
+    /// Every held record with its remaining flood budget: the most sends it has
+    /// left on any interface.
     pub(super) fn entries(&self) -> impl Iterator<Item = (&RevocationRecord, u8)> + '_ {
-        self.entries.iter().map(|k| (&k.record, k.floods_left))
+        self.entries.iter().map(|k| (&k.record, k.most_left()))
     }
 
     /// The record held for `mac`.
@@ -109,38 +123,47 @@ impl<const N: usize> RevocationList<N> {
         self.entries.len()
     }
 
-    /// Whether any record has sends left.
-    pub(super) fn has_new(&self) -> bool {
-        self.entries.iter().any(|k| k.floods_left > 0)
+    /// Whether any record has sends left on `iface_idx`.
+    pub(super) fn has_new(&self, iface_idx: usize) -> bool {
+        self.entries.iter().any(|k| k.is_new_on(iface_idx))
     }
 
-    /// Every direct neighbour holds every record, so none is new any more.
-    pub(super) fn settle(&mut self) {
+    /// Every neighbour on `iface_idx` holds every record, so none is new there
+    /// any more.
+    pub(super) fn settle(&mut self, iface_idx: usize) {
         for known in &mut self.entries {
-            known.floods_left = 0;
+            if let Some(left) = known.floods_left.get_mut(iface_idx) {
+                *left = 0;
+            }
         }
     }
 
-    /// Offer `attach` the new records, the least sent first, until it answers
+    /// Offer `attach` the records that are new on `iface_idx`, the least sent first, until it answers
     /// `false` for want of room or has taken [`MAX_REVOKE_PER_OGM`]. Each one it
-    /// takes spends one of that record's sends.
-    pub(super) fn attach_new(&mut self, mut attach: impl FnMut(&RevocationRecord) -> bool) {
+    /// takes spends one of that record's sends there.
+    pub(super) fn attach_new(
+        &mut self,
+        iface_idx: usize,
+        mut attach: impl FnMut(&RevocationRecord) -> bool,
+    ) {
         let mut taken = HVec::<usize, MAX_REVOKE_PER_OGM>::new();
         while !taken.is_full() {
             let next = self
                 .entries
                 .iter_mut()
                 .enumerate()
-                .filter(|(at, k)| k.floods_left > 0 && !taken.contains(at))
+                .filter(|(at, k)| k.is_new_on(iface_idx) && !taken.contains(at))
                 // The first of equals, so a set larger than one OGM goes round.
-                .min_by_key(|(_, k)| core::cmp::Reverse(k.floods_left));
+                .min_by_key(|(_, k)| core::cmp::Reverse(k.floods_left.get(iface_idx).copied()));
             let Some((at, known)) = next else {
                 return;
             };
             if !attach(&known.record) {
                 return;
             }
-            known.floods_left -= 1;
+            if let Some(left) = known.floods_left.get_mut(iface_idx) {
+                *left -= 1;
+            }
             let _ = taken.push(at);
         }
     }
@@ -169,7 +192,8 @@ impl<const N: usize> RevocationList<N> {
         self.entries.len()
     }
 
-    /// Store `record`, replacing the one held for the same MAC.
+    /// Store `record`, replacing the one held for the same MAC. It is new for
+    /// `floods_left` sends on each interface.
     ///
     /// A full list evicts an entry to make room: an expired one (`not_after`
     /// at or before `now_unix`) if there is one, since passive expiry covers
@@ -180,7 +204,7 @@ impl<const N: usize> RevocationList<N> {
         let known = KnownRevocation {
             digest: record.digest(),
             record,
-            floods_left,
+            floods_left: [floods_left; crate::MAX_INTERFACES],
         };
         if let Some(slot) = self
             .entries
@@ -194,7 +218,7 @@ impl<const N: usize> RevocationList<N> {
             let Some(slot) = self
                 .entries
                 .iter_mut()
-                .min_by_key(|k| (k.record.not_after.get() > now_unix, k.floods_left))
+                .min_by_key(|k| (k.record.not_after.get() > now_unix, k.most_left()))
             else {
                 return;
             };
@@ -319,7 +343,9 @@ mod tests {
         list.upsert(record(1, 10, 100), 3, 0);
         let held = list.generation();
 
-        list.attach_new(|_| true);
+        for iface_idx in 0..crate::MAX_INTERFACES {
+            list.attach_new(iface_idx, |_| true);
+        }
 
         assert_eq!(list.generation(), held);
         assert_eq!(list.entries().map(|(_, left)| left).next(), Some(2));
@@ -328,7 +354,7 @@ mod tests {
     /// The new records an OGM with room for `room` carries.
     fn new_in<const N: usize>(list: &mut RevocationList<N>, room: usize) -> std::vec::Vec<u8> {
         let mut macs = std::vec::Vec::new();
-        list.attach_new(|record| {
+        list.attach_new(0, |record| {
             let fits = macs.len() < room;
             if fits {
                 macs.push(record.node_mac[5]);
@@ -347,7 +373,8 @@ mod tests {
         list.upsert(record(2, 10, 100), 2, 0);
         let sent: std::vec::Vec<_> = (0..5).map(|_| new_in(&mut list, 1)).collect();
         assert_eq!(sent, [vec![1], vec![2], vec![1], vec![2], vec![]]);
-        assert!(!list.has_new());
+        assert!(!list.has_new(0));
+        assert!(list.has_new(1), "each interface has its own sends");
     }
 
     /// A refused record keeps its sends for an OGM with room.
@@ -363,8 +390,9 @@ mod tests {
     fn a_settled_list_has_nothing_new() {
         let mut list = RevocationList::<2>::new();
         list.upsert(record(1, 10, 100), 6, 0);
-        list.settle();
-        assert!(!list.has_new());
+        list.settle(0);
+        assert!(!list.has_new(0));
+        assert!(list.has_new(1), "nobody there has agreed");
         assert_eq!(macs(&list), [1], "still held");
     }
 

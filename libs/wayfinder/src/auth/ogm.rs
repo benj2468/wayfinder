@@ -232,10 +232,10 @@ impl<
         };
         match self
             .hash_rows
-            .owed(now, iface_idx, self.revocations.has_new())
+            .owed(now, iface_idx, self.revocations.has_new(iface_idx))
         {
             Owed::Nothing => {}
-            Owed::New => self.revocations.attach_new(attach),
+            Owed::New => self.revocations.attach_new(iface_idx, attach),
             Owed::Repair { from } => {
                 let to = self.revocations.attach_from(from, self.wall, attach);
                 self.hash_rows

@@ -275,7 +275,7 @@ const REVOKE_LEN: usize = core::mem::size_of::<RevocationRecord>();
 /// before it stops being new.  Fewer, once every direct neighbour's hash shows it
 /// holds the record.
 ///
-/// The interfaces share the budget.  A neighbour that still lacks the record when
+/// Each interface has its own budget.  A neighbour that still lacks the record when
 /// it is spent is offered this node's whole set instead, at growing intervals
 /// (`HashRows`, design 68 §3.4).  The record stays in the local set (still
 /// dropping the node) either way.

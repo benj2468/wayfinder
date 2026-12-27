@@ -99,7 +99,7 @@ impl<const N: usize> HashRows<N> {
     }
 
     /// Take in a neighbour's hash, at second `now`. Returns whether every
-    /// neighbour now agrees, so no record is new any more.
+    /// neighbour on that link now agrees, so no record is new there any more.
     fn note(&mut self, now: u32, heard: Heard) -> bool {
         let link = usize::from(heard.iface);
         let expires = now.saturating_add(heard.i_max.saturating_mul(SILENT_INTERVALS));
@@ -157,7 +157,12 @@ impl<const N: usize> HashRows<N> {
                 self.rowless_until[link] = self.rowless_until[link].max(until);
             }
         }
-        self.rows.iter().all(|r| r.agrees) && self.rowless_until.iter().all(|&until| until <= now)
+        let link = usize::from(heard.iface);
+        self.rows
+            .iter()
+            .filter(|r| r.iface == heard.iface)
+            .all(|r| r.agrees)
+            && self.rowless_until[link] <= now
     }
 
     /// This node learned a record that revokes `revoked`: nobody else is known to
@@ -178,7 +183,7 @@ impl<const N: usize> HashRows<N> {
     }
 
     /// What the OGM leaving on `iface_idx` at second `now` should carry.
-    /// `has_new` is whether any record has sends left.
+    /// `has_new` is whether any record has sends left there.
     pub(super) fn owed(&self, now: u32, iface_idx: usize, has_new: bool) -> Owed {
         let differing = self
             .rows
@@ -313,7 +318,7 @@ impl<
             full: theirs & LIST_FULL != 0,
         };
         if self.hash_rows.note(self.now_secs(), heard) {
-            self.revocations.settle();
+            self.revocations.settle(iface_idx);
         }
     }
 }
@@ -653,6 +658,22 @@ mod tests {
         }
     }
 
+    /// Nor do they share the 6 sends of a new record.
+    #[test]
+    fn each_link_gets_all_the_sends_of_a_new_record() {
+        let mut a = node::<4, 4>();
+        learns(&mut a, 9);
+        says(&mut a, 3, 0, 1, Says::Full);
+        says(&mut a, 4, 1, 1, Says::Full);
+        let mut sends = [0; 2];
+        for _ in 0..20 {
+            for (iface, sends) in sends.iter_mut().enumerate() {
+                *sends += carried_in(&mut a, iface, 2).len();
+            }
+        }
+        assert_eq!(sends, [usize::from(REVOKE_FLOOD_BUDGET); 2]);
+    }
+
     /// Each link's offer covers the set by itself.
     #[test]
     fn offers_on_two_links_do_not_take_records_from_each_other() {
@@ -661,6 +682,7 @@ mod tests {
             learns(&mut a, n);
         }
         says(&mut a, 5, 0, 1, Says::Same);
+        says(&mut a, 6, 1, 1, Says::Same);
         says(&mut a, 3, 0, 1, Says::Nothing);
         says(&mut a, 4, 1, 1, Says::Nothing);
         let mut offers = [Vec::new(), Vec::new()];
