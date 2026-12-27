@@ -422,10 +422,13 @@ every data frame. Seeds 0–19, `--mac-offset` 0 and 1000:
 **Traced since** (wf-an5z has the method and the numbers). The best four paths
 run through the busiest relays more often even with nobody captured: with four
 picked, 46% of packets cross one with first-come slots and 59% with this design.
-About half of the packets newly lost used to go straight to their destination,
-over a direct link that now loses its slot to better two-hop paths; the rest
-moved from another relay. When the same radios fall silent, so the mesh routes
-around them, this design delivers more than first-come slots do. Admission is
-therefore not where to fix it. Routing cannot see a relay that re-floods adverts
-and drops data, with or without this design; seeing it takes evidence that data
-arrived, which is design 46's subject.
+Those relays now always get a slot, and selection prefers them. About half of
+the packets newly lost used to go straight to their destination and the rest
+through another relay. Keeping the direct link in the record does not bring the
+first half back. A build that never evicts it delivers 0.354 against 0.350
+(+0.004 [−0.002, +0.012]), because where the link is held beside a relay with a
+better TQ, 1% of packets use it. When the same radios fall silent, so the mesh
+routes around them, this design delivers more than first-come slots do. So the
+recommendation is still to accept the cost here. Routing cannot see a relay that
+re-floods adverts and drops data, with or without this design; seeing it takes
+evidence that data arrived, which is design 46's subject.

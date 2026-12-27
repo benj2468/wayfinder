@@ -37,14 +37,25 @@ updated_at: 2026-12-27T04:37:22Z
 | share of path slots they hold, captured | 32% | 45% |
 | records that keep the destination's own direct link as a path, captured | 83% | 40% |
 
-**Where the newly lost packets went before**, matching each packet between the two builds (net, in points of all packets):
+**Where the packets newly lost to a captured relay went before**, matching each packet between the two builds (net, in points of all packets):
 
-- 7.2 had gone straight to the destination. A direct link is heard early, so it used to keep a slot. It now loses it to two-hop paths with a better TQ.
-- 6.6 had gone through a relay that was not captured.
+- 7.2 had gone straight to the destination. 4.6 of those had arrived; the rest were lost on the way.
+- 6.6 had gone through a relay that was not captured. 5.7 of those had arrived.
 
-So the earlier guess was half right. Captured relays do get more slots, but the direct link losing its slot matters as much.
+**The cause is that better-ranked relays now always get a slot, and selection prefers them.** The direct link losing its slot is a result of that, not a second cause. The routing-engineer predicted this in the review of #610, and a third build tested it: `displace_weakest` also never evicts the path whose neighbour is the destination. Same episodes, four busiest captured, the source's record read as each packet is queued:
 
-**Slot admission is not where to fix it.** When the same radios fall silent, and so are routed around, the best four deliver more than the first four in every cell: 0.787 against 0.767 with the four busiest (+0.020 [+0.006, +0.035]), and +0.024 to +0.028 in the other three.
+| | first four | best four | best four, direct link never evicted |
+|---|---|---|---|
+| delivered | 0.448 | 0.350 | 0.354 (+0.004 [-0.002, +0.012] on best four) |
+| packets whose record holds the direct link | 76% | 36% | 95% |
+| packets sent direct | 25% | 15% | 16% |
+| of packets with the direct link held beside a relay with a better `last_tq`, sent direct | 2.7% | 4.0% | 1.2% |
+
+Of the packets that arrived direct with the first four and are lost to a captured relay with the best four, the third build still loses 84% to one, with the direct link in the record every time. With one busiest relay captured, keeping the direct link changes delivery by -0.005 [-0.014, +0.003].
+
+So the earlier guess was right about the captured relays getting more slots, and nothing needs adding to it for the direct link.
+
+**Slot admission is not where to fix it.** Keeping the direct link does not bring the loss back. And when the same radios fall silent, and so are routed around, the best four deliver more than the first four in every cell: 0.787 against 0.767 with the four busiest (+0.020 [+0.006, +0.035]), and +0.024 to +0.028 in the other three. The recommendation in design 43, to accept the cost there, stands.
 
 ## What a fix is worth
 
