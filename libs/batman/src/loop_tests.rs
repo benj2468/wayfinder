@@ -66,6 +66,17 @@ fn relay(paths: &[(u8, u8)]) -> Engine {
 /// Hand `engine` a unicast for `DEST` carrying `body`, and return the
 /// neighbour it relays it to, if any.
 fn relayed_to(engine: &mut Engine, from: u8, ttl: u8, body: &[u8]) -> Option<Mac> {
+    relayed_to_at(NOW, engine, from, ttl, body)
+}
+
+/// [`relayed_to`] at `now`.
+fn relayed_to_at(
+    now: Duration,
+    engine: &mut Engine,
+    from: u8,
+    ttl: u8,
+    body: &[u8],
+) -> Option<Mac> {
     let header = BatmanUnicastPacket {
         packet_type: BatmanPacketType::Unicast.as_u8(),
         version: BATMAN_VERSION,
@@ -81,12 +92,17 @@ fn relayed_to(engine: &mut Engine, from: u8, ttl: u8, body: &[u8]) -> Option<Mac
     let (frame, _) = LinkFrame::ref_from_prefix(&bytes).unwrap();
     let mut buf = [0u8; 256];
     let mut reply = LinkFrameDataMut::from(&mut buf[..]);
-    engine.handle_rx(NOW, frame, None, &mut reply, &mut ());
+    engine.handle_rx(now, frame, None, &mut reply, &mut ());
     (reply.protocol == ETH_P_BATMAN).then_some(reply.dst)
 }
 
 /// `engine` hears `DEST`'s OGM `seqno` from neighbour `via`.
 fn hear_ogm(engine: &mut Engine, via: u8, seqno: u32, tq: u8) {
+    hear_ogm_at(NOW, engine, via, seqno, tq);
+}
+
+/// [`hear_ogm`] at `now`.
+fn hear_ogm_at(now: Duration, engine: &mut Engine, via: u8, seqno: u32, tq: u8) {
     let ogm = BatmanOgmPacket {
         packet_type: BatmanPacketType::Ogm.as_u8(),
         version: BATMAN_VERSION,
@@ -106,7 +122,7 @@ fn hear_ogm(engine: &mut Engine, via: u8, seqno: u32, tq: u8) {
     let (frame, _) = LinkFrame::ref_from_prefix(&bytes).unwrap();
     let mut buf = [0u8; 256];
     let mut reply = LinkFrameDataMut::from(&mut buf[..]);
-    engine.handle_rx(NOW, frame, None, &mut reply, &mut ());
+    engine.handle_rx(now, frame, None, &mut reply, &mut ());
 }
 
 #[test]
@@ -260,6 +276,22 @@ fn a_direct_link_is_never_taken_for_a_loop() {
     }
     assert_eq!(engine.next_hop(NOW, mac(DEST)), Some(mac(DEST)));
     assert_eq!(engine.loops_met(), 0);
+}
+
+/// A packet sent before the next hop's newest OGM says nothing about what that
+/// OGM offers, so its return does not cost the path the news it just brought.
+#[test]
+fn a_packet_older_than_the_newest_ogm_does_not_condemn_the_path() {
+    let after = |ms| NOW + Duration::from_millis(ms);
+    let mut engine = relay(&[(2, 200), (3, 100)]);
+    relayed_to(&mut engine, SOURCE, 40, b"a");
+    hear_ogm_at(after(10), &mut engine, 2, SEQNO + 1, 210);
+    let back = relayed_to_at(after(20), &mut engine, RETURNS, 37, b"a");
+    assert_eq!(back, Some(mac(2)), "it goes on by the route as it is now");
+
+    // Sent after that OGM, it does say something when it comes back again.
+    let again = relayed_to_at(after(30), &mut engine, RETURNS, 34, b"a");
+    assert_eq!(again, Some(mac(3)));
 }
 
 /// The log is a fixed size: an older packet is forgotten, and goes on as it
