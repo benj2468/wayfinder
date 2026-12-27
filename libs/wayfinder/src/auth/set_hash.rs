@@ -646,6 +646,8 @@ mod tests {
         Same,
         /// No revocation at all.
         Nothing,
+        /// Another set, and room for more.
+        Other,
         /// Another set, and no room for more.
         Full,
     }
@@ -662,6 +664,7 @@ mod tests {
         let hash = match what {
             Says::Same => a.revocation_hash(seqno) & !LIST_FULL,
             Says::Nothing => 0,
+            Says::Other => !LIST_FULL & (a.revocation_hash(seqno) ^ 1),
             Says::Full => LIST_FULL | (a.revocation_hash(seqno) ^ 1),
         };
         [ogm[HI], ogm[LO]] = hash.to_be_bytes();
@@ -1258,5 +1261,35 @@ mod tests {
         assert_eq!(a.revocation_repairs(), 1);
         assert_eq!(carried(&mut a), [], "it waits");
         assert_eq!(a.revocation_repairs(), 1);
+    }
+
+    /// The link repairs a neighbour the table has no row for, and that counts
+    /// like any other repair.
+    #[test]
+    fn a_repair_for_a_neighbor_without_a_row_is_counted() {
+        let mut a = node::<1, 4>();
+        learns(&mut a, 9);
+        says(&mut a, 3, 0, 1, Says::Nothing);
+        for _ in 0..REVOKE_FLOOD_BUDGET {
+            assert_eq!(carried(&mut a), [9]);
+        }
+        assert_eq!(carried(&mut a), [9], "the repair for the row");
+        assert_eq!(a.revocation_repairs(), 1);
+        assert_eq!(carried(&mut a), [], "nobody else lacks it");
+        says(&mut a, 4, 0, 1, Says::Nothing);
+        assert_eq!(carried(&mut a), [9]);
+        assert_eq!(a.revocation_repairs(), 2);
+    }
+
+    /// A node with no revocations differs from a neighbour that has some, but
+    /// has nothing to send it.
+    #[test]
+    fn a_node_with_nothing_to_send_counts_no_repair() {
+        let mut a = node::<1, 4>();
+        for (n, seqno) in [(3, 1), (4, 1), (4, 2)] {
+            says(&mut a, n, 0, seqno, Says::Other);
+            assert_eq!(carried(&mut a), []);
+        }
+        assert_eq!(a.revocation_repairs(), 0);
     }
 }
