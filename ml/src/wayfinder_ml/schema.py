@@ -27,10 +27,11 @@ import dataclasses
 
 import numpy as np
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 """Bumped whenever the feature columns, their order, their scaling, or what
 the label and `cost` columns mean change. `shards.read_shard` refuses anything
-it does not recognise. Version 5 prices a path only over steps some router
+it does not recognise. Version 6 adds the `delivery` and `delivery_judged`
+columns (design 46 §7). Version 5 prices a path only over steps some router
 holds (`generate.held_graphs`); version 4 used any radio link, so a label could
 name a neighbour that does not hold the path it assumed (wf-1fad). Version 4 reads each link's `p` from its long-run
 delivery (`Simulation.average_delivery`); version 3 read it from one channel
@@ -101,6 +102,16 @@ CANDIDATE_FEATURES: tuple[str, ...] = (
     # far behind this path is versus the freshest OGM heard by any path. The
     # strongest single signal that a path is on its way out.
     "seqno_lag",
+    # `FirstHopDelivery.ratio` — share of this node's own recent data for the
+    # destination that arrived when handed to this candidate. The only column
+    # not read from adverts, so the only one a relay that forwards adverts and
+    # drops data shows up in. 1.0 while unknown, which is every path this node
+    # sends nothing over.
+    "delivery",
+    # `log1p(FirstHopDelivery.judged) / 16` — frames `delivery` rests on, which
+    # is what tells "all arrived" from "never tried". 0 while `delivery` is
+    # unknown.
+    "delivery_judged",
 )
 
 CONTEXT_FEATURES: tuple[str, ...] = (
