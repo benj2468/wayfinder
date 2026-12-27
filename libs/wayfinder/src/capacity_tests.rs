@@ -362,12 +362,15 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// in its entry's padding.
 /// Plus 224 for judging the delivery ledger (design 36 §4.4): 28 B a row for
 /// the baseline, the strikes, when the last one was and the last answer.
+/// Plus 24 for the signed revocation hash (design 68): a 4 B digest per
+/// revocation slot (4 on this profile), and two bytes in each neighbour's memo
+/// of its last OGM, which mostly fit its padding.
 #[test]
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();
     assert!(
-        size <= 16_472,
-        "a board-sized router is {size} B, up from 16,472 B; if that growth is \
+        size <= 16_368,
+        "a board-sized router is {size} B, up from 16,368 B; if that growth is \
          intended, raise this bound and say why in the commit"
     );
 }

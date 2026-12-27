@@ -14,3 +14,8 @@ blocked_by:
 ---
 
 PR F of design 46 §9.4: the schema v3 columns and the attack primitives of §7.3 and §7.4. The packet types are already in `forge.py` and `insider.py` (wf-mcj9).
+
+## Progress
+
+- The feature columns of §7.3 are done, as schema version 6 (versions 3 to 5 were used up by label changes): `generate.router_snapshot` reads the router's ledger (`ml/src/wayfinder_ml/generate.py`), and `delivery_baseline.py` measures what they add. Results are in `ml/README.md`, "What the delivery reports add". The live check is wf-pwgl.
+- Still to do: the attack primitives of §7.4 (junk forwarding, frame and report replay, the report-path dropper) in `sim/src/wayfinder_sim/insider.py`.

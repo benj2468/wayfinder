@@ -1006,7 +1006,7 @@ def attack_flood() -> Finding:
 
 # --- the missing forge primitive ---------------------------------------
 
-SIG_DOMAIN = b"wf-ogm-sig-v1"
+SIG_DOMAIN = b"wf-ogm-sig-v2"
 """`OgmAuth::SIG_DOMAIN` — the domain prefix bound into an OGM signature."""
 
 TVLV_CERT = 0x80
@@ -1030,13 +1030,16 @@ def signed_ogm(
     key the cert binds — so `orig` is whatever MAC the CA was talked into
     naming, and the key is one the attacker holds (unlike a captured replay).
     The signed message mirrors `OgmAuth::signed_message`:
-    `SIG_DOMAIN ‖ orig(6) ‖ seqno(4 BE) ‖ cert_bytes`.
+    `SIG_DOMAIN ‖ orig(6) ‖ seqno(4 BE) ‖ revocation_hash(2) ‖ cert_bytes`. The
+    hash is 0, as from a node that holds no revocation, which is also what
+    `forge.ogm` puts in those two header bytes.
     """
     cert_bytes = bytes(cert)
     signed = (
         SIG_DOMAIN
         + bytes(orig.bytes)
         + (seqno & 0xFFFF_FFFF).to_bytes(4, "big")
+        + bytes(2)
         + cert_bytes
     )
     sig = bytes(keypair.sign(signed))
@@ -2440,7 +2443,7 @@ def _splice_revocation(ogm_payload: bytes, record_bytes: bytes) -> bytes:
     `record_bytes` appended to its tail — the exact splice the a20322a commit
     warns about.
 
-    The OGM signature covers only `orig ‖ seqno ‖ cert` (see
+    The OGM signature covers only `orig ‖ seqno ‖ revocation hash ‖ cert` (see
     `OgmAuth::signed_message`), so appending to the tail leaves the signature
     valid. `find_tvlv`/`iter_tvlv` scan the whole tail rather than trusting the
     header length, so the record would be found even without the length bump —
@@ -2863,7 +2866,8 @@ def attack_ogm_seqno_highwater_jam() -> Finding:
     as fresh only when `incoming_seqno >= last_seqno` (engine.rs) — a strict,
     persistent high-water with no wraparound handling and no reordering window.
     That is the state this attack was built against.
-    The OGM signature covers `orig + seqno + cert` (auth.rs `signed_message`),
+    The OGM signature covers `orig + seqno + revocation hash + cert`
+    (`OgmAuth::signed_message`),
     so seqno cannot be *forged* to an arbitrary value... but it need not be:
     the attacker replays a real, higher seqno she captured earlier (from before
     a reboot, or off another segment where `hq` had been running longer). The
@@ -3384,7 +3388,7 @@ def attack_relayed_tq_inflation() -> Finding:
     like the best route to that member.
 
     TQ is a per-hop mutable field, excluded from the OGM signature — so the
-    inflated copy still verifies (its `orig+seqno+cert` are untouched). This is
+    inflated copy still verifies (nothing that is signed is touched). This is
     BATMAN-IV's classic metric-injection surface. Two defenses should neutralise
     it: (1) the engine attenuates advertised TQ by the per-hop penalty (−10) and
     then *clamps it by the locally-measured link quality* to the relayer

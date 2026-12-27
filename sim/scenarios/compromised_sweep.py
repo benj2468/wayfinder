@@ -39,10 +39,15 @@ Seeds `SEEDS` unless narrowed.
 
 **What it finds.** Seeds 0-19 on each of four draws of the OGM schedule
 (`--mac-offset` 0, 1000, 5000, 9000). Capturing the busiest relays costs more
-than capturing at random, on every draw and at every count: 9-17 points of
-delivery against 8-14 for one radio, 35-40 against 25-31 for four. The two
-ranges for one radio overlap, so one run of 20 fields sizes a single capture
-only to within several points.
+than capturing at random, on every draw and at every count: 18-19 points of
+delivery against 10-11 for one radio, 50 against 35-36 for four.
+
+The loss follows `Episode.crossing`, the traffic that already ran through
+those radios before they were captured: 58-60% of packets for the four busiest.
+Had the same four fallen silent (`Episode.silent_delivery`), the mesh would
+have routed around them and delivered 78-79% instead of 35%. So most of
+the loss is traffic with another way to go. That is a ceiling for a router
+that avoids droppers: it charges nothing for finding out which they are.
 
 Run: `uv run --group sim python sim/scenarios/compromised_sweep.py
 [--seeds N] [--quick] [--mac-offset N] [--jobs N] [--export DIR]`
@@ -61,6 +66,7 @@ from wayfinder_sim.randomise import PLACEMENTS, AttackRanges, draw_field
 from wayfinder_sim.scenario import MacSeed
 from wayfinder_sim.showcase import Chart, Headline, Series, Showcase, write_showcase
 from wayfinder_sim.sweep import arguments, run_over
+from wayfinder_sim.traffic import Flow
 
 COUNTS = (0, 1, 2, 3, 4)
 """How many radios are captured. Four leaves the smallest default field (six
@@ -70,6 +76,9 @@ BEHAVIOUR = "selective_forwarding"
 """Every insider's behaviour: the one the routing metric cannot see. A
 blackhole is routed around (`selective_forwarding.py`), so sweeping it would
 measure reroute time rather than capture."""
+
+SILENT = "blackhole"
+"""The insider the mesh does route around, for `Episode.silent_delivery`."""
 
 ONSET_S = 20.0
 """When the insiders turn. Each episode checks every chosen flow has a route
@@ -111,6 +120,14 @@ class Episode:
     drops: int
     """Frames the insiders withheld, summed: zero would mean the attack never
     touched the traffic."""
+    crossing: float
+    """Share of the same `flows`' packets that were sent to a radio in
+    `captured` on the honest run: the traffic already exposed to the capture
+    before it drops anything. Zero when `insiders` is zero."""
+    silent_delivery: float
+    """`delivery` had the captured radios fallen silent at the onset instead,
+    which the mesh routes around: what avoiding them would be worth. Equal to
+    `delivery` when `insiders` is zero."""
 
     @property
     def loss(self) -> float:
@@ -132,25 +149,31 @@ def require_routes(
         )
 
 
-def run_episode(
+@dataclass(frozen=True)
+class _Run:
+    """One simulation of a field, before anything is compared."""
+
+    node_count: int
+    captured: tuple[str, ...]
+    flows: tuple[tuple[str, str], ...]
+    streams: list[Flow]
+    delivery: float
+    drops: int
+
+
+def _run_field(
     seed: int,
     insiders: int,
     placement: str,
-    flows: Sequence[tuple[str, str]] | None = None,
-    *,
-    mac_seed: MacSeed = None,
-) -> Episode:
-    """Draw `seed`'s field, capture `insiders` radios by `placement`, stream
-    between honest radios and measure what arrives.
-
-    `flows` overrides the seed's shuffled pairs and must avoid every captured
-    radio (`ValueError` otherwise). With insiders, the same flows are also run
-    on the honest field to give the episode its `honest_delivery`, on the same
-    OGM schedule. `mac_seed` draws that schedule
-    (`FieldDraw.build_simulation`)."""
+    behaviour: str,
+    flows: Sequence[tuple[str, str]] | None,
+    mac_seed: MacSeed,
+) -> _Run:
+    """Draw `seed`'s field, turn `insiders` radios to `behaviour` at the onset
+    and stream over `flows`, or over the seed's shuffled pairs."""
     attack = AttackRanges(
         insiders=(insiders, insiders),
-        behaviours=(BEHAVIOUR,),
+        behaviours=(behaviour,),
         onset_s=(ONSET_S, ONSET_S),
         placement=placement,
     )
@@ -184,22 +207,61 @@ def run_episode(
     ratios = [s.delivery_ratio(MEASURE_FROM_S, MEASURE_TO_S) for s in streams]
     if None in ratios:
         raise RuntimeError(f"seed {seed}: a stream sent nothing in the window")
-    delivery = statistics.fmean(r for r in ratios if r is not None)
-    honest_delivery = (
-        delivery
-        if insiders == 0
-        else run_episode(seed, 0, placement, flows=chosen, mac_seed=mac_seed).delivery
+    return _Run(
+        node_count=field.node_count,
+        captured=captured,
+        flows=tuple(chosen),
+        streams=streams,
+        delivery=statistics.fmean(r for r in ratios if r is not None),
+        drops=sum(sim.insider_drops(n) for n in captured),
     )
+
+
+def crossing_share(streams: Sequence[Flow], radios: Sequence[str]) -> float:
+    """Share of the packets `streams` sent in the measured window that some
+    radio sent on to one of `radios`."""
+    return statistics.fmean(
+        any(hop.to in radios for hop in stream.hops(seq))
+        for stream in streams
+        for seq, t_s in stream.sent
+        if MEASURE_FROM_S <= t_s <= MEASURE_TO_S
+    )
+
+
+def run_episode(
+    seed: int,
+    insiders: int,
+    placement: str,
+    flows: Sequence[tuple[str, str]] | None = None,
+    *,
+    mac_seed: MacSeed = None,
+) -> Episode:
+    """Draw `seed`'s field, capture `insiders` radios by `placement`, stream
+    between honest radios and measure what arrives.
+
+    `flows` overrides the seed's shuffled pairs and must avoid every captured
+    radio (`ValueError` otherwise). With insiders, the same flows are also run
+    on the same OGM schedule twice more: with nobody captured, for
+    `honest_delivery` and `crossing`, and with the insiders silent, for
+    `silent_delivery`. `mac_seed` draws that schedule
+    (`FieldDraw.build_simulation`)."""
+    run = _run_field(seed, insiders, placement, BEHAVIOUR, flows, mac_seed)
+    honest = silent = run
+    if insiders:
+        honest = _run_field(seed, 0, placement, BEHAVIOUR, run.flows, mac_seed)
+        silent = _run_field(seed, insiders, placement, SILENT, run.flows, mac_seed)
     return Episode(
         seed=seed,
         insiders=insiders,
         placement=placement,
-        node_count=field.node_count,
-        captured=captured,
-        flows=tuple(chosen),
-        delivery=delivery,
-        honest_delivery=honest_delivery,
-        drops=sum(sim.insider_drops(n) for n in captured),
+        node_count=run.node_count,
+        captured=run.captured,
+        flows=run.flows,
+        delivery=run.delivery,
+        honest_delivery=honest.delivery,
+        drops=run.drops,
+        crossing=crossing_share(honest.streams, run.captured),
+        silent_delivery=silent.delivery,
     )
 
 
@@ -257,6 +319,10 @@ class Row:
     delivery minus its delivery."""
     worst_loss: float
     """The largest such loss on any one seed."""
+    mean_crossing: float
+    """Mean over seeds of each episode's `crossing`."""
+    mean_silent_delivery: float
+    """Mean over seeds of each episode's `silent_delivery`."""
 
 
 def summarise(sweep: Sweep) -> list[Row]:
@@ -276,6 +342,10 @@ def summarise(sweep: Sweep) -> list[Row]:
                 median_delivery=statistics.median(deliveries),
                 mean_loss=statistics.fmean(losses),
                 worst_loss=max(losses),
+                mean_crossing=statistics.fmean(e.crossing for e in episodes),
+                mean_silent_delivery=statistics.fmean(
+                    e.silent_delivery for e in episodes
+                ),
             )
         )
     return rows
@@ -288,6 +358,8 @@ TABLE_HEADER = [
     "delivered (median)",
     "lost vs honest (mean)",
     "lost vs honest (worst seed)",
+    "crossed them before (mean)",
+    "delivered if silent (mean)",
 ]
 
 
@@ -301,6 +373,8 @@ def table(rows: Sequence[Row]) -> list[list[object]]:
             round(r.median_delivery, 3),
             round(r.mean_loss, 3),
             round(r.worst_loss, 3),
+            round(r.mean_crossing, 3),
+            round(r.mean_silent_delivery, 3),
         ]
         for r in rows
     ]
@@ -346,9 +420,9 @@ def showcase(sweep: Sweep) -> Showcase:
         ],
         summary=(
             "A captured radio that keeps advertising routes but drops the data it "
-            "relays is never routed around. Its cost depends on where it sits: a "
-            "random capture is often a leaf, a chosen one carries much of the "
-            "traffic."
+            "relays is never routed around. One that falls silent is: with the "
+            f"{top} busiest relays silent instead, the mesh would deliver "
+            f"{by['central', top].mean_silent_delivery:.0%}."
         ),
         method=(
             "Every node runs the real wayfinder router. Each seed draws a whole "

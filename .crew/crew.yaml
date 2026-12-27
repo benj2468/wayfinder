@@ -30,10 +30,12 @@ env:
   # Build caches only grow, and most of it is not incremental state: the shared
   # target/debug reached 31 GB in three days, 26 GB of it in debug/build,
   # and filled the disk. Losing it costs one full debug build. Board
-  # workspaces keep their own target/, less its incremental caches.
+  # workspaces keep their own target/, less its incremental caches. The
+  # wayfinder-py and fuzz workspaces under libs/ lose theirs whole: they held
+  # ~12 GB across the roles when the disk next filled up.
   prune:
     belowGb: 15
-    dirs: ["target/debug", "target/*/incremental", "bins/*/target/*/*/incremental"]
+    dirs: ["target/debug", "target/*/incremental", "bins/*/target/*/*/incremental", "libs/*/target", "libs/*/fuzz/target"]
   # One target/ for every role's worktree (a symlink to the state dir's
   # shared/target): dependencies compile and sit on disk once, not once per
   # role (~31 GB for five worktrees). Safe because runs hold one lock. Only the

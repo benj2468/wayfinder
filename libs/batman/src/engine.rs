@@ -6440,7 +6440,6 @@ mod tests {
     /// node here is refusing now. Only an offer of the newest number that beats
     /// what this node advertised is free of that, so until one comes the refused
     /// neighbour stays in use (design 47 §11).
-    #[known_bug("wf-lnfr", expected = "a poorer offer")]
     #[test]
     fn a_refused_next_hop_does_not_yield_to_an_offer_that_may_lead_back() {
         let now = core::time::Duration::ZERO;

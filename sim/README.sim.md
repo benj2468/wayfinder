@@ -727,6 +727,10 @@ Delaying data alone also loses some: the relay's control traffic overtakes the
 held frames, and the next hop refuses their older replay counters. Pass
 `Insider.delaying(ms, None)` to hold every frame, which keeps the order.
 
+`sim/scenarios/delivery_rank_shadow.py` asks what routing by delivery reports
+(design 46) would do about it, on the real router without changing it: which next
+hop each source would pick, and what the route from there would deliver.
+
 `sim/scenarios/selective_forwarding.py` measures it on the field grid. Dropping
 only data leaves every advert-derived metric unchanged, so the mesh keeps
 routing into the radio; going wholly silent gets it routed around.
@@ -735,6 +739,8 @@ between honest radios against how many are captured (0 to 4), placed at
 random or on the busiest relays (`AttackRanges.placement`), each episode's
 loss paired against the same field streaming the same pairs with nobody
 captured, from an onset where every flow is checked to have a route.
+It also reports how much of the traffic already crossed the captured radios,
+and what would arrive had they gone silent and been routed around.
 
 #### Asking the right question about membership
 
