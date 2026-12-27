@@ -241,8 +241,8 @@ def _capture_signed_ogm(mesh: Mesh) -> tuple[bytes, wf.PyMac]:
 def test_a_captured_signed_ogm_does_not_route_a_node_with_no_prior_state():
     """The narrowest form of the replay, and the first one found.
 
-    The OGM signature covers `orig ‖ seqno ‖ cert` and binds no freshness — no
-    timestamp, no nonce — so a captured OGM verifies forever, and seqno replay
+    The OGM signature covers `orig ‖ seqno ‖ revocation hash ‖ cert` and binds no
+    freshness — no timestamp, no nonce — so a captured OGM verifies forever, and seqno replay
     protection is per-receiver state that a just-booted or out-of-range node
     does not have. All of that is still true: the replay is still *accepted*.
 
