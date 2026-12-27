@@ -327,8 +327,8 @@ the record, counted from the end of the jam:
 
 **On a board these times are about 13 times longer.** The LoRa boards run an `i_max` of
 128 s, so by scaling, not by measurement, the columns are 27 minutes and 2 hours after the
-jam, the six short waits last 13 minutes, and the slowest run before this change is 4.7
-hours. A quieter channel also loses fewer offers, which these runs do not show.
+jam, the six short waits last 13 minutes, and the slowest run before this change is 3 hours or
+more (a wait stops growing at an hour). A quieter channel also loses fewer offers, which these runs do not show.
 
 **The gain is for a small set.** An offer carries up to 4 records an OGM, fewer over
 BLE. Seven offers of 3 OGMs reach the limit for each link (§3.4), and the later ones wait
