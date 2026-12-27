@@ -21,11 +21,12 @@ each says which.
 > did not predict; the fourth is the proof-starvation scare, which was a
 > mismeasurement rather than a gap.
 
-**Where the red team stands.** It runs 66 attacks and reports **53 held, 5 by
-design, 8 gaps**. The wormhole (#121, §4's "Residual: wormhole") was the first
+**Where the red team stands.** It runs 68 attacks and reports **54 held, 5 by
+design, 9 gaps**. The wormhole (#121, §4's "Residual: wormhole") was the first
 gap, measured as a blackhole, and design 36 holds it except where the honest way
-reads TQ 0 after few hops: because one of its links is poor, or because the
-outsider forges an advert that says so. Those are two of the eight, and need a
+reads TQ 0 after few hops: because one of its links is poor, because the
+outsider forges an advert that says so, or because both her radios hear relays of
+a longer way and those tell each other so. Those are three of the nine, and need a
 mark on the wire (wf-rjwp, design 36 §11.2). An outsider naming a
 fresh originator in every lazy-distribution OGM was the second, and design 39
 holds it (#197, §8.13). Of the other six, the first is an outsider jamming one member through

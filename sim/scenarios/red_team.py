@@ -3697,6 +3697,30 @@ def attack_wormhole_overhears_two_members(seed: int = 0) -> Finding:
     )
 
 
+def attack_wormhole_joins_the_honest_way_twice(seed: int = 0) -> Finding:
+    """The blackholing wormhole again, with both radios in earshot of a relay:
+    `r2` as well as `hq` at one end, `r8` as well as `field` at the other, over
+    12 hops.
+
+    That makes several shortcuts at once, and honest relays route over them until
+    each is caught. They then tell each other that the way was given up, which
+    ranks behind the refused tunnel. Ranking it before the tunnel would close
+    this, and would send honest nodes' data round in a loop (wf-rjwp).
+    """
+    run = _wormhole_run(
+        seed,
+        lambda _: control_only,
+        hops=12,
+        heard_by=("field", "r8"),
+        also_overheard=("r2",),
+    )
+    return Finding(
+        "Wormhole joins the honest way at two places",
+        _caught_everywhere([run]),
+        _share_kept(run),
+    )
+
+
 def _caught_everywhere(runs: Iterable[WormholeRun]) -> str:
     """HELD if every run delivered most of its data, and nearly all by the end."""
     held = all(r.delivered >= 0.85 and r.delivered_late >= 0.9 for r in runs)
@@ -5200,6 +5224,7 @@ ATTACKS: list[Callable[[], Finding]] = [
     attack_wormhole_greyhole,
     attack_wormhole_heard_by_two_members,
     attack_wormhole_overhears_two_members,
+    attack_wormhole_joins_the_honest_way_twice,
     attack_wormhole_beside_lossy_links,
     attack_wormhole_forges_a_route_given_up,
     attack_wormhole_beside_a_medium_path,

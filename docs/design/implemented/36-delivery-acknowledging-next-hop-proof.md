@@ -648,6 +648,12 @@ Sim tests:
   while its route in use is a good one, and passes on the number when another
   neighbour brings it.
 
+  **A copy that says the route was given up waits the same way**, if this node's
+  own route has TQ left. The node that refuses the tunnel makes such a copy, and
+  it overtakes the honest one. Passed on, it came back to that node as "the
+  honest way was given up", so on paths of 8 hops or more the tunnel kept
+  everything. A node whose only route was given up passes that on at once.
+
   If none does for three numbers in a row, the next goes out at TQ 0. That is
   for three nodes that all refused their one relay: under each new number they
   would otherwise hand an older route round in a circle, with their data behind
@@ -695,26 +701,30 @@ Sim tests:
 
 ### 11.2 The attacks
 
-All on the four-hop chain of §1, with the harness of `sim/scenarios/red_team.py`,
+All on the four-hop chain of §1 unless noted, with the harness of `sim/scenarios/red_team.py`,
 300 s, seeds 0-9. Before the check, delivery during the attack was 0%. "At the end" is the
 last quarter of the run.
 
 | the tunnel carries | members repeated | holds the route | delivery | at the end |
 |---|---|---|---|---|
 | no data | 1 | 3-6% of the time | 94-97% | 94-100% |
-| no data | 4 | 11-13% | 87-89% | 97-100% |
+| no data | 4 | 11-13% | 87-89% | 94-100% |
 | no data | 6 | 15-20% | 80-85% | 94-100% |
-| no data | 8 | 18-26% | 74-82% | 94-100% |
-| no data, and is heard by two members | 1 | 3-5% | 91-95% | 94-100% |
-| the same, by three | 1 | 3-5% | 88-92% | 94-100% |
-| the same, by two | 6 | 16-20% | 62-68% | 85-97% |
+| no data | 8 | 18-26% | 74-82% | 91-100% |
+| no data, and is heard by two members, 4 hops | 1 | 3-5% | 91-95% | 94-100% |
+| the same, 7 to 16 hops (six shapes) | 1 | 3-7% | 89-93% | 86-100% |
+| no data, heard by three members, 4 hops | 1 | 3-5% | 88-92% | 94-100% |
+| no data, heard by four members, 8 hops | 1 | 4-8% | 80-86% | 92-100% |
+| no data, and overhears `r1` as well as `hq`, 4 to 8 hops | 1 | 6-10% | 90-94% | 94-100% |
+| the same, 16 hops | 1 | 14-23% | 77-86% | 99-100% |
+| no data, heard by two members, 4 hops | 6 | 16-20% | 62-68% | 85-97% |
 | no data, and no adverts of other nodes | 1 | 3-5% | 95-97% | 95-100% |
 | the same, with 28 or 32 honest hops | 1 | 4-6% | 94-96% | 89-99% |
 | the same, with 4 | 4, 6, 8 | 8-13% | 86-91% | 92-100% |
 | the same, heard by two members | 1 | 3-4% | 92-95% | 94-100% |
 | 10% of the data | 1 | 3-6% | 95-97% | 95-100% |
 | 30% of the data | 1 | 100% | 30% | 30% |
-| all, then none, in turns | 1 | 21-41%, carrying honestly for most of it | 92-96% | 92-100% |
+| all, then none, in turns | 1 | 21-47%, carrying honestly for most of it | 92-96% | 92-100% |
 | no data, then answers nothing for 26 s | 1 | 8% | 88-89% | 100% |
 | the same | 6 | 15-20% | 77-83% | 77-91% |
 | the same, heard by two members | 1 | 8-9% | 80-83% | 89-94% |
@@ -727,11 +737,11 @@ the version that ranked a refused neighbour behind everything:
 | honest links | delivery without a tunnel | with it, at `32bdcfa7` | now | holds the route |
 |---|---|---|---|---|
 | 4 hops, 10% loss | - | 63% | 63% | 3-6% |
-| 4 hops, 20% loss | 40% | 38% | 37% | 4-10% |
+| 4 hops, 20% loss | 40% | 38% | 37% | 3-11% |
 | 4 hops, 30% loss | - | 19% | 18% | 12-26% |
 | 8 hops, 5% loss | - | - | 63% | 4-6% |
-| 8 hops, 10% loss | - | 40% | 40% | 3-8% |
-| 4 hops, 20% loss, heard by two members | 40% | 36% | 33% | 12-22% |
+| 8 hops, 10% loss | - | 40% | 40% | 3-11% |
+| 4 hops, 20% loss, heard by two members | 40% | 36% | 33% | 8-22% |
 
 (`32bdcfa7`: 8 seeds.)
 
@@ -744,7 +754,39 @@ apart. **At the default 32 s** (one hour, 2 frames/s, 6 seeds) one capture lasts
 up to 74 s, and 96-97% is delivered (10 frames/s). With six repeated members, one
 is caught and the next takes over: the route ran through the tunnel for up to
 228 s without a break, and 85-92% is delivered (10 seeds). In the last quarter
-all of it is.
+all of it is. Heard by `r4` too over 8 hops, or overhearing `r1` too over 6, it
+gets one capture of up to 77 s and 102 s, and 94-96% is delivered (6 seeds).
+
+**A tunnel keeps a large share if both its radios hear relays of the honest way,
+on a path of about 8 hops or more** (`attack_wormhole_joins_the_honest_way_twice`,
+GAP). It then makes several shortcuts at once. Honest relays route over them
+until each is caught, tell each other that the way was given up, and those offers
+rank behind the refused tunnel. Nothing is forged and no link is poor. 10 seeds:
+
+| honest path | far radio hears | near radio hears | delivery | at the end | at `32bdcfa7`, at the end |
+|---|---|---|---|---|---|
+| 8 hops | `hq`, `r1` | `field`, `r4` | 61-69% | 77-94% | 100% |
+| 12 hops | `hq`, `r2` | `field`, `r8` | 35-59% | 44-93% | 99-100% |
+| 16 hops | `hq`, `r1` | `field`, `r14` | 33-53% | 50-87% | 99-100% |
+| 12 hops | `hq`, `r1`, `r3` | `field`, `r6`, `r8`, `r10` | 12-30% | 24-58% | 90-100% |
+
+It does not settle with time: eight of the worst shapes delivered 41% over
+1,500 s, and 85% at `32bdcfa7`. How common it is, over 90 shapes drawn at random
+(3 to 16 hops, up to three relays heard by each radio, one seed each):
+
+| version | delivery | runs under 80% at the end |
+|---|---|---|
+| `32bdcfa7` | 80% | 2 |
+| before given-up copies waited | 33% | 59 |
+| **now** | **68%** | **31** |
+
+**The rule that closes it brings the loops back.** Ranking a refused neighbour
+behind a route given up, and changing nothing else, gave 92% at the end on eight
+of the worst shapes, against 38%. But three nodes that share a relay then send
+each packet 5.5 times (2.5 now, 2.1 on `main`) and deliver 86% (91% now), 4
+seeds. Waiting without a limit, ranking a late path first, and waiting also where
+this node's own route reads 0 each left the hole open. The two cases look the
+same to a node, so this too needs the mark on the wire (wf-rjwp).
 
 **A tunnel keeps the route if the honest way reads TQ 0 after fewer than 26
 hops.** That is how a route given up reads, so the honest way ranks behind the
@@ -766,11 +808,11 @@ other, and that is what let honest nodes send their data round in a loop.
 
 **One who forges adverts can do the same** (`attack_wormhole_forges_a_route_given_up`,
 GAP). She sends `hq`'s genuine advert as if from `r3`, ahead of `r3`, with a TQ
-of 0. The tunnel then holds the route 53-62% of the time and 38-48% is delivered.
+of 0. The tunnel then holds the route 53-63% of the time and 37-48% is delivered.
 `32bdcfa7` delivered 97% here (6 seeds). That a TQ and the sender of an advert
 are not signed is old (design 09), but this use of it is not.
 
-Telling a route given up from these two needs a mark on the wire, and against
+Telling a route given up from these needs a mark on the wire, and against
 the forger one she cannot write (wf-rjwp).
 
 A slow flow is caught later: nothing is judged before 16 data frames are sent.
@@ -792,18 +834,60 @@ seeds, and `main` in every table but the overload one is `e0a7a7b3`.
 | links | delivery: `main` / before / now | sent: `main` / before / now | sent, worst run: `main` / now |
 |---|---|---|---|
 | three nodes hear each other, one has the only way on; down 5 s in 60 | 90.5 / 80.7 / 90.3% | 2.56 / 5.85 / 2.55 | 2.56 / 2.55 |
-| the same, 60% loss | 18.9 / - / 17.8% (± 0.6) | 1.29 / - / 1.24 | 1.53 / 1.55 |
-| the same, 70% loss | 7.4 / 6.7 / 7.6% (± 0.4) | 0.82 / 2.44 / 0.89 | 1.22 / **3.46** |
+| the same, 60% loss | 18.9 / - / 18.5% (± 0.6) | 1.29 / - / 1.31 | 1.53 / **3.00** |
+| the same, 70% loss | 7.4 / 6.7 / 7.6% (± 0.4) | 0.82 / 2.44 / 0.92 | 1.22 / **3.50** |
 | the same, 80% loss | 2.0 / - / 1.4% (± 0.2) | 0.33 / - / 0.22 | 0.98 / 0.82 |
 | two nodes share the only relay; its links down 5 s in 60 | 90.6 / 66.0 / 90.4% | 1.90 / 1.43 / 1.91 | 1.91 / 1.98 |
 | **three nodes share it** | 91.2 / 68.5 / 91.1% | 2.12 / 12.79 / **2.55** | 2.21 / 3.19 |
+| four nodes, 5 frames/s each (6 seeds) | 91.4 / - / 91.4% | 2.11 / - / 2.24 | 2.18 / 2.28 |
+| five nodes, the same (`main` 6 seeds, now 22) | 91.7 / - / 91.0% | 2.30 / - / 2.63 | 2.42 / 3.50 |
+| six nodes, the same (6 seeds) | 91.4 / - / 90.9% | 2.49 / - / 2.66 | 2.61 / 2.93 |
 | two nodes; down 30 s once in 900 s, adverts up to 32 s apart | 96.7 / 89.0 / 96.7% | 1.97 / 1.82 / 1.98 | 1.97 / 2.07 |
+| **three nodes, the same** (6 seeds, 2,700 s, 5 frames/s each) | 97.0 / - / 94.8% | 1.97 / - / **3.06** | 1.97 / 3.40 |
 
 A loop can still form for a while where a very poor link is the only way on: one
-run at 70% loss sent 3.46 per packet. Before the last round of changes the worst
-of the same 40 runs sent 15.3.
+run at 70% loss sent 3.50 per packet, and one at 60% sent 3.00. At `a2f46153` the
+worst of the same 40 runs at 70% sent 15.3.
 
-In the last row, the longest time without a route was 275 s before, and is 0 now.
+With two nodes and 32 s adverts, the longest time without a route was 275 s
+before, and is 0 now.
+
+**Making a given-up copy wait costs little.** Without it, on the same seeds, the
+mean "sent" is 1.24 at 60% loss, 0.89 at 70%, 2.50 for three nodes that share a
+relay (2.52 with it) and 2.58 for five. The rows
+for two, four and six nodes, and those at 32 s adverts, are the same with and
+without it.
+
+**A node behind a refused only way learns its route no later for it.** `z` comes
+in range of `w` two seconds after such a refusal begins, and `w` reaches `d`
+through `a`, which refused. Seconds until `z` has a route to `d`, 20 seeds, mean
+(worst):
+
+| adverts at most | `main` | before given-up copies waited | now |
+|---|---|---|---|
+| 2 s | 0.8 (1.5) | 1.0 (1.7) | 1.2 (2.2) |
+| 8 s | 1.6 (2.7) | 2.0 (3.3) | 2.0 (3.3) |
+| 32 s | 4.8 (13.4) | 3.4 (9.1) | 3.4 (9.1) |
+| 2 s, and `w`'s other way dies then | 0.9 (1.5) | 1.3 (2.2) | 1.3 (2.2) |
+| 8 s, the same | 1.5 (2.7) | 1.8 (2.6) | 1.8 (2.6) |
+| 32 s, the same | 7.1 (13.4) | 3.6 (7.1) | 3.6 (7.1) |
+
+A node with a good route may hold a given-up advert back for three numbers in
+four. Its neighbours lose nothing by that, since it still offers its own route.
+
+**A relay that still talks but has lost the route is left later.** That is the
+price of not counting a refused neighbour's numbers against it (§11.1). `a`
+refuses `c` after an outage and uses `b`, then `b`'s link to `d` dies for good.
+Seconds of data lost, mean (worst), measured by the routing-engineer on 6 seeds
+before given-up copies waited:
+
+| adverts at most | keep-alives | `main` | check |
+|---|---|---|---|
+| 2 s | off | 2.4 | 2.4 |
+| 8 s | off | 12.6 | 20.2 |
+| **32 s** | off | 38.5 (43) | **49.7 (68)** |
+| 8 s | every 1 s | 6.1 | 6.4 |
+| 32 s | every 1 s | 14.5 | 14.0 |
 
 **A dense mesh loses nothing we could measure in delivery.** 16 radios at random
 places on one shared channel, 15 of them sending 1 frame/s to the same one. The
@@ -818,7 +902,15 @@ difference.
 | the true loss | 8 s | 53.4% → 53.0% (± 0.3) | 17.3% → 16.6% (± 0.7) | 17.3% → 20.8% (± 1.8) | 1.99 → 2.00 |
 
 The radios are placed afresh for this table, so its levels do not compare with
-earlier rounds of this PR.
+earlier rounds of this PR. It was measured before given-up copies waited.
+Measured again since on a sparser field (1.5 km square, 10 seeds), over all flows:
+
+| what the signal reads | adverts at most | all flows: `main` → check | sent |
+|---|---|---|---|
+| perfect | 2 s | 36.6% → 36.3% (± 0.3) | 1.67 → 1.72 |
+| perfect | 8 s | 37.2% → 37.6% (± 0.3) | 1.61 → 1.63 |
+| the true loss | 2 s | 39.4% → 39.8% (± 0.4) | 1.87 → 1.90 |
+| the true loss | 8 s | 40.7% → 39.8% (± 0.4) | 1.88 → 1.87 |
 
 **Steady random loss costs at most 1 point.**
 The signal reads perfect, so only loss moves the route.

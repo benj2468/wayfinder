@@ -5,7 +5,7 @@ status: todo
 type: bug
 priority: normal
 created_at: 2026-11-27T00:11:05Z
-updated_at: 2026-12-26T07:08:56Z
+updated_at: 2026-12-27T02:30:00Z
 blocked_by:
     - wf-0ovf
     - wf-rjwp
@@ -75,18 +75,24 @@ Design 36 is accepted with every recommendation in its §9 (Ben, on wf-208), so 
     Its one caller is `CentralRouter`'s handling of a proof response
     (`libs/wayfinder/src/lib.rs`), which every host and board shell goes through.
   - The refusal is `BatmanEngine::note_refused`, called from the same place.
-  - Five red-team cases are HELD, seeds 0-9: one repeated member, many, a tunnel
-    that withholds other nodes' adverts, one heard by two members, and one beside
-    honest links that lose frames.
+  - Six red-team cases are HELD, seeds 0-9: one repeated member, many, a tunnel
+    that withholds other nodes' adverts, one heard by two members (4, 8 and 16
+    hops), one that overhears two members (4 and 6 hops), and one beside honest
+    links that lose frames.
 
 ## Still open
 
-A tunnel that only repeats frames and carries no data **still keeps the route
-where the honest way reads TQ 0 after fewer than 26 hops**. One link of ordinary
-quality on a path of medium length is enough: 16 hops with a quality of 140 out
-of 255 on one link, 0.4% delivered
-(`attack_wormhole_beside_a_medium_path`, GAP). wf-rjwp has the fix, a mark on the
-wire. A tunnel that also forges adverts gets about half of the traffic the same
+A tunnel that only repeats frames and carries no data **still wins in two cases**:
+
+- The honest way reads TQ 0 after fewer than 26 hops. One link of ordinary
+  quality on a path of medium length is enough: 16 hops with a quality of 140 out
+  of 255 on one link, 0.4% delivered (`attack_wormhole_beside_a_medium_path`,
+  GAP).
+- Both its radios hear relays of a path of about 8 hops or more. It then keeps
+  part of the traffic: over 12 hops, with `r2` and `r8` heard, 35-59% is
+  delivered (`attack_wormhole_joins_the_honest_way_twice`, GAP).
+
+wf-rjwp has the fix for both, a mark on the wire. A tunnel that also forges adverts gets about half of the traffic the same
 way (`attack_wormhole_forges_a_route_given_up`, GAP).
 
 Not a defect to fix here: a tunnel that carries 30% of the data keeps the route
