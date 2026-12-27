@@ -1,13 +1,13 @@
 ---
 # wf-q7ne
 title: 'fix(routing): one lost OGM while Trickle backs off can expire a working route'
-status: todo
+status: completed
 type: bug
 priority: high
 tags:
     - 'area::routing'
 created_at: 2026-12-22T01:20:00Z
-updated_at: 2026-12-22T01:20:00Z
+updated_at: 2026-12-24T04:00:00Z
 ---
 
 🤖 **ml-engineer**: found while tracing lost pings on the docker mesh.
@@ -46,3 +46,17 @@ First step: a failing test in `engine_tests.rs`'s `route_expiry` module that bac
 ## Design (2026-12-23)
 
 Design 62 Part A (`docs/design/62-fading-silent-routes-and-links.md`), once merged, is the spec for this.
+
+## Summary of Changes
+
+Design 62's Part A, in `libs/batman`:
+
+- A path silent for more than three learned intervals (`SINK_AFTER_OGMS`) ranks below any path with a newer OGM number.
+- It is dropped after six intervals, as before, or after as long as two lost OGMs can take while the sender backs off, whichever is longer. Settled paths are dropped exactly when they were.
+- All four relays go through `relay_next_hop`, which never picks the neighbour the packet came from.
+
+Where the shipped paths reach it, in `libs/batman/src/engine.rs`. Every node calls these through `BatmanEngine::handle_rx` and `next_hop`, on every target:
+
+- `path_stale` (drops): `select_path` (`engine.rs:211`), `next_hop_unproven_ok` (`engine.rs:537`, certificates only) and `purge_stale` (`engine.rs:1007`).
+- `path_late` (sinks): `select_path` (`engine.rs:218`) and `best_ranked` (`engine.rs:282`), which `select_path` ends in.
+- `relay_next_hop`: `handle_unicast` (`engine.rs:2468`), `handle_mcast` (`engine.rs:2582`), `handle_credential_control` (`engine.rs:2709`) and `handle_echo` (`engine.rs:2775`).

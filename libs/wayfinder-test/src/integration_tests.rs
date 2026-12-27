@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::Once;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
@@ -9,13 +10,13 @@ use interfaces::link::LinkMetrics;
 use tracing_subscriber::EnvFilter;
 use wayfinder::DEFAULT_BATMAN_ETHER_TYPE;
 use wayfinder::EgressInterface;
-use wayfinder::batman::MAX_MISSED_OGMS;
 use wayfinder::batman::wire::BatmanCertReplyPacket;
 use wayfinder::batman::wire::BatmanCertReqPacket;
 use wayfinder::batman::wire::BatmanKeepAlivePacket;
 use wayfinder::batman::wire::BatmanOgmPacket;
 use wayfinder::batman::wire::BatmanPacketType;
 use wayfinder::batman::wire::BatmanTvlvHdr;
+use wayfinder::batman::wire::BatmanUnicastPacket;
 use wayfinder::batman::wire::TvlvType;
 use wayfinder::batman::wire::find_tvlv;
 use wayfinder::config::Config;
@@ -30,7 +31,9 @@ use zerocopy::IntoBytes;
 
 use crate::Direction;
 use crate::prelude::*;
+use crate::switch::PortComms;
 use crate::switch::TapConfig;
+use crate::test_router::parse_frame;
 use wayfinder::batman::wire::BATMAN_VERSION;
 
 /// True if `frame` is an on-the-wire BATMAN OGM: a `LinkFrame` whose protocol
@@ -201,16 +204,18 @@ fn converge_at(h: &mut TestHarness, at: Duration) {
 
 /// Age out routes that have stopped being refreshed by advancing the virtual
 /// clock past the purge budget on the production Trickle drive
-/// ([`TestHarness::advance_trickle`]).  A path ages out once `MAX_MISSED_OGMS` of
-/// its learned emission interval elapse without a refresh, and the longest a
-/// live path's budget can be is `MAX_MISSED_OGMS ×` the slowest OGM interval the
-/// mesh has currently backed off to.  Advancing just past that (with margin)
+/// ([`TestHarness::advance_trickle`]).  A path that learned its interval while the
+/// sender was still backing off is kept for the next three gaps, at most 4, 8
+/// and 16 times what it learned (design 62 §3.1), and what it learned is at most
+/// the slowest OGM interval the mesh has currently backed off to.  Advancing just
+/// past that (with margin)
 /// ages out a node that has gone silent while the survivors keep emitting and
 /// stay live — and, by keying off the *current* backoff rather than `i_max`,
 /// keeps the clock jump small after a brief convergence (so later absolute-time
 /// reconnect convergences still move forward).
 fn age_out(h: &mut TestHarness) {
-    h.advance_trickle(h.clock + slowest_ogm_interval(h) * (MAX_MISSED_OGMS + 2));
+    const YOUNG_PATH_INTERVALS: u32 = 4 + 8 + 16;
+    h.advance_trickle(h.clock + slowest_ogm_interval(h) * (YOUNG_PATH_INTERVALS + 2));
 }
 
 /// The slowest OGM interval any interface in the mesh has currently backed off
@@ -473,6 +478,62 @@ fn a_lossy_direct_link_loses_to_a_clean_detour() {
     );
 }
 
+/// `a` reaches `d` the long way through `r1` to `r4`, which fill the four path
+/// slots it has for `d`. Then `r5`'s link to `d` comes up, one hop shorter. No
+/// frame is lost, so no slot ever comes free: the better path has to displace
+/// one of the four to be used (design 43, #230).
+#[test]
+fn a_shorter_route_heard_fifth_is_used() {
+    setup();
+    let long = ["r1", "r2", "r3", "r4"];
+    let mut cables = vec![
+        ("a".into(), "r5".into()),
+        ("m".into(), "d".into()),
+        ("r5".into(), "d".into()),
+    ];
+    for r in long {
+        cables.push(("a".to_string(), r.to_string()));
+        cables.push((r.to_string(), "m".to_string()));
+    }
+    let mut config = TestConfig::default();
+    for (x, y) in &cables {
+        let switch = TestSwitchConfig::shared(format!("{x}-{y}"));
+        config.switches.push(switch);
+    }
+    for name in ["a", "d", "m", "r5"].into_iter().chain(long) {
+        let links = cables.iter().filter(|(x, y)| x == name || y == name);
+        config.machines.push(TestMachineConfig {
+            name: name.into(),
+            wayfinder: Config {
+                links: links
+                    .map(|(x, y)| LinkConfig::test(format!("{x}-{y}")))
+                    .collect(),
+                ..Default::default()
+            },
+        });
+    }
+    let mut harness = config.validate().unwrap();
+    let r5 = harness.get_machine("r5").ident;
+    let d = harness.get_machine("d").ident;
+    harness.fail_link("r5", 1);
+    harness.advance_trickle(Duration::from_secs(300));
+
+    let router = harness.get_machine("a").router();
+    let record = router.originator_table().find(|r| r.neighbor_ident == d);
+    let via: Vec<Mac> = record
+        .unwrap()
+        .paths
+        .iter()
+        .map(|p| p.neighbor_ident)
+        .collect();
+    assert_eq!(via.len(), 4, "the long routes fill the record");
+    assert!(!via.contains(&r5));
+
+    harness.restore_link("r5", 1);
+    harness.advance_trickle(Duration::from_secs(1500));
+    assert_eq!(best_hop(&harness, "a", "d"), Some(r5));
+}
+
 /// Four nodes wired as a diamond: `a` fans out to `b` and `c`, which both
 /// rejoin at `d` — two *equal*-length (2-hop) paths from `a` to `d`, unlike
 /// [`two_paths_unequal_length`]'s deliberately asymmetric pair. Machine
@@ -586,6 +647,26 @@ fn test_simple_pair_send_data() {
 /// derives), so `machine_keypair` is the single place both come from and a
 /// fixture cannot pair the wrong ones.
 fn enable_auth(node: &mut TestRouter, authority: &wayfinder_auth::Authority, index: usize) {
+    seed_session(node, 1);
+    enable_auth_unseeded(node, authority, index);
+}
+
+/// Seed `node`'s nonce session as a host's shell does at every boot. Without
+/// one a node with auth on proves no neighbour (design 51 §4.2). The entropy is
+/// fixed so a run is reproducible: a restarted node passes a new `boot`.
+fn seed_session(node: &mut TestRouter, boot: u8) {
+    node.router_mut()
+        .seed_session(wayfinder_auth::SessionEntropy::from_random_bytes(
+            [boot; 32],
+        ));
+}
+
+/// [`enable_auth`] without seeding a nonce session.
+fn enable_auth_unseeded(
+    node: &mut TestRouter,
+    authority: &wayfinder_auth::Authority,
+    index: usize,
+) {
     let kp = crate::driver::machine_keypair(index);
     let cert = authority.issue_cert(
         kp.derived_mac(),
@@ -618,6 +699,7 @@ fn enable_auth_unanchored(
     index: usize,
 ) {
     const ISSUED_AT: u64 = 1_700_000_000;
+    seed_session(node, 1);
     let kp = machine_keypair(index);
     let cert = authority.issue_cert(
         kp.derived_mac(),
@@ -1904,7 +1986,7 @@ fn traffic_fails_over_when_best_next_hop_disconnects() {
 /// A direct neighbor that goes offline and later returns must be re-learned,
 /// restoring end-to-end traffic.  Two nodes share a switch; once converged each
 /// knows the other directly.  When machine2 powers off, its route ages out of
-/// machine1's table (no refresh for `MAX_MISSED_OGMS` of machine1's OGM rounds).
+/// machine1's table (see [`age_out`]).
 /// When the *same* node (same identity, empty tables) comes back, both must
 /// rediscover each other and a unicast must flow again.
 #[test]
@@ -1941,7 +2023,7 @@ fn route_restored_after_neighbor_reconnects() {
 
     // machine2 returns with its original identity but empty tables.
     harness.reconnect_machine("machine2");
-    converge_at(&mut harness, Duration::from_secs(160));
+    reconverge(&mut harness);
     assert_eq!(
         harness.get_machine("machine1").router().originator_count(),
         1,
@@ -3024,6 +3106,73 @@ fn keepalive_miss_switches_route_before_ogm_staleness_would() {
             .find(|r| r.neighbor_ident == mac(100))
             .is_some_and(|r| r.paths.iter().any(|p| p.neighbor_ident == mac(2))),
         "the missed-keepalive path must still exist, just deprioritized"
+    );
+}
+
+/// Two relays survive a third, and each has just missed the keep-alives of its
+/// own next hop toward `mac(100)`: `a` those of the dead relay 3, `c` those of
+/// the destination itself. Both hold copies of the same OGM, so each now ranks
+/// the other first, and a packet would bounce between them until its TTL ran
+/// out (design 62 §6.3). `c` must instead use its own path to the destination.
+#[test]
+fn two_relays_that_missed_keepalives_do_not_bounce_a_packet() {
+    const A: u8 = 1;
+    const DEAD: u8 = 3;
+    const C: u8 = 4;
+    const DEST: u8 = 100;
+
+    // Relay `me`, which heard one OGM of `DEST` via `silent`, whose keep-alives
+    // then stopped, and another copy via `other`, the surviving relay.
+    let relay = |me: u8, silent: u8, other: u8| {
+        let (port, switch_side) = PortComms::pair(16);
+        let mut node = TestRouter::new(mac(me), vec![port], vec![TrickleConfig::default()]);
+        // Hand-fed OGMs, nothing to echo them: not about link symmetry (design 30).
+        node.router_mut().set_link_features(
+            0,
+            LinkFeatures {
+                tx_ogm: false,
+                ..Default::default()
+            },
+        );
+        for (secs, frame) in [
+            (0, build_relayed_ogm_wire_frame(silent, silent, 255, 1)),
+            (0, build_relayed_ogm_wire_frame(silent, DEST, 255, 1)),
+            (0, build_relayed_ogm_wire_frame(other, DEST, 200, 1)),
+            (0, build_keepalive_wire_frame(silent)),
+            (1, build_keepalive_wire_frame(silent)),
+        ] {
+            node.receive_with_metrics(Duration::from_secs(secs), 0, &frame, LinkMetrics::default());
+        }
+        (node, switch_side)
+    };
+    let now = Duration::from_secs(5);
+    let (a, _) = relay(A, DEAD, C);
+    let (mut c, c_link) = relay(C, DEST, A);
+    let route = |node: &TestRouter| node.router().resolve_route(now, mac(DEST)).0;
+    assert_eq!(route(&a), mac(C), "a has left the dead relay for c");
+    assert_eq!(route(&c), mac(A), "and c would send its own traffic to a");
+
+    let packet = BatmanUnicastPacket {
+        packet_type: BatmanPacketType::Unicast.as_u8(),
+        version: BATMAN_VERSION,
+        ttl: 50,
+        dest: mac(DEST),
+    };
+    let from_a = build_frame(mac(A), mac(C), DEFAULT_BATMAN_ETHER_TYPE, packet.as_bytes());
+    c_link.egress.try_send(from_a).unwrap();
+    c.drain_all(now);
+
+    let mut c_link = c_link;
+    let mut relayed_to = Vec::new();
+    while let Ok(frame) = c_link.ingress.try_recv() {
+        if parse_frame(&frame).payload.first() == Some(&BatmanPacketType::Unicast.as_u8()) {
+            relayed_to.push(parse_frame(&frame).dst);
+        }
+    }
+    assert_eq!(
+        relayed_to,
+        [mac(DEST)],
+        "c must not hand the packet back to a"
     );
 }
 
@@ -4343,7 +4492,8 @@ fn an_authenticated_neighbor_regains_a_next_hop_after_a_long_outage() {
 
     // Morning: machine2 comes back with its original identity and empty tables.
     harness.reconnect_machine("machine2");
-    enable_auth(harness.get_machine_mut("machine2"), &authority, 1);
+    seed_session(harness.get_machine_mut("machine2"), 2);
+    enable_auth_unseeded(harness.get_machine_mut("machine2"), &authority, 1);
 
     // One round in which the returning node is heard and the survivor is not.
     // `advance_trickle` stops on an emission instant, so every interface is at
@@ -4409,6 +4559,110 @@ fn an_authenticated_neighbor_regains_a_next_hop_after_a_long_outage() {
     );
 }
 
+/// The nonce of every next-hop challenge `machine1` puts on `simple_pair`'s
+/// switch from now on, in order.
+fn tap_challenge_nonces(harness: &mut TestHarness, from: Mac) -> Arc<Mutex<Vec<Vec<u8>>>> {
+    let nonces = Arc::new(Mutex::new(Vec::new()));
+    let switch = harness.switches.values_mut().next().expect("one switch");
+    for port in switch.port_ids() {
+        let nonces = nonces.clone();
+        switch
+            .add_tap(
+                port,
+                TapConfig::new(move |meta| {
+                    const NONCE_AT: usize = 14 + 2;
+                    if meta.direction == Direction::ToSwitch
+                        && meta.data.len() > NONCE_AT + wayfinder::auth::CHALLENGE_NONCE_LEN
+                        && meta.data[6..12] == from.0
+                        && meta.data[14] == BatmanPacketType::NextHopChallenge.as_u8()
+                    {
+                        let nonce =
+                            &meta.data[NONCE_AT..NONCE_AT + wayfinder::auth::CHALLENGE_NONCE_LEN];
+                        nonces.lock().unwrap().push(nonce.to_vec());
+                    }
+                    true
+                }),
+            )
+            .unwrap();
+    }
+    nonces
+}
+
+/// Design 51 §7, integration: a node restarted mid-run proves its neighbour
+/// again, and issues no nonce it issued before the restart (wf-qnp6).
+#[test]
+fn a_restarted_node_proves_its_neighbour_again_with_fresh_nonces() {
+    setup();
+    let mut harness = simple_pair();
+    let m1 = harness.get_machine("machine1").ident;
+    let m2 = harness.get_machine("machine2").ident;
+    let authority = wayfinder_auth::Authority::from_seed(&[1; 32], 0xABCD);
+    enable_auth(harness.get_machine_mut("machine1"), &authority, 0);
+    enable_auth(harness.get_machine_mut("machine2"), &authority, 1);
+    let nonces = tap_challenge_nonces(&mut harness, m1);
+
+    for round in 1..=3 {
+        converge_at(&mut harness, Duration::from_secs(round));
+    }
+    assert_eq!(best_hop_to(&harness, "machine1", m2), Some(m2), "baseline");
+    let before = std::mem::take(&mut *nonces.lock().unwrap());
+    assert!(
+        !before.is_empty(),
+        "the tap saw the first boot's challenges"
+    );
+
+    harness.disconnect_machine("machine1");
+    age_out(&mut harness);
+    harness.reconnect_machine("machine1");
+    seed_session(harness.get_machine_mut("machine1"), 2);
+    enable_auth_unseeded(harness.get_machine_mut("machine1"), &authority, 0);
+    let nonces = tap_challenge_nonces(&mut harness, m1);
+    for _ in 0..40 {
+        reconverge(&mut harness);
+    }
+
+    assert_eq!(
+        best_hop_to(&harness, "machine1", m2),
+        Some(m2),
+        "the restarted node proved its neighbour again"
+    );
+    let after = nonces.lock().unwrap();
+    assert!(
+        !after.is_empty(),
+        "the tap saw the second boot's challenges"
+    );
+    assert!(
+        after.iter().all(|n| !before.contains(n)),
+        "a nonce repeated across the restart"
+    );
+}
+
+/// Design 51 §7, integration: a node whose shell never seeds a session fails
+/// closed. It learns the path but challenges nobody and so resolves no next
+/// hop, and it answers no challenge, so its neighbour does not prove it either.
+#[test]
+fn a_node_whose_shell_does_not_seed_proves_no_neighbour() {
+    setup();
+    let mut harness = simple_pair();
+    let m1 = harness.get_machine("machine1").ident;
+    let m2 = harness.get_machine("machine2").ident;
+    let authority = wayfinder_auth::Authority::from_seed(&[1; 32], 0xABCD);
+    enable_auth_unseeded(harness.get_machine_mut("machine1"), &authority, 0);
+    enable_auth(harness.get_machine_mut("machine2"), &authority, 1);
+    let nonces = tap_challenge_nonces(&mut harness, m1);
+
+    for round in 1..=3 {
+        converge_at(&mut harness, Duration::from_secs(round));
+    }
+
+    let node = harness.get_machine("machine1").router();
+    assert_eq!(node.originator_count(), 1, "the path itself was learned");
+    assert_eq!(best_hop_to(&harness, "machine1", m2), None);
+    assert_eq!(best_hop_to(&harness, "machine2", m1), None);
+    assert!(nonces.lock().unwrap().is_empty(), "it issued a challenge");
+    assert!(node.auth().unwrap().challenges_refused_unseeded() > 0);
+}
+
 /// The limit of the phantom path's damage: it did **not** keep a silenced hub
 /// reachable — and eviction still works now the guard has removed the phantom.
 ///
@@ -4463,6 +4717,7 @@ const CERT_TTL: u64 = 604_800;
 /// so a fixture certificate from the epoch is expired from the very first
 /// judgement and the two nodes never learn each other at all.
 fn enable_auth_at_now(node: &mut TestRouter, authority: &wayfinder_auth::Authority, index: usize) {
+    seed_session(node, 1);
     let kp = crate::driver::machine_keypair(index);
     let cert = authority.issue_cert(
         kp.derived_mac(),
@@ -4515,6 +4770,7 @@ fn renewing_pair(harness: &mut TestHarness) -> (wayfinder_server::CertAuthority,
 
     {
         let board = harness.get_machine_mut("machine1");
+        seed_session(board, 1);
         board.router_mut().set_auth(wayfinder::auth::OgmAuth::new(
             crate::driver::machine_keypair(0),
             cert,
@@ -5127,6 +5383,92 @@ fn a_quiet_fast_link_gives_way_to_lora_on_an_open_mesh() {
     assert_eq!(egress_of_a_delivered_unicast(&mut harness, b"again"), LAN);
 }
 
+/// Run both machines' OGM and keep-alive schedules in half-second steps until
+/// `to`, or until `stop` says so.
+fn advance_with_keepalives(
+    harness: &mut TestHarness,
+    to: Duration,
+    mut stop: impl FnMut(&TestHarness) -> bool,
+) {
+    while harness.clock < to && !stop(harness) {
+        let now = harness.clock + Duration::from_millis(500);
+        harness.poll_due(now);
+        for machine in harness.machines.values_mut() {
+            machine.poll_due_keepalive(now);
+        }
+        harness.settle();
+    }
+}
+
+/// The interface `machine1` would send to `machine2` on now.
+fn egress_to_peer(harness: &TestHarness) -> usize {
+    let peer = harness.get_machine("machine2").ident;
+    match harness
+        .get_machine("machine1")
+        .router()
+        .resolve_route(harness.clock, peer)
+    {
+        (_, Some(EgressInterface::Interface(idx))) => idx,
+        other => panic!("expected an interface to machine2, got {other:?}"),
+    }
+}
+
+/// `slow_and_fast_pair`, settled, sending keep-alives every 5 s on the fast
+/// link only.
+fn slow_and_fast_pair_with_keepalives() -> TestHarness {
+    let mut harness = slow_and_fast_pair();
+    for machine in harness.machines.values_mut() {
+        machine.router_mut().configure_interface_keepalive(
+            LAN,
+            Some(Duration::from_secs(5)),
+            Duration::ZERO,
+        );
+    }
+    advance_with_keepalives(&mut harness, Duration::from_secs(120), |_| false);
+    hear_strong_lora(&mut harness);
+    assert_eq!(egress_of_a_delivered_unicast(&mut harness, b"fast"), LAN);
+    harness
+}
+
+/// wf-d2rx: with keep-alives on a link, its silence moves traffic within six
+/// of their intervals rather than three of the 32 s `i_max`.
+#[test]
+fn missed_keepalives_move_traffic_off_a_dead_link() {
+    setup();
+    let mut harness = slow_and_fast_pair_with_keepalives();
+
+    harness.fail_link("machine2", LAN);
+    let deadline = harness.clock + Duration::from_secs(31);
+    advance_with_keepalives(&mut harness, deadline, |h| egress_to_peer(h) == LORA);
+    assert_eq!(
+        egress_of_a_delivered_unicast(&mut harness, b"slow"),
+        LORA,
+        "still sending on the dead link 31 s later"
+    );
+
+    harness.restore_link("machine2", LAN);
+    let deadline = harness.clock + Duration::from_secs(40);
+    advance_with_keepalives(&mut harness, deadline, |_| false);
+    assert_eq!(egress_of_a_delivered_unicast(&mut harness, b"again"), LAN);
+}
+
+/// The shorter wait must not cost a working link its traffic.
+#[test]
+fn keepalives_never_move_traffic_off_a_working_link() {
+    setup();
+    let mut harness = slow_and_fast_pair_with_keepalives();
+    let end = harness.clock + Duration::from_secs(600);
+    advance_with_keepalives(&mut harness, end, |h| {
+        assert_eq!(
+            egress_to_peer(h),
+            LAN,
+            "left a working link at {:?}",
+            h.clock
+        );
+        false
+    });
+}
+
 /// The same two outcomes on an authenticated mesh, where the interface comes
 /// from the next-hop proof: the challenge goes out on the fast link first, and
 /// a renewal answered only over LoRa moves the traffic there.
@@ -5148,4 +5490,85 @@ fn an_authenticated_mesh_uses_the_fast_link_and_falls_back_to_lora() {
     harness.restore_link("machine2", LAN);
     harness.advance_trickle(harness.clock + Duration::from_secs(80));
     assert_eq!(egress_of_a_delivered_unicast(&mut harness, b"again"), LAN);
+}
+
+/// Design 66 (wf-z3r0): on a four by ten grid whose links lose three frames in
+/// ten, long paths read 0. The links then come clean, and no route may still
+/// point in a circle: unless the shorter of two paths at 0 wins, some do for
+/// more than a minute.
+#[test]
+fn a_mesh_longer_than_the_tq_scale_does_not_loop() {
+    setup();
+    const ROWS: usize = 4;
+    const COLUMNS: usize = 10;
+    let name = |row: usize, col: usize| format!("r{row}c{col}");
+    let names: Vec<String> = (0..COLUMNS)
+        .flat_map(|col| (0..ROWS).map(move |row| name(row, col)))
+        .collect();
+    let mut cables = Vec::new();
+    for col in 0..COLUMNS {
+        for row in 0..ROWS {
+            if row + 1 < ROWS {
+                cables.push((name(row, col), name(row + 1, col)));
+            }
+            if col + 1 < COLUMNS {
+                cables.push((name(row, col), name(row, col + 1)));
+            }
+        }
+    }
+    let mut config = TestConfig::default();
+    for (a, b) in &cables {
+        let switch = TestSwitchConfig::shared(format!("{a}-{b}"));
+        config.switches.push(switch);
+    }
+    let mut ports = Vec::new();
+    for machine in &names {
+        let links: Vec<LinkConfig> = cables
+            .iter()
+            .filter(|(a, b)| a == machine || b == machine)
+            .map(|(a, b)| LinkConfig::test(format!("{a}-{b}")))
+            .collect();
+        ports.extend((0..links.len()).map(|iface| (machine, iface)));
+        config.machines.push(TestMachineConfig {
+            name: machine.clone(),
+            wayfinder: Config {
+                links,
+                ..Default::default()
+            },
+        });
+    }
+    let mut harness = config.validate().unwrap();
+    let set_loss = |harness: &mut TestHarness, loss: f64| {
+        for (machine, iface) in &ports {
+            harness.set_link_loss(machine, *iface, loss, 0.0);
+        }
+    };
+    set_loss(&mut harness, 0.3);
+    harness.advance_trickle(Duration::from_secs(150));
+    set_loss(&mut harness, 0.0);
+    harness.advance_trickle(Duration::from_secs(180));
+
+    let from = harness.get_machine(&name(0, 0)).ident;
+    let far = harness.get_machine(&name(ROWS - 1, COLUMNS - 1)).ident;
+    let at_zero = harness
+        .machines
+        .values()
+        .flat_map(|m| m.router().originator_table())
+        .filter(|r| r.best_next_hop.is_some() && r.max_tq == 0)
+        .count();
+    assert!(at_zero > 100, "only {at_zero} routes at 0: too few to test");
+    assert_forwarding_graph_loop_free(&harness);
+    harness.advance_trickle(Duration::from_secs(210));
+    assert_forwarding_graph_loop_free(&harness);
+
+    harness
+        .get_machine_mut(&name(0, 0))
+        .send_local(far, b"end to end");
+    harness.settle();
+    assert_eq!(
+        harness
+            .get_machine(&name(ROWS - 1, COLUMNS - 1))
+            .local_deliveries(),
+        vec![host_frame(far, from, b"end to end")]
+    );
 }

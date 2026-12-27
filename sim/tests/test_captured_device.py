@@ -14,7 +14,15 @@ pytest.importorskip("simpy")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scenarios"))
 
-from captured_device import NEWCOMER, OUTSIDERS, run_capture
+from captured_device import (
+    FOREIGN,
+    HQ,
+    NEWCOMER,
+    OUTSIDERS,
+    TEAM,
+    build_simulation,
+    run_capture,
+)
 
 
 @pytest.fixture(scope="module")
@@ -37,3 +45,26 @@ def test_no_outsider_packet_is_accepted(run):
 def test_a_legitimate_newcomer_joins(run):
     assert run.newcomer_joined_s is not None and run.newcomer_joined_s < 5.0
     assert run.outsider_flows[NEWCOMER].received
+
+
+def _macs(**kwargs) -> list[bytes]:
+    sim = build_simulation(**kwargs)
+    return [bytes(sim.mac(n).bytes) for n in (HQ, TEAM, FOREIGN)]
+
+
+def test_each_seed_draws_its_signed_radios_an_ogm_schedule():
+    """wf-k9ff: a signed radio's MAC comes from its key, and a router seeds its
+    Trickle jitter from its MAC, so one mesh root gave every seed one schedule."""
+    one, two = _macs(seed=1), _macs(seed=2)
+    assert all(a != b for a, b in zip(one, two))
+    assert one == _macs(seed=1)
+
+
+def test_a_mac_seed_draws_another_schedule_for_the_same_seed():
+    assert _macs(seed=1, mac_seed=2) == _macs(seed=2)
+
+
+def test_a_packet_in_flight_at_the_exclusion_is_not_accepted_after_it():
+    # Told directly, every member excludes the radio at once, with a packet it
+    # had already sent still crossing the mesh.
+    assert run_capture(0, notify=None, joiners=False).accepted_after_exclusion == 0

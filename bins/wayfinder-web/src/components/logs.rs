@@ -210,6 +210,12 @@ pub fn Logs() -> impl IntoView {
                                         }
                                             .into_any()
                                     }
+                                    LogEntry::Restart => {
+                                        view! {
+                                            <div class="wf-log-gap">"The node restarted here"</div>
+                                        }
+                                            .into_any()
+                                    }
                                     LogEntry::Gap(n) => {
                                         view! {
                                             <div class="wf-log-gap">

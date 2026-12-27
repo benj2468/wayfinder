@@ -550,12 +550,28 @@ in
         # about leaves it holding a key that has been superseded. `try-restart`
         # rather than `restart`: this also runs before the node's first start,
         # and starting it early would race the trust material into place.
-        ${config.systemd.package}/bin/systemctl try-restart wayfinder.service
+        #
+        # `--no-block`, because the node is ordered after this unit: its restart
+        # waits for this script to end, so waiting for the restart here would
+        # be waiting for ourselves.
+        ${config.systemd.package}/bin/systemctl try-restart --no-block wayfinder.service
       '';
     };
 
+    # What the timer starts. Not the unit above, which stays active once it has
+    # run (`RemainAfterExit`, so that the node's `wants` does not run it again on
+    # every node restart): starting a unit that is already active does nothing,
+    # so a timer pointed at it would never renew anything.
+    systemd.services.wayfinder-headscale-apikey-renew = {
+      description = "Renew the wayfinder node's Headscale API key if it is due";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${config.systemd.package}/bin/systemctl restart wayfinder-headscale-apikey.service";
+      };
+    };
+
     # Daily, so a renewal lands a month before the expiry rather than on it.
-    systemd.timers.wayfinder-headscale-apikey = {
+    systemd.timers.wayfinder-headscale-apikey-renew = {
       description = "Renew the wayfinder node's Headscale API key before it expires";
       wantedBy = [ "timers.target" ];
       timerConfig = {

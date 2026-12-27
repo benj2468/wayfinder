@@ -37,10 +37,12 @@ use wayfinder::interfaces::frame::Mac;
 use wayfinder_auth::Authority;
 use wayfinder_auth::Clocked;
 use wayfinder_auth::Keypair;
+use wayfinder_auth::SessionEntropy;
 use wayfinder_bench::CountingSink;
 use wayfinder_bench::HOST_ORIGINATOR_COUNTS;
 use wayfinder_bench::NO_FAN_OUT;
 use wayfinder_bench::PEER_MAC;
+use wayfinder_bench::UPSTREAM_MAC;
 use wayfinder_bench::WarmHostRouter;
 use wayfinder_bench::ogm_frame;
 use wayfinder_bench::ogm_payload;
@@ -103,7 +105,7 @@ fn unicast_forward(c: &mut Criterion) {
         let mut warm = warm_host_router(n);
         let dest = wide_mac(n - 1);
         warm.assert_route_to(dest);
-        let raw = unicast_frame(mac(PEER_MAC), mac(wayfinder_bench::SELF_MAC), dest, 512);
+        let raw = unicast_frame(mac(UPSTREAM_MAC), mac(wayfinder_bench::SELF_MAC), dest, 512);
         // Prove the frame is forwarded, not dropped, before timing it.
         let mut probe = CountingSink::default();
         recv(&mut warm, &raw, &mut probe);
@@ -135,17 +137,17 @@ fn hub_poll(c: &mut Criterion) {
         );
         let now = warm.now;
         let mut sink = CountingSink::default();
-        poll_due_all(&mut *warm.router, now, &mut warm.tx, &mut sink);
+        poll_due_all(&mut *warm.router, now, NO_FAN_OUT, &mut warm.tx, &mut sink);
         // The timed polls must find nothing due, or they measure emission.
         let mut probe = CountingSink::default();
-        poll_due_all(&mut *warm.router, now, &mut warm.tx, &mut probe);
+        poll_due_all(&mut *warm.router, now, NO_FAN_OUT, &mut warm.tx, &mut probe);
         assert_eq!(
             probe.emitted, 0,
             "hub fixture still has work due at {now:?}"
         );
         group.bench_with_input(BenchmarkId::from_parameter(n), &n, |b, _| {
             let mut sink = CountingSink::default();
-            b.iter(|| poll_due_all(&mut *warm.router, now, &mut warm.tx, &mut sink));
+            b.iter(|| poll_due_all(&mut *warm.router, now, NO_FAN_OUT, &mut warm.tx, &mut sink));
             sink.black_box_counts();
         });
     }
@@ -216,6 +218,9 @@ fn neighbourhood(n: usize) -> Neighbourhood {
         authority.trust_anchor(),
     ));
     node.set_time(now, Clocked::At(1_000));
+    // Without a session `verify_directed` keeps no delivery row and would
+    // measure less than a node does.
+    node.seed_session(SessionEntropy::from_random_bytes([0xee; 32]));
 
     let mut last = None;
     for i in 0..n {

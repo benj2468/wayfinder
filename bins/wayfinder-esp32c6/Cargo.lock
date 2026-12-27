@@ -2480,6 +2480,7 @@ dependencies = [
  "wayfinder-alarm",
  "wayfinder-driver-core",
  "wayfinder-fwupdate",
+ "wayfinder-log",
  "wayfinder-protos",
  "wayfinder-server",
  "wayfinder-storage",

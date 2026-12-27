@@ -492,7 +492,9 @@ code {
   background: var(--paper-2);
   border: 1px solid var(--rule);
   border-radius: var(--r-lg);
-  padding: 0.5rem;
+  /* The strip at the bottom is the status box's: laid over the drawing, it
+   * covered a node wherever the diagram is narrow. */
+  padding: 0.5rem 0.5rem 3.25rem;
   box-shadow:
     0 1px 2px rgb(10 10 10 / 5%),
     0 18px 44px rgb(10 10 10 / 8%);

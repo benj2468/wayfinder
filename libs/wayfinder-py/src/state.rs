@@ -65,6 +65,8 @@ impl PyNeighborStats {
         let NeighborStats {
             neighbor_ident,
             last_tq,
+            // Breaks a tie between paths at TQ 0, which no sim inspects yet.
+            last_ttl: _,
             last_seqno,
             last_heard,
             interval_estimate_ms,
@@ -138,12 +140,15 @@ impl PyOriginatorRecord {
             max_tq,
             // What this node last told its neighbours, a bound on selection.
             advertised_tq: _,
+            advertised_ttl: _,
             last_seqno,
             // Re-flood dedup bookkeeping, not routing state a sim inspects.
             resync_watch: _,
             paths,
             // Echo dedup bookkeeping (design 30), the same.
             last_echoed: _,
+            // Eviction order in a full table, the same.
+            idle_rounds: _,
         } = record;
         Self {
             originator: PyMac(*neighbor_ident),
@@ -192,8 +197,10 @@ impl From<&LinkQualityRecord<Mac>> for PyLinkQualityRecord {
             iface_idx,
             ewma_quality,
             sample_count,
-            // The router's own staleness check; not part of the snapshot.
+            // The router's own staleness checks; not part of the snapshot.
             last_heard: _,
+            last_keepalive: _,
+            keepalive_gap_ms: _,
         } = record;
         Self {
             neighbor: PyMac(*neighbor),

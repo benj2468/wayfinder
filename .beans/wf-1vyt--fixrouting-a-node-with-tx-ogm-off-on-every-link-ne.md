@@ -1,14 +1,14 @@
 ---
 # wf-1vyt
 title: 'fix(routing): a node with tx_ogm off on every link never ages out its routes'
-status: todo
+status: completed
 type: bug
 priority: high
 tags:
     - area::routing
     - area::driver
 created_at: 2026-12-23T21:10:17Z
-updated_at: 2026-12-23T21:10:17Z
+updated_at: 2026-12-24T03:31:10Z
 ---
 
 Found by the 2026-12-23 repo audit, by reading the code at 166b7d30. **Reproduced** by `a_departed_node_ages_out_with_tx_ogm_off` in `libs/wayfinder-tick-driver/src/lib.rs`.
@@ -22,3 +22,7 @@ Found by the 2026-12-23 repo audit, by reading the code at 166b7d30. **Reproduce
 **Smallest fix.** Move the maintenance out of `poll` into its own router method, and call it for each due interface before the `tx_ogm` check.
 
 Related: wf-230, which assumes stale paths do age out.
+
+## Summary of Changes
+
+A due interface with `tx_ogm` off now runs `CentralRouter::poll_silently`: the upkeep `poll` does, without an OGM. That ages out routes and link-quality rows, and acts on a held self-revocation.

@@ -335,7 +335,8 @@ testers.nixosTest {
         # property that makes it safe to run on every boot and on a timer: a
         # fresh key each time would leave the running node holding one that had
         # been superseded, and nothing would say so until an enrollment failed.
-        ca.succeed("systemctl restart wayfinder-headscale-apikey.service")
+        # Through the unit the timer starts, so that it is the timer's path.
+        ca.succeed("systemctl start wayfinder-headscale-apikey-renew.service")
         assert ca.succeed(f"cat {key_path}").strip() == key, "the bootstrap churned the key"
 
     with subtest("headplane is up, and reachable only from the box itself"):
@@ -439,6 +440,32 @@ testers.nixosTest {
         # over SSH, and a link that failed to bind leaves a node that answers
         # the management API while routing nothing.
         ca.wait_until_succeeds("ss -lun | grep -q ':6000'", timeout=30)
+
+    with subtest("the timer's unit replaces a key that is due, and the node picks it up"):
+        # With the node running, which is what makes this more than the re-run
+        # above: the renewal restarts the node, and the node is ordered after
+        # the unit doing the restarting.
+        ca.succeed(
+            "systemctl show -p Unit --value wayfinder-headscale-apikey-renew.timer "
+            "| grep -qx wayfinder-headscale-apikey-renew.service"
+        )
+        started = ca.succeed(
+            "systemctl show -p ExecMainStartTimestampMonotonic --value wayfinder.service"
+        ).strip()
+        ca.succeed("echo 0 > /var/lib/wayfinder-headscale/api.key.expires")
+        ca.succeed("timeout 90 systemctl start wayfinder-headscale-apikey-renew.service")
+        renewed = ca.succeed(f"cat {key_path}").strip()
+        assert renewed != key, "a key past its renewal date was kept"
+        ca.succeed(
+            f"curl -sf -H 'Authorization: Bearer {renewed}' http://127.0.0.1:8080/api/v1/node"
+        )
+        ca.wait_until_succeeds(
+            "[ $(systemctl show -p ExecMainStartTimestampMonotonic --value wayfinder.service) "
+            f"-gt {started} ]",
+            timeout=60,
+        )
+        ca.wait_for_unit("wayfinder.service")
+        ca.wait_for_open_port(7700, timeout=60)
 
     with subtest("it runs with no network capabilities at all, link and all"):
         # Not merely "fewer than before": the effective, permitted and bounding

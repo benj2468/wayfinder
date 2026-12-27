@@ -417,8 +417,13 @@ replicated to every node. `AuthenticateUser` returns an ordinary membership
 certificate, so `decide_access`, the wire format and the `no_std` core are
 untouched and an embedded node never learns what a password is.
 
-Four rules to keep when touching it:
+Five rules to keep when touching it:
 
+- **A login names the key its connection proved.** `serve_authenticated_stream`
+  refuses an `AuthenticateUser` whose `ed_pubkey` is not the handshake's
+  `peer_key`; the authority cannot check this itself. Without it any account
+  could hold a session at a device's address, and ending that session would
+  revoke the device (wf-68te). A transport added later must check it too.
 - **A failed login is one answer.** Unknown account, wrong password, wrong
   code, locked and disabled are all `AuthOutcome::Rejected`, and
   `spend_absent_user_work` spends the same Argon2 work for an account that does

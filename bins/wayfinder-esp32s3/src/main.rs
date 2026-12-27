@@ -167,6 +167,13 @@ async fn main(_spawner: Spawner) {
     let driver =
         Driver::init_with_capacities(&mut slot, node_mac, [link], EspClock, &TRICKLE, &[], &names);
 
+    // Before the credential below, so its challenge nonces are this boot's: an
+    // answer recorded before a reset must not prove a neighbour again (design
+    // 51 §4.4).
+    if let Some(session) = identity.take_session() {
+        driver.seed_session(session);
+    }
+
     // Come back from what the last run wrote down, before anything is emitted,
     // so this node's first OGM already carries its authentication.
     if let Some(record) = identity.record() {

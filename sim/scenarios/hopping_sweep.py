@@ -31,49 +31,49 @@ largest hop set long (51.2 s), how many of those never arrived (`denied`), and t
 energy the jammer radiated over the same stretch. `mj_per_denial` is that
 energy over the denials, and `None` when it denied nothing. The same seed is
 run again without the jammer, and only a packet that twin delivered counts as
-a denial: on seeds 3 and 4 the receiver's OGMs fall on stream frames and lose
+a denial: on some seeds the receiver's OGMs fall on stream frames and lose
 about 6% of them to half-duplex with no jammer at all (`baseline_lost`). A
 denial counts whatever caused it: a packet lost to noise, or one the source
 dropped because jammed OGMs had cost it the route.
 
-**Results.** Seeds 0-4 (the seed draws the hop order), hop counts 1 to 128.
+**Results.** Seeds 0-4 (the seed draws the hop order and both radios' OGM
+schedule) on each of four draws of the schedule (`--mac-offset` 0, 1000, 5000,
+9000), hop counts 1 to 128. A range is over the four draws.
 The share denied is the mean over the seeds, the price per denial the median
 over the seeds that denied anything. Against a continuous jammer parked on one
 channel, hopping does what it is for: the jammer denies 1/n of the traffic
-(50.1% at 2 channels, 12.4% at 8, 0.8% at 128) and pays n times more per
+(50.1-50.8% at 2 channels, 12.2-12.5% at 8, 0.8% at 128) and pays n times more per
 denial (2.5 mJ on a fixed channel, 20 mJ over 8 channels, 80 mJ over 32,
 322 mJ over 128: 128x). At 128 channels that rests on few denials, the
-jammer's channel coming up twice in the window for two packets a dwell: 4 on
-seeds 0-2, and 5 and 2 on seeds 3 and 4, whose jammer-free twins lose packets
-to half-duplex. Spread over the span it denies everything at every hop count
-for 521 mJ a denial, so it is the cheaper choice for the jammer only past
+jammer's channel coming up twice in the window for two packets a dwell:
+about four a seed. Spread over the span it denies everything at every hop count
+for 521-522 mJ a denial, so it is the cheaper choice for the jammer only past
 about `MAX_CHANNELS` (208) channels: by construction, since both pay for the
 same power per channel, the crossover is the span over the channel width.
 
 A reactive jammer pays only for what it hears. Parked on one channel it
 denies the same 1/n as the continuous one, but its price per denial does not
-grow with n: 0.25-0.29 mJ from 2 to 128 channels. Hopping cuts how much it can
+grow with n: 0.25-0.31 mJ from 2 to 128 channels. Hopping cuts how much it can
 deny, not what a denial costs it. On a fixed channel it pays less still,
-0.11 mJ, because a jammed OGM also costs the source its route, and the packets
+0.12-0.13 mJ, because a jammed OGM also costs the source its route, and the packets
 dropped for want of one cost the jammer nothing. Spread and reactive, it
-denies everything at every hop count for 23 mJ a denial, a twenty-second of
-what the continuous spread jammer pays. So hopping prices a continuous jammer
+denies everything at every hop count for 25-26 mJ a denial, about a
+twentieth of what the continuous spread jammer pays. So hopping prices a continuous jammer
 out; against one that listens before it transmits, what it buys is the 1/n
 bound on a jammer parked on one channel, and a spread jammer that has to be
 23.2 dB stronger.
 
 Run: `uv run --group sim python sim/scenarios/hopping_sweep.py [--seeds N]
-[--export DIR]`
+[--mac-offset N] [--jobs N] [--export DIR]`
 """
 
 from __future__ import annotations
 
-import argparse
 import dataclasses
+import functools
 import math
 import statistics
 from collections.abc import Iterable, Sequence
-from pathlib import Path
 
 import wayfinder_py as wf
 from wayfinder_sim.channel import FreeSpacePathLoss
@@ -82,7 +82,7 @@ from wayfinder_sim.interference import Band, Jammer, ReactiveJammer
 from wayfinder_sim.medium import FixedRate, Medium
 from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
-from wayfinder_sim.scenario import Simulation
+from wayfinder_sim.scenario import MacSeed, Simulation
 from wayfinder_sim.showcase import (
     Chart,
     Headline,
@@ -90,6 +90,7 @@ from wayfinder_sim.showcase import (
     Showcase,
     write_showcase,
 )
+from wayfinder_sim.sweep import arguments, run_over
 from wayfinder_sim.topology import shared_lan
 from wayfinder_sim.traffic import Flow
 
@@ -228,10 +229,15 @@ def _jammer(strategy: str, band: Band, power_dbm: float) -> Jammer | ReactiveJam
 
 
 def _simulate(
-    hops: Hopping | None, band: Band, seed: int, jammer: Jammer | ReactiveJammer | None
+    hops: Hopping | None,
+    band: Band,
+    seed: int,
+    jammer: Jammer | ReactiveJammer | None,
+    mac_seed: MacSeed = None,
 ) -> Flow:
     """Stream `a` to `b` over `hops` (or the fixed `band`) with `jammer`
-    added, if any; returns the flow."""
+    added, if any; returns the flow. `mac_seed` is `Simulation`'s parameter of
+    that name."""
     nodes = [
         Node("a", mobility=_A, trickle=TRICKLE),
         Node("b", mobility=_B, trickle=TRICKLE),
@@ -243,7 +249,7 @@ def _simulate(
         band=band if hops is None else None,
         hopping=hops,
     )
-    sim = Simulation(nodes, links, seed=seed)
+    sim = Simulation(nodes, links, seed=seed, mac_seed=mac_seed)
     flow = sim.stream(
         "a",
         "b",
@@ -258,7 +264,12 @@ def _simulate(
 
 
 def run_case(
-    n: int, strategy: str, *, seed: int, power_dbm: float = POWER_DBM
+    n: int,
+    strategy: str,
+    *,
+    seed: int,
+    power_dbm: float = POWER_DBM,
+    mac_seed: MacSeed = None,
 ) -> HopRun:
     """Run `strategy` against a link over `n` channels. A parked jammer sits
     on the hop set's first channel (or the fixed link's one). `power_dbm` is
@@ -267,14 +278,15 @@ def run_case(
     The same seed is run again without the jammer, and a denial is a packet
     that twin delivered and this run did not. On some seeds the receiver's
     OGMs fall on stream frames and lose about 6% of them to half-duplex,
-    jammer or not; those are `baseline_lost`, not the jammer's."""
+    jammer or not; those are `baseline_lost`, not the jammer's. `mac_seed`
+    draws both radios' OGM schedule, the same in the run and its twin."""
     if strategy not in STRATEGIES:
         raise ValueError(f"unknown strategy {strategy!r}")
     hops = hop_set(n, seed=seed)
     band = fixed_band() if hops is None else hops.channels[0]
     jammer = _jammer(strategy, band, power_dbm)
-    flow = _simulate(hops, band, seed, jammer)
-    twin = _simulate(hops, band, seed, None)
+    flow = _simulate(hops, band, seed, jammer, mac_seed)
+    twin = _simulate(hops, band, seed, None, mac_seed)
 
     lo, hi = COUNTED_WINDOW
     counted = [seq for seq, t in flow.sent if lo <= t <= hi]
@@ -292,16 +304,26 @@ def run_case(
     )
 
 
-def run_sweep(
-    seeds: Iterable[int] = SEEDS, hop_counts: Sequence[int] = HOP_COUNTS
-) -> list[HopRun]:
-    """Every strategy against every hop count, on each seed."""
+def _run_seed(seed: int, hop_counts: Sequence[int], mac_offset: int) -> list[HopRun]:
     return [
-        run_case(n, strategy, seed=seed)
-        for seed in seeds
+        run_case(n, strategy, seed=seed, mac_seed=seed + mac_offset)
         for strategy in STRATEGIES
         for n in hop_counts
     ]
+
+
+def run_sweep(
+    seeds: Iterable[int] = SEEDS,
+    hop_counts: Sequence[int] = HOP_COUNTS,
+    *,
+    mac_offset: int = 0,
+    jobs: int = 1,
+) -> list[HopRun]:
+    """Every strategy against every hop count, on each seed, each seed on an
+    OGM schedule of its own (`mac_seed = seed + mac_offset`)."""
+    run = functools.partial(_run_seed, hop_counts=hop_counts, mac_offset=mac_offset)
+    runs, _ = run_over(run, seeds, jobs=jobs)
+    return runs
 
 
 @dataclasses.dataclass(frozen=True)
@@ -491,15 +513,10 @@ def showcase(runs: Sequence[HopRun], *, seeds: int) -> Showcase:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
-    parser.add_argument("--seeds", type=int, default=len(SEEDS))
-    parser.add_argument(
-        "--export", type=Path, help="write showcase JSON into this directory"
-    )
-    args = parser.parse_args(argv)
+    args = arguments(__doc__, seeds=len(SEEDS)).parse_args(argv)
     wf.init_tracing()
 
-    runs = run_sweep(range(args.seeds))
+    runs = run_sweep(range(args.seeds), mac_offset=args.mac_offset, jobs=args.jobs)
     print_summary(runs)
     if args.export and runs:
         print(f"wrote {write_showcase(showcase(runs, seeds=args.seeds), args.export)}")

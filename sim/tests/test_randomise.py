@@ -23,6 +23,7 @@ from wayfinder_sim.randomise import (
     draw_field,
     relay_load,
 )
+from wayfinder_sim.scenario import FIXED_MACS
 
 SEEDS = range(20)
 
@@ -381,6 +382,23 @@ def test_a_field_can_be_rerun_on_other_channel_dice():
         sim.run(until_s=20.0)
     assert _receptions(runs["default"]) == _receptions(runs["own seed"])
     assert _receptions(runs["default"]) != _receptions(runs["other"])
+
+
+def test_a_field_can_be_rerun_on_another_ogm_schedule():
+    """A field runs on its own seed's schedule unless given another (wf-k9ff)."""
+    d = draw_field(2)
+    runs = {
+        "fixed": d.build_simulation(mac_seed=FIXED_MACS),
+        "drawn": d.build_simulation(),
+        "again": d.build_simulation(mac_seed=d.seed),
+        "other": d.build_simulation(mac_seed=d.seed + 1000),
+    }
+    for sim in runs.values():
+        sim.run(until_s=20.0)
+    heard = {k: _receptions(sim) for k, sim in runs.items()}
+    assert heard["drawn"] == heard["again"]
+    assert heard["drawn"] != heard["fixed"]
+    assert heard["drawn"] != heard["other"]
 
 
 # --- Data traffic across the insider (wf-ef7w) ------------------------------

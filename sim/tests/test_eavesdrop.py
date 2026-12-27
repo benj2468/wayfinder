@@ -12,7 +12,7 @@ from wayfinder_sim.interference import Jammer
 from wayfinder_sim.medium import FixedRate, Medium
 from wayfinder_sim.mobility import Static, Vec3, Waypoints
 from wayfinder_sim.node import Node
-from wayfinder_sim.scenario import Simulation
+from wayfinder_sim.scenario import FIXED_MACS, Simulation
 from wayfinder_sim.terrain import GaussianPeak, MountainRange
 from wayfinder_sim.topology import pair, shared_lan
 
@@ -26,7 +26,9 @@ def _at(x: float, y: float = 0.0, z: float = 2.0) -> Static:
 
 def _pair(channel=_RADIO, medium: Medium | None = None, seed: int = 1) -> Simulation:
     nodes = [Node("a", mobility=_at(0.0)), Node("b", mobility=_at(100.0))]
-    return Simulation(nodes, [pair("a", "b", channel, medium=medium)], seed=seed)
+    return Simulation(
+        nodes, [pair("a", "b", channel, medium=medium)], seed=seed, mac_seed=FIXED_MACS
+    )
 
 
 def _listener(name: str, x: float, y: float = 0.0) -> Adversary:

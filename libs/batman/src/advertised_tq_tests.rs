@@ -28,6 +28,7 @@ fn path(via: u8, tq: u8, seqno: u32) -> NeighborStats {
     NeighborStats {
         neighbor_ident: mac(via),
         last_tq: tq,
+        last_ttl: 0,
         last_seqno: seqno,
         last_heard: Millis::from_duration(NOW),
         interval_estimate_ms: 1_000,
@@ -43,10 +44,12 @@ fn node(paths: &[NeighborStats]) -> Engine {
         best_next_hop: None,
         max_tq: 0,
         advertised_tq: None,
+        advertised_ttl: 0,
         last_seqno: SEQNO,
         resync_watch: None,
         paths: paths.iter().cloned().collect(),
         last_echoed: 0,
+        idle_rounds: crate::NEVER_USED,
     };
     engine.originator_table.insert(mac(DEST), record).unwrap();
     engine

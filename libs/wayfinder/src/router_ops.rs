@@ -217,6 +217,10 @@ pub trait RouterOps {
         tx_buf: &'tx mut [u8],
     ) -> Option<LinkFrameData<'tx>>;
 
+    /// Do the upkeep [`poll`](Self::poll) does, without an OGM, for a due
+    /// interface whose `tx_ogm` is off. See [`CentralRouter::poll_silently`].
+    fn poll_silently(&mut self, now: Duration);
+
     /// The largest payload the engine writes for this node's own OGM before
     /// authentication adds to it: the OGM header plus a multicast TVLV naming
     /// as many groups as the profile holds (design 45 §3.4).
@@ -645,6 +649,10 @@ impl<
         tx_buf: &'tx mut [u8],
     ) -> Option<LinkFrameData<'tx>> {
         Self::poll(self, now, iface_idx, tx_buf)
+    }
+
+    fn poll_silently(&mut self, now: Duration) {
+        Self::poll_silently(self, now)
     }
 
     fn ogm_floor(&self) -> usize {

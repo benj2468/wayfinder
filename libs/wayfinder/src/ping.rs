@@ -35,7 +35,8 @@ use interfaces::frame::Mac;
 
 /// How many recent probe rows a session keeps for display.
 ///
-/// Detail only: the aggregates below are folded as probes resolve, so a session
+/// Also how many can wait for a reply at once: a cadence faster than that slows
+/// down. The aggregates below are folded as probes resolve, so a session
 /// of 500 probes still reports exact loss and RTT statistics from a ring of
 /// this size. Sized so a terminal pane's worth of history survives.
 pub const MAX_PING_PROBES: usize = 16;
@@ -109,7 +110,7 @@ pub const MIN_PING_INTERVAL: Duration = Duration::from_millis(50);
 pub struct PingConfig {
     /// How many probes to send.
     pub count: u16,
-    /// Cadence between probes.
+    /// Cadence between probes. Slower once [`MAX_PING_PROBES`] are unanswered.
     pub interval: Duration,
     /// How long a probe waits before counting as lost.
     pub timeout: Duration,
@@ -379,7 +380,17 @@ impl PingSession {
 
     /// Whether a probe falls due at `now`.
     pub(crate) fn due(&self, now: Duration) -> bool {
-        self.emitted < self.requested && now >= self.next_due
+        self.emitted < self.requested && now >= self.next_due && !self.ring_blocked()
+    }
+
+    /// Whether another probe would push one still waiting for its reply out of
+    /// the ring, and so count it as lost early. The session waits instead.
+    fn ring_blocked(&self) -> bool {
+        self.probes.is_full()
+            && self
+                .probes
+                .front()
+                .is_some_and(|p| matches!(p.state, ProbeState::Pending))
     }
 
     /// Time from `now` until this session next needs servicing — the next probe
@@ -391,7 +402,8 @@ impl PingSession {
     /// other traffic happens to wake the loop at — which on a settled mesh is
     /// minutes, and would make every probe time out.
     pub(crate) fn next_due_after(&self, now: Duration) -> Option<Duration> {
-        let mut soonest = if self.emitted < self.requested {
+        // Blocked, it is the oldest probe's timeout that frees it, counted below.
+        let mut soonest = if self.emitted < self.requested && !self.ring_blocked() {
             self.next_due.saturating_sub(now)
         } else {
             Duration::MAX
@@ -821,6 +833,46 @@ mod tests {
 
         assert_eq!(s.lost(), 1, "the evicted probe was accounted for");
         assert_invariants(&s);
+    }
+
+    /// Probes every 50 ms over a path with a 3 s round trip leave far more than
+    /// a ring of them in flight. The session slows down rather than giving up
+    /// on a probe whose reply is still on its way.
+    #[test]
+    fn a_fast_ping_over_a_slow_path_loses_nothing() {
+        let rtt = secs(3);
+        let mut s = PingSession::new(
+            1,
+            mac(9),
+            PingConfig {
+                count: 40,
+                interval: MIN_PING_INTERVAL,
+                timeout: secs(5),
+                payload_len: 16,
+            },
+            0,
+            Duration::ZERO,
+        );
+        let mut now = Duration::ZERO;
+        let mut in_flight = std::collections::VecDeque::new();
+        while s.active() {
+            assert!(now < secs(60), "the session never finished");
+            if in_flight.front().is_some_and(|(at, _)| *at <= now)
+                && let Some((_, seqno)) = in_flight.pop_front()
+            {
+                s.record_reply(now, mac(9), seqno, 1, 1);
+            }
+            s.expire(now);
+            if s.due(now) {
+                in_flight.push_back((now + rtt, s.record_sent(now)));
+            }
+            assert_invariants(&s);
+            if let Some(wait) = s.next_due_after(now) {
+                assert!(!wait.is_zero(), "a sleeping driver would spin");
+            }
+            now += Duration::from_millis(10);
+        }
+        assert_eq!((s.received(), s.lost()), (40, 0));
     }
 
     /// The deadline a sleeping driver needs: whichever of "next probe due" and

@@ -36,19 +36,10 @@ def hashed_paths(step):
     ("step", "read"),
     [
         pytest.param("python", "sim/tests/test_sandbox_presets.py", id="control"),
-        *(
-            pytest.param(
-                step,
-                read,
-                marks=pytest.mark.known_bug("wf-rddt", raises=AssertionError),
-            )
-            for step, read in [
-                ("python", "www/sim/sandbox/presets"),
-                ("python", "www/sim/data"),
-                ("python", "libs/wayfinder-sandbox/tests/parity"),
-                ("web", "assets/logo"),
-            ]
-        ),
+        ("python", "www/sim/sandbox/presets"),
+        ("python", "www/sim/data"),
+        ("python", "libs/wayfinder-sandbox/tests/parity"),
+        ("web", "assets/logo"),
     ],
 )
 def test_a_skippable_step_hashes_what_its_tests_read(step, read):
@@ -59,7 +50,6 @@ def test_a_skippable_step_hashes_what_its_tests_read(step, read):
     )
 
 
-@pytest.mark.known_bug("wf-fe99", raises=AssertionError)
 def test_deploys_of_two_commits_do_not_share_a_concurrency_group():
     """GitHub keeps one pending job per group and cancels the others, and
     deploys do not queue in merge order, so a shared group can drop the newer."""
@@ -73,3 +63,23 @@ def test_deploys_of_two_commits_do_not_share_a_concurrency_group():
     )
     assert "${{" not in older, "this test does not know that expression"
     assert older != newer
+
+
+def job_needs(job):
+    """The jobs `job` waits for, however its `needs` is written."""
+    body = re.split(
+        r"\n  [\w-]+:\n", WORKFLOW.split(f"\n  {job}:\n", 1)[1], maxsplit=1
+    )[0]
+    needs = re.search(r"^    needs:(.*(?:\n      - .*)*)", body, re.MULTILINE)
+    return set(re.findall(r"[\w-]*\w", needs[1])) if needs else set()
+
+
+def test_the_required_check_sees_every_job_its_jobs_wait_for():
+    """GitHub skips a job when one it needs fails, and `ci-ok` lets a skipped
+    job pass. So a failure it does not list reads as green with nothing run."""
+    required = job_needs("ci-ok")
+    assert {"test-rust", "test-python"} <= required, "the parser found the list"
+    unseen = {
+        need for job in required for need in job_needs(job) if need not in required
+    }
+    assert not unseen

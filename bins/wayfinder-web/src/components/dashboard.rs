@@ -193,7 +193,7 @@ fn poll_once(dash: Dashboard, signed_out: RwSignal<bool>) {
                     // serve the log ring to. Nothing to fold in, and the
                     // cursor must not advance past records never received.
                     if let Some(logs) = snapshot.logs.clone() {
-                        h.ingest_logs(logs);
+                        h.ingest_reply(since_seq, logs);
                     }
                     h.record_throughput(&snapshot);
                 });

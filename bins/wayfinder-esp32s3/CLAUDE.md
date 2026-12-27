@@ -15,5 +15,5 @@ vanishes mid-reply parks the serve loop (not the router — they are
 the flash `.text` segment `RWE`, which is a link-script artifact silenced by
 `--no-warn-rwx-segments` in `.cargo/config.toml`, not a fault. Same capacity
 profile as the ESP32 on purpose, and the same ESP-NOW link. Its 96 KiB heap is
-in the same DRAM as its stack, which is 125,944 bytes in today's release image
+in the same DRAM as its stack, which is 125,224 bytes in today's release image
 (`just stack-budget-esp32s3`: deepest chain 29%).

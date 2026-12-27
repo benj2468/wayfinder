@@ -167,7 +167,7 @@ fn link_quality_table_caps_at_the_profile_bound() {
     let mut table: LinkQualityTable<u8, 16> = LinkQualityTable::new();
 
     for n in 0..20u8 {
-        table.update(interfaces::time::Millis::ZERO, n, 0, Some(200));
+        table.observe(interfaces::time::Millis::ZERO, n, 0, Some(200), |_| None);
     }
 
     assert_eq!(table.records().len(), 16);
@@ -318,7 +318,7 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// the number is a proxy rather than a board's own — but every byte a table
 /// adds shows up here too. Design 26 widened the identity table's slot index to
 /// `u16` for every profile, which a board pays for (§3.1); anything more should
-/// be a decision someone makes, not a drift. Pinned at 16,072 B: 12,240 after
+/// be a decision someone makes, not a drift. Pinned at 16,232 B: 12,240 after
 /// the `u16` widening, plus 8 for `BatmanEngine`'s out-of-band broadcast seqno
 /// refusal counter (3ee184e), plus 472 for its eviction memory
 /// (`batman::EVICTED_SEQNO_MEMORY`, #104) — 16 entries, sized to what a
@@ -337,8 +337,8 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// §3.4). Plus 128 for the next-hop nonce session (design 51, wf-qnp6): 32 B
 /// of per-boot entropy and an 8 B counter, held by the router while no auth
 /// state is installed (48 with its `Option`), and inside `OgmAuth` with the
-/// 32 B key derived for its keypair (80 more; the unseeded counter's 8 B
-/// stay until wf-bw8g removes the unseeded path). Plus 72 for the
+/// 32 B key derived for its keypair (80 more, and an 8 B count of the
+/// exchanges refused without a session). Plus 72 for the
 /// certificate-request budget (design 39): 8 for the token bucket, 48 for its
 /// denial-rate estimator, and 16 for each interface's place in the
 /// announce-then-beacon schedule, two `u8`s per interface slot. Plus 72 for
@@ -352,13 +352,20 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// neighbour-key slot (8 on this profile) and the table's length, so a
 /// next-hop proof can be judged on whether the data sent through that
 /// neighbour arrived. Plus 40 for noticing overload: two interfaces' send
-/// failures, and the outgoing buffer's refusals.
+/// failures, and the outgoing buffer's refusals. Plus 128 for each link's
+/// keep-alive cadence (design 62, Part C): 8 B per link-quality slot.
+/// Plus 152 for the OGMs flooded for forgotten originators (wf-m16s): 32
+/// fingerprints of 4 B each, and the queue's own few words.
+/// Plus 8 for the count of displaced paths (design 43): a `u32` and padding.
+/// Plus 8 for keeping neighbours' keys in a full cache (wf-k3y5): how long a
+/// hold lasts and the neighbour to challenge for one. The end of each hold fits
+/// in its entry's padding.
 #[test]
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();
     assert!(
-        size <= 15_952,
-        "a board-sized router is {size} B, up from 15,952 B; if that growth is \
+        size <= 16_248,
+        "a board-sized router is {size} B, up from 16,248 B; if that growth is \
          intended, raise this bound and say why in the commit"
     );
 }

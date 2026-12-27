@@ -21,7 +21,7 @@ from wayfinder_sim.link import Link
 from wayfinder_sim.medium import FixedRate, Medium
 from wayfinder_sim.node import Node
 from wayfinder_sim.sandbox import parse
-from wayfinder_sim.scenario import Simulation
+from wayfinder_sim.scenario import FIXED_MACS, Simulation
 from wayfinder_sim.traffic import find_payload
 
 PRESETS = Path(__file__).resolve().parents[2] / "www" / "sim" / "sandbox" / "presets"
@@ -224,6 +224,7 @@ def busy_pair(medium: Medium | None, recover_s: float | None):
         [Node("a"), Node("b")],
         [Link(("a", "b"), PerfectWire(), name="ab", tx_delay_s=0.100, medium=medium)],
         seed=1,
+        mac_seed=FIXED_MACS,
         timing="arrival",
     )
     tap = sim.wiretap("ab")

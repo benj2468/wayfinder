@@ -63,3 +63,5 @@ Design 36 is accepted with every recommendation in its §9 (Ben, on wf-208), so 
   baseline: an honest neighbour can be struck, or a round can pass unjudged. The
   check does not handle a repeated epoch itself, because the challenger cannot
   tell one from a continued count (design 36 §4.3).
+
+- wf-0ovf and wf-bw8g are done, so the check is no longer blocked: every board seeds, and an unseeded node answers no challenge rather than repeat an epoch. A mesh still has to run seeded firmware on every node before any node runs the check.

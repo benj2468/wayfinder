@@ -30,6 +30,9 @@ Sixty random fields (seeds 0-59), each with and without fading:
 | With fading | 0.78 ± 0.02 | 37 ± 2 | 2.2 |
 
 Field by field, fading costs 0.09 ± 0.01 of delivery (± is one standard error).
+That was measured when this was written. With the routing changes since and each
+seed on its own OGM schedule, delivery is 0.88 and 0.80 and next hops change 12
+to 15 and 27 times a minute; the cost of fading is the same.
 `uv run --group sim python sim/scenarios/fading_sweep.py` prints this table. Its
 recipe:
 
