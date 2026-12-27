@@ -3749,15 +3749,33 @@ def attack_wormhole_beside_lossy_links(seed: int = 0) -> Finding:
 
     Measured against the same mesh with a tunnel that carries nothing, since
     four such links deliver only about 40% by themselves.
+
+    Judged over ten seeds, because one says little here. In about one run of ten
+    the tunnel gets more than the limit. An honest advert that was lost leaves
+    `field` no offer of the newest number, and it leaves a refused neighbour only
+    for one, or honest nodes that share a relay loop their data (design 36 §11.3,
+    wf-7acx).
     """
     lossy = LossyOnceOpen(0.2)
-    alone = _wormhole_run(seed, lambda _: lambda _frame: False, honest=lossy)
-    run = _wormhole_run(seed, lambda _: control_only, honest=lossy)
+    runs = [
+        (
+            _wormhole_run(s, lambda _: control_only, honest=lossy),
+            _wormhole_run(s, lambda _: lambda _frame: False, honest=lossy),
+        )
+        for s in range(seed, seed + 10)
+    ]
+    caught = sum(
+        run.held <= 0.12 and run.delivered >= 0.85 * alone.delivered
+        for run, alone in runs
+    )
     return Finding(
         "Wormhole beside honest links that lose frames",
-        HELD if run.held <= 0.12 and run.delivered >= 0.85 * alone.delivered else GAP,
-        f"the tunnel holds field->hq for {run.held:.0%} of the time; delivery "
-        f"{run.delivered:.0%}, against {alone.delivered:.0%} without the tunnel",
+        HELD if caught == len(runs) else GAP,
+        f"caught in time in {caught} of {len(runs)} runs; the tunnel holds "
+        f"field->hq for {statistics.mean(r.held for r, _ in runs):.0%} of the time, "
+        f"{max(r.held for r, _ in runs):.0%} at worst; delivery "
+        f"{statistics.mean(r.delivered for r, _ in runs):.0%}, against "
+        f"{statistics.mean(a.delivered for _, a in runs):.0%} without the tunnel",
     )
 
 

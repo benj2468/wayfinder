@@ -222,8 +222,8 @@ def test_nodes_that_share_a_relay_do_not_both_refuse_it(behind):
     """They hear each other, and `b` is the only way on for all of them. `b`
     repeats each one's adverts to the others, so it does not look like the only
     way to *them*. Without the check, 90% and 91% arrives, and each packet is
-    sent 1.9 and 2.1 times. Three nodes may hand the data round for up to three
-    adverts before they take the relay back, which makes it 2.6."""
+    sent 1.9 and 2.1 times. Three nodes may hand the data round for a moment
+    before they take the relay back, which makes it 2.2."""
     nodes = [f"n{i}" for i in range(behind)]
     links = [
         *_segment(nodes),
@@ -232,16 +232,16 @@ def test_nodes_that_share_a_relay_do_not_both_refuse_it(behind):
     ]
     delivered, sent_each = _many_to_one(links, nodes, "g", 10.0)
     assert delivered > 0.88
-    assert sent_each < 2.9
+    assert sent_each < 2.5
 
 
 def test_nodes_that_refuse_their_relay_do_not_route_through_each_other():
     """The nodes share a relay as above, with adverts up to 32 s apart. After an
     outage all three refuse it at about the same time. What each last heard from
     the others was offered while they used the relay, so taking it closes a
-    loop, and the next advert that could end it is up to 32 s away. Whether this
-    happens depends on where in the schedule the outage starts: at 1,215 s it
-    sent every packet round until its TTL ran out, for 43 to 54 s. The mean over
+    loop, and the next advert that could end it is up to 32 s away. Without the
+    rule against that in `select_path`, the outage at 1,215 s sent every packet
+    round until its TTL ran out, for 43 to 54 s. The mean over
     the run hides that, so this looks at the longest stretch."""
     nodes = ["n0", "n1", "n2"]
     outages = UpWhile(lambda t_s: t_s < 315 or (t_s - 315) % 900 >= 30)

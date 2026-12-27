@@ -75,10 +75,11 @@ Design 36 is accepted with every recommendation in its §9 (Ben, on wf-208), so 
     Its one caller is `CentralRouter`'s handling of a proof response
     (`libs/wayfinder/src/lib.rs`), which every host and board shell goes through.
   - The refusal is `BatmanEngine::note_refused`, called from the same place.
-  - Six red-team cases are HELD, seeds 0-9: one repeated member, many, a tunnel
-    that withholds other nodes' adverts, one heard by two members (4, 8 and 16
-    hops), one that overhears two members (4 and 6 hops), and one beside honest
-    links that lose frames.
+  - Five red-team cases are HELD: one repeated member, many, a tunnel that
+    withholds other nodes' adverts, one heard by two members (4, 8 and 16 hops),
+    and one that overhears two members (4 and 6 hops). One beside honest links
+    that lose a fifth of their frames is caught too, but keeps the route for
+    longer than the case allows on 2 of seeds 0-9 (GAP, wf-7acx).
 
 ## Still open
 
@@ -89,7 +90,7 @@ A tunnel that only repeats frames and carries no data **still wins in two cases*
   of 255 on one link, 0.4% delivered (`attack_wormhole_beside_a_medium_path`,
   GAP).
 - Both its radios hear relays of a path of about 8 hops or more. It then keeps
-  part of the traffic: over 12 hops, with `r2` and `r8` heard, 35-59% is
+  part of the traffic: over 12 hops, with `r2` and `r8` heard, 35-60% is
   delivered (`attack_wormhole_joins_the_honest_way_twice`, GAP).
 
 wf-rjwp has the fix for both, a mark on the wire. A tunnel that also forges adverts gets about half of the traffic the same

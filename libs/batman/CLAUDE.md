@@ -115,7 +115,9 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    (`note_reflooded`, called by the router when the frame leaves), it only
    moves to a neighbour that offered more for that seqno than it advertised
    (TQ, or TTL where both are 0), or a loop can close that nobody hears about
-   (`docs/design/implemented/47-loop-free-selection.md` §11). One selection
+   (`docs/design/implemented/47-loop-free-selection.md` §11). A refused next hop
+   that still brings the newest number holds it to the same, and before the
+   re-flood it yields only to an offer of that number (design 36 §11.1). One selection
    serves both forwarding (`next_hop`) and the reported `best_next_hop`/
    `max_tq` cache; a second rule for either lets a node report a route its
    traffic does not take (#117).

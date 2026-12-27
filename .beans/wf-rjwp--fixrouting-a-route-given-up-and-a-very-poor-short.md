@@ -28,7 +28,7 @@ A node whose next hop is dead or refused offers its route at TQ 0. The hop penal
 
 An outsider can also forge it: `hq`'s genuine advert, sent as if from the honest neighbour at TQ 0, gets the wormhole 53-62% of the time, and 38-48% is delivered.
 
-**Honest relays also say it wrongly.** Where both of a wormhole's radios hear relays of a path of 8 hops or more, those relays route over it until they catch it, then tell each other at TQ 0 that the way was given up. Nothing is forged and no link is poor. Over 12 hops, with `r2` and `r8` heard, 35-59% is delivered. Of 90 shapes drawn at random, 31 still deliver under 80% at the end of 300 s (design 36 §11.2). Ranking a refused neighbour behind these offers closes it (2 of 90) and brings back honest loops: 5.5 sends per packet instead of 2.5 for three nodes that share a relay.
+**Honest relays also say it wrongly.** Where both of a wormhole's radios hear relays of a path of 8 hops or more, those relays route over it until they catch it, then tell each other at TQ 0 that the way was given up. Nothing is forged and no link is poor. Over 12 hops, with `r2` and `r8` heard, 35-60% is delivered. Of 90 shapes drawn at random, 31 still deliver under 80% at the end of 300 s (design 36 §11.2). Ranking a refused neighbour behind these offers closes it (2 of 90) and brings back honest loops: 5.5 sends per packet instead of 2.2 for three nodes that share a relay.
 
 All three are GAP in `sim/scenarios/red_team.py`: `attack_wormhole_beside_a_medium_path`, `attack_wormhole_forges_a_route_given_up` and `attack_wormhole_joins_the_honest_way_twice`.
 
