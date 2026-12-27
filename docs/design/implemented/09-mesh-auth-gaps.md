@@ -21,7 +21,7 @@ each says which.
 > did not predict; the fourth is the proof-starvation scare, which was a
 > mismeasurement rather than a gap.
 
-**Where the red team stands.** It runs 59 attacks and reports **52 held, 4 by
+**Where the red team stands.** It runs 60 attacks and reports **53 held, 4 by
 design, 3 gaps**. The first gap is the wormhole (#121, §4's "Residual:
 wormhole"): it is measured as a blackhole, and design 36 (#187, proposed)
 addresses it. An outsider naming a fresh originator in every lazy-distribution
