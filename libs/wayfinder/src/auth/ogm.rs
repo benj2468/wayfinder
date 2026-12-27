@@ -12,8 +12,9 @@ impl<
 > OgmAuth<MAX_NEIGHBOR_KEYS, MAX_REVOKED, MAX_IN_FLIGHT_CERT_REQUESTS, MAX_PENDING_REPLIES>
 {
     /// Build the canonical signed message for an OGM: a domain prefix followed
-    /// by the immutable identity bytes (originator MAC and sequence number, as
-    /// they appear on the wire) and the originator's certificate.  Mutable
+    /// by the bytes no relay changes (originator MAC, sequence number and
+    /// revocation hash, as they appear on the wire) and the originator's
+    /// certificate.  Mutable
     /// per-hop fields (ttl, tq) are deliberately excluded so the signature
     /// survives forwarding.  Returns the filled prefix of `out`.
     ///
@@ -25,18 +26,22 @@ impl<
     pub(super) fn signed_message<'a>(
         orig: &[u8; 6],
         seqno: &[u8; 4],
+        revocation_hash: &[u8; 2],
         cert_bytes: &[u8],
         out: &'a mut [u8],
     ) -> Option<&'a [u8]> {
-        let total = SIG_DOMAIN.len() + orig.len() + seqno.len() + cert_bytes.len();
+        let total =
+            SIG_DOMAIN.len() + orig.len() + seqno.len() + revocation_hash.len() + cert_bytes.len();
         let buf = out.get_mut(..total)?;
         let (a, rest) = buf.split_at_mut(SIG_DOMAIN.len());
         a.copy_from_slice(SIG_DOMAIN);
         let (b, rest) = rest.split_at_mut(orig.len());
         b.copy_from_slice(orig);
-        let (c, d) = rest.split_at_mut(seqno.len());
+        let (c, rest) = rest.split_at_mut(seqno.len());
         c.copy_from_slice(seqno);
-        d.copy_from_slice(cert_bytes);
+        let (d, e) = rest.split_at_mut(revocation_hash.len());
+        d.copy_from_slice(revocation_hash);
+        e.copy_from_slice(cert_bytes);
         Some(&out[..total])
     }
 
@@ -165,13 +170,23 @@ impl<
             (TvlvType::Cert, cert_bytes)
         };
 
-        // Sign over the immutable identity (orig + seqno, as on the wire) + cert.
+        // Sign over what no relay changes (orig + seqno + revocation hash, as on
+        // the wire) + cert.
         let mut orig = [0u8; 6];
         orig.copy_from_slice(&buf[ORIG_OFF..ORIG_OFF + 6]);
         let mut seqno = [0u8; 4];
         seqno.copy_from_slice(&buf[SEQNO_OFF..SEQNO_OFF + 4]);
+        let revocation_hash = self
+            .revocation_hash(u32::from_be_bytes(seqno))
+            .to_be_bytes();
         let signature = {
-            let signed = Self::signed_message(&orig, &seqno, cert_bytes, &mut self.sign_scratch)?;
+            let signed = Self::signed_message(
+                &orig,
+                &seqno,
+                &revocation_hash,
+                cert_bytes,
+                &mut self.sign_scratch,
+            )?;
             self.keypair.sign(signed)
         };
 
@@ -189,6 +204,7 @@ impl<
             .ok()
             .and_then(|a| old_tvlv_len.checked_add(a))?;
 
+        [buf[REVOCATION_HASH_HI_OFF], buf[REVOCATION_HASH_LO_OFF]] = revocation_hash;
         let mut off = len;
         off = Self::write_tvlv(buf, off, cert_record_type, cert_record_value);
         off = Self::write_tvlv(buf, off, TvlvType::OgmSig, &signature);
@@ -310,6 +326,10 @@ impl<
 
         let mut seqno = [0u8; 4];
         seqno.copy_from_slice(&payload[SEQNO_OFF..SEQNO_OFF + 4]);
+        let revocation_hash = [
+            payload[REVOCATION_HASH_HI_OFF],
+            payload[REVOCATION_HASH_LO_OFF],
+        ];
         let mut signature = [0u8; SIG_LEN];
         signature.copy_from_slice(sig_bytes);
 
@@ -345,7 +365,7 @@ impl<
                     );
                     return OgmVerdict::Rejected;
                 }
-                let same_ogm = known.last_ogm == Some((seqno, signature));
+                let same_ogm = known.last_ogm == Some((seqno, revocation_hash, signature));
                 (known.cert, known.pairwise_key, same_ogm)
             }
             None => {
@@ -413,17 +433,22 @@ impl<
         // this only bites the legacy wire path, unchanged from before.
         if !signature_already_checked {
             let ed_pubkey = verified.ed_pubkey;
-            let signature_ok =
-                match Self::signed_message(&orig, &seqno, cert_bytes, &mut self.sign_scratch) {
-                    Some(signed) => {
-                        self.ogm_crypto_ops += 1;
-                        verify_signature(&ed_pubkey, signed, &signature)
-                    }
-                    None => {
-                        tracing::trace!("auth: dropping OGM, signed-message buffer too small");
-                        return OgmVerdict::Rejected;
-                    }
-                };
+            let signature_ok = match Self::signed_message(
+                &orig,
+                &seqno,
+                &revocation_hash,
+                cert_bytes,
+                &mut self.sign_scratch,
+            ) {
+                Some(signed) => {
+                    self.ogm_crypto_ops += 1;
+                    verify_signature(&ed_pubkey, signed, &signature)
+                }
+                None => {
+                    tracing::trace!("auth: dropping OGM, signed-message buffer too small");
+                    return OgmVerdict::Rejected;
+                }
+            };
             if !signature_ok {
                 tracing::trace!("auth: dropping OGM with an invalid signature");
                 return OgmVerdict::Rejected;
@@ -445,7 +470,7 @@ impl<
             cert: verified,
             pairwise_key,
             raw_cert: *cert,
-            last_ogm: Some((seqno, signature)),
+            last_ogm: Some((seqno, revocation_hash, signature)),
             held_until: 0,
         });
 
@@ -1343,9 +1368,14 @@ mod tests {
         let mut seqno = [0u8; 4];
         seqno.copy_from_slice(&buf[SEQNO_OFF..SEQNO_OFF + 4]);
         let signature = {
-            let signed =
-                DefaultAuth::signed_message(&orig, &seqno, cert_bytes, &mut auth.sign_scratch)
-                    .unwrap();
+            let signed = DefaultAuth::signed_message(
+                &orig,
+                &seqno,
+                &[0; 2],
+                cert_bytes,
+                &mut auth.sign_scratch,
+            )
+            .unwrap();
             auth.keypair.sign(signed)
         };
         let fp = cert.fingerprint();

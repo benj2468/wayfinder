@@ -183,13 +183,19 @@ pub struct BatmanOgmPacket {
     pub version: u8,
     /// Time-to-live, decremented at each hop to bound flood radius.
     pub ttl: u8,
-    /// Reserved flag bits (batman-adv `BATADV_*_FLAG`); unused here, sent as 0.
+    /// The high byte of the originator's revocation hash (design 68 §3.2), whose
+    /// low byte is [`reserved`](Self::reserved); 0 on an open mesh.
+    ///
+    /// The top bit says the originator's revocation list is full, and the other
+    /// 15 bits are the hash. The originator signs both bytes, so a relay must
+    /// copy them unchanged. This crate never reads them.
     pub flags: u8,
     /// Sequence number (network byte order / big endian).
     pub seqno: u32,
     /// The node that originally generated this message.
     pub orig: Mac,
-    /// Reserved padding byte; sent as 0.
+    /// The low byte of the originator's revocation hash; see
+    /// [`flags`](Self::flags).
     pub reserved: u8,
     /// Transmission Quality metric of the path (0..=255).
     pub tq: u8,
