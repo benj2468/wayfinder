@@ -439,8 +439,10 @@ updated.
    link with room for one record. **Built.** The red-team cases
    `attack_*jammed*revocation_flood*` move from `GAP` to `HELD` here, not in step 4. Check the WL55's stack with `just stack-budget`, and every
    board's RAM in the `footprint` report.
-4. **security-engineer.** The fingerprint beside a record that would not fit. **Built.** The rate of repair offers becomes a metric, as in design 48 §7, whose
-   API half lists its out-of-lane files. `wf-5yr6` adds a neighbour that still differs.
+4. **security-engineer.** The fingerprint beside a record that would not fit. **Built.** Two
+   figures in `GetMetrics` (`wf-5yr6`): how many neighbours have differed for ten minutes or
+   longer, and how many repairs were sent. **Built.** The second is a count and not design 48's
+   rate, which would read zero at nearly every poll. The debug log names the neighbour.
 
 Until step 1 lands, a relayed OGM that is too long for BLE because of a revocation
 is still refused there, as on `main` today (`wf-233`).

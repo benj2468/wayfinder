@@ -242,7 +242,7 @@ impl<
         self.revocations
             .upsert(*record, floods_left, self.wall.unix_or_zero(), &links);
         self.evict_neighbor(mac);
-        self.hash_rows.set_changed(mac);
+        self.hash_rows.set_changed(self.now_secs(), mac);
         // A new purge: ask the router to accelerate OGM emission so it floods
         // promptly (set last, so only a genuinely new record triggers it).
         self.trickle_reset_hint = true;

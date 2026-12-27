@@ -19,6 +19,10 @@ const SILENT_INTERVALS: u32 = 5;
 /// seconds. As long an agreement starts its waits again from one `i_max`.
 const LONGEST_WAIT_SECS: u32 = 3600;
 
+/// How long a neighbour's set must have differed to be reported, in seconds.
+/// Shorter than that is a record on its way, or a few lost frames.
+const REPORT_AFTER_SECS: u32 = 600;
+
 /// Over time, at most one in this many of a link's settled OGMs, one per
 /// `i_max`, carries records for a repair.
 ///
@@ -51,8 +55,8 @@ struct HashRow {
     seqno: u32,
     /// The second at which this row is dropped.
     expires: u32,
-    /// The second at which the agreement began, while [`agrees`](Self::agrees).
-    agreed_since: u32,
+    /// The second at which [`agrees`](Self::agrees) last changed.
+    since: u32,
     /// The second from which the next offer may start.
     next_offer: u32,
 }
@@ -129,6 +133,8 @@ pub(super) struct HashRows<const N: usize> {
     rows: HVec<HashRow, N>,
     /// Per interface, what the rows on it share.
     links: [HashLink; crate::MAX_INTERFACES],
+    /// Whole sets sent as a repair since startup. Saturates.
+    repairs: u32,
     /// The interfaces on which a neighbour without a row differed and had room
     /// since the last offer there. It has no waits of its own, so only
     /// [`REPAIR_SHARE`] spaces its offers.
@@ -141,6 +147,7 @@ impl<const N: usize> HashRows<N> {
         Self {
             rows: HVec::new(),
             links: [HashLink::NEW; crate::MAX_INTERFACES],
+            repairs: 0,
             rowless_lacks: [false; crate::MAX_INTERFACES],
         }
     }
@@ -165,17 +172,14 @@ impl<const N: usize> HashRows<N> {
             if !newer && heard.agrees {
                 return false;
             }
-            if heard.agrees && !row.agrees {
-                row.agreed_since = now;
-            }
             // Only a long agreement starts the waits again. If any did, a
             // neighbour could switch between agreeing and not, and be sent the
             // whole set each time.
-            if !heard.agrees
-                && row.agrees
-                && now.saturating_sub(row.agreed_since) >= LONGEST_WAIT_SECS
-            {
+            if !heard.agrees && row.agrees && now.saturating_sub(row.since) >= LONGEST_WAIT_SECS {
                 row.offer_at_once();
+            }
+            if heard.agrees != row.agrees {
+                row.since = now;
             }
             row.agrees = heard.agrees;
             // Likewise, one no newer may say that there is room, not that
@@ -195,7 +199,7 @@ impl<const N: usize> HashRows<N> {
                 in_offer: false,
                 seqno: heard.seqno,
                 expires,
-                agreed_since: now,
+                since: now,
                 next_offer: 0,
             };
             if self.rows.push(row).is_err() {
@@ -224,18 +228,21 @@ impl<const N: usize> HashRows<N> {
             && self.links[link].rowless_until <= now
     }
 
-    /// This node learned a record that revokes `revoked`: nobody else is known to
+    /// This node learned a record that revokes `revoked`, at second `now`: nobody else is known to
     /// hold the new set, and that node's rows go.
     ///
     /// Its links repeat the record blindly instead. It should hear that it was
     /// revoked, so that it stops sending, and its answer cannot be read.
-    pub(super) fn set_changed(&mut self, revoked: Mac) {
+    pub(super) fn set_changed(&mut self, now: u32, revoked: Mac) {
         for row in self.rows.iter().filter(|r| r.mac == revoked) {
             let until = &mut self.links[usize::from(row.iface)].rowless_until;
             *until = (*until).max(row.expires);
         }
         self.rows.retain(|r| r.mac != revoked);
         for row in &mut self.rows {
+            if row.agrees {
+                row.since = now;
+            }
             row.agrees = false;
             row.offer_at_once();
         }
@@ -331,7 +338,9 @@ impl<const N: usize> HashRows<N> {
             return;
         }
         link.sent = None;
-        self.rowless_lacks[iface_idx] = false;
+        // With no records, the offer sent nothing. It ends only so that the
+        // neighbours' waits go on.
+        let mut completed = core::mem::take(&mut self.rowless_lacks[iface_idx]) && held > 0;
         for row in self
             .rows
             .iter_mut()
@@ -344,7 +353,35 @@ impl<const N: usize> HashRows<N> {
             row.next_offer = now.saturating_add(wait);
             // Past this many doublings every wait is the longest one.
             row.offers = (row.offers + 1).min(12);
+            if held == 0 {
+                continue;
+            }
+            completed = true;
+            tracing::debug!(
+                neighbor = ?row.mac,
+                iface_idx,
+                differs_for_secs = now.saturating_sub(row.since),
+                "auth: sent all revocations to a neighbor whose set differs"
+            );
         }
+        if completed {
+            self.repairs = self.repairs.saturating_add(1);
+        }
+    }
+
+    /// How many neighbours still heard at second `now` have differed for
+    /// [`REPORT_AFTER_SECS`] or longer.
+    fn long_differing(&self, now: u32) -> usize {
+        let long = |r: &&HashRow| {
+            !r.agrees && r.expires > now && now.saturating_sub(r.since) >= REPORT_AFTER_SECS
+        };
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| long(r))
+            // One row per neighbour, whatever links it is heard on.
+            .filter(|(at, r)| !self.rows[..*at].iter().any(|o| o.mac == r.mac && long(&o)))
+            .count()
     }
 }
 
@@ -374,6 +411,24 @@ impl<
     const MAX_PENDING_REPLIES: usize,
 > OgmAuth<MAX_NEIGHBOR_KEYS, MAX_REVOKED, MAX_IN_FLIGHT_CERT_REQUESTS, MAX_PENDING_REPLIES>
 {
+    /// How many direct neighbours have held another set of revocations than this
+    /// node for ten minutes or longer, at `now` on [`set_time`](Self::set_time)'s
+    /// monotonic clock.
+    ///
+    /// Such a neighbour may still accept a revoked member, or know of a
+    /// revocation that this node lacks: the hash does not say which. Not
+    /// counted: a neighbour the table had no row for, and a revoked node.
+    pub fn revocation_mismatch_neighbors(&self, now: Duration) -> usize {
+        self.hash_rows
+            .long_differing(u32::try_from(now.as_secs()).unwrap_or(u32::MAX))
+    }
+
+    /// How many times this node has sent its whole set of revocations again,
+    /// because a neighbour still differed after a record's first sends.
+    pub fn revocation_repairs(&self) -> u32 {
+        self.hash_rows.repairs
+    }
+
     /// What this node's OGM numbered `seqno` says about the revocations it
     /// holds: [`revocation_set_hash`] in the low 15 bits and [`LIST_FULL`], or 0
     /// if none is live.
@@ -596,6 +651,8 @@ mod tests {
         Same,
         /// No revocation at all.
         Nothing,
+        /// Another set, and room for more.
+        Other,
         /// Another set, and no room for more.
         Full,
     }
@@ -612,6 +669,7 @@ mod tests {
         let hash = match what {
             Says::Same => a.revocation_hash(seqno) & !LIST_FULL,
             Says::Nothing => 0,
+            Says::Other => !LIST_FULL & (a.revocation_hash(seqno) ^ 1),
             Says::Full => LIST_FULL | (a.revocation_hash(seqno) ^ 1),
         };
         [ogm[HI], ogm[LO]] = hash.to_be_bytes();
@@ -1139,5 +1197,104 @@ mod tests {
         let certs = full.iter().filter(|(full, _)| *full).count();
         assert_eq!(certs, usize::from(CERT_ANNOUNCE_COUNT), "{full:?}");
         assert_eq!(full[0], (false, 1), "the record goes first");
+    }
+
+    /// How many neighbours `a` reports as differing at second `now`.
+    fn differing(a: &OgmAuth<4, 4, 2, 2>, now: u64) -> usize {
+        a.revocation_mismatch_neighbors(Duration::from_secs(now))
+    }
+
+    /// A neighbour that takes a few seconds to catch up is no news. One that
+    /// still differs after ten minutes is.
+    #[test]
+    fn a_neighbor_that_differs_for_ten_minutes_is_reported_until_it_agrees() {
+        let mut a = node::<4, 4>();
+        says(&mut a, 3, 0, 1, Says::Same);
+        learns(&mut a, 9);
+        let mut seqno = 1;
+        for t in (110..=700).step_by(10) {
+            assert_eq!(differing(&a, t - 1), 0, "at {t} s");
+            at(&mut a, t);
+            seqno += 1;
+            says(&mut a, 3, 0, seqno, Says::Nothing);
+        }
+        assert_eq!(differing(&a, 700), 1);
+
+        // Another revocation does not make its silence about the first newer.
+        learns(&mut a, 10);
+        assert_eq!(differing(&a, 700), 1);
+
+        says(&mut a, 3, 0, seqno + 1, Says::Same);
+        assert_eq!(differing(&a, 700), 0);
+    }
+
+    /// Counted once, though it has a row for each link, and not once it is gone.
+    #[test]
+    fn a_differing_neighbor_on_two_links_counts_once_while_it_is_heard() {
+        let mut a = node::<4, 4>();
+        learns(&mut a, 9);
+        for (seqno, t) in (1..).zip((100..=700).step_by(10)) {
+            at(&mut a, t);
+            for iface in 0..2 {
+                says(&mut a, 3, iface, seqno, Says::Nothing);
+            }
+        }
+        assert_eq!(differing(&a, 700), 1);
+        assert_eq!(differing(&a, 700 + 6 * I_MAX), 0, "silent since");
+    }
+
+    /// The first sends of a new record are no repair.
+    #[test]
+    fn only_whole_repairs_are_counted() {
+        let mut a = node::<4, 4>();
+        for n in [9, 10] {
+            learns(&mut a, n);
+        }
+        says(&mut a, 3, 0, 1, Says::Full);
+        for _ in 0..REVOKE_FLOOD_BUDGET {
+            assert_eq!(carried(&mut a).len(), 2);
+        }
+        assert_eq!(a.revocation_repairs(), 0);
+
+        says(&mut a, 3, 0, 2, Says::Nothing);
+        assert_eq!(carried_in(&mut a, 0, 1).len(), 1);
+        assert_eq!(a.revocation_repairs(), 0, "half of it");
+        // The next OGM is the certificate's turn.
+        while a.revocation_repairs() == 0 {
+            carried_in(&mut a, 0, 1);
+        }
+        assert_eq!(a.revocation_repairs(), 1);
+        assert_eq!(carried(&mut a), [], "it waits");
+        assert_eq!(a.revocation_repairs(), 1);
+    }
+
+    /// The link repairs a neighbour the table has no row for, and that counts
+    /// like any other repair.
+    #[test]
+    fn a_repair_for_a_neighbor_without_a_row_is_counted() {
+        let mut a = node::<1, 4>();
+        learns(&mut a, 9);
+        says(&mut a, 3, 0, 1, Says::Nothing);
+        for _ in 0..REVOKE_FLOOD_BUDGET {
+            assert_eq!(carried(&mut a), [9]);
+        }
+        assert_eq!(carried(&mut a), [9], "the repair for the row");
+        assert_eq!(a.revocation_repairs(), 1);
+        assert_eq!(carried(&mut a), [], "nobody else lacks it");
+        says(&mut a, 4, 0, 1, Says::Nothing);
+        assert_eq!(carried(&mut a), [9]);
+        assert_eq!(a.revocation_repairs(), 2);
+    }
+
+    /// A node with no revocations differs from a neighbour that has some, but
+    /// has nothing to send it.
+    #[test]
+    fn a_node_with_nothing_to_send_counts_no_repair() {
+        let mut a = node::<1, 4>();
+        for (n, seqno) in [(3, 1), (4, 1), (4, 2)] {
+            says(&mut a, n, 0, seqno, Says::Other);
+            assert_eq!(carried(&mut a), []);
+        }
+        assert_eq!(a.revocation_repairs(), 0);
     }
 }
