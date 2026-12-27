@@ -15,7 +15,7 @@ import pytest
 import wayfinder_py as wf
 from wayfinder_sim.channel import ChannelSample, PerfectWire
 from wayfinder_sim.mobility import Static, Vec3
-from wayfinder_sim.node import Node
+from wayfinder_sim.node import DEFAULT_TRICKLE, Node
 from wayfinder_sim.scenario import Simulation
 from wayfinder_sim.security import Credential, Mesh
 from wayfinder_sim.topology import pair, path
@@ -37,10 +37,15 @@ class Lossy:
         )
 
 
-def _sim(names, links, seed) -> Simulation:
+def _sim(names, links, seed, trickle=DEFAULT_TRICKLE) -> Simulation:
     return Simulation(
         [
-            Node(name, credential=Credential(), mobility=Static(Vec3(x=float(i))))
+            Node(
+                name,
+                credential=Credential(),
+                mobility=Static(Vec3(x=float(i))),
+                trickle=trickle,
+            )
             for i, name in enumerate(names)
         ],
         links,
@@ -228,6 +233,41 @@ def test_nodes_that_share_a_relay_do_not_both_refuse_it(behind):
     delivered, sent_each = _many_to_one(links, nodes, "g", 10.0)
     assert delivered > 0.88
     assert sent_each < 2.9
+
+
+def test_nodes_that_refuse_their_relay_do_not_route_through_each_other():
+    """The nodes share a relay as above, with adverts up to 32 s apart. After an
+    outage all three refuse it at about the same time. What each last heard from
+    the others was offered while they used the relay, so taking it closes a
+    loop, and the next advert that could end it is up to 32 s away. Whether this
+    happens depends on where in the schedule the outage starts: at 1,215 s it
+    sent every packet round until its TTL ran out, for 43 to 54 s. The mean over
+    the run hides that, so this looks at the longest stretch."""
+    nodes = ["n0", "n1", "n2"]
+    outages = UpWhile(lambda t_s: t_s < 315 or (t_s - 315) % 900 >= 30)
+    links = [
+        *_segment(nodes),
+        *(pair(n, "b", outages) for n in nodes),
+        pair("b", "g", PerfectWire()),
+    ]
+    for seed in range(4):
+        sim = _sim([*nodes, "b", "g"], links, seed, trickle=(200, 32_000))
+        flows = [
+            sim.stream(n, "g", rate_hz=5.0, start_s=20.0, duration_s=1280.0)
+            for n in nodes
+        ]
+        sim.run(until_s=1301.0)
+        looped = {
+            int(t_s)
+            for flow in flows
+            for seq, t_s in flow.sent
+            if len(flow.hops(seq)) > 10
+        }
+        longest = stretch = 0
+        for t_s in range(1301):
+            stretch = stretch + 1 if t_s in looped else 0
+            longest = max(longest, stretch)
+        assert longest <= 3, f"seed {seed}: data looped for {longest} s on end"
 
 
 def _time_to_route(hops: int, seed: int) -> float:

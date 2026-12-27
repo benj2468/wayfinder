@@ -6419,6 +6419,34 @@ mod tests {
         assert_eq!(engine.next_hop(now, mac(4)), Some(mac(3)));
     }
 
+    /// What a neighbour offered while this node used the refused one may have
+    /// been built on this node's own advert, or on the same relay that every
+    /// node here is refusing now. Only an offer of the newest number that beats
+    /// what this node advertised is free of that, so until one comes the refused
+    /// neighbour stays in use (design 47 §11).
+    #[test]
+    fn a_refused_next_hop_does_not_yield_to_an_offer_that_may_lead_back() {
+        let now = core::time::Duration::ZERO;
+        let mut engine = proving_engine();
+        engine.configure_interface_ogm(0, I_MIN, I_MAX, now);
+        for via in [2, 3] {
+            engine.note_proven(now, mac(via), 0);
+        }
+        feed(&mut engine, 0, &ogm_via(4, 2, 1, 200));
+        let ogm = ogm_via(4, 1, 1, 190);
+        engine.note_reflooded(now, &ogm[14..]);
+        feed(&mut engine, 0, &ogm_via(4, 3, 1, 190));
+        engine.note_refused(now, mac(2), true);
+        assert_eq!(engine.next_hop(now, mac(4)), Some(mac(2)), "a poorer offer");
+
+        feed(&mut engine, 1, &ogm_via(4, 2, 2, 200));
+        let now = core::time::Duration::from_secs(1);
+        assert_eq!(engine.next_hop(now, mac(4)), Some(mac(2)), "an old offer");
+
+        feed(&mut engine, 1, &ogm_via(4, 3, 2, 190));
+        assert_eq!(engine.next_hop(now, mac(4)), Some(mac(3)), "a new number");
+    }
+
     /// An engine that uses neighbour 3's route to originator 4, and refuses
     /// neighbour 2. The number both last brought is 1.
     fn engine_refusing_2_for_3() -> BatmanEngine<4> {
