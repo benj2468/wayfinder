@@ -193,9 +193,14 @@ impl<
     /// Once this node has re-flooded the originator's newest OGM, the rest is
     /// only the next hop it named and the paths that cannot run back through
     /// this node ([`note_reflooded`](Self::note_reflooded)). If that next hop
-    /// is no longer usable, or is [refused](Self::note_refused), the bound is
-    /// dropped, because a loop until the next OGM costs less than no route
-    /// (design 47 §11).
+    /// is no longer usable, the bound is dropped, because a loop until the next
+    /// OGM costs less than no route (design 47 §11).
+    ///
+    /// A next hop that is [refused](Self::note_refused) but still brings the
+    /// newest number is a route, so the bound stays, and before the re-flood
+    /// only an offer of that number will do. Nodes that share a relay refuse it
+    /// together, and each still holds what the others offered while they used
+    /// it (design 36 §11.1).
     ///
     /// `not_via` leaves one neighbor out, as if it offered no path. A relay
     /// passes the one that handed it the packet
@@ -215,25 +220,35 @@ impl<
             .filter(|p| !Self::path_stale(now_ms, p, seed_ms))
             .filter(|p| self.selectable(now, p.neighbor_ident));
         let current = record.best_next_hop;
-        let holds = |p: &NeighborStats| {
-            Some(p.neighbor_ident) == current
-                && !self.unfit(now, p.neighbor_ident)
-                && !self.path_late(now_ms, p, eligible.clone(), seed_ms)
-        };
-        let bound = record.advertised_tq.filter(|_| eligible.clone().any(holds));
+        let in_use = eligible.clone().find(|p| {
+            Some(p.neighbor_ident) == current && !self.keepalive_missed(now, p.neighbor_ident)
+        });
+        let refused = in_use.is_some_and(|p| self.refused(p.neighbor_ident));
+        let holds = in_use.is_some_and(|p| {
+            if refused {
+                p.last_seqno == record.last_seqno
+            } else {
+                !self.path_late(now_ms, p, eligible.clone(), seed_ms)
+            }
+        });
+        let bound = record.advertised_tq.filter(|_| holds);
         let allowed = eligible.clone().filter(|p| {
-            bound.is_none_or(|advertised| {
-                Some(p.neighbor_ident) == current
-                    || (p.last_seqno == record.last_seqno
-                        && if p.last_tq > 0 {
-                            p.last_tq.saturating_add(crate::HOP_PENALTY) > advertised
-                        } else {
-                            // The penalty may have taken off less than all of
-                            // itself, so the TQ offered is unknown. The TTL is
-                            // not (design 66).
-                            advertised == 0 && p.last_ttl > record.advertised_ttl
-                        })
-            })
+            if Some(p.neighbor_ident) == current {
+                return true;
+            }
+            let newest = p.last_seqno == record.last_seqno;
+            let Some(advertised) = bound else {
+                return newest || !(refused && holds);
+            };
+            newest
+                && if p.last_tq > 0 {
+                    p.last_tq.saturating_add(crate::HOP_PENALTY) > advertised
+                } else {
+                    // The penalty may have taken off less than all of
+                    // itself, so the TQ offered is unknown. The TTL is
+                    // not (design 66).
+                    advertised == 0 && p.last_ttl > record.advertised_ttl
+                }
         });
         self.best_ranked(now, allowed, current, seed_ms)
     }
