@@ -1,7 +1,8 @@
 # 72: Traffic classes, so that video cannot stop commands
 
 **Status:** Proposed. Merging this accepts the recommendations in §8. Nothing here is built. The numbers
-come from a throwaway change to the simulator's radio queue (§4).
+come from a throwaway change to the simulator's radio queue (§4), except one test on a real socket (§3.3). §3.5
+and decision 5 take effect only if design 70 is accepted, which this does not do.
 
 **Scope:** a class for each frame, read by `libs/wayfinder`; a gate that keeps bulk off slow links, on every
 node; and a cap on what each class may have waiting, in the Linux driver. **Not touched:** the wire format,
@@ -23,6 +24,8 @@ radios for this reason (`wf-wa92`). Wayfinder reads no mark that an application 
 **Where frames wait today.** No driver keeps a queue: each plans a frame, sends it, and waits for the send. So
 on a Linux node the queue is the kernel's buffer under the link's socket, 212,992 bytes by default. Linux
 charges 2,304 bytes for a 1,300-byte datagram, so that is about 92 frames, or a third of a second at this speed.
+That holds only where the network device leaves a frame charged to the socket until it is sent. A tunnel does not,
+and Wi-Fi is not yet measured (§3.3).
 
 ## 2. Goals and non-goals
 
@@ -40,7 +43,7 @@ charges 2,304 bytes for a 1,300-byte datagram, so that is about 92 frames, or a 
 | class | which frames |
 |---|---|
 | control | what this node makes or re-floods for routing: adverts and their echoes, keep-alives, next-hop proofs |
-| urgent | precedence 5, 6 or 7 (DSCP CS5, EF, CS6, CS7); ARP and IPv6 neighbour discovery; mesh control that is relayed (certificate and renewal messages, delivery reports) |
+| urgent | precedence 5, 6 or 7 (DSCP CS5, EF, CS6, CS7); ARP and IPv6 neighbour discovery; this node's own certificate requests and replies; renewal messages and delivery reports, own or relayed |
 | bulk | precedence 1 (DSCP CS1, AF11 to AF13), and DSCP LE |
 | normal | everything else, so all unmarked traffic, and mesh pings |
 
@@ -58,6 +61,13 @@ nft add rule inet filter output oifname "wayfinder0" udp dport 5600 ip dscp set 
 
 Relayed control is urgent and not control, so that a member who floods it meets a cap.
 
+**What nobody has proved is at most normal.** A relay repeats three kinds of frame that carry no proof of who
+sent them: broadcasts, certificate requests and certificate replies. When relayed they are normal, or bulk if
+marked so, whatever else the mark says. Otherwise somebody with no certificate could hold all the urgent places
+(§6). The cost: an ARP request is urgent only on the node it starts from, and after that shares the normal cap.
+The reply is a unicast with a hop tag, so it stays urgent. Once design 70's step 4 checks broadcasts at every
+hop, they can keep their class.
+
 ### 3.2 A slow link carries no bulk
 
 A new link feature, `tx_bulk`, says whether bulk may be sent on a link. Left unset, it means yes, except on a
@@ -69,8 +79,8 @@ so no queue forms and there is nothing to put in order. Frames are lost on the a
 
 ### 3.3 On Linux, each class may have only so many frames waiting
 
-Before it sends on a link, the driver counts the frames of that class still waiting in the socket. At the cap,
-the frame is dropped.
+Before it sends on a link, the driver counts the frames of that class still waiting. At the cap, the frame is
+dropped.
 
 | class | control | urgent | normal | bulk |
 |---|---|---|---|---|
@@ -81,32 +91,84 @@ the frame is dropped.
   overtaken by more is judged lost and its next hop blamed.
 - **The caps add up to 76 frames, under the buffer's 92.** Control therefore finds room, and user data no
   longer fills the socket, which today stops the whole node until it drains (`wf-2omz`).
-- **How it counts.** `LinkT` gains `queued() -> Option<usize>`, the bytes accepted and not yet sent. The UDP
-  and raw L2 links answer with the `SIOCOUTQ` ioctl, and both socket types were checked to support it. The
-  driver keeps a list of what it sent, as class and bytes, and drops entries from the front until the list is
-  no longer than `queued()`. At zero it clears the list, so an error cannot build up. An entry's bytes are how
-  much `queued()` grew when it was sent.
-- **A link that answers `None` has no caps:** LoRa and BLE, which have §3.2, and every board link. A board
-  holds no backlog: it stages one pass of frames and sends them before it receives again.
+- **A cap counts datagrams.** A UDP link in hub mode sends a flood once to each peer it has learned, so with P peers
+  one flood takes P places. `LinkT` gains `copies(dst)`, 1 except there. A frame is sent if its copies fit under the
+  cap, or if nothing of its class is waiting, so that a flood to many peers still leaves. Each class then holds at
+  most the larger of its cap and P: 76 in all up to 12 peers, and within 92 up to 28. Above 28, floods can fill the
+  buffer and stop the node, as today. One advert also takes P of the places left for control.
+- **How it counts on a socket.** `LinkT` gains `queued() -> Option<usize>`, the bytes accepted and not yet sent.
+  The UDP and raw L2 links answer with the `SIOCOUTQ` ioctl, which both socket types support. The driver keeps a
+  list of what it sent, as class and bytes, and drops entries from the front until the list is no longer than
+  `queued()`. At zero it clears the list, so an error cannot build up. An entry's bytes are how much `queued()`
+  grew when it was sent.
+- **A link that answers `None`, and has no rate (below), has no caps:** LoRa and BLE, which have §3.2, and every
+  board link. A board holds no backlog: it stages one pass of frames and sends them before it receives again.
 - **The caps are constants.** They are frames, so on a faster link they mean less delay.
 
 The driver works out which interfaces are full for the frame's class and passes that set to `plan_dispatch`,
 which leaves them out exactly as it does a closed transmit gate. So a refused frame is never counted as sent
 to the neighbour (design 36), and a tracked one is voided.
 
+**The socket does not always know.** `queued()` is right only while the device leaves a frame charged to the socket.
+
+- **Over a tunnel it reads zero.** Measured on Linux 6.18: a UDP socket sent 5,000 datagrams of 1,300 bytes into a
+  `tun` device, about four times faster than they were read. `SIOCOUTQ` was 0 after every send, no send waited, and
+  the device dropped 3,266. So on the `UdpMulti` link over the tailnet, which the CA and the containers use, these
+  caps would never act.
+- **Wi-Fi is unknown.** Its driver has its own queue, which drops from the front when frames wait too long.
+- **Too low a count is harmless, and useless:** the caps act late or never, and the link behaves as today.
+
+**So a link can be given a rate instead**, `tx_rate_kbit`. The driver then computes what is waiting: each frame
+takes its size divided by the rate, one after another. Caps, list and drops stay the same, only `queued()` is not
+asked. The rate must be below what the link really carries. In the simulation, where that was about 2.4 Mbit/s:
+
+| rate set, 4 Mbit/s of video | commands from the camera's node | back to the commander | video delivered |
+|---|---|---|---|
+| 1.5 Mbit/s | 100%, 1 ms | 86% | 36% |
+| 2 Mbit/s | 100%, 2 ms (the same with wrong marks) | 75% | 48% |
+| 2.5 Mbit/s | 83%, 229 ms | 29% | 61% |
+| 3 Mbit/s | 39%, 366 ms | 23% | 60% |
+
+Set right, commands arrive sooner than with a counted socket, for less video. Set too high, it does nothing.
+That is why it is not the only way: nobody knows the rate of a moving Wi-Fi link in advance.
+
+**Measured before it is built.** `wf-uig8` starts by sending 1,300-byte frames at twice the link's rate for 30 s,
+without caps, over UDP and raw L2 on Ethernet, on Wi-Fi and on a container's `veth`, and over the tailnet. A carrier
+**passes** if the median of `SIOCOUTQ` is at least 175,000 bytes (76 frames), and under 1% of the frames the socket
+accepted are dropped below it, by the drop counters of the queue and the device.
+
+| result | what is built |
+|---|---|
+| Ethernet or Wi-Fi passes | socket counting and the rate. The documentation tells operators to set a rate on each carrier that failed |
+| neither passes | only the rate. `queued()` is not built |
+
+The Wi-Fi half needs real radios, so Ben or the hardware rig must run it. Until then Wi-Fi counts as failed.
+
 ### 3.4 Bulk is not tracked
 
 Design 46 numbers a node's own data and learns what share arrived. Bulk is now dropped on purpose, on this node
-or on a relay. Counted, it would raise an alarm about a good next hop, and design 71 would move the commands
-away from it. So `handle_local` sends bulk as plain unicast even where `track_data` is on.
+or on a relay. Counted, it would raise design 46's `DataNotDelivered` alarm about a good next hop. If design 71
+(proposed) is accepted, it would also move the commands away from that hop. So `handle_local` sends bulk as
+plain unicast even where `track_data` is on.
 
-The price: a captured relay that drops only bulk is not noticed.
+The price: a captured relay that drops or alters only bulk is not noticed, since the end-to-end tag goes too. And a
+node that sends **only** bulk through a relay learns nothing about that relay. The tag and the counts of each hop
+still cover bulk, so an outsider who swallows it is still noticed.
 
 ### 3.5 With encryption
 
-Design 70 seals unicast end to end, so relays will no longer see the DSCP. The sender then puts an 802.1Q
-priority tag, VLAN ID 0, in front of the sealed frame, and the receiver removes it. That is 4 bytes, and only on
-frames that are not normal. Relays already read that tag (§3.1), and older ones carry it unread.
+This section applies only if design 70 (proposed) is accepted. It seals unicast end to end, so relays would no
+longer see the DSCP. The sender then puts an 802.1Q priority tag, VLAN ID 0, directly in front of the sealed frame's
+type, `0x88B6`. That is 4 bytes, and only on frames that are not normal. Relays already read that tag (§3.1), and
+older ones carry it unread.
+
+- **The receiver removes exactly one tag**, only with VLAN ID 0 and only directly before `0x88B6`. It drops a
+  sealed frame with any other tag, or a relay could put a frame into a VLAN of its choice on the far host.
+- **The receiver never acts on the tag.** Its host sees only what was sealed.
+- **The tag goes on before `pack_tracked_data`**, so on tracked data a relay that rewrites it makes the frame count
+  as lost.
+- **The interface's MTU drops by 38**, not design 70's 34. The host does not know the class, so a full-size urgent
+  or bulk frame would otherwise be 4 bytes too long.
 
 It tells anyone in range which frames are urgent. They can already see who sends to whom, when and how much.
 
@@ -114,6 +176,9 @@ It tells anyone in range which frames are urgent. They can already see who sends
 
 For each interface and class, the frames dropped since start: by the cap, and by the slow-link gate. The count
 lives in `CentralRouter`, beside `tx_drops`. An application that sees its class dropping should send less.
+
+For each link, too: how its caps count (`socket`, `rate` or `none`), and the most frames that waited in the last
+10 s. **A busy link whose highest count stays at zero has caps that do nothing**, and needs a `tx_rate_kbit`.
 
 A bulk drop does not feed the `Overloaded` alarm, since it is the design working. Urgent and normal drops do.
 
@@ -160,8 +225,12 @@ tc qdisc replace dev wayfinder0 root tbf rate 1mbit burst 16kb latency 50ms
 
 Putting commands first, even strictly, changed these by 0.1 points at most. The column for 0 is what §3.2 gives.
 
-**Not measured:** a real Linux socket or real Wi-Fi; more than one relay; boards; what happens to a node while a
-send blocks it, which the simulator does not model. Today's rows use a FIFO of 92 frames for the kernel's buffer.
+**These tables assume what §3.3 has yet to measure.** They model the kernel's buffer as one FIFO of 92 frames that
+drops new arrivals when it is full, and a count that is always right. Where the kernel queues differently, today's
+38% and 366 ms are wrong too, not only the rows with caps.
+
+**Not measured:** real Wi-Fi or Ethernet; more than one relay; boards; what happens to a node while a send blocks
+it, which the simulator does not model.
 
 The script is posted on the PR of this document.
 
@@ -171,6 +240,12 @@ The script is posted on the PR of this document.
   delay. No node needs a setting before its neighbours are updated.
 - **Bulk whose only path crosses a slow link** is dropped at that link, by the source itself or by a relay. The
   sender is not told, and the drop count shows it. An operator who wants it anyway sets `tx_bulk: true` there.
+- **SSH file copies are bulk on many hosts.** OpenSSH marks non-interactive sessions CS1 by default from
+  [7.8](https://www.openssh.org/txt/release-7.8) (2018) until [10.1](https://www.openssh.org/txt/release-10.1)
+  (October 2025), which leaves them unmarked and marks interactive ones EF. So from a host with 7.8 to 10.0,
+  `scp`, `sftp`, `rsync` and `git` over SSH stop crossing LoRa and BLE links once the node is updated. They
+  stall until they time out, and nothing tells the user why. To restore them, set `tx_bulk: true` on the link,
+  or `IPQoS none` in SSH on both ends.
 - **A flood** goes out each interface that is not full for its class, and is skipped on the others.
 - **A multicast** has the class of the frame inside.
 - **An unreadable or cut-short frame** is normal. The class is read with bounds checks and never refuses a frame.
@@ -182,11 +257,18 @@ The script is posted on the PR of this document.
 
 - **A mark is a claim, and any member can make it.** Marking everything urgent wins 32 waiting frames and no
   more. The unmarked commands in §4 still arrive.
-- **An outsider** gains nothing on an authenticated mesh, since its data is dropped before it has a class.
-- **Forged control:** control has no cap, but holds only what this node itself makes or re-floods, after its
-  checks. On an open mesh anyone in range can already flood adverts.
-- **A captured relay** can drop by class. It can already read the whole frame. Under design 70 the tag would be
-  the one thing it still learns. Urgent and normal stay tracked, so such drops still show up in reports.
+- **An outsider cannot take urgent places** on an authenticated mesh. Its unicast and multicast are dropped
+  before they have a class. The three kinds of frame it can get relayed without proof are at most normal (§3.1).
+  With those it can still fill the normal places, and so stop unmarked traffic, as it can today (`wf-bc5t`).
+- **A member can fill the socket through control,** which has no cap. It can sign adverts with rising sequence
+  numbers as fast as it likes, and every node re-floods each one, on every link. Past the places the caps leave
+  free, the buffer fills and the node stops, as in `wf-2omz`. An outsider may manage a short burst by replaying
+  recorded adverts of a member that went quiet (not tried). None of this is new. Control still gets no cap,
+  because a cap cannot tell the flood from honest adverts, and dropping those loses routes. The cure is to
+  revoke the member.
+- **On an open mesh** anyone in range can do all of this, as today.
+- **A captured relay** can drop by class. It can already read the whole frame. Under design 70 the tag would tell it
+  the class, beside who, when and how much. Urgent and normal stay tracked, so such drops still show up in reports.
 
 ## 7. Alternatives
 
@@ -200,17 +282,19 @@ The script is posted on the PR of this document.
 
 (10 seeds, except 6 for strict order over 14 frames and for caps on the total. The first row had a 32-frame queue.)
 
-Weighted turns handle wrong marks better: 69 ms against 136. But the driver would need its own queues, a task for
-each link to empty them, tags written as a frame leaves instead of when it is planned, and weights kept low enough
-that no frame is overtaken by 64. The caps give the same delivery with none of that. If 136 ms proves too slow in
-the field, this is the next step, and the classes and gate stay as they are.
+Weighted turns handle wrong marks better: 69 ms against 136. But the driver would need its own queues, a task
+for each link to empty them, tags written as a frame leaves instead of when it is planned, and weights kept low
+enough that no frame is overtaken by 64. The caps give the same delivery with none of that. Nor would they help
+where `queued()` fails: they too must know when the link has room, so they would need the same rate. If 136 ms
+proves too slow in the field, this is the next step, and the classes and gate stay as they are.
 
 - **A class field in the mesh header.** Old relays would drop the frames, and it repeats what DSCP says.
 - **The kernel's own priority queues.** Linux's default, `fq_codel`, sorts by flow, and a mesh link is one UDP
   flow. Anything else is for the operator to set up on each interface.
 - **Marking our own frames for Wi-Fi hardware.** It may help across nodes, which caps cannot. It needs real radios
   to measure: `wf-l387`.
-- **A rate limit in Wayfinder.** `tc` does it (§4).
+- **A rate limit for each class or source in Wayfinder.** `tc` does it (§4). `tx_rate_kbit` is not one: it only
+  tells the caps how fast a link empties.
 - **A policy set over the management API.** `nft` does it (§3.1), with rules no API of ours would match.
 
 ## 8. Decisions
@@ -219,29 +303,36 @@ Each is recommended, and merging accepts them.
 
 1. **Four classes, read from DSCP or the VLAN priority** (§3.1). No wire change.
 2. **Bulk stays off LoRa and BLE unless `tx_bulk` says otherwise** (§3.2). This is the one change to an existing
-   mesh: traffic already marked CS1, AF1x or LE stops crossing those links.
-3. **Caps on one queue, not a scheduler** (§3.3), at 32, 32 and 12 frames.
-4. **Bulk is not tracked** (§3.4).
-5. **A visible priority tag once traffic is encrypted** (§3.5), rather than relays that cannot tell.
+   mesh: traffic already marked CS1, AF1x or LE stops crossing those links. **That includes `scp`, `sftp`,
+   `rsync` and `git` over SSH from any host with OpenSSH 7.8 to 10.0**, which stall without an error (§5).
+   `tx_bulk: true` on the link restores them. Still recommended: one such copy on a LoRa link takes the air that
+   commands need (§4).
+3. **Caps on one queue, not a scheduler** (§3.3), at 32, 32 and 12 datagrams. **Conditional:** they count the socket
+   only if a real one passes §3.3's measurement, and otherwise a rate the operator sets. On the tunnel link it is
+   already known to be the rate.
+4. **Bulk is not tracked** (§3.4), so a relay that drops or alters only bulk goes unnoticed.
+5. **A visible priority tag once traffic is encrypted** (§3.5), rather than relays that cannot tell. Only if
+   design 70 is accepted.
 
 ## 9. Build order
 
 | step | bean | contents | first tests |
 |---|---|---|---|
-| 1 | `wf-zhgu` | class, `tx_bulk` gate, untracked bulk, drop counts | the class of each kind of frame in §3.1, cut short at every length; bulk is not sent on a `Slow` link and is sent on it with `tx_bulk`; bulk with `track_data` leaves as plain unicast |
-| 2 | `wf-uig8` | `queued()`, the caps, `closed` interfaces in `plan_dispatch` | the 13th waiting bulk frame is refused while urgent and control are accepted; a refused frame changes neither ledger; the list empties at zero |
-| 3 | `wf-lizb` | management API, CLI, dashboards | the `add-metric` smoke test |
+| 1 | `wf-zhgu` | class, `tx_bulk` gate, untracked bulk, drop counts | the class of each kind of frame in §3.1, cut short at every length; bulk is not sent on a `Slow` link and is sent on it with `tx_bulk`; bulk with `track_data` leaves as plain unicast; a forged broadcast marked EF and a forged `CertReq` are normal at a relay, and a forged one marked CS1 is bulk |
+| 2 | `wf-uig8` | **first the measurement of §3.3**; then `tx_rate_kbit`, `copies()`, the caps, `closed` interfaces in `plan_dispatch`, and `queued()` if it passed | the 13th waiting bulk frame is refused while urgent and control are accepted; a refused frame changes neither ledger; the list empties at zero; with 4 peers a ninth waiting urgent flood is refused; a flood to 40 peers leaves when nothing waits; with a rate set, the socket is not asked |
+| 3 | `wf-lizb` | management API, CLI, dashboards: drops, how the caps count, the most that waited | the `add-metric` smoke test |
 | 4 | `wf-ojcq` | classes in the simulator, and §4 as a scenario | §4's table, and parity between both engines |
-| 5 | `wf-63u1` | the tag, after design 70's step 2 | a relay reads the class of a sealed frame; the receiver's host sees the frame unchanged |
+| 5 | `wf-63u1` | the tag, after design 70's step 2 | a relay reads the class of a sealed frame; the receiver's host sees the frame unchanged; a second tag, or a VLAN ID other than 0, is dropped; a full-size urgent frame fits |
 
 Step 1 is the routing core's, with one small change in `wayfinder-driver-core`. Step 2 is finished only if TCP
 through a relay stays within 5% of `main`. If it does not, the normal cap goes up until it does, and the bulk cap
 stays.
 
 **Files:** `libs/wayfinder/src/features.rs` (`LinkFeatures`), `libs/wayfinder/src/lib.rs` (`link_may_tx`,
-`handle_local`), `libs/wayfinder/src/load.rs` (drop counts), `libs/wayfinder/src/link.rs` (`LinkT::queued`),
-`libs/wayfinder-driver-core/src/lib.rs` (`plan_dispatch`), `libs/wayfinder-driver/src/driver.rs` (`dispatch`),
-`libs/wayfinder-driver/src/net.rs`, `transport.rs` and `raw.rs` (`SIOCOUTQ`).
+`handle_local`), `libs/wayfinder/src/load.rs` (drop counts), `libs/wayfinder/src/link.rs` (`LinkT::queued`,
+`LinkT::copies`), `libs/wayfinder-driver-core/src/lib.rs` (`plan_dispatch`),
+`libs/wayfinder-driver/src/driver.rs` (`dispatch`), `libs/wayfinder-driver/src/net.rs`, `transport.rs` and
+`raw.rs` (`SIOCOUTQ`).
 
 **`wf-wa92`'s questions:** where the class comes from, §3.1. What it does at a node, §3.2 and §3.3. Which classes a
 link carries, §3.2. Rate limits, §4. What applications see, §3.6. How to measure it, §4 and `wf-ojcq`.
