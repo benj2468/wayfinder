@@ -739,6 +739,8 @@ between honest radios against how many are captured (0 to 4), placed at
 random or on the busiest relays (`AttackRanges.placement`), each episode's
 loss paired against the same field streaming the same pairs with nobody
 captured, from an onset where every flow is checked to have a route.
+It also reports how much of the traffic already crossed the captured radios,
+and what would arrive had they gone silent and been routed around.
 
 #### Asking the right question about membership
 

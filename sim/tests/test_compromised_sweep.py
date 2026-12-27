@@ -5,6 +5,7 @@ uniformly or on the busiest relays."""
 from __future__ import annotations
 
 import sys
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -15,7 +16,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scenarios"))
 
 from compromised_sweep import (
     FLOWS,
+    MEASURE_FROM_S,
+    MEASURE_TO_S,
     Episode,
+    crossing_share,
     require_routes,
     run_episode,
     showcase,
@@ -23,6 +27,7 @@ from compromised_sweep import (
 )
 from wayfinder_sim.randomise import draw_field, relay_load
 from wayfinder_sim.showcase import showcase_dict
+from wayfinder_sim.traffic import Flow, Hop
 
 SEED = 2
 """A seven-radio field whose busiest relay carries most of the traffic, so
@@ -86,6 +91,40 @@ def test_an_attacked_episode_is_measured_against_its_own_flows_run_honest(centra
     assert central.loss == pytest.approx(central.honest_delivery - central.delivery)
 
 
+def test_an_honest_episode_has_nothing_to_cross_or_avoid(honest):
+    assert honest.crossing == 0.0
+    assert honest.silent_delivery == honest.delivery
+
+
+def test_crossing_counts_the_packets_sent_to_a_captured_radio():
+    # One packet through n1 before the measured window, then in it one through
+    # n1 and one sent direct: half of what the window holds crossed n1.
+    flow = Flow(flow_id=0, src="n0", dest="n2")
+    for seq, (t_s, path) in enumerate(
+        [
+            (MEASURE_FROM_S - 1.0, ("n0", "n1", "n2")),
+            (MEASURE_FROM_S, ("n0", "n1", "n2")),
+            (MEASURE_TO_S, ("n0", "n2")),
+        ]
+    ):
+        flow.record_sent(seq, t_s)
+        for sender, to in pairwise(path):
+            flow.record_hop(seq, Hop(t_s, sender, to))
+    assert crossing_share([flow], ("n1",)) == 0.5
+    assert crossing_share([flow], ()) == 0.0
+
+
+def test_a_captured_busiest_relay_was_already_carrying_traffic(central):
+    assert 0.2 < central.crossing <= 1.0
+
+
+def test_a_captured_relay_that_falls_silent_costs_less_than_one_that_advertises(
+    central,
+):
+    # Silent, it is routed around; advertising, it keeps the routes it swallows.
+    assert central.silent_delivery > central.delivery + 0.2
+
+
 def test_an_episode_refuses_flows_with_a_captured_end(central):
     victim = central.captured[0]
     honest_peer = central.flows[0][0]
@@ -112,6 +151,8 @@ def _episode(
     placement: str,
     delivery: float,
     honest_delivery: float | None = None,
+    crossing: float = 0.0,
+    silent_delivery: float = 1.0,
 ) -> Episode:
     return Episode(
         seed=seed,
@@ -123,6 +164,8 @@ def _episode(
         delivery=delivery,
         honest_delivery=delivery if honest_delivery is None else honest_delivery,
         drops=insiders,
+        crossing=crossing,
+        silent_delivery=silent_delivery,
     )
 
 
@@ -163,6 +206,17 @@ def test_summarise_ignores_the_seeds_count_zero_run_for_attacked_losses():
     rows = {(r.placement, r.insiders): r for r in summarise(swept)}
     assert rows["central", 1].mean_loss == pytest.approx(0.25)
     assert rows["central", 1].worst_loss == pytest.approx(0.3)
+
+
+def test_summarise_averages_what_crossed_and_what_silence_would_leave():
+    swept = dict(SYNTHETIC)
+    swept["central", 1] = [
+        _episode(0, 1, "central", 0.4, crossing=0.6, silent_delivery=0.9),
+        _episode(1, 1, "central", 0.6, crossing=0.2, silent_delivery=0.7),
+    ]
+    rows = {(r.placement, r.insiders): r for r in summarise(swept)}
+    assert rows["central", 1].mean_crossing == pytest.approx(0.4)
+    assert rows["central", 1].mean_silent_delivery == pytest.approx(0.8)
 
 
 def test_showcase_charts_one_series_per_placement_over_the_counts():
