@@ -717,9 +717,9 @@ Measured from the linked `--release` images (a local toolchain, not CI's):
 | ESP32-C6 before | 372,738 | 362,636 | 800 | 26,384 (7%) |
 | ESP32-C6 after | 847,444 | 216,692 | 2,688 | 28,432 (13%) |
 
-On Rust 1.100.1 the C6 is 904,208 bytes of flash, with a 212,584-byte stack
-region and a 14,560-byte deepest chain (7%). CI measured 427,594 bytes on that
-compiler before ESP-NOW; `scripts/footprint-budget.toml` holds the board's
+On Rust 1.100.1 CI measures the C6 at 904,454 bytes of flash (427,594 before
+ESP-NOW), with a 212,584-byte stack region and a 29,280-byte deepest chain
+(14%); `scripts/footprint-budget.toml` holds the board's
 limits. The table's C6 rows are from an older compiler.
 
 The two Xtensa "after" rows were measured again on 2026-12-27, on `main` as of

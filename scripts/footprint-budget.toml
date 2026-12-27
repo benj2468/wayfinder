@@ -60,9 +60,9 @@ flash = 232_448
 statics = 33_792
 heap = 2_048
 
-# ESP32-C6, with ESP-NOW (design 38). A local build on Rust 1.100.1 is flash
-# 904,208, statics 178,108. Before ESP-NOW, CI measured 427,594 and 87,476 on
-# the same compiler. The growth is the Wi-Fi driver, plus the 64 KiB its buffer
+# ESP32-C6, with ESP-NOW (design 38). CI measured flash 904,454, statics
+# 178,108 on Rust 1.100.1. Before ESP-NOW it measured 427,594 and 87,476 on the
+# same compiler. The growth is the Wi-Fi driver, plus the 64 KiB its buffer
 # pools add to the heap. Flash is of a 3.9 MB `factory` partition, statics of
 # 512 KiB.
 [boards.esp32c6]
