@@ -1283,7 +1283,7 @@ mod set_hash;
 pub use delivery::DeliveryCounts;
 pub use end_to_end::DATA_TAG_LEN;
 pub use end_to_end::EndToEndVerdict;
-pub(crate) use ogm::fit_relayed_ogm;
+pub use ogm::fit_relayed_ogm;
 pub use paths::Paths;
 pub use renewal::RENEWAL_POLL_INTERVAL;
 

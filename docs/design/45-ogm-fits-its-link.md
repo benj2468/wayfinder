@@ -412,9 +412,16 @@ there, on the node that sends it and on every relay (`wf-xw0d`, `wf-anmm`):
 
 - **The certificate and the groups do not both fit:** about every second OGM
   carries the certificate and no groups, and the others the groups and the
-  certificate's fingerprint. Which one goes by a hash of the sequence number, so
-  all relays choose alike and none keeps state. With lazy distribution the few
-  OGMs with a certificate always keep it, since all the others name the groups.
+  certificate's fingerprint. Which one goes by the sequence number modulo 19, so
+  all relays choose alike and none keeps state. A link that meets only every
+  second or eighth number still gets both kinds, never more than four of one in a
+  row (`keeps_certificate`).
+- **With lazy distribution** a node's own announcements and beacons always keep the
+  certificate, since the OGMs between them name the groups. A node whose key cache
+  is full wants its certificate on every OGM (`wf-22cc`), so there the two take
+  turns. A relay always takes turns: it can't tell how often the originator sends its
+  certificate. A lazy node's certificate therefore crosses such a relay on about half
+  of its beacons.
 - **A revocation is owed and does not fit:** every second OGM carries the
   fingerprint (design 68 §3.4), and leaves its groups out too if it must.
 
@@ -422,13 +429,21 @@ An OGM without a multicast record says "in no group", and receivers drop the
 groups at once. So one that left them out says so, with version 2 in its `OgmSig`
 record header, and receivers keep the groups they know. A record of its own would
 not do: a relayed OGM with a full certificate is 270 B, BLE's whole frame. The mark
-is no more signed than the groups are. An outsider that sets it on a copy keeps old
-groups in place a little longer, where before it could drop them.
+is no more signed than the groups are. An attacker that sets it on every copy keeps
+old groups in place for as long as it goes on, as it can already by forging the list.
+That wastes multicast airtime and gives no access.
 
 **Cost.** A change of groups takes one more OGM on average to cross such a link, and
 a newcomer hears of them and of the certificate that much later. A node in more
 than 25 groups never fits them beside a signature on BLE, so nodes behind that link
-send its multicast traffic as if it had joined none.
+send its multicast traffic as if it had joined none, and nothing says so
+(`wf-g25b`). A relay's fingerprint can prompt certificate requests, also in a mesh with
+full certificates. The budget of design 39 holds those to a burst and then one per 30 s
+per node.
+
+**Old and new nodes together.** A node from before this reads an OGM that left its
+groups out as "in no group", so it drops the originator's groups on about every second
+OGM. Update all nodes together.
 
 **Measured** in the simulator, 300 s, 10% loss, a BLE hop between two halves of a mesh.
 "Routes" is the share of pairs across the hop that have one, over the last 200 s:

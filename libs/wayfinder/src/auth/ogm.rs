@@ -10,8 +10,8 @@ use batman::wire::OGM_SIG_GROUPS_LEFT_OUT;
 enum CertForm {
     /// Whole, and in turn with the groups where only one of the two fits.
     InTurn,
-    /// Whole, before the groups: for one of the few OGMs that carry it with lazy
-    /// certificate distribution, where all the others name the groups.
+    /// Whole, before the groups: for an announcement or a beacon with lazy
+    /// certificate distribution, since the OGMs between them name the groups.
     Whole,
     /// As its fingerprint.
     Fingerprint,
@@ -22,22 +22,34 @@ enum CertForm {
 /// and carries the certificate's fingerprint.
 ///
 /// Receivers need both now and then: the certificate, to verify this originator at
-/// all, and the groups. About every second OGM is of either kind. It goes by a hash
-/// of the number because a node counts its OGMs across all its links, so on
-/// one of two links every number can be odd.
+/// all, and the groups. A node counts its OGMs across all its links, so a link
+/// meets every second, third or eighth number, and odd and even would not do: one
+/// of two links can get only odd ones.
+///
+/// So the certificate goes with the numbers that are squares modulo 19
+/// ([`SQUARES_MOD_19`]), 9 in 19. Counting in steps of `k` through such a
+/// pattern gives the same pattern again, started elsewhere and perhaps
+/// inverted, for every `k` that 19 does not divide. So a link never sees more than
+/// four of one kind in a row, for steps of up to 18. The largest there is is
+/// 16: every eighth number on a node with [`MAX_INTERFACES`](crate::MAX_INTERFACES)
+/// links, and every second of those taken by a revocation.
 fn keeps_certificate(seqno: u32) -> bool {
-    seqno.wrapping_mul(0x9E37_79B9) >> 31 == 0
+    SQUARES_MOD_19 >> (seqno % 19) & 1 == 1
 }
+
+/// One bit for each of the squares modulo 19: 1, 4, 5, 6, 7, 9, 11, 16, 17.
+const SQUARES_MOD_19: u32 =
+    1 << 1 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 7 | 1 << 9 | 1 << 11 | 1 << 16 | 1 << 17;
 
 /// Make `ogm`, an OGM this node passes on, fit a link that takes `limit` bytes of
 /// payload, and return its length then. `None` if it cannot fit.
 ///
 /// One that is too long gives up its multicast groups or its certificate, in turn
-/// ([`keeps_certificate`]). With `lazy` certificate distribution it is always the
-/// groups, since few OGMs carry a certificate and all the others name them.
+/// ([`keeps_certificate`]). A relay can't tell how often the originator sends its
+/// certificate, so it takes turns even if that is seldom.
 /// Neither is needed for the signature to verify: it covers the certificate,
 /// which a receiver may hold already.
-pub(crate) fn fit_relayed_ogm(ogm: &mut [u8], limit: usize, lazy: bool) -> Option<usize> {
+pub fn fit_relayed_ogm(ogm: &mut [u8], limit: usize) -> Option<usize> {
     let len = ogm.len();
     if len <= limit {
         return Some(len);
@@ -52,9 +64,7 @@ pub(crate) fn fit_relayed_ogm(ogm: &mut [u8], limit: usize, lazy: bool) -> Optio
         .map(MembershipCert::fingerprint);
     let without_cert = len - fingerprint.map_or(0, |fp| MembershipCert::SERIALIZED_LEN - fp.len());
     let fits_without_cert = without_cert <= limit;
-    if len - groups <= limit
-        && (lazy || keeps_certificate(u32::from_be(hdr.seqno)) || !fits_without_cert)
-    {
+    if len - groups <= limit && (keeps_certificate(u32::from_be(hdr.seqno)) || !fits_without_cert) {
         batman::wire::leave_groups_out(ogm)
     } else if fits_without_cert {
         batman::wire::put_fingerprint(ogm, &fingerprint?)
@@ -159,20 +169,19 @@ impl<
                 .augment_ogm_with_cert_record(iface_idx, buf, len, CertForm::InTurn)
                 .map(|(len, _)| len);
         };
-        if slot.due() || self.neighbors.is_full() {
-            // An OGM may still have no room for the certificate, or give it up
-            // for its groups or a revocation. Then the announcement stays owed.
-            let (out, full) =
-                self.augment_ogm_with_cert_record(iface_idx, buf, len, CertForm::Whole)?;
-            if full {
-                self.cert_announcements[iface_idx].note(true);
-            }
-            return Some(out);
-        }
-        let (out, _) =
-            self.augment_ogm_with_cert_record(iface_idx, buf, len, CertForm::Fingerprint)?;
-        if !slot.due() {
-            self.cert_announcements[iface_idx].note(false);
+        let form = if slot.due() {
+            CertForm::Whole
+        } else if self.neighbors.is_full() {
+            // Every OGM may be like this, so the groups need their turn.
+            CertForm::InTurn
+        } else {
+            CertForm::Fingerprint
+        };
+        let (out, full) = self.augment_ogm_with_cert_record(iface_idx, buf, len, form)?;
+        // An OGM may have no room for the certificate, or give it up for a
+        // revocation. Then the announcement stays owed.
+        if full || !slot.due() {
+            self.cert_announcements[iface_idx].note(full);
         }
         Some(out)
     }

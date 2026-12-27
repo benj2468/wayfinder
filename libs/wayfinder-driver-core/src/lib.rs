@@ -72,6 +72,7 @@ use wayfinder::EgressInterface;
 use wayfinder::auth::CHALLENGE_NONCE_LEN;
 use wayfinder::auth::DIRECTED_TRAILER_LEN;
 use wayfinder::auth::FANOUT_TRAILER_LEN;
+use wayfinder::auth::fit_relayed_ogm;
 use wayfinder::batman::MAX_MCAST_DESTS;
 use wayfinder::batman::wire::BatmanNextHopChallengePacket;
 use wayfinder::batman::wire::BatmanPacketType;
@@ -950,7 +951,7 @@ fn flush_mcast_groups<R: RouterOps>(
 
 /// Emit the OGM of `len` bytes in `tx_buffer`, which has just been emitted for
 /// every link at once, again for each link it is too long for, made to fit
-/// ([`RouterOps::fit_relayed_ogm`]). [`plan_dispatch`] keeps the first copy off
+/// ([`fit_relayed_ogm`]). [`plan_dispatch`] keeps the first copy off
 /// those links.
 fn fit_reflood_to_capped_links<R: RouterOps>(
     router: &R,
@@ -967,7 +968,7 @@ fn fit_reflood_to_capped_links<R: RouterOps>(
         if len <= limit || !router.link_may_tx(idx, Some(BatmanPacketType::Ogm)) {
             continue;
         }
-        let Some(fitted) = router.fit_relayed_ogm(&mut tx_buffer[..short], limit) else {
+        let Some(fitted) = fit_relayed_ogm(&mut tx_buffer[..short], limit) else {
             trace!(
                 iface_idx = idx,
                 len, limit, "drop: relayed ogm over link cap"
@@ -1167,7 +1168,7 @@ pub fn poll_due_ogms<R: RouterOps>(
 
 /// Emit every re-flood and echo whose random wait is over (design 61), each out the one
 /// interface it waited for. A re-flood too long for that interface's link, by
-/// its entry in `fan_out`, is made to fit ([`RouterOps::fit_relayed_ogm`]).
+/// its entry in `fan_out`, is made to fit ([`fit_relayed_ogm`]).
 ///
 /// Stops when `sink` has no room. What is left stays due, so a shell that folds
 /// [`RouterOps::next_reflood_after`] into its sleep comes straight back for it.
@@ -1185,7 +1186,7 @@ pub fn poll_due_refloods<R: RouterOps>(
         // The frame is at the start of `tx_buffer`, where it can be changed.
         let (dst, protocol, len) = (f.dst, f.protocol, f.payload.len());
         let limit = ogm_limit(fan_out, idx, tx_buffer.len());
-        let Some(len) = router.fit_relayed_ogm(&mut tx_buffer[..len], limit) else {
+        let Some(len) = fit_relayed_ogm(&mut tx_buffer[..len], limit) else {
             trace!(
                 iface_idx = idx,
                 len, limit, "drop: relayed ogm over link cap"

@@ -231,12 +231,6 @@ pub trait RouterOps {
     /// 64 groups, 406 B, and a node in none of them fits a BLE frame.
     fn ogm_floor(&self) -> usize;
 
-    /// Make `ogm`, which this node passes on, fit a link that takes `limit`
-    /// bytes of payload, by leaving out its certificate or its multicast groups.
-    /// Returns its new length, or `None` if it cannot fit. An `ogm` that fits, of
-    /// whatever kind, is left alone.
-    fn fit_relayed_ogm(&self, ogm: &mut [u8], limit: usize) -> Option<usize>;
-
     /// Produce a due keep-alive into `tx_buf`, if one is due.
     fn poll_keepalive<'tx>(&mut self, tx_buf: &'tx mut [u8]) -> Option<LinkFrameData<'tx>>;
 
@@ -669,10 +663,6 @@ impl<
             core::mem::size_of::<batman::wire::BatmanTvlvHdr>() + groups
         };
         core::mem::size_of::<batman::wire::BatmanOgmPacket>() + record
-    }
-
-    fn fit_relayed_ogm(&self, ogm: &mut [u8], limit: usize) -> Option<usize> {
-        crate::auth::fit_relayed_ogm(ogm, limit, self.lazy_cert_distribution())
     }
 
     fn poll_keepalive<'tx>(&mut self, tx_buf: &'tx mut [u8]) -> Option<LinkFrameData<'tx>> {
