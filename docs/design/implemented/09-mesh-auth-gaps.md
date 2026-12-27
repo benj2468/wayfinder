@@ -1874,7 +1874,8 @@ intervals (design 68 §3.4). In all four cases below the victim still misses the
 order while the jammer is on. Two minutes after it stops, the victim holds the
 order, no longer admits the revoked member and takes none of its data. A jammer
 that never stops still denies it, as it denies everything else (§8.13), and the
-cases below show how cheap that is. **The rest of this section is the finding as
+cases below show how cheap that is. Replaying a member's old OGM starts such an offer
+too, so each link has a limit on them (design 68 §6). **The rest of this section is the finding as
 it was measured before the fix.**
 
 

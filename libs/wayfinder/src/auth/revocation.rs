@@ -238,8 +238,9 @@ impl<
                 tracing::info!(?record, "auth: ingested new revocation");
             }
         }
+        let links = self.hash_rows.links_in_use(self.now_secs());
         self.revocations
-            .upsert(*record, floods_left, self.wall.unix_or_zero());
+            .upsert(*record, floods_left, self.wall.unix_or_zero(), &links);
         self.evict_neighbor(mac);
         self.hash_rows.set_changed(mac);
         // A new purge: ask the router to accelerate OGM emission so it floods
@@ -264,7 +265,8 @@ impl<
     pub(crate) fn adopt_revocations(&mut self, prev: &Self) {
         // A purge `prev` had not yet been drained of is still owed its reset.
         self.trickle_reset_hint |= prev.trickle_reset_hint;
-        for (record, floods_left) in prev.revocations.entries() {
+        let links = prev.hash_rows.links_in_use(prev.now_secs());
+        for (record, floods_left) in prev.revocations.entries(&links) {
             self.ingest_quietly(record, floods_left);
         }
         if let Some(record) = prev.self_revocation.as_ref() {
@@ -1503,8 +1505,9 @@ mod durability {
         let authority = authority();
         let mut list = RevocationList::<1>::new();
         let raised = crate::load::alarms(|| {
-            list.upsert(authority.revoke(mac(3), 50, 1000), 0, 1000);
-            list.upsert(authority.revoke(mac(4), 50, 2000), 0, 1000);
+            let all = [true; crate::MAX_INTERFACES];
+            list.upsert(authority.revoke(mac(3), 50, 1000), 0, 1000, &all);
+            list.upsert(authority.revoke(mac(4), 50, 2000), 0, 1000, &all);
         });
         assert!(raised.is_empty(), "{raised:?}");
     }

@@ -89,27 +89,29 @@ would be believed.
 
 ### 3.3 Who counts as needing a record
 
-A node reads the hash only from an OGM that verified, came straight from its
-originator, and is newer than the last one read from that neighbour. It compares
+A node reads the hash only from an OGM that verified and names its link source as
+its originator. One no newer than the last read from that neighbour may say that the
+two differ, but not that they agree: it is either a recording or the first OGM after a restart, which
+counts from 1 again. It compares
 the hash with its own set's hash for the same `seqno`, after taking in any records
 that OGM carried. For each neighbour and link it keeps one row: whether they
 **agree**, the neighbour's `full` bit, the last `seqno`, and a retry time. When
 the node's own list changes, no neighbour agrees any more. A neighbour that goes
-silent for `5 × i_max` is forgotten. So one that restarts, and counts its OGMs from 1
-again, is read again after that long.
+silent for `5 × i_max` is forgotten.
 
 **Size of the table.** It has as many rows as the profile's `neighbor_keys`, since
 a node reads hashes only from neighbours whose OGMs it can verify. A neighbour heard
 on two links takes two rows. A row is 28 B: MAC (6), link, two flags and the
-back-off step (1 each), how far the current offer got (2), and 4 each for `seqno`,
-retry time, when it is forgotten, and when agreement began.
+back-off step (1 each), whether the offer now going out is for it (1), and 4 each for
+`seqno`, retry time, when it is forgotten, and when agreement began. Each of the 8
+interface slots takes 16 B more, and each held record 4 B more, for a send count per slot.
 
-| profile | rows | RAM |
-|---|---|---|
-| STM32F411, WL55 | 8 | 224 B |
-| nRF52840, ESP32 family | 16 | 448 B |
-| `default` | 64 | 1.8 KB |
-| `host` | 1,024 | 28 KB |
+| profile | rows | records | RAM in all |
+|---|---|---|---|
+| STM32F411, WL55 | 8 | 4 | 376 B |
+| nRF52840, ESP32 family | 16 | 8 | 616 B |
+| `default` | 64 | 32 | 2.0 KB |
+| `host` | 1,024 | 1,024 | 32 KB |
 
 **When it is full,** a neighbour that differs takes the row of one that agrees.
 If no row agrees, or the newcomer itself agrees, the newcomer gets none. While
@@ -132,6 +134,10 @@ not agree:
    The wait starts again when this node's own list changes, or after an hour of
    agreement. If any agreement reset it, a neighbour could switch between
    agreeing and not, and be sent the whole set each time.
+3. **A limit for each link**, whoever asks. One offer serves every neighbour there that differs,
+   and over time at most one in 8 of a link's settled OGMs (one per `i_max`) carries
+   records for a repair, after a first 16. §6 says what this is for. An offer already
+   begun is finished.
 
 A new record still resets the Trickle timer, as today. That is what makes each
 hop quick: the neighbour's own next OGM both passes the record on and
@@ -298,13 +304,21 @@ lost doubles the wait. On `main` it never learned it, in all of the 20 runs that
 
 ## 6. Security
 
-- **An outsider** cannot forge or change a hash, since it is signed. An old OGM is
-  not newer than the last one read, so replaying it does nothing. An outsider can
+- **An outsider** cannot forge or change a hash, since it is signed. It can replay a
+  recorded OGM with its signer's address as the link source. One recorded before the last
+  revocation says that its signer differs, so it starts a repair, also from a node that is not
+  there. Without the limit of §3.4, five recorded members put records in every OGM a node sent. With
+  it, a link spends at most one in 8 of its settled OGMs that way, each with up to 4 records of 100 B:
+  one in 160 s, or in 17 min on LoRa. It cannot use up what an honest neighbour needs, because
+  that neighbour hears the repairs the replays start. A replayed OGM that agrees
+  cannot hide a neighbour that restarted without its list, because that neighbour's own OGMs still say
+  that it differs. An outsider can
   still cut the unsigned records out by overpowering a frame, as today. The
   neighbour's next hash then shows they are missing, and they are sent again.
 - **A captured member** can claim to differ for ever. That costs each neighbour
-  the 6 sends of a new record and then the backed-off offers, and switching
-  between the two claims gains it nothing (§3.4). Enough captured members can fill
+  the 6 sends of a new record and then the backed-off offers. Switching
+  between the two claims gains it nothing, and going silent until its row is dropped gains it
+  no more than the limit for each link (§3.4). Enough captured members can fill
   a table with rows that differ. An honest neighbour then gets new records 6 times
   but no repair from that node, which is what every node gets today. A member can claim to
   agree, which harms only itself. A captured relay that holds a record back can already do
