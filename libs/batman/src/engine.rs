@@ -2829,8 +2829,13 @@ impl<
                 trace_drop("unicast came round a loop, no other path");
                 return RoutingAction::Consumed;
             }
-            self.relay_log
-                .note(packet, unicast_hdr.ttl, next, came_back_from.is_some());
+            // The destination keeps what it is handed, so no loop runs through
+            // it. Remembering the packet would only let a copy of it, repeated
+            // or forged, take a direct link out of use.
+            if next != dst {
+                self.relay_log
+                    .note(packet, unicast_hdr.ttl, next, came_back_from.is_some());
+            }
             // Re-write the mutable scratchpad/response buffer with the updated
             // header and preserve the inner application payload after the header.
             let mut updated_hdr = unicast_hdr;

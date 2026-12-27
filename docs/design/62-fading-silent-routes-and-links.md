@@ -215,19 +215,31 @@ next copy is an ordinary packet again.
 **What a false return can do.** Payloads are not encrypted, so any node in range can
 record a unicast and send it to the relay again with a TTL three lower. If the
 relay believes it, its best path to that destination ranks last until the next OGM,
-and a re-flood it is still holding for that path is not sent. Repeated once per
-OGM, that holds the path down, and the second-best path may run through the
-sender, which need have no traffic to that destination itself. That is a way
-around the TQ clamp in `handle_ogm`, which is there to blunt such attraction.
+and a re-flood it is still holding for that path is not sent. Two frames per OGM
+interval hold the path down. The sender needs no traffic to that destination
+itself, and what it does applies to everyone's packets through that relay and to
+the relay's own. The path taken instead may run through the sender, which can then
+drop the data. That is a way around the TQ clamp in `handle_ogm`, which is there to
+blunt such attraction.
 
-- **On an authenticated mesh an outsider cannot.** `strip_directed`
-  (`wayfinder-driver-core`) passes a unicast to the engine only if `verify_directed`
-  accepts it: the tag covers the TTL, and its counter is good for once.
+- **A direct link is safe.** A packet handed to its own destination stops there and
+  is not remembered, so only paths of two or more hops can be marked.
+- **On an authenticated mesh an outsider cannot do it.** `required_proof`
+  (`wayfinder-driver-core`) asks for a pairwise tag on every type that is relayed
+  here, and `strip_directed` checks it before the engine sees the packet. The tag
+  covers the TTL, and `verify_directed` accepts each counter once.
   `a_recorded_unicast_sent_again_does_not_look_like_a_loop` pins it.
-- **A member can**, at any relay it is a proven neighbour of. It gains no more than
-  second place: a path is still chosen by TQ among the rest, and the path comes back
-  with its next OGM.
+- **A member can**, at any relay that is its neighbour, for any destination more than
+  one hop from that relay to which it has another path. Accepted: the other paths are
+  still ranked by TQ, and the marked one is back with its next OGM.
 - **On an open mesh anyone in range can**, as they can forge an OGM there.
+
+**Someone else's packet can be dropped.** A neighbour that hears a packet before the
+relay does can send the relay a copy with a high TTL and one byte changed after the
+96th. The real packet then looks like a return: with one path it is dropped, with two
+it takes two copies. Each packet lost costs the sender a copy. Hashing all of it
+would not help, because collisions of FNV-1a are easy to make. A node that close can
+also jam, so this is accepted.
 
 ## 4. Part B, not built: a heard keep-alive keeps a direct route
 
