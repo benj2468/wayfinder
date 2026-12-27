@@ -1,7 +1,7 @@
 # 66: Long paths at quality 0, ranked by hop count
 
-**Status:** Proposed. Merging accepts the recommendations in §8. `wf-z3r0` is the
-bean that builds it.
+**Status:** Implemented (`wf-z3r0`). Merging #581 accepted the recommendations in
+§8. §9 has what was measured on the shipped code.
 
 **Scope:** next-hop selection and the re-flood in `libs/batman` (`rank`,
 `select_path`, `note_reflooded`, `handle_ogm`, `refresh_reflood`), for paths whose
@@ -240,6 +240,8 @@ suites (1,166 tests) already pass with the prototype's rule on.
 
 ## 8. Decisions
 
+All three accepted as recommended, by the merge of #581 (2026-12-26).
+
 1. **Rank paths at TQ 0 by the TTL their OGM arrived with, and let that TTL
    release the hold.** Recommended: yes.
 2. **At TQ 0, never re-flood a TTL above the chosen path's, less one.** Recommended:
@@ -247,3 +249,31 @@ suites (1,166 tests) already pass with the prototype's rule on.
    more loop.
 3. **Keep the hop penalty at 10.** Recommended: yes. Three loops more on the
    short routes most meshes have.
+
+## 9. As built
+
+The code follows §3. Two things to know when reading it:
+
+- `advertised_ttl` is 0 while nothing has been re-flooded, and is read only when
+  `advertised_tq` is `Some(0)`.
+- A re-flood capped to a TTL of 0 is dropped in both places that write one. The
+  prototype behind §5 sent it.
+
+**The long grid again, on the shipped code** (4 seeds each, delivered / lost in a
+loop). It matches the capped prototype at every distance, for both grids:
+
+| hops apart | settled | 12 far-heard one-way radios |
+|---|---|---|
+| 8 to 11 | 100 / 0% | 99 / 0.8% |
+| 12 to 15 | 100 / 0% | 98 / 2.0% |
+| 16 to 19 | 100 / 0% | 96 / 3.9% |
+| 20 to 23 | 100 / 0.3% | 96 / 4.1% |
+
+The rest of §5 was not run again.
+
+**Cost**, which §7 left open:
+
+- **WL55 flash:** 222,820 to 223,068 B, 248 B more. Statics are unchanged at 32,100 B,
+  and the stack gate passes.
+- **Time:** receiving an OGM and forwarding a unicast each take 0 to 3% longer in
+  `packet_path`, about the noise between two runs.
