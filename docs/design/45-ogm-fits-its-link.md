@@ -441,6 +441,11 @@ send its multicast traffic as if it had joined none, and nothing says so
 full certificates. The budget of design 39 holds those to a burst and then one per 30 s
 per node.
 
+Turns on a relay delay the first routes of a mesh with lazy certificates. With 10 in a
+row and one group each, all pairs had a route after 131 s (median of 200 runs), against
+87 s if the relay kept every certificate. But then the groups of a node that sends its
+certificate each time would never cross.
+
 **Old and new nodes together.** A node from before this reads an OGM that left its
 groups out as "in no group", so it drops the originator's groups on about every second
 OGM. Update all nodes together.
@@ -467,7 +472,8 @@ limits it is the cache (`wf-22cc`) and not the swap. The last row is 96 runs, th
 above it 24.
 
 A mesh in no group sends the same bytes as before. One in groups now uses BLE for
-adverts that BLE used to refuse, and still less than one in no group. Only swapping
+adverts that BLE used to refuse. With full certificates that is still less than one in
+no group uses, and with lazy ones a little more (0.43% against 0.39%). Only swapping
 the certificate for its fingerprint was tried first: 34% of routes in the second row,
 because the far side has no route yet to ask for the certificate over.
 
