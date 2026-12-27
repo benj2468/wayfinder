@@ -221,14 +221,14 @@ pub trait RouterOps {
     /// interface whose `tx_ogm` is off. See [`CentralRouter::poll_silently`].
     fn poll_silently(&mut self, now: Duration);
 
-    /// The largest payload the engine writes for this node's own OGM before
+    /// The payload the engine writes for this node's own OGM before
     /// authentication adds to it: the OGM header plus a multicast TVLV naming
-    /// as many groups as the profile holds (design 45 §3.4).
+    /// the groups joined now (design 45 §3.4).
     ///
     /// The engine writes that much into `poll`'s buffer with no bounds check,
     /// so a driver sizing the buffer to a link's cap must not call `poll` with
-    /// less. Computed from the profile's own constants, so it always matches
-    /// the engine it guards.
+    /// less. It is not what the profile has room for: the `host` profile holds
+    /// 64 groups, 406 B, and a node in none of them fits a BLE frame.
     fn ogm_floor(&self) -> usize;
 
     /// Produce a due keep-alive into `tx_buf`, if one is due.
@@ -656,9 +656,13 @@ impl<
     }
 
     fn ogm_floor(&self) -> usize {
-        core::mem::size_of::<batman::wire::BatmanOgmPacket>()
-            + core::mem::size_of::<batman::wire::BatmanTvlvHdr>()
-            + LOCAL_MCAST * core::mem::size_of::<Mac>()
+        let groups = core::mem::size_of_val(self.batman.local_mcast_groups());
+        let record = if groups == 0 {
+            0
+        } else {
+            core::mem::size_of::<batman::wire::BatmanTvlvHdr>() + groups
+        };
+        core::mem::size_of::<batman::wire::BatmanOgmPacket>() + record
     }
 
     fn poll_keepalive<'tx>(&mut self, tx_buf: &'tx mut [u8]) -> Option<LinkFrameData<'tx>> {

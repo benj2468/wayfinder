@@ -1050,8 +1050,9 @@ fn ogm_limit(fan_out: &[Option<FanOut>], idx: usize, buffer: usize) -> usize {
 }
 
 /// Warn about each link too small to carry this node's own OGMs, on which
-/// [`poll_due_ogms`] stays silent. A cap is configuration, so a shell calls
-/// this once, when it knows its links. The embedded shell does not: a board's
+/// [`poll_due_ogms`] stays silent. A cap is configuration, but the size of an
+/// OGM goes with the groups the node has joined, so a shell calls this when it
+/// knows its links and when those change. The embedded shell does not: a board's
 /// caps are constants well above the floor, and the check costs it 370 B of
 /// flash. Nor does the tick shell, whose caller sets the caps after
 /// construction.
@@ -1077,7 +1078,7 @@ pub fn warn_undersized_links<R: RouterOps>(router: &R, fan_out: &[Option<FanOut>
 /// entry's frame size bounds what authentication may attach (design 45 §3.1).
 /// An interface with no entry, or `None`, gets the whole `tx_buffer`. One whose
 /// link cannot carry even the bare OGM emits nothing; [`warn_undersized_links`]
-/// says so at startup.
+/// says so.
 pub fn poll_due_ogms<R: RouterOps>(
     router: &mut R,
     now: Duration,
