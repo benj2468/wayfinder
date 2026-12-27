@@ -9,7 +9,9 @@ project: wayfinder
 repos: [benj2468/wayfinder]
 humans: [benj2468]
 # Everything the loop and the agents do on GitHub is done as the App.
-github: {app: crew-benj2468}
+github:
+  app: crew-benj2468
+  approver: crew-benj2468-approver
 agentLogins: ["crew-benj2468[bot]"]
 branchPrefix: "agent/{role}/"
 labels:
