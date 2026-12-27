@@ -404,6 +404,36 @@ def test_the_replayed_proof_verdict_is_not_one_seeds_draw(seed):
     assert finding.verdict == red_team.HELD, finding.detail
 
 
+# --- a seed draws the members' ogm schedule ---------------------------------
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        lambda seed: red_team._outsider_run(1500.0, 5.0, seed=seed),
+        lambda seed: red_team.attack_replayed_proof_after_restart(seed=seed),
+    ],
+    ids=["outsider", "replayed-proof"],
+)
+def test_each_seed_draws_its_members_an_ogm_schedule(monkeypatch, run):
+    """A signed node's Trickle jitter comes from its MAC, its MAC from its key,
+    and its key from the mesh root. On one fixed root every seed runs the
+    members on one OGM schedule, and a verdict over many seeds is a single
+    draw of the timing it claims to average over (wf-94t4)."""
+    real, sims = red_team.Simulation, []
+
+    def record(*args, **kwargs):
+        sims.append(real(*args, **kwargs))
+        return sims[-1]
+
+    monkeypatch.setattr(red_team, "Simulation", record)
+    for seed in (1, 1, 2):
+        run(seed)
+    one, again, two = ([bytes(s.mac(n).bytes) for n in ("hq", "field")] for s in sims)
+    assert one == again
+    assert not set(one) & set(two)
+
+
 # --- the outsider's certificate requests, judged over seeds -----------------
 
 
