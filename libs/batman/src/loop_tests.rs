@@ -250,6 +250,18 @@ fn a_held_reflood_does_not_offer_a_looping_path() {
     );
 }
 
+/// A packet handed to its own destination stops there, so one that seems to
+/// come back is a repeat or an attack, and the direct link stays in use.
+#[test]
+fn a_direct_link_is_never_taken_for_a_loop() {
+    let mut engine = relay(&[(DEST, 250), (3, 20)]);
+    for ttl in [40, 37, 34, 31] {
+        assert_eq!(relayed_to(&mut engine, SOURCE, ttl, b"a"), Some(mac(DEST)));
+    }
+    assert_eq!(engine.next_hop(NOW, mac(DEST)), Some(mac(DEST)));
+    assert_eq!(engine.loops_met(), 0);
+}
+
 /// The log is a fixed size: an older packet is forgotten, and goes on as it
 /// did before there was one.
 #[test]
